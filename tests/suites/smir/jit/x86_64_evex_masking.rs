@@ -1695,7 +1695,7 @@ fn vector_region_mmu_path_can_be_explicitly_disabled() {
 }
 
 #[test]
-fn vector_region_callout_round_trips_callee_vector_mutations() {
+fn vector_regions_round_trip_the_vector_mutations_of_a_callee() {
     if !std::is_x86_feature_detected!("avx512f") || !std::is_x86_feature_detected!("avx512bw") {
         return;
     }
@@ -1750,15 +1750,38 @@ fn vector_region_callout_round_trips_callee_vector_mutations() {
     regs.k = masks;
     vcpu.set_regs(&regs).unwrap();
 
+    // `jit_try_block` runs the CALL natively and stops in front of the RET, so
+    // the interpreter executes one RET per iteration and the final HLT.
+    let hlt = regs.rip + 16;
+    let ret = regs.rip + 24;
+    let mut native_runs = 0;
+    let mut returns = 0;
+    loop {
+        if vcpu.jit_try_block().expect("jit vector call loop") {
+            native_runs += 1;
+            assert!(native_runs < 1_000, "the guest did not reach HLT");
+            continue;
+        }
+        let rip = vcpu.get_regs().unwrap().rip;
+        let exit = vcpu.step().expect("step vector call loop");
+        if rip == hlt {
+            assert!(matches!(exit, Some(VcpuExit::Hlt)));
+            break;
+        }
+        assert_eq!(rip, ret, "only RET and HLT leave the native tier");
+        assert!(exit.is_none());
+        returns += 1;
+    }
+    assert_eq!(returns, 200);
     assert!(
-        vcpu.jit_try_block().expect("jit vector callout loop"),
-        "a vector caller with an interpreted vector callee must enter the native tier"
+        native_runs >= 2 * returns,
+        "the caller and the callee must run natively in every iteration"
     );
     let after = vcpu.get_regs().unwrap();
     assert_eq!(after.rcx & 0xffff_ffff, 0);
     assert_eq!(
         after.rsp, initial_rsp,
-        "callout did not balance the guest stack"
+        "the calls did not balance the guest stack"
     );
     for (index, sentinel) in sentinels.iter().enumerate() {
         let expected = match index {
@@ -1769,11 +1792,10 @@ fn vector_region_callout_round_trips_callee_vector_mutations() {
         assert_eq!(
             get_zmm(&after, index),
             expected,
-            "callout changed ZMM{index}"
+            "a call changed ZMM{index}"
         );
     }
     assert_eq!(after.k, masks);
-    run_to_hlt(&mut vcpu);
 }
 
 #[test]

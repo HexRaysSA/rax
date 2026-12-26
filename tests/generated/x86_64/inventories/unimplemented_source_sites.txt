@@ -30,3 +30,4 @@ crates/smir/src/lift/x86_64/dispatch/vector_map0f3a.rs|1|mixed-dispatch|LiftErro
 crates/smir/src/lift/x86_64/mod.rs|1|mixed-dispatch|LiftError::Unsupported
 crates/smir/src/lift/x86_64/scalar/xop_tbm.rs|1|valid-gap-needs-diff|LiftError::Unsupported
 crates/smir/src/lift/x86_64/simd/evex/misc.rs|1|mixed-dispatch|LiftError::Unsupported
+crates/smir/src/lift/x86_64/simd/sse/alignment.rs|1|mixed-dispatch|LiftError::Unsupported

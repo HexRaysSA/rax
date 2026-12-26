@@ -399,11 +399,14 @@ fn optimized(guest: &str, region: &SmirFunction) -> SmirFunction {
 
 /// Prints one region before and after optimization, with its native code in
 /// hexadecimal. `RAX_OPT_CODE` holds guest, host and entry, as in
-/// `riscv64:x86_64:1009aca`.
+/// `riscv64:x86_64:1009aca`. Prints nothing without it, because CI runs
+/// ignored tests.
 #[test]
 #[ignore = "prints one region; run with --ignored --nocapture"]
 fn print_code_of_a_region() {
-    let request = std::env::var("RAX_OPT_CODE").expect("RAX_OPT_CODE names a region");
+    let Ok(request) = std::env::var("RAX_OPT_CODE") else {
+        return;
+    };
     let [guest, host, entry] = request.split(':').collect::<Vec<_>>()[..] else {
         panic!("{request}: expected guest:host:entry");
     };

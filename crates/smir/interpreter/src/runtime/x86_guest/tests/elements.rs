@@ -4,6 +4,7 @@
 use rax_smir::ir::types::SourceArch;
 use rax_smir::lift::x86_64::X86_64Lifter;
 use rax_smir::lift::{LiftContext, SmirLifter};
+use rax_smir::lower::aarch64::host_has_afp;
 
 use super::encodings::{Lifted, PC, Rng};
 use super::machine::{
@@ -66,17 +67,26 @@ pub(super) fn lift(bytes: &[u8]) -> Lifted {
     }
 }
 
-/// Run `states` states and compare them with the interpreter.
-fn check(lifted: &Lifted, states: usize, mut state: impl FnMut() -> GuestState) {
+/// Run `states` states without a helper call and compare them with the
+/// interpreter.
+fn check(lifted: &Lifted, states: usize, state: impl FnMut() -> GuestState) {
+    let helper_calls = compare(lifted, states, state);
+    assert_eq!(helper_calls, 0, "{:02x?}", lifted.bytes);
+}
+
+/// Run `states` states and compare them with the interpreter. Returns the
+/// number of helper calls.
+fn compare(lifted: &Lifted, states: usize, mut state: impl FnMut() -> GuestState) -> usize {
     let compiled = compile(&lifted.ops, Config::default()).expect("vector code");
     assert_eq!(compiled.stats.helper, 0, "{:02x?}", lifted.bytes);
+    let mut helper_calls = 0;
     for _ in 0..states {
         let mut initial = state();
         initial.cr0 &= !(CR0_EM | CR0_TS);
         let expected = interpret(&lifted.ops, &initial);
         take_helper_calls();
         let actual = compiled.run(&initial, true);
-        assert_eq!(take_helper_calls(), 0, "{:02x?}", lifted.bytes);
+        helper_calls += take_helper_calls();
         let (Outcome::Completed(wanted), Outcome::Completed(found)) = (&expected, &actual) else {
             panic!("{:02x?} left the region", lifted.bytes);
         };
@@ -92,6 +102,7 @@ fn check(lifted: &Lifted, states: usize, mut state: impl FnMut() -> GuestState) 
             wanted.difference(found)
         );
     }
+    helper_calls
 }
 
 #[test]
@@ -126,6 +137,9 @@ enum Lanes {
     Repeated,
     /// Single-precision numbers around one.
     Single,
+    /// As `Single`, for a conversion to half precision. Some results are tiny,
+    /// which only hosts with FEAT_AFP detect like an x86 processor.
+    Narrowed,
     /// Single-precision or double-precision positive numbers.
     Positive,
     /// BF16 numbers around one.
@@ -156,11 +170,11 @@ const UNMASKED: [(&[u8], Lanes); 17] = [
     // vp2intersectq k2, zmm1, zmm2
     (&[0x62, 0xf2, 0xf7, 0x48, 0x68, 0xd2], Lanes::Repeated),
     // vcvtps2ph [rbx + 0x20], ymm1, 4
-    (&[0xc4, 0xe3, 0x7d, 0x1d, 0x4b, 0x20, 0x04], Lanes::Single),
+    (&[0xc4, 0xe3, 0x7d, 0x1d, 0x4b, 0x20, 0x04], Lanes::Narrowed),
     // vcvtps2ph [rbx + 0x20]{k1}, zmm1, 3
     (
         &[0x62, 0xf3, 0x7d, 0x49, 0x1d, 0x4b, 0x01, 0x03],
-        Lanes::Single,
+        Lanes::Narrowed,
     ),
     // vdpbf16ps zmm1{k1}, zmm2, zmm6
     (&[0x62, 0xf2, 0x6e, 0x49, 0x52, 0xce], Lanes::Half),
@@ -179,7 +193,7 @@ fn unusual_operands_need_no_helper_call() {
     let mut rng = Rng(0x6f70_6572);
     for (bytes, lanes) in UNMASKED {
         let lifted = lift(bytes);
-        check(&lifted, 400, || {
+        let helper_calls = compare(&lifted, 400, || {
             let mut state = GuestState::random(&mut rng);
             state.gpr[3] = MEMORY_BASE + 0x800;
             for register in [1, 2, 6] {
@@ -188,7 +202,9 @@ fn unusual_operands_need_no_helper_call() {
                     match lanes {
                         Lanes::Random => bits,
                         Lanes::Repeated => bits & 0x3_0000_0007,
-                        Lanes::Single => bits & 0x8fff_ffff_8fff_ffff | 0x3000_0000_3000_0000,
+                        Lanes::Single | Lanes::Narrowed => {
+                            bits & 0x8fff_ffff_8fff_ffff | 0x3000_0000_3000_0000
+                        }
                         Lanes::Positive => bits & 0x0fff_ffff_0fff_ffff | 0x3000_0000_3000_0000,
                         Lanes::Half => bits & 0x8fff_8fff_8fff_8fff | 0x3000_3000_3000_3000,
                     }
@@ -196,6 +212,9 @@ fn unusual_operands_need_no_helper_call() {
             }
             state
         });
+        if host_has_afp() || !matches!(lanes, Lanes::Narrowed) {
+            assert_eq!(helper_calls, 0, "{bytes:02x?} {lanes:?}");
+        }
     }
 }
 

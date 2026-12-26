@@ -13,9 +13,8 @@ use crate::isa::arm::aarch64::{AArch64Config, AArch64Cpu};
 use crate::smir::ir::ops::{ArmHostOp, OpKind};
 use crate::smir::ir::types::FunctionId;
 use crate::smir::ir::{FunctionBuilder, Terminator};
-use crate::smir::lower::SmirLowerer;
 use crate::smir::lower::cross::aarch64_guest_to_x86_64_host::{Aarch64X86_64Lowerer, HostFeatures};
-use crate::smir::lower::runtime::Aarch64GuestRegs;
+use crate::smir::lower::{Aarch64GuestRegs, SmirLowerer};
 use crate::vm::vcpu::Registers;
 use rax_model_arm::common::{
     cpu::ArmCpu,

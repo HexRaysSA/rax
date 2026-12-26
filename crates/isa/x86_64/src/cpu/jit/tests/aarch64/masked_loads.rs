@@ -1,5 +1,7 @@
 //! Vector loads that an opmask restricts to some of their elements.
 
+use rax_smir::lower::aarch64::host_has_afp;
+
 use super::shared_lookups::{BOUNDARIES, CODE, DATA, SLOT, machines, start};
 
 /// VMOVDQU8 ZMM16, \[RSI\] gives the compared and the preserved elements a value.
@@ -35,7 +37,8 @@ const LOADS: [(&str, [u8; 6], i64); 5] = [
 ];
 
 /// The first access to a page fills the fast TLB. The instruction still runs in
-/// native code, because the whole operand is accessible.
+/// native code, because the whole operand is accessible. Hosts without FEAT_AFP
+/// add special numbers in the helper.
 #[test]
 fn masked_loads_need_no_helper_for_an_accessible_operand() {
     let mut pair = machines();
@@ -43,6 +46,7 @@ fn masked_loads_need_no_helper_for_an_accessible_operand() {
     pair.native.cpu.jit_start_counting();
     for ((name, load, _), pc) in LOADS.into_iter().zip((CODE..).step_by(SLOT as usize)) {
         pair.load(pc, &[PREFIX, load].concat());
+        let earlier_calls = pair.native.cpu.jit_helper_calls();
         for (mask, state) in [u64::MAX, 0x5A, 0].into_iter().zip(0..) {
             for base in [DATA + 0x8100, DATA + 0x9FF8] {
                 pair.both(|machine| {
@@ -53,7 +57,9 @@ fn masked_loads_need_no_helper_for_an_accessible_operand() {
                 assert_eq!(stop.reason, "end", "{name}, {mask:#x}, {base:#x}");
             }
         }
-        assert_eq!(pair.native.cpu.jit_helper_calls(), 0, "{name}");
+        if host_has_afp() || !name.starts_with("vaddps") {
+            assert_eq!(pair.native.cpu.jit_helper_calls(), earlier_calls, "{name}");
+        }
     }
 }
 

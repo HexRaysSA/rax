@@ -4,6 +4,7 @@ use super::*;
 use crate::hook::rax_hook_del;
 use crate::run::{RAX_STOP_STOPPED, RAX_STOP_TIMEOUT, rax_emu_stop};
 use crate::vm::rax_vm_stop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Instructions of a round.
@@ -346,6 +347,33 @@ fn every_engine_executes_code_that_its_host_replaced() {
     }
 }
 
+/// Has another thread call `stop` until `run` returns. A single call is not
+/// enough on a busy host, because a run ignores requests from before its start.
+fn run_until_stopped<T>(
+    delay: Duration,
+    stop: impl Fn() -> RaxStatus + Send,
+    run: impl FnOnce() -> T,
+) -> T {
+    struct End<'a>(&'a AtomicBool);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let has_ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let has_ended = &has_ended;
+        scope.spawn(move || {
+            while !has_ended.load(Ordering::Acquire) {
+                std::thread::sleep(delay);
+                assert_eq!(stop(), RaxStatus::Ok);
+            }
+        });
+        let _end = End(has_ended);
+        run()
+    })
+}
+
 #[test]
 fn every_engine_ends_at_a_timeout_and_a_stop_request() {
     const DELAY: Duration = Duration::from_millis(20);
@@ -354,12 +382,11 @@ fn every_engine_ends_at_a_timeout_and_a_stop_request() {
         engine.check(&exit, RAX_STOP_TIMEOUT);
         assert_ne!(exit.value, 0);
         let address = engine.handle as usize;
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(DELAY);
-            assert_eq!(rax_emu_stop(address as *mut Engine), RaxStatus::Ok);
-        });
-        let exit = engine.run(ENDLESS, RAX_NO_ADDR, TIMEOUT, 0);
-        stopper.join().unwrap();
+        let exit = run_until_stopped(
+            DELAY,
+            move || rax_emu_stop(address as *mut Engine),
+            || engine.run(ENDLESS, RAX_NO_ADDR, TIMEOUT, 0),
+        );
         engine.check(&exit, RAX_STOP_STOPPED);
         assert_ne!(exit.value, 0);
     }
@@ -375,11 +402,10 @@ fn machines() -> impl Iterator<Item = (Vm, &'static Loop)> {
     })
 }
 
-/// Checks the states of all vCPUs in the endless loop. A busy host may give
-/// no time to the thread of one of them before a timeout or a stop request.
-fn check(vm: &Vm, program: &Loop, reason: i32) {
-    let has_run = (0..VCPUS).any(|id| vm.exit(id).value != 0);
-    assert!(has_run, "{:?}", vm.setup);
+/// Checks the states of all vCPUs in the endless loop. Returns whether one of
+/// them executed an instruction. A busy host may give no time to their threads
+/// before a timeout or a stop request.
+fn check(vm: &Vm, program: &Loop, reason: i32) -> bool {
     for id in 0..VCPUS {
         let label = format!("{:?} vCPU {id}", vm.setup);
         let exit = vm.exit(id);
@@ -388,6 +414,7 @@ fn check(vm: &Vm, program: &Loop, reason: i32) {
         program.check(&label, exit.value, exit.address, rounds, sum);
         assert_eq!(vm.register(id, vm.setup.guest.pc()), exit.address);
     }
+    (0..VCPUS).any(|id| vm.exit(id).value != 0)
 }
 
 fn restart(vm: &Vm, program: &Loop) {
@@ -400,7 +427,13 @@ fn restart(vm: &Vm, program: &Loop) {
 
 #[test]
 fn every_vm_ends_at_counts_timeouts_and_stop_requests() {
-    const DELAY: Duration = Duration::from_millis(20);
+    /// Times until the end of a run. The next one is for a host that gave no
+    /// time to any vCPU.
+    const DELAYS: [Duration; 3] = [
+        Duration::from_millis(20),
+        Duration::from_millis(500),
+        Duration::from_secs(5),
+    ];
     for (vm, program) in machines() {
         for count in [1, 63, 64, 65, 1000, 99_998, 99_999] {
             restart(&vm, program);
@@ -408,19 +441,25 @@ fn every_vm_ends_at_counts_timeouts_and_stop_requests() {
             check(&vm, program, RAX_STOP_COUNT);
             assert_eq!(vm.exit(0).value, count);
         }
-        restart(&vm, program);
-        let delay = DELAY.as_micros() as u64;
-        assert_eq!(rax_vm_run(vm.handle, 0, delay), RaxStatus::Ok);
-        check(&vm, program, RAX_STOP_TIMEOUT);
-        restart(&vm, program);
-        let address = vm.handle as usize;
-        let stopper = std::thread::spawn(move || {
-            std::thread::sleep(DELAY);
-            assert_eq!(rax_vm_stop(address as *mut RaxVm), RaxStatus::Ok);
+        let has_run = DELAYS.into_iter().any(|delay| {
+            restart(&vm, program);
+            let status = rax_vm_run(vm.handle, 0, delay.as_micros() as u64);
+            assert_eq!(status, RaxStatus::Ok);
+            check(&vm, program, RAX_STOP_TIMEOUT)
         });
-        assert_eq!(rax_vm_run(vm.handle, 0, TIMEOUT), RaxStatus::Ok);
-        stopper.join().unwrap();
-        check(&vm, program, RAX_STOP_STOPPED);
+        assert!(has_run, "{:?} with a timeout", vm.setup);
+        let address = vm.handle as usize;
+        let has_run = DELAYS.into_iter().any(|delay| {
+            restart(&vm, program);
+            let status = run_until_stopped(
+                delay,
+                move || rax_vm_stop(address as *mut RaxVm),
+                || rax_vm_run(vm.handle, 0, TIMEOUT),
+            );
+            assert_eq!(status, RaxStatus::Ok);
+            check(&vm, program, RAX_STOP_STOPPED)
+        });
+        assert!(has_run, "{:?} with a stop request", vm.setup);
     }
 }
 

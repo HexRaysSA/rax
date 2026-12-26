@@ -213,6 +213,7 @@ mod tests {
     use crate::EbpfMemory;
     use vm_memory::GuestAddress;
 
+    /// Windows has no direct regions, because it commits pages on access.
     #[test]
     fn shared_ram_shows_every_region() {
         let ranges = [(GuestAddress(0), 0x1000), (GuestAddress(0x10000), 0x4000)];
@@ -229,8 +230,14 @@ mod tests {
             .iter()
             .map(|region| (region.guest(), region.len(), region.writable()))
             .collect();
-        assert_eq!(found, [(0, 0x1000, true), (0x10000, 0x4000, true)]);
-        assert!(!view.regions[0].is_empty());
+        let expected: &[_] = if cfg!(windows) {
+            &[]
+        } else {
+            &[(0, 0x1000, true), (0x10000, 0x4000, true)]
+        };
+        assert_eq!(found, expected);
+        assert!(view.regions.iter().all(|region| !region.is_empty()));
+        assert!(view.shared.is_some());
     }
 
     #[test]
