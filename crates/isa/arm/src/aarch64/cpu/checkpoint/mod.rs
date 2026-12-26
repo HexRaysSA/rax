@@ -135,6 +135,9 @@ impl CoreCheckpoint {
         self.gic_present && !self.gic_shared
     }
     pub fn capture(cpu: &AArch64Cpu) -> Result<Self, ArmError> {
+        if cpu.svcr != 0 || cpu.za != [0; 16] || cpu.z_upper != [0; 32] {
+            return Err(invalid("extended vector state in a fixed-width checkpoint"));
+        }
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
@@ -165,6 +168,9 @@ impl CoreCheckpoint {
             fpcr,
             fpsr,
             sve_vl,
+            z_upper: _,
+            svcr: _,
+            za: _,
             sve_p,
             sve_ffr,
             sysregs,
@@ -416,6 +422,9 @@ impl CoreCheckpoint {
         cpu.fpcr = self.fpcr;
         cpu.fpsr = self.fpsr;
         cpu.sve_vl = self.sve_vl;
+        cpu.z_upper = [0; 32];
+        cpu.svcr = 0;
+        cpu.za = [0; 16];
         cpu.sve_p = self.sve_p;
         cpu.sve_ffr = self.sve_ffr;
         cpu.sysregs = self.sysregs.clone();

@@ -127,9 +127,11 @@ pub struct AArch64Cpu {
     // =========================================================================
     // SVE (Scalable Vector Extension)
     // =========================================================================
-    /// SVE Vector Length in bits (must be multiple of 128, min 128, max 2048).
-    /// For simplicity, we use VL=128 which makes Z registers equivalent to V registers.
+    /// Vector length in bits for the direct interpreter (128 or 256).
     pub(super) sve_vl: u16,
+    pub(super) z_upper: [u128; 32],
+    pub(super) svcr: u8,
+    pub(super) za: [u128; 16],
 
     /// SVE Predicate registers P0-P15.
     /// Each bit corresponds to one byte of the vector (VL/8 bits per predicate).
@@ -398,6 +400,9 @@ impl ArmCpu for AArch64Cpu {
         // SVE state (mirrors `new()`): reset() previously left predicate/FFR/VL
         // state dirty, which is incorrect after an architectural reset.
         self.sve_vl = 128;
+        self.z_upper = [0; 32];
+        self.svcr = 0;
+        self.za = [0; 16];
         self.sve_p = [0; 16];
         self.sve_ffr = 0;
 

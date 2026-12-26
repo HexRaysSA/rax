@@ -216,7 +216,7 @@ impl AArch64Cpu {
         let rn = ((insn >> 5) & 0x1F) as u8;
         let rd = (insn & 0x1F) as u8;
 
-        if sf == 0 || s != 0 || o2 != 0 {
+        if sf == 0 || s != 0 || o2 != 0 || insn & 0xc000 != 0 {
             return Err(ArmError::UndefinedInstruction(insn));
         }
 
@@ -1039,11 +1039,18 @@ impl AArch64Cpu {
                     self.set_x(rd, res);
                     return Ok(CpuExit::Continue);
                 }
-                // IRG Xd|SP, Xn|SP, Xm — insert random (here: deterministic 0)
-                // tag, honouring nothing in GCR_EL1. Tag bits are [59:56].
+                // Deterministic IRG with GCR_EL1.Exclude clear. Choose the
+                // lowest available tag, or zero when all are excluded.
                 (0, 0b000100) => {
-                    let v = self.gpr_or_sp(rn) & !(0xFu64 << 56);
-                    self.set_gpr_or_sp(rd, v);
+                    let excluded = self.get_x(rm) as u16;
+                    let tag = if self.config.features.has_mte() {
+                        u64::from(excluded.trailing_ones() % 16)
+                    } else {
+                        0
+                    };
+                    let address = self.gpr_or_sp(rn) & !(0xFu64 << 56);
+                    self.set_gpr_or_sp(rd, address | (tag << 56));
+
                     return Ok(CpuExit::Continue);
                 }
                 // GMI Xd, Xn|SP, Xm — tag mask insert: Xd = Xm | (1 << tag(Xn)).

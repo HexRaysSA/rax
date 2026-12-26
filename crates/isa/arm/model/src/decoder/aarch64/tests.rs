@@ -1594,6 +1594,26 @@ fn test_sve_pred_true_false_fixed_fields_decode_unknown() {
 }
 
 #[test]
+fn sve_unpredicated_add_sub_decode_vector_sources() {
+    for (word, mnemonic) in [
+        (0x0422_0020, Mnemonic::SVE_ADD),
+        (0x0422_0420, Mnemonic::SVE_SUB),
+    ] {
+        for size in 0..4 {
+            let instruction = Aarch64Decoder::decode(word | (size << 22)).unwrap();
+
+            assert_eq!(instruction.mnemonic, mnemonic);
+            for index in 0..3 {
+                let operand = instruction.operands.get(index).unwrap();
+                assert!(
+                    matches!(operand, Operand::Reg(reg) if *reg == Register::sve_z(index as u8))
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn test_sve_int_mla_mls_decode() {
     fn enc(size: u32, sub: bool, zm: u32, pg: u32, zn: u32, zda: u32) -> u32 {
         (0x04 << 24)

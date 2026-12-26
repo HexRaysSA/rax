@@ -54,6 +54,9 @@ impl AArch64Cpu {
 
             // SVE: Default VL=128 bits (16 bytes)
             sve_vl: 128,
+            z_upper: [0; 32],
+            svcr: 0,
+            za: [0; 16],
             sve_p: [0; 16],
             sve_ffr: 0,
 

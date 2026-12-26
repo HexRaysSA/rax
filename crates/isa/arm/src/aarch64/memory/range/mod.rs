@@ -77,6 +77,7 @@ impl AArch64Cpu {
         }
         // SCTLR.A applies before address translation (AArch64.CheckAlignment).
         self.check_data_alignment(va, width, false, false)?;
+        self.memory.check_tags(va, width, false)?;
         let (mut mapping, mut span) = self.translate_address_span(va, false, false, privileged)?;
         self.check_data_alignment(
             va,
@@ -176,6 +177,7 @@ impl AArch64Cpu {
             self.tlb_note_miss(va, true);
         }
         self.check_data_alignment(va, width, false, true)?;
+        self.memory.check_tags(va, width, true)?;
         let (mut mapping, mut span) = self.translate_address_span(va, true, false, privileged)?;
         self.check_data_alignment(
             va,

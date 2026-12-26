@@ -108,6 +108,10 @@ impl AArch64Cpu {
             }
             Access::Streaming => self.check_streaming_sve_access(instruction)?,
         }
+        if self.sve_vl == 256 {
+            return self.exec_wide_sve(instruction);
+        }
+
         self.exec_sve_inner(instruction)
     }
 }

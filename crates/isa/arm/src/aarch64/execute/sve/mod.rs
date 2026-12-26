@@ -15,3 +15,4 @@ mod reduce;
 mod shift;
 mod sme_scalar;
 mod sve2;
+mod wide;

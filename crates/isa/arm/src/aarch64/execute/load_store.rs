@@ -129,6 +129,10 @@ impl AArch64Cpu {
             self.check_fp_access(rax_model_arm::common::fp_access::FpAccessClass::Data)?;
         }
 
+        if super::ordered::is_rcpc3(insn) {
+            return self.exec_rcpc3(insn);
+        }
+
         // Advanced SIMD load/store multiple structures (LD1-4 / ST1-4).
         // bits[31]=0, bits[29:24] = 001100 (no-offset or post-index variant).
         if (insn >> 31) & 1 == 0 && (insn >> 24) & 0x3F == 0b001100 {
@@ -160,11 +164,12 @@ impl AArch64Cpu {
             return self.exec_ordered_unscaled(insn);
         }
 
-        // FEAT_MTE tag load/stores: bits[31:24] = 0xD9. Without tag-capable
-        // memory the tag side is a no-op, but the architected data side-
-        // effects (granule zeroing, writeback, LDG's register write) are
-        // honoured. The 16-byte tag granule is TG.
+        // FEAT_MTE tag loads and stores have bit 21 set. The other
+        // encodings here belong to ordered transfers.
         if (insn >> 24) & 0xFF == 0xD9 {
+            if insn & (1 << 21) == 0 {
+                return Err(ArmError::UndefinedInstruction(insn));
+            }
             const TG: u64 = 16;
             let opc = (insn >> 22) & 0x3;
             let imm9 = (((insn >> 12) & 0x1FF) as i32) << 23 >> 23;
@@ -212,10 +217,10 @@ impl AArch64Cpu {
                 if opc != 0b01 {
                     return Err(ArmError::UndefinedInstruction(insn));
                 }
-                // LDG Xt, [Xn, #imm]: load the allocation tag for the
-                // address into Xt's tag field. No tag memory: tag 0.
+                let addr = base.wrapping_add_signed(off) & !(TG - 1);
+                let tag = self.memory.allocation_tag(addr)?;
                 let v = self.get_x(rt) & !(0xFu64 << 56);
-                self.set_x(rt, v);
+                self.set_x(rt, v | (u64::from(tag & 15) << 56));
                 return Ok(CpuExit::Continue);
             }
 
@@ -224,14 +229,21 @@ impl AArch64Cpu {
                 base
             } else {
                 (base as i64).wrapping_add(off) as u64
-            } & !(TG - 1);
-            // STG (00) / ST2G (10): tag-only stores, no data effect.
-            // STZG (01) / STZ2G (11): also zero the granule(s).
-            if opc == 0b01 || opc == 0b11 {
-                let granules = if opc == 0b11 { 2 } else { 1 };
-                for g in 0..granules {
+            };
+            let source = if rt == 31 {
+                self.current_sp()
+            } else {
+                self.get_x(rt)
+            };
+            let tag = ((source >> 56) & 15) as u8;
+            let granules = if opc >= 2 { 2 } else { 1 };
+            for g in 0..granules {
+                let at = addr.wrapping_add(g * TG);
+                self.memory.set_allocation_tag(at, tag)?;
+                let at = at & !(TG - 1);
+                if opc & 1 != 0 {
                     for o in (0..TG).step_by(8) {
-                        self.mem_write_u64(addr + g * TG + o, 0)?;
+                        self.mem_write_u64(at.wrapping_add(o), 0)?;
                     }
                 }
             }
@@ -683,7 +695,7 @@ impl AArch64Cpu {
         }
         // opc=01, V=0 splits by the L bit: L=1 is LDPSW, L=0 is STGP
         // (FEAT_MTE store-allocation-tag pair). STGP stores two 64-bit
-        // registers; the tag write is a no-op in our flat memory model, and
+        // registers and the logical tag of the address. Its
         // its immediate is scaled by the 16-byte tag granule (LSL #4).
         // STGP has no no-allocate (STNP-style) form.
         let stgp = v == 0 && opc == 0b01 && l == 0 && mode != 0b00;
@@ -699,6 +711,8 @@ impl AArch64Cpu {
             } else {
                 (base as i64).wrapping_add(off) as u64
             };
+            let tag = ((addr >> 56) & 15) as u8;
+            self.memory.set_allocation_tag(addr, tag)?;
             self.mem_write_u64(addr, self.get_x(rt))?;
             self.mem_write_u64(addr.wrapping_add(8), self.get_x(rt2))?;
             if mode == 0b01 || mode == 0b11 {

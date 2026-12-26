@@ -24,7 +24,7 @@ fn has_vector_base(insn: u32) -> bool {
 impl AArch64Cpu {
     /// Write the SVE first-fault register. Exposed for the differential harness.
     pub fn set_sve_ffr(&mut self, v: u32) {
-        self.sve_ffr = v & 0xFFFF;
+        self.sve_ffr = if self.sve_vl == 256 { v } else { v & 0xffff };
     }
 
     /// Execute SVE load/store instructions. Currently models the contiguous
@@ -81,41 +81,38 @@ impl AArch64Cpu {
         let imm9 = (((((insn >> 16) & 0x3F) << 3) | ((insn >> 10) & 0x7)) as i32) << 23 >> 23;
         let imm9 = imm9 as i64;
 
-        // LDR/STR whole-register fill/spill (unpredicated). Zt loads/stores the
-        // full VL/8 (=16) bytes; Pt loads/stores PL/8 (=2) bytes. bits[15:13]:
-        // 010 = vector register, 000 = predicate register. The immediate is
-        // scaled by the register's byte size.
-        if insn >> 22 == 0b1000010110 && b15_13 == 0b010 {
-            let addr = base.wrapping_add((imm9 * 16) as u64);
-            let mut bytes = [0u8; 16];
-            for (i, b) in bytes.iter_mut().enumerate() {
-                *b = self.mem_read_u8(addr.wrapping_add(i as u64))?;
+        // The signed immediate is scaled by the size of the whole register.
+        if matches!(insn & 0xffc0_a000, 0x8580_0000 | 0xe580_0000) {
+            let vector = b15_13 == 2;
+            if !vector && zt >= 16 {
+                return Ok(CpuExit::Undefined(insn));
             }
-            self.v[zt] = u128::from_le_bytes(bytes);
-            return Ok(CpuExit::Continue);
-        }
-        if insn >> 22 == 0b1110010110 && b15_13 == 0b010 {
-            let addr = base.wrapping_add((imm9 * 16) as u64);
-            let bytes = self.v[zt].to_le_bytes();
-            for (i, b) in bytes.iter().enumerate() {
-                self.mem_write_u8(addr.wrapping_add(i as u64), *b)?;
+
+            let size = usize::from(self.sve_vl) / if vector { 8 } else { 64 };
+            let addr = base.wrapping_add_signed(imm9 * size as i64);
+            let mut bytes = [0; 32];
+            if is_store {
+                if vector {
+                    bytes[..16].copy_from_slice(&self.v[zt].to_le_bytes());
+                    bytes[16..].copy_from_slice(&self.z_upper[zt].to_le_bytes());
+                } else {
+                    bytes[..4].copy_from_slice(&self.sve_p[zt].to_le_bytes());
+                }
+                for (offset, &byte) in bytes[..size].iter().enumerate() {
+                    self.mem_write_u8(addr.wrapping_add(offset as u64), byte)?;
+                }
+            } else {
+                for (offset, byte) in bytes[..size].iter_mut().enumerate() {
+                    *byte = self.mem_read_u8(addr.wrapping_add(offset as u64))?;
+                }
+                if vector {
+                    self.v[zt] = u128::from_le_bytes(*bytes.first_chunk().unwrap());
+                    self.z_upper[zt] = u128::from_le_bytes(*bytes.last_chunk().unwrap());
+                } else {
+                    self.sve_p[zt] = u32::from_le_bytes(*bytes.first_chunk().unwrap());
+                }
             }
-            return Ok(CpuExit::Continue);
-        }
-        if insn >> 22 == 0b1000010110 && b15_13 == 0b000 {
-            let pt = (insn & 0xF) as usize;
-            let addr = base.wrapping_add((imm9 * 2) as u64);
-            let b0 = self.mem_read_u8(addr)?;
-            let b1 = self.mem_read_u8(addr.wrapping_add(1))?;
-            self.sve_p[pt] = u32::from(u16::from_le_bytes([b0, b1]));
-            return Ok(CpuExit::Continue);
-        }
-        if insn >> 22 == 0b1110010110 && b15_13 == 0b000 {
-            let pt = (insn & 0xF) as usize;
-            let addr = base.wrapping_add((imm9 * 2) as u64);
-            let p = self.sve_p[pt];
-            self.mem_write_u8(addr, p as u8)?;
-            self.mem_write_u8(addr.wrapping_add(1), (p >> 8) as u8)?;
+
             return Ok(CpuExit::Continue);
         }
 
@@ -153,13 +150,13 @@ impl AArch64Cpu {
         if !is_store && insn >> 25 == 0b1010010 && b15_13 == 0b101 && (insn >> 20) & 1 == 0 {
             let dtype = (insn >> 21) & 0xF;
             let (esize, mbytes, signed) = sve_ld1_dtype(dtype);
-            let elements = 16 / esize;
+            let elements = usize::from(self.sve_vl) / 8 / esize;
             // Scalar+immediate offset scales by the contiguous memory footprint,
             // not the architectural Z-register byte width. For example, LD1B
             // Zt.H has 8 halfword lanes but reads 8 bytes, so #1 addresses
             // base+8 at VL=128.
             let addr0 = base.wrapping_add((imm4 * (elements * mbytes) as i64) as u64);
-            let mut dst = [0u8; 16];
+            let mut dst = [0u8; 32];
             for e in 0..elements {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue; // inactive -> zero (LD1 is zeroing)
@@ -173,7 +170,8 @@ impl AArch64Cpu {
                 };
                 write_elem(&mut dst, e * esize, esize, val);
             }
-            self.v[zt] = u128::from_le_bytes(dst);
+            self.v[zt] = u128::from_le_bytes(*dst.first_chunk().unwrap());
+            self.z_upper[zt] = u128::from_le_bytes(*dst.last_chunk().unwrap());
             return Ok(CpuExit::Continue);
         }
 
@@ -187,11 +185,13 @@ impl AArch64Cpu {
             }
             let esize = 1usize << size;
             let mbytes = 1usize << msz;
-            let elements = 16 / esize;
+            let elements = usize::from(self.sve_vl) / 8 / esize;
             // Scalar+immediate offset scales by the contiguous memory footprint,
             // not the architectural Z-register byte width.
             let addr0 = base.wrapping_add((imm4 * (elements * mbytes) as i64) as u64);
-            let src = self.v[zt].to_le_bytes();
+            let mut src = [0; 32];
+            src[..16].copy_from_slice(&self.v[zt].to_le_bytes());
+            src[16..].copy_from_slice(&self.z_upper[zt].to_le_bytes());
             for e in 0..elements {
                 if (pred >> (e * esize)) & 1 == 0 {
                     continue; // inactive -> leave memory unchanged

@@ -3,9 +3,29 @@
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister, vector_offset};
 use rax_model_arm::aarch64::exception_return::uses_aarch32;
-use rax_model_arm::common::cpu::ArmError;
+use rax_model_arm::common::cpu::{ArmError, CpuExit};
 
 impl AArch64Cpu {
+    /// Direct flat replay with explicit synchronous call routing. No external
+    /// interrupt controller or firmware service consumes the calls.
+    pub fn step_with_vectors(&mut self) -> Result<CpuExit, ArmError> {
+        let (target, syndrome) = match self.step_direct(false)? {
+            CpuExit::Svc(imm) => (self.current_el.max(1), SyndromeRegister::svc(imm as u16)),
+            CpuExit::Hvc(imm) if matches!(self.current_el, 1 | 2) => {
+                (2, SyndromeRegister::hvc(imm))
+            }
+            CpuExit::Smc(imm) if self.current_el > 0 => (3, SyndromeRegister::smc(imm)),
+            other => return Ok(other),
+        };
+        if self.pauth_controls().implemented_els & (1 << target) == 0 {
+            return Err(ArmError::InvalidExceptionLevel(target));
+        }
+
+        self.take_exception(target, ExceptionType::Synchronous, syndrome)?;
+
+        Ok(CpuExit::Continue)
+    }
+
     /// Take an exception.
     pub(crate) fn take_exception(
         &mut self,

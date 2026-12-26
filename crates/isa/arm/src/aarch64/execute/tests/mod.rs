@@ -16,3 +16,16 @@ pub(in crate::aarch64) mod pauth;
 mod simd;
 mod sve;
 mod undefined;
+
+#[test]
+fn irg_respects_excluded_tags_with_overlapping_registers() {
+    for (excluded, expected) in [(0, 0), (7, 3), (0x7fff, 15), (0xffff, 0)] {
+        let mut cpu = create_cpu_with_insn(0x9ac2_1021);
+        cpu.config.features.insert(ArmFeatures::MTE);
+        cpu.set_x(1, 0xaf00_0000_0000_0042);
+        cpu.set_x(2, excluded);
+
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        assert_eq!(cpu.get_x(1), 0xa000_0000_0000_0042 | (expected << 56));
+    }
+}

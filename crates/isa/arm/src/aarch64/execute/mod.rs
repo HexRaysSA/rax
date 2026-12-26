@@ -11,8 +11,10 @@ pub(super) mod fp_traps;
 mod integer;
 mod load_store;
 pub(super) mod math;
+mod ordered;
 mod pauth;
 mod simd;
+mod sme;
 pub(super) mod sve;
 
 #[cfg(test)]
@@ -27,6 +29,10 @@ pub(super) mod tests;
 impl AArch64Cpu {
     /// Decode and execute an instruction.
     pub(crate) fn decode_and_execute(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
+        if sme::recognizes(insn) {
+            return self.exec_sme(insn);
+        }
+
         self.check_fp_instruction(insn)?;
         // Top-level decode by bits [28:25]
         let op0 = (insn >> 25) & 0xF;

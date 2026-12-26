@@ -5,6 +5,42 @@ use crate::aarch64::system::exceptions::{build_spsr, parse_spsr};
 use rax_state::arm::aarch64::{Aarch64ExecutionState, Aarch64SystemRegisters};
 
 impl AArch64Cpu {
+    /// Load the PSTATE and banked stacks of an isolated AArch64 replay.
+    pub fn restore_exception_state(
+        &mut self,
+        pstate: u64,
+        stacks: [u64; 4],
+    ) -> Result<(), ArmError> {
+        if !matches!(pstate & 31, 0 | 5 | 9 | 13) {
+            return Err(ArmError::Configuration("unsupported replay mode".into()));
+        }
+
+        self.apply_pstate_bits(pstate)?;
+        self.sp_el = stacks;
+
+        Ok(())
+    }
+
+    pub fn banked_stacks(&self) -> [u64; 4] {
+        self.sp_el
+    }
+
+    /// ELR, SPSR, ESR, VBAR, FAR and TPIDR, in that order.
+    pub fn exception_bank(&self, el: u8) -> [u64; 6] {
+        let bank = self.sysregs.bank(el);
+
+        [
+            bank.elr, bank.spsr, bank.esr, bank.vbar, bank.far, bank.tpidr,
+        ]
+    }
+
+    pub fn restore_exception_bank(&mut self, el: u8, values: [u64; 6]) {
+        let bank = self.sysregs.bank_mut(el);
+        [
+            bank.elr, bank.spsr, bank.esr, bank.vbar, bank.far, bank.tpidr,
+        ] = values;
+    }
+
     /// Keep the modeled AArch64 startup mode consistent with lower-EL RW
     /// controls. Initial EL2 is non-secure unless secure EL2 is configured
     /// explicitly afterward. Authentication enables and keys remain reset.

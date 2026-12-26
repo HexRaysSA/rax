@@ -728,6 +728,7 @@ impl AArch64Cpu {
         // bit4: 0=strict (<), 1=inclusive (<=). The result is a contiguous run
         // of active elements from element 0, and NZCV is set from the result.
         if (insn >> 21) & 1 == 1 && (insn >> 13) & 0x7 == 0 && (insn >> 10) & 1 == 1 {
+            let elements = usize::from(self.sve_vl) / 8 / esize;
             let sf = (insn >> 12) & 1 == 1;
             let unsigned = (insn >> 10) & 0x3 == 0b11;
             let inclusive = (insn >> 4) & 1 == 1;

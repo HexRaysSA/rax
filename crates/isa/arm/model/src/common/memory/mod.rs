@@ -227,6 +227,21 @@ pub enum BarrierKind {
 
 /// Production-grade ARM memory interface.
 pub trait ArmMemory: Send + Sync + Debug {
+    /// Allocation tags of a flat address space. Untagged backends read zero
+    /// and discard tag stores. The address identifies a 16-byte granule.
+    fn allocation_tag(&self, _address: u64) -> Result<u8, ArmError> {
+        Ok(0)
+    }
+
+    fn set_allocation_tag(&mut self, _address: u64, _tag: u8) -> Result<(), ArmError> {
+        Ok(())
+    }
+
+    /// Called with the original logical address before scalar data accesses.
+    fn check_tags(&self, _address: u64, _bytes: usize, _write: bool) -> Result<(), ArmError> {
+        Ok(())
+    }
+
     /// Signal event latches on the other PEs in this memory's platform. The CPU
     /// sets its own latch after this succeeds. A single-PE embedding needs no
     /// additional action; failure must precede all platform event effects.

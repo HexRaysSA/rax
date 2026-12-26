@@ -24,6 +24,20 @@ impl Aarch64Decoder {
         let sve_p = |num| Operand::Reg(Register::sve_p(num));
 
         match op0 {
+            // ADD/SUB (vectors, unpredicated) have Zm in bits 20:16.
+            // The broad predicated multiply group below also matches them.
+            0 if raw & 0xff20_f800 == 0x0420_0000 => {
+                let mnemonic = if raw & (1 << 10) == 0 {
+                    Mnemonic::SVE_ADD
+                } else {
+                    Mnemonic::SVE_SUB
+                };
+
+                Ok(DecodedInsn::new(mnemonic, ExecutionState::Aarch64, raw, 4)
+                    .with_operand(sve_z(zd))
+                    .with_operand(sve_z(zn))
+                    .with_operand(sve_z(zm)))
+            }
             // Integer multiply-add predicated
             0b000
                 if (raw >> 24) & 0xFF == 0x04
