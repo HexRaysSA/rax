@@ -2,11 +2,11 @@
 //!
 //! Every retirement block is checked on its own. A block that fails a gate of
 //! the usual lowerers runs natively through a stack frame (a staged block) or,
-//! for an EVEX instruction on a host without AVX-512, as VEX instructions (a
-//! split block). Without such a form it becomes an interpreter callout
-//! ([`rax_jit_exec_fallback_insn`]); a block that cannot be called out ends the
-//! region. One instruction therefore never costs its neighbours their native
-//! code.
+//! for an EVEX instruction in code that does not use AVX-512, as VEX
+//! instructions (a split block). Without such a form it becomes an interpreter
+//! callout ([`rax_jit_exec_fallback_insn`]); a block that cannot be called out
+//! ends the region. One instruction therefore never costs its neighbours their
+//! native code.
 //!
 //! [`rax_jit_exec_fallback_insn`]: super::fallback::rax_jit_exec_fallback_insn
 

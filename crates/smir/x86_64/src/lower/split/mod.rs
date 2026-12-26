@@ -1,4 +1,4 @@
-//! Native lowering of EVEX instructions on hosts without AVX-512.
+//! Native lowering of EVEX instructions to VEX instructions of a host with AVX2.
 //!
 //! A 512-bit operation runs as two 256-bit VEX operations, and an opmask is
 //! expanded to a vector whose elements are all ones or zero. Guest YMM0 to
@@ -255,8 +255,9 @@ fn operand_address(block: &SmirBlock) -> Option<&Address> {
 }
 
 impl X86_64Lowerer {
-    /// Whether this host executes split blocks: it has the VEX instructions
-    /// that they use, and no AVX-512 state in its vector registers.
+    /// Whether native code consists of split blocks for EVEX instructions: this
+    /// host has the VEX instructions that they use, and its vector registers do
+    /// not hold AVX-512 state, see [`crate::host::WithoutAvx512`].
     pub fn host_splits_evex() -> bool {
         #[cfg(target_arch = "x86_64")]
         {
@@ -269,6 +270,35 @@ impl X86_64Lowerer {
         {
             false
         }
+    }
+
+    /// Whether AVX-512 code is the better code for the unoptimized `func` on a
+    /// host that has AVX-512.
+    ///
+    /// Its host registers hold ZMM0 to ZMM31 and K0 to K7, and a helper that the
+    /// code calls saves all of them. An access to guest memory and an operation
+    /// that this host lacks are such calls. Split blocks do both inline. Without
+    /// an EVEX instruction, there is nothing to gain from AVX-512.
+    pub fn prefers_avx512(func: &SmirFunction) -> bool {
+        /// The map of the APX forms of integer instructions.
+        const INTEGER_MAP: u8 = 4;
+
+        let mode64 = !func.attrs.x86_mode32 && !func.attrs.x86_mode16;
+        let mut has_evex = false;
+        for insn in func.x86_instruction_bytes.values() {
+            let evex = Evex::parse(insn, mode64).filter(|insn| insn.map != INTEGER_MAP);
+            if evex.is_some_and(|insn| insn.memory) {
+                return false;
+            }
+            has_evex |= evex.is_some();
+        }
+        let is_missing = super::avx10::x86_avx10_sw_bridge_active_on_host;
+        has_evex
+            && !func
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(is_missing)
     }
 
     /// Lower `blocks` with VEX instructions. Each must have passed

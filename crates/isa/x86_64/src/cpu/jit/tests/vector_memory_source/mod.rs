@@ -17,6 +17,8 @@ fn long_mode_vcpu(memory: Arc<GuestMemoryMmap>) -> X86_64Vcpu {
     vcpu.mxcsr = 0xDFC5;
     vcpu.set_jit_mem(true);
     vcpu.set_jit_call(false);
+    // The code for AVX2 would replace memory accesses with AVX-512 registers.
+    vcpu.set_jit_strict_host(true);
     vcpu
 }
 

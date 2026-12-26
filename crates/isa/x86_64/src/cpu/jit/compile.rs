@@ -143,6 +143,7 @@ impl X86_64Vcpu {
             uses_x86_x87_environment_state_excluding, uses_x86_x87_tag_state_excluding,
             uses_x86_xmm_state_excluding,
         };
+        use rax_smir_x86_64::host::{WithoutAvx512, has_avx512};
         use rax_smir_x86_64::lower::{
             X86_64Lowerer, X86HostScalarCaps, X86VectorFrame, x86_calls_can_end_region,
         };
@@ -311,6 +312,8 @@ impl X86_64Vcpu {
                     .map(move |&optimize| (cm, optimize, HashSet::<BlockId>::new()))
             })
             .collect();
+        #[cfg(target_arch = "x86_64")]
+        let mut without_avx512 = None;
         'modes: while let Some((cm, optimize, lowering_failures)) = attempts.pop_front() {
             if lifted.as_ref().is_none_or(|(policy, _)| *policy != cm) {
                 lifted = Some((cm, lift(cm)));
@@ -318,6 +321,14 @@ impl X86_64Vcpu {
             let Some((base, ..)) = lifted.as_ref().and_then(|(_, graph)| graph.as_ref()) else {
                 continue 'modes;
             };
+            // The strict mode has no split blocks, which replace AVX-512.
+            #[cfg(target_arch = "x86_64")]
+            let can_avoid_avx512 =
+                without_avx512.is_none() && has_avx512() && !self.jit_strict_host;
+            #[cfg(target_arch = "x86_64")]
+            if can_avoid_avx512 && !X86_64Lowerer::prefers_avx512(base) {
+                without_avx512 = Some(WithoutAvx512::enter());
+            }
             // Optimize across instruction boundaries as before, then restore
             // the original dynamic retirement CFG. Keeping the exact original
             // graph includes NOPs and merged branches whose semantic ops vanish.
@@ -348,6 +359,22 @@ impl X86_64Vcpu {
             }
             let allow_mem = self.jit_mem;
             #[cfg(target_arch = "x86_64")]
+            let admitted =
+                self.jit_admit_region(&func, original, cfg, policy, entry, &lowering_failures);
+            // A call of the interpreter would save all AVX-512 registers, and
+            // the code for AVX2 has native forms that the usual lowerers lack.
+            #[cfg(target_arch = "x86_64")]
+            if can_avoid_avx512
+                && without_avx512.is_none()
+                && admitted
+                    .as_ref()
+                    .is_none_or(|region| !region.fallback_blocks.is_empty())
+            {
+                without_avx512 = Some(WithoutAvx512::enter());
+                attempts.push_front((cm, optimize, HashSet::new()));
+                continue 'modes;
+            }
+            #[cfg(target_arch = "x86_64")]
             let Some(AdmittedRegion {
                 func,
                 cfg,
@@ -364,7 +391,7 @@ impl X86_64Vcpu {
                     },
                 #[cfg(test)]
                 refusals,
-            }) = self.jit_admit_region(&func, original, cfg, policy, entry, &lowering_failures)
+            }) = admitted
             else {
                 continue 'modes;
             };

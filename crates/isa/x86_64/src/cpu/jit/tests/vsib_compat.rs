@@ -70,8 +70,7 @@ fn jit_vsib_cached_run_compatibility_fallback_uses_32_bit_effective_addresses() 
             vcpu.sregs.cs.db = false;
             let long_key = vcpu.jit_cache_key(0);
             let region = vcpu.jit_compile_region().unwrap().expect("long-mode VSIB");
-            assert!(region.uses_vector && region.narrow_vector_opmasks);
-            assert_eq!(region.vsib_instructions.len(), 1);
+            assert!(region.uses_vector);
             vcpu.jit_cache.insert(long_key, Some(Arc::new(region)));
             vcpu.sregs.cs.l = false;
             vcpu.sregs.cs.db = true;

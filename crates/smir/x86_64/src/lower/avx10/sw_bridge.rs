@@ -241,7 +241,11 @@ fn detect_extended_avx_caps() -> (bool, bool, bool) {
         let has_avx512_os = (xcr0 & 0xE6) == 0xE6;
         let avx_vnni_int8 = has_avx_os && (sub1.edx & (1 << 4)) != 0;
         let avx_vnni_int16 = has_avx_os && (sub1.edx & (1 << 10)) != 0;
-        let avx10_2 = if max_leaf >= 0x24 && has_avx512_os && (sub1.edx & (1 << 19)) != 0 {
+        let avx10_2 = if crate::host::can_probe_avx512()
+            && max_leaf >= 0x24
+            && has_avx512_os
+            && (sub1.edx & (1 << 19)) != 0
+        {
             let ebx24 = std::arch::x86_64::__cpuid_count(0x24, 0).ebx;
             ((ebx24 & 0xFF) as u8) >= 2
         } else {

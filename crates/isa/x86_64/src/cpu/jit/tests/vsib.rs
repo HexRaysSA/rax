@@ -4,6 +4,13 @@ use super::*;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
+/// Let native code access memory while the host registers hold ZMM0 to ZMM31.
+/// Outside the strict mode, the code for AVX2 replaces such code.
+fn access_memory_with_avx512(vcpu: &mut X86_64Vcpu) {
+    vcpu.set_jit_mem(true);
+    vcpu.set_jit_strict_host(true);
+}
+
 fn scatter_code_page_progress(verified: bool) {
     if !std::is_x86_feature_detected!("avx512f") {
         eprintln!("skipping CPU native VSIB SMC: host lacks AVX512F state bridge");
@@ -30,7 +37,7 @@ fn scatter_code_page_progress(verified: bool) {
     vcpu.regs.xmm[1][0] = 0x9090_9090_1122_3344;
     vcpu.regs.xmm[2][0] = 0x0000_0000_0000_2000;
     vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-    vcpu.set_jit_mem(true);
+    access_memory_with_avx512(&mut vcpu);
     vcpu.set_jit_call(false);
 
     let region = vcpu
@@ -154,7 +161,7 @@ fn jit_vsib_verified_late_memory_failure_preserves_partial_gather_and_scatter() 
         vcpu.regs.zmm_high[1] = [0xF0F1_F2F3_F4F5_F6F7; 4];
         vcpu.regs.xmm[2][0] = 0x0000_4000_0000_2000;
         vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-        vcpu.set_jit_mem(true);
+        access_memory_with_avx512(&mut vcpu);
         vcpu.set_jit_call(false);
         let before = vcpu.regs.clone();
         let region = vcpu
@@ -225,7 +232,7 @@ fn jit_vsib_verified_loop_replays_the_second_visit_to_the_same_faulting_pc() {
     vcpu.regs.rflags = 0xCD7;
     vcpu.mxcsr = 0x3FA1;
     vcpu.regs.xmm[1] = [u64::MAX; 2];
-    vcpu.set_jit_mem(true);
+    access_memory_with_avx512(&mut vcpu);
     vcpu.set_jit_call(false);
     // Explicit compile keeps native backedges, unlike hot-loop promotion's
     // instruction-boundary yield. This is the dynamic-ordinal regression.
@@ -294,7 +301,7 @@ fn jit_vsib_cached_run_scatter_smc_completes_once_and_executes_replacement_bytes
     vcpu.regs.xmm[1][0] = 0x9090_90F4_1122_3344;
     vcpu.regs.xmm[2][0] = 0x0000_0000_0000_2000;
     vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-    vcpu.set_jit_mem(true);
+    access_memory_with_avx512(&mut vcpu);
     vcpu.set_jit_call(false);
 
     let region = vcpu
@@ -428,7 +435,7 @@ fn jit_vsib_cached_run_late_page_fault_delivers_guest_frame_or_triple_fault() {
             vcpu.regs.zmm_high[1] = [0xF0F1_F2F3_F4F5_F6F7; 4];
             vcpu.regs.xmm[2][0] = 0x0000_3000_0000_2000;
             vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-            vcpu.set_jit_mem(true);
+            access_memory_with_avx512(&mut vcpu);
             vcpu.set_jit_call(false);
             let before = vcpu.regs.clone();
             let region = vcpu
@@ -552,7 +559,7 @@ fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects(
             vcpu.regs.xmm[2] = [0; 2];
             vcpu.regs.k[3] = 0xFEDC_0000_0000_0000 | active_mask;
             vcpu.set_apx_enabled(true);
-            vcpu.set_jit_mem(true);
+            access_memory_with_avx512(&mut vcpu);
             vcpu.set_jit_call(false);
             let before = vcpu.regs.clone();
             let before_gprs: Vec<_> = (0..32).map(|index| vcpu.get_reg(index, 8)).collect();
@@ -565,10 +572,10 @@ fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects(
             let cache_key = (0, vcpu.jit_mode_tag());
             vcpu.jit_cache.insert(cache_key, Some(Arc::new(region)));
             vcpu.set_apx_enabled(false);
-            assert_eq!(
+            assert_ne!(
                 (vcpu.regs.rip, vcpu.jit_mode_tag()),
                 cache_key,
-                "APX profile changes retain the cached region and use its dynamic guard"
+                "a CPU without APX must not enter the region of a CPU with APX"
             );
 
             let mut delivery_error = None;
@@ -584,7 +591,7 @@ fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects(
                     }
                 }
             }
-            let error = delivery_error.expect("cached APX guard must not spin natively");
+            let error = delivery_error.expect("the disabled base register must raise #UD");
             assert!(
                 error.contains("triple fault while delivering vector 6"),
                 "{error}"

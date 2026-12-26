@@ -1,5 +1,5 @@
-//! EVEX instructions that native code runs in 128-bit and 256-bit pieces on a
-//! host without AVX-512.
+//! EVEX instructions that native code runs in 128-bit and 256-bit pieces. A host
+//! with AVX-512 executes those without a memory operand itself.
 
 use super::super::profile::InsnClass;
 use super::census::differential::{Random, accept_host_exceptions, check_from, differences};

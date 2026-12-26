@@ -81,7 +81,7 @@ pub(crate) fn x86_host_has_xop() -> bool {
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx5124fmaps() -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx512() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
@@ -102,7 +102,7 @@ pub(crate) fn x86_host_has_avx5124fmaps() -> bool {
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx5124vnniw() -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx512() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
@@ -244,7 +244,7 @@ pub(crate) fn cpuid_enumerates_avx10_version(
 /// `07H.01H:EDX[19]` + `24H.00H:EBX[7:0] >= 2` and OSXSAVE `XCR0` validation.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_avx10_2() -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx512() {
         return false;
     }
     // SAFETY: CPUID is architecturally available on x86-64; leaf/subleaf bounds

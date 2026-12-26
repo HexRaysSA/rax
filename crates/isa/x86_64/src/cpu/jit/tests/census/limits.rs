@@ -3,12 +3,12 @@
 use super::encodings::Map;
 use super::machine::Mode;
 use super::{Census, Class, classify, selected_maps, take};
-use rax_smir_x86_64::host::{HostLevel, with_host_level};
+use rax_smir_x86_64::host::{HostLevel, has_avx512, with_host_level};
 use rax_smir_x86_64::lower::X86_64Lowerer;
 
 /// Largest number of encodings that native code hands to the interpreter on a
-/// host with AVX2 and without AVX-512. They load segment and descriptor table
-/// registers. In 16-bit code, MASKMOVQ and UMONITOR are among them.
+/// host with AVX2. They load segment and descriptor table registers. In 16-bit
+/// code, MASKMOVQ and UMONITOR are among them.
 fn callout_limit(mode: Mode) -> usize {
     match mode {
         Mode::Long => 0,
@@ -84,7 +84,7 @@ fn assert_callouts(census: &Census, limit: usize) {
 
 pub(super) fn assert_limits(census: &Census) {
     assert_reachable(census);
-    if X86_64Lowerer::host_splits_evex() {
+    if has_avx512() || X86_64Lowerer::host_splits_evex() {
         assert_callouts(census, callout_limit(census.mode));
     }
 }
@@ -114,9 +114,9 @@ fn vector_instruction_classes_without_avx() {
     examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Long, 34_997);
 }
 
-/// The interpreter runs memory forms of the extensions that such a host lacks,
-/// for example AVX10.2 and AVX512ER.
+/// The code for AVX2 replaces the extensions that such a host lacks, for example
+/// AVX10.2 and AVX512ER.
 #[test]
 fn vector_instruction_classes_with_avx512() {
-    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long, 975);
+    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long, 0);
 }
