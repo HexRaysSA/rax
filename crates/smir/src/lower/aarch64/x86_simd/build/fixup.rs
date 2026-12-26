@@ -174,13 +174,16 @@ impl Builder {
 }
 
 impl Graph {
-    /// Replace lanes with an exponent of zero by zero where `daz` is set.
+    /// Replace lanes with an exponent of zero by a zero of the same sign where
+    /// `daz` is set.
     fn flush_denormals(&mut self, format: Format, source: Id, daz: Id) -> Id {
         let exponent = self.splat(format.lane, format.infinity());
         let exponent = self.and(source, exponent);
         let is_small = self.v2s(CMEQ_ZERO, format.lane, exponent);
         let is_flushed = self.and(is_small, daz);
-        self.bitwise(BIC, source, is_flushed)
+        let magnitude = self.splat(format.lane, format.sign() - 1);
+        let flushed = self.and(is_flushed, magnitude);
+        self.bitwise(BIC, source, flushed)
     }
 
     fn classes(&mut self, format: Format, source: Id) -> Classes {
@@ -287,11 +290,10 @@ impl Graph {
         let sign = self.and(sign, has_sign);
         result = self.orr(result, sign);
 
-        let is_nan = self.is_nan(lane, source);
-        let infinity = self.splat(lane, format.infinity());
-        let quiet = self.splat(lane, format.smallest_normal() / 2);
-        let nan = self.select(is_nan, source, infinity);
-        let nan = self.orr(nan, quiet);
+        // A number keeps its sign and its fraction as the payload.
+        let quiet = format.infinity() | format.smallest_normal() / 2;
+        let quiet = self.splat(lane, quiet);
+        let nan = self.orr(source, quiet);
         let is_quiet_nan = is(self, QUIET_NAN);
         result = self.select(is_quiet_nan, nan, result);
         let is_source = is(self, SOURCE);

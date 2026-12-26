@@ -614,18 +614,14 @@ fn vector_regions_are_part_of_the_chain() {
     (cpu.regs.xmm[2], cpu.regs.xmm[3]) = ([0, 5], [ones, 7]);
     let untouched = (cpu.regs.xmm[9], cpu.regs.ymm_high[1], cpu.regs.zmm_high[2]);
     install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
-    // Without an entry for ZMM registers, Rust enters the callee.
-    let is_known = !std::is_x86_feature_detected!("avx512f");
     let region = cpu.jit_cache.get(&cpu.jit_cache_key(FUNCTIONS[0]));
     let region = region.and_then(Option::as_ref).expect("the callee");
-    // The callee loads and stores the registers that it names.
+    // The callee loads and stores the registers that it names, also on a host with
+    // ZMM registers.
     assert!(region.uses_vector);
-    assert_eq!(region.has_vector_frame, is_known && cfg!(not(windows)));
+    assert_eq!(region.has_vector_frame, cfg!(not(windows)));
     let first = run_chain(cpu, 128, 2 * VECTOR_PASS);
-    assert_eq!(cpu.jit_chain.len(), 6 + usize::from(is_known));
-    if !is_known {
-        return;
-    }
+    assert_eq!(cpu.jit_chain.len(), 7);
     let second = run_chain(cpu, 1, 10 * VECTOR_PASS);
     assert!(second >= 10 * VECTOR_PASS, "{second}");
     // Finish the pass.

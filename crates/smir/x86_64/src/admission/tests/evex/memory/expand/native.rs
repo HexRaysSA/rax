@@ -1,6 +1,6 @@
 //! Native x86-64 differential, helper-order, and precise-fault coverage.
 
-use super::semantics::{SemanticState, initial_state, interpret, memory_bytes};
+use super::semantics::{SemanticState, initial_state, interpret, memory_bytes, unused_mask_bits};
 use super::*;
 use crate::admission::{ExecMem, GuestRegs};
 
@@ -90,14 +90,15 @@ fn assert_architectural_state(
 fn selected_cases() -> Vec<ExpandMemoryCase> {
     let mut cases = Vec::new();
     for (ordinal, operation) in ExpandOperation::ALL.into_iter().enumerate() {
-        let width = [VecWidth::V128, VecWidth::V256, VecWidth::V512][ordinal % 3];
-        for control in [MaskControl::None, MaskControl::Merge, MaskControl::Zero] {
-            cases.push(ExpandMemoryCase {
-                operation,
-                width,
-                destination: [1, 9, 17][ordinal % 3],
-                control,
-            });
+        for width in [VecWidth::V128, VecWidth::V256, VecWidth::V512] {
+            for control in [MaskControl::None, MaskControl::Merge, MaskControl::Zero] {
+                cases.push(ExpandMemoryCase {
+                    operation,
+                    width,
+                    destination: [1, 9, 17][ordinal % 3],
+                    control,
+                });
+            }
         }
     }
     cases
@@ -260,7 +261,7 @@ fn native_expand_matches_interpreter_dense_helper_order_faults_and_suppression()
             faults += 1;
 
             let mut suppressed_initial = initial.clone();
-            suppressed_initial.masks[usize::from(case.mask())] = 0;
+            suppressed_initial.masks[usize::from(case.mask())] = unused_mask_bits(case);
             let expected = interpret(&function, &suppressed_initial, &bytes);
             let mut context = DenseMemoryContext {
                 base: MEMORY_ADDRESS,

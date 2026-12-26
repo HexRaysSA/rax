@@ -123,9 +123,10 @@ fn native_compress_matches_interpreter_dense_helper_order_faults_and_suppression
     let mut faults = 0usize;
     let mut suppressions = 0usize;
     for (ordinal, case) in cases.into_iter().enumerate() {
-        let mut mask =
-            0xD6A5_3C69_F00F_5AA5u64.rotate_left((ordinal & 63) as u32) & lane_mask(case.lanes());
-        if case.mask() != 0 && mask.count_ones() < 2 {
+        // The bits of the opmask above the last element select nothing.
+        let unused = !lane_mask(case.lanes());
+        let mut mask = 0xD6A5_3C69_F00F_5AA5u64.rotate_left((ordinal & 63) as u32) | unused;
+        if case.mask() != 0 && (mask & !unused).count_ones() < 2 {
             mask |= 1 | (1u64 << (case.lanes() - 1));
         }
         let bytes = memory_bytes(ordinal);
@@ -198,7 +199,7 @@ fn native_compress_matches_interpreter_dense_helper_order_faults_and_suppression
             faults += 1;
 
             if case.mask() != 0 {
-                let suppressed = initial_state(case, ordinal ^ 0x55, MEMORY_ADDRESS, 0);
+                let suppressed = initial_state(case, ordinal ^ 0x55, MEMORY_ADDRESS, unused);
                 let expected_outcome = interpret_success(&function, &suppressed, &bytes);
                 let mut context = DenseStoreContext {
                     base: MEMORY_ADDRESS,

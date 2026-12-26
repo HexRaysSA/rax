@@ -183,8 +183,15 @@ impl X86_64Lowerer {
 
     /// Synchronize one low architectural vector register between its physical
     /// carrier and `GuestRegs`. RAX must contain the state pointer.
+    ///
+    /// In a region with a vector frame, `GuestRegs` always has the registers that
+    /// the region does not change. The host may have another value in such a
+    /// register, for example if an instruction borrows it, so none is stored.
     pub(crate) fn emit_state_backed_xmm_sync(&mut self, index: u8, store: bool) {
         debug_assert!(index < 16);
+        if store && !self.frame_registers(true).any(|changed| changed == index) {
+            return;
+        }
         let offset = X86_GUEST_ZMM_OFFSET + i32::from(index) * 64;
         let (register, width) = if self.sse_xmm16_vector_state {
             (PhysReg::Xmm(index), VecWidth::V128)

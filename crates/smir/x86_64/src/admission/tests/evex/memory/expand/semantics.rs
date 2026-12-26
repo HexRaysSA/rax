@@ -78,14 +78,14 @@ pub(super) fn initial_state(case: ExpandMemoryCase, ordinal: usize) -> SemanticS
     };
     state.gpr[2] = MEMORY_ADDRESS;
     // Vary the active density while retaining at least one low active lane.
-    state.masks[usize::from(case.mask())] = (0xA5A5_9696_3CC3_6996u64.rotate_left(ordinal as u32)
-        | 1)
-        & if case.lanes() == 64 {
-            u64::MAX
-        } else {
-            (1u64 << case.lanes()) - 1
-        };
+    state.masks[usize::from(case.mask())] =
+        0xA5A5_9696_3CC3_6996u64.rotate_left(ordinal as u32) | 1 | unused_mask_bits(case);
     state
+}
+
+/// Bits of the opmask above the last element, which select nothing.
+pub(super) fn unused_mask_bits(case: ExpandMemoryCase) -> u64 {
+    u64::MAX.checked_shl(case.lanes() as u32).unwrap_or(0)
 }
 
 pub(super) fn memory_bytes(case: ExpandMemoryCase, ordinal: usize) -> [u8; 64] {

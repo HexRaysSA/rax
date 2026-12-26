@@ -143,22 +143,161 @@ fn x86_fixup_imm_exact_semantics_cover_tokens_responses_daz_and_reports() {
         )
         .bits,
         0x3F80_0000,
-        "DAZ maps a negative subnormal to the +zero token",
+        "DAZ maps a negative subnormal to the zero token",
     );
-    assert_eq!(
-        SmirInterpreter::x86_simd_fixup_imm(
-            dest32,
-            0x8000_0000,
-            0x6u64 << 8,
-            X86_SIMD_F32,
-            0x1FC0,
-            0,
-        )
-        .bits,
-        0x7F80_0000,
-        "DAZ replacement +0 also controls response-six sign",
-    );
+
+    // The zero that DAZ makes keeps the sign, see
+    // `x86_fixup_imm_matches_this_processor`.
+    for (response, expected) in [(1, 0x8000_0000), (2, 0xFFC0_0000), (6, 0xFF80_0000)] {
+        for source in [0x8000_0000, negative_subnormal] {
+            let table = response << 8;
+            let result =
+                SmirInterpreter::x86_simd_fixup_imm(dest32, source, table, X86_SIMD_F32, 0x1FC0, 0);
+            assert_eq!(result.bits, expected, "{source:#x} response {response}");
+        }
+    }
+    // A number that becomes a NaN keeps its sign and its fraction.
+    for (source, token, expected) in [
+        (0x0000_0001u64, 7, 0x7FC0_0001u64),
+        (0xC013_64A3, 6, 0xFFD3_64A3),
+        (0xFF80_0000, 4, 0xFFC0_0000),
+        (0x4000_0001, 7, 0x7FC0_0001),
+    ] {
+        let table = 2u64 << (4 * token);
+        let result =
+            SmirInterpreter::x86_simd_fixup_imm(dest32, source, table, X86_SIMD_F32, 0x1F80, 0);
+        assert_eq!(result.bits, expected, "{source:#x}");
+    }
 }
+
+/// The result of `VFIXUPIMMSS` or `VFIXUPIMMSD` with an immediate of 0xFF on this
+/// processor, and the exceptions that it adds to `mxcsr`.
+///
+/// # Safety
+///
+/// The processor and the operating system support AVX-512F.
+#[cfg(target_arch = "x86_64")]
+unsafe fn fixup_on_this_processor(
+    dest: u64,
+    source: u64,
+    table: u64,
+    format: X86SimdFpFormat,
+    mxcsr: u32,
+) -> (u64, u32) {
+    use std::arch::x86_64::{__m128i, _mm_cvtsi64_si128, _mm_cvtsi128_si64};
+
+    let mut result: __m128i = _mm_cvtsi64_si128(dest as i64);
+    let source = _mm_cvtsi64_si128(source as i64);
+    let table = _mm_cvtsi64_si128(table as i64);
+    let (mut before, mut after) = (0u32, 0u32);
+    macro_rules! fix_up {
+        ($instruction:literal) => {
+            // SAFETY: The caller guarantees the instruction set. The pointers are
+            // those of local variables, and MXCSR gets its old value back.
+            unsafe {
+                std::arch::asm!(
+                    "stmxcsr [{before}]",
+                    "ldmxcsr [{mxcsr}]",
+                    concat!($instruction, " {result}, {source}, {table}, 255"),
+                    "stmxcsr [{after}]",
+                    "ldmxcsr [{before}]",
+                    before = in(reg) &mut before,
+                    mxcsr = in(reg) &mxcsr,
+                    after = in(reg) &mut after,
+                    result = inout(xmm_reg) result,
+                    source = in(xmm_reg) source,
+                    table = in(xmm_reg) table,
+                    options(nostack),
+                )
+            }
+        };
+    }
+    if format.total_bits == 32 {
+        fix_up!("vfixupimmss");
+    } else {
+        fix_up!("vfixupimmsd");
+    }
+    let bits = _mm_cvtsi128_si64(result) as u64;
+    let lane = u64::MAX >> (64 - format.total_bits);
+    (bits & lane, after & 0x3F)
+}
+
+/// Every response for each class of operands, with and without DAZ.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn x86_fixup_imm_matches_this_processor() {
+    const SINGLE: [u64; 16] = [
+        0x0000_0000,
+        0x8000_0000,
+        0x0000_0001,
+        0x807F_FFFF,
+        0x0080_0000,
+        0x8080_0001,
+        0x3F80_0000,
+        0xBF80_0000,
+        0x3F80_0001,
+        0x4049_0FDB,
+        0x7F7F_FFFF,
+        0x7F80_0000,
+        0xFF80_0000,
+        0x7F81_2345,
+        0xFFC1_2345,
+        0xFFA0_0000,
+    ];
+    const DOUBLE: [u64; 16] = [
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x800F_FFFF_FFFF_FFFF,
+        0x0010_0000_0000_0000,
+        0x8010_0000_0000_0001,
+        0x3FF0_0000_0000_0000,
+        0xBFF0_0000_0000_0000,
+        0x3FF0_0000_0000_0001,
+        0x4009_21FB_5444_2D18,
+        0x7FEF_FFFF_FFFF_FFFF,
+        0x7FF0_0000_0000_0000,
+        0xFFF0_0000_0000_0000,
+        0x7FF0_1234_5678_9ABC,
+        0xFFF8_0000_0001_2345,
+        0xFFF4_0000_0000_0000,
+    ];
+    const DEST: u64 = 0x1234_5678_9ABC_DEF0;
+
+    if !std::is_x86_feature_detected!("avx512f") {
+        return;
+    }
+    let mut differences = Vec::new();
+    for (format, sources, lane) in [
+        (X86_SIMD_F32, SINGLE, u64::from(u32::MAX)),
+        (X86_SIMD_F64, DOUBLE, u64::MAX),
+    ] {
+        for source in sources {
+            for response in 0..16u64 {
+                for mxcsr in [0x1F80, 0x1FC0] {
+                    // Each class of operands has the same response.
+                    let table = response * 0x1111_1111;
+                    let dest = DEST & lane;
+                    let result = SmirInterpreter::x86_simd_fixup_imm(
+                        dest, source, table, format, mxcsr, 0xFF,
+                    );
+                    // SAFETY: AVX-512F was detected above.
+                    let expected =
+                        unsafe { fixup_on_this_processor(dest, source, table, format, mxcsr) };
+                    if (result.bits, result.status) != expected {
+                        differences.push(format!(
+                            "{source:#x} response {response:#x} MXCSR {mxcsr:#x}: \
+                             {:#x} {:#x}, the processor has {:#x} {:#x}",
+                            result.bits, result.status, expected.0, expected.1
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 #[test]
 fn lifted_x86_fixup_imm_preserves_old_dst_masks_upper_lanes_and_masked_reporting() {
     let run = |encoding: &[u8], mask: u64, initial_mxcsr: u32| {

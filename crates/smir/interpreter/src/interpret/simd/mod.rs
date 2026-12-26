@@ -871,11 +871,11 @@ impl SmirInterpreter {
         imm: u8,
     ) -> X86SimdFpResult {
         let (sign_mask, exponent_mask, fraction_mask, quiet_mask) = Self::x86_simd_fp_masks(format);
-        // The SDM operation applies DAZ to every exponent-zero encoding and
-        // explicitly substitutes +0.0, including for -0 and negative
-        // subnormal inputs. VFIXUPIMM never reports the denormal exception.
+        // DAZ makes every number with an exponent of zero a zero. The SDM writes
+        // 0.0 for it without a sign, and processors keep the one of the operand.
+        // VFIXUPIMM never reports the denormal exception.
         let src = if mxcsr & (1 << 6) != 0 && src_bits & exponent_mask == 0 {
-            0
+            src_bits & sign_mask
         } else {
             src_bits
         };
@@ -939,13 +939,8 @@ impl SmirInterpreter {
         let bits = match response {
             0x0 => dest_bits,
             0x1 => src,
-            0x2 => {
-                if is_nan {
-                    src | quiet_mask
-                } else {
-                    positive_infinity | quiet_mask
-                }
-            }
+            // QNaN(tsrc). A number keeps its sign and its fraction as the payload.
+            0x2 => src | exponent_mask | quiet_mask,
             0x3 => indefinite_nan,
             0x4 => sign_mask | positive_infinity,
             0x5 => positive_infinity,

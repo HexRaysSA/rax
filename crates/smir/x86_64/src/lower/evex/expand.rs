@@ -135,7 +135,8 @@ impl X86_64Lowerer {
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             if lanes < 64 {
-                emitter.emit_and_ri(PhysReg::Rax, ((1u64 << lanes) - 1) as i64, OpWidth::W64);
+                // A 64-bit AND would sign-extend the immediate of 32 lanes.
+                emitter.emit_and_ri(PhysReg::Rax, ((1u64 << lanes) - 1) as i64, OpWidth::W32);
             }
             emitter.emit_popcnt(PhysReg::Rax, PhysReg::Rax, OpWidth::W64);
             emitter.emit_mov_mr(

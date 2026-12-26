@@ -1337,15 +1337,8 @@ fn fixup_response_f32(dest_bits: u32, src_bits: u32, table: u64) -> u32 {
     match response {
         0x0 => dest_bits,
         0x1 => src_bits,
-        0x2 => {
-            let exp = (src_bits >> 23) & 0xff;
-            let frac = src_bits & 0x007f_ffff;
-            if exp == 0xff && frac != 0 {
-                src_bits | 0x0040_0000
-            } else {
-                0x7fc0_0000
-            }
-        }
+        // QNaN(tsrc). A number keeps its sign and its fraction as the payload.
+        0x2 => src_bits | 0x7fc0_0000,
         0x3 => 0xffc0_0000,
         0x4 => f32::NEG_INFINITY.to_bits(),
         0x5 => f32::INFINITY.to_bits(),
@@ -1375,15 +1368,7 @@ fn fixup_response_f64(dest_bits: u64, src_bits: u64, table: u64) -> u64 {
     match response {
         0x0 => dest_bits,
         0x1 => src_bits,
-        0x2 => {
-            let exp = (src_bits >> 52) & 0x7ff;
-            let frac = src_bits & 0x000f_ffff_ffff_ffff;
-            if exp == 0x7ff && frac != 0 {
-                src_bits | 0x0008_0000_0000_0000
-            } else {
-                0x7ff8_0000_0000_0000
-            }
-        }
+        0x2 => src_bits | 0x7ff8_0000_0000_0000,
         0x3 => 0xfff8_0000_0000_0000,
         0x4 => f64::NEG_INFINITY.to_bits(),
         0x5 => f64::INFINITY.to_bits(),

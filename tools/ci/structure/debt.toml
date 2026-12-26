@@ -30,7 +30,7 @@ files = [
 owner = "rax-isa-x86_64"
 reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
 files = [
-    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5700, 188622],
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5685, 188228],
     ["crates/isa/x86_64/src/execute/simd/sse.rs", 2449, 81545],
 ]
 

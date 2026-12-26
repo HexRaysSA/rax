@@ -239,16 +239,20 @@ mod execution {
             return;
         }
         for (what, bytes, change) in cases() {
-            let (code, entry) = lower_with(bytes, framed);
-            let exec = ExecMem::new(&code).expect("executable memory");
-            for mapped in [true, false] {
-                let access = Access {
-                    mapped,
-                    borrowed,
-                    framed,
-                };
-                run(what, &exec, entry, access, change);
-            }
+            run_case(what, bytes, change, borrowed, framed);
+        }
+    }
+
+    fn run_case(what: &str, bytes: &[u8], change: Change, borrowed: bool, framed: bool) {
+        let (code, entry) = lower_with(bytes, framed);
+        let exec = ExecMem::new(&code).expect("executable memory");
+        for mapped in [true, false] {
+            let access = Access {
+                mapped,
+                borrowed,
+                framed,
+            };
+            run(what, &exec, entry, access, change);
         }
     }
 
@@ -265,6 +269,23 @@ mod execution {
         run_cases(false, true);
         let _borrowed = crate::lower::BorrowedOperands::new();
         run_cases(true, true);
+    }
+
+    /// The conversion writes its result to a register that the instruction does not
+    /// name. A frame does not load that register, so the host has no guest value in
+    /// it.
+    #[test]
+    fn a_converting_store_keeps_the_register_that_it_borrows() {
+        if !std::is_x86_feature_detected!("f16c") {
+            return;
+        }
+        // The upper halves of 1.5, 8.0, 16.0 and 32.0 are 1.9375, 2.5, 2.75 and 3.0
+        // in single precision.
+        let halves = Change::Operand([0x4100_0000_3FC0_0000, 0x4200_0000_4180_0000]);
+        let bytes = [0xC4, 0xE3, 0x7D, 0x1D, 0x0B, 0x00];
+        for framed in [false, cfg!(not(windows))] {
+            run_case("vcvtps2ph [rbx], ymm1, 0", &bytes, halves, true, framed);
+        }
     }
 
     fn run(what: &str, exec: &ExecMem, entry: usize, access: Access, change: Change) {

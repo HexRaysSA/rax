@@ -399,10 +399,12 @@ fn range(format: Format, [first, second, _]: [u64; 3], imm: u8, controls: Contro
     (sign | format.magnitude(selected), flags)
 }
 
-/// FIXUPIMM_DP. The second source is the table.
+/// FIXUPIMM_DP. The second source is the table. A processor keeps the sign of a
+/// denormal number that it takes as zero, and the payload of a quiet NaN is the
+/// fraction of the source.
 fn fixup(format: Format, [source, table, old]: [u64; 3], imm: u8, controls: Controls) -> Outcome {
     let source = if controls.denormals_are_zeros && format.magnitude(source) <= format.fraction() {
-        0
+        source & format.sign()
     } else {
         source
     };
@@ -887,10 +889,8 @@ fn fixups_follow_the_response_table() {
         rounds: false,
     };
     let immediates = [0, 1, 2, 4, 8, 0x10, 0x20, 0x40, 0x80, 0xFF];
-    // Every response for every token, except the quiet NaN of a number, which
-    // the SDM does not define.
+    // Every response for every token, and different responses for the tokens.
     let mut tables: Vec<u64> = (0..16u64).map(|response| response * 0x1111_1111).collect();
-    tables[2] = 0x7654_3022;
     tables.push(0xFEDC_BA98);
     for &format in operation.formats {
         let samples = format.samples();

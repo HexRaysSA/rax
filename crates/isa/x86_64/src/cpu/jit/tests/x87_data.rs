@@ -11,6 +11,8 @@ use vm_memory::{Bytes, GuestAddress};
 const FLAGS: u64 = 0x202;
 const STATUS_FLAGS: u64 = 0x8D5;
 const EXCEPTION_MASKS: u16 = 0x3F;
+const DENORMAL_OPERAND: u16 = 0x02;
+const DIVISION_BY_ZERO: u16 = 0x04;
 const STACK_FAULT: u16 = 0x40;
 const ERROR_SUMMARY: u16 = 0x80;
 /// Offset of the memory operand in the data.
@@ -166,6 +168,21 @@ impl Form<'_> {
             .write_slice(&inputs.memory, GuestAddress(mode.data() + OPERAND))
             .unwrap();
     }
+
+    /// State behind the native code, with the DE flag of `expected` where
+    /// processors differ.
+    ///
+    /// A division by zero has priority over a denormal operand (SDM Vol. 1,
+    /// 4.9.2). For a denormal operand in memory, some processors then record ZE
+    /// alone, and others both flags.
+    fn result(&self, machine: &mut Machine, inputs: Inputs, expected: &State) -> State {
+        let mut result = State::of(machine);
+        let raised = expected.status & !inputs.status;
+        if self.has_memory() && raised & DIVISION_BY_ZERO != 0 {
+            result.status |= expected.status & DENORMAL_OPERAND;
+        }
+        result
+    }
 }
 
 /// Everything that an x87 instruction can change.
@@ -265,7 +282,7 @@ fn differences(mode: Mode, code: &[u8], inputs: &[Inputs]) -> usize {
 
         form.place(&mut native, inputs);
         native.cpu.jit_run_region(&region);
-        let result = State::of(&mut native);
+        let result = form.result(&mut native, inputs, &expected);
         // The interpreter runs an instruction with an unmasked exception.
         let is_pending = has_error && result.general[0] == pc;
         if !is_pending && result != expected {
@@ -275,7 +292,7 @@ fn differences(mode: Mode, code: &[u8], inputs: &[Inputs]) -> usize {
 
         form.place(&mut native, inputs);
         run_without_helper(&mut native, &region);
-        let result = State::of(&mut native);
+        let result = form.result(&mut native, inputs, &expected);
         if result.general[0] == end {
             completed += 1;
         } else if needs_helper {
