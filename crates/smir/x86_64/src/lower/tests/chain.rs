@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::SmirLowerer;
 use crate::lower::X86VectorFrame;
+use crate::lower::jit::host_supports_lahf_lm;
 use rax_smir::ir::X86InstructionBytes;
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Condition, VecWidth};
@@ -129,9 +130,14 @@ impl Region {
         (lowerer.finalize().expect("finalize"), result.entry_offset)
     }
 
-    /// Whether a routine of the runtime completes the exit to [`NEXT`].
+    /// Whether a routine of the runtime completes the exit to [`NEXT`]. The
+    /// lowerer ignores a request to chain on a host without LAHF.
     fn has_transfer(self) -> bool {
-        cfg!(not(windows)) && self.chaining && self.counting && self.vectors != Vectors::Outside
+        cfg!(not(windows))
+            && host_supports_lahf_lm()
+            && self.chaining
+            && self.counting
+            && self.vectors != Vectors::Outside
     }
 }
 
