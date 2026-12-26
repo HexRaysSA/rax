@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::SmirLowerer;
+use crate::lower::test_support::host_c_helper_reference;
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{BlockId, MemWidth, SignExtend};
 use rax_smir::ir::{CallTarget, SmirBlock, X86InstructionBytes};
@@ -148,8 +149,10 @@ pub(super) fn count(code: &[u8], sequence: &[u8]) -> usize {
 
 /// `add rdi, [rax + jit_read_tlb]`, which every probe of a load contains.
 const READ_PROBE: [u8; 7] = [0x48, 0x03, 0xB8, 0x88, 0x0D, 0x00, 0x00];
-/// `call [rax + load_fn]`.
-const LOAD_CALL: [u8; 6] = [0xFF, 0x90, 0x18, 0x01, 0x00, 0x00];
+/// The reference to `[rax + load_fn]` in the call of the load helper.
+fn load_call() -> Vec<u8> {
+    host_c_helper_reference(0x118)
+}
 
 /// Loads to R8 and the registers behind it. Two neighbors have different base
 /// registers, so that no two of them can share a probe.
@@ -175,7 +178,7 @@ fn straight_code_shares_the_probe_and_a_loop_contains_its_own() {
     ] {
         let (code, _) = lower(form, &counted(&loads(6), None));
         assert_eq!(count(&code, &READ_PROBE), probes, "{form:?}");
-        assert_eq!(count(&code, &LOAD_CALL), calls, "{form:?}");
+        assert_eq!(count(&code, &load_call()), calls, "{form:?}");
     }
 
     // The second and third load repeat. Both probes of the others are one.
@@ -187,7 +190,7 @@ fn straight_code_shares_the_probe_and_a_loop_contains_its_own() {
     });
     let (code, _) = lower(Form::Compact, &counted(&loads, Some((2, 1))));
     assert_eq!(count(&code, &READ_PROBE), 3);
-    assert_eq!(count(&code, &LOAD_CALL), 1);
+    assert_eq!(count(&code, &load_call()), 1);
 }
 
 #[test]
