@@ -27,8 +27,9 @@ const COUNTER: u64 = 0x4000;
 const PRIVATE: u64 = 0x5000;
 const MEMORY: u64 = 0x2_0000;
 const VCPUS: u32 = 3;
-/// Microseconds after which a program that hangs fails its test.
-const TIMEOUT: u64 = 60_000_000;
+/// Microseconds after which a program that hangs fails its test. Without native
+/// code and optimization, some programs take more than a minute on a busy host.
+const TIMEOUT: u64 = 600_000_000;
 
 /// The mode of the vCPUs, and how its programs end.
 #[derive(Debug)]

@@ -538,9 +538,12 @@ impl AArch64Cpu {
             return;
         }
         let observed = write && self.observes_stores(pa_page);
+        // Native code aligns the host address for some accesses that the guest aligns,
+        // for example for `DC ZVA`. Both have to reach the same bytes.
         let Some(host_ptr) = self
             .memory
             .jit_ram_page_host_ptr(pa_page, write && !observed)
+            .filter(|host_ptr| host_ptr.addr() & 0xFFF == 0)
         else {
             return;
         };

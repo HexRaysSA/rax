@@ -1647,7 +1647,7 @@ locks, purged translations, interrupts and starts.
 
 An ignored test, `random_programs_of_another_seed_equal_the_interpreter`, runs
 random programs of all kinds and revisions. `RAX_HEXAGON_SEED=12,40` gives it the
-seed 12 and 40 programs.
+seed 12 and 40 programs. The default is the seed 1 and 20 programs.
 
 The census prints how many encodings of each revision have native code. The
 others are helpers, for which the vCPU has functions of its own, except for the

@@ -1382,7 +1382,8 @@ fn random_big_endian_programs_equal_the_interpreter() {
 }
 
 /// Programs of every kind and revision. `RAX_HEXAGON_SEED` holds the seed and
-/// the number of programs, like in `12,40`.
+/// the number of programs, like in `12,40`. Without it, a run of all ignored
+/// tests covers the programs of `1,20`.
 #[test]
 #[ignore = "takes a seed"]
 fn random_programs_of_another_seed_equal_the_interpreter() {
@@ -1398,7 +1399,7 @@ fn random_programs_of_another_seed_equal_the_interpreter() {
         (HexagonIsa::V68, 68),
         (HexagonIsa::V69, 69),
     ];
-    let text = std::env::var("RAX_HEXAGON_SEED").expect("RAX_HEXAGON_SEED");
+    let text = std::env::var("RAX_HEXAGON_SEED").unwrap_or_else(|_| "1,20".to_owned());
     let (seed, count) = text.split_once(',').unwrap_or((&text, "1"));
     let seed: u64 = seed.parse().expect("seed");
     let count: u64 = count.parse().expect("number of programs");

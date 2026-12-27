@@ -134,6 +134,16 @@ reported failure stage 4 with the two existing CPU markers intact. Both
 negative controls shut down. All seven local firmware tests passed with the
 revised image.
 
+On 2026-12-28 the limit became 4,194,304 (`0x400000`) port writes, because a
+software vCPU has its own host thread, and a busy Windows host ran the thread
+of the second CPU only after 4,096 writes. The guest then reported failure
+stage 4 with two discovered CPUs. The linked image differs from the previous
+one in this constant only. Its SHA-256 is
+`3a842143d044a5d20960d9798ee5835eea5708c92adb7d53b85ec7cfb07f0550`. The program
+of the direct boot test waits as long, for the CPUs and for each of their
+interrupts. The QEMU and native KVM results on this page belong to the previous
+constants.
+
 Hosted Linux x86-64 KVM passed the revised native ISO witness on
 `392341ed5` in run `45870691656`, attempt 2. The test uses the in-kernel
 interrupt controller and requires the guest to discover two and four CPUs,

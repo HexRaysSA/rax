@@ -9,6 +9,7 @@
 //! - Endianness handling
 
 pub mod mpu;
+mod page_aligned;
 pub mod regions;
 
 use std::collections::BTreeMap;
@@ -20,6 +21,7 @@ use rax_core::sync::VcpuKick;
 use crate::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 pub use mpu::{Mpu, MpuRegion, MpuRegionAttr, MpuType};
+use page_aligned::PageAlignedBytes;
 pub use regions::{AccessPermission, MemoryAttributes, MemoryRegion, MemoryRegionType};
 
 /// Memory access result.
@@ -455,6 +457,10 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// effects. Accesses through the pointer skip [`Self::check_tags`], so a
     /// memory with tag checks returns `None`. Returns `None` by default
     /// (fail-closed).
+    ///
+    /// The host page should start at a multiple of 4096 as well. Native data
+    /// accesses do not use other ones, because instructions like `DC ZVA` align
+    /// the host address that they get.
     #[doc(hidden)]
     fn jit_ram_page_host_ptr(&self, _phys_page: u64, _write: bool) -> Option<*mut u8> {
         None
@@ -736,7 +742,7 @@ pub trait ArmMemory: Send + Sync + Debug {
 #[derive(Debug)]
 pub struct StandardMemory {
     /// RAM regions.
-    ram: BTreeMap<u64, Vec<u8>>,
+    ram: BTreeMap<u64, PageAlignedBytes>,
     /// MMIO regions.
     mmio: Vec<MmioRegion>,
     /// Exclusive monitor.
@@ -777,12 +783,12 @@ impl StandardMemory {
 
     /// Add a RAM region.
     pub fn add_ram(&mut self, base: u64, size: usize) {
-        self.ram.insert(base, vec![0u8; size]);
+        self.ram.insert(base, PageAlignedBytes::zeroed(size));
     }
 
     /// Add RAM with initial contents.
     pub fn add_ram_with_data(&mut self, base: u64, data: Vec<u8>) {
-        self.ram.insert(base, data);
+        self.ram.insert(base, data.into());
     }
 
     /// Initialize MPU.
@@ -811,13 +817,13 @@ impl StandardMemory {
     }
 
     /// Find RAM region containing address.
-    fn find_ram(&self, addr: u64) -> Option<(&u64, &Vec<u8>)> {
+    fn find_ram(&self, addr: u64) -> Option<(&u64, &[u8])> {
         self.ram
             .range(..=addr)
             .next_back()
             .and_then(|(base, data)| {
                 if addr >= *base && addr < base + data.len() as u64 {
-                    Some((base, data))
+                    Some((base, &**data))
                 } else {
                     None
                 }
@@ -825,7 +831,7 @@ impl StandardMemory {
     }
 
     /// Find mutable RAM region containing address.
-    fn find_ram_mut(&mut self, addr: u64) -> Option<(u64, &mut Vec<u8>)> {
+    fn find_ram_mut(&mut self, addr: u64) -> Option<(u64, &mut [u8])> {
         let base = self
             .ram
             .range(..=addr)
@@ -837,7 +843,7 @@ impl StandardMemory {
                     None
                 }
             })?;
-        self.ram.get_mut(&base).map(|data| (base, data))
+        self.ram.get_mut(&base).map(|data| (base, &mut **data))
     }
 
     /// Find MMIO handler for address.
@@ -1015,7 +1021,7 @@ impl ArmMemory for StandardMemory {
 /// Simple flat memory for testing (no MPU, no MMIO).
 #[derive(Debug)]
 pub struct FlatMemory {
-    data: Vec<u8>,
+    data: PageAlignedBytes,
     base: u64,
     exclusive: ExclusiveMonitor,
 }
@@ -1024,7 +1030,7 @@ impl FlatMemory {
     /// Create flat memory with given size at base address.
     pub fn new(base: u64, size: usize) -> Self {
         Self {
-            data: vec![0u8; size],
+            data: PageAlignedBytes::zeroed(size),
             base,
             exclusive: ExclusiveMonitor::new(),
         }
@@ -1033,7 +1039,7 @@ impl FlatMemory {
     /// Create flat memory with initial data.
     pub fn with_data(base: u64, data: Vec<u8>) -> Self {
         Self {
-            data,
+            data: data.into(),
             base,
             exclusive: ExclusiveMonitor::new(),
         }
@@ -1242,6 +1248,7 @@ mod tests {
         mem.write_u32(0x2FFC, 0x1234_5678).unwrap();
 
         let page = mem.jit_ram_page_host_ptr(0x2000, true).unwrap();
+        assert_eq!(page.addr() % PAGE, 0);
         // SAFETY: The page has 4096 bytes, which nothing changes meanwhile.
         let word = unsafe { page.add(0xFFC).cast::<u32>().read_unaligned() };
         assert_eq!(u32::from_le(word), 0x1234_5678);

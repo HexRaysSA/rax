@@ -182,19 +182,22 @@ impl EpochDomain {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .filter(|slot| {
-                slot.active.load(Ordering::Acquire) != 0
+            .filter_map(|slot| {
+                // The count comes before the epoch. A section that begins after this
+                // load sees the change, and its new count tells not to wait for it.
+                let pins = slot.pins.load(Ordering::Acquire);
+                let is_pinned = slot.active.load(Ordering::Acquire) != 0
                     && slot.epoch.load(Ordering::Acquire) != UNPINNED
-                    && slot.thread.load(Ordering::Relaxed) != own
-            })
-            .map(|slot| PinnedReader {
-                slot: slot.clone(),
-                pins: slot.pins.load(Ordering::Acquire),
-                kick: slot
-                    .kick
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
+                    && slot.thread.load(Ordering::Relaxed) != own;
+                is_pinned.then(|| PinnedReader {
+                    slot: slot.clone(),
+                    pins,
+                    kick: slot
+                        .kick
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
+                })
             })
             .collect();
         for reader in readers {
@@ -416,10 +419,18 @@ mod tests {
         assert_eq!(freed.load(Ordering::SeqCst), 1);
     }
 
-    /// Runs `synchronize` on another thread and tells whether it has returned.
-    fn synchronizing(domain: &Arc<EpochDomain>, request: u32) -> std::thread::JoinHandle<()> {
-        let domain = domain.clone();
+    /// Runs `synchronize` on another thread and returns when it waits for the
+    /// current section of `reader`.
+    fn synchronizing(reader: &EpochParticipant, request: u32) -> std::thread::JoinHandle<()> {
+        let domain = reader.domain.clone();
         let waiter = std::thread::spawn(move || domain.synchronize(request));
+        // The domain and the reader own the slot, and so does the thread that waits
+        // for it. A busy host can start that thread late.
+        let start = std::time::Instant::now();
+        while Arc::strong_count(&reader.slot) < 3 {
+            assert!(start.elapsed() < Duration::from_secs(60), "no wait");
+            std::thread::yield_now();
+        }
         std::thread::sleep(Duration::from_millis(20));
         waiter
     }
@@ -430,19 +441,22 @@ mod tests {
         domain.synchronize(0);
         let reader = domain.register();
         let idle = domain.register();
-        synchronizing(&domain, 0).join().unwrap();
+        let other = domain.clone();
+        std::thread::spawn(move || other.synchronize(0))
+            .join()
+            .unwrap();
 
         let guard = reader.pin();
         // The caller does not wait for itself.
         domain.synchronize(0);
-        let waiter = synchronizing(&domain, 0);
+        let waiter = synchronizing(&reader, 0);
         assert!(!waiter.is_finished());
         drop(guard);
         waiter.join().unwrap();
 
         // A new section of the same reader sees the change.
         let guard = reader.pin();
-        let waiter = synchronizing(&domain, 0);
+        let waiter = synchronizing(&reader, 0);
         assert!(!waiter.is_finished());
         drop(guard);
         let _guard = reader.pin();
@@ -509,7 +523,7 @@ mod tests {
         let guard = reader.pin();
 
         kick.raise(TLB | SMC);
-        let waiter = synchronizing(&domain, TLB | SMC);
+        let waiter = synchronizing(&reader, TLB | SMC);
         assert!(!waiter.is_finished());
         kick.take(SMC);
         std::thread::sleep(Duration::from_millis(20));
@@ -518,7 +532,7 @@ mod tests {
         waiter.join().unwrap();
 
         // Without a request, nothing but the end of the section counts.
-        let waiter = synchronizing(&domain, 0);
+        let waiter = synchronizing(&reader, 0);
         assert!(!waiter.is_finished());
         drop(guard);
         waiter.join().unwrap();

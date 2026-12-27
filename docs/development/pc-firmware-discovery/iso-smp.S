@@ -73,7 +73,7 @@ have_count:
     incl %ebp                  /* Secondary startup timeout */
     movl $1, %ebx
 next_peer:
-    movl $4096, %edx
+    movl $0x400000, %edx        /* A busy host can run the peer late. */
 wait_peer:
     cmpl $0x534d5052, 0x580(,%ebx,4)
     je peer_arrived

@@ -468,3 +468,42 @@ fn a_store_to_the_page_used_last_finds_code_compiled_since() {
     assert_eq!(cpu.get_x(0), 2 + 2 * 16);
     assert!(native_instructions(&cpu) > 0);
 }
+
+/// `DC ZVA` of an AArch64 host clears the aligned block around a host address.
+/// That is the block of the guest only if the host page is aligned like the page
+/// of the guest.
+#[test]
+fn block_clears_reach_the_same_bytes_in_misaligned_host_pages() {
+    let program = [
+        0xd50b_7421, // loop: dc zva, x1
+        0xd920_0066, // stzgm x6, [x3]
+        0xf900_0022, // str x2, [x1]
+        0xf940_0064, // ldr x4, [x3]
+        SUBS_X26,
+        branch_if_not_equal(-5),
+    ];
+    const ROUNDS: u64 = 8;
+    let mut setup = Setup::at(1);
+    setup.features = ArmFeatures::armv8_5_base() | ArmFeatures::MTE2;
+    // How far the host pages begin behind an aligned address.
+    for distance in [0, 1, 16, 48, 64, 0x800] {
+        let context = format!("{distance} bytes behind an aligned address");
+        let cpu = compare(&context, setup, &program, |cpu| {
+            // The RAM begins with the end of a page.
+            let base = (0x1000 - distance) & 0xfff;
+            let mut bytes = vec![0; RAM_BYTES - base as usize];
+            cpu.memory.read(base, &mut bytes).unwrap();
+            cpu.memory = Box::new(FlatMemory::with_data(base, bytes));
+            let host = cpu.memory.jit_ram_page_host_ptr(PHYSICAL, true).unwrap();
+            assert_eq!(host.addr() as u64 & 0xfff, distance, "{context}");
+            cpu.set_x(1, USER_DATA + 0x238);
+            cpu.set_x(3, OTHER_DATA + 0x100);
+            cpu.set_x(COUNTER, ROUNDS);
+        });
+        assert!(!took_exception(&cpu), "{context}");
+        if distance == 0 {
+            let native = native_instructions(&cpu);
+            assert!(native > 4 * ROUNDS, "{native} native instructions");
+        }
+    }
+}
