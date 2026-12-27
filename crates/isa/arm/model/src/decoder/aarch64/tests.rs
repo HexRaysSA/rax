@@ -570,6 +570,10 @@ fn test_add_sub_imm_tags() {
         addsub_tags_raw(0, 1, 0, 0),
         addsub_tags_raw(1, 1, 1, 0),
         addsub_tags_raw(1, 1, 0, 1),
+        // Bits [15:14] should be zero.
+        addsub_tags_raw(1, 0, 0, 0) | 1 << 14,
+        addsub_tags_raw(1, 0, 0, 0) | 2 << 14,
+        addsub_tags_raw(1, 1, 0, 0) | 3 << 14,
     ] {
         let insn = Aarch64Decoder::decode(raw).unwrap();
         assert_eq!(insn.mnemonic, Mnemonic::UNDEFINED, "raw={raw:#010x}");

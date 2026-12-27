@@ -146,8 +146,8 @@ fn effects(raw: u32) -> Option<Effects> {
             }
         }
         0b1000 | 0b1001 => {
-            // ADDG and SUBG. Bits [15:14] should be zero, but are not decoded.
-            if !matches(0xbfc0_0000, 0x9180_0000) {
+            // ADDG and SUBG. Other values of bits [15:14] are UNDEFINED.
+            if !matches(0xbfc0_c000, 0x9180_0000) {
                 return None;
             }
             effects.read([x_or_sp(rn)]).update([x_or_sp(rd)])
@@ -197,6 +197,10 @@ fn effects(raw: u32) -> Option<Effects> {
                 let effects = if matches(0xffff_ff80, 0xd53b_2400) {
                     // RNDR and RNDRRS.
                     effects.flags()
+                } else if matches(0xffff_f8ff, 0xd503_407f) || matches(0xffff_ffe0, 0xd51b_4240) {
+                    // SMSTART, SMSTOP and MSR SVCR. A change of PSTATE.SM clears
+                    // the vector registers.
+                    effects.update(every_vector())
                 } else {
                     effects
                 };
@@ -318,6 +322,15 @@ mod tests {
             (0xd500_41bf, "msr spsel, #1", vec![SP]),
         ] {
             assert_eq!(execute(raw).destinations(), destinations, "{name}");
+        }
+        for (raw, name) in [
+            (0xd503_477f_u32, "smstart"),
+            (0xd503_437f, "smstart sm"),
+            (0xd503_427f, "smstop sm"),
+            (0xd51b_4242, "msr svcr, x2"),
+        ] {
+            let destinations = execute(raw).destinations();
+            assert!((0..32).all(|n| destinations.contains(&v(n))), "{name}");
         }
         let sve = execute(0x0420_0000).destinations(); // add z0.b, z0.b, z0.b
         assert_eq!(sve.len(), 31 + 1 + 32);

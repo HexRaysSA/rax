@@ -441,6 +441,27 @@ fn native_code_keeps_the_aarch32_condition_flags_in_fpsr() {
 }
 
 #[test]
+fn a_change_of_the_streaming_mode_clears_the_vector_registers() {
+    let mut setup = Setup::at(1);
+    setup.features = ArmFeatures::armv9_2_base();
+    for (word, name) in [
+        (0xd503_477f, "smstart"),
+        (0xd503_437f, "smstart sm"),
+        (0xd51b_4242, "msr svcr, x2"),
+    ] {
+        // fmov d2, x5; word; fmov x1, d2; mrs x3, svcr
+        let program = [0x9e67_00a2, word, 0x9e66_0041, 0xd53b_4243, ADD_X0_1];
+        let cpu = compare(name, setup, &program, |cpu| {
+            encodings::permit_vectors(cpu);
+            cpu.set_x(2, 1);
+        });
+        assert_eq!(cpu.get_x(1), 0, "{name}: V2");
+        assert_eq!(cpu.get_x(3) & 1, 1, "{name}: SVCR.SM");
+        assert!(native_instructions(&cpu) >= 3, "{name}: native");
+    }
+}
+
+#[test]
 fn later_instructions_use_the_value_of_a_status_register() {
     for (read, value, name) in [
         (0xd53b_4201, 0x6000_0000, "mrs x1, nzcv"),

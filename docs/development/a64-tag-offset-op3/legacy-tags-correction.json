@@ -1,0 +1,24 @@
+{
+  "scope": "Correction of eight historical allocation expectations for ADDG and SUBG with a nonzero op3. Inputs and revision of the full corpus remain unknown.",
+  "expected": "Undefined",
+  "primary_source": "docs/specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf",
+  "primary_sha256": "24ebe2e085a4f9e6588ac8118e2b8747baec35184c44211e01751eb176c1d76e",
+  "primary_section": "DDI 0487B.a C2.2.1, (0): a set bit is CONSTRAINED UNPREDICTABLE, and Undefined is a permitted result",
+  "encoding_source": "docs/architecture/arm/opcodesDB/db/aarch64/basic/encodings.pl",
+  "encoding_field": "op3:u=0bZZ",
+  "oracle": "docs/development/a64-tag-offset-op3/README.md",
+  "oracle_scope": "QEMU 11.1.2, CPU models max, neoverse-n2 and cortex-a53. No claim about physical hardware.",
+  "output": "tests/generated/arm/a64/integer/tags.rs",
+  "original_sha256": "1f1008b192f2f823796d805905024ca5541b52bb4b8c98eb11e5e17a07a1df14",
+  "corrected_sha256": "97202910c233b593572d9a324ddec6522dfbd11342bc656db423b3904eb9efa3",
+  "tests": [
+    { "name": "test_aarch64_integer_tags_mcaddtag_combo_5_0_91804000", "word": "0x91804000" },
+    { "name": "test_aarch64_integer_tags_mcaddtag_combo_6_0_9180c000", "word": "0x9180C000" },
+    { "name": "test_aarch64_integer_tags_mcaddtag_field_op3_1_poweroftwo_0_91804000", "word": "0x91804000" },
+    { "name": "test_aarch64_integer_tags_mcaddtag_field_op3_3_max_0_9180c000", "word": "0x9180C000" },
+    { "name": "test_aarch64_integer_tags_mcsubtag_combo_5_0_d1804000", "word": "0xD1804000" },
+    { "name": "test_aarch64_integer_tags_mcsubtag_combo_6_0_d180c000", "word": "0xD180C000" },
+    { "name": "test_aarch64_integer_tags_mcsubtag_field_op3_1_poweroftwo_0_d1804000", "word": "0xD1804000" },
+    { "name": "test_aarch64_integer_tags_mcsubtag_field_op3_3_max_0_d180c000", "word": "0xD180C000" }
+  ]
+}

@@ -18055,9 +18055,9 @@ fn test_aarch64_integer_tags_mcsubtag_field_op3_1_poweroftwo_0_d1804000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -18077,9 +18077,9 @@ fn test_aarch64_integer_tags_mcsubtag_field_op3_3_max_0_d180c000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -18473,9 +18473,9 @@ fn test_aarch64_integer_tags_mcsubtag_combo_5_0_d1804000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -18495,9 +18495,9 @@ fn test_aarch64_integer_tags_mcsubtag_combo_6_0_d180c000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -21871,9 +21871,9 @@ fn test_aarch64_integer_tags_mcaddtag_field_op3_1_poweroftwo_0_91804000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -21893,9 +21893,9 @@ fn test_aarch64_integer_tags_mcaddtag_field_op3_3_max_0_9180c000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -22289,9 +22289,9 @@ fn test_aarch64_integer_tags_mcaddtag_combo_5_0_91804000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -22311,9 +22311,9 @@ fn test_aarch64_integer_tags_mcaddtag_combo_6_0_9180c000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for nonzero op3 for 0x{:08X}: {:?}",
         encoding,
         exit
     );

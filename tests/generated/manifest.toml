@@ -19,6 +19,9 @@ sve_dot_correction_sha256 = "dc5d215842c73690b55e5688e95094d6f3178300d7b69cf009d
 sysreg_correction = "tools/generators/testgen/a64_sysreg_expectations.py"
 sysreg_correction_input = "docs/development/a64-el0-id-policy/legacy-sysreg-correction.json"
 sysreg_correction_sha256 = "095f814fab08339f99d8efda9169dc78633f64940b5b0a48a6a7ba77e246b899"
+tag_offset_correction = "tools/generators/testgen/a64_tag_offset_expectations.py"
+tag_offset_correction_input = "docs/development/a64-tag-offset-op3/legacy-tags-correction.json"
+tag_offset_correction_sha256 = "97202910c233b593572d9a324ddec6522dfbd11342bc656db423b3904eb9efa3"
 
 [corpora.arm_aarch32_oracle_cases]
 output = "tests/generated/arm/oracle_cases/aarch32_sweep.rs"

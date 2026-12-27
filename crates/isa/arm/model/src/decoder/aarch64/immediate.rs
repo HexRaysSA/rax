@@ -120,8 +120,11 @@ impl Aarch64Decoder {
         let op = (raw >> 30) & 1;
         let s = (raw >> 29) & 1;
         let o2 = (raw >> 22) & 1;
+        // Should be zero. Other values are CONSTRAINED UNPREDICTABLE, and this
+        // CPU makes them UNDEFINED.
+        let op3 = (raw >> 14) & 0b11;
 
-        if sf == 0 || s == 1 || o2 == 1 {
+        if sf == 0 || s == 1 || o2 == 1 || op3 != 0 {
             return Ok(DecodedInsn::new(
                 Mnemonic::UNDEFINED,
                 ExecutionState::Aarch64,
