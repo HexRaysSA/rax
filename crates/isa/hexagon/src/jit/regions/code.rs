@@ -2,7 +2,7 @@
 //! that the vCPU would fetch.
 use super::*;
 use crate::hardware::icache::{InstructionLine, InstructionPage};
-use rax_core::guest::Endianness;
+use rax_core::guest::{Endianness, HexagonIsa};
 
 /// Failed checks in a row before a region with missing lines or translations
 /// is dropped. A smaller region may do without them.
@@ -109,6 +109,8 @@ pub(super) struct Compiled {
     /// The region is one of `Regions::tails`.
     pub(super) tail: bool,
     pub(super) pages: Vec<Page>,
+    /// What the vCPU does with each packet that stops the region.
+    pub(super) services: Box<[Option<Service>]>,
     runs: Vec<Run>,
     /// The generation of each space for which the code is known to be current.
     generations: [u64; SPACES],
@@ -129,9 +131,18 @@ pub(super) enum Check {
 
 impl Compiled {
     /// `endian` is the order of the bytes of an instruction word in memory.
-    pub(super) fn new(region: Region, pages: Vec<Page>, endian: Endianness) -> Self {
+    pub(super) fn new(
+        region: Region,
+        pages: Vec<Page>,
+        isa: HexagonIsa,
+        endian: Endianness,
+    ) -> Self {
+        let services = region
+            .packets()
+            .map(|(_, words)| Service::of_packet(words, isa));
         let mut compiled = Self {
             vector: (0..region.packets().count()).any(|index| region.vector(index)),
+            services: services.collect(),
             region,
             tail: false,
             pages,
@@ -257,7 +268,7 @@ impl HexagonVcpu {
                 }
             }
         }
-        let compiled = Compiled::new(region, pages, self.endian);
+        let compiled = Compiled::new(region, pages, isa, self.endian);
         Some(Compiled {
             tail: tail.is_some(),
             ..compiled

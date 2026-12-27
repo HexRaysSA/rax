@@ -2,53 +2,140 @@
 //! from the same state, first in native code and then in the interpreter. The
 //! registers and all pages that native code could write have to be equal.
 use super::super::pages::Installed;
+use super::accesses::Access;
+use super::alone::{Served, Supplies};
+use super::elements::store_directly;
 use super::*;
 use rax_contracts::VCpu;
-use rax_smir::lower::cross::hexagon::region::{Miss, Reservation};
+use rax_smir::lower::cross::hexagon::region::Reservation;
+use std::ops::Range;
 
 /// Entries that one packet can be missing here, where it starts without any.
 /// A gather or a scatter has 64 elements and one range.
 const TRIAL_MISSES: u32 = MISSES + 65;
 
-/// Contents of a page before native code could write to it.
+/// RAM before native code could write to it. Images can overlap.
 struct Image {
     host: *mut u8,
-    bytes: Vec<u8>,
+    before: Vec<u8>,
+    native: Vec<u8>,
 }
 
 impl Image {
-    fn take(host: *mut u8) -> Self {
-        Self {
+    /// The caller has found the bytes in readable and writable RAM. The vCPU
+    /// keeps it alive, and no other CPU runs on it.
+    fn take(host: *mut u8, bytes: usize) -> Self {
+        let mut image = Self {
             host,
-            bytes: read_page(host),
-        }
+            before: vec![0; bytes],
+            native: Vec::new(),
+        };
+        image.before = image.read();
+        image
     }
 
-    /// Restore the page and return what native code left in it.
-    fn swap(&mut self) {
-        let native = read_page(self.host);
-        // SAFETY: `install_page` returned the page as writable RAM, which
-        // the vCPU keeps alive. No other CPU runs on this memory.
-        unsafe { atomic_ram::write_bytes_relaxed_ptr(self.host, &self.bytes) };
-        self.bytes = native;
+    fn read(&self) -> Vec<u8> {
+        let mut bytes = vec![0; self.before.len()];
+        // SAFETY: See `take`.
+        unsafe { atomic_ram::read_bytes_relaxed_ptr(self.host, &mut bytes) };
+        bytes
+    }
+
+    /// Restore all bytes and keep what native code left in them.
+    fn swap_all(images: &mut [Self]) {
+        for image in images.iter_mut() {
+            image.native = image.read();
+        }
+        // A later image has what the earlier stores of the packet left.
+        for image in images.iter().rev() {
+            // SAFETY: See `take`.
+            unsafe { atomic_ram::write_bytes_relaxed_ptr(image.host, &image.before) };
+        }
     }
 }
 
-fn read_page(host: *mut u8) -> Vec<u8> {
-    let mut bytes = vec![0; PAGE as usize];
-    // SAFETY: `install_page` found the whole page in readable RAM.
-    unsafe { atomic_ram::read_bytes_relaxed_ptr(host, &mut bytes) };
-    bytes
+/// Memory that a packet changes in native code or through the vCPU.
+#[derive(Default)]
+struct Trial {
+    images: Vec<Image>,
+    /// Host addresses that the vCPU stores to behind the packet. Native code
+    /// has not compared them with its reservation.
+    stored: Vec<Range<usize>>,
 }
 
 impl HexagonVcpu {
+    /// Do the access that the packet has just stopped at, like for one that
+    /// runs alone.
+    fn try_access(
+        &mut self,
+        regions: &mut Regions,
+        at: Position,
+        miss: Miss,
+        supplies: &mut Supplies,
+        trial: &mut Trial,
+    ) -> Option<()> {
+        let Served::Yes = self.supply(regions, at, miss, supplies)? else {
+            return None;
+        };
+        if let Some((logical, bytes)) = supplies.accesses.last().and_then(Access::direct) {
+            let host = atomic_ram::contiguous_host_ptr(&self.mem, logical, bytes)?;
+            trial.images.push(Image::take(host, bytes));
+        }
+        Some(())
+    }
+
+    /// Store what a packet has left for the vCPU, without a report.
+    fn finish_stores(&self, regions: &Regions, supplies: &Supplies, trial: &mut Trial) {
+        let frame = &regions.space.frame;
+        let mut store = |logical, data: &[u8], add| {
+            let host = atomic_ram::contiguous_host_ptr(&self.mem, logical, data.len());
+            let host = host.expect("bytes of RAM");
+            trial.images.push(Image::take(host, data.len()));
+            trial.stored.push(host as usize..host as usize + data.len());
+            // SAFETY: `supply` has found the bytes in writable RAM, and no other
+            // CPU runs on it.
+            unsafe { store_directly(host, data, add) };
+        };
+        for access in &supplies.accesses {
+            if let Some(copy) = access.copy(frame) {
+                for (logical, data) in access.stores(&copy) {
+                    store(logical, data, false);
+                }
+            }
+        }
+        if let Some(scatter) = &supplies.scatter {
+            let elements = frame.deferred_elements();
+            for ((logical, _), data) in scatter.ranges().zip(scatter.data(&elements)) {
+                store(logical, data, scatter.adds());
+            }
+        }
+    }
+
     /// Run one packet in native code from the current registers. None if it
     /// needs the vCPU. No memory changed in that case.
     fn trial(
         &mut self,
         regions: &mut Regions,
         at: Position,
-        images: &mut Vec<Image>,
+        trial: &mut Trial,
+    ) -> Option<HexagonRegisters> {
+        let mut supplies = None;
+        let registers = self.trial_packet(regions, at, trial, &mut supplies);
+        if registers.is_some()
+            && let Some(supplies) = &supplies
+        {
+            self.finish_stores(regions, supplies, trial);
+        }
+        regions.space.frame.end_service();
+        registers
+    }
+
+    fn trial_packet(
+        &mut self,
+        regions: &mut Regions,
+        at: Position,
+        trial: &mut Trial,
+        supplies: &mut Option<Supplies>,
     ) -> Option<HexagonRegisters> {
         regions.space.frame.clear_pages();
         self.stage(regions, at.region);
@@ -64,10 +151,26 @@ impl HexagonVcpu {
                     if misses > TRIAL_MISSES {
                         return None;
                     }
-                    if let Installed::Page { host, write: true } = self.install(regions, miss)?
-                        && images.iter().all(|image| image.host != host)
-                    {
-                        images.push(Image::take(host));
+                    let is_page = matches!(miss.need, Need::Page(_));
+                    if let Some(supplies) = supplies.as_mut().filter(|_| is_page) {
+                        self.try_access(regions, at, miss, supplies, trial)?;
+                        continue;
+                    }
+                    let images = &mut trial.images;
+                    match self.install(regions, miss) {
+                        Some(Installed::Page { host, write: true }) => {
+                            if images.iter().all(|image| image.host != host) {
+                                images.push(Image::take(host, PAGE as usize));
+                            }
+                        }
+                        Some(_) => {}
+                        None if supplies.is_some() => return None,
+                        None => {
+                            // The packet starts again, without the table.
+                            images.clear();
+                            regions.space.frame.expect_accesses();
+                            *supplies = Some(Supplies::default());
+                        }
                     }
                 }
                 other => {
@@ -91,7 +194,7 @@ impl HexagonVcpu {
         at: Position,
         steps: &mut u64,
     ) -> Stop {
-        let mut images = Vec::new();
+        let mut trial = Trial::default();
         // Native code tests and replaces a reservation in the frame.
         let reserves = regions.region(at.region).reserves(at.packet);
         let monitor = self.monitor.get().filter(|_| reserves);
@@ -105,10 +208,18 @@ impl HexagonVcpu {
             }
             self.monitor.clear();
         }
-        let admitted = reserves && regions.stores();
+        // Other packets do not know the reservation of the vCPU.
+        let admitted = regions.stores() && self.monitor.get().is_none();
         regions.space.frame.admit_locks(admitted);
-        let native = self.trial(regions, at, &mut images);
-        let reserved = regions.space.frame.take_reservation();
+        let native = self.trial(regions, at, &mut trial);
+        let Trial { mut images, stored } = trial;
+        let is_stored = |bytes: &Reservation| {
+            let end = bytes.host + bytes.bytes as usize;
+            stored
+                .iter()
+                .any(|range| range.start < end && bytes.host < range.end)
+        };
+        let reserved = (regions.space.frame.take_reservation()).filter(|bytes| !is_stored(bytes));
         if let Some(reservation) = monitor {
             self.monitor.mark(reservation.address, reservation.size);
         }
@@ -126,9 +237,7 @@ impl HexagonVcpu {
         let Some(mut native) = native else {
             return Stop::Packet(at);
         };
-        for image in &mut images {
-            image.swap();
-        }
+        Image::swap_all(&mut images);
         let pc = self.regs.pc();
         let packets = self.instruction_count();
         let result = self.step_counted();
@@ -170,14 +279,17 @@ impl HexagonVcpu {
             assert_eq!(native, interpreted, "reservation of {}", label());
         }
         for image in &images {
-            let interpreted = read_page(image.host);
-            if let Some(offset) = (0..PAGE as usize).find(|&i| image.bytes[i] != interpreted[i]) {
+            let interpreted = image.read();
+            let count = interpreted.len();
+            if let Some(index) = (0..count).find(|&i| image.native[i] != interpreted[i]) {
+                let offset = (image.host as usize + index) % PAGE as usize;
+                let shown = index..(index + 16).min(count);
                 panic!(
                     "{} left different memory at page offset {offset:#x}: native {:02x?}, \
                      interpreter {:02x?}",
                     label(),
-                    &image.bytes[offset..(offset + 16).min(PAGE as usize)],
-                    &interpreted[offset..(offset + 16).min(PAGE as usize)],
+                    &image.native[shown.clone()],
+                    &interpreted[shown],
                 );
             }
         }
@@ -243,7 +355,8 @@ mod tests {
         let mut regions = Regions::new(&cpu);
         let host = cpu.code_page(CODE, &mut regions).expect("RAM");
         let region = region.expect("region of one packet");
-        let compiled = Compiled::new(region, vec![Page::new(CODE, host)], Endianness::Little);
+        let pages = vec![Page::new(CODE, host)];
+        let compiled = Compiled::new(region, pages, HexagonIsa::V68, Endianness::Little);
         regions.compiled.push(Some(compiled));
         let at = Position {
             region: 0,

@@ -14,6 +14,8 @@ use super::{Engine, frame};
 use crate::ir::ops::RvVectorState;
 use crate::lower::LowerError;
 
+pub(super) const PAGE: i64 = 4096;
+
 /// Address of an element relative to `rs1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Position {
@@ -146,9 +148,31 @@ pub(super) fn vectors(set: RegSet) -> RegSet {
 }
 
 impl<'a, M: Masm> Engine<'a, M> {
+    /// Move the elements of an access one by one, because they lie in several
+    /// pages. The first one is number 0 or the number in `first`, and those
+    /// before it have moved.
+    pub(super) fn move_elements_from(
+        &mut self,
+        first: Option<Gpr>,
+        insn: Insn,
+        xlen: u8,
+        state: &'a RvVectorState,
+    ) -> Result<(), LowerError> {
+        if let Some(elements) = ElementLoop::new(&insn, xlen, self.state.facts, true) {
+            return self.lower_element_loop(elements, first, insn, xlen, state);
+        }
+        if let Some(first) = first {
+            self.define(csr(0x008), first)?;
+        }
+        self.call_vector(&insn, xlen, state)
+    }
+
+    /// Run the instruction from the element whose number is in `first`, or from
+    /// element 0.
     pub(super) fn lower_element_loop(
         &mut self,
         elements: ElementLoop,
+        first: Option<Gpr>,
         insn: Insn,
         xlen: u8,
         state: &'a RvVectorState,
@@ -170,11 +194,11 @@ impl<'a, M: Masm> Engine<'a, M> {
                     e.m.jump(done);
                     Ok(())
                 });
-                self.each_element(elements, |e| {
+                self.each_element(elements.masked, first, |e| {
                     e.move_element(elements, access, &insn, xlen, state, resume)
                 })?;
             }
-            Work::Divide(signed, remainder) => self.each_element(elements, |e| {
+            Work::Divide(signed, remainder) => self.each_element(elements.masked, first, |e| {
                 e.divide_element(elements, signed, remainder, &insn, xlen, state)
             })?,
             Work::Compress => self.compress(elements, &insn)?,
@@ -184,18 +208,22 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.finish_vector()
     }
 
-    /// Run `body` with the number of every active element in `T0`, in order.
-    /// The code keeps `T0`.
-    fn each_element(
+    /// Run `body` with the number of every active element in `T0`, in order from
+    /// the one in `first` or number 0. The code keeps `T0`.
+    pub(super) fn each_element(
         &mut self,
-        elements: ElementLoop,
+        masked: bool,
+        first: Option<Gpr>,
         body: impl FnOnce(&mut Self) -> Result<(), LowerError>,
     ) -> Result<(), LowerError> {
         let [head, next, test] = std::array::from_fn(|_| self.m.new_label());
-        self.m.imm(M::T0, 0);
+        match first {
+            Some(first) => self.m.mov(M::T0, first),
+            None => self.m.imm(M::T0, 0),
+        }
         self.m.jump(test);
         self.m.bind(head);
-        if elements.masked {
+        if masked {
             self.m.shift_imm(Shift::Shr, true, M::T1, M::T0, 6);
             self.m.add_shifted(M::T1, M::STATE, M::T1, 3);
             self.m.load(M::T1, M::T1, vector_offset(0), 8, false);
@@ -221,7 +249,7 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// `dst = STATE + index * size`, to which the offset of a vector register
     /// is added.
-    fn element_base(&mut self, dst: Gpr, index: Gpr, size: u32) {
+    pub(super) fn element_base(&mut self, dst: Gpr, index: Gpr, size: u32) {
         match size.trailing_zeros() {
             0 => self.m.alu(Alu::Add, true, dst, M::STATE, index),
             shift => self.m.add_shifted(dst, M::STATE, index, shift),
@@ -263,13 +291,26 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.alu(Alu::Add, xlen == 64, M::T2, M::T2, base);
 
         let moved = self.m.new_label();
-        let miss = if access.fields == 1 {
+        let miss = if bytes == 1 {
             resume
         } else {
             let first = insn.rd;
             self.cold(move |e| {
-                e.move_fields(elements, access, first, xlen, resume);
-                e.m.jump(moved);
+                if access.fields != 1 {
+                    // Aligned fields lie in one page each.
+                    let misaligned = e.m.new_label();
+                    if size != 1 {
+                        e.m.test_imm(M::T2, u64::from(size - 1));
+                        e.m.jump_if(Cc::Ne, misaligned);
+                    }
+                    e.move_fields(elements, access, first, xlen, resume);
+                    e.m.jump(moved);
+                    e.m.bind(misaligned);
+                }
+                if size != 1 {
+                    e.move_bytes(elements, access, first, xlen, resume);
+                    e.m.jump(moved);
+                }
                 Ok(())
             })
         };
@@ -320,6 +361,81 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m
                 .alu_imm(Alu::Add, xlen == 64, M::T2, M::T2, size.into());
         }
+    }
+
+    /// Move the segment `T0` at the guest address `T2` in single bytes, because
+    /// one of its elements lies in two pages. Such an element need not be a
+    /// single access. Nothing moves before both pages have a translation, and
+    /// without one the runtime continues in `resume`.
+    fn move_bytes(
+        &mut self,
+        elements: ElementLoop,
+        access: Access,
+        first: u8,
+        xlen: u8,
+        resume: Label,
+    ) {
+        const SEGMENT: i32 = frame::OUTGOING;
+        let size = elements.bytes();
+        let bytes = i64::from(size * access.fields);
+        let table = self.tlb_table(!access.load, M::T1);
+        let addend = self.m.probe_tlb(table, M::T2, 1, resume);
+        self.m.alu(Alu::Add, true, M::T1, M::T2, addend);
+        self.m.store(M::T1, M::FRAME, frame::HOST_ADDRESS, 8);
+        self.m
+            .alu_imm(Alu::Add, xlen == 64, M::T2, M::T2, bytes - 1);
+        let table = self.tlb_table(!access.load, M::T1);
+        let addend = self.m.probe_tlb(table, M::T2, 1, resume);
+        self.m.alu(Alu::Add, true, M::T1, M::T2, addend);
+        // The lookup of all bytes failed and that of the first one did not, so
+        // the last one lies in the second page.
+        self.m.alu_imm(Alu::And, true, M::T2, M::T2, PAGE - 1);
+        self.m.alu(Alu::Sub, true, M::T1, M::T1, M::T2);
+        self.m.store(M::T1, M::FRAME, frame::NEXT_PAGE, 8);
+        self.m.alu_imm(Alu::Add, true, M::T2, M::T2, 1);
+        self.m.store(M::T2, M::FRAME, frame::BYTES, 8);
+
+        self.m.store(M::T0, M::FRAME, SEGMENT, 8);
+        self.element_base(M::T0, M::T0, size);
+        self.m.load(M::T1, M::FRAME, frame::HOST_ADDRESS, 8, false);
+        self.m.alu(Alu::Sub, true, M::T2, M::T1, M::T2);
+        self.m.alu_imm(Alu::Add, true, M::T2, M::T2, bytes);
+        self.copy_bytes(elements, access, first);
+        self.m.load(M::T1, M::FRAME, frame::NEXT_PAGE, 8, false);
+        self.m.load(M::T2, M::FRAME, frame::BYTES, 8, false);
+        self.m.alu(Alu::Add, true, M::T2, M::T2, M::T1);
+        self.copy_bytes(elements, access, first);
+        self.m.load(M::T0, M::FRAME, SEGMENT, 8, false);
+    }
+
+    /// Copy the bytes of a segment at the host addresses from `T1` up to `T2`,
+    /// at least one. `T0` is the place of the first one in the group of the
+    /// field `first`, relative to its register, and moves on with the fields.
+    fn copy_bytes(&mut self, elements: ElementLoop, access: Access, first: u8) {
+        let size = elements.bytes();
+        let registers = vector_offset(usize::from(first));
+        let head = self.m.new_label();
+        self.m.bind(head);
+        if access.load {
+            self.m.load(M::SPARE, M::T1, 0, 1, false);
+            self.m.store(M::SPARE, M::T0, registers, 1);
+        } else {
+            self.m.load(M::SPARE, M::T0, registers, 1, false);
+            self.m.store(M::SPARE, M::T1, 0, 1);
+        }
+        self.m.alu_imm(Alu::Add, true, M::T0, M::T0, 1);
+        if access.fields != 1 {
+            // The state and its registers are aligned to an element.
+            let same_field = self.m.new_label();
+            self.m.test_imm(M::T0, u64::from(size - 1));
+            self.m.jump_if(Cc::Ne, same_field);
+            let to_next = 16 * elements.registers - size;
+            self.m.alu_imm(Alu::Add, true, M::T0, M::T0, to_next.into());
+            self.m.bind(same_field);
+        }
+        self.m.alu_imm(Alu::Add, true, M::T1, M::T1, 1);
+        self.m.cmp(true, M::T1, M::T2);
+        self.m.jump_if(Cc::Ne, head);
     }
 
     /// Divide element `T0` of `vs2` by `vs1` or `rs1`.

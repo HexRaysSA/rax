@@ -91,11 +91,8 @@ pub(crate) fn vex_uses_mxcsr(map: u8, pp: u8, opcode: u8) -> bool {
     }
 }
 
-/// Whether the EVEX instruction `opcode` in `ctx` needs its lifted operations.
-///
-/// This includes the AVX10.2 dot products and minimum/maximum instructions,
-/// whose handlers ignore the opmask, the broadcast and the compressed
-/// displacement.
+/// Whether the EVEX instruction `opcode` in `ctx` needs its lifted operations
+/// although it can have a handler.
 pub(crate) fn evex_needs_operations(
     cpu: &mut X86_64Vcpu,
     ctx: &InsnContext,
@@ -105,10 +102,7 @@ pub(crate) fn evex_needs_operations(
     let Some(prefix) = &ctx.evex else {
         return false;
     };
-    let pp = prefix.pp;
-    (evex_uses_mxcsr(map, pp, opcode)
-        || (map == 2 && matches!(opcode, 0x50 | 0x51) && pp != P66)
-        || (map == 2 && matches!(opcode, 0xD2 | 0xD3))
+    (evex_uses_mxcsr(map, prefix.pp, opcode)
         || (masks_memory(ctx, map, opcode) && !operand_is_plain_ram(cpu, ctx, map, opcode)))
         && has_extension(cpu, ctx)
 }

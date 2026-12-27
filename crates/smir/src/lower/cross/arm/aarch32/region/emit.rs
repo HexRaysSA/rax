@@ -622,8 +622,8 @@ impl<E: HostEmitter> Driver<'_, E> {
                 let load = address(insn.pc, block.thumb);
                 self.emitter.paired_load(access, load, site);
                 let kind = ServiceKind::PairedLoad { size: access.size };
-                // The interpreter makes a reservation, which the paired store
-                // would not use.
+                // The runtime makes a reservation, which the paired store would
+                // not use.
                 self.sites.push(service(kind, true));
                 return Class::Native;
             }
@@ -638,16 +638,16 @@ impl<E: HostEmitter> Driver<'_, E> {
                 self.enter_group(insn.condition);
                 self.emitter.unpaired_store(rd, &access, site);
                 self.sites.push(service(ServiceKind::UnpairedStore, false));
-                return Class::Callout;
+                return Class::Helper;
             }
             (_, Role::Unpaired) => {
-                self.enter_group(None);
-                let callout = Insn {
-                    op: Op::Callout(CalloutFlow::Falls),
+                self.enter_group(insn.condition);
+                let served = Insn {
+                    op: Op::System(CalloutFlow::Falls),
                     ..insn.clone()
                 };
-                self.sites.push(service(ServiceKind::Callout, false));
-                return self.emitter.instruction(&callout, site, live);
+                self.sites.push(service(ServiceKind::System, false));
+                return self.emitter.instruction(&served, site, live);
             }
             _ => {}
         }
@@ -781,8 +781,7 @@ impl<E: HostEmitter> Driver<'_, E> {
             Op::StoreExclusive {
                 access: exclusive, ..
             } => Some(access(u32::from(exclusive.size), true)),
-            Op::ClearExclusive => Some(ServiceKind::Callout),
-            Op::WriteStatus { .. } => Some(ServiceKind::System),
+            Op::ClearExclusive | Op::WriteStatus { .. } => Some(ServiceKind::System),
             Op::LoadAcquire { size, .. } => Some(access(u32::from(*size), false)),
             Op::StoreRelease { size, .. } | Op::Swap { size, .. } => {
                 Some(access(u32::from(*size), true))

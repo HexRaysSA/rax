@@ -40,6 +40,11 @@ fn register(host: u32, shift: u32) -> VReg {
     }
 }
 
+/// Whether `host` is LDXP or STXP of 32-bit registers.
+fn is_pair_of_words(host: u32) -> bool {
+    host >> 30 == 2 && host >> 21 & 1 != 0
+}
+
 /// Whether the access has acquire or release semantics.
 fn is_ordered(host: u32) -> bool {
     host >> 15 & 1 != 0
@@ -137,9 +142,14 @@ impl Aarch64Lowerer {
             self.emit_monitor_field(value, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
         }
 
+        // A pair of words is one doubleword.
         let is_pair = bytes == 16;
         let destinations = [register(host, 0), register(host, 10)];
-        let destinations = &destinations[..1 + usize::from(is_pair)];
+        let (destinations, words) = match (is_pair_of_words(host), is_pair) {
+            (true, _) => (&destinations[..0], &destinations[..]),
+            (_, true) => (&destinations[..], &destinations[..0]),
+            _ => (&destinations[..1], &destinations[..0]),
+        };
         // Nothing uses the host address after the load.
         let scratches = if is_pair {
             [host_addr, value]
@@ -185,6 +195,13 @@ impl Aarch64Lowerer {
         for ((&destination, loaded), scratch) in destinations.iter().zip(loaded).zip(scratches) {
             if loaded == scratch && !matches!(destination, VReg::Imm(_)) {
                 self.emit_deliver_loaded(loaded, destination, stack_bytes)?;
+            }
+        }
+        for (&destination, low) in words.iter().zip([0, 32]) {
+            if !matches!(destination, VReg::Imm(_)) {
+                let word = host_addr;
+                self.emit_bitfield(word, first, 0b10, low, low + 31, OpWidth::W64)?; // ubfx
+                self.emit_deliver_loaded(word, destination, stack_bytes)?;
             }
         }
         if self.host_monitor {
@@ -258,10 +275,7 @@ impl Aarch64Lowerer {
         let [monitor, status] = probe.free();
         let host_addr = probe.host_addr();
         self.emit_monitor_field(ZERO, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
-        let is_pair = bytes == 16;
-        let transferred = [register(host, 0), register(host, 10)];
-        let transferred = &transferred[..1 + usize::from(is_pair)];
-        let (sources, extra) = self.emit_exclusive_sources(transferred, avoid, probe)?;
+        let (sources, extra) = self.emit_exclusive_sources(host, bytes, avoid, probe)?;
         let release = u32::from(is_ordered(host));
         if let [first, second] = sources[..] {
             self.emit_stxp_ordered(status, first, second, host_addr, release);
@@ -324,7 +338,7 @@ impl Aarch64Lowerer {
         self.emit_monitor_field(ZERO, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
         let expected = monitor;
         self.emit_mov_reg(expected, value, OpWidth::W64)?;
-        let (sources, extra) = self.emit_exclusive_sources(&[register(host, 0)], avoid, probe)?;
+        let (sources, extra) = self.emit_exclusive_sources(host, bytes, avoid, probe)?;
         let size = bytes.trailing_zeros();
         let release = u32::from(is_ordered(host));
         self.emit_cas(value, sources[0], probe.host_addr(), size, 0, release);
@@ -352,8 +366,7 @@ impl Aarch64Lowerer {
         let operands = u32::from(second) << 10 | u32::from(monitor) << 5 | u32::from(first);
         self.emit(0xa940_0000 | record << 15 | operands);
         self.emit_monitor_field(ZERO, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
-        let transferred = [register(host, 0), register(host, 10)];
-        let (sources, extra) = self.emit_exclusive_sources(&transferred, &avoid, probe)?;
+        let (sources, extra) = self.emit_exclusive_sources(host, 16, &avoid, probe)?;
 
         let difference = monitor;
         let again = self.code.position();
@@ -375,14 +388,27 @@ impl Aarch64Lowerer {
         self.emit_mov_reg(first, difference, OpWidth::W64)
     }
 
-    /// The host registers with the values of `sources`, and the scratch registers
-    /// among them.
+    /// The host registers with the values that the store `host` of `bytes` bytes
+    /// transfers, one for each doubleword, and the scratch registers among them.
     fn emit_exclusive_sources(
         &mut self,
-        sources: &[VReg],
+        host: u32,
+        bytes: u32,
         avoid: &[u8],
         probe: &FastTlbProbe,
     ) -> Result<(Vec<u8>, super::linked::Scratches), LowerError> {
+        let sources = [register(host, 0), register(host, 10)];
+        if is_pair_of_words(host) {
+            let words = self.take_scratches(avoid, 2, true)?;
+            let [low, high] = [words.registers[0], words.registers[1]];
+            for (scratch, source) in [low, high].into_iter().zip(sources) {
+                self.emit_fetch_stored(scratch, source, probe.stack_bytes())?;
+            }
+            // bfi low, high, #32, #32
+            self.emit_bitfield(low, high, 0b01, 32, 31, OpWidth::W64)?;
+            return Ok((vec![low], words));
+        }
+        let sources = &sources[..if bytes == 16 { 2 } else { 1 }];
         let held = |this: &Self, source: VReg| match source {
             VReg::Imm(0) => Some(ZERO),
             source => this.host_register(source),

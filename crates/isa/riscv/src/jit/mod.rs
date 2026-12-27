@@ -1,9 +1,10 @@
 //! Native execution of RISC-V code through SMIR.
 //!
 //! A region is the code reachable from an entry PC within a size limit. It is
-//! lifted, optimized block by block and lowered for the host. Instructions that
-//! generated code cannot represent are called out to the interpreter without
-//! leaving the region, so every instruction can be part of one.
+//! lifted, optimized block by block and lowered for the host. For an instruction
+//! that generated code cannot represent, such as a fence or a return from a trap,
+//! it calls the runtime, which executes the decoded instruction. Every
+//! instruction can therefore be part of a region.
 //!
 //! Compilation costs more than most code of a guest is worth. A region therefore
 //! starts without branch sides that never ran and without larger procedures, and
@@ -26,8 +27,9 @@
 //! | `tlb` | Host pointers for inline loads and stores |
 //! | `verify` | Comparison with the interpreter |
 //!
-//! The interpreter stays the only implementation of traps, privileged state and
-//! devices. Registers, counters and the PC are exact at every return.
+//! The code of direct execution stays the only implementation of traps, of
+//! privileged state that generated code does not change itself, and of devices.
+//! Registers, counters and the PC are exact at every return.
 
 mod atomic;
 mod cache;
@@ -56,6 +58,13 @@ use rax_smir::optimize::OptLevel;
 
 pub(crate) use self::cache::RiscVJitCache;
 pub use self::cache::RiscVJitStats;
+#[cfg(test)]
+pub(crate) use self::helpers::count_fetch;
+/// Tests do not check how often native code runs or calls the runtime while this
+/// is set. Every region runs alone then, leaves its memory accesses to the
+/// runtime and is repeated by the interpreter.
+#[cfg(test)]
+pub(crate) use self::runtime::verify_enabled;
 pub use self::runtime::{NativeOutcome, NativeRun};
 use self::runtime::{Policy, TimeSource};
 use crate::cpu::RiscVCpu;

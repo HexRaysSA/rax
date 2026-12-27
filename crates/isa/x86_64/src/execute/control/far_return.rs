@@ -143,16 +143,8 @@ impl X86_64Vcpu {
         self.mmu
             .preflight_write_range(address, 8, &supervisor)
             .map_err(X86FarReturnLoadFault::Memory)?;
-        if native_preflight {
-            let last = address
-                .checked_add(7)
-                .ok_or(X86FarReturnLoadFault::NativeDeopt)?;
-            if self.mmu.is_code_page(address)
-                || self.mmu.is_code_page(last)
-                || !self.far_jump_plain_write(address, 8, true)
-            {
-                return Err(X86FarReturnLoadFault::NativeDeopt);
-            }
+        if native_preflight && !self.far_transfer_may_store(address, 8, 0) {
+            return Err(X86FarReturnLoadFault::NativeDeopt);
         }
         Ok(())
     }

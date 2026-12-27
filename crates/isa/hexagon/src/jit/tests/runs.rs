@@ -95,9 +95,16 @@ impl<'a> Program<'a> {
 }
 
 impl Machine {
-    /// Advance by `packets` attempts. Returns false after a fault.
+    /// Advance by `packets` attempts in a new slice, like behind a change of
+    /// memory or registers by the host. Returns false after a fault.
     pub(super) fn advance(&mut self, packets: u64) -> bool {
         self.cpu.begin_regions();
+        self.go_on(packets)
+    }
+
+    /// The same in the slice of the last turn. Regions then know about the
+    /// stores of other CPUs only what these have reported.
+    pub(super) fn go_on(&mut self, packets: u64) -> bool {
         let mut left = packets;
         while left != 0 {
             let (steps, exit) = match self.cpu.step_regions(left) {

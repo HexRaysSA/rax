@@ -14,8 +14,7 @@
 //! - The host does not remove guest RAM or its protection. On Windows, where
 //!   it can change the protection, every call of `run` drops all entries.
 //! - A page with code or page tables has no entry for stores. A packet with
-//!   such a store runs alone, with an entry for this one packet, and
-//!   `store_alone` or the vCPU reports the store.
+//!   such a store runs alone, and the vCPU does and reports the store.
 //! - A store has to clear reservations of other CPUs and to notify write
 //!   watches. An entry for stores therefore ends when a CPU reserves bytes of
 //!   its page. This CPU drops its entry when it makes the reservation. A peer
@@ -33,7 +32,8 @@
 //!   continues, and holds none while native code can make one.
 //! - A gather or a scatter also needs the range of one mapping, which its
 //!   region must not leave. Every change of the entries drops the ranges.
-//! - An entry for stores also permits loads.
+//! - An entry for stores also permits loads, because a memory operation only
+//!   tests the permission to store.
 //! - Pages with a device port, Comet timer registers or a device memory type
 //!   never have an entry.
 use super::regions::{Descriptor, Regions};
@@ -42,7 +42,9 @@ use crate::memory_access::Target;
 use rax_core::error::MemoryAccessKind::{self, Read, Write};
 use rax_memory::atomic_ram;
 use rax_memory::reservations::{self, Monitor};
-use rax_smir::lower::cross::hexagon::region::{Miss, Need, PAGE, PageAccess, Reservation};
+use rax_smir::lower::cross::hexagon::region::{
+    ElementAccess, Miss, Need, PAGE, PageAccess, Reservation,
+};
 use std::cell::RefCell;
 use std::sync::atomic::{Ordering, fence};
 
@@ -160,6 +162,15 @@ impl HexagonVcpu {
         preflight(&self.mem, logical, PAGE as usize).is_ok()
     }
 
+    /// Host address of a page that elements of gathers and scatters can use
+    /// without further checks after one of them was translated to it.
+    pub(super) fn element_page(&self, logical: u64, access: ElementAccess) -> Option<*mut u8> {
+        let host = self.host_page(logical)?;
+        let read = access == ElementAccess::Store || self.accessible(logical, Read);
+        let write = access == ElementAccess::Load || self.accessible(logical, Write);
+        (read && write).then_some(host)
+    }
+
     /// Host address of the page that instructions at `page` come from.
     pub(super) fn code_page(&self, page: u32, regions: &mut Regions) -> Option<usize> {
         if let Some(host) = regions.space.code_page(page) {
@@ -212,33 +223,19 @@ impl HexagonVcpu {
     /// Give regions what a missed access needs. None if the vCPU has to do
     /// the access.
     pub(super) fn install(&self, regions: &mut Regions, miss: Miss) -> Option<Installed> {
-        self.install_for(regions, miss, false)
-    }
-
-    /// The same, but also permit stores to a page with code or page tables.
-    /// The caller takes this entry back behind the next packet, before
-    /// another region runs, and reports the stores.
-    pub(super) fn install_marked(&self, regions: &mut Regions, miss: Miss) -> Option<Installed> {
-        self.install_for(regions, miss, true)
-    }
-
-    fn install_for(&self, regions: &mut Regions, miss: Miss, marked: bool) -> Option<Installed> {
         match miss.need {
             Need::Range { scatter } => {
                 self.install_range(regions, miss.address, scatter)?;
                 Some(Installed::Range)
             }
-            Need::Page {
-                access,
-                bytes,
-                aligned,
-            } => {
-                let last = miss.address.wrapping_add(bytes - 1);
-                let misaligned = aligned && bytes < 128 && miss.address % bytes != 0;
+            Need::Page(probe) => {
+                let misaligned = miss.address & probe.low_bits() != 0;
+                let last = miss.address.wrapping_add(probe.bytes - 1);
                 if misaligned || miss.address / PAGE != last / PAGE {
                     return None;
                 }
-                self.install_page(regions, miss.address & !(PAGE - 1), access, marked)
+                let page = miss.address & !(PAGE - 1);
+                self.install_page(regions, page, probe.access)
             }
         }
     }
@@ -279,7 +276,6 @@ impl HexagonVcpu {
         regions: &mut Regions,
         page: u32,
         needed: PageAccess,
-        marked: bool,
     ) -> Option<Installed> {
         let lookup = |access| {
             let mapping = self.map_page(page, access)?;
@@ -301,12 +297,11 @@ impl HexagonVcpu {
             }
         }
         // A memory operation only looks for permission to write, although it
-        // reads first. The vCPU therefore does all stores to a page that
-        // cannot be read.
+        // reads first.
         let mut write = write.is_some()
             && read.is_some()
             && self.permits_direct_stores(host as usize, regions.shared());
-        if write && !marked {
+        if write {
             // Another CPU marks a page before it takes entries away. If its
             // mark is not visible here, it takes this entry as well.
             fence(Ordering::SeqCst);

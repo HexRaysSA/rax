@@ -9,6 +9,9 @@
 //! The argument ends at the next memory access and where the region is left.
 //! The open reservation is then settled: the runtime reserves the address
 //! itself if memory still has the value, as if LR executed at that point.
+//!
+//! An SC without its LR in the region asks the runtime for the reservation that
+//! all harts share, unless the hart has none.
 
 use super::analysis::{Graph, forward};
 use super::atomics::acquires;
@@ -291,7 +294,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let va = self.address(address, M::T0)?;
         let value = self.atomic_operand(source, size, M::T2)?;
         let is_open = std::mem::take(&mut self.state.open_reservation);
-        if !is_open {
+        if !is_open && !(self.options.fast_tlb && self.options.inline_reservations) {
             self.call_store_conditional(va, value, size, order)?;
             return self.define(status, M::T0);
         }
@@ -302,6 +305,11 @@ impl<'a, M: Masm> Engine<'a, M> {
             e.m.jump(done);
             Ok(())
         });
+        if !is_open {
+            self.fail_without_reservation(va, size, other);
+            self.m.bind(done);
+            return self.define(status, M::T0);
+        }
         self.m
             .load(M::T1, M::STATE, Regs::RESERVATION_OFFSET, 8, false);
         self.m.cmp_imm(true, M::T1, i64::from(size));
@@ -331,6 +339,21 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.store(M::T1, M::STATE, Regs::RESERVATION_OFFSET, 8);
         self.m.bind(done);
         self.define(status, M::T0)
+    }
+
+    /// Leave the status 1 in `T0` if the hart has no reservation. A trap handler
+    /// ends the reservation of the code it returns to with an SC, which seldom
+    /// finds one. This SC accesses no memory and orders nothing, but can fault.
+    /// Branches to `other` with `T0` and `T2` unchanged if the runtime has to
+    /// decide. Changes `T1`.
+    fn fail_without_reservation(&mut self, va: Gpr, size: u32, other: Label) {
+        self.m
+            .jump_if_state(Cc::Ne, Regs::RESERVATION_OFFSET, other);
+        self.m.test_imm(va, u64::from(size - 1));
+        self.m.jump_if(Cc::Ne, other);
+        let table = self.tlb_table(true, M::T1);
+        self.m.probe_tlb(table, va, size, other);
+        self.m.imm(M::T0, 1);
     }
 
     /// Execute an SC in the runtime. Leaves its status, 0 on success, in `T0`.

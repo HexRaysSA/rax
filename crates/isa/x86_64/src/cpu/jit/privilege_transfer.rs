@@ -3,8 +3,8 @@
 //! No region contains one of them, because the code behind it runs at another
 //! privilege level. They change a few registers, so the chain executes them with
 //! the state that it has in [`GuestRegs`], and goes on with the regions and the
-//! inline TLBs of the new level. The interpreter would need the whole state of
-//! the CPU twice.
+//! inline TLBs of the new level. `region_end` executes the other instructions
+//! that no region contains.
 
 use rax_smir::abi::x86_64::GuestRegs;
 
@@ -36,12 +36,11 @@ impl PrivilegeTransfer {
 impl X86_64Vcpu {
     /// Execute the instruction at `gr.exit_pc` if it is one of the above. `gr`
     /// is the state behind it then. Returns false without an effect if it is
-    /// another instruction, or if the interpreter has to execute it, for example
-    /// because it faults.
+    /// another instruction, or if its handler in the interpreter has to execute
+    /// it, for example because it faults.
     pub(super) fn jit_transfer_privilege(&mut self, gr: &mut GuestRegs) -> bool {
-        // The owner of a user process gets its system calls. The interpreter
-        // ends an interrupt shadow.
-        if !self.sregs.cs.l || self.user_mode_enabled() || gr.inhibits_interrupts() {
+        // The owner of a user process gets its system calls.
+        if !self.sregs.cs.l || self.user_mode_enabled() {
             return false;
         }
         let guest_pc = gr.exit_pc;
@@ -83,6 +82,7 @@ impl X86_64Vcpu {
         }
 
         self.attempted_rip = guest_pc;
+        // This also ends an interrupt shadow.
         gr.retired_count = gr.retired_count.wrapping_add(1);
         gr.exit_pc = self.regs.rip;
         gr.gpr[1] = self.regs.rcx;
@@ -90,7 +90,8 @@ impl X86_64Vcpu {
         gr.gpr[11] = self.regs.r11;
         gr.fs_base = self.sregs.fs.base;
         gr.gs_base = self.sregs.gs.base;
-        self.load_privilege_level(gr);
+        // IRETQ can return to 32-bit code.
+        self.load_segment_state(gr);
         load_native_rflags(gr, self.regs.rflags);
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.refresh_jit_fast_tlb_ptrs(gr, true);

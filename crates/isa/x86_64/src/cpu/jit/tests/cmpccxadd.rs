@@ -1,5 +1,8 @@
-//! Direct and helper-backed native-JIT differentials for original VEX CMPccXADD.
+//! CMPccXADD in native code, inline and through its helper, against the
+//! interpreter.
 
+use super::super::profile::InsnClass;
+use super::census::machine::{Machine, Mode};
 use super::*;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -223,6 +226,176 @@ fn native_matches_direct_for_all_conditions_widths_and_writeback_outcomes() {
         }
     }
     assert_eq!(cases, 16 * 2 * 2);
+}
+
+/// Form with an EVEX prefix, any of the 32 registers and a displacement of
+/// zero.
+fn evex_instruction(cmp: u8, add: u8, base: u8, width: u8, cc: u8) -> Vec<u8> {
+    let inverted = |register: u8, bit: u8, position: u8| (!register >> bit & 1) << position;
+    let mut bytes = vec![
+        0x62,
+        inverted(cmp, 3, 7)
+            | 0x40
+            | inverted(base, 3, 5)
+            | inverted(cmp, 4, 4)
+            | base >> 4 << 3
+            | 2,
+        u8::from(width == 8) << 7 | (!add & 0xF) << 3 | 5,
+        inverted(add, 4, 3),
+        0xE0 | cc,
+        0x40 | (cmp & 7) << 3 | (base & 7),
+    ];
+    if base & 7 == 4 {
+        bytes.push(0x24);
+    }
+    bytes.push(0);
+    bytes
+}
+
+/// Registers of the comparison operand, the addend and the address. The inline
+/// form uses RAX, RCX, RDX, RSI and RDI itself, and RSP, RBP and R16 to R31 are
+/// in the state.
+const OPERANDS: &[(u8, u8, u8)] = &[
+    (9, 10, 3),
+    (0, 6, 7),
+    (6, 7, 0),
+    (7, 0, 6),
+    (1, 2, 3),
+    (2, 1, 3),
+    (3, 11, 1),
+    (8, 3, 2),
+    (4, 5, 3),
+    (5, 4, 3),
+    (1, 1, 3),
+    (3, 10, 3),
+    (9, 3, 3),
+    (12, 13, 4),
+    (13, 12, 5),
+];
+
+const EXTENDED_OPERANDS: &[(u8, u8, u8)] = &[
+    (17, 19, 16),
+    (31, 1, 30),
+    (1, 31, 20),
+    (24, 24, 8),
+    (4, 20, 21),
+    (29, 5, 29),
+];
+
+/// The first run of a region puts the page into the inline TLB, and the second
+/// one performs the instruction in place.
+#[test]
+fn the_inline_form_matches_the_interpreter_for_all_conditions_and_registers() {
+    let address = Mode::Long.data() + 0x40;
+    let mut native = Machine::new(Mode::Long);
+    let mut direct = Machine::new(Mode::Long);
+    let mut cases = 0usize;
+    let mut examine = |code: Vec<u8>, (cmp, add, base): (u8, u8, u8), cc: u8, width: u8| {
+        let mut code = code;
+        code.push(0xF4);
+        let pc = native.load(&code);
+        assert_eq!(direct.load(&code), pc);
+        let region = native.cpu.jit_compile_region().unwrap().unwrap();
+        let what = format!("{code:02x?}");
+        assert_eq!(
+            region.profile.class_at(pc),
+            Some(InsnClass::Native),
+            "{what}"
+        );
+        for run in 0..4 {
+            let (old, compared) = condition_operands(cc, run & 1 == 0, width);
+            for machine in [&mut native, &mut direct] {
+                let memory = &machine.memory;
+                memory
+                    .write_obj([!0u64; 3], GuestAddress(address - 8))
+                    .unwrap();
+                memory
+                    .write_slice(
+                        &old.to_le_bytes()[..usize::from(width)],
+                        GuestAddress(address),
+                    )
+                    .unwrap();
+                machine.reset_cpu();
+                machine.cpu.regs.rip = pc;
+                machine.cpu.regs.rflags = 0x2 | if run & 2 == 0 { 0x8D5 } else { flags::bits::DF };
+                // The upper halves have no part in an operation on 32 bits.
+                let upper = if width == 4 { 0x5A5A_5A5A << 32 } else { 0 };
+                machine.cpu.set_reg(cmp, compared | upper, 8);
+                machine.cpu.set_reg(add, 7 | upper, 8);
+                machine.cpu.set_reg(base, address, 8);
+            }
+            native.cpu.jit_run_region(&region);
+            assert!(matches!(direct.cpu.step(), Ok(None)), "{what}");
+            let [found, expected] = [&mut native, &mut direct].map(|machine| {
+                machine.cpu.materialize_flags();
+                let data: [u64; 3] = machine.memory.read_obj(GuestAddress(address - 8)).unwrap();
+                format!("{:x?} {data:x?}", machine.cpu.regs)
+            });
+            assert_eq!(found, expected, "{what}, run {run}");
+            cases += 1;
+        }
+    };
+    for cc in 0..16 {
+        for width in [4, 8] {
+            for &operands in OPERANDS {
+                let (cmp, add, base) = operands;
+                examine(
+                    instruction(cmp, add, base, width, cc, false),
+                    operands,
+                    cc,
+                    width,
+                );
+            }
+            for &operands in OPERANDS.iter().chain(EXTENDED_OPERANDS) {
+                let (cmp, add, base) = operands;
+                examine(
+                    evex_instruction(cmp, add, base, width, cc),
+                    operands,
+                    cc,
+                    width,
+                );
+            }
+        }
+    }
+    assert_eq!(cases, 16 * 2 * (15 + 21) * 4);
+}
+
+/// The page of the operand is in the inline TLB in each of these runs.
+#[test]
+fn the_inline_evex_form_leaves_without_apx_and_at_a_misaligned_operand() {
+    let data = Mode::Long.data();
+    let mut code = evex_instruction(17, 19, 16, 8, 5);
+    code.push(0xF4);
+    let mut machine = Machine::new(Mode::Long);
+    let pc = machine.load(&code);
+    let end = pc + code.len() as u64 - 1;
+    let region = machine.cpu.jit_compile_region().unwrap().unwrap();
+    for (apx, offset, performed) in [
+        (true, 0, true),
+        (false, 0, false),
+        (true, 4, false),
+        (true, 8, true),
+    ] {
+        let address = GuestAddress(data + offset);
+        machine.memory.write_obj(5u64, address).unwrap();
+        machine.reset_cpu();
+        machine.cpu.set_apx_enabled(apx);
+        let regs = &mut machine.cpu.regs;
+        regs.rip = pc;
+        (regs.r16, regs.r17, regs.r19) = (data + offset, 1, 7);
+        let before = gprs(regs);
+        machine.cpu.jit_run_region(&region);
+
+        let what = format!("APX {apx}, +{offset}");
+        let regs = &machine.cpu.regs;
+        let value: u64 = machine.memory.read_obj(address).unwrap();
+        if performed {
+            assert_eq!((regs.rip, regs.r17, value), (end, 5, 12), "{what}");
+        } else {
+            assert_eq!((regs.rip, value), (pc, 5), "{what}");
+            assert_eq!(gprs(regs), before, "{what}");
+        }
+    }
 }
 
 #[test]

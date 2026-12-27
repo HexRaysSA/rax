@@ -17,6 +17,16 @@ use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
 
 const PAGE_MASK: u32 = !(PAGE_SIZE as u32 - 1);
 
+/// A byte that an instruction of a trial stored.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct StoredByte {
+    pub(super) address: u32,
+    /// Where it belongs in the memory of the host. Several guest addresses can
+    /// lead there.
+    pub(super) host: usize,
+    pub(super) value: u8,
+}
+
 /// The architectural state after one instruction of a trial.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RehearsedState {
@@ -29,12 +39,12 @@ pub(super) struct RehearsedState {
     /// SP and LR of User mode, unless the mode uses them itself.
     pub(super) user_stack: [u32; 2],
     /// Bytes this instruction stored.
-    pub(super) stores: Vec<(u32, u8)>,
+    pub(super) stores: Vec<StoredByte>,
 }
 
 impl RehearsedState {
     /// The state of `cpu` after an instruction that made `stores`.
-    pub(super) fn new(cpu: &Armv7Cpu, stores: Vec<(u32, u8)>) -> Self {
+    pub(super) fn new(cpu: &Armv7Cpu, stores: Vec<StoredByte>) -> Self {
         RehearsedState {
             regs: cpu.regs,
             cpsr: cpu.cpsr.to_u32(),
@@ -54,9 +64,10 @@ struct TrialMemory<'a, E> {
     /// The host addresses of the RAM pages, by page and use for stores.
     pages: RefCell<HashMap<(u32, bool), Option<*mut u8>>>,
     code: HashMap<u32, Option<Box<[u8; PAGE_SIZE]>>>,
-    written: HashMap<u32, u8>,
+    /// The bytes stored so far, by their host addresses.
+    written: HashMap<usize, u8>,
     /// Bytes stored by the current instruction.
-    stores: Vec<(u32, u8)>,
+    stores: Vec<StoredByte>,
     /// SCTLR.A: an access that is not aligned faults.
     strict_alignment: bool,
     /// [`RegionEnv::unaligned_fixup`].
@@ -92,7 +103,7 @@ impl<E: RegionEnv> TrialMemory<'_, E> {
         let mut bytes = [0; N];
         for (byte, address) in bytes.iter_mut().zip(following(address)) {
             let host = self.host(address, false)?;
-            *byte = match self.written.get(&address) {
+            *byte = match self.written.get(&host.addr()) {
                 Some(&written) => written,
                 // SAFETY: `host` gives the address of a mapped byte of guest
                 // RAM, which stays mapped during the borrow of the
@@ -108,9 +119,14 @@ impl<E: RegionEnv> TrialMemory<'_, E> {
         for (_, address) in bytes.iter().zip(following(address)) {
             self.host(address, true)?;
         }
-        for (&byte, address) in bytes.iter().zip(following(address)) {
-            self.written.insert(address, byte);
-            self.stores.push((address, byte));
+        for (&value, address) in bytes.iter().zip(following(address)) {
+            let host = self.host(address, true)?.addr();
+            self.written.insert(host, value);
+            self.stores.push(StoredByte {
+                address,
+                host,
+                value,
+            });
         }
         Ok(())
     }

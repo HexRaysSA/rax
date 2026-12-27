@@ -3,8 +3,20 @@
 //! in the translation table, and no memory changes before all of them have
 //! one.
 use super::super::values::Elements;
-use super::super::{ELEMENTS, PageAccess, VECTOR_CELLS};
+use super::super::{ELEMENTS, PageAccess, Purpose, SERVED, SERVED_LINE, VECTOR_CELLS};
 use super::*;
+
+impl Elements {
+    fn probe(&self, access: PageAccess) -> Probe {
+        Probe {
+            access,
+            bytes: self.bytes,
+            aligned: self.add,
+            purpose: Purpose::Element,
+            slot: 0,
+        }
+    }
+}
 
 const CHUNK: u64 = VECTOR_CELLS as u64 - 1;
 /// Bit of the host address of an element that a scatter changes in part. It
@@ -69,22 +81,34 @@ impl<M: Machine> Emission<'_, M> {
         let lsb = 32 * (element % 2) as u8;
         self.machine.row(address, line, CHUNK, index);
         self.machine.field(address, address, lsb, 32, false);
-        let probe = Probe {
-            access,
-            bytes: elements.bytes,
-            aligned: elements.add,
-        };
+        let distance = self.page(host, address, elements.probe(access), None);
+        self.machine.host_address(host, address, distance);
+    }
+
+    /// Leave the packet if the vCPU does not know its elements yet. The
+    /// address of this exit has no meaning.
+    fn expect_elements(&mut self, elements: &Elements, access: PageAccess, scratch: Phys) {
+        self.machine.load_cell(scratch, SERVED);
         let miss = self.machine.label();
-        self.machine.translate(host, address, probe, miss);
-        self.cold.push(Cold::Miss {
-            label: miss,
-            address,
-            need: probe.need(),
-        });
+        let expected = Operand::Constant(EXPECTED);
+        let expected = Test::Compare(Condition::Eq, W64, scratch, expected);
+        self.machine.jump_if(expected, true, miss);
+        self.miss(miss, scratch, Need::Page(elements.probe(access)));
+    }
+
+    /// Jump if the vCPU transfers the elements.
+    fn skip_served(&mut self, elements: &Elements, scratch: Phys) -> Option<Label> {
+        elements.served.then(|| {
+            let served = self.machine.label();
+            self.machine.load_cell(scratch, SERVED);
+            self.machine.jump_if(Test::NotZero(scratch), true, served);
+            served
+        })
     }
 
     pub(super) fn gather(&mut self, elements: &Elements, to: usize) -> Option<()> {
         let [index, value, address, host] = self.scratch()?;
+        let served = self.skip_served(elements, index);
         self.machine.begin_elements(false);
         self.chunks(index, |this| {
             this.machine.constant(value, 0);
@@ -108,12 +132,21 @@ impl<M: Machine> Emission<'_, M> {
             Some(())
         })?;
         self.machine.end_elements(false);
+        if let Some(served) = served {
+            let done = self.machine.label();
+            self.machine.jump(done);
+            self.machine.bind(served);
+            self.expect_elements(elements, PageAccess::Read, index);
+            self.machine.copy_line(to, SERVED_LINE);
+            self.machine.bind(done);
+        }
         Some(())
     }
 
     /// Find the host addresses of all enabled elements of a scatter.
     pub(super) fn locate(&mut self, elements: &Elements) -> Option<()> {
         let [index, address, host, enabled] = self.scratch()?;
+        let served = self.skip_served(elements, index);
         let all = Operand::Constant(u64::from(u32::MAX) >> (32 - 8 * elements.bytes));
         self.chunks(index, |this| {
             for element in 0..count(elements.bytes) {
@@ -134,7 +167,15 @@ impl<M: Machine> Emission<'_, M> {
                 this.machine.store_row(line, CHUNK, index, host);
             }
             Some(())
-        })
+        })?;
+        if let Some(served) = served {
+            let done = self.machine.label();
+            self.machine.jump(done);
+            self.machine.bind(served);
+            self.expect_elements(elements, PageAccess::Write, index);
+            self.machine.bind(done);
+        }
+        Some(())
     }
 
     /// Store the elements of a line at the addresses that `locate` left. A
@@ -143,6 +184,7 @@ impl<M: Machine> Emission<'_, M> {
         let [index, host, value, enabled] = self.scratch()?;
         let bytes = elements.bytes;
         let mut partial = Vec::new();
+        let served = self.skip_served(elements, index);
         self.machine.begin_elements(true);
         self.chunks(index, |this| {
             for element in 0..count(bytes) {
@@ -177,6 +219,14 @@ impl<M: Machine> Emission<'_, M> {
             self.machine.bind(done);
         }
         self.machine.end_elements(true);
+        if let Some(served) = served {
+            // Another result of the packet can replace the source behind this.
+            let done = self.machine.label();
+            self.machine.jump(done);
+            self.machine.bind(served);
+            self.machine.copy_line(SERVED_LINE, from);
+            self.machine.bind(done);
+        }
         Some(())
     }
 

@@ -295,12 +295,13 @@ impl HexagonVcpu {
         Arc::strong_count(&self.domain) > 2 || self.domain.has_several_monitors()
     }
 
-    fn publish_increment(&self, write: &MemoryWrite) -> Result<()> {
+    /// Add to an element of a scatter that `buffer_increment` accepted.
+    pub(crate) fn publish_increment(&self, address: u64, addend: &[u8]) -> Result<()> {
         let mut bytes = [0; 8];
-        bytes[..write.data.len()].copy_from_slice(&write.data);
-        let (size, addend) = (write.data.len() as u8, u64::from_le_bytes(bytes));
+        bytes[..addend.len()].copy_from_slice(addend);
+        let (size, addend) = (addend.len() as u8, u64::from_le_bytes(bytes));
         self.monitor
-            .atomic_add(&self.mem, write.address, size, addend)
+            .atomic_add(&self.mem, address, size, addend)
             .map_err(|error| Error::Emulator(format!("scatter addition: {error:?}")))
     }
 
@@ -396,7 +397,7 @@ impl HexagonVcpu {
                     .write(&self.mem, write.address, &write.data)
                     .map_err(Error::from)
             } else {
-                self.publish_increment(write)
+                self.publish_increment(write.address, &write.data)
             };
             if let Err(error) = result {
                 self.abort_packet();

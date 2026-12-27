@@ -123,6 +123,12 @@ impl Fsz {
         }
     }
 
+    /// Bits of the smallest normal number, which are also the unit of the
+    /// exponent.
+    pub fn least_normal(self) -> u64 {
+        self.infinity() & self.infinity().wrapping_neg()
+    }
+
     /// Bits of the canonical NaN.
     pub fn canonical_nan(self) -> u64 {
         match self {
@@ -522,9 +528,11 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     fn float_save_flags(&mut self, offset: i32);
     /// Restore the sticky flags in the frame.
     fn float_restore_flags(&mut self, offset: i32);
-    /// Branch when the sticky underflow flag is clear. Serves hosts with
-    /// [`Self::EARLY_UNDERFLOW`].
+    /// Branch when the sticky underflow flag is clear. This and the next
+    /// operation serve hosts with [`Self::EARLY_UNDERFLOW`].
     fn jump_unless_underflow(&mut self, _target: Label) {}
+    /// Clear the sticky underflow flag.
+    fn float_drop_underflow(&mut self) {}
 
     /// Whether the lane operations below are available.
     fn has_vectors(&self) -> bool;

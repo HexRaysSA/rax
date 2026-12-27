@@ -213,14 +213,29 @@ impl ArmSequence {
             .collect()
     }
 
-    /// Whether the steps load from guest memory, or store to it.
+    /// Whether the steps load from guest memory, or store to it. Accesses with
+    /// acquire or release semantics count as both, which keeps other accesses on
+    /// their side.
     pub(crate) fn accesses_memory(&self, stores: bool) -> bool {
-        self.access
-            .as_ref()
-            .is_some_and(|access| access.stores == stores)
-            || self
-                .elements
-                .is_some_and(|elements| elements.stores == stores)
+        self.stores_to_memory()
+            .is_some_and(|own| own == stores || self.is_ordered())
+    }
+
+    /// Whether the memory that the steps access is stored to, or `None` if they
+    /// access no memory.
+    pub(crate) fn stores_to_memory(&self) -> Option<bool> {
+        let access = self.access.as_ref().map(|access| access.stores);
+        access.or_else(|| self.elements.map(|elements| elements.stores))
+    }
+
+    /// Whether a step is `LDAR`, `STLR` or `LDAPR`.
+    fn is_ordered(&self) -> bool {
+        self.steps.iter().any(|step| match *step {
+            ArmStep::Instruction { word, .. } => {
+                word & 0x3fbf_fc00 == 0x089f_fc00 || word & 0x3fff_fc00 == 0x38bf_c000
+            }
+            _ => false,
+        })
     }
 
     /// Whether the steps change a field of the CPU.
@@ -291,6 +306,35 @@ mod tests {
         let (control, status) = (arm(ArmReg::Fpcr), arm(ArmReg::Fpsr));
         assert_eq!(sequence.sources(), [x(3), v(0), v(1), control, status]);
         assert_eq!(sequence.destinations(), [x(4), v(0), status]);
+    }
+
+    #[test]
+    fn ordered_steps_keep_other_accesses_on_their_side() {
+        const BASE: u32 = (ARM_SEQUENCE_ADDRESS as u32) << 5;
+        for (word, stores, ordered) in [
+            (0xf940_0000, false, false), // ldr x0, [x0]
+            (0xf900_0000, true, false),  // str x0, [x0]
+            (0xc8df_fc00, false, true),  // ldar x0, [x0]
+            (0x38bf_c000, false, true),  // ldaprb w0, [x0]
+            (0x889f_fc00, true, true),   // stlr w0, [x0]
+            (0x889f_7c00, true, false),  // stllr w0, [x0]
+        ] {
+            let mut sequence = sequence();
+            assert_eq!(sequence.stores_to_memory(), None);
+            sequence.steps = vec![ArmStep::Instruction {
+                word: word | BASE,
+                general: 1 | 1 << 5,
+            }];
+            sequence.access = Some(ArmSequenceAccess {
+                address: Address::Direct(x(5)),
+                bytes: 8,
+                stores,
+            });
+            assert!(sequence.valid(), "{word:#010x}");
+            assert_eq!(sequence.stores_to_memory(), Some(stores), "{word:#010x}");
+            assert!(sequence.accesses_memory(stores), "{word:#010x}");
+            assert_eq!(sequence.accesses_memory(!stores), ordered, "{word:#010x}");
+        }
     }
 
     #[test]

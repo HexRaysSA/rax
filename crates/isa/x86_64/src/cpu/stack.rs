@@ -69,10 +69,11 @@ impl X86_64Vcpu {
         }
     }
 
+    // The pushes store with `write_mem`, which records the replaced bytes while
+    // native code is compared with the interpreter.
     pub(crate) fn push64(&mut self, value: u64) -> Result<()> {
         let new_rsp = self.stack_pointer_wrapping_sub(8);
-        self.mmu
-            .write_u64(self.stack_linear(new_rsp), value, &self.sregs)?;
+        self.write_mem(self.stack_linear(new_rsp), value, 8)?;
         self.set_stack_pointer_offset(new_rsp);
         Ok(())
     }
@@ -97,16 +98,14 @@ impl X86_64Vcpu {
 
     pub(crate) fn push32(&mut self, value: u32) -> Result<()> {
         let new_rsp = self.stack_pointer_wrapping_sub(4);
-        self.mmu
-            .write_u32(self.stack_linear(new_rsp), value, &self.sregs)?;
+        self.write_mem(self.stack_linear(new_rsp), u64::from(value), 4)?;
         self.set_stack_pointer_offset(new_rsp);
         Ok(())
     }
 
     pub(crate) fn push_segment32(&mut self, value: u16) -> Result<()> {
         let new_rsp = self.stack_pointer_wrapping_sub(4);
-        self.mmu
-            .write_u16(self.stack_linear(new_rsp), value, &self.sregs)?;
+        self.write_mem(self.stack_linear(new_rsp), u64::from(value), 2)?;
         self.set_stack_pointer_offset(new_rsp);
         Ok(())
     }
@@ -121,8 +120,7 @@ impl X86_64Vcpu {
 
     pub(crate) fn push16(&mut self, value: u16) -> Result<()> {
         let new_rsp = self.stack_pointer_wrapping_sub(2);
-        self.mmu
-            .write_u16(self.stack_linear(new_rsp), value, &self.sregs)?;
+        self.write_mem(self.stack_linear(new_rsp), u64::from(value), 2)?;
         self.set_stack_pointer_offset(new_rsp);
         Ok(())
     }

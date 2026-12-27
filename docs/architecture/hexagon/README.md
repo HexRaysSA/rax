@@ -1447,11 +1447,17 @@ due, so PCYCLE, UPCYCLE, PKTCOUNT, interrupts and transfers have the values and
 places that they have without native code. The budget also ends with the
 [turn of the CPU](../../development/execution-coordinator.md).
 
-A load or store without a translation is one of these reasons. If the packet
-has only scalar accesses and nothing else that can stop it, the vCPU raises the
-exception of the refused address without executing the packet. Misaligned
-addresses, vector accesses, memory operations and events that are due take the
-other path.
+An access can need more than native code has. Its address has no translation
+or is misaligned, or its page is missing in the table of the frame and cannot
+be entered. The vCPU then runs the packet alone. It takes the accesses in the
+order of the interpreter, and checks the alignment and the translation of each.
+The first refused one is the exception of the packet, which has no effect. If
+all are permitted, native code executes the packet with the bytes that the vCPU
+found for it, and the vCPU does the stores behind the packet. This covers
+scalar and vector accesses, memory operations, `dczeroa`, and gathers and
+scatters, for which the vCPU translates every element by itself. The
+transaction still executes a packet with an access to a device, with a load that
+overlaps the store in front of it, or with an event that is due.
 
 Scalar floating-point additions, multiplications, fused operations,
 comparisons, minima, maxima and conversions use the floating-point registers
@@ -1472,16 +1478,29 @@ Loads and stores of plain RAM use a table of 256 pages behind the register
 frame. The vCPU fills it after its own translation and permission checks. The
 values of big-endian data are swapped in registers. A store goes to memory
 directly while no write watch is active. Pages with a reservation and pages
-without read permission stay out of the table for stores, so such a store
-always reaches the vCPU.
+without read permission stay out of the table for stores, so the vCPU does
+such a store behind its packet, which runs alone. It does the same for a
+vector that crosses a page, and for two accesses whose pages share an entry of
+the table.
 
-Pages with compiled code or page tables stay out of the table as well. The
-region stops in front of a packet with a store to one of them, and this packet
-runs alone in native code with an entry for the page. The vCPU then compares
-the written words with the instructions that it has compiled and with the
-descriptors that its translations used. The regions continue at once if none
-of them is among the words. Otherwise, and whenever other CPUs use the memory,
-the store counts as a change of code or of a page table.
+Accesses through the same base registers with offsets less than 1,024 bytes
+apart form a [stream](../../../crates/smir/src/lower/cross/hexagon/region/streams.rs),
+which keeps its last page and the distance to the host address of that page. The
+first access searches the table. The others compare their address with the kept
+page and search the table only when they are outside of it. In a loop, the
+first access of a stream compares as well if the loop changes the base registers
+only by constants and modifier registers, so the search leaves the loop and the
+comparison stays. A region has up to eight streams for loads and eight for
+stores. A changed or removed entry of the table ends the streams of its kind of
+access. Load-locked packets and the elements of gathers and scatters have no
+stream.
+
+Pages with compiled code or page tables stay out of the table as well. Behind
+a packet with a store to one of them, the vCPU compares the written words with
+the instructions that it has compiled and with the descriptors that its
+translations used. The regions continue at once if none of them is among the
+words. Otherwise, and whenever other CPUs use the memory, the store counts as
+a change of code or of a page table.
 
 Several CPUs can run regions on the same memory at the same time. These are
 the processors of an HVM cluster and all CPUs of a flat machine with
@@ -1517,8 +1536,11 @@ a CPU, regions therefore compare their code and page tables again behind every
 packet that the vCPU executes, which includes `isync`.
 
 Load-locked and store-conditional packets are native while no other CPU can
-observe the reservation. The region keeps it in its frame, and stores of the
-same region test their bytes against it. When a region ends, the reservation
+observe the reservation. The region keeps it in its frame, and a store of the
+same region that touches its bytes ends it. The vCPU executes a store with byte
+enables, a scatter and a store-conditional of another size in the meantime.
+Without a reservation, a store-conditional fails in native code and accesses no
+memory. When a region ends or continues in another one, the reservation
 returns to the monitor of the vCPU.
 
 The threads of one Monitor core take turns. A thread runs regions for up to
@@ -1526,10 +1548,12 @@ The threads of one Monitor core take turns. A thread runs regions for up to
 peers wait at packet boundaries. It then sees their stores, their TLB and
 instruction cache operations and their reservations.
 
-The most used registers of a region stay in host registers across its
-packets. HVX operations run in the SIMD registers of the host: NEON on
-AArch64, and AVX2 with F16C on x86-64 if the CPU has both. Without them, and
-for the histograms, the code is the loop over 64-bit cells of the single
+The most used registers and streams of a region stay in host registers across
+its packets. A read counts only if the result of its packet depends on it.
+
+HVX operations run in the SIMD registers of the host: NEON on AArch64, and
+AVX2 with F16C on x86-64 if the CPU has both. Without them, and for the
+histograms, the code is the loop over 64-bit cells of the single
 packets. An operation writes its result to the vector register itself if no
 exit of the packet follows and nothing reads the old value afterwards.
 Otherwise it uses a line of its own, which the end of the packet copies to the
@@ -1537,8 +1561,9 @@ register. Gathers and scatters compute all addresses in SIMD registers and
 then access one element after the other through the page table. They need a
 permitted address range that the vCPU found before. It covers one translation
 of a virtual machine, or the local memory of a Monitor core. The mask of a
-scatter can select single bytes of an element. A packet with an element that
-crosses a page stays with the vCPU.
+scatter can select single bytes of an element. If an element crosses a page or
+has none in the table, the packet runs alone and the vCPU loads or stores the
+elements, in the order of the interpreter.
 
 The operations of a packet share host instructions:
 
@@ -1570,10 +1595,10 @@ Writes of USR are native unless they change the trap or counter enables.
 A read of UPCYCLE, PKTCOUNT, PCYCLE or the time of a virtual machine
 calculates the value. The region adds the packets that it has retired, times
 the step of the counter, to the value at its start. Without the permission a
-counter reads as zero. UTIMER does not advance by a whole number per packet,
-so a packet that reads it only runs as the first one behind the start of
-native code. In front of any other the region stops and starts again there.
-The vCPU executes writes of these counters.
+counter reads as zero. The step of UTIMER is a fraction of a tick, which depends
+on the frequency that the guest of a Monitor board selects. It has 43 bits behind
+the point, enough for the exact ticks behind each packet of a run. The vCPU
+executes writes of these counters.
 
 Breakpoints and single steps of a debugger keep a vCPU on the path for single
 packets.
@@ -1582,13 +1607,15 @@ packets.
 between two parts of a region. `trap0`, the other `trap1` services, `rte`,
 `stop`, `wait` and `brkpt` leave the region.
 
-The vCPU executes these instructions without a packet transaction, and does
-the same for writes of the counters and for the locked accesses that are not
-native, if they are alone in their packets. It copies no registers for them,
-because they cannot fail after their first effect. Such an instruction takes
-the full path in front of an interrupt or a step of the DMA engine, if it
-raises an exception itself, if it waits for a lock of the translation buffer,
-and `brkpt` always does.
+The vCPU has a [function](../../../crates/isa/hexagon/src/cpu/services/) for
+each of these instructions except `brkpt`, for writes of the counters, and for
+the locked accesses that are not native. They are alone in their packets, so
+such a function buffers no results and copies no registers. It returns an
+exception before the first effect of the instruction. A missing privilege, a
+wait for a lock of the translation buffer and a busy DMA engine need no
+packet transaction either. The transaction executes these packets in front of
+an interrupt or of a step of the DMA engine, and while a debugger stops at
+packets.
 
 `RAX_JIT_VERIFY` runs every packet of a region alone, undoes its stores and
 repeats it in the interpreter. A difference in registers, system registers
@@ -1608,23 +1635,32 @@ The random programs take page faults and timer interrupts and transfer system
 registers, and from V68 on the DMA engine copies data and code while they run.
 Some of them also jump through registers, use stack frames, gather and
 scatter, change their own code, cross pages, and switch between address spaces
-and vector contexts. They run at two optimization levels, in both byte orders,
-with the memory order for several CPUs, and in three hardware threads of one
-core that take turns. Other programs run on several processors of a cluster at
-the same time and check the order of their accesses, locks, purged
-translations, interrupts and starts.
+and vector contexts. Others mostly access memory near their last accesses. The
+programs run at two optimization levels, in both byte orders, with the memory
+order for several CPUs, and in three hardware threads of one core that take
+turns. Most of them start each turn as a new run, which compares all code with
+memory. Some continue the same run over many turns, so that a store to code
+without a report makes a difference. A fourth thread of the core then changes
+the code of the others and never executes it. Other programs run on several
+processors of a cluster at the same time and check the order of their accesses,
+locks, purged translations, interrupts and starts.
 
-The census prints how many encodings of each revision have native code. Of the
-others, it counts the traps, the services and `rte` as helpers, because the vCPU
-has functions of its own for them. The other system instructions are callouts:
-the interpreter executes them between two parts of a region, although without a
-packet transaction. Another test varies the operands of the encodings with
-native code, and a third one groups random instructions into packets. Only writes of the cycle and packet counters and invalid packets can
+An ignored test, `random_programs_of_another_seed_equal_the_interpreter`, runs
+random programs of all kinds and revisions. `RAX_HEXAGON_SEED=12,40` gives it the
+seed 12 and 40 programs.
+
+The census prints how many encodings of each revision have native code. The
+others are helpers, for which the vCPU has functions of its own, except for the
+exits `brkpt`, `stop` and `wait`. A callout is an encoding that would need the
+packet transaction, and no revision has any. Another test varies the operands of
+the encodings with native code, and a third one groups random instructions into
+packets. Only writes of the cycle and packet counters and invalid packets can
 then be without native code. Programs that mix the counters which they read
 into their results check these values in user, HVM and Monitor mode. Random
-processor states compare all system instructions and the locked accesses with
-and without a packet transaction. Programs that write code beside their own
-check what a store to a page with regions changes.
+processor states compare the functions of the system instructions and of the
+locked accesses with the packet transaction, also where the instruction raises
+an exception or waits. Programs that write code beside their own check what a
+store to a page with regions changes.
 
 Eight ignored tests measure time or processor cycles. Run them alone, with
 `--ignored --nocapture --test-threads=1` and an optimized test profile:

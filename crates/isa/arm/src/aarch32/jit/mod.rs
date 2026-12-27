@@ -10,10 +10,11 @@
 //! The interpreter owns every effect outside the CPU and its RAM. An
 //! instruction with such an effect runs through [`RegionEnv::step`] at its
 //! exact place in the instruction stream, with the architectural state written
-//! back, and the region goes on after it. Instructions of the system level that
-//! have no such effect run through [`RegionEnv::execute_system`]. Native code
-//! goes on after them wherever they lead, for example in the handler of a
-//! supervisor call.
+//! back, and the region goes on after it. The instructions of the system level
+//! and the accesses to RAM that emitted code does not do have no such effect.
+//! They run through [`RegionEnv::execute_system`], and native code goes on
+//! after them wherever they lead, for example in the handler of a supervisor
+//! call.
 
 use super::cpu::Armv7Cpu;
 use rax_model_arm::decoder::DecodedInsn;
@@ -46,6 +47,11 @@ mod rehearsal;
 ))]
 mod run;
 pub mod system;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod transfer;
 #[cfg(not(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -159,8 +165,8 @@ pub trait RegionEnv {
     }
 
     /// Executes the instruction at the PC, whose decoding is `insn`, with
-    /// [`system::execute`]. The instruction changes only the CPU and RAM, and
-    /// it is accounted for like a native one, in
+    /// [`system::execute`]. The instruction changes only the CPU and
+    /// [RAM](Self::is_ram), and it is accounted for like a native one, in
     /// [`retire`](Self::retire).
     ///
     /// Returns `false` if [`step_decoded`](Self::step_decoded) has to run it.
@@ -206,6 +212,15 @@ pub trait RegionEnv {
     /// arithmetic, whose exceptions the guest would find in its FPSCR.
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8>;
 
+    /// Whether the current mode may access all of a guest page and nothing but
+    /// RAM is behind it, so that no device has to see the access at its time.
+    /// Unlike [`ram_page`](Self::ram_page), it accepts stores that others need
+    /// a report of, such as those to compiled code or to memory that other CPUs
+    /// reserve. [`execute_system`](Self::execute_system) makes these reports.
+    fn is_ram(&mut self, page: u32, write: bool) -> bool {
+        self.ram_page(page, write).is_some()
+    }
+
     /// Where the translation holds that [`code_identity`](Self::code_identity)
     /// or [`ram_page`](Self::ram_page) made last.
     fn last_translation(&self) -> TranslationScope {
@@ -236,7 +251,7 @@ pub trait RegionEnv {
     }
 
     /// The address of the CPU's exclusive reservation, if it has one. Stores
-    /// to its page and exclusive stores then run in the interpreter.
+    /// to its page and exclusive stores then call the runtime.
     fn exclusive_address(&mut self) -> Option<u32>;
 
     /// Opens the exclusive monitor as an exclusive load of `size` bytes at
@@ -276,7 +291,7 @@ pub trait RegionEnv {
     /// Whether other CPUs can access the RAM while this one runs. Native code
     /// then calls [`end_access`](Self::end_access) after a few thousand
     /// instructions, and an exclusive load with its store is one atomic
-    /// operation or runs in the interpreter.
+    /// operation or uses the shared monitor in the runtime.
     fn is_shared(&self) -> bool {
         false
     }
@@ -356,7 +371,8 @@ pub struct RegionStats {
     pub finds: u64,
     /// Instructions a region ran through the floating-point helper.
     pub helpers: u64,
-    /// Instructions of a region that [`RegionEnv::execute_system`] ran.
+    /// Instructions of a region that the runtime executed from their decoding,
+    /// with [`RegionEnv::execute_system`] or on the RAM behind two pages.
     pub system: u64,
     /// Inline translations filled.
     pub fills: u64,

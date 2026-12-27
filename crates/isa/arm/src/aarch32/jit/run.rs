@@ -3,6 +3,7 @@
 use super::cache::{Cache, Entry, RegionRecord, Site, page_of};
 use super::config::NoMemory;
 use super::discover::{KnownCode, SITE_CAPACITY, discover};
+use super::transfer::{HostPages, Transfer, is_plain};
 use super::verify::Trial;
 use super::views::WatchedPage;
 use super::{
@@ -15,6 +16,7 @@ use rax_smir::abi::aarch32::region::{
     A32_SERVICE_CONTINUE, A32_SERVICE_EXIT, A32_SERVICE_JUMP, A32_SERVICE_RETRY, A32_SITE_FIND,
     A32_TLB_ENTRIES, A32EnterFn, A32NativeState, A32TlbEntry, A32TranslationTable,
 };
+use rax_smir::lower::cross::arm::aarch32::region::decode::synchronizes_core_registers;
 use rax_smir::lower::cross::arm::aarch32::region::op::Exclusive;
 use rax_smir::lower::cross::arm::aarch32::region::{
     RuntimeCode, STATUS_A, STATUS_F, STATUS_I, ServiceKind, ServiceSite, compile, compile_runtime,
@@ -638,6 +640,8 @@ impl<E: RegionEnv> Session<'_, E> {
         // An exclusive load that ran as half of a pair, but whose reservation
         // this instruction expects.
         let mut missed_load = 0;
+        // What the instruction accesses, if the site tells.
+        let mut transfer = None;
         match site.kind {
             ServiceKind::Access { size, write } => {
                 // The reservation kept native code from the table for stores.
@@ -647,11 +651,18 @@ impl<E: RegionEnv> Session<'_, E> {
                 if has_table || self.fill(address, u32::from(size), write) {
                     return A32_SERVICE_RETRY;
                 }
+                let access = Transfer::new(address, size.into(), write);
+                let [first, last] = access.pages();
+                if first != last && self.access_ram(state, number, &site, access) {
+                    return A32_SERVICE_CONTINUE;
+                }
+                transfer = Some(access);
             }
             ServiceKind::Reserve { size } => {
                 if self.reserve(state, address, u32::from(size)) {
                     return A32_SERVICE_RETRY;
                 }
+                transfer = Some(Transfer::new(address, size.into(), false));
             }
             ServiceKind::Helper => {
                 state.collect_exceptions();
@@ -675,6 +686,7 @@ impl<E: RegionEnv> Session<'_, E> {
                 if self.prepare_pair(state, address, u32::from(size)) {
                     return A32_SERVICE_RETRY;
                 }
+                transfer = Some(Transfer::new(address, size.into(), false));
             }
             ServiceKind::PairedStore { access, .. } => {
                 if self.fill(address, u32::from(access.size), true) {
@@ -682,12 +694,16 @@ impl<E: RegionEnv> Session<'_, E> {
                 }
             }
             ServiceKind::UnpairedStore => missed_load = std::mem::take(&mut state.paired_load),
-            ServiceKind::System => {
-                if let Some(reply) = self.run_system(state, number, &site) {
-                    return reply;
-                }
-            }
-            ServiceKind::Callout => {}
+            ServiceKind::System | ServiceKind::Callout => {}
+        }
+        let is_for_interpreter = matches!(
+            site.kind,
+            ServiceKind::Helper | ServiceKind::PairedStore { .. } | ServiceKind::Callout
+        );
+        if !is_for_interpreter
+            && let Some(reply) = self.run_decoded(state, number, &site, transfer, missed_load)
+        {
+            return reply;
         }
 
         self.publish_reservation(state);
@@ -734,6 +750,70 @@ impl<E: RegionEnv> Session<'_, E> {
         A32_SERVICE_EXIT
     }
 
+    /// Executes the load or store of the site `number`, which does `access`, if
+    /// its pages have inline translations. Tells whether it is done. Like the
+    /// access of native code, it changes only registers and RAM.
+    fn access_ram(
+        &mut self,
+        state: &mut A32NativeState,
+        number: u32,
+        site: &ServiceSite,
+        access: Transfer,
+    ) -> bool {
+        // A store can end a reservation. The comparison with the interpreter
+        // covers native code.
+        let ends_reservation = access.is_store && state.monitor_open != 0;
+        if site.leaves || ends_reservation || self.verify {
+            return false;
+        }
+        let mut pages = [(0, std::ptr::null_mut()); 2];
+        for (slot, page) in pages.iter_mut().zip(access.pages()) {
+            let Some(host) = self.host_page(page, access.is_store) else {
+                return false;
+            };
+            *slot = (page, host);
+        }
+        let mut memory = HostPages {
+            pages,
+            is_big_endian: self.env.big_endian_data(),
+            unaligned_fixup: self.env.unaligned_fixup(),
+        };
+        let Some(Site {
+            decoded: Some(insn),
+            ..
+        }) = self.cache.site(number)
+        else {
+            return false;
+        };
+        // `HostPages` has no atomic operations. An ARMv5 core swaps the aligned
+        // word around an address whose word would be in two pages.
+        if synchronizes_core_registers(insn.mnemonic) {
+            return false;
+        }
+        state.collect_exceptions();
+        let cpu = self.env.cpu();
+        store_registers(state, cpu, site.pc, site.thumb, site.it.0);
+        let result = Executor::new(cpu, &mut memory).execute(insn);
+        A32NativeState::forget_exceptions();
+        if !matches!(result, ExecResult::Continue) {
+            // The instruction runs again, for example because it is a branch.
+            store_registers(state, cpu, site.pc, site.thumb, site.it.0);
+            return false;
+        }
+        load_registers(state, cpu);
+        self.cache.stats.system += 1;
+        true
+    }
+
+    /// The host address of the RAM behind the guest page at `page` that native
+    /// code can use, after filling the inline translation if necessary.
+    fn host_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
+        self.fill(page, 1, write);
+        let view = self.cache.views.current();
+        let table = if write { &view.writes } else { &view.reads };
+        table.host(page)
+    }
+
     /// Lets native code go on at `next` with the state of the CPU. `budget` is
     /// what is left of it after the last instruction. Returns `None` if native
     /// code has to be left, because the translations have changed.
@@ -756,14 +836,22 @@ impl<E: RegionEnv> Session<'_, E> {
         Some(A32_SERVICE_JUMP)
     }
 
-    /// Executes the system instruction of the site `number` without a step of
-    /// the interpreter, and finds the code to go on with. Returns `None` if
-    /// the interpreter has to run it after all.
-    fn run_system(
+    /// Executes the instruction of the site `number` from its decoding,
+    /// without a step of the interpreter, and finds the code to go on with.
+    /// `transfer` is what it accesses, if the site tells. `missed_load` is the
+    /// address of an exclusive load that must not run as half of a pair again,
+    /// or zero.
+    ///
+    /// Returns `None` if the interpreter has to run the instruction after all:
+    /// if the access is not to RAM or faults, or while native code is compared
+    /// with the interpreter.
+    fn run_decoded(
         &mut self,
         state: &mut A32NativeState,
         number: u32,
         site: &ServiceSite,
+        transfer: Option<Transfer>,
+        missed_load: u32,
     ) -> Option<u32> {
         // The comparison with the interpreter covers native code.
         if self.verify {
@@ -773,15 +861,21 @@ impl<E: RegionEnv> Session<'_, E> {
         state.collect_exceptions();
         store_registers(state, self.env.cpu(), site.pc, site.thumb, site.it.0);
         let insn = self.cache.site(number)?.decoded.as_ref()?;
-        if let Some(ends) = system::transfer_range(self.env.cpu(), insn) {
-            // A device has to see an access at its time, and so has a flash
-            // memory, which native code can only read.
-            let is_store = insn.raw >> 20 & 1 == 0;
-            let mut is_ram = |address| self.env.ram_page(page_of(address), is_store).is_some();
-            if !ends.into_iter().all(&mut is_ram) {
+        let is_plain = is_plain(insn);
+        let is_known = transfer.is_some();
+        let transfer = transfer.or_else(|| {
+            let unaligned_fixup = self.env.unaligned_fixup();
+            Transfer::of(self.env.cpu(), insn, unaligned_fixup)
+        });
+        if let Some(transfer) = transfer {
+            if !is_known && is_plain && self.access_ram(state, number, site, transfer) {
+                return Some(A32_SERVICE_CONTINUE);
+            }
+            if !self.is_in_ram(transfer) {
                 return None;
             }
         }
+        let insn = self.cache.site(number)?.decoded.as_ref()?;
         let only_reads = system::only_reads_state(insn);
         if !only_reads {
             self.env.end_access();
@@ -798,10 +892,15 @@ impl<E: RegionEnv> Session<'_, E> {
             return Some(A32_SERVICE_CONTINUE);
         }
 
+        forget_replaced_load(state, self.env);
+        if missed_load != 0 {
+            self.cache.forbid_pair(missed_load);
+        }
         let budget = state.budget + i32::from(site.unretired) - 1;
         let masked = self.env.cpu().cpsr.to_u32() & (STATUS_I | STATUS_F);
         let is_interrupted = self.env.pending_interrupts() & !masked != 0;
         if !is_interrupted
+            && missed_load == 0
             && let Some(next) = self.next_code(number, site)
             && let Some(reply) = self.go_on(state, next, budget)
         {
@@ -816,6 +915,28 @@ impl<E: RegionEnv> Session<'_, E> {
             Step::Continue
         });
         Some(A32_SERVICE_EXIT)
+    }
+
+    /// Whether `transfer` reaches nothing but RAM. A device has to see an
+    /// access at its time, and so has a flash memory, which native code can
+    /// only read.
+    fn is_in_ram(&mut self, transfer: Transfer) -> bool {
+        let view = self.cache.views.current_mut();
+        let table = if transfer.is_store {
+            &mut view.writes
+        } else {
+            &mut view.reads
+        };
+        transfer.pages().into_iter().all(|page| {
+            if table.is_ram(page) {
+                return true;
+            }
+            let is_ram = self.env.is_ram(page, transfer.is_store);
+            if is_ram {
+                table.note_ram(page);
+            }
+            is_ram
+        })
     }
 
     /// Has the interpreter run the instruction of the site `number`.

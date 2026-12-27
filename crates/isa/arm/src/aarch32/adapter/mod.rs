@@ -253,10 +253,19 @@ impl EmbedBridge {
                 return Ok(());
             }
         }
-        let len = buf.len();
-        self.exclusive
-            .read_protected(&self.mem, u64::from(pa), buf)
-            .map_err(|error| self.fail(physical_fault(pa, len, access, error)))
+        let read = |pa: u32, buf: &mut [u8]| {
+            let len = buf.len();
+            self.exclusive
+                .read_protected(&self.mem, u64::from(pa), buf)
+                .map_err(|error| self.fail(physical_fault(pa, len, access, error)))
+        };
+        let second = mmu_v6::second_part(va, pa, buf.len(), |va| self.translate(va, access))?;
+        let Some(second) = second else {
+            return read(pa, buf);
+        };
+        let (start, end) = buf.split_at_mut(second.offset);
+        read(pa, start)?;
+        read(second.pa, end)
     }
 
     fn write(&self, va: u32, data: &[u8]) -> std::result::Result<(), MemoryError> {
@@ -265,9 +274,21 @@ impl EmbedBridge {
         if self.tcm.borrow_mut().try_write_data(mva, data) {
             return Ok(());
         }
-        self.exclusive
-            .write(&self.mem, u64::from(pa), data)
-            .map_err(|error| self.fail(physical_fault(pa, data.len(), access, error)))
+        let write = |pa: u32, data: &[u8]| {
+            self.exclusive
+                .write(&self.mem, u64::from(pa), data)
+                .map_err(|error| self.fail(physical_fault(pa, data.len(), access, error)))
+        };
+        let second = mmu_v6::second_part(va, pa, data.len(), |va| self.translate(va, access))?;
+        let Some(second) = second else {
+            return write(pa, data);
+        };
+        // Nothing is written if one of the parts has no RAM.
+        let (start, end) = data.split_at(second.offset);
+        reservations::preflight_write(&self.mem, u64::from(second.pa), end.len())
+            .map_err(|error| self.fail(physical_fault(second.pa, end.len(), access, error)))?;
+        write(pa, start)?;
+        write(second.pa, end)
     }
 
     fn fetch_halfword(&self, va: u32) -> std::result::Result<u16, MemoryError> {

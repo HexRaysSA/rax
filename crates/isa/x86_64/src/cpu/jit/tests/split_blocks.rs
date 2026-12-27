@@ -2,7 +2,9 @@
 //! with AVX-512 executes those without a memory operand itself.
 
 use super::super::profile::InsnClass;
-use super::census::differential::{Random, accept_host_exceptions, check_from, differences};
+use super::census::differential::{
+    Random, accept_host_exceptions, check_from, differences, host_deviates,
+};
 use super::census::encodings::{Map, generate};
 use super::census::machine::{Direct, Machine, Mode};
 use super::random_operands::setting;
@@ -451,6 +453,8 @@ fn products_and_bit_operations_match_the_interpreter() {
         selects: |insn| match (insn[1] & 7, insn[4]) {
             (2, 0x50..=0x53 | 0xD2 | 0xD3 | 0xB4 | 0xB5) => true,
             (2, 0x72) => insn[2] & 3 >= 2,
+            // VP2INTERSECTD and VP2INTERSECTQ.
+            (2, 0x68) => insn[2] & 3 == 3,
             (2, 0x83 | 0x8F | 0xC4 | 0xCF | 0xDC..=0xDF) => true,
             (2, 0x62 | 0x63 | 0x88..=0x8B) => true,
             (3, 0x42 | 0x44 | 0xCE | 0xCF) => true,
@@ -461,6 +465,21 @@ fn products_and_bit_operations_match_the_interpreter() {
         variants: 12,
         adjust: randomize_products,
     });
+}
+
+/// AVX512_4FMAPS with every block of four registers.
+#[test]
+fn four_fused_steps_match_the_interpreter() {
+    let sweep = Sweep {
+        mode: Mode::Long,
+        selects: |insn| {
+            let is_fused = matches!(insn[4], 0x9A | 0x9B | 0xAA | 0xAB);
+            is_fused && (insn[1] & 7, insn[2] & 3) == (2, 3)
+        },
+        variants: 48,
+        adjust: randomize,
+    };
+    run_sweep(sweep);
 }
 
 /// VGETEXP, VGETMANT, VRNDSCALE, VREDUCE, VSCALEF, VRANGE, VMINMAX, VFIXUPIMM and
@@ -660,6 +679,49 @@ fn mode64_vex_and_legacy_forms_match_the_interpreter() {
 #[test]
 fn mode32_vex_and_legacy_forms_match_the_interpreter() {
     narrow_sweep(Mode::Protected32);
+}
+
+/// The variable shifts of AVX2 on registers. Half of the counts are below 64,
+/// and the counts of both operands and all lanes differ.
+#[test]
+fn variable_shifts_of_registers_match_the_interpreter() {
+    fn adjust(machine: &mut Machine, seed: u64) {
+        fill(machine, Random(seed ^ base_seed()), |random| {
+            let limit =
+                [!0, 0x3F_0000_003F, 0xFFFF_FFFF_0000_003F, 0x3F][random.next() as usize & 3];
+            random.next() & limit
+        });
+    }
+    let mut native = Machine::new(Mode::Long);
+    let mut direct = Machine::new(Mode::Long);
+    let mut compared = 0;
+    for payload in [0x69, 0x6D, 0xE9, 0xED] {
+        for opcode in 0x45..=0x47 {
+            if payload & 0x80 != 0 && opcode == 0x46 {
+                // VPSRAVQ exists as an EVEX instruction only.
+                continue;
+            }
+            for modrm in [0xCA, 0xC9, 0xD2, 0xDC] {
+                let low = vec![0xC4, 0xE2, payload, opcode, modrm];
+                for insn in [with_high_registers(&low), low] {
+                    let mut code = insn.clone();
+                    code.push(0xF4);
+                    let pc = native.load(&code);
+                    assert_eq!(direct.load(&code), pc);
+                    let region = native.cpu.jit_compile_region().unwrap().unwrap();
+                    let class = region.profile.class_at(pc);
+                    assert_eq!(class, Some(InsnClass::Native), "{insn:02x?}");
+                    let Some(found) = check_from(&mut native, &mut direct, &insn, &adjust) else {
+                        assert!(host_deviates(&insn), "{insn:02x?} has no region");
+                        continue;
+                    };
+                    assert!(found.is_empty(), "{insn:02x?}: {}", found[0]);
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared >= 6 * 4 * 2, "{compared} instructions");
 }
 
 /// Vector registers, RBP and MXCSR after one instruction, for several seeds.

@@ -1,7 +1,7 @@
 //! Unified runtime callbacks for multi-block AArch64 guest JIT regions:
 //! - Fault-atomic pair memory helpers (`rax_a64_pair_load`, `rax_a64_pair_store`)
 //! - Exclusive-monitor memory helpers (`rax_a64_load_excl`, `rax_a64_store_excl`,
-//!   `rax_a64_clear_excl`)
+//!   `rax_a64_exclusive_pair`, `rax_a64_clear_excl`)
 //! - Plain-RAM / SMC preflight guards and verify-mode memory undo logging.
 
 use super::*;
@@ -34,6 +34,11 @@ impl AArch64Cpu {
     ) -> bool {
         if size == 0 || self.tlb_admits_access(addr, size, is_write) {
             return true;
+        }
+        // The callback may access the range in parts, and the interpreter repeats
+        // all of them.
+        if self.memory.check_tags(addr, size, is_write).is_err() {
+            return false;
         }
         let Some(last) = addr.checked_add((size - 1) as u64) else {
             return false;
@@ -96,6 +101,78 @@ impl AArch64Cpu {
             log.push((addr, size as u8, old));
         }
         true
+    }
+
+    /// Load `size` bytes from `addr` and arm the monitor of the memory system,
+    /// or do nothing and return `None` if the interpreter has to.
+    fn jit_load_exclusive(&mut self, addr: u64, size: usize) -> Option<Vec<u8>> {
+        self.jit.lose_host_monitor();
+        if addr & (size as u64 - 1) != 0 {
+            return None;
+        }
+        let known = self.observed_address(addr, size);
+        let admitted = known.is_some() || self.jit_range_is_plain_ram(addr, size, false);
+        if self.jit.multi_block_active && !admitted {
+            return None;
+        }
+        let pa = known.or_else(|| self.translate_address(addr, false, false).ok())?;
+        // The interpreter waits for the other CPUs, after which this region may be
+        // stale.
+        let bytes = self.read_observed_exclusive(pa, size).ok()??;
+        if bytes.len() != size {
+            return None;
+        }
+        self.jit_drop_revoked_stores();
+        let eff_va = self.effective_data_address(addr, self.current_el);
+        self.jit.fast_tlb.invalidate_write_page(eff_va);
+        self.jit.note_memory_monitor();
+        self.jit.verify_earlier_reservation = false;
+        if self.jit.verify_mem_undo.is_none() {
+            self.populate_jit_fast_tlb(addr, false);
+            if self.observes_stores(pa & !0xfff) {
+                self.populate_jit_fast_tlb(addr, true);
+            }
+        }
+        self.jit_count(|stats| stats.exclusives += 1);
+        Some(bytes)
+    }
+
+    /// Store `bytes` to `addr` if the monitor of the memory system permits it, and
+    /// return whether it did. `None` as for [`Self::jit_load_exclusive`].
+    fn jit_store_exclusive(&mut self, addr: u64, bytes: &[u8]) -> Option<bool> {
+        self.jit.lose_host_monitor();
+        let size = bytes.len();
+        if addr & (size as u64 - 1) != 0 {
+            return None;
+        }
+        let known = self.observed_address(addr, size);
+        let admitted = known.is_some() || self.jit_exclusive_store_is_plain_ram(addr, size);
+        if self.jit.multi_block_active && !admitted || !self.jit_verify_log_write(addr, size) {
+            return None;
+        }
+        let pa = known.or_else(|| self.translate_address(addr, true, false).ok())?;
+        if self.jit.verify_earlier_reservation {
+            self.jit.verify_fallback_dirty = true;
+        }
+        self.jit_hand_off_monitor(addr, pa, size);
+        let succeeded = self.memory.write_exclusive(pa, bytes).ok()?;
+        self.jit.note_store_exclusive(succeeded);
+        if succeeded {
+            self.jit_note_write(pa, size);
+            // The monitor is clear again, so later stores need not reach it.
+            if self.jit.verify_mem_undo.is_none() {
+                self.populate_jit_fast_tlb(addr, true);
+            }
+        }
+        Some(succeeded)
+    }
+}
+
+/// The result of a store-exclusive, whose status is 0 if it succeeded.
+fn store_status(succeeded: Option<bool>) -> A64LoadRet {
+    A64LoadRet {
+        value: u64::from(succeeded != Some(true)),
+        ok: u64::from(succeeded.is_some()),
     }
 }
 
@@ -235,47 +312,19 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
 ) -> A64LoadRet {
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
-    cpu.jit.lose_host_monitor();
-    let sz = match size {
-        1 | 2 | 4 | 8 => size as usize,
-        _ => return A64LoadRet { value: 0, ok: 0 },
+    let loaded = match size {
+        1 | 2 | 4 | 8 => cpu.jit_load_exclusive(addr, size as usize),
+        _ => None,
     };
-    if (addr & (size - 1)) != 0 {
-        return A64LoadRet { value: 0, ok: 0 };
-    }
-    let known = cpu.observed_address(addr, sz);
-    let admitted = known.is_some() || cpu.jit_range_is_plain_ram(addr, sz, false);
-    if cpu.jit.multi_block_active && !admitted {
-        return A64LoadRet { value: 0, ok: 0 };
-    }
-    let Some(pa) = known.or_else(|| cpu.translate_address(addr, false, false).ok()) else {
+    let Some(bytes) = loaded else {
         return A64LoadRet { value: 0, ok: 0 };
     };
-    // The interpreter waits for the other CPUs, after which this region may be
-    // stale.
-    let Ok(Some(bytes)) = cpu.read_observed_exclusive(pa, sz) else {
-        return A64LoadRet { value: 0, ok: 0 };
-    };
-    if bytes.len() != sz {
-        return A64LoadRet { value: 0, ok: 0 };
+    let mut value = [0; 8];
+    value[..bytes.len()].copy_from_slice(&bytes);
+    A64LoadRet {
+        value: u64::from_le_bytes(value),
+        ok: 1,
     }
-    cpu.jit_drop_revoked_stores();
-    let eff_va = cpu.effective_data_address(addr, cpu.current_el);
-    cpu.jit.fast_tlb.invalidate_write_page(eff_va);
-    cpu.jit.note_memory_monitor();
-    cpu.jit.verify_earlier_reservation = false;
-    if cpu.jit.verify_mem_undo.is_none() {
-        cpu.populate_jit_fast_tlb(addr, false);
-        if cpu.observes_stores(pa & !0xfff) {
-            cpu.populate_jit_fast_tlb(addr, true);
-        }
-    }
-    cpu.jit_count(|stats| stats.exclusives += 1);
-    let mut val = 0u64;
-    for (i, &b) in bytes.iter().enumerate() {
-        val |= u64::from(b) << (i * 8);
-    }
-    A64LoadRet { value: val, ok: 1 }
 }
 
 /// Exclusive-monitor store helper (`STXR`/`STLXR`):
@@ -291,46 +340,43 @@ pub(crate) unsafe extern "C" fn rax_a64_store_excl(
 ) -> A64LoadRet {
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
-    cpu.jit.lose_host_monitor();
-    let sz = match size {
-        1 | 2 | 4 | 8 => size as usize,
-        _ => return A64LoadRet { value: 1, ok: 0 },
+    let value = value.to_le_bytes();
+    store_status(match size {
+        1 | 2 | 4 | 8 => cpu.jit_store_exclusive(addr, &value[..size as usize]),
+        _ => None,
+    })
+}
+
+/// Exclusive-monitor helper for a pair of doublewords (`LDXP`/`STXP`):
+/// `extern "C" fn(ctx, addr, pair, store) -> A64LoadRet { value: status, ok }`
+///
+/// # Safety
+/// `ctx` must be the live `*mut AArch64Cpu` the JIT installed for this run, and
+/// `pair` must be aligned, readable and writable.
+pub(crate) unsafe extern "C" fn rax_a64_exclusive_pair(
+    ctx: *mut AArch64Cpu,
+    addr: u64,
+    pair: *mut [u64; 2],
+    store: u64,
+) -> A64LoadRet {
+    // SAFETY: as in `rax_a64_pair_load`.
+    let cpu = unsafe { &mut *ctx };
+    // SAFETY: the native code passes the address of two slots of its frame, which
+    // it does not use until this call returns.
+    let pair = unsafe { &mut *pair };
+    if store != 0 {
+        let bytes = pair.map(u64::to_le_bytes);
+        return store_status(cpu.jit_store_exclusive(addr, bytes.as_flattened()));
+    }
+    let Some(bytes) = cpu.jit_load_exclusive(addr, 16) else {
+        return A64LoadRet { value: 0, ok: 0 };
     };
-    if (addr & (size - 1)) != 0 {
-        return A64LoadRet { value: 1, ok: 0 };
+    for (half, bytes) in pair.iter_mut().zip(bytes.chunks_exact(8)) {
+        let mut value = [0; 8];
+        value.copy_from_slice(bytes);
+        *half = u64::from_le_bytes(value);
     }
-    let known = cpu.observed_address(addr, sz);
-    let admitted = known.is_some() || cpu.jit_exclusive_store_is_plain_ram(addr, sz);
-    if cpu.jit.multi_block_active && !admitted {
-        return A64LoadRet { value: 1, ok: 0 };
-    }
-    if !cpu.jit_verify_log_write(addr, sz) {
-        return A64LoadRet { value: 1, ok: 0 };
-    }
-    let Some(pa) = known.or_else(|| cpu.translate_address(addr, true, false).ok()) else {
-        return A64LoadRet { value: 1, ok: 0 };
-    };
-    if cpu.jit.verify_earlier_reservation {
-        cpu.jit.verify_fallback_dirty = true;
-    }
-    let raw = value.to_le_bytes();
-    cpu.jit_hand_off_monitor(addr, pa, sz);
-    let written = cpu.memory.write_exclusive(pa, &raw[..sz]);
-    if let Ok(succeeded) = written {
-        cpu.jit.note_store_exclusive(succeeded);
-    }
-    match written {
-        Ok(true) => {
-            cpu.jit_note_write(pa, sz);
-            // The monitor is clear again, so later stores need not reach it.
-            if cpu.jit.verify_mem_undo.is_none() {
-                cpu.populate_jit_fast_tlb(addr, true);
-            }
-            A64LoadRet { value: 0, ok: 1 }
-        }
-        Ok(false) => A64LoadRet { value: 1, ok: 1 },
-        Err(_) => A64LoadRet { value: 1, ok: 0 },
-    }
+    A64LoadRet { value: 0, ok: 1 }
 }
 
 /// Exclusive-monitor clear helper (`CLREX`).

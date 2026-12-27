@@ -286,10 +286,15 @@ impl Hardware {
 
     /// Whether packets that access no system state only advance the clocks.
     /// This excludes an active global cache operation, which ends with the
-    /// next packet, hardware stepping, and a wait for a hardware lock. Peer
-    /// threads must not issue packets at the same time.
+    /// next packet, hardware stepping, a wait for a hardware lock, and a timer
+    /// with bits that the next packet clears. Peer threads must not issue
+    /// packets at the same time.
     pub fn only_counts_packets(&self) -> bool {
-        !self.idle() && !self.acquiring() && !self.global_active() && !self.single_step()
+        !self.idle()
+            && !self.acquiring()
+            && !self.global_active()
+            && !self.single_step()
+            && !self.timer_overflows()
     }
 
     /// Account for packets under the conditions of `only_counts_packets`, at

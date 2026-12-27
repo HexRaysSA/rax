@@ -12,6 +12,7 @@ mod helper_ops;
 mod inline_tables;
 mod load;
 mod pair;
+mod save_area;
 mod store;
 mod string;
 mod vector;
@@ -23,9 +24,10 @@ pub(super) use {
     cmpccxadd::rax_jit_cmpccxadd,
     enter::rax_jit_enter,
     guest_stack::GuestStack,
-    helper_ops::{rax_jit_cache_control, rax_jit_cmpxchg8b16b, rax_jit_x87_op, rax_jit_xsave},
+    helper_ops::{rax_jit_cache_control, rax_jit_cmpxchg8b16b, rax_jit_x87_op},
     load::rax_jit_mem_load,
     pair::{rax_jit_pair_load, rax_jit_pair_store},
+    save_area::rax_jit_xsave,
     store::rax_jit_mem_store,
     string::rax_jit_string_op,
     vector::{rax_jit_vec_load, rax_jit_vec_store},

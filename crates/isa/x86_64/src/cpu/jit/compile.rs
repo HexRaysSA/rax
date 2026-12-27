@@ -5,12 +5,13 @@ use super::JitRegion;
 #[cfg(target_arch = "x86_64")]
 use super::{
     admission::{AdmittedRegion, NativeAdmission, has_native_entry},
+    decoded::Decoder,
     diagnostics::jit_bail_log,
     frontier::FrontierPolicy,
     source::RegionSource,
     state::{
-        can_call_out_of_chain, is_computation, is_independent_of_vectors, is_kernel_control,
-        is_segment_load, is_serializing, is_system_query,
+        can_call_out_of_chain, is_computation, is_far_transfer, is_independent_of_vectors,
+        is_kernel_control, is_segment_load, is_serializing, is_system_query,
     },
 };
 use crate::cpu::X86_64Vcpu;
@@ -419,7 +420,7 @@ impl X86_64Vcpu {
                 cfg,
                 staged_blocks,
                 split_blocks,
-                fallback_blocks,
+                mut fallback_blocks,
                 effective_exits,
                 native:
                     NativeAdmission {
@@ -440,9 +441,20 @@ impl X86_64Vcpu {
             let yielded_backward_exit_pcs = cfg.yielded_backward_exit_pcs;
             #[cfg(target_arch = "x86_64")]
             let mut callout_boundaries = cfg.callout_boundaries;
+            #[cfg(target_arch = "x86_64")]
+            let decoder = Decoder::new(self, entry, bytes);
+            #[cfg(target_arch = "x86_64")]
+            for block in fallback_blocks.values_mut() {
+                block.decoded = decoder.address(block.guest_pc).unwrap_or(0);
+            }
             #[cfg(all(test, target_arch = "x86_64"))]
-            let profile =
-                super::profile::RegionProfile::new(func, &exits, &fallback_blocks, refusals);
+            let profile = {
+                let ends = exits.values().copied();
+                let ends = ends
+                    .filter(|&pc| decoder.runs_between_regions(pc))
+                    .collect();
+                super::profile::RegionProfile::new(func, &exits, &fallback_blocks, ends, refusals)
+            };
             #[cfg(target_arch = "x86_64")]
             let uses_fallback_insns = !fallback_blocks.is_empty();
             // Whether the chain of regions can execute every block.
@@ -460,6 +472,7 @@ impl X86_64Vcpu {
                             || is_kernel_control(&op.kind)
                             || is_system_query(&op.kind)
                             || is_segment_load(&op.kind)
+                            || is_far_transfer(&op.kind)
                     })
                 });
             #[cfg(target_arch = "x86_64")]
@@ -584,15 +597,10 @@ impl X86_64Vcpu {
                     b.ops.iter().any(|op| {
                         matches!(
                             op.kind,
-                            OpKind::WriteFlags { .. }
-                                | OpKind::X86Pkru { write: true, .. }
+                            OpKind::X86Pkru { write: true, .. }
                                 | OpKind::X86WriteControl { .. }
                                 | OpKind::X86Lmsw(..)
                                 | OpKind::X86Msr(..)
-                                | OpKind::X86FarJump(..)
-                                | OpKind::X86FarCall(..)
-                                | OpKind::X86FarReturn(..)
-                                | OpKind::X86FastSystemTransfer(..)
                         )
                     })
                 });
@@ -641,13 +649,13 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             lowerer.set_native_chaining(fast_chainable && self.jit_chained_calls);
             #[cfg(target_arch = "x86_64")]
-            let vector_frame = (fast_chainable
-                && self.jit_chained_calls
-                && uses_vector
-                && !has_split_blocks
-                && (sse_xmm16_vector_state || avx_ymm16_vector_state))
-                .then(|| X86VectorFrame::of(&func, &exits, is_independent_of_vectors))
-                .flatten();
+            let vector_frame =
+                (fast_chainable && self.jit_chained_calls && uses_vector && !has_split_blocks)
+                    .then(|| {
+                        let has_zmm = !sse_xmm16_vector_state && !avx_ymm16_vector_state;
+                        X86VectorFrame::of(&func, &exits, is_independent_of_vectors, has_zmm)
+                    })
+                    .flatten();
             #[cfg(target_arch = "x86_64")]
             let has_vector_frame = vector_frame.is_some();
             #[cfg(target_arch = "x86_64")]
@@ -732,6 +740,8 @@ impl X86_64Vcpu {
             let Some((_, Some((_, source_pages, source, end_rip)))) = lifted else {
                 continue 'modes;
             };
+            #[cfg(target_arch = "x86_64")]
+            let decoded_calls = decoder.into_calls();
             if let Some(started) = started {
                 self.jit_count_region(source.len(), code.len(), started.elapsed());
             }
@@ -742,11 +752,14 @@ impl X86_64Vcpu {
                 source_pages,
                 source,
                 end_rip,
+                code_limit: self.code_limit(),
                 max_slice_insns,
                 #[cfg(target_arch = "x86_64")]
                 native_block_pcs,
                 #[cfg(target_arch = "x86_64")]
                 continuation_entries: lowerer.continuation_entries().to_vec(),
+                #[cfg(target_arch = "x86_64")]
+                _decoded_calls: decoded_calls,
                 #[cfg(target_arch = "x86_64")]
                 vsib_instructions,
                 #[cfg(target_arch = "x86_64")]

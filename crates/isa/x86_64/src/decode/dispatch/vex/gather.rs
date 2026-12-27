@@ -59,7 +59,8 @@ impl X86_64Vcpu {
         for i in 0..elem_count {
             if mask[i] != 0 {
                 let addr = effective_addr(self, base_addr, indices[i].wrapping_mul(scale));
-                match self.read_mem(addr, data_size as u8) {
+                // "This instruction does not perform AC checks" (the same page).
+                match self.read_mem_part(addr, data_size as u8) {
                     Ok(value) => dest[i] = value as i64,
                     Err(error) => {
                         fault = Some(error);

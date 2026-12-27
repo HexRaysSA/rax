@@ -95,6 +95,14 @@ impl NativeExecution {
         }
     }
 
+    /// Compiles code from now on when it runs for the first time.
+    #[cfg(test)]
+    pub(super) fn compile_at_once(&mut self) {
+        if let Some(regions) = &mut self.regions {
+            regions.set_threshold(1);
+        }
+    }
+
     pub(super) fn clear(&mut self) {
         if let Some(regions) = &mut self.regions {
             regions.clear();
@@ -265,6 +273,14 @@ impl EmbedEnv<'_> {
     }
 }
 
+fn data_access(write: bool) -> MemoryAccessKind {
+    if write {
+        MemoryAccessKind::Write
+    } else {
+        MemoryAccessKind::Read
+    }
+}
+
 impl RegionEnv for EmbedEnv<'_> {
     fn cpu(&mut self) -> &mut Armv7Cpu {
         &mut self.vcpu.cpu
@@ -330,13 +346,13 @@ impl RegionEnv for EmbedEnv<'_> {
     }
 
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        let access = if write {
-            MemoryAccessKind::Write
-        } else {
-            MemoryAccessKind::Read
-        };
-        let page = self.backing(page, access)?;
+        let page = self.backing(page, data_access(write))?;
         self.vcpu.native.pages.host(page, write)
+    }
+
+    fn is_ram(&mut self, page: u32, write: bool) -> bool {
+        self.backing(page, data_access(write))
+            .is_some_and(|page| self.vcpu.native.pages.is_ram(page, write))
     }
 
     fn code_changes(&mut self) -> CodeChanges {

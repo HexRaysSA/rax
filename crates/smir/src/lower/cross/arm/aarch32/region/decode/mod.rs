@@ -2,9 +2,10 @@
 //!
 //! The operand rules are those of the direct interpreter, which stays the
 //! reference for encodings the architecture leaves UNPREDICTABLE. The runtime
-//! executes the system instructions and the arithmetic that have no inline
-//! form. Every other form that this module does not recognise becomes a
-//! callout, so a missing case costs speed and not correctness.
+//! executes the system instructions, the arithmetic and the transfers of core
+//! registers that have no inline form. Every other form that this module does
+//! not recognise becomes a callout, so a missing case costs speed and not
+//! correctness.
 
 mod alu;
 mod control;
@@ -59,10 +60,13 @@ pub fn decode(insn: &DecodedInsn, pc: u32, it: ItState, config: &RegionConfig) -
         pc,
         size: insn.size,
         it,
-        condition: condition.filter(|&condition| condition != Condition::AL),
+        // `ConditionHolds` is true for 0b1111, which an IT instruction can
+        // name although it is UNPREDICTABLE.
+        condition: condition
+            .filter(|condition| !matches!(condition, Condition::AL | Condition::NV)),
         op,
     };
-    if condition == Some(Condition::NV) || in_it && !it.is_last() && result.op.is_control() {
+    if in_it && !it.is_last() && result.op.is_control() {
         // A branch that is not the last instruction of its IT block leaves
         // the block's state behind, which only the interpreter tracks.
         result.condition = None;
@@ -121,6 +125,8 @@ impl Decoder<'_> {
                 self.returns_from_exception()
                     || self.transfers_user_registers()
                     || self.uses_registers_only()
+                    || transfers_core_registers(self.insn.mnemonic)
+                    || synchronizes_core_registers(self.insn.mnemonic)
             }
         };
         is_system.then(|| Op::System(self.callout_flow()))
@@ -290,6 +296,71 @@ impl Decoder<'_> {
     fn bit(&self, position: u32) -> bool {
         self.raw >> position & 1 != 0
     }
+}
+
+/// Whether an instruction does nothing but load or store core registers, or
+/// branches to an address from a table. Without a native form it has
+/// UNPREDICTABLE operands, for example a base register that is the PC or an
+/// empty register list.
+pub fn transfers_core_registers(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::LDR
+            | Mnemonic::LDRB
+            | Mnemonic::LDRH
+            | Mnemonic::LDRSB
+            | Mnemonic::LDRSH
+            | Mnemonic::STR
+            | Mnemonic::STRB
+            | Mnemonic::STRH
+            | Mnemonic::LDP
+            | Mnemonic::STP
+            | Mnemonic::LDM
+            | Mnemonic::LDMIA
+            | Mnemonic::LDMIB
+            | Mnemonic::LDMDA
+            | Mnemonic::LDMDB
+            | Mnemonic::STM
+            | Mnemonic::STMIA
+            | Mnemonic::STMIB
+            | Mnemonic::STMDA
+            | Mnemonic::STMDB
+            | Mnemonic::PUSH
+            | Mnemonic::POP
+            | Mnemonic::TBB
+            | Mnemonic::TBH
+    )
+}
+
+/// Whether an instruction swaps core registers with memory, transfers them
+/// exclusively or orders its access with others.
+pub fn synchronizes_core_registers(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::SWP
+            | Mnemonic::LDXR
+            | Mnemonic::LDXRB
+            | Mnemonic::LDXRH
+            | Mnemonic::LDXP
+            | Mnemonic::LDAXR
+            | Mnemonic::LDAXRB
+            | Mnemonic::LDAXRH
+            | Mnemonic::LDAXP
+            | Mnemonic::STXR
+            | Mnemonic::STXRB
+            | Mnemonic::STXRH
+            | Mnemonic::STXP
+            | Mnemonic::STLXR
+            | Mnemonic::STLXRB
+            | Mnemonic::STLXRH
+            | Mnemonic::STLXP
+            | Mnemonic::LDAR
+            | Mnemonic::LDARB
+            | Mnemonic::LDARH
+            | Mnemonic::STLR
+            | Mnemonic::STLRB
+            | Mnemonic::STLRH
+    )
 }
 
 /// The core register an operand names, or `None` for the PC. The decoder

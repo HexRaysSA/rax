@@ -68,6 +68,14 @@ fn cas_requires_atomic_compare_exchange_helper() {
 
 /// Lower a loop of the instruction `kind` that ends when X1 is zero.
 fn lower_loop(kind: OpKind, linked: bool) -> Aarch64X86_64Lowerer {
+    lower_loop_with(kind, linked, |_| {})
+}
+
+fn lower_loop_with(
+    kind: OpKind,
+    linked: bool,
+    configure: impl FnOnce(&mut Aarch64X86_64Lowerer),
+) -> Aarch64X86_64Lowerer {
     let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
     let head = b.current_block();
     let after = b.create_block(0x1004);
@@ -83,6 +91,7 @@ fn lower_loop(kind: OpKind, linked: bool) -> Aarch64X86_64Lowerer {
     let mut lowerer = Aarch64X86_64Lowerer::new();
     lowerer.set_hot_gpr_cache(true);
     lowerer.set_fast_tlb(true);
+    configure(&mut lowerer);
     if linked {
         lowerer.set_linked_region(A64LinkedRegion::default());
     }
@@ -133,6 +142,30 @@ fn a_loop_keeps_the_pointer_to_the_table_of_its_loads_in_a_register() {
 
     let lowerer = lower_loop(OpKind::Nop, true);
     assert!(lowerer.homes.word(StateWord::ReadTable).is_none());
+}
+
+#[test]
+fn only_accesses_that_compare_their_page_count_its_changes() {
+    let load = |scattered: &[u64]| {
+        let kind = OpKind::Load {
+            dst: x(2),
+            addr: Address::Direct(x(3)),
+            width: MemWidth::B8,
+            sign: SignExtend::Zero,
+        };
+        lower_loop_with(kind, true, |lowerer| {
+            lowerer.set_recent_pages(true);
+            lowerer.set_scattered_accesses(scattered.iter().copied().collect());
+        })
+    };
+    let slots = [
+        Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET,
+        Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET,
+    ];
+    let count = |lowerer| slots.map(|slot| accesses(&lowerer, slot));
+    assert_eq!(count(load(&[])), [1, 1]);
+    assert_eq!(count(load(&[0x2000])), [1, 1]);
+    assert_eq!(count(load(&[0x1000])), [0, 0]);
 }
 
 #[test]

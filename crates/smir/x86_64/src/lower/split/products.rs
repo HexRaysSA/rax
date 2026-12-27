@@ -121,7 +121,9 @@ impl Split<'_> {
         })
     }
 
-    fn dot_product(
+    /// Products of the four bytes or two words of every doubleword, added to
+    /// `old`. The result is in a temporary.
+    pub(super) fn dot_product(
         &mut self,
         words: bool,
         signed: [bool; 2],

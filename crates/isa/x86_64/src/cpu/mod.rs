@@ -797,19 +797,9 @@ impl X86_64Vcpu {
         self.avx10_media = enabled;
     }
 
-    #[inline]
-    pub(crate) fn avx10_media_enabled(&self) -> bool {
-        self.avx10_media
-    }
-
     /// Enable or disable AVX10.2 VMINMAX instructions for semantic harnesses.
     pub fn set_avx10_vminmax_enabled(&mut self, enabled: bool) {
         self.avx10_vminmax = enabled;
-    }
-
-    #[inline]
-    pub(crate) fn avx10_vminmax_enabled(&self) -> bool {
-        self.avx10_vminmax
     }
 
     /// Enable or disable AVX10.2 saturation conversion instructions for semantic harnesses.

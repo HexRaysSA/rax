@@ -133,7 +133,7 @@ fn thumb_pairs_have_offsets_and_it_blocks() {
 }
 
 #[test]
-fn an_access_between_a_load_and_its_store_keeps_both_in_the_interpreter() {
+fn an_access_between_a_load_and_its_store_has_both_use_the_monitor() {
     // Each instruction between the exclusive accesses can itself observe
     // another CPU, or changes the address.
     let between: [(&str, u32, u64); 5] = [
@@ -141,14 +141,15 @@ fn an_access_between_a_load_and_its_store_keeps_both_in_the_interpreter() {
         ("a store", 0xe58a_4000, 200),      // str r4, [r10]
         ("a barrier", 0xf57f_f05b, 200),    // dmb ish
         ("another base", 0xe288_8000, 200), // add r8, r8, #0
-        // clrex, which has the monitor of the interpreter to close. The store
-        // then fails without a reservation.
+        // clrex, which has a monitor to close. The store then fails without a
+        // reservation.
         ("a clear", 0xf57f_f01f, 200),
     ];
-    for (name, word, callouts) in between {
+    for (name, word, calls) in between {
         let env = sharing(v7(), &[0xe198_0f9f, word, 0xe188_1f90]);
         let stats = check(&env, 500, &|| format!("{name} between"));
-        assert_eq!(stats.callouts, callouts, "{name}: {stats:?}");
+        assert_eq!(stats.callouts, 0, "{name}: {stats:?}");
+        assert_eq!(stats.system, calls, "{name}: {stats:?}");
     }
 }
 
@@ -200,7 +201,8 @@ fn accesses_of_different_bytes_are_no_pair() {
             env.monitor.mark_exclusive(DATA, 4);
         }
         let stats = check(&env, 500, &|| format!("load after store, {is_open}"));
-        assert!(stats.callouts > 150, "{stats:?}");
+        assert!(stats.system > 150, "{stats:?}");
+        assert_eq!(stats.callouts, 0, "{stats:?}");
     }
 }
 
@@ -264,7 +266,7 @@ fn pairs_fault_as_in_the_interpreter() {
 
 /// The store of a load can be reached by a branch as well as through the
 /// straight line. A run natively loads without a reservation once, and the
-/// load then moves to the interpreter.
+/// load then makes one in the monitor.
 #[test]
 fn a_store_elsewhere_gets_its_reservation_after_one_failure() {
     let body = [
@@ -285,7 +287,8 @@ fn a_store_elsewhere_gets_its_reservation_after_one_failure() {
     assert_eq!(env.cpu.regs[12], 0);
     assert_eq!(env.cpu.regs[5], u32::from(RegionJit::supported()));
     let stats = jit.stats();
-    assert!(stats.callouts > 150, "{stats:?}");
+    assert!(stats.system > 150, "{stats:?}");
+    assert_eq!(stats.callouts, 0, "{stats:?}");
 }
 
 /// Registers that random code writes.

@@ -1,10 +1,13 @@
-//! SVE instructions for elementary functions, searches and saturated sums, with
-//! operands at the limits of their cases, compared with the interpreter.
+//! SVE instructions for elementary functions, searches and saturated sums, and
+//! the operations that the runtime computes for native code, with operands at
+//! the limits of their cases, compared with the interpreter.
 
 use super::encodings::{Side, difference, element};
 use super::vectors::is_native_vector;
 use super::*;
+use crate::aarch64::execute::math::FPCR_ALTERNATE;
 use crate::aarch64::jit::tests::walker::Random;
+use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 /// Repetitions of an instruction, each with other operands, rounding modes and
 /// flush controls.
@@ -15,6 +18,8 @@ const ROUNDS: u64 = 300;
 enum Operand {
     /// Floating-point numbers, most of them special ones.
     Float,
+    /// The same with the format BF16.
+    BrainFloat,
     /// Integers around the exponents of the format, and far beyond them.
     Exponent,
     /// One of three numbers.
@@ -24,7 +29,7 @@ enum Operand {
     Any,
 }
 
-use Operand::{Any, Common, Exponent, Extreme, Float};
+use Operand::{Any, BrainFloat, Common, Exponent, Extreme, Float};
 
 /// An instruction with elements of so many bits in Z1, Z2 and Z3.
 const CASES: [(u32, u32, [Operand; 3]); 38] = [
@@ -68,10 +73,46 @@ const CASES: [(u32, u32, [Operand; 3]); 38] = [
     (0x44f3_7041, 32, [Extreme, Extreme, Extreme]), // sqrdcmlah z1.s, z2.s, z3.s[1], #0
 ];
 
+/// The operations that the runtime computes for native code, and the operands in
+/// their registers 1, 2 and 3 with the size of an element.
+const RUNTIME_CASES: [(u32, u32, Operand); 30] = [
+    (0x7e61_6841, 64, Float),      // fcvtxn s1, d2
+    (0x2e61_6841, 64, Float),      // fcvtxn v1.2s, v2.2d
+    (0x6e61_6841, 64, Float),      // fcvtxn2 v1.4s, v2.2d
+    (0x650a_a441, 64, Float),      // fcvtx z1.s, p1/m, z2.d
+    (0x640a_a441, 64, Float),      // fcvtxnt z1.s, p1/m, z2.d
+    (0x1e63_4041, 32, Float),      // bfcvt h1, s2
+    (0x0ea1_6841, 32, Float),      // bfcvtn v1.4h, v2.4s
+    (0x4ea1_6841, 32, Float),      // bfcvtn2 v1.8h, v2.4s
+    (0x658a_a441, 32, Float),      // bfcvt z1.h, p1/m, z2.s
+    (0x648a_a441, 32, Float),      // bfcvtnt z1.h, p1/m, z2.s
+    (0x5ef9_f841, 16, Float),      // frecpx h1, h2
+    (0x654c_a441, 16, Float),      // frecpx z1.h, p1/m, z2.h
+    (0x658c_a441, 32, Float),      // frecpx z1.s, p1/m, z2.s
+    (0x65cc_a441, 64, Float),      // frecpx z1.d, p1/m, z2.d
+    (0x4480_a441, 32, Extreme),    // urecpe z1.s, p1/m, z2.s
+    (0x4481_a441, 32, Extreme),    // ursqrte z1.s, p1/m, z2.s
+    (0x6503_0041, 16, BrainFloat), // bfadd z1.h, z2.h, z3.h
+    (0x6503_0441, 16, BrainFloat), // bfsub z1.h, z2.h, z3.h
+    (0x6503_0841, 16, BrainFloat), // bfmul z1.h, z2.h, z3.h
+    (0x6500_8441, 16, BrainFloat), // bfadd z1.h, p1/m, z1.h, z2.h
+    (0x6501_8441, 16, BrainFloat), // bfsub z1.h, p1/m, z1.h, z2.h
+    (0x6504_8441, 16, BrainFloat), // bfmaxnm z1.h, p1/m, z1.h, z2.h
+    (0x6507_8441, 16, BrainFloat), // bfmin z1.h, p1/m, z1.h, z2.h
+    (0x6523_0441, 16, BrainFloat), // bfmla z1.h, p1/m, z2.h, z3.h
+    (0x6523_2441, 16, BrainFloat), // bfmls z1.h, p1/m, z2.h, z3.h
+    (0x6423_2441, 16, BrainFloat), // bfclamp z1.h, z2.h, z3.h
+    (0x6423_2841, 16, BrainFloat), // bfmul z1.h, z2.h, z3.h[0]
+    (0x647b_2841, 16, BrainFloat), // bfmul z1.h, z2.h, z3.h[7]
+    (0x642b_0841, 16, BrainFloat), // bfmla z1.h, z2.h, z3.h[1]
+    (0x6473_0c41, 16, BrainFloat), // bfmls z1.h, z2.h, z3.h[6]
+];
+
 fn value(random: &mut Random, operand: Operand, bits: u32) -> u64 {
     let any = random.next();
     match operand {
         Float => element(random, bits),
+        BrainFloat => element(random, 2 * bits) >> bits,
         Exponent => {
             let largest = match bits {
                 16 => 15,
@@ -100,6 +141,78 @@ fn vector(random: &mut Random, operand: Operand, bits: u32) -> u128 {
         let value = value(random, operand, bits) & (u64::MAX >> (64 - bits));
         vector | u128::from(value) << shift
     })
+}
+
+/// Execute `word` as the runtime does for a region. Returns `false`, and changes
+/// nothing, if the CPU has to execute it.
+fn execute_for_native_code(cpu: &mut AArch64Cpu, word: u32) -> bool {
+    let mut registers = Aarch64GuestRegs::default();
+    cpu.jit.native_fp = true;
+    cpu.load_native_registers(&mut registers, true);
+    let executed = cpu.execute_float_function(&mut registers, word);
+    if executed {
+        registers.pc += 4;
+    }
+    cpu.jit_publish_with_fp(&registers, true);
+    executed
+}
+
+#[test]
+fn functions_of_the_runtime_match_the_interpreter() {
+    let [mut runtime, mut direct] =
+        [true, false].map(|jit| Side::with_every_extension(SCTLR_M, jit));
+    let random = &mut Random(0xf10a);
+    for (word, bits, operand) in RUNTIME_CASES {
+        for _ in 0..ROUNDS {
+            let seed = random.next();
+            let vectors = [(); 3].map(|()| vector(random, operand, bits));
+            for side in [&mut runtime, &mut direct] {
+                side.prepare(word, 1, seed);
+                side.cpu.fpcr &= !FPCR_ALTERNATE;
+                for (number, vector) in (1..).zip(vectors) {
+                    side.cpu.set_simd(number, vector);
+                }
+            }
+            assert!(
+                execute_for_native_code(&mut runtime.cpu, word),
+                "{word:#010x} needs the CPU"
+            );
+            direct.cpu.step_system().unwrap();
+            let fpcr = direct.cpu.fpcr;
+            assert_eq!(
+                difference(&runtime, &direct),
+                None,
+                "{word:#010x} with {vectors:#x?} and FPCR {fpcr:#x}"
+            );
+        }
+    }
+}
+
+/// The CPU follows FIZ, AH and NEP, and knows vectors of 256 bits.
+#[test]
+fn the_runtime_leaves_other_modes_to_the_cpu() {
+    let mut side = Side::with_every_extension(SCTLR_M, true);
+    for (word, ..) in RUNTIME_CASES {
+        side.prepare(word, 1, u64::from(word));
+        for (fpcr, executes) in [
+            (0, true),
+            (1 << 0, false),
+            (1 << 1, false),
+            (1 << 2, false),
+            (1 << 25, true),
+        ] {
+            side.cpu.fpcr = fpcr;
+            let executed = execute_for_native_code(&mut side.cpu, word);
+            assert_eq!(executed, executes, "{word:#010x} with FPCR {fpcr:#x}");
+        }
+    }
+    side.cpu.set_wide_vectors(true);
+    side.cpu.fpcr = 0;
+    for (word, ..) in RUNTIME_CASES {
+        let is_advanced_simd = word >> 25 & 15 != 0b0010;
+        let executed = execute_for_native_code(&mut side.cpu, word);
+        assert_eq!(executed, is_advanced_simd, "{word:#010x}");
+    }
 }
 
 #[test]

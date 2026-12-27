@@ -238,7 +238,7 @@ fn check_rights(
             unreachable!("chunks_exact yields pairs");
         };
         let label = format!("state {} warm {}", run / 2, run % 2 == 1);
-        let is_speculative = matches!(layout, Layout::Small(_)) || has_opmask(insn);
+        let is_speculative = matches!(layout, Layout::Small(_)) || is_masked(insn);
         let entries = native.entries.iter().zip(&interpreter.entries);
         for (index, (native, interpreter)) in entries.enumerate() {
             let ignored = if is_speculative { ACCESSED } else { 0 };
@@ -263,11 +263,15 @@ fn stores_in_parts(insn: &[u8]) -> bool {
     matches!(insn, [0xC4, map, _, 0x2E | 0x2F | 0x8E, ..] if map & 0x1F == 2)
 }
 
-/// Whether `insn` is an EVEX instruction with a mask. Native code can translate
-/// the address of the whole operand although no element of it is selected, like
-/// a speculative access of a processor (Intel SDM Vol. 3A, Section 5.10.2.3). It
-/// must not report a fault for it, and must not write.
-fn has_opmask(insn: &[u8]) -> bool {
+/// Whether `insn` is an EVEX instruction with a mask, or VMASKMOV or VPMASKMOV.
+/// Native code can translate the address of the whole operand although no element
+/// of it is selected, like a speculative access of a processor (Intel SDM Vol. 3A,
+/// Section 5.10.2.3, and "VMASKMOV" in Vol. 2C). It must not report a fault for it,
+/// and must not write.
+fn is_masked(insn: &[u8]) -> bool {
+    if let [0xC4, map, _, 0x2C..=0x2F | 0x8C | 0x8E, ..] = insn {
+        return map & 0x1F == 2;
+    }
     let prefix = insn.iter().position(|&byte| byte == 0x62);
     prefix.is_some_and(|at| insn.get(at + 3).is_some_and(|payload| payload & 7 != 0))
 }

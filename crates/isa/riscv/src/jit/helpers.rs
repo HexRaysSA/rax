@@ -43,6 +43,19 @@ pub(super) use define_jit_abi;
 #[cfg(test)]
 thread_local! {
     static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FETCHES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one instruction that the interpreter fetches and decodes.
+#[cfg(test)]
+pub(crate) fn count_fetch() {
+    FETCHES.with(|fetches| fetches.set(fetches.get() + 1));
+}
+
+/// Instructions that the interpreter fetched on this thread.
+#[cfg(test)]
+pub(super) fn fetches() -> u64 {
+    FETCHES.with(std::cell::Cell::get)
 }
 
 /// Count one call from generated code.
@@ -391,7 +404,8 @@ impl Registers {
     }
 }
 
-/// Execute the instruction of one callout block with the direct interpreter.
+/// Execute the instruction of one callout block as direct execution does after
+/// it has fetched and decoded it.
 unsafe fn callout(state: *mut RiscVGuestRegs, guest_pc: u64, token: u64) -> u64 {
     // SAFETY: Generated code passes its register file, whose `ctx` belongs to
     // the running burst. Generated code does not access it during the call, and
@@ -444,6 +458,7 @@ unsafe fn callout(state: *mut RiscVGuestRegs, guest_pc: u64, token: u64) -> u64 
     // SAFETY: As for `state` above.
     unsafe { callout.registers.export(cpu, &mut *state, &callout.insn) };
     context.callouts += 1;
+    let mut enters_handler = false;
     match result {
         Ok(RiscVExit::Continue) => {}
         Ok(RiscVExit::Ecall)
@@ -463,16 +478,23 @@ unsafe fn callout(state: *mut RiscVGuestRegs, guest_pc: u64, token: u64) -> u64 
             context.exit = Some(exit);
             return leave(guest_pc, RiscVGuestRegs::EXIT_TRAP);
         }
+        Err(trap) if context.continues_in_handlers => {
+            let deliver = context.deliver;
+            deliver(context.cpu(), trap, guest_pc);
+            context.note_trapped();
+            enters_handler = true;
+        }
         Err(trap) => {
             context.fault = Some(trap);
             return leave(guest_pc, RiscVGuestRegs::EXIT_TRAP);
         }
     }
 
+    let is_system = callout.system || enters_handler;
     let cpu = context.cpu();
     let pc = cpu.pc;
-    let interrupted = callout.system && cpu.deliverable_interrupt().is_some();
-    let changed = callout.system && context.publish_translation();
+    let interrupted = is_system && cpu.deliverable_interrupt().is_some();
+    let changed = is_system && context.publish_translation();
     if !changed && !interrupted && !modified_code && pc == next_pc {
         return RV_CALLOUT_NEXT;
     }

@@ -5,6 +5,7 @@ use super::programs::SAVED_TICK;
 use super::runs::{Machine, Mode, Program, compare_with, share};
 use super::*;
 use crate::hvm::mmu::AddressSpace;
+use rax_smir::lower::cross::hexagon::region::MAX_RUN;
 
 /// Reads of UPCYCLE and PKTCOUNT at different places of a loop with a branch,
 /// and in a function.
@@ -175,12 +176,12 @@ fn counters_of_a_program_are_read_in_regions() {
 /// { r9 = c31 }
 /// { r18 = xor(r18,r9) ; jump loop }
 /// ```
-const TICKS: &[u32] = &[
+pub(super) const TICKS: &[u32] = &[
     0x681e4004, 0xb00cc02c, 0x6a1e4008, 0xd3f0c490, 0xf312c812, 0x6a1fc009, 0xf1724912, 0x59fffff4,
 ];
 
-/// The timer advances by less than one tick per packet. Each packet that reads
-/// it starts another run, but none of them needs the vCPU.
+/// The timer advances by a fraction of a tick per packet. The packets that
+/// read it stay in the middle of a run.
 #[test]
 fn ticks_of_the_timer_are_read_in_regions() {
     for mode in [
@@ -211,7 +212,81 @@ fn ticks_of_the_timer_are_read_in_regions() {
             assert_eq!(r[18] == 0, hidden, "{mode:?}, {r:?}");
             let stats = regions.cpu.jit_stats();
             assert!(share(&regions) > 98, "{stats:?}");
+            // Three of five packets read it.
+            assert!(
+                stats.region_entries < stats.region_packets / 50,
+                "{stats:?}"
+            );
         }
+    }
+}
+
+/// The guest of a Monitor board selects the frequency of the timer, which has
+/// 56 bits. The host can set the others, and the next packet clears them.
+#[test]
+fn every_frequency_of_the_timer_gives_its_ticks() {
+    const FREQUENCY: u64 = rax_devices_hexagon::subsystem::BASE;
+    let program = Program {
+        mode: Mode::Monitor(&[]),
+        ..Program::new(HexagonIsa::V68, TICKS)
+    };
+    let frequencies = [
+        19_200_000,
+        1,
+        199_999_999,
+        200_000_000,
+        200_000_001,
+        u32::MAX,
+    ];
+    let (interpreter, regions) = compare_with(&program, 72, |slice, machine| {
+        if slice % 6 == 0 {
+            let hw = machine.cpu.hardware.as_deref_mut().expect("Monitor");
+            hw.write_device(FREQUENCY, frequencies[slice / 6 % frequencies.len()]);
+            let high = [0x00ff_ffff, 0x0100_0003][slice / 6 % 2];
+            let c = &mut machine.cpu.regs.c;
+            (c[30], c[31]) = (0xffff_ff00, high);
+            hw.seed_clocks(c);
+        }
+    });
+    assert_eq!(interpreter.events, [""; 0]);
+    let stats = regions.cpu.jit_stats();
+    assert!(share(&regions) > 98, "{stats:?}");
+    assert!(
+        stats.region_entries < stats.region_packets / 50,
+        "{stats:?}"
+    );
+}
+
+/// Regions know the fraction of a tick exactly for a limited number of
+/// packets. The slices are longer, and UPCYCLE wraps in one of them.
+#[test]
+fn long_runs_read_the_exact_ticks_of_the_timer() {
+    for mode in [
+        Mode::User,
+        Mode::Virtual(&[], AddressSpace::Bootstrap),
+        Mode::Monitor(&[]),
+    ] {
+        let program = Program {
+            mode,
+            longest: 80_000,
+            ..Program::new(HexagonIsa::V69, TICKS)
+        };
+        let (interpreter, regions) = compare_with(&program, 4, |slice, machine| {
+            if slice == 0 {
+                let c = &mut machine.cpu.regs.c;
+                (c[14], c[15]) = (0xffff_0003, u32::MAX);
+            }
+        });
+        assert_eq!(interpreter.events, [""; 0]);
+        // The clock of a Monitor stands still until SYSCFG starts it.
+        if !matches!(mode, Mode::Monitor(_)) {
+            assert_eq!(interpreter.registers().c[15], 0, "{mode:?}");
+        }
+        // The first two slices have at most 309, so one of the others needs
+        // several runs.
+        assert!(interpreter.cpu.instruction_count() > 2 * u64::from(MAX_RUN) + 309);
+        let stats = regions.cpu.jit_stats();
+        assert!(share(&regions) > 98, "{mode:?}: {stats:?}");
     }
 }
 
@@ -231,6 +306,65 @@ fn hidden_counters_read_as_zero_in_regions() {
     assert_eq!(registers.r[16..20], [0; 4]);
     assert_ne!(registers.c[14], 0);
     assert!(share(&regions) > 98, "{:?}", regions.cpu.jit_stats());
+}
+
+/// Writes of all counters, of which only PKTCOUNT can change.
+///
+/// ```text
+/// loop:
+/// { r7 = add(r7,#1) }
+/// { c18 = r7 }
+/// { r9 = c18 }
+/// { r18 = add(r18,r9) }
+/// { c19 = r9 }
+/// { r11:10 = c19:18 }
+/// { r17:16 = add(r17:16,r11:10) }
+/// { c19:18 = r5:4 }
+/// { c14 = r7 }
+/// { c15:14 = r5:4 }
+/// { c31 = r9 }
+/// { c31:30 = r5:4 }
+/// { r8 = c14 }
+/// { r19 = xor(r19,r8) ; jump loop }
+/// ```
+const WRITTEN: &[u32] = &[
+    0xb007c027, 0x6227c012, 0x6a12c009, 0xf312c912, 0x6229c013, 0x6812c00a, 0xd310caf0, 0x6324c012,
+    0x6227c00e, 0x6324c00e, 0x6229c01f, 0x6324c01e, 0x6a0ec008, 0xf1734813, 0x59ffffe6,
+];
+
+/// The programs of earlier revisions cannot name PKTCOUNT.
+#[test]
+fn writes_of_counters_need_no_packet_transaction() {
+    for isa in [HexagonIsa::V62, HexagonIsa::V66, HexagonIsa::V69] {
+        for mode in [
+            Mode::User,
+            Mode::Virtual(&[], AddressSpace::Bootstrap),
+            Mode::Monitor(&[]),
+        ] {
+            let program = Program {
+                mode,
+                ..Program::new(isa, WRITTEN)
+            };
+            let (interpreter, regions) = compare_with(&program, 40, |slice, machine| {
+                if slice == 0 {
+                    seed(machine);
+                }
+                if slice % 8 == 0 {
+                    // USR.{PCUME,PCGME,PCMME}, and the permission of a user.
+                    machine.cpu.regs.c[8] = [0, 7 << 10][slice / 8 % 2];
+                    let grant = Some(slice / 16 % 2 == 0);
+                    machine.cpu.set_user_packet_count_access(grant).unwrap();
+                }
+            });
+            assert_eq!(interpreter.events, [""; 0], "{isa:?} in {mode:?}");
+            let (stats, packets) = (regions.cpu.jit_stats(), regions.cpu.instruction_count());
+            let native = stats.region_packets + stats.short_callouts;
+            assert!(
+                native * 100 > packets * 98,
+                "{isa:?} in {mode:?}: {stats:?}"
+            );
+        }
+    }
 }
 
 #[test]

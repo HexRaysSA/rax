@@ -3,8 +3,8 @@
 //! A region is a set of basic blocks that direct branches connect. The
 //! caller decodes the guest instructions, [`decode`] turns each one into an
 //! [`op::Op`], and [`compile`] emits host code for the whole region. Nothing
-//! here refuses a region: an instruction without a native form becomes a
-//! callout that the interpreter runs, and the region goes on after it.
+//! here refuses a region: the runtime or the interpreter runs an instruction
+//! without a native form, and the region goes on after it.
 //!
 //! The emitted code keeps its state in [`A32NativeState`] and calls the
 //! runtime through one entry, [`A32NativeState::service`], which receives
@@ -204,41 +204,46 @@ pub struct ServiceSite {
     /// Instructions of the block that have not started, including this one.
     /// The budget was charged for them when the block was entered.
     pub unretired: u16,
-    /// Native code cannot go on after the interpreter has run the
-    /// instruction, for example because it writes the PC. The runtime must
-    /// reply with an exit then.
+    /// Native code cannot go on after the instruction if it did not run it
+    /// itself, for example because it writes the PC. The runtime must reply
+    /// with an exit or a jump then.
     pub leaves: bool,
     pub kind: ServiceKind,
 }
 
-/// What the runtime does for a [`ServiceSite`].
+/// What the runtime does for a [`ServiceSite`]. It retains the decoding of each
+/// instruction. "Execute" below is a runtime function that has the effects of
+/// this decoding on the CPU and on RAM. The interpreter runs the instruction
+/// if it has others, such as a fault or an access to a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceKind {
-    /// Fill the inline translation for `size` bytes and retry, or run the
-    /// instruction.
+    /// Fill the inline translation for `size` bytes and retry, or execute the
+    /// instruction, for example because the bytes are in two pages.
     Access { size: u16, write: bool },
     /// Fill the inline translation for an exclusive load of `size` bytes and
-    /// retry, or run the instruction. Native code can make a reservation only
-    /// while the interpreter has none.
+    /// retry, or execute the instruction. Native code can make a reservation
+    /// only while the interpreter's monitor has none.
     Reserve { size: u8 },
     /// Close the interpreter's monitor, fill the inline translation for the
-    /// exclusive load of a pair and retry, or run the instruction and leave.
+    /// exclusive load of a pair and retry, or execute the instruction and
+    /// leave.
     PairedLoad { size: u8 },
     /// Fill the inline translation for the exclusive store of a pair and
     /// retry, or do what the inline code does: store if the memory still has
     /// [`A32NativeState::paired_value`]. `rd` receives the result.
     PairedStore { rd: u8, access: op::Exclusive },
-    /// Run an exclusive store that no exclusive load is paired with. Native
-    /// code runs it only while there is no reservation.
+    /// Execute an exclusive store that no exclusive load is paired with.
+    /// Native code runs it only while there is no reservation.
     UnpairedStore,
-    /// Run a register-only instruction whose decoding is retained.
+    /// Run a register-only instruction.
     Helper,
-    /// Execute the retained decoding of an [`op::Op::System`], or of a write
+    /// Execute an [`op::Op::System`], an exclusive load that no store is
+    /// paired with, CLREX while the interpreter's monitor is open, or a write
     /// to a status register whose inline code does not cover the value. It can
     /// change what the PC, the mode and the address translation are, so the
     /// runtime also finds the code to go on with.
     System,
-    /// Run the instruction.
+    /// The interpreter runs the instruction.
     Callout,
 }
 

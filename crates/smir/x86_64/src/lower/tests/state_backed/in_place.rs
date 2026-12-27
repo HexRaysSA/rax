@@ -106,6 +106,55 @@ fn an_operation_loads_and_stores_only_what_it_uses() {
             0x48, 0x8D, 0x54, 0x82, 0x10, // lea rdx, [rdx+rax*4+10h]
         ]
     );
+    // `shr ebp, cl` has its operand in the state and its count in RCX already.
+    assert_eq!(
+        body(OpKind::Shr {
+            dst: gpr(5),
+            src: gpr(5),
+            amount: SrcOperand::Reg(gpr(1)),
+            width: OpWidth::W32,
+            flags: FlagUpdate::All,
+        }),
+        [
+            0x50, // push rax
+            0x48, 0x8B, 0x45, state, // mov rax, [rbp+state]
+            0xD3, 0x68, 0x28, // shr dword [rax+28h], cl
+            0xC7, 0x40, 0x2C, 0, 0, 0, 0, // mov dword [rax+2Ch], 0
+            0xFF, 0x70, 0x28, // push qword [rax+28h]
+            0x8F, 0x45, 0x00, // pop qword [rbp]
+            0x58, // pop rax
+        ]
+    );
+    // `cmove rax, rsp`
+    assert_eq!(
+        body(OpKind::CMove {
+            dst: rax,
+            src: rsp,
+            cond: Condition::Eq,
+            width: OpWidth::W64,
+        }),
+        [
+            0x51, // push rcx
+            0x48, 0x8B, 0x4D, state, // mov rcx, [rbp+state]
+            0x48, 0x0F, 0x44, 0x41, 0x20, // cmove rax, [rcx+20h]
+            0x59, // pop rcx
+        ]
+    );
+    // A 32-bit extension of a register to itself clears the upper half.
+    assert_eq!(
+        body(OpKind::ZeroExtend {
+            dst: rsp,
+            src: rsp,
+            from_width: OpWidth::W32,
+            to_width: OpWidth::W64,
+        }),
+        [
+            0x50, // push rax
+            0x48, 0x8B, 0x45, state, // mov rax, [rbp+state]
+            0xC7, 0x40, 0x24, 0, 0, 0, 0,    // mov dword [rax+24h], 0
+            0x58, // pop rax
+        ]
+    );
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -476,6 +525,240 @@ mod native {
             }
         }
         assert_eq!(cases.run(), 2 * 8 * 10 * 2);
+    }
+
+    /// Name, operation and reference of a shift. The reference takes the operand
+    /// and a count between 1 and the width of the operand, and returns the
+    /// result, CF, and OF behind a shift by one.
+    type Shift = (
+        &'static str,
+        fn(VReg, VReg, SrcOperand, OpWidth, FlagUpdate) -> OpKind,
+        fn(u64, u32, OpWidth) -> (u64, bool, bool),
+    );
+
+    const SHIFTS: [Shift; 5] = [
+        (
+            "shl",
+            |dst, src, amount, width, flags| OpKind::Shl {
+                dst,
+                src,
+                amount,
+                width,
+                flags,
+            },
+            |value, count, width| {
+                let result = value << count & mask(width);
+                let carry = value >> (width.bits() - count) & 1 != 0;
+                (result, carry, (result & width.sign_bit() != 0) != carry)
+            },
+        ),
+        (
+            "shr",
+            |dst, src, amount, width, flags| OpKind::Shr {
+                dst,
+                src,
+                amount,
+                width,
+                flags,
+            },
+            |value, count, width| {
+                let carry = value >> (count - 1) & 1 != 0;
+                (value >> count, carry, value & width.sign_bit() != 0)
+            },
+        ),
+        (
+            "sar",
+            |dst, src, amount, width, flags| OpKind::Sar {
+                dst,
+                src,
+                amount,
+                width,
+                flags,
+            },
+            |value, count, width| {
+                let signed = match width {
+                    OpWidth::W32 => i64::from(value as i32),
+                    _ => value as i64,
+                };
+                let carry = value >> (count - 1) & 1 != 0;
+                ((signed >> count) as u64 & mask(width), carry, false)
+            },
+        ),
+        (
+            "rol",
+            |dst, src, amount, width, flags| OpKind::Rol {
+                dst,
+                src,
+                amount,
+                width,
+                flags,
+            },
+            |value, count, width| {
+                let result = (value << count | value >> (width.bits() - count)) & mask(width);
+                let carry = result & 1 != 0;
+                (result, carry, (result & width.sign_bit() != 0) != carry)
+            },
+        ),
+        (
+            "ror",
+            |dst, src, amount, width, flags| OpKind::Ror {
+                dst,
+                src,
+                amount,
+                width,
+                flags,
+            },
+            |value, count, width| {
+                let result = (value >> count | value << (width.bits() - count)) & mask(width);
+                let carry = result & width.sign_bit() != 0;
+                let next = result & width.sign_bit() >> 1 != 0;
+                (result, carry, carry != next)
+            },
+        ),
+    ];
+
+    #[test]
+    fn shifts_match_the_reference_for_every_combination_of_operands() {
+        let mut cases = Cases::default();
+        let immediates = [0, 1, 7, 31, 32, 63].map(|value| (SrcOperand::Imm(value), value as u64));
+        let counts = REGISTERS
+            .map(|index| (SrcOperand::Reg(gpr(index)), registers()[usize::from(index)]))
+            .into_iter()
+            .chain(immediates);
+        let before = CF | OF | ZF;
+        for (name, operation, reference) in SHIFTS {
+            for width in [OpWidth::W32, OpWidth::W64] {
+                for destination in REGISTERS {
+                    for source in REGISTERS {
+                        for (amount, value) in counts.clone() {
+                            let operand = registers()[usize::from(source)] & mask(width);
+                            let count = value as u32 & (width.bits() - 1);
+                            // A masked count of zero changes no flag.
+                            let (result, flags, defined) = if count == 0 {
+                                (operand, before, STATUS)
+                            } else {
+                                let (result, carry, overflow) = reference(operand, count, width);
+                                let rotates = matches!(name, "rol" | "ror");
+                                let mut flags = if rotates {
+                                    before & !(CF | OF)
+                                } else {
+                                    common_flags(result, width.sign_bit())
+                                };
+                                let mut defined = if rotates { STATUS } else { STATUS & !AF };
+                                if carry {
+                                    flags |= CF;
+                                }
+                                if overflow {
+                                    flags |= OF;
+                                }
+                                if count != 1 {
+                                    defined &= !OF;
+                                }
+                                (result, flags, defined)
+                            };
+                            let mut gpr_file = registers();
+                            gpr_file[usize::from(destination)] = result;
+                            for update in [FlagUpdate::All, FlagUpdate::None] {
+                                let expected = Expected {
+                                    name: format!(
+                                        "{name} r{destination}, r{source}, {amount:?} {width:?} \
+                                         {update:?}"
+                                    ),
+                                    gpr: gpr_file,
+                                    flags: if update.updates_any() { flags } else { before },
+                                    defined: if update.updates_any() {
+                                        defined
+                                    } else {
+                                        STATUS
+                                    },
+                                };
+                                let kind = operation(
+                                    gpr(destination),
+                                    gpr(source),
+                                    amount.clone(),
+                                    width,
+                                    update,
+                                );
+                                cases.add(kind, before, expected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cases.run(), 5 * 2 * 8 * 8 * (8 + 6) * 2);
+    }
+
+    #[test]
+    fn conditional_moves_match_the_reference_in_both_directions() {
+        let mut cases = Cases::default();
+        // Condition, status flags and whether the condition holds with them.
+        let conditions = [
+            (Condition::Eq, STATUS, true),
+            (Condition::Eq, STATUS & !ZF, false),
+            (Condition::Sgt, SF | OF, true),
+            (Condition::Sgt, SF, false),
+            (Condition::Ugt, 0, true),
+            (Condition::Ugt, CF, false),
+        ];
+        for width in [OpWidth::W32, OpWidth::W64] {
+            for destination in REGISTERS {
+                for source in REGISTERS {
+                    for (cond, flags, holds) in conditions {
+                        let mut gpr_file = registers();
+                        let from = if holds { source } else { destination };
+                        gpr_file[usize::from(destination)] =
+                            registers()[usize::from(from)] & mask(width);
+                        cases.add(
+                            OpKind::CMove {
+                                dst: gpr(destination),
+                                src: gpr(source),
+                                cond,
+                                width,
+                            },
+                            flags,
+                            Expected {
+                                name: format!(
+                                    "cmov {cond:?} r{destination}, r{source} {width:?} {flags:#x}"
+                                ),
+                                gpr: gpr_file,
+                                flags,
+                                defined: STATUS,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(cases.run(), 2 * 8 * 8 * 6);
+    }
+
+    #[test]
+    fn zero_extensions_from_32_bits_match_the_reference() {
+        let mut cases = Cases::default();
+        for destination in REGISTERS {
+            for source in REGISTERS {
+                let mut gpr_file = registers();
+                gpr_file[usize::from(destination)] =
+                    registers()[usize::from(source)] & mask(OpWidth::W32);
+                cases.add(
+                    OpKind::ZeroExtend {
+                        dst: gpr(destination),
+                        src: gpr(source),
+                        from_width: OpWidth::W32,
+                        to_width: OpWidth::W64,
+                    },
+                    STATUS,
+                    Expected {
+                        name: format!("mov r{destination}, r{source} (32 to 64 bits)"),
+                        gpr: gpr_file,
+                        flags: STATUS,
+                        defined: STATUS,
+                    },
+                );
+            }
+        }
+        assert_eq!(cases.run(), 8 * 8);
     }
 
     #[test]

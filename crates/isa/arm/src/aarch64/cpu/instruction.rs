@@ -56,6 +56,23 @@ impl AArch64Cpu {
         insn: u32,
         honor_wait_controls: bool,
     ) -> Result<CpuExit, ArmError> {
+        self.complete_instruction(|cpu| {
+            // Process embeddings expose these hints as yields without a guest OS.
+            if !honor_wait_controls && matches!(insn, 0xd503_205f | 0xd503_207f) {
+                cpu.execute_wait_hint(insn == 0xd503_205f, false)
+            } else {
+                cpu.decode_with_fp_traps(insn)
+            }
+        })
+    }
+
+    /// As [`Self::execute_fetched_instruction`] for an instruction that `execute`
+    /// executes.
+    #[inline]
+    pub(in crate::aarch64) fn complete_instruction(
+        &mut self,
+        execute: impl FnOnce(&mut Self) -> Result<CpuExit, ArmError>,
+    ) -> Result<CpuExit, ArmError> {
         // Save PC and advance
         let old_pc = self.pc;
         self.pc = self.pc.wrapping_add(4);
@@ -64,15 +81,7 @@ impl AArch64Cpu {
         let old_btype = self.btype;
         self.btype = 0;
 
-        // Execute
-        // Process embeddings expose these hints as yields without a guest OS.
-        let result = if !honor_wait_controls && matches!(insn, 0xd503_205f | 0xd503_207f) {
-            self.execute_wait_hint(insn == 0xd503_205f, false)
-        } else {
-            self.decode_with_fp_traps(insn)
-        };
-
-        match result {
+        match execute(self) {
             Ok(exit @ CpuExit::Undefined(_)) => {
                 // An undefined instruction has not completed. Preserve the
                 // direct-step exit shape at its original architectural frontier.

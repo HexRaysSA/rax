@@ -4,7 +4,7 @@
 use super::{Hardware, IPEND, MODECTL, ThreadState};
 use crate::memory_access::Target;
 use rax_core::error::MemoryAccessKind;
-use rax_devices_hexagon::subsystem::{self, Signal};
+use rax_devices_hexagon::subsystem::{self, Signal, TimerRate};
 
 const TIMER_LO: u8 = 56;
 const TIMER_HI: u8 = 57;
@@ -98,6 +98,18 @@ impl Hardware {
         self.set(TIMER_LO, next as u32);
         self.set(TIMER_HI, (next >> 32) as u32);
         self.latch(signal);
+    }
+
+    /// How packets advance UTIMER, or None if nothing does.
+    pub fn timer_rate(&self) -> Option<TimerRate> {
+        self.devices.as_deref().map(|devices| devices.timer_rate())
+    }
+
+    /// Whether UTIMER has bits from the host that its hardware does not have.
+    /// The next packet clears them.
+    pub(super) fn timer_overflows(&self) -> bool {
+        self.timer_rate()
+            .is_some_and(|rate| self.timer() & !rate.mask != 0)
     }
 
     /// Packets until a timer output can raise a line, at least one. The poll

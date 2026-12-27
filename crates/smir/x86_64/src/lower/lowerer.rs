@@ -83,6 +83,8 @@ impl X86_64Lowerer {
             deferred_operand_slow_paths: Vec::new(),
             deferred_strings: Vec::new(),
             deferred_x87: Vec::new(),
+            deferred_vsib_loops: Vec::new(),
+            deferred_register_pairs: Vec::new(),
             staged_blocks: Default::default(),
             deferred_staged_accesses: Vec::new(),
             split_blocks: Default::default(),

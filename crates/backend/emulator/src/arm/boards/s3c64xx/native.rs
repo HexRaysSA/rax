@@ -6,7 +6,7 @@ use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_isa_arm::aarch32::system::cp15::Sctlr;
 
-use super::super::native_pair::Pair;
+use super::super::native_pair::{ACROSS_PAGES, Pair};
 use super::{Armv6Vcpu, POWEROFF_BASE, POWEROFF_MAGIC, ProcessorMode, S3C_RAM_BASE, S3cUart};
 
 const RAM_SIZE: usize = 0x10000;
@@ -356,6 +356,13 @@ fn big_endian_data_accesses_match() {
     assert_eq!(pair.native.cpu.regs[4], 0x090a_0b0c);
     assert_eq!(pair.native.cpu.regs[6], 64);
     assert!(pair.native.bounded_native_test_count() > 0);
+}
+
+#[test]
+fn accesses_across_pages_use_both_translations() {
+    let mut pair = boards(&ACROSS_PAGES);
+    translate(&mut pair);
+    pair.check_accesses_across_pages(TABLE);
 }
 
 #[test]

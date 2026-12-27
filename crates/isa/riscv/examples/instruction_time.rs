@@ -9,7 +9,7 @@
 use std::time::Instant;
 
 use rax_isa_riscv::{NativeOutcome, RiscVCpu, SliceOptions};
-use rax_model_riscv::{FlatMemory, Isa, MemResult, Memory, Priv, RiscVConfig, RiscVExit};
+use rax_model_riscv::{FlatMemory, Isa, MemResult, Memory, Priv, RiscVConfig, RiscVExit, Trap};
 
 const CODE: u64 = 0x1000;
 const HANDLER: u64 = 0x2000;
@@ -21,6 +21,8 @@ const USER: u64 = 1 << 30;
 const OUTSIDE: u64 = 1 << 29;
 const REPETITIONS: usize = 5;
 
+/// A word that no instruction has.
+const UNKNOWN: u32 = 0xffff_ffff;
 const ECALL: u32 = 0x0000_0073;
 const SRET: u32 = 0x1020_0073;
 const MRET: u32 = 0x3020_0073;
@@ -133,6 +135,10 @@ struct Case {
     translated: bool,
     /// The supervisor handles traps of user mode.
     delegates: bool,
+    /// Value of `frm`.
+    rounding: u32,
+    /// Bits of `fa1` and `fa2`, and of the elements of `v24` and `v25`.
+    operands: [u64; 2],
 }
 
 impl Case {
@@ -144,6 +150,8 @@ impl Case {
             privilege,
             translated: false,
             delegates: true,
+            rounding: 0,
+            operands: [1.5f64, 0.1].map(f64::to_bits),
         }
     }
 
@@ -192,11 +200,19 @@ fn hart(case: &Case, passes: u64) -> RiscVCpu {
         cpu.csr_write(MEDELEG as u16, 0xb1ff).unwrap();
     }
     cpu.set_x(5, passes);
+    cpu.set_x(14, DATA + 0x1000 - 12);
     cpu.set_x(15, DATA);
+    cpu.set_x(16, 8);
     cpu.set_x(31, OUTSIDE);
-    for (register, value) in [(11, 1.5f64), (12, 0.1), (13, 3.25)] {
-        cpu.set_f(register, value.to_bits());
+    cpu.set_vreg(0, &[0xff; 16]);
+    cpu.set_vreg(16, &(8u128 << 64).to_le_bytes());
+    let [first, second] = case.operands;
+    for (index, value) in (0..).zip([first, second, 3.25f64.to_bits()]) {
+        cpu.set_f(11 + index, value);
+        let element = u128::from(value);
+        cpu.set_vreg(24 + index, &(element << 64 | element).to_le_bytes());
     }
+    cpu.set_fcsr(case.rounding << 5);
     cpu.set_privilege(case.privilege);
     let is_mapped_user = case.translated && case.privilege == Priv::User;
     cpu.set_pc(CODE + if is_mapped_user { USER } else { 0 });
@@ -218,6 +234,7 @@ fn run(case: &Case, passes: u64) -> Measurement {
         };
         match exit {
             RiscVExit::Continue => {}
+            RiscVExit::Trap(trap) if trap == Trap::illegal(UNKNOWN) => {}
             RiscVExit::Ecall => cpu.deliver_ecall_trap(),
             _ if cpu.x(5) == 0 => {}
             other => panic!("{}: {other:?} at {:#x}", case.name, cpu.pc()),
@@ -228,7 +245,7 @@ fn run(case: &Case, passes: u64) -> Measurement {
     Measurement {
         nanoseconds,
         entries: stats.native_executions,
-        interpreted: stats.interpreter_fallbacks,
+        interpreted: stats.interpreter_fallbacks - stats.runtime_instructions,
     }
 }
 
@@ -251,8 +268,12 @@ fn privileged_cases() -> Vec<Case> {
             ..Case::new("ecall u-s-u sv39", User, &[ECALL]).translated()
         },
         Case {
-            handler: supervisor_handler,
+            handler: supervisor_handler.clone(),
             ..Case::new("ecall u-s-u", User, &[ECALL])
+        },
+        Case {
+            handler: supervisor_handler,
+            ..Case::new("illegal u-s-u", User, &[UNKNOWN])
         },
         Case {
             handler: machine_handler,
@@ -279,6 +300,109 @@ fn privileged_cases() -> Vec<Case> {
         Case::new("csrr medeleg", Machine, &read(MEDELEG)),
         Case::new("csrr misa", Machine, &read(MISA)),
         Case::new("csrr mip", Machine, &read(MIP)),
+    ]
+}
+
+/// `vsetivli x0, 16 / (8 << sew), e(8 << sew), m1, ta, ma`
+fn one_register(sew: u32) -> u32 {
+    0b11 << 30 | (3 << 6 | sew << 3) << 20 | (16 >> sew) << 15 | 7 << 12 | 0x57
+}
+
+/// Accesses at `a4` to two vector elements, `a6` bytes apart or at the offsets
+/// in `v16`. One of them lies in two pages.
+fn vector_cases() -> Vec<Case> {
+    const DOUBLES: u32 = 14 << 15 | 7 << 12 | 8 << 7;
+    const UNMASKED: u32 = 1 << 25;
+    const STRIDED: u32 = 0b10 << 26 | UNMASKED | 16 << 20;
+    const INDEXED: u32 = 0b01 << 26 | UNMASKED | 16 << 20;
+    const LOAD: u32 = 0x07;
+    const STORE: u32 = 0x27;
+    let case = |name, form, opcode| {
+        let body = [one_register(3), form | DOUBLES | opcode];
+        Case::new(name, Priv::User, &body)
+    };
+    vec![
+        case("vle64.v", UNMASKED, LOAD),
+        case("vle64.v masked", 0, LOAD),
+        case("vse64.v masked", 0, STORE),
+        case("vlse64.v", STRIDED, LOAD),
+        case("vsse64.v", STRIDED, STORE),
+        case("vluxei64.v", INDEXED, LOAD),
+        case("vsuxei64.v", INDEXED, STORE),
+        case("vlseg3e64.v", 2 << 29 | UNMASKED, LOAD),
+        case("vsseg3e64.v", 2 << 29 | UNMASKED, STORE),
+    ]
+}
+
+/// Arithmetic in rounding modes that the host does not use: the ones that an
+/// instruction names, and ties away from zero in `frm`.
+fn rounding_cases() -> Vec<Case> {
+    const AWAY: u32 = 4;
+    const DYNAMIC: u32 = 7;
+    /// `fa0 = fa1 * fa2 + fa3`
+    const FMADD_D: u32 = 13 << 27 | 1 << 25 | 12 << 20 | 11 << 15 | 10 << 7 | 0x43;
+    /// Unmasked operation on `v24` and `v25` with the destination `v26`.
+    const VECTOR: u32 = 1 << 25 | 24 << 20 | 25 << 15 | 1 << 12 | 26 << 7 | 0x57;
+    const VFADD: u32 = VECTOR;
+    const VFMUL: u32 = 0b100100 << 26 | VECTOR;
+    const VFDIV: u32 = 0b100000 << 26 | VECTOR;
+    const VFMACC: u32 = 0b101100 << 26 | VECTOR;
+    const VFREDUSUM: u32 = 0b000001 << 26 | VECTOR;
+    let scalar = |name, word| Case::new(name, Priv::User, &[word]);
+    let away = |name, body: &[u32]| Case {
+        rounding: AWAY,
+        ..Case::new(name, Priv::User, body)
+    };
+    let vector = |name, word| away(name, &[one_register(3), word]);
+    vec![
+        scalar("fmadd.d rtz", FMADD_D | 1 << 12),
+        scalar("fmadd.d rmm", FMADD_D | AWAY << 12),
+        away("fadd.d frm", &[float(0x01, 12, DYNAMIC)]),
+        away("fmul.d frm", &[float(0x09, 12, DYNAMIC)]),
+        away("fmadd.d frm", &[FMADD_D | DYNAMIC << 12]),
+        vector("vfadd.vv frm", VFADD),
+        vector("vfmul.vv frm", VFMUL),
+        vector("vfdiv.vv frm", VFDIV),
+        vector("vfmacc.vv frm", VFMACC),
+        vector("vfredusum.vs frm", VFREDUSUM),
+        away("vfadd.vv e32 frm", &[one_register(2), VFADD]),
+        away("vfmacc.vv e32 frm", &[one_register(2), VFMACC]),
+        away("vfadd.vv e16 frm", &[one_register(1), VFADD]),
+    ]
+}
+
+/// Results at the lower end of the normal range, and elements out of the range
+/// of binary16.
+fn range_cases() -> Vec<Case> {
+    /// The exact product of these is `2^-1022 * (1 - 2^-55.5)`, which rounds to
+    /// the smallest normal number.
+    const FACTORS: [u64; 2] = [0x1f4a_3174_cbc5_5bb2, 0x20b3_8c0c_8f87_03d1];
+    /// `v28 = v24 * v25`
+    const VFMUL: u32 = 0b100100 << 26 | 1 << 25 | 24 << 20 | 25 << 15 | 1 << 12 | 28 << 7 | 0x57;
+    /// `vfncvt.rod.f.f.w v28, v24`
+    const TO_ODD: u32 =
+        0b010010 << 26 | 1 << 25 | 24 << 20 | 0b10101 << 15 | 1 << 12 | 28 << 7 | 0x57;
+    let case = |name, body: &[u32], operands| Case {
+        operands,
+        ..Case::new(name, Priv::User, body)
+    };
+    let singles = |low: f32, high: f32| {
+        let [low, high] = [low, high].map(|number| u64::from(number.to_bits()));
+        [high << 32 | low; 2]
+    };
+    vec![
+        case("fmul.d least", &[float(0x09, 12, 7)], FACTORS),
+        case("vfmul.vv least", &[one_register(3), VFMUL], FACTORS),
+        case(
+            "vfncvt.rod e16",
+            &[one_register(1), TO_ODD],
+            singles(1.5, 0.1),
+        ),
+        case(
+            "vfncvt.rod e16 inf",
+            &[one_register(1), TO_ODD],
+            singles(1.5, f32::INFINITY),
+        ),
     ]
 }
 
@@ -310,7 +434,12 @@ fn main() {
         .and_then(|value| value.parse().ok())
         .unwrap_or(1 << 20);
     let wanted = arguments.next();
-    let cases = privileged_cases().into_iter().chain(unprivileged_cases());
+    let cases = privileged_cases()
+        .into_iter()
+        .chain(unprivileged_cases())
+        .chain(rounding_cases())
+        .chain(range_cases())
+        .chain(vector_cases());
     for case in cases {
         if wanted.as_ref().is_some_and(|name| name != case.name) {
             continue;

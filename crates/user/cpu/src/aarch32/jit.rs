@@ -289,6 +289,11 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
         }
     }
 
+    fn is_ram(&mut self, page: u32, write: bool) -> bool {
+        self.ram_page(page, write).is_some()
+            || self.memory().space.a32_is_ram(u64::from(page), write)
+    }
+
     fn is_interrupted(&mut self) -> bool {
         is_called(&self.user.kick)
     }

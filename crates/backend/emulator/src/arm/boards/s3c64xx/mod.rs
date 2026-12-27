@@ -277,10 +277,25 @@ impl S3cBridge {
     ) -> std::result::Result<(), MemoryError> {
         let mut inner = self.inner.borrow_mut();
         let pa = self.translate_watched(&mut inner, addr, access)?;
+        let mut second_part = |len: usize| {
+            mmu_v6::second_part(addr, pa, len, |va| {
+                Self::translate(&self.mem, &mut inner, va, access)
+            })
+        };
         if let Some(buf) = out {
-            inner.read_pa(&self.mem, pa, buf)
-        } else if let Some(d) = data {
-            inner.write_pa(&self.mem, pa, d)
+            let Some(second) = second_part(buf.len())? else {
+                return inner.read_pa(&self.mem, pa, buf);
+            };
+            let (start, end) = buf.split_at_mut(second.offset);
+            inner.read_pa(&self.mem, pa, start)?;
+            inner.read_pa(&self.mem, second.pa, end)
+        } else if let Some(data) = data {
+            let Some(second) = second_part(data.len())? else {
+                return inner.write_pa(&self.mem, pa, data);
+            };
+            let (start, end) = data.split_at(second.offset);
+            inner.write_pa(&self.mem, pa, start)?;
+            inner.write_pa(&self.mem, second.pa, end)
         } else {
             Ok(())
         }

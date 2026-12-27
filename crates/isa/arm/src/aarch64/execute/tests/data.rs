@@ -4,7 +4,7 @@ use super::*;
 use rax_model_arm::common::cpu::AccessType;
 
 #[test]
-fn casp32_effective_addresses_wrap() {
+fn casp32_unaligned_wrap_address_faults() {
     let mut cpu = create_wrapping_memory_cpu();
     let base = u64::MAX - 3;
     let lo = cpu.mem_read_u32(base).unwrap();
@@ -16,14 +16,19 @@ fn casp32_effective_addresses_wrap() {
     cpu.set_x(2, 0xAABB_CCDD);
     cpu.set_x(3, 0x1122_3344);
 
-    assert_eq!(
-        cpu.exec_ldst_exclusive(encode_casp(0, 10, 0, 2)).unwrap(),
-        CpuExit::Continue
-    );
+    // The pair is one atomic access of 8 bytes.
+    match cpu.exec_ldst_exclusive(encode_casp(0, 10, 0, 2)) {
+        Err(ArmError::MemoryError(info)) => {
+            assert_eq!(info.address, base);
+            assert_eq!(info.fault_type, MemoryFaultType::Alignment);
+            assert_eq!(info.access, AccessType::Read);
+        }
+        other => panic!("expected CASP32 alignment fault, got {other:?}"),
+    }
     assert_eq!(cpu.get_w(0), lo);
     assert_eq!(cpu.get_w(1), hi);
-    assert_eq!(cpu.mem_read_u32(base).unwrap(), 0xAABB_CCDD);
-    assert_eq!(cpu.mem_read_u32(base.wrapping_add(4)).unwrap(), 0x1122_3344);
+    assert_eq!(cpu.mem_read_u32(base).unwrap(), lo);
+    assert_eq!(cpu.mem_read_u32(base.wrapping_add(4)).unwrap(), hi);
 }
 #[test]
 fn casp64_unaligned_wrap_address_faults() {

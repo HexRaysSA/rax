@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, HashMap};
 /// How native execution handles one guest instruction, best class last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in super::super) enum InsnClass {
-    /// The region ends before the instruction.
+    /// The region ends before the instruction, and the run loop interprets it.
     Exit,
-    /// The interpreter runs the instruction and the region continues.
+    /// The interpreter fetches, decodes and runs the instruction, and the region
+    /// continues.
     Callout,
-    /// The hot path calls a runtime helper for the instruction.
+    /// The hot path calls a runtime helper for the instruction. This can be its
+    /// handler in the interpreter.
     Helper,
     /// Emitted host code. A cold memory path may still call a helper.
     Native,
@@ -29,6 +31,9 @@ pub(in super::super) struct RegionProfile {
     classes: BTreeMap<u64, InsnClass>,
     blocks: HashMap<BlockId, u64>,
     refusals: BTreeMap<u64, String>,
+    /// Instructions that `region_end` executes behind the region.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) region_ends: HashSet<u64>,
 }
 
 impl RegionProfile {
@@ -50,17 +55,27 @@ impl RegionProfile {
         func: &SmirFunction,
         exits: &HashMap<BlockId, u64>,
         fallbacks: &HashMap<BlockId, X86FallbackBlock>,
+        region_ends: HashSet<u64>,
         refusals: Vec<(u64, String)>,
     ) -> Self {
         let mut profile = Self {
             refusals: refusals.into_iter().collect(),
+            region_ends,
             ..Self::default()
         };
         for block in &func.blocks {
             let class = if exits.contains_key(&block.id) {
-                InsnClass::Exit
-            } else if fallbacks.contains_key(&block.id) {
-                InsnClass::Callout
+                if profile.region_ends.contains(&block.guest_pc) {
+                    InsnClass::Helper
+                } else {
+                    InsnClass::Exit
+                }
+            } else if let Some(fallback) = fallbacks.get(&block.id) {
+                if fallback.decoded != 0 {
+                    InsnClass::Helper
+                } else {
+                    InsnClass::Callout
+                }
             } else {
                 profile.blocks.insert(block.id, block.guest_pc);
                 InsnClass::Native

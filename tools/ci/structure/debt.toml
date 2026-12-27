@@ -30,7 +30,7 @@ files = [
 owner = "rax-isa-x86_64"
 reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
 files = [
-    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5558, 184222],
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5536, 183487],
     ["crates/isa/x86_64/src/execute/simd/sse.rs", 2447, 80233],
 ]
 
@@ -80,7 +80,7 @@ files = [
 owner = "rax-isa-arm"
 reason = "One harness and its case tables per suite. Split by instruction class when next modified."
 files = [
-    ["tests/suites/differential/arm/aarch64.rs", 74996, 2448396],
+    ["tests/suites/differential/arm/aarch64.rs", 74946, 2446724],
     ["tests/suites/isa/arm/aarch32/vfp.rs", 7108, 218338],
 ]
 
@@ -127,7 +127,7 @@ owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
     ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99723],
-    ["tests/suites/smir/jit/x86_64.rs", 15065, 533252],
+    ["tests/suites/smir/jit/x86_64.rs", 15037, 532095],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
     ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],
 ]

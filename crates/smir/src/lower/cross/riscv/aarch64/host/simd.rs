@@ -15,15 +15,6 @@ const FRINTI: u32 = 0x1e27_c000;
 /// Sticky invalid flag of FPSR.
 const IOC: i64 = 1;
 
-/// Encoding of the smallest normal number.
-fn least_normal(size: Fsz) -> u64 {
-    match size {
-        Fsz::D => 1 << 52,
-        Fsz::S => 1 << 23,
-        Fsz::H => 1 << 10,
-    }
-}
-
 /// Whether a number with a fraction can be too large or small for the integers.
 fn fraction_can_be_out_of_range(signed: bool, wide: bool, size: Fsz) -> bool {
     !signed || (size == Fsz::D && !wide)
@@ -397,7 +388,7 @@ impl Assembler {
         target: Label,
     ) {
         let bits = size.bits();
-        self.splat_constant(bits, 4, 2 * least_normal(size));
+        self.splat_constant(bits, 4, 2 * size.least_normal());
         self.emit(splat_byte(5, 0));
         for &value in values {
             self.emit(lanes_immediate(V_SHL, bits + 1, scratch, value));

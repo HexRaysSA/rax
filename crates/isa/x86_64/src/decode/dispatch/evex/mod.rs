@@ -34,6 +34,9 @@ mod amx_disabled_tests;
 mod align_tests;
 
 #[cfg(test)]
+mod avx10_form_tests;
+
+#[cfg(test)]
 mod bw_immediate_tests;
 
 #[cfg(test)]

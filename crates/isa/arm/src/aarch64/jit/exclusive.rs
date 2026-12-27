@@ -2,10 +2,11 @@
 //!
 //! Without other CPUs on the same memory, a load-exclusive in native code only
 //! records its address and value, and the store-exclusive compares them, see
-//! [`A64ExclusiveMonitor`]. The interpreter and the callbacks use the monitor of
-//! the memory system. At most one of the two is armed: arming one of them clears
-//! the other, and the interpreter passes an armed record on to the memory system
-//! before it executes a store-exclusive.
+//! [`A64ExclusiveMonitor`]. A pair of words has the record of a doubleword. The
+//! interpreter and the callbacks use the monitor of the memory system. At most
+//! one of the two is armed: arming one of them clears the other, and the
+//! interpreter passes an armed record on to the memory system before it executes
+//! a store-exclusive.
 //!
 //! With other CPUs, native code of an AArch64 host uses the exclusive monitor of
 //! the host. It is lost whenever the runtime executes, and the store-exclusive
@@ -86,15 +87,19 @@ impl Aarch64JitState {
     }
 }
 
-/// The registers that the load-exclusive `word` writes and its size, if native
-/// code has an inline form of it and the registers hold everything it loaded.
-fn exclusive_load(word: u32) -> Option<(u32, Option<u32>, u64)> {
-    let (rt, rt2) = (word & 31, word >> 10 & 31);
-    // LDXR and LDAXR, then LDXP and LDAXP of doublewords.
+/// The size and the value that the load-exclusive `word` has just loaded into the
+/// registers `x`, if native code has an inline form of it and the registers hold
+/// everything it loaded.
+fn exclusive_load(word: u32, x: &[u64]) -> Option<(u64, [u64; 2])> {
+    let register = |shift: u32| x.get((word >> shift & 31) as usize).copied();
+    let (rt, rt2) = (register(0)?, register(10));
+    // LDXR and LDAXR, then LDXP and LDAXP of doublewords and of words.
     if word & 0x3fe0_7c00 == 0x0840_7c00 {
-        (rt != 31).then_some((rt, None, 1 << (word >> 30)))
+        Some((1 << (word >> 30), [rt, 0]))
     } else if word & 0xffe0_0000 == 0xc860_0000 {
-        (rt != 31 && rt2 != 31).then_some((rt, Some(rt2), 16))
+        Some((16, [rt, rt2?]))
+    } else if word & 0xffe0_0000 == 0x8860_0000 {
+        Some((8, [rt | rt2? << 32, 0]))
     } else {
         None
     }
@@ -114,8 +119,8 @@ impl AArch64Cpu {
         self.is_smp() || has_other_writers
     }
 
-    /// Give native code its own monitor. The code for x86-64 hosts calls the
-    /// monitor of the memory system.
+    /// Give native code its own monitor. The code for x86-64 hosts has one in its
+    /// frame, and calls the monitor of the memory system if there are peers.
     pub(super) fn jit_provide_monitor(&mut self, registers: &mut Aarch64GuestRegs) {
         let is_native = cfg!(target_arch = "aarch64");
         self.jit.uses_host_monitor = is_native && self.jit_has_peers();
@@ -200,17 +205,15 @@ impl AArch64Cpu {
         {
             return;
         }
-        let Some((rt, rt2, size)) = self.jit_peek_word(pc).and_then(exclusive_load) else {
+        let word = self.jit_peek_word(pc);
+        let Some((size, value)) = word.and_then(|word| exclusive_load(word, &self.x)) else {
             return;
         };
         self.memory.clear_exclusive();
         self.jit.monitor = A64ExclusiveMonitor {
             size,
             address,
-            value: [
-                self.x[rt as usize],
-                rt2.map_or(0, |rt2| self.x[rt2 as usize]),
-            ],
+            value,
             ..Default::default()
         };
     }

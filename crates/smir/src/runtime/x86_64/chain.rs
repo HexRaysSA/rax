@@ -9,10 +9,12 @@
 //! exit while `chain_limit` does not permit another region.
 //!
 //! The vector registers live in `GuestRegs` between the regions. A region that
-//! needs them in host registers has the address of `rax_smir_chain_xmm16` or
-//! `rax_smir_chain_ymm16` in its entry. They load the registers and the guest
-//! MXCSR, run the region and store them again. Regions with ZMM registers have
-//! no entry.
+//! needs all of them in host registers has the address of a routine in its
+//! entry, one for each value of `GuestRegs::vector_active`: `rax_smir_chain_xmm16`,
+//! `rax_smir_chain_ymm16`, or for ZMM registers and opmasks
+//! `rax_smir_chain_zmm_k16` or `rax_smir_chain_zmm_k64`. They load the registers
+//! and the guest MXCSR, run the region and store them again. A region that
+//! transfers the registers that it names needs no such routine.
 //!
 //! The words on the host stack are the same at the entry and at the end of a
 //! region. Upwards from RSP they are the return address, the host address of the
@@ -23,15 +25,17 @@ use std::mem::{offset_of, size_of};
 
 use super::GuestRegs;
 use crate::abi::x86_64::{
-    X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_XMM16,
-    X86_VECTOR_STATE_YMM16, X86ChainEntry,
+    X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16,
+    X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86ChainEntry,
 };
 use crate::runtime::executable_memory::ExecutableMemory;
 
-// The lookup scales a slot by 3 * 8 bytes.
 const _: () = {
+    // The lookup scales a slot by 3 * 8 bytes.
     assert!(size_of::<X86ChainEntry>() == 24);
     assert!(offset_of!(X86ChainEntry, guest_pc) == 0);
+    // `x86_chain_opmasks`
+    assert!(offset_of!(GuestRegs, k) == offset_of!(GuestRegs, zmm) + 32 * 64);
 };
 
 // Only the flags that LAHF and SETO read can change here.
@@ -101,19 +105,52 @@ macro_rules! x86_chain_lookup {
     };
 }
 
+/// Loads or stores of K0 to K7 with the state in RBP. They follow ZMM31 there.
+macro_rules! x86_chain_opmasks {
+    (load, $move:literal, $width:literal) => {
+        concat!(
+            ".irp index, 0, 1, 2, 3, 4, 5, 6, 7\n",
+            $move,
+            " k\\index, ",
+            $width,
+            " ptr [rbp + {zmm} + 32*64 + 8*\\index]\n",
+            ".endr"
+        )
+    };
+    (store, $move:literal, $width:literal) => {
+        concat!(
+            ".irp index, 0, 1, 2, 3, 4, 5, 6, 7\n",
+            $move,
+            " ",
+            $width,
+            " ptr [rbp + {zmm} + 32*64 + 8*\\index], k\\index\n",
+            ".endr"
+        )
+    };
+}
+
 // The region gets a stack of its own with the same layout. No instruction in
 // front of the lookup changes a flag. RBP is the only free register.
 macro_rules! x86_chain_vector_region {
-    ($label:literal, $move:literal, $register:literal, $mode:expr, $continue:literal) => {
+    (
+        $label:literal,
+        $move:literal,
+        $register:literal,
+        $indices:literal,
+        [$load_opmasks:expr, $store_opmasks:expr],
+        $mode:expr,
+        $continue:literal
+    ) => {
         core::arch::global_asm!(
             ".text",
             ".p2align 4",
             $label,
             "push rbp",
             "mov rbp, [rsp + 24]", // state
-            ".irp index, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+            concat!(".irp index, ", $indices),
             concat!($move, " ", $register, "\\index, [rbp + {zmm} + 64*\\index]"),
             ".endr",
+            $load_opmasks,
             "ldmxcsr [rbp + {mxcsr}]",
             "mov qword ptr [rbp + {vector_active}], {mode}",
             "lea rsp, [rsp - 56]",
@@ -131,9 +168,10 @@ macro_rules! x86_chain_vector_region {
             "lea rsp, [rsp - 8]",
             "mov [rsp + 56], rbp",
             "mov rbp, [rsp + 16]",
-            ".irp index, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+            concat!(".irp index, ", $indices),
             concat!($move, " [rbp + {zmm} + 64*\\index], ", $register, "\\index"),
             ".endr",
+            $store_opmasks,
             "stmxcsr [rbp + {mxcsr}]",
             "ldmxcsr [rbp + {host_mxcsr}]",
             "mov qword ptr [rbp + {vector_active}], {inactive}",
@@ -144,9 +182,10 @@ macro_rules! x86_chain_vector_region {
             "3:",
             "mov [rsp + 56], rbp",
             "mov rbp, [rsp + 16]",
-            ".irp index, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+            concat!(".irp index, ", $indices),
             concat!($move, " [rbp + {zmm} + 64*\\index], ", $register, "\\index"),
             ".endr",
+            $store_opmasks,
             "stmxcsr [rbp + {mxcsr}]",
             "ldmxcsr [rbp + {host_mxcsr}]",
             "mov qword ptr [rbp + {vector_active}], {inactive}",
@@ -164,9 +203,57 @@ macro_rules! x86_chain_vector_region {
 }
 
 macro_rules! x86_chain_vector_regions {
-    ($xmm16:literal, $ymm16:literal, $continue:literal) => {
-        x86_chain_vector_region!($xmm16, "movdqu", "xmm", X86_VECTOR_STATE_XMM16, $continue);
-        x86_chain_vector_region!($ymm16, "vmovdqu", "ymm", X86_VECTOR_STATE_YMM16, $continue);
+    (
+        $xmm16:literal,
+        $ymm16:literal,
+        $zmm_k16:literal,
+        $zmm_k64:literal,
+        $continue:literal
+    ) => {
+        x86_chain_vector_region!(
+            $xmm16,
+            "movdqu",
+            "xmm",
+            "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+            ["", ""],
+            X86_VECTOR_STATE_XMM16,
+            $continue
+        );
+        x86_chain_vector_region!(
+            $ymm16,
+            "vmovdqu",
+            "ymm",
+            "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15",
+            ["", ""],
+            X86_VECTOR_STATE_YMM16,
+            $continue
+        );
+        x86_chain_vector_region!(
+            $zmm_k16,
+            "vmovdqu64",
+            "zmm",
+            "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, \
+             16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31",
+            [
+                x86_chain_opmasks!(load, "kmovw", "word"),
+                x86_chain_opmasks!(store, "kmovw", "word")
+            ],
+            X86_VECTOR_STATE_K16,
+            $continue
+        );
+        x86_chain_vector_region!(
+            $zmm_k64,
+            "vmovdqu64",
+            "zmm",
+            "0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, \
+             16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31",
+            [
+                x86_chain_opmasks!(load, "kmovq", "qword"),
+                x86_chain_opmasks!(store, "kmovq", "qword")
+            ],
+            X86_VECTOR_STATE_K64,
+            $continue
+        );
     };
 }
 
@@ -179,6 +266,8 @@ x86_chain_lookup!(
 x86_chain_vector_regions!(
     ".globl _rax_smir_chain_xmm16\n_rax_smir_chain_xmm16:",
     ".globl _rax_smir_chain_ymm16\n_rax_smir_chain_ymm16:",
+    ".globl _rax_smir_chain_zmm_k16\n_rax_smir_chain_zmm_k16:",
+    ".globl _rax_smir_chain_zmm_k64\n_rax_smir_chain_zmm_k64:",
     "jmp _rax_smir_chain"
 );
 
@@ -191,6 +280,8 @@ x86_chain_lookup!(
 x86_chain_vector_regions!(
     ".globl rax_smir_chain_xmm16\nrax_smir_chain_xmm16:",
     ".globl rax_smir_chain_ymm16\nrax_smir_chain_ymm16:",
+    ".globl rax_smir_chain_zmm_k16\nrax_smir_chain_zmm_k16:",
+    ".globl rax_smir_chain_zmm_k64\nrax_smir_chain_zmm_k64:",
     "jmp rax_smir_chain"
 );
 
@@ -199,6 +290,8 @@ unsafe extern "sysv64" {
     fn rax_smir_chain();
     fn rax_smir_chain_xmm16();
     fn rax_smir_chain_ymm16();
+    fn rax_smir_chain_zmm_k16();
+    fn rax_smir_chain_zmm_k64();
 }
 
 /// Enter the region that `GuestRegs::chain_table` has for `exit_pc`. Without an
@@ -223,7 +316,7 @@ impl ExecutableMemory {
     /// Table entry with which other regions continue in the code at
     /// `entry_offset` when they end at `guest_pc`. `vector_state` is the value
     /// of `GuestRegs::vector_active` that the code requires. Returns `None` for
-    /// code with ZMM registers.
+    /// another value than the five that it has.
     ///
     /// The routine that reads the table uses LAHF and SAHF.
     pub(in crate::runtime) fn x86_chain_entry(
@@ -237,6 +330,8 @@ impl ExecutableMemory {
             X86_VECTOR_STATE_INACTIVE => region_address,
             X86_VECTOR_STATE_XMM16 => rax_smir_chain_xmm16 as *const () as u64,
             X86_VECTOR_STATE_YMM16 => rax_smir_chain_ymm16 as *const () as u64,
+            X86_VECTOR_STATE_K16 => rax_smir_chain_zmm_k16 as *const () as u64,
+            X86_VECTOR_STATE_K64 => rax_smir_chain_zmm_k64 as *const () as u64,
             _ => return None,
         };
         Some(X86ChainEntry {
@@ -534,13 +629,68 @@ mod tests {
         }
     }
 
+    /// KMOVW stores the low 16 bits of an opmask, as in the entry trampoline.
     #[test]
-    fn code_with_zmm_registers_has_no_entry() {
-        use crate::abi::x86_64::{X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64};
+    fn a_region_with_zmm_registers_loads_and_stores_the_opmasks_as_well() {
+        let quiet = 0u64;
+        for (mode, is_available) in [
+            (
+                X86_VECTOR_STATE_K16,
+                std::is_x86_feature_detected!("avx512f"),
+            ),
+            (
+                X86_VECTOR_STATE_K64,
+                std::is_x86_feature_detected!("avx512bw"),
+            ),
+        ] {
+            let regions = [
+                // vpxord zmm31, zmm31, zmm31; kxorw k7, k7, k7 without a claim
+                // to them
+                TestRegion::new(
+                    0x1000,
+                    X86_VECTOR_STATE_INACTIVE,
+                    &[0x62, 0x01, 0x05, 0x40, 0xEF, 0xFF, 0xC5, 0xC4, 0x47, 0xFF],
+                    0x2000,
+                    &CONTINUE,
+                ),
+                // vmovdqa64 zmm3, zmm31; kmovw k1, k7
+                TestRegion::new(
+                    0x2000,
+                    mode,
+                    &[0x62, 0x91, 0xFD, 0x48, 0x6F, 0xDF, 0xC5, 0xF8, 0x90, 0xCF],
+                    0x3000,
+                    &CONTINUE,
+                ),
+                TestRegion::new(0x3000, X86_VECTOR_STATE_INACTIVE, &[], 0x4000, &CONTINUE),
+            ];
+            if !is_available {
+                chain_table(&regions, 0);
+                continue;
+            }
+            let mut regs = GuestRegs {
+                chain_limit: 100,
+                chain_stop: &quiet as *const u64 as u64,
+                mxcsr: 0x1F80,
+                ..GuestRegs::default()
+            };
+            for (index, lanes) in regs.zmm.iter_mut().enumerate() {
+                *lanes = std::array::from_fn(|lane| (index * 8 + lane) as u64);
+            }
+            regs.k = std::array::from_fn(|index| 0x1357_9BDF_0246_8ACE << index);
+            let (mut vectors, mut opmasks) = (regs.zmm, regs.k);
+            vectors[3] = vectors[31];
+            let upper = if mode == X86_VECTOR_STATE_K16 {
+                opmasks[1] & !0xFFFF
+            } else {
+                0
+            };
+            opmasks[1] = upper | (opmasks[7] & 0xFFFF);
+            run(&regions, &mut regs);
 
-        let code = ExecutableMemory::new(&RET).unwrap();
-        for mode in [X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64] {
-            assert_eq!(code.x86_chain_entry(0x1000, 0, mode), None);
+            assert_eq!(regs.exit_pc, 0x4000, "mode {mode}");
+            assert_eq!(regs.zmm, vectors, "mode {mode}");
+            assert_eq!(regs.k, opmasks, "mode {mode}");
+            assert_eq!(regs.vector_active, X86_VECTOR_STATE_INACTIVE);
         }
     }
 }

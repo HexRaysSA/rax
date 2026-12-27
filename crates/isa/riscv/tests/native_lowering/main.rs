@@ -565,7 +565,7 @@ fn integer_instructions_match_direct_execution_on_rv32() {
 fn sm4_rounds_match_direct_execution_for_every_byte() {
     const ENCRYPT: u32 = 0b11000;
     const KEY_SCHEDULE: u32 = 0b11010;
-    let mut random = Random(0x0054_0004);
+    let mut random = Random::seeded(0x0054_0004);
     for (xlen, mask) in [(Xlen::Rv32, 0xffff_ffff), (Xlen::Rv64, u64::MAX)] {
         let mut harts = Harts::new(xlen);
         for operation in [ENCRYPT, KEY_SCHEDULE] {
@@ -1071,7 +1071,7 @@ fn vector_operands_keep_the_nan_box_of_a_register() {
 /// CSR accesses that a region compiles.
 #[test]
 fn unprivileged_csr_accesses_match_direct_execution() {
-    let mut random = Random(0xc5a0);
+    let mut random = Random::seeded(0xc5a0);
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let mut harts = Harts::new(xlen);
         for csr in [

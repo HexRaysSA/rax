@@ -4,6 +4,12 @@ use super::*;
 
 impl RiscVCpu {
     pub(crate) fn fetch_instruction(&mut self, pc: u64) -> Result<Insn, Trap> {
+        #[cfg(all(
+            test,
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        crate::jit::count_fetch();
         let alignment_mask = if self.cfg.isa.c { 0b1 } else { 0b11 };
         if pc & alignment_mask != 0 {
             return Err(Trap {

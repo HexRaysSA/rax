@@ -43,8 +43,12 @@ pub struct RiscVJitStats {
     pub compilations: u64,
     /// Entries into native code. One entry can run many regions.
     pub native_executions: u64,
-    /// Instructions that the interpreter executed instead of generated code.
+    /// Instructions that direct execution performed instead of generated code,
+    /// after a step of the interpreter or a call from generated code.
     pub interpreter_fallbacks: u64,
+    /// Those of them that generated code called for. They were neither fetched
+    /// nor decoded again, and native execution went on after them.
+    pub runtime_instructions: u64,
 }
 
 /// Identity of code that `RiscVCpu::step_jit` compiled.

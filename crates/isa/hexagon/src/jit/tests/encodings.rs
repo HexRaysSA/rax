@@ -57,6 +57,12 @@ fn limits(random: &mut Random) -> u32 {
     }
 }
 
+/// Greatest number of further variants of an encoding, until one completes in
+/// a region. Its operands can write a register twice, or have an address that
+/// is unaligned or outside of the memory. DCZEROA needs 32-byte alignment,
+/// which one variant in eight has.
+const MORE_VARIANTS: u64 = 300;
+
 /// Compare each packet with several operand assignments and register values.
 /// Returns the names of the encodings that never completed in a region.
 fn sweep(samples: &[Sample], variants: u64, seed: u64) -> BTreeSet<&'static str> {
@@ -89,7 +95,10 @@ fn sweep_as(
     for sample in samples {
         let mut native = 0;
         ram.write_slice(&bytes, GuestAddress(0)).unwrap();
-        for variant in 0..variants {
+        for variant in 0..variants + MORE_VARIANTS {
+            if variant >= variants && native != 0 {
+                break;
+            }
             let mut random = Random(seed ^ (sample.opcode as u64) << 8 ^ variant);
             let words = match variant {
                 0 | 1 => sample.words.clone(),
@@ -330,8 +339,6 @@ fn scalar_encodings_equal_the_interpreter() {
     let mut expected = BTreeSet::from(WITHOUT_CODE);
     // V69 does not have the hinted jumps.
     expected.extend(["J2_callrh", "J2_jumprh"]);
-    // Without a reservation, a store-conditional goes to the vCPU.
-    expected.extend(["S2_storew_locked", "S4_stored_locked"]);
     let callouts = sweep(&samples::scalar(), 12, 0x9e37_79b9_7f4a_7c15);
     assert_eq!(callouts, expected);
 }

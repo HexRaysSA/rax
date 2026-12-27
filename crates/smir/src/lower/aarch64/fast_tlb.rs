@@ -603,8 +603,15 @@ impl Aarch64Lowerer {
         } else {
             Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
         };
-        let recent =
-            self.try_emit_recent_probe(table_offset, addr, operands, bytes, elements, None)?;
+        let recent = self.try_emit_recent_probe(
+            guest_pc,
+            table_offset,
+            addr,
+            operands,
+            bytes,
+            elements,
+            None,
+        )?;
         if let Some(probe) = recent {
             return Ok(probe);
         }

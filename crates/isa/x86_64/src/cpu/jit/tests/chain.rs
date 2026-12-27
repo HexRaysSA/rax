@@ -43,12 +43,22 @@ fn calls(mode: Mode, passes: u64) -> Machine {
         .write_obj(FUNCTIONS[2], GuestAddress(TARGET))
         .unwrap();
     machine.reset_cpu();
-    // Regions of a CPU with APX return to the run loop.
+    // `extended_registers` has the CPU with APX.
     machine.cpu.set_apx_enabled(false);
     machine.cpu.set_jit_chained_calls(true);
     let regs = &mut machine.cpu.regs;
     (regs.rip, regs.rbx, regs.rcx) = (CODE, TARGET, FUNCTIONS[1]);
     (regs.rdx, regs.rdi) = (0, passes);
+    machine
+}
+
+/// [`calls`] in 64-bit code with another first function.
+pub(super) fn calls_with(passes: u64, function: &[u8]) -> Machine {
+    let machine = calls(Mode::Long, passes);
+    let memory = &machine.memory;
+    memory
+        .write_slice(function, GuestAddress(FUNCTIONS[0]))
+        .unwrap();
     machine
 }
 
@@ -704,8 +714,28 @@ fn segment_state(cpu: &X86_64Vcpu) -> [(u16, u64); 5] {
         .map(|segment| (segment.selector, segment.base))
 }
 
-/// The next region uses the new base. Outside 64-bit mode the interpreter loads
-/// the register without leaving the chain.
+/// Time of a load of a segment register, and of one with its use, in 32-bit code.
+#[test]
+#[ignore = "measurement"]
+fn measure_segment_loads() {
+    const PASSES: u64 = 300_000;
+    let bodies: [(&str, &[u8]); 3] = [
+        ("NOP", &[0x66, 0x90]),
+        ("MOV FS, EAX", &[0x8E, 0xE0]),
+        ("PUSH EAX; POP FS", &[0x50, 0x0F, 0xA1]),
+    ];
+    for (name, body) in bodies {
+        let mut machine = segment_calls(Mode::Protected32, PASSES, 0x5000, body);
+        let start = std::time::Instant::now();
+        run(&mut machine);
+        let nanoseconds = start.elapsed().as_nanos() as f64 / PASSES as f64;
+        println!("[segment] {name}: {nanoseconds:.1} ns per pass");
+    }
+}
+
+/// The next region uses the new base. Outside 64-bit mode the handler of the
+/// interpreter loads the register without leaving the chain, and without
+/// fetching and decoding the instruction again.
 #[test]
 fn segment_loads_are_part_of_the_chain() {
     const PASSES: u64 = 1000;
@@ -742,16 +772,7 @@ fn segment_loads_are_part_of_the_chain() {
             let interpreted = cpu.interpreted;
             let retired = run_chain(cpu, 128, 100 * pass);
             assert!(retired >= 100 * pass, "{name} {mode:?}: {retired}");
-            let callouts = cpu.interpreted - interpreted;
-            if mode == Mode::Long {
-                assert_eq!(callouts, 0, "{name}");
-            } else {
-                let passes = retired / pass;
-                assert!(
-                    (passes..passes + 2).contains(&callouts),
-                    "{name}: {callouts} in {retired} instructions"
-                );
-            }
+            assert_eq!(cpu.interpreted, interpreted, "{name} {mode:?}");
             if mode != Mode::Long {
                 // Rust enters no region in between.
                 let retired = run_chain(cpu, 1, 100 * pass);
@@ -1179,11 +1200,7 @@ fn mxcsr_transfers_are_part_of_the_chain() {
             let cpu = &mut machine.cpu;
             install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
             run_chain(cpu, 128, 2 * MXCSR_PASS);
-            if cpu.jit_chain.len() < 7 {
-                // Regions with ZMM registers have no entry.
-                assert!(std::is_x86_feature_detected!("avx512f") && conversion == CONVERT);
-                continue;
-            }
+            assert_eq!(cpu.jit_chain.len(), 7, "{case:?}");
             let retired = run_chain(cpu, 1, 100 * MXCSR_PASS);
             assert!(
                 (100 * MXCSR_PASS..102 * MXCSR_PASS).contains(&retired),
@@ -1241,15 +1258,11 @@ fn vector_regions_are_part_of_the_chain() {
     /// Instructions of a pass with two more ones in the first function.
     const VECTOR_PASS: u64 = PASS + 2;
 
-    let mut machine = calls(Mode::Long, 1000);
     // PADDQ XMM1, XMM1; ADDSD XMM2, XMM3; ADDSD XMM2, XMM3; RET
     let code = [
         0x66, 0x0F, 0xD4, 0xC9, 0xF2, 0x0F, 0x58, 0xD3, 0xF2, 0x0F, 0x58, 0xD3, 0xC3,
     ];
-    machine
-        .memory
-        .write_slice(&code, GuestAddress(FUNCTIONS[0]))
-        .unwrap();
+    let mut machine = calls_with(1000, &code);
     let cpu = &mut machine.cpu;
     let ones = f64::to_bits(1.0);
     cpu.regs.xmm[1] = [1, 1 << 40];

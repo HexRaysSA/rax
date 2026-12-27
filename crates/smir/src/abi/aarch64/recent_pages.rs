@@ -4,6 +4,13 @@
 //! code first compares the address with that page, whose entry it finds without
 //! the address. A processor that predicts the comparison can therefore start
 //! the access as soon as it knows the address.
+//!
+//! An access that changes its page most of the time, for example one to a hash
+//! table, is faster without the comparison. To find these, native code counts
+//! `Aarch64GuestRegs::page_changes_left` down whenever an access finds another
+//! page, and leaves the guest PC of the access that reaches 0 in
+//! `Aarch64GuestRegs::page_change_pc`. The runtime can compile the code again
+//! with the access in `set_scattered_accesses` of the lowerer.
 
 use super::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
 
@@ -22,38 +29,55 @@ pub struct A64RecentPages {
     /// An access at a page offset below a limit stays in its page if it has at
     /// most as many bytes as [`Self::SPANS`] at the same index. No offset is
     /// below a limit of 0.
-    limits: [u64; 2],
+    limits: Limits,
     pages: [A64FastTlbEntry; 32],
 }
 
+type Limits = [u64; A64RecentPages::SPANS.len()];
+
 impl A64RecentPages {
-    /// The sizes of accesses that have a limit.
-    pub const SPANS: [u32; 2] = [16, 256];
+    /// The sizes of accesses that have a limit. An access of another size uses
+    /// the next one, which refuses some addresses at the end of the page.
+    pub const SPANS: [u32; 4] = [16, 32, 64, 256];
+    /// Most bytes of an access that has a limit.
+    pub const LONGEST: u32 = Self::SPANS[Self::SPANS.len() - 1];
 
     pub const EMPTY: Self = Self {
-        limits: [0; 2],
+        limits: Self::NONE_VALID,
         pages: [A64FastTlbEntry::INVALID; 32],
     };
 
-    const VALID: [u64; 2] = [
-        PAGE_BYTES - Self::SPANS[0] as u64 + 1,
-        PAGE_BYTES - Self::SPANS[1] as u64 + 1,
-    ];
+    const NONE_VALID: Limits = [0; Self::SPANS.len()];
 
-    /// Offset of the limit for an access of `bytes` bytes, which are at most as
-    /// many as the last one of [`Self::SPANS`].
+    const VALID: Limits = {
+        let mut limits = Self::NONE_VALID;
+        let mut index = 0;
+        while index < limits.len() {
+            limits[index] = PAGE_BYTES - Self::SPANS[index] as u64 + 1;
+            index += 1;
+        }
+        limits
+    };
+
+    /// Offset of the limit for an access of `bytes` bytes, which are at most
+    /// [`Self::LONGEST`].
     pub const fn limit_offset(bytes: u32) -> i32 {
-        if bytes <= Self::SPANS[0] { 0 } else { 8 }
+        assert!(bytes <= Self::LONGEST);
+        let mut index = 0;
+        while bytes > Self::SPANS[index] {
+            index += 1;
+        }
+        index as i32 * size_of::<u64>() as i32
     }
 
     /// Offset of the entry for base register `register`.
     pub const fn page_offset(register: u8) -> i32 {
-        16 + (register as i32 & 31) * A64FastTlbEntry::SIZE as i32
+        size_of::<Limits>() as i32 + (register as i32 & 31) * A64FastTlbEntry::SIZE as i32
     }
 
     /// Give every register the page of `entry` if no page is valid.
     fn seed(&mut self, entry: A64FastTlbEntry) {
-        if self.limits == [0; 2] {
+        if self.limits == Self::NONE_VALID {
             self.pages.fill(entry);
             self.limits = Self::VALID;
         }
@@ -70,11 +94,11 @@ impl A64RecentPages {
         // While the limits are 0, a page that is kept does not make them apply:
         // other registers have none.
         let valid = match self.limits {
-            [0, 0] => None,
+            Self::NONE_VALID => None,
             _ => self.pages.iter().copied().find(|page| kept(page)),
         };
         if valid.is_none() {
-            self.limits = [0; 2];
+            self.limits = Self::NONE_VALID;
         }
         let replacement = valid.unwrap_or(A64FastTlbEntry::INVALID);
         for page in self.pages.iter_mut().filter(|page| !kept(page)) {
@@ -175,7 +199,7 @@ mod tests {
     }
 
     fn pages(table: &A64FastTlbTable) -> Option<&[A64FastTlbEntry; 32]> {
-        (table.recent.limits != [0; 2]).then_some(&table.recent.pages)
+        (table.recent.limits != A64RecentPages::NONE_VALID).then_some(&table.recent.pages)
     }
 
     #[test]
@@ -185,8 +209,17 @@ mod tests {
         let entries = offset_of!(A64FastTlbTable, entries) as i32;
         assert_eq!(A64FastTlbTable::RECENT_OFFSET, -entries);
         assert_eq!(offset_of!(A64RecentPages, limits), 0);
-        for (bytes, offset) in [(1, 0), (16, 0), (17, 8), (256, 8)] {
-            assert_eq!(A64RecentPages::limit_offset(bytes), offset);
+        for (bytes, offset) in [
+            (1, 0),
+            (16, 0),
+            (17, 8),
+            (32, 8),
+            (33, 16),
+            (64, 16),
+            (65, 24),
+            (256, 24),
+        ] {
+            assert_eq!(A64RecentPages::limit_offset(bytes), offset, "{bytes} bytes");
         }
         let pages = offset_of!(A64RecentPages, pages) as i32;
         for register in [0, 1, 31] {

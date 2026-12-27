@@ -111,12 +111,12 @@ fn lower_state_backed_gpr_cmov_emits_snapshot_cmov_and_rejects_malformed_shapes(
         dst: x86(X86Reg::R16),
         src: x86(X86Reg::Rbp),
         cond: Condition::Negative,
-        width: OpWidth::W64,
+        width: OpWidth::W16,
     });
     assert!(
         r16.windows(7)
-            .any(|bytes| bytes == [0x48, 0x89, 0x90, 0x80, 0x00, 0x00, 0x00]),
-        "CMOVS R16,RBP must commit GuestRegs.gpr[16]: {r16:02X?}"
+            .any(|bytes| bytes == [0x66, 0x89, 0x90, 0x80, 0x00, 0x00, 0x00]),
+        "CMOVS R16W,BP must commit GuestRegs.gpr[16]: {r16:02X?}"
     );
 
     for malformed in [
@@ -378,8 +378,8 @@ fn native_state_backed_gpr_extensions_preserve_widths_flags_and_aliases() {
         "W16 MOVZX must extend through the state snapshot: {code:02X?}"
     );
     assert!(
-        code.windows(7)
-            .any(|bytes| bytes == [0x48, 0x89, 0x90, 0x80, 0x00, 0x00, 0x00]),
+        code.windows(6)
+            .any(|bytes| bytes == [0x89, 0x88, 0x80, 0x00, 0x00, 0x00]),
         "R16 destination must commit GuestRegs.gpr[16]: {code:02X?}"
     );
 

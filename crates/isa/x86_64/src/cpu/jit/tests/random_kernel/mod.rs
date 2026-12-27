@@ -440,7 +440,9 @@ fn run_slice(
     let region = cpu.jit_cache.get(&key).cloned().flatten();
     let region = region.filter(|region| cpu.jit_source_pages_accessible(region));
     let may_continue = region.is_some_and(|region| run_region(cpu, &region, budget, random));
-    if !may_continue {
+    // A run that the interpreter repeats can end between two elements of a string
+    // instruction. The number of instructions does not tell that.
+    if !may_continue || repeats_native_code() && !cpu.halted {
         ended(cpu.run_retirement_budget_inner(1))?;
     }
     Ok(None)

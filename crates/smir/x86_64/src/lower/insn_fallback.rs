@@ -17,7 +17,8 @@ use rax_smir::ir::types::BlockId;
 use std::collections::HashMap;
 
 /// Descriptor for one single-instruction retirement block lowered through
-/// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc, alt_next_pc, has_alt)`.
+/// `GuestRegs.insn_fallback_fn(state, guest_pc, expected_next_pc, alt_next_pc,
+/// has_alt, decoded)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86FallbackBlock {
     /// Guest PC of the instruction to execute via the direct interpreter.
@@ -29,6 +30,9 @@ pub struct X86FallbackBlock {
     /// Optional secondary post-instruction `(pc, target_block)` for conditional
     /// branch fallbacks (return value `2` -> jump to `alt_target`).
     pub alt_target: Option<(u64, BlockId)>,
+    /// Address of the decoded instruction for the runtime, or 0 if the runtime
+    /// has to decode it. The owner of the code keeps it alive.
+    pub decoded: u64,
 }
 
 impl X86_64Lowerer {
@@ -72,7 +76,8 @@ impl X86_64Lowerer {
         // Spill any active native vector/MMX/MXCSR registers and clear DF for C ABI.
         self.emit_helper_call_state(PhysReg::Rax, true, self.native_vector_state_active);
 
-        // SysV args: RDI = state, RSI = guest_pc, RDX = next_pc, RCX = alt_pc, R8 = has_alt.
+        // SysV args: RDI = state, RSI = guest_pc, RDX = next_pc, RCX = alt_pc,
+        // R8 = has_alt, R9 = decoded.
         let (alt_pc, has_alt) = match desc.alt_target {
             Some((pc, _)) => (pc, 1u32),
             None => (0u64, 0u32),
@@ -85,6 +90,7 @@ impl X86_64Lowerer {
         self.emit_movabs(1, alt_pc); // movabs rcx, alt_pc
         self.code.emit_bytes(&[0x41, 0xB8]); // mov r8d, has_alt
         self.code.emit_u32(has_alt);
+        self.emit_movabs(9, desc.decoded); // movabs r9, decoded
 
         self.emit_host_c_helper_call(X86_GUEST_INSN_FALLBACK_FN_OFFSET as u32);
         // mov rcx, [rbp + state_ptr]

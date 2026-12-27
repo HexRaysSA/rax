@@ -11,6 +11,7 @@ use rax_devices_core::bus::MmioDevice;
 use rax_devices_core::pci::{Bar, ConfigSpace, PciStub};
 use vm_memory::{Bytes, GuestAddress};
 
+use super::batches::repeats_native_code;
 use super::census::machine::{Machine, Mode};
 use super::*;
 
@@ -266,6 +267,123 @@ fn a_loop_with_a_call_ends_with_its_time_slice() {
     watchdog.join().unwrap();
 }
 
+/// Programs that never leave a branch to itself, some of them after a loop of
+/// one instruction that counts RCX down. A second branch ends the region behind
+/// a conditional one.
+fn branches_to_themselves(mode: Mode) -> Vec<(&'static str, Vec<u8>, u64)> {
+    /// Passes of the loops that end.
+    const PASSES: u64 = 40_000;
+    let near = if mode.is_16_bit() {
+        vec![0xE9, 0xFD, 0xFF]
+    } else {
+        vec![0xE9, 0xFB, 0xFF, 0xFF, 0xFF]
+    };
+    vec![
+        ("jmp short", vec![0xEB, 0xFE], PASSES),
+        ("jmp near", near, PASSES),
+        ("jmp rax", vec![0xFF, 0xE0], PASSES),
+        ("jnz", vec![0x75, 0xFE, 0xEB, 0xFE], PASSES),
+        ("jrcxz", vec![0xE3, 0xFE, 0xEB, 0xFE], 0),
+        ("loop; jmp", vec![0xE2, 0xFE, 0xEB, 0xFE], PASSES),
+        ("loopne; jmp", vec![0xE0, 0xFE, 0xEB, 0xFE], PASSES),
+    ]
+}
+
+const MODES: [Mode; 4] = [
+    Mode::Long,
+    Mode::Protected32,
+    Mode::Real16,
+    Mode::Virtual8086,
+];
+
+/// A machine in front of `code` with ZF clear, `rcx` in RCX and the address of
+/// the code in RAX.
+fn in_front_of(mode: Mode, code: &[u8], rcx: u64) -> Machine {
+    let mut machine = Machine::new(mode);
+    let pc = machine.load(code);
+    let regs = &mut machine.cpu.regs;
+    (regs.rax, regs.rcx) = (pc, rcx);
+    regs.rflags &= !flags::bits::ZF;
+    machine
+}
+
+/// A branch to itself is a loop of one instruction. It becomes native code, and
+/// a budget ends it exactly.
+#[test]
+fn a_branch_to_itself_becomes_native_code() {
+    const BUDGET: u64 = 100_001;
+    /// Instructions in front of the native code, for each loop of a program.
+    const SAMPLES: u64 = 200;
+
+    for mode in MODES {
+        for (name, code, rcx) in branches_to_themselves(mode) {
+            let case = format!("{mode:?} {name}");
+            let mut direct = in_front_of(mode, &code, rcx).cpu;
+            let mut native = in_front_of(mode, &code, rcx).cpu;
+            for _ in 0..BUDGET {
+                assert!(direct.step().unwrap().is_none(), "{case}");
+            }
+            direct.materialize_flags();
+            let retired = native.insn_count;
+            let run = native.run_retirement_budget_inner(BUDGET).unwrap();
+            assert_eq!(run.retired, BUDGET, "{case}: {:?}", run.stop);
+            assert_eq!(native.insn_count - retired, BUDGET, "{case}");
+            let [expected, actual] = [&direct, &native].map(|cpu| format!("{:?}", cpu.regs));
+            assert_eq!(actual, expected, "{case}");
+            let interpreted = native.interpreted;
+            assert!(
+                interpreted <= 2 * SAMPLES || repeats_native_code(),
+                "{case}: {interpreted}"
+            );
+        }
+    }
+}
+
+/// Time of one pass through each of the loops.
+#[test]
+#[ignore = "a measurement"]
+fn measure_branches_to_themselves() {
+    const BUDGET: u64 = 20_000_000;
+    for (name, code, rcx) in branches_to_themselves(Mode::Long) {
+        let mut cpu = in_front_of(Mode::Long, &code, rcx).cpu;
+        let start = std::time::Instant::now();
+        let run = cpu.run_retirement_budget_inner(BUDGET).unwrap();
+        let nanoseconds = start.elapsed().as_nanos() as f64;
+        assert_eq!(run.retired, BUDGET);
+        println!("{name}: {:.2} ns", nanoseconds / BUDGET as f64);
+    }
+}
+
+/// Neither the end of a time slice nor an interrupt waits for a branch to
+/// itself.
+#[test]
+fn a_branch_to_itself_ends_with_its_time_slice() {
+    const SLICES: usize = 3;
+    for mode in MODES {
+        for (name, code, rcx) in branches_to_themselves(mode) {
+            let case = format!("{mode:?} {name}");
+            let mut cpu = in_front_of(mode, &code, rcx).cpu;
+            for _ in 0..SLICES {
+                let exit = cpu.run().unwrap();
+                assert!(matches!(exit, VcpuExit::Hlt), "{case}: {exit:?}");
+                assert!(!cpu.halted, "{case}");
+            }
+            assert!(
+                cpu.insn_count > cpu.interpreted || repeats_native_code(),
+                "{case}"
+            );
+            assert!(cpu.jit_region_count() != 0, "{case}");
+
+            cpu.regs.rflags |= flags::bits::IF;
+            cpu.request_interrupt_window(true);
+            while cpu.irq_window_requested {
+                cpu.run().unwrap();
+            }
+            assert!(cpu.can_inject_interrupt(), "{case}");
+        }
+    }
+}
+
 /// An instruction reads a device register and faults at its other operand. The
 /// fault must not lead to a second read.
 #[test]
@@ -306,5 +424,42 @@ fn a_fault_behind_a_device_access_does_not_repeat_it() {
         let promoted = machine.cpu.jit_region_count() != 0;
         assert_eq!(promoted, expected > 1, "{name}");
         assert_eq!(u64::from(reads.load(Ordering::Relaxed)), expected, "{name}");
+    }
+}
+
+/// A region ends in front of a device access at the head of a loop. The back
+/// edge of the loop leaves the region at the same address, so the verifier has
+/// to tell the two exits apart by the number of instructions. It ends the
+/// process if they differ.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn verification_stops_in_front_of_a_loop_head_that_did_not_run() {
+    const DEVICE: u64 = 0x38_0000;
+    // INC EAX; head: MOVSB; JMP head
+    const PROGRAM: [u8; 5] = [0xFF, 0xC0, 0xA4, 0xEB, 0xFD];
+    const HEAD: u64 = CODE + 2;
+    for entry in [CODE, HEAD] {
+        let mut machine = Machine::new(Mode::Long);
+        let reads = attach_fifo(&mut machine, DEVICE);
+        machine
+            .memory
+            .write_slice(&PROGRAM, GuestAddress(CODE))
+            .unwrap();
+        machine.reset_cpu();
+        let cpu = &mut machine.cpu;
+        cpu.regs.rip = entry;
+        cpu.regs.rax = 0;
+        cpu.regs.rsi = DEVICE;
+        let retired = u64::from(entry != HEAD);
+        let first = cpu.insn_count;
+
+        let region = cpu.jit_compile_region().unwrap().unwrap();
+        assert!(region.yielded_backward_exit_pcs.contains(&HEAD));
+        cpu.jit_run_region_verified(&region);
+        assert_eq!(cpu.regs.rip, HEAD, "{entry:#x}");
+        assert_eq!(cpu.insn_count - first, retired, "{entry:#x}");
+        assert_eq!(cpu.regs.rax, retired, "{entry:#x}");
+        assert_eq!(cpu.regs.rsi, DEVICE, "{entry:#x}");
+        assert_eq!(reads.load(Ordering::Relaxed), 0, "{entry:#x}");
     }
 }

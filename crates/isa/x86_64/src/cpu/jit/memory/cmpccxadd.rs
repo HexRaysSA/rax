@@ -1,12 +1,15 @@
-//! Fault-precise original-VEX CMPccXADD JIT transaction helper.
+//! Fault-precise CMPccXADD JIT transaction helper.
 
+use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
+use crate::memory::AccessType;
 use rax_smir::abi::x86_64::GuestRegs;
 
-/// Execute one complete original-VEX CMPccXADD transaction against ordinary
-/// guest RAM. A zero result requests direct replay before any architectural
-/// register, flag, memory, verification-log, or access-trace commit.
+/// Execute one complete CMPccXADD transaction against ordinary guest RAM, and
+/// put its page into the inline TLB. A zero result requests direct replay before
+/// any architectural register, flag, memory, verification-log, or access-trace
+/// commit.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_cmpccxadd(
     state: *mut GuestRegs,
     address: u64,
@@ -96,6 +99,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_cmpccxadd(
     if vcpu.jit_mem_log_active() {
         vcpu.push_jit_mem_log((address, size as u8, old));
     }
+    InlineTables::active(vcpu).fill(vcpu, address, size as usize, AccessType::Write);
     state.gpr[cmp_register as usize] = old;
     state.rflags = final_rflags;
     1

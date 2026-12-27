@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::abi::aarch64::Aarch64GuestRegs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
 pub use crate::abi::aarch64::slice::Aarch64NativeSlice;
-use crate::hash::FastHashMap;
+use crate::hash::{FastHashMap, FastHashSet};
 use crate::ir::SmirFunction;
 use crate::ir::types::{ArchReg, ArmReg, BlockId, Condition, OpWidth, SrcOperand, VReg, VirtualId};
 use crate::lower::regalloc::PhysReg;
@@ -185,6 +185,8 @@ pub struct Aarch64X86_64Lowerer {
     retirement_budget_checks: bool,
     fast_tlb_enabled: bool,
     recent_pages: bool,
+    /// Guest PCs of accesses that use the whole table at once.
+    scattered_accesses: FastHashSet<u64>,
     hot_gpr_cache_enabled: bool,
     pauth_helpers: bool,
     atomic_helpers: bool,
@@ -238,6 +240,7 @@ impl Aarch64X86_64Lowerer {
             retirement_budget_checks: false,
             fast_tlb_enabled: false,
             recent_pages: false,
+            scattered_accesses: FastHashSet::default(),
             hot_gpr_cache_enabled: true,
             pauth_helpers: false,
             atomic_helpers: false,
@@ -297,6 +300,12 @@ impl Aarch64X86_64Lowerer {
     /// [`A64FastTlbTable`]: crate::abi::aarch64::recent_pages::A64FastTlbTable
     pub fn set_recent_pages(&mut self, enable: bool) {
         self.recent_pages = enable;
+    }
+
+    /// The accesses at these guest PCs change their page most of the time, so a
+    /// comparison with the last one does not pay.
+    pub fn set_scattered_accesses(&mut self, accesses: FastHashSet<u64>) {
+        self.scattered_accesses = accesses;
     }
 
     /// Other CPUs run on the same memory, so every exclusive access uses the

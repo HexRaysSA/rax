@@ -100,8 +100,13 @@ fn only_effects_with_a_time_need_the_interpreter() {
         // UNPREDICTABLE operands: mul pc, r1, r2; add r0, r1, r2, lsl pc
         (0xe00f_0291, Op::System(Falls)),
         (0xe081_0f12, Op::System(Falls)),
-        // An access to memory: ldr r0, [r1, pc]
-        (0xe791_000f, Op::Callout(Falls)),
+        // Of loads and stores: ldr r0, [r1, pc]; ldrb pc, [r1]; ldm r0, {};
+        // swp r0, pc, [r1]; strex pc, r0, [r1]
+        (0xe791_000f, Op::System(Falls)),
+        (0xe5d1_f000, Op::System(Falls)),
+        (0xe890_0000, Op::System(Falls)),
+        (0xe101_009f, Op::System(Falls)),
+        (0xe181_ff90, Op::System(Falls)),
         (0xee07_0f90, Op::Callout(Ends)), // mcr p15, 0, r0, c7, c0, 4: wfi
     ];
     for profile in [v5, v7] {
@@ -277,7 +282,7 @@ fn synchronization_registers_follow_the_instruction_set() {
         }
     );
     // An odd first register is undefined.
-    assert!(matches!(a32(0xe1b6_5f9f, 0).op, Op::Callout(_)));
+    assert!(matches!(a32(0xe1b6_5f9f, 0).op, Op::System(_)));
 
     // ldrex r1, [r2, #1020]; strex r0, r1, [r2, #4]
     assert_eq!(
@@ -372,11 +377,12 @@ fn an_exclusive_pair_can_span_blocks() {
     config.shared = true;
     let shared = compile(&region, &config, 0);
     assert_eq!(shared.budgets, [6, 3, 4]);
-    let callouts: Vec<_> = (0..10)
-        .filter(|&index| shared.classes[index] == Class::Callout)
+    let helpers: Vec<_> = (0..10)
+        .filter(|&index| shared.classes[index] != Class::Native)
+        .map(|index| (index, shared.classes[index]))
         .collect();
     // The original store of the first pair and the store without a load.
-    assert_eq!(callouts, [3, 8]);
+    assert_eq!(helpers, [(3, Class::Helper), (8, Class::Helper)]);
     let sites: Vec<_> = shared
         .sites
         .iter()

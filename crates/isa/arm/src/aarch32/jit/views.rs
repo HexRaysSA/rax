@@ -61,12 +61,18 @@ pub(super) fn is_same_section(first: u32, second: u32) -> bool {
     section_of(first) == section_of(second)
 }
 
+/// Pages of RAM without an inline translation that [`Translations`] knows.
+const KNOWN_PAGES: usize = 16;
+
 /// A direct-mapped table of inline translations with the slots in use.
 pub(super) struct Translations {
     table: Box<A32TranslationTable>,
     filled: Vec<u16>,
     /// A page that the table does not translate.
     watched: Option<WatchedPage>,
+    /// Numbers of pages at which accesses reach nothing but RAM, by their low
+    /// bits. An empty slot has a number that no page has.
+    known: [u32; KNOWN_PAGES],
     /// Counts the pages filled.
     fills: u64,
 }
@@ -79,6 +85,7 @@ impl Translations {
             }),
             filled: Vec::new(),
             watched: None,
+            known: [u32::MAX; KNOWN_PAGES],
             fills: 0,
         }
     }
@@ -87,10 +94,30 @@ impl Translations {
         &*self.table
     }
 
+    /// Whether the page at `page` is known to be RAM.
+    pub(super) fn is_ram(&self, page: u32) -> bool {
+        let number = page >> A32_PAGE_SHIFT;
+        self.covers(page) || self.known[number as usize % KNOWN_PAGES] == number
+    }
+
+    /// Remembers that the page at `page` is RAM.
+    pub(super) fn note_ram(&mut self, page: u32) {
+        let number = page >> A32_PAGE_SHIFT;
+        self.known[number as usize % KNOWN_PAGES] = number;
+        self.fills += 1;
+    }
+
     /// Whether the page that contains `address` has a translation.
     pub(super) fn covers(&self, address: u32) -> bool {
         let page = address >> A32_PAGE_SHIFT;
         self.table.entries[A32TranslationTable::index(page)].page == u64::from(page)
+    }
+
+    /// The host address of the RAM behind the guest page at `page`.
+    pub(super) fn host(&self, page: u32) -> Option<*mut u8> {
+        let entry = &self.table.entries[A32TranslationTable::index(page >> A32_PAGE_SHIFT)];
+        let address = entry.addend.wrapping_add(u64::from(page));
+        self.covers(page).then_some(address as *mut u8)
     }
 
     /// Drops the translation of `watched` and refuses it from now on. Any
@@ -138,6 +165,7 @@ impl Translations {
     }
 
     fn flush(&mut self) {
+        self.known = [u32::MAX; KNOWN_PAGES];
         for index in self.filled.drain(..) {
             self.table.entries[usize::from(index)] = A32TlbEntry::EMPTY;
         }
@@ -145,6 +173,7 @@ impl Translations {
 
     /// Drops the translation of the page at `page`.
     fn flush_page(&mut self, page: u32) {
+        self.known = [u32::MAX; KNOWN_PAGES];
         if !self.covers(page) {
             return;
         }
@@ -161,6 +190,7 @@ impl Translations {
 
     /// Drops the translations in the section of `address`.
     fn flush_section(&mut self, address: u32) {
+        self.known = [u32::MAX; KNOWN_PAGES];
         let entries = &mut self.table.entries;
         self.filled.retain(|&index| {
             let entry = &mut entries[usize::from(index)];

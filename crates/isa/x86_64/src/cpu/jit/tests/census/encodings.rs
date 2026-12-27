@@ -133,6 +133,11 @@ fn legacy_map(mode: Mode, escape: &[u8]) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     let operands = modrm_forms(mode, 0..8);
     let displacement = [vec![BRANCH_DISPLACEMENT, 0, 0, 0]];
+    // Most register forms of 0F 01 are instructions without operands.
+    let group7: Vec<_> = (0xC0..=0xFFu8)
+        .map(|modrm| vec![modrm])
+        .chain((0..8u8).map(|reg| vec![(reg << 3) | memory_rm(mode)]))
+        .collect();
     for prefix in legacy_prefixes(mode) {
         for opcode in 0..=0xFFu8 {
             // Prefixes and escapes are covered by their own maps.
@@ -150,7 +155,13 @@ fn legacy_map(mode: Mode, escape: &[u8]) -> Vec<Vec<u8>> {
                 continue;
             }
             let branch = escape.len() < 2 && is_relative_branch(!escape.is_empty(), opcode);
-            let forms: &[_] = if branch { &displacement } else { &operands };
+            let forms = if branch {
+                &displacement[..]
+            } else if escape == [0x0F] && opcode == 0x01 {
+                &group7
+            } else {
+                &operands
+            };
             for form in forms {
                 push(&mut out, &[&prefix, escape, &[opcode], form]);
             }
@@ -176,6 +187,18 @@ pub(in super::super) fn has_relative_target(insn: &[u8]) -> bool {
     let two_byte = position > 0 && insn[position - 1] == 0x0F;
     insn.get(position)
         .is_some_and(|&opcode| is_relative_branch(two_byte, opcode))
+}
+
+/// Whether `insn` is a gather, a scatter or one of their prefetches. It has no
+/// legacy prefix.
+pub(in super::super) fn has_vector_index(insn: &[u8]) -> bool {
+    match *insn {
+        [0xC4, map, _, opcode, ..] => map & 0x1F == 2 && matches!(opcode, 0x90..=0x93),
+        [0x62, map, _, _, opcode, ..] => {
+            map & 7 == 2 && matches!(opcode, 0x90..=0x93 | 0xA0..=0xA3 | 0xC6 | 0xC7)
+        }
+        _ => false,
+    }
 }
 
 /// Position of ModR/M in an encoding of [`Map::Locked`].

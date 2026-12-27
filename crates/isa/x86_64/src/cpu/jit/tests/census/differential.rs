@@ -6,7 +6,7 @@
 //! Registers, defined flags and the operand memory must agree afterwards.
 
 #[cfg(target_arch = "x86_64")]
-use super::limits::must_exit;
+use super::limits::ends_region;
 use super::machine::{Direct, Machine, Mode};
 use super::{LEAD, THREADS, frame, group, length, lift_mode, selected_encodings};
 use crate::cpu::X86_64Vcpu;
@@ -426,11 +426,10 @@ fn is_gather_or_scatter(insn: &[u8]) -> bool {
 /// Whether the direct handler of `insn` ignores fields that native code honors.
 /// The interpreter runs such an instruction with its lifted operations.
 ///
-/// The handlers of the AVX10.2 dot products and VMINMAX instructions ignore the
-/// opmask, the broadcast and the compressed displacement, and those of the
-/// arithmetic ignore static rounding modes other than round to nearest.
+/// The handlers of the arithmetic ignore static rounding modes other than round
+/// to nearest.
 pub(in super::super) fn handler_ignores_fields(insn: &[u8]) -> bool {
-    let &[0x62, payload0, payload1, payload2, opcode, modrm, ..] = insn else {
+    let &[0x62, payload0, _, payload2, opcode, modrm, ..] = insn else {
         return false;
     };
     let rounding = payload2 & 0x10 != 0 && modrm >> 6 == 3 && payload2 & 0x60 != 0;
@@ -439,16 +438,9 @@ pub(in super::super) fn handler_ignores_fields(insn: &[u8]) -> bool {
             opcode,
             0x2A | 0x2D | 0x51 | 0x58..=0x5C | 0x5E | 0x79 | 0x7A | 0x7B | 0xE6
         ),
-        2 if rounding
-            && matches!(opcode, 0x2C | 0x2D | 0x96..=0x9F | 0xA6..=0xAF | 0xB6..=0xBF) =>
-        {
-            true
+        2 if rounding => {
+            matches!(opcode, 0x2C | 0x2D | 0x96..=0x9F | 0xA6..=0xAF | 0xB6..=0xBF)
         }
-        2 => match opcode {
-            0x50 | 0x51 => payload1 & 3 != 1,
-            _ => matches!(opcode, 0xD2 | 0xD3),
-        },
-        3 => matches!(opcode, 0x52 | 0x53),
         5 | 6 => payload2 & 0x10 != 0,
         _ => false,
     }
@@ -508,7 +500,7 @@ const REGULAR_STATE: u64 = 2;
 fn hands_over(mode: Mode, insn: &[u8], state: u64, next: u64, reference: &X86_64Vcpu) -> bool {
     state == REGULAR_STATE
         && next < super::machine::SLOT
-        && !must_exit(mode, insn)
+        && !ends_region(mode, insn)
         && !(mode == Mode::Virtual8086 && is_supervisor_state_access(insn))
         && !reference.fpu.has_pending_error()
 }

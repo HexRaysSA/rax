@@ -16,7 +16,6 @@ impl X86_64Vcpu {
         let evex = ctx
             .evex
             .ok_or_else(|| Error::Emulator("EVEX context missing".to_string()))?;
-        let avx10_vminmax_disabled = !self.avx10_vminmax_enabled();
 
         match opcode {
             // Intel ISE 319433-059 assigns these EVEX.512.W0 cells to
@@ -385,21 +384,6 @@ impl X86_64Vcpu {
             // VDBPSADBW (0x42) - Double Block Packed Sum-Absolute-Differences
             0x42 if evex.pp == 1 && !evex.w => execute::simd::evex_bw_dbpsadbw(self, ctx),
             0x42 => self.inject_undefined_instruction(),
-
-            // ============================================================================
-            // AVX10.2 VMINMAX Instructions
-            // ============================================================================
-            0x52 | 0x53 if matches!(evex.pp, 0 | 1) && avx10_vminmax_disabled => {
-                self.inject_undefined_instruction()
-            }
-            // VMINMAXPS (0x52) - Minimum/Maximum of Packed Single-Precision Floats
-            0x52 if evex.pp == 1 && !evex.w => self.execute_vminmax_ps(ctx),
-            // VMINMAXPD (0x52) - Minimum/Maximum of Packed Double-Precision Floats
-            0x52 if evex.pp == 1 && evex.w => self.execute_vminmax_pd(ctx),
-            // VMINMAXSS (0x53) - Minimum/Maximum of Scalar Single-Precision Float
-            0x53 if evex.pp == 1 && !evex.w => self.execute_vminmax_ss(ctx),
-            // VMINMAXSD (0x53) - Minimum/Maximum of Scalar Double-Precision Float
-            0x53 if evex.pp == 1 && evex.w => self.execute_vminmax_sd(ctx),
 
             _ => self.execute_evex_without_handler(ctx),
         }

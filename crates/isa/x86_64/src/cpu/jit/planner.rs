@@ -242,6 +242,7 @@ impl Shapes {
             next_pc,
             next_target,
             alt_target,
+            decoded: 0,
         })
     }
 }

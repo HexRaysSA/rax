@@ -53,11 +53,11 @@ fn lower_state_backed_gpr_rotate_emits_count_flag_contracts_and_rejects_malforme
         dst: x86(X86Reg::Rsp),
         src: x86(X86Reg::Rbp),
         amount: SrcOperand::Imm(1),
-        width: OpWidth::W64,
+        width: OpWidth::W16,
         flags: FlagUpdate::Specific(rotate_flags),
     });
     assert!(
-        one.windows(3).any(|bytes| bytes == [0x48, 0xD1, 0xC2]),
+        one.windows(3).any(|bytes| bytes == [0x66, 0xD1, 0xC2]),
         "state-backed ROL must rotate RDX by its immediate: {one:02X?}"
     );
     assert_eq!(
@@ -386,11 +386,11 @@ fn lower_state_backed_gpr_shift_emits_count_flag_contracts_and_rejects_malformed
         dst: x86(X86Reg::Rsp),
         src: x86(X86Reg::Rbp),
         amount: SrcOperand::Imm(1),
-        width: OpWidth::W64,
+        width: OpWidth::W16,
         flags: FlagUpdate::All,
     });
     assert!(
-        one.windows(3).any(|bytes| bytes == [0x48, 0xD1, 0xE2]),
+        one.windows(3).any(|bytes| bytes == [0x66, 0xD1, 0xE2]),
         "state-backed SHL must shift RDX by its immediate: {one:02X?}"
     );
     assert_eq!(
@@ -612,13 +612,13 @@ fn native_state_backed_gpr_shift_preserves_width_alias_count_and_flag_contracts(
             status: 0x8D4,
         },
         Case {
-            name: "SHL R16D,R16D,R16 all aliases",
+            name: "SHL R16W,R16W,R16 all aliases",
             kind: 0,
             dst: X86Reg::R16,
             src: X86Reg::R16,
             count_reg: Some(X86Reg::R16),
             immediate: 0,
-            width: OpWidth::W32,
+            width: OpWidth::W16,
             flags: FlagUpdate::All,
             source: 0xAABB_CCDD_8000_0001,
             count: 0x8000_0001,

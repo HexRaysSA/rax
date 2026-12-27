@@ -29,6 +29,12 @@ pub(super) enum PageUse {
     Write,
 }
 
+impl PageUse {
+    fn of_data(write: bool) -> Self {
+        if write { PageUse::Write } else { PageUse::Read }
+    }
+}
+
 /// The state of a board's address decoder, and the host addresses of memory
 /// that only the CPU accesses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -396,9 +402,13 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
     }
 
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        let access = if write { PageUse::Write } else { PageUse::Read };
-        let page = self.translate(page, access)?;
+        let page = self.translate(page, PageUse::of_data(write))?;
         self.board.native().pages.host(page, write)
+    }
+
+    fn is_ram(&mut self, page: u32, write: bool) -> bool {
+        self.translate(page, PageUse::of_data(write))
+            .is_some_and(|page| self.board.native().pages.is_ram(page, write))
     }
 
     fn last_translation(&self) -> TranslationScope {

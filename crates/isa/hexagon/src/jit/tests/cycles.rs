@@ -1,7 +1,7 @@
 //! Host cycles and instructions per guest packet. Other work of the machine
 //! changes them much less than the time that `speed` measures. Run the ignored
 //! test of an optimized build with `--nocapture --test-threads=1`.
-use super::counters::{COUNTED, POLLED, TIMED};
+use super::counters::{COUNTED, POLLED, TICKS, TIMED};
 use super::programs::*;
 use super::runs::{Engine, Mode, Program, load_system};
 use super::services::ADDITIONS;
@@ -38,12 +38,22 @@ fn used() -> Option<[u64; 2]> {
     None
 }
 
+/// Whether to measure the kernel with this name. `RAX_HEXAGON_KERNEL` can hold
+/// a part of the names of interest.
+fn is_selected(name: &str) -> bool {
+    std::env::var("RAX_HEXAGON_KERNEL").is_ok_and(|part| name.contains(&part))
+        || std::env::var_os("RAX_HEXAGON_KERNEL").is_none()
+}
+
 /// Print the smallest number of cycles per packet of several runs.
 fn count(name: &str, packets: u64, mut run: impl FnMut(u64)) {
     // Compile everything before the first sample.
     run(400_000);
     let mut best = [f64::MAX; 2];
-    for _ in 0..SAMPLES {
+    // More samples give a profiler something to look at.
+    let samples = std::env::var("RAX_HEXAGON_SAMPLES").ok();
+    let samples = samples.and_then(|samples| samples.parse().ok());
+    for _ in 0..samples.unwrap_or(SAMPLES) {
         let Some(before) = used() else {
             println!("[cycles] the host does not count them");
             return;
@@ -90,7 +100,10 @@ fn measure_cycles_of_regions() {
         ("opposite predicates", CHOICES),
         ("locked additions", ADDITIONS),
         ("scalar floating point", FLOATS),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(name, _)| is_selected(name))
+    {
         let mut machine = new(code).start(Engine::Regions);
         for slice in [100_000, 4096] {
             count(
@@ -126,13 +139,17 @@ fn measure_cycles_of_regions() {
         ),
         ("a Monitor with a user", monitor(MONITOR, MONITOR_EVENTS)),
         ("reads of counters", new(COUNTED)),
+        ("reads of the timer", new(TICKS)),
         (
             "reads of the time",
             virtual_machine(TIMED, SAVED_TICK, AddressSpace::Bootstrap),
         ),
         ("a polling Monitor", monitor(POLLED, &[])),
         ("moved windows", monitor(WINDOWS, &[])),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(name, _)| is_selected(name))
+    {
         let mut machine = program.start(Engine::Regions);
         if program.code == WINDOWS {
             open_windows(&mut machine, false, 1);
@@ -144,6 +161,16 @@ fn measure_cycles_of_regions() {
             run(&mut machine.cpu, packets, 100_000);
         });
         check_kernel(name, &machine.cpu);
+    }
+    let name = "a refused system instruction";
+    if is_selected(name) {
+        // The host gets the exception, and the instruction runs again.
+        const TLBW: u32 = 0x6c00_c200;
+        let mut machine = new(&[TLBW]).start(Engine::Regions);
+        count(name, 400_000, |packets| {
+            run(&mut machine.cpu, packets, 100_000)
+        });
+        assert_eq!(machine.cpu.instruction_count(), 0);
     }
 }
 

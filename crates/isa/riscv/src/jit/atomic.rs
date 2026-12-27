@@ -303,6 +303,10 @@ unsafe fn store_exclusive(ctx: u64, address: u64, value: u64, size: u64) -> Risc
     context.publish_reservation();
     if succeeds {
         context.note_store(physical);
+    } else if reservation.is_none() {
+        // Generated code fails the next one itself if it finds the page.
+        context.drop_revoked_pointers();
+        context.fill_fast_tlb(address, mapped, true);
     }
     RiscVAtomicResult {
         value: u64::from(succeeds),
@@ -357,6 +361,7 @@ mod tests {
             level: OptLevel::O2,
             time: TimeSource::Hart,
             continues_in_handlers: false,
+            deliver: RiscVCpu::deliver_trap,
             base_cycle: 0,
             base_instret: 0,
             fault: None,

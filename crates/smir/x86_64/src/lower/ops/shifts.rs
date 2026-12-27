@@ -2,8 +2,9 @@
 
 use crate::lower::*;
 
+use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, X86OpHint};
-use rax_smir::ir::types::{OpWidth, SrcOperand};
+use rax_smir::ir::types::{OpWidth, SrcOperand, VReg};
 
 use crate::LowerError;
 use crate::regalloc::PhysReg;
@@ -93,6 +94,29 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    /// Shift or rotate with an operand in the state block, in place if the width
+    /// allows it.
+    fn lower_state_shift(
+        &mut self,
+        kind: ShiftRegOp,
+        dst: VReg,
+        src: VReg,
+        amount: &SrcOperand,
+        width: OpWidth,
+        flags: FlagUpdate,
+    ) -> Result<(), LowerError> {
+        if self.lower_in_place_shift(kind, dst, src, amount, width, flags) {
+            return Ok(());
+        }
+        match kind {
+            ShiftRegOp::Rol | ShiftRegOp::Ror => {
+                let right = matches!(kind, ShiftRegOp::Ror);
+                self.lower_state_backed_gpr_rotate(dst, src, amount, width, flags, right)
+            }
+            _ => self.lower_state_backed_gpr_shift(dst, src, amount, width, flags, kind),
+        }
+    }
+
     pub(crate) fn lower_op_shifts(
         &mut self,
         op: &rax_smir::ir::ops::SmirOp,
@@ -125,13 +149,13 @@ impl X86_64Lowerer {
                             ),
                         });
                     }
-                    return self.lower_state_backed_gpr_shift(
+                    return self.lower_state_shift(
+                        ShiftRegOp::Shl,
                         *dst,
                         *src,
                         amount,
                         *width,
                         *flags,
-                        ShiftRegOp::Shl,
                     );
                 }
                 self.lower_shift_reg_op(ShiftRegOp::Shl, *dst, *src, amount, *width, *flags)?;
@@ -153,13 +177,13 @@ impl X86_64Lowerer {
                             ),
                         });
                     }
-                    return self.lower_state_backed_gpr_shift(
+                    return self.lower_state_shift(
+                        ShiftRegOp::Shr,
                         *dst,
                         *src,
                         amount,
                         *width,
                         *flags,
-                        ShiftRegOp::Shr,
                     );
                 }
                 self.lower_shift_reg_op(ShiftRegOp::Shr, *dst, *src, amount, *width, *flags)?;
@@ -181,13 +205,13 @@ impl X86_64Lowerer {
                             ),
                         });
                     }
-                    return self.lower_state_backed_gpr_shift(
+                    return self.lower_state_shift(
+                        ShiftRegOp::Sar,
                         *dst,
                         *src,
                         amount,
                         *width,
                         *flags,
-                        ShiftRegOp::Sar,
                     );
                 }
                 self.lower_shift_reg_op(ShiftRegOp::Sar, *dst, *src, amount, *width, *flags)?;
@@ -209,8 +233,14 @@ impl X86_64Lowerer {
                             ),
                         });
                     }
-                    return self
-                        .lower_state_backed_gpr_rotate(*dst, *src, amount, *width, *flags, false);
+                    return self.lower_state_shift(
+                        ShiftRegOp::Rol,
+                        *dst,
+                        *src,
+                        amount,
+                        *width,
+                        *flags,
+                    );
                 }
                 self.lower_shift_reg_op(ShiftRegOp::Rol, *dst, *src, amount, *width, *flags)?;
             }
@@ -231,8 +261,14 @@ impl X86_64Lowerer {
                             ),
                         });
                     }
-                    return self
-                        .lower_state_backed_gpr_rotate(*dst, *src, amount, *width, *flags, true);
+                    return self.lower_state_shift(
+                        ShiftRegOp::Ror,
+                        *dst,
+                        *src,
+                        amount,
+                        *width,
+                        *flags,
+                    );
                 }
                 self.lower_shift_reg_op(ShiftRegOp::Ror, *dst, *src, amount, *width, *flags)?;
             }

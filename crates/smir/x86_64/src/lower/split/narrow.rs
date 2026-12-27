@@ -173,6 +173,10 @@ impl Narrow {
         let (two_sources, memory_bytes) = match (insn.map, insn.pp, insn.opcode) {
             // CMPPS, CMPPD, CMPSS, CMPSD with the 32 predicates of VEX.
             (1, _, 0xC2) => (true, operand),
+            // VPSRLVD, VPSRLVQ, VPSRAVD, VPSLLVD, VPSLLVQ.
+            (2, 1, 0x45..=0x47) if !self.legacy && !(insn.w && insn.opcode == 0x46) => {
+                (true, vector)
+            }
             _ if !self.legacy => return None,
             // MOVSS, MOVSD. The memory form clears the rest of XMM.
             (1, 2 | 3, 0x10) => (!insn.memory, operand),
@@ -193,8 +197,13 @@ impl Narrow {
             (1, 2, 0xE6) => (false, 8),
             _ => return None,
         };
+        // W selects the element size of the shifts and is ignored otherwise.
+        let shifts = insn.map == 2;
         Some(Direct {
-            insn: vex(insn.map, insn.pp, insn.opcode),
+            insn: Vex {
+                w: shifts && insn.w,
+                ..vex(insn.map, insn.pp, insn.opcode)
+            },
             legacy: self.legacy,
             two_sources,
             long: vector == 32 && scalar.is_none(),
@@ -207,7 +216,7 @@ impl Narrow {
                 _ => None,
             },
             memory_bytes,
-            raises_exceptions: !selects,
+            raises_exceptions: !selects && !shifts,
         })
     }
 }

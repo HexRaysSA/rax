@@ -25,9 +25,12 @@ mod form;
 mod frame;
 mod machine;
 mod place;
+mod service;
 mod simplify;
+mod streams;
 #[cfg(test)]
 mod tests;
+mod timer;
 mod values;
 #[cfg(any(test, target_arch = "x86_64"))]
 mod x86_64;
@@ -36,7 +39,9 @@ use emit::{Cold, Emission, Flow, Links, Packet};
 use form::Node;
 pub use frame::{PAGE, PageSet, RegionFrame, Reservation};
 use machine::{Label, Machine, Phys};
-use values::{Recorder, Step, Value};
+pub use service::{ElementAccess, ElementRequest};
+pub use timer::{MAX_RUN, Timer};
+use values::{Elements, Recorder, Step, Value};
 
 // Cells of a region frame. The DECbin rows keep their packet position.
 const BUDGET: usize = FIRST_TEMP + CABAC_ROWS;
@@ -74,14 +79,30 @@ const SERVICES_DENIED: usize = SUPERVISOR_DENIED + 1;
 const READY: usize = SERVICES_DENIED + 1;
 /// Sticky flags of USR with an enabled trap, at their positions in USR.
 const FP_TRAPS: usize = READY + 1;
+/// Not zero if the vCPU transfers the elements of the next packet, which is the
+/// only one of its run. The packet exits with `EXPECTED`, so that the vCPU
+/// learns of them.
+const SERVED: usize = FP_TRAPS + 1;
+/// The same for each other access of the packet. Any value besides these two is
+/// the host address that the access uses.
+const LENT: usize = SERVED + 1;
+const EXPECTED: u64 = 1;
+/// Slots with memory instructions.
+const ACCESSES: usize = 2;
 /// Budget at the start of the run. The packets that retired since then are
 /// missing in the budget.
-const START: usize = FP_TRAPS + 1;
+const START: usize = LENT + ACCESSES;
 /// Value of each `Counter` at the start of the run, and its step per packet.
+/// The step of the timer is a fraction with `timer::FRACTION` bits.
 const COUNTERS: usize = START + 1;
 const COUNTER_CELLS: usize = 2 * Counter::ALL.len();
+/// Fraction of a tick at the start of the run, and the bits of the timer.
+const TIMER_PHASE: usize = COUNTERS + COUNTER_CELLS;
+const TIMER_MASK: usize = TIMER_PHASE + 1;
+/// Pages that accesses of a region expect.
+const STREAMS: usize = TIMER_MASK + 1;
 /// Operands of chunk loops.
-const ARGUMENTS: usize = (COUNTERS + COUNTER_CELLS).next_multiple_of(2);
+const ARGUMENTS: usize = (STREAMS + streams::STREAM_CELLS).next_multiple_of(2);
 const ARGUMENT_CELLS: usize = 34;
 /// Operands of a floating point operation that needs a call, and USR behind
 /// them. The flags of an operation with a result of 64 bits replace USR.
@@ -96,7 +117,11 @@ const SPARE_LINES: usize = 4;
 /// The first line has the first element of every chunk of 64 bits.
 const ELEMENTS: usize = SPARE + SPARE_LINES * VECTOR_CELLS;
 const ELEMENT_LINES: usize = 4;
-const FIRST: usize = ELEMENTS + ELEMENT_LINES * VECTOR_CELLS;
+/// Data of the elements that the vCPU transfers.
+const SERVED_LINE: usize = ELEMENTS + ELEMENT_LINES * VECTOR_CELLS;
+/// Byte enables of a vector store to a copy.
+const LENT_MASK: usize = SERVED_LINE + VECTOR_CELLS;
+const FIRST: usize = LENT_MASK + VECTOR_CELLS;
 
 /// V0..V31 and the expanded Q0..Q3 stay at the top of the frame.
 const PREDICATES: usize = MAX_CELLS - 4 * VECTOR_CELLS;
@@ -124,7 +149,9 @@ const LINK_PC: usize = 0;
 const LINK_LOADER: usize = 1;
 const LINK_CODE: usize = 2;
 const LINK_CHARGE: usize = 3;
-const FRAME_CELLS: usize = LINKS + LINK_ENTRIES * LINK_STRIDE;
+/// Copies of the memory that accesses use instead of guest memory.
+const COPIES: usize = LINKS + LINK_ENTRIES * LINK_STRIDE;
+const FRAME_CELLS: usize = COPIES + ACCESSES * VECTOR_CELLS;
 const _: () = assert!(TABLE_ENTRIES.is_power_of_two() && LINK_ENTRIES.is_power_of_two());
 
 // Vector lines start at a multiple of 16 bytes.
@@ -161,16 +188,59 @@ impl PageAccess {
     }
 }
 
+/// Operation that an access belongs to, which decides what else than plain RAM
+/// it can use and which exception it raises.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// Load or store of a scalar.
+    Scalar,
+    /// Load of a sequence of bytes, or store of a scalar with release
+    /// semantics.
+    Bytes,
+    /// Memory operation, which reads its scalar before it writes it.
+    Modify,
+    /// `dczeroa`, whose address needs the alignment of all its bytes.
+    ZeroLine,
+    /// Load-locked or store-conditional instruction.
+    Exclusive,
+    /// Vector load or store.
+    Line,
+    /// Vector store of what the packet has gathered.
+    GatheredLine,
+    /// Element of a gather or a scatter.
+    Element,
+}
+
+/// Checked access to one guest range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Probe {
+    pub access: PageAccess,
+    pub bytes: u32,
+    /// The access needs its natural alignment, except that the address of an
+    /// aligned vector has no low bits any more. A vector or an element that is
+    /// not aligned may cross into the next page.
+    pub aligned: bool,
+    pub purpose: Purpose,
+    /// Number of the access in its packet. Elements have none.
+    pub slot: u8,
+}
+
+impl Probe {
+    /// Low address bits that must be zero besides those of the page.
+    pub fn low_bits(self) -> u32 {
+        if self.aligned && self.bytes < 128 {
+            self.bytes - 1
+        } else {
+            0
+        }
+    }
+}
+
 /// What an access needs that the frame does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
-    /// The page of an access with this size.
-    Page {
-        access: PageAccess,
-        bytes: u32,
-        /// The access needs its natural alignment.
-        aligned: bool,
-    },
+    /// The page of an access.
+    Page(Probe),
     /// The addresses that a gather or a scatter may use.
     Range { scatter: bool },
 }
@@ -180,6 +250,9 @@ pub enum Need {
 pub struct Miss {
     pub address: u32,
     pub need: Need,
+    /// If the access raises an exception, it is the one of the packet. Two
+    /// writes of the same register behind the access can precede it.
+    pub first: bool,
 }
 
 /// Reason for the end of a region run.
@@ -229,8 +302,8 @@ pub enum Counter {
     PktCount,
     /// S31:30, the processor cycles of the core.
     PCycle,
-    /// C31:30, the ticks of a timer whose period is not a whole number of
-    /// packets. Only the first packet of a run can read it.
+    /// C31:30, the ticks of a [`Timer`] whose period is not a whole number of
+    /// packets.
     Timer,
 }
 
@@ -314,7 +387,11 @@ enum Target {
     Dynamic,
     Budget(usize),
     Packet(usize),
-    Miss { index: usize, need: Need },
+    Miss {
+        index: usize,
+        need: Need,
+        first: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -369,9 +446,7 @@ struct Entry {
     vector: bool,
     loops: usize,
     reserves: bool,
-    stores_once: bool,
-    only_translates: bool,
-    first: bool,
+    elements: Option<Elements>,
 }
 
 /// Compiled region. Guest words are only trusted while the owner knows that
@@ -481,24 +556,6 @@ impl Region {
         self.entries[index].reserves
     }
 
-    /// Whether the only store of the packet is one to contiguous bytes.
-    pub fn stores_once(&self, index: usize) -> bool {
-        self.entries[index].stores_once
-    }
-
-    /// Whether nothing but the translation of its scalar loads and stores can
-    /// stop the packet. If that fails for the address of a miss, the packet
-    /// raises this exception and has no other effect.
-    pub fn only_translates(&self, index: usize) -> bool {
-        self.entries[index].only_translates
-    }
-
-    /// Whether the packet has to be the first one of a run, which stops in
-    /// front of it otherwise.
-    pub fn starts_run(&self, index: usize) -> bool {
-        self.entries[index].first
-    }
-
     pub fn pc(&self, index: usize) -> u32 {
         self.entries[index].pc
     }
@@ -525,8 +582,9 @@ impl Region {
 
     /// Execute from the packet with the given index, and in the regions that
     /// the frame links. None if the budget does not even cover the first
-    /// block. Nothing ran in that case.
+    /// block. Nothing ran in that case. The greatest budget is `MAX_RUN`.
     pub fn enter(&self, frame: &mut RegionFrame, index: usize, budget: u32) -> Option<Stopped> {
+        assert!(budget <= MAX_RUN);
         let entry = &self.entries[index];
         if entry.charge == 0 || entry.charge > budget {
             return None;
@@ -577,11 +635,12 @@ impl Region {
                 pc: self.entries[index].pc,
             },
             Target::Packet(index) => RegionExit::Packet { index, miss: None },
-            Target::Miss { index, need } => RegionExit::Packet {
+            Target::Miss { index, need, first } => RegionExit::Packet {
                 index,
                 miss: Some(Miss {
                     address: frame.cell(MISS) as u32,
                     need,
+                    first,
                 }),
             },
         };
@@ -622,9 +681,7 @@ impl Assembled {
                 vector: node.vector,
                 loops: node.packet.as_ref().map_or(0, Packet::loops),
                 reserves: node.reserved || node.reserves(),
-                stores_once: (node.packet.as_ref()).is_some_and(Packet::stores_once),
-                only_translates: (node.packet.as_ref()).is_some_and(Packet::only_translates),
-                first: node.reads_timer(),
+                elements: node.packet.as_ref().and_then(Packet::elements),
             })
             .collect();
         Region {
@@ -839,9 +896,9 @@ impl<'a> Assembly<'a> {
         }
         let mut function = None;
         for (index, refund, stub) in cold {
-            let number = |need| {
-                let target = match need {
-                    Some(need) => Target::Miss { index, need },
+            let number = |miss| {
+                let target = match miss {
+                    Some((need, first)) => Target::Miss { index, need, first },
                     None => Target::Packet(index),
                 };
                 exits.number(target, refund)

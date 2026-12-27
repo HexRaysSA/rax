@@ -135,8 +135,17 @@ two-stage translation support.
 Scalar data accesses translate each block/page range separately, including
 noncontiguous mappings and permission checks after a boundary crossing.
 SCTLR.A checks precede translation; Device mappings require natural alignment.
-An ordinary unaligned store may complete an earlier range before a later
-range faults. Stack-base alignment checks follow SCTLR.SA at EL1 and above
+Loads and stores of vector registers have the same checks, for the size of the
+register or element. An ordinary unaligned store may complete an earlier range
+before a later range faults.
+
+Atomic operations and accesses with acquire or release semantics fault for any
+misaligned address on a CPU without FEAT_LSE2. With it, they fault only if they
+cross a 16-byte boundary, and SCTLR.nAA permits that for `LDAR`, `STLR`, `LDAPR`,
+`LDAPUR` and `STLUR`. An atomic operation reads first, so a fault that the read
+would have as well sets ESR.WnR to 0.
+
+Stack-base alignment checks follow SCTLR.SA at EL1 and above
 and SCTLR.SA0 at EL0, and deliver the dedicated SP-alignment exception
 without changing FAR. With the stack-base checks enabled, a native region that
 accesses memory through SP starts only with an aligned SP and ends before an
@@ -244,6 +253,8 @@ Source and tests include work for newer architectural facilities such as:
 
 A program can use only the extensions in the [feature set of its CPU](#sve-sve2-and-sve21). For example, `rax` machines on the software backend have no pointer authentication, while Darwin programs in `rax-user` do.
 
+[Loads and stores of allocation tags](../../../crates/isa/arm/src/aarch64/execute/tags.rs) differ from the architecture in their faults. `LDG`, `STG` and `ST2G` do not translate their address, and a tag store accepts an address that is not a multiple of 16 bytes. `STZG` and `STZ2G` store the tag before the data, so a memory that checks tags compares the new tag with that of the address. `LDGM`, `STGM` and `STZGM` fault like accesses to data. `LDGM` and `STGM` access the tags of the 256 bytes that `GMID_EL1` stands for, and `STZGM` those of one block of `DC ZVA`. They leave their base register unchanged, and are undefined at EL0. The memory of `rax` and `rax-user` has no tags. It loads zero and ignores the tags that are stored.
+
 These facilities have different levels of machine integration. An instruction encoding being implemented does not imply a full system-level model of the surrounding security, memory-tagging, or privilege environment.
 
 ## AArch32 and Thumb
@@ -269,7 +280,7 @@ With `smir-jit`, `rax-user` programs and the S3C64xx, ARM926 and S5L8900 boards 
 - A board moves its device clocks by one instruction and samples its interrupt lines before each instruction. It therefore enters [native code](../../../crates/backend/emulator/src/arm/boards/native.rs) only for as many instructions as can complete before the next timer or display event, and then moves the clocks by the number that completed. Interrupts are taken at the same instruction as in the interpreter.
 - An instruction that reaches a device or changes the memory map runs as a complete step of the board. The number of instructions to the next event is computed again after it, and also after an instruction that unmasks a pending interrupt. A critical section runs natively, also while an interrupt waits for its end, because native code knows which interrupts the board asserts and compares them with the masks that the guest writes.
 - Console input can arrive one budget later than in the interpreter, because a run samples it when it starts.
-- Regions fetch from and access RAM at host addresses, with the access permissions and domains of the current mode. The same holds for the tightly coupled memories and the boot ROM of the ARM926 boards and for the NOR flash of the S5L8900. Native code only reads the ROM and the flash. A write to a tightly coupled memory by the interpreter, a new image in the ROM, and a command that ends the read-array mode of the flash [end the compiled code of that memory or its use](../../../crates/isa/arm/src/aarch32/jit/physical.rs). Devices and misaligned accesses that a CPU before ARMv6 rotates belong to the interpreter.
+- Regions fetch from and access RAM at host addresses, with the access permissions and domains of the current mode. The same holds for the tightly coupled memories and the boot ROM of the ARM926 boards and for the NOR flash of the S5L8900. Native code only reads the ROM and the flash. A write to a tightly coupled memory by the interpreter, a new image in the ROM, and a command that ends the read-array mode of the flash [end the compiled code of that memory or its use](../../../crates/isa/arm/src/aarch32/jit/physical.rs). An access that crosses a page has the translation and the permissions of each page. Devices belong to the interpreter.
 - `--trace`, `--profile`, a debugger, the PC and address watches and the instruction-level diagnostics of the S5L8900 board keep the CPU in the interpreter. So does a system timer on the host clock (`RAX_S5L_DET_TIMER=0`).
 - Single steps use the interpreter.
 

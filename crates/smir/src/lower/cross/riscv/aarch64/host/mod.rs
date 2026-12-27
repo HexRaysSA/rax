@@ -1031,6 +1031,12 @@ impl Masm for Assembler {
         self.jump_if(Cc::Eq, target);
     }
 
+    fn float_drop_underflow(&mut self) {
+        self.emit(read_system(FPSR, A));
+        self.alu_imm(Alu::And, false, A, A, !UFC);
+        self.emit(write_system(FPSR, A));
+    }
+
     fn float_drop_flags(&mut self, fflags: Gpr) {
         let done = self.new_label();
         self.read_flags();

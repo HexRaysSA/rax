@@ -556,18 +556,9 @@ impl X86_64Vcpu {
                         return Ok(None);
                     }
                     // FXSAVE - save FPU/SSE state (512 bytes)
-                    // Zero the reserved fields first. Bytes 464:511 are
-                    // available to software and are not written, and neither
-                    // are XMM8 to XMM15 and what follows outside 64-bit mode.
                     // A page fault leaves the area unchanged.
                     self.check_area_is_writable(addr, 0, 464)?;
-                    let written = if self.sregs.cs.l { 464 } else { 288 };
-                    for offset in (0..written).step_by(8) {
-                        self.write_area(addr, offset, 0)?;
-                    }
-                    self.save_x87_area(addr, ctx.any_rex_w())?;
-                    self.save_mxcsr_area(addr)?;
-                    self.save_xmm_area(addr)?;
+                    self.save_fxsave_area(addr, ctx.any_rex_w())?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }

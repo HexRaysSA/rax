@@ -4,6 +4,7 @@
 //! direct interpreter while its neighbours stay native. `planner` chooses the
 //! blocks that call [`rax_jit_exec_fallback_insn`].
 
+use super::decoded::DecodedCall;
 use super::state::{JIT_TAG_MXCSR_MASKED, X86_NATIVE_RFLAGS_MASK};
 use super::*;
 
@@ -16,9 +17,21 @@ pub(in super::super) fn jit_strict_host_enabled() -> bool {
 /// State that native code of the running region was compiled for. A callout
 /// that changes it must leave the region.
 ///
-/// Native code reads the segment bases from [`GuestRegs`] unless the mode tag
-/// says that they are 0, so that a load of a segment register does not end the
-/// region otherwise.
+/// A load of a segment register or of a descriptor table does not end the region
+/// otherwise. Native code outside of 64-bit mode depends on descriptors through
+/// these words of [`GuestRegs`] only, and reads each of them again where it
+/// needs it:
+///
+/// - `ds_base`, `es_base`, `ss_base`, `fs_base` and `gs_base` for the address of
+///   an operand, unless `tag` says that the first three are 0,
+/// - `cs_base` and `near_target_limit` for a computed target,
+/// - `cpl` for a privilege check.
+///
+/// [`X86_64Vcpu::reload_native_state`] writes all of them behind the callout.
+/// What native code contains as a constant is in `tag`: whether the segments are
+/// flat, and the default sizes of CS and SS. Helpers read the access rights and
+/// the tables themselves in the CPU. Data accesses have no limit, neither here
+/// nor in the interpreter.
 #[derive(PartialEq, Eq)]
 struct CompiledMode {
     control: [u64; 4],
@@ -43,7 +56,8 @@ impl CompiledMode {
 }
 
 /// Execute exactly one guest instruction at `guest_pc` via the direct
-/// interpreter on behalf of a compiled native region.
+/// interpreter on behalf of a compiled native region. `decoded` is that
+/// instruction, or null if it has to be fetched and decoded.
 ///
 /// Returns:
 /// - `1` when the instruction retired cleanly, landed at `expected_next_pc`,
@@ -62,21 +76,25 @@ impl CompiledMode {
 ///
 /// `gr` must point to the live [`rax_smir::abi::x86_64::GuestRegs`] for
 /// the owning [`X86_64Vcpu`], and `gr.ctx` must contain that vCPU's address.
+/// `decoded` must be null or an instruction of the region with the call, which
+/// lives until native code has returned.
 pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     gr: *mut rax_smir::abi::x86_64::GuestRegs,
     guest_pc: u64,
     expected_next_pc: u64,
     alt_next_pc: u64,
     has_alt: u64,
+    decoded: *const DecodedCall,
 ) -> u64 {
     // SAFETY: Caller emitted by `X86_64Lowerer::emit_jit_insn_fallback` passes
-    // the live `GuestRegs` pointer whose `ctx` points to the active `X86_64Vcpu`.
-    let (vcpu, gr) = unsafe {
+    // the live `GuestRegs` pointer whose `ctx` points to the active `X86_64Vcpu`,
+    // and `decoded` as described above.
+    let (vcpu, gr, decoded) = unsafe {
         let gr = &mut *gr;
-        (&mut *(gr.ctx as *mut X86_64Vcpu), gr)
+        (&mut *(gr.ctx as *mut X86_64Vcpu), gr, decoded.as_ref())
     };
     let next_pcs = (expected_next_pc, (has_alt != 0).then_some(alt_next_pc));
-    interpret_instruction(vcpu, gr, guest_pc, next_pcs, false)
+    run_instruction(vcpu, gr, guest_pc, next_pcs, decoded, false)
 }
 
 /// Like [`rax_jit_exec_fallback_insn`] for a region of the chain, with an
@@ -95,11 +113,12 @@ pub(super) unsafe extern "C" fn rax_jit_exec_chained_insn(
     expected_next_pc: u64,
     alt_next_pc: u64,
     has_alt: u64,
+    decoded: *const DecodedCall,
 ) -> u64 {
     // SAFETY: The contract of the caller.
-    let (vcpu, gr) = unsafe {
+    let (vcpu, gr, decoded) = unsafe {
         let gr = &mut *gr;
-        (&mut *(gr.ctx as *mut X86_64Vcpu), gr)
+        (&mut *(gr.ctx as *mut X86_64Vcpu), gr, decoded.as_ref())
     };
     if vcpu.mmu.has_smc_dirty() || vcpu.kick.is_pending() {
         gr.exit_pc = guest_pc;
@@ -108,7 +127,7 @@ pub(super) unsafe extern "C" fn rax_jit_exec_chained_insn(
     // No region of the chain changes the priority.
     gr.cr8 = vcpu.sregs.cr8;
     let next_pcs = (expected_next_pc, (has_alt != 0).then_some(alt_next_pc));
-    let result = interpret_instruction(vcpu, gr, guest_pc, next_pcs, true);
+    let result = run_instruction(vcpu, gr, guest_pc, next_pcs, decoded, true);
     if vcpu.jit_callout_exit.is_some() {
         // The end of the chain stores the register file into the CPU.
         vcpu.reload_native_state(gr);
@@ -120,11 +139,12 @@ pub(super) unsafe extern "C" fn rax_jit_exec_chained_insn(
 
 /// Body of both callouts. `next_pcs` are the addresses at which native code goes
 /// on.
-fn interpret_instruction(
+fn run_instruction(
     vcpu: &mut X86_64Vcpu,
     gr: &mut rax_smir::abi::x86_64::GuestRegs,
     guest_pc: u64,
     next_pcs: (u64, Option<u64>),
+    decoded: Option<&DecodedCall>,
     in_chain: bool,
 ) -> u64 {
     let allow_fast_tlb = gr.has_read_tlb();
@@ -151,8 +171,12 @@ fn interpret_instruction(
         }
     }
 
-    let pre_regs = vcpu.regs.clone();
-    let pre_fpu = vcpu.fpu.clone();
+    // An instruction of a chain changes no vector or x87 register, and the end of
+    // the chain writes the others from `gr`.
+    let saved = (!in_chain).then(|| (vcpu.regs.clone(), vcpu.fpu.clone()));
+    let pre_rcx = vcpu.regs.rcx;
+    let pre_rflags = vcpu.regs.rflags;
+    let had_x87_error = vcpu.fpu.has_pending_error();
     let pre_mxcsr = vcpu.mxcsr;
     let pre_cr2 = vcpu.sregs.cr2;
     let pre_mode = CompiledMode::of(vcpu);
@@ -162,7 +186,11 @@ fn interpret_instruction(
 
     vcpu.jit_count_callout(guest_pc);
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
-    let step_result = vcpu.step();
+    // Nothing has changed the code or the mode since the region was entered.
+    let step_result = match decoded {
+        Some(call) => vcpu.step_decoded(&call.instruction),
+        None => vcpu.step(),
+    };
     vcpu.jit_step_undo_log = false;
 
     match step_result {
@@ -184,11 +212,11 @@ fn interpret_instruction(
             let owned_rflags = X86_NATIVE_RFLAGS_MASK
                 | flags::bits::AC
                 | crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
-            let extra_rflags_changed = (vcpu.regs.rflags ^ pre_regs.rflags) & !owned_rflags != 0;
+            let extra_rflags_changed = (vcpu.regs.rflags ^ pre_rflags) & !owned_rflags != 0;
             let mxcsr_unsafe = gr.vector_active != 0
                 && jit_mxcsr_masks_all_exceptions(pre_mxcsr)
                 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
-            let x87_error_raised = !pre_fpu.has_pending_error() && vcpu.fpu.has_pending_error();
+            let x87_error_raised = !had_x87_error && vcpu.fpu.has_pending_error();
             let code_changed = in_chain && vcpu.mmu.has_smc_dirty();
             let invariants_ok = !vcpu.jit_active_region_stale
                 && !code_changed
@@ -232,15 +260,17 @@ fn interpret_instruction(
             // effects and deoptimize cleanly at `guest_pc` so the run loop
             // re-executes the instruction and delivers the exact exception.
             let progress = [vcpu.regs.rcx, vcpu.regs.rsi, vcpu.regs.rdi];
-            vcpu.regs = pre_regs;
-            if vcpu.regs.rcx != progress[0] && pre_log_len.is_none() {
+            if let Some((regs, fpu)) = saved {
+                vcpu.regs = regs;
+                vcpu.fpu = fpu;
+            }
+            if pre_rcx != progress[0] && pre_log_len.is_none() {
                 // A repeated string instruction faults with its completed
                 // iterations committed. Repeating them could read memory that
                 // they have already overwritten.
                 [vcpu.regs.rcx, vcpu.regs.rsi, vcpu.regs.rdi] = progress;
                 [gr.gpr[1], gr.gpr[6], gr.gpr[7]] = progress;
             }
-            vcpu.fpu = pre_fpu;
             vcpu.mxcsr = pre_mxcsr;
             vcpu.sregs.cr2 = pre_cr2;
             vcpu.insn_count = pre_insn_count;

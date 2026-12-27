@@ -11,6 +11,7 @@ use super::census::{Class, host_has_all_extensions, measure};
 use super::config;
 use super::walker::{CODE, DATA, RAM, RAM_LEN, Random, Sample, State, hart, place};
 use crate::cpu::RiscVCpu;
+use crate::jit::verify_enabled;
 
 const SEED: u64 = 0x1_4115;
 /// Random states for each form.
@@ -62,7 +63,7 @@ pub(super) fn check_unless(
         state.install(&mut direct);
         direct.set_pc(CODE);
         direct.step();
-        if host_has_all_extensions() && !may_call(&direct) {
+        if host_has_all_extensions() && !verify_enabled() && !may_call(&direct) {
             assert_eq!(class, Class::Native, "{what}");
         }
         for index in 0..32u8 {
@@ -628,19 +629,9 @@ fn accesses_to_two_pages_are_inline() {
             if lmul == MF2 && sew == 3 {
                 continue;
             }
-            // Words, the elements in each segment and whether the address is a
-            // multiple of the element size.
-            let mut forms = vec![
-                (access(VECTOR_STORE, 1, true, 0, sew), 1, false),
-                (access(VECTOR_LOAD, 2, true, WHOLE_REGISTERS, sew), 1, false),
-            ];
-            for selector in [0, FAULT_ONLY_FIRST] {
-                for unmasked in [false, true] {
-                    let word = access(VECTOR_LOAD, 1, unmasked, selector, sew);
-                    forms.push((word, 1, !unmasked));
-                }
-            }
-            for fields in 2..=4 {
+            // Words and the elements in each segment.
+            let mut forms = vec![(access(VECTOR_LOAD, 2, true, WHOLE_REGISTERS, sew), 1)];
+            for fields in 1..=4 {
                 for unmasked in [false, true] {
                     for (opcode, selector) in [
                         (VECTOR_LOAD, 0),
@@ -648,23 +639,104 @@ fn accesses_to_two_pages_are_inline() {
                         (VECTOR_STORE, 0),
                     ] {
                         let word = access(opcode, fields, unmasked, selector, sew);
-                        forms.push((word, u64::from(fields), true));
+                        forms.push((word, u64::from(fields)));
                     }
                 }
             }
-            for (word, fields, aligned) in forms {
+            for (word, fields) in forms {
                 check(Isa::rv64gc(), word, |random, state| {
                     random_vectors(random, state);
                     set_type(random, state, sew, lmul);
                     let elements = state.vl * fields;
                     // Bytes in the first page.
-                    let bytes = if aligned {
+                    let bytes = if random.one_in(2) {
                         (1 + random.below(elements)) << sew
                     } else {
                         1 + random.below(elements << sew)
                     };
                     state.x[10] = DATA - bytes;
                 });
+            }
+        }
+    }
+}
+
+/// The same for elements at a distance of a register or of one page, most of
+/// which are misaligned.
+#[test]
+fn strided_accesses_to_two_pages_are_inline() {
+    const STRIDED: u32 = 0b10 << 26;
+    const PAGE: u64 = 4096;
+    for sew in 0..4 {
+        for (lmul, fields) in [(MF2, 1), (M1, 1), (M1, 3), (M2, 2), (M4, 1)] {
+            if lmul == MF2 && sew == 3 {
+                continue;
+            }
+            for opcode in [VECTOR_LOAD, VECTOR_STORE] {
+                // The distance in `x0` is 0.
+                for (register, unmasked) in [(11, false), (11, true), (0, false), (0, true)] {
+                    let word = access(opcode, fields, unmasked, register, sew) | STRIDED;
+                    check(Isa::rv64gc(), word, |random, state| {
+                        random_vectors(random, state);
+                        set_type(random, state, sew, lmul);
+                        let distance = match random.below(3) {
+                            0 => PAGE - 8 + random.below(16),
+                            _ => random.below(48),
+                        };
+                        let distance = match random.one_in(2) {
+                            true => distance.wrapping_neg(),
+                            false => distance,
+                        };
+                        state.x[11] = distance;
+                        // This segment begins near the end of the first page.
+                        let segment = match register {
+                            0 => 0,
+                            _ => random.below(state.vl),
+                        };
+                        let bytes = 1 + random.below(u64::from(fields) << sew);
+                        let address = DATA - bytes;
+                        state.x[10] = address.wrapping_sub(segment.wrapping_mul(distance));
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Elements at offsets in a register, which can be the register of the result.
+#[test]
+fn indexed_accesses_to_two_pages_are_inline() {
+    const UNORDERED: u32 = 0b01 << 26;
+    const LARGEST_OFFSET: u64 = 100;
+    for sew in 0..4u32 {
+        for index_sew in 0..4u32 {
+            for (lmul, fields) in [(M1, 1), (M1, 3), (M2, 1), (M2, 2)] {
+                // Registers of the indices, as a logarithm.
+                let index_registers = index_sew as i32 - sew as i32 + lmul as i32;
+                if index_registers > 3 {
+                    continue;
+                }
+                for (opcode, indices) in [(VECTOR_LOAD, 16), (VECTOR_STORE, 16), (VECTOR_LOAD, 8)] {
+                    // Other sizes and segments do not allow the overlap.
+                    if indices == 8 && (index_sew != sew || fields != 1) {
+                        continue;
+                    }
+                    for unmasked in [false, true] {
+                        let word =
+                            access(opcode, fields, unmasked, indices, index_sew.into()) | UNORDERED;
+                        check(Isa::rv64gc(), word, |random, state| {
+                            random_vectors(random, state);
+                            set_type(random, state, sew.into(), lmul);
+                            for register in &mut state.v[indices as usize..][..8] {
+                                for lane in register.chunks_exact_mut(1 << index_sew) {
+                                    let offset = random.below(LARGEST_OFFSET).to_le_bytes();
+                                    lane.copy_from_slice(&offset[..lane.len()]);
+                                }
+                            }
+                            state.x[10] = DATA - 1 - random.below(LARGEST_OFFSET);
+                        });
+                    }
+                }
             }
         }
     }
@@ -776,7 +848,7 @@ fn swaps_of_sixteen_bytes_are_inline() {
                 "{what}"
             );
             // The first access fills the inline TLB.
-            if attempt != 0 && host_has_all_extensions() {
+            if attempt != 0 && host_has_all_extensions() && !verify_enabled() {
                 assert_eq!(calls(), before, "{what}");
             }
             assert_eq!(direct.step(), RiscVExit::Continue, "{what}");

@@ -48,7 +48,49 @@ fn general_registers(regs: &mut Registers) -> [&mut u64; 32] {
     ]
 }
 
+/// Number of general registers that native code has in `gr`.
+fn general_register_count(gr: &GuestRegs) -> usize {
+    if gr.apx_enabled != 0 { 32 } else { 16 }
+}
+
 impl X86_64Vcpu {
+    /// Copy the general registers of the CPU into `gr`, R16 to R31 only with
+    /// `gr.apx_enabled`.
+    pub(in crate::cpu::jit) fn load_general_registers(&mut self, gr: &mut GuestRegs) {
+        let count = general_register_count(gr);
+        let registers = general_registers(&mut self.regs);
+        for (slot, register) in gr.gpr.iter_mut().zip(registers).take(count) {
+            *slot = *register;
+        }
+    }
+
+    /// Copy the general registers of `gr` into the CPU, R16 to R31 only with
+    /// `gr.apx_enabled`.
+    pub(in crate::cpu::jit) fn store_general_registers(&mut self, gr: &GuestRegs) {
+        let count = general_register_count(gr);
+        let registers = general_registers(&mut self.regs);
+        for (register, value) in registers.into_iter().zip(gr.gpr).take(count) {
+            *register = value;
+        }
+    }
+
+    /// Copy what native code reads of the loaded segments into `gr`: the bases
+    /// except for those of FS and GS, which native code can change, the last
+    /// target of a near branch, whether CS is for 64-bit code, and the privilege
+    /// level.
+    pub(in crate::cpu::jit) fn load_segment_state(&self, gr: &mut GuestRegs) {
+        gr.cs_l = u64::from(self.sregs.cs.l);
+        if !self.sregs.cs.l {
+            // 64-bit code reads none of these.
+            gr.cs_base = self.sregs.cs.base;
+            gr.ds_base = self.sregs.ds.base;
+            gr.es_base = self.sregs.es.base;
+            gr.ss_base = self.sregs.ss.base;
+            gr.near_target_limit = u64::from(self.jit_near_target_limit());
+        }
+        self.load_privilege_level(gr);
+    }
+
     /// Copy the privilege level into `gr`. While the owner of the CPU waits for
     /// an interrupt window, native code does not set RFLAGS.IF at any level.
     pub(in crate::cpu::jit) fn load_privilege_level(&self, gr: &mut GuestRegs) {
@@ -170,14 +212,7 @@ impl X86_64Vcpu {
     /// Copy the state that native code owns into the CPU so that the
     /// interpreter can continue from it. RIP and RFLAGS are left to the caller.
     pub(in crate::cpu::jit) fn publish_native_state(&mut self, gr: &GuestRegs) {
-        let general = if gr.apx_enabled != 0 { 32 } else { 16 };
-        for (register, value) in general_registers(&mut self.regs)
-            .into_iter()
-            .zip(gr.gpr)
-            .take(general)
-        {
-            *register = value;
-        }
+        self.store_general_registers(gr);
         self.interrupt_inhibit = gr.interrupt_inhibit != 0;
         self.store_system_registers(gr);
         self.sregs.gs.base = gr.gs_base;
@@ -239,38 +274,21 @@ impl X86_64Vcpu {
 
         // The interpreted code may have changed whether R16 to R31 exist.
         let apx_enabled = self.apx_enabled();
-        let general = if apx_enabled || gr.apx_enabled != 0 {
-            32
-        } else {
-            16
-        };
-        for (slot, register) in gr
-            .gpr
-            .iter_mut()
-            .zip(general_registers(&mut self.regs))
-            .take(general)
-        {
-            *slot = *register;
-        }
+        gr.apx_enabled |= u64::from(apx_enabled);
+        self.load_general_registers(gr);
+        gr.apx_enabled = u64::from(apx_enabled);
         let rflags = self.regs.rflags;
         load_native_rflags(gr, rflags);
         gr.interrupt_inhibit = u64::from(self.interrupt_inhibit);
         gr.fs_base = self.sregs.fs.base;
         gr.gs_base = self.sregs.gs.base;
-        gr.cs_base = self.sregs.cs.base;
-        gr.ds_base = self.sregs.ds.base;
-        gr.es_base = self.sregs.es.base;
-        gr.ss_base = self.sregs.ss.base;
-        gr.near_target_limit = u64::from(self.jit_near_target_limit());
+        self.load_segment_state(gr);
         gr.kernel_gs_base = self.kernel_gs_base;
         gr.pkru = self.pkru;
         gr.cr0 = self.sregs.cr0;
         gr.cr4 = self.sregs.cr4;
         gr.cr8 = self.sregs.cr8;
         gr.efer = self.sregs.efer;
-        gr.cs_l = u64::from(self.sregs.cs.l);
-        self.load_privilege_level(gr);
-        gr.apx_enabled = u64::from(apx_enabled);
         self.load_system_registers(gr);
     }
 }

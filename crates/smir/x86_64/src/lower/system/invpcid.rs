@@ -80,6 +80,8 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Every refusal below restores the vector registers.
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 
         let mut guard_faults = Vec::with_capacity(2);
         if invpcid.requires_apx {
@@ -93,7 +95,6 @@ impl X86_64Lowerer {
         self.code.emit_u8(0);
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         self.emit_jit_mem_effective_address(&invpcid.addr, false)?;
         {
             let mut emitter = X86Emitter::new(&mut self.code);

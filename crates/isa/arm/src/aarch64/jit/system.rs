@@ -370,12 +370,14 @@ pub(super) fn system_operations(
                     store(masks, byte_field!(daif)),
                 ])
             }
+            // The CPU ignores the writes of unallocated fields.
+            (_, 4, _) if privileged && !matches!((op1, op2), (0, 0..=5)) => Some(vec![OpKind::Nop]),
             _ => None,
         },
         // SYS.
         0b001 => {
             if op1 == 3 && crn == 7 && (crm, op2) == (4, 1) {
-                return zero_block(cpu, rt);
+                return zero_block(cpu, address_in(rt));
             }
             // DC GVA, and cleaning to a point by address, which reads a byte to
             // find out whether the address is accessible.
@@ -384,15 +386,26 @@ pub(super) fn system_operations(
                 && ((crm, op2) == (4, 3)
                     || matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5));
             if by_address {
-                return Some(vec![host_access(PROBE_BYTE, rt)]);
+                return Some(vec![host_access(PROBE_BYTE, address_in(rt))]);
             }
-            // The other data and tag cache instructions do nothing here.
-            let maintenance = privileged
-                && crn == 7
-                && matches!(crm, 6 | 10 | 14)
-                && matches!((op1, op2), (0, 1..=6));
-            maintenance.then(|| vec![OpKind::Nop])
+            // TLBI, the instruction caches, DC GZVA and AT, which translates.
+            let needs_cpu = crn == 8
+                || crn == 7
+                    && (matches!(crm, 1 | 5)
+                        || (op1, crm) == (3, 4)
+                        || (op1, crm) == (0, 8) && op2 < 4);
+            // The CPU ignores all others, such as those for the data cache.
+            (privileged && !needs_cpu).then(|| vec![OpKind::Nop])
         }
+        // SYSL, which returns 0 for every operation.
+        0b101 if privileged => Some(vec![match general(rt) {
+            VReg::Imm(_) => OpKind::Nop,
+            register => OpKind::Mov {
+                dst: register,
+                src: SrcOperand::Imm(0),
+                width: OpWidth::W64,
+            },
+        }]),
         // MSR.
         0b010 | 0b011 if privileged && raw & !31 == WRITE_MASKS & !31 => {
             let masks = temporary();
@@ -451,6 +464,44 @@ pub(super) fn system_operations(
     }
 }
 
+/// Whether `word` is `SYS`, `SYSL`, `MSR` or `MRS` and uses no register of floating
+/// point. The CPU executes it with the general-purpose registers alone.
+pub(super) fn is_system_function(word: u32) -> bool {
+    const FPCR_OR_FPSR: u32 = 0xd51b_4400;
+
+    word & 0xffc0_0000 == 0xd500_0000 && word >> 19 & 3 != 0 && word & 0xffdf_ffc0 != FPCR_OR_FPSR
+}
+
+/// Whether `word` sends an event or waits for one.
+#[cfg(test)]
+pub(super) fn is_event_hint(word: u32) -> bool {
+    matches!(word, SEV | SEVL | WFE)
+}
+
+const WFE: u32 = 0xd503_205f;
+const SEV: u32 = 0xd503_209f;
+const SEVL: u32 = 0xd503_20bf;
+
+impl AArch64Cpu {
+    /// Execute `word` if it sends an event or finds one. Returns `false` if the
+    /// CPU has to execute it, which is so for `WFE` without an event.
+    pub(super) fn execute_event_hint(&mut self, word: u32) -> bool {
+        match word {
+            // As in the interpreter, the other CPUs come first.
+            SEV if self.memory.send_event().is_ok() => self.set_event(),
+            SEVL => self.set_event(),
+            WFE if self.take_event() => {}
+            _ => return false,
+        }
+        self.jit.lose_host_monitor();
+        if self.jit.verify_mem_undo.is_some() {
+            self.jit.verify_fallback_dirty = true;
+        }
+        self.jit_count(|stats| stats.count_helped(word));
+        true
+    }
+}
+
 const CURRENT_EL: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 0, 4, 2, 2);
 const SP_SEL: Aarch64SysRegEncoding = Aarch64SysRegEncoding::new(3, 0, 4, 2, 0);
 
@@ -470,19 +521,23 @@ fn own_sp(cpu: &AArch64Cpu) -> bool {
     cpu.current_el != 0 && cpu.sp_sel
 }
 
-/// `DC ZVA` with the address in register `rt`, if the block has the same size on
-/// the host.
-fn zero_block(cpu: &AArch64Cpu, rt: u32) -> Option<Vec<OpKind>> {
+/// `DC ZVA` for the block that contains `address`, if it has the same size on the
+/// host.
+pub(super) fn zero_block(cpu: &AArch64Cpu, address: Address) -> Option<Vec<OpKind>> {
     let guest = 4 << (cpu.sysregs.dczid_el0 & 15);
     let same = guest == ARM_ZERO_BLOCK_BYTES && host_zero_block_bytes() == guest;
-    same.then(|| vec![host_access(ZERO_BLOCK, rt)])
+    same.then(|| vec![host_access(ZERO_BLOCK, address)])
 }
 
-fn host_access(host: u32, rt: u32) -> OpKind {
-    let address = match general(rt) {
+/// The address in register `rt`.
+fn address_in(rt: u32) -> Address {
+    match general(rt) {
         VReg::Imm(address) => Address::Absolute(address as u64),
         register => Address::Direct(register),
-    };
+    }
+}
+
+fn host_access(host: u32, address: Address) -> OpKind {
     OpKind::ArmHostAccess(ArmHostAccess {
         host,
         address,

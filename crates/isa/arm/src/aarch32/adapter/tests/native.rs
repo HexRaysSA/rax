@@ -1,24 +1,24 @@
 //! [`VCpu::run`] with native regions against the interpreter.
 
 use super::*;
-use crate::aarch32::jit::RegionJit;
+use crate::aarch32::jit::{RegionJit, RegionStats};
 use rax_core::guest::Aarch32Isa;
 
-const RAM_SIZE: usize = 0x2_0000;
-const FIRST_LEVEL: u32 = 0x4000;
-const SECOND_LEVEL: u32 = 0x8000;
+pub(super) const RAM_SIZE: usize = 0x2_0000;
+pub(super) const FIRST_LEVEL: u32 = 0x4000;
+pub(super) const SECOND_LEVEL: u32 = 0x8000;
 /// A small page with AP[2:0] = 0b011: read and write in every mode.
-const SMALL_PAGE: u32 = 0x32;
+pub(super) const SMALL_PAGE: u32 = 0x32;
 /// AP[2:0] = 0b111: read only in every mode.
-const READ_ONLY_PAGE: u32 = 0x232;
+pub(super) const READ_ONLY_PAGE: u32 = 0x232;
 
-fn memory(program: &[u32]) -> Arc<GuestMemoryMmap> {
+pub(super) fn memory(program: &[u32]) -> Arc<GuestMemoryMmap> {
     let mem = Arc::new(GuestMemoryMmap::from_ranges(&[(GuestAddress(0), RAM_SIZE)]).unwrap());
     write_words(&mem, CODE as u32, program);
     mem
 }
 
-fn write_words(mem: &GuestMemoryMmap, address: u32, words: &[u32]) {
+pub(super) fn write_words(mem: &GuestMemoryMmap, address: u32, words: &[u32]) {
     for (word, address) in words.iter().zip((address..).step_by(4)) {
         mem.write_slice(&word.to_le_bytes(), GuestAddress(u64::from(address)))
             .unwrap();
@@ -26,7 +26,7 @@ fn write_words(mem: &GuestMemoryMmap, address: u32, words: &[u32]) {
 }
 
 /// Tables that map all RAM pages to themselves, with 1 MiB of address space.
-fn write_tables(mem: &GuestMemoryMmap) {
+pub(super) fn write_tables(mem: &GuestMemoryMmap) {
     write_words(mem, FIRST_LEVEL, &[SECOND_LEVEL | 0b01]);
     let pages: Vec<u32> = (0..RAM_SIZE as u32)
         .step_by(0x1000)
@@ -160,6 +160,28 @@ fn trial_runs_check_most_native_instructions() {
         let verified = vcpu.native.stats().verified_instructions;
         assert!(verified > 4900, "{verified} instructions compared");
     }
+}
+
+#[test]
+fn trial_runs_see_a_store_at_the_other_address_of_its_page() {
+    let program = [
+        0xe580_4000, // str r4, [r0]
+        0xe591_2000, // ldr r2, [r1]
+        0xe083_3002, // add r3, r3, r2
+        0xe581_3000, // str r3, [r1]
+        0xe254_4001, // subs r4, r4, #1
+        0x1aff_fff9, // bne to the first str
+        WFI,
+    ];
+    let (vcpu, _) = compare(None, &program, |mem, st| {
+        write_tables(mem);
+        write_words(mem, SECOND_LEVEL + 0x13 * 4, &[0x1_2000 | SMALL_PAGE]);
+        st.sregs.ttbr0 = FIRST_LEVEL;
+        st.sregs.dacr = 1;
+        st.sregs.sctlr |= 1;
+        st.regs.r[..5].copy_from_slice(&[0x1_2000, 0x1_3000, 0, 0, 1000]);
+    });
+    assert_eq!(state(&vcpu).regs.r[3], 1000 * 1001 / 2);
 }
 
 #[test]
@@ -521,6 +543,84 @@ fn exclusive_increments_of_two_cpus_are_not_lost() {
     assert_eq!(count, 2 * INCREMENTS);
 }
 
+/// The CPUs increment the same word and doubleword, one with operations of the
+/// host. The others access memory before each exclusive store, so the runtime
+/// executes their exclusive accesses, and one stores beside the reserved bytes.
+#[test]
+fn exclusive_increments_in_the_runtime_and_in_native_code_are_not_lost() {
+    const INCREMENTS: u32 = 5_000;
+    const WORD: u32 = DATA as u32;
+    const DOUBLEWORD: u32 = WORD + 8;
+    const SCRATCH: u32 = 0x3000;
+    const STORES: [u32; 2] = [
+        0xe583_1000, // str r1, [r3]
+        0xe583_6004, // str r6, [r3, #4]
+    ];
+    const MOVES: [u32; 2] = [
+        0xe1a0_0001, // mov r0, r1
+        0xe1a0_0006, // mov r0, r6
+    ];
+    let program = |[first, second]: [u32; 2]| {
+        [
+            0xe192_1f9f, // ldrex r1, [r2]
+            first,
+            0xe281_1001, // add r1, r1, #1
+            0xe182_4f91, // strex r4, r1, [r2]
+            0xe354_0000, // cmp r4, #0
+            0x1aff_fff9, // bne to the ldrex
+            0xe1b8_6f9f, // ldrexd r6, r7, [r8]
+            second,
+            0xe296_6001, // adds r6, r6, #1
+            0xe2a7_7001, // adc r7, r7, #1
+            0xe1a8_4f96, // strexd r4, r6, r7, [r8]
+            0xe354_0000, // cmp r4, #0
+            0x1aff_fff8, // bne to the ldrexd
+            0xe255_5001, // subs r5, r5, #1
+            0x1aff_fff0, // bne to the ldrex
+            WFI,
+        ]
+    };
+    let mem = memory(&[]);
+    let settings = [
+        (MOVES, SCRATCH),
+        (STORES, SCRATCH + 0x10),
+        (STORES, WORD + 0x800),
+    ];
+    let mut cpus: Vec<Aarch32Vcpu> = (0..)
+        .zip(settings)
+        .map(|(id, (body, scratch))| {
+            let pc = 0x1_0000 + id * 0x1000;
+            write_words(&mem, pc, &program(body));
+            let mut vcpu = Aarch32Vcpu::new(id, mem.clone());
+            let mut st = state(&vcpu);
+            st.regs.pc = pc;
+            st.regs.r[2] = WORD;
+            st.regs.r[3] = scratch;
+            st.regs.r[5] = INCREMENTS;
+            st.regs.r[8] = DOUBLEWORD;
+            vcpu.set_state(&CpuState::Aarch32(st)).unwrap();
+            vcpu
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for vcpu in &mut cpus {
+            scope.spawn(move || assert!(matches!(vcpu.run(), Ok(VcpuExit::Hlt))));
+        }
+    });
+    let total = cpus.len() as u32 * INCREMENTS;
+    let counts: [u32; 4] = mem.read_obj(GuestAddress(DATA)).unwrap();
+    assert_eq!(counts, [total, 0, total, total]);
+    if RegionJit::supported() {
+        for vcpu in &cpus[1..] {
+            let stats = vcpu.native.stats();
+            // Two loads and two stores in each pass after the first ones. With
+            // `RAX_JIT_VERIFY`, the interpreter runs them.
+            let calls = stats.system + stats.callouts;
+            assert!(calls > 3 * u64::from(INCREMENTS), "{stats:?}");
+        }
+    }
+}
+
 /// Counts in the word at r2 up to r0.
 const COUNT: [u32; 6] = [
     0xe592_1000, // ldr r1, [r2]
@@ -556,8 +656,9 @@ fn stores_to_shared_memory_are_native_and_end_reservations() {
         assert_eq!(is_stored, is_apart, "round {round}");
         // Stores to a page with a reservation are reported while it lasts.
         if RegionJit::supported() && !is_apart {
-            let callouts = vcpu.native.stats().callouts - before.callouts;
-            assert!(callouts < 1000, "{callouts} callouts in round {round}");
+            let calls = |stats: RegionStats| stats.callouts + stats.system;
+            let calls = calls(vcpu.native.stats()) - calls(before);
+            assert!(calls < 1000, "{calls} calls in round {round}");
         }
     }
 }

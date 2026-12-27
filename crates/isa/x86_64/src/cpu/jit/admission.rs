@@ -247,7 +247,8 @@ impl X86_64Vcpu {
         allow_call: bool,
     ) {
         let head = self.regs.rip;
-        let threshold = if head < rip_before {
+        // A branch to itself is a loop of one instruction.
+        let threshold = if head <= rip_before {
             JIT_HOT_THRESHOLD
         } else if head > rip_before.saturating_add(MAX_INSN_LEN as u64) {
             JIT_FORWARD_HOT_THRESHOLD

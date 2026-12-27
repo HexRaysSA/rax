@@ -10,9 +10,14 @@
 //! which one mask covers the page number and the alignment, or compares the page
 //! numbers of the first and the last byte as well. A misaligned access that the
 //! first form refuses finds its entry in the table.
+//!
+//! The code out of line also counts how often it runs. An access that needs it
+//! most of the time is faster if it probes the table in the first place, see
+//! [`Aarch64Lowerer::set_scattered_accesses`].
 
-use crate::abi::aarch64::A64_FAST_TLB_BITS;
 use crate::abi::aarch64::recent_pages::{A64FastTlbTable, A64RecentPages};
+use crate::abi::aarch64::{A64_FAST_TLB_BITS, Aarch64GuestRegs};
+use crate::hash::FastHashSet;
 use crate::ir::types::{Address, ArchReg, ArmReg, OpWidth, VReg};
 use crate::lower::LowerError;
 
@@ -29,6 +34,8 @@ pub(super) struct RecentMiss {
     difference: u8,
     /// Where the access continues with the entry of its page.
     resume: usize,
+    /// Guest PC of the access, or of the first one of a run.
+    guest_pc: u64,
     /// Offset of the pointer to the table in the state.
     table: i32,
     /// Offset of the recent page from the table.
@@ -80,14 +87,22 @@ impl Aarch64Lowerer {
         self.recent_pages = enable;
     }
 
+    /// The accesses at these guest PCs change their page most of the time, so
+    /// they probe the whole table at once.
+    pub fn set_scattered_accesses(&mut self, accesses: FastHashSet<u64>) {
+        self.scattered_accesses = accesses;
+    }
+
     /// Probe the TLB at `table` of the state for `bytes` bytes at `addr`, like
     /// `emit_range_probe`, with the recent page of the base register first.
     /// Returns `None` if this probe has no such form.
     ///
     /// Without `result`, the access of a single element has to look at
     /// [`FastTlbProbe::index`].
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_recent_probe(
         &mut self,
+        guest_pc: u64,
         table: i32,
         addr: &Address,
         operands: &[VReg],
@@ -99,7 +114,11 @@ impl Aarch64Lowerer {
             .linked
             .as_ref()
             .is_some_and(|linked| linked.probes.is_in_block());
-        if !self.recent_pages || !is_in_block || self.mem_helper_addr_width != OpWidth::W64 {
+        if !self.recent_pages
+            || !is_in_block
+            || self.mem_helper_addr_width != OpWidth::W64
+            || self.scattered_accesses.contains(&guest_pc)
+        {
             return Ok(None);
         }
         let Some((base, offset)) = base_register(addr) else {
@@ -176,6 +195,7 @@ impl Aarch64Lowerer {
             site,
             difference: tag,
             resume: self.code.position(),
+            guest_pc,
             table,
             page,
             addr: addr.clone(),
@@ -232,6 +252,17 @@ impl Aarch64Lowerer {
             }
             self.emit_addsub_reg(host_addr, va, addend, false, false, OpWidth::W64)?;
         }
+
+        // Count the change of the page. The access that reaches 0 leaves its PC.
+        let left = Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET as u32;
+        self.emit_state_access(tag, left, true);
+        self.emit_addsub_imm(tag, tag, 1, true, false, OpWidth::W64)?;
+        self.emit_state_access(tag, left, false);
+        let distance = Self::branch_scaled_imm(self.code.position(), miss.resume, 19)?;
+        self.emit(0xb500_0000 | distance << 5 | u32::from(tag)); // cbnz tag, <resume>
+        self.emit_mov_imm(tag, miss.guest_pc as i64, OpWidth::W64)?;
+        let pc = Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET as u32;
+        self.emit_state_access(tag, pc, false);
         self.emit_branch_to_offset(miss.resume)?;
         Ok((absent, own))
     }
@@ -282,6 +313,13 @@ mod tests {
 
     /// The words of a block with these operations, and those behind the blocks.
     fn lower(operations: &[OpKind], recent_pages: bool) -> [Vec<u32>; 2] {
+        lower_with(operations, |lowerer| lowerer.set_recent_pages(recent_pages))
+    }
+
+    fn lower_with(
+        operations: &[OpKind],
+        configure: impl FnOnce(&mut Aarch64Lowerer),
+    ) -> [Vec<u32>; 2] {
         let mut block = SmirBlock::new(BlockId(0), 0x1000);
         for (index, kind) in operations.iter().enumerate() {
             let pc = 0x1000 + 4 * index as u64;
@@ -296,7 +334,7 @@ mod tests {
         lowerer.set_mem_helpers(true);
         lowerer.set_atomic_pair_helpers(true);
         lowerer.set_fast_tlb(true);
-        lowerer.set_recent_pages(recent_pages);
+        configure(&mut lowerer);
         lowerer.set_native_exits([(BlockId(1), 0x2000)].into());
         lowerer.set_linked_region(A64LinkedRegion {
             entry_pc: 0x1000,
@@ -384,6 +422,53 @@ mod tests {
         ];
         assert_eq!(words, expected);
         assert_eq!(words[4] & 0xff80_001f, 0xb500_0010);
+    }
+
+    #[test]
+    fn a_change_of_the_page_is_counted() {
+        let [words, behind] = lower(&[load(at(x(1), 0), MemWidth::B8)], true);
+        let slots = [
+            Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET,
+            Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET,
+        ];
+        // The unsigned offset of LDR and STR is in units of 8 bytes, and X28
+        // points to the state.
+        let [left, pc] = slots.map(|offset| (offset as u32 / 8) << 10 | 28 << 5);
+        let count = |words: &[u32], access: u32| {
+            let accesses = words.iter().filter(|&&word| word & !0x1f == access);
+            accesses.count()
+        };
+        for access in [0xf940_0000 | left, 0xf900_0000 | left, 0xf900_0000 | pc] {
+            assert_eq!(count(&words, access), 0, "{access:#x}");
+            assert_eq!(count(&behind, access), 1, "{access:#x}");
+        }
+        let counted = behind
+            .iter()
+            .position(|word| word & !0x1f == 0xf900_0000 | left);
+        let at = counted.expect("the store of the count");
+        let register = behind[at] & 0x1f;
+        // sub register, register, #1
+        assert_eq!(behind[at - 1], 0xd100_0400 | register << 5 | register);
+        // cbnz register, <resume>
+        assert_eq!(behind[at + 1] & 0xff00_001f, 0xb500_0000 | register);
+        // movz register, #0x1000
+        assert_eq!(behind[at + 2], 0xd282_0000 | register);
+    }
+
+    #[test]
+    fn a_scattered_access_uses_the_table_at_once() {
+        let loads = [1, 2].map(|base| load(at(x(base), 0), MemWidth::B8));
+        let scattered = |accesses: &[u64]| {
+            lower_with(&loads, |lowerer| {
+                lowerer.set_recent_pages(true);
+                lowerer.set_scattered_accesses(accesses.iter().copied().collect());
+            })
+        };
+        let entries = |words: &[u32]| words.iter().filter(|word| selects_entry(word)).count();
+        let [words, behind] = scattered(&[0x1004]);
+        assert_eq!([entries(&words), entries(&behind)], [1, 1]);
+        assert_eq!(scattered(&[0x1000, 0x1004]), lower(&loads, false));
+        assert_eq!(scattered(&[0x1008]), lower(&loads, true));
     }
 
     #[test]

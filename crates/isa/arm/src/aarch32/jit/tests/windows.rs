@@ -277,7 +277,8 @@ fn walk_over_pages(ram: u32) {
     assert!(stats.native_instructions > 6900, "{stats:?}");
     // One round for each boundary runs its accesses with single checks. Two
     // of them cross the boundary.
-    assert!(stats.callouts <= 8, "{stats:?}");
+    assert!(stats.system <= 8, "{stats:?}");
+    assert_eq!(stats.callouts, 0, "{stats:?}");
     // Reads and writes of the pages.
     assert!(stats.fills <= 12, "{stats:?}");
 }

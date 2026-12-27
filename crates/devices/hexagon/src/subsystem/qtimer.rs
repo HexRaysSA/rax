@@ -1,5 +1,6 @@
 //! QCT QTimer on the Hexagon Monitor board. QEMU 20c0565,
 //! hw/timer/qct-qtimer.c and hw/hexagon/hex-subsys.c.
+use super::TimerRate;
 use serde::{Deserialize, Serialize};
 
 pub(super) const MASK: u64 = (1 << 56) - 1;
@@ -166,6 +167,15 @@ impl Timer {
             f.poll(next);
         }
         next
+    }
+
+    pub(super) fn rate(&self) -> TimerRate {
+        TimerRate {
+            rate: self.frequency,
+            phase: self.phase,
+            period: PACKETS_PER_SECOND as u32,
+            mask: MASK,
+        }
     }
 
     pub(super) fn wake_after(&self, now: u64, enabled: impl Fn(usize) -> bool) -> Option<u128> {

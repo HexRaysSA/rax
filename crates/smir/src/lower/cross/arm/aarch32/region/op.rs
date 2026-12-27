@@ -648,9 +648,10 @@ pub enum Op {
         /// The PC the scaled table entry is added to.
         origin: u32,
     },
-    /// An instruction of the system level: a transfer of a coprocessor
+    /// An instruction of the system level (a transfer of a coprocessor
     /// register, a change of the mode, or an entry to or a return from an
-    /// exception. The runtime executes its decoding.
+    /// exception) or one with UNPREDICTABLE operands. The runtime executes its
+    /// decoding.
     System(CalloutFlow),
     /// The interpreter runs the instruction.
     Callout(CalloutFlow),

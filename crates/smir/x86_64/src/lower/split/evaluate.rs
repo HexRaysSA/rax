@@ -29,9 +29,6 @@ enum Role {
     General,
     /// The memory form stores the only result there.
     Stored,
-    /// 128-bit source of an instruction for four registers. It has no register
-    /// form.
-    FourIterations,
 }
 
 /// Memory operand of the evaluated register form.
@@ -109,12 +106,6 @@ fn source(insn: &Evex) -> Option<Source> {
         role: Role::Vector,
         floating_point,
     };
-    let four_iterations = |floating_point| {
-        Some(Source {
-            role: Role::FourIterations,
-            ..vector_operand(16, floating_point)
-        })
-    };
     let float = |bytes| Some(vector_operand(bytes, true));
     let integer = |bytes| Some(vector_operand(bytes, false));
     // The scalar forms of these FP16 opcodes have an odd number.
@@ -143,8 +134,8 @@ fn source(insn: &Evex) -> Option<Source> {
         (2, 0 | 2 | 3, 0x50 | 0x51) | (2, 0..=2, 0xD2 | 0xD3) if !insn.w => integer(full(4)),
         // VPDPWSSDS, VDPBF16PS, VCVTNE2PS2BF16, VCVTNEPS2BF16.
         (2, 1, 0x53) | (2, 2, 0x52) | (2, 2 | 3, 0x72) if !insn.w => integer(full(4)),
-        // VPCONFLICT, VP2INTERSECT, VPMULTISHIFTQB, VPMADD52LUQ, VPMADD52HUQ.
-        (2, 1, 0xC4) | (2, 3, 0x68) => integer(full(wide)),
+        // VPCONFLICT, VPMULTISHIFTQB, VPMADD52LUQ, VPMADD52HUQ.
+        (2, 1, 0xC4) => integer(full(wide)),
         (2, 1, 0x83 | 0xB4 | 0xB5) if insn.w => integer(full(8)),
         // VPEXPANDB, VPEXPANDW, VEXPANDPS, VEXPANDPD, VPEXPANDD, VPEXPANDQ.
         (2, 1, 0x62 | 0x88 | 0x89) => integer(vector),
@@ -156,10 +147,6 @@ fn source(insn: &Evex) -> Option<Source> {
         // VEXP2, VRCP28, VRSQRT28.
         (2, 1, 0xC8 | 0xCA | 0xCC) => float(full(wide)),
         (2, 1, 0xCB | 0xCD) => float(wide),
-        // VP4DPWSSD, VP4DPWSSDS.
-        (2, 3, 0x52 | 0x53) if insn.memory && !insn.w => four_iterations(false),
-        // V4FMADDPS, V4FMADDSS, V4FNMADDPS, V4FNMADDSS.
-        (2, 3, 0x9A | 0x9B | 0xAA | 0xAB) if insn.memory && !insn.w => four_iterations(true),
         // VPSHUFBITQMB, VGF2P8MULB, VAESENC to VAESDECLAST.
         (2, 1, 0x8F | 0xCF | 0xDC..=0xDF) => integer(vector),
 
@@ -287,8 +274,6 @@ pub(super) fn evaluation(
         }
         let is_operand = |number: u8| match source.role {
             Role::General => false,
-            // Four registers from an aligned number are sources.
-            Role::FourIterations => number == insn.reg || number / 4 == insn.source / 4,
             Role::Vector | Role::Stored => number == insn.reg || number == insn.source,
         };
         let register = (0..8)
@@ -301,16 +286,10 @@ pub(super) fn evaluation(
             broadcast: insn.b,
         };
         let mut form = register_form(bytes, register);
-        match source.role {
+        if source.role == Role::Stored && insn.mask != 0 {
             // The register is not an operand of the instruction. Zeroing keeps
             // its value out of the result.
-            Role::Stored if insn.mask != 0 => form[3] |= 0x80,
-            // Memory at the address in RAX.
-            Role::FourIterations => {
-                form[1] |= 0x60;
-                form[5] &= 0x38;
-            }
-            _ => {}
+            form[3] |= 0x80;
         }
         (form, Some(substitute))
     } else {
@@ -459,11 +438,6 @@ fn lift(
             }
         }
     }
-    if let Some(substitute) = substitute
-        && substitute.role == Role::FourIterations
-    {
-        operations = vec![without_load(operations, substitute.register)?];
-    }
     let mut evaluation = Evaluation {
         operations,
         substitute,
@@ -539,32 +513,6 @@ fn lift(
         }
     }
     Ok(evaluation)
-}
-
-/// The operation of an instruction for four registers, with `register` instead
-/// of its loaded operand. The other operations only load that operand.
-#[cfg(feature = "smir-jit")]
-fn without_load(mut operations: Vec<SmirOp>, register: u8) -> Result<SmirOp, LowerError> {
-    let mut operation = operations
-        .pop()
-        .ok_or_else(|| unsupported("evaluated form without operations"))?;
-    let (OpKind::X86FourFma { mem, .. } | OpKind::X86FourDotProduct { mem, .. }) =
-        &mut operation.kind
-    else {
-        return Err(unsupported("evaluated form with another operation"));
-    };
-    let loads_operand = |op: &SmirOp| op.kind.dests().into_iter().any(|dst| dst == *mem);
-    let only_virtual = |op: &SmirOp| {
-        op.kind
-            .dests()
-            .into_iter()
-            .all(|dst| matches!(dst, VReg::Virtual(_)))
-    };
-    if !operations.last().is_some_and(loads_operand) || !operations.iter().all(only_virtual) {
-        return Err(unsupported("evaluated form with another operand"));
-    }
-    *mem = VReg::Arch(ArchReg::X86(X86Reg::Xmm(register)));
-    Ok(operation)
 }
 
 #[cfg(feature = "smir-jit")]

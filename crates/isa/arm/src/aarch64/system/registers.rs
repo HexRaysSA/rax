@@ -2,6 +2,7 @@
 
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::mask_fpsr;
+use crate::aarch64::execute::tags::TAG_BLOCK_SIZE;
 use crate::aarch64::memory::mmu::{MmuConfig, TranslationGranule};
 use crate::aarch64::sysregs::HSTR_EL2;
 use rax_model_arm::aarch64::control::sctlr;
@@ -60,6 +61,15 @@ impl AArch64Cpu {
                     return Err(ArmError::InvalidExceptionLevel(self.current_el));
                 }
                 return Ok(self.read_aarch32_fpexc());
+            }
+            // GMID_EL1, which reads as zero without FEAT_MTE2
+            (3, 1, 0, 0, 4)
+                if self
+                    .config
+                    .features
+                    .intersects(ArmFeatures::MTE2 | ArmFeatures::MTE3) =>
+            {
+                return Ok(TAG_BLOCK_SIZE);
             }
             // NZCV
             (3, 3, 4, 2, 0) => {

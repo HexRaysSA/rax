@@ -1092,6 +1092,18 @@ impl RegionEmitter<'_> {
                 self.emit_store_op(src, addr, *width)?;
                 self.asm.bind(skip);
             }
+            OpKind::X86CheckAlignment { addr, alignment } if alignment.is_power_of_two() => {
+                let address = self.effective_address(addr)?;
+                let reg = self.emit_address(&address, S0);
+                let mask = u64::from(*alignment) - 1;
+                if mask != 0 {
+                    // The interpreter raises the exception.
+                    let misaligned = self.cold_callout(None);
+                    let encoded = self.asm.try_logic_imm(true, Logic::And, S0, reg, mask);
+                    debug_assert!(encoded);
+                    self.asm.cbnz(true, S0, misaligned);
+                }
+            }
             OpKind::Lea { dst, addr } => self.emit_lea(*dst, addr, 64)?,
             OpKind::X86Lea { dst, addr, width } => self.emit_lea(*dst, addr, width.bits())?,
             OpKind::Fence { kind } => match kind {

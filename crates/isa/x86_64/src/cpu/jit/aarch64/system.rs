@@ -2,42 +2,28 @@
 
 use rax_model_x86_64::system::flags::{X86CliEffect, X86CliState, evaluate_x86_cli};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
-use rax_smir::abi::aarch64::x86_guest::{X86A64ExtState, X86A64SetAlignmentCheck};
+use rax_smir::abi::aarch64::x86_guest::X86A64ExtState;
 
-use super::context::{NativeContext, running};
+use super::context::NativeContext;
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
 
 const CR4_FSGSBASE: u64 = 1 << 16;
 
-const _: X86A64SetAlignmentCheck = rax_x86_a64_set_alignment_check;
-
-/// Implements [`X86A64SetAlignmentCheck`].
-///
-/// # Safety
-///
-/// `state` is the register state in the [`NativeContext`] of a region that this
-/// thread is running.
-pub(super) unsafe extern "C" fn rax_x86_a64_set_alignment_check(
-    state: *mut Aarch64GuestRegs,
-    value: u64,
-) -> u64 {
-    const AC: u64 = flags::bits::AC;
-    // SAFETY: see the function contract.
-    let (cpu, context) = unsafe { running(state) };
-    // The vCPU has the other flags from the last interpreter call.
-    for rflags in [&mut cpu.regs.rflags, &mut context.regs.x86_flags_shadow] {
-        *rflags = if value != 0 {
-            *rflags | AC
-        } else {
-            *rflags & !AC
-        };
-    }
-    cpu.jit_refresh_fast_tlb(context);
-    0
-}
-
 impl X86_64Vcpu {
+    /// Take over RFLAGS.AC, which CLAC and STAC change without the runtime. The
+    /// rights of an access and the translation tables that it fills depend on it.
+    /// The vCPU has the other flags from the last interpreter call.
+    #[inline(always)]
+    pub(super) fn jit_import_alignment_check(&mut self, regs: &Aarch64GuestRegs) {
+        const AC: u64 = flags::bits::AC;
+        if (self.regs.rflags ^ regs.x86_flags_shadow) & AC != 0 {
+            self.regs.rflags ^= AC;
+            self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+            self.mmu.select_jit_fast_tlb(&self.sregs, self.regs.rflags);
+        }
+    }
+
     /// `RIGHT_*` bits for the current mode.
     fn jit_rights(&self) -> u64 {
         const IOPL_MASK: u64 = flags::bits::IOPL_MASK;

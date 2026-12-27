@@ -406,8 +406,10 @@ fn zero_pair_cas_preserves_x0_in_following_instruction() {
                     };
                     assert_eq!(cpu.run_jit(2, level), RiscVExit::Continue);
                     // Both instructions belong to one region.
-                    assert_eq!(cpu.jit_stats().native_executions, 1);
-                    assert_eq!(cpu.jit_stats().interpreter_fallbacks, 0);
+                    if !crate::jit::verify_enabled() {
+                        assert_eq!(cpu.jit_stats().native_executions, 1);
+                        assert_eq!(cpu.jit_stats().interpreter_fallbacks, 0);
+                    }
                 }
             } else {
                 assert_eq!(level, 0);

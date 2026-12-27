@@ -12,6 +12,15 @@ use crate::aarch64::memory::mmu::MemoryType;
 use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
+/// The bytes whose alignment an access needs. They can be more than the access
+/// has: a Q register is two single-copy atomic accesses, and both need an
+/// address that is a multiple of 16.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AlignedUnit {
+    pub(super) va: u64,
+    pub(super) width: usize,
+}
+
 impl AArch64Cpu {
     /// Fault if `va` is not a multiple of `width` and `SCTLR_ELx.A`, the memory
     /// system or its type require that. Only the type comes from the translation,
@@ -23,11 +32,14 @@ impl AArch64Cpu {
         device_memory: bool,
         write: bool,
     ) -> Result<(), ArmError> {
+        if va & (width as u64 - 1) == 0 {
+            return Ok(());
+        }
         let controls = self.pauth_controls();
         let required = controls.sctlr[controls.regime_el()] & sctlr::A != 0
             || self.memory.requires_alignment()
             || device_memory;
-        if required && va & (width as u64 - 1) != 0 {
+        if required {
             return Err(ArmError::MemoryError(MemoryFaultInfo {
                 address: va,
                 access: if write {
@@ -42,7 +54,8 @@ impl AArch64Cpu {
         Ok(())
     }
 
-    fn read_scalar(&self, va: u64, pa: u64, width: usize) -> Result<u64, ArmError> {
+    /// Read `width` bytes at the physical address of `va`.
+    pub(super) fn read_scalar(&self, va: u64, pa: u64, width: usize) -> Result<u64, ArmError> {
         let result = match width {
             1 => self.memory.read_u8(pa).map(u64::from),
             2 => self.memory.read_u16(pa).map(u64::from),
@@ -63,6 +76,17 @@ impl AArch64Cpu {
         width: usize,
         privileged: bool,
     ) -> Result<u64, ArmError> {
+        self.read_data_part(va, width, AlignedUnit { va, width }, privileged)
+    }
+
+    /// Read `width` bytes at `va`, which are a part of `unit` or all of it.
+    pub(super) fn read_data_part(
+        &self,
+        va: u64,
+        width: usize,
+        unit: AlignedUnit,
+        privileged: bool,
+    ) -> Result<u64, ArmError> {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return Err(ArmError::Internal(
                 "unsupported scalar read width".to_string(),
@@ -79,12 +103,12 @@ impl AArch64Cpu {
             self.tlb_note_miss(va, false);
         }
         // SCTLR.A applies before address translation (AArch64.CheckAlignment).
-        self.check_data_alignment(va, width, false, false)?;
+        self.check_data_alignment(unit.va, unit.width, false, false)?;
         self.memory.check_tags(va, width, false)?;
         let (mut mapping, mut span) = self.translate_address_span(va, false, false, privileged)?;
         self.check_data_alignment(
-            va,
-            width,
+            unit.va,
+            unit.width,
             matches!(mapping.attributes.mem_type, MemoryType::Device(_)),
             false,
         )?;
@@ -100,8 +124,8 @@ impl AArch64Cpu {
             if done != 0 {
                 (mapping, span) = self.translate_address_span(current, false, false, privileged)?;
                 self.check_data_alignment(
-                    va,
-                    width,
+                    unit.va,
+                    unit.width,
                     matches!(mapping.attributes.mem_type, MemoryType::Device(_)),
                     false,
                 )?;
@@ -123,7 +147,14 @@ impl AArch64Cpu {
         }
     }
 
-    fn write_scalar(&mut self, va: u64, pa: u64, width: usize, value: u64) -> Result<(), ArmError> {
+    /// Write the low `width` bytes of `value` at the physical address of `va`.
+    pub(in crate::aarch64) fn write_scalar(
+        &mut self,
+        va: u64,
+        pa: u64,
+        width: usize,
+        value: u64,
+    ) -> Result<(), ArmError> {
         let result = match width {
             1 => self.memory.write_u8(pa, value as u8),
             2 => self.memory.write_u16(pa, value as u16),
@@ -164,6 +195,18 @@ impl AArch64Cpu {
         width: usize,
         privileged: bool,
     ) -> Result<(), ArmError> {
+        self.write_data_part(va, value, width, AlignedUnit { va, width }, privileged)
+    }
+
+    /// Write `width` bytes at `va`, which are a part of `unit` or all of it.
+    pub(super) fn write_data_part(
+        &mut self,
+        va: u64,
+        value: u64,
+        width: usize,
+        unit: AlignedUnit,
+        privileged: bool,
+    ) -> Result<(), ArmError> {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return Err(ArmError::Internal(
                 "unsupported scalar write width".to_string(),
@@ -179,12 +222,12 @@ impl AArch64Cpu {
             }
             self.tlb_note_miss(va, true);
         }
-        self.check_data_alignment(va, width, false, true)?;
+        self.check_data_alignment(unit.va, unit.width, false, true)?;
         self.memory.check_tags(va, width, true)?;
         let (mut mapping, mut span) = self.translate_address_span(va, true, false, privileged)?;
         self.check_data_alignment(
-            va,
-            width,
+            unit.va,
+            unit.width,
             matches!(mapping.attributes.mem_type, MemoryType::Device(_)),
             true,
         )?;
@@ -209,8 +252,8 @@ impl AArch64Cpu {
             if done != 0 {
                 (mapping, span) = self.translate_address_span(current, true, false, privileged)?;
                 self.check_data_alignment(
-                    va,
-                    width,
+                    unit.va,
+                    unit.width,
                     matches!(mapping.attributes.mem_type, MemoryType::Device(_)),
                     true,
                 )?;

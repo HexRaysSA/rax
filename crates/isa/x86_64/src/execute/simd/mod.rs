@@ -5,8 +5,7 @@
 //! - `sse`: Packed SSE operations (MOVUPS, MOVAPS, ANDPS, ORPS, XORPS)
 //! - `convert`: Type conversion (CVT* instructions)
 //! - `arith`: Arithmetic (ADD, SUB, MUL, DIV, SQRT)
-//! - `compare`: Comparisons (CMPPS, CMPPD, CMPSS, CMPSD)
-//! - `shuffle`: Shuffle and unpack (PSHUFD, UNPCKLPS, UNPCKHPS)
+//! - `compare`: Predicates of CMPPS and its variants, UCOMISS and UCOMISD
 //! - `minmax`: Min/max operations (MINPS, MAXPS, MINPD, MAXPD)
 //! - `avx512`: AVX-512 instructions (EVEX-encoded)
 //! - `lifted`: instructions that depend on MXCSR or mask a memory operand,
@@ -32,7 +31,6 @@ mod mmx_xmm_transfer;
 mod mov;
 pub(crate) mod ordinary;
 pub(crate) use rax_model_x86_64::simd::pcmpxstrx;
-mod shuffle;
 mod sse;
 mod sse4;
 mod sse4a;

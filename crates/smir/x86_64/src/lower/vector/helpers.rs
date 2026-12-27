@@ -542,7 +542,7 @@ impl X86_64Lowerer {
                 );
             }
         } else {
-            for index in 0..32u8 {
+            for index in self.frame_registers(store) {
                 let reg = PhysReg::Zmm(index);
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_evex_prefix(
@@ -567,7 +567,7 @@ impl X86_64Lowerer {
                 );
             }
 
-            for index in 0..8u8 {
+            for index in self.frame_opmasks(store) {
                 if self.narrow_vector_opmask_helpers {
                     // KMOVW m16,k / k,m16: VEX.L0.66.0F.W0 90/91. A 16-bit
                     // memory store intentionally leaves K[63:16] untouched.

@@ -1,5 +1,5 @@
-//! SVE instructions that have simpler equivalents, because the vector length of
-//! this CPU is always 128 bits.
+//! SVE instructions that have simpler equivalents while the vector length is 128
+//! bits.
 //!
 //! An instruction without a governing predicate then has the effect of an
 //! Advanced SIMD instruction with the same registers, and an element count is a
@@ -26,11 +26,17 @@ pub(super) enum Equivalent {
 /// The equivalent of `word`, or `None` if there is none, `word` is not an SVE
 /// instruction, or a CPU with `features` does not execute it.
 pub(super) fn equivalent(word: u32, features: ArmFeatures) -> Option<Equivalent> {
-    if word >> 25 & 15 != 0b0010
-        || !features.contains(ArmFeatures::SVE)
-        || selected(word, features)?.access != Access::Sve
-    {
+    if word >> 25 & 15 != 0b0010 {
         return None;
+    }
+    match selected(word, features)?.access {
+        Access::Sve if features.contains(ArmFeatures::SVE) => {}
+        // ADDSVL, ADDSPL and RDSVL. Streaming vectors have the same length.
+        Access::Sme if features.contains(ArmFeatures::SME) => {
+            let count = element_count(word & !(1 << 11), VECTOR_BYTES);
+            return count.map(Equivalent::Operation);
+        }
+        _ => return None,
     }
     vector_arithmetic(word)
         .or_else(|| vector_permutation(word))
@@ -38,7 +44,7 @@ pub(super) fn equivalent(word: u32, features: ArmFeatures) -> Option<Equivalent>
         .or_else(|| element_product(word))
         .map(Equivalent::Vector)
         .or_else(|| {
-            element_count(word)
+            element_count(word, VECTOR_BYTES)
                 .or_else(|| register_transfer(word))
                 .map(Equivalent::Operation)
         })
@@ -259,9 +265,9 @@ fn general_or_sp(number: u32) -> VReg {
     }
 }
 
-/// Multiples of the vector length and element counts in general-purpose
-/// registers.
-fn element_count(word: u32) -> Option<OpKind> {
+/// Multiples of the vector length `vector_bytes` and element counts in
+/// general-purpose registers.
+pub(super) fn element_count(word: u32, vector_bytes: i64) -> Option<OpKind> {
     // A result in XZR has no effect.
     let constant = |dst: u32, value: i64| match dst {
         31 => OpKind::Nop,
@@ -282,11 +288,11 @@ fn element_count(word: u32) -> Option<OpKind> {
     let lengths = i64::from((word << 21) as i32 >> 26);
     if word & 0xffff_f800 == 0x04bf_5000 {
         // RDVL.
-        return Some(constant(rd, lengths * VECTOR_BYTES));
+        return Some(constant(rd, lengths * vector_bytes));
     }
     let unit = match word & 0xffe0_f800 {
-        0x0420_5000 => VECTOR_BYTES,     // ADDVL
-        0x0460_5000 => VECTOR_BYTES / 8, // ADDPL
+        0x0420_5000 => vector_bytes,     // ADDVL
+        0x0460_5000 => vector_bytes / 8, // ADDPL
         _ => 0,
     };
     if unit != 0 {
@@ -295,7 +301,7 @@ fn element_count(word: u32) -> Option<OpKind> {
         return Some(sum(dst, src, lengths * unit));
     }
 
-    let elements = VECTOR_BYTES as usize >> (word >> 22 & 3);
+    let elements = vector_bytes as usize >> (word >> 22 & 3);
     let multiplier = i64::from(word >> 16 & 15) + 1;
     let count = sve_pattern_count(word >> 5 & 31, elements) as i64 * multiplier;
     match word & 0xff30_fc00 {
@@ -416,6 +422,9 @@ mod tests {
             (0x0463_5025, sum(x(5), x(3), 2)),   // addpl x5, x3, #1
             (0x047f_503f, sum(sp, sp, 2)),       // addpl sp, sp, #1
             (0x0423_503f, sum(sp, x(3), 16)),    // addvl sp, x3, #1
+            (0x04bf_5823, constant(x(3), 16)),   // rdsvl x3, #1
+            (0x043f_5fdf, sum(sp, sp, -32)),     // addsvl sp, sp, #-2
+            (0x0463_5825, sum(x(5), x(3), 2)),   // addspl x5, x3, #1
             (0x04a0_e3ff, OpKind::Nop),          // cntw xzr
             (0x04b0_e3ff, OpKind::Nop),          // incw xzr
         ] {

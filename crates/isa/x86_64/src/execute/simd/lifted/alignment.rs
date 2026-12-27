@@ -93,8 +93,8 @@ fn split(address: &Address) -> (Address, i64) {
 }
 
 /// The operand of the instruction `ops` that the operation `kind` accesses.
-/// Accesses of one operand differ only in their displacement. Those of gathers
-/// and scatters have different index registers, so each element is an operand.
+/// Accesses of one operand differ only in their displacement. Gathers and
+/// scatters, which have no alignment checks, do not execute as operations.
 pub(super) fn operand(ops: &[SmirOp], kind: &OpKind) -> Option<Operand> {
     let (address, _, direction) = access(kind)?;
     let (base, displacement) = split(address);

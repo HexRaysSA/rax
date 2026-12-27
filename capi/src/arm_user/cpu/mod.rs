@@ -194,6 +194,14 @@ impl A32AddressSpace for RegionMemory {
             !reservations::write_watches_active() && monitor.domain().has_single_monitor();
         (is_private || monitor.admits_direct_stores(host as usize)).then_some(host)
     }
+    fn a32_is_ram(&self, page: u64, write: bool) -> bool {
+        let access = if write {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        self.host_page(page, access).is_some()
+    }
     fn a32_store(
         &self,
         address: u64,

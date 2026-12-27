@@ -69,6 +69,11 @@ impl ArrivalCounters {
         }
     }
 
+    /// Let the next arrival at `pc` be the last one before its compilation.
+    pub(super) fn expect(&mut self, pc: u64) {
+        *self.slot(pc) = hot_arrivals() - 1;
+    }
+
     pub(crate) fn clear(&mut self) {
         self.0.fill(0);
     }
@@ -129,11 +134,10 @@ impl AArch64Cpu {
             .then(|| u32::from_le_bytes(word))
     }
 
-    /// Whether this CPU never runs native code in its present configuration. The
-    /// code is for vectors of 128 bits only.
+    /// Whether this CPU never runs native code in its present configuration.
     #[inline]
     pub(super) fn native_code_is_off(&self) -> bool {
-        self.execution.disabled || self.sve_vl != 128
+        self.execution.disabled
     }
 
     /// Whether state other than the code itself permits native code to run.

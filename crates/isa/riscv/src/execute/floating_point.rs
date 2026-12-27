@@ -20,6 +20,49 @@ fn neg16(bits: u64) -> u64 {
     bits ^ 0x8000
 }
 
+/// Whether `op` belongs to the Q extension. It has decode and disassembly
+/// parity only. The FP register file has 64-bit registers, so executing a
+/// binary128 instruction is illegal.
+pub(super) fn is_quad_precision(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Flq
+            | Op::Fsq
+            | Op::FmaddQ
+            | Op::FmsubQ
+            | Op::FnmsubQ
+            | Op::FnmaddQ
+            | Op::FaddQ
+            | Op::FsubQ
+            | Op::FmulQ
+            | Op::FdivQ
+            | Op::FsqrtQ
+            | Op::FsgnjQ
+            | Op::FsgnjnQ
+            | Op::FsgnjxQ
+            | Op::FminQ
+            | Op::FmaxQ
+            | Op::FcvtSQ
+            | Op::FcvtQS
+            | Op::FcvtDQ
+            | Op::FcvtQD
+            | Op::FcvtHQ
+            | Op::FcvtQH
+            | Op::FeqQ
+            | Op::FltQ
+            | Op::FleQ
+            | Op::FclassQ
+            | Op::FcvtWQ
+            | Op::FcvtWuQ
+            | Op::FcvtLQ
+            | Op::FcvtLuQ
+            | Op::FcvtQW
+            | Op::FcvtQWu
+            | Op::FcvtQL
+            | Op::FcvtQLu
+    )
+}
+
 impl RiscVCpu {
     /// Dynamic rounding mode field (`fcsr.frm`).
     #[inline]
@@ -106,45 +149,7 @@ impl RiscVCpu {
         let rs3 = insn.rs3;
         let mut flags = 0u32;
 
-        // Q currently has decode/disassembly parity only; the FP register file
-        // is still 64-bit, so executing binary128 instructions is illegal.
-        if matches!(
-            insn.op,
-            Op::Flq
-                | Op::Fsq
-                | Op::FmaddQ
-                | Op::FmsubQ
-                | Op::FnmsubQ
-                | Op::FnmaddQ
-                | Op::FaddQ
-                | Op::FsubQ
-                | Op::FmulQ
-                | Op::FdivQ
-                | Op::FsqrtQ
-                | Op::FsgnjQ
-                | Op::FsgnjnQ
-                | Op::FsgnjxQ
-                | Op::FminQ
-                | Op::FmaxQ
-                | Op::FcvtSQ
-                | Op::FcvtQS
-                | Op::FcvtDQ
-                | Op::FcvtQD
-                | Op::FcvtHQ
-                | Op::FcvtQH
-                | Op::FeqQ
-                | Op::FltQ
-                | Op::FleQ
-                | Op::FclassQ
-                | Op::FcvtWQ
-                | Op::FcvtWuQ
-                | Op::FcvtLQ
-                | Op::FcvtLuQ
-                | Op::FcvtQW
-                | Op::FcvtQWu
-                | Op::FcvtQL
-                | Op::FcvtQLu
-        ) {
+        if is_quad_precision(insn.op) {
             return Err(Trap::illegal(insn.raw));
         }
 

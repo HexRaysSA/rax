@@ -15,8 +15,25 @@ fn words() -> Vec<u32> {
         .unwrap()
         .iter()
         .map(|record| record["word"].as_u64().unwrap() as u32)
+        .chain(LOADS_AND_STORES)
         .collect()
 }
+
+/// `ldxp x1, x1, [x2]` and `ldaxp w1, w1, [x2]`, whose address is not aligned, and
+/// unallocated words among the loads and stores of a register. The first three of
+/// those are LDRAA and LDRAB with a size other than 0b11.
+const LOADS_AND_STORES: [u32; 10] = [
+    0xc87f_0441,
+    0x887f_8441,
+    0x3820_0441,
+    0x7820_0c41,
+    0xb8a0_0441,
+    0x3c20_0041,
+    0x3c60_0441,
+    0xfc20_0041,
+    0x3ce0_0c41,
+    0x7c60_0c41,
+];
 
 fn cpu(word: u32, el: u8, btype: u8) -> AArch64Cpu {
     let mut config = AArch64Config {

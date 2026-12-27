@@ -11,6 +11,7 @@ use super::walker::Random;
 use super::{CODE, config, cpu_with_code};
 use crate::cpu::RiscVCpu;
 use crate::exception::IMPLEMENTED_INTERRUPT_MASK;
+use crate::jit::verify_enabled;
 
 const SEED: u64 = 0x5eed_0008;
 
@@ -184,7 +185,7 @@ fn trap_handlers_and_critical_sections_call_no_helper() {
     };
     let (calls, cpu) = run(&program, prepare);
     // The environment call is one.
-    assert_eq!(calls, 1);
+    assert!(calls == 1 || verify_enabled(), "{calls}");
     assert_eq!(
         (cpu.x(4), cpu.csr_read(SSCRATCH as u16)),
         (0x2222, Ok(0x1111))
@@ -225,7 +226,7 @@ fn machine_registers_need_no_helper() {
         // Delegation leaves to the runtime while the hart has the external
         // interrupt, and the environment call is one more.
         let calls = helpers::calls() - before;
-        assert_eq!(calls, 6 + 1, "{value:#x}");
+        assert!(calls == 6 + 1 || verify_enabled(), "{value:#x}: {calls}");
     }
 }
 
@@ -283,7 +284,10 @@ fn a_change_of_the_translation_leaves_the_access_to_the_runtime() {
     ];
     for (value, expected) in [(STATUS_SUM, 3), (1 << 8, 1)] {
         let (calls, cpu) = run(&program, |cpu| cpu.set_x(9, value));
-        assert_eq!(calls, expected, "{value:#x}");
+        assert!(
+            calls == expected || verify_enabled(),
+            "{value:#x}: {calls} calls"
+        );
         assert_eq!(cpu.x(5) & value, 0);
     }
 }
@@ -345,20 +349,23 @@ fn counters_are_exact_and_need_no_helper() {
             });
             let calls = helpers::calls() - before;
             let expected = u64::from(exit == RiscVExit::Ecall);
-            assert_eq!(calls, expected, "budget {budget}");
+            assert!(
+                calls == expected || verify_enabled(),
+                "budget {budget}: {calls} calls"
+            );
         }
     }
 }
 
-/// An environment call takes a cycle but does not retire. The handler and the
-/// caller read the counters without leaving native code in between.
-#[test]
-fn counters_exclude_environment_calls_that_the_guest_handles() {
+/// Run a loop with `trapping`, which takes a cycle but does not retire. The
+/// handler and the caller read the counters without leaving native code in
+/// between.
+fn run_loop_with_handler(config: RiscVConfig, trapping: u32) {
     const HANDLER: u64 = CODE + 0x800;
     const STEPS: u64 = 60_000;
     let caller = [
         addi(5, 5, 1),
-        ECALL,
+        trapping,
         csrr(6, 0xc02),
         csrr(7, 0xc00),
         add(8, 8, 6),
@@ -376,7 +383,7 @@ fn counters_exclude_environment_calls_that_the_guest_handles() {
         0x3020_0073, // mret
     ];
     let start = || {
-        let mut cpu = cpu_with_code(RiscVConfig::rv64gc(), &assemble(&caller));
+        let mut cpu = cpu_with_code(config, &assemble(&caller));
         cpu.write_memory(HANDLER, &assemble(&handler)).unwrap();
         cpu.csr_write(0x305, HANDLER).unwrap();
         cpu.csr_write(0x306, 7).unwrap();
@@ -386,7 +393,8 @@ fn counters_exclude_environment_calls_that_the_guest_handles() {
     };
     let step = |cpu: &mut RiscVCpu| match cpu.step() {
         RiscVExit::Ecall => cpu.deliver_ecall_trap(),
-        exit => assert_eq!(exit, RiscVExit::Continue),
+        RiscVExit::Continue => {}
+        exit => assert_eq!(exit, RiscVExit::Trap(Trap::illegal(trapping))),
     };
     let mut native = start();
     let options = SliceOptions {
@@ -405,8 +413,43 @@ fn counters_exclude_environment_calls_that_the_guest_handles() {
         step(&mut direct);
     }
     assert_eq!(native.checkpoint_state(), direct.checkpoint_state());
-    assert!(native.jit_stats().native_executions < STEPS / 100);
     assert_eq!(native.cycle - native.instret(), native.x(5));
+    let stats = native.jit_stats();
+    assert!(
+        stats.native_executions < 100 || verify_enabled(),
+        "{trapping:#010x}: {stats:?}"
+    );
+}
+
+#[test]
+fn counters_exclude_environment_calls_that_the_guest_handles() {
+    run_loop_with_handler(RiscVConfig::rv64gc(), ECALL);
+}
+
+/// Words that the decoder does not know, instructions that no hart has, and
+/// ones that need another privilege.
+#[test]
+fn a_handler_of_illegal_instructions_continues_in_native_code() {
+    let isa = Isa {
+        q: true,
+        v: true,
+        xthead: true,
+        ..Isa::rv64gc()
+    };
+    let config = config(Xlen::Rv64, isa);
+    let words = [
+        0xffff_ffff,
+        0x0631_70d3, // fadd.q ft1, ft2, ft3
+        0x0013_4007, // flq ft0, 1(t1)
+        0x8231_708b, // th.vpmaqa.vv v1, v2, v3
+        csrr(6, MSTATUS),
+        csrrw(0, SSCRATCH, 5),
+        0x3020_0073, // mret
+        0x1200_0073, // sfence.vma
+    ];
+    for word in words {
+        run_loop_with_handler(config, word);
+    }
 }
 
 #[test]
@@ -439,7 +482,10 @@ fn counter_enables_restrict_lower_privileges() {
                     let what = format!("{word:#010x} {privilege:?} {enables:#o}");
                     assert_eq!(exit == RiscVExit::Continue, is_legal, "{what}");
                     let calls = helpers::calls() - before;
-                    assert_eq!(calls, u64::from(!is_legal), "{what}");
+                    assert!(
+                        calls == u64::from(!is_legal) || verify_enabled(),
+                        "{what}: {calls} calls"
+                    );
                 }
             }
         }

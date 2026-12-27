@@ -55,6 +55,16 @@ pub(super) enum Way {
     Launch(bool),
 }
 
+/// What precedes a transfer, so that it runs in an interrupt shadow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shadow {
+    None,
+    /// STI. A shadow starts if IF is clear.
+    Interrupts,
+    /// PUSH SS; POP SS
+    Stack,
+}
+
 #[derive(Clone, Debug)]
 pub(super) enum Part {
     Item(Item),
@@ -69,11 +79,14 @@ pub(super) enum Part {
     Local(Vec<Part>, bool, bool),
     /// Store AL or AX to the immediate operand with this number.
     Patch(bool, usize),
+    /// SYSENTER with a return frame at ECX, which the handler uses.
+    FastCall(Shadow),
     /// Enter another segment. `alias` selects the CS with another base.
     Transfer {
         callee: usize,
         way: Way,
         alias: bool,
+        shadow: Shadow,
     },
 }
 
@@ -90,6 +103,7 @@ impl Part {
             Self::Transfer { way, .. } => {
                 matches!(way, Way::PushJump | Way::FlagsPushJump | Way::Launch(_))
             }
+            Self::FastCall(_) => true,
             Self::Item(_) | Self::Bytes(_) | Self::Patch(..) => false,
         }
     }
@@ -112,6 +126,8 @@ pub(super) struct Node {
     pub(super) stack: Option<u16>,
     /// Whether the gates are trap gates.
     pub(super) is_trap: bool,
+    /// In front of the return.
+    pub(super) shadow: Shadow,
     pub(super) parts: Vec<Part>,
 }
 
@@ -175,6 +191,7 @@ pub(super) const LEAVE_USER: u8 = 0x2F;
 pub(super) const FIRST_VECTOR: u8 = 0x30;
 pub(super) const INTERRUPT: u8 = 0x40;
 
+const PORT: u32 = 0x3F8;
 const SS: u8 = 0x36;
 
 /// Linear address of the code of a segment.
@@ -403,6 +420,7 @@ impl Writer<'_> {
             self.load_stack(FLAT_DATA);
             self.raw(&[0xFB]); // STI
         }
+        self.shadow(self.node().shadow);
         match frame {
             Frame::Far(wide) if released == 0 => self.sized(wide, &[0xCB]),
             Frame::Far(wide) => {
@@ -461,10 +479,31 @@ impl Writer<'_> {
                 };
                 self.absolute(false, &[0x89 - u8::from(*is_byte)], 0, target);
             }
-            Part::Transfer { callee, way, alias } => {
-                self.transfer(*callee, *way, *alias);
+            Part::FastCall(shadow) => {
+                self.sized(true, &[0x0E]); // PUSH CS
+                let back = self.push_offset(true);
+                self.sized(true, &[0x89, 0xE1]); // MOV ECX, ESP
+                self.shadow(*shadow);
+                self.raw(&[0x0F, 0x34]);
+                self.resolve_offset(back);
+            }
+            Part::Transfer {
+                callee,
+                way,
+                alias,
+                shadow,
+            } => {
+                self.transfer(*callee, *way, *alias, *shadow);
                 self.load_pointers();
             }
+        }
+    }
+
+    fn shadow(&mut self, shadow: Shadow) {
+        match shadow {
+            Shadow::None => {}
+            Shadow::Interrupts => self.raw(&[0xFB]),
+            Shadow::Stack => self.raw(&[0x16, 0x17]),
         }
     }
 
@@ -498,7 +537,7 @@ impl Writer<'_> {
         self.number(false, selector.into());
     }
 
-    fn transfer(&mut self, callee: usize, way: Way, alias: bool) {
+    fn transfer(&mut self, callee: usize, way: Way, alias: bool, shadow: Shadow) {
         let program = self.program;
         let node = &program.nodes[callee];
         let entry = node.entry(program, callee, alias);
@@ -510,12 +549,16 @@ impl Writer<'_> {
             self.push(wide, 0x1234 + u64::from(value));
         }
         match way {
-            Way::Call => self.far(0x9A, wide, entry),
+            Way::Call => {
+                self.shadow(shadow);
+                self.far(0x9A, wide, entry);
+            }
             Way::CallMemory => {
                 let pointer = POINTERS + 8 * (self.index * NODES + callee) as u64;
                 let mut bytes = entry.1.to_le_bytes()[..if wide { 4 } else { 2 }].to_vec();
                 bytes.extend(entry.0.to_le_bytes());
                 self.image.parts.push((pointer, bytes));
+                self.shadow(shadow);
                 self.absolute(wide, &[0xFF], 3, pointer);
             }
             Way::PushJump | Way::FlagsPushJump => {
@@ -524,25 +567,37 @@ impl Writer<'_> {
                 }
                 self.sized(wide, &[0x0E]);
                 let back = self.push_offset(wide);
+                self.shadow(shadow);
                 self.far(0xEA, wide, entry);
                 self.resolve_offset(back);
             }
             Way::Gate => {
                 let selector = (GATES as u16 + callee as u16) * 8 | 3;
+                self.shadow(shadow);
                 self.far(0x9A, self.wide(), (selector, 0x7777));
             }
-            Way::Interrupt => self.raw(&[0xCD, FIRST_VECTOR + callee as u8]),
+            Way::Interrupt => {
+                self.shadow(shadow);
+                self.raw(&[0xCD, FIRST_VECTOR + callee as u8]);
+            }
             Way::FlagsCall => {
                 self.sized(wide, &[0x9C]);
+                self.shadow(shadow);
                 self.far(0x9A, wide, entry);
             }
-            Way::Launch(has_flags) => self.launch(callee, entry, has_flags),
+            Way::Launch(has_flags) => self.launch(callee, entry, has_flags, shadow),
         }
     }
 
     /// Enter code of an outer level. It comes back through the stack of the TSS,
     /// where the handler finds CS and EIP.
-    fn launch(&mut self, callee: usize, (selector, offset): (u16, u64), has_flags: bool) {
+    fn launch(
+        &mut self,
+        callee: usize,
+        (selector, offset): (u16, u64),
+        has_flags: bool,
+        shadow: Shadow,
+    ) {
         const KERNEL_STACK: u64 = TSS + 4;
         let program = self.program;
         let is_virtual = program.nodes[callee].level == Level::Virtual;
@@ -565,6 +620,7 @@ impl Writer<'_> {
         }
         self.push(true, selector.into());
         self.push(true, offset);
+        self.shadow(shadow);
         self.sized(true, &[if has_flags { 0xCF } else { 0xCB }]);
         self.resolve_offset(back);
         self.absolute(true, &[0x8F], 0, KERNEL_STACK); // POP
@@ -864,7 +920,19 @@ impl Generator {
             data: self.pick(&[USER_DATA, USER_DATA, USER_NARROW_STACK]),
             stack: self.pick(&[None, Some(FLAT_DATA), Some(NARROW_STACK)]),
             is_trap: self.chance(2),
+            shadow: self.shadow(level),
             parts: Vec::new(),
+        }
+    }
+
+    /// Code of a user seldom has the right to change IF.
+    fn shadow(&mut self, level: Level) -> Shadow {
+        let is_kernel = matches!(level, Level::Kernel | Level::Real);
+        match below(&mut self.random, 8) {
+            0 => Shadow::Stack,
+            1 | 2 if is_kernel => Shadow::Interrupts,
+            3 if self.chance(8) => Shadow::Interrupts,
+            _ => Shadow::None,
         }
     }
 
@@ -877,8 +945,10 @@ impl Generator {
     fn part(&mut self, program: &Program, index: usize, depth: usize) -> Part {
         let node = &program.nodes[index];
         let is_protected = !matches!(node.level, Level::Real | Level::Virtual);
-        match below(&mut self.random, 22) {
+        match below(&mut self.random, 24) {
             0 | 1 => Part::Bytes(self.stack_item(node)),
+            22 => Part::Bytes(self.port_item(node)),
+            23 if node.level == Level::Kernel => Part::FastCall(self.shadow(node.level)),
             // Many of these fault, which ends the pass.
             2 => {
                 let part = Box::new(Part::Bytes(self.segment_item(node)));
@@ -976,7 +1046,27 @@ impl Generator {
             callee,
             way,
             alias: has_alias && self.chance(2),
+            shadow: self.shadow(from.level),
         })
+    }
+
+    /// The transfer of an element through a port, some of them in the shadow of
+    /// another instruction.
+    fn port_item(&mut self, node: &Node) -> Vec<u8> {
+        let mut code = Self::prefix(node, true).to_vec();
+        code.push(0xBA); // MOV EDX, port
+        code.extend(PORT.to_le_bytes());
+        match self.shadow(node.level) {
+            Shadow::None => {}
+            Shadow::Interrupts => code.push(0xFB),
+            Shadow::Stack => code.extend([0x16, 0x17]),
+        }
+        if self.chance(3) {
+            code.push(0x66);
+        }
+        // INS, OUTS, IN and OUT
+        code.push(self.pick(&[0x6C, 0x6D, 0x6E, 0x6F, 0xEC, 0xED, 0xEE, 0xEF]));
+        code
     }
 
     /// Prefix of an instruction with operands of 32 bits or of 16 bits.

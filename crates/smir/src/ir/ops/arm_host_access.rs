@@ -156,32 +156,29 @@ fn decode(host: u32) -> Option<Transfer> {
         .or_else(|| decode_exclusive(host))
 }
 
-/// LDXR, STXR and the pairs of doublewords, LDXP and STXP, with their acquire
-/// and release forms.
+/// LDXR, STXR and the pairs, LDXP and STXP, with their acquire and release forms.
+///
+/// The status of a store can be one of its other registers, which is CONSTRAINED
+/// UNPREDICTABLE. The lowerer reads them before it writes the status.
 fn decode_exclusive(host: u32) -> Option<Transfer> {
     use GeneralUse::{Read, Write};
     let field = |low: u32| host >> low & 31;
-    let pair = host & 0xffa0_03e0 == 0xc820_0000;
+    let pair = host & 0xbfa0_03e0 == 0x8820_0000;
     let single = host & 0x3fa0_7fe0 == 0x0800_7c00;
     if !pair && !single {
         return None;
     }
     let load = host >> 22 & 1 != 0;
     let (rt, rt2, rs) = (field(0), field(10), field(16));
-    // The status of a store that is also a transferred register is
-    // CONSTRAINED UNPREDICTABLE, as are two equal destinations.
-    let valid = if load {
-        rs == 31 && !(pair && rt == rt2)
-    } else {
-        rs == 31 || rs != rt && !(pair && rs == rt2)
-    };
+    // Two equal destinations are UNDEFINED on this CPU.
+    let valid = !load || rs == 31 && !(pair && rt == rt2);
     let usage = if load { Write } else { Read };
     let general = [
         Some(GeneralField::new(0, usage)),
         pair.then_some(GeneralField::new(10, usage)),
         (!load).then_some(GeneralField::new(16, Write)),
     ];
-    let bytes = if pair { 16 } else { 1 << (host >> 30) };
+    let bytes = (1 << (host >> 30)) << u32::from(pair);
     valid.then_some(Transfer {
         general,
         load,
@@ -252,6 +249,7 @@ fn decode_vectors(host: u32) -> Option<Transfer> {
 fn decode_general(host: u32) -> Option<Transfer> {
     use GeneralUse::{Read, Update, Write};
     const RT: u32 = 0;
+    const RT2: u32 = 10;
     const RS: u32 = 16;
 
     if host == DC_ZVA {
@@ -275,6 +273,19 @@ fn decode_general(host: u32) -> Option<Transfer> {
         }
         let transfer = Transfer::single(opc != 0, bytes);
         return Some(if plain { transfer } else { transfer.ordered() });
+    }
+    // LDP and STP of W and X registers.
+    if host & 0x7fbf_83e0 == 0x2900_0000 {
+        let load = host >> 22 & 1 != 0;
+        let usage = if load { Write } else { Read };
+        let fields = [RT, RT2].map(|shift| Some(GeneralField::new(shift, usage)));
+        let pair = Transfer {
+            load,
+            store: !load,
+            ..Transfer::general(fields, 8 << (host >> 31))
+        };
+        let unallocated = load && host >> RT & 31 == host >> RT2 & 31;
+        return (!unallocated).then_some(pair);
     }
     // LDAR, STLR and LDAPR.
     let load = match host & 0x3fff_ffe0 {
@@ -464,6 +475,8 @@ mod tests {
             (0x3900_0004, &[4], &[], 1),              // strb w4, [x0]
             (0xb980_001e, &[], &[30], 4),             // ldrsw x30, [x0]
             (0x79c0_001f, &[], &[], 2),               // ldrsh wzr, [x0]
+            (0xa940_0801, &[], &[1, 2], 16),          // ldp x1, x2, [x0]
+            (0x2900_7c02, &[2], &[], 8),              // stp w2, wzr, [x0]
             (0xc8df_fc05, &[], &[5], 8),              // ldar x5, [x0]
             (0x489f_fc06, &[6], &[], 2),              // stlrh w6, [x0]
             (0xb8bf_c007, &[], &[7], 4),              // ldapr w7, [x0]
@@ -479,6 +492,10 @@ mod tests {
             (0xc81f_fc1f, &[], &[], 8),               // stlxr wzr, xzr, [x0]
             (0xc87f_8801, &[], &[1, 2], 16),          // ldaxp x1, x2, [x0]
             (0xc823_0801, &[1, 2], &[3], 16),         // stxp w3, x1, x2, [x0]
+            (0x887f_0801, &[], &[1, 2], 8),           // ldxp w1, w2, [x0]
+            (0x8823_fc01, &[1], &[3], 8),             // stlxp w3, w1, wzr, [x0]
+            (0xc801_7c01, &[1], &[1], 8),             // stxr w1, x1, [x0]
+            (0xc822_0801, &[1, 2], &[2], 16),         // stxp w2, x1, x2, [x0]
         ];
         let registers = |numbers: &[u8]| -> Vec<VReg> {
             numbers
@@ -526,15 +543,17 @@ mod tests {
             0x7d80_0000, // Q register with a halfword size
             0x2d40_0000, // ldp s0, s0 is unpredictable
             0xed40_0400, // unallocated pair size
+            0xa940_0401, // ldp x1, x1, [x0] is unpredictable
+            0x6940_0801, // ldpsw x1, x2, [x0]
+            0xa940_8801, // ldp x1, x2, [x0, #8]
             0x4c40_7020, // base register X1
             0x4cdf_7000, // post-indexed
             0xf940_0020, // ldr x0, [x1]
             0xf980_0000, // prfm
             0xb9c0_0000, // sign extension of a word to a word
-            0x887f_0801, // ldxp w1, w2, [x0]
-            0xc87f_0401, // ldxp x1, x1, [x0] is unpredictable
-            0xc801_7c01, // stxr w1, x1, [x0] is unpredictable
-            0xc802_0801, // stxp w2, x1, x2, [x0] is unpredictable
+            0xc87f_0401, // ldxp x1, x1, [x0]
+            0x887f_0401, // ldxp w1, w1, [x0]
+            0x487f_0801, // ldxp of halfwords
             0xc85e_7c00, // ldxr with a status register
             0xc85f_7c20, // ldxr x0, [x1]
             0x0823_7c04, // casp of an odd pair

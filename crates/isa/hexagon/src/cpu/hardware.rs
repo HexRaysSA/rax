@@ -2,7 +2,7 @@
 use super::*;
 use crate::decode::ThreadCommand;
 use crate::decode::{SupervisorTransfer, SystemOperation, physical_word_address};
-use crate::hardware::{Event, Hardware, ThreadState, Transfer};
+use crate::hardware::{Hardware, ThreadState, Transfer};
 
 pub(super) use crate::hardware::icache::Change as CacheAction;
 
@@ -166,25 +166,8 @@ impl HexagonVcpu {
         if self.hardware().is_some_and(Hardware::idle) {
             return Ok(Some(VcpuExit::Hlt));
         }
-        let event = match self.step_packet_atomic() {
-            Err(Error::PageFault { vaddr, error_code }) => {
-                Event::address(error_code as u8, vaddr as u32)
-            }
-            Err(Error::AlignmentFault {
-                access, address, ..
-            }) => Event::alignment(access, address as u32),
-            Err(Error::InvalidInstruction { .. }) => Event::fault(0x15),
-            Ok(Some(VcpuExit::Exception(cause))) => Event::fault(cause),
-            result => return result,
-        };
-        let hw = self.hardware.as_deref_mut().expect("hardware mode");
-        if hw.defer_miss(event, self.regs.pc()) {
-            return Ok(Some(VcpuExit::Hlt));
-        }
-        self.monitor.clear();
-        let vector = hw.enter_event(event, self.regs.pc());
-        self.set_pc(vector);
-        Ok(None)
+        let result = self.step_packet_atomic();
+        self.raise(result)
     }
 
     /// Per-thread DMA state, including the Monitor configuration ports.

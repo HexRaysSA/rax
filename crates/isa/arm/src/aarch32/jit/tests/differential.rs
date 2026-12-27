@@ -3,6 +3,8 @@
 //! Each case runs the same code from the same state in both and compares the
 //! registers, the memory, the event that ended the run and the number of
 //! instructions. The seeds are fixed, so a failure is reproducible.
+//! `RAX_A32_JIT_SEED=n` chooses other ones for all tests with random numbers
+//! except the census.
 
 use super::env::{CODE, RAM_BASE, RAM_SIZE, READ_ONLY, TestEnv};
 use crate::aarch32::cpu::ProcessorMode;
@@ -19,7 +21,15 @@ use rax_smir::lower::cross::arm::aarch32::region::op::Op;
 pub(super) struct Random(u64);
 
 impl Random {
+    /// The generator for `seed`, or another one with `RAX_A32_JIT_SEED`.
     pub(super) fn new(seed: u64) -> Self {
+        let offset = std::env::var("RAX_A32_JIT_SEED")
+            .map_or(0, |offset| offset.parse::<u64>().expect("a decimal number"));
+        Self::fixed(seed ^ offset << 32)
+    }
+
+    /// The generator for `seed`, for a test that knows its numbers.
+    pub(super) fn fixed(seed: u64) -> Self {
         Random(seed | 1)
     }
 
@@ -334,7 +344,7 @@ fn single_t16_instructions_match_the_interpreter() {
             // One case in four puts the instruction in an IT block.
             let mut code = Vec::new();
             if profile.has_thumb2() && random.one_in(4) {
-                code.push(0xbf08 | (random.below(14) as u16) << 4);
+                code.push(0xbf08 | (random.below(16) as u16) << 4);
             }
             // The pair 0x46c0 is NOP in every Thumb version.
             code.extend([halfword, 0x46c0, 0x46c0, 0x46c0, 0xe7fe]);
@@ -367,7 +377,7 @@ fn single_t32_instructions_match_the_interpreter() {
         // One case in four puts the instruction in an IT block.
         let mut code = Vec::new();
         if random.one_in(4) {
-            code.push(0xbf08 | (random.below(14) as u16) << 4);
+            code.push(0xbf08 | (random.below(16) as u16) << 4);
         }
         code.extend([first, second, 0x46c0, 0x46c0, 0xe7fe]);
         env.load_halfwords(CODE, &code);

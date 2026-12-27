@@ -59,9 +59,16 @@ pub struct HexagonJitStats {
     /// Compiled blocks that can stop behind each packet, for limits that end
     /// inside of a block. `regions` does not include them.
     pub tails: u64,
-    /// Packets of `region_packets` that stored to a page with code or page
-    /// tables. Each of them ran alone.
+    /// Packets of `served_accesses` that stored to a page with code or page
+    /// tables.
     pub marked_stores: u64,
+    /// Packets of `region_packets` with a gather or a scatter whose elements
+    /// the vCPU moved. Each of them ran alone.
+    pub served_elements: u64,
+    /// Packets of `region_packets` with another access that the vCPU did,
+    /// because it crossed a page or because its page had no entry for it.
+    /// Each of them ran alone.
+    pub served_accesses: u64,
 }
 
 enum State {

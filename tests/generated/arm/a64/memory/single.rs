@@ -23068,9 +23068,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_size_0_min_400_
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23090,9 +23090,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_size_1_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23112,9 +23112,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_size_2_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23156,9 +23156,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_m_0_min_400_382
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23178,9 +23178,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_m_1_max_400_38a
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23200,9 +23200,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_s_0_min_400_382
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23222,9 +23222,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_s_1_max_400_386
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23244,9 +23244,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_0_zero_400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23266,9 +23266,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_1_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23289,9 +23289,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_3_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23311,9 +23311,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_4_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23334,9 +23334,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_7_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23356,9 +23356,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_8_poweroft
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23379,9 +23379,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_15_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23401,9 +23401,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_16_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23424,9 +23424,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_31_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23446,9 +23446,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_32_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23469,9 +23469,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_63_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23491,9 +23491,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_64_powerof
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23514,9 +23514,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_127_powero
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23537,9 +23537,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_128_powero
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23560,9 +23560,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_255_powero
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23583,9 +23583,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_256_powero
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23605,9 +23605,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_imm9_511_max_40
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23627,9 +23627,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_w_0_min_400_382
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23649,9 +23649,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_w_1_max_400_382
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23671,9 +23671,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rn_0_min_400_38
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23693,9 +23693,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rn_1_poweroftwo
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23716,9 +23716,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rn_30_poweroftw
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23738,9 +23738,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rn_31_max_400_3
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23760,9 +23760,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rt_0_min_400_38
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23782,9 +23782,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rt_1_poweroftwo
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23805,9 +23805,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rt_30_poweroftw
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23827,9 +23827,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_field_rt_31_max_400_3
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23849,9 +23849,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_0_400_38200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23871,9 +23871,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_1_400_78200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23893,9 +23893,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_2_400_b8200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23937,9 +23937,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_4_400_38200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23959,9 +23959,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_5_400_38a00400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -23981,9 +23981,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_6_400_38200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24003,9 +24003,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_7_400_38600400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24025,9 +24025,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_8_400_38200400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24047,9 +24047,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_9_400_38201400(
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24069,9 +24069,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_10_400_38203400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24091,9 +24091,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_11_400_38204400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24113,9 +24113,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_12_400_38207400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24135,9 +24135,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_13_400_38208400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24157,9 +24157,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_14_400_3820f400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24179,9 +24179,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_15_400_38210400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24201,9 +24201,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_16_400_3821f400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24223,9 +24223,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_17_400_38220400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24245,9 +24245,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_18_400_3823f400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24267,9 +24267,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_19_400_38240400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24289,9 +24289,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_20_400_3827f400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24311,9 +24311,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_21_400_38280400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24333,9 +24333,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_22_400_382ff400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24355,9 +24355,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_23_400_38300400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24377,9 +24377,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_24_400_383ff400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24399,9 +24399,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_25_400_38200400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24421,9 +24421,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_26_400_38200c00
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24443,9 +24443,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_27_400_38200400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24465,9 +24465,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_28_400_38200420
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24487,9 +24487,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_29_400_382007c0
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24509,9 +24509,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_30_400_382007e0
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24531,9 +24531,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_31_400_38200400
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24553,9 +24553,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_32_400_38200401
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24575,9 +24575,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_33_400_3820041e
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24597,9 +24597,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_34_400_3820041f
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24619,9 +24619,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_35_400_38200421
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24641,9 +24641,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_combo_36_400_382007ff
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24664,9 +24664,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_size_0_size_v
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24687,9 +24687,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_size_1_size_v
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24710,9 +24710,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_size_2_size_v
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24756,9 +24756,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_s_0_size_vari
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24779,9 +24779,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_s_1_size_vari
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24802,9 +24802,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_rn_31_stack_p
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24825,9 +24825,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_special_rt_31_zero_re
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24847,9 +24847,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_invalid_0_400_3820040
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24869,9 +24869,9 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_invalid_1_400_3820040
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -24888,8 +24888,14 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_reg_write_0_38200400(
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x38200400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
 }
 
 /// Provenance: aarch64_memory_single_general_immediate_signed_pac
@@ -24903,8 +24909,14 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_reg_write_1_38200400(
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x38200400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
 }
 
 /// Provenance: aarch64_memory_single_general_immediate_signed_pac
@@ -24918,8 +24930,14 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_reg_write_2_38200400(
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x38200400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
 }
 
 /// Provenance: aarch64_memory_single_general_immediate_signed_pac
@@ -24933,8 +24951,14 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_sp_rn_382007e0() {
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x382007E0;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
 }
 
 /// Provenance: aarch64_memory_single_general_immediate_signed_pac
@@ -24948,8 +24972,14 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_zr_rt_3820041f() {
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x3820041F;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
     assert_eq!(get_x(&cpu, 31), 0x0, "XZR should always be 0");
 }
 
@@ -24964,6 +24994,12 @@ fn test_aarch64_memory_single_general_immediate_signed_pac_exception_0_38200400(
     let mut cpu = create_test_cpu();
     let encoding: u32 = 0x38200400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let exit = cpu.step();
+    assert!(
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined with this size for 0x{:08X}: {:?}",
+        encoding,
+        exit
+    );
 }

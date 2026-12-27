@@ -1,14 +1,15 @@
-//! Helper-backed original-VEX CMPccXADD lowering.
+//! CMPccXADD lowering for the forms with a VEX and with an EVEX prefix.
 
 use super::*;
 
 impl X86_64Lowerer {
-    /// Lower one byte-validated original-VEX CMPccXADD transaction.
+    /// Lower one byte-validated CMPccXADD transaction.
     ///
-    /// The Rust helper owns both the locked write-back and the architectural
-    /// old-value/flag commit. Zero means no transaction occurred and branches
-    /// to exact direct replay at the source PC. Runtime is O(1) and emits O(1)
-    /// host code.
+    /// An aligned operand on a page of the inline TLB is changed in place. For
+    /// every other one, the Rust helper owns both the locked write-back and the
+    /// architectural old-value/flag commit. Zero means no transaction occurred
+    /// and branches to exact direct replay at the source PC. Emits O(1) host
+    /// code.
     pub(crate) fn try_lower_jit_cmpccxadd(
         &mut self,
         block: &SmirBlock,
@@ -28,6 +29,9 @@ impl X86_64Lowerer {
                     .to_string(),
             });
         }
+
+        let performed = self.emit_inline_cmpccxadd(&sequence)?;
+        let helper_calls = self.helper_call_count;
 
         // Publish every live legacy GPR and the current materialized host-safe
         // RFLAGS image before crossing the Rust ABI. Guest RSP/RBP are already
@@ -137,6 +141,11 @@ impl X86_64Lowerer {
         self.emit_native_exit(sequence.guest_pc);
 
         self.patch_rel32_to_current(done)?;
+        if let Some(performed) = performed {
+            self.patch_rel32_to_current(performed)?;
+            // Only a miss of the inline form calls the helper.
+            self.helper_call_count = helper_calls;
+        }
         Ok(Some(sequence.consumed))
     }
 }

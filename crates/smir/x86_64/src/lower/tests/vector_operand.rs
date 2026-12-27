@@ -41,7 +41,7 @@ fn lower_with(bytes: &[u8], framed: bool) -> (Vec<u8>, usize) {
     lowerer.set_avx_ymm16_vector_state(true);
     if framed {
         let is_scalar = |kind: &OpKind| matches!(kind, OpKind::Load { .. } | OpKind::Store { .. });
-        let frame = X86VectorFrame::of(&function, &HashMap::new(), is_scalar);
+        let frame = X86VectorFrame::of(&function, &HashMap::new(), is_scalar, false);
         lowerer.set_vector_frame(Some(frame.expect("a frame")));
     }
     let result = lowerer

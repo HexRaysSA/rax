@@ -119,7 +119,7 @@ impl Region {
         }
         if self.vectors == Vectors::Frame {
             let is_scalar = |kind: &OpKind| !matches!(kind, OpKind::VMov { .. });
-            lowerer.set_vector_frame(X86VectorFrame::of(&function, &exits, is_scalar));
+            lowerer.set_vector_frame(X86VectorFrame::of(&function, &exits, is_scalar, false));
         }
         lowerer.set_native_exits(exits);
         lowerer.set_native_chaining(self.chaining);

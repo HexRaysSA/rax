@@ -4,7 +4,7 @@
 //! stubs. Entry checks precede native execution; register publication and exact
 //! retirement follow success. Optimization sees only this instruction.
 
-use super::words::{is_unprivileged_access, is_unprivileged_pair};
+use super::words::{is_unprivileged_access, is_unprivileged_pair, ordered_access};
 use super::*;
 use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_smir::ir::ops::{OpKind, SmirOp};
@@ -322,6 +322,7 @@ impl AArch64Cpu {
         let mut registers = self.jit_marshal_with_fp(include_fp);
         registers.ctx = self as *mut AArch64Cpu as u64;
         self.jit.bounded_active = true;
+        self.jit.bounded_ordered = ordered_access(raw);
         // SAFETY: The cached entry and FP mode come from the same lowering.
         // The CPU and marshalled helper state stay live until return.
         unsafe {
@@ -339,6 +340,7 @@ impl AArch64Cpu {
             region.exec.run_aarch64(region.entry_offset, &mut registers);
         }
         self.jit.bounded_active = false;
+        self.jit.bounded_ordered = None;
         self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         self.last_instruction_size = 4;
         if let Some(mut error) = self.execution.native_fault.take() {

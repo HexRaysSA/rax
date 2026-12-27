@@ -14,6 +14,7 @@ use super::asm::*;
 use super::board::{Board, DEVICE};
 use super::{CODE, DATA, MEMORY_LEN, config, cpu_with_code};
 use crate::cpu::RiscVCpu;
+use crate::jit::verify_enabled;
 
 const MSTATUS: u32 = 0x300;
 const MIE: u32 = 0x304;
@@ -118,7 +119,10 @@ fn a_loop_stays_in_native_code() {
     assert_eq!(exit, RiscVExit::Ecall);
     assert_eq!(cpu.instret(), 40_000);
     let stats = cpu.jit_stats();
-    assert_eq!(stats.native_executions, 1, "{stats:?}");
+    assert!(
+        stats.native_executions == 1 || verify_enabled(),
+        "{stats:?}"
+    );
     // The runtime executes the `ecall`.
     assert_eq!(stats.interpreter_fallbacks, 1, "{stats:?}");
 }
@@ -203,7 +207,10 @@ fn a_loop_with_system_instructions_stays_in_native_code() {
     let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, u64::MAX, prepare_sum(500));
     assert_eq!(exit, RiscVExit::Ecall);
     let stats = cpu.jit_stats();
-    assert_eq!(stats.native_executions, 1, "{stats:?}");
+    assert!(
+        stats.native_executions == 1 || verify_enabled(),
+        "{stats:?}"
+    );
 }
 
 #[test]
@@ -255,7 +262,10 @@ fn regions_that_call_each_other_are_chained() {
     assert_eq!(exit, RiscVExit::Ecall);
     let stats = cpu.jit_stats();
     // Every return address and procedure becomes a region once.
-    assert!(stats.native_executions <= 8, "{stats:?}");
+    assert!(
+        stats.native_executions <= 8 || verify_enabled(),
+        "{stats:?}"
+    );
     assert_eq!(cpu.instret(), 5000 * 8);
 }
 
@@ -355,6 +365,59 @@ fn a_vector_fault_reports_the_element_in_vstart() {
     }
 }
 
+/// An element that continues where the memory ends has no effect, but those
+/// before it have.
+#[test]
+fn a_vector_element_that_leaves_the_memory_faults_as_a_whole() {
+    const ELEMENTS: u32 = 3 << 15 | 6 << 12 | 8 << 7;
+    const UNMASKED: u32 = 1 << 25;
+    const STRIDED: u32 = 0b10 << 26 | UNMASKED | 4 << 20 | ELEMENTS;
+    const INDEXED: u32 = 0b01 << 26 | UNMASKED | 16 << 20 | ELEMENTS;
+    const PAIRS: u32 = 1 << 29;
+    // The first access finds the translation of the last page.
+    let load = 0x0001_b283; // ld x5, (x3)
+    let store = 0x0051_b023; // sd x5, (x3)
+    for (form, first) in [
+        (ELEMENTS, 2),
+        (STRIDED, 2),
+        (INDEXED, 2),
+        (PAIRS | ELEMENTS, 1),
+        (PAIRS | STRIDED, 1),
+    ] {
+        for (opcode, cause) in [
+            (0x07, cause::LOAD_ACCESS_FAULT),
+            (0x27, cause::STORE_ACCESS_FAULT),
+        ] {
+            let bytes = 4u64 << (form >> 29);
+            let program = [load, store, form | opcode, ECALL];
+            let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, 3, |cpu| {
+                // Half of the element after `first` others is in the memory.
+                let base = MEMORY_LEN as u64 - first * bytes - 2;
+                cpu.set_x(3, base);
+                cpu.set_x(4, bytes);
+                cpu.set_vl_vtype(4, 0b010 << 3);
+                cpu.set_vreg(0, &[0xff; 16]);
+                let mut offsets = [0; 16];
+                for (index, lane) in offsets.chunks_exact_mut(4).enumerate() {
+                    lane[0] = 4 * index as u8;
+                }
+                cpu.set_vreg(16, &offsets);
+                cpu.set_vreg(8, &std::array::from_fn(|index| 0x40 + index as u8));
+                cpu.set_vreg(9, &std::array::from_fn(|index| 0x60 + index as u8));
+                cpu.write_memory(base, &[0x5a; 8]).unwrap();
+            });
+            let what = format!("{form:#010x} {opcode:#x}");
+            let RiscVExit::Trap(trap) = exit else {
+                panic!("{exit:?} {what}");
+            };
+            assert_eq!(trap.cause, cause, "{what}");
+            assert_eq!(cpu.vstart(), first, "{what}");
+            assert_eq!(cpu.jit_stats().native_executions, 1, "{what}");
+            assert_eq!(cpu.jit_stats().interpreter_fallbacks, 0, "{what}");
+        }
+    }
+}
+
 #[test]
 fn code_that_reads_doubles_as_singles_stays_native() {
     let program = [
@@ -416,7 +479,10 @@ fn a_procedure_called_with_changing_vector_types_stays_native() {
     assert_eq!(exit, RiscVExit::Ecall);
     let stats = cpu.jit_stats();
     assert!(stats.interpreter_fallbacks < 40, "{stats:?}");
-    assert!(stats.native_executions < 80, "{stats:?}");
+    assert!(
+        stats.native_executions < 80 || verify_enabled(),
+        "{stats:?}"
+    );
     assert!(stats.cache_misses < 20, "{stats:?}");
 }
 
@@ -593,7 +659,10 @@ fn returns_between_privileges_continue_natively() {
     assert_eq!(cpu.x(6), 199);
     // One burst from each trap to the next.
     let stats = cpu.jit_stats();
-    assert!(stats.native_executions <= 210, "{stats:?}");
+    assert!(
+        stats.native_executions <= 210 || verify_enabled(),
+        "{stats:?}"
+    );
 }
 
 #[test]
@@ -659,7 +728,10 @@ fn a_store_to_the_code_page_keeps_unrelated_regions() {
     assert_eq!(cpu.run_jit(u64::MAX, OptLevel::O2), RiscVExit::Ecall);
     let stats = cpu.jit_stats();
     assert_eq!(stats.cache_misses, compiled, "{stats:?}");
-    assert_eq!(stats.native_executions, 2, "{stats:?}");
+    assert!(
+        stats.native_executions == 2 || verify_enabled(),
+        "{stats:?}"
+    );
 }
 
 #[test]
@@ -857,5 +929,9 @@ fn privilege_is_part_of_the_translation_but_not_of_the_code() {
         assert_eq!(cpu.run_jit(u64::MAX, OptLevel::O2), RiscVExit::Ecall);
     }
     let stats = cpu.jit_stats();
-    assert_eq!((stats.cache_misses, stats.native_executions), (1, 2));
+    assert_eq!(stats.cache_misses, 1);
+    assert!(
+        stats.native_executions == 2 || verify_enabled(),
+        "{stats:?}"
+    );
 }

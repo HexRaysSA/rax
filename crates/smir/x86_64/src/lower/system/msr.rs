@@ -58,6 +58,8 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq; helper call remains 16-byte aligned
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Every refusal below restores the vector registers.
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_system_helpers);
 
         // Real-address mode permits RDMSR/WRMSR. Protected, compatibility, and
         // 64-bit execution require effective CPL0; VM86 is marshalled as CPL3.
@@ -71,7 +73,6 @@ impl X86_64Lowerer {
         let privilege_fault = self.emit_jcc_placeholder(X86Cond::Ne);
         self.patch_rel32_to_current(real_mode)?;
 
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_system_helpers);
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);

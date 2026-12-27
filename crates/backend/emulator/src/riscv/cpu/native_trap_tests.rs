@@ -158,7 +158,16 @@ fn system_calls_and_page_faults_stay_in_native_code() {
     assert!(native.1 == direct.1, "the memories differ");
     // Every fault enters native code again.
     let entries = native.2.jit_stats().native_executions;
-    assert!(entries < 4 * PAGES, "{entries} entries");
+    assert!(
+        entries < 4 * PAGES || runs_regions_alone(),
+        "{entries} entries"
+    );
+}
+
+/// `RAX_JIT_VERIFY` compares each region with the interpreter, so native code
+/// ends after every one.
+fn runs_regions_alone() -> bool {
+    std::env::var_os("RAX_JIT_VERIFY").is_some()
 }
 
 #[test]
@@ -226,7 +235,10 @@ fn native_code_reads_the_host_clock() {
     assert_ne!(hart.cpu.x(8), 0);
     let stats = hart.jit_stats();
     // The end of a slice and requests of the host end native code.
-    assert!(stats.native_executions < READS / 100, "{stats:?}");
+    assert!(
+        stats.native_executions < READS / 100 || runs_regions_alone(),
+        "{stats:?}"
+    );
     assert!(stats.interpreter_fallbacks < READS / 100, "{stats:?}");
 
     // `run` does not advance a retirement clock.

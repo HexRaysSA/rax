@@ -28,6 +28,29 @@ use vendor::{
 #[cfg(test)]
 mod tests;
 
+/// Whether every execution of `op` raises an illegal-instruction exception. The
+/// decoder knows some instructions that no hart here has: binary128 arithmetic
+/// and the packed multiply-add and narrowing of T-Head's vector extension.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) fn always_traps(op: Op) -> bool {
+    floating_point::is_quad_precision(op)
+        || matches!(
+            op,
+            Op::Illegal
+                | Op::ThVpmaqa
+                | Op::ThVpmaqau
+                | Op::ThVpmaqasu
+                | Op::ThVpmaqaus
+                | Op::ThVpnclip
+                | Op::ThVpnclipu
+                | Op::ThVpwadd
+                | Op::ThVpwaddu
+        )
+}
+
 /// Sign-extend the low `size` bytes of `raw` to 64 bits.
 #[inline]
 pub(crate) fn sign_extend(raw: u64, size: usize) -> u64 {

@@ -137,7 +137,7 @@ pub(super) fn jit_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("RAX_NO_JIT").is_none())
 }
 
-pub(super) fn verify_enabled() -> bool {
+pub(crate) fn verify_enabled() -> bool {
     static VERIFY: OnceLock<bool> = OnceLock::new();
     *VERIFY.get_or_init(|| std::env::var_os("RAX_JIT_VERIFY").is_some())
 }
@@ -557,6 +557,7 @@ impl RiscVCpu {
             level: policy.level,
             time: policy.time,
             continues_in_handlers: policy.continues_in_handlers,
+            deliver: policy.deliver,
             base_cycle,
             base_instret,
             fault: None,
@@ -587,6 +588,7 @@ impl RiscVCpu {
         }
         self.jit.stats.native_executions += 1;
         self.jit.stats.interpreter_fallbacks += context.callouts;
+        self.jit.stats.runtime_instructions += context.callouts;
         // SAFETY: Native code stores only tokens of regions in the cache, which
         // still owns them.
         let last = unsafe { &*(state.region_token as usize as *const Region) };

@@ -314,7 +314,10 @@ impl X86_64Vcpu {
 
     /// Decode the instruction at `rip` for [`Self::step_decoded`]. `bytes` begins
     /// there. Returns `None` if the decoder needs more bytes or refuses them.
-    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     pub(super) fn decode_ahead(&self, rip: u64, bytes: &[u8]) -> Option<DecodeCacheEntry> {
         let length = bytes.len().min(MAX_INSN_LEN);
         let mut window = [0; MAX_INSN_LEN];

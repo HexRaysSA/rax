@@ -4,6 +4,7 @@ use super::census::SYSTEM;
 use super::programs::{ATOMICS, LOCAL_MEMORY, LOCKED};
 use super::runs::{Engine, Machine, Mode, Program, compare_with, share};
 use super::*;
+use crate::cpu::Service;
 use crate::decode;
 use crate::hardware::Event;
 use crate::hvm::mmu::AddressSpace;
@@ -133,26 +134,36 @@ fn snapshot(machine: &Machine) -> impl PartialEq + std::fmt::Debug + use<> {
     (state, system, memory, cpu.fp_traps(), cpu.halted)
 }
 
+/// Execute the word at the PC like behind a region, without a transaction.
+/// Returns the result of the step and whether the packet has retired. None if
+/// the vCPU would not call the function.
+fn execute(
+    cpu: &mut HexagonVcpu,
+    word: u32,
+    label: &str,
+) -> Option<(Result<Option<VcpuExit>>, bool)> {
+    if !cpu.regions_allowed() || cpu.event_due() {
+        return None;
+    }
+    let service = Service::of(word, cpu._isa);
+    let service = service.unwrap_or_else(|| panic!("no function: {label}"));
+    let packets = cpu.instruction_count();
+    let result = cpu.execute_service(service);
+    Some((result, cpu.instruction_count() != packets))
+}
+
 /// Execute the word at the PC of two equal machines, in one of them with the
-/// transaction. False if both need it.
-fn compare(machines: &mut [Machine; 2], word: u32, label: &str) -> bool {
+/// transaction. Returns whether the packet has retired, or None if both need
+/// the transaction.
+fn compare(machines: &mut [Machine; 2], word: u32, label: &str) -> Option<bool> {
     let [fast, exact] = machines;
-    // Without them, the vCPU does not call the function.
-    if !fast.cpu.regions_allowed() {
-        return false;
-    }
     let vectors = |machine: &Machine| (machine.cpu.regs.v, machine.cpu.regs.q);
-    let before = snapshot(fast);
-    let executed = fast.cpu.execute_alone(&[Some(word), None, None, None]);
-    if let Some(exit) = &executed {
-        let expected = exact.cpu.step_counted().unwrap();
-        assert_eq!(format!("{exit:?}"), format!("{expected:?}"), "{label}");
-        assert_eq!(snapshot(fast), snapshot(exact), "{label}");
-        assert!(vectors(fast) == vectors(exact), "{label}");
-    } else {
-        assert_eq!(snapshot(fast), before, "{label}");
-    }
-    executed.is_some()
+    let (result, retired) = execute(&mut fast.cpu, word, label)?;
+    let expected = exact.cpu.step_counted();
+    assert_eq!(format!("{result:?}"), format!("{expected:?}"), "{label}");
+    assert_eq!(snapshot(fast), snapshot(exact), "{label}");
+    assert!(vectors(fast) == vectors(exact), "{label}");
+    Some(retired)
 }
 
 #[test]
@@ -162,7 +173,7 @@ fn services_without_a_transaction_have_the_results_of_one() {
         Mode::Virtual(&[], AddressSpace::Bootstrap),
         Mode::Monitor(&[]),
     ] {
-        let mut executed = BTreeSet::new();
+        let mut called = Calls::default();
         let program = Program {
             mode,
             ..Program::new(HexagonIsa::V68, &[])
@@ -176,36 +187,62 @@ fn services_without_a_transaction_have_the_results_of_one() {
                 prepare(machine, seed);
             }
             let label = format!("turn {turn}, {word:#010x}, {kind:?}");
-            if compare(&mut machines, word, &label) {
-                executed.insert(kind);
-            }
+            called.note(kind, compare(&mut machines, word, &label));
         }
-        let mut expected = BTreeSet::from([("trap0", 0)]);
+        let mut kinds = BTreeSet::from([("rte", 0), ("trap0", 0)]);
+        for number in 0..32 {
+            kinds.insert(("trap1", number));
+            kinds.insert(("trap1 of a register", number));
+        }
         if matches!(mode, Mode::Monitor(_)) {
-            expected.insert(("rte", 0));
-            for number in 0..32 {
-                expected.insert(("trap1", number));
-                expected.insert(("trap1 of a register", number));
-            }
+            // A trap in a handler is an exception, and `rte` in User mode.
+            assert_eq!(called.retired, kinds);
+            assert_eq!(called.refused, kinds);
         } else {
-            // vmstop of the only processor ends the machine.
-            expected.extend(
-                (0..=22)
-                    .filter(|n| !matches!(n, 6..=9 | 12 | 19))
-                    .map(|n| ("trap1", n)),
-            );
+            // The numbers of the services that the machine has. Its user mode
+            // only has `trap0`.
+            let known = (0..=22).filter(|n| !matches!(n, 6..=9 | 12));
+            let retired = known.map(|n| ("trap1", n)).chain([("trap0", 0)]);
+            assert_eq!(called.retired, retired.collect());
+            kinds.remove(&("trap0", 0));
+            assert_eq!(called.refused, kinds);
         }
-        assert_eq!(executed, expected);
     }
 }
 
-/// Transfers of counters and other control registers, which the generated
-/// opcode tables contain.
-const USER: [(&str, u32); 6] = [
+/// The instructions that a test has executed without a transaction.
+struct Calls<K> {
+    /// Those that retired in at least one of the states.
+    retired: BTreeSet<K>,
+    /// Those that raised an exception, failed or waited instead.
+    refused: BTreeSet<K>,
+}
+
+impl<K> Default for Calls<K> {
+    fn default() -> Self {
+        Self {
+            retired: BTreeSet::new(),
+            refused: BTreeSet::new(),
+        }
+    }
+}
+
+impl<K: Ord> Calls<K> {
+    /// `retired` is what [`compare`] returns.
+    fn note(&mut self, name: K, retired: Option<bool>) {
+        match retired {
+            Some(true) => self.retired.insert(name),
+            Some(false) => self.refused.insert(name),
+            None => false,
+        };
+    }
+}
+
+/// Writes of counters and other instructions of user programs, which the
+/// generated opcode tables contain.
+const USER: [(&str, u32); 4] = [
     ("A2_tfrrcr", 0x6222_c012),
     ("A4_tfrpcp", 0x6322_c012),
-    ("A2_tfrcrr", 0x6a1e_c002),
-    ("A4_tfrcpp", 0x681e_c002),
     ("Y2_icinva", 0x56c2_c000),
     ("Y2_isync", 0x57c0_c002),
 ];
@@ -250,10 +287,11 @@ impl Instruction {
         }
     }
 
-    /// The word with random operands.
+    /// The word with random operands. A write of a register without a counter
+    /// has code in regions.
     fn vary(&self, random: &mut Random) -> u32 {
         let other = self.word ^ (random.next() as u32 & self.operands);
-        if shape(other) == shape(self.word) {
+        if shape(other) == shape(self.word) && Service::of(other, HexagonIsa::V68).is_some() {
             other
         } else {
             self.word
@@ -261,12 +299,13 @@ impl Instruction {
     }
 }
 
-/// All instructions that are no services.
+/// All instructions with a function except for those of [`service`]. The
+/// debugger gets a breakpoint from the transaction.
 fn instructions() -> Vec<Instruction> {
     (SYSTEM.iter())
         .map(|(name, word, _)| (*name, *word))
         .chain(USER)
-        .filter(|(name, _)| !matches!(*name, "J2_trap1" | "J2_rte"))
+        .filter(|(name, _)| !matches!(*name, "J2_trap1" | "J2_rte" | "Y2_break"))
         .map(Instruction::new)
         .collect()
 }
@@ -289,7 +328,7 @@ fn system_instructions_without_a_transaction_have_the_results_of_one() {
         Mode::Virtual(&[], AddressSpace::Bootstrap),
         Mode::Monitor(&[]),
     ] {
-        let mut executed = BTreeSet::new();
+        let mut called = Calls::default();
         let program = Program {
             mode,
             ..Program::new(HexagonIsa::V68, &[])
@@ -315,27 +354,28 @@ fn system_instructions_without_a_transaction_have_the_results_of_one() {
                 machine.cpu.regs.c[7] &= 0x3f;
             }
             let label = format!("turn {turn}, {word:#010x}, {}", instruction.name);
-            if compare(&mut machines, word, &label) {
-                executed.insert(instruction.name);
-            }
+            called.note(instruction.name, compare(&mut machines, word, &label));
         }
         let system = table.iter().map(|instruction| instruction.name);
         let expected: BTreeSet<_> = match mode {
-            // A breakpoint reports to the debugger. The addresses of memcpy
-            // need translations.
-            Mode::Monitor(_) => system
-                .filter(|name| !matches!(*name, "Y2_break" | "L6_memcpy"))
-                .collect(),
+            // A core without local memory has no memcpy.
+            Mode::Monitor(_) => system.clone().filter(|name| *name != "L6_memcpy").collect(),
             // The others need the privilege of a Monitor.
             Mode::User | Mode::Virtual(..) => {
                 let guest = matches!(mode, Mode::Virtual(..));
                 let user = USER.iter().map(|(name, _)| *name);
                 user.chain(OPEN)
-                    .chain(system.filter(|name| guest && name.starts_with("G4_")))
+                    .chain(
+                        system
+                            .clone()
+                            .filter(|name| guest && name.starts_with("G4_")),
+                    )
                     .collect()
             }
         };
-        assert_eq!(executed, expected);
+        assert_eq!(called.retired, expected);
+        let all: BTreeSet<_> = system.collect();
+        assert_eq!(&called.retired | &called.refused, all);
     }
 }
 
@@ -358,7 +398,7 @@ fn threads_of_a_core_need_no_transaction_for_a_system_instruction() {
             events: Vec::new(),
         })
     });
-    let mut executed = BTreeSet::new();
+    let mut called = Calls::default();
     let mut waits = 0;
     for turn in 0..30_000 {
         let (word, name) = if random.below(8) == 0 {
@@ -396,14 +436,10 @@ fn threads_of_a_core_need_no_transaction_for_a_system_instruction() {
         }
         let label = format!("turn {turn}, {word:#010x}, {name} in thread {id}");
         let [fast, exact] = &mut cores;
-        let (alone, result) = (fast[id].cpu)
-            .hold_core(|cpu, (): &mut ()| {
-                let allowed = cpu.regions_allowed();
-                let alone = allowed.then(|| cpu.execute_alone(&[Some(word), None, None, None]));
-                match alone.flatten() {
-                    Some(exit) => (true, Ok(exit)),
-                    None => (false, cpu.step_counted()),
-                }
+        let (retired, result) = (fast[id].cpu)
+            .hold_core(|cpu, (): &mut ()| match execute(cpu, word, &label) {
+                Some((result, retired)) => (Some(retired), result),
+                None => (None, cpu.step_counted()),
             })
             .unwrap();
         let expected = (exact[id].cpu)
@@ -417,19 +453,18 @@ fn threads_of_a_core_need_no_transaction_for_a_system_instruction() {
         for (a, b) in fast.iter().zip(exact) {
             assert_eq!(a.cpu.monitor.get(), b.cpu.monitor.get(), "{label}");
         }
-        if alone {
-            executed.insert(name);
-        }
-        waits += u32::from(!alone && matches!(result, Ok(Some(VcpuExit::Hlt))));
+        called.note(name, retired);
+        // For a lock that a peer has.
+        waits += u32::from(retired == Some(false) && matches!(result, Ok(Some(VcpuExit::Hlt))));
     }
     let services = ["rte", "trap0", "trap1", "trap1 of a register"];
     let expected: BTreeSet<_> = (table.iter())
         .map(|instruction| instruction.name)
-        .filter(|name| !matches!(*name, "Y2_break" | "L6_memcpy"))
+        .filter(|name| *name != "L6_memcpy")
         .chain(services)
         .collect();
-    assert_eq!(executed, expected);
-    // For a lock that a peer has.
+    assert_eq!(called.retired, expected);
+    assert!(called.refused.contains("L6_memcpy"));
     assert!(waits > 10, "{waits}");
 }
 
@@ -479,8 +514,9 @@ fn locked_accesses_without_a_transaction_have_the_results_of_one() {
         (Mode::Virtual(&[], AddressSpace::Bootstrap), Endianness::Big),
         (Mode::Monitor(&[]), Endianness::Little),
     ] {
-        // Width of the access and its result, which is one for a load.
+        // Width of the access and the result of a store.
         let mut executed = BTreeSet::new();
+        let mut faults = BTreeSet::new();
         let program = Program {
             mode,
             endian,
@@ -512,14 +548,22 @@ fn locked_accesses_without_a_transaction_have_the_results_of_one() {
                 machine.cpu.regs.r[base as usize] = address;
             }
             let label = format!("turn {turn}, {word:#010x} at {address:#x}, {endian:?}");
-            if compare(&mut machines, word, &label) {
-                let result = machines[0].cpu.regs.p[predicate as usize];
-                executed.insert((double, store.then_some(result)));
+            match compare(&mut machines, word, &label) {
+                Some(true) => {
+                    let result = machines[0].cpu.regs.p[predicate as usize];
+                    executed.insert((double, store.then_some(result)));
+                }
+                Some(false) => {
+                    faults.insert((double, address % 4));
+                }
+                None => {}
             }
         }
         let results = [None, Some(0), Some(0xff)];
         let expected = [0, 1].map(|double| results.map(|result| (double, result)));
         assert_eq!(executed, expected.concat().into_iter().collect());
+        // A misaligned access and one to a device.
+        assert_eq!(faults, BTreeSet::from([(0, 0), (0, 2), (1, 0), (1, 2)]));
     }
 }
 
@@ -537,31 +581,12 @@ fn pairs_of_instructions_are_none_of_them() {
         (0xa0a1_0102, "memw(r18+#0) = r1 ; memw(r0+#4) = r2"),
         (0xa0e4_0110, "memw(r22+#0) = r4 ; memw(r1+#4) = r0"),
     ];
-    let mut random = Random(0x3956_c25b_f348_b538);
-    for (name, mode) in [
-        ("a user program", Mode::User),
-        (
-            "a virtual machine",
-            Mode::Virtual(&[], AddressSpace::Bootstrap),
-        ),
-        ("a Monitor", Mode::Monitor(&[])),
-    ] {
-        let program = Program {
-            mode,
-            ..Program::new(HexagonIsa::V68, &[])
-        };
-        let mut machine = program.start(Engine::Interpreter);
-        for (word, text) in LOOKALIKES {
-            assert!(decode::decode_duplex(word, program.isa).is_some(), "{text}");
-            for _ in 0..200 {
-                prepare(&mut machine, random.next());
-                machine.cpu.regs.r = [DATA; 32];
-                let before = snapshot(&machine);
-                let executed = machine.cpu.execute_alone(&[Some(word), None, None, None]);
-                assert!(executed.is_none(), "{{ {text} }} of {name}");
-                assert_eq!(snapshot(&machine), before, "{{ {text} }}");
-            }
-        }
+    let isa = HexagonIsa::V68;
+    for (word, text) in LOOKALIKES {
+        assert!(decode::decode_duplex(word, isa).is_some(), "{text}");
+        assert!(Service::of(word, isa).is_none(), "{{ {text} }}");
+        let alone = word | 0b11 << 14;
+        assert!(Service::of(alone, isa).is_some(), "{alone:#010x}");
     }
 }
 
@@ -805,24 +830,57 @@ fn programs_with_locked_accesses_and_shared_memory_agree() {
     }
 }
 
-/// Packets with other instructions, and all of these behind an extender.
+/// Another processor can post an interrupt between the test for events and the
+/// call of a function. The packet then retires in front of the interrupt.
 #[test]
-fn other_packets_need_the_transaction() {
+fn an_interrupt_behind_the_test_for_events_waits_for_the_next_packet() {
+    const ISYNC: u32 = 0x57c0_c002;
+    const LINE: u32 = 3;
     let program = Program {
         mode: Mode::Virtual(&[], AddressSpace::Bootstrap),
-        ..Program::new(HexagonIsa::V68, &[])
+        ..Program::new(HexagonIsa::V68, &[ISYNC, ISYNC])
     };
     let mut machine = program.start(Engine::Interpreter);
+    let cpu = &mut machine.cpu;
+    let vm = cpu.hvm.as_mut().expect("virtual processor");
+    // vmsetvec, vmintop(locen), vmsetie and vmintop(post).
+    for (number, arguments) in [
+        (2, [HANDLERS, 0]),
+        (5, [3, LINE]),
+        (3, [1, 0]),
+        (5, [9, LINE]),
+    ] {
+        let mut r = [0; 32];
+        r[..2].copy_from_slice(&arguments);
+        let done = vm.service(0, number, &mut r, |_, _| false);
+        assert!(done.is_ok(), "{done:?}");
+    }
+    assert!(cpu.event_due());
+    let service = Service::of(ISYNC, HexagonIsa::V68).expect("function");
+    let result = cpu.execute_service(service);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    assert_eq!((cpu.regs.pc(), cpu.instruction_count()), (CODE + 4, 1));
+    // The interrupt arrives instead of the second packet.
+    let _ = cpu.step_counted();
+    assert_eq!(cpu.regs.pc() & !0x1f, HANDLERS);
+}
+
+/// Packets with other instructions, with several, behind an extender, and
+/// with an instruction of a later revision.
+#[test]
+fn other_packets_need_the_transaction() {
     let service = Some(trap_word(0, 14));
+    let of = |words, isa| Service::of_packet(&words, isa);
     for words in [
         [Some(0x7f00_c000), None, None, None],
         [Some(0x0000_4000), service, None, None],
         [Some(0x7f00_4000), service, None, None],
         [None; 4],
     ] {
-        assert!(machine.cpu.execute_alone(&words).is_none(), "{words:x?}");
+        assert!(of(words, HexagonIsa::V68).is_none(), "{words:x?}");
     }
-    let done = machine.cpu.execute_alone(&[service, None, None, None]);
-    assert!(matches!(done, Some(None)));
-    assert_eq!(machine.cpu.instruction_count(), 1);
+    assert!(of([service, None, None, None], HexagonIsa::V68).is_some());
+    let dmpause = [Some(0xa800_c063), None, None, None];
+    assert!(of(dmpause, HexagonIsa::V67).is_none());
+    assert!(of(dmpause, HexagonIsa::V68).is_some());
 }

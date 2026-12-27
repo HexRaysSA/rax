@@ -1,77 +1,11 @@
 use std::collections::HashMap;
 
 use super::super::*;
+use super::register_pair::pair_alignment_checks;
 
 impl X86_64Lowerer {
-    /// Emit one fault-precise APX paired-stack helper call. The helper consumes
-    /// the coherent GuestRegs snapshot and performs the complete architectural
-    /// POP2/PUSH2 commit; native code only restores the snapshot or exits to the
-    /// interpreter at the original instruction PC.
-    pub(crate) fn emit_jit_pair_op(
-        &mut self,
-        guest_pc: u64,
-        is_load: bool,
-        low: VReg,
-        high: VReg,
-    ) -> Result<(), LowerError> {
-        let low_enc = self.jit_arch_enc(low)?;
-        let high_enc = self.jit_arch_enc(high)?;
-        if low_enc == 4 || high_enc == 4 || (is_load && low_enc == high_enc) {
-            return Err(LowerError::InvalidOperand {
-                op: if is_load { "APX POP2" } else { "APX PUSH2" }.to_string(),
-                operand: "RSP operands and duplicate POP2 destinations are invalid".to_string(),
-            });
-        }
-
-        self.emit_access_frame();
-        self.emit_spill_legacy_gprs_to_state_from_rax(8);
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
-
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x89);
-        self.code.emit_u8(0xC7); // mov rdi,rax (GuestRegs state)
-        self.code.emit_u8(0xBE); // mov esi, low register encoding
-        self.code.emit_u32(u32::from(low_enc));
-        self.code.emit_u8(0xBA); // mov edx, high register encoding
-        self.code.emit_u32(u32::from(high_enc));
-        self.emit_host_c_helper_call(if is_load {
-            X86_GUEST_PAIR_LOAD_FN_OFFSET as u32
-        } else {
-            X86_GUEST_PAIR_STORE_FN_OFFSET as u32
-        });
-
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x4D);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rcx,[rbp+state_ptr]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x85);
-        self.code.emit_u8(0xC0); // test rax,rax
-        let fault = self.emit_jcc_placeholder(X86Cond::E);
-
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
-        if is_load && (low_enc == 5 || high_enc == 5) {
-            self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-        }
-        self.emit_reload_all(PhysReg::Rcx);
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_flag_preserving_stack_pop8();
-        self.code.emit_u8(0xE9);
-        let done = self.code.position();
-        self.code.emit_u32(0);
-
-        self.patch_rel32_to_current(fault)?;
-        self.emit_helper_call_state(PhysReg::Rcx, false, self.preserve_vector_mem_helpers);
-        self.emit_reload_all(PhysReg::Rcx);
-        self.code.emit_u8(0x9D);
-        self.emit_flag_preserving_stack_pop8();
-        self.emit_native_exit(guest_pc);
-
-        self.patch_rel32_to_current(done)?;
-        Ok(())
-    }
-
-    /// Fuse the exact five-op APX PUSH2 shape emitted by the x86 lifter.
+    /// Fuse the exact five-op APX PUSH2 shape emitted by the x86 lifter, and the
+    /// alignment check in front of it.
     pub(crate) fn try_lower_jit_push2(
         &mut self,
         ops: &[rax_smir::ir::ops::SmirOp],
@@ -80,6 +14,8 @@ impl X86_64Lowerer {
         virtual_uses: &HashMap<VReg, usize>,
     ) -> Result<Option<usize>, LowerError> {
         let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
+        let checks = pair_alignment_checks(ops, idx);
+        let idx = idx + checks;
         let Some(first) = ops.get(idx) else {
             return Ok(None);
         };
@@ -144,10 +80,11 @@ impl X86_64Lowerer {
         }
 
         self.emit_jit_pair_op(first.guest_pc, false, src_low, src_high)?;
-        Ok(Some(5))
+        Ok(Some(5 + checks))
     }
 
-    /// Fuse the exact five-op APX POP2 shape emitted by the x86 lifter.
+    /// Fuse the exact five-op APX POP2 shape emitted by the x86 lifter, and the
+    /// alignment check in front of it.
     pub(crate) fn try_lower_jit_pop2(
         &mut self,
         ops: &[rax_smir::ir::ops::SmirOp],
@@ -156,6 +93,8 @@ impl X86_64Lowerer {
         virtual_uses: &HashMap<VReg, usize>,
     ) -> Result<Option<usize>, LowerError> {
         let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
+        let checks = pair_alignment_checks(ops, idx);
+        let idx = idx + checks;
         let Some(first) = ops.get(idx) else {
             return Ok(None);
         };
@@ -230,7 +169,7 @@ impl X86_64Lowerer {
         }
 
         self.emit_jit_pair_op(first.guest_pc, true, dst_low, dst_high)?;
-        Ok(Some(5))
+        Ok(Some(5 + checks))
     }
 
     /// Fuse the exact POP shapes emitted by the x86 lifter. The memory helper

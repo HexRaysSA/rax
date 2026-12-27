@@ -207,6 +207,7 @@ impl X86_64Vcpu {
         let before = (!is_general).then(|| Environment::of(self, entered));
         let count = self.insn_count;
         let undo = self.jit_prepare_undo(missed);
+        let has_shadow = self.interrupt_inhibit;
         let result = match decoded {
             Some(call) => self.step_decoded(&call.instruction),
             None => self.step(),
@@ -229,6 +230,8 @@ impl X86_64Vcpu {
                     true
                 };
                 if undelivered {
+                    // The run loop still has to attempt the instruction.
+                    self.interrupt_inhibit = has_shadow;
                     return self
                         .jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL);
                 }

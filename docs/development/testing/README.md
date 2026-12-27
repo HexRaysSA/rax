@@ -258,6 +258,23 @@ same variables, with 120, 60 and 60 programs by default:
 - `random_processes_match_direct_execution` of `rax-user-cpu` changes mappings,
   permissions and code between the runs of one or two threads.
 
+The target `native_lowering` of `rax-isa-riscv` compares single instructions and
+short sequences. `RAX_RISCV_NATIVE_CASES` multiplies the number of its cases, and
+`RAX_RISCV_NATIVE_SEED` chooses other random operands for all of its tests.
+
+All tests of `rax-isa-riscv` also run with `RAX_JIT_VERIFY=1`. Every region then
+runs alone and calls the runtime for its memory accesses, so the tests skip the
+checks of how often native code starts or calls the runtime. They keep all
+others.
+
+For A32 and Thumb, `RAX_A32_JIT_SEED` chooses other random numbers for the tests
+in `aarch32::jit::tests` of `rax-isa-arm`, except the census.
+`random_transfers_at_page_ends_match_the_interpreter` in
+`aarch32::adapter::tests` uses it too, and `RAX_A32_JIT_PROGRAMS` replaces its
+number of programs (250). They load and store registers at the ends of pages with
+different permissions, on one CPU or on two with the same memory, and go on after
+each fault.
+
 ### X86 programs on AArch64 hosts
 
 The tests in `crates/isa/x86_64/src/cpu/jit/tests/aarch64/` run the same guest
@@ -276,8 +293,9 @@ instructions.
 - `stress.rs` runs random loops with calls in slices, with segment bases,
   alignment checks and stores to the running code.
 - `source_changes.rs` changes compiled code from outside of the CPU: stores that
-  nobody reports, a debugger, and another CPU that stores beside a compilation.
-  It also runs on x86-64 hosts.
+  nobody reports, a debugger, and another CPU that stores beside a compilation or
+  while the code runs. The guest has to execute the new code behind CPUID, IRETQ
+  or another serializing instruction. It also runs on x86-64 hosts.
 - `returns.rs` runs recursions that are deeper than the return table, returns to
   changed addresses and returns to code that is gone. It also calls between code
   with and without vector instructions.
@@ -392,8 +410,10 @@ The tests in `crates/isa/x86_64/src/cpu/jit/tests/census/` compile each encoding
 of the interpreter's opcode maps in a region of its own:
 
 - `mode64`, `mode32` and `mode16_instruction_classes` count the encodings with
-  host code, a helper, an interpreter call and an exit. `limits.rs` names the
-  instructions that may end a region and limits the interpreter calls.
+  host code, a helper, an interpreter call and an exit. An instruction that the
+  runtime executes behind the region is a helper as well. `limits.rs` permits no
+  interpreter call and no exit except for `HLT`, and limits the helpers that are
+  handlers of the interpreter. The list of the class `helper` marks these.
 - `vector_instruction_classes_without_avx` and `vector_instruction_classes_with_avx512`
   examine the vector code for processors with SSE4.2 only and with AVX-512. They
   do not execute it.
@@ -433,20 +453,22 @@ of the host while an instruction runs, and compare with the interpreter:
   results of lifted operations with the direct handlers as well. Its
   `random_prefixes` tests put prefixes that the census does not contain in front
   of the instruction: segment overrides, an address size, repeated prefixes and
-  REX prefixes without effect.
+  REX prefixes without effect. In 16-bit and 32-bit code it also compares the
+  memory that 16-bit addresses reach.
 - `random_programs.rs` runs loops of random instructions with calls, faults and
   small instruction budgets in all three code sizes and in compatibility mode.
   The programs also use SMAP and alignment checks, change the system flags and
   exchange the bases of GS.
 
-Both also execute the code for processors with SSE4.2 only in 64-bit mode
-(`without_avx`).
+In 64-bit mode, both also execute the code for a processor with fewer
+instructions: SSE4.2 only on x86-64 hosts (`without_avx`), and no FEAT_AFP on
+AArch64 hosts (`without_afp`).
 
 `refused_accesses.rs` runs every encoding whose memory operand native code has to
 leave to the interpreter: a store to the code behind it, also across a page or
 through another mapping of the page, and an access to memory that an embedder
 watches. It checks that the CPU continues with the new code and that the run ends
-behind a watched access. This test runs on x86-64 hosts only.
+behind a watched access, in all three code sizes and in virtual-8086 mode.
 
 `split_blocks.rs` compares the EVEX instructions that a host without AVX-512
 executes as several AVX2 instructions, with random masks, registers and values at
@@ -457,9 +479,10 @@ Two tests compare the page tables as well:
 - `page_rights.rs` runs every encoding with operands on pages that are clean,
   read-only or absent, and with operands that cross into such a page. The native
   code and the interpreter must raise the same fault and mark the same pages as
-  accessed and dirty. The operands of `VMASKMOV` and `VPMASKMOV` stores that
+  accessed and dirty. A masked access may mark a page of which it selects no
+  element as accessed. The operands of `VMASKMOV` and `VPMASKMOV` stores that
   cross a page are not compared, because a fault may leave such a store partly
-  complete. This test runs on x86-64 hosts only.
+  complete.
 - `random_kernel/` runs random user programs under a small kernel with its own
   IDT, TSS and two address spaces. The kernel takes pages away, changes their
   rights and stores to the code of the program, and repairs the pages in its
@@ -472,11 +495,28 @@ Two tests compare the page tables as well:
 system calls and changes of the address space lead from one region to the next.
 It compares the state of the CPU behind every number of instructions.
 `far_transfers.rs` does the same for programs in 16-bit and 32-bit code that change
-their code segment. `random_segments/` runs random programs of eight such segments
+their code segment, and `mode_changes.rs` for software interrupts, `SYSCALL`,
+`SYSENTER`, `IRET` and far transfers between code of different sizes and privilege
+levels. `port_loops.rs` checks that a loop with `IN`, `OUT`, `INS` or `OUTS` stays in
+native code, and `flag_images.rs` that `LOOP`, `PTEST`, `CCMP` and the other
+instructions that write an image of RFLAGS keep the access rights of the CPU. The last
+three run on both hosts, and so does `hot_loops.rs`, whose loops change their own
+mapping, fault in each pass or consist of one branch to itself. The end of a time
+slice and an interrupt have to end them. `extended_registers.rs` runs chains of regions with and
+without R16 to R31. It also compiles the instructions of APX and checks that their
+regions can follow others; `RAX_APX_STRIDE=1` selects all of them instead of every
+13th. `random_segments/` runs random programs of eight code segments
 at different privilege levels, in virtual-8086 mode and in real mode. They enter each
-other with far calls, call gates, interrupts and `IRET`, change their descriptors,
-their stack and their own code, and are compared in slices like the programs of
-`random_kernel/`. This test runs on x86-64 hosts only.
+other with far calls, call gates, `SYSENTER`, interrupts and `IRET`, transfer data
+through ports, change their descriptors, their stack and their own code, and are
+compared in slices like the programs of `random_kernel/`. `system_sequences.rs` does
+this for a 64-bit kernel, whose loop mixes `INT`, `SYSCALL`, `SYSENTER`, far
+transfers, user code, ports and interrupt shadows with changes of flags, segments,
+descriptor tables, model-specific registers, CR4, vector registers and the bases of
+FS and GS. `refused_instructions.rs` puts an instruction that writes a vector, MMX or
+x87 register in front of each system instruction that raises an exception, and
+checks that its result stays. `user_page_access.rs` counts the page faults of kernel
+code with SMAP behind every instruction that changes RFLAGS.AC.
 
 `x87_data.rs` runs every x87 instruction that has host code with values at the
 boundaries of each format, with all rounding modes and precisions and with empty
@@ -498,6 +538,8 @@ RAX_KERNEL_SEED=1 RAX_KERNEL_COUNT=250 \
   cargo test --locked -p rax-isa-x86_64 --features smir-jit --lib jit::tests::random_kernel
 RAX_SEGMENT_SEED=1 RAX_SEGMENT_COUNT=250 \
   cargo test --locked -p rax-isa-x86_64 --features smir-jit --lib jit::tests::random_segments
+RAX_SEQUENCE_SEED=1 RAX_SEQUENCE_COUNT=600 \
+  cargo test --locked -p rax-isa-x86_64 --features smir-jit --lib jit::tests::system_sequences
 RAX_REFUSED_SEED=1 RAX_REFUSED_STRIDE=3 \
   cargo test --locked -p rax-isa-x86_64 --features smir-jit --lib jit::tests::refused_accesses
 RAX_SPLIT_SEED=1 \
@@ -520,6 +562,9 @@ RAX_SPLIT_SEED=1 \
 | `RAX_SEGMENT_SEED` | Seed of the programs of `random_segments/`, in decimal | 1583816742 |
 | `RAX_SEGMENT_COUNT` | Programs of each test | 24 |
 | `RAX_SEGMENT_FIRST` | Number of the first program, to repeat one of them | 0 |
+| `RAX_SEQUENCE_SEED` | Seed of the programs of `system_sequences.rs`, in decimal | 1586503718 |
+| `RAX_SEQUENCE_COUNT` | Programs of the test | 60 |
+| `RAX_SEQUENCE_FIRST` | Number of the first program, to repeat one of them | 0 |
 | `RAX_SPLIT_SEED` | Seed of the operands of `split_blocks.rs`, in decimal | 1527872272 |
 
 ## Linux process coverage

@@ -28,6 +28,15 @@ impl HexagonVcpu {
         Ok(())
     }
 
+    /// End the reservation of this processor, if it has one. Only its own
+    /// packets make one, so without any in the process there is no need for
+    /// the locks of the memory.
+    pub(crate) fn end_reservation(&self) {
+        if reservations::reservations_active() {
+            self.monitor.clear();
+        }
+    }
+
     pub(crate) fn load_locked_value(&self, addr: u32, width: MemWidth) -> Result<u64> {
         let addr = self.exclusive_address(addr, rax_core::error::MemoryAccessKind::Read)?;
         let size = width_bytes(width) as usize;

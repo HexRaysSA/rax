@@ -10,11 +10,13 @@ use super::invalidate::StaleCode;
 use super::link::RegionLinks;
 use super::pauth_results::PauthResults;
 use super::peers::CacheUse;
+use super::scattered::PageChanges;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 use super::slice::SliceCache;
 use super::stats::Aarch64JitStats;
 use super::tlb::{A64FastTlb, MissedPages};
 use super::translations::Translations;
+use crate::aarch64::memory::TagCheck;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_smir::abi::aarch64::exclusive_monitor::A64ExclusiveMonitor;
@@ -55,6 +57,8 @@ pub(crate) struct JitModeTag {
     pub(super) fpcr: u32,
     pub(super) bounded: bool,
     pub(super) memory_enabled: bool,
+    /// Whether scalable vectors have 256 bits.
+    pub(super) wide_vectors: bool,
 }
 
 /// [`JitModeTag`] without the address space.
@@ -67,7 +71,8 @@ impl JitModeTag {
     pub(crate) fn policy_bits(&self) -> PolicyBits {
         let policy = (self.translation_and_controls & 0xfff)
             ^ (self.features.rotate_left(13))
-            ^ (u64::from(self.memory_enabled) << 63);
+            ^ (u64::from(self.memory_enabled) << 63)
+            ^ (u64::from(self.wide_vectors) << 12);
         (policy, self.fpcr)
     }
 }
@@ -98,6 +103,8 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) spaces: AddressSpaces,
     /// Pages to add to the fast TLB after the current instruction.
     pub(in crate::aarch64) missed_pages: MissedPages,
+    /// The accesses that native code has reported for their changes of the page.
+    pub(in crate::aarch64) page_changes: PageChanges,
     /// Reusable pooled `Aarch64GuestRegs` frame with helper pointers initialized once.
     pub(in crate::aarch64) guest_regs_pool: Option<Box<rax_smir::abi::aarch64::Aarch64GuestRegs>>,
     /// Physical 4 KiB page bases that cached regions were read from.
@@ -107,6 +114,9 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) stale_code: StaleCode,
     /// Synchronous bounded entry owns helper faults instead of replaying MMIO.
     pub(in crate::aarch64) bounded_active: bool,
+    /// The tag check of the instruction that a bounded entry executes, if it is a
+    /// load or store with acquire or release semantics.
+    pub(in crate::aarch64) bounded_ordered: Option<TagCheck>,
     /// True while inside a multi-block native burst (`jit_run_fast_chain`).
     pub(in crate::aarch64) multi_block_active: bool,
     /// True when the active multi-block burst is executing EL0 user mode.
@@ -177,10 +187,12 @@ impl Default for Aarch64JitState {
             translations: Default::default(),
             spaces: Default::default(),
             missed_pages: Default::default(),
+            page_changes: Default::default(),
             guest_regs_pool: None,
             code_pages: Default::default(),
             stale_code: Default::default(),
             bounded_active: false,
+            bounded_ordered: None,
             multi_block_active: false,
             multi_block_user_mode: false,
             native_fp: false,

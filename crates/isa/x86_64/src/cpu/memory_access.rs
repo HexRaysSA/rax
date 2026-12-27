@@ -1,6 +1,7 @@
 //! Guest data accesses issued by direct instruction handlers.
 
 use super::*;
+use crate::memory::AccessType;
 
 /// Quadwords of the largest component in an XSAVE area, which are ZMM16 to ZMM31.
 const MAX_QUADWORDS: usize = 128;
@@ -141,36 +142,8 @@ impl X86_64Vcpu {
     }
 
     #[inline(always)]
-    pub(crate) fn write_mem16(&mut self, addr: u64, value: u16) -> Result<()> {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        let undo = self.record_jit_step_undo_scalar(addr, 2);
-        let r = self.mmu.write_u16(addr, value, &self.sregs);
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if r.is_ok() {
-            if let Some(entry) = undo {
-                self.push_jit_mem_log(entry);
-            }
-        }
-        r
-    }
-
-    #[inline(always)]
     pub(crate) fn read_mem32(&mut self, addr: u64) -> Result<u32> {
         self.mmu.read_u32(addr, &self.sregs)
-    }
-
-    #[inline(always)]
-    pub(crate) fn write_mem32(&mut self, addr: u64, value: u32) -> Result<()> {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        let undo = self.record_jit_step_undo_scalar(addr, 4);
-        let r = self.mmu.write_u32(addr, value, &self.sregs);
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if r.is_ok() {
-            if let Some(entry) = undo {
-                self.push_jit_mem_log(entry);
-            }
-        }
-        r
     }
 
     #[inline(always)]
@@ -182,46 +155,6 @@ impl X86_64Vcpu {
     pub(crate) fn write_mem64(&mut self, addr: u64, value: u64) -> Result<()> {
         // Use the generic write_mem which has watchpoints
         self.write_mem(addr, value, 8)
-    }
-
-    #[inline(always)]
-    pub(crate) fn read_f32(&mut self, addr: u64) -> Result<f32> {
-        let bits = self.mmu.read_u32(addr, &self.sregs)?;
-        Ok(f32::from_bits(bits))
-    }
-
-    #[inline(always)]
-    pub(crate) fn write_f32(&mut self, addr: u64, value: f32) -> Result<()> {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        let undo = self.record_jit_step_undo_scalar(addr, 4);
-        let r = self.mmu.write_u32(addr, value.to_bits(), &self.sregs);
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if r.is_ok() {
-            if let Some(entry) = undo {
-                self.push_jit_mem_log(entry);
-            }
-        }
-        r
-    }
-
-    #[inline(always)]
-    pub(crate) fn read_f64(&mut self, addr: u64) -> Result<f64> {
-        let bits = self.mmu.read_u64(addr, &self.sregs)?;
-        Ok(f64::from_bits(bits))
-    }
-
-    #[inline(always)]
-    pub(crate) fn write_f64(&mut self, addr: u64, value: f64) -> Result<()> {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        let undo = self.record_jit_step_undo_scalar(addr, 8);
-        let r = self.mmu.write_u64(addr, value.to_bits(), &self.sregs);
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        if r.is_ok() {
-            if let Some(entry) = undo {
-                self.push_jit_mem_log(entry);
-            }
-        }
-        r
     }
 
     /// Read consecutive quadwords, at most [`MAX_QUADWORDS`]. RAM is accessed as
@@ -266,6 +199,40 @@ impl X86_64Vcpu {
             *bytes = word.to_le_bytes();
         }
         self.write_bytes(addr, block)
+    }
+
+    /// Write `parts`, which have the given offsets in the `length` bytes at
+    /// `addr`, at most one page. The bytes between them keep their values. RAM is
+    /// translated once for all of them.
+    pub(crate) fn write_parts(
+        &mut self,
+        addr: u64,
+        length: usize,
+        parts: &[(usize, &[u8])],
+    ) -> Result<()> {
+        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+        let is_recorded = self.jit_step_undo_log && self.jit_mem_log.is_some();
+        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
+        let is_recorded = false;
+        let wraps = self.segment_linear(addr, length as u64 - 1) < addr;
+        if !is_recorded
+            && !wraps
+            && let Some(window) = self
+                .mmu
+                .area_window(addr, length, AccessType::Write, &self.sregs)
+        {
+            for &(offset, bytes) in parts {
+                // SAFETY: the window is open for writes, and nothing changes
+                // the memory map of the guest in between.
+                unsafe { window.write(offset, bytes) };
+            }
+            self.mmu.report_area_store(&window);
+            return Ok(());
+        }
+        for &(offset, bytes) in parts {
+            self.write_bytes(self.segment_linear(addr, offset as u64), bytes)?;
+        }
+        Ok(())
     }
 
     #[inline]

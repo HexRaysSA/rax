@@ -22,7 +22,8 @@ impl AArch64Cpu {
         self.z_upper[usize::from(n)] = value;
     }
 
-    pub(super) fn exec_wide_sve(&mut self, word: u32) -> Result<CpuExit, ArmError> {
+    /// Execute the SVE instruction `word`, which this CPU has and may execute.
+    pub(in crate::aarch64) fn exec_wide_sve(&mut self, word: u32) -> Result<CpuExit, ArmError> {
         if matches!(word & 0xffc0_a000, 0x8580_0000 | 0xe580_0000)
             || matches!(word & 0xfe10_e000, 0xa400_a000 | 0xe400_e000)
         {

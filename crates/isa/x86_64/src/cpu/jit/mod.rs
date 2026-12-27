@@ -5,7 +5,7 @@
 //! the instructions that the interpreter runs inside a region, `compile` turns
 //! guest bytes into a region, `translations` keeps it for other address spaces,
 //! `execution` runs it and `chain` runs several in a row, with the instructions of
-//! `privilege_transfer` and `segment_transfer` between them. Native code calls back
+//! `privilege_transfer` and `region_end` between them. Native code calls back
 //! through `memory`, `control_transfer`, `system` and `fallback`. `verify`
 //! compares a region with direct execution. Code writes and translation changes
 //! reach the region tables through `cpu/invalidation.rs`.
@@ -32,6 +32,11 @@ mod chain;
 mod compile;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod control_transfer;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod decoded;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -67,7 +72,7 @@ mod privilege_transfer;
 ))]
 mod profile;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-mod segment_transfer;
+mod region_end;
 /// Comparison of the guest code of a region with the memory.
 #[cfg(all(
     feature = "smir-jit",

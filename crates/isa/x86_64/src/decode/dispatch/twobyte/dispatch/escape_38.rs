@@ -444,7 +444,3 @@ impl X86_64Vcpu {
         }
     }
 }
-
-fn is_canonical_48(addr: u64) -> bool {
-    ((addr as i64) << 16 >> 16) as u64 == addr
-}

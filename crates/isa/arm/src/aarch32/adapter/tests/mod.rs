@@ -10,6 +10,8 @@ mod arm926_system;
 mod fp_access;
 mod jazelle;
 mod native;
+mod page_crossing;
+mod random_transfers;
 mod xscale;
 
 const CODE: u64 = 0x1000;

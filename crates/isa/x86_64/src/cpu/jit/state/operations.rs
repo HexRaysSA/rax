@@ -41,6 +41,22 @@ pub(in crate::cpu::jit) fn is_segment_load(kind: &OpKind) -> bool {
     )
 }
 
+/// Whether the operation is a far JMP, CALL or RET, SYSENTER or SYSEXIT of 64-bit
+/// code.
+///
+/// Its helper loads CS and possibly SS into the CPU, and the region ends behind
+/// it. A region with such an operation can follow others, and the chain goes on
+/// in the state that the helper leaves.
+pub(in crate::cpu::jit) fn is_far_transfer(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::X86FarJump(..)
+            | OpKind::X86FarCall(..)
+            | OpKind::X86FarReturn(..)
+            | OpKind::X86FastSystemTransfer(..)
+    )
+}
+
 /// Whether the chain can run `block` in the interpreter. The instruction finds
 /// the general registers, the flags and the system registers in the CPU then,
 /// but not the vector registers and the x87 state.
@@ -155,6 +171,7 @@ fn is_integer_computation(kind: &OpKind) -> bool {
             | OpKind::Rcr { .. }
             | OpKind::Shld { .. }
             | OpKind::Shrd { .. }
+            | OpKind::X86NddDoubleShift { .. }
             | OpKind::Cmp { .. }
             | OpKind::Test { .. }
             | OpKind::TestCondition { .. }
@@ -200,6 +217,13 @@ fn is_integer_computation(kind: &OpKind) -> bool {
             | OpKind::X86Cmpxchg8b16b { .. }
             | OpKind::X86CheckAlignment { .. }
             | OpKind::X86CheckAlignmentAc { .. }
+            // Every register file tells whether the CPU has APX.
+            | OpKind::X86RequireApx
+            // POPF has an operation of its own. The other instructions that
+            // write an image of RFLAGS change the status flags only, and the
+            // lowerers refuse an image with other control flags.
+            | OpKind::ReadFlags { .. }
+            | OpKind::WriteFlags { .. }
             | OpKind::X86String { .. }
             | OpKind::X86Enter { .. }
             | OpKind::X86Leave { .. }

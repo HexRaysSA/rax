@@ -128,7 +128,7 @@ pub(super) struct KnownCode<C, U> {
     /// Whether an address already has code. It is not included again, except
     /// between an exclusive load and its store.
     pub(super) is_compiled: C,
-    /// Whether an exclusive load has to run in the interpreter.
+    /// Whether an exclusive load has to use the shared monitor.
     pub(super) is_unpairable: U,
 }
 
@@ -224,7 +224,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
             if self.config.shared {
                 match step.insn.op {
                     Op::LoadExclusive(_) if is_unpairable(address) => {
-                        step.insn.op = Op::Callout(CalloutFlow::Falls);
+                        step.insn.op = Op::System(CalloutFlow::Falls);
                     }
                     Op::LoadExclusive(_) => in_pair = true,
                     Op::StoreExclusive { .. } => in_pair = false,

@@ -16,7 +16,7 @@ use crate::abi::aarch64::pauth_results::{
 pub(super) struct RecordedPauth {
     raw: u32,
     lookup: A64PauthLookup,
-    /// The value that receives the address of a branch.
+    /// The value that receives the address of a branch or a load.
     target: Option<VReg>,
 }
 
@@ -37,23 +37,28 @@ impl RecordedPauth {
         }
     }
 
-    fn pointer(&self) -> VReg {
-        Self::general(self.lookup.pointer)
-    }
-
-    fn modifier(&self) -> VReg {
-        match self.lookup.modifier {
+    fn operand(operand: PauthModifier) -> VReg {
+        match operand {
             PauthModifier::Zero => VReg::Imm(0),
             PauthModifier::Register(number) => Self::general(number),
             PauthModifier::Sp => VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
         }
     }
 
+    fn pointer(&self) -> VReg {
+        Self::operand(self.lookup.pointer)
+    }
+
+    fn modifier(&self) -> VReg {
+        Self::operand(self.lookup.modifier)
+    }
+
     /// What receives the result.
     fn result(&self) -> Option<VReg> {
         match self.lookup.destination {
+            A64PauthDestination::Register(31) => None,
             A64PauthDestination::Register(number) => Some(Self::general(number)),
-            A64PauthDestination::Branch { .. } => self.target,
+            A64PauthDestination::Branch { .. } | A64PauthDestination::Address => self.target,
         }
     }
 

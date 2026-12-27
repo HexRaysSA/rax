@@ -168,12 +168,17 @@ pub struct FpAccessRequirements {
     pub data: bool,
     pub system: bool,
     pub sve: bool,
+    pub sme: bool,
 }
 
 impl FpAccessRequirements {
     pub fn observe(&mut self, instruction: u32) {
         if is_fp_system_instruction(instruction) {
             self.system = true;
+            return;
+        }
+        if is_streaming_instruction(instruction) || is_streaming_length_instruction(instruction) {
+            self.sme = true;
             return;
         }
         let major = (instruction >> 25) & 15;
@@ -189,7 +194,22 @@ impl FpAccessRequirements {
         (!self.data || controls.fault(FpAccessClass::Data).is_none())
             && (!self.system || controls.fault(FpAccessClass::System).is_none())
             && (!self.sve || controls.fault(FpAccessClass::Sve).is_none())
+            && (!self.sme || controls.fault(FpAccessClass::Sme).is_none())
     }
+}
+
+/// `SMSTART` and `SMSTOP`, `MSR` and `MRS` of SVCR, `ZERO` of ZA tiles and the
+/// sums of 8-bit outer products.
+pub fn is_streaming_instruction(instruction: u32) -> bool {
+    instruction & 0xffff_f8ff == 0xd503_407f && instruction & 0x600 != 0
+        || instruction & 0xffdf_ffe0 == 0xd51b_4240
+        || instruction & 0xffff_ff00 == 0xc008_0000
+        || instruction & 0xfec0_000c == 0xa080_0000
+}
+
+/// `ADDSVL`, `ADDSPL` and `RDSVL`, which need access to SME but not to SVE.
+pub fn is_streaming_length_instruction(instruction: u32) -> bool {
+    instruction & 0xffa0_f800 == 0x0420_5800 || instruction & 0xffff_f800 == 0x04bf_5800
 }
 
 /// MRS/MSR FPCR/FPSR, including Rt=31. L, op2[0] and Rt vary.

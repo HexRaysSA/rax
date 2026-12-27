@@ -171,6 +171,35 @@ impl Default for ContextTables {
     }
 }
 
+/// CR4.SMAP in the protection controls of a context.
+const CONTEXT_SMAP: u64 = 1 << 8;
+/// Whether RFLAGS.AC lets supervisor code access user pages there.
+const CONTEXT_AC: u64 = 1 << 10;
+
+impl ContextTables {
+    /// Remove the entries that are not valid in `context`. Returns the addresses
+    /// of the tables for reads and writes.
+    #[inline(always)]
+    fn enter(&mut self, context: (u64, u64)) -> [u64; 2] {
+        if self.context != context {
+            self.change(context);
+        }
+        [&self.read, &self.write].map(|table| table.entries.as_ptr() as u64)
+    }
+
+    fn change(&mut self, context: (u64, u64)) {
+        for table in [&mut self.read, &mut self.write] {
+            if self.context.1 == context.1 {
+                // Another address space with the same protection.
+                table.clear_local();
+            } else {
+                table.clear();
+            }
+        }
+        self.context = context;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FastTlb {
     contexts: [ContextTables; CONTEXTS],
@@ -295,9 +324,9 @@ impl Mmu {
             | (pae << 5)
             | (pse << 6)
             | (smep << 7)
-            | (smap << 8)
+            | (smap * CONTEXT_SMAP)
             | (pke << 9)
-            | (ac << 10)
+            | (ac * CONTEXT_AC)
             | (lma << 11)
             | (lme << 12)
             | (nxe << 13)
@@ -306,43 +335,30 @@ impl Mmu {
         (sregs.cr3, ctx)
     }
 
-    /// Ensure that the tables match the current paging/privilege/AC/PKRU
-    /// context, flushing them if any control bit changed. The addresses of the
-    /// tables can differ afterwards.
+    /// Ensure that the tables match the current paging, privilege and PKRU
+    /// context for both values of RFLAGS.AC, and select those for the value in
+    /// `rflags`. A change of any control bit empties them. Returns the addresses
+    /// of the tables for reads and writes with AC clear and with AC set.
     #[inline(always)]
     pub(crate) fn sync_jit_fast_tlb_context(
         &mut self,
         sregs: &SystemRegisters,
         rflags: u64,
         pkru: u32,
-    ) {
-        let context = Self::compute_jit_fast_tlb_context(sregs, rflags, pkru, self.flat.is_some());
+    ) -> [[u64; 2]; 2] {
+        let (cr3, protection) =
+            Self::compute_jit_fast_tlb_context(sregs, rflags, pkru, self.flat.is_some());
         self.select_jit_fast_tlb(sregs, rflags);
-        let tables = self.jit_fast_tlb.current();
-        if tables.context == context {
-            return;
+        let FastTlb { contexts, current } = &mut self.jit_fast_tlb;
+        let depends_on_ac = protection & CONTEXT_SMAP != 0 && !privilege::is_user(sregs);
+        if !depends_on_ac {
+            return [contexts[*current].enter((cr3, protection)); 2];
         }
-        if tables.context.1 == context.1 {
-            // Another address space with the same protection.
-            tables.read.clear_local();
-            tables.write.clear_local();
-        } else {
-            tables.read.clear();
-            tables.write.clear();
-        }
-        tables.context = context;
-    }
-
-    #[inline(always)]
-    pub(in super::super) fn jit_read_tlb_ptr(&self) -> u64 {
-        let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
-        tables.read.entries.as_ptr() as u64
-    }
-
-    #[inline(always)]
-    pub(in super::super) fn jit_write_tlb_ptr(&self) -> u64 {
-        let tables = &self.jit_fast_tlb.contexts[self.jit_fast_tlb.current];
-        tables.write.entries.as_ptr() as u64
+        let without_ac = protection & !CONTEXT_AC;
+        [
+            contexts[0].enter((cr3, without_ac)),
+            contexts[1].enter((cr3, without_ac | CONTEXT_AC)),
+        ]
     }
 
     /// Populate one 4 KiB plain-RAM page into the read table after a verified

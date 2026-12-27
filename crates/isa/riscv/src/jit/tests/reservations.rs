@@ -8,6 +8,7 @@ use super::regions::compare;
 use super::walker::Random;
 use super::{CODE, DATA, config};
 use crate::cpu::RiscVCpu;
+use crate::jit::verify_enabled;
 
 const SEED: u64 = 0x5eed_0007;
 
@@ -66,7 +67,11 @@ fn a_compare_and_exchange_stays_in_native_code() {
             helpers::calls() - before
         };
         // The first pass fills the TLB. More passes need no further calls.
-        assert_eq!(calls(1000), calls(10), "width {width}");
+        let (many, few) = (calls(1000), calls(10));
+        assert!(
+            many == few || verify_enabled(),
+            "width {width}: {many} and {few} calls"
+        );
     }
 }
 
@@ -175,6 +180,63 @@ fn faults_of_the_pair_match_direct_execution() {
             (RiscVExit::Ecall, None) => {}
             other => panic!("{other:?}"),
         }
+    }
+}
+
+/// Kernels end a reservation with an SC when they return from a trap. Nearly
+/// always there is none, and the SC fails without the runtime.
+#[test]
+fn a_store_conditional_fails_in_native_code_without_a_reservation() {
+    for width in [2, 3] {
+        for order in 0..4 {
+            let program = [
+                sc(width, order, 14, 10, 12),
+                add(18, 18, 14),
+                addi(5, 5, -1),
+                bne(5, 0, -12),
+                ECALL,
+            ];
+            let calls = |count| {
+                let before = helpers::calls();
+                let prepare = prepare_exchange(count, 0);
+                let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, u64::MAX, prepare);
+                assert_eq!((exit, cpu.x(18)), (RiscVExit::Ecall, count));
+                helpers::calls() - before
+            };
+            // The first pass fills the TLB.
+            let (many, few) = (calls(1000), calls(10));
+            assert!(
+                many == few || verify_enabled(),
+                "width {width}, order {order}: {many} and {few} calls"
+            );
+        }
+    }
+}
+
+#[test]
+fn faults_of_a_store_conditional_do_not_need_a_reservation() {
+    let program = [
+        // Finds the translation of the page.
+        sc(2, 0, 14, 10, 12),
+        sc(3, 0, 14, 11, 12),
+        addi(5, 5, -1),
+        bne(5, 0, -12),
+        ECALL,
+    ];
+    for (address, expected) in [
+        (DATA + 4, cause::STORE_MISALIGNED),
+        (DATA + 0xffc, cause::STORE_MISALIGNED),
+        (0x10_0000, cause::STORE_ACCESS_FAULT),
+    ] {
+        let (_, exit) = compare(RiscVConfig::rv64gc(), &program, 1000, |cpu| {
+            cpu.set_x(5, 30);
+            cpu.set_x(10, DATA);
+            cpu.set_x(11, address);
+        });
+        let RiscVExit::Trap(trap) = exit else {
+            panic!("{exit:?} at {address:#x}");
+        };
+        assert_eq!((trap.cause, trap.tval), (expected, address));
     }
 }
 

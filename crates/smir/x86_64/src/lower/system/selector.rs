@@ -659,6 +659,8 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Every refusal below restores the vector registers.
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 
         let mut guard_faults = Vec::with_capacity(4);
         if load.requires_apx {
@@ -748,7 +750,6 @@ impl X86_64Lowerer {
             guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
         }
 
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         let memory_source = matches!(
             &load.source,
             X86SystemSelectorSource::Memory { .. }
@@ -902,6 +903,8 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq; guest RAX is at [rsp+8]
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Every refusal below restores the vector registers.
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 
         let mut guard_faults = Vec::with_capacity(3);
         if verify.requires_apx {
@@ -919,7 +922,6 @@ impl X86_64Lowerer {
         self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         match &verify.source {
             X86SelectorVerifySource::Register { src } => {
                 let VReg::Arch(ArchReg::X86(reg)) = src else {
@@ -1032,6 +1034,8 @@ impl X86_64Lowerer {
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq; guest RAX is at [rsp+8]
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
+        // Every refusal below restores the vector registers.
+        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 
         let mut guard_faults = Vec::with_capacity(3);
         if query.requires_apx {
@@ -1049,7 +1053,6 @@ impl X86_64Lowerer {
         self.code.emit_u32(rax_model_x86_64::flags::bits::VM as u32);
         guard_faults.push(self.emit_jcc_placeholder(X86Cond::Ne));
 
-        self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
         match &query.source {
             X86SelectorQuerySource::Register { src } => {
                 let VReg::Arch(ArchReg::X86(reg)) = src else {

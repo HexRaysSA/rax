@@ -167,7 +167,7 @@ fn data_on_a_code_page_does_not_remove_the_code() {
     env.cpu.regs[2] = 50;
     let stats = check(&env, 200, &|| "store next to code".into());
     assert_eq!(stats.invalidated, 0);
-    assert!(stats.callouts >= 50);
+    assert_eq!((stats.callouts, stats.system), (0, 50), "{stats:?}");
     assert_eq!(stats.compiled, 1);
 }
 

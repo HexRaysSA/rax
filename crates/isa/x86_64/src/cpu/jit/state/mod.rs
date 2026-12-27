@@ -22,8 +22,8 @@ use rax_smir::ir::SmirFunction;
 pub(in super::super) use crate::int_hash::{IntMap as JitHashMap, IntSet as JitHashSet};
 #[cfg(target_arch = "x86_64")]
 pub(super) use operations::{
-    can_call_out_of_chain, is_computation, is_independent_of_vectors, is_kernel_control,
-    is_segment_load, is_serializing, is_system_query,
+    can_call_out_of_chain, is_computation, is_far_transfer, is_independent_of_vectors,
+    is_kernel_control, is_segment_load, is_serializing, is_system_query,
 };
 
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
@@ -133,7 +133,6 @@ pub(in super::super) struct JitRegion {
     /// in front of its entry.
     pub(in super::super) end_rip: u64,
     /// The [`X86_64Vcpu::code_limit`] that the native code contains.
-    #[cfg(target_arch = "aarch64")]
     pub(in super::super) code_limit: u64,
     /// Exact upper bound on retired guest instructions in one acyclic slice
     /// (before exiting or crossing a `loop_budget`-guarded backward edge).
@@ -156,8 +155,7 @@ pub(in super::super) struct JitRegion {
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) _helper_ops: Vec<Box<rax_smir::abi::aarch64::x86_guest::X86A64HelperOp>>,
     /// Instructions that the native code hands to the runtime.
-    #[cfg(target_arch = "aarch64")]
-    pub(in super::super) _decoded_calls: Vec<Box<super::aarch64::DecodedCall>>,
+    pub(in super::super) _decoded_calls: Vec<Box<super::decoded::DecodedCall>>,
     /// Whether an instruction of the region reads a clock or random numbers.
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(in super::super) uses_timestamp: bool,
@@ -250,8 +248,8 @@ pub(in super::super) struct JitRegion {
     /// Whether the region can run in a chain, where the guest registers stay in
     /// `GuestRegs` between the regions. It has no MMX or I/O operations, no
     /// calls and no gathers. Its only system operations are those of
-    /// `is_kernel_control`, `is_system_query` and `is_segment_load`, and its
-    /// callouts are those of `can_call_out_of_chain`.
+    /// `is_kernel_control`, `is_system_query`, `is_segment_load` and
+    /// `is_far_transfer`, and its callouts are those of `can_call_out_of_chain`.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) fast_chainable: bool,
     /// Whether `rax_jit_call` can run the region with the `GuestRegs` of the
@@ -375,16 +373,9 @@ impl JitRegion {
 
     /// Whether the native code can run in a code segment with the last offset
     /// `limit`. The region key does not tell on an AArch64 host, and in
-    /// compatibility mode it does not on an x86-64 host. There, a limit below
-    /// 4 GiB leaves direct branches to the interpreter, so that only the code of
-    /// the region itself has to be within the segment.
+    /// compatibility mode it does not on an x86-64 host.
     pub(super) fn has_code_limit(&self, limit: u64) -> bool {
-        #[cfg(target_arch = "aarch64")]
-        return self.code_limit == limit;
-        #[cfg(target_arch = "x86_64")]
-        {
-            limit == u64::from(u32::MAX) || self.end_rip <= limit + 1
-        }
+        self.code_limit == limit
     }
 
     /// Value of `GuestRegs::vector_active` that the native code requires.
@@ -580,31 +571,14 @@ impl X86_64Vcpu {
     /// Prepare the inline TLBs of native code for both values of RFLAGS.AC and
     /// the current one of `rflags`. Returns the addresses of those for reads and
     /// writes with AC clear and with AC set.
-    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub(in super::super) fn prepare_jit_fast_tlbs(
         &mut self,
         rflags: u64,
         pkru: u32,
     ) -> [[u64; 2]; 2] {
-        const CR4_SMAP: u64 = 1 << 21;
-        let depends_on_ac = self.sregs.cr4 & CR4_SMAP != 0 && self.cpl() != 3;
-        let mut prepare = |rflags: u64| {
-            self.mmu
-                .sync_jit_fast_tlb_context(&self.sregs, rflags, pkru);
-            [self.mmu.jit_read_tlb_ptr(), self.mmu.jit_write_tlb_ptr()]
-        };
-        if !depends_on_ac {
-            return [prepare(rflags); 2];
-        }
-        // The MMU fills the tables of the last call.
-        let other = prepare(rflags ^ flags::bits::AC);
-        let current = prepare(rflags);
-        if rflags & flags::bits::AC != 0 {
-            [other, current]
-        } else {
-            [current, other]
-        }
+        self.mmu
+            .sync_jit_fast_tlb_context(&self.sregs, rflags, pkru)
     }
 
     /// Synchronize live native `RFLAGS.AC` and `PKRU` from the active
@@ -719,7 +693,8 @@ impl X86_64Vcpu {
     /// direct branches. They are 0 for 64-bit code and for a limit of 4 GiB.
     ///
     /// Without long mode, CR3 has 32 bits. The bits above it take the 20 bits of
-    /// a limit in bytes or the complement of one in pages.
+    /// a limit in bytes or the complement of one in pages. Compatibility mode has
+    /// no room for the limit, which [`JitRegion::has_code_limit`] compares.
     #[cfg(target_arch = "x86_64")]
     fn jit_near_limit_tag(&self) -> u64 {
         const HAS_LIMIT: u64 = 1 << 6;
@@ -736,16 +711,12 @@ impl X86_64Vcpu {
         }
     }
 
-    /// Highest target of a direct near branch that a region can contain. The
-    /// limit does not fit into the tag of compatibility mode, so that a region
-    /// contains no such branch there if CS has less than 4 GiB.
+    /// Highest target of a direct near branch that a region can contain.
     #[cfg(target_arch = "x86_64")]
     pub(super) fn jit_direct_target_limit(&self) -> u64 {
         let limit = self.jit_near_target_limit();
         if self.sregs.cs.l || limit == u32::MAX {
             u64::MAX
-        } else if self.has_long_mode_cr3() {
-            0
         } else {
             u64::from(limit)
         }
@@ -1047,9 +1018,11 @@ mod tests {
             entry_offset: 0,
             source_pages: vec![head & !0xFFF],
             end_rip: head + 1,
+            code_limit: u64::from(u32::MAX),
             max_slice_insns: Some(1),
             native_block_pcs: vec![head],
             continuation_entries: Vec::new(),
+            _decoded_calls: Vec::new(),
             uses_vector: false,
             uses_xmm_state: false,
             uses_mxcsr_state: false,

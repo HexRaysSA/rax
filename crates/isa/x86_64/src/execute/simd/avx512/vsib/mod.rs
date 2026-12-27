@@ -5,7 +5,9 @@
 //! delivery. Process lanes from least to most significant, preserving each
 //! completed lane across a later fault. Unused destination and mask bits are
 //! cleared only on successful completion; mixed-width gather also permits this
-//! ordering. Execution uses O(KL) time and O(1) auxiliary space (64-byte vectors).
+//! ordering. The elements have no alignment checks: these instructions "will
+//! never deliver an AC fault" (Vol. 2C, the same descriptions). Execution uses
+//! O(KL) time and O(1) auxiliary space (64-byte vectors).
 
 use super::*;
 
@@ -209,7 +211,7 @@ pub fn evex_gather(
             return Ok(None);
         }
         let addr = evex_vsib_lane_addr(&vsib, &index_bytes, lane, index_size);
-        let value = vcpu.read_mem(addr, data_size as u8)?;
+        let value = vcpu.read_mem_part(addr, data_size as u8)?;
         write_lane_bits(&mut result, lane, data_size, value);
         write_vec_vl(vcpu, vsib.reg, 64, &result);
         vcpu.regs.k[mask_reg] &= !(1u64 << lane);
@@ -256,7 +258,7 @@ pub fn evex_scatter(
         }
         let addr = evex_vsib_lane_addr(&vsib, &index_bytes, lane, index_size);
         let value = read_lane_u64(&src_bytes, lane, data_size);
-        vcpu.write_mem(addr, value, data_size as u8)?;
+        vcpu.write_mem_part(addr, value, data_size as u8)?;
         // A later fault must not cause an already completed store to execute
         // again on restart. Keep every other mask bit, including unused bits.
         vcpu.regs.k[mask_reg] &= !(1u64 << lane);

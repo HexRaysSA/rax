@@ -309,6 +309,15 @@ pub struct Aarch64GuestRegs {
     /// Address of an [`exclusive_monitor::A64ExclusiveMonitor`], or 0 if native
     /// code has to let the CPU execute every exclusive access.
     pub exclusive_monitor_ptr: u64,
+    /// Exclusive access to a pair of doublewords, `LDXP` and `STXP`:
+    /// `extern "C" fn(ctx, addr, pair: *mut [u64; 2], store) -> A64LoadRet`. A
+    /// load writes `pair`. A store reads it and returns its status as `value`.
+    pub exclusive_pair_fn: u64,
+    /// Counts down the accesses of native code to another page than the last one
+    /// through the same base register, see [`recent_pages`].
+    pub page_changes_left: u64,
+    /// Guest PC of the access that has counted down to 0. The runtime clears it.
+    pub page_change_pc: u64,
 }
 
 impl Default for Aarch64GuestRegs {
@@ -320,6 +329,9 @@ impl Default for Aarch64GuestRegs {
             pauth_environment: 0,
             vectors_live: 0,
             exclusive_monitor_ptr: 0,
+            exclusive_pair_fn: 0,
+            page_changes_left: 0,
+            page_change_pc: 0,
             x86_ext_ptr: 0,
             access_callout_fn: 0,
             instruction_helper_fn: 0,
@@ -436,6 +448,9 @@ impl Aarch64GuestRegs {
     pub const PAUTH_ENVIRONMENT_OFFSET: i32 = Self::PAUTH_RESULTS_PTR_OFFSET + 8;
     pub const VECTORS_LIVE_OFFSET: i32 = Self::PAUTH_ENVIRONMENT_OFFSET + 8;
     pub const EXCLUSIVE_MONITOR_PTR_OFFSET: i32 = Self::VECTORS_LIVE_OFFSET + 8;
+    pub const EXCLUSIVE_PAIR_FN_OFFSET: i32 = Self::EXCLUSIVE_MONITOR_PTR_OFFSET + 8;
+    pub const PAGE_CHANGES_LEFT_OFFSET: i32 = Self::EXCLUSIVE_PAIR_FN_OFFSET + 8;
+    pub const PAGE_CHANGE_PC_OFFSET: i32 = Self::PAGE_CHANGES_LEFT_OFFSET + 8;
 
     /// The access of an `access_callout_fn` writes memory.
     pub const ACCESS_WRITES: u64 = 1 << 0;
@@ -736,7 +751,13 @@ mod tests {
         assert_eq!(offset_of!(Aarch64GuestRegs, vectors_live), 1192);
         assert_eq!(Aarch64GuestRegs::EXCLUSIVE_MONITOR_PTR_OFFSET, 1200);
         assert_eq!(offset_of!(Aarch64GuestRegs, exclusive_monitor_ptr), 1200);
-        assert_eq!(size_of::<Aarch64GuestRegs>(), 1208);
+        assert_eq!(Aarch64GuestRegs::EXCLUSIVE_PAIR_FN_OFFSET, 1208);
+        assert_eq!(offset_of!(Aarch64GuestRegs, exclusive_pair_fn), 1208);
+        assert_eq!(Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET, 1216);
+        assert_eq!(offset_of!(Aarch64GuestRegs, page_changes_left), 1216);
+        assert_eq!(Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET, 1224);
+        assert_eq!(offset_of!(Aarch64GuestRegs, page_change_pc), 1224);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1232);
         assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);

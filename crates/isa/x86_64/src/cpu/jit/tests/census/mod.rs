@@ -60,9 +60,8 @@ impl Class {
     }
 }
 
-/// Remark for a helper that is the handler of the interpreter. Native code gives
-/// it the decoded instruction.
-#[cfg(target_arch = "aarch64")]
+/// Remark for a helper that is the handler of the interpreter. Native code or, on
+/// an x86-64 host, the chain of regions gives it the decoded instruction.
 const HANDLER: &str = " (handler of the interpreter)";
 
 /// CLC, so that every region contains native work around the instruction.
@@ -101,7 +100,7 @@ fn frame(lead: &[u8], insn: &[u8]) -> Vec<u8> {
 }
 
 /// Class of `insn` and the gate that keeps it from being native code.
-fn classify(machine: &mut Machine, insn: &[u8]) -> (Class, String) {
+pub(super) fn classify(machine: &mut Machine, insn: &[u8]) -> (Class, String) {
     let pc = machine.load(&frame(LEAD, insn));
     let region = machine
         .cpu
@@ -122,7 +121,6 @@ fn classify(machine: &mut Machine, insn: &[u8]) -> (Class, String) {
         .refusal_at(pc + 1)
         .unwrap_or_default()
         .to_string();
-    #[cfg(target_arch = "aarch64")]
     if region.runs_handler_at(pc + 1) {
         refusal.push_str(HANDLER);
     }
@@ -328,6 +326,14 @@ impl Census {
         line
     }
 
+    /// Number of helpers that are handlers of the interpreter.
+    fn handlers(&self) -> usize {
+        self.classes
+            .values()
+            .filter(|(class, remark)| *class == Class::Helper && remark.contains(HANDLER))
+            .count()
+    }
+
     /// Encodings of one class.
     pub(super) fn instructions(&self, class: Class) -> impl Iterator<Item = &[u8]> {
         self.classes
@@ -357,14 +363,11 @@ impl Census {
             }
         }
         println!("{}", self.line(None));
-        #[cfg(target_arch = "aarch64")]
         println!(
-            "[census] guest=x86/{} helpers that are handlers of the interpreter: {}",
+            "[census] guest=x86/{} host={} helpers that are handlers of the interpreter: {}",
             self.mode.name(),
-            self.classes
-                .values()
-                .filter(|(class, remark)| *class == Class::Helper && remark.contains(HANDLER))
-                .count()
+            self.host,
+            self.handlers()
         );
         if !self.missing.is_empty() {
             println!(

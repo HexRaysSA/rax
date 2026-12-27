@@ -354,6 +354,11 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
         return 0;
     }
 
+    // SWAPGS, WRMSR and WRFSBASE change the bases in `state` only. A load of
+    // another segment register has to keep them.
+    vcpu.sregs.fs.base = state.fs_base;
+    vcpu.sregs.gs.base = state.gs_base;
+
     // A semantic descriptor failure deoptimizes and replays directly. Restrict
     // speculative accesses to ordinary RAM, then roll back buffered traces,
     // hooks, and verifier undo entries on failure so replay remains the sole
@@ -474,15 +479,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
         else {
             return false;
         };
-        let Some(descriptor_last) = descriptor_addr.checked_add(7) else {
-            return false;
-        };
-        if vcpu.mmu.is_code_page(descriptor_addr)
-            || vcpu.mmu.is_code_page(descriptor_last)
-            || !vcpu
-                .mmu
-                .write_range_is_plain_ram(descriptor_addr, 8, &vcpu.sregs)
-        {
+        // LTR needs CPL 0.
+        if !vcpu.far_transfer_may_store(descriptor_addr, 8, 0) {
             return false;
         }
         vcpu.commit_tr_descriptor(descriptor_addr, low, descriptor)

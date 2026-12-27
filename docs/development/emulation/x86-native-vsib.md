@@ -5,25 +5,39 @@
 The x86-64 native backend recognizes the complete EVEX `66.0F38`
 `90`–`93` and `A0`–`A3` VSIB families at 128-, 256-, and 512-bit vector
 lengths. This is 16 mnemonic/data-index combinations times three vector
-lengths. VEX gather, prefetch, and compatibility-mode native execution are
-not part of this implementation.
+lengths, in 64-bit and compatibility mode. The gathers of AVX2 use the
+same loop as the EVEX forms on a host without AVX-512. Prefetches are not
+part of this implementation.
 
 Admission binds exact instruction bytes to the complete lifted instruction
 graph. Internal virtual registers cannot escape into another instruction,
 block, phi, or terminator. Neither a predicated memory node nor a partial
-mask-update sequence is admitted independently. The lowerer requires the
-full vector/mask helper bridge; pure VSIB code needs host AVX512F, not a host
-gather/scatter instruction. Additional instructions in a region may require
-additional host features.
+mask-update sequence is admitted independently. Additional instructions in a
+region may require additional host features.
 
 For vector length `VL` bits and element sizes `D` and `I` bits, the lane
 count is `min(VL / D, VL / I)`, at most 16. RAX processes active lanes in
-ascending order. Each active lane invokes one ordinary checked MMU helper;
-successful gather data and the cleared mask bit commit before the next lane.
-Scatter stores commit before their mask bits clear. A later failed helper
-returns at the same guest instruction PC with all earlier commits retained.
-An empty active mask performs no data-memory access. Completion clears the
-whole mask and the architecturally unused gather destination bits.
+ascending order. Successful gather data and the cleared mask bit commit
+before the next lane. Scatter stores commit before their mask bits clear. A
+failed access returns at the same guest instruction PC with all earlier
+commits retained. An empty active mask performs no data-memory access.
+Completion clears the whole mask and the architecturally unused gather
+destination bits.
+
+Regions keep the opmasks in the guest state, unless they consist of AVX-512
+code (see `crates/smir/x86_64/src/host.rs`). Native code then runs a loop
+over the lanes. It evaluates one address, finds the page in the inline TLB,
+transfers the element and clears its mask bit in the state. A lane whose page
+is not in the TLB calls the ordinary checked MMU helper, which enters the
+page, and the loop goes on behind it. In a region of AVX-512 code, each
+active lane calls that helper. Such code needs host AVX512F and the full
+vector and mask helper bridge, not a host gather or scatter instruction.
+
+Gathers and scatters have no alignment checks: they "will never deliver an AC
+fault" (Intel SDM 086 Vol. 2C, for example VPGATHERDD). The helper checks the
+alignment of every access, so it leaves a misaligned element to the direct
+interpreter while alignment checks are active. The interpreter completes the
+instruction without the check.
 
 Address calculation uses wrapping two’s-complement arithmetic:
 
@@ -82,7 +96,9 @@ The byte classifier is
 `crates/smir/src/ir/x86_native_replay/classifiers/evex/vsib_memory.rs`;
 the exact graph and virtual-closure checks are
 `crates/smir/x86_64/src/admission/evex/{vsib,vsib_virtuals}.rs`. Host
-emission is in `crates/smir/x86_64/src/lower/vector/vsib.rs` and
+emission is in `crates/smir/x86_64/src/lower/jit/vsib_loop.rs` with the
+opmasks in the state, and otherwise in
+`crates/smir/x86_64/src/lower/vector/vsib.rs` and
 `crates/smir/x86_64/src/lower/jit/scalar_memory.rs`.
 CPU verification and scalar store logging are separated into
 `crates/isa/x86_64/src/cpu/jit/verify/replay.rs` and

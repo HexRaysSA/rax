@@ -16,7 +16,6 @@ impl X86_64Vcpu {
         let evex = ctx
             .evex
             .ok_or_else(|| Error::Emulator("EVEX context missing".to_string()))?;
-        let avx10_media_disabled = !self.avx10_media_enabled();
 
         match opcode {
             // Intel ISE 319433-059 assigns these EVEX.512.W0 cells to
@@ -820,40 +819,6 @@ impl X86_64Vcpu {
             0x72 if evex.pp == 2 && !evex.w => self.execute_vcvtneps2bf16(ctx),
             // VCVTNE2PS2BF16 (0x72) - Convert Two Packed Single to BF16
             0x72 if evex.pp == 3 && !evex.w => self.execute_vcvtne2ps2bf16(ctx),
-
-            // ============================================================================
-            // AVX10.2 Media Acceleration Instructions (VPDPB*/VPDPW*)
-            // ============================================================================
-            0x50 | 0x51 if matches!(evex.pp, 0 | 2 | 3) && !evex.w && avx10_media_disabled => {
-                self.inject_undefined_instruction()
-            }
-            0xD2 | 0xD3 if evex.pp <= 2 && !evex.w && avx10_media_disabled => {
-                self.inject_undefined_instruction()
-            }
-            // VPDPBSSD (0x50) - Multiply and Add Signed Byte Integers
-            0x50 if evex.pp == 3 && !evex.w => self.execute_vpdpbssd(ctx, false),
-            // VPDPBSSDS (0x51) - Multiply and Add Signed Byte Integers with Saturation
-            0x51 if evex.pp == 3 && !evex.w => self.execute_vpdpbssd(ctx, true),
-            // VPDPBSUD (0x50) - Multiply and Add Signed/Unsigned Byte Integers
-            0x50 if evex.pp == 2 && !evex.w => self.execute_vpdpbsud(ctx, false),
-            // VPDPBSUDS (0x51) - Multiply and Add Signed/Unsigned Byte Integers with Saturation
-            0x51 if evex.pp == 2 && !evex.w => self.execute_vpdpbsud(ctx, true),
-            // VPDPBUUD (0x50) - Multiply and Add Unsigned Byte Integers
-            0x50 if evex.pp == 0 && !evex.w => self.execute_vpdpbuud(ctx, false),
-            // VPDPBUUDS (0x51) - Multiply and Add Unsigned Byte Integers with Saturation
-            0x51 if evex.pp == 0 && !evex.w => self.execute_vpdpbuud(ctx, true),
-            // VPDPWSUD (0xD2) - Multiply and Add Signed/Unsigned Word Integers
-            0xD2 if evex.pp == 2 && !evex.w => self.execute_vpdpwsud(ctx, false),
-            // VPDPWSUDS (0xD3) - Multiply and Add Signed/Unsigned Word Integers with Saturation
-            0xD3 if evex.pp == 2 && !evex.w => self.execute_vpdpwsud(ctx, true),
-            // VPDPWUSD (0xD2) - Multiply and Add Unsigned/Signed Word Integers
-            0xD2 if evex.pp == 1 && !evex.w => self.execute_vpdpwusd(ctx, false),
-            // VPDPWUSDS (0xD3) - Multiply and Add Unsigned/Signed Word Integers with Saturation
-            0xD3 if evex.pp == 1 && !evex.w => self.execute_vpdpwusd(ctx, true),
-            // VPDPWUUD (0xD2) - Multiply and Add Unsigned Word Integers
-            0xD2 if evex.pp == 0 && !evex.w => self.execute_vpdpwuud(ctx, false),
-            // VPDPWUUDS (0xD3) - Multiply and Add Unsigned Word Integers with Saturation
-            0xD3 if evex.pp == 0 && !evex.w => self.execute_vpdpwuud(ctx, true),
 
             // Intel APX promotes CMPccXADD from original VEX map 2 into the
             // same EVEX map/opcode cells. Only V4 may vary in payload byte 3;

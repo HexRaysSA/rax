@@ -5,9 +5,10 @@
 use super::super::float::{FloatOp, Kind, STATUS};
 use super::super::memory::{ADDRESS, Action, ENABLED, GUARD_ADDRESS, VALUE};
 use super::super::*;
+use super::streams::Stream;
 use super::{
-    COUNTERS, Counter, FLOAT_FLAGS, LOCKED, PageAccess, RANGES, RESERVED_BYTES, RESERVED_HOST,
-    START, VECTOR_CELLS,
+    ACCESSES, COUNTERS, Counter, FLOAT_FLAGS, LOCKED, PageAccess, Probe, Purpose, RANGES,
+    RESERVED_BYTES, RESERVED_HOST, START, TIMER_MASK, TIMER_PHASE, VECTOR_CELLS, timer,
 };
 use OpWidth::{W32, W64};
 use rax_model_hexagon::memory_access::width_bytes;
@@ -96,13 +97,16 @@ pub(super) enum Step {
     },
     /// Leave the packet before any architectural effect if not zero.
     Guard(Id),
+    /// The same for two enabled writes of one register. Their exception
+    /// precedes those of all accesses.
+    Exclude(Id),
     /// Host address of a checked access, or zero if it is disabled.
     Translate {
         address: Id,
         enabled: Option<Id>,
-        access: PageAccess,
-        bytes: u32,
-        aligned: bool,
+        probe: Probe,
+        /// Accesses that expect the same page.
+        stream: Option<Stream>,
     },
     /// Data at a translated address, or zero if the access is disabled.
     Fetch {
@@ -144,6 +148,9 @@ pub(super) struct Elements {
     /// A scatter that adds to memory. It clears the low bits of the addresses
     /// and has no mask.
     pub(super) add: bool,
+    pub(super) scatter: bool,
+    /// The vCPU can transfer the elements instead of the code (`SERVED`).
+    pub(super) served: bool,
 }
 
 /// Guest memory written when the packet commits, in slot order.
@@ -193,6 +200,7 @@ pub(super) struct Recorder {
     registers: [Option<Id>; 3],
     active: Option<Loop>,
     issued: Vec<Issued>,
+    gathered: bool,
     /// A scatter was issued. The packet has no other access behind it.
     scattered: bool,
     /// A memory update stores its result after the last leaf.
@@ -204,10 +212,9 @@ pub(super) struct Recorder {
     /// vector lines and of vector elements keep their order in memory.
     big_endian: bool,
     vectors: Option<simd::Machine>,
+    /// A run can end behind every packet (`Options::single`).
+    pub(super) single: bool,
     pub(super) supported: bool,
-    /// All accesses are scalar loads and stores without an update, a release
-    /// or a reservation.
-    pub(super) plain: bool,
 }
 
 /// Effect of a packet on the reservation in the frame.
@@ -347,6 +354,7 @@ impl Recorder {
             registers: [None; 3],
             active: None,
             issued: Vec::new(),
+            gathered: false,
             scattered: false,
             update: None,
             arguments: 0,
@@ -354,8 +362,8 @@ impl Recorder {
             direct_bit_reverse,
             big_endian,
             vectors,
+            single: false,
             supported: true,
-            plain: true,
         }
     }
 
@@ -648,16 +656,22 @@ impl Recorder {
     pub(super) fn counter(&mut self, counter: Counter) -> Id {
         let start = self.value(Value::Home(START));
         let budget = self.value(Value::Budget);
-        if counter == Counter::Timer {
-            let later = self.value(Value::Compare(Condition::Ne, W64, start, budget));
-            self.step(Step::Guard(later), 0);
-            return self.value(Value::Home(counter.first()));
-        }
         let retired = self.value(Value::Binary(Sub, W64, start, budget));
         let step = self.value(Value::Home(counter.step()));
-        let advance = self.value(Value::Binary(Mul, W64, retired, step));
+        let mut advance = self.value(Value::Binary(Mul, W64, retired, step));
+        if counter == Counter::Timer {
+            let phase = self.value(Value::Home(TIMER_PHASE));
+            let sum = self.value(Value::Binary(Add, W64, phase, advance));
+            let fraction = self.constant(timer::FRACTION.into());
+            advance = self.value(Value::Binary(Shr, W64, sum, fraction));
+        }
         let first = self.value(Value::Home(counter.first()));
-        self.value(Value::Binary(Add, W64, first, advance))
+        let value = self.value(Value::Binary(Add, W64, first, advance));
+        if counter == Counter::Timer {
+            let mask = self.value(Value::Home(TIMER_MASK));
+            return self.value(Value::Binary(And, W64, value, mask));
+        }
+        value
     }
 
     /// Current value of a cell, which is its entry value at first.
@@ -702,18 +716,25 @@ impl Recorder {
         true
     }
 
-    /// Leave a load-locked instruction to the vCPU while it holds or shares
-    /// the reservation monitor, and a store-conditional instruction without
-    /// a reservation of the same size.
-    fn guard_locked(&mut self, store: bool, bytes: u32) {
-        let needed = if store {
-            let reserved = self.value(Value::Home(RESERVED_BYTES));
-            let bytes = self.constant(bytes.into());
-            self.value(Value::Compare(Condition::Ne, W32, reserved, bytes))
-        } else {
-            self.value(Value::Home(LOCKED))
-        };
+    /// Leave a locked access to the vCPU while that holds or shares the
+    /// reservation monitor, and a store-conditional instruction with another
+    /// size than its reservation. Returns whether a store-conditional
+    /// instruction has a reservation. It accesses no memory without one.
+    fn guard_locked(&mut self, store: bool, bytes: u32) -> Option<Id> {
+        let held = self.value(Value::Home(LOCKED));
+        if !store {
+            self.step(Step::Guard(held), 0);
+            return None;
+        }
+        let host = self.value(Value::Home(RESERVED_HOST));
+        let zero = self.constant(0);
+        let exists = self.value(Value::Compare(Condition::Ne, W64, host, zero));
+        let reserved = self.value(Value::Home(RESERVED_BYTES));
+        let bytes = self.constant(bytes.into());
+        let differs = self.value(Value::Compare(Condition::Ne, W32, reserved, bytes));
+        let needed = self.value(Value::Select(exists, differs, held));
         self.step(Step::Guard(needed), 0);
+        Some(exists)
     }
 
     /// Issue a gather or a scatter. False if it needs the vCPU.
@@ -740,16 +761,24 @@ impl Recorder {
                 plan.direction,
                 memory::IndexDirection::Scatter { add: true, .. }
             ),
+            scatter: plan.gather().is_none(),
+            served: self.single,
         };
 
-        // An invalid modifier or region is an exception.
+        let (address, limit) = (self.cell(ADDRESS), self.cell(VALUE));
+        let (address, limit) = (self.word(address), self.word(limit));
+        let scatter = elements.scatter;
+        // An invalid modifier or region is an exception, like a range that no
+        // mapping contains.
         let zero = self.constant(0);
         let enabled = self.cell(ENABLED);
         let invalid = self.value(Value::Compare(Condition::Eq, W64, enabled, zero));
-        self.step(Step::Guard(invalid), 0);
-        let (address, limit) = (self.cell(ADDRESS), self.cell(VALUE));
-        let (address, limit) = (self.word(address), self.word(limit));
-        let scatter = plan.gather().is_none();
+        let confine = Step::Confine {
+            outside: invalid,
+            address,
+            scatter,
+        };
+        self.step(confine, 0);
         let range = RANGES + if scatter { 2 } else { 0 };
         let start = self.value(Value::Home(range));
         let last = self.value(Value::Home(range + 1));
@@ -769,6 +798,7 @@ impl Recorder {
                     return false;
                 };
                 self.step(Step::Gather { elements, to }, 0);
+                self.gathered = true;
             }
             memory::IndexDirection::Scatter { source, .. } => {
                 let Some(from) = line(source) else {
@@ -802,15 +832,11 @@ impl Recorder {
         if self.scattered {
             return false;
         }
-        self.plain &= matches!(
-            kind,
-            TransferKind::Scalar(Action::Load | Action::LoadBytes | Action::Store, _)
-        );
         if let TransferKind::Indexed(plan) = kind {
             return self.issue_elements(plan);
         }
         let enabled = self.cell(ENABLED);
-        let enabled = match self.as_constant(enabled) {
+        let mut enabled = match self.as_constant(enabled) {
             Some(1) => None,
             Some(_) => return false,
             None => Some(self.test(enabled)),
@@ -818,28 +844,43 @@ impl Recorder {
         let address = self.cell(ADDRESS);
         let address = self.word(address);
         use PageAccess::{Locked, Read, Write};
-        let (access, bytes, aligned) = match kind {
-            TransferKind::Scalar(Action::Load | Action::LoadBytes, width) => {
-                (Read, width_bytes(width), true)
+        let (access, bytes, purpose) = match kind {
+            TransferKind::Scalar(action, width) => {
+                let (access, purpose) = match action {
+                    Action::Load => (Read, Purpose::Scalar),
+                    Action::LoadBytes => (Read, Purpose::Bytes),
+                    Action::Store => (Write, Purpose::Scalar),
+                    Action::Release => (Write, Purpose::Bytes),
+                    Action::ModifyRead => (Write, Purpose::Modify),
+                    Action::ModifyWrite => return false,
+                };
+                (access, width_bytes(width), purpose)
             }
-            TransferKind::Scalar(_, width) => (Write, width_bytes(width), true),
-            TransferKind::ZeroLine => (Write, 32, true),
-            TransferKind::Vector(line) if line.is_load() => (Read, 128, line.aligned()),
-            TransferKind::Vector(line) => (Write, 128, line.aligned()),
-            TransferKind::LoadLocked(width) => (Locked, width_bytes(width), true),
-            TransferKind::StoreConditional(width) => (Write, width_bytes(width), true),
+            TransferKind::ZeroLine => (Write, 32, Purpose::ZeroLine),
+            TransferKind::Vector(line) if line.is_load() => (Read, 128, Purpose::Line),
+            TransferKind::Vector(_) if self.gathered => (Write, 128, Purpose::GatheredLine),
+            TransferKind::Vector(_) => (Write, 128, Purpose::Line),
+            TransferKind::LoadLocked(width) => (Locked, width_bytes(width), Purpose::Exclusive),
+            TransferKind::StoreConditional(width) => {
+                (Write, width_bytes(width), Purpose::Exclusive)
+            }
             _ => return false,
         };
+        let aligned = match kind {
+            TransferKind::Vector(line) => line.aligned(),
+            _ => true,
+        };
         let write = access == Write;
-        let locked = matches!(
-            kind,
-            TransferKind::LoadLocked(_) | TransferKind::StoreConditional(_)
-        );
+        let locked = purpose == Purpose::Exclusive;
         if locked {
-            if !self.issued.is_empty() {
+            if !self.issued.is_empty() || enabled.is_some() {
                 return false;
             }
-            self.guard_locked(write, bytes);
+            enabled = self.guard_locked(write, bytes);
+        }
+        let slot = self.issued.len();
+        if slot == ACCESSES {
+            return false;
         }
         if aligned && !locked && !matches!(kind, TransferKind::Vector(_)) {
             // The lifter guards the same address that it accesses.
@@ -853,9 +894,14 @@ impl Recorder {
             Step::Translate {
                 address,
                 enabled,
-                access,
-                bytes,
-                aligned,
+                probe: Probe {
+                    access,
+                    bytes,
+                    aligned,
+                    purpose,
+                    slot: slot as u8,
+                },
+                stream: None,
             },
             64,
         );
@@ -927,6 +973,7 @@ impl Recorder {
                 });
             }
             TransferKind::StoreConditional(_) => {
+                // Both are zero without a reservation.
                 let reserved = self.value(Value::Home(RESERVED_HOST));
                 let other = Value::Compare(Condition::Ne, W64, host, reserved);
                 let other = self.value(other);
@@ -936,12 +983,13 @@ impl Recorder {
                 self.stores.push(Store::Scalar {
                     host,
                     value,
-                    enabled: None,
+                    enabled,
                     bytes,
                     release: false,
                 });
                 // The status is zero after a store.
-                let status = self.constant(0);
+                let zero = self.constant(0);
+                let status = self.value(Value::Compare(Condition::Eq, W64, reserved, zero));
                 self.cells.insert(VALUE, status);
                 self.lock = Some(Lock::Release);
             }
@@ -986,17 +1034,35 @@ impl Recorder {
         true
     }
 
+    /// Leave the packet for the exceptions that its arithmetic has found so
+    /// far, unless an earlier exit has tested the same value.
+    fn guard_exceptions(&mut self) {
+        for cell in [CONFLICT, FRAME_FAULT] {
+            let fault = self.cell(cell);
+            if self.as_constant(fault) == Some(0) {
+                continue;
+            }
+            let step = if cell == CONFLICT {
+                Step::Exclude(fault)
+            } else {
+                Step::Guard(fault)
+            };
+            let known = self
+                .steps
+                .iter()
+                .any(|step| matches!(*step, Step::Exclude(id) | Step::Guard(id) if id == fault));
+            if !known {
+                self.step(step, 0);
+            }
+        }
+    }
+
     /// Add the exits and the store of a memory update after the last leaf.
     pub(super) fn complete(&mut self) -> bool {
         if self.active.is_some() {
             return false;
         }
-        for cell in [CONFLICT, FRAME_FAULT] {
-            let fault = self.cell(cell);
-            if self.as_constant(fault) != Some(0) {
-                self.step(Step::Guard(fault), 0);
-            }
-        }
+        self.guard_exceptions();
         if let Some((host, bytes)) = self.update.take() {
             let (address, guard) = (self.cell(ADDRESS), self.cell(GUARD_ADDRESS));
             if self.word(address) != self.word(guard) {
@@ -1285,13 +1351,8 @@ impl Host for Recorder {
     }
 
     fn boundary(&mut self, kind: TransferKind) -> usize {
-        for cell in [CONFLICT, FRAME_FAULT] {
-            // Both are precise, so test them before the next access.
-            let fault = self.cell(cell);
-            if self.as_constant(fault) != Some(0) {
-                self.step(Step::Guard(fault), 0);
-            }
-        }
+        // Both are precise, so test them before the next access.
+        self.guard_exceptions();
         let issued = self.active.is_none() && self.issue(kind);
         self.supported &= issued;
         self.registers = [None; 3];
@@ -1329,7 +1390,7 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
             | Value::Field { source: a, .. } => visit(a),
         },
         Step::Row { index, .. } => visit(index),
-        Step::Put(_, a) | Step::Guard(a) => visit(a),
+        Step::Put(_, a) | Step::Guard(a) | Step::Exclude(a) => visit(a),
         Step::Translate {
             address, enabled, ..
         } => {

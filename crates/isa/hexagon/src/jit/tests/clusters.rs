@@ -452,37 +452,45 @@ fn run_at_the_same_time(machines: &mut [Machine], ended: impl Fn(&Machine) -> bo
     });
 }
 
-/// The host runs one processor at a time, in the same order for both engines.
+/// The host runs one processor at a time, in the same order for all engines.
+/// The processors of the last cluster keep their first slice.
 #[test]
 fn processors_that_take_turns_equal_the_interpreter() {
-    const SLICES: usize = 900;
+    const TURNS: usize = 900;
     const COUNT: usize = 4;
-    let mut machines = [Engine::Interpreter, Engine::Regions].map(|engine| {
+    let engines = [Engine::Interpreter, Engine::Regions, Engine::Regions];
+    let mut machines = engines.map(|engine| {
         let ram = load_program(CLUSTER, u32::MAX);
         virtual_processors(&ram, &[engine; COUNT])
     });
     let mut random = Random(0x71c9_3d05_8be2_46af);
-    for slice in 0..SLICES {
-        let packets = 1 + random.below([20, 200, 2000][slice % 3]);
+    for turn in 0..TURNS {
+        let packets = 1 + random.below([20, 200, 2000][turn % 3]);
         // The others are offline before processor 0 starts them.
-        let id = match slice {
+        let id = match turn {
             0..4 => 0,
             _ => random.below(COUNT as u64) as usize,
         };
-        for processors in &mut machines {
-            processors[id].advance(packets);
+        for (index, processors) in machines.iter_mut().enumerate() {
+            match index {
+                2 => processors[id].go_on(packets),
+                _ => processors[id].advance(packets),
+            };
             // The event is that of a processor without anything to do.
             processors[id].events.clear();
         }
-        let [expected, actual] = [&machines[0][id], &machines[1][id]];
-        let label = format!("processor {id}, slice {slice} of {packets}");
-        assert_eq!(actual.state(), expected.state(), "{label}");
-        assert!(
-            actual.memory(0x4_0000) == expected.memory(0x4_0000),
-            "memory of {label}"
-        );
+        let [expected, others @ ..] = &machines;
+        for (processors, engine) in others.iter().zip(["regions", "regions in one slice"]) {
+            let (actual, expected) = (&processors[id], &expected[id]);
+            let label = format!("processor {id} with {engine}, turn {turn} of {packets}");
+            assert_eq!(actual.state(), expected.state(), "{label}");
+            assert!(
+                actual.memory(0x4_0000) == expected.memory(0x4_0000),
+                "memory of {label}"
+            );
+        }
     }
-    for processor in &machines[1] {
+    for processor in machines[1..].iter().flatten() {
         let r = &processor.cpu.regs.r;
         assert!(r[18] > 10 && r[23] == 0, "{r:?}");
         assert!(share(processor) > 70, "{:?}", processor.cpu.jit_stats());

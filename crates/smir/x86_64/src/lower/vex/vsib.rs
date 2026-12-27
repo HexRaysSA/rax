@@ -1,8 +1,10 @@
-//! Helper-backed VEX AVX2 VSIB gather lowering (`VGATHERDPS/DPD/QPS/QPD`,
-//! `VPGATHERDD/DQ/QD/QQ`) using scalar MMU helpers and `GuestRegs.vector_scratch`
-//! staging — works on ANY x86-64 host (SSE2, AVX2, or AVX-512) with zero
-//! host gather instructions and exact fault-precision (zero guest register
-//! mutation before all active lanes succeed).
+//! VEX AVX2 VSIB gather lowering (`VGATHERDPS/DPD/QPS/QPD`,
+//! `VPGATHERDD/DQ/QD/QQ`).
+//!
+//! In regions whose ZMM registers are not on the host, a gather is the loop of
+//! `jit/vsib_loop.rs`. Otherwise it calls one scalar MMU helper per lane. Both
+//! collect the lanes in `GuestRegs.vector_scratch` and change no guest register
+//! before all of them have been read.
 
 use std::collections::HashMap;
 
@@ -122,6 +124,11 @@ impl X86_64Lowerer {
 
         // 1. Check the processor mode before touching scratch or invoking helpers.
         self.check_vsib_address_size(encoding.address_32)?;
+        let has_low_registers = self.avx_ymm16_vector_state || self.sse_xmm16_vector_state;
+        if self.native_vector_state_active && has_low_registers {
+            self.emit_vsib_loop(guest_pc, encoding.into())?;
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vsib_mode_guard(guest_pc, false)?;
 
         // 2. Publish live vector carriers for dst, index, and mask into

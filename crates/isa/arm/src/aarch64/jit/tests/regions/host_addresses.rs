@@ -169,7 +169,7 @@ fn stz2g_zeroes_no_granule_before_the_instruction_is_attempted() {
             let configure = |cpu: &mut AArch64Cpu| {
                 let base = address.wrapping_add_signed(-displacement);
                 cpu.set_x(2, second - 0x100);
-                cpu.set_x(1, base + 5);
+                cpu.set_x(1, base);
                 cpu.set_current_sp(base);
             };
             let [mut native, mut direct] = [true, false].map(|jit| {

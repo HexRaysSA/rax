@@ -25,6 +25,16 @@ pub(super) fn bits(mut set: u32) -> impl Iterator<Item = usize> {
     })
 }
 
+/// Copy registers into the first of these cells. The length of the array lets
+/// the compiler use vector instructions.
+#[inline]
+fn fill<T: Copy + Into<u64>, const N: usize>(cells: &mut [u64], values: &[T; N]) {
+    let cells: &mut [u64; N] = cells.first_chunk_mut().expect("cells of the registers");
+    for (index, cell) in cells.iter_mut().enumerate() {
+        *cell = values[index].into();
+    }
+}
+
 /// Bytes that a load-locked instruction reserved in native code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reservation {
@@ -70,7 +80,7 @@ impl Default for RegionFrame {
         let mut frame = Self { cells };
         frame.permit_system(false, false, false);
         frame.clear_pages();
-        for entry in frame.cells[LINKS..].chunks_exact_mut(LINK_STRIDE) {
+        for entry in frame.cells[LINKS..COPIES].chunks_exact_mut(LINK_STRIDE) {
             entry[LINK_PC] = INVALID;
         }
         frame
@@ -87,28 +97,34 @@ impl RegionFrame {
     }
 
     /// Copy the general, predicate and control registers into the frame.
+    #[inline]
     pub fn load(&mut self, registers: &HexagonRegisters) {
-        for (cell, value) in self.cells[..PRED].iter_mut().zip(registers.r) {
-            *cell = value.into();
-        }
-        for (cell, value) in self.cells[PRED..].iter_mut().zip(registers.p) {
-            *cell = value.into();
-        }
         // Nothing reads the cells of C4 and C9, because packets take C4 from the
         // predicates and know their PC. Those from C18 on are counters.
-        for (cell, &value) in self.cells[CONTROL..].iter_mut().zip(&registers.c[..18]) {
-            *cell = value.into();
-        }
-        self.cells[CONTROL + GP] = registers.control(GP).into();
+        const CONTROLS: usize = 18;
+        let controls = registers.c.first_chunk::<CONTROLS>();
+        fill(&mut self.cells, &registers.r);
+        fill(&mut self.cells[PRED..], &registers.p);
+        fill(&mut self.cells[CONTROL..], controls.expect("registers"));
+        self.cells[CONTROL + GP] &= !0x3f;
     }
 
     /// Copy the registers back that code with these results may have changed.
+    #[inline]
     pub fn store(&self, registers: &mut HexagonRegisters, changed: Registers) {
-        for (value, &cell) in registers.r.iter_mut().zip(&self.cells) {
-            *value = cell as u32;
+        let general: &[u64; PRED] = self.cells.first_chunk().expect("cells of the registers");
+        for (value, cell) in registers.r.iter_mut().zip(general) {
+            *value = *cell as u32;
         }
-        for index in bits(changed.predicates.into()) {
-            registers.set_predicate(index, self.cells[PRED + index] as u8);
+        if changed.predicates != 0 {
+            // C4 has all of them.
+            let mut bytes = registers.p;
+            for (index, value) in bytes.iter_mut().enumerate() {
+                if changed.predicates & 1 << index != 0 {
+                    *value = self.cells[PRED + index] as u8;
+                }
+            }
+            registers.set_control(4, u32::from_le_bytes(bytes));
         }
         for index in bits(changed.controls) {
             registers.set_control(index, self.cells[CONTROL + index] as u32);
@@ -138,10 +154,21 @@ impl RegionFrame {
     }
 
     /// Set a counter for the next run, which starts with the packet that
-    /// reads `value`. Every packet of the run adds `step`.
+    /// reads `value`. Every packet of the run adds `step`. `set_timer` is for
+    /// `Counter::Timer`.
     pub fn set_counter(&mut self, counter: Counter, value: u64, step: u32) {
+        debug_assert_ne!(counter, Counter::Timer);
         self.cells[counter.first()] = value;
         self.cells[counter.step()] = step.into();
+    }
+
+    /// The same for the timer.
+    pub fn set_timer(&mut self, timer: Timer) {
+        let [step, phase] = timer.fractions();
+        self.cells[Counter::Timer.first()] = timer.count;
+        self.cells[Counter::Timer.step()] = step;
+        self.cells[TIMER_PHASE] = phase;
+        self.cells[TIMER_MASK] = timer.mask;
     }
 
     pub fn system(&self, register: SystemRegister) -> u32 {
@@ -203,15 +230,37 @@ impl RegionFrame {
     /// done for a store than to write the bytes.
     pub unsafe fn insert_page(&mut self, address: u32, host: *mut u8, permitted: &[PageAccess]) {
         let page = u64::from(address & !(PAGE - 1));
+        let distance = (host as u64).wrapping_sub(page);
         let entry = self.entry(address);
+        let moved = entry[TABLE_HOST] != distance;
+        // The entry can be the one of another page, or lose a permission.
+        let mut lost = [false; TABLE_STRIDE];
         for access in [PageAccess::Read, PageAccess::Write, PageAccess::Locked] {
-            entry[access.tag()] = if permitted.contains(&access) {
+            let tag = if permitted.contains(&access) {
                 page
             } else {
                 INVALID
             };
+            let old = std::mem::replace(&mut entry[access.tag()], tag);
+            lost[access.tag()] = old != INVALID && (moved || old != tag);
         }
-        entry[TABLE_HOST] = (host as u64).wrapping_sub(page);
+        entry[TABLE_HOST] = distance;
+        for access in [PageAccess::Read, PageAccess::Write] {
+            if lost[access.tag()] {
+                self.clear_streams(access);
+            }
+        }
+    }
+
+    /// Host address of a guest address whose page has an entry for `access`.
+    /// It is valid for the other bytes of the page as well, as long as the entry
+    /// exists.
+    pub fn host(&self, address: u32, access: PageAccess) -> Option<*mut u8> {
+        let index = (address / PAGE) as usize % TABLE_ENTRIES;
+        let entry = &self.cells[TABLE + index * TABLE_STRIDE..][..TABLE_STRIDE];
+        let page = u64::from(address & !(PAGE - 1));
+        let host = entry[TABLE_HOST].wrapping_add(address.into());
+        (entry[access.tag()] == page).then_some(host as usize as *mut u8)
     }
 
     /// Let gathers or scatters use the addresses from `first` to `last` if
@@ -226,8 +275,17 @@ impl RegionFrame {
         self.cells[RANGES..RANGES + RANGE_CELLS].fill(0);
     }
 
+    /// End the use of pages that accesses found in the table before.
+    fn clear_streams(&mut self, access: PageAccess) {
+        for cell in streams::page_cells(access) {
+            self.cells[cell] = streams::NO_PAGE;
+        }
+    }
+
     pub fn clear_pages(&mut self) {
         self.clear_ranges();
+        self.clear_streams(PageAccess::Read);
+        self.clear_streams(PageAccess::Write);
         for entry in self.cells[TABLE..LINKS].chunks_exact_mut(TABLE_STRIDE) {
             entry[TABLE_READ] = INVALID;
             entry[TABLE_WRITE] = INVALID;
@@ -241,38 +299,45 @@ impl RegionFrame {
             return;
         }
         self.clear_ranges();
+        let mut removed = false;
         for (group, mut set) in pages.0.into_iter().enumerate() {
             while set != 0 {
                 let index = 64 * group + set.trailing_zeros() as usize;
                 set &= set - 1;
                 let entry = self.entry(index as u32 * PAGE);
+                removed |= entry[TABLE_READ] != INVALID || entry[TABLE_WRITE] != INVALID;
                 entry[TABLE_READ] = INVALID;
                 entry[TABLE_WRITE] = INVALID;
                 entry[TABLE_LOCKED] = INVALID;
             }
         }
+        if removed {
+            self.clear_streams(PageAccess::Read);
+            self.clear_streams(PageAccess::Write);
+        }
     }
 
     /// Send all stores to the vCPU until their pages are inserted again.
     pub fn clear_writable_pages(&mut self) {
+        self.clear_streams(PageAccess::Write);
         for entry in self.cells[TABLE..LINKS].chunks_exact_mut(TABLE_STRIDE) {
             entry[TABLE_WRITE] = INVALID;
         }
-    }
-
-    /// Send stores to the page of this guest address to the vCPU.
-    pub fn remove_writable_entry(&mut self, address: u32) {
-        self.entry(address)[TABLE_WRITE] = INVALID;
     }
 
     /// Send stores to the page with this host address to the vCPU, through
     /// every guest address of it.
     pub fn remove_writable_page(&mut self, host: usize) {
         let page = host as u64 & !u64::from(PAGE - 1);
+        let mut removed = false;
         for entry in self.cells[TABLE..LINKS].chunks_exact_mut(TABLE_STRIDE) {
             if entry[TABLE_WRITE].wrapping_add(entry[TABLE_HOST]) == page {
                 entry[TABLE_WRITE] = INVALID;
+                removed = true;
             }
+        }
+        if removed {
+            self.clear_streams(PageAccess::Write);
         }
     }
 

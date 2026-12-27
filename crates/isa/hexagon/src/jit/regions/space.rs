@@ -226,6 +226,9 @@ impl Space {
     /// Take over what happened since the last use. Returns whether compiled
     /// code has to be compared with guest memory again.
     pub(super) fn update(&mut self, view: View, directory: &CodePageDirectory) -> bool {
+        if self.view == view && !self.moved {
+            return false;
+        }
         let last = std::mem::replace(&mut self.view, view);
         let sliced = view.slice != last.slice;
         let moved = std::mem::take(&mut self.moved);

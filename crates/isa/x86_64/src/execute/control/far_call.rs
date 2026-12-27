@@ -105,19 +105,6 @@ impl X86_64Vcpu {
         }
     }
 
-    fn far_call_plain_write(&mut self, address: u64, size: usize, cpl: u8) -> bool {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        {
-            let sregs = self.far_call_access_state(cpl);
-            return self.mmu.write_range_is_plain_ram(address, size, &sregs);
-        }
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        {
-            let _ = (address, size, cpl);
-            false
-        }
-    }
-
     fn read_far_call_descriptor(
         &mut self,
         selector: u16,
@@ -197,13 +184,7 @@ impl X86_64Vcpu {
                 .preflight_write_range(descriptor_address, 8, &supervisor)
                 .map_err(X86FarCallLoadFault::Memory)?;
             if native_preflight {
-                let last = descriptor_address
-                    .checked_add(7)
-                    .ok_or(X86FarCallLoadFault::NativeDeopt)?;
-                if self.mmu.is_code_page(descriptor_address)
-                    || self.mmu.is_code_page(last)
-                    || !self.far_call_plain_write(descriptor_address, 8, 0)
-                {
+                if !self.far_transfer_may_store(descriptor_address, 8, 0) {
                     return Err(X86FarCallLoadFault::NativeDeopt);
                 }
                 // Verification restores writes through the caller's original
@@ -226,21 +207,10 @@ impl X86_64Vcpu {
             self.mmu
                 .preflight_write_range(write.address, usize::from(write.width), &access)
                 .map_err(X86FarCallLoadFault::Memory)?;
-            if native_preflight {
-                let last = write
-                    .address
-                    .checked_add(u64::from(write.width) - 1)
-                    .ok_or(X86FarCallLoadFault::NativeDeopt)?;
-                if self.mmu.is_code_page(write.address)
-                    || self.mmu.is_code_page(last)
-                    || !self.far_call_plain_write(
-                        write.address,
-                        usize::from(write.width),
-                        frame.access_cpl,
-                    )
-                {
-                    return Err(X86FarCallLoadFault::NativeDeopt);
-                }
+            if native_preflight
+                && !self.far_transfer_may_store(write.address, write.width, frame.access_cpl)
+            {
+                return Err(X86FarCallLoadFault::NativeDeopt);
             }
         }
         Ok(())

@@ -6,32 +6,27 @@ use super::{Census, Class, classify, selected_maps, take};
 use rax_smir_x86_64::host::{HostLevel, has_avx512, with_host_level};
 use rax_smir_x86_64::lower::X86_64Lowerer;
 
-/// Largest number of encodings that native code hands to the interpreter on a
-/// host with AVX2. They load segment and descriptor table registers. In 16-bit
-/// code, MASKMOVQ and UMONITOR are among them.
-fn callout_limit(mode: Mode) -> usize {
+/// Largest number of encodings on a host with AVX2 whose handler in the
+/// interpreter runs for native code. They are INS, OUTS, SYSCALL and SYSRET.
+/// Outside of 64-bit code, far transfers and loads of segment and descriptor
+/// table registers join them, and in 16-bit code also MASKMOVQ and UMONITOR.
+fn handler_limit(mode: Mode) -> usize {
     match mode {
-        Mode::Long => 0,
-        Mode::Protected32 => 172,
-        Mode::Real16 => 302,
-        Mode::Virtual8086 => 292,
+        Mode::Long => 108,
+        Mode::Protected32 => 452,
+        Mode::Real16 => 582,
+        Mode::Virtual8086 => 572,
     }
 }
 
 /// Whether the EVEX instruction `insn` calls a helper on such a host. All other
-/// ones consist of VEX instructions there, or are instructions of the host.
+/// ones consist of other instructions there, or are instructions of the host.
 fn may_call_helper(insn: &[u8]) -> bool {
-    match (insn[1] & 7, insn[2] & 3, insn[4]) {
-        // Gathers and scatters, and CMPccXADD.
-        (2, 1, 0x90..=0x93 | 0xA0..=0xA3 | 0xE0..=0xEF) => true,
-        // VEXP2, VRCP28 and VRSQRT28.
-        (2, 1, 0xC8 | 0xCA..=0xCD) => true,
-        // Four iterations of a product, and VP2INTERSECT.
-        (2, 3, 0x52 | 0x53 | 0x9A | 0x9B | 0xAA | 0xAB | 0x68) => true,
-        // PUSH2 and POP2 of APX.
-        (4, 0, 0x8F | 0xFF) => true,
-        _ => false,
-    }
+    // VEXP2, VRCP28 and VRSQRT28.
+    matches!(
+        (insn[1] & 7, insn[2] & 3, insn[4]),
+        (2, 1, 0xC8 | 0xCA..=0xCD)
+    )
 }
 
 /// `insn` without legacy prefixes and REX or REX2, and whether its opcode is in
@@ -50,11 +45,15 @@ fn opcode(mode: Mode, insn: &[u8]) -> (bool, &[u8]) {
     }
 }
 
-/// Whether `insn` leaves the instruction stream by itself.
-pub(super) fn must_exit(mode: Mode, insn: &[u8]) -> bool {
+/// Whether `insn` is HLT, which stops the CPU until an interrupt arrives.
+fn is_halt(mode: Mode, insn: &[u8]) -> bool {
+    matches!(opcode(mode, insn), (false, [0xF4]))
+}
+
+/// Whether a region ends in front of `insn`.
+pub(super) fn ends_region(mode: Mode, insn: &[u8]) -> bool {
     match opcode(mode, insn) {
-        // HLT stops the CPU until an interrupt arrives.
-        (false, [0xF4]) => true,
+        _ if is_halt(mode, insn) => true,
         // INS and OUTS hand every element to the VMM.
         (false, [0x6C..=0x6F]) => true,
         // SYSCALL and SYSRET change the privilege level and the code segment.
@@ -67,33 +66,30 @@ pub(super) fn must_exit(mode: Mode, insn: &[u8]) -> bool {
     }
 }
 
-/// Every encoding that the interpreter executes has to be part of a region, and
-/// only instructions that leave the instruction stream may end one.
+/// Every encoding that the interpreter executes has to run in native code or in
+/// a function of the runtime, except for HLT.
 fn assert_reachable(census: &Census) {
-    let rejected = census.list(Class::Reject);
-    assert!(
-        rejected.is_empty(),
-        "{} {} rejects {rejected:?}",
-        census.host,
-        census.mode.name()
-    );
-    let exits: Vec<_> = census
-        .instructions(Class::Exit)
-        .filter(|insn| !must_exit(census.mode, insn))
-        .collect();
-    assert!(
-        exits.is_empty(),
-        "{} {} exits at {exits:02x?}",
-        census.host,
-        census.mode.name()
-    );
+    for class in [Class::Reject, Class::Callout, Class::Exit] {
+        let encodings: Vec<_> = census
+            .instructions(class)
+            .filter(|insn| class != Class::Exit || !is_halt(census.mode, insn))
+            .collect();
+        let examples = &encodings[..encodings.len().min(40)];
+        assert!(
+            encodings.is_empty(),
+            "{} {} {} {class:?}: {examples:02x?}",
+            census.host,
+            census.mode.name(),
+            encodings.len()
+        );
+    }
 }
 
-fn assert_callouts(census: &Census, limit: usize) {
-    let callouts = census.instructions(Class::Callout).count();
+fn assert_handlers(census: &Census, limit: usize) {
+    let handlers = census.handlers();
     assert!(
-        callouts <= limit,
-        "{} {} hands {callouts} encodings to the interpreter",
+        handlers <= limit,
+        "{} {} runs the handlers of {handlers} encodings",
         census.host,
         census.mode.name()
     );
@@ -102,7 +98,7 @@ fn assert_callouts(census: &Census, limit: usize) {
 pub(super) fn assert_limits(census: &Census) {
     assert_reachable(census);
     if has_avx512() || X86_64Lowerer::host_splits_evex() {
-        assert_callouts(census, callout_limit(census.mode));
+        assert_handlers(census, handler_limit(census.mode));
         // Outside 64-bit code, 62h can also be BOUND.
         let helpers: Vec<_> = census
             .instructions(Class::Helper)
@@ -129,18 +125,19 @@ fn examine_level(level: HostLevel, host: &'static str, mode: Mode, limit: usize)
     });
     census.report();
     assert_reachable(&census);
-    assert_callouts(&census, limit);
+    assert_handlers(&census, limit);
 }
 
-/// Almost every VEX and EVEX instruction needs the interpreter on such a host.
+/// Almost every VEX and EVEX instruction needs its handler in the interpreter on
+/// such a host.
 #[test]
 fn vector_instruction_classes_without_avx() {
-    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Long, 34_997);
+    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Long, 35_017);
 }
 
 /// The code for AVX2 replaces the extensions that such a host lacks, for example
 /// AVX10.2 and AVX512ER.
 #[test]
 fn vector_instruction_classes_with_avx512() {
-    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long, 0);
+    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long, 20);
 }

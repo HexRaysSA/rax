@@ -1,8 +1,8 @@
 //! SVE instructions on vectors as sequences of Advanced SIMD instructions, which
 //! AArch64 hosts execute. The lowerer for x86-64 hosts translates them.
 //!
-//! The vector length of this CPU is 128 bits, so a scalable vector register is
-//! the Advanced SIMD register of the same name. Most instructions compute the
+//! The vector length is 128 bits, except in `wide`, so a scalable vector register
+//! is the Advanced SIMD register of the same name. Most instructions compute the
 //! results of all elements in a temporary register, expand the governing
 //! predicate to a mask with one bit for every bit of the vector, and insert the
 //! active elements. Elements that are inactive must not raise floating-point
@@ -20,7 +20,10 @@ mod integer;
 mod memory;
 mod permute;
 mod search;
+mod wide;
 mod widening;
+
+pub(super) use wide::{has_wide_form, wide_operations};
 
 use super::*;
 use crate::aarch64::execute::sve::admission::{Access, reserved, selected};
@@ -55,6 +58,11 @@ pub(super) fn vector_operation(word: u32, features: ArmFeatures) -> Option<OpKin
         0xe4 | 0xe5 => builder.gather_or_scatter().or_else(|| builder.store()),
         _ => None,
     }?;
+    sequence_operation(builder)
+}
+
+/// The operation that `builder` has collected, if the host supports it.
+fn sequence_operation(builder: Builder) -> Option<OpKind> {
     let sequence = builder.finish()?;
     #[cfg(target_arch = "x86_64")]
     if !rax_smir::lower::cross::arm::aarch64::x86_64::lowers_sequence(&sequence) {

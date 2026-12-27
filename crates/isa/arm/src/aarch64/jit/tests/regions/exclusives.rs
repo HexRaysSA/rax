@@ -158,13 +158,197 @@ fn exclusive_pairs_match_the_interpreter() {
             "zero register",
             [0xc87f_7c29, 0x9100_0529, 0xc82b_7c29], // stxp w11, x9, xzr, [x1]
         ),
+        (
+            "words",
+            [0x887f_2829, 0x9100_0529, 0x882b_2829], // stxp w11, w9, w10, [x1]
+        ),
+        (
+            "ordered words",
+            [0x887f_a829, 0x9100_054a, 0x882b_a829], // stlxp w11, w9, w10, [x1]
+        ),
+        (
+            "swapped words",
+            [0x887f_2829, 0x9100_0529, 0x882b_242a], // stxp w11, w10, w9, [x1]
+        ),
+        (
+            "zero register as the low word",
+            [0x887f_283f, 0x9100_054a, 0x882b_283f], // stxp w11, wzr, w10, [x1]
+        ),
+        (
+            "zero register as the high word",
+            [0x887f_7c29, 0x9100_0529, 0x882b_7c29], // stxp w11, w9, wzr, [x1]
+        ),
     ] {
         compare_loop(name, &repeated(&body));
     }
-    // Native code calls the CPU for a pair of words, which has the same monitor.
-    let program = repeated(&[0x887f_2829, 0x9100_0529, 0x882b_2829]);
-    let cpu = compare("words", Setup::at(0), &program, configure);
-    assert!(!took_exception(&cpu));
+}
+
+/// The interpreter stores and then writes the status, which this CONSTRAINED
+/// UNPREDICTABLE choice of registers permits.
+#[test]
+fn the_status_register_can_be_an_operand() {
+    for (name, body) in [
+        (
+            "base",
+            [
+                0xaa01_03e5, // mov x5, x1
+                LDXR_X9,
+                ADD_X12_X9,
+                0xc805_7cac, // stxr w5, x12, [x5]
+                0x2a05_03eb, // mov w11, w5
+            ],
+        ),
+        (
+            "base of a pair of doublewords",
+            [
+                0xaa01_03e5,
+                0xc87f_2829, // ldxp x9, x10, [x1]
+                0x9100_054a, // add x10, x10, #1
+                0xc825_28a9, // stxp w5, x9, x10, [x5]
+                0x2a05_03eb,
+            ],
+        ),
+        (
+            "base of a pair of words",
+            [
+                0xaa01_03e5,
+                0x887f_2829, // ldxp w9, w10, [x1]
+                0x9100_054a,
+                0x8825_28a9, // stxp w5, w9, w10, [x5]
+                0x2a05_03eb,
+            ],
+        ),
+        (
+            "source",
+            [
+                0xaa01_03e5,
+                LDXR_X9,
+                ADD_X12_X9,
+                0xc80c_7cac, // stxr w12, x12, [x5]
+                0x2a0c_03eb, // mov w11, w12
+            ],
+        ),
+        (
+            "source of a pair",
+            [
+                0x887f_2829,
+                0x9100_054a,
+                0x882a_2829, // stxp w10, w9, w10, [x1]
+                0x2a0a_03eb, // mov w11, w10
+                NOP,
+            ],
+        ),
+    ] {
+        let cpu = compare_loop(name, &repeated(&body));
+        assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+    }
+}
+
+/// Native code records what the CPU loaded for it, and the CPU gets what native
+/// code loaded.
+#[test]
+fn a_pair_crosses_between_native_code_and_the_cpu() {
+    const DATA: u64 = PHYSICAL + ADDRESS;
+    for (name, load, store, half) in [
+        // ldxp w9, w10, [x1] and stxp w11, w12, w10, [x1]
+        ("words", 0x887f_2829, 0x882b_282c, 4_u64),
+        ("doublewords", 0xc87f_2829, 0xc82b_282c, 8),
+    ] {
+        let program = [load, ADD_X12_X9, BRK, store];
+        let bits = u64::MAX >> (64 - 8 * half);
+        let write = |cpu: &mut AArch64Cpu, offset: u64, value: u64| {
+            let bytes = &value.to_le_bytes()[..half as usize];
+            cpu.memory.write(DATA + offset, bytes).unwrap();
+        };
+        // The half that another observer changes, if any.
+        for changed in [None, Some(0), Some(half)] {
+            for native in [false, true] {
+                let context = format!("{name}, native store {native}, changed {changed:?}");
+                let mut cpu = Setup::at(1).cpu(&program, true);
+                configure(&mut cpu);
+                write(&mut cpu, 0, bits - 1);
+                write(&mut cpu, half, 0x8000_0001);
+                run_until(&mut cpu, CODE + 8, &context);
+                assert_eq!((cpu.get_x(9), cpu.get_x(10)), (bits - 1, 0x8000_0001));
+                let recorded = cpu.jit.monitor.size == 2 * half;
+                assert_eq!(recorded, has_native_monitor(), "{context}");
+                if let Some(offset) = changed {
+                    write(&mut cpu, offset, 0x55);
+                }
+                cpu.set_pc(STORE);
+                if native {
+                    run_until(&mut cpu, STORE_END, &context);
+                } else {
+                    cpu.step_system().unwrap();
+                }
+
+                // The monitor of `FlatMemory` ignores stores.
+                let fails = changed.is_some() && has_native_monitor();
+                assert_eq!(cpu.get_x(11), u64::from(fails), "{context}");
+                let mut bytes = [0; 8];
+                cpu.memory.read(DATA, &mut bytes[..half as usize]).unwrap();
+                let expected = match changed {
+                    Some(0) if fails => 0x55,
+                    Some(_) if fails => bits - 1,
+                    _ => bits,
+                };
+                assert_eq!(u64::from_le_bytes(bytes), expected, "{context}");
+            }
+        }
+    }
+}
+
+/// `CASP` with registers that an AArch64 host needs for something else, and with
+/// `XZR` as the second one of a pair.
+#[test]
+fn compare_and_swap_accepts_every_pair_of_registers() {
+    const ORDERS: [u32; 4] = [0, 1 << 15, 1 << 22, 1 << 22 | 1 << 15];
+    let casp = |wide: u32, order: u32, rs: u32, rn: u32, rt: u32| {
+        0x0820_7c00 | wide << 30 | order | rs << 16 | rn << 5 | rt
+    };
+    for (rs, rt, rn) in [
+        (4, 6, 1),
+        (18, 4, 1),
+        (4, 18, 1),
+        (28, 30, 1),
+        (30, 28, 1),
+        (30, 30, 1),
+        (4, 4, 31),
+        (18, 28, 31),
+        // The base is a part of the expected or of the new value.
+        (0, 4, 1),
+        (4, 0, 1),
+        (28, 4, 28),
+    ] {
+        for (wide, order) in [0, 1].into_iter().flat_map(|w| ORDERS.map(|o| (w, o))) {
+            // Loading the expected value would replace a base among its registers.
+            let holds_base = rs == rn & !1;
+            for equal in [false, true].into_iter().take(2 - usize::from(holds_base)) {
+                let name = format!("casp x{rs}, x{rt}, [x{rn}], size {wide}, equal {equal}");
+                let load = if wide == 0 { 0x2940_0000 } else { 0xa940_0000 };
+                let load = |rn: u32| load | (rs + 1) << 10 | rn << 5 | rs;
+                let program = [
+                    if equal { load(rn) } else { NOP },
+                    casp(wide, order, rs, rn, rt),
+                    load(2),
+                    casp(wide, order, rs, 2, rt),
+                ];
+                let configure = |cpu: &mut AArch64Cpu| {
+                    for number in 0..31 {
+                        let value = 0x1111_2222_3333_4444_u64.wrapping_mul(u64::from(number) + 1);
+                        cpu.set_x(number, value);
+                    }
+                    cpu.set_x(2, ADDRESS + 0x20);
+                    if rn != 31 {
+                        cpu.set_x(rn as u8, ADDRESS);
+                    }
+                };
+                let cpu = compare(&name, Setup::at(0), &program, configure);
+                assert!(!took_exception(&cpu), "{name}: exception");
+                assert!(slow_instructions(&cpu) <= FEW, "{name}: slow");
+            }
+        }
+    }
 }
 
 #[test]
@@ -261,9 +445,37 @@ fn callbacks_keep_the_monitor() {
         ("load that misses the TLB", 0xf940_0040),  // ldr x0, [x2]
         ("barrier", 0xd503_3bbf),                   // dmb ish
     ] {
-        let program = repeated(&[LDXR_X9, word, ADD_X12_X9, STXR_X12]);
-        let cpu = compare(name, Setup::at(1), &program, configure);
-        assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+        for (load, store, value) in [
+            (LDXR_X9, STXR_X12, "register"),
+            // ldxp w9, w10, [x1] and stxp w11, w12, w10, [x1]
+            (0x887f_2829, 0x882b_282c, "words"),
+            (0xc87f_2829, 0xc82b_282c, "doublewords"),
+        ] {
+            let name = format!("{name}, {value}");
+            let program = repeated(&[load, word, ADD_X12_X9, store]);
+            let cpu = compare(&name, Setup::at(1), &program, configure);
+            assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+        }
+    }
+}
+
+/// The monitor compares the size of the accesses, not their registers.
+#[test]
+fn a_pair_of_words_and_a_doubleword_have_the_same_size() {
+    for (name, load, store, fails) in [
+        ("words, then doubleword", 0x887f_2829, STXR_X12, false),
+        ("doubleword, then words", LDXR_X9, 0x882b_282c, false),
+        // ldxp x9, x10, [x1]
+        ("doublewords, then one", 0xc87f_2829, STXR_X12, true),
+        ("one, then doublewords", LDXR_X9, 0xc82b_282c, true),
+    ] {
+        let program = repeated(&[load, ADD_X12_X9, store]);
+        for el in [0, 1] {
+            let context = format!("{name}, EL{el}");
+            let cpu = compare(&context, Setup::at(el), &program, configure);
+            let failures = if fails { ROUNDS } else { 0 };
+            assert_eq!(cpu.get_x(13), failures, "{context}: failed stores");
+        }
     }
 }
 

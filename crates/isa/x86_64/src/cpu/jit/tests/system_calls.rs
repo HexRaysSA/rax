@@ -117,6 +117,12 @@ fn code_behind_system_calls_becomes_native() {
         let region = program.cpu.jit_cache.get(&key).cloned().flatten();
         assert!(region.is_some(), "{name}");
         assert_eq!(program.cpu.regs.r8, 3 * WARM_UP, "{name}");
+
+        // Not even the system calls need the interpreter then.
+        let interpreted = program.cpu.interpreted;
+        program.system_calls(RUNS);
+        assert_eq!(program.cpu.interpreted, interpreted, "{name}");
+        assert_eq!(program.cpu.regs.r8, 3 * (WARM_UP + RUNS), "{name}");
     }
 }
 

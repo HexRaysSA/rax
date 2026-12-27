@@ -15,15 +15,15 @@ mod regions;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod services;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-mod system;
 mod transaction;
 mod vcpu;
 
 pub use cluster::HexagonCore;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use services::Service;
 
 use std::sync::Arc;
 

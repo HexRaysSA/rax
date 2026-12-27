@@ -1,9 +1,9 @@
 //! Instruction selection interface of a region. The allocator assigns the
 //! physical registers, and each host emits its own instructions for them.
 use super::super::*;
+use super::Probe;
 use super::float::FloatCode;
 use super::values::Micro;
-use super::{Need, PageAccess};
 
 /// Number of a general register of the host.
 pub(super) type Phys = u8;
@@ -48,39 +48,24 @@ impl Test {
     }
 }
 
+/// Home of a value in the whole region.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    Register(Phys),
+    Cell(usize),
+}
+
+/// Places of the page address of a stream and of the distance from guest to
+/// host addresses on this page.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Recent {
+    pub(super) page: Place,
+    pub(super) distance: Place,
+}
+
 /// Position in the code that is bound once and may be used before that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Label(pub(super) usize);
-
-/// Checked access to one guest range.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Probe {
-    pub(super) access: PageAccess,
-    pub(super) bytes: u32,
-    /// A scalar must have its natural alignment. A vector line or an element
-    /// that is not aligned may cross into the next page.
-    pub(super) aligned: bool,
-}
-
-impl Probe {
-    pub(super) fn need(self) -> Need {
-        Need::Page {
-            access: self.access,
-            bytes: self.bytes,
-            aligned: self.aligned,
-        }
-    }
-
-    /// Low address bits that must be zero besides those of the page. The
-    /// address of an aligned line has none.
-    pub(super) fn low_bits(self) -> u32 {
-        if self.aligned && self.bytes < 128 {
-            self.bytes - 1
-        } else {
-            0
-        }
-    }
-}
 
 /// Frame register, code and budget are the arguments of a region. Methods
 /// may use the reserved scratch registers of the host, but no other register
@@ -168,26 +153,35 @@ pub(super) trait Machine {
     fn float_slow(&mut self, code: &FloatCode, function: Label);
     fn float_function(&mut self);
 
-    /// Translate through the table of plain RAM pages. `dst` differs from
-    /// `address` and is undefined after a miss.
-    fn translate(&mut self, dst: Phys, address: Phys, probe: Probe, miss: Label);
+    /// Find the page of an address in the table of plain RAM pages. Returns
+    /// the register with the distance from guest to host addresses on it,
+    /// which is `scratch` or a reserved one. `scratch` differs from `address`
+    /// and is undefined after a miss.
+    fn find_page(&mut self, scratch: Phys, address: Phys, probe: Probe, miss: Label) -> Phys;
+    /// The distance on the page of a stream, or `other` if the access needs
+    /// another page.
+    fn recall_page(
+        &mut self,
+        scratch: Phys,
+        address: Phys,
+        probe: Probe,
+        recent: Recent,
+        other: Label,
+    ) -> Phys;
+    /// Give the page to a stream that `find_page` has just found. The code
+    /// can continue behind `recall_page` then.
+    fn keep_page(&mut self, recent: Recent, distance: Phys);
+    /// Add a distance to a guest address.
+    fn host_address(&mut self, dst: Phys, address: Phys, distance: Phys);
     /// Zero-extended data at a host address, or zero for host address zero.
     /// The address of a scalar has its natural alignment.
     ///
     /// These four accesses take their place in the order of all accesses if
     /// other processors use the memory (`Options::ordered`).
     fn fetch(&mut self, dst: Phys, host: Phys, bytes: u32, optional: bool);
-    /// `translate` with a load of the scalar at the address. The destination
-    /// can be the register of the address and does not change before a miss.
-    /// `host` is undefined afterwards.
-    fn translate_and_fetch(
-        &mut self,
-        dst: Phys,
-        host: Phys,
-        address: Phys,
-        probe: Probe,
-        miss: Label,
-    );
+    /// `fetch` at the sum of a guest address and a distance. The destination
+    /// can be the register of the address. `scratch` is undefined afterwards.
+    fn fetch_near(&mut self, dst: Phys, scratch: Phys, address: Phys, distance: Phys, bytes: u32);
     fn fetch_line(&mut self, host: Phys, to: usize, optional: bool);
     fn store(&mut self, host: Phys, src: Phys, bytes: u32, optional: bool);
     /// Only bytes selected by the mask span are written.

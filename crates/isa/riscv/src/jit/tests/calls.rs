@@ -6,6 +6,7 @@ use super::asm::*;
 use super::regions::compare;
 use super::walker::Random;
 use super::{CODE, DATA, MEMORY_LEN, config};
+use crate::jit::verify_enabled;
 
 const RA: u32 = 1;
 const SP: u32 = 2;
@@ -48,9 +49,11 @@ fn recursive_procedures_stay_in_one_region() {
     });
     assert_eq!(exit, RiscVExit::Ecall);
     assert_eq!(cpu.x(A0 as u8), 610);
-    let stats = cpu.jit_stats();
-    assert_eq!(stats.native_executions, 1, "{stats:?}");
-    assert_eq!(stats.cache_misses, 1, "{stats:?}");
+    if !verify_enabled() {
+        let stats = cpu.jit_stats();
+        assert_eq!(stats.native_executions, 1, "{stats:?}");
+        assert_eq!(stats.cache_misses, 1, "{stats:?}");
+    }
 }
 
 #[test]
@@ -91,8 +94,10 @@ fn procedures_are_called_through_both_link_registers_and_far_calls() {
         let (cpu, exit) = compare(config(xlen, Isa::rv64gc()), &program, u64::MAX, prepare);
         assert_eq!(exit, RiscVExit::Ecall);
         assert_eq!((cpu.x(6), cpu.x(11)), (700, 0));
-        let stats = cpu.jit_stats();
-        assert_eq!(stats.native_executions, 1, "{stats:?}");
+        if !verify_enabled() {
+            let stats = cpu.jit_stats();
+            assert_eq!(stats.native_executions, 1, "{stats:?}");
+        }
     }
 }
 
@@ -152,8 +157,10 @@ fn stack_instructions_return_inside_the_region() {
         });
         assert_eq!(exit, RiscVExit::Ecall);
         assert_eq!((cpu.x(8), cpu.x(9), cpu.x(10)), (0, 0, 50));
-        let stats = cpu.jit_stats();
-        assert_eq!(stats.native_executions, 1, "{stats:?}");
+        if !verify_enabled() {
+            let stats = cpu.jit_stats();
+            assert_eq!(stats.native_executions, 1, "{stats:?}");
+        }
     }
 }
 

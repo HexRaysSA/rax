@@ -10,6 +10,7 @@ use rax_model_riscv::Insn;
 use rax_model_riscv::vector::sext5;
 
 use super::analysis::FCSR;
+use super::directed::AWAY;
 use super::masm::{Alu, Cc, Farith, Fsz, Label, Lane, Masm, Round, Shift, Simd};
 use super::values::csr;
 use super::vector::group_registers;
@@ -17,6 +18,7 @@ use super::vector_float::one;
 use super::vector_plan::{
     FixedRounding, Kind, Plan, WideFloat, Work, float_size, funct3, is_float,
 };
+use super::vector_underflow::Lanes;
 use super::{Engine, frame, unsupported};
 use crate::ir::ops::RvVectorState;
 use crate::ir::types::{ArchReg, RiscVReg, VReg};
@@ -59,6 +61,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.box_singles(self.state.unboxed & (1 << (insn.rs1 & 31)));
         }
         if is_float(&insn) {
+            if plan.kind.rounds() && self.state.rounding.known == Some(AWAY) {
+                self.settle_rounding();
+                self.lower_ties_away(work)?;
+                self.m.bind(work.done);
+                return Ok(true);
+            }
             self.require_rounding_mode(work)?;
         }
         match plan.kind {
@@ -92,11 +100,10 @@ impl<'a, M: Masm> Engine<'a, M> {
         Ok(true)
     }
 
-    /// Run the instruction in the runtime, starting at `element`, and continue
-    /// after it.
-    pub(super) fn runtime_path(&mut self, work: Work<'a>, element: u32) -> Label {
+    /// Run the instruction in the runtime and continue after it.
+    fn runtime_path(&mut self, work: Work<'a>) -> Label {
         self.cold(move |e| {
-            e.call_vector_from(element, &work.insn, work.xlen, work.state)?;
+            e.call_vector(&work.insn, work.xlen, work.state)?;
             e.m.jump(work.done);
             Ok(())
         })
@@ -161,7 +168,7 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// `V1` = the scalar floating-point operand in every lane. A register that
     /// is not NaN-boxed stands for the canonical NaN. Changes `T0` and `T1`.
-    fn prepare_float_scalar(&mut self, work: &Work<'a>) {
+    pub(super) fn prepare_float_scalar(&mut self, work: &Work<'a>) {
         let bits = work.bits();
         let size = float_size(bits);
         let n = usize::from(work.insn.rs1 & 31);
@@ -621,17 +628,18 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Send the instruction to the runtime when `frm` is not usable. Every
-    /// floating-point encoding is illegal with a reserved mode, even one that
-    /// does not round. Most regions that do not write `frm` have checked it at
-    /// their entry.
+    /// Send the instruction to the runtime when `frm` is reserved, which makes
+    /// every floating-point encoding illegal, even one that does not round. One
+    /// that depends on a mode the host lacks continues in
+    /// [`Self::lower_ties_away`]. Most regions that do not write `frm` have
+    /// checked it at their entry.
     fn require_rounding_mode(&mut self, work: Work<'a>) -> Result<(), LowerError> {
         let kind = work.plan.kind;
         let uses_host_mode = match kind {
             Kind::FloatToInteger(_, truncate) => self.conversion_round(truncate) == Round::Current,
             _ => kind.rounds(),
         };
-        let mut largest = 4;
+        let mut largest = AWAY;
         if uses_host_mode {
             self.settle_rounding();
             // The host has no ties away from zero. It rounds to nearest then,
@@ -646,8 +654,21 @@ impl<'a, M: Masm> Engine<'a, M> {
         let Some(fcsr) = self.regions.int_pins[FCSR] else {
             return unsupported("vector arithmetic without a pinned fcsr");
         };
-        let slow = self.runtime_path(work, 0);
-        self.require_mode(fcsr, largest == 4, slow);
+        let accepts_rmm = largest == AWAY;
+        let slow = if accepts_rmm {
+            self.runtime_path(work)
+        } else {
+            self.cold(move |e| {
+                let runtime = e.runtime_path(work);
+                e.extract_mode(M::T0, fcsr);
+                e.m.cmp_imm(false, M::T0, i64::from(AWAY));
+                e.m.jump_if(Cc::Ne, runtime);
+                e.lower_ties_away(work)?;
+                e.m.jump(work.done);
+                Ok(())
+            })
+        };
+        self.require_mode(fcsr, accepts_rmm, slow);
         Ok(())
     }
 
@@ -670,12 +691,11 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         for i in 0..work.registers() {
             let vd = work.insn.rd + i as u8;
-            let slow = self.float_runtime_path(work, i * lanes);
             if i != 0 && keeps_scalar {
                 self.m.fload(M::V1, M::FRAME, slot, 16);
             }
             self.active_lanes(bits, M::V2, i);
-            self.compute_floats(&work, i, true, slow)?;
+            self.compute_floats(&work, i, true)?;
             let old = self.vector_operand(vd, M::V0);
             self.m.vselect(M::V3, M::V2, M::V3, old);
             self.define_vector(vd, M::V3);
@@ -684,39 +704,19 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.finish_vector()
     }
 
-    /// [`Self::runtime_path`] for the results that the host cannot complete, or
-    /// the end of the instruction when it completes every result.
-    fn float_runtime_path(&mut self, work: Work<'a>, element: u32) -> Label {
-        let kind = work.plan.kind;
-        let underflow = M::EARLY_UNDERFLOW && kind.may_underflow();
-        let half_to_odd = matches!(kind, Kind::FloatNarrow(true)) && work.bits() == 16;
-        if !underflow && !half_to_odd {
-            return work.done;
-        }
-        self.runtime_path(work, element)
-    }
-
-    /// Compute register `i` of a floating-point instruction in `V3`. A result
-    /// that may need another flag or a canonical NaN continues at `slow`, which
-    /// repeats the instruction from the first element of this register.
+    /// Compute register `i` of a floating-point instruction in `V3`.
     ///
     /// With `masked` only the lanes selected by `V2` count. The operands of the
     /// other lanes become 0, or 1 for a divisor, so they raise no flag. Changes
     /// `V0` and `V1`. A shared scalar operand stays in `V1` without `masked`.
-    fn compute_floats(
-        &mut self,
-        work: &Work<'a>,
-        i: u32,
-        masked: bool,
-        slow: Label,
-    ) -> Result<(), LowerError> {
+    fn compute_floats(&mut self, work: &Work<'a>, i: u32, masked: bool) -> Result<(), LowerError> {
         match work.plan.kind {
             Kind::FloatWiden(form) => {
                 self.compute_widened_floats(work, form, i, masked);
                 return Ok(());
             }
             Kind::FloatNarrow(odd) => {
-                self.compute_narrowed_floats(work, odd, i, masked, slow);
+                self.compute_narrowed_floats(work, odd, i, masked);
                 return Ok(());
             }
             Kind::FloatEstimate(root) => {
@@ -741,9 +741,9 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.float_extremum(op, size, M::V3, a, b);
             }
             kind => {
-                self.apply_floats(work, i, masked, M::V3)?;
+                self.apply_floats(work, i, Lanes::selected(masked), M::V3)?;
                 if kind.may_underflow() {
-                    self.complete_underflow(size, masked, slow);
+                    self.complete_underflow(work, i, masked);
                 }
                 let work = *work;
                 self.canonicalize_lanes(size, vec![M::V3], move |e| {
@@ -756,14 +756,17 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// `out` = result register `i` of an operation on lanes of one format,
     /// under the rules of `compute_floats`.
-    fn apply_floats(
+    pub(super) fn apply_floats(
         &mut self,
         work: &Work<'a>,
         i: u32,
-        masked: bool,
+        lanes: Lanes,
         out: Simd,
     ) -> Result<(), LowerError> {
         let size = float_size(work.bits());
+        let masked = lanes.are_selected();
+        // Operands of selected lanes are copies in scratch registers.
+        let doubled = lanes == Lanes::Doubled;
         let vd = work.insn.rd + i as u8;
         let vs2 = work.insn.rs2 + i as u8;
         match work.plan.kind {
@@ -777,12 +780,18 @@ impl<'a, M: Masm> Engine<'a, M> {
                     let b = self.active_divisor(size, divisor, M::V1);
                     (self.float_register(vs2, true, M::V0), b)
                 };
+                if doubled {
+                    self.double_lanes(size, a);
+                }
                 self.m.float_lanes(Farith::Div, size, out, a, b);
             }
             Kind::FloatBinary(op, reversed) => {
                 let a = self.float_register(vs2, masked, M::V0);
                 let b = self.second_float(work, i, masked);
                 let (a, b) = if reversed { (b, a) } else { (a, b) };
+                if doubled {
+                    self.double_lanes(size, a);
+                }
                 self.m.float_lanes(op, size, out, a, b);
             }
             Kind::FloatMulAdd(product, addend, product_has_vd) => {
@@ -790,6 +799,10 @@ impl<'a, M: Masm> Engine<'a, M> {
                 let a = self.float_register(factor, masked, M::V0);
                 let b = self.second_float(work, i, masked);
                 let c = self.float_register(term, masked, out);
+                if doubled {
+                    self.double_lanes(size, a);
+                    self.double_lanes(size, c);
+                }
                 self.m.float_lanes_fma(size, product, addend, out, a, b, c);
             }
             Kind::FloatRoot => {
@@ -807,8 +820,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if kind.keeps_float_format() {
             return self.write_float_registers(work, i, 1);
         }
-        let slow = self.float_runtime_path(work, i * (128 / work.result_bits()));
-        self.compute_floats(&work, i, false, slow)?;
+        self.compute_floats(&work, i, false)?;
         self.define_vector(work.insn.rd + i as u8, M::V3);
         self.note_vector_flags();
         Ok(())
@@ -835,7 +847,6 @@ impl<'a, M: Masm> Engine<'a, M> {
                 }
                 _ => true,
             };
-        let slow = self.float_runtime_path(work, first * (128 / work.result_bits()));
         let registers = first..first + count as u32;
         let mut results = vec![M::V2, M::V3].split_off(2 - count);
         for (i, out) in registers.clone().zip(&mut results) {
@@ -843,10 +854,10 @@ impl<'a, M: Masm> Engine<'a, M> {
             if in_place && let Some(home) = self.regions.vector_pins[usize::from(vd & 31)] {
                 *out = home;
             }
-            self.apply_floats(&work, i, false, *out)?;
+            self.apply_floats(&work, i, Lanes::All, *out)?;
         }
         if may_repeat {
-            self.record_tiny_results(size, results.clone(), slow);
+            self.record_tiny_results(&work, first, results.clone());
         }
         let computed = registers.clone();
         self.canonicalize_lanes(size, results.clone(), move |e| {
@@ -952,45 +963,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         out
     }
 
-    /// Complete the underflow flag of the results in `V3`. A host with
-    /// [`Masm::EARLY_UNDERFLOW`] may leave that to the runtime at `slow`.
-    /// Changes `V0`.
-    pub(super) fn complete_underflow(&mut self, size: Fsz, masked: bool, slow: Label) {
-        if !M::EARLY_UNDERFLOW {
-            return;
-        }
-        if masked {
-            // The results of 0 in the other lanes would not pass the check.
-            let two = match size {
-                Fsz::D => 2f64.to_bits(),
-                Fsz::S => u64::from(2f32.to_bits()),
-                Fsz::H => 0x4000,
-            };
-            self.m.splat_constant(size.bits(), M::V0, two);
-            self.m.vselect(M::V3, M::V2, M::V3, M::V0);
-        }
-        self.record_tiny_results(size, vec![M::V3], slow);
-    }
-
-    /// Add the underflow flag for the results in one or two registers. The host
-    /// also reports an underflow for a result that rounding has raised to a
-    /// normal number, which is one in RISC-V if a number of the same precision
-    /// is between the exact result and that number. The runtime decides that at
-    /// `slow`. Changes `V0`.
-    fn record_tiny_results(&mut self, size: Fsz, values: Vec<Simd>, slow: Label) {
-        let accept = self.m.new_label();
-        let results = values.clone();
-        let tiny = self.cold(move |e| {
-            e.accept_known_underflow(accept);
-            e.m.jump_if_least_lanes(size, &results, M::V0, slow);
-            e.record_underflow();
-            e.m.jump(accept);
-            Ok(())
-        });
-        self.m.jump_if_tiny_lanes(size, &values, M::V0, tiny);
-        self.m.bind(accept);
-    }
-
     pub(super) fn note_vector_flags(&mut self) {
         if self.regions.int_pins[FCSR].is_some() {
             self.state.dirty.g |= 1 << FCSR;
@@ -1048,7 +1020,7 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// Continue after the instruction when `vl` is 0, which leaves element 0 of
     /// the destination unchanged.
-    fn skip_without_elements(&mut self, work: &Work<'a>) -> Result<(), LowerError> {
+    pub(super) fn skip_without_elements(&mut self, work: &Work<'a>) -> Result<(), LowerError> {
         if self.state.facts.vl.unwrap_or(0) == 0 {
             let vl = self.value(csr(0xc20), M::T0)?;
             self.m.cmp_imm(true, vl, 0);

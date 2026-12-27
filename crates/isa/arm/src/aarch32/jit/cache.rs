@@ -174,8 +174,8 @@ pub(super) struct Cache {
     code_size: usize,
     /// The inline translations and jump targets.
     pub(super) views: Views,
-    /// Exclusive loads, by address with the T bit, that always run in the
-    /// interpreter when other CPUs share the memory.
+    /// Exclusive loads, by address with the T bit, that always use the shared
+    /// monitor when other CPUs share the memory.
     pub(super) unpairable: HashSet<u32>,
     pub(super) tracking: Tracking,
     pub(super) stats: RegionStats,
@@ -512,8 +512,8 @@ impl Cache {
         }
     }
 
-    /// Has the exclusive load at `load`, an address with the T bit, run in the
-    /// interpreter from now on, and removes the regions that contain it.
+    /// Has the exclusive load at `load`, an address with the T bit, use the
+    /// shared monitor from now on, and removes the regions that contain it.
     pub(super) fn forbid_pair(&mut self, load: u32) {
         self.unpairable.insert(load);
         self.remove_at(load & !1);

@@ -1,5 +1,6 @@
 //! Loads that are the only use of their host address. The host adds the
 //! distance between host and guest addresses in the load itself.
+use super::super::streams::Stream;
 use super::*;
 
 /// A load and the steps that its code covers.
@@ -7,6 +8,7 @@ pub(super) struct Load {
     address: Id,
     enabled: Option<Id>,
     probe: Probe,
+    stream: Option<Stream>,
     fetch: Id,
     /// A selection between the loaded value and the old value of its pinned
     /// register, which a disabled load leaves alone.
@@ -17,14 +19,16 @@ pub(super) struct Load {
 impl<M: Machine> Emission<'_, M> {
     /// The load that begins with the first of these steps.
     pub(super) fn find_load(&self, order: &[usize]) -> Option<Load> {
+        if self.packet.single {
+            return None;
+        }
         let steps = &self.packet.steps;
         let (&first, &second) = (order.first()?, order.get(1)?);
         let Step::Translate {
             address,
             enabled,
-            access,
-            bytes,
-            aligned,
+            probe,
+            stream,
         } = steps[first]
         else {
             return None;
@@ -39,11 +43,8 @@ impl<M: Machine> Emission<'_, M> {
         Some(Load {
             address,
             enabled,
-            probe: Probe {
-                access,
-                bytes,
-                aligned,
-            },
+            probe,
+            stream,
             fetch: second as Id,
             kept,
             steps: if kept.is_some() { 3 } else { 2 },
@@ -88,15 +89,10 @@ impl<M: Machine> Emission<'_, M> {
         if let Some(decision) = decision {
             self.jump_if(&decision, false, skip);
         }
-        let miss = self.machine.label();
+        let distance = self.page(host, address, load.probe, load.stream);
         self.machine
-            .translate_and_fetch(dst, host, address, load.probe, miss);
+            .fetch_near(dst, host, address, distance, load.probe.bytes);
         self.machine.bind(skip);
-        self.cold.push(Cold::Miss {
-            label: miss,
-            address,
-            need: load.probe.need(),
-        });
         self.flags = None;
         Some(())
     }

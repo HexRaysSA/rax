@@ -3,11 +3,11 @@
 //! and the translation table are addressed through the frame.
 use super::super::*;
 use super::float::FloatCode;
-use super::machine::{Label, Labels, Machine, Operand, Phys, Probe, Test, replay};
+use super::machine::{Label, Labels, Machine, Operand, Phys, Place, Recent, Test, replay};
 use super::values::Micro;
 use super::{
     BUDGET, LINES, LINK_CHARGE, LINK_CODE, LINK_ENTRIES, LINK_LOADER, LINK_PC, LINK_STRIDE, LINKS,
-    PAGE, TABLE, TABLE_ENTRIES, TABLE_HOST,
+    PAGE, Probe, TABLE, TABLE_ENTRIES, TABLE_HOST,
 };
 use crate::lower::regalloc::PhysReg::{self, *};
 use crate::lower::x86_64::{X86Cond, X86Emitter};
@@ -17,7 +17,6 @@ const REGISTERS: [PhysReg; 16] = [
     Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15,
 ];
 const SAVED: [PhysReg; 6] = [Rbx, Rbp, R12, R13, R14, R15];
-
 pub(super) fn reg(number: Phys) -> PhysReg {
     REGISTERS[usize::from(number)]
 }
@@ -92,8 +91,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Subtract the page address of a stream from RCX, or compare them.
+    fn subtract_page(&mut self, page: Place, compare: bool) {
+        match page {
+            Place::Register(page) if compare => self.x.emit_cmp_rr(Rcx, reg(page), W64),
+            Place::Register(page) => self.x.emit_sub_rr(Rcx, reg(page), W64),
+            Place::Cell(cell) => {
+                // CMP or SUB RCX, [RDI + cell]
+                let opcode = if compare { 0x3b } else { 0x2b };
+                self.x.code.emit_bytes(&[0x48, opcode]);
+                self.x.emit_modrm_mem(Rcx, Rdi, at(cell));
+            }
+        }
+    }
+
     /// Find the page of an address in the table. `dst` gets the difference
-    /// between host and guest addresses.
+    /// between host and guest addresses, and RCX the page address.
     fn probe(&mut self, dst: PhysReg, address: PhysReg, probe: Probe, miss: Label) {
         if !probe.aligned {
             self.x.emit_mov_rr(Rcx, address, W32);
@@ -592,29 +605,69 @@ impl Machine for Emitter<'_> {
         self.emit_float_function();
     }
 
-    fn translate(&mut self, dst: Phys, address: Phys, probe: Probe, miss: Label) {
-        self.probe(reg(dst), reg(address), probe, miss);
-        self.x.emit_add_rr(reg(dst), reg(address), W64);
+    fn find_page(&mut self, scratch: Phys, address: Phys, probe: Probe, miss: Label) -> Phys {
+        self.probe(reg(scratch), reg(address), probe, miss);
+        scratch
     }
 
-    fn translate_and_fetch(
+    fn recall_page(
         &mut self,
-        dst: Phys,
-        host: Phys,
+        scratch: Phys,
         address: Phys,
         probe: Probe,
-        miss: Label,
-    ) {
-        let (dst, host, address) = (reg(dst), reg(host), reg(address));
-        self.probe(host, address, probe, miss);
-        let width = Self::scalar_width(probe.bytes);
-        if probe.bytes < 4 {
-            let disp = crate::ir::types::DispSize::Auto;
-            self.x
-                .emit_movzx_rm_sib_disp(dst, Some(host), address, 1, 0, disp, width, W32);
+        recent: Recent,
+        other: Label,
+    ) -> Phys {
+        self.x.emit_mov_rr(Rcx, reg(address), W32);
+        if probe.low_bits() == 0 {
+            // The distance from the page also finds the end of the access on
+            // the next one.
+            self.subtract_page(recent.page, false);
+            self.x.emit_cmp_ri(Rcx, i64::from(PAGE - probe.bytes), W64);
+            self.jcc(X86Cond::A, other);
+        } else {
+            let kept = 0xffff_f000 | probe.low_bits();
+            self.x.emit_and_ri(Rcx, i64::from(kept as i32), W32);
+            self.subtract_page(recent.page, true);
+            self.jcc(X86Cond::Ne, other);
+        }
+        match recent.distance {
+            Place::Register(register) => register,
+            Place::Cell(cell) => {
+                self.load_cell(scratch, cell);
+                scratch
+            }
+        }
+    }
+
+    fn keep_page(&mut self, recent: Recent, distance: Phys) {
+        // `probe` leaves the page address in RCX.
+        for (place, value) in [(recent.page, Rcx), (recent.distance, reg(distance))] {
+            match place {
+                Place::Register(register) => self.x.emit_mov_rr(reg(register), value, W64),
+                Place::Cell(cell) => self.x.emit_mov_mr(Rdi, at(cell), value, W64),
+            }
+        }
+    }
+
+    fn host_address(&mut self, dst: Phys, address: Phys, distance: Phys) {
+        if dst == distance {
+            self.x.emit_add_rr(reg(dst), reg(address), W64);
         } else {
             self.x
-                .emit_mov_rm_sib(dst, Some(host), address, 1, 0, width);
+                .emit_lea_sib(reg(dst), Some(reg(distance)), reg(address), 1, 0);
+        }
+    }
+
+    fn fetch_near(&mut self, dst: Phys, _scratch: Phys, address: Phys, distance: Phys, bytes: u32) {
+        let (dst, distance, address) = (reg(dst), Some(reg(distance)), reg(address));
+        let width = Self::scalar_width(bytes);
+        if bytes < 4 {
+            let disp = crate::ir::types::DispSize::Auto;
+            self.x
+                .emit_movzx_rm_sib_disp(dst, distance, address, 1, 0, disp, width, W32);
+        } else {
+            self.x.emit_mov_rm_sib(dst, distance, address, 1, 0, width);
         }
     }
 

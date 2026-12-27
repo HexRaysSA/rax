@@ -14,7 +14,7 @@ use rax_smir_interpreter::runtime::X86_AARCH64_ESTIMATE_TABLE;
 
 use super::super::JitRegion;
 use super::jump_cache::{ChainEpoch, JumpCaches};
-use super::{callout, jump_cache, memory, system};
+use super::{callout, jump_cache, memory};
 use crate::cpu::{LazyFlagOp, LazyFlags, X86_64Vcpu};
 use crate::flags;
 
@@ -59,7 +59,6 @@ impl NativeContext {
         let enter_vectors: X86A64EnterVectors = rax_x86_a64_enter_vectors;
         ext.enter_vectors_fn = enter_vectors as usize as u64;
         ext.find_region_fn = jump_cache::rax_x86_a64_find_region as usize as u64;
-        ext.set_alignment_check_fn = system::rax_x86_a64_set_alignment_check as usize as u64;
         let mut context = Box::new(Self {
             regs: Aarch64GuestRegs {
                 load_fn: memory::rax_x86_a64_load as usize as u64,
@@ -116,7 +115,8 @@ unsafe extern "C" fn rax_x86_a64_enter_vectors(state: *mut Aarch64GuestRegs) {
     }
 }
 
-/// The vCPU and the context of the native code that called the runtime.
+/// The vCPU and the context of the native code that called the runtime. The vCPU
+/// has the current value of RFLAGS.AC.
 ///
 /// # Safety
 ///
@@ -129,11 +129,13 @@ pub(super) unsafe fn running<'a>(
     // SAFETY: the runner passes the state inside its boxed context, stores the
     // context address there and uses neither the context nor the vCPU before
     // native code has returned. Native code holds no Rust references.
-    unsafe {
+    let (cpu, context) = unsafe {
         let ext = (*state).x86_ext_ptr as *const X86A64ExtState;
         let context = (*ext).runtime_context as *mut NativeContext;
         (&mut *((*state).ctx as *mut X86_64Vcpu), &mut *context)
-    }
+    };
+    cpu.jit_import_alignment_check(&context.regs);
+    (cpu, context)
 }
 
 /// The general-purpose registers in encoding order.
@@ -218,6 +220,7 @@ impl X86_64Vcpu {
     pub(super) fn jit_import_registers(&mut self, context: &NativeContext) {
         self.jit_import_system(context);
         let regs = &context.regs;
+        self.jit_import_alignment_check(regs);
         let values = &regs.x;
         general_registers!(self.regs) = [
             values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7],
@@ -294,23 +297,25 @@ impl X86_64Vcpu {
     /// Point native code at the inline translation tables, or at an empty table
     /// if every access has to reach the runtime.
     pub(super) fn jit_refresh_fast_tlb(&mut self, context: &mut NativeContext) {
-        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
-        self.mmu
-            .sync_jit_fast_tlb_context(&self.sregs, self.regs.rflags, self.pkru);
+        let rflags = self.regs.rflags;
+        self.mmu.set_data_access_state(rflags, self.pkru);
+        let mut tables = self.prepare_jit_fast_tlbs(rflags, self.pkru);
+        // Alignment checks exist at CPL 3 only, where STAC raises #UD.
         let readable = !self.mmu.records_everything()
             && (self.mmu.has_flat_translation() || self.mmu.user_tables.is_none())
             && !self.jit_checks_alignment();
         let writable = readable && !rax_memory::reservations::write_watches_active();
-        context.regs.read_tlb_ptr = if readable {
-            self.mmu.jit_read_tlb_ptr()
-        } else {
-            CLOSED_TLB.as_ptr() as u64
-        };
-        context.regs.write_tlb_ptr = if writable {
-            self.mmu.jit_write_tlb_ptr()
-        } else {
-            CLOSED_TLB.as_ptr() as u64
-        };
+        for [read, write] in &mut tables {
+            if !readable {
+                *read = CLOSED_TLB.as_ptr() as u64;
+            }
+            if !writable {
+                *write = CLOSED_TLB.as_ptr() as u64;
+            }
+        }
+        context.ext.tlbs_by_ac = tables;
+        let current = tables[usize::from(rflags & flags::bits::AC != 0)];
+        [context.regs.read_tlb_ptr, context.regs.write_tlb_ptr] = current;
     }
 
     /// Whether data accesses without natural alignment fault.

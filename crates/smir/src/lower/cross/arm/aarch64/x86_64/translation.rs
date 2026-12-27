@@ -152,7 +152,7 @@ impl Aarch64X86_64Lowerer {
             {
                 let lowest = self.guest_address(&lowest, guest_pc)?;
                 let span = i64::from(run.span);
-                let (mem, miss) = self.emit_based_lookup(lowest, span, run.writes, base);
+                let (mem, miss) = self.emit_based_lookup(guest_pc, lowest, span, run.writes, base);
                 let place = self.start_run(member.run, run.last);
                 let host = match place {
                     Place::Register(host) => host,
@@ -171,7 +171,7 @@ impl Aarch64X86_64Lowerer {
             }
         }
         let register = self.guest_address(address, guest_pc)?;
-        let (mem, miss) = self.emit_based_lookup(register, bytes, writes, base);
+        let (mem, miss) = self.emit_based_lookup(guest_pc, register, bytes, writes, base);
         Ok(Translation {
             mem,
             miss,

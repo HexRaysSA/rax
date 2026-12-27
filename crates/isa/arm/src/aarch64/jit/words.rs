@@ -5,6 +5,8 @@
 //! `mov x29, sp` has run, but only an access through SP is alignment-checked.
 
 use super::*;
+use crate::aarch64::memory::TagCheck;
+use rax_model_arm::common::fp_access::is_streaming_instruction;
 
 /// `NOP`.
 const NOP: u32 = 0xd503_201f;
@@ -24,8 +26,9 @@ pub(super) fn leaves_stream(raw: u32) -> bool {
         // ERET, ERETAA and ERETAB, then DRPS.
         || raw & 0xffff_f3e0 == 0xd69f_03e0
         || raw == 0xd6bf_03e0
-        // UDF, SME and the unallocated groups, which are all undefined here.
-        || matches!((raw >> 25) & 0xf, 0b0000 | 0b0001 | 0b0011)
+        // UDF, the unallocated groups, and SME except for a few instructions, which
+        // are all undefined here.
+        || matches!((raw >> 25) & 0xf, 0b0000 | 0b0001 | 0b0011) && !is_streaming_instruction(raw)
 }
 
 /// Whether `raw` is a system instruction without SMIR. Native code accesses the
@@ -52,6 +55,11 @@ pub(super) fn is_interpreted_system(raw: u32) -> bool {
     }
     // MRS and MSR of S3_3_C4_C2_0, S3_3_C4_C4_0 and S3_3_C4_C4_1.
     !matches!(raw & 0xffdf_ffe0, 0xd51b_4200 | 0xd51b_4400 | 0xd51b_4420)
+}
+
+/// Whether `raw` is in the group of the SVE instructions.
+pub(super) fn is_scalable(raw: u32) -> bool {
+    raw >> 25 & 15 == 0b0010
 }
 
 /// Whether `raw` is a `DSB`, with or without the `nXS` qualifier.
@@ -154,6 +162,18 @@ fn load_of_own_base(raw: u32) -> Option<u32> {
         0
     };
     Some(raw & !(3 << 10 | 0x1ff << 12) | offset)
+}
+
+/// The tag check of `raw` if it is a load or store of a general register with
+/// acquire or release semantics but without writeback. These have their own rule
+/// for misaligned addresses.
+pub(super) fn ordered_access(raw: u32) -> Option<TagCheck> {
+    // LDAR, STLR, LDLAR and STLLR, then LDAPR.
+    if raw & 0x3fa0_0000 == 0x0880_0000 || raw & 0x3fff_fc00 == 0x38bf_c000 {
+        return Some(TagCheck::None);
+    }
+    // LDAPUR* and STLUR*.
+    (raw & 0x3f20_0c00 == 0x1900_0000).then_some(TagCheck::Memory)
 }
 
 /// Whether `raw` may only run in the interpreter at `current_el` because it

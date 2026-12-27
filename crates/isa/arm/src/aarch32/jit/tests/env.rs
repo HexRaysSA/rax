@@ -497,6 +497,12 @@ impl RegionEnv for TestEnv {
         Some(self.memory.bytes[offset..].as_mut_ptr())
     }
 
+    fn is_ram(&mut self, page: u32, write: bool) -> bool {
+        self.memory
+            .offset(page)
+            .is_some_and(|offset| !write || offset < READ_ONLY_OFFSET)
+    }
+
     fn code_changes(&mut self) -> CodeChanges {
         if self.memory.changed_code.is_empty() {
             CodeChanges::None

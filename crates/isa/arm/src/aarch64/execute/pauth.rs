@@ -235,14 +235,19 @@ impl AArch64Cpu {
             }
             error
         })?;
-        let controls = self.pauth_controls();
-        let endian_bit = if self.current_el == 0 { 24 } else { 25 };
-        let big_endian = controls.sctlr[controls.regime_el()] & (1 << endian_bit) != 0;
-        Ok(if big_endian != self.memory.is_big_endian() {
+        Ok(if self.pauth_load_swaps_bytes() {
             value.swap_bytes()
         } else {
             value
         })
+    }
+
+    /// Whether LDRAA and LDRAB use another byte order than the memory.
+    pub(in crate::aarch64) fn pauth_load_swaps_bytes(&self) -> bool {
+        let controls = self.pauth_controls();
+        let endian_bit = if self.current_el == 0 { 24 } else { 25 };
+        let big_endian = controls.sctlr[controls.regime_el()] & (1 << endian_bit) != 0;
+        big_endian != self.memory.is_big_endian()
     }
 
     pub(super) fn exec_br_reg_pauth(

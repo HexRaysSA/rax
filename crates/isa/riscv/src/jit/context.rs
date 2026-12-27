@@ -6,7 +6,7 @@ use rax_model_riscv::vector::VectorMemory;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
 use rax_smir::optimize::OptLevel;
 
-use super::runtime::TimeSource;
+use super::runtime::{Deliver, TimeSource};
 use super::tlb::{MappedPage, PAGE_OFFSET, PAGE_SIZE};
 use crate::cpu::{RiscVCpu, RiscVExit};
 use crate::memory::{Access, Mapped, Sv39};
@@ -33,8 +33,10 @@ pub(super) struct JitContext {
     /// Optimization of the regions that chained exits enter.
     pub level: OptLevel,
     pub time: TimeSource,
-    /// The hart delivers environment calls that are not the embedder's.
+    /// The hart delivers traps, and environment calls that are not the
+    /// embedder's, and goes on in the handler.
     pub continues_in_handlers: bool,
+    pub deliver: Deliver,
     /// Counters at the entry, to which `retired_count` is relative.
     pub base_cycle: u64,
     pub base_instret: u64,
@@ -46,7 +48,7 @@ pub(super) struct JitContext {
     /// The instruction at `state.pc` has no effect yet and must run in the
     /// interpreter.
     pub replay: bool,
-    /// Instructions that a callout executed.
+    /// Instructions that the runtime executed for callout blocks.
     pub callouts: u64,
     /// Instructions in `retired_count` that trapped instead of retiring.
     pub trapped: u64,

@@ -290,13 +290,18 @@ impl X86_64Vcpu {
         // that the interpreter reaches earlier by a forward edge. PC equality
         // alone therefore does not identify the native handoff. For an exit
         // synthesized from a CFG backedge, replay through the actual backward
-        // transition (including a self-edge) before comparing state.
-        while self.regs.rip != exit_pc
-            || (expects_backward_exit && !observed_backward_exit)
-            || (active_callout_return.is_some()
-                && !(self.regs.rip == exit_pc && self.insn_count == jit_insn_count))
-            || (vsib_frontier != 0 && completed_vsib != vsib_ordinal - 1)
-            || (region.has_dynamic_terminal && self.insn_count < jit_insn_count)
+        // transition (including a self-edge) before comparing state. The number of
+        // instructions identifies it as well, also where native code stops in
+        // front of an instruction there without the transition.
+        let is_at_handoff = |cpu: &Self| {
+            vsib_frontier == 0 && cpu.regs.rip == exit_pc && cpu.insn_count == jit_insn_count
+        };
+        while !is_at_handoff(self)
+            && (self.regs.rip != exit_pc
+                || (expects_backward_exit && !observed_backward_exit)
+                || active_callout_return.is_some()
+                || (vsib_frontier != 0 && completed_vsib != vsib_ordinal - 1)
+                || (region.has_dynamic_terminal && self.insn_count < jit_insn_count))
         {
             if steps >= cap || (vsib_frontier != 0 && completed_vsib >= vsib_ordinal) {
                 reached = false;

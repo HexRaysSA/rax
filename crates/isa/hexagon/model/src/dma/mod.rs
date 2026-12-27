@@ -208,14 +208,6 @@ impl Engine {
         Ok(Issue::Ready)
     }
 
-    /// Whether `prepare` returns `Issue::Ready` and changes nothing.
-    pub fn is_ready(self, command: DmaCommand) -> bool {
-        use DmaCommand::*;
-        let works = matches!(command, Wait | Sync | Pause | Poll) && self.running();
-        let reports = matches!(command, Wait | Poll) && self.exception_pending;
-        !works && !reports
-    }
-
     /// A link is a packet store. Keep it separate from independent DMA
     /// writes so a failed packet cannot extend the descriptor chain.
     pub fn link(self, command: DmaCommand, tail: u32) -> bool {

@@ -3,6 +3,21 @@
 use super::*;
 use crate::smir::lift::x86_64::*;
 
+/// The operations behind the check of the stack alignment.
+fn behind_alignment_check(ops: &[SmirOp]) -> &[SmirOp] {
+    let [check, rest @ ..] = ops else {
+        panic!("no operations");
+    };
+    match &check.kind {
+        OpKind::X86CheckAlignment {
+            addr: Address::Direct(base),
+            alignment: 16,
+        } => assert_eq!(*base, x86_gpr(4)),
+        other => panic!("expected the check of the stack alignment, got {other:?}"),
+    }
+    rest
+}
+
 #[test]
 fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
     let mut lifter = X86_64Lifter::strict();
@@ -15,9 +30,10 @@ fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
         .unwrap();
     assert_eq!(result.bytes_consumed, 6);
     assert!(matches!(result.control_flow, ControlFlow::Fallthrough));
-    assert_eq!(result.ops.len(), 5);
+    let ops = behind_alignment_check(&result.ops);
+    assert_eq!(ops.len(), 5);
 
-    let tmp1 = match result.ops[0].kind {
+    let tmp1 = match ops[0].kind {
         OpKind::Mov {
             dst,
             src: SrcOperand::Reg(src),
@@ -29,7 +45,7 @@ fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
         }
         ref other => panic!("expected source capture for PUSH2 operand 1, got {other:?}"),
     };
-    let tmp2 = match result.ops[1].kind {
+    let tmp2 = match ops[1].kind {
         OpKind::Mov {
             dst,
             src: SrcOperand::Reg(src),
@@ -41,7 +57,7 @@ fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
         }
         ref other => panic!("expected source capture for PUSH2 operand 2, got {other:?}"),
     };
-    match result.ops[2].kind {
+    match ops[2].kind {
         OpKind::Sub {
             dst,
             src1,
@@ -54,7 +70,7 @@ fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
         }
         ref other => panic!("expected PUSH2 stack decrement, got {other:?}"),
     }
-    match &result.ops[3].kind {
+    match &ops[3].kind {
         OpKind::Store {
             src,
             addr: Address::Direct(base),
@@ -65,7 +81,7 @@ fn lift_apx_push2_uses_llvm_encoding_and_preserves_source_order() {
         }
         other => panic!("expected first PUSH2 store, got {other:?}"),
     }
-    match &result.ops[4].kind {
+    match &ops[4].kind {
         OpKind::Store {
             src,
             addr,
@@ -89,9 +105,10 @@ fn lift_apx_pop2_uses_llvm_encoding_and_writes_after_rsp_increment() {
         .lift_insn(0x1000, &[0x62, 0xF4, 0x64, 0x18, 0x8F, 0xC0], &mut ctx)
         .unwrap();
     assert_eq!(result.bytes_consumed, 6);
-    assert_eq!(result.ops.len(), 5);
+    let ops = behind_alignment_check(&result.ops);
+    assert_eq!(ops.len(), 5);
 
-    let tmp1 = match &result.ops[0].kind {
+    let tmp1 = match &ops[0].kind {
         OpKind::Load {
             dst,
             addr: Address::Direct(base),
@@ -103,7 +120,7 @@ fn lift_apx_pop2_uses_llvm_encoding_and_writes_after_rsp_increment() {
         }
         other => panic!("expected first POP2 load, got {other:?}"),
     };
-    let tmp2 = match &result.ops[1].kind {
+    let tmp2 = match &ops[1].kind {
         OpKind::Load {
             dst,
             addr,
@@ -115,7 +132,7 @@ fn lift_apx_pop2_uses_llvm_encoding_and_writes_after_rsp_increment() {
         }
         other => panic!("expected second POP2 load, got {other:?}"),
     };
-    match result.ops[2].kind {
+    match ops[2].kind {
         OpKind::Add {
             dst,
             src1,
@@ -128,7 +145,7 @@ fn lift_apx_pop2_uses_llvm_encoding_and_writes_after_rsp_increment() {
         }
         ref other => panic!("expected POP2 stack increment, got {other:?}"),
     }
-    match result.ops[3].kind {
+    match ops[3].kind {
         OpKind::Mov {
             dst,
             src: SrcOperand::Reg(src),
@@ -139,7 +156,7 @@ fn lift_apx_pop2_uses_llvm_encoding_and_writes_after_rsp_increment() {
         }
         ref other => panic!("expected POP2 first destination write, got {other:?}"),
     }
-    match result.ops[4].kind {
+    match ops[4].kind {
         OpKind::Mov {
             dst,
             src: SrcOperand::Reg(src),
@@ -160,14 +177,15 @@ fn lift_apx_push2_pop2_decode_egprs_like_llvm() {
     let push = lifter
         .lift_insn(0x1000, &[0x62, 0xFC, 0x74, 0x18, 0xFF, 0xF0], &mut ctx)
         .unwrap();
-    match push.ops[0].kind {
+    let ops = behind_alignment_check(&push.ops);
+    match ops[0].kind {
         OpKind::Mov {
             src: SrcOperand::Reg(src),
             ..
         } => assert_eq!(src, x86_gpr(16)),
         ref other => panic!("expected PUSH2 first EGPR operand, got {other:?}"),
     }
-    match push.ops[1].kind {
+    match ops[1].kind {
         OpKind::Mov {
             src: SrcOperand::Reg(src),
             ..
@@ -180,11 +198,12 @@ fn lift_apx_push2_pop2_decode_egprs_like_llvm() {
     let pop = lifter
         .lift_insn(0x2000, &[0x62, 0xFC, 0x54, 0x18, 0x8F, 0xC4], &mut ctx)
         .unwrap();
-    match pop.ops[3].kind {
+    let ops = behind_alignment_check(&pop.ops);
+    match ops[3].kind {
         OpKind::Mov { dst, .. } => assert_eq!(dst, x86_gpr(5)),
         ref other => panic!("expected POP2 low-slot destination, got {other:?}"),
     }
-    match pop.ops[4].kind {
+    match ops[4].kind {
         OpKind::Mov { dst, .. } => assert_eq!(dst, x86_gpr(20)),
         ref other => panic!("expected POP2 high-slot destination, got {other:?}"),
     }

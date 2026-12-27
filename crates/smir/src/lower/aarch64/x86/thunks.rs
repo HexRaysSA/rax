@@ -30,7 +30,6 @@ pub(super) struct Thunks {
     callout: Option<Label>,
     load: Option<Label>,
     store: Option<Label>,
-    pure: Option<Label>,
     vectors: Option<Label>,
 }
 
@@ -43,7 +42,6 @@ impl Thunks {
             callout: None,
             load: None,
             store: None,
-            pure: None,
             vectors: None,
         }
     }
@@ -56,7 +54,6 @@ impl Thunks {
             &mut self.callout,
             &mut self.load,
             &mut self.store,
-            &mut self.pure,
             &mut self.vectors,
         ] {
             if label.is_some_and(|label| !mark.has_label(label)) {
@@ -108,12 +105,6 @@ impl Thunks {
         *self.store.get_or_insert_with(|| asm.label())
     }
 
-    /// Call the function at the address in the second frame argument with `S0`,
-    /// `S1` and the first frame argument. Returns its result in `S0`.
-    pub(super) fn pure(&mut self, asm: &mut Asm) -> Label {
-        *self.pure.get_or_insert_with(|| asm.label())
-    }
-
     /// Let host registers hold the vector state of the guest.
     pub(super) fn vectors(&mut self, asm: &mut Asm) -> Label {
         *self.vectors.get_or_insert_with(|| asm.label())
@@ -127,6 +118,8 @@ const fn offset(value: i32) -> usize {
 const NZCV: usize = offset(Aarch64GuestRegs::NZCV_OFFSET);
 const PC: usize = offset(Aarch64GuestRegs::PC_OFFSET);
 const REASON: usize = offset(Aarch64GuestRegs::EXIT_REASON_OFFSET);
+const READ_TABLE: usize = offset(Aarch64GuestRegs::READ_TLB_PTR_OFFSET);
+const WRITE_TABLE: usize = offset(Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET);
 /// Count of retired instructions at which the region has to end.
 pub(super) const BUDGET: usize = offset(Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET);
 
@@ -170,10 +163,6 @@ impl RegionEmitter<'_> {
         if let Some(label) = self.thunks.store {
             self.asm.bind(label);
             self.emit_store_thunk();
-        }
-        if let Some(label) = self.thunks.pure {
-            self.asm.bind(label);
-            self.emit_pure_thunk();
         }
         if let Some(label) = self.thunks.vectors {
             self.asm.bind(label);
@@ -308,17 +297,21 @@ impl RegionEmitter<'_> {
 
     /// Load the addresses of the translation tables, which the runtime changes.
     pub(super) fn emit_load_tables(&mut self) {
-        const READ: usize = offset(Aarch64GuestRegs::READ_TLB_PTR_OFFSET);
-        const WRITE: usize = offset(Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET);
-        self.asm.ldr(3, READ_TLB, STATE, READ);
-        self.asm.ldr(3, WRITE_TLB, STATE, WRITE);
+        self.asm.ldr(3, READ_TLB, STATE, READ_TABLE);
+        self.asm.ldr(3, WRITE_TLB, STATE, WRITE_TABLE);
+    }
+
+    /// Reverse of [`Self::emit_load_tables`] for code that selects other tables.
+    pub(super) fn emit_store_tables(&mut self) {
+        self.asm.str(3, READ_TLB, STATE, READ_TABLE);
+        self.asm.str(3, WRITE_TLB, STATE, WRITE_TABLE);
     }
 
     fn emit_load_thunk(&mut self) {
         self.emit_save_flags();
         self.emit_save();
         let asm = &mut self.asm;
-        asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
+        asm.mov(true, 0, STATE);
         asm.mov(true, 1, S0);
         asm.ubfx(true, 2, S1, 0, 8);
         asm.lsr_imm(true, 3, S1, 8);
@@ -333,24 +326,11 @@ impl RegionEmitter<'_> {
         self.emit_save_flags();
         self.emit_save();
         let asm = &mut self.asm;
-        asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
+        asm.mov(true, 0, STATE);
         asm.mov(true, 1, S0);
         asm.mov(true, 2, S1);
         asm.ldr(3, 3, SP, frame::ARG0);
         asm.ldr(3, S0, STATE, offset(Aarch64GuestRegs::STORE_FN_OFFSET));
-        asm.blr(S0);
-        asm.mov(true, S0, 0);
-        self.emit_return_from_helper();
-    }
-
-    fn emit_pure_thunk(&mut self) {
-        self.emit_save_flags();
-        self.emit_save();
-        let asm = &mut self.asm;
-        asm.mov(true, 0, S0);
-        asm.mov(true, 1, S1);
-        asm.ldr(3, 2, SP, frame::ARG0);
-        asm.ldr(3, S0, SP, frame::ARG1);
         asm.blr(S0);
         asm.mov(true, S0, 0);
         self.emit_return_from_helper();

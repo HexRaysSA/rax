@@ -1,9 +1,11 @@
-//! Execution of the system instructions of a region.
+//! Execution of the instructions of a region that native code leaves to the
+//! runtime.
 //!
-//! These instructions change the mode, the status or a system register. Their
-//! effects are in the CPU and in RAM, so no device has to see them at their
-//! exact time. The owner of the CPU executes them from their decoding with
-//! [`execute`] and counts them with the native instructions around them.
+//! These instructions change the mode, the status or a system register, have
+//! UNPREDICTABLE operands, or access memory in a way that native code does not.
+//! Their effects are in the CPU and in RAM, so no device has to see them at
+//! their exact time. The owner of the CPU executes them from their decoding
+//! with [`execute`] and counts them with the native instructions around them.
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu};
 use crate::aarch32::execute::instructions::{
@@ -15,9 +17,9 @@ use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 /// the PC behind it or to the vector of the exception that the instruction
 /// is there to take.
 ///
-/// Returns `false` without a change of the registers if the instruction does
-/// not complete, for example because an access faults. The interpreter then
-/// runs it again and reports why.
+/// Returns `false` without a change of the registers and of the monitor if the
+/// instruction does not complete, for example because an access faults. The
+/// interpreter then runs it again and reports why.
 pub fn execute<M: ArmMemory>(
     cpu: &mut Armv7Cpu,
     memory: &mut M,
@@ -55,11 +57,11 @@ pub fn execute<M: ArmMemory>(
         }
         _ => false,
     };
-    *monitor = executor.exclusive_monitor.clone();
     if !is_complete {
         (cpu.regs, cpu.cpsr) = registers;
         return false;
     }
+    *monitor = executor.exclusive_monitor.clone();
     if advances_it && !thumb_restores_cpsr(insn) {
         cpu.cpsr.advance_it_state();
     }
@@ -78,37 +80,4 @@ pub(super) fn only_reads_state(insn: &DecodedInsn) -> bool {
         insn.mnemonic,
         Mnemonic::MRC | Mnemonic::MRRC | Mnemonic::MRS | Mnemonic::VMRS
     )
-}
-
-/// The addresses of the first and the last byte that the instruction
-/// accesses, if it accesses memory. They are at most 64 bytes apart.
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "aarch64", target_arch = "x86_64")
-))]
-pub(super) fn transfer_range(cpu: &mut Armv7Cpu, insn: &DecodedInsn) -> Option<[u32; 2]> {
-    let base = cpu.regs[(insn.raw >> 16 & 15) as usize];
-    let (base, words) = match insn.mnemonic {
-        Mnemonic::RFE => (base, 2),
-        Mnemonic::SRS => {
-            let mode = (insn.raw & 0x1f) as u8;
-            let mut memory = super::config::NoMemory;
-            (Executor::new(cpu, &mut memory).banked_sp(mode), 2)
-        }
-        // LDM and STM with the S bit.
-        _ if !insn.state.is_thumb() && insn.raw >> 25 & 7 == 0b100 => {
-            (base, (insn.raw & 0xffff).count_ones())
-        }
-        _ => return None,
-    };
-    let bytes = words * 4;
-    let (is_pre_indexed, goes_up, _) =
-        Executor::<super::config::NoMemory>::return_transfer_indexing(insn);
-    let first = match (is_pre_indexed, goes_up) {
-        (false, true) => base,
-        (true, true) => base.wrapping_add(4),
-        (false, false) => base.wrapping_sub(bytes).wrapping_add(4),
-        (true, false) => base.wrapping_sub(bytes),
-    };
-    Some([first, first.wrapping_add(bytes.max(1) - 1)])
 }

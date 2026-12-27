@@ -130,8 +130,7 @@ impl X86_64Vcpu {
     /// one would repeat its device accesses.
     pub(super) fn step_or_take_fault(&mut self) -> Result<Option<VcpuExit>> {
         #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
-        if let Some(fault) = self.jit_host.take_fault() {
-            self.attempted_rip = self.regs.rip;
+        if let Some(fault) = self.jit_report_fault() {
             return Err(fault);
         }
         self.step()

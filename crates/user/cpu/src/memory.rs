@@ -216,6 +216,14 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
         self.a32_jit_ram_page_host_ptr(va_page, true)
     }
 
+    /// Whether loads or stores anywhere in a guest page are permitted and
+    /// affect nothing but RAM and compiled code, even if they may not use a
+    /// host address of the page now.
+    #[doc(hidden)]
+    fn a32_is_ram(&self, _va_page: u64, _write: bool) -> bool {
+        false
+    }
+
     /// See [`CpuAddressSpace::store`].
     #[doc(hidden)]
     fn a32_store(
@@ -321,6 +329,14 @@ impl A32AddressSpace for AddressSpace {
     }
     fn a32_direct_store_page(&self, va_page: u64, monitor: &Monitor) -> Option<*mut u8> {
         CpuAddressSpace::direct_store_page(self, va_page, monitor)
+    }
+    fn a32_is_ram(&self, va_page: u64, write: bool) -> bool {
+        let access = if write {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        AddressSpace::translate(self, va_page, access).is_ok()
     }
     fn a32_store(
         &self,

@@ -9,6 +9,29 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegio
 
 use super::native::NativeBoard;
 
+/// Exception vectors at 0 and a loop of accesses that cross a page. The last
+/// one reaches a page that is not mapped.
+pub(super) const ACROSS_PAGES: [u32; 18] = [
+    0xeaff_fffe, // stop: b stop
+    0xeaff_fffd, // b stop
+    0xeaff_fffc, // b stop
+    0xeaff_fffb, // b stop
+    0xee16_cf10, // dabt: mrc p15, 0, r12, c6, c0, 0 (DFAR)
+    0xeaff_fff9, // b stop
+    0xeaff_fff8, // b stop
+    0xeaff_fff7, // b stop
+    0xe598_1000, // main: ldr r1, [r8]
+    0xe081_90e9, // add r9, r1, r9, ror #1
+    0xe58a_9000, // str r9, [r10]
+    0xe1db_10b0, // ldrh r1, [r11]
+    0xe081_90e9, // add r9, r1, r9, ror #1
+    0xe257_7001, // subs r7, r7, #1
+    0x1aff_fff8, // bne main
+    0xe288_8a01, // add r8, r8, #0x1000
+    0xe598_1000, // ldr r1, [r8]
+    0xeaff_ffed, // b stop
+];
+
 /// A board with native code and one without, in the same state.
 ///
 /// [`run`](Self::run) compares the results and the whole machine state after
@@ -152,6 +175,60 @@ impl<B: NativeBoard> Pair<B> {
 
     pub(super) fn assert_mostly_native(&mut self) {
         self.assert_native_share(50);
+    }
+
+    /// Runs [`ACROSS_PAGES`] on boards that have it at the start of RAM and
+    /// translate address 0 to it with the first-level table at `table`. The
+    /// two pages of its data are apart in RAM, and a third one is not mapped.
+    pub(super) fn check_accesses_across_pages(&mut self, table: u32) {
+        const ROUNDS: usize = 200;
+        const PAGES: u32 = 0x0010_0000;
+        /// A small page that all modes may read and write.
+        const SMALL_PAGE: u32 = 0x32;
+        let ram = self.ram_base as u32;
+        let page_table = ram + 0x8000;
+        let physical = [ram + 0xa000, ram + 0xc000];
+        self.store_words(table + (PAGES >> 20) * 4, &[page_table | 1]);
+        self.store_words(page_table, &physical.map(|page| page | SMALL_PAGE));
+        // What the end of the first page and the start of the second one have,
+        // and other bytes behind the first one.
+        let mut bytes: Vec<u8> = (1..=8).map(|byte| 0x1f * byte).collect();
+        self.store(physical[0] + 0xffc, &bytes[..4]);
+        self.store(physical[1], &bytes[4..]);
+        self.store(physical[0] + 0x1000, &[0x55; 4]);
+        self.each(|board| {
+            let cpu = board.cpu();
+            cpu.regs[7] = ROUNDS as u32;
+            cpu.regs[8] = PAGES + 0xffe;
+            cpu.regs[9] = 0;
+            cpu.regs[10] = PAGES + 0xffd;
+            cpu.regs[11] = PAGES + 0xfff;
+            cpu.regs[15] = 0x20;
+        });
+        self.run_total(ROUNDS as u64 * 8 + 10, 1000);
+
+        let mut mix = 0u32;
+        for _ in 0..ROUNDS {
+            let word = u32::from_le_bytes(bytes[2..6].try_into().unwrap());
+            mix = mix.rotate_right(1).wrapping_add(word);
+            bytes[1..5].copy_from_slice(&mix.to_le_bytes());
+            let halfword = u16::from_le_bytes(bytes[3..5].try_into().unwrap());
+            mix = mix.rotate_right(1).wrapping_add(halfword.into());
+        }
+        let cpu = self.native.cpu();
+        assert_eq!(cpu.regs[9], mix);
+        // The address in the page that faults, and a translation fault.
+        assert_eq!(cpu.regs[12], PAGES + 0x2000);
+        assert_eq!(cpu.cp15.dfsr & 0xf, 7);
+        let stats = self.native.native().stats();
+        if stats.verified_instructions != 0 {
+            // The interpreter runs these accesses while it is compared.
+            return;
+        }
+        assert!(stats.system > ROUNDS as u64, "{stats:?}");
+        // The last access faults.
+        assert!(stats.callouts <= 1, "{stats:?}");
+        self.assert_native_share(90);
     }
 
     /// Checks that more than `percent` of the instructions ran natively.

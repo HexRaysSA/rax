@@ -223,7 +223,6 @@ impl Machine {
 
     /// Write the entries of 64-bit code that map the code again. Returns whether
     /// they were intact: a store with a random address can hit one.
-    #[cfg(target_arch = "x86_64")]
     pub(in super::super) fn restore_code_mapping(&self) -> bool {
         const ACCESSED_AND_DIRTY: u64 = 0x60;
         let mut is_intact = true;
@@ -337,7 +336,7 @@ impl Machine {
     }
 
     /// Execute the instruction at `pc` in the interpreter.
-    pub(super) fn step_at(&mut self, pc: u64) -> Direct {
+    pub(in super::super) fn step_at(&mut self, pc: u64) -> Direct {
         use rax_core::error::Error;
 
         self.cpu.regs.rip = pc;

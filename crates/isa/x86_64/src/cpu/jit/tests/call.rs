@@ -277,6 +277,56 @@ fn jit_callout_return_push_fault_deopts_at_call_pc_without_executing_target() {
     assert!(vcpu.jit_callout_exit.is_none());
 }
 
+/// RAX_JIT_VERIFY repeats a region after its stores are undone. The region can
+/// have read a stack slot before a CALL overwrote it.
+#[test]
+fn a_verified_call_records_what_its_pushes_replace() {
+    use rax_smir::abi::x86_64::GuestRegs;
+
+    const STACK: GuestAddress = GuestAddress(0x7FC0);
+    // PUSH 5 or PUSH CS; POP RCX; RET
+    let callees: [(bool, &[u8]); 4] = [
+        (true, &[0x6A, 0x05, 0x59, 0xC3]),
+        (true, &[0x66, 0x6A, 0x05, 0x66, 0x59, 0xC3]),
+        (false, &[0x6A, 0x05, 0x59, 0xC3]),
+        (false, &[0x0E, 0x59, 0xC3]),
+    ];
+    for (is_64_bit, callee) in callees {
+        let (mut vcpu, memory) = test_vcpu_with_mem();
+        configure_long_mode_jit(&mut vcpu);
+        vcpu.sregs.cs.l = is_64_bit;
+        vcpu.sregs.cs.db = !is_64_bit;
+        vcpu.sregs.ss.db = !is_64_bit;
+        memory.write_slice(callee, GuestAddress(0x100)).unwrap();
+        let before: [u8; 0x40] = std::array::from_fn(|index| 0xA0 | index as u8);
+        memory.write_slice(&before, STACK).unwrap();
+
+        let mut gr = GuestRegs::default();
+        gr.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+        gr.gpr[4] = 0x8000;
+        gr.rflags = 0x246;
+        gr.interrupt_flags = gr.rflags & crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
+        gr.cr0 = vcpu.sregs.cr0;
+        gr.cr4 = vcpu.sregs.cr4;
+        gr.efer = vcpu.sregs.efer;
+        vcpu.jit_mem_log = Some(Vec::new());
+
+        translate_caller(&mut vcpu, 0x80);
+        // SAFETY: `gr` names the live CPU, which nothing else uses.
+        let ok = unsafe { rax_jit_call(&mut gr, 0x100, 0x200, 0x80) };
+
+        assert_eq!(ok, 1, "{callee:02x?}");
+        let log = vcpu.jit_mem_log.take().unwrap();
+        assert_eq!(log.len(), 2, "{callee:02x?}: {log:x?}");
+        for (address, size, old) in log.into_iter().rev() {
+            vcpu.write_mem(address, old, size).unwrap();
+        }
+        let mut after = [0; 0x40];
+        memory.read_slice(&mut after, STACK).unwrap();
+        assert_eq!(after, before, "{callee:02x?}");
+    }
+}
+
 #[test]
 fn jit_callout_resynchronizes_virtual_8086_as_effective_cpl3() {
     use rax_smir::abi::x86_64::GuestRegs;

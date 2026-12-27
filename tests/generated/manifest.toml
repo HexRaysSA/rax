@@ -22,6 +22,9 @@ sysreg_correction_sha256 = "095f814fab08339f99d8efda9169dc78633f64940b5b0a48a6a7
 tag_offset_correction = "tools/generators/testgen/a64_tag_offset_expectations.py"
 tag_offset_correction_input = "docs/development/a64-tag-offset-op3/legacy-tags-correction.json"
 tag_offset_correction_sha256 = "97202910c233b593572d9a324ddec6522dfbd11342bc656db423b3904eb9efa3"
+signed_pac_correction = "tools/generators/testgen/a64_signed_pac_expectations.py"
+signed_pac_correction_input = "docs/development/a64-signed-pac-size/legacy-memory-correction.json"
+signed_pac_correction_sha256 = "82f44c0deac301fae645cb7d17c6608cb26aefebfdce81c4708ee8df5fb130c3"
 
 [corpora.arm_aarch32_oracle_cases]
 output = "tests/generated/arm/oracle_cases/aarch32_sweep.rs"

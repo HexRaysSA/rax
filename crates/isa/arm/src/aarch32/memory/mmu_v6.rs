@@ -225,6 +225,40 @@ where
     }
 }
 
+/// The part of an access in the second of two pages whose physical addresses
+/// do not follow each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondPart {
+    /// The bytes of the access in the first page.
+    pub offset: usize,
+    pub pa: u32,
+}
+
+/// Translates the end of an access of `len` bytes, at most a page, whose first
+/// byte is at `va` and has the physical address `pa`.
+///
+/// An unaligned access is made of single bytes, each with a translation of its
+/// own (`Mem_with_type` in `docs/architecture/arm/asl/arm_defs.asl`). The end
+/// of an access that crosses into another page can thus be elsewhere in
+/// physical memory, or fault with its own address. Returns `None` if the
+/// access is in one page or consecutive in physical memory.
+pub fn second_part<E>(
+    va: u32,
+    pa: u32,
+    len: usize,
+    translate: impl FnOnce(u32) -> Result<u32, E>,
+) -> Result<Option<SecondPart>, E> {
+    let offset = 0x1000 - (va & 0xfff);
+    if len <= offset as usize {
+        return Ok(None);
+    }
+    let second = translate(va.wrapping_add(offset))?;
+    Ok((second != pa.wrapping_add(offset)).then_some(SecondPart {
+        offset: offset as usize,
+        pa: second,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

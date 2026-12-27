@@ -166,7 +166,7 @@ fn sums_next_to_the_largest_number_match_direct_execution() {
 /// raised before.
 #[test]
 fn special_inactive_elements_raise_no_flag() {
-    let mut random = Random(0x1a4e_0002);
+    let mut random = Random::seeded(0x1a4e_0002);
     let mut harts = Harts::new(Xlen::Rv64);
     // Division of x by y with the flags it raises: none, NX, DZ, OF and NX.
     let divisions = [

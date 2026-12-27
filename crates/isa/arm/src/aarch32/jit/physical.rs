@@ -158,6 +158,15 @@ impl PhysicalPages {
         }
     }
 
+    /// Whether loads or stores of the CPU anywhere in the page have no effect
+    /// besides that on the memory and on compiled code.
+    pub fn is_ram(&self, page: Backing, write: bool) -> bool {
+        match page {
+            Backing::Ram(physical) => self.readable(physical).is_some(),
+            Backing::Private(page) => !write || page.is_writable,
+        }
+    }
+
     /// The host address of the RAM page at `physical`, if all of it is RAM.
     pub fn readable(&self, physical: u64) -> Option<*mut u8> {
         let region = self.memory.find_region(GuestAddress(physical))?;
@@ -384,6 +393,7 @@ mod tests {
         let host = image.as_ptr().wrapping_add(PAGE_SIZE);
         assert_eq!(pages.host(page, false), Some(host.cast_mut()));
         assert_eq!(pages.host(page, true), None);
+        assert!(pages.is_ram(page, false) && !pages.is_ram(page, true));
         assert_eq!(PrivatePage::of_rom(&image, 2 * PAGE_SIZE), None);
         assert_eq!(PrivatePage::of_rom(&[], 0), None);
     }
@@ -396,6 +406,8 @@ mod tests {
         assert!(pages.writable(BASE).is_some());
         pages.track(BASE);
         assert!(pages.writable(BASE).is_none());
+        assert!(pages.is_ram(Backing::Ram(BASE), true));
+        assert!(!pages.is_ram(Backing::Ram(BASE - 0x1000), false));
         assert!(pages.writable(BASE + 0x1000).is_some());
         let expected = CodeChanges::Ranges(vec![(BASE, PAGE_SIZE as u64)]);
         assert_eq!(pages.changes(), expected, "a new page is compared once");

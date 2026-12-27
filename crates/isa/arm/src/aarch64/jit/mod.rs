@@ -105,6 +105,11 @@ mod fallback;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod float_functions;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod graph;
 #[cfg(all(
     feature = "smir-jit",
@@ -140,7 +145,17 @@ mod memory;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod ordered;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod page_crossing;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod pairs;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -173,6 +188,11 @@ mod region;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod run;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod scattered;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
 mod slice;
 #[cfg(all(
@@ -195,6 +215,11 @@ mod state;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod stats;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod streaming;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")

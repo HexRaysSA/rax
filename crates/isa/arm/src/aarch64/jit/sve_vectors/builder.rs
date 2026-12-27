@@ -54,6 +54,8 @@ pub(super) const SHL: u32 = 0x4f00_5400;
 // `AND` and `EOR` of W registers and an immediate.
 const AND_IMMEDIATE: u32 = 0x1200_0000;
 const EOR_IMMEDIATE: u32 = 0x5200_0000;
+/// `LSR` of W registers by 16.
+const LSR_16: u32 = 0x5310_7c00;
 
 pub(super) struct Builder {
     pub(super) word: u32,
@@ -62,6 +64,8 @@ pub(super) struct Builder {
     sequence: ArmSequence,
     /// Whether the host has all instructions.
     supported: bool,
+    /// Whether the steps are for the upper half of a vector of 256 bits.
+    upper: bool,
 }
 
 /// `value` in every element of `1 << size` bytes.
@@ -122,11 +126,24 @@ impl Builder {
                 writes_flags: false,
             },
             supported: true,
+            upper: false,
         }
     }
 
     pub(super) fn finish(self) -> Option<ArmSequence> {
         self.supported.then_some(self.sequence)
+    }
+
+    /// The registers of the guest that the steps so far read, and those that they
+    /// write, with one bit for each.
+    pub(super) fn vectors(&self) -> (u32, u32) {
+        let sequence = &self.sequence;
+        (sequence.vector_sources, sequence.vector_destinations)
+    }
+
+    /// Let the next steps take the upper 16 bits of predicates of 32 bits.
+    pub(super) fn use_upper_half(&mut self) {
+        self.upper = true;
     }
 
     /// Bits of the instruction from `low` on.
@@ -392,6 +409,9 @@ impl Builder {
     pub(super) fn load_predicate(&mut self, general: u32, number: u32) {
         let step = self.predicate_load(general, number);
         self.step(step);
+        if self.upper {
+            self.general(LSR_16 | general << 5 | general, RD | RN);
+        }
     }
 
     fn predicate_load(&self, general: u32, number: u32) -> ArmStep {

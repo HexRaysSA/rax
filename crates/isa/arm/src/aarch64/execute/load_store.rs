@@ -2,6 +2,7 @@
 
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::*;
+use crate::aarch64::memory::TagCheck;
 use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::features::ArmFeatures;
 
@@ -12,6 +13,10 @@ impl AArch64Cpu {
         let imm9 = (((insn >> 12) & 0x1FF) as i32) << 23 >> 23;
         let rn = ((insn >> 5) & 0x1F) as u8;
         let rt = (insn & 0x1F) as u8;
+        // Only narrower values have a sign to extend to 64 bits or to 32 bits.
+        if opc == 0b10 && size == 3 || opc == 0b11 && size >= 2 {
+            return Err(ArmError::UndefinedInstruction(insn));
+        }
         let base = if rn == 31 {
             self.checked_sp(if opc == 0 {
                 rax_model_arm::common::cpu::AccessType::Write
@@ -22,32 +27,19 @@ impl AArch64Cpu {
             self.get_x(rn)
         };
         let address = (base as i64).wrapping_add(imm9 as i64) as u64;
+        let width = 1usize << size;
 
+        if opc == 0 {
+            self.write_ordered(address, width, self.get_x(rt), TagCheck::Memory)?;
+            return Ok(CpuExit::Continue);
+        }
+        let value = self.read_ordered(address, width, TagCheck::Memory)?;
+        let unused = 64 - 8 * width as u32;
+        let extended = ((value << unused) as i64 >> unused) as u64;
         match opc {
-            0b00 => match size {
-                0 => self.mem_write_u8(address, self.get_w(rt) as u8)?,
-                1 => self.mem_write_u16(address, self.get_w(rt) as u16)?,
-                2 => self.mem_write_u32(address, self.get_w(rt))?,
-                _ => self.mem_write_u64(address, self.get_x(rt))?,
-            },
-            0b01 => match size {
-                0 => self.set_w(rt, self.mem_read_u8(address)? as u32),
-                1 => self.set_w(rt, self.mem_read_u16(address)? as u32),
-                2 => self.set_w(rt, self.mem_read_u32(address)?),
-                _ => self.set_x(rt, self.mem_read_u64(address)?),
-            },
-            0b10 => match size {
-                0 => self.set_x(rt, self.mem_read_u8(address)? as i8 as i64 as u64),
-                1 => self.set_x(rt, self.mem_read_u16(address)? as i16 as i64 as u64),
-                2 => self.set_x(rt, self.mem_read_u32(address)? as i32 as i64 as u64),
-                _ => return Err(ArmError::UndefinedInstruction(insn)),
-            },
-            0b11 => match size {
-                0 => self.set_w(rt, self.mem_read_u8(address)? as i8 as i32 as u32),
-                1 => self.set_w(rt, self.mem_read_u16(address)? as i16 as i32 as u32),
-                _ => return Err(ArmError::UndefinedInstruction(insn)),
-            },
-            _ => unreachable!(),
+            0b01 => self.set_x(rt, value),
+            0b10 => self.set_x(rt, extended),
+            _ => self.set_w(rt, extended as u32),
         }
         Ok(CpuExit::Continue)
     }
@@ -170,88 +162,7 @@ impl AArch64Cpu {
             if insn & (1 << 21) == 0 {
                 return Err(ArmError::UndefinedInstruction(insn));
             }
-            const TG: u64 = 16;
-            let opc = (insn >> 22) & 0x3;
-            let imm9 = (((insn >> 12) & 0x1FF) as i32) << 23 >> 23;
-            let op2 = (insn >> 10) & 0x3;
-            let rn = ((insn >> 5) & 0x1F) as u8;
-            let rt = (insn & 0x1F) as u8;
-            let base = if rn == 31 {
-                self.checked_sp(if op2 == 0b00 && (opc == 0b01 || opc == 0b11) {
-                    rax_model_arm::common::cpu::AccessType::Read
-                } else {
-                    rax_model_arm::common::cpu::AccessType::Write
-                })?
-            } else {
-                self.get_x(rn)
-            };
-            let off = (imm9 as i64).wrapping_mul(TG as i64);
-
-            // MCSETTAGARRAY/MCGETTAGARRAY use implementation-defined array
-            // chunking. In the flat tagless memory model, process one aligned
-            // tag granule: writes only advance the base, reads return zero tag
-            // data and advance the base unless writeback overlaps the target.
-            if op2 == 0b00 && imm9 == 0 && ((insn >> 10) & 0xfff) == 0x800 {
-                match opc {
-                    0b10 => {
-                        let addr = base & !(TG - 1);
-                        self.set_gpr_or_sp(rn, addr.wrapping_add(TG));
-                        return Ok(CpuExit::Continue);
-                    }
-                    0b11 => {
-                        if rt != 31 {
-                            self.set_x(rt, 0);
-                        }
-                        if rn != rt {
-                            let addr = base & !(TG - 1);
-                            self.set_gpr_or_sp(rn, addr.wrapping_add(TG));
-                        }
-                        return Ok(CpuExit::Continue);
-                    }
-                    _ => {}
-                }
-            }
-
-            // op2==00 contains LDG and unallocated zeroing/bulk tag forms.
-            if op2 == 0b00 {
-                if opc != 0b01 {
-                    return Err(ArmError::UndefinedInstruction(insn));
-                }
-                let addr = base.wrapping_add_signed(off) & !(TG - 1);
-                let tag = self.memory.allocation_tag(addr)?;
-                let v = self.get_x(rt) & !(0xFu64 << 56);
-                self.set_x(rt, v | (u64::from(tag & 15) << 56));
-                return Ok(CpuExit::Continue);
-            }
-
-            // Indexed forms: op2 01=post-index, 10=signed-offset, 11=pre-index.
-            let addr = if op2 == 0b01 {
-                base
-            } else {
-                (base as i64).wrapping_add(off) as u64
-            };
-            let source = if rt == 31 {
-                self.current_sp()
-            } else {
-                self.get_x(rt)
-            };
-            let tag = ((source >> 56) & 15) as u8;
-            let granules = if opc >= 2 { 2 } else { 1 };
-            for g in 0..granules {
-                let at = addr.wrapping_add(g * TG);
-                self.memory.set_allocation_tag(at, tag)?;
-                let at = at & !(TG - 1);
-                if opc & 1 != 0 {
-                    for o in (0..TG).step_by(8) {
-                        self.mem_write_u64(at.wrapping_add(o), 0)?;
-                    }
-                }
-            }
-            if op2 == 0b01 || op2 == 0b11 {
-                let nb = (base as i64).wrapping_add(off) as u64;
-                self.set_gpr_or_sp(rn, nb);
-            }
-            return Ok(CpuExit::Continue);
+            return self.exec_tag_access(insn);
         }
 
         // Load register (literal), integer and SIMD&FP forms:
@@ -314,8 +225,6 @@ impl AArch64Cpu {
             } else {
                 self.get_x(rn)
             };
-            // An atomic access reads first, so this is the fault of a read.
-            self.check_data_alignment(addr, width, false, false)?;
             let order = match (l != 0, o0 != 0) {
                 (true, true) => std::sync::atomic::Ordering::SeqCst,
                 (true, false) => std::sync::atomic::Ordering::Acquire,
@@ -324,33 +233,7 @@ impl AArch64Cpu {
             };
             let compare = self.get_x(rs) & m;
             let newval = self.get_x(rt) & m;
-            let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
-                let pa = self.translate_address(addr, true, false)?;
-                let (old, _) = self
-                    .memory
-                    .atomic_cas_le(pa, width, compare, newval, order)?;
-                self.note_physical_write(pa, width);
-                old
-            } else {
-                let old = match size {
-                    0 => self.mem_read_u8(addr)? as u64,
-                    1 => self.mem_read_u16(addr)? as u64,
-                    2 => self.mem_read_u32(addr)? as u64,
-                    _ => self.mem_read_u64(addr)?,
-                };
-                if (old & m) == compare {
-                    match size {
-                        0 => self.mem_write_u8(addr, newval as u8)?,
-                        1 => self.mem_write_u16(addr, newval as u16)?,
-                        2 => self.mem_write_u32(addr, newval as u32)?,
-                        _ => self.mem_write_u64(addr, newval)?,
-                    }
-                }
-                if order != std::sync::atomic::Ordering::Relaxed {
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                }
-                old
-            };
+            let old = self.compare_and_swap(addr, width, compare, newval, order)?;
             if size == 3 {
                 self.set_x(rs, old);
             } else {
@@ -366,21 +249,11 @@ impl AArch64Cpu {
             }
             let sz = (insn >> 30) & 1; // 0 = 32-bit pair, 1 = 64-bit pair
             let elsize = if sz == 0 { 4usize } else { 8usize };
-            let total = elsize * 2;
             let addr = if rn == 31 {
                 self.checked_sp(rax_model_arm::common::cpu::AccessType::Write)?
             } else {
                 self.get_x(rn)
             };
-            if sz == 1 && (addr & 0xF) != 0 {
-                return Err(ArmError::MemoryError(MemoryFaultInfo {
-                    address: addr,
-                    access: rax_model_arm::common::cpu::AccessType::Read,
-                    fault_type: MemoryFaultType::Alignment,
-                    stage2: false,
-                }));
-            }
-            self.check_data_alignment(addr, total, false, false)?;
             let order = match (l != 0, o0 != 0) {
                 (true, true) => std::sync::atomic::Ordering::SeqCst,
                 (true, false) => std::sync::atomic::Ordering::Acquire,
@@ -393,39 +266,7 @@ impl AArch64Cpu {
             let s2 = self.get_x((s + 1) as u8);
             let t1 = self.get_x(rt);
             let t2 = self.get_x((t + 1) as u8);
-            let (lo, hi) =
-                if !self.memory.is_big_endian() && (addr & 0xFFF) + (total as u64) <= 4096 {
-                    let pa = self.translate_address(addr, true, false)?;
-                    let (old, _) =
-                        self.memory
-                            .atomic_cas_pair_le(pa, elsize, (s1, s2), (t1, t2), order)?;
-                    self.note_physical_write(pa, total);
-                    old
-                } else if sz == 0 {
-                    let hi_addr = addr.wrapping_add(4);
-                    let lo = self.mem_read_u32(addr)?;
-                    let hi = self.mem_read_u32(hi_addr)?;
-                    if lo == s1 as u32 && hi == s2 as u32 {
-                        self.mem_write_u32(addr, t1 as u32)?;
-                        self.mem_write_u32(hi_addr, t2 as u32)?;
-                    }
-                    if order != std::sync::atomic::Ordering::Relaxed {
-                        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                    }
-                    (u64::from(lo), u64::from(hi))
-                } else {
-                    let hi_addr = addr.wrapping_add(8);
-                    let lo = self.mem_read_u64(addr)?;
-                    let hi = self.mem_read_u64(hi_addr)?;
-                    if lo == s1 && hi == s2 {
-                        self.mem_write_u64(addr, t1)?;
-                        self.mem_write_u64(hi_addr, t2)?;
-                    }
-                    if order != std::sync::atomic::Ordering::Relaxed {
-                        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                    }
-                    (lo, hi)
-                };
+            let (lo, hi) = self.compare_and_swap_pair(addr, elsize, (s1, s2), (t1, t2), order)?;
             if sz == 0 {
                 self.set_w(rs, lo as u32);
                 self.set_w((s + 1) as u8, hi as u32);
@@ -437,8 +278,7 @@ impl AArch64Cpu {
         }
 
         // LDAR/STLR (and LDARB/LDARH/STLRB/STLRH, LDLAR/STLLR): ordered
-        // RCsc accesses. Use SeqCst for STLR so STLR -> LDAR Store-Load
-        // ordering holds even on x86-64 TSO hosts.
+        // RCsc accesses.
         if o2 == 1 && o1 == 0 {
             let width = 1usize << size;
             let address = if rn == 31 {
@@ -450,47 +290,11 @@ impl AArch64Cpu {
             } else {
                 self.get_x(rn)
             };
-            self.check_data_alignment(address, width, false, l == 0)?;
-            let pa = self.translate_address(address, l == 0, false)?;
             if l == 1 {
-                let val = if !self.memory.is_big_endian() {
-                    self.memory
-                        .atomic_load_le(pa, width, std::sync::atomic::Ordering::Acquire)?
-                } else {
-                    let v = match size {
-                        0 => self.memory.read_u8(pa)? as u64,
-                        1 => self.memory.read_u16(pa)? as u64,
-                        2 => self.memory.read_u32(pa)? as u64,
-                        _ => self.memory.read_u64(pa)?,
-                    };
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-                    v
-                };
-                if size == 3 {
-                    self.set_x(rt, val);
-                } else {
-                    self.set_w(rt, val as u32);
-                }
+                let value = self.read_ordered(address, width, TagCheck::None)?;
+                self.set_x(rt, value);
             } else {
-                let val = if rt == 31 { 0 } else { self.get_x(rt) };
-                if !self.memory.is_big_endian() {
-                    self.memory.atomic_store_le(
-                        pa,
-                        width,
-                        val,
-                        std::sync::atomic::Ordering::SeqCst,
-                    )?;
-                } else {
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-                    match size {
-                        0 => self.memory.write_u8(pa, val as u8)?,
-                        1 => self.memory.write_u16(pa, val as u16)?,
-                        2 => self.memory.write_u32(pa, val as u32)?,
-                        _ => self.memory.write_u64(pa, val)?,
-                    }
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                }
-                self.note_physical_write(pa, width);
+                self.write_ordered(address, width, self.get_x(rt), TagCheck::None)?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -500,6 +304,9 @@ impl AArch64Cpu {
         let is_pair = o1 == 1;
         let is_load = l == 1;
         let is_ordered = o0 == 1; // acquire/release semantics (LDAXR/STLXR)
+        if is_load && is_pair && rt == rt2 {
+            return Err(ArmError::UndefinedInstruction(insn));
+        }
 
         // Element size in bytes
         let elsize = 1usize << size; // 1, 2, 4, or 8 bytes
@@ -528,9 +335,6 @@ impl AArch64Cpu {
                 fault_type: MemoryFaultType::Alignment,
                 stage2: false,
             }));
-        }
-        if is_load && is_pair && rt == rt2 {
-            return Err(ArmError::UndefinedInstruction(insn));
         }
         // Arm ASL MemOp_LOAD/STORE and ExclusiveMonitorsPass require the
         // monitor decision and associated memory transaction to agree. The
@@ -608,11 +412,7 @@ impl AArch64Cpu {
                 0b10 => 16,
                 _ => return Err(ArmError::UndefinedInstruction(insn)),
             };
-            let mut buf = [0u8; 16];
-            for (i, b) in buf.iter_mut().enumerate().take(bytes) {
-                *b = self.mem_read_u8(address + i as u64)?;
-            }
-            self.v[rt as usize] = u128::from_le_bytes(buf);
+            self.v[rt as usize] = self.read_vector_unit(address, bytes)?;
             return Ok(CpuExit::Continue);
         }
 
@@ -683,40 +483,10 @@ impl AArch64Cpu {
         if unpriv && !self.config.features.contains(ArmFeatures::RCPC3) {
             return Err(ArmError::UndefinedInstruction(insn));
         }
-        // opc=01, V=0 splits by the L bit: L=1 is LDPSW, L=0 is STGP
-        // (FEAT_MTE store-allocation-tag pair). STGP stores two 64-bit
-        // registers and the logical tag of the address, and
-        // its immediate is scaled by the 16-byte tag granule (LSL #4).
-        // STGP has no no-allocate (STNP-style) form.
-        let stgp = v == 0 && opc == 0b01 && l == 0 && mode != 0b00;
-        if stgp {
-            let off = (((imm7 << 25) >> 25) as i64) * 16;
-            let base = if rn == 31 {
-                self.checked_sp(rax_model_arm::common::cpu::AccessType::Write)?
-            } else {
-                self.get_x(rn)
-            };
-            let addr = if mode == 0b01 {
-                base
-            } else {
-                (base as i64).wrapping_add(off) as u64
-            };
-            let tag = ((addr >> 56) & 15) as u8;
-            self.memory.set_allocation_tag(addr, tag)?;
-            self.mem_write_u64(addr, self.get_x(rt))?;
-            self.mem_write_u64(addr.wrapping_add(8), self.get_x(rt2))?;
-            if mode == 0b01 || mode == 0b11 {
-                let nb = (base as i64).wrapping_add(off) as u64;
-                if rn == 31 {
-                    self.set_current_sp(nb);
-                } else {
-                    self.set_x(rn, nb);
-                }
-            }
-            return Ok(CpuExit::Continue);
-        }
+        // opc=01, V=0 splits by the L bit: L=1 is LDPSW, L=0 is STGP, which has
+        // no no-allocate (STNP-style) form.
         if ldpsw && l == 0 {
-            return Err(ArmError::UndefinedInstruction(insn));
+            return self.exec_tagged_pair(insn);
         }
         if l != 0 && rt == rt2 {
             return Err(ArmError::UndefinedInstruction(insn));
@@ -744,21 +514,13 @@ impl AArch64Cpu {
 
         if v != 0 {
             if l != 0 {
-                let mut b1 = [0u8; 16];
-                let mut b2 = [0u8; 16];
-                for i in 0..bytes {
-                    b1[i] = self.mem_read_u8(address + i as u64)?;
-                    b2[i] = self.mem_read_u8(addr2 + i as u64)?;
-                }
-                self.v[rt as usize] = u128::from_le_bytes(b1);
-                self.v[rt2 as usize] = u128::from_le_bytes(b2);
+                let first = self.read_vector_unit(address, bytes)?;
+                let second = self.read_vector_unit(addr2, bytes)?;
+                self.v[rt as usize] = first;
+                self.v[rt2 as usize] = second;
             } else {
-                let v1 = self.v[rt as usize].to_le_bytes();
-                let v2 = self.v[rt2 as usize].to_le_bytes();
-                for i in 0..bytes {
-                    self.mem_write_u8(address + i as u64, v1[i])?;
-                    self.mem_write_u8(addr2 + i as u64, v2[i])?;
-                }
+                self.write_vector_unit(address, bytes, self.v[rt as usize])?;
+                self.write_vector_unit(addr2, bytes, self.v[rt2 as usize])?;
             }
         } else if bytes == 4 {
             if l != 0 {
@@ -879,11 +641,7 @@ impl AArch64Cpu {
         for sct in 0..selem {
             let reg = (rt + sct) % 32;
             if replicate {
-                let mut bytes = [0u8; 8];
-                for (b, slot) in bytes.iter_mut().enumerate().take(ebytes as usize) {
-                    *slot = self.mem_read_u8(addr + b as u64)?;
-                }
-                let val = u64::from_le_bytes(bytes) as u128 & emask;
+                let val = self.read_vector_unit(addr, ebytes as usize)?;
                 let elements = datasize / ebytes as usize;
                 let mut result = 0u128;
                 for e in 0..elements {
@@ -893,20 +651,14 @@ impl AArch64Cpu {
             } else {
                 let shift = index * esize as usize;
                 if l != 0 {
-                    let mut bytes = [0u8; 8];
-                    for (b, slot) in bytes.iter_mut().enumerate().take(ebytes as usize) {
-                        *slot = self.mem_read_u8(addr + b as u64)?;
-                    }
-                    let val = u64::from_le_bytes(bytes) as u128 & emask;
+                    let val = self.read_vector_unit(addr, ebytes as usize)?;
                     self.v[reg] = (self.v[reg] & !(emask << shift)) | (val << shift);
                 } else {
-                    let val = (self.v[reg] >> shift) & emask;
-                    for b in 0..ebytes as usize {
-                        self.mem_write_u8(addr + b as u64, (val >> (b * 8)) as u8)?;
-                    }
+                    let val = self.v[reg] >> shift;
+                    self.write_vector_unit(addr, ebytes as usize, val)?;
                 }
             }
-            addr += ebytes;
+            addr = addr.wrapping_add(ebytes);
         }
 
         if post != 0 {
@@ -990,17 +742,11 @@ impl AArch64Cpu {
                     let reg = (rt + r * selem + sct) % 32;
                     let shift = e * esize as usize;
                     if l != 0 {
-                        let mut bytes = [0u8; 8];
-                        for (b, slot) in bytes.iter_mut().enumerate().take(ebytes as usize) {
-                            *slot = self.mem_read_u8(addr.wrapping_add(b as u64))?;
-                        }
-                        let val = u64::from_le_bytes(bytes) as u128 & emask;
+                        let val = self.read_vector_unit(addr, ebytes as usize)?;
                         self.v[reg] = (self.v[reg] & !(emask << shift)) | (val << shift);
                     } else {
-                        let val = (self.v[reg] >> shift) & emask;
-                        for b in 0..ebytes as usize {
-                            self.mem_write_u8(addr.wrapping_add(b as u64), (val >> (b * 8)) as u8)?;
-                        }
+                        let val = self.v[reg] >> shift;
+                        self.write_vector_unit(addr, ebytes as usize, val)?;
                     }
                     addr = addr.wrapping_add(ebytes);
                 }
@@ -1048,26 +794,8 @@ impl AArch64Cpu {
 
         // LDAPR/LDAPRB/LDAPRH (FEAT_LRCPC): load-acquire RCpc (no store!).
         if o3 == 1 && opc == 0b100 && rs == 31 && acq && !rel {
-            self.check_data_alignment(addr, width, false, false)?;
-            let val = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
-                let pa = self.translate_address(addr, false, false)?;
-                self.memory
-                    .atomic_load_le(pa, width, std::sync::atomic::Ordering::Acquire)?
-            } else {
-                let v = match size {
-                    0 => self.mem_read_u8(addr)? as u64,
-                    1 => self.mem_read_u16(addr)? as u64,
-                    2 => self.mem_read_u32(addr)? as u64,
-                    _ => self.mem_read_u64(addr)?,
-                };
-                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-                v
-            };
-            if size == 3 {
-                self.set_x(rt, val);
-            } else {
-                self.set_w(rt, val as u32);
-            }
+            let value = self.read_ordered(addr, width, TagCheck::None)?;
+            self.set_x(rt, value);
             return Ok(CpuExit::Continue);
         }
 
@@ -1091,9 +819,6 @@ impl AArch64Cpu {
                 _ => return Err(ArmError::UndefinedInstruction(insn)),
             }
         };
-        // An atomic access reads first, so this is the fault of a read.
-        self.check_data_alignment(addr, width, false, false)?;
-
         let order = match (acq && rt != 31, rel) {
             (true, true) => std::sync::atomic::Ordering::SeqCst,
             (true, false) => std::sync::atomic::Ordering::Acquire,
@@ -1101,32 +826,7 @@ impl AArch64Cpu {
             (false, false) => std::sync::atomic::Ordering::Relaxed,
         };
 
-        let old = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
-            let pa = self.translate_address(addr, true, false)?;
-            let old = self
-                .memory
-                .atomic_rmw_le(pa, width, ram_op, operand, order)?;
-            self.note_physical_write(pa, width);
-            old
-        } else {
-            let old = match size {
-                0 => self.mem_read_u8(addr)? as u64,
-                1 => self.mem_read_u16(addr)? as u64,
-                2 => self.mem_read_u32(addr)? as u64,
-                _ => self.mem_read_u64(addr)?,
-            };
-            let new = ram_op.apply(old, operand, width) & m;
-            match size {
-                0 => self.mem_write_u8(addr, new as u8)?,
-                1 => self.mem_write_u16(addr, new as u16)?,
-                2 => self.mem_write_u32(addr, new as u32)?,
-                _ => self.mem_write_u64(addr, new)?,
-            }
-            if order != std::sync::atomic::Ordering::Relaxed {
-                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-            }
-            old
-        };
+        let old = self.atomic_update(addr, width, ram_op, operand, order)?;
 
         if rt != 31 {
             if size == 3 {
@@ -1159,6 +859,11 @@ impl AArch64Cpu {
             && (insn >> 10) & 1 == 1
         {
             return self.exec_ldraa(insn);
+        }
+        // Of the other encodings with bit 21 of this group, only those with a
+        // register offset are allocated.
+        if insn & ((1 << 24) | (1 << 21)) == 1 << 21 && (insn >> 10) & 0b11 != 0b10 {
+            return Err(ArmError::UndefinedInstruction(insn));
         }
 
         if v != 0 {
@@ -1194,16 +899,9 @@ impl AArch64Cpu {
                 },
             )?;
             if is_load {
-                let mut bytes = [0u8; 16];
-                for (i, b) in bytes.iter_mut().enumerate().take(access) {
-                    *b = self.mem_read_u8(address + i as u64)?;
-                }
-                self.v[rt as usize] = u128::from_le_bytes(bytes);
+                self.v[rt as usize] = self.read_vector_unit(address, access)?;
             } else {
-                let val = self.v[rt as usize].to_le_bytes();
-                for (i, b) in val.iter().enumerate().take(access) {
-                    self.mem_write_u8(address + i as u64, *b)?;
-                }
+                self.write_vector_unit(address, access, self.v[rt as usize])?;
             }
             if wback {
                 if rn == 31 {

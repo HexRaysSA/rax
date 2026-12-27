@@ -13,6 +13,8 @@ use rax_model_arm::common::cpu::ArmCpu;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
 mod address_spaces;
+mod alignment;
+mod byte_order;
 mod cached_translations;
 mod census;
 mod conditions;
@@ -24,20 +26,27 @@ mod exclusives;
 mod float_controls;
 mod formation;
 mod functions;
+mod general_accesses;
 mod helped;
 mod host_addresses;
 mod links;
 mod listing;
+mod page_ends;
 mod pauth;
 mod predictions;
 mod programs;
+mod release_consistency;
 mod scalars;
+mod scattered_accesses;
 mod shared_code;
 mod stack;
+mod streaming;
 mod sve;
+mod system_functions;
 mod system_programs;
 mod tags;
 mod vectors;
+mod wide_vectors;
 
 // Virtual pages. Each maps to `PHYSICAL` plus its own address, except ALIAS.
 const CODE: u64 = 0x0000;
@@ -74,6 +83,8 @@ const SCTLR_ENIA: u64 = 1 << 31;
 // Exception classes in ESR_EL1[31:26].
 const EC_UNKNOWN: u64 = 0x00;
 const EC_BRANCH_TARGET: u64 = 0x0d;
+/// A trapped access to SME, or an instruction that streaming mode forbids.
+const EC_SME: u64 = 0x1d;
 const EC_DATA_ABORT_LOWER: u64 = 0x24;
 const EC_DATA_ABORT_SAME: u64 = 0x25;
 const EC_SP_ALIGNMENT: u64 = 0x26;

@@ -365,8 +365,9 @@ impl X86_64Lowerer {
     /// Save or restore guest vector register 0 through its own state slot,
     /// which holds no architectural value while the register is resident.
     fn emit_borrowed_vector(&mut self, store: bool) {
-        // Only the lowerings of EVEX instructions get here with a value to save,
-        // and a region with a vector frame has none of them.
+        // Only the lowerings of EVEX instructions get here with a value to save.
+        // A region with a vector frame has none of them, or it has ZMM registers
+        // and no inline access.
         debug_assert!(!store || self.exits_with_vectors());
         let rdi = PhysReg::Rdi;
         if self.avx_ymm16_vector_state {
@@ -389,7 +390,7 @@ impl X86_64Lowerer {
     }
 
     /// Clear the state words in `[start, end)`. RDI holds the state pointer.
-    fn emit_clear_state_words(&mut self, start: i32, end: i32) {
+    pub(super) fn emit_clear_state_words(&mut self, start: i32, end: i32) {
         for offset in (start..end).step_by(8) {
             self.code.emit_bytes(&[0x48, 0xC7, 0x87]); // mov qword [rdi+disp32], 0
             self.code.emit_i32(offset);

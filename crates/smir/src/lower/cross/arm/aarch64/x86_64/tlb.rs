@@ -8,7 +8,8 @@
 //! With [`Aarch64X86_64Lowerer::set_recent_pages`], an ordinary access first
 //! tries the last page that was accessed through the same base register. The
 //! lookup in the whole table then is out of line, and makes its page the last
-//! one.
+//! one. It also counts such changes, so that the runtime can find the accesses
+//! for [`Aarch64X86_64Lowerer::set_scattered_accesses`].
 //!
 //! [`A64FastTlbEntry`]: crate::abi::aarch64::A64FastTlbEntry
 
@@ -30,6 +31,8 @@ const ADD_OPCODE: u8 = 0x00;
 const SUB_OPCODE: u8 = 0x28;
 /// Opcode of the 8-bit form of CMP.
 const CMP_OPCODE: u8 = 0x38;
+/// SUB in the ModRM byte of the forms with an immediate operand.
+const SUB_DIGIT: u8 = 5;
 
 /// The tables of the runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,9 +75,9 @@ impl TlbTable {
     pub(super) fn used_by(self, kind: &OpKind) -> bool {
         match kind {
             OpKind::ArmHostAccess(access) => Self::of(access) == self,
-            OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => [false, true]
-                .into_iter()
-                .any(|stores| sequence.accesses_memory(stores) && Self::new(stores, false) == self),
+            OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => sequence
+                .stores_to_memory()
+                .is_some_and(|stores| Self::new(stores, false) == self),
             // The runtime makes every access of these instructions.
             OpKind::ArmRuntime(_) => false,
             kind => match self {
@@ -96,6 +99,8 @@ pub(super) struct RecentMiss {
     page: i32,
     /// Position of the code that uses the operand in `ACC`.
     resume: usize,
+    /// Guest PC of the access, or of the first one of a run.
+    guest_pc: u64,
 }
 
 impl Aarch64X86_64Lowerer {
@@ -223,19 +228,21 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    /// [`Self::emit_tlb_lookup`] for an access through the base register
-    /// `register`, or through none that is known.
+    /// [`Self::emit_tlb_lookup`] for the access at `guest_pc` through the base
+    /// register `register`, or through none that is known.
     pub(super) fn emit_based_lookup(
         &mut self,
+        guest_pc: u64,
         address: PhysReg,
         size: i64,
         write: bool,
         register: Option<u8>,
     ) -> (Mem, usize) {
-        let largest = i64::from(A64RecentPages::SPANS[1]);
-        let Some(register) =
-            register.filter(|_| self.recent_pages && !self.emitting_cold_path && size <= largest)
-        else {
+        let compares = self.recent_pages
+            && !self.emitting_cold_path
+            && size <= i64::from(A64RecentPages::LONGEST)
+            && !self.scattered_accesses.contains(&guest_pc);
+        let Some(register) = register.filter(|_| compares) else {
             return self.emit_tlb_lookup(address, size, write);
         };
         let table = TlbTable::new(write, false);
@@ -255,6 +262,7 @@ impl Aarch64X86_64Lowerer {
             table,
             page,
             resume: self.code.position(),
+            guest_pc,
         };
         self.recent_misses.insert(miss, entry);
         (Self::host_operand(address), miss)
@@ -269,6 +277,7 @@ impl Aarch64X86_64Lowerer {
             table,
             page,
             resume,
+            guest_pc,
         } = miss;
         self.emit_entry_offset(address);
         let base = self.table_register(table).unwrap_or(RHS);
@@ -281,6 +290,21 @@ impl Aarch64X86_64Lowerer {
         self.asm().emit_mov_rm(ACC, RHS, addend, OpWidth::W64);
         let base = self.table_base(table, RHS);
         self.store_vector128(Mem::at(base, page), X5);
+
+        // Count the change of the page. The access that reaches 0 leaves its PC.
+        self.asm().emit_alu_mi_disp(
+            SUB_DIGIT,
+            STATE,
+            Aarch64GuestRegs::PAGE_CHANGES_LEFT_OFFSET,
+            DispSize::Auto,
+            1,
+            OpWidth::W64,
+        );
+        let continues = self.emit_jcc_placeholder(X86Cond::Ne);
+        self.patch_rel32(continues, resume)?;
+        self.emit_mov_imm(RHS, guest_pc as i64, OpWidth::W64);
+        let pc = Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET;
+        self.asm().emit_mov_mr(STATE, pc, RHS, OpWidth::W64);
         self.emit_jump_to(resume)?;
         Ok(absent)
     }

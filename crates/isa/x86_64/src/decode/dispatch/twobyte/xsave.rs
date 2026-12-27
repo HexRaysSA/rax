@@ -62,21 +62,35 @@ impl X86_64Vcpu {
         Ok(true)
     }
 
-    /// Store the x87 instruction and data pointers in the legacy region at
-    /// `area_addr`. Without REX.W the region holds 32-bit offsets, and the
-    /// segment selectors behind them are zero (Intel SDM Vol. 1 §10.5.1).
-    pub(super) fn save_x87_pointers(&mut self, area_addr: u64, wide: bool) -> Result<()> {
-        let mask = if wide { u64::MAX } else { u32::MAX.into() };
-        self.write_area(area_addr, 8, self.fpu.instr_ptr & mask)?;
-        self.write_area(area_addr, 16, self.fpu.data_ptr & mask)
+    /// The first 24 bytes of the legacy region: the x87 control registers and
+    /// pointers. Without REX.W the region holds 32-bit offsets, and the segment
+    /// selectors behind them are zero (Intel SDM Vol. 1 §10.5.1).
+    fn x87_environment(&self, wide_pointers: bool) -> [u64; 3] {
+        let fpu = &self.fpu;
+        let mut abridged_tags = 0u64;
+        for register in 0..8 {
+            if (fpu.tag_word >> (register * 2)) & 3 != 3 {
+                abridged_tags |= 1 << register;
+            }
+        }
+        let mask = if wide_pointers {
+            u64::MAX
+        } else {
+            u32::MAX.into()
+        };
+        [
+            u64::from(fpu.control_word)
+                | u64::from(fpu.status_word) << 16
+                | abridged_tags << 32
+                | u64::from(fpu.last_opcode) << 48,
+            fpu.instr_ptr & mask,
+            fpu.data_ptr & mask,
+        ]
     }
 
-    /// Load the x87 pointers in the format of [`Self::save_x87_pointers`].
-    pub(super) fn restore_x87_pointers(&mut self, area_addr: u64, wide: bool) -> Result<()> {
-        let mask = if wide { u64::MAX } else { u32::MAX.into() };
-        self.fpu.instr_ptr = self.read_area(area_addr, 8)? & mask;
-        self.fpu.data_ptr = self.read_area(area_addr, 16)? & mask;
-        Ok(())
+    /// The MXCSR field of the legacy region, and the mask behind it.
+    fn mxcsr_field(&self) -> u64 {
+        u64::from(self.mxcsr) | 0xFFFF << 32
     }
 
     /// Read the quadword `offset` bytes behind `area_addr`. The area wraps at the
@@ -93,53 +107,84 @@ impl X86_64Vcpu {
         self.write_mem64(self.segment_linear(area_addr, offset), value)
     }
 
+    /// Store the legacy region of FXSAVE at `area_addr` with zeros in its
+    /// reserved fields. Bytes 464 to 511 are available to software and are not
+    /// written, and outside 64-bit mode neither are those behind XMM7.
+    pub(super) fn save_fxsave_area(&mut self, area_addr: u64, wide_pointers: bool) -> Result<()> {
+        const WORDS: usize = 464 / 8;
+        const FIRST_XMM: usize = 160 / 8;
+        let mut image = [0; WORDS];
+        image[..3].copy_from_slice(&self.x87_environment(wide_pointers));
+        image[3] = self.mxcsr_field();
+        for index in 0..8 {
+            let [low @ .., high_0, high_1] = self.fpu.get_st_raw(index);
+            let slot = 4 + 2 * usize::from(index);
+            image[slot] = u64::from_le_bytes(low);
+            image[slot + 1] = u16::from_le_bytes([high_0, high_1]).into();
+        }
+        let registers = self.transferred_vector_registers();
+        for (index, lanes) in self.regs.xmm[..registers].iter().enumerate() {
+            let slot = FIRST_XMM + 2 * index;
+            [image[slot], image[slot + 1]] = *lanes;
+        }
+        let words = if self.sregs.cs.l {
+            WORDS
+        } else {
+            FIRST_XMM + 2 * registers
+        };
+        self.write_quadwords(area_addr, &image[..words])
+    }
+
     /// Store the x87 environment and registers in the first 160 bytes of the
-    /// legacy region at `area_addr`, without the MXCSR fields.
-    pub(super) fn save_x87_area(&mut self, area_addr: u64, wide_pointers: bool) -> Result<()> {
-        self.write_mem16(area_addr, self.fpu.control_word)?;
-        self.write_mem16(self.segment_linear(area_addr, 2), self.fpu.status_word)?;
-        let mut abridged_tags = 0u8;
-        for i in 0..8 {
-            if (self.fpu.tag_word >> (i * 2)) & 3 != 3 {
-                abridged_tags |= 1 << i;
-            }
+    /// legacy region at `area_addr`, without the MXCSR fields. The reserved
+    /// bytes, 5 and the last six of each register, keep their values.
+    fn save_x87_area(&mut self, area_addr: u64, wide_pointers: bool) -> Result<()> {
+        let mut environment = [0; 24];
+        let words = self.x87_environment(wide_pointers);
+        for (bytes, word) in environment.as_chunks_mut().0.iter_mut().zip(words) {
+            *bytes = word.to_le_bytes();
         }
-        let tags_addr = self.segment_linear(area_addr, 4);
-        self.mmu.write_u8(tags_addr, abridged_tags, &self.sregs)?;
-        self.write_mem16(self.segment_linear(area_addr, 6), self.fpu.last_opcode)?;
-        self.save_x87_pointers(area_addr, wide_pointers)?;
-        for i in 0..8 {
-            let bytes = self.fpu.get_st_raw(i as u8);
-            self.write_bytes(self.segment_linear(area_addr, 32 + i * 16), &bytes)?;
+        let registers: [_; 8] = std::array::from_fn(|index| self.fpu.get_st_raw(index as u8));
+        let mut parts: [(usize, &[u8]); 10] = [(0, &environment[..5]); 10];
+        parts[1] = (6, &environment[6..]);
+        for (index, register) in registers.iter().enumerate() {
+            parts[2 + index] = (32 + 16 * index, register);
         }
-        Ok(())
+        self.write_parts(area_addr, 160, &parts)
     }
 
     /// Load the state that [`Self::save_x87_area`] stores.
     pub(super) fn restore_x87_area(&mut self, area_addr: u64, wide_pointers: bool) -> Result<()> {
-        self.fpu.control_word = self.read_mem16(area_addr)?;
-        self.fpu.status_word = self.read_mem16(self.segment_linear(area_addr, 2))?;
-        self.fpu.top = ((self.fpu.status_word >> 11) & 7) as u8;
-        let tags_addr = self.segment_linear(area_addr, 4);
-        let abridged_tags = self.mmu.read_u8(tags_addr, &self.sregs)?;
-        let opcode = self.read_mem16(self.segment_linear(area_addr, 6))?;
-        self.fpu.last_opcode = opcode & FpuState::OPCODE_BITS;
-        self.restore_x87_pointers(area_addr, wide_pointers)?;
-        for i in 0..8 {
-            let bytes = self.read_bytes(self.segment_linear(area_addr, 32 + i * 16), 10)?;
+        let mut image = [0; 160 / 8];
+        self.read_quadwords(area_addr, &mut image)?;
+        let mask = if wide_pointers {
+            u64::MAX
+        } else {
+            u32::MAX.into()
+        };
+        let fpu = &mut self.fpu;
+        fpu.control_word = image[0] as u16;
+        fpu.status_word = (image[0] >> 16) as u16;
+        fpu.top = ((fpu.status_word >> 11) & 7) as u8;
+        fpu.last_opcode = (image[0] >> 48) as u16 & FpuState::OPCODE_BITS;
+        fpu.instr_ptr = image[1] & mask;
+        fpu.data_ptr = image[2] & mask;
+        for index in 0..8 {
             // Stack order.
-            let index = self.fpu.st_index(i as u8);
-            self.fpu.st[index].copy_from_slice(&bytes);
+            let slot = 4 + 2 * usize::from(index);
+            let value = u128::from(image[slot]) | u128::from(image[slot + 1]) << 64;
+            let [register @ .., _, _, _, _, _, _] = value.to_le_bytes();
+            let physical = fpu.st_index(index);
+            fpu.st[physical] = register;
         }
         // Full tags from the abridged word and the loaded registers.
-        self.fpu.restore_abridged_tag_word(abridged_tags);
+        fpu.restore_abridged_tag_word((image[0] >> 32) as u8);
         Ok(())
     }
 
     /// Store MXCSR and its mask in the legacy region at `area_addr`.
-    pub(super) fn save_mxcsr_area(&mut self, area_addr: u64) -> Result<()> {
-        self.write_mem32(self.segment_linear(area_addr, 24), self.mxcsr)?;
-        self.write_mem32(self.segment_linear(area_addr, 28), 0xFFFF)
+    fn save_mxcsr_area(&mut self, area_addr: u64) -> Result<()> {
+        self.write_area(area_addr, 24, self.mxcsr_field())
     }
 
     fn xsave_requested_feature_bitmap(&self) -> u64 {
@@ -271,7 +316,7 @@ impl X86_64Vcpu {
     }
 
     /// Store the XMM registers in the legacy region at `area_addr`.
-    pub(super) fn save_xmm_area(&mut self, area_addr: u64) -> Result<()> {
+    fn save_xmm_area(&mut self, area_addr: u64) -> Result<()> {
         let registers = self.regs.xmm;
         let registers = &registers[..self.transferred_vector_registers()];
         self.write_quadwords(

@@ -25,8 +25,10 @@ mod emit;
 mod encoding;
 mod estimate;
 mod evaluate;
+mod four;
 mod fp16;
 mod integer;
+mod intersect;
 mod lanes;
 mod narrow;
 mod number;
@@ -49,8 +51,10 @@ pub(super) use emit::PoolConstant;
 use emit::{Split, VMOVDQU_LOAD, memory_operand};
 use encoding::Evex;
 use evaluate::Evaluation;
+use four::FourSteps;
 use fp16::Half;
 use integer::Integer;
+use intersect::PairIntersection;
 use lanes::Lane;
 use narrow::{Direct, Narrow};
 use number::NumberConversion;
@@ -100,6 +104,10 @@ enum Plan {
     /// Function of the exponent and the significand, or a comparison that
     /// selects a number.
     Special(Special),
+    /// Four operations with registers from a block of four.
+    FourSteps(FourSteps),
+    /// `VP2INTERSECTD`, `VP2INTERSECTQ`.
+    PairIntersection(PairIntersection),
     /// Store of a complete register with elements of this many bytes.
     Store(u32),
     /// Load or store of a word, `VMOVW` and `VMOVSH`.
@@ -173,7 +181,9 @@ impl Plan {
                 .or_else(|| fp16::half(&insn).map(Self::Half))
                 .or_else(|| complex::complex(&insn).map(Self::Complex))
                 .or_else(|| number::number_conversion(&insn).map(Self::Number))
-                .or_else(|| special::special(&insn).map(Self::Special))?,
+                .or_else(|| special::special(&insn).map(Self::Special))
+                .or_else(|| four::four_steps(&insn).map(Self::FourSteps))
+                .or_else(|| intersect::pair_intersection(&insn).map(Self::PairIntersection))?,
         };
         if insn.overrides_mxcsr() && !plan.raises_exceptions() {
             return None;
@@ -194,6 +204,7 @@ impl Plan {
             Self::Complex(_) => true,
             Self::Number(conversion) => conversion.raises_exceptions(),
             Self::Special(special) => special.raises_exceptions(),
+            Self::FourSteps(operation) => operation.raises_exceptions(),
             _ => false,
         }
     }
@@ -228,6 +239,8 @@ impl Plan {
             Self::Complex(complex) => complex.memory_bytes(insn),
             Self::Number(conversion) => conversion.memory_bytes(insn),
             Self::Special(special) => special.memory_bytes(insn),
+            Self::FourSteps(_) => FourSteps::MEMORY_BYTES,
+            Self::PairIntersection(intersection) => intersection.memory_bytes(insn),
             Self::Evaluate(evaluation) => evaluation.memory_bytes(),
             Self::Direct(direct) => direct.memory_bytes(),
             Self::Word { .. } => 2,
@@ -270,6 +283,8 @@ impl Split<'_> {
             Plan::Complex(complex) => self.complex_product(complex),
             Plan::Number(conversion) => self.convert_number(conversion),
             Plan::Special(special) => self.special_function(special),
+            Plan::FourSteps(operation) => self.four_step_operation(operation),
+            Plan::PairIntersection(intersection) => self.intersect_pair(intersection),
             Plan::Store(_) | Plan::Word { store: true } => self.stage_register(),
             // The rest of the transfer slot is zero.
             Plan::Word { store: false } => self.each_half(16, |split, half| {

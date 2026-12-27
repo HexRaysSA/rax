@@ -41,6 +41,7 @@ impl Cells {
             Step::Value(_)
             | Step::Fence
             | Step::Guard(_)
+            | Step::Exclude(_)
             | Step::Translate { .. }
             | Step::Fetch { .. }
             | Step::Float { .. }

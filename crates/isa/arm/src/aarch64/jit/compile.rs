@@ -15,6 +15,7 @@ use super::source::RegionSource;
 use super::*;
 use crate::aarch64::execute::math::mask_fpcr;
 use rax_model_arm::common::fp_access::FpAccessRequirements;
+use rax_smir::hash::FastHashSet;
 use rax_smir::ir::types::BlockId;
 use rax_smir::lower::SmirLowerer;
 use rax_smir::lower::aarch64::A64LinkedRegion;
@@ -59,6 +60,9 @@ pub(crate) struct RegionCode {
     pub(crate) max_slice_insns: u64,
     /// Address ranges of the native blocks in ascending order.
     pub(crate) block_ranges: Vec<(u64, u64)>,
+    /// The accesses that look up their page in the whole TLB, because they change
+    /// it most of the time. See [`super::scattered`].
+    pub(super) scattered: FastHashSet<u64>,
     pub(crate) has_fallbacks: bool,
     /// Size of the guest and the native code.
     pub(crate) bytes: usize,
@@ -103,14 +107,21 @@ impl RegionCode {
         if self.link_offset.is_some() {
             return 0;
         }
-        let index = self
-            .block_ranges
-            .partition_point(|&(start, _)| start <= fault_pc);
-        index
-            .checked_sub(1)
-            .and_then(|index| self.block_ranges.get(index))
-            .filter(|&&(_, end)| fault_pc < end)
-            .map_or(0, |&(start, _)| (fault_pc - start) / 4)
+        self.block_start(fault_pc)
+            .map_or(0, |start| (fault_pc - start) / 4)
+    }
+
+    /// Address of the native block that contains the instruction at `pc`.
+    fn block_start(&self, pc: u64) -> Option<u64> {
+        let index = self.block_ranges.partition_point(|&(start, _)| start <= pc);
+        let &(start, end) = self.block_ranges.get(index.checked_sub(1)?)?;
+        (pc < end).then_some(start)
+    }
+
+    /// Whether the code contains the instruction at `pc`, and compares the page
+    /// that it accesses with the last one.
+    pub(super) fn compares_page_of(&self, pc: u64) -> bool {
+        self.block_start(pc).is_some() && !self.scattered.contains(&pc)
     }
 }
 
@@ -141,13 +152,15 @@ fn linked_region(graph: &RegionGraph) -> Option<A64LinkedRegion> {
 }
 
 /// Lower `graph` for an x86-64 host. `has_peers` tells whether other CPUs run on
-/// the same memory, and `fpcr` is the FPCR of every entry.
+/// the same memory, and `fpcr` is the FPCR of every entry. The accesses at
+/// `scattered` change their page most of the time.
 #[cfg(target_arch = "x86_64")]
 fn lower_for_host(
     graph: &RegionGraph,
     allow_memory: bool,
     has_peers: bool,
     fpcr: u32,
+    scattered: &FastHashSet<u64>,
 ) -> Option<LoweredCode> {
     use rax_smir::lower::cross::arm::aarch64::x86_64::Aarch64X86_64Lowerer;
     use rax_smir::runtime::admission::is_aarch64_x86_64_native_safe_with_fallbacks;
@@ -168,6 +181,7 @@ fn lower_for_host(
     lowerer.set_hot_gpr_cache(true);
     lowerer.set_fast_tlb(true);
     lowerer.set_recent_pages(true);
+    lowerer.set_scattered_accesses(scattered.clone());
     lowerer.set_atomic_helpers(true);
     lowerer.set_atomic_pair_helpers(true);
     lowerer.set_shared_memory(has_peers);
@@ -195,13 +209,15 @@ fn lower_for_host(
 }
 
 /// Lower `graph` for an AArch64 host. Exclusive accesses use the monitor of the
-/// host if the CPU `has_peers`. The entry loads FPCR.
+/// host if the CPU `has_peers`. The entry loads FPCR. The accesses at `scattered`
+/// change their page most of the time.
 #[cfg(target_arch = "aarch64")]
 fn lower_for_host(
     graph: &RegionGraph,
     allow_memory: bool,
     has_peers: bool,
     _fpcr: u32,
+    scattered: &FastHashSet<u64>,
 ) -> Option<LoweredCode> {
     use rax_smir::lower::aarch64::Aarch64Lowerer;
     use rax_smir::runtime::admission::is_aarch64_hybrid_native_safe_excluding;
@@ -221,6 +237,7 @@ fn lower_for_host(
     lowerer.set_mem_helpers(allow_memory);
     lowerer.set_fast_tlb(allow_memory);
     lowerer.set_recent_pages(true);
+    lowerer.set_scattered_accesses(scattered.clone());
     lowerer.set_host_monitor(has_peers);
     lowerer.set_atomic_pair_helpers(allow_memory);
     lowerer.set_shared_state_transfer(true);
@@ -342,9 +359,10 @@ impl AArch64Cpu {
         let (source, mut graph) = discovery.assemble(limits);
         let has_peers = self.jit_has_peers();
         let fpcr = mask_fpcr(self.fpcr);
+        let scattered = self.jit.translations.scattered_in(&graph.block_ranges);
         let (lowered, reopened) = self.jit_with_closed_caches(|| {
             optimize(&mut graph);
-            lower_for_host(&graph, allow_memory, has_peers, fpcr)
+            lower_for_host(&graph, allow_memory, has_peers, fpcr, &scattered)
         });
         let LoweredCode {
             code,
@@ -371,6 +389,7 @@ impl AArch64Cpu {
             source,
             has_fallbacks: !graph.callouts.is_empty(),
             block_ranges: graph.block_ranges,
+            scattered,
         })
     }
 

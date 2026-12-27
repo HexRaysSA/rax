@@ -13,13 +13,15 @@ const WINDOW: u32 = 0x40_0000;
 const PAGES: u32 = 8;
 const SLICES: usize = 160;
 
-/// Causes of an address without a translation or a permission.
-const REFUSED: [u32; 6] = [0x22, 0x23, 0x24, 0x25, 0x70, 0x71];
+/// Causes of an address without the right alignment, a translation or a
+/// permission, and of one that vectors or gathers cannot use.
+const REFUSED: [u32; 9] = [0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x70, 0x71];
 
-/// A packet and whether it is one of those whose exceptions need no
-/// transaction. They have scalar loads and stores and nothing else that can
-/// stop them.
-const PACKETS: [(&str, &[u32], bool); 17] = [
+/// A packet and whether none of the exceptions of its accesses needs the
+/// transaction. Behind an access that fails, an enabled second write of a
+/// register would be the exception of the packet. The last instruction only
+/// accesses memory with a reservation, which it has too rarely.
+const PACKETS: [(&str, &[u32], bool); 38] = [
     ("{ r4 = memw(r0+#0) }", &[0x9180_c004], true),
     (
         "{ r5:4 = memd(r0+#8) ; r12 = add(r12,#1) }",
@@ -53,20 +55,79 @@ const PACKETS: [(&str, &[u32], bool); 17] = [
         true,
     ),
     ("{ r5:4 = membh(r0+#0) }", &[0x90e0_c004], true),
-    // FRAMELIMIT can stop this one.
-    ("{ allocframe(#8) }", &[0xa09d_c001], false),
+    ("{ allocframe(#8) }", &[0xa09d_c001], true),
     ("{ deallocframe }", &[0x901e_c01e], true),
-    // An enabled floating-point trap can stop this one.
     (
         "{ r4 = memw(r0+#0) ; r5 = sfadd(r5,r6) }",
         &[0xeb05_4605, 0x9180_c004],
+        true,
+    ),
+    ("{ memw(r0+#4) += r7 }", &[0x3e40_c087], true),
+    (
+        "{ r4 = memw(r1+#0) ; memw(r0+#4) += r7 }",
+        &[0x9181_4004, 0x3e40_c087],
+        true,
+    ),
+    ("{ r4 = memw_locked(r0) }", &[0x9200_c004], true),
+    ("{ r5:4 = memd_locked(r0) }", &[0x9200_d004], true),
+    ("{ r5:4 = memd_aq(r0) }", &[0x9200_d804], true),
+    ("{ memw_rl(r0):at = r7 }", &[0xa0a0_c708], true),
+    ("{ memd_rl(r0):at = r9:8 }", &[0xa0e0_c808], true),
+    ("{ dczeroa(r0) }", &[0xa0c0_c000], true),
+    (
+        "{ r5:4 = memubh(r1+#2) ; r7:6 = membh(r0+#0) }",
+        &[0x90a1_4004, 0x90e0_c006],
+        true,
+    ),
+    (
+        "{ memw(r1+#0) = r7 ; memb(r0+#1) = #3 }",
+        &[0xa181_4700, 0x3c00_c083],
+        true,
+    ),
+    ("{ v0 = vmem(r0+#0) }", &[0x2800_c000], true),
+    ("{ v0 = vmemu(r0+#0) }", &[0x2800_c0e0], true),
+    ("{ vmem(r0+#0) = v1 }", &[0x2820_c001], true),
+    ("{ vmemu(r0+#0) = v1 }", &[0x2820_c0e1], true),
+    ("{ if (q0) vmem(r0+#0) = v1 }", &[0x2880_c001], true),
+    ("{ if (p0) v0 = vmem(r0+#0) }", &[0x2880_c040], true),
+    (
+        "{ r4 = memw(r1+#0) ; v0 = vmem(r0+#0) }",
+        &[0x9181_4004, 0x2800_c000],
+        true,
+    ),
+    (
+        "{ v2.w = vadd(v0.w,v1.w) ; v0.tmp = vmem(r0+#0) ; r4 = memw(r1+#0) }",
+        &[0x1c41_4002, 0x2800_4040, 0x9181_c004],
+        true,
+    ),
+    (
+        "{ v2.w = vadd(v0.w,v1.w) ; r4 = memw(r1+#0) ; v0.cur = vmem(r0+#0) }",
+        &[0x1c41_4002, 0x9181_4004, 0x2800_c020],
+        true,
+    ),
+    (
+        "{ vtmp.w = vgather(r0,m0,v1.w).w ; vmem(r1+#0) = vtmp.new }",
+        &[0x2f00_4001, 0x2821_c022],
+        true,
+    ),
+    ("{ vscatter(r0,m0,v1.w).w = v2 }", &[0x2f20_c102], true),
+    ("{ vscatter(r0,m0,v1.h).h += v2 }", &[0x2f20_c1a2], true),
+    (
+        "{ r4 = memw(r1+#0) ; vscatter(r0,m0,v1.w).w = v2 }",
+        &[0x9181_4004, 0x2f20_c102],
+        true,
+    ),
+    (
+        "{ if (p0) r4 = memw(r0+#0) ; if (p1) r4 = memw(r1+#0) }",
+        &[0x4180_4004, 0x4181_c804],
         false,
     ),
-    ("{ memw(r0+#4) += r7 }", &[0x3e40_c087], false),
-    ("{ r4 = memw_locked(r0) }", &[0x9200_c004], false),
+    (
+        "{ if (p1) r4 = add(r1,#4) ; if (p0) r4 = memw(r0+#0) }",
+        &[0x7421_4084, 0x4180_c004],
+        false,
+    ),
     ("{ memw_locked(r0,p1) = r7 }", &[0xa0a0_c701], false),
-    ("{ dczeroa(r0) }", &[0xa0c0_c000], false),
-    ("{ v0 = vmem(r0+#0) }", &[0x2800_c000], false),
 ];
 
 /// Translations of the window with every kind of permission. In a virtual
@@ -130,6 +191,11 @@ fn addresses(random: &mut Random) -> HexagonRegisters {
     }
     // Behind a packet of one or two words.
     regs.r[2] = CODE + 4 * (1 + random.below(2) as u32);
+    // The region of a gather or a scatter, and offsets in and behind it.
+    const LIMITS: [u32; 7] = [0x3c, 0xff, 0x7ff, 0xffe, 0x1000, 0x7fff_ffff, 0x8000_0000];
+    regs.c[6] = LIMITS[random.below(7) as usize];
+    let limit = u64::from(regs.c[6] % 0x2000) + 1;
+    regs.v[1] = std::array::from_fn(|_| random.below(limit + limit / 4) as u32);
     regs
 }
 
@@ -137,13 +203,7 @@ fn addresses(random: &mut Random) -> HexagonRegisters {
 fn enter(machine: &mut Machine, seed: u64, handlers: bool) {
     let random = &mut Random(seed);
     let cpu = &mut machine.cpu;
-    // The Monitor hardware has a copy of the vectors.
-    let (v, q) = (cpu.regs.v, cpu.regs.q);
-    cpu.regs = HexagonRegisters {
-        v,
-        q,
-        ..addresses(random)
-    };
+    cpu.regs = addresses(random);
     cpu.halted = false;
     match random.below(3) {
         0 => cpu.monitor.clear(),
@@ -157,6 +217,8 @@ fn enter(machine: &mut Machine, seed: u64, handlers: bool) {
         hw.return_from_exception(status);
         hw.write(6, status);
         hw.project_clocks(&mut cpu.regs.c);
+        // The hardware has a copy of the vectors.
+        hw.seed_vectors(hw.vector_index(), &cpu.regs);
     } else if let Some(vm) = &mut cpu.hvm {
         vm.user = false;
         if handlers {
@@ -218,44 +280,50 @@ fn compare_faults(name: &str, packet: &[u32], mode: Mode) -> (BTreeSet<u32>, u64
     (causes, faults, regions)
 }
 
-#[test]
-fn exceptions_of_loads_and_stores_equal_those_of_the_transaction() {
-    let idle = [0x5800_c000; 8];
-    for mode in [
-        Mode::Monitor(&idle),
-        Mode::Virtual(&idle, AddressSpace::Table(TABLES)),
-    ] {
-        let mut causes = BTreeSet::new();
-        for (name, packet, plain) in PACKETS {
-            let (found, faults, regions) = compare_faults(name, packet, mode);
-            causes.extend(found);
-            let stats = regions.cpu.jit_stats();
-            let end = regions.events.last();
-            let label = format!("{name} in {mode:?}: {faults} faults, {stats:?}, {end:?}");
-            println!("{label}");
-            if plain {
-                assert!(faults > 10, "{label}");
-                // The first ones are in cold code.
-                assert!(stats.short_callouts + 4 > faults, "{label}");
-            }
-        }
-        // V69 PRM Table 8-15 and the causes of alignment.
-        let expected: &[u32] = match mode {
-            Mode::Monitor(_) => &[0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x70, 0x71],
-            _ => &[0x20, 0x21, 0x22, 0x23, 0x24, 0x25],
-        };
-        for cause in expected {
-            let label = format!("{cause:#x} in {causes:x?}, {mode:?}");
-            assert!(causes.contains(cause), "{label}");
+/// Executions of a packet by the transaction before all of its exceptions come
+/// from native code. The first visit of an address has no region yet, and the
+/// first limits that end inside of a block have no tail.
+const COLD: u64 = 3;
+
+/// Run all packets and expect the exceptions with these causes.
+fn compare_all_faults(name: &str, mode: Mode, expected: &[u32]) {
+    let mut causes = BTreeSet::new();
+    for (packet, words, plain) in PACKETS {
+        let (found, faults, regions) = compare_faults(packet, words, mode);
+        causes.extend(found);
+        let stats = regions.cpu.jit_stats();
+        let end = regions.events.last();
+        let label = format!("{packet} in {name} mode: {faults} faults, {stats:?}, {end:?}");
+        if plain {
+            assert!(faults > COLD, "{label}");
+            assert!(stats.short_callouts + COLD >= faults, "{label}");
         }
     }
+    for cause in expected {
+        assert!(causes.contains(cause), "{cause:#x} in {causes:x?}");
+    }
+}
+
+const IDLE: [u32; 8] = [0x5800_c000; 8];
+
+/// V69 PRM Table 8-15 has the causes.
+#[test]
+fn exceptions_of_accesses_in_monitor_mode_equal_those_of_the_transaction() {
+    let causes = [0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x70, 0x71];
+    compare_all_faults("Monitor", Mode::Monitor(&IDLE), &causes);
+}
+
+#[test]
+fn exceptions_of_accesses_in_a_virtual_machine_equal_those_of_the_transaction() {
+    let causes = [0x20, 0x21, 0x22, 0x23, 0x24, 0x25];
+    let mode = Mode::Virtual(&IDLE, AddressSpace::Table(TABLES));
+    compare_all_faults("virtual", mode, &causes);
 }
 
 #[test]
 fn an_exception_leaves_the_registers_of_its_packet() {
-    let idle = [0x5800_c000; 8];
     let program = Program {
-        mode: Mode::Virtual(&idle, AddressSpace::Table(TABLES)),
+        mode: Mode::Virtual(&IDLE, AddressSpace::Table(TABLES)),
         // { memh(r0++#2) = r7 } { jump }
         ..Program::new(HexagonIsa::V68, &[0xab40_c708, 0x59ff_fffe])
     };

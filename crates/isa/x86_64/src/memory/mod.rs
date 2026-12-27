@@ -22,6 +22,7 @@ use super::linear::crossing_next;
 use super::privilege;
 
 mod access;
+pub(crate) mod area;
 mod atomic;
 pub(super) mod checkpoint;
 mod code;
@@ -263,8 +264,8 @@ impl InlineLapic {
             LAPIC_LVT_LINT1 => self.lvt_lint1 = value | lvt_mask,
             LAPIC_LVT_ERROR => self.lvt_error = value | lvt_mask,
             LAPIC_TIMER_ICR => {
-                eprintln!(
-                    "[LAPIC] TIMER_ICR write: count={:#x}, lvt_timer={:#x}, divisor={}, masked={}",
+                tracing::debug!(
+                    "LAPIC TIMER_ICR write: count={:#x}, lvt_timer={:#x}, divisor={}, masked={}",
                     value,
                     self.lvt_timer,
                     self.timer_divisor(),

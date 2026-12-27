@@ -47,6 +47,8 @@ mod descriptor_table;
 #[cfg(target_arch = "x86_64")]
 mod enter;
 #[cfg(target_arch = "x86_64")]
+mod extended_registers;
+#[cfg(target_arch = "x86_64")]
 mod far_call;
 #[cfg(target_arch = "x86_64")]
 mod far_jump;
@@ -60,10 +62,12 @@ mod far_transfers;
 mod fast_system_transfer;
 #[cfg(target_arch = "x86_64")]
 mod fence_alias;
+mod flag_images;
 #[cfg(target_arch = "x86_64")]
 mod fp_estimate;
 #[cfg(target_arch = "x86_64")]
 mod fsgsbase;
+mod host;
 mod hot_loops;
 #[cfg(target_arch = "x86_64")]
 mod hypercall;
@@ -86,6 +90,7 @@ mod memory_exits;
 mod mmx;
 #[cfg(target_arch = "x86_64")]
 mod mmx_memory_source;
+mod mode_changes;
 #[cfg(target_arch = "x86_64")]
 mod monitor_mwait;
 #[cfg(target_arch = "x86_64")]
@@ -100,7 +105,6 @@ mod near_targets;
 mod opmask;
 #[cfg(target_arch = "x86_64")]
 mod optimized_programs;
-#[cfg(target_arch = "x86_64")]
 mod page_rights;
 #[cfg(target_arch = "x86_64")]
 mod pkru;
@@ -110,26 +114,29 @@ mod planner;
 mod pmc;
 #[cfg(target_arch = "x86_64")]
 mod pop_segment;
+mod port_loops;
 mod prefix_fields;
 mod privilege_changes;
 mod random_kernel;
-#[cfg(target_arch = "x86_64")]
 mod random_operands;
-#[cfg(target_arch = "x86_64")]
 mod random_programs;
-#[cfg(target_arch = "x86_64")]
 mod random_segments;
 #[cfg(target_arch = "x86_64")]
 mod read_control;
 #[cfg(target_arch = "x86_64")]
 mod read_debug;
-#[cfg(target_arch = "x86_64")]
 mod refused_accesses;
+mod refused_instructions;
 #[cfg(target_arch = "x86_64")]
 mod regions;
+#[cfg(target_arch = "x86_64")]
+mod register_pairs;
 mod replaced_functions;
 #[cfg(target_arch = "x86_64")]
 mod reserved_nop;
+mod rex2_vector;
+#[cfg(target_arch = "x86_64")]
+mod save_area;
 #[cfg(target_arch = "x86_64")]
 mod scalar;
 #[cfg(target_arch = "x86_64")]
@@ -156,8 +163,12 @@ mod string_operands;
 #[cfg(target_arch = "x86_64")]
 mod swapgs;
 mod system_calls;
+mod system_sequences;
 #[cfg(target_arch = "x86_64")]
 mod tsc;
+mod user_page_access;
+#[cfg(target_arch = "x86_64")]
+mod vector_frames;
 #[cfg(target_arch = "x86_64")]
 mod vector_memory_inline;
 #[cfg(target_arch = "x86_64")]
@@ -165,6 +176,8 @@ mod vector_memory_source;
 mod virtual_8086;
 #[cfg(target_arch = "x86_64")]
 mod vsib;
+#[cfg(target_arch = "x86_64")]
+mod vsib_loops;
 #[cfg(target_arch = "x86_64")]
 mod vsib_modes;
 #[cfg(target_arch = "x86_64")]

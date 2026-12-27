@@ -7,7 +7,7 @@ use crate::lower::{LowerError, LowerResult};
 
 use super::Aarch64X86_64Lowerer;
 use super::block_registers::BlockRegisters;
-use super::exclusive::uses_monitor;
+use super::exclusive::{ExclusiveValue, uses_monitor};
 use super::homes::Homes;
 use super::integer::{AddSub, Logic};
 use super::region::{Exits, Fused, RegionPlan, Temporary, may_exit};
@@ -576,18 +576,22 @@ impl Aarch64X86_64Lowerer {
             OpKind::VLoad { dst, addr, width } => self.lower_vload(guest_pc, *dst, addr, *width),
             OpKind::VStore { src, addr, width } => self.lower_vstore(guest_pc, *src, addr, *width),
             OpKind::LoadExclusive {
-                dst,
-                addr,
-                width,
-                order,
-            } => self.lower_load_exclusive(guest_pc, *dst, addr, *width, *order),
+                dst, addr, width, ..
+            } => {
+                let (_, size) = Self::scalar_mem_width(*width)?;
+                self.lower_load_exclusive(guest_pc, ExclusiveValue::Single(*dst), addr, size)
+            }
             OpKind::StoreExclusive {
                 status,
                 src,
                 addr,
                 width,
                 order,
-            } => self.lower_store_exclusive(guest_pc, *status, *src, addr, *width, *order),
+            } => {
+                let (_, size) = Self::scalar_mem_width(*width)?;
+                let value = ExclusiveValue::Single(*src);
+                self.lower_store_exclusive(guest_pc, Some(*status), value, addr, size, *order)
+            }
             OpKind::ClearExclusive => self.lower_clear_exclusive(),
             OpKind::AtomicLoad {
                 dst,

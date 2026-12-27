@@ -8,6 +8,7 @@
 //! computes them from the registers of the region. The CPU neither decodes the
 //! instruction nor receives the registers.
 
+use super::words::is_scalable;
 use super::*;
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::{
@@ -147,7 +148,8 @@ impl AArch64Cpu {
         word: u32,
     ) -> bool {
         // A region without floating point leaves the registers in the CPU.
-        if !self.jit.native_fp {
+        // The functions of SVE are for vectors of 128 bits.
+        if !self.jit.native_fp || self.sve_vl != 128 && is_scalable(word) {
             return false;
         }
         let vector = |number: u32| {

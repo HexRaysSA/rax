@@ -14,12 +14,14 @@ use crate::ir::ops::{
 use crate::ir::types::{ArchReg, MemWidth, OpWidth, VReg, X86Reg};
 use crate::lower::LowerError;
 
-use super::asm::{Logic, SP, ZR};
+use super::asm::Logic;
 use super::entry::extension;
 use super::memory::{Source, access_size};
 use super::system::{FLAGS_SHADOW, rflags};
 use super::thunks::BUDGET;
-use super::{REMAINING, RegionEmitter, S0, S1, STATE, frame, scalar_bits, unsupported};
+use super::{
+    READ_TLB, REMAINING, RegionEmitter, S0, S1, STATE, WRITE_TLB, scalar_bits, unsupported,
+};
 
 /// log2 of the size of a selector in memory.
 const SELECTOR_SIZE: u32 = 1;
@@ -130,29 +132,23 @@ impl RegionEmitter<'_> {
         self.asm.str(3, S1, STATE, shadow);
     }
 
-    /// CLAC and STAC. Interrupt handlers clear AC without need, and only a
-    /// change concerns the runtime.
+    /// CLAC and STAC. The runtime has prepared the translation tables for both
+    /// values of AC. It takes the value over when native code calls it.
     fn emit_set_alignment_check(&mut self, value: bool) {
         self.require_right(X86A64ExtState::RIGHT_ALIGNMENT_CHECK);
-        let unchanged = self.asm.label();
         self.asm.ldr(3, S0, STATE, FLAGS_SHADOW);
-        self.asm.ubfx(true, S0, S0, rflags::AC.trailing_zeros(), 1);
-        if value {
-            self.asm.cbnz(true, S0, unchanged);
+        let (operation, bits) = if value {
+            (Logic::Orr, rflags::AC)
         } else {
-            self.asm.cbz(true, S0, unchanged);
-        }
-        self.insn.uses_helper = true;
-        let function = extension(X86A64ExtState::SET_ALIGNMENT_CHECK_FN_OFFSET);
-        self.asm.ldr(3, S0, STATE, function);
-        self.asm.str(3, S0, SP, frame::ARG1);
-        self.asm.str(3, ZR, SP, frame::ARG0);
-        self.asm.mov(true, S0, STATE);
-        self.asm.movi(S1, u64::from(value));
-        let thunk = self.thunks.pure(&mut self.asm);
-        self.asm.bl(thunk);
-        self.emit_load_tables();
-        self.asm.bind(unchanged);
+            (Logic::And, !rflags::AC)
+        };
+        let encoded = self.asm.try_logic_imm(true, operation, S0, S0, bits);
+        debug_assert!(encoded, "one bit or all others fit a logical immediate");
+        self.asm.str(3, S0, STATE, FLAGS_SHADOW);
+        let read = extension(X86A64ExtState::TLBS_BY_AC_OFFSET) + 16 * usize::from(value);
+        self.asm.ldr(3, READ_TLB, STATE, read);
+        self.asm.ldr(3, WRITE_TLB, STATE, read + 8);
+        self.emit_store_tables();
     }
 
     fn emit_read_base(&mut self, dst: VReg, base: VReg, width: OpWidth) -> Result<(), LowerError> {

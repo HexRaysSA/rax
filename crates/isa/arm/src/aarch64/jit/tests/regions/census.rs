@@ -69,14 +69,9 @@ const EXITS: &[(&str, &str)] = &[
 /// hints, so it counts as an encoding of its own.
 const WFI: u32 = 0xd503_207f;
 
-/// Most encodings that the interpreter may run inside a region, on a host with
-/// [every extension](host_is_complete) that native code uses. An encoding counts
-/// if one of its random words does, for example a store that writes back to its
-/// own source, so another [`SEED`] gives a slightly different number.
-const MOST_CALLOUTS: usize = if cfg!(target_arch = "x86_64") { 67 } else { 54 };
-
 /// Whether the host has the extensions whose instructions native code executes
-/// in their original encoding. The interpreter runs those of the others.
+/// in their original encoding. On a host with all of them, the interpreter runs no
+/// instruction in the middle of a region. It runs those of the others.
 #[cfg(target_arch = "aarch64")]
 fn host_is_complete() -> bool {
     use std::arch::is_aarch64_feature_detected;
@@ -110,8 +105,7 @@ fn host_is_complete() -> bool {
 const UNIMPLEMENTED: &[&str] = &[
     // UNDEFINED by definition.
     "aarch64_udf",
-    // FEAT_MTE2 without tag storage, and FEAT_TME.
-    "STZGM_64bulk_ldsttags",
+    // FEAT_TME
     "TCANCEL_EX_exception",
     "TCOMMIT_only_barriers",
     "TSTART_BR_systemresult",
@@ -162,11 +156,14 @@ fn side(jit: bool) -> Side {
 }
 
 /// Whether the interpreter implements the instruction that `side` is prepared
-/// for. An access may fault, but an undefined instruction is not implemented.
+/// for. An access may fault, but an undefined instruction is not implemented, and
+/// one that streaming mode does not permit is not either in that state.
 fn is_implemented(side: &mut Side) -> bool {
     match side.cpu.step_system() {
-        Ok(_) => !(took_exception(&side.cpu) && exception_class(&side.cpu) == EC_UNKNOWN),
-        Err(_) => false,
+        Ok(_) if took_exception(&side.cpu) => {
+            !matches!(exception_class(&side.cpu), EC_UNKNOWN | EC_SME)
+        }
+        result => result.is_ok(),
     }
 }
 
@@ -223,6 +220,7 @@ fn every_implemented_instruction_runs_inside_a_region() {
     let mut direct = side(false);
     let mut seeds = Random(SEED);
     let mut classes = BTreeMap::<Class, Vec<(String, u32)>>::new();
+    let mut called_out = BTreeSet::new();
     let mut unimplemented = Vec::new();
     let mut encodings = a64_encodings();
     encodings.push(Encoding::exact("wfi", WFI));
@@ -230,13 +228,17 @@ fn every_implemented_instruction_runs_inside_a_region() {
         // The words of an encoding do not depend on what the interpreter
         // implements of the others.
         let mut random = Random(seeds.next());
+        let special = encoding.special_words(&mut Random(seeds.next()));
+        let special_words = special.len();
+        let mut special = special.into_iter();
         let mut worst = None;
         let mut words = 0;
-        for _ in 0..TRIES_PER_ENCODING {
-            if words == WORDS_PER_ENCODING {
-                break;
-            }
-            let word = encoding.word(&mut random);
+        for _ in 0..special_words + TRIES_PER_ENCODING {
+            let word = match special.next() {
+                Some(word) => word,
+                None if words >= WORDS_PER_ENCODING => break,
+                None => encoding.word(&mut random),
+            };
             if word == WFI && encoding.name != "wfi" {
                 continue;
             }
@@ -246,8 +248,9 @@ fn every_implemented_instruction_runs_inside_a_region() {
             direct.cpu.sysregs.el1.elr = CODE + 4;
             direct.cpu.sysregs.el1.spsr = 0x3c5;
             let implemented = is_implemented(&mut direct);
-            if direct.cpu.get_pc() != CODE + 4 {
-                // An exception or a halt leaves state behind.
+            // Exceptions, halts and system registers leave state behind.
+            let is_system = matches!(word >> 24, 0xd4 | 0xd5);
+            if is_system || direct.cpu.get_pc() != CODE + 4 {
                 direct = side(false);
             }
             if !implemented {
@@ -256,6 +259,9 @@ fn every_implemented_instruction_runs_inside_a_region() {
             words += 1;
             native.prepare(word, 1, state);
             let class = classify(&mut native, word);
+            if class == Class::Callout {
+                called_out.insert(word);
+            }
             if worst.is_none_or(|(worst, _)| class > worst) {
                 worst = Some((class, word));
             }
@@ -283,6 +289,9 @@ fn every_implemented_instruction_runs_inside_a_region() {
                 println!("{class:?} {name} {word:#010x}");
             }
         }
+        for word in called_out {
+            println!("called out {word:#010x}");
+        }
     }
 
     // Several encodings can have the same name.
@@ -294,8 +303,8 @@ fn every_implemented_instruction_runs_inside_a_region() {
     assert_eq!(names(Class::Reject), BTreeSet::new(), "rejected");
     assert_eq!(names(Class::Exit), exits, "region ends");
     assert_eq!(unimplemented, UNIMPLEMENTED, "not implemented");
-    assert!(
-        callout <= MOST_CALLOUTS || !host_is_complete(),
-        "the interpreter runs {callout} encodings"
-    );
+    if host_is_complete() {
+        let callouts = names(Class::Callout);
+        assert_eq!(callouts, BTreeSet::new(), "the interpreter runs");
+    }
 }

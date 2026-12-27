@@ -128,7 +128,7 @@ impl X86_64Vcpu {
             jump_cache: true,
             exact_fp: !mxcsr_all_masked(self.mxcsr),
         };
-        let decoder = Decoder::new(self, &window);
+        let decoder = Decoder::new(self, window.entry, window.bytes);
         let decode = |guest_pc| decoder.address(guest_pc);
         let code = match lower_x86_region(&graph.function, &options, &decode) {
             Ok(code) => code,

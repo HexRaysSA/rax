@@ -53,9 +53,10 @@ fn adds_to_sp(raw: u32) -> bool {
     raw >> 5 & 31 == SP
 }
 
-/// `ADDVL SP, SP, #imm`. The vectors of this CPU have 16 bytes.
+/// `ADDVL SP, SP, #imm` or `ADDSVL SP, SP, #imm`. The vectors of this CPU have
+/// 16 bytes.
 fn is_addvl_of_sp(raw: u32) -> bool {
-    raw & 0xffff_f81f == 0x043f_501f
+    raw & 0xffff_f01f == 0x043f_501f
 }
 
 /// Whether `raw` may write SP, within a region. Another PSTATE.SP ends it.
@@ -76,7 +77,7 @@ fn may_write_sp(raw: u32) -> bool {
         0b0101 | 0b1101 => {
             raw & 0x1fe0_0000 == 0x0b20_0000 && !sets_flags || raw & 0xffe0_fc00 == 0x9ac0_1000
         }
-        // ADDVL and ADDPL.
+        // ADDVL, ADDPL, ADDSVL and ADDSPL.
         0b0010 => raw & 0xffa0_f000 == 0x0420_5000,
         // A load or store writes its base register.
         0b0100 | 0b0110 | 0b1100 | 0b1110 => {
@@ -157,6 +158,8 @@ mod tests {
             (0xf200_1c1f, "tst x0, #0xff", SAME),
             (0xd100_43ff, "sub sp, sp, #16", SAME),
             (0x043f_57df, "addvl sp, sp, #-2", SAME),
+            (0x043f_5fdf, "addsvl sp, sp, #-2", SAME),
+            (0x047f_583f, "addspl sp, sp, #1", [Unknown; 3]),
             (0xd100_23ff, "sub sp, sp, #8", [Unknown; 3]),
             (0x8b20_63ff, "add sp, sp, x0", [Unknown; 3]),
             (0x9100_03bf, "mov sp, x29", [Unknown; 3]),

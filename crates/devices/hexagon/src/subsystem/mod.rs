@@ -21,6 +21,17 @@ pub struct Subsystem {
     vic: l2vic::Controller,
 }
 
+/// How packets advance a timer. Each of them adds `rate` to `phase`, and the
+/// timer advances by one whenever `phase` reaches `period`, which it drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerRate {
+    pub rate: u32,
+    pub phase: u32,
+    pub period: u32,
+    /// The bits that the timer has.
+    pub mask: u64,
+}
+
 #[derive(Clone, Copy)]
 enum Port {
     TimerControl(u32),
@@ -131,6 +142,11 @@ impl Subsystem {
         let old = self.timer.outputs();
         let next = self.timer.advance(now, packets);
         (next, self.route_timers(old))
+    }
+
+    /// How `tick` advances the timer.
+    pub fn timer_rate(&self) -> TimerRate {
+        self.timer.rate()
     }
 
     /// Packets until an unmasked timer output rises, whatever the interrupt

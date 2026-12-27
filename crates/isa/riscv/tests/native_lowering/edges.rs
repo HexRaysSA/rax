@@ -29,7 +29,7 @@ fn address(xlen: Xlen, value: u64) -> u64 {
 fn vector_instructions_under_an_illegal_type_match_direct_execution() {
     // SEW 1024 bits is reserved, so this configuration sets vill.
     const RESERVED_TYPE: u32 = 0b111 << 3;
-    let mut random = Random(0x0111_0001);
+    let mut random = Random::seeded(0x0111_0001);
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let mut harts = Harts::new(xlen);
         harts.set_data(&mut random);
@@ -79,7 +79,7 @@ fn vector_instructions_under_an_illegal_type_match_direct_execution() {
 fn vector_accesses_wrap_at_the_end_of_the_address_space() {
     const LOW: usize = 0x1000;
     const STRIDE: u64 = 24;
-    let mut random = Random(0x0111_0002);
+    let mut random = Random::seeded(0x0111_0002);
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let mut harts = Harts::new(xlen);
         for cpu in [&mut harts.native, &mut harts.direct] {
@@ -162,7 +162,7 @@ fn scalar_accesses_wrap_at_the_end_of_the_address_space() {
     const LOAD_FP: u32 = 0x07;
     const STORE: u32 = 0x23;
     const STORE_FP: u32 = 0x27;
-    let mut random = Random(0x0111_0003);
+    let mut random = Random::seeded(0x0111_0003);
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let mut harts = Harts::new(xlen);
         // The other floating-point widths belong to vector accesses.

@@ -53,8 +53,7 @@ const SERIALIZING: [(&str, &[u8]); 14] = [
     ("invlpg of other data", &[0x0F, 0x01, 0x3B]),
     // MOV EAX, 2; INVPCID RAX, [RBX].
     ("invpcid", &[0xB8, 2, 0, 0, 0, 0x66, 0x0F, 0x38, 0x82, 0x03]),
-    // XOR EAX, EAX; CPUID.
-    ("cpuid", &[0x31, 0xC0, 0x0F, 0xA2]),
+    ("cpuid", &CPUID),
     ("serialize", &[0x0F, 0x01, 0xE8]),
     ("wbinvd", &[0x0F, 0x09]),
     ("invd", &[0x0F, 0x08]),
@@ -72,6 +71,20 @@ const SERIALIZING: [(&str, &[u8]); 14] = [
         &[0xB9, 0x02, 0x01, 0x00, 0xC0, 0x0F, 0x32, 0x0F, 0x30],
     ),
 ];
+
+/// XOR EAX, EAX; CPUID.
+const CPUID: [u8; 4] = [0x31, 0xC0, 0x0F, 0xA2];
+
+/// Descriptors of the code and the data segment of [`Machine`], for [`IRET`].
+const GDT: u64 = 0x5000;
+const GDT_LIMIT: u16 = 0x17;
+
+fn write_descriptors(memory: &GuestMemoryMmap) {
+    let descriptors = [0x00AF_9B00_0000_FFFFu64, 0x00CF_9300_0000_FFFF];
+    memory
+        .write_obj(descriptors, GuestAddress(GDT + 8))
+        .unwrap();
+}
 
 /// MOV RAX, RSP; PUSH 10h; PUSH RAX; PUSHFQ; PUSH 8; LEA RCX, [RIP+3]; PUSH
 /// RCX; IRETQ.
@@ -120,7 +133,6 @@ struct Program {
 impl Program {
     fn new(prelude: &[u8], function: u64, pages: Pages) -> Self {
         const CR4_PGE: u64 = 1 << 7;
-        const GDT: u64 = 0x5000;
         let machine = Machine::new(Mode::Long);
         let mut program = Self {
             machine,
@@ -157,13 +169,12 @@ impl Program {
         main.extend((function.wrapping_sub(call + 5) as u32).to_le_bytes());
         main.extend([0xFF, 0xCE, 0x75, 0xF7, HLT]);
         write(&main, MAIN);
-        write(&0x00AF_9B00_0000_FFFFu64.to_le_bytes(), GDT + 0x08);
-        write(&0x00CF_9300_0000_FFFFu64.to_le_bytes(), GDT + 0x10);
+        write_descriptors(&machine.memory);
         write(&[0; 64], machine.mode.data());
 
         machine.cpu.regs.rip = MAIN;
         let sregs = &mut machine.cpu.sregs;
-        (sregs.gdt.base, sregs.gdt.limit) = (GDT, 0x17);
+        (sregs.gdt.base, sregs.gdt.limit) = (GDT, GDT_LIMIT);
         if pages == Pages::Global {
             sregs.cr4 |= CR4_PGE;
         }
@@ -246,7 +257,6 @@ fn serializing_instructions_keep_regions_with_the_same_code() {
 /// the stores of its devices.
 #[test]
 fn an_owner_that_reports_its_stores_needs_no_comparison() {
-    const CPUID: [u8; 4] = [0x31, 0xC0, 0x0F, 0xA2];
     for reports in [false, true] {
         let mut program = Program::new(&CPUID, FUNCTIONS[1].1, Pages::Small);
         let device = DeviceMemory::new(program.machine.memory.clone());
@@ -327,7 +337,6 @@ impl BackendKick for Peer {
 /// of the store must not count as the last one that needs a comparison.
 #[test]
 fn stores_beside_the_compilation_of_a_peer_reach_its_code() {
-    const CPUID: [u8; 4] = [0x31, 0xC0, 0x0F, 0xA2];
     const WRITER: GuestAddress = GuestAddress(MAIN + 9 * PAGE);
     // L: CMP ESI, 1; SETE AL; ADD AL, 2; MOV [RCX], AL; MOV [RBX], AL; DEC ESI;
     // JNZ L; HLT. The last pass stores 3, the others store 2.
@@ -502,12 +511,12 @@ struct Writer {
 
 /// Two CPUs run at the same time. One stores the numbers 1 to `VERSIONS` into
 /// the function at `function` and after each of them to a variable. The other
-/// one loads the variable, executes CPUID and calls the function, as in the
-/// algorithm for cross-modifying code (Intel SDM Vol. 3A, "Handling Self- and
+/// one loads the variable, executes `serializing` and calls the function, as in
+/// the algorithm for cross-modifying code (Intel SDM Vol. 3A, "Handling Self- and
 /// Cross-Modifying Code"). Without a function, the MOV of the number follows
-/// behind CPUID, so that both are in one region. Returns how often the number
+/// behind `serializing`, in one region with CPUID. Returns how often the number
 /// was older than the variable.
-fn stale_results(function: Option<u64>, writer: Writer) -> u64 {
+fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u64 {
     const VERSIONS: u8 = 100;
     const VARIABLE: u64 = MAIN + 11 * PAGE;
     const ANSWER: u64 = VARIABLE + 0x100;
@@ -521,11 +530,10 @@ fn stale_results(function: Option<u64>, writer: Writer) -> u64 {
     // L: 10 times XOR EAX, EAX; CPUID. The stores of the other CPU come most
     // likely here, behind the start of the pass, where native code looks for
     // requests.
-    let cpuid = [0x31, 0xC0, 0x0F, 0xA2];
-    let mut reader_code = cpuid.repeat(10);
-    // MOV R8D, [variable]; XOR EAX, EAX; CPUID
+    let mut reader_code = CPUID.repeat(10);
+    // MOV R8D, [variable]
     reader_code.extend(absolute(&[0x44, 0x8B, 0x04], VARIABLE));
-    reader_code.extend(cpuid);
+    reader_code.extend(serializing);
     // MOV EAX, 0
     let load_number = [0xB8, 0, 0, 0, 0];
     let mut entries = vec![MAIN];
@@ -588,6 +596,7 @@ fn stale_results(function: Option<u64>, writer: Writer) -> u64 {
     write(&writer_code, WRITER);
     write(&[0; 0x200], VARIABLE);
     write(&LARGE_PAGE.to_le_bytes(), ALIAS_ENTRY);
+    write_descriptors(&memory);
 
     let start = Barrier::new(2);
     let run = |entry: u64| {
@@ -604,6 +613,7 @@ fn stale_results(function: Option<u64>, writer: Writer) -> u64 {
         let regs = &mut cpu.regs;
         (regs.rip, regs.rbx, regs.r9, regs.r10) = (entry, 0, 0, MORE_PASSES);
         regs.rsp += (entry - MAIN) / 2;
+        (cpu.sregs.gdt.base, cpu.sregs.gdt.limit) = (GDT, GDT_LIMIT);
         start.wait();
         while !cpu.halted {
             let exit = cpu.run().unwrap();
@@ -632,9 +642,26 @@ fn a_cpu_executes_what_another_one_has_stored_at_the_same_time() {
             for (pause, rounds) in [(Pause::Count, 8), (Pause::Answer, 8), (Pause::Passes, 1)] {
                 let writer = Writer { mapping, pause };
                 for round in 0..rounds {
-                    let stale = stale_results(function, writer);
+                    let stale = stale_results(function, writer, &CPUID);
                     assert_eq!(stale, 0, "{place}, {writer:x?}, round {round}");
                 }
+            }
+        }
+    }
+}
+
+/// IRETQ also serializes. It ends its region, and native code goes on behind it
+/// without the run loop.
+#[test]
+fn a_cpu_behind_iretq_executes_what_another_one_has_stored_at_the_same_time() {
+    let functions = FUNCTIONS.map(|(place, function)| (place, Some(function)));
+    let places = [("behind IRETQ", None)].into_iter().chain(functions);
+    for (place, function) in places {
+        for (pause, rounds) in [(Pause::Count, 8), (Pause::Answer, 8), (Pause::Passes, 1)] {
+            let writer = Writer { mapping: 0, pause };
+            for round in 0..rounds {
+                let stale = stale_results(function, writer, &IRET);
+                assert_eq!(stale, 0, "{place}, {writer:x?}, round {round}");
             }
         }
     }
@@ -651,6 +678,9 @@ fn dropped_translations_complete_stores_from_outside() {
         ("cr3", |cpu| {
             let cr3 = cpu.sregs.cr3;
             cpu.mmu.flush_tlb_after_control_write(3, cr3);
+            // The flush alone makes no comparison due. A MOV to CR3 is also a
+            // serializing instruction.
+            cpu.serialize_instructions();
         }),
     ];
     for (name, drop_translations) in drops {

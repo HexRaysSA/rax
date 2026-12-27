@@ -300,7 +300,7 @@ fn system(random: &mut Random, thumb: bool, exclusives: bool) -> Vec<u16> {
 /// IT and the instructions of its block.
 fn it_block(random: &mut Random, has_vectors: bool) -> Vec<u16> {
     let count = 1 + random.below(IT_LIMIT);
-    let condition = random.below(14);
+    let condition = random.below(16);
     // The low bits of the conditions after the first one, a one and zeros.
     let mask = (random.below(8) << 1 | 1) << (IT_LIMIT - count) & 15;
     let mut code = vec![(0xbf00 | condition << 4 | mask) as u16];

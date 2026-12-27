@@ -2,6 +2,7 @@
 //! V5x §2.3.9, V60/V61 Table 2-3, V69 §§2.2.9 and 2.2.13.
 use super::{HexagonHvm, counters, decode::isa_at_least};
 use rax_core::guest::HexagonIsa;
+use rax_devices_hexagon::subsystem::TimerRate;
 
 /// One retired packet per 100 MHz thread cycle at 600 MHz.
 pub const PACKET_CYCLES: u64 = 600 / 100;
@@ -57,14 +58,34 @@ impl ClockControls {
         self.phase_bias = 0;
     }
 
+    /// Part of the next tick at this processor cycle, below `DENOMINATOR`.
+    fn phase(&self, cycle: u64) -> u64 {
+        ((cycle % DENOMINATOR) * NUMERATOR + u64::from(self.phase_bias)) % DENOMINATOR
+    }
+
+    /// How packets advance UTIMER behind the packet that sees `cycle` in
+    /// UPCYCLE. A wrap of UPCYCLE does not change it.
+    pub fn timer_rate(&self, profile: Profile, cycle: u64) -> TimerRate {
+        let advances = profile == Profile::CycleAndTimer;
+        TimerRate {
+            rate: if advances {
+                (PACKET_CYCLES * NUMERATOR) as u32
+            } else {
+                0
+            },
+            phase: self.phase(cycle) as u32,
+            period: DENOMINATOR as u32,
+            mask: u64::MAX,
+        }
+    }
+
     pub fn advance(&mut self, profile: Profile, cycle: &mut u64, timer: &mut u64, elapsed: u64) {
         if profile == Profile::None || elapsed == 0 {
             return;
         }
         let (next, wrap) = cycle.overflowing_add(elapsed);
         if profile == Profile::CycleAndTimer {
-            let phase =
-                ((*cycle % DENOMINATOR) * NUMERATOR + u64::from(self.phase_bias)) % DENOMINATOR;
+            let phase = self.phase(*cycle);
             // Split the interval first so the multiplication is bounded
             // even for a host-supplied interval of u64::MAX cycles.
             let whole = elapsed / DENOMINATOR * NUMERATOR;

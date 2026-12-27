@@ -3,11 +3,11 @@
 //! not NaN-boxed and numbers out of the range of an integer. Generated code has
 //! to compute them with the flags of direct execution and without a call.
 //!
-//! One result needs the runtime: the smallest normal number. Tininess is
-//! detected after rounding, and the hosts do not tell whether rounding to the
-//! precision of the format was enough to raise the exact result to it.
+//! In a mode that the host does not use, the runtime computes the results at the
+//! ends of a format.
 
 use rax_model_riscv::Isa;
+use rax_model_riscv::float::{F16, F32, F64, Fmt, RoundingMode, sf_div, sf_mul};
 
 use super::inline::{M1, M2, MF2, OPFVF, OPFVV, check_unless, fill, op_v, set_type};
 use super::walker::{Random, State};
@@ -104,20 +104,32 @@ impl Format {
         magnitudes[random.below(6) as usize] | self.sign() * random.below(2)
     }
 
-    /// A NaN-boxed number, or in one of eight cases other contents.
-    fn register(self, random: &mut Random, number: u64) -> u64 {
-        if random.one_in(8) {
-            return random.next();
-        }
+    fn boxed(self, number: u64) -> u64 {
         match self.bits() {
             64 => number,
             bits => u64::MAX << bits | number,
         }
     }
 
-    fn is_least_normal(self, value: u64) -> bool {
-        let mask = self.sign() - 1;
-        value & mask == self.least_normal()
+    /// A NaN-boxed number, or in one of eight cases other contents.
+    fn register(self, random: &mut Random, number: u64) -> u64 {
+        if random.one_in(8) {
+            return random.next();
+        }
+        self.boxed(number)
+    }
+
+    /// [`Self::register`] with contents that are either the number or not
+    /// NaN-boxed.
+    fn boxed_or_nan(self, random: &mut Random, number: u64) -> u64 {
+        match self.bits() {
+            64 => number,
+            _ => self.register(random, number),
+        }
+    }
+
+    fn model(self) -> Fmt {
+        [F16, F32, F64][self.sew as usize - 1]
     }
 }
 
@@ -129,9 +141,8 @@ fn random_fcsr(random: &mut Random) -> u32 {
 /// Rounds of random states for each word.
 const ROUNDS: usize = 6;
 
-fn check_scalar(word: u32, result: Format, mut change: impl FnMut(&mut Random, &mut State)) {
-    let exempt = |cpu: &RiscVCpu| result.is_least_normal(cpu.f(10));
-    check_unless(Isa::rv64gc(), word, ROUNDS, &mut change, exempt);
+fn check_scalar(word: u32, change: impl FnMut(&mut Random, &mut State)) {
+    check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| false);
 }
 
 /// `op` = bits 31:27, `rs2` = the second register or a selector.
@@ -185,7 +196,7 @@ fn special_scalars_are_inline() {
         }
         words.extend(FUSED.map(|opcode| fused_word(opcode, format, DYNAMIC)));
         for word in words {
-            check_scalar(word, format, special_operands(format));
+            check_scalar(word, special_operands(format));
         }
     }
 }
@@ -199,112 +210,125 @@ fn signs_of_equal_and_overwritten_operands_are_inline() {
             for (rd, rs1, rs2) in [(10, 11, 11), (11, 11, 11), (11, 11, 12), (12, 11, 12)] {
                 let word = 0b00100 << 27 | format.field << 25 | rs2 << 20 | rs1 << 15;
                 let word = word | form << 12 | rd << 7 | 0x53;
-                check_scalar(word, format, special_operands(format));
+                check_scalar(word, special_operands(format));
             }
         }
     }
 }
 
-/// Instruction that names a rounding mode, with the formats of its result and
-/// its operands.
-struct NamedMode {
+/// To nearest, ties away from zero.
+const AWAY: u32 = 4;
+
+/// Instruction that rounds in a mode that the host does not use, with the
+/// formats of its result and its operands.
+struct OtherMode {
     word: u32,
     to: Format,
     from: Format,
     /// The operand of a square root is positive.
     is_root: bool,
-    /// Generated code has a form for ordinary numbers.
-    is_inline: bool,
+    /// The instruction does not name the mode, which is [`AWAY`] in `frm`.
+    is_dynamic: bool,
+}
+
+impl OtherMode {
+    /// Flags and a mode with which the host rounds to nearest.
+    fn fcsr(&self, random: &mut Random) -> u32 {
+        let frm = if self.is_dynamic || random.one_in(4) {
+            AWAY
+        } else {
+            0
+        };
+        frm << 5 | random.below(32) as u32
+    }
 }
 
 /// Every instruction that rounds to a format, in the rounding modes other than
 /// the default one.
-fn named_modes() -> Vec<NamedMode> {
-    /// To nearest, ties away from zero.
-    const AWAY: u32 = 4;
+fn other_modes() -> Vec<OtherMode> {
     let mut result = Vec::new();
-    for rm in 1..=AWAY {
-        let mut add = |word, to, from, is_root, is_inline| {
-            result.push(NamedMode {
+    for rm in [1, 2, 3, AWAY, DYNAMIC] {
+        let mut add = |word, to, from, is_root| {
+            result.push(OtherMode {
                 word,
                 to,
                 from,
                 is_root,
-                is_inline,
+                is_dynamic: rm == DYNAMIC,
             });
         };
         for format in [H, S, D] {
             for op in 0..4 {
                 let word = scalar_word(op, format, 12, rm);
-                add(word, format, format, false, true);
+                add(word, format, format, false);
             }
             let root = scalar_word(0b01011, format, 0, rm);
-            add(root, format, format, true, true);
+            add(root, format, format, true);
             for opcode in FUSED {
-                let word = fused_word(opcode, format, rm);
-                add(word, format, format, false, format.sew < 3 && rm != AWAY);
+                add(fused_word(opcode, format, rm), format, format, false);
             }
         }
         for (to, from) in [(S, D), (H, D), (H, S)] {
             let word = scalar_word(0b01000, to, from.field, rm);
-            add(word, to, from, false, true);
+            add(word, to, from, false);
         }
     }
     result
 }
 
-/// The operands produce exact results, zeros, results in the middle of two
-/// numbers, powers of two and others. `frm` selects the default mode.
+/// Number near 1 for an operation with a result of format `to`. These produce
+/// exact results, zeros, results in the middle of two numbers, powers of two and
+/// others.
+fn ordinary_number(from: Format, to: Format, random: &mut Random) -> u64 {
+    let digits = u64::from(to.significand());
+    // Few digits after the first one, or few around the last one.
+    let fraction = match random.below(6) {
+        0 => 0,
+        1 => random.below(8) << 61,
+        2 => random.below(8) << (63 - digits),
+        3 => (random.below(4) << 62) | (random.below(8) << (63 - digits)),
+        4 => u64::MAX << (62 - digits + random.below(4)),
+        _ => random.next(),
+    };
+    // A sum depends on the last digits of both operands up to this distance.
+    let spread = if to.sew == 1 { 6 } else { 30 };
+    let exponent = match random.below(4) {
+        0 => 0,
+        1 => random.below(3) as i64 - 1,
+        2 => digits as i64 - 1 + random.below(4) as i64,
+        _ => random.below(2 * spread) as i64 - spread as i64,
+    };
+    from.number(exponent, fraction) | from.sign() * random.below(2)
+}
+
+/// Whether a result is next to an end of the normal range of a format that is
+/// not computed in itself. The runtime computes these in some modes.
+fn is_near_an_end(format: Format, value: u64) -> bool {
+    let exponent = (value & (format.sign() - 1)) >> format.significand();
+    let most = format.infinity() >> format.significand();
+    format.sew < 3 && !(2..most - 1).contains(&exponent) && value & (format.sign() - 1) != 0
+}
+
 #[test]
-fn ordinary_numbers_round_in_a_named_mode_inline() {
+fn ordinary_numbers_round_in_another_mode_inline() {
     /// Rounds of random states for each word.
     const MORE_ROUNDS: usize = 40;
-    let operand = |from: Format, to: Format, random: &mut Random| {
-        let digits = u64::from(to.significand());
-        // Few digits after the first one, or few around the last one.
-        let fraction = match random.below(6) {
-            0 => 0,
-            1 => random.below(8) << 61,
-            2 => random.below(8) << (63 - digits),
-            3 => (random.below(4) << 62) | (random.below(8) << (63 - digits)),
-            4 => u64::MAX << (62 - digits + random.below(4)),
-            _ => random.next(),
-        };
-        // A sum depends on the last digits of both operands up to this distance.
-        let spread = if to.sew == 1 { 6 } else { 30 };
-        let exponent = match random.below(4) {
-            0 => 0,
-            1 => random.below(3) as i64 - 1,
-            2 => digits as i64 - 1 + random.below(4) as i64,
-            _ => random.below(2 * spread) as i64 - spread as i64,
-        };
-        from.number(exponent, fraction) | from.sign() * random.below(2)
-    };
-    for instruction in named_modes() {
-        let NamedMode { to, from, .. } = instruction;
+    for instruction in other_modes() {
+        let OtherMode { to, from, .. } = instruction;
         let change = |random: &mut Random, state: &mut State| {
-            state.fcsr = random.below(32) as u32;
+            state.fcsr = instruction.fcsr(random);
             for register in 11..14 {
-                let mut number = operand(from, to, random);
+                let mut number = ordinary_number(from, to, random);
                 if instruction.is_root {
                     number &= !from.sign();
                 } else if register == 12 && random.one_in(8) {
                     // The sum or the difference is 0.
                     number = state.f[11] ^ from.sign() * random.below(2);
                 }
-                state.f[register] = match from.bits() {
-                    64 => number,
-                    bits => u64::MAX << bits | number,
-                };
+                state.f[register] = from.boxed(number);
             }
         };
-        // Results that are not computed in binary64 have to be in the middle of
-        // the normal range.
-        let may_call = |cpu: &RiscVCpu| {
-            let exponent = (cpu.f(10) & (to.sign() - 1)) >> to.significand();
-            let most = to.infinity() >> to.significand();
-            !instruction.is_inline || to.sew < 3 && !(1..most - 1).contains(&exponent)
-        };
+        let may_call = |cpu: &RiscVCpu| is_near_an_end(to, cpu.f(10));
         check_unless(
             Isa::rv64gc(),
             instruction.word,
@@ -315,13 +339,133 @@ fn ordinary_numbers_round_in_a_named_mode_inline() {
     }
 }
 
+/// Operands that make the result of most operations exact. A sum of zero has the
+/// sign that depends on the mode.
+#[test]
+fn zeros_infinities_and_nans_round_in_another_mode_inline() {
+    for instruction in other_modes() {
+        let OtherMode { to, from, .. } = instruction;
+        let quiet = from.least_normal() >> 1;
+        let change = |random: &mut Random, state: &mut State| {
+            state.fcsr = instruction.fcsr(random);
+            let first = 11 + random.below(3) as usize;
+            for register in 11..14 {
+                let magnitudes = [
+                    0,
+                    0,
+                    0,
+                    from.infinity(),
+                    from.infinity() | quiet,
+                    from.infinity() | 1,
+                ];
+                let number = if register == first || random.one_in(2) {
+                    magnitudes[random.below(6) as usize] | from.sign() * random.below(2)
+                } else {
+                    ordinary_number(from, to, random)
+                };
+                state.f[register] = from.boxed_or_nan(random, number);
+            }
+        };
+        let may_call = |cpu: &RiscVCpu| is_near_an_end(to, cpu.f(10));
+        check_unless(
+            Isa::rv64gc(),
+            instruction.word,
+            8 * ROUNDS,
+            change,
+            may_call,
+        );
+    }
+}
+
+/// Integers of every length, most of which the format of the result cannot hold.
+#[test]
+fn integers_round_in_another_mode_inline() {
+    for format in [H, S, D] {
+        for (integer, rm) in (0..4).flat_map(|n| [1, 2, 3, AWAY, DYNAMIC].map(|rm| (n, rm))) {
+            let word = scalar_word(0b11010, format, integer, rm);
+            // Larger ones are no numbers of binary16.
+            let most = if format.sew == 1 { 15 } else { 64 };
+            let change = |random: &mut Random, state: &mut State| {
+                state.fcsr = random.below(32) as u32;
+                if rm == DYNAMIC || random.one_in(4) {
+                    state.fcsr |= AWAY << 5;
+                }
+                let digits = 1 + random.below(most);
+                let magnitude = random.next() >> (64 - digits);
+                // Half of the last place, and next to it.
+                let half = (1u64 << (digits - 1)) >> (format.significand() + 1);
+                let magnitude = match random.below(3) {
+                    0 => magnitude,
+                    _ => (magnitude & !(2 * half).wrapping_sub(1) | half)
+                        .wrapping_add(random.below(3))
+                        .wrapping_sub(1),
+                };
+                state.x[11] = if integer & 1 == 0 && random.one_in(2) {
+                    magnitude.wrapping_neg()
+                } else {
+                    magnitude
+                };
+            };
+            let may_call = |cpu: &RiscVCpu| is_near_an_end(format, cpu.f(10));
+            check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, may_call);
+        }
+    }
+}
+
+/// The result replaces an operand, or operands are the same register. Generated
+/// code needs the operands again after it has the first result.
+#[test]
+fn results_replace_operands_in_another_mode() {
+    /// The registers of the result and the operands.
+    const REGISTERS: [[u32; 4]; 6] = [
+        [11, 11, 12, 13],
+        [12, 11, 12, 13],
+        [13, 11, 12, 13],
+        [10, 11, 11, 11],
+        [11, 11, 11, 11],
+        [12, 13, 12, 12],
+    ];
+    for instruction in other_modes() {
+        let OtherMode { word, to, from, .. } = instruction;
+        let is_fused = word & 0x7f != 0x53;
+        let has_second = is_fused || word >> 27 < 4;
+        for [rd, rs1, rs2, rs3] in REGISTERS {
+            let mut word = word & !(31 << 15 | 31 << 7) | rs1 << 15 | rd << 7;
+            if has_second {
+                word = word & !(31 << 20) | rs2 << 20;
+            }
+            if is_fused {
+                word = word & !(31 << 27) | rs3 << 27;
+            }
+            let change = |random: &mut Random, state: &mut State| {
+                state.fcsr = instruction.fcsr(random);
+                for register in 11..14 {
+                    let number = match random.below(4) {
+                        0 => from.special(random),
+                        _ => ordinary_number(from, to, random),
+                    };
+                    let is_positive = instruction.is_root && !random.one_in(8);
+                    let mask = if is_positive { from.sign() } else { 0 };
+                    state.f[register] = from.boxed(number & !mask);
+                }
+            };
+            check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| true);
+        }
+    }
+}
+
 /// Operands for which an error or a result can leave the normal range.
 /// Generated code may leave these to the runtime.
 #[test]
-fn special_numbers_round_in_a_named_mode() {
-    for NamedMode { word, from, .. } in named_modes() {
+fn special_numbers_round_in_another_mode() {
+    for instruction in other_modes() {
+        let OtherMode { word, from, .. } = instruction;
         let change = |random: &mut Random, state: &mut State| {
-            state.fcsr = random_fcsr(random);
+            state.fcsr = if random.one_in(2) {
+                instruction.fcsr(random)
+            } else {
+                random_fcsr(random)
+            };
             for register in 11..14 {
                 let number = if random.one_in(2) {
                     from.special(random)
@@ -357,10 +501,7 @@ fn fused_results_next_to_the_smallest_normal_number_underflow() {
                         _ => format.number(-exponent, random.next()),
                     };
                     let number = magnitude | format.sign() * random.below(2);
-                    state.f[register] = match format.bits() {
-                        64 => number,
-                        bits => u64::MAX << bits | number,
-                    };
+                    state.f[register] = format.boxed(number);
                 }
             };
             let word = fused_word(opcode, format, rm);
@@ -379,7 +520,7 @@ fn special_numbers_round_to_integral_values_inline() {
             .flat_map(|s| (0..5).map(move |rm| (s, rm)))
         {
             let word = scalar_word(0b01000, format, selector, rm);
-            check_scalar(word, format, |random, state| {
+            check_scalar(word, |random, state| {
                 state.fcsr = random_fcsr(random);
                 let number = match random.below(3) {
                     0 => format.special(random),
@@ -396,7 +537,7 @@ fn special_numbers_round_to_integral_values_inline() {
 fn special_numbers_convert_between_formats_inline() {
     for (to, from) in [(H, S), (H, D), (S, H), (S, D), (D, H), (D, S)] {
         let word = scalar_word(0b01000, to, from.field, DYNAMIC);
-        check_scalar(word, to, special_operands(from));
+        check_scalar(word, special_operands(from));
     }
 }
 
@@ -406,7 +547,7 @@ fn numbers_out_of_range_convert_to_integers_inline() {
         for integer in 0..4 {
             for rm in [0, 1, 2, 3, 4, DYNAMIC] {
                 let word = scalar_word(0b11000, format, integer, rm);
-                check_scalar(word, D, |random, state| {
+                check_scalar(word, |random, state| {
                     state.fcsr = random_fcsr(random);
                     let number = if random.one_in(3) {
                         format.special(random)
@@ -420,7 +561,7 @@ fn numbers_out_of_range_convert_to_integers_inline() {
     }
     // fcvtmod.w.d
     let modular = scalar_word(0b11000, D, 8, 1);
-    check_scalar(modular, D, |random, state| {
+    check_scalar(modular, |random, state| {
         state.fcsr = random_fcsr(random);
         state.f[11] = match random.below(3) {
             0 => D.special(random),
@@ -437,37 +578,17 @@ const DESTINATION: u8 = 24;
 /// the size `narrow`, and some operands or results have twice that size.
 fn check_vector(word: u32, narrow: Format, lmul: u64, convert: bool) {
     let wide = [S, D, D][narrow.sew as usize - 1];
-    let exempt = |cpu: &RiscVCpu| {
-        (DESTINATION..DESTINATION + 8).any(|register| {
-            let bytes = cpu.vreg(register);
-            [narrow, wide].into_iter().any(|format| {
-                bytes.chunks_exact(1 << format.sew).any(|lane| {
-                    let mut value = [0; 8];
-                    value[..lane.len()].copy_from_slice(lane);
-                    format.is_least_normal(u64::from_le_bytes(value))
-                })
-            })
-        })
-    };
-    let mut change = |random: &mut Random, state: &mut State| {
+    let change = |random: &mut Random, state: &mut State| {
         set_type(random, state, narrow.sew, lmul);
         state.fcsr = random_fcsr(random);
         // Some states have the same number everywhere, so that every kind of
         // number occurs without the others.
         let format = if random.one_in(3) { wide } else { narrow };
         let repeated = random.one_in(3).then(|| format.special(random));
-        // The smallest normal number needs no operand that contains it.
-        fill(state, format.sew, || {
-            let number = match repeated {
-                Some(number) => number,
-                None if convert && random.one_in(2) => format.near_integer_range(random),
-                None => format.special(random),
-            };
-            if format.is_least_normal(number) {
-                number + 1
-            } else {
-                number
-            }
+        fill(state, format.sew, || match repeated {
+            Some(number) => number,
+            None if convert && random.one_in(2) => format.near_integer_range(random),
+            None => format.special(random),
         });
         let scalar = narrow.special(random);
         state.f[16] = narrow.register(random, scalar);
@@ -476,7 +597,7 @@ fn check_vector(word: u32, narrow: Format, lmul: u64, convert: bool) {
             _ => state.v[0].fill_with(|| random.next() as u8),
         }
     };
-    check_unless(Isa::rv64gc(), word, ROUNDS, &mut change, exempt);
+    check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| false);
 }
 
 fn check_vector_forms(narrow: Format, funct6: u32, funct3: u32, second: u32, convert: bool) {
@@ -553,6 +674,195 @@ fn special_widening_vector_elements_are_inline() {
     check_vector_forms(S, 0b010010, OPFVV, 0b10101, false);
 }
 
+/// Vector instruction without a mask and the formats of `vs2` and `vd`. Integers
+/// have the size of the format.
+struct Rounding {
+    word: u32,
+    source: Format,
+    to: Format,
+    converts_integers: bool,
+}
+
+/// Every vector instruction that rounds, for elements of the size `narrow`.
+fn rounding_vector_words(narrow: Format) -> Vec<Rounding> {
+    let wide = [S, D, D][narrow.sew as usize - 1];
+    let mut result = Vec::new();
+    let mut add = |funct6, funct3, second, source, to| {
+        result.push(Rounding {
+            word: op_v(funct6, funct3, true, second),
+            source,
+            to,
+            converts_integers: funct6 == 0b010010 && second & 2 != 0,
+        });
+    };
+    let arithmetic = [
+        0b000000, 0b000010, 0b100000, 0b100100, 0b101000, 0b101001, 0b101010, 0b101011, 0b101100,
+        0b101101, 0b101110, 0b101111,
+    ];
+    for funct6 in arithmetic {
+        add(funct6, OPFVV, 16, narrow, narrow);
+        add(funct6, OPFVF, 16, narrow, narrow);
+    }
+    // vfrdiv and vfrsub
+    for funct6 in [0b100001, 0b100111] {
+        add(funct6, OPFVF, 16, narrow, narrow);
+    }
+    // vfredusum, vfredosum and vfsqrt
+    add(0b000001, OPFVV, 16, narrow, narrow);
+    add(0b000011, OPFVV, 16, narrow, narrow);
+    add(0b010011, OPFVV, 0, narrow, narrow);
+    for conversion in [0b00010, 0b00011] {
+        add(0b010010, OPFVV, conversion, narrow, narrow);
+    }
+    if narrow.sew == wide.sew {
+        return result;
+    }
+    // Both kinds of widening sums, products and fused operations.
+    let same = [
+        0b110000, 0b110010, 0b111000, 0b111100, 0b111101, 0b111110, 0b111111,
+    ];
+    for (funct6, source) in same
+        .map(|funct6| (funct6, narrow))
+        .into_iter()
+        .chain([(0b110100, wide), (0b110110, wide)])
+    {
+        add(funct6, OPFVV, 16, source, wide);
+        add(funct6, OPFVF, 16, source, wide);
+    }
+    add(0b110001, OPFVV, 16, narrow, wide);
+    add(0b110011, OPFVV, 16, narrow, wide);
+    for conversion in [0b10010, 0b10011, 0b10100] {
+        add(0b010010, OPFVV, conversion, wide, narrow);
+    }
+    result
+}
+
+/// `frm` rounds ties away from zero, so generated code computes one element
+/// after the other.
+#[test]
+fn vector_elements_round_ties_away_inline() {
+    /// Registers of `vs2`, `vs1` and `vd` in the words of [`op_v`].
+    const GROUPS: [usize; 3] = [8, 16, DESTINATION as usize];
+    for narrow in [H, S, D] {
+        for rounding in rounding_vector_words(narrow) {
+            let Rounding {
+                word, source, to, ..
+            } = rounding;
+            let widens_sum = matches!(word >> 26, 0b110001 | 0b110011);
+            let change = |random: &mut Random, state: &mut State| {
+                let lmul =
+                    [M1, M2, MF2][random.below(if narrow.sew == 3 { 2 } else { 3 }) as usize];
+                set_type(random, state, narrow.sew, lmul);
+                state.fcsr = AWAY << 5 | random.below(32) as u32;
+                let scalar = ordinary_number(narrow, to, random);
+                state.f[16] = narrow.boxed_or_nan(random, scalar);
+                let formats = [source, if widens_sum { to } else { narrow }, to];
+                for (group, format) in GROUPS.into_iter().zip(formats) {
+                    for lane in state.v[group..group + 8]
+                        .iter_mut()
+                        .flat_map(|register| register.chunks_exact_mut(1 << format.sew))
+                    {
+                        let number = if rounding.converts_integers && group == GROUPS[0] {
+                            random.next() >> random.below(64)
+                        } else if random.one_in(8) {
+                            [0, format.infinity()][random.below(2) as usize]
+                        } else {
+                            ordinary_number(format, to, random)
+                        };
+                        let number = number ^ format.sign() * random.below(2);
+                        lane.copy_from_slice(&number.to_le_bytes()[..lane.len()]);
+                    }
+                }
+                state.v[0].fill_with(|| random.next() as u8);
+            };
+            let may_call = |cpu: &RiscVCpu| {
+                (DESTINATION..DESTINATION + 4).any(|register| {
+                    cpu.vreg(register).chunks_exact(1 << to.sew).any(|lane| {
+                        let mut value = [0; 8];
+                        value[..lane.len()].copy_from_slice(lane);
+                        is_near_an_end(to, u64::from_le_bytes(value))
+                    })
+                })
+            };
+            for word in [word, word & !(1 << 25)] {
+                check_unless(Isa::rv64gc(), word, 2 * ROUNDS, change, may_call);
+            }
+        }
+    }
+}
+
+/// The result replaces an operand where that is legal, and the instruction can
+/// begin at a later element. The numbers include some for which the runtime goes
+/// on in the middle of the elements.
+#[test]
+fn vector_results_replace_operands_with_ties_away() {
+    const UNMASKED: u32 = 1 << 25;
+    for narrow in [H, S, D] {
+        for rounding in rounding_vector_words(narrow) {
+            let Rounding {
+                word, source, to, ..
+            } = rounding;
+            let is_sum = matches!(word >> 26, 0b000001 | 0b000011 | 0b110001 | 0b110011);
+            let has_vector_second = word >> 12 & 7 == OPFVV && word >> 26 != 0b010010;
+            let has_vector_second = has_vector_second && word >> 26 != 0b010011;
+            let is_wide = to.sew > narrow.sew;
+            // The registers of vd, vs2 and vs1. A narrow source can be the upper
+            // half of a wide result, and a narrow result the lower half of a wide
+            // source. An instruction cannot read a register as two sizes of
+            // elements, and a fused operation reads vd.
+            let registers: &[[u32; 3]] = if is_sum && is_wide {
+                &[[8, 8, 16], [16, 8, 16]]
+            } else if is_sum {
+                &[[8, 8, 16], [16, 8, 16], [9, 8, 9], [8, 8, 8]]
+            } else if is_wide && word >> 26 >= 0b111100 {
+                &[[8, 16, 16]]
+            } else if is_wide && source.sew == narrow.sew {
+                &[[8, 10, 16], [8, 16, 10], [8, 10, 10]]
+            } else if is_wide {
+                &[[8, 8, 16], [8, 16, 10]]
+            } else {
+                &[[8, 8, 16], [16, 8, 16], [8, 8, 8], [24, 8, 8]]
+            };
+            for &[vd, vs2, vs1] in registers {
+                let mut word = word & !(31 << 20 | 31 << 7) | vs2 << 20 | vd << 7;
+                if has_vector_second {
+                    word = word & !(31 << 15) | vs1 << 15;
+                } else if vs1 != 16 && vs1 != vs2 {
+                    continue;
+                }
+                let change = |random: &mut Random, state: &mut State| {
+                    set_type(random, state, narrow.sew, M2);
+                    state.fcsr = AWAY << 5 | random.below(32) as u32;
+                    if !is_sum && random.one_in(2) {
+                        state.vstart = random.below(state.vl);
+                    }
+                    let special = 1 + random.below(16);
+                    let mut number = |format: Format, random: &mut Random| {
+                        if random.one_in(special) {
+                            format.special(random)
+                        } else {
+                            ordinary_number(format, to, random)
+                        }
+                    };
+                    let scalar = number(narrow, random);
+                    state.f[16] = narrow.boxed_or_nan(random, scalar);
+                    let format = if random.one_in(2) { source } else { narrow };
+                    for lane in (state.v.iter_mut())
+                        .flat_map(|register| register.chunks_exact_mut(1 << format.sew))
+                    {
+                        let bytes = number(format, random).to_le_bytes();
+                        lane.copy_from_slice(&bytes[..lane.len()]);
+                    }
+                    state.v[0].fill_with(|| random.next() as u8);
+                };
+                for word in [word | UNMASKED, word & !UNMASKED] {
+                    check_unless(Isa::rv64gc(), word, 1, change, |_| true);
+                }
+            }
+        }
+    }
+}
+
 /// Numbers whose estimate is subnormal, overflows or is next to that. An
 /// estimate of an arbitrary number is rarely one of these.
 #[test]
@@ -585,9 +895,9 @@ fn estimates_at_the_ends_of_a_format_are_inline() {
 }
 
 /// Numbers that `vfncvt.rod.f.f.w` rounds to subnormal numbers of binary16 or
-/// that are too large for it. Generated code may leave these to the runtime.
+/// that are too large for it.
 #[test]
-fn special_numbers_round_to_odd_binary16_numbers() {
+fn special_numbers_round_to_odd_binary16_numbers_inline() {
     for unmasked in [false, true] {
         let word = op_v(0b010010, OPFVV, unmasked, 0b10101);
         let change = |random: &mut Random, state: &mut State| {
@@ -604,7 +914,179 @@ fn special_numbers_round_to_odd_binary16_numbers() {
                 S.number(exponent, digits) & !0x1fff | below | S.sign() * random.below(2)
             });
         };
-        check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| true);
+        check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| false);
+    }
+}
+
+/// How two numbers make a result next to the smallest normal number.
+#[derive(Clone, Copy)]
+enum Pair {
+    Product,
+    /// The second number divides the first one.
+    Quotient,
+}
+
+impl Pair {
+    /// Two numbers whose exact result is at most a few units away from the
+    /// smallest normal number, on either side of it. The host reports an
+    /// underflow for some of these that RISC-V does not have, or the reverse.
+    fn random(self, format: Format, random: &mut Random) -> [u64; 2] {
+        let mut flags = 0;
+        let half_range = (format.one() >> format.significand()) as i64 / 2;
+        let exponent = random.below(half_range as u64) as i64;
+        let second = match self {
+            Pair::Product => format.number(-exponent, random.next()),
+            Pair::Quotient => format.number(exponent, random.next()),
+        };
+        let combine = match self {
+            Pair::Product => sf_div,
+            Pair::Quotient => sf_mul,
+        };
+        let first = combine(
+            format.model(),
+            format.least_normal(),
+            second,
+            RoundingMode::Rne,
+            &mut flags,
+        );
+        let first = first - 1 + random.below(3);
+        let sign = |random: &mut Random| format.sign() * random.below(2);
+        [first | sign(random), second | sign(random)]
+    }
+}
+
+/// Flags without a recorded underflow, which would make a decision about a new
+/// one unnecessary, and a mode that every host has.
+fn fcsr_without_underflow(random: &mut Random) -> u32 {
+    random_fcsr(random) & !2
+}
+
+/// The host decides about an underflow before or after it rounds. RISC-V decides
+/// after that, as if the exponent were not bounded.
+#[test]
+fn results_next_to_the_smallest_normal_number_are_inline() {
+    for format in [H, S, D] {
+        for (pair, op) in [(Pair::Product, 0b00010), (Pair::Quotient, 0b00011)] {
+            let word = scalar_word(op, format, 12, DYNAMIC);
+            let change = |random: &mut Random, state: &mut State| {
+                state.fcsr = fcsr_without_underflow(random);
+                let [first, second] = pair.random(format, random);
+                state.f[11] = format.boxed(first);
+                state.f[12] = format.boxed(second);
+            };
+            check_unless(Isa::rv64gc(), word, 8 * ROUNDS, change, |_| false);
+        }
+        for opcode in FUSED {
+            let word = fused_word(opcode, format, DYNAMIC);
+            let change = |random: &mut Random, state: &mut State| {
+                state.fcsr = fcsr_without_underflow(random);
+                let [first, second] = Pair::Product.random(format, random);
+                state.f[11] = format.boxed(first);
+                state.f[12] = format.boxed(second);
+                let addend = random.below(3) | format.sign() * random.below(2);
+                state.f[13] = format.boxed(addend);
+            };
+            check_unless(Isa::rv64gc(), word, 8 * ROUNDS, change, |_| false);
+        }
+    }
+}
+
+#[test]
+fn conversions_to_the_smallest_normal_number_are_inline() {
+    for (to, from) in [(S, D), (H, D), (H, S)] {
+        let exponent = 1 - (to.one() >> to.significand()) as i64;
+        let number = move |random: &mut Random| {
+            // All digits that the narrow format has are set below the smallest
+            // normal number, so that the rest decides.
+            let digits = u64::MAX << (64 - to.significand() - 1);
+            let rest = random.next() >> (to.significand() + 1);
+            let below = from.number(exponent - 1, digits | rest);
+            let above = from.number(exponent, rest);
+            let magnitude = if random.one_in(4) { above } else { below };
+            magnitude | from.sign() * random.below(2)
+        };
+        let scalar = scalar_word(0b01000, to, from.field, DYNAMIC);
+        let change = |random: &mut Random, state: &mut State| {
+            state.fcsr = fcsr_without_underflow(random);
+            state.f[11] = from.boxed(number(random));
+        };
+        check_unless(Isa::rv64gc(), scalar, 8 * ROUNDS, change, |_| false);
+        if from.sew != to.sew + 1 {
+            continue;
+        }
+        for (conversion, unmasked) in [(0b10100, true), (0b10100, false), (0b10101, true)] {
+            let word = op_v(0b010010, OPFVV, unmasked, conversion);
+            let change = |random: &mut Random, state: &mut State| {
+                set_type(random, state, to.sew, M2);
+                state.fcsr = fcsr_without_underflow(random);
+                fill(state, from.sew, || number(random));
+            };
+            check_unless(Isa::rv64gc(), word, 2 * ROUNDS, change, |_| false);
+        }
+    }
+}
+
+#[test]
+fn elements_next_to_the_smallest_normal_number_are_inline() {
+    // The register groups of the two factors or of the dividend and the divisor,
+    // and of the number that a fused operation adds.
+    let forms = [
+        (Pair::Product, 0b100100, [8, 16, 24]),
+        (Pair::Quotient, 0b100000, [8, 16, 24]),
+        // vfmacc, vfnmsac and vfmadd
+        (Pair::Product, 0b101100, [8, 16, 24]),
+        (Pair::Product, 0b101111, [8, 16, 24]),
+        (Pair::Product, 0b101000, [24, 16, 8]),
+    ];
+    for format in [H, S, D] {
+        for (pair, funct6, groups) in forms {
+            for (lmul, unmasked) in [(M1, true), (M2, true), (M2, false)] {
+                let word = op_v(funct6, OPFVV, unmasked, 16);
+                let change = |random: &mut Random, state: &mut State| {
+                    set_type(random, state, format.sew, lmul);
+                    state.fcsr = fcsr_without_underflow(random);
+                    state.v[0].fill_with(|| random.next() as u8);
+                    // Groups without a result below the normal range, and
+                    // others with exact ones there.
+                    let kinds = 1 + random.below(8);
+                    let size = 1 << format.sew;
+                    for register in 0..2 {
+                        for lane in (0..state.v[0].len()).step_by(size) {
+                            let numbers = element_operands(pair, format, kinds, random);
+                            for (group, number) in groups.into_iter().zip(numbers) {
+                                state.v[group + register][lane..lane + size]
+                                    .copy_from_slice(&number.to_le_bytes()[..size]);
+                            }
+                        }
+                    }
+                };
+                check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| false);
+            }
+        }
+    }
+}
+
+/// Two numbers for `pair` and one that a fused operation adds to the product, of
+/// one of the first `kinds` kinds.
+fn element_operands(pair: Pair, format: Format, kinds: u64, random: &mut Random) -> [u64; 3] {
+    let least = format.least_normal();
+    let half = match pair {
+        Pair::Product => format.number(-1, 0),
+        Pair::Quotient => format.number(1, 0),
+    };
+    match (random.below(kinds), pair) {
+        (3, _) => [format.one(), format.one(), 0],
+        // Exact results in and below the normal range.
+        (4, _) => [least, half, 0],
+        (5, _) => [least, format.one(), 0],
+        // The largest number cannot be doubled.
+        (6, Pair::Product) => [format.infinity() - 1, 0, least],
+        // An inexact result below the normal range.
+        (7, _) => [least + 1, half, 0],
+        _ => {
+            let [first, second] = pair.random(format, random);
+            [first, second, 0]
+        }
     }
 }
 

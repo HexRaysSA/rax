@@ -204,7 +204,7 @@ unsafe fn holds(view: &MemoryView, start: u64, expected: &[u8]) -> Option<bool> 
 
 /// Bytes that [`differing_bits`] compares at once. Each helper call on shared
 /// RAM compares the whole program, and atomic loads of single words take
-/// several times as long.
+/// longer.
 const BLOCK: usize = 64;
 
 /// Zero if the bytes at `host` equal `expected`. Other threads can write to
@@ -217,6 +217,8 @@ unsafe fn differing_bits(host: *const u8, expected: &[[u8; BLOCK]]) -> u64 {
     if expected.is_empty() {
         return 0;
     }
+    // Each block adds one operation to the chain through the accumulated
+    // difference, whose latency would otherwise limit the loop.
     let difference: u64;
     // SAFETY: the loop reads `expected.len()` blocks from both addresses,
     // which the caller and the slice permit. It writes no memory. Machine
@@ -237,8 +239,8 @@ unsafe fn differing_bits(host: *const u8, expected: &[[u8; BLOCK]]) -> u64 {
             "eor v4.16b, v4.16b, v16.16b",
             "orr v1.16b, v1.16b, v2.16b",
             "orr v3.16b, v3.16b, v4.16b",
+            "orr v1.16b, v1.16b, v3.16b",
             "orr v0.16b, v0.16b, v1.16b",
-            "orr v0.16b, v0.16b, v3.16b",
             "subs {blocks}, {blocks}, #1",
             "b.ne 2b",
             "umaxp v0.4s, v0.4s, v0.4s",
@@ -264,16 +266,16 @@ unsafe fn differing_bits(host: *const u8, expected: &[[u8; BLOCK]]) -> u64 {
             "movdqu {d}, [{expected} + 16]",
             "pxor {a}, {c}",
             "pxor {b}, {d}",
-            "por {all}, {a}",
-            "por {all}, {b}",
-            "movdqu {a}, [{host} + 32]",
-            "movdqu {b}, [{host} + 48]",
+            "por {a}, {b}",
+            "movdqu {b}, [{host} + 32]",
+            "movdqu {e}, [{host} + 48]",
             "movdqu {c}, [{expected} + 32]",
             "movdqu {d}, [{expected} + 48]",
-            "pxor {a}, {c}",
-            "pxor {b}, {d}",
+            "pxor {b}, {c}",
+            "pxor {e}, {d}",
+            "por {b}, {e}",
+            "por {a}, {b}",
             "por {all}, {a}",
-            "por {all}, {b}",
             "add {host}, 64",
             "add {expected}, 64",
             "dec {blocks}",
@@ -287,6 +289,7 @@ unsafe fn differing_bits(host: *const u8, expected: &[[u8; BLOCK]]) -> u64 {
             b = out(xmm_reg) _,
             c = out(xmm_reg) _,
             d = out(xmm_reg) _,
+            e = out(xmm_reg) _,
             host = inout(reg) host => _,
             expected = inout(reg) expected.as_ptr() => _,
             blocks = inout(reg) expected.len() => _,

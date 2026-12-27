@@ -324,6 +324,17 @@ impl X86_64Vcpu {
         true
     }
 
+    /// Like [`Self::jit_select_chain`] behind an instruction that can have changed
+    /// the state of the CPU. Returns its mode tag as well.
+    fn jit_select_chain_again(&mut self, gr: &mut GuestRegs, is_exact: bool) -> (u64, bool) {
+        let mode_tag = self.jit_mode_tag();
+        let has_table = self.jit_select_chain(mode_tag, is_exact);
+        if has_table {
+            gr.chain_table = self.jit_chain.table().entries.as_ptr() as u64;
+        }
+        (mode_tag, has_table)
+    }
+
     /// Run `first`, which starts at `first_rip`, and the regions behind it.
     /// `batch` counts the instructions, up to `limit`.
     ///
@@ -347,8 +358,7 @@ impl X86_64Vcpu {
 
         static VERIFY: OnceLock<bool> = OnceLock::new();
         static TRACE: OnceLock<bool> = OnceLock::new();
-        if self.apx_enabled()
-            || self.mmu.records_everything()
+        if self.mmu.records_everything()
             || self.jit_mem_trace.is_some()
             || self.jit_mem_log.is_some()
             || *VERIFY.get_or_init(|| std::env::var_os("RAX_JIT_VERIFY").is_some())
@@ -391,6 +401,7 @@ impl X86_64Vcpu {
         let mut deopted_at_current_rip = false;
         let mut missed_chain_target = false;
         let mut loops = false;
+        let mut code_segment = self.sregs.cs.clone();
 
         'chain: for hop in 0..max_hops {
             // This also watches the source pages, which an entry relies on.
@@ -480,53 +491,49 @@ impl X86_64Vcpu {
             if masks_exceptions != (mode_tag & JIT_TAG_MXCSR_MASKED != 0) {
                 break;
             }
-            if *batch >= max_batch || hop + 1 >= max_hops {
+            if *batch >= max_batch {
                 break;
             }
             if self.must_stop_chain_at(next_rip) {
                 break;
             }
+            if self.sregs.cs != code_segment {
+                // The helper of a far transfer of 64-bit code has loaded CS.
+                self.load_segment_state(&mut gr);
+                self.refresh_jit_fast_tlb_ptrs(&mut gr, true);
+                (mode_tag, has_table) = self.jit_select_chain_again(&mut gr, is_exact);
+            }
             let mut key = (self.jit_cache_pc(next_rip), mode_tag);
             let mut entry = self.jit_cache.get(&key).cloned();
-            // A transfer can lead to the next one, for example a far RET to
-            // another far CALL.
+            // An instruction between two regions can lead to the next one, for
+            // example a far RET to another far CALL.
             while !entry.as_ref().is_some_and(Option::is_some) {
                 let counted = gr.retired_count;
-                let is_long = self.sregs.cs.l;
-                let transfers = if is_long {
-                    self.jit_transfer_privilege(&mut gr)
-                } else {
-                    self.jit_transfer_segment(&mut gr)
-                };
-                if !transfers {
+                if !self.jit_transfer_privilege(&mut gr) && !self.jit_run_region_end(&mut gr) {
                     break;
                 }
                 *batch = batch.saturating_add(gr.retired_count.wrapping_sub(counted));
                 next_rip = gr.exit_pc;
-                // IRETQ may have marked a descriptor on a code page as accessed,
-                // changed the mode, set TF or opened an interrupt window. Behind
-                // the other transfers, `gr` is the state for any mode.
-                let new_tag = self.jit_mode_tag();
+                // The instruction may have marked a descriptor on a code page as
+                // accessed, set TF or opened an interrupt window.
                 if *batch >= max_batch
                     || gr.stack_flags_rflags_valid != 0
                     || self.jit_callout_exit.is_some()
                     || self.mmu.has_smc_dirty()
                     || self.kick.is_pending()
-                    || self.has_open_interrupt_window()
-                    || is_long && new_tag != mode_tag
+                    || self.must_report()
                     || self.jit_disabled_for_debugger()
                     || self.must_stop_chain_at(next_rip)
                 {
                     break 'chain;
                 }
-                mode_tag = new_tag;
-                key.1 = new_tag;
-                has_table = self.jit_select_chain(mode_tag, is_exact);
-                if has_table {
-                    gr.chain_table = self.jit_chain.table().entries.as_ptr() as u64;
-                }
-                key.0 = self.jit_cache_pc(next_rip);
+                (mode_tag, has_table) = self.jit_select_chain_again(&mut gr, is_exact);
+                key = (self.jit_cache_pc(next_rip), mode_tag);
                 entry = self.jit_cache.get(&key).cloned();
+            }
+            code_segment.clone_from(&self.sregs.cs);
+            if hop + 1 >= max_hops {
+                break;
             }
             let restored = || self.jit_restore_region(key, !is_exact).map(Some);
             let Some(entry) = entry.or_else(restored) else {
@@ -624,33 +631,10 @@ impl X86_64Vcpu {
         gr.cr0 = self.sregs.cr0;
         gr.cr4 = self.sregs.cr4;
         gr.efer = self.sregs.efer;
-        gr.cs_l = u64::from(self.sregs.cs.l);
-        if !self.sregs.cs.l {
-            // A callout that loads a segment register brings these up to date.
-            gr.cs_base = self.sregs.cs.base;
-            gr.ds_base = self.sregs.ds.base;
-            gr.es_base = self.sregs.es.base;
-            gr.ss_base = self.sregs.ss.base;
-            gr.near_target_limit = u64::from(self.jit_near_target_limit());
-        }
-        self.load_privilege_level(gr);
-        gr.apx_enabled = 0;
-        gr.gpr[0] = self.regs.rax;
-        gr.gpr[1] = self.regs.rcx;
-        gr.gpr[2] = self.regs.rdx;
-        gr.gpr[3] = self.regs.rbx;
-        gr.gpr[4] = self.regs.rsp;
-        gr.gpr[5] = self.regs.rbp;
-        gr.gpr[6] = self.regs.rsi;
-        gr.gpr[7] = self.regs.rdi;
-        gr.gpr[8] = self.regs.r8;
-        gr.gpr[9] = self.regs.r9;
-        gr.gpr[10] = self.regs.r10;
-        gr.gpr[11] = self.regs.r11;
-        gr.gpr[12] = self.regs.r12;
-        gr.gpr[13] = self.regs.r13;
-        gr.gpr[14] = self.regs.r14;
-        gr.gpr[15] = self.regs.r15;
+        // A callout that loads a segment register brings this up to date.
+        self.load_segment_state(gr);
+        gr.apx_enabled = u64::from(self.apx_enabled());
+        self.load_general_registers(gr);
         gr.kernel_gs_base = self.kernel_gs_base;
         load_native_rflags(gr, self.regs.rflags);
         self.load_interrupt_shadow(gr);
@@ -665,22 +649,7 @@ impl X86_64Vcpu {
         self.mxcsr = gr.mxcsr;
         self.sregs.gs.base = gr.gs_base;
         self.kernel_gs_base = gr.kernel_gs_base;
-        self.regs.rax = gr.gpr[0];
-        self.regs.rcx = gr.gpr[1];
-        self.regs.rdx = gr.gpr[2];
-        self.regs.rbx = gr.gpr[3];
-        self.regs.rsp = gr.gpr[4];
-        self.regs.rbp = gr.gpr[5];
-        self.regs.rsi = gr.gpr[6];
-        self.regs.rdi = gr.gpr[7];
-        self.regs.r8 = gr.gpr[8];
-        self.regs.r9 = gr.gpr[9];
-        self.regs.r10 = gr.gpr[10];
-        self.regs.r11 = gr.gpr[11];
-        self.regs.r12 = gr.gpr[12];
-        self.regs.r13 = gr.gpr[13];
-        self.regs.r14 = gr.gpr[14];
-        self.regs.r15 = gr.gpr[15];
+        self.store_general_registers(gr);
         self.regs.rflags = if gr.stack_flags_rflags_valid == 1 {
             gr.stack_flags_rflags
         } else {

@@ -1029,8 +1029,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             };
             self.cpu.regs[d] = old;
         } else {
-            if (self.cpu.cp15.sctlr.a() || self.mem.linux_user_unaligned_fixup()) && (addr & 3) != 0
-            {
+            // An aligned access (`MemA`), which faults whatever SCTLR.A is, as
+            // those of the exclusive instructions do. The kernel fixes up only
+            // other accesses.
+            if addr & 3 != 0 {
                 return self.pre_v6_align_fault(addr);
             }
             let old = match self.mem.atomic_swap_word(addr, self.cpu.regs[m]) {

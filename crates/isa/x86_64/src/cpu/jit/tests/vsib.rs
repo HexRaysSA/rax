@@ -4,18 +4,26 @@ use super::*;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-/// Let native code access memory while the host registers hold ZMM0 to ZMM31.
-/// Outside the strict mode, the code for AVX2 replaces such code.
-fn access_memory_with_avx512(vcpu: &mut X86_64Vcpu) {
+/// Let native code access memory. With `zmm_registers`, the host registers hold
+/// ZMM0 to ZMM31 and the opmasks. The code for AVX2 replaces such code outside
+/// the strict mode, with the opmasks in the state.
+fn access_memory(vcpu: &mut X86_64Vcpu, zmm_registers: bool) {
     vcpu.set_jit_mem(true);
-    vcpu.set_jit_strict_host(true);
+    vcpu.set_jit_strict_host(zmm_registers);
 }
 
-fn scatter_code_page_progress(verified: bool) {
-    if !std::is_x86_feature_detected!("avx512f") {
-        eprintln!("skipping CPU native VSIB SMC: host lacks AVX512F state bridge");
-        return;
+/// Run `test` with the opmasks in the state, and with those of the host if it has
+/// AVX-512. The argument is the one of [`access_memory`].
+fn with_both_states(test: impl Fn(bool)) {
+    test(false);
+    if std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512bw") {
+        test(true);
+    } else {
+        eprintln!("skipping the ZMM and opmask registers of the host: no AVX512F and AVX512BW");
     }
+}
+
+fn scatter_code_page_progress(verified: bool, zmm_registers: bool) {
     // VPSCATTERDD [RAX+ZMM2]{K3},ZMM1; HLT. Lane 0 writes ordinary
     // data; lane 1 targets the already marked instruction page itself.
     let instruction = [0x62, 0xF2, 0x7D, 0x4B, 0xA0, 0x0C, 0x10];
@@ -37,7 +45,7 @@ fn scatter_code_page_progress(verified: bool) {
     vcpu.regs.xmm[1][0] = 0x9090_9090_1122_3344;
     vcpu.regs.xmm[2][0] = 0x0000_0000_0000_2000;
     vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-    access_memory_with_avx512(&mut vcpu);
+    access_memory(&mut vcpu, zmm_registers);
     vcpu.set_jit_call(false);
 
     let region = vcpu
@@ -45,7 +53,7 @@ fn scatter_code_page_progress(verified: bool) {
         .unwrap()
         .expect("VSIB must be natively admitted");
     assert!(region.uses_vector);
-    assert!(region.narrow_vector_opmasks);
+    assert_eq!(region.narrow_vector_opmasks, zmm_registers);
     if verified {
         vcpu.jit_run_region_verified(&region);
     } else {
@@ -107,20 +115,20 @@ fn scatter_code_page_progress(verified: bool) {
 
 #[test]
 fn jit_vsib_scatter_to_its_code_page_preserves_progress_then_redecodes_modified_bytes() {
-    scatter_code_page_progress(false);
+    with_both_states(|zmm_registers| scatter_code_page_progress(false, zmm_registers));
 }
 
 #[test]
 fn jit_vsib_verified_scatter_code_page_handoff_compares_the_exact_partial_prefix() {
-    scatter_code_page_progress(true);
+    with_both_states(|zmm_registers| scatter_code_page_progress(true, zmm_registers));
 }
 
 #[test]
 fn jit_vsib_verified_late_memory_failure_preserves_partial_gather_and_scatter() {
-    if !std::is_x86_feature_detected!("avx512f") {
-        eprintln!("skipping verified native VSIB fault: host lacks AVX512F state bridge");
-        return;
-    }
+    with_both_states(verified_late_memory_failure);
+}
+
+fn verified_late_memory_failure(zmm_registers: bool) {
     for scatter in [false, true] {
         let memory =
             Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x3000)]).unwrap());
@@ -161,13 +169,14 @@ fn jit_vsib_verified_late_memory_failure_preserves_partial_gather_and_scatter() 
         vcpu.regs.zmm_high[1] = [0xF0F1_F2F3_F4F5_F6F7; 4];
         vcpu.regs.xmm[2][0] = 0x0000_4000_0000_2000;
         vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-        access_memory_with_avx512(&mut vcpu);
+        access_memory(&mut vcpu, zmm_registers);
         vcpu.set_jit_call(false);
         let before = vcpu.regs.clone();
         let region = vcpu
             .jit_compile_region()
             .unwrap()
             .expect("VSIB late-fault region native admission");
+        assert_eq!(region.narrow_vector_opmasks, zmm_registers);
         vcpu.jit_run_region_verified(&region);
         assert_eq!(vcpu.regs.rip, 5, "failed lane remains at the VSIB PC");
         assert_eq!(
@@ -198,12 +207,10 @@ fn jit_vsib_verified_late_memory_failure_preserves_partial_gather_and_scatter() 
 
 #[test]
 fn jit_vsib_verified_loop_replays_the_second_visit_to_the_same_faulting_pc() {
-    // The mixed VMOVQ/KMOVW region currently selects the general full-opmask
-    // bridge. Pure VSIB regions themselves require only AVX512F.
-    if !std::is_x86_feature_detected!("avx512f") || !std::is_x86_feature_detected!("avx512bw") {
-        eprintln!("skipping verified VSIB loop: mixed-region AVX512F/BW bridge unavailable");
-        return;
-    }
+    with_both_states(verified_loop);
+}
+
+fn verified_loop(zmm_registers: bool) {
     let memory =
         Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x3000)]).unwrap());
     // KMOVW K3,ESI; VMOVQ XMM2,RCX; VPGATHERDD ZMM1{K3},[RAX+ZMM2];
@@ -232,7 +239,7 @@ fn jit_vsib_verified_loop_replays_the_second_visit_to_the_same_faulting_pc() {
     vcpu.regs.rflags = 0xCD7;
     vcpu.mxcsr = 0x3FA1;
     vcpu.regs.xmm[1] = [u64::MAX; 2];
-    access_memory_with_avx512(&mut vcpu);
+    access_memory(&mut vcpu, zmm_registers);
     vcpu.set_jit_call(false);
     // Explicit compile keeps native backedges, unlike hot-loop promotion's
     // instruction-boundary yield. This is the dynamic-ordinal regression.
@@ -278,10 +285,10 @@ fn run_to_architectural_halt(vcpu: &mut X86_64Vcpu, context: &str) {
 
 #[test]
 fn jit_vsib_cached_run_scatter_smc_completes_once_and_executes_replacement_bytes() {
-    if !std::is_x86_feature_detected!("avx512f") {
-        eprintln!("skipping cached CPU native VSIB SMC: host lacks AVX512F state bridge");
-        return;
-    }
+    with_both_states(cached_scatter_to_code);
+}
+
+fn cached_scatter_to_code(zmm_registers: bool) {
     // VPSCATTERDD [RAX+ZMM2]{K3},ZMM1; HLT. The second active lane
     // replaces the original instruction's first four bytes with HLT; NOP*3.
     let instruction = [0x62, 0xF2, 0x7D, 0x4B, 0xA0, 0x0C, 0x10];
@@ -301,14 +308,15 @@ fn jit_vsib_cached_run_scatter_smc_completes_once_and_executes_replacement_bytes
     vcpu.regs.xmm[1][0] = 0x9090_90F4_1122_3344;
     vcpu.regs.xmm[2][0] = 0x0000_0000_0000_2000;
     vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-    access_memory_with_avx512(&mut vcpu);
+    access_memory(&mut vcpu, zmm_registers);
     vcpu.set_jit_call(false);
 
     let region = vcpu
         .jit_compile_region()
         .unwrap()
         .expect("cached-run scatter must be natively admitted");
-    assert!(region.uses_vector && region.narrow_vector_opmasks);
+    assert!(region.uses_vector);
+    assert_eq!(region.narrow_vector_opmasks, zmm_registers);
     let cache_key = (0, vcpu.jit_mode_tag());
     vcpu.jit_cache.insert(cache_key, Some(Arc::new(region)));
 
@@ -355,10 +363,10 @@ fn jit_vsib_cached_run_scatter_smc_completes_once_and_executes_replacement_bytes
 
 #[test]
 fn jit_vsib_cached_run_late_page_fault_delivers_guest_frame_or_triple_fault() {
-    if !std::is_x86_feature_detected!("avx512f") {
-        eprintln!("skipping cached CPU native VSIB #PF: host lacks AVX512F state bridge");
-        return;
-    }
+    with_both_states(cached_late_page_fault);
+}
+
+fn cached_late_page_fault(zmm_registers: bool) {
     for scatter in [false, true] {
         for valid_idt in [false, true] {
             let memory = Arc::new(
@@ -435,14 +443,15 @@ fn jit_vsib_cached_run_late_page_fault_delivers_guest_frame_or_triple_fault() {
             vcpu.regs.zmm_high[1] = [0xF0F1_F2F3_F4F5_F6F7; 4];
             vcpu.regs.xmm[2][0] = 0x0000_3000_0000_2000;
             vcpu.regs.k[3] = 0xFEDC_0000_0000_0003;
-            access_memory_with_avx512(&mut vcpu);
+            access_memory(&mut vcpu, zmm_registers);
             vcpu.set_jit_call(false);
             let before = vcpu.regs.clone();
             let region = vcpu
                 .jit_compile_region()
                 .unwrap()
                 .expect("cached-run late-fault VSIB must be natively admitted");
-            assert!(region.uses_vector && region.narrow_vector_opmasks);
+            assert!(region.uses_vector);
+            assert_eq!(region.narrow_vector_opmasks, zmm_registers);
             let cache_key = (0, vcpu.jit_mode_tag());
             vcpu.jit_cache.insert(cache_key, Some(Arc::new(region)));
 
@@ -517,10 +526,10 @@ fn jit_vsib_cached_run_late_page_fault_delivers_guest_frame_or_triple_fault() {
 
 #[test]
 fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects() {
-    if !std::is_x86_feature_detected!("avx512f") {
-        eprintln!("skipping cached CPU native VSIB APX guard: host lacks AVX512F state bridge");
-        return;
-    }
+    with_both_states(cached_disabled_apx_base);
+}
+
+fn cached_disabled_apx_base(zmm_registers: bool) {
     for scatter in [false, true] {
         for active_mask in [0, 1] {
             let memory =
@@ -559,7 +568,7 @@ fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects(
             vcpu.regs.xmm[2] = [0; 2];
             vcpu.regs.k[3] = 0xFEDC_0000_0000_0000 | active_mask;
             vcpu.set_apx_enabled(true);
-            access_memory_with_avx512(&mut vcpu);
+            access_memory(&mut vcpu, zmm_registers);
             vcpu.set_jit_call(false);
             let before = vcpu.regs.clone();
             let before_gprs: Vec<_> = (0..32).map(|index| vcpu.get_reg(index, 8)).collect();
@@ -567,7 +576,8 @@ fn jit_vsib_cached_run_disabled_apx_base_reaches_direct_ud_without_lane_effects(
                 .jit_compile_region()
                 .unwrap()
                 .expect("APX-base VSIB region must be natively admitted before disablement");
-            assert!(region.uses_vector && region.narrow_vector_opmasks);
+            assert!(region.uses_vector);
+            assert_eq!(region.narrow_vector_opmasks, zmm_registers);
             assert_eq!(region.vsib_instructions.len(), 1);
             let cache_key = (0, vcpu.jit_mode_tag());
             vcpu.jit_cache.insert(cache_key, Some(Arc::new(region)));

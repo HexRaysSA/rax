@@ -59,6 +59,45 @@ impl Encoding {
         word & !self.mask | self.value
     }
 
+    /// Words of this encoding in which a field that can name a register holds 31
+    /// or repeats another one, each with other random bits. Such operands often
+    /// have rules of their own, for example a store that writes back to its
+    /// source.
+    pub(super) fn special_words(&self, random: &mut Random) -> Vec<u32> {
+        const RT: u32 = 0;
+        const RN: u32 = 5;
+        const RT2: u32 = 10;
+        const RM: u32 = 16;
+        /// Pairs of the field that repeats another one, and that one.
+        const REPEATED: [(u32, u32); 6] = [
+            (RT, RN),
+            (RT2, RN),
+            (RM, RN),
+            (RT2, RT),
+            (RM, RT),
+            (RM, RT2),
+        ];
+        let mut words = Vec::new();
+        let mut add = |word: u32| words.push(word & !self.mask | self.value);
+        for subset in 1..16 {
+            let mut word = random.next() as u32;
+            for (index, field) in [RT, RN, RT2, RM].into_iter().enumerate() {
+                if subset >> index & 1 != 0 {
+                    word |= 31 << field;
+                }
+            }
+            add(word);
+        }
+        for (field, other) in REPEATED {
+            let word = random.next() as u32;
+            // A field with fixed bits decides what the other one can be.
+            let word = word & !self.mask | self.value;
+            add(word & !(31 << field) | (word >> other & 31) << field);
+            add(word & !(31 << other) | (word >> field & 31) << other);
+        }
+        words
+    }
+
     /// Whether `word` is one of this encoding.
     pub(super) fn matches(&self, word: u32) -> bool {
         word & self.mask == self.value & self.mask
@@ -95,8 +134,51 @@ impl Encoding {
     }
 }
 
-/// Every A64 encoding in the ASL, in its order there, and then those that only
-/// the encoding database has: SVE2, TME and some forms of BF16 and I8MM.
+/// Encodings of `FEAT_LRCPC3` and `FEAT_SME`, which neither the ASL nor
+/// opcodesDB has. An encoding of the ASL that contains one of these words means
+/// an unallocated form of it.
+const NEWER_ENCODINGS: &[(&str, &str)] = &[
+    ("ldapr_32_writeback", "1001100111000000000010xxxxxxxxxx"),
+    ("ldapr_64_writeback", "1101100111000000000010xxxxxxxxxx"),
+    ("stlr_32_writeback", "1001100110000000000010xxxxxxxxxx"),
+    ("stlr_64_writeback", "1101100110000000000010xxxxxxxxxx"),
+    ("ldiapp_32_ldiappstilp", "10011001010xxxxx000x10xxxxxxxxxx"),
+    ("ldiapp_64_ldiappstilp", "11011001010xxxxx000x10xxxxxxxxxx"),
+    ("stilp_32_ldiappstilp", "10011001000xxxxx000x10xxxxxxxxxx"),
+    ("stilp_64_ldiappstilp", "11011001000xxxxx000x10xxxxxxxxxx"),
+    ("ldapur_b_ldapstl_simd", "00011101010xxxxxxxxx10xxxxxxxxxx"),
+    ("ldapur_h_ldapstl_simd", "01011101010xxxxxxxxx10xxxxxxxxxx"),
+    ("ldapur_s_ldapstl_simd", "10011101010xxxxxxxxx10xxxxxxxxxx"),
+    ("ldapur_d_ldapstl_simd", "11011101010xxxxxxxxx10xxxxxxxxxx"),
+    ("ldapur_q_ldapstl_simd", "00011101110xxxxxxxxx10xxxxxxxxxx"),
+    ("stlur_b_ldapstl_simd", "00011101000xxxxxxxxx10xxxxxxxxxx"),
+    ("stlur_h_ldapstl_simd", "01011101000xxxxxxxxx10xxxxxxxxxx"),
+    ("stlur_s_ldapstl_simd", "10011101000xxxxxxxxx10xxxxxxxxxx"),
+    ("stlur_d_ldapstl_simd", "11011101000xxxxxxxxx10xxxxxxxxxx"),
+    ("stlur_q_ldapstl_simd", "00011101100xxxxxxxxx10xxxxxxxxxx"),
+    ("ldap1_asisdlso_d1", "0x00110101000001100001xxxxxxxxxx"),
+    ("stl1_asisdlso_d1", "0x00110100000001100001xxxxxxxxxx"),
+    ("msr_svcr_smstart", "110101010000001101000xx101111111"),
+    ("msr_svcr_smstop", "110101010000001101000xx001111111"),
+    ("msr_svcr", "110101010001101101000010010xxxxx"),
+    ("mrs_svcr", "110101010011101101000010010xxxxx"),
+    ("addsvl_r_ri", "00000100001xxxxx01011xxxxxxxxxxx"),
+    ("addspl_r_ri", "00000100011xxxxx01011xxxxxxxxxxx"),
+    ("rdsvl_r_i", "000001001011111101011xxxxxxxxxxx"),
+    ("zero_za_i", "110000000000100000000000xxxxxxxx"),
+    ("smopa_za_pp_zz_32", "10100000100xxxxxxxxxxxxxxxx000xx"),
+    ("smops_za_pp_zz_32", "10100000100xxxxxxxxxxxxxxxx100xx"),
+    ("sumopa_za_pp_zz_32", "10100000101xxxxxxxxxxxxxxxx000xx"),
+    ("sumops_za_pp_zz_32", "10100000101xxxxxxxxxxxxxxxx100xx"),
+    ("usmopa_za_pp_zz_32", "10100001100xxxxxxxxxxxxxxxx000xx"),
+    ("usmops_za_pp_zz_32", "10100001100xxxxxxxxxxxxxxxx100xx"),
+    ("umopa_za_pp_zz_32", "10100001101xxxxxxxxxxxxxxxx000xx"),
+    ("umops_za_pp_zz_32", "10100001101xxxxxxxxxxxxxxxx100xx"),
+];
+
+/// Every A64 encoding in the ASL, in its order there, then those that only the
+/// encoding database has, SVE2, TME and some forms of BF16 and I8MM, and then
+/// [`NEWER_ENCODINGS`].
 pub(super) fn a64_encodings() -> Vec<Encoding> {
     let mut encodings = asl_encodings();
     assert_eq!(encodings.len(), 1652);
@@ -106,6 +188,11 @@ pub(super) fn a64_encodings() -> Vec<Encoding> {
         .collect();
     assert_eq!(additional.len(), 336);
     encodings.extend(additional);
+    encodings.extend(
+        NEWER_ENCODINGS
+            .iter()
+            .map(|(name, bits)| Encoding::parse(name, bits.bytes())),
+    );
     encodings
 }
 

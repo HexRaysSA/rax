@@ -10,6 +10,7 @@ use super::{CODE, DATA, MEMORY_LEN, cpu_with_code};
 use crate::cpu::RiscVCpu;
 use crate::jit::region::{Limits, Region};
 use crate::jit::runtime::CHAINED_BURST;
+use crate::jit::verify_enabled;
 
 const RA: u32 = 1;
 
@@ -120,7 +121,10 @@ fn a_branch_side_that_never_ran_is_compiled_when_it_does() {
     assert!(!contains(region_at(&mut cpu, 0).unwrap(), COLD));
     assert!(contains(region_at(&mut cpu, COLD).unwrap(), COLD));
     let stats = cpu.jit_stats();
-    assert!(stats.native_executions < 40, "{stats:?}");
+    assert!(
+        stats.native_executions < 40 || verify_enabled(),
+        "{stats:?}"
+    );
 }
 
 /// Offset of the procedure that [`call_loop`] calls.
@@ -159,7 +163,10 @@ fn large_procedures_have_their_own_region() {
         assert_eq!(contains(region, PROCEDURE), inlined, "length {length}");
         // Calls and returns of the large ones do not end native execution.
         let stats = cpu.jit_stats();
-        assert!(stats.native_executions < 100, "length {length}: {stats:?}");
+        assert!(
+            stats.native_executions < 100 || verify_enabled(),
+            "length {length}: {stats:?}"
+        );
         assert_eq!(cpu.run_user_jit(1), RiscVExit::Ecall);
     }
 }
@@ -181,7 +188,8 @@ fn a_long_burst_ends_where_a_region_starts() {
     assert!(interpreted <= program.len() as u64, "{interpreted}");
     // Each burst is less than one pass of the loop longer than the limit.
     let bursts = after.native_executions - before.native_executions;
-    assert!((BURSTS - 1..=BURSTS + 1).contains(&bursts), "{bursts}");
+    let expected = BURSTS - 1..=BURSTS + 1;
+    assert!(expected.contains(&bursts) || verify_enabled(), "{bursts}");
 }
 
 /// Call procedures at `offsets` in turn, `count` times each.
@@ -306,7 +314,10 @@ fn usual_targets_of_an_indirect_jump_are_part_of_the_region() {
             let expected: Vec<_> = (0..entries as u64).collect();
             assert_eq!(contained_targets(&mut cpu, 4), expected, "calls {calls}");
             let stats = cpu.jit_stats();
-            assert!(stats.native_executions < 40, "{entries} entries: {stats:?}");
+            assert!(
+                stats.native_executions < 40 || verify_enabled(),
+                "{entries} entries: {stats:?}"
+            );
             // Every number of instructions before and after the compilation.
             for budget in (0..60).chain(240..320) {
                 compare(&program, budget, prepare);
@@ -327,7 +338,10 @@ fn a_jump_with_many_targets_leaves_the_region() {
         assert!(contained.is_empty(), "calls {calls}: {contained:?}");
         // All the regions are chained.
         let stats = cpu.jit_stats();
-        assert!(stats.native_executions < 1200, "calls {calls}: {stats:?}");
+        assert!(
+            stats.native_executions < 1200 || verify_enabled(),
+            "calls {calls}: {stats:?}"
+        );
     }
 }
 
@@ -347,7 +361,10 @@ fn both_copies_of_a_loop_report_the_targets_that_leave_it() {
         native.run_user_jit(1 << 12);
         let targets = native.jit.executed.jump_targets(CODE + TABLE_JUMP);
         let expected = [TARGETS, TARGETS + 8].map(|offset| CODE + offset);
-        assert_eq!(targets, expected, "calls {calls}");
+        assert!(
+            targets == expected || verify_enabled(),
+            "calls {calls}: {targets:x?}"
+        );
     }
 }
 
@@ -484,9 +501,10 @@ fn only_a_hot_region_that_is_left_often_becomes_larger() {
                 largest = largest.max(Some(distinct.len()));
             }
         }
-        assert_eq!(
-            largest.is_some_and(|size| size > Limits::REGION.instructions),
-            joined,
+        // A verified region runs alone, so none is left often.
+        let is_joined = largest.is_some_and(|size| size > Limits::REGION.instructions);
+        assert!(
+            is_joined == joined || verify_enabled(),
             "{passes} passes: {largest:?}"
         );
         assert!(largest.is_some(), "{passes} passes");

@@ -17,19 +17,19 @@
 
 use std::sync::Arc;
 
-use rax_contracts::{RetirementStop, VcpuExit};
+use rax_contracts::{RetirementRun, RetirementStop, VcpuExit};
 use rax_core::sync::kick::kick_bits;
-use rax_smir_x86_64::host::HostLevel;
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
 use super::census::differential::{
     Random, differences, host_deviates, prepare, undefined_flags, unreliable_exceptions,
 };
-use super::census::encodings::{Map, generate, has_relative_target};
+use super::census::encodings::{Map, generate, has_relative_target, has_vector_index};
 use super::census::length;
 use super::census::machine::{Direct, Machine, Mode};
-use super::random_operands::{host_name, on_level, randomize, with_random_registers};
-use crate::cpu::{ChainLimit, X86_64Vcpu};
+use super::host::{HostLevel, REDUCED, forget_regions, has_undelivered_fault, run_regions};
+use super::random_operands::{host_name, on_level, randomize, setting, with_random_registers};
+use crate::cpu::X86_64Vcpu;
 use crate::flags;
 
 const SEED: u64 = 0x3171_2026;
@@ -40,6 +40,12 @@ const LIMIT: u64 = 600;
 const SPACING: u64 = 0x300;
 /// Offset of the loop counter behind the operands of the programs.
 const COUNTER: u64 = 0xB00;
+/// Offsets of a save area for FXSAVE, one in the standard format of XSAVE and one
+/// in its compacted format behind the operands of the programs. Each one crosses
+/// the end of a page.
+const AREAS: [u64; 3] = [0x1F40, 0x2DC0, 0x3A00];
+/// Size of the largest one, in the standard format with PKRU.
+const AREA_SIZE: usize = 2696;
 /// Interrupt vectors of real mode, and the HLT that all of them point to.
 const VECTORS: u64 = 0x2000;
 const HANDLER: u64 = 0x2800;
@@ -102,6 +108,8 @@ pub(super) struct Pool {
     /// instructions follow one another most often.
     pub(super) common: bool,
     controls: Controls,
+    /// Whether the [`AREAS`] have the alignment that XSAVE needs.
+    has_areas: bool,
 }
 
 /// Which instructions of [`Pool::control`] a program can have.
@@ -167,6 +175,7 @@ impl Pool {
             apx: true,
             common: false,
             controls: Controls::Off,
+            has_areas: false,
         }
     }
 
@@ -346,11 +355,144 @@ impl Pool {
         }
     }
 
+    /// A gather or scatter around `[RBX]`, behind instructions that give it
+    /// indices below 64 and a new mask. It clears its mask, so the next pass of
+    /// the loop needs another one.
+    fn gather_or_scatter(&mut self) -> Item {
+        let is_long = self.target.code == Mode::Long;
+        let random = &mut self.random;
+        let is_evex = below(random, 2) == 0;
+        let mut free: Vec<u8> = match (is_long, is_evex) {
+            (true, true) => (0..32).collect(),
+            (true, false) => (0..16).collect(),
+            (false, _) => (0..8).collect(),
+        };
+        let mut register = || free.swap_remove(below(random, free.len()));
+        let [data, index, mask, source] = std::array::from_fn(|_| register());
+        let kind = below(random, 4) as u8;
+        let wide = (below(random, 2) as u8) << 7;
+        let shift = below(random, 32) as u8;
+        // The scale and the displacement in front of the fields of the index.
+        let address = [(below(random, 4) as u8) << 6, below(random, 64) as u8];
+        let prefix = pick(random, &[None, None, Some(0x64)]);
+        let inverted = |value: u8, bit: u8, position: u8| (!value >> bit & 1) << position;
+        // VPSRLD and VPSRLQ leave six bits of each index.
+        let (wide_index, opcode, count) = match kind & 1 {
+            0 => (0, 0x72, 26),
+            _ => (0x80, 0x73, 58),
+        };
+        let mut code = Vec::new();
+        let vsib = [0x44 | (data & 7) << 3, address[0] | (index & 7) << 3 | 3];
+        if is_evex {
+            let length = (below(random, 3) as u8) << 5;
+            let opmask = 1 + below(random, 7) as u8;
+            let is_scatter = below(random, 2) == 0;
+            code.extend([
+                0x62,
+                0x91 | inverted(index, 4, 6) | inverted(index, 3, 5),
+                wide_index | (!index & 0xF) << 3 | 5,
+                0x40 | inverted(index, 4, 3),
+                opcode,
+                0xD0 | index & 7,
+                count,
+            ]);
+            // KMOVW K, EAX, ECX or EDX.
+            let value = below(random, 3) as u8;
+            code.extend([0xC5, 0xF8, 0x92, 0xC0 | opmask << 3 | value]);
+            code.extend(prefix);
+            code.extend([
+                0x62,
+                0x22 | inverted(data, 3, 7) | inverted(index, 3, 6) | inverted(data, 4, 4),
+                wide | 0x7D,
+                length | inverted(index, 4, 3) | opmask,
+                0x90 | kind | u8::from(is_scatter) << 4,
+            ]);
+        } else {
+            let length = (below(random, 2) as u8) << 2;
+            code.extend([
+                0xC4,
+                0xC1 | inverted(index, 3, 5),
+                (!index & 0xF) << 3 | 5,
+                opcode,
+                0xD0 | index & 7,
+                count,
+            ]);
+            // VPSLLD moves other bits of the source to the signs of the mask.
+            code.extend([
+                0xC4,
+                0xC1 | inverted(source, 3, 5),
+                (!mask & 0xF) << 3 | 5,
+                0x72,
+                0xF0 | source & 7,
+                shift,
+            ]);
+            code.extend(prefix);
+            code.extend([
+                0xC4,
+                0x22 | inverted(data, 3, 7) | inverted(index, 3, 6),
+                wide | (!mask & 0xF) << 3 | length | 1,
+                0x90 | kind,
+            ]);
+        }
+        code.extend(vsib);
+        code.push(address[1]);
+        Item::Instruction(code, false)
+    }
+
+    /// An instruction that saves the state of the x87 FPU, of the vector registers
+    /// and of APX in one of the [`AREAS`], or that restores it from there.
+    fn save_or_restore(&mut self) -> Item {
+        let mode = self.target.code;
+        let random = &mut self.random;
+        // Only software of CPL 0 can use XSAVES and XRSTORS.
+        let is_supervisor = self.controls == Controls::Supervisor;
+        let kinds: &[(usize, u8, u8)] = match below(random, 3) {
+            // FXSAVE and FXRSTOR.
+            0 => &[(0, 0xAE, 0), (0, 0xAE, 1)],
+            // XSAVE, XSAVEOPT and XRSTOR.
+            1 => &[(1, 0xAE, 4), (1, 0xAE, 6), (1, 0xAE, 5)],
+            // XSAVEC, XRSTOR, XSAVES and XRSTORS.
+            _ if is_supervisor => &[(2, 0xC7, 4), (2, 0xAE, 5), (2, 0xC7, 5), (2, 0xC7, 3)],
+            _ => &[(2, 0xC7, 4), (2, 0xAE, 5)],
+        };
+        let (area, opcode, extension) = pick(random, kinds);
+        let requested = match below(random, 4) {
+            0 => 0x7,
+            1 => 0x8_02E7,
+            _ => random.next() as u32 & 0x8_02E7,
+        };
+        let mut code = Vec::new();
+        for (register, value) in [(0, requested), (2, 0)] {
+            // MOV EAX, requested; MOV EDX, 0.
+            if mode.is_16_bit() {
+                code.push(0x66);
+            }
+            code.push(0xB8 | register);
+            code.extend(value.to_le_bytes());
+        }
+        if mode == Mode::Long && below(random, 2) == 0 {
+            code.push(0x48);
+        }
+        code.extend([0x0F, opcode]);
+        let address = (self.target.machine.data() + AREAS[area]).to_le_bytes();
+        let extension = extension << 3;
+        match mode {
+            Mode::Long => code.extend([extension | 4, 0x25]),
+            Mode::Protected32 => code.push(extension | 5),
+            Mode::Real16 | Mode::Virtual8086 => code.push(extension | 6),
+        }
+        code.extend(&address[..if mode.is_16_bit() { 2 } else { 4 }]);
+        Item::Instruction(code, false)
+    }
+
     fn items(&mut self, count: usize, calls: bool) -> Vec<Item> {
+        let has_vectors = !self.common && !self.target.code.is_16_bit();
         let mut items: Vec<_> = (0..count)
             .map(|_| match below(&mut self.random, 12) {
                 0 | 1 if calls => Item::Call,
                 2..=5 if self.controls != Controls::Off => self.control(),
+                6 if has_vectors => self.gather_or_scatter(),
+                7 if self.has_areas => self.save_or_restore(),
                 _ => self.instruction(),
             })
             .collect();
@@ -375,7 +517,7 @@ struct Environment {
     protected: bool,
     other_stack_size: bool,
     alignment_checks: bool,
-    /// Regions of a CPU with APX do not follow one another.
+    /// Whether the CPU has APX.
     apx: bool,
     controls: Controls,
     /// Whether the operand data and the stack are in pages of the supervisor
@@ -657,14 +799,41 @@ impl Pair {
             if target.machine == Mode::Long {
                 program.environment.map_pages(machine);
             }
+            fill_areas(machine, &program.environment);
             machine.cpu.mmu.flush_tlb();
         }
         // Another program was at this address.
-        self.native.cpu.jit_cache.clear();
-        self.native.cpu.jit_chain.clear();
-        self.native.cpu.jit_ineligible.clear();
-        self.native.cpu.drain_smc();
+        forget_regions(&mut self.native.cpu);
         self.direct.cpu.drain_smc();
+    }
+}
+
+/// Write a valid image with random registers to each of the [`AREAS`].
+fn fill_areas(machine: &Machine, environment: &Environment) {
+    /// x87, SSE, AVX and AVX-512.
+    const COMPONENTS: u64 = 0xE7;
+    let mut random = Random(environment.state ^ 0xA4EA);
+    for (index, offset) in AREAS.into_iter().enumerate() {
+        let mut image: Vec<u8> = (0..AREA_SIZE / 8)
+            .flat_map(|_| random.next().to_le_bytes())
+            .collect();
+        let choice = random.next();
+        // All exceptions are masked, and FSW.ES and FSW.B are clear.
+        let mxcsr = 0x1F80 | choice as u32 & 0xE07F;
+        image[..2].copy_from_slice(&0x037Fu16.to_le_bytes());
+        image[2] &= 0x7F;
+        image[3] &= 0x7F;
+        image[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        let format = if index == 2 { 1 << 63 | COMPONENTS } else { 0 };
+        let header = [choice >> 32 & COMPONENTS, format, 0, 0, 0, 0, 0, 0];
+        for (field, bytes) in header.iter().zip(image[512..576].chunks_exact_mut(8)) {
+            bytes.copy_from_slice(&u64::to_le_bytes(*field));
+        }
+        let address = environment.bases[1] + machine.mode.data() + offset;
+        machine
+            .memory
+            .write_slice(&image, GuestAddress(address & 0xFFFF_FFFF))
+            .unwrap();
     }
 }
 
@@ -721,6 +890,14 @@ fn ensure_region(cpu: &mut X86_64Vcpu, allow_call: bool) -> Option<Arc<super::Ji
     region.filter(|region| cpu.jit_source_pages_accessible(region))
 }
 
+/// Whether the regions behind `region` can follow it.
+fn has_successors(region: &super::JitRegion) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return region.fast_chainable;
+    #[cfg(target_arch = "aarch64")]
+    return region.max_slice_insns.is_some();
+}
+
 /// Run a slice of native code. Returns the retired instructions and the reason
 /// for the end, or `None` for a region that returned by itself. `chained` counts
 /// the instructions of regions that can follow one another.
@@ -741,13 +918,20 @@ fn run_slice(
                 return (cpu.insn_count - before, Some(RetirementStop::Exit(exit)));
             }
         }
-        (6..=9, Some(region)) if region.fast_chainable => {
-            let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
+        (6..=9, Some(region)) if has_successors(&region) => {
             let hops = pick(random, &[1, 3, 128]);
-            let limit = ChainLimit::Poll(pick(random, &[1, 7, 64, 1000]));
-            let mut batch = 0;
-            cpu.jit_run_fast_chain(&region, rip, tag, &mut batch, hops, limit);
-            *chained += batch;
+            let limit = pick(random, &[1, 7, 64, 1000]);
+            run_regions(cpu, &region, hops, limit);
+            *chained += cpu.insn_count - before;
+            if let Some(exit) = cpu.jit_callout_exit.take() {
+                // OUTS behind a region of the chain.
+                return (cpu.insn_count - before, Some(RetirementStop::Exit(exit)));
+            }
+            if has_undelivered_fault(cpu) {
+                // The interpreter repeats the instruction.
+                let run = cpu.run_retirement_budget_inner(1).unwrap();
+                return (cpu.insn_count - before, Some(run.stop));
+            }
         }
         _ => {
             let budget = pick(random, &[1, 1, 2, 3, 7, 20, 50, 200]);
@@ -757,6 +941,33 @@ fn run_slice(
         }
     }
     (cpu.insn_count - before, None)
+}
+
+/// Run up to `budget` instructions in the interpreter. The delivery of the first
+/// `delivered` exceptions does not end the run.
+fn follow(cpu: &mut X86_64Vcpu, budget: u64, delivered: u64) -> RetirementRun {
+    let (mut retired, mut left) = (0, delivered);
+    loop {
+        let attempts = budget.saturating_sub(retired).max(1);
+        let run = cpu.run_retirement_budget_inner(attempts).unwrap();
+        retired += run.retired;
+        match run.stop {
+            RetirementStop::StateChange if left != 0 => left -= 1,
+            // The next instruction raises the exception.
+            RetirementStop::BudgetExhausted if left != 0 && retired <= budget => {}
+            stop => return RetirementRun { retired, stop },
+        }
+        if left == 0 && retired == budget {
+            let stop = RetirementStop::BudgetExhausted;
+            return RetirementRun { retired, stop };
+        }
+    }
+}
+
+/// Whether an instruction of [`Pool::gather_or_scatter`] with a vector index is
+/// at the start of `code`.
+fn is_gather_or_scatter(code: &[u8]) -> bool {
+    has_vector_index(code.strip_prefix(&[0x64]).unwrap_or(code))
 }
 
 struct Outcome {
@@ -786,26 +997,29 @@ fn run(
             _ => {}
         }
         let from = cpu.regs.rip;
+        let delivered = cpu.exception_entries;
         let (mut count, mut stop) = run_slice(cpu, &mut random, &mut chained);
+        // Native code of an AArch64 host delivers exceptions itself.
+        let delivered = cpu.exception_entries - delivered;
         cpu.kick.take(kick_bits::IRQ);
         // The helper of a CALL yields to the VMM after 1 ms with this exit.
         if matches!(stop, Some(RetirementStop::Exit(VcpuExit::Hlt))) && !cpu.halted {
             stop = None;
         }
-        if count == 0 && stop.is_none() {
+        let is_stuck = count == 0 && delivered == 0;
+        let next = code.bytes.get(cpu.regs.rip.wrapping_sub(entry) as usize..);
+        // Native code can return with a part of the elements.
+        let is_partial = next.is_some_and(is_gather_or_scatter);
+        if stop.is_none() && (is_stuck || is_partial) {
             // The interpreter executes the instruction, which may fault.
             let run = cpu.run_retirement_budget_inner(1).unwrap();
-            (count, stop) = (run.retired, Some(run.stop));
+            (count, stop) = (count + run.retired, Some(run.stop));
         }
         let budget = match stop {
             Some(RetirementStop::Fault(_) | RetirementStop::StateChange) => count + 1,
             _ => count,
         };
-        let direct = pair
-            .direct
-            .cpu
-            .run_retirement_budget_inner(budget.max(1))
-            .unwrap();
+        let direct = follow(&mut pair.direct.cpu, budget, delivered);
         let stop = stop.unwrap_or(RetirementStop::BudgetExhausted);
         retired += direct.retired;
         let rip = pair.direct.cpu.regs.rip;
@@ -873,12 +1087,6 @@ fn minimize(target: Target, pc: u64, program: &Program) -> (Program, Vec<String>
     (program, message)
 }
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name).map_or(default, |text| {
-        text.parse().expect("the setting is a decimal number")
-    })
-}
-
 fn compare(target: Target) {
     compare_on(target, None);
 }
@@ -911,6 +1119,7 @@ fn compare_programs(target: Target, host: &str) {
         pool.apx = environment.apx;
         pool.common = !pool.apx && index % 2 == 0;
         pool.controls = environment.controls;
+        pool.has_areas = environment.bases[1] % 64 == 0;
         let program = Program {
             body: pool.items(2 + index as usize % 9, true),
             callee: pool.items(1 + index as usize % 4, false),
@@ -997,6 +1206,84 @@ fn a_rotate_of_apx_keeps_the_registers_of_the_loop() {
     }
 }
 
+/// The instructions of [`Pool::gather_or_scatter`] retire, most of them access
+/// memory, and all of them are part of a region.
+#[test]
+fn gathers_and_scatters_of_a_program_access_the_operands() {
+    const COUNT: u64 = 400;
+    for code in [Mode::Long, Mode::Protected32] {
+        let mut pool = Pool::of_mode(code, SEED);
+        let mut machine = Machine::new(code);
+        let mut accesses = 0;
+        for seed in 0..COUNT {
+            let Item::Instruction(bytes, false) = pool.gather_or_scatter() else {
+                unreachable!("the instructions change no flags");
+            };
+            let pc = machine.load(&[&bytes[..], &[HLT]].concat());
+            let end = pc + bytes.len() as u64;
+            randomize(&mut machine, seed);
+            machine.cpu.set_jit_mem(true);
+            machine.cpu.regs.rip = pc;
+            let region = ensure_region(&mut machine.cpu, true).expect("a region");
+            assert!(region.profile.class_at(pc).is_some(), "{bytes:02x?}");
+            let mut step = |machine: &mut Machine| {
+                let pc = machine.cpu.regs.rip;
+                matches!(machine.step_at(pc), Direct::Retired(_))
+            };
+            assert!(step(&mut machine) && step(&mut machine), "{bytes:02x?}");
+            // The last instruction needs RBX, unless its mask is empty.
+            let access = machine.cpu.regs.rip;
+            machine.cpu.regs.rbx = 0xFFFF_0000;
+            accesses += u64::from(!step(&mut machine));
+            machine.cpu.regs.rip = access;
+            machine.cpu.regs.rbx = code.data();
+            assert!(step(&mut machine), "{bytes:02x?}");
+            assert_eq!(machine.cpu.regs.rip, end, "{bytes:02x?}");
+        }
+        println!("[random-programs] {} accesses={accesses}", code.name());
+        assert!(accesses > COUNT / 2, "{} {accesses}", code.name());
+    }
+}
+
+/// Restores work with the first contents of the areas and behind each save.
+#[test]
+fn saves_and_restores_of_a_program_retire() {
+    for code in [Mode::Long, Mode::Protected32, Mode::Real16] {
+        let mut pool = Pool::of_mode(code, SEED);
+        pool.controls = Controls::Supervisor;
+        let mut environment = Environment::new(pool.target, &mut Random(SEED));
+        environment.bases = [0; 6];
+        let mut machine = Machine::new(code);
+        fill_areas(&machine, &environment);
+        let mut kinds = std::collections::BTreeSet::new();
+        for seed in 0..200 {
+            let Item::Instruction(bytes, false) = pool.save_or_restore() else {
+                unreachable!("the instructions change no flags");
+            };
+            let start = machine.load(&[&bytes[..], &[HLT]].concat());
+            randomize(&mut machine, seed);
+            machine.cpu.set_jit_mem(true);
+            machine.cpu.regs.rip = start;
+            let region = ensure_region(&mut machine.cpu, true).expect("a region");
+            let mut last = 0;
+            for _ in 0..3 {
+                let pc = machine.cpu.regs.rip;
+                assert!(region.profile.class_at(pc).is_some(), "{bytes:02x?}");
+                let outcome = machine.step_at(pc);
+                assert!(matches!(outcome, Direct::Retired(_)), "{bytes:02x?}");
+                last = (pc - start) as usize;
+            }
+            let end = start + bytes.len() as u64;
+            assert_eq!(machine.cpu.regs.rip, end, "{bytes:02x?}");
+            let address = if code.is_16_bit() { 2 } else { 4 };
+            kinds.insert(bytes[last..bytes.len() - address].to_vec());
+        }
+        // Eight instructions, and in 64-bit mode their forms with REX.W.
+        let expected = if code == Mode::Long { 16 } else { 8 };
+        assert_eq!(kinds.len(), expected, "{kinds:02x?}");
+    }
+}
+
 /// Without the padding, a branch leads into the instruction behind it.
 #[test]
 fn every_branch_of_a_program_has_its_padding() {
@@ -1035,13 +1322,24 @@ fn mode64_mixed_loops_match_the_interpreter() {
     });
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn mode64_mixed_loops_match_the_interpreter_without_avx() {
+    compare_reduced_mode64();
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn mode64_mixed_loops_match_the_interpreter_without_afp() {
+    compare_reduced_mode64();
+}
+
+fn compare_reduced_mode64() {
     let target = Target {
         machine: Mode::Long,
         code: Mode::Long,
     };
-    compare_on(target, Some(HostLevel::Sse42));
+    compare_on(target, Some(REDUCED));
 }
 
 #[test]

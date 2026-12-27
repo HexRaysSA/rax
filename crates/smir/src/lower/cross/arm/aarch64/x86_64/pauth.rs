@@ -27,10 +27,19 @@ fn general(number: u8) -> VReg {
     }
 }
 
+fn operand(operand: PauthModifier) -> VReg {
+    match operand {
+        PauthModifier::Zero => VReg::Imm(0),
+        PauthModifier::Register(number) => general(number),
+        PauthModifier::Sp => VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
+    }
+}
+
 impl Aarch64X86_64Lowerer {
     /// Execute the pointer authentication instruction `raw`. Its result comes
     /// from the table of recorded results, or from the CPU, which records it.
-    /// `target` receives the address that a branch continues at.
+    /// `target` receives the address that a branch continues at, or that of a
+    /// load.
     pub(super) fn lower_recorded_pauth(
         &mut self,
         position: Position,
@@ -38,13 +47,8 @@ impl Aarch64X86_64Lowerer {
         lookup: A64PauthLookup,
         target: Option<VReg>,
     ) -> Result<(), LowerError> {
-        let modifier = match lookup.modifier {
-            PauthModifier::Zero => VReg::Imm(0),
-            PauthModifier::Register(number) => general(number),
-            PauthModifier::Sp => VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
-        };
-        let pointer = self.read_gpr(general(lookup.pointer), ADDR)?;
-        let modifier = self.read_gpr(modifier, B0)?;
+        let pointer = self.read_gpr(operand(lookup.pointer), ADDR)?;
+        let modifier = self.read_gpr(operand(lookup.modifier), B0)?;
 
         // The address of the entry, as `A64PauthResults::slot` computes it.
         const { assert!(size_of::<A64PauthResult>() == 32) };
@@ -95,18 +99,18 @@ impl Aarch64X86_64Lowerer {
         }
         self.asm()
             .emit_mov_rm(ACC, entry, A64PauthResult::VALUE_OFFSET, OpWidth::W64);
-        match lookup.destination {
-            A64PauthDestination::Register(number) => self.write_gpr(general(number), ACC)?,
-            A64PauthDestination::Branch { link } => {
-                if link {
-                    let next = position.guest_pc.wrapping_add(4);
-                    self.emit_mov_imm(HI, next as i64, OpWidth::W64);
-                    self.write_gpr(general(30), HI)?;
-                }
-                if let Some(target) = target {
-                    self.write_gpr(target, ACC)?;
-                }
-            }
+        let result = match lookup.destination {
+            A64PauthDestination::Register(31) => None,
+            A64PauthDestination::Register(number) => Some(general(number)),
+            A64PauthDestination::Branch { .. } | A64PauthDestination::Address => target,
+        };
+        if lookup.destination == (A64PauthDestination::Branch { link: true }) {
+            let next = position.guest_pc.wrapping_add(4);
+            self.emit_mov_imm(HI, next as i64, OpWidth::W64);
+            self.write_gpr(general(30), HI)?;
+        }
+        if let Some(result) = result {
+            self.write_gpr(result, ACC)?;
         }
         self.emit_cold_path(unknown, move |s| {
             s.emit_instruction_helper(position, raw)?;

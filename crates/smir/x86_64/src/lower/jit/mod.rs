@@ -7,6 +7,8 @@ mod call;
 mod callout;
 mod chain;
 mod chained_call;
+#[cfg(feature = "smir-jit")]
+mod cmpccxadd;
 mod cmpxchg_pair;
 mod compact;
 mod conditional_memory;
@@ -24,6 +26,7 @@ mod memory_address;
 mod memory_value;
 mod mxcsr;
 mod read_modify_write;
+mod register_pair;
 mod scalar_alu_rmw;
 mod scalar_alu_source;
 mod scalar_memory;
@@ -33,6 +36,7 @@ mod status_flags;
 mod string_operand;
 mod vector_memory;
 mod vector_operand;
+mod vsib_loop;
 mod x87_data;
 
 #[cfg(feature = "smir-jit")]
@@ -61,6 +65,7 @@ pub(crate) use memory_address::{
     make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
 };
 pub(super) use mxcsr::{MXCSR_EXCEPTION_MASKS, MxcsrTransfer};
+pub(super) use register_pair::DeferredRegisterPair;
 pub(super) use scalar_memory::SlowPathAddress;
 pub(super) use shared::{SharedCode, SharedCodeUses};
 pub(super) use status_flags::{FlagUse, ParkedFlags, parking_blocks};
@@ -68,4 +73,5 @@ pub(super) use string_operand::DeferredString;
 #[cfg(all(test, feature = "smir-jit"))]
 pub(crate) use vector_operand::BorrowedOperands;
 pub(super) use vector_operand::{DeferredOperandSlowPath, OperandInstruction, OperandResult};
+pub(super) use vsib_loop::DeferredVsibLoop;
 pub(super) use x87_data::DeferredX87;

@@ -8,8 +8,8 @@
 //! Inside a multi-block region the whole range is first checked as plain RAM,
 //! so an access never touches MMIO and never writes one half before the other
 //! half faults. A refused access exits the region and the interpreter executes
-//! the instruction. Bounded regions own their faults instead, and access one
-//! byte at a time in the interpreter's order.
+//! the instruction. Bounded regions own their faults instead. Both access memory
+//! with the functions of the interpreter.
 
 use super::*;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
@@ -37,58 +37,30 @@ fn write_slot(state: &mut Aarch64GuestRegs, register: u32, bytes: &[u8]) {
 }
 
 impl AArch64Cpu {
-    /// Bytes to access at a time for elements of `element` bytes.
-    ///
-    /// A multi-block region has already checked the range as plain RAM, and
-    /// `jit_fast_tlb_allowed` excludes watchpoints, alignment checks, and
-    /// big-endian data, so whole words are equivalent to bytes there. The
-    /// scalar accessors translate each page of a word that crosses a boundary.
-    /// Every other access keeps the interpreter's byte order and faults.
-    fn jit_vector_chunk(&self, element: usize) -> usize {
-        if self.jit.multi_block_active && self.jit_fast_tlb_allowed() {
-            element.min(8)
-        } else {
-            1
-        }
-    }
-
-    fn jit_read_vector(&self, addr: u64, bytes: &mut [u8], element: usize) -> Result<(), ArmError> {
-        let chunk = self.jit_vector_chunk(element);
-        for (index, part) in bytes.chunks_exact_mut(chunk).enumerate() {
-            let va = addr.wrapping_add((index * chunk) as u64);
-            match chunk {
-                4 => part.copy_from_slice(&self.mem_read_u32(va)?.to_le_bytes()),
-                8 => part.copy_from_slice(&self.mem_read_u64(va)?.to_le_bytes()),
-                _ => part[0] = self.mem_read_u8(va)?,
-            }
+    /// Load registers of `size` bytes one after the other.
+    fn jit_read_vector(&self, addr: u64, bytes: &mut [u8], size: usize) -> Result<(), ArmError> {
+        for (index, register) in bytes.chunks_exact_mut(size).enumerate() {
+            let va = addr.wrapping_add((index * size) as u64);
+            let value = self.read_vector_unit(va, size)?;
+            register.copy_from_slice(&value.to_le_bytes()[..size]);
         }
         Ok(())
     }
 
-    fn jit_write_vector(
-        &mut self,
-        addr: u64,
-        bytes: &[u8],
-        element: usize,
-    ) -> Result<(), ArmError> {
-        let chunk = self.jit_vector_chunk(element);
-        for (index, part) in bytes.chunks_exact(chunk).enumerate() {
-            let va = addr.wrapping_add((index * chunk) as u64);
-            match *part {
-                [a, b, c, d] => self.mem_write_u32(va, u32::from_le_bytes([a, b, c, d]))?,
-                [a, b, c, d, e, f, g, h] => {
-                    self.mem_write_u64(va, u64::from_le_bytes([a, b, c, d, e, f, g, h]))?
-                }
-                _ => self.mem_write_u8(va, part[0])?,
-            }
+    /// Store registers of `size` bytes one after the other.
+    fn jit_write_vector(&mut self, addr: u64, bytes: &[u8], size: usize) -> Result<(), ArmError> {
+        for (index, register) in bytes.chunks_exact(size).enumerate() {
+            let va = addr.wrapping_add((index * size) as u64);
+            let mut value = [0; REGISTER_BYTES];
+            value[..size].copy_from_slice(register);
+            self.write_vector_unit(va, size, u128::from_le_bytes(value))?;
         }
         Ok(())
     }
 
     /// Whether a register pair can complete here: no watchpoint, alignment
     /// check, or big-endian conversion applies, and the whole range is plain
-    /// RAM. The interpreter transfers the bytes of the two halves alternately,
-    /// so it has to execute any pair that could stop partway.
+    /// RAM. The interpreter has to execute any pair that could stop partway.
     fn jit_vector_pair_allowed(&self, addr: u64, length: usize, write: bool) -> bool {
         self.jit_fast_tlb_allowed() && self.jit_range_is_plain_ram(addr, length, write)
     }

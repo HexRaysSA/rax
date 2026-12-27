@@ -360,19 +360,10 @@ impl Aarch64X86_64Lowerer {
             return checked(self);
         }
         let misses = self.emit_aligned_tlb_lookup(address, 16, true, ADDR);
-        // CMPXCHG16B takes the new value from RCX:RBX, but RBX can be the home of
-        // a guest register, so its value waits in B0.
-        self.load_vreg_to(new[0], B0, OpWidth::W64)?;
-        self.load_vreg_to(new[1], RHS, OpWidth::W64)?;
+        self.emit_load_new_pair(new)?;
         self.load_vreg_to(expected[0], ACC, OpWidth::W64)?;
         self.load_vreg_to(expected[1], HI, OpWidth::W64)?;
-        {
-            let mut e = self.asm();
-            e.emit_xchg(PhysReg::Rbx, B0, OpWidth::W64);
-            e.emit_lock_prefix();
-            e.emit_cmpxchg16b_disp(ADDR, 0, DispSize::Auto);
-            e.emit_mov_rr(PhysReg::Rbx, B0, OpWidth::W64);
-        }
+        self.emit_host_cas_pair();
         self.emit_equality_value(RHS);
         self.write_gpr(dsts[0], ACC)?;
         self.write_gpr(dsts[1], HI)?;
@@ -381,7 +372,63 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
-    /// `cas_pair_fn(ctx, address, &A64CasPairArgs, order) -> ok`.
+    /// Load the new value for [`Self::emit_host_cas_pair`]. `CMPXCHG16B` takes it
+    /// from RCX:RBX, but RBX can be the home of a guest register, so that half
+    /// waits in `B0`.
+    pub(super) fn emit_load_new_pair(&mut self, new: [VReg; 2]) -> Result<(), LowerError> {
+        self.load_vreg_to(new[0], B0, OpWidth::W64)?;
+        self.load_vreg_to(new[1], RHS, OpWidth::W64)
+    }
+
+    /// Replace the 16 bytes at the host address in `ADDR` if they are the value in
+    /// `ACC` and `HI`, which receive the old one. Sets ZF if they were.
+    pub(super) fn emit_host_cas_pair(&mut self) {
+        let mut e = self.asm();
+        e.emit_xchg(PhysReg::Rbx, B0, OpWidth::W64);
+        e.emit_lock_prefix();
+        e.emit_cmpxchg16b_disp(ADDR, 0, DispSize::Auto);
+        e.emit_mov_rr(PhysReg::Rbx, B0, OpWidth::W64);
+    }
+
+    /// Replace the 16 bytes at `address` through the callback if they are the
+    /// value in the frame at the slots `expected`. Sets ZF if they were.
+    pub(super) fn emit_cas_pair_of_frame(
+        &mut self,
+        guest_pc: u64,
+        address: PhysReg,
+        expected: [i32; 2],
+        new: [VReg; 2],
+        order: MemoryOrder,
+    ) -> Result<(), LowerError> {
+        let block = self.call_block();
+        for (half, recorded) in [0, 8].into_iter().zip(expected) {
+            let slot = block + pair::EXPECTED + half;
+            let mut e = self.asm();
+            e.emit_mov_rm(ACC, PhysReg::Rbp, recorded, OpWidth::W64);
+            e.emit_mov_mr(PhysReg::Rbp, slot, ACC, OpWidth::W64);
+        }
+        self.emit_cas_pair_argument(block + pair::NEW, new)?;
+        self.emit_cas_pair_call(guest_pc, address, block, order)?;
+        self.asm().emit_alu_mi_disp(
+            7, // CMP
+            PhysReg::Rbp,
+            block + pair::SUCCESS,
+            DispSize::Auto,
+            1,
+            OpWidth::W64,
+        );
+        Ok(())
+    }
+
+    fn emit_cas_pair_argument(&mut self, slot: i32, values: [VReg; 2]) -> Result<(), LowerError> {
+        for (value, slot) in values.into_iter().zip([slot, slot + 8]) {
+            let value = self.read_gpr(value, ACC)?;
+            self.asm()
+                .emit_mov_mr(PhysReg::Rbp, slot, value, OpWidth::W64);
+        }
+        Ok(())
+    }
+
     fn emit_checked_cas_pair(
         &mut self,
         guest_pc: u64,
@@ -393,13 +440,30 @@ impl Aarch64X86_64Lowerer {
         order: MemoryOrder,
     ) -> Result<(), LowerError> {
         let block = self.call_block();
-        for (values, offset) in [(expected, pair::EXPECTED), (new, pair::NEW)] {
-            for (value, slot) in values.into_iter().zip([offset, offset + 8]) {
-                let value = self.read_gpr(value, ACC)?;
-                self.asm()
-                    .emit_mov_mr(PhysReg::Rbp, block + slot, value, OpWidth::W64);
-            }
+        self.emit_cas_pair_argument(block + pair::EXPECTED, expected)?;
+        self.emit_cas_pair_argument(block + pair::NEW, new)?;
+        self.emit_cas_pair_call(guest_pc, address, block, order)?;
+        for (dst, slot) in [
+            (dsts[0], pair::OLD),
+            (dsts[1], pair::OLD + 8),
+            (success, pair::SUCCESS),
+        ] {
+            self.asm()
+                .emit_mov_rm(ACC, PhysReg::Rbp, block + slot, OpWidth::W64);
+            self.write_gpr(dst, ACC)?;
         }
+        Ok(())
+    }
+
+    /// `cas_pair_fn(ctx, address, &A64CasPairArgs, order) -> ok` for pairs of
+    /// doublewords. The frame has the arguments at `block`.
+    fn emit_cas_pair_call(
+        &mut self,
+        guest_pc: u64,
+        address: PhysReg,
+        block: i32,
+        order: MemoryOrder,
+    ) -> Result<(), LowerError> {
         self.emit_copy(ADDR, address, OpWidth::W64);
         {
             let mut e = self.asm();
@@ -419,16 +483,6 @@ impl Aarch64X86_64Lowerer {
             Receiver::Context,
             Outcome::Status,
             None,
-        )?;
-        for (dst, slot) in [
-            (dsts[0], pair::OLD),
-            (dsts[1], pair::OLD + 8),
-            (success, pair::SUCCESS),
-        ] {
-            self.asm()
-                .emit_mov_rm(ACC, PhysReg::Rbp, block + slot, OpWidth::W64);
-            self.write_gpr(dst, ACC)?;
-        }
-        Ok(())
+        )
     }
 }

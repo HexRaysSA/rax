@@ -15,10 +15,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::compile::RegionCode;
 use super::state::PolicyBits;
 use super::*;
-use rax_smir::hash::FastHashMap;
+use rax_smir::hash::{FastHashMap, FastHashSet};
 
 /// Most guest and native code that [`Translations`] keeps.
 const TRANSLATION_BYTES: usize = 32 * 1024 * 1024;
+/// Most accesses in `Entries::scattered`. Reaching the limit forgets them all.
+const SCATTERED_LIMIT: usize = 4096;
 
 /// Properties of a CPU that software does not change, but that may differ
 /// between two CPUs.
@@ -46,6 +48,10 @@ struct Entries {
     code: FastHashMap<TranslationKey, Arc<RegionCode>>,
     /// Sum of `RegionCode::bytes` over `code`.
     bytes: usize,
+    /// PCs of the accesses that change their page most of the time, see
+    /// [`super::scattered`]. Other instructions at the same address, for example
+    /// of another process, only run slower if they are taken for these.
+    scattered: FastHashSet<u64>,
 }
 
 /// Native code by its key. No lock of another object is taken with the one of
@@ -58,8 +64,31 @@ impl Translations {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The code for `key`, unless more is known about its accesses by now.
     fn find(&self, key: &TranslationKey) -> Option<Arc<RegionCode>> {
-        self.entries().code.get(key).cloned()
+        let entries = self.entries();
+        let code = entries.code.get(key)?;
+        let mut scattered = entries.scattered.iter();
+        let is_outdated = scattered.any(|&pc| code.compares_page_of(pc));
+        (!is_outdated).then(|| Arc::clone(code))
+    }
+
+    /// Remember that `accesses` change their page most of the time.
+    pub(super) fn add_scattered(&self, accesses: &FastHashSet<u64>) {
+        let scattered = &mut self.entries().scattered;
+        if scattered.len() + accesses.len() > SCATTERED_LIMIT {
+            scattered.clear();
+        }
+        scattered.extend(accesses);
+    }
+
+    /// The accesses between these addresses that change their page most of the
+    /// time.
+    pub(super) fn scattered_in(&self, ranges: &[(u64, u64)]) -> FastHashSet<u64> {
+        let scattered = &self.entries().scattered;
+        let is_inside = |pc: u64| ranges.iter().any(|&(start, end)| start <= pc && pc < end);
+        let accesses = scattered.iter().copied();
+        accesses.filter(|&pc| is_inside(pc)).collect()
     }
 
     fn keep(&self, key: TranslationKey, code: &Arc<RegionCode>) {

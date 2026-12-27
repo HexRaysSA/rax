@@ -24,6 +24,7 @@ mod runs;
 mod shifted;
 mod values;
 mod vector;
+mod vector_elements;
 mod vector_estimate;
 mod vector_fixed;
 mod vector_float;
@@ -33,6 +34,7 @@ mod vector_memory;
 mod vector_ops;
 mod vector_permute;
 mod vector_plan;
+mod vector_underflow;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 

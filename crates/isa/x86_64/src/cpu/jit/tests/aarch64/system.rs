@@ -4,7 +4,8 @@
 use vm_memory::{Bytes, GuestAddress};
 
 use super::super::census::machine::{Machine, Mode};
-use super::Pair;
+use super::{Pair, run_region};
+use crate::cpu::jit::profile::InsnClass;
 
 const CODE: u64 = 0x10_0000;
 /// Distance between two programs.
@@ -97,17 +98,40 @@ fn the_interrupt_flag_and_its_shadow_match_the_interpreter() {
     assert_programs_agree(&mut pair, &programs(&INSTRUCTIONS, 3), &SETTINGS);
 }
 
+/// The interrupt shadow lasts until the run loop has the fault of the instruction
+/// behind STI. Nothing else reports it if the run ends in front of it.
+#[test]
+fn a_fault_that_is_not_delivered_yet_leaves_the_interrupt_shadow() {
+    // STI; MOV RAX, [400000h]
+    const PROGRAM: &[u8] = &[0xFB, 0x48, 0x8B, 0x04, 0x25, 0, 0, 0x40, 0];
+    for verify in [false, true] {
+        let mut pair = Pair::new(Mode::Long);
+        pair.load(CODE, PROGRAM);
+        let cpu = &mut pair.native.cpu;
+        cpu.jit_host.verify = verify;
+        cpu.regs.rflags &= !IF;
+        assert!(run_region(cpu, LIMIT));
+        assert_eq!((cpu.regs.rip, cpu.interrupt_inhibit), (CODE + 1, true));
+        // Verification repeats the instruction instead.
+        assert_eq!(cpu.jit_report_fault().is_some(), !verify);
+        assert_eq!(cpu.interrupt_inhibit, verify);
+    }
+}
+
 /// Supervisor code reaches user pages only between STAC and CLAC, also if an
 /// earlier access has already found the page.
 #[test]
 fn supervisor_accesses_to_user_pages_follow_ac() {
-    const INSTRUCTIONS: [Instruction; 6] = [
+    // The runtime has a function for each kind of access.
+    const INSTRUCTIONS: [Instruction; 8] = [
         ("stac", &[0x0F, 0x01, 0xCB]),
         ("clac", &[0x0F, 0x01, 0xCA]),
         ("add [rbx], rax", &[0x48, 0x01, 0x03]),
         ("mov rdx, [rbx]", &[0x48, 0x8B, 0x13]),
         ("add [rsp], rax", &[0x48, 0x01, 0x04, 0x24]),
         ("smsw ecx", &[0x0F, 0x01, 0xE1]),
+        ("movups xmm1, [rbx]", &[0x0F, 0x10, 0x0B]),
+        ("movups [rbx], xmm1", &[0x0F, 0x11, 0x0B]),
     ];
     const SETTINGS: [Setting; 2] = [
         ("SMAP", |machine| {
@@ -163,6 +187,15 @@ fn changes_of_ac_keep_the_translations_of_native_code() {
     assert_eq!((stop.reason.as_str(), stop.retired), ("end", PASSES * 6));
     let calls = pair.native.cpu.jit_host.interpreter_calls;
     assert!(calls < 10, "{calls} interpreter calls");
+
+    // Neither of them calls the runtime.
+    let cpu = &mut pair.native.cpu;
+    cpu.regs.rip = CODE;
+    let region = cpu.jit_compile_region_with_edge_exits(true).unwrap();
+    let profile = region.expect("the loop is a region").profile;
+    for pc in [CODE, CODE + 6] {
+        assert_eq!(profile.class_at(pc), Some(InsnClass::Native), "{pc:#x}");
+    }
 }
 
 #[test]

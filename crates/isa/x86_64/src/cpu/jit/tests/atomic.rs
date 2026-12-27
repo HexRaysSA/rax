@@ -35,6 +35,11 @@ const ACCESSES: &[(&str, &[u8])] = &[
     ("lock btr [rbx], 9", &[0xF0, 0x0F, 0xBA, 0x33, 0x09]),
     ("lock btc [rbx], rcx", &[0xF0, 0x48, 0x0F, 0xBB, 0x0B]),
     ("lock cmpxchg8b [rbx]", &[0xF0, 0x0F, 0xC7, 0x0B]),
+    ("cmpexadd [rbx], ecx, edx", &[0xC4, 0xE2, 0x69, 0xE4, 0x0B]),
+    ("cmpnbxadd [rbx], rcx, rdx", &[0xC4, 0xE2, 0xE9, 0xE3, 0x0B]),
+    ("cmpbxadd [rbx], rcx, rcx", &[0xC4, 0xE2, 0xF1, 0xE2, 0x0B]),
+    ("cmplxadd [rbx], eax, esi", &[0xC4, 0xE2, 0x49, 0xEC, 0x03]),
+    ("cmpnlxadd [rbx], rdi, rbp", &[0xC4, 0xE2, 0xD1, 0xED, 0x3B]),
 ];
 
 #[test]
@@ -158,9 +163,9 @@ fn a_misaligned_pair_exchange_goes_back_to_the_interpreter() {
     }
 }
 
-/// Every pass changes seven values of the data page, which another processor
+/// Every pass changes eight values of the data page, which another processor
 /// changes at the same time.
-const CONTENTION: [u8; 74] = [
+const CONTENTION: [u8; 92] = [
     0xF0, 0xFF, 0x07, // LOCK INC DWORD [RDI]
     0xBA, 0x01, 0x00, 0x00, 0x00, // MOV EDX, 1
     0xF0, 0x48, 0x0F, 0xC1, 0x57, 0x08, // LOCK XADD [RDI+8], RDX
@@ -178,17 +183,32 @@ const CONTENTION: [u8; 74] = [
     0xF0, 0x48, 0x0F, 0xC7, 0x4F, 0x20, // LOCK CMPXCHG16B [RDI+20h]
     0x75, 0xF0, // JNE to the first LEA of the pair
     0xF0, 0xFF, 0x4F, 0x30, // LOCK DEC DWORD [RDI+30h]
+    0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, // MOV RAX, -1
+    0xBA, 0x01, 0x00, 0x00, 0x00, // MOV EDX, 1
+    0xC4, 0xE2, 0xE9, 0xE2, 0x47, 0x38, // CMPBXADD [RDI+38h], RAX, RDX
     0xFF, 0xCE, // DEC ESI
-    0x75, 0xB7, // JNZ to the first instruction
+    0x75, 0xA5, // JNZ to the first instruction
     HLT,
 ];
 
-/// Offsets of the LOCK instructions of [`CONTENTION`].
-const LOCKED: [usize; 7] = [0, 8, 14, 20, 33, 57, 65];
+/// Offsets of the atomic instructions of [`CONTENTION`]. The last one has a VEX
+/// prefix, and all other ones have LOCK.
+const LOCKED: [usize; 8] = [0, 8, 14, 20, 33, 57, 65, 81];
 
 #[test]
 fn processors_do_not_lose_updates_of_each_other() {
-    const PASSES: [u64; 2] = [30_000, 30_001];
+    change_at_the_same_time([(true, 30_000), (true, 30_001)]);
+}
+
+#[test]
+fn native_code_and_the_interpreter_do_not_lose_updates_of_each_other() {
+    // Native code runs a pass in a fraction of the time.
+    change_at_the_same_time([(true, 300_000), (false, 20_001)]);
+}
+
+/// Run [`CONTENTION`] on two processors. For each of them, `processors` has
+/// whether it runs native code and its number of passes.
+fn change_at_the_same_time(processors: [(bool, u64); 2]) {
     let data = Mode::Long.data();
     let mut machine = Machine::new(Mode::Long);
     let memory = Arc::clone(&machine.memory);
@@ -196,9 +216,9 @@ fn processors_do_not_lose_updates_of_each_other() {
     // The program is longer than a slot of the machine.
     memory.write_slice(&CONTENTION, GuestAddress(pc)).unwrap();
     memory.write_slice(&[0; 0x40], GuestAddress(data)).unwrap();
-    let start = Barrier::new(PASSES.len());
+    let start = Barrier::new(processors.len());
     std::thread::scope(|scope| {
-        for (id, passes) in PASSES.into_iter().enumerate() {
+        for (id, (is_native, passes)) in processors.into_iter().enumerate() {
             let (memory, start) = (&memory, &start);
             scope.spawn(move || {
                 let mut machine = Machine::new(Mode::Long);
@@ -206,24 +226,28 @@ fn processors_do_not_lose_updates_of_each_other() {
                 machine.reset_cpu();
                 let regs = &mut machine.cpu.regs;
                 (regs.rip, regs.rdi, regs.rsi) = (pc, data, passes);
-                let region = machine.cpu.jit_compile_region().unwrap().unwrap();
-                for offset in LOCKED {
-                    assert_eq!(CONTENTION[offset], 0xF0);
-                    let class = region.profile.class_at(pc + offset as u64);
-                    assert_eq!(class, Some(InsnClass::Native), "+{offset:#x}");
+                machine.cpu.set_jit_enabled(is_native);
+                if is_native {
+                    let region = machine.cpu.jit_compile_region().unwrap().unwrap();
+                    for offset in LOCKED {
+                        assert!(matches!(CONTENTION[offset], 0xF0 | 0xC4));
+                        let class = region.profile.class_at(pc + offset as u64);
+                        assert_eq!(class, Some(InsnClass::Native), "+{offset:#x}");
+                    }
+                    let key = (pc, machine.cpu.jit_mode_tag());
+                    machine.cpu.jit_cache.insert(key, Some(Arc::new(region)));
                 }
-                let key = (pc, machine.cpu.jit_mode_tag());
-                machine.cpu.jit_cache.insert(key, Some(Arc::new(region)));
                 start.wait();
                 while !machine.cpu.halted {
                     let exit = machine.cpu.run().unwrap();
                     assert!(matches!(exit, VcpuExit::Hlt), "{exit:?}");
                 }
                 assert_eq!(machine.cpu.regs.rsi, 0);
+                assert_eq!(machine.cpu.jit_region_count() != 0, is_native);
             });
         }
     });
-    let total: u64 = PASSES.iter().sum();
+    let total: u64 = processors.iter().map(|(_, passes)| passes).sum();
     let word = |offset| -> u64 { memory.read_obj(GuestAddress(data + offset)).unwrap() };
     let double = |offset| -> u32 { memory.read_obj(GuestAddress(data + offset)).unwrap() };
     assert_eq!(u64::from(double(0)), total, "INC");
@@ -233,6 +257,7 @@ fn processors_do_not_lose_updates_of_each_other() {
     assert_eq!(word(0x18), total, "CMPXCHG");
     assert_eq!([word(0x20), word(0x28)], [total; 2], "CMPXCHG16B");
     assert_eq!(double(0x30), (total as u32).wrapping_neg(), "DEC");
+    assert_eq!(word(0x38), total, "CMPBXADD");
 }
 
 /// Every pass changes three misaligned values, one of them across the end of a

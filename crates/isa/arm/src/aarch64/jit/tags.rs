@@ -2,10 +2,12 @@
 //!
 //! This native code is for memory without allocation tags. A tag that is loaded
 //! is zero, and a tag that is stored only has the effects of its instruction on
-//! data and on the base register. The planner leaves [tag accesses](accesses_tags)
-//! of other memory to the interpreter. `IRG` picks the lowest tag that its mask
-//! permits, or tag zero on a CPU without the extension.
+//! data and on the base register. `LDGM` and `STGM` still need the permission to
+//! access their block. The planner leaves [tag accesses](accesses_tags) of other
+//! memory to the interpreter. `IRG` picks the lowest tag that its mask permits, or
+//! tag zero on a CPU without the extension.
 
+use crate::aarch64::execute::tags::TAG_BLOCK_SIZE;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{
     ARM_SEQUENCE_ADDRESS, ArmRuntimeOp, ArmSequence, ArmSequenceAccess, ArmStep, OpKind,
@@ -220,121 +222,6 @@ impl Indexing {
     }
 }
 
-/// `STG`, `STZG`, `ST2G`, `STZ2G`, `LDG`, `STGM` and `LDGM`.
-fn tag_access(raw: u32, temporary: &mut impl FnMut() -> VReg) -> Option<Vec<OpKind>> {
-    if raw & 0xff20_0000 != 0xd920_0000 {
-        return None;
-    }
-    let (rn, rt) = (raw >> 5 & 31, raw & 31);
-    let (operation, mode) = (raw >> 22 & 3, raw >> 10 & 3);
-    let field = raw >> 12 & 0x1ff;
-    if mode == 0 {
-        // The loads and stores of several tags process one granule.
-        let loads = operation & 1 != 0;
-        let several = operation & 2 != 0;
-        if several && field != 0 || !several && !loads {
-            return None;
-        }
-        let mut kinds = Vec::new();
-        if several && !(loads && rn == rt) {
-            let base = register_or_sp(rn);
-            let granule = temporary();
-            kinds.push(and(granule, base, -GRANULE));
-            kinds.push(add(base, granule, GRANULE));
-        }
-        if loads && rt != 31 {
-            let register = register_or_sp(rt);
-            kinds.push(if several {
-                constant(register, 0)
-            } else {
-                and(register, register, WITHOUT_TAG)
-            });
-        }
-        return Some(kinds_or_nop(kinds));
-    }
-
-    let offset = i64::from((field << 23) as i32 >> 23) * GRANULE;
-    let indexing = Indexing::new(rn, mode, offset);
-    let mut kinds = Vec::new();
-    let zeroes_data = operation & 1 != 0;
-    if zeroes_data {
-        let [sum, address] = [temporary(), temporary()];
-        kinds.push(add(sum, indexing.base, indexing.offset));
-        kinds.push(and(address, sum, -GRANULE));
-        if operation & 2 != 0 {
-            kinds.extend(zero_two_granules(raw, address, indexing, temporary));
-            return Some(kinds);
-        }
-        kinds.push(OpKind::StorePair {
-            src1: VReg::Imm(0),
-            src2: VReg::Imm(0),
-            addr: Address::Direct(address),
-            width: MemWidth::B8,
-        });
-    }
-    kinds.extend(indexing.write_back());
-    Some(kinds_or_nop(kinds))
-}
-
-/// `STZ2G` after the computation of its aligned `address`.
-///
-/// The granules can be in two pages. One lookup is for both of them, so that no
-/// data changes if native code cannot store to the second one. The runtime then
-/// executes the whole instruction, with its writeback.
-fn zero_two_granules(
-    raw: u32,
-    address: VReg,
-    indexing: Indexing,
-    temporary: &mut impl FnMut() -> VReg,
-) -> Vec<OpKind> {
-    const ZERO: u8 = 31;
-    const STP_Q31_Q31: u32 = 0xad00_7c1f; // stp q31, q31, [<general>]
-    const BASE_FIELD: u32 = 5;
-    let store = ArmStep::Instruction {
-        word: STP_Q31_Q31 | u32::from(ARM_SEQUENCE_ADDRESS) << BASE_FIELD,
-        general: 1 << BASE_FIELD,
-    };
-    let clear = ArmStep::Constant {
-        vector: ZERO,
-        value: 0,
-    };
-    let mut kinds = Vec::new();
-    let mut steps = vec![clear, store];
-    if indexing.writeback != 0 {
-        let moved = temporary();
-        kinds.push(add(moved, indexing.base, indexing.writeback));
-        let (general, base) = (0, indexing.base);
-        steps.push(ArmStep::Fetch {
-            general,
-            register: moved,
-        });
-        steps.push(ArmStep::Deliver {
-            general,
-            register: base,
-        });
-    }
-    let sequence = ArmSequence {
-        raw,
-        checks: Vec::new(),
-        requires_zero: None,
-        steps,
-        access: Some(ArmSequenceAccess {
-            address: Address::Direct(address),
-            bytes: 2 * GRANULE as u32,
-            stores: true,
-        }),
-        elements: None,
-        vector_sources: 0,
-        vector_destinations: 0,
-        vector_temporaries: 1 << ZERO,
-        writes_flags: false,
-    };
-    kinds.push(OpKind::ArmRuntime(ArmRuntimeOp::Sequence(Box::new(
-        sequence,
-    ))));
-    kinds
-}
-
 /// `kinds`, or an operation without effect if there are none.
 fn kinds_or_nop(kinds: Vec<OpKind>) -> Vec<OpKind> {
     if kinds.is_empty() {
@@ -344,12 +231,144 @@ fn kinds_or_nop(kinds: Vec<OpKind>) -> Vec<OpKind> {
     }
 }
 
-/// `STGP`.
-fn store_pair(raw: u32) -> Option<Vec<OpKind>> {
-    let mode = raw >> 23 & 3;
-    if raw & 0xfe40_0000 != 0x6800_0000 || mode == 0 {
+/// An access to granules, which faults like one of data.
+struct GranuleAccess {
+    raw: u32,
+    /// The address of the first granule.
+    address: VReg,
+    granules: u32,
+    stores: bool,
+    /// Whether the access stores zeros. Otherwise it leaves the data alone.
+    zeroes_data: bool,
+    /// A register and its new value.
+    delivers: Option<(VReg, VReg)>,
+}
+
+impl GranuleAccess {
+    /// The granules can be in two pages. One lookup is for both of them, so that
+    /// nothing changes if native code cannot access the second one. The runtime
+    /// then executes the whole instruction, with its writeback.
+    fn operation(self) -> OpKind {
+        const ZERO: u8 = 31;
+        const STR_Q31: u32 = 0x3d80_001f; // str q31, [<general>]
+        const STP_Q31_Q31: u32 = 0xad00_7c1f; // stp q31, q31, [<general>]
+        const BASE_FIELD: u32 = 5;
+        let mut steps = Vec::new();
+        if self.zeroes_data {
+            let store = if self.granules == 1 {
+                STR_Q31
+            } else {
+                STP_Q31_Q31
+            };
+            steps.push(ArmStep::Constant {
+                vector: ZERO,
+                value: 0,
+            });
+            steps.push(ArmStep::Instruction {
+                word: store | u32::from(ARM_SEQUENCE_ADDRESS) << BASE_FIELD,
+                general: 1 << BASE_FIELD,
+            });
+        }
+        if let Some((destination, value)) = self.delivers {
+            let general = 0;
+            steps.push(ArmStep::Fetch {
+                general,
+                register: value,
+            });
+            steps.push(ArmStep::Deliver {
+                general,
+                register: destination,
+            });
+        }
+        let sequence = ArmSequence {
+            raw: self.raw,
+            checks: Vec::new(),
+            requires_zero: None,
+            steps,
+            access: Some(ArmSequenceAccess {
+                address: Address::Direct(self.address),
+                bytes: self.granules * GRANULE as u32,
+                stores: self.stores,
+            }),
+            elements: None,
+            vector_sources: 0,
+            vector_destinations: 0,
+            vector_temporaries: u32::from(self.zeroes_data) << ZERO,
+            writes_flags: false,
+        };
+        OpKind::ArmRuntime(ArmRuntimeOp::Sequence(Box::new(sequence)))
+    }
+}
+
+/// `LDG`, `LDGM` and `STGM`.
+fn tag_load_or_block(raw: u32, temporary: &mut impl FnMut() -> VReg) -> Option<Vec<OpKind>> {
+    const LDG: u32 = 0b01;
+    const STGM: u32 = 0b10;
+    const LDGM: u32 = 0b11;
+    const BLOCK: i64 = 4 << TAG_BLOCK_SIZE;
+    let (rn, rt) = (raw >> 5 & 31, raw & 31);
+    let destination = (rt != 31).then(|| register_or_sp(rt));
+    let operation = raw >> 22 & 3;
+    if operation == LDG {
+        let load = destination.map(|register| and(register, register, WITHOUT_TAG));
+        return Some(kinds_or_nop(load.into_iter().collect()));
+    }
+    let field = raw >> 12 & 0x1ff;
+    if !matches!(operation, STGM | LDGM) || field != 0 {
         return None;
     }
+    // The granules of a block are in one page, so the first one stands for all.
+    let address = temporary();
+    let access = GranuleAccess {
+        raw,
+        address,
+        granules: 1,
+        stores: operation == STGM,
+        zeroes_data: false,
+        delivers: destination
+            .filter(|_| operation == LDGM)
+            .map(|register| (register, VReg::Imm(0))),
+    };
+    Some(vec![
+        and(address, register_or_sp(rn), -BLOCK),
+        access.operation(),
+    ])
+}
+
+/// `STG`, `STZG`, `ST2G` and `STZ2G`.
+fn tag_store(raw: u32, mode: u32, temporary: &mut impl FnMut() -> VReg) -> Vec<OpKind> {
+    let operation = raw >> 22 & 3;
+    let offset = i64::from((raw << 11) as i32 >> 23) * GRANULE;
+    let indexing = Indexing::new(raw >> 5 & 31, mode, offset);
+    let zeroes_data = operation & 1 != 0;
+    if !zeroes_data {
+        return kinds_or_nop(indexing.write_back().into_iter().collect());
+    }
+    let [sum, address] = [temporary(), temporary()];
+    let mut kinds = vec![
+        add(sum, indexing.base, indexing.offset),
+        and(address, sum, -GRANULE),
+    ];
+    let delivers = (indexing.writeback != 0).then(|| {
+        let moved = temporary();
+        kinds.push(add(moved, indexing.base, indexing.writeback));
+        (indexing.base, moved)
+    });
+    let access = GranuleAccess {
+        raw,
+        address,
+        granules: 1 + (operation >> 1),
+        stores: true,
+        zeroes_data,
+        delivers,
+    };
+    kinds.push(access.operation());
+    kinds
+}
+
+/// `STGP`.
+fn store_pair(raw: u32) -> Vec<OpKind> {
+    let mode = raw >> 23 & 3;
     let offset = i64::from((raw << 10) as i32 >> 25) * GRANULE;
     let indexing = Indexing::new(raw >> 5 & 31, mode, offset);
     let store = OpKind::StorePair {
@@ -364,13 +383,31 @@ fn store_pair(raw: u32) -> Option<Vec<OpKind>> {
     };
     let mut kinds = vec![store];
     kinds.extend(indexing.write_back());
-    Some(kinds)
+    kinds
+}
+
+fn is_store_pair(raw: u32) -> bool {
+    raw & 0xfe40_0000 == 0x6800_0000 && raw >> 23 & 3 != 0
+}
+
+fn is_tag_access(raw: u32) -> bool {
+    raw & 0xff20_0000 == 0xd920_0000
 }
 
 /// Whether `raw` loads or stores allocation tags.
 pub(super) fn accesses_tags(raw: u32) -> bool {
-    let store_pair = raw & 0xfe40_0000 == 0x6800_0000 && raw >> 23 & 3 != 0;
-    raw & 0xff20_0000 == 0xd920_0000 || store_pair
+    is_tag_access(raw) || is_store_pair(raw)
+}
+
+/// Whether `raw` is `LDGM`, `STGM` or `STZGM`, which are undefined at EL0.
+pub(super) fn is_tag_block(raw: u32) -> bool {
+    is_tag_access(raw) && raw >> 10 & 3 == 0 && raw >> 22 & 3 != 1
+}
+
+/// The register with the address of `raw` if it is `STZGM`. In memory without
+/// tags, it has the effect of `DC ZVA`.
+pub(super) fn zeroed_tag_block(raw: u32) -> Option<VReg> {
+    (raw & 0xffff_fc00 == 0xd920_0000).then(|| register_or_sp(raw >> 5 & 31))
 }
 
 /// Native code for `raw`, if it is an instruction that uses tags, for memory
@@ -380,9 +417,16 @@ pub(super) fn tag_operations(
     has_mte: bool,
     mut temporary: impl FnMut() -> VReg,
 ) -> Option<Vec<OpKind>> {
-    data_processing(raw, has_mte, &mut temporary)
-        .or_else(|| tag_access(raw, &mut temporary))
-        .or_else(|| store_pair(raw))
+    if is_store_pair(raw) {
+        return Some(store_pair(raw));
+    }
+    if !is_tag_access(raw) {
+        return data_processing(raw, has_mte, &mut temporary);
+    }
+    match raw >> 10 & 3 {
+        0 => tag_load_or_block(raw, &mut temporary),
+        mode => Some(tag_store(raw, mode, &mut temporary)),
+    }
 }
 
 #[cfg(test)]
@@ -400,25 +444,37 @@ mod tests {
 
     #[test]
     fn only_tag_instructions_have_operations() {
-        for (raw, name, stores) in [
-            (0x9ac2_0020, "subp x0, x1, x2", 0),
-            (0xbac2_0020, "subps x0, x1, x2", 0),
-            (0x9ac2_1020, "irg x0, x1, x2", 0),
-            (0x9ac2_1420, "gmi x0, x1, x2", 0),
-            (0xd960_0020, "ldg x0, [x1]", 0),
-            (0xd920_0820, "stg x0, [x1]", 0),
-            (0xd960_0820, "stzg x0, [x1]", 1),
-            // One access for both granules.
-            (0xd9e0_0c20, "stz2g x0, [x1, #0]!", 1),
-            (0xd9e0_1420, "stz2g x0, [x1], #16", 1),
-            (0x6900_0820, "stgp x0, x2, [x1]", 1),
+        // An instruction has one access for all its granules. A block has one as
+        // well, although it only has to fault like data.
+        for (raw, name, loads, stores) in [
+            (0x9ac2_0020, "subp x0, x1, x2", 0, 0),
+            (0xbac2_0020, "subps x0, x1, x2", 0, 0),
+            (0x9ac2_1020, "irg x0, x1, x2", 0, 0),
+            (0x9ac2_1420, "gmi x0, x1, x2", 0, 0),
+            (0xd960_0020, "ldg x0, [x1]", 0, 0),
+            (0xd920_0820, "stg x0, [x1]", 0, 0),
+            (0xd960_0820, "stzg x0, [x1]", 0, 1),
+            (0xd9a0_0820, "st2g x0, [x1]", 0, 0),
+            (0xd9e0_0c20, "stz2g x0, [x1, #0]!", 0, 1),
+            (0xd9e0_1420, "stz2g x0, [x1], #16", 0, 1),
+            (0x6900_0820, "stgp x0, x2, [x1]", 0, 1),
+            (0xd9e0_0020, "ldgm x0, [x1]", 1, 0),
+            (0xd9a0_0020, "stgm x0, [x1]", 0, 1),
         ] {
             let kinds = operations(raw).unwrap_or_else(|| panic!("{name}"));
-            let written = kinds.iter().filter(|kind| kind.writes_memory()).count();
-            assert_eq!(written, stores, "{name}: {kinds:?}");
-            let is_access = raw >> 25 & 5 == 4;
-            assert_eq!(accesses_tags(raw), is_access, "{name}");
+            let count = |is_access: fn(&OpKind) -> bool| {
+                kinds.iter().filter(|&kind| is_access(kind)).count()
+            };
+            assert_eq!(count(OpKind::reads_memory), loads, "{name}: {kinds:?}");
+            assert_eq!(count(OpKind::writes_memory), stores, "{name}: {kinds:?}");
+            assert_eq!(accesses_tags(raw), name.contains('['), "{name}");
+            assert_eq!(is_tag_block(raw), name.contains("gm "), "{name}");
         }
+        let register = |number| Some(register_or_sp(number));
+        assert_eq!(zeroed_tag_block(0xd920_0020), register(1)); // stzgm x0, [x1]
+        assert_eq!(zeroed_tag_block(0xd920_03e0), register(31)); // stzgm x0, [sp]
+        assert_eq!(zeroed_tag_block(0xd920_0420), None); // stg x0, [x1], #0
+        assert!(is_tag_block(0xd920_0020));
         for (raw, name) in [
             (0x9ac2_0820, "udiv x0, x1, x2"),
             (0x9ac2_3020, "pacga x0, x1, x2"),
@@ -426,6 +482,7 @@ mod tests {
             (0xbac2_1020, "irg with flags"),
             (0xd900_0020, "stlur x0, [x1]"),
             (0xd920_0020, "stzgm x0, [x1]"),
+            (0xd9e0_1020, "ldgm with an offset"),
             (0x6940_0820, "ldpsw x0, x2, [x1]"),
             (0x6800_0820, "stgp without an index"),
         ] {

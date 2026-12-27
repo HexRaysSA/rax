@@ -508,6 +508,17 @@ impl X86_64Lowerer {
                             operand: format!("invalid x86 GPR conditional move {width:?}"),
                         });
                     }
+                    if let (Some(destination), Some(source)) =
+                        (Self::x86_gpr_index(*dst), Self::x86_gpr_index(*src))
+                        && self.lower_in_place_cmov(
+                            X86Cond::from_condition(*cond),
+                            destination,
+                            source,
+                            *width,
+                        )
+                    {
+                        return Ok(());
+                    }
                     return self.lower_state_backed_gpr_cmove(*dst, *src, *cond, *width);
                 }
                 let dst_reg = self.get_dst_reg(*dst)?;

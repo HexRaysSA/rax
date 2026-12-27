@@ -43,6 +43,9 @@ const FIRST_TEMPORARY: u32 = 1 << 31;
 const FIRST_VECTOR: u32 = FIRST_TEMPORARY + ARM_SEQUENCE_TEMPORARIES as u32;
 const FIRST_OF_STEPS: u32 = FIRST_VECTOR + 32;
 
+/// `STLRB` of register 0 to the address in register 0, without the size.
+const STLR: u32 = 0x089f_fc00;
+
 const NZCV: VReg = VReg::Arch(ArchReg::Arm(ArmReg::Nzcv));
 const FPSR: VReg = VReg::Arch(ArchReg::Arm(ArmReg::Fpsr));
 
@@ -114,7 +117,11 @@ enum Action {
     /// An instruction that the lifter has no operations for.
     Encoded(ArmHostOp),
     /// An access at the host address.
-    Access(Transfer),
+    Access {
+        transfer: Transfer,
+        /// Whether a later `LDAR` has to wait for the store.
+        releases: bool,
+    },
     /// The lookup of an element.
     Locate,
     /// Continue `distance` steps after this one.
@@ -172,7 +179,13 @@ impl Step {
                 if let Some(stores) = stores.filter(|_| names_address(step))
                     && let Some(accessed) = decode(word & !(31 << 5))
                 {
-                    let registers = accessed.vectors()?;
+                    let is_general = matches!(accessed, Transfer::General { .. });
+                    let registers = if is_general {
+                        // The register has to be a temporary.
+                        (general & 1 != 0).then_some(0)?
+                    } else {
+                        accessed.vectors()?
+                    };
                     let (reads, writes) = if stores {
                         (registers, 0)
                     } else {
@@ -180,7 +193,10 @@ impl Step {
                         (registers, registers)
                     };
                     return Some(Self {
-                        action: Action::Access(accessed),
+                        action: Action::Access {
+                            transfer: accessed,
+                            releases: word & 0x3fff_fc00 == STLR,
+                        },
                         reads,
                         writes,
                         commits: stores,
@@ -293,12 +309,6 @@ fn general_temporaries(step: &ArmStep) -> u32 {
     }
 }
 
-/// Whether the memory that `sequence` has the address of is stored to.
-fn memory_is_stored_to(sequence: &ArmSequence) -> Option<bool> {
-    let access = sequence.access.as_ref().map(|access| access.stores);
-    access.or_else(|| sequence.elements.map(|elements| elements.stores))
-}
-
 /// When native code looks up the host address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lookup {
@@ -330,7 +340,7 @@ impl SequencePlan {
             return None;
         }
         let access = sequence.access.as_ref();
-        let stores = memory_is_stored_to(sequence);
+        let stores = sequence.stores_to_memory();
         let translate = |steps: &[ArmStep]| -> Option<Vec<Step>> {
             steps.iter().map(|step| Step::new(step, stores)).collect()
         };
@@ -358,9 +368,19 @@ impl SequencePlan {
         let uses: Vec<usize> = (0..steps.len())
             .filter(|&index| access.is_some() && names_address(&sequence.steps[index]))
             .collect();
+        // An exchange, which a release needs, has no address with an index.
+        let looks_up = |step: &Step| {
+            matches!(
+                step.action,
+                Action::Access {
+                    releases: false,
+                    ..
+                }
+            )
+        };
         let lookup = match (access, uses.as_slice()) {
             (None, _) => Lookup::None,
-            (_, &[only]) if !skips && matches!(steps[only].action, Action::Access(_)) => {
+            (_, &[only]) if !skips && looks_up(&steps[only]) => {
                 steps[only].gives_up = true;
                 Lookup::Within(only)
             }
@@ -565,14 +585,14 @@ impl Aarch64X86_64Lowerer {
                     let branch = self.emit_step_branch(*test)?;
                     branches.push((index + distance, branch));
                 }
-                Action::Access(transfer) => {
+                Action::Access { transfer, releases } => {
                     let access = sequence.access.as_ref();
                     let mem = match access.filter(|_| plan.lookup == Lookup::Within(index)) {
                         Some(access) => self.emit_sequence_lookup(guest_pc, access, given_up)?,
                         None => Mem::at(self.read_gpr(x(ARM_SEQUENCE_ADDRESS), B0)?, 0),
                     };
-                    if memory_is_stored_to(sequence) == Some(true) {
-                        self.emit_encoded_store(*transfer, mem, false)?;
+                    if sequence.stores_to_memory() == Some(true) {
+                        self.emit_encoded_store(*transfer, mem, *releases)?;
                     } else {
                         self.emit_encoded_load(*transfer, mem)?;
                     }
@@ -676,7 +696,7 @@ impl Aarch64X86_64Lowerer {
                 }
                 return Ok(());
             }
-            Action::Access(_) | Action::Locate | Action::Skip { .. } | Action::Transfer => {}
+            Action::Access { .. } | Action::Locate | Action::Skip { .. } | Action::Transfer => {}
         }
         match *step {
             ArmStep::Constant { vector, value } => {
@@ -882,6 +902,18 @@ mod tests {
         let both = with_access(vec![access.clone(), access.clone()]).unwrap();
         assert_eq!(both.lookup, Lookup::First);
         assert_eq!(both.general, 1 << ARM_SEQUENCE_ADDRESS);
+
+        // A general-purpose register is a temporary. An exchange gets the address
+        // from its register.
+        let general_access = |word, general| ArmStep::Instruction { word, general };
+        for (word, lookup) in [
+            (0xf900_0040, Lookup::Within(0)), // str x0, [x2]
+            (0xc89f_fc40, Lookup::First),     // stlr x0, [x2]
+        ] {
+            let plan = with_access(vec![general_access(word, 1 | 1 << 5)]).unwrap();
+            assert_eq!(plan.lookup, lookup, "{word:#010x}");
+            assert!(with_access(vec![general_access(word, 1 << 5)]).is_none());
+        }
 
         // The runtime cannot repeat an instruction that has stored something.
         let step = vector(FRECPE_V3_V1);

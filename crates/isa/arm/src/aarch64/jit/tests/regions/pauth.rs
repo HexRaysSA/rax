@@ -24,7 +24,7 @@ const AUTIB_X9_X8: u32 = 0xdac1_1509;
 const EC_PAC_FAIL: u64 = 0x1c;
 
 /// Exception levels, with and without BTI and guarded pages.
-fn setups() -> Vec<Setup> {
+pub(super) fn setups() -> Vec<Setup> {
     let mut setups = Vec::new();
     for el in [0, 1] {
         for (features, guarded) in [
@@ -44,7 +44,7 @@ fn setups() -> Vec<Setup> {
 }
 
 /// The keys, and no traps to EL2 and EL3.
-fn configure(cpu: &mut AArch64Cpu, profile: PauthProfile) {
+pub(super) fn configure(cpu: &mut AArch64Cpu, profile: PauthProfile) {
     cpu.configure_pauth(PauthConfig {
         algorithm: PauthAlgorithm::Qarma5,
         profile,

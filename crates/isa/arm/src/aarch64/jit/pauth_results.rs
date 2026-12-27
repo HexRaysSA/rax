@@ -10,6 +10,11 @@ use rax_model_arm::aarch64::pauth_execution::{PauthEffect, PauthEnvironment, Pau
 use rax_model_arm::aarch64::pauth_instruction::{PauthInstruction, PauthModifier};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::abi::aarch64::pauth_results::{A64PauthDestination, A64PauthLookup, A64PauthResults};
+use rax_smir::ir::flags::FlagUpdate;
+use rax_smir::ir::ops::{ArmRuntimeOp, OpKind};
+use rax_smir::ir::types::{
+    Address, ArchReg, ArmReg, DispSize, MemWidth, OpWidth, SignExtend, SrcOperand, VReg,
+};
 
 /// Number of environments that keep their results.
 const ENVIRONMENTS: usize = 8;
@@ -56,13 +61,12 @@ impl PauthResults {
     ) -> Option<u64> {
         let (x, sp) = registers;
         let (environment, number) = self.environments.first()?;
-        let register = |number: u8| x.get(usize::from(number)).copied().unwrap_or(0);
-        let modifier = match lookup.modifier {
+        let operand = |operand| match operand {
             PauthModifier::Zero => 0,
-            PauthModifier::Register(number) => register(number),
+            PauthModifier::Register(number) => x.get(usize::from(number)).copied().unwrap_or(0),
             PauthModifier::Sp => sp,
         };
-        let operands = (register(lookup.pointer), modifier);
+        let operands = (operand(lookup.pointer), operand(lookup.modifier));
         if let Some(value) = self.table.find(lookup, *number, operands) {
             return Some(value);
         }
@@ -78,11 +82,79 @@ impl PauthResults {
         let value = match environment.plan(instruction, inputs).ok()? {
             PauthEffect::Register { value, .. } => value,
             PauthEffect::Branch { target, .. } => target,
+            // Loads with other offsets find the same address.
+            PauthEffect::Load { address, .. } => match instruction {
+                PauthInstruction::Load { offset, .. } => {
+                    address.wrapping_sub(i64::from(offset) as u64)
+                }
+                _ => return None,
+            },
             _ => return None,
         };
         self.table.record(lookup, *number, operands, value);
         Some(value)
     }
+}
+
+/// The operations of the instruction `raw` if it is `LDRAA` or `LDRAB`: it
+/// authenticates the address, loads from there and writes the base register.
+/// `temporary` names a new virtual register.
+pub(super) fn authenticated_load(
+    raw: u32,
+    mut temporary: impl FnMut() -> VReg,
+) -> Option<Vec<OpKind>> {
+    let Some(PauthInstruction::Load {
+        dst,
+        base,
+        offset,
+        writeback,
+        ..
+    }) = PauthInstruction::decode(raw)
+    else {
+        return None;
+    };
+    let arch = |register| VReg::Arch(ArchReg::Arm(register));
+    let address = temporary();
+    let destination = match dst {
+        31 => temporary(),
+        number => arch(ArmReg::X(number)),
+    };
+    let offset = i64::from(offset);
+    let mut kinds = vec![
+        OpKind::ArmRuntime(ArmRuntimeOp::Execute {
+            raw,
+            target: Some(address),
+        }),
+        OpKind::Load {
+            dst: destination,
+            addr: Address::BaseOffset {
+                base: address,
+                offset,
+                disp_size: DispSize::Auto,
+            },
+            width: MemWidth::B8,
+            sign: SignExtend::Zero,
+        },
+    ];
+    if writeback {
+        kinds.push(OpKind::Add {
+            dst: match base {
+                31 => arch(ArmReg::Sp),
+                number => arch(ArmReg::X(number)),
+            },
+            src1: address,
+            src2: SrcOperand::Imm(offset),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        });
+    }
+    Some(kinds)
+}
+
+/// Whether native code only wants the address of the load `word` from the CPU.
+pub(super) fn is_authenticated_load(word: u32) -> bool {
+    A64PauthLookup::of(word)
+        .is_some_and(|lookup| lookup.destination == A64PauthDestination::Address)
 }
 
 /// Whether `word` is an `MSR` that can change the environment.
@@ -105,7 +177,8 @@ impl AArch64Cpu {
 
     /// Execute the instruction `word` at `guest_pc` with the registers of native
     /// code, if its result can be recorded. Returns `false` with nothing changed
-    /// for other instructions and for an exception.
+    /// for other instructions and for an exception. For a load, native code takes
+    /// the address from the PC in `registers` and does the rest.
     ///
     /// Nothing else in the CPU changes, so it does not need the registers. That
     /// matters to programs that sign many different pointers. Native code records
@@ -119,6 +192,10 @@ impl AArch64Cpu {
         let Some(lookup) = A64PauthLookup::of(word) else {
             return false;
         };
+        // Unlike other loads, these follow the byte order of SCTLR.
+        if lookup.destination == A64PauthDestination::Address && self.pauth_load_swaps_bytes() {
+            return false;
+        }
         debug_assert!(self.selected_pauth_environment_is_current());
         let Some(value) = self.jit.pauth_results.as_mut().and_then(|results| {
             results.value(lookup, word, (&registers.x, registers.sp), guest_pc)
@@ -126,6 +203,7 @@ impl AArch64Cpu {
             return false;
         };
         match lookup.destination {
+            A64PauthDestination::Register(31) => {}
             A64PauthDestination::Register(number) => registers.x[usize::from(number)] = value,
             A64PauthDestination::Branch { link } => {
                 if link {
@@ -133,6 +211,7 @@ impl AArch64Cpu {
                 }
                 registers.pc = value;
             }
+            A64PauthDestination::Address => registers.pc = value,
         }
         self.jit_count(|stats| stats.count_helped(word));
         true

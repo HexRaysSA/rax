@@ -82,6 +82,15 @@ impl X86_64Lowerer {
             operand: "source is not an architectural x86 GPR".to_string(),
         })?;
 
+        // Zero extension from 32 bits is a 32-bit move.
+        if from_width == OpWidth::W32
+            && to_width == OpWidth::W64
+            && !signed
+            && self.lower_in_place_mov(dst_idx, InPlaceSource::Register(src_idx), OpWidth::W32)
+        {
+            return Ok(());
+        }
+
         self.code.emit_u8(0x50); // push guest RAX while creating the state snapshot
         self.emit_load_state_ptr_rax();
         self.emit_spill_legacy_gprs_to_state_from_rax(0);

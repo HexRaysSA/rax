@@ -14,13 +14,14 @@ use super::callout::{rax_a64_access_callout, rax_a64_exec_fallback_insn};
 use super::compile::MultiBlockRegion;
 use super::exceptions::Refusal;
 use super::fallback::{
-    rax_a64_clear_excl, rax_a64_load_excl, rax_a64_pair_load, rax_a64_pair_store,
-    rax_a64_store_excl,
+    rax_a64_clear_excl, rax_a64_exclusive_pair, rax_a64_load_excl, rax_a64_pair_load,
+    rax_a64_pair_store, rax_a64_store_excl,
 };
 use super::helper::rax_a64_instruction_helper;
 use super::memory::{
     rax_a64_atomic_rmw, rax_a64_cas, rax_a64_cas_pair, rax_a64_mem_load, rax_a64_mem_store,
 };
+use super::scattered::CHANGES_PER_REPORT;
 use super::stats::JitActivity;
 use super::vector_memory::{
     rax_a64_vec_load, rax_a64_vec_pair_load, rax_a64_vec_pair_store, rax_a64_vec_store,
@@ -128,9 +129,11 @@ impl AArch64Cpu {
         gr.vec_pair_store_fn = rax_a64_vec_pair_store as usize as u64;
         gr.load_excl_fn = rax_a64_load_excl as usize as u64;
         gr.store_excl_fn = rax_a64_store_excl as usize as u64;
+        gr.exclusive_pair_fn = rax_a64_exclusive_pair as usize as u64;
         gr.clear_excl_fn = rax_a64_clear_excl as usize as u64;
         gr.access_callout_fn = rax_a64_access_callout as usize as u64;
         gr.instruction_helper_fn = rax_a64_instruction_helper as usize as u64;
+        gr.page_changes_left = CHANGES_PER_REPORT;
         gr
     }
 
@@ -435,6 +438,7 @@ impl AArch64Cpu {
             if let Some(clock) = &mut self.jit.burst_clock {
                 clock.attempts = attempts;
             }
+            self.jit_look_at_page_changes(&mut gr);
 
             let is_refused = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
             let has_faulted = matches!(self.jit.fallback_exit, Some(Err(_)));

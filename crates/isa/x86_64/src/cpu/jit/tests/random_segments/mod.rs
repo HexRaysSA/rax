@@ -4,9 +4,10 @@
 //! The segments hold 16-bit code and 32-bit code at both privilege levels, code of
 //! virtual-8086 mode and real-mode code, and have other bases and limits. A main
 //! loop and the segments enter each other with far CALL and JMP, call gates,
-//! software interrupts and IRET, and return with RETF and IRET. They load segment
-//! registers, change flags of the system and descriptors, and store to their code.
-//! An exception starts the next pass of the main loop.
+//! software interrupts, IRET and SYSENTER, and return with RETF and IRET, some of
+//! them in an interrupt shadow. They load segment registers, change flags of the
+//! system and descriptors, transfer data through ports and store to their code. An
+//! exception starts the next pass of the main loop.
 //!
 //! Native code runs in four ways, and the interpreter follows it: in slices of
 //! regions, chains, budgets and batches up to an address, with interrupts between
@@ -22,7 +23,7 @@ mod program;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use rax_contracts::{RetirementRun, RetirementStop, VCpu};
+use rax_contracts::{RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::sync::kick::kick_bits;
 use rax_model_x86_64::system::x86_real_mode_segment;
 use rax_state::snapshot::SystemRegisters;
@@ -31,9 +32,10 @@ use vm_memory::{Bytes, GuestAddress, GuestMemory};
 use super::batches::repeats_native_code;
 use super::census::differential::{Random, differences};
 use super::census::machine::{Machine, Mode};
+use super::host::{run_alone, run_regions};
 use super::random_operands::{randomize, setting};
 use super::random_programs::{below, pick};
-use crate::cpu::{ChainLimit, X86_64Vcpu};
+use crate::cpu::X86_64Vcpu;
 use program::{Generator, Image, Program};
 
 const SEED: u64 = 0x5E67_2026;
@@ -47,6 +49,7 @@ const RESTART: u64 = program::HANDLERS;
 const LEAVE_USER: u64 = program::HANDLERS + 0x80;
 const LEAVE_VIRTUAL: u64 = program::HANDLERS + 0x90;
 const INTERRUPT: u64 = program::HANDLERS + 0xA0;
+const FAST_CALL: u64 = program::HANDLERS + 0xC0;
 const REAL_RESTART: u64 = program::HANDLERS + 0x100;
 const REAL_INTERRUPT: u64 = program::HANDLERS + 0x180;
 
@@ -110,6 +113,8 @@ fn load_protected_handlers(machine: &Machine, program: &Program, image: &Image) 
     let mut code = absolute(true, &[0x36], &[0xFF, 0], program::INTERRUPTS);
     code.push(0xCF);
     write(machine, INTERRUPT, &code);
+    // MOV ESP, ECX; STI; RETF
+    write(machine, FAST_CALL, &[0x89, 0xCC, 0xFB, 0xCB]);
     // CLI; LIDT CS:[]; MOV EAX, CR0; OR AL, 1; MOV CR0, EAX; JMP FAR to the restart
     let mut code = vec![0xFA, 0x2E, 0x0F, 0x01, 3 << 3 | 6];
     code.extend((program::PROTECTED_IDTR as u16).to_le_bytes());
@@ -195,6 +200,7 @@ fn boot(program: &Program, image: &Image) -> Machine {
 
     let cpu = &mut machine.cpu;
     cpu.set_apx_enabled(false);
+    #[cfg(target_arch = "x86_64")]
     cpu.set_jit_chained_calls(program.state >> 41 & 3 != 0);
     let sregs = &mut cpu.sregs;
     if program.state >> 43 & 3 == 0 {
@@ -212,6 +218,9 @@ fn boot(program: &Program, image: &Image) -> Machine {
         sregs.tr.selector = program::TASK;
         (sregs.tr.base, sregs.tr.limit) = (program::TSS, 0x67);
         (sregs.tr.unusable, sregs.tr.s) = (false, false);
+        // The descriptor behind this one is that of the stack.
+        sregs.sysenter_cs = program::FLAT_CODE.into();
+        (sregs.sysenter_eip, sregs.sysenter_esp) = (FAST_CALL, program::STACK);
         cpu.regs.rip = RESTART;
     }
     machine
@@ -326,7 +335,7 @@ impl<'a> Pair<'a> {
             self.recent.pop_front();
         }
         self.recent.push_back(cpu.regs.rip);
-        ended(cpu.run_retirement_budget_inner(1))?;
+        run_budget(cpu, 1)?;
         self.has_strayed |= has_strayed(cpu, self.image);
         Ok(())
     }
@@ -355,12 +364,17 @@ impl<'a> Pair<'a> {
         Ok(())
     }
 
-    fn inject(&mut self) {
-        for machine in [&mut self.native, &mut self.direct] {
+    /// Inject an interrupt into both CPUs. Returns false if both cannot deliver it,
+    /// for example because the program has left no stack for the frame.
+    fn inject(&mut self) -> bool {
+        let [native, direct] = [&mut self.native, &mut self.direct].map(|machine| {
             machine.cpu.materialize_flags();
-            let is_accepted = machine.cpu.inject_interrupt(program::INTERRUPT).unwrap();
-            assert!(is_accepted);
-        }
+            let accepted = machine.cpu.inject_interrupt(program::INTERRUPT);
+            accepted.map_err(|error| format!("{error:?}"))
+        });
+        assert_eq!(native, direct);
+        assert_ne!(native, Ok(false));
+        native.is_ok()
     }
 
     /// Whether both CPUs can take an interrupt that leaves equal memory.
@@ -372,15 +386,36 @@ impl<'a> Pair<'a> {
     }
 }
 
-/// The program handles every exception. An error means that a delivery failed.
-fn ended(run: rax_core::error::Result<RetirementRun>) -> Result<(), String> {
-    match run {
+/// Execute up to `budget` instructions, or up to a transfer through a port. The
+/// program handles every exception. An error means that a delivery failed.
+fn run_budget(cpu: &mut X86_64Vcpu, budget: u64) -> Result<(), String> {
+    match cpu.run_retirement_budget_inner(budget) {
         Ok(RetirementRun {
             stop: RetirementStop::Fault(error),
             ..
         })
         | Err(error) => Err(format!("{error:?}")),
+        Ok(RetirementRun {
+            stop: RetirementStop::Exit(exit),
+            ..
+        }) => complete_transfer(cpu, exit),
         Ok(_) => Ok(()),
+    }
+}
+
+/// Reply to an exit for a port. The input depends on the number of instructions
+/// only, which both CPUs have in common.
+fn complete_transfer(cpu: &mut X86_64Vcpu, exit: VcpuExit) -> Result<(), String> {
+    let first = cpu.insn_count as u8 ^ 0x5A;
+    match exit {
+        VcpuExit::IoIn { size, .. } => {
+            let bytes: Vec<u8> = (0..size).map(|index| first.wrapping_add(index)).collect();
+            cpu.complete_io_in(&bytes);
+            Ok(())
+        }
+        VcpuExit::IoOut { .. } => cpu.complete_io_out().map_err(|error| error.to_string()),
+        VcpuExit::Hlt => Ok(()),
+        exit => Err(format!("unexpected exit {exit:?}")),
     }
 }
 
@@ -392,6 +427,7 @@ fn region(cpu: &mut X86_64Vcpu, random: &mut Random) -> Option<Arc<super::JitReg
             .jit_unwritten_translation(key, true)
             .or_else(|| cpu.jit_match_translation(key, true))
             .or_else(|| cpu.jit_compile_hot_translation(key, true));
+        #[cfg(target_arch = "x86_64")]
         if let Some(region) = &region {
             cpu.jit_insert_continuations(region, key.1);
         }
@@ -412,10 +448,10 @@ fn run_slice(
     let before = cpu.insn_count;
     let choice = below(random, 8);
     if choice < 2 || cpu.interrupt_inhibit {
-        let run = cpu.run_retirement_budget_inner(budget);
+        let run = run_budget(cpu, budget);
         let retired = cpu.insn_count - before;
         assert!(retired <= budget, "{retired} instead of {budget}");
-        return ended(run).map(|()| None);
+        return run.map(|()| None);
     }
     if choice < 4 {
         let until = if recent.is_empty() || below(random, 3) == 0 {
@@ -427,29 +463,31 @@ fn run_slice(
         let retired = cpu.insn_count - before;
         assert!(retired <= budget, "{retired} instead of {budget}");
         return match exit {
-            Ok(_) => Ok(until),
+            Ok(Some(exit)) => complete_transfer(cpu, exit).map(|()| until),
+            Ok(None) => Ok(until),
             Err(error) => Err(format!("{error:?}")),
         };
     }
     cpu.drain_smc();
     let Some(region) = region(cpu, random) else {
-        return ended(cpu.run_retirement_budget_inner(1)).map(|()| None);
+        return run_budget(cpu, 1).map(|()| None);
     };
-    let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
     let start = place(cpu);
-    let mut has_deopted = false;
-    if region.fast_chainable && choice < 7 {
+    let chain = if choice < 7 {
         let hops = pick(random, &[1, 2, 128]);
-        let limit = ChainLimit::Poll(budget);
-        let chain = cpu.jit_run_fast_chain(&region, rip, tag, &mut 0, hops, limit);
-        has_deopted = chain.is_some_and(|(deopted, _)| deopted);
+        run_regions(cpu, &region, hops, budget)
     } else {
-        cpu.jit_run_region_with_budget(&region, 1 + below(random, 5) as u64);
-    }
-    // The helper of a CALL can yield to the VMM.
-    cpu.jit_callout_exit = None;
-    if has_deopted || cpu.insn_count == before && place(cpu) == start {
-        ended(cpu.run_retirement_budget_inner(1))?;
+        None
+    };
+    let may_continue = chain.unwrap_or_else(|| {
+        run_alone(cpu, &region, 1 + below(random, 5) as u64);
+        cpu.insn_count != before || place(cpu) != start
+    });
+    // The helper of a CALL can yield to the VMM, and a port belongs to it.
+    if let Some(exit) = cpu.jit_callout_exit.take() {
+        complete_transfer(cpu, exit)?;
+    } else if !may_continue {
+        run_budget(cpu, 1)?;
     }
     Ok(None)
 }
@@ -488,28 +526,23 @@ fn run_slices(program: &Program, image: &Image) -> Result<(), Vec<String>> {
             Err(error) => (None, Some(error)),
         };
         let followed = pair.follow(|cpu| until == Some(cpu.regs.rip));
+        // Both CPUs fail to deliver an exception. The attempt ends an interrupt
+        // shadow.
+        let both_fail = failure.is_some() && pair.step_direct().is_err();
         if pair.has_strayed {
             return Ok(());
         }
         let mut found = pair.compare(false);
-        match (failure, followed) {
-            // Both CPUs fail to deliver an exception.
-            (Some(_), _) if found.is_empty() => {
-                return if pair.step_direct().is_err() {
-                    Ok(())
-                } else {
-                    Err(vec!["only native code ends with an error".into()])
-                };
-            }
-            (Some(error), _) => found.push(format!("the slice ends with {error}")),
-            (None, Err(error)) => found.push(error),
-            (None, Ok(())) => {}
+        if both_fail && found.is_empty() {
+            return Ok(());
         }
+        found.extend(failure.map(|error| format!("the slice ends with {error}")));
+        found.extend(followed.err());
         if !found.is_empty() {
             return Err(describe(&pair, found, format!("slice from {start:x?}")));
         }
-        if below(&mut random, 12) == 0 && pair.can_inject() {
-            pair.inject();
+        if below(&mut random, 12) == 0 && pair.can_inject() && !pair.inject() {
+            return Ok(());
         }
     }
     Ok(())
@@ -525,37 +558,43 @@ fn run_windows(program: &Program, image: &Image) -> Result<u64, Vec<String>> {
         let start = place(&pair.native.cpu);
         // Without a request up to a random instruction.
         let budget = pick(&mut random, &[1, 1, 7, 400]);
-        let mut result = ended(pair.native.cpu.run_retirement_budget_inner(budget));
+        let mut result = run_budget(&mut pair.native.cpu, budget);
         let mut followed = pair.follow(|_| false);
         if result.is_ok() && followed.is_ok() {
             let cpu = &mut pair.native.cpu;
             cpu.request_interrupt_window(true);
-            while result.is_ok() && cpu.irq_window_requested && !cpu.halted {
+            // A program can also loop for ever with IF clear.
+            while result.is_ok()
+                && cpu.irq_window_requested
+                && !cpu.halted
+                && cpu.insn_count < 2 * LIMIT
+            {
                 result = match cpu.run() {
-                    Ok(_) => Ok(()),
+                    Ok(exit) => complete_transfer(cpu, exit),
                     Err(error) => Err(format!("{error:?}")),
                 };
             }
             cpu.request_interrupt_window(false);
             followed = pair.follow(|cpu| cpu.can_inject_interrupt());
         }
+        // Both CPUs fail to deliver an exception, or neither.
+        let both_fail = result.is_err() && pair.step_direct().is_err();
         if pair.has_strayed {
             break;
         }
         let mut found = pair.compare(false);
-        found.extend(followed.err());
-        if let Err(error) = result {
-            // Both CPUs fail to deliver an exception, or neither.
-            if found.is_empty() && pair.step_direct().is_err() {
-                break;
-            }
-            found.push(error);
+        if both_fail && found.is_empty() {
+            break;
         }
+        found.extend(followed.err());
+        found.extend(result.err());
         if !found.is_empty() {
             return Err(describe(&pair, found, format!("window from {start:x?}")));
         }
         if pair.can_inject() {
-            pair.inject();
+            if !pair.inject() {
+                break;
+            }
             windows += 1;
         }
     }
@@ -600,9 +639,11 @@ fn check(program: &Program) -> Result<Outcome, Vec<String>> {
     }
     let cpu = &mut pair.native.cpu;
     while !cpu.halted && cpu.insn_count < 2 * LIMIT {
-        if let Err(error) = cpu.run() {
-            return Err(within("the run loop", vec![format!("{error:?}")]));
-        }
+        let result = match cpu.run() {
+            Ok(exit) => complete_transfer(cpu, exit),
+            Err(error) => Err(format!("{error:?}")),
+        };
+        result.map_err(|error| within("the run loop", vec![error]))?;
     }
     let found = pair.compare(true);
     if !found.is_empty() {

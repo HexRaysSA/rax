@@ -6,7 +6,7 @@
 //! flags, memory accesses that fault, and region entries and exits at every
 //! position. A failing program is reduced to the instructions that it needs.
 
-use super::encodings::{Side, difference};
+use super::encodings::{Side, difference, every_extension};
 use super::*;
 use crate::aarch64::jit::plan::{Execution, Planner};
 use crate::aarch64::jit::tests::walker::{Encoding, Random, a64_encodings};
@@ -288,6 +288,12 @@ fn prepare(side: &mut Side, body: &[u32], el: u8, seed: u64) {
         cpu.set_x(base as u8, page + offset);
     }
     cpu.clear_jit_cache();
+    // Some accesses do not compare their page with the recent one of the register.
+    if random.below(2) == 0 {
+        let accesses = (0..body.len() as u64).filter(|_| random.below(3) == 0);
+        let accesses = accesses.map(|index| CODE + 4 * index).collect();
+        cpu.jit.translations.add_scattered(&accesses);
+    }
 }
 
 /// Run the region at the PC for at most `budget` instructions, and the
@@ -321,7 +327,10 @@ fn practise(side: &mut Side, body: &[u32], el: u8, seed: u64) {
     for _ in 0..PRACTISE {
         let pc = cpu.get_pc();
         cpu.jit.executed.insert(pc);
-        cpu.step_system().unwrap();
+        if cpu.step_system().is_err() {
+            // The comparison checks which instructions the interpreter lacks.
+            break;
+        }
     }
 }
 
@@ -360,14 +369,32 @@ pub(super) fn compare_program(
             );
             return (executed, Some(context));
         }
-        if attempts == 0 {
-            // The interpreter runs an access that faults or needs a device.
-            for side in [&mut *native, &mut *direct] {
-                side.cpu.step_system().unwrap();
-            }
+        // The interpreter runs an access that faults or needs a device.
+        if attempts == 0 && !interpret(native, direct, body) {
+            break;
         }
     }
     (executed, None)
+}
+
+/// Let the interpreter execute one instruction on both sides. Returns `false` if
+/// it lacks the instruction for vectors of 256 bits. No such instruction is in
+/// `body`, but a store can write one through the writable mapping of the code.
+fn interpret(native: &mut Side, direct: &mut Side, body: &[u32]) -> bool {
+    let address = PHYSICAL + native.cpu.get_pc();
+    let results = [native, direct].map(|side| {
+        let word = side.cpu.memory.read_u32(address);
+        (word.ok(), side.cpu.step_system())
+    });
+    match results {
+        [(Some(first), Err(_)), (Some(second), Err(_))] => {
+            assert_eq!(first, second, "different code at {address:#x}");
+            assert!(!body.contains(&first), "{first:#010x} has no native form");
+            false
+        }
+        [(_, Ok(_)), (_, Ok(_))] => true,
+        [first, second] => panic!("at {address:#x}: {first:x?} and {second:x?}"),
+    }
 }
 
 /// Replace the instructions that a failure does not need.
@@ -529,6 +556,52 @@ fn programs_with_neighbouring_accesses_match_the_interpreter() {
 #[test]
 fn programs_that_patch_themselves_match_the_interpreter() {
     compare_generated_programs(patch_itself);
+}
+
+#[test]
+fn programs_with_every_extension_match_the_interpreter() {
+    compare_programs_with(Setup::at(1).sctlr, add_extensions, access_neighbours);
+}
+
+/// Most programs have one mode from start to end. Its instructions include outer
+/// products and those that change the mode.
+#[test]
+fn programs_in_streaming_mode_match_the_interpreter() {
+    let configure = |cpu: &mut AArch64Cpu| {
+        add_extensions(cpu);
+        cpu.restore_streaming_state(3, [0; 16]);
+    };
+    compare_programs_with(Setup::at(1).sctlr, configure, |_, _| {});
+}
+
+#[test]
+fn programs_with_vectors_of_256_bits_match_the_interpreter() {
+    let configure = |cpu: &mut AArch64Cpu| {
+        add_extensions(cpu);
+        cpu.set_wide_vectors(true);
+        for index in 0..32 {
+            cpu.set_z_upper(index, u128::MAX / (3 + u128::from(index)));
+        }
+    };
+    compare_programs_with(Setup::at(1).sctlr, configure, |random, body| {
+        // PTRUE and WHILELO set the bits of the upper half, which no program
+        // starts with.
+        for _ in 0..3 {
+            let position = random.below(body.len() as u64 + 1) as usize;
+            let before = &body[position.saturating_sub(2)..position];
+            if !before.iter().any(|&word| is_exclusive(word)) {
+                let predicate = random.below(8) as u32;
+                let size = random.below(4) as u32;
+                let ptrue = 0x2518_e3e0 | size << 22;
+                let whilelo = 0x2520_1c00 | size << 22 | 7 << 16 | 6 << 5;
+                body.insert(position, random.pick(&[ptrue, whilelo]) | predicate);
+            }
+        }
+    });
+}
+
+fn add_extensions(cpu: &mut AArch64Cpu) {
+    cpu.config.features = every_extension();
 }
 
 /// Compare generated programs after `change` has completed them.

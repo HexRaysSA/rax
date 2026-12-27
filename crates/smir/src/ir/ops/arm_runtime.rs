@@ -213,6 +213,10 @@ fn effects(raw: u32) -> Option<Effects> {
                 return None;
             }
         }
+        // ZERO of ZA tiles, and the sums of 8-bit outer products in a tile. ZA is a
+        // part of the CPU.
+        _ if matches(0xffff_ff00, 0xc008_0000) => effects,
+        _ if matches(0xfec0_000c, 0xa080_0000) => effects.read([v(rn), v(rm)]),
         _ => return None,
     })
 }
@@ -328,6 +332,17 @@ mod tests {
         ] {
             let destinations = execute(raw).destinations();
             assert!((0..32).all(|n| destinations.contains(&v(n))), "{name}");
+        }
+        for (raw, name, sources) in [
+            (0xc008_00ff_u32, "zero {za}", vec![]),
+            (
+                0xa082_2420,
+                "smopa za0.s, p1/m, p1/m, z1.b, z2.b",
+                vec![v(1), v(2)],
+            ),
+        ] {
+            assert_eq!(execute(raw).destinations(), [], "{name}");
+            assert_eq!(execute(raw).sources(), sources, "{name}");
         }
         let sve = execute(0x0420_0000).destinations(); // add z0.b, z0.b, z0.b
         assert_eq!(sve.len(), 31 + 1 + 32);

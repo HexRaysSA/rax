@@ -205,8 +205,9 @@ T-Head, Andes, Hazard3 and Xsoteria instructions of the custom opcodes are
 lifted to generic operations in
 [`vendor.rs`](../../../crates/smir/src/lift/riscv/vendor.rs). The T-Head
 data-cache instructions have no effect there, and `th.sync` is a fence. The
-interpreter runs `th.icache.*`, `th.sync.i`, `th.sync.is`, `th.sfence.vmas` and
-the instructions that raise an illegal-instruction exception.
+runtime of native code executes `th.icache.*`, `th.sync.i`, `th.sync.is`,
+`th.sfence.vmas` and the instructions that raise an illegal-instruction
+exception.
 
 ---
 
@@ -224,10 +225,11 @@ Reads of x0 are hard-wired to zero and writes to it are discarded.
 
 Code for unusual results and lengths, TLB misses and exits is placed after the
 main path. FP arithmetic runs in the rounding mode of the guest, and the host
-collects the exception flags. The path for a NaN writes the canonical NaN. A
-result at the smallest normal number is computed again by the helper on AArch64
-hosts, which detect underflow before rounding. A vector instruction that needs
-the helper in the middle continues there from the exact `vstart`.
+collects the exception flags. The path for a NaN writes the canonical NaN.
+AArch64 hosts detect underflow before rounding, so the path for a result at the
+smallest normal number computes twice the result, away from the end of the
+range. A vector instruction that needs the helper in the middle continues there
+from the exact `vstart`.
 
 The [environment](../../../crates/smir/src/lower/cross/riscv/engine/environment.rs)
 of the host follows a write to `frm` only before an operation that depends on the
@@ -256,29 +258,28 @@ Generated code covers these families on both hosts:
   single rounding. A binary64 number first becomes a binary32 number whose lowest
   bit records dropped bits. Vectors use the same methods. A helper implements all
   91 scalar `RvFp` operations, with exact NaN boxing/canonicalization, five
-  rounding modes and accrued `fflags`. Generated code calls it for arithmetic
-  while `frm` is `rmm`, for the instructions with a static rounding mode that the
-  [RISC-V page](README.md) lists, and on AArch64 hosts for results at
-  the smallest normal number. Other instructions with a static rounding mode
-  round to nearest and correct the result by its exact error. Invalid static or
-  dynamic rounding modes trap before architectural writes;
+  rounding modes and accrued `fflags`. Arithmetic with a static rounding mode, and
+  arithmetic while `frm` is `rmm`, rounds to nearest and corrects the result by
+  its exact error. Generated code calls the helper for the results that the
+  [RISC-V page](README.md) lists. Invalid static or dynamic rounding modes trap
+  before architectural writes;
 - AES, carry-less multiply and XPERM with the instructions of the host, and SM4
   with a table;
-- scalar and vector loads and stores that hit the inline TLB, including unmasked
-  vector accesses to consecutive elements that cross a page. Other accesses call
-  a helper. A failed access exits at the faulting guest PC before it writes a
-  destination or, for a scalar store within one page, any byte. A store that
-  crosses into a page that faults has written the bytes of the first page, as in
-  the interpreter;
+- scalar and vector loads and stores that hit the inline TLB, including vector
+  accesses that cross a page. Other accesses call a helper. A failed access exits
+  at the faulting guest PC before it writes a destination or, for a scalar store
+  within one page, any byte. A store that crosses into a page that faults has
+  written the bytes of the first page, as in the interpreter;
 - the trap, status, interrupt, delegation, counter-enable and scratch CSRs of
   machine and supervisor mode, the identification CSRs, and the change of `SUM`
   with which kernels surround accesses to user memory;
 - 32-bit and 64-bit AMOs and AMOCAS with the atomic instructions of the host.
   They call a helper on a page that a hart reserved recently, because they must
   cancel the reservations they hit. An SC that follows its LR in a region without
-  another memory access in between is a compare-and-swap of the host. Other LR and
-  SC instructions and AMOCAS.Q call helpers, because the reservation belongs to
-  the memory that all harts share;
+  another memory access in between is a compare-and-swap of the host. An SC of a
+  hart without a reservation fails in generated code. Other LR and SC
+  instructions and AMOCAS.Q call helpers, because the reservation belongs to the
+  memory that all harts share;
 - the vector instructions named in the
   [architecture page](README.md#smir-and-native-execution);
 - direct conditional native CFG, indirect dispatcher exits, exact caller-supplied

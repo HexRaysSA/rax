@@ -94,8 +94,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
             return 0;
         };
         let last = address + bytes - 1;
-        if vcpu.mmu.is_code_page(address)
-            || vcpu.mmu.is_code_page(last)
+        if vcpu.mmu.store_hits_own_code(address, last, &vcpu.sregs)
             || !vcpu
                 .mmu
                 .write_range_is_plain_ram(address, width as usize, &vcpu.sregs)

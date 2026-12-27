@@ -148,13 +148,14 @@ fn an_abandoned_reservation_leaves_stores_to_other_pages_native() {
 }
 
 #[test]
-fn stores_to_the_reserved_page_run_in_the_interpreter() {
+fn stores_to_the_reserved_page_call_the_runtime() {
     // ldrex r0, [r8]; str r0, [r9]; strex r1, r0, [r8]; str r0, [r9, #4]
     let body = [0xe198_0f9f, 0xe589_0000, 0xe188_1f90, 0xe589_0004];
     let env = looping(v7(), &body);
     let stats = check(&env, 1000, &|| "stores to the reserved page".into());
     // The first store and the exclusive store of each iteration.
-    assert!((150..=200).contains(&stats.callouts), "{stats:?}");
+    assert!((150..=200).contains(&stats.system), "{stats:?}");
+    assert_eq!(stats.callouts, 0, "{stats:?}");
 }
 
 #[test]
@@ -167,6 +168,7 @@ fn clrex_ends_both_kinds_of_reservation() {
     let mut env = looping(v7(), &body[1..]);
     env.monitor.mark_exclusive(DATA, 4);
     let stats = check(&env, 1000, &|| "CLREX of an open monitor".into());
+    assert_eq!((stats.callouts, stats.system), (0, 1), "{stats:?}");
     assert!(stats.native_instructions > 900, "{stats:?}");
 }
 
@@ -247,7 +249,7 @@ fn a_read_only_page_has_no_native_reservation() {
     let mut env = looping(v7(), &[0xe198_0f9f, 0xe082_2000]);
     env.cpu.regs[8] = READ_ONLY;
     let stats = check(&env, 300, &|| "LDREX from a read-only page".into());
-    assert!(stats.callouts > 50, "{stats:?}");
+    assert_eq!((stats.callouts, stats.system), (0, 75), "{stats:?}");
     // The exclusive store and the swap fault.
     for word in [0xe188_1f90, 0xe108_0091] {
         let mut env = looping(v7(), &[0xe198_0f9f, 0xe082_2000, word]);

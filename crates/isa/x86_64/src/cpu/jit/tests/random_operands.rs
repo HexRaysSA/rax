@@ -17,7 +17,6 @@
 
 use std::collections::BTreeMap;
 
-use rax_smir_x86_64::host::{HostLevel, with_host_level};
 use vm_memory::{Bytes, GuestAddress};
 
 use super::census::differential::{
@@ -27,6 +26,7 @@ use super::census::differential::{
 use super::census::encodings::{Map, generate, has_relative_target, locked_modrm};
 use super::census::group;
 use super::census::machine::{Direct, Machine, Mode};
+use super::host::{HostLevel, REDUCED, with_host_level};
 use crate::execute::simd::lifted;
 
 const SEED: u64 = 0x0FE2_A2D5;
@@ -386,6 +386,38 @@ enum Change {
     RegistersAndPrefixes,
 }
 
+/// The first difference in the memory that 16-bit addresses reach, where the
+/// comparison of the registers and the operands does not look. The machines have
+/// the same memory afterwards, so that one difference does not reach the loads
+/// of other instructions.
+fn low_memory_difference(native: &Machine, direct: &Machine) -> Option<String> {
+    /// 64 KiB behind the highest segment base, and the longest operand.
+    const LEN: usize = 0x1_1000;
+
+    let [found, expected] = [native, direct].map(|machine| {
+        let mut bytes = vec![0; LEN];
+        machine
+            .memory
+            .read_slice(&mut bytes, GuestAddress(0))
+            .unwrap();
+        bytes
+    });
+    if found == expected {
+        return None;
+    }
+    let address = (0..LEN).find(|&address| found[address] != expected[address])?;
+    let end = (address + 16).min(LEN);
+    native
+        .memory
+        .write_slice(&expected, GuestAddress(0))
+        .unwrap();
+    Some(format!(
+        "memory at {address:#x}: native={:02x?} interpreter={:02x?}",
+        &found[address..end],
+        &expected[address..end]
+    ))
+}
+
 fn sweep_chunk(
     mode: Mode,
     change: Change,
@@ -438,6 +470,9 @@ fn sweep_chunk(
         };
         compared += 1;
         let ran_operations = lifted::evaluations() != evaluated;
+        if mode != Mode::Long {
+            found.extend(low_memory_difference(&native, &direct));
+        }
         if found.is_empty() && ran_operations && !handler_ignores_fields(operation) {
             // The interpreter ran the operations that native code comes from.
             // The handlers do not, but ignore the control bits of MXCSR.
@@ -448,6 +483,8 @@ fn sweep_chunk(
             let handlers = Reference::Handlers;
             found = check_behind(&mut native, &mut direct, lead, insn, &adjust, handlers)
                 .unwrap_or_default();
+            // Only native code has run an instruction that has no handler.
+            low_memory_difference(&native, &direct);
         }
         if may_leave(*map, lead, operation) {
             found.retain(|text| !text.ends_with(HANDED_OVER));
@@ -688,7 +725,7 @@ fn scalar_memory_operands_keep_changed_registers() {
         .expect("one of the leads is LEA");
     let mut failures = Vec::new();
     // The host has the instructions, or native code computes the results.
-    for level in [None, Some(HostLevel::Sse42)] {
+    for level in [None, Some(REDUCED)] {
         on_level(level, || {
             let mut native = Machine::new(Mode::Long);
             let mut direct = Machine::new(Mode::Long);
@@ -717,7 +754,7 @@ fn scalar_memory_operands_keep_changed_registers() {
 fn a_control_register_write_runs_behind_a_callout() {
     const MOV_CR3_RBX: [u8; 3] = [0x0F, 0x22, 0xDB];
 
-    with_host_level(HostLevel::Sse42, || {
+    with_host_level(REDUCED, || {
         for lead in leads(Mode::Long) {
             let mut native = Machine::new(Mode::Long);
             let mut direct = Machine::new(Mode::Long);
@@ -735,22 +772,47 @@ fn a_control_register_write_runs_behind_a_callout() {
     });
 }
 
+const REGISTER_PAIRS: [(&str, [u8; 6]); 4] = [
+    ("push2 rax, rcx", [0x62, 0xF4, 0x7C, 0x18, 0xFF, 0xF1]),
+    ("push2p rax, rcx", [0x62, 0xF4, 0xFC, 0x18, 0xFF, 0xF1]),
+    ("pop2 rax, rcx", [0x62, 0xF4, 0x7C, 0x18, 0x8F, 0xC1]),
+    ("pop2p rax, rcx", [0x62, 0xF4, 0xFC, 0x18, 0x8F, 0xC1]),
+];
+
+/// PUSH2 and POP2 raise #GP(0) for a stack that is not aligned to 16 bytes.
+#[test]
+fn a_register_pair_needs_an_aligned_stack() {
+    const NOP: &[u8] = &[0x90];
+    let mut native = Machine::new(Mode::Long);
+    let mut direct = Machine::new(Mode::Long);
+    let mut failures = Vec::new();
+    for (name, insn) in REGISTER_PAIRS {
+        for distance in 0..=16 {
+            let misalign = |machine: &mut Machine, _| {
+                machine.cpu.regs.rsp = machine.mode.data() + 0x100 + distance;
+            };
+            let interpreter = Reference::Interpreter;
+            let found = check_behind(&mut native, &mut direct, NOP, &insn, &misalign, interpreter);
+            let found = found.expect("the loop compiles");
+            if let Some(first) = found.first() {
+                failures.push(format!("{name} with RSP + {distance}: {first}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// An access can leave the guest flags in a slot of the stack for the next one.
-/// PUSH2 and POP2 call a helper that takes them from the host.
+/// The first PUSH2 or POP2 on a page calls a helper that takes them from the
+/// host.
 #[test]
 fn a_register_pair_on_the_stack_keeps_the_flags_behind_an_access() {
-    let insns: [(&str, [u8; 6]); 4] = [
-        ("push2 rax, rcx", [0x62, 0xF4, 0x7C, 0x18, 0xFF, 0xF1]),
-        ("push2p rax, rcx", [0x62, 0xF4, 0xFC, 0x18, 0xFF, 0xF1]),
-        ("pop2 rax, rcx", [0x62, 0xF4, 0x7C, 0x18, 0x8F, 0xC1]),
-        ("pop2p rax, rcx", [0x62, 0xF4, 0xFC, 0x18, 0x8F, 0xC1]),
-    ];
     // MOV AL, [RBX]; MOV [RBX], AL; POP RCX, POP RCX.
     let accesses: [&[u8]; 3] = [&[0x8A, 0x03], &[0x88, 0x03], &[0x59, 0x59]];
     let mut native = Machine::new(Mode::Long);
     let mut direct = Machine::new(Mode::Long);
     let mut failures = Vec::new();
-    for (name, insn) in insns {
+    for (name, insn) in REGISTER_PAIRS {
         for lead in accesses {
             let interpreter = Reference::Interpreter;
             let found = check_behind(
@@ -772,7 +834,14 @@ fn a_register_pair_on_the_stack_keeps_the_flags_behind_an_access() {
 
 /// Processors without AVX leave most VEX and EVEX instructions to the
 /// interpreter, and have other code for some of the SSE instructions.
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn mode64_random_operands_match_the_interpreter_without_avx() {
-    sweep(Mode::Long, Change::Registers, Some(HostLevel::Sse42));
+    sweep(Mode::Long, Change::Registers, Some(REDUCED));
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn mode64_random_operands_match_the_interpreter_without_afp() {
+    sweep(Mode::Long, Change::Registers, Some(REDUCED));
 }

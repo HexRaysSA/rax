@@ -365,6 +365,74 @@ fn atomic_additions_of_two_cpus_are_all_counted() {
     assert_eq!(read(&memory, SHARED + 8), 2 * ADDITIONS, "exclusive pair");
 }
 
+/// Both halves of a pair change in one access. A CPU that replaces only one of
+/// them, or that reads them at different times, loses an addition of the other
+/// CPU.
+#[test]
+fn atomic_additions_of_two_cpus_to_pairs_are_all_counted() {
+    const ADDITIONS: u64 = 40_000;
+    let program = [
+        0x887f_0c22, // ldxp w2, w3, [x1]
+        0x1100_0442, // add w2, w2, #1
+        0x1100_0463, // add w3, w3, #1
+        0x8824_0c22, // stxp w4, w2, w3, [x1]
+        0x35ff_ff84, // cbnz w4, .-16
+        0x2940_2d2a, // ldp w10, w11, [x9]
+        0x1100_054c, // add w12, w10, #1
+        0x1100_056d, // add w13, w11, #1
+        0x2a0a_03ee, // mov w14, w10
+        0x2a0b_03ef, // mov w15, w11
+        0x086a_fd2c, // caspal w10, w11, w12, w13, [x9]
+        0xeb0e_015f, // cmp x10, x14
+        0xfa4f_0160, // ccmp x11, x15, #0, eq
+        0x54ff_ff21, // b.ne .-28
+        0xc87f_8e02, // ldaxp x2, x3, [x16]
+        0x9100_0442, // add x2, x2, #1
+        0x9100_0463, // add x3, x3, #1
+        0xc824_8e02, // stlxp w4, x2, x3, [x16]
+        0x35ff_ff84, // cbnz w4, .-16
+        0xa940_2e2a, // ldp x10, x11, [x17]
+        0x9100_054c, // add x12, x10, #1
+        0x9100_056d, // add x13, x11, #1
+        0xaa0a_03ee, // mov x14, x10
+        0xaa0b_03ef, // mov x15, x11
+        0x482a_7e2c, // casp x10, x11, x12, x13, [x17]
+        0xeb0e_015f, // cmp x10, x14
+        0xfa4f_0160, // ccmp x11, x15, #0, eq
+        0x54ff_ff21, // b.ne .-28
+        0xf100_0400, // subs x0, x0, #1
+        0x54ff_fc61, // b.ne .-116
+        0x1400_0000, // b .
+    ];
+    let end = 4 * (program.len() as u64 - 1);
+    let (cpus, memory) = machines([&program, &program]);
+    std::thread::scope(|scope| {
+        for (id, mut cpu) in cpus.into_iter().enumerate() {
+            let addresses = [(1, 0), (9, 8), (16, 16), (17, 32)];
+            let addresses = addresses.map(|(register, offset)| (register, SHARED + offset));
+            set_registers(&mut cpu, &[(0, ADDITIONS)]);
+            set_registers(&mut cpu, &addresses);
+            scope.spawn(move || {
+                let start = Instant::now();
+                while cpu.current_pc() != CODE[id] + 32 + end {
+                    assert!(start.elapsed() < LIMIT, "CPU {id}: no end");
+                    run(&mut cpu, 10_000);
+                }
+                assert!(cpu.cpu.bounded_native_runs() > 0, "CPU {id}: native");
+            });
+        }
+    });
+    let words = 2 * ADDITIONS << 32 | 2 * ADDITIONS;
+    assert_eq!(read(&memory, SHARED), words, "exclusive pair of words");
+    assert_eq!(read(&memory, SHARED + 8), words, "CASP of words");
+    for (offset, name) in [(16, "exclusive pair of doublewords"), (32, "CASP")] {
+        for half in [0, 8] {
+            let sum = read(&memory, SHARED + offset + half);
+            assert_eq!(sum, 2 * ADDITIONS, "{name}, byte {half}");
+        }
+    }
+}
+
 #[test]
 fn cpus_that_wait_for_each_other_all_continue() {
     const ROUNDS: u64 = 10_000;

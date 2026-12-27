@@ -19,7 +19,7 @@ use crate::ir::types::{
 use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 
 use crate::abi::aarch64::Aarch64GuestRegs;
-use crate::hash::FastHashMap;
+use crate::hash::{FastHashMap, FastHashSet};
 
 use super::{CodeBuffer, LowerError, LowerResult, Relocation, SmirLowerer};
 
@@ -230,6 +230,8 @@ pub struct Aarch64Lowerer {
     fast_tlb_enabled: bool,
     /// Compare addresses with the last page of their base register first.
     recent_pages: bool,
+    /// Guest PCs of the accesses that do not.
+    scattered_accesses: FastHashSet<u64>,
     /// Use the exclusive monitor of the host for guest exclusives.
     host_monitor: bool,
     /// Cold helper slow paths emitted at the tail of `lower_function`.

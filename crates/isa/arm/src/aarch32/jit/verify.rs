@@ -1,7 +1,7 @@
 //! Comparison of native code with the interpreter (`RAX_JIT_VERIFY`).
 
 use super::RegionEnv;
-use super::rehearsal::{RehearsedState, rehearse};
+use super::rehearsal::{RehearsedState, StoredByte, rehearse};
 use std::collections::HashMap;
 
 /// The addresses and the first four bytes of the instructions that the trial
@@ -90,11 +90,12 @@ fn compare<E: RegionEnv>(
              code:        {path}\n  interpreter: {expected:x?}\n  native:      {actual:x?}"
         );
     }
-    let stored: HashMap<u32, u8> = states[..executed]
+    // The last value of each byte.
+    let stored: HashMap<usize, StoredByte> = states[..executed]
         .iter()
-        .flat_map(|state| state.stores.iter().copied())
+        .flat_map(|state| state.stores.iter().map(|&byte| (byte.host, byte)))
         .collect();
-    for (address, value) in stored {
+    for StoredByte { address, value, .. } in stored.into_values() {
         let actual = env.peek(address);
         assert!(
             actual == Some(value),

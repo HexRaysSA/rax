@@ -4,7 +4,7 @@ use super::*;
 use crate::clocks::Profile;
 use crate::{counters, fp};
 use rax_memory::reservations;
-use rax_smir::lower::cross::hexagon::region::Counter;
+use rax_smir::lower::cross::hexagon::region::{Counter, Timer};
 use vm_memory::{GuestMemory, GuestMemoryRegion};
 
 impl HexagonVcpu {
@@ -92,7 +92,34 @@ impl HexagonVcpu {
             (Counter::PCycle, Some(hw)) => (hw.pcycle(), hw.pcycle_step()),
             // Only a Monitor can read it.
             (Counter::PCycle, None) => (0, 0),
-            (Counter::Timer, _) => control(30, 0),
+            (Counter::Timer, _) => unreachable!("`region_timer` has the timer"),
+        }
+    }
+
+    /// The same for UTIMER.
+    pub(crate) fn region_timer(&self) -> Timer {
+        if !self.control_visible(30) {
+            return Timer::HIDDEN;
+        }
+        let pair = |low: usize| u64::from(self.regs.c[low]) | u64::from(self.regs.c[low + 1]) << 32;
+        let count = pair(30);
+        let rate = match self.hardware() {
+            Some(hw) => hw.timer_rate(),
+            None => Some((self.clocks).timer_rate(Profile::for_isa(self._isa), pair(14))),
+        };
+        match rate {
+            Some(rate) => Timer {
+                count,
+                mask: rate.mask,
+                rate: rate.rate,
+                phase: rate.phase,
+                period: rate.period,
+            },
+            None => Timer {
+                count,
+                mask: u64::MAX,
+                ..Timer::HIDDEN
+            },
         }
     }
 

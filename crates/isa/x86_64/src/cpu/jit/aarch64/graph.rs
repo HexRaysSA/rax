@@ -21,7 +21,7 @@ use super::extensions::Extensions;
 /// Bound on the compile time of one region. Execution continues behind it in
 /// another region.
 const MAX_INSTRUCTIONS: usize = 512;
-pub(super) const MAX_INSTRUCTION_BYTES: usize = 15;
+const MAX_INSTRUCTION_BYTES: usize = 15;
 
 /// Guest code and the mode in which it runs.
 pub(super) struct CodeWindow<'a> {

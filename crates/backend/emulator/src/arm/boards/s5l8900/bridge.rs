@@ -817,9 +817,28 @@ impl S5lBridge {
     ) -> std::result::Result<(), MemoryError> {
         let mut inner = self.inner.borrow_mut();
         let pa = Self::translate(&self.mem, &mut inner, addr, access)?;
+        let mut second_part = |len: usize| {
+            mmu_v6::second_part(addr, pa, len, |va| {
+                Self::translate(&self.mem, &mut inner, va, access)
+            })
+        };
         if let Some(buf) = out {
-            inner.read_pa(&self.mem, pa, buf)
+            let Some(second) = second_part(buf.len())? else {
+                return inner.read_pa(&self.mem, pa, buf);
+            };
+            let (start, end) = buf.split_at_mut(second.offset);
+            inner.read_pa(&self.mem, pa, start)?;
+            inner.read_pa(&self.mem, second.pa, end)
         } else if let Some(d) = data {
+            if let Some(second) = second_part(d.len())? {
+                drop(inner);
+                // The page of each part has a translation, so these do not
+                // come here again.
+                let (start, end) = d.split_at(second.offset);
+                self.access(addr, access, Some(start), None)?;
+                let end_address = addr.wrapping_add(second.offset as u32);
+                return self.access(end_address, access, Some(end), None);
+            }
             let vwatch = vwatch_range()
                 .and_then(|(wa, wl)| range_overlaps(addr, d.len(), wa, wl).then_some((wa, wl)));
             let before = vwatch.and_then(|_| phys_bytes_hex(&self.mem, pa, d.len()));

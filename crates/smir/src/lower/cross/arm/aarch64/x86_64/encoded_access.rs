@@ -19,7 +19,7 @@ use super::asm::{
 use super::integer::AddSub;
 use super::runtime_call::CalloutAccess;
 use super::tlb::TlbTable;
-use super::{ADDR, Aarch64X86_64Lowerer, B0, HI};
+use super::{ADDR, Aarch64X86_64Lowerer, B0, HI, RHS};
 
 /// Up to four vector registers of one access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,18 @@ pub(super) enum Transfer {
         /// The width that a load sign-extends to.
         extends_to: Option<OpWidth>,
     },
+    /// `size` bytes of each register. `None` is `XZR`.
+    GeneralPair {
+        registers: [Option<VReg>; 2],
+        size: u8,
+    },
+    /// `LDXP` or `STXP` with `size` bytes of each register. A store writes its
+    /// `status`. `None` is `XZR`.
+    ExclusivePair {
+        registers: [Option<VReg>; 2],
+        status: Option<VReg>,
+        size: u8,
+    },
     /// The low `size` bytes of each register, one register after the other.
     Vectors { registers: Registers, size: u8 },
     /// Structures with one element for each register, which are full or halves.
@@ -87,7 +99,10 @@ impl Transfer {
     /// The vector registers, one bit for each, or `None` for another transfer.
     pub(super) fn vectors(self) -> Option<u32> {
         match self {
-            Self::General { .. } | Self::ZeroBlock => None,
+            Self::General { .. }
+            | Self::GeneralPair { .. }
+            | Self::ExclusivePair { .. }
+            | Self::ZeroBlock => None,
             Self::Vectors { registers, .. }
             | Self::Structures { registers, .. }
             | Self::Lane { registers, .. }
@@ -99,8 +114,8 @@ impl Transfer {
     }
 }
 
-/// What `host` transfers, or `None` for an atomic operation, which has SMIR
-/// operations.
+/// What `host` transfers, or `None` for an atomic operation or an exclusive
+/// access to one register, which have SMIR operations.
 pub(super) fn decode(host: u32) -> Option<Transfer> {
     let field = |low: u32, bits: u32| host >> low & ((1 << bits) - 1);
     let full = field(30, 1) != 0;
@@ -184,13 +199,28 @@ pub(super) fn decode(host: u32) -> Option<Transfer> {
     decode_general(host)
 }
 
-/// LDR, STR, LDAPUR, STLUR, LDAR, STLR and LDAPR of a general register.
+/// LDR, STR, LDAPUR, STLUR, LDAR, STLR and LDAPR of a general register, LDP, STP,
+/// LDXP and STXP of two.
 fn decode_general(host: u32) -> Option<Transfer> {
-    let size = 1 << (host >> 30);
-    let register = match host & 31 {
+    let register = |low: u32| match host >> low & 31 {
         31 => None,
         number => Some(VReg::Arch(ArchReg::Arm(ArmReg::X(number as u8)))),
     };
+    if host & 0x7fbf_83e0 == 0x2900_0000 {
+        return Some(Transfer::GeneralPair {
+            registers: [0, 10].map(register),
+            size: 4 << (host >> 31),
+        });
+    }
+    if host & 0xbfa0_03e0 == 0x8820_0000 {
+        let load = host >> 22 & 1 != 0;
+        return Some(Transfer::ExclusivePair {
+            registers: [0, 10].map(register),
+            status: register(16).filter(|_| !load),
+            size: 4 << (host >> 30 & 1),
+        });
+    }
+    let size = 1 << (host >> 30);
     let extends_to = if matches!(host & 0x3f3f_ffe0, 0x3900_0000 | 0x1900_0000) {
         match host >> 22 & 3 {
             2 => Some(OpWidth::W64),
@@ -203,10 +233,16 @@ fn decode_general(host: u32) -> Option<Transfer> {
         return None;
     };
     Some(Transfer::General {
-        register,
+        register: register(0),
         size,
         extends_to,
     })
+}
+
+fn exclusive_pair_error() -> LowerError {
+    LowerError::UnsupportedOp {
+        op: "AArch64 LDXP or STXP without its monitor".into(),
+    }
 }
 
 /// Whether `Aarch64X86_64Lowerer` supports `access`.
@@ -263,6 +299,15 @@ impl Aarch64X86_64Lowerer {
             });
         };
         let store = access.stores();
+        if let Transfer::ExclusivePair {
+            registers,
+            status,
+            size,
+        } = transfer
+        {
+            let address = &access.address;
+            return self.lower_exclusive_pair(guest_pc, registers, status, address, size, store);
+        }
         let mut flags = 0;
         if store {
             flags |= Aarch64GuestRegs::ACCESS_WRITES;
@@ -318,6 +363,7 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<(), LowerError> {
         match transfer {
             Transfer::General { register: None, .. } | Transfer::ZeroBlock => Ok(()),
+            Transfer::ExclusivePair { .. } => Err(exclusive_pair_error()),
             Transfer::General {
                 register: Some(register),
                 size,
@@ -327,6 +373,26 @@ impl Aarch64X86_64Lowerer {
                 let work = self.dst_gpr(register, HI);
                 self.emit_host_load(work, mem, i64::from(size), signed);
                 self.store_reg_to(register, work, extends_to.unwrap_or(OpWidth::W64))
+            }
+            Transfer::GeneralPair { registers, size } => {
+                let mut loaded = Vec::with_capacity(2);
+                for (index, scratch) in [HI, RHS].into_iter().enumerate() {
+                    let Some(register) = registers[index] else {
+                        continue;
+                    };
+                    let mut work = self.dst_gpr(register, scratch);
+                    // The second load still needs the address.
+                    if mem.index == Some(work) || mem.base == work {
+                        work = scratch;
+                    }
+                    let mem = mem.offset(index as i32 * i32::from(size));
+                    self.emit_host_load(work, mem, i64::from(size), false);
+                    loaded.push((register, work));
+                }
+                for (register, work) in loaded {
+                    self.write_gpr(register, work)?;
+                }
+                Ok(())
             }
             Transfer::Vectors { registers, size } => {
                 for (index, register) in registers.iter().enumerate() {
@@ -391,6 +457,7 @@ impl Aarch64X86_64Lowerer {
         ordered: bool,
     ) -> Result<(), LowerError> {
         match transfer {
+            Transfer::ExclusivePair { .. } => return Err(exclusive_pair_error()),
             Transfer::General { register, size, .. } => {
                 let value = register.unwrap_or(VReg::Imm(0));
                 if ordered {
@@ -405,6 +472,13 @@ impl Aarch64X86_64Lowerer {
                         .emit_xchg_mr_disp(mem.base, mem.disp, DispSize::Auto, HI, width);
                 } else {
                     let value = self.read_gpr(value, HI)?;
+                    self.emit_host_store(mem, Stored::General(value), i64::from(size));
+                }
+            }
+            Transfer::GeneralPair { registers, size } => {
+                for (index, register) in registers.into_iter().enumerate() {
+                    let mem = mem.offset(index as i32 * i32::from(size));
+                    let value = self.read_gpr(register.unwrap_or(VReg::Imm(0)), HI)?;
                     self.emit_host_store(mem, Stored::General(value), i64::from(size));
                 }
             }

@@ -1,5 +1,6 @@
 //! SVE instructions that only use predicates and general-purpose registers, as
 //! operations of the 16 bits that a predicate has at a vector length of 128 bits.
+//! A few of them also have operations for the 32 bits of a length of 256 bits.
 //!
 //! The predicates and FFR are fields of the CPU, with one bit for every byte of
 //! a vector. The lowest bit of an element decides whether it is active. All
@@ -48,6 +49,9 @@ fn element_bits(size: u32) -> i64 {
 struct Builder<'a> {
     kinds: Vec<OpKind>,
     temporary: &'a mut dyn FnMut() -> VReg,
+    /// The vector length. Only the instructions of [`wide_predicate_operations`]
+    /// support others than [`VECTOR_BYTES`].
+    vector_bytes: usize,
 }
 
 /// `$name` appends the operation `$kind` and returns its result.
@@ -235,8 +239,18 @@ impl Builder<'_> {
     fn test_all(&mut self, size: u32, result: VReg) {
         let first = self.and(result, 1);
         let any = self.is_nonzero(result);
-        let last = self.shr(result, (VECTOR_BYTES - (1 << size)) as i64);
+        let last = self.shr(result, (self.vector_bytes - (1 << size)) as i64);
         self.set_test_flags(first, any, last);
+    }
+
+    /// The lowest bits of all elements of `1 << size` bytes in a vector.
+    fn every_element(&self, size: u32) -> i64 {
+        let half = element_bits(size);
+        if self.vector_bytes == VECTOR_BYTES {
+            half
+        } else {
+            half << VECTOR_BYTES | half
+        }
     }
 
     /// Set NZCV from the answers 0 or 1.
@@ -291,7 +305,7 @@ impl Builder<'_> {
         let bits = self.shl(count, i64::from(size));
         let one = self.constant(1);
         let run = if at_end {
-            let all = self.constant(VECTOR_BYTES as i64);
+            let all = self.constant(self.vector_bytes as i64);
             let clear = self.sub(all, bits);
             let limit = self.shl(one, clear);
             self.negate(limit)
@@ -299,7 +313,8 @@ impl Builder<'_> {
             let limit = self.shl(one, bits);
             self.sub(limit, 1)
         };
-        self.and(run, element_bits(size))
+        let every = self.every_element(size);
+        self.and(run, every)
     }
 }
 
@@ -335,6 +350,7 @@ pub(super) fn predicate_operations(
     let mut builder = Builder {
         kinds: Vec::new(),
         temporary: &mut temporary,
+        vector_bytes: VECTOR_BYTES,
     };
     let known = match word >> 24 {
         0x05 => builder.permutation(word),
@@ -344,6 +360,34 @@ pub(super) fn predicate_operations(
         _ => None,
     };
     known.map(|()| builder.kinds)
+}
+
+/// The operations of `word`, an SVE instruction that the CPU executes, for
+/// vectors of 256 bits, if it is `PTRUE`, `PFALSE`, `SETFFR`, `RDFFR`, a `WHILE`
+/// that counts up, or `LDR` or `STR` of a predicate.
+pub(super) fn wide_predicate_operations(
+    word: u32,
+    mut temporary: impl FnMut() -> VReg,
+) -> Option<Vec<OpKind>> {
+    let is_access = matches!(word & 0xffc0_e010, 0x8580_0000 | 0xe580_0000);
+    let generates = word & 0xff3f_fc10 == 0x2518_e000
+        || word & 0xffff_fff0 == 0x2518_e400
+        || word == 0x252c_9000
+        || word & 0xffff_fff0 == 0x2519_f000
+        || word & 0xff20_e400 == 0x2520_0400;
+    let mut builder = Builder {
+        kinds: Vec::new(),
+        temporary: &mut temporary,
+        vector_bytes: 2 * VECTOR_BYTES,
+    };
+    if is_access {
+        builder.access(word)?;
+    } else if generates {
+        builder.predicate(word)?;
+    } else {
+        return None;
+    }
+    Some(builder.kinds)
 }
 
 impl Builder<'_> {
@@ -510,12 +554,13 @@ impl Builder<'_> {
     fn predicate(&mut self, word: u32) -> Option<()> {
         let field = |shift: u32| word >> shift & 15;
         let size = word >> 22 & 3;
-        let elements = VECTOR_BYTES >> size;
+        let elements = self.vector_bytes >> size;
         let sets_flags = size & 1 != 0;
         let (pd, pn) = (field(0), field(5));
         match word {
             0x252c_9000 => {
-                self.store(FFR, VReg::Imm(ALL)); // SETFFR
+                let all = self.every_element(0);
+                self.store(FFR, VReg::Imm(all)); // SETFFR
                 return Some(());
             }
             _ if word & 0xffff_fe1f == 0x2528_9000 => {
@@ -554,7 +599,7 @@ impl Builder<'_> {
                 // PTRUE and PTRUES.
                 let count = sve_pattern_count(word >> 5 & 31, elements);
                 let below = (1_i64 << (count << size)) - 1;
-                let result = below & element_bits(size);
+                let result = below & self.every_element(size);
                 self.store(pd, VReg::Imm(result));
                 if word >> 16 & 1 != 0 {
                     let flags = self.constant(if result == 0 { Z | C } else { N });
@@ -801,7 +846,7 @@ impl Builder<'_> {
     /// of the second operand fulfill the condition.
     fn compare_while(&mut self, word: u32) -> Option<()> {
         let size = word >> 22 & 3;
-        let elements = (VECTOR_BYTES >> size) as i64;
+        let elements = (self.vector_bytes >> size) as i64;
         let (wide, unsigned) = (word >> 12 & 1 != 0, word >> 11 & 1 != 0);
         let ascends = word >> 10 & 1 != 0;
         let inclusive = (word >> 4 & 1 != 0) == ascends;
@@ -895,10 +940,14 @@ impl Builder<'_> {
         let lengths = i64::from(((word >> 16 & 0x3f) << 3 | word >> 10 & 7) as i32) << 55 >> 55;
         let addr = Address::BaseOffset {
             base,
-            offset: 2 * lengths,
+            offset: (self.vector_bytes / 8) as i64 * lengths,
             disp_size: DispSize::Auto,
         };
-        let width = MemWidth::B2;
+        let width = if self.vector_bytes == VECTOR_BYTES {
+            MemWidth::B2
+        } else {
+            MemWidth::B4
+        };
         if stores {
             let src = self.load(word & 15);
             self.kinds.push(OpKind::Store { src, addr, width });
@@ -976,6 +1025,42 @@ mod tests {
             (0x252c_9000, FFR, 0xffff), // setffr
         ] {
             assert_eq!(stored(word), (predicate_field(number), value), "{word:#x}");
+        }
+    }
+
+    #[test]
+    fn a_few_instructions_know_wide_vectors() {
+        let stored = |word| {
+            let kinds = wide_predicate_operations(word, || VReg::virt(0));
+            match kinds.as_deref() {
+                Some(
+                    [
+                        OpKind::ArmRuntime(ArmRuntimeOp::Store {
+                            src: VReg::Imm(value),
+                            ..
+                        }),
+                    ],
+                ) => *value,
+                other => panic!("{word:#010x}: {other:?}"),
+            }
+        };
+        for (word, value) in [
+            (0x2518_e3e0, 0xffff_ffff), // ptrue p0.b
+            (0x25d8_e3e3, 0x0101_0101), // ptrue p3.d
+            (0x2598_e102, 0x1111_1111), // ptrue p2.s, vl8
+            (0x2558_e122, 0x5555_5555), // ptrue p2.h, vl16
+            (0x2518_e405, 0),           // pfalse p5.b
+            (0x252c_9000, 0xffff_ffff), // setffr
+        ] {
+            assert_eq!(stored(word), value, "{word:#010x}");
+        }
+        for word in [
+            0x2519_e3e0, // ptrues p0.b
+            0x2518_f000, // rdffr p0.b, p0/z
+            0x25a2_1070, // whilege p0.s, w3, w2
+            0x0530_4000, // punpklo p0.h, p0.b
+        ] {
+            assert!(wide_predicate_operations(word, || VReg::virt(0)).is_none());
         }
     }
 

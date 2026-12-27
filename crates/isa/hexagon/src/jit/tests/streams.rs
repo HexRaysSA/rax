@@ -91,6 +91,25 @@ impl Pools {
         }
     }
 
+    /// Accesses at a register, most of which stay in the page of the last one,
+    /// and some arithmetic beside them.
+    fn of_accesses(version: u16) -> Self {
+        let mut pools = Self::new(version);
+        let is_near = |name: &str| {
+            let near = ["_io", "_pi", "_ai"]
+                .iter()
+                .any(|form| name.ends_with(form));
+            near && ACCESSES.iter().any(|prefix| name.starts_with(prefix))
+        };
+        pools
+            .scalar
+            .retain(|sample| is_near(sample.name()) || sample.name().starts_with("A2_add"));
+        pools
+            .vector
+            .retain(|sample| is_near(sample.name()) || sample.name().starts_with("V6_vadd"));
+        pools
+    }
+
     fn pick<'a>(&'a self, random: &mut Random) -> &'a Sample {
         let vector = !self.vector.is_empty() && random.below(3) == 0;
         let pool = if vector { &self.vector } else { &self.scalar };
@@ -650,10 +669,11 @@ impl Guest {
                 };
                 machine.cpu.regs.r = r;
                 pc = link;
-            } else if completed {
+            } else if completed && !vm.events.stopped {
                 return false;
             }
-            // An event without a vector stops the processor.
+            // An event without a vector stops the processor, whose attempts
+            // then complete without a packet.
             vm.events.stopped = false;
         } else if completed {
             return false;
@@ -826,9 +846,24 @@ fn assert_same(machine: &Machine, interpreter: &Machine, label: &dyn Fn() -> Str
     }
 }
 
+/// How long a slice lasts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slices {
+    /// One turn, so the regions compare their code with memory in each.
+    Short,
+    /// Until the host changes memory or registers. The regions must then know
+    /// about each store to their code.
+    Long,
+}
+
 /// Run one random program in all engines. Returns the packets of the
 /// interpreter, the packets in regions and the faults.
-fn run(isa: HexagonIsa, stream: &Stream, guest: Guest, endian: Endianness, seed: u64) -> [u64; 3] {
+fn run(
+    isa: HexagonIsa,
+    stream: &Stream,
+    (guest, endian, slices): (Guest, Endianness, Slices),
+    seed: u64,
+) -> [u64; 3] {
     let program = Program {
         ram: STREAM_RAM,
         mode: match guest {
@@ -889,27 +924,38 @@ fn run(isa: HexagonIsa, stream: &Stream, guest: Guest, endian: Endianness, seed:
         if has_dma(isa) && transfers.below(4) == 0 {
             start_transfer(machines.iter_mut(), &mut transfers);
         }
-        let pc = machines[0].cpu.regs.pc();
-        let packets = 1 + random.below([1, 5, 40, 400][slice % 4]);
-        let results = [0, 1, 2, 3, 4].map(|index| machines[index].advance(packets));
-        let [interpreter, regions @ ..] = &machines;
-        for (index, machine) in regions.iter().enumerate() {
-            let label = || {
-                format!(
-                    "regions {index} on {isa:?}, {guest:?}, {endian:?}, seed {seed:#x}, slice \
-                     {slice} of {packets} from {pc:#x}, {}",
-                    stream.name()
-                )
-            };
-            assert_eq!(results[index + 1], results[0], "{}", label());
-            assert_same(machine, interpreter, &label);
-        }
-        let stopped = machines
-            .each_mut()
-            .map(|machine| guest.resume(machine, stream, results[0]));
-        faults += u64::from(stopped[0]);
-        for machine in &mut machines {
-            machine.events.clear();
+        let mut changed = true;
+        let turns = match slices {
+            Slices::Short => 1,
+            Slices::Long => 12,
+        };
+        for turn in 0..turns {
+            let pc = machines[0].cpu.regs.pc();
+            let packets = 1 + random.below([1, 5, 40, 400][(slice + turn) % 4]);
+            let results = machines.each_mut().map(|machine| match changed {
+                true => machine.advance(packets),
+                false => machine.go_on(packets),
+            });
+            let [interpreter, regions @ ..] = &machines;
+            for (index, machine) in regions.iter().enumerate() {
+                let label = || {
+                    format!(
+                        "regions {index} on {isa:?}, {guest:?}, {endian:?}, seed {seed:#x}, \
+                         {slices:?} slice {slice}, turn {turn} of {packets} from {pc:#x}, {}",
+                        stream.name()
+                    )
+                };
+                assert_eq!(results[index + 1], results[0], "{}", label());
+                assert_same(machine, interpreter, &label);
+            }
+            let stopped = machines
+                .each_mut()
+                .map(|machine| guest.resume(machine, stream, results[0]));
+            changed = stopped[0];
+            faults += u64::from(stopped[0]);
+            for machine in &mut machines {
+                machine.events.clear();
+            }
         }
     }
     [
@@ -922,13 +968,88 @@ fn run(isa: HexagonIsa, stream: &Stream, guest: Guest, endian: Endianness, seed:
 /// Hardware threads of one core that run the same program.
 const THREADS: u8 = 3;
 
+/// A further thread, which changes the program of the others and never runs
+/// it. Its own regions do not depend on the words that it stores.
+///
+/// ```text
+/// { r0 = add(r0,r6) }
+/// { r0 = and(r0,r7) }
+/// { r4 = memw(r1+r0<<#0) }
+/// { r5 = memw(r3+r0<<#0) }
+/// { r5 = xor(r4,r5) }
+/// { memw(r3+r0<<#0) = r5 }
+/// { jump WRITER }
+/// ```
+const WRITER_CODE: [u32; 7] = [
+    0xf300_c600,
+    0xf100_c700,
+    0x3a81_c004,
+    0x3a83_c005,
+    0xf164_c505,
+    0x3b83_c005,
+    0x59ff_fff4,
+];
+/// Addresses of the writer for the first 64 KiB of RAM, and the global entry
+/// of the translation buffer with all permissions for them.
+const WINDOW: u32 = 0x0f00_0000;
+const WINDOW_ENTRY: u64 = 3 << 62 | (WINDOW as u64 >> 12) << 32 | 0xf7 << 24 | 4;
+/// Its code, behind the event vectors.
+const WRITER: u32 = 0x1d00;
+/// The bits in which the words of `NEXT_CODE` and `OTHER_CODE` differ.
+const DIFFERENCES: u32 = 0xb000;
+const CHANGED_BYTES: u32 = 0x400;
+
+fn load_writer(ram: &GuestMemoryMmap) {
+    load(ram, WRITER, &WRITER_CODE);
+    let word = |address: u32| -> u32 {
+        let word: u32 = ram.read_obj(GuestAddress(address.into())).unwrap();
+        u32::from_le(word)
+    };
+    for offset in (0..CHANGED_BYTES).step_by(4) {
+        let difference = word(NEXT_CODE + offset) ^ word(OTHER_CODE + offset);
+        load(ram, DIFFERENCES + offset, &[difference]);
+    }
+}
+
+/// A turn of the writer in all engines, at random words. Only the writer gets
+/// a new slice.
+fn change_code(cores: &mut [(HexagonCore, Vec<Machine>)], random: &mut Random) {
+    let mut regs = HexagonRegisters::default();
+    regs.r[0] = (random.next() as u32) << 2;
+    regs.r[1] = WINDOW + DIFFERENCES;
+    regs.r[3] = WINDOW + NEXT_CODE;
+    regs.r[6] = (random.next() as u32) << 2 | 4;
+    regs.r[7] = CHANGED_BYTES - 4;
+    regs.set_pc(WINDOW + WRITER);
+    let packets = 1 + random.below(60);
+    let state = CpuState::hexagon(regs);
+    let mut expected = None;
+    for (_, threads) in cores {
+        let writer = &mut threads[usize::from(THREADS)];
+        let hw = writer.cpu.hardware.as_deref_mut().expect("Monitor");
+        hw.write(6, 0);
+        writer.cpu.update_state(&state).unwrap();
+        assert!(writer.advance(packets) && writer.events.is_empty());
+        let result = (writer.state(), writer.memory(OTHER_CODE as usize));
+        let pc = writer.cpu.regs.pc();
+        assert_eq!(pc & !0xff, WINDOW + WRITER, "exception of the writer");
+        assert!(*expected.get_or_insert_with(|| result.clone()) == result);
+    }
+}
+
 /// The threads of a new core, whose peers are at their first vector.
-fn start_threads(isa: HexagonIsa, stream: &Stream, engine: Engine) -> (HexagonCore, Vec<Machine>) {
+fn start_threads(
+    isa: HexagonIsa,
+    count: u8,
+    stream: &Stream,
+    engine: Engine,
+) -> (HexagonCore, Vec<Machine>) {
     let ram =
         Arc::new(GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), STREAM_RAM)]).unwrap());
     stream.load(&ram, Endianness::Little);
     load(&ram, EVENTS, &[0x5800_c000; 32]);
-    let core = HexagonCore::new(isa, THREADS).unwrap();
+    load_writer(&ram);
+    let core = HexagonCore::new(isa, count).unwrap();
     let mut shared = core.try_lock().unwrap();
     shared.write(16, EVENTS);
     shared.select_threads(ThreadCommand::Start, Some(!0));
@@ -947,14 +1068,18 @@ fn start_threads(isa: HexagonIsa, stream: &Stream, engine: Engine) -> (HexagonCo
             events: Vec::new(),
         }
     };
-    let threads = (0..THREADS.into()).map(thread).collect();
+    let mut threads: Vec<_> = (0..count.into()).map(thread).collect();
+    for writer in &mut threads[THREADS.into()..] {
+        assert!(writer.cpu.start_hardware_thread());
+    }
     (core, threads)
 }
 
 /// Run one random program in the threads of a core, which take turns. They
 /// share its translations, its instruction cache, two vector contexts and
-/// all memory with the code.
-fn run_threads(isa: HexagonIsa, stream: &Stream, seed: u64) -> [u64; 3] {
+/// all memory with the code. In long slices, a further thread changes the
+/// code.
+fn run_threads(isa: HexagonIsa, stream: &Stream, slices: Slices, seed: u64) -> [u64; 3] {
     let mut random = Random(seed);
     let engines = [
         Engine::Interpreter,
@@ -962,49 +1087,69 @@ fn run_threads(isa: HexagonIsa, stream: &Stream, seed: u64) -> [u64; 3] {
         Engine::Regions,
         Engine::Verified,
     ];
-    let mut cores = engines.map(|engine| start_threads(isa, stream, engine));
+    let count = THREADS + u8::from(slices == Slices::Long);
+    let mut cores = engines.map(|engine| start_threads(isa, count, stream, engine));
     for thread in &mut cores[2].1 {
         thread.cpu.jit.region_options.packets = 1 + random.below(9) as usize;
         thread.cpu.jit.region_options.level = OptLevel::O2;
     }
     let mut transfers = Random(!seed);
     let mut faults = 0;
-    for slice in 0..144 {
+    // The host changes the state of a thread less often in long slices.
+    let pause = match slices {
+        Slices::Short => 1,
+        Slices::Long => 4,
+    };
+    // The threads that need a new slice.
+    let mut changed = [true; THREADS as usize];
+    for turn in 0..144 * pause {
         let id = random.below(THREADS.into()) as usize;
-        if has_dma(isa) && transfers.below(8) == 0 {
+        if has_dma(isa) && transfers.below(8 * pause) == 0 {
             let threads = cores.iter_mut().map(|(_, threads)| &mut threads[id]);
             start_transfer(threads, &mut transfers);
+            changed = [true; THREADS as usize];
         }
-        if slice % 16 == 0 {
-            let entries = translations(true, &mut random);
+        if turn % (16 * pause) == 0 {
+            let mut entries = translations(true, &mut random);
+            if slices == Slices::Long {
+                // The last ones do not have to fit.
+                entries.insert(0, WINDOW_ENTRY);
+            }
             let config = 1 | (random.below(2) as u32) << 1;
             for (core, _) in &cores {
                 configure(&mut core.try_lock().unwrap(), &entries, config);
             }
+            changed = [true; THREADS as usize];
         }
-        if slice < 8 || random.below(6) == 0 {
+        if turn < 8 || random.below(6 * pause) == 0 {
             let status = monitor_status(&mut random) | (random.below(2) as u32) << 8;
             for (_, threads) in &mut cores {
                 let hw = threads[id].cpu.hardware.as_deref_mut().expect("Monitor");
                 hw.write(6, status);
             }
+            changed[id] = true;
         }
-        if slice < 8 || random.below(4) == 0 {
+        if turn < 8 || random.below(4 * pause) == 0 {
             let regs = &cores[0].1[id].cpu.regs;
             let regs = reseed(regs, stream, Guest::Monitor, &mut random);
             for (_, threads) in &mut cores {
                 let state = CpuState::hexagon(regs.clone());
                 threads[id].cpu.update_state(&state).unwrap();
             }
+            changed[id] = true;
         }
-        let packets = 1 + random.below([1, 5, 40, 400][slice % 4]);
-        let results = (cores.each_mut()).map(|(_, threads)| threads[id].advance(packets));
+        let packets = 1 + random.below([1, 5, 40, 400][turn as usize % 4]);
+        let begins = changed[id] || slices == Slices::Short;
+        let results = cores.each_mut().map(|(_, threads)| match begins {
+            true => threads[id].advance(packets),
+            false => threads[id].go_on(packets),
+        });
         let [(_, interpreter), regions @ ..] = &cores;
         for (index, (_, threads)) in regions.iter().enumerate() {
             let label = || {
                 format!(
-                    "thread {id} of regions {index} on {isa:?}, seed {seed:#x}, slice {slice} \
-                     of {packets}, {}",
+                    "thread {id} of regions {index} on {isa:?}, seed {seed:#x}, {slices:?} \
+                     slices, turn {turn} of {packets}, {}",
                     stream.name()
                 )
             };
@@ -1013,9 +1158,13 @@ fn run_threads(isa: HexagonIsa, stream: &Stream, seed: u64) -> [u64; 3] {
         }
         let stopped = (cores.each_mut())
             .map(|(_, threads)| Guest::Monitor.resume(&mut threads[id], stream, results[0]));
+        changed[id] = stopped[0];
         faults += u64::from(stopped[0]);
         for (_, threads) in &mut cores {
             threads[id].events.clear();
+        }
+        if slices == Slices::Long && random.below(3) == 0 {
+            change_code(&mut cores, &mut random);
         }
     }
     let sum = |threads: &[Machine], count: fn(&HexagonVcpu) -> u64| -> u64 {
@@ -1029,7 +1178,7 @@ fn run_threads(isa: HexagonIsa, stream: &Stream, seed: u64) -> [u64; 3] {
 }
 
 /// Compare unusual programs in the threads of a core.
-fn threads(isa: HexagonIsa, version: u16, count: u64, seed: u64) -> [u64; 3] {
+fn threads(isa: HexagonIsa, version: u16, slices: Slices, count: u64, seed: u64) -> [u64; 3] {
     let pools = Pools::new(version);
     let mut filter = Filter::new(isa);
     let mut totals = [0; 3];
@@ -1037,27 +1186,29 @@ fn threads(isa: HexagonIsa, version: u16, count: u64, seed: u64) -> [u64; 3] {
         let seed = seed ^ (index + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut random = Random(seed);
         let stream = Stream::new(&pools, &mut filter, Guest::Monitor, true, &mut random);
-        for (total, value) in totals.iter_mut().zip(run_threads(isa, &stream, seed)) {
+        for (total, value) in (totals.iter_mut()).zip(run_threads(isa, &stream, slices, seed)) {
             *total += value;
         }
     }
     let [packets, native, faults] = totals;
     println!(
-        "[verify] seed={seed:#x} {isa:?} threads={THREADS} programs={count} packets={packets} \
-         in regions={native} faults={faults}"
+        "[verify] seed={seed:#x} {isa:?} {slices:?} threads={THREADS} programs={count} \
+         packets={packets} in regions={native} faults={faults}"
     );
     totals
 }
 
 #[test]
 fn random_programs_in_the_threads_of_a_core_equal_the_interpreter() {
-    for (isa, version) in [
-        (HexagonIsa::V5, 5),
-        (HexagonIsa::V66, 66),
-        (HexagonIsa::V69, 69),
+    for (isa, version, slices) in [
+        (HexagonIsa::V5, 5, Slices::Short),
+        (HexagonIsa::V66, 66, Slices::Short),
+        (HexagonIsa::V69, 69, Slices::Short),
+        (HexagonIsa::V5, 5, Slices::Long),
+        (HexagonIsa::V69, 69, Slices::Long),
     ] {
         let seed = 0x9b05_688c_2b3e_6c1f ^ u64::from(version);
-        let [packets, native, faults] = threads(isa, version, 16, seed);
+        let [packets, native, faults] = threads(isa, version, slices, 16, seed);
         assert!(native * 4 > packets, "{native} of {packets} packets");
         assert!(faults > 10, "{faults} on {isa:?}");
     }
@@ -1112,29 +1263,44 @@ fn packets_with_native_code_have_it_in_every_region() {
     }
 }
 
+/// Packets of a random program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// All instructions with the same probability.
+    Usual,
+    /// Also those of [`unusual`].
+    Unusual,
+    /// Mostly accesses, several of which are near each other.
+    Accesses,
+}
+
 fn streams(
     isa: HexagonIsa,
     version: u16,
-    (guest, endian): (Guest, Endianness),
-    unusual: bool,
+    guest: (Guest, Endianness, Slices),
+    kind: Kind,
     count: u64,
     seed: u64,
 ) -> [u64; 3] {
-    let pools = Pools::new(version);
+    let unusual = kind == Kind::Unusual;
+    let pools = match kind {
+        Kind::Usual | Kind::Unusual => Pools::new(version),
+        Kind::Accesses => Pools::of_accesses(version),
+    };
     let mut filter = Filter::new(isa);
     let mut totals = [0; 3];
     for index in 0..count {
         let seed = seed ^ (index + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut random = Random(seed);
-        let stream = Stream::new(&pools, &mut filter, guest, unusual, &mut random);
-        for (total, value) in (totals.iter_mut()).zip(run(isa, &stream, guest, endian, seed)) {
+        let stream = Stream::new(&pools, &mut filter, guest.0, unusual, &mut random);
+        for (total, value) in (totals.iter_mut()).zip(run(isa, &stream, guest, seed)) {
             *total += value;
         }
     }
     let [packets, native, faults] = totals;
     println!(
-        "[verify] seed={seed:#x} {isa:?} {guest:?} {endian:?} unusual={unusual} \
-         programs={count} packets={packets} in regions={native} faults={faults}"
+        "[verify] seed={seed:#x} {isa:?} {guest:?} {kind:?} programs={count} packets={packets} \
+         in regions={native} faults={faults}"
     );
     totals
 }
@@ -1150,8 +1316,8 @@ fn random_programs_equal_the_interpreter() {
         (HexagonIsa::V69, 69),
     ] {
         let seed = 0x3c6e_f372_fe94_f82b ^ u64::from(version);
-        let guest = (Guest::User, Endianness::Little);
-        let [packets, native, faults] = streams(isa, version, guest, false, 12, seed);
+        let guest = (Guest::User, Endianness::Little, Slices::Short);
+        let [packets, native, faults] = streams(isa, version, guest, Kind::Usual, 12, seed);
         assert!(native * 2 > packets, "{native} of {packets} packets");
         all_faults += faults;
     }
@@ -1167,8 +1333,8 @@ fn random_programs_with_random_translations_equal_the_interpreter() {
             (HexagonIsa::V69, 69),
         ] {
             let seed = 0xa54f_f53a_5f1d_36f1 ^ u64::from(version);
-            let guest = (guest, Endianness::Little);
-            let [packets, native, faults] = streams(isa, version, guest, false, 24, seed);
+            let guest = (guest, Endianness::Little, Slices::Short);
+            let [packets, native, faults] = streams(isa, version, guest, Kind::Usual, 24, seed);
             assert!(native * 4 > packets, "{native} of {packets} packets");
             assert!(faults > 10, "{faults} on {isa:?}");
         }
@@ -1184,8 +1350,8 @@ fn unusual_random_programs_equal_the_interpreter() {
             (HexagonIsa::V69, 69),
         ] {
             let seed = 0x510e_527f_ade6_82d1 ^ u64::from(version);
-            let guest = (guest, Endianness::Little);
-            let [packets, native, faults] = streams(isa, version, guest, true, 16, seed);
+            let guest = (guest, Endianness::Little, Slices::Short);
+            let [packets, native, faults] = streams(isa, version, guest, Kind::Unusual, 16, seed);
             assert!(native * 4 > packets, "{native} of {packets} packets");
             assert!(faults > 10, "{faults} on {isa:?}");
         }
@@ -1196,11 +1362,11 @@ fn unusual_random_programs_equal_the_interpreter() {
 /// byte. Accesses hit the pages in the frame and reach the vCPU in turns.
 #[test]
 fn random_big_endian_programs_equal_the_interpreter() {
-    for (guest, unusual) in [
-        (Guest::User, false),
-        (Guest::User, true),
-        (Guest::Virtual, true),
-        (Guest::Monitor, true),
+    for (guest, kind) in [
+        (Guest::User, Kind::Usual),
+        (Guest::User, Kind::Unusual),
+        (Guest::Virtual, Kind::Unusual),
+        (Guest::Monitor, Kind::Unusual),
     ] {
         for (isa, version) in [
             (HexagonIsa::V5, 5),
@@ -1208,9 +1374,75 @@ fn random_big_endian_programs_equal_the_interpreter() {
             (HexagonIsa::V69, 69),
         ] {
             let seed = 0x1f83_d9ab_fb41_bd6b ^ u64::from(version);
-            let guest = (guest, Endianness::Big);
-            let [packets, native, _] = streams(isa, version, guest, unusual, 12, seed);
+            let guest = (guest, Endianness::Big, Slices::Short);
+            let [packets, native, _] = streams(isa, version, guest, kind, 12, seed);
             assert!(native * 4 > packets, "{native} of {packets} packets");
+        }
+    }
+}
+
+/// Programs of every kind and revision. `RAX_HEXAGON_SEED` holds the seed and
+/// the number of programs, like in `12,40`.
+#[test]
+#[ignore = "takes a seed"]
+fn random_programs_of_another_seed_equal_the_interpreter() {
+    const REVISIONS: [(HexagonIsa, u16); 10] = [
+        (HexagonIsa::V4, 4),
+        (HexagonIsa::V5, 5),
+        (HexagonIsa::V55, 55),
+        (HexagonIsa::V60, 60),
+        (HexagonIsa::V62, 62),
+        (HexagonIsa::V65, 65),
+        (HexagonIsa::V66, 66),
+        (HexagonIsa::V67, 67),
+        (HexagonIsa::V68, 68),
+        (HexagonIsa::V69, 69),
+    ];
+    let text = std::env::var("RAX_HEXAGON_SEED").expect("RAX_HEXAGON_SEED");
+    let (seed, count) = text.split_once(',').unwrap_or((&text, "1"));
+    let seed: u64 = seed.parse().expect("seed");
+    let count: u64 = count.parse().expect("number of programs");
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    for _ in 0..count {
+        let (isa, version) = REVISIONS[random.below(10) as usize];
+        let slices = [Slices::Short, Slices::Long][random.below(2) as usize];
+        let guest = random.below(4) as usize;
+        let seed = random.next();
+        let Some(&guest) = [Guest::User, Guest::Virtual, Guest::Monitor].get(guest) else {
+            threads(isa, version, slices, 1, seed);
+            continue;
+        };
+        let endian = [Endianness::Little, Endianness::Big][random.below(2) as usize];
+        let kind = [Kind::Usual, Kind::Unusual, Kind::Accesses][random.below(3) as usize];
+        streams(isa, version, (guest, endian, slices), kind, 1, seed);
+    }
+}
+
+/// Regions find the host page of an access once for all accesses that stay in
+/// it, and keep it from one iteration to the next.
+#[test]
+fn random_programs_of_accesses_equal_the_interpreter() {
+    for guest in [Guest::User, Guest::Virtual, Guest::Monitor] {
+        for (isa, version) in [(HexagonIsa::V5, 5), (HexagonIsa::V69, 69)] {
+            let seed = 0x6a09_e667_f3bc_c908 ^ u64::from(version);
+            let guest = (guest, Endianness::Little, Slices::Long);
+            let [packets, native, _] = streams(isa, version, guest, Kind::Accesses, 4, seed);
+            assert!(native * 2 > packets, "{native} of {packets} packets");
+        }
+    }
+}
+
+/// Programs that change their code and their translations, without a new
+/// slice in which the regions compare both.
+#[test]
+fn random_programs_in_long_slices_equal_the_interpreter() {
+    for guest in [Guest::User, Guest::Virtual, Guest::Monitor] {
+        for (isa, version) in [(HexagonIsa::V5, 5), (HexagonIsa::V69, 69)] {
+            let seed = 0x5be0_cd19_137e_2179 ^ u64::from(version);
+            let guest = (guest, Endianness::Little, Slices::Long);
+            let [packets, native, faults] = streams(isa, version, guest, Kind::Unusual, 4, seed);
+            assert!(native * 4 > packets, "{native} of {packets} packets");
+            assert!(faults > 10, "{faults} on {isa:?}");
         }
     }
 }

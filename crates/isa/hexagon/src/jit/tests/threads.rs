@@ -153,34 +153,46 @@ fn share(threads: &[Machine]) -> u64 {
     native * 100 / packets
 }
 
-/// The host runs one thread at a time, in the same order for all engines.
+/// The host runs one thread at a time, in the same order for all engines. The
+/// threads of the last core keep their first slice.
 #[test]
 fn threads_that_take_turns_equal_the_interpreter() {
-    const SLICES: usize = 400;
+    const TURNS: usize = 400;
+    const ENGINES: [Engine; 4] = [
+        Engine::Interpreter,
+        Engine::Regions,
+        Engine::Verified,
+        Engine::Regions,
+    ];
     for (isa, count) in [
         // The first revision with the timer.
         (HexagonIsa::V66, 2),
         (HexagonIsa::V68, 4),
         (HexagonIsa::V69, 6),
     ] {
-        let mut cores = [Engine::Interpreter, Engine::Regions, Engine::Verified].map(|engine| {
+        let mut cores = ENGINES.map(|engine| {
             let core = HexagonCore::new(isa, count).unwrap();
             start(&core, engine, u32::MAX)
         });
         let mut random = Random(0x2f6b_90c5_11d7_a3e9);
-        for slice in 0..SLICES {
-            let packets = 1 + random.below([20, 200, 2000][slice % 3]);
+        for turn in 0..TURNS {
+            let packets = 1 + random.below([20, 200, 2000][turn % 3]);
             // Peers have nothing to do before thread 0 starts them.
-            let id = match slice {
+            let id = match turn {
                 0 => 0,
                 _ => random.below(count.into()) as usize,
             };
-            for threads in &mut cores {
-                assert!(threads[id].advance(packets), "{:?}", threads[id].events);
+            for (index, threads) in cores.iter_mut().enumerate() {
+                let completed = match index {
+                    3 => threads[id].go_on(packets),
+                    _ => threads[id].advance(packets),
+                };
+                assert!(completed, "{:?}", threads[id].events);
             }
             let [expected, others @ ..] = &cores;
-            for (threads, engine) in others.iter().zip(["regions", "verified regions"]) {
-                let label = format!("{engine} on {isa:?}, slice {slice} of {packets}");
+            let names = ["regions", "verified regions", "regions in one slice"];
+            for (threads, engine) in others.iter().zip(names) {
+                let label = format!("{engine} on {isa:?}, turn {turn} of {packets}");
                 assert_eq!(threads[id].events, expected[id].events, "{label}");
                 assert_eq!(threads[id].state(), expected[id].state(), "{label}");
                 assert!(
@@ -193,12 +205,14 @@ fn threads_that_take_turns_equal_the_interpreter() {
                 );
             }
         }
-        let [interpreter, regions, verified] = &cores;
+        let [interpreter, regions, verified, in_one_slice] = &cores;
         for thread in interpreter {
             let r = &thread.cpu.regs.r;
             assert!(r[17] != 0 && r[19] > 10, "{r:?}");
         }
-        assert!(share(regions) > 60, "{}", share(regions));
+        for threads in [regions, in_one_slice] {
+            assert!(share(threads) > 60, "{}", share(threads));
+        }
         for thread in verified {
             assert_ne!(thread.cpu.jit_stats().verified_packets, 0);
         }

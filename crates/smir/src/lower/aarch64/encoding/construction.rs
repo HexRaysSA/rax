@@ -36,6 +36,7 @@ impl Aarch64Lowerer {
             value_readers: Default::default(),
             fast_tlb_enabled: false,
             recent_pages: false,
+            scattered_accesses: Default::default(),
             host_monitor: false,
             deferred_mem_slow_paths: Vec::new(),
             vector_constants: Vec::new(),

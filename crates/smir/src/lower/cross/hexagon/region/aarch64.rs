@@ -2,11 +2,11 @@
 //! the translation table. X16 and X17 are scratch in single operations.
 use super::super::*;
 use super::float::FloatCode;
-use super::machine::{Label, Labels, Machine, Operand, Phys, Probe, Test, replay};
+use super::machine::{Label, Labels, Machine, Operand, Phys, Place, Recent, Test, replay};
 use super::values::Micro;
 use super::{
     BUDGET, LINES, LINK_CHARGE, LINK_CODE, LINK_ENTRIES, LINK_LOADER, LINK_PC, LINK_STRIDE, LINKS,
-    MISS, PAGE, TABLE, TABLE_ENTRIES, TABLE_HOST,
+    MISS, PAGE, Probe, TABLE, TABLE_ENTRIES, TABLE_HOST,
 };
 use OpWidth::W64;
 
@@ -214,7 +214,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// Find the page of an address in the table. X17 gets the difference
-    /// between host and guest addresses, and `scratch` is undefined.
+    /// between host and guest addresses, X16 the page address, and `scratch`
+    /// is undefined.
     fn probe(&mut self, scratch: u32, address: u32, probe: Probe, miss: Label) {
         let index_bits = TABLE_ENTRIES.trailing_zeros();
         if !probe.aligned {
@@ -227,13 +228,18 @@ impl<'a> Emitter<'a> {
         self.word(0x8b00_1400 | X17 << 16 | TABLE_REGISTER << 5 | X17);
         let tag = probe.access.tag();
         self.word(0xf940_0000 | (tag as u32) << 10 | X17 << 5 | X16);
-        // A misaligned scalar keeps low bits that no page address has.
-        let fields = logical(u64::from(0xffff_f000 | probe.low_bits()), OpWidth::W32)
-            .expect("page mask with alignment bits");
-        self.word(0x1200_0000 | fields | address << 5 | scratch);
+        self.page_address(scratch, address, probe);
         self.word(0xeb00_001f | scratch << 16 | X16 << 5); // CMP X16,Xs
         self.branch(0x5400_0001, miss);
         self.word(0xf940_0000 | (TABLE_HOST as u32) << 10 | X17 << 5 | X17);
+    }
+
+    /// Address of the page of an access. A misaligned scalar keeps low bits
+    /// that no page address has.
+    fn page_address(&mut self, dst: u32, address: u32, probe: Probe) {
+        let fields = logical(u64::from(0xffff_f000 | probe.low_bits()), OpWidth::W32)
+            .expect("page mask with alignment bits");
+        self.word(0x1200_0000 | fields | address << 5 | dst);
     }
 
     /// Access to an aligned scalar at the address in a register.
@@ -684,30 +690,74 @@ impl Machine for Emitter<'_> {
         self.emit_float_function();
     }
 
-    fn translate(&mut self, dst: Phys, address: Phys, probe: Probe, miss: Label) {
-        self.probe(dst.into(), address.into(), probe, miss);
-        // ADD Xd,X17,Xa
-        self.word(0x8b00_0000 | u32::from(address) << 16 | X17 << 5 | u32::from(dst));
+    fn find_page(&mut self, scratch: Phys, address: Phys, probe: Probe, miss: Label) -> Phys {
+        self.probe(scratch.into(), address.into(), probe, miss);
+        X17 as Phys
     }
 
-    fn translate_and_fetch(
+    fn recall_page(
         &mut self,
-        dst: Phys,
-        host: Phys,
+        _scratch: Phys,
         address: Phys,
         probe: Probe,
-        miss: Label,
-    ) {
+        recent: Recent,
+        other: Label,
+    ) -> Phys {
+        let address = u32::from(address);
+        let page = match recent.page {
+            Place::Register(register) => register.into(),
+            Place::Cell(cell) => {
+                self.load_cell(X16 as Phys, cell);
+                X16
+            }
+        };
+        if probe.low_bits() == 0 {
+            // SUB X17,Xa,Xpage and CMP X17,#(PAGE - bytes) also find the end
+            // of the access on the next page.
+            self.word(0xcb00_0000 | page << 16 | address << 5 | X17);
+            self.word(0xf100_001f | (PAGE - probe.bytes) << 10 | X17 << 5);
+            self.branch(0x5400_0008, other); // B.HI
+        } else {
+            self.page_address(X17, address, probe);
+            self.word(0xeb00_001f | page << 16 | X17 << 5); // CMP X17,Xpage
+            self.branch(0x5400_0001, other); // B.NE
+        }
+        match recent.distance {
+            Place::Register(register) => register,
+            Place::Cell(cell) => {
+                self.load_cell(X17 as Phys, cell);
+                X17 as Phys
+            }
+        }
+    }
+
+    fn keep_page(&mut self, recent: Recent, distance: Phys) {
+        // `probe` leaves the page address in X16.
+        for (place, value) in [(recent.page, X16 as Phys), (recent.distance, distance)] {
+            match place {
+                Place::Register(register) => self.copy(register, value),
+                Place::Cell(cell) => self.store_cell(cell, value),
+            }
+        }
+    }
+
+    fn host_address(&mut self, dst: Phys, address: Phys, distance: Phys) {
+        // ADD Xd,Xdistance,Xa
+        let sources = u32::from(address) << 16 | u32::from(distance) << 5;
+        self.word(0x8b00_0000 | sources | u32::from(dst));
+    }
+
+    fn fetch_near(&mut self, dst: Phys, scratch: Phys, address: Phys, distance: Phys, bytes: u32) {
         if self.ordered {
-            self.translate(host, address, probe, miss);
-            self.fetch(dst, host, probe.bytes, false);
+            self.host_address(scratch, address, distance);
+            self.fetch(dst, scratch, bytes, false);
             return;
         }
-        self.probe(host.into(), address.into(), probe, miss);
-        // LDR Rd,[X17,Xa], or the form for a smaller size.
-        let size = probe.bytes.trailing_zeros();
+        // LDR Rd,[Xdistance,Xa], or the form for a smaller size.
+        let size = bytes.trailing_zeros();
         let load = 0x3860_6800 | size << 30;
-        self.word(load | u32::from(address) << 16 | X17 << 5 | u32::from(dst));
+        let sources = u32::from(address) << 16 | u32::from(distance) << 5;
+        self.word(load | sources | u32::from(dst));
     }
 
     fn fetch(&mut self, dst: Phys, host: Phys, bytes: u32, optional: bool) {

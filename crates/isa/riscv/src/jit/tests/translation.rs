@@ -13,6 +13,7 @@ use super::super::helpers;
 use super::asm::*;
 use super::board::{Board, Controls, DEVICE};
 use crate::cpu::RiscVCpu;
+use crate::jit::verify_enabled;
 use crate::memory::SATP_MODE_SV39;
 
 const RAM: u64 = 0x8000_0000;
@@ -266,7 +267,7 @@ fn a_fence_continues_in_native_code() {
         assert_eq!(hart.cpu.x(6), COUNT * (1 + 3 + 1));
         let stats = hart.cpu.jit_stats();
         assert!(
-            stats.native_executions < COUNT / 10,
+            stats.native_executions < COUNT / 10 || verify_enabled(),
             "{fence:#x}: {stats:?}"
         );
     }
@@ -369,7 +370,7 @@ fn accesses_to_user_pages_need_no_runtime() {
     });
     assert_eq!(hart.cpu.x(8), COUNT * 3);
     let calls = helpers::calls() - before;
-    assert!(calls <= 16, "{calls}");
+    assert!(calls <= 16 || verify_enabled(), "{calls}");
 }
 
 /// The kernel exchanges a word of a user page. A burst that ends after the LR

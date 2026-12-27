@@ -171,7 +171,7 @@ impl Harness {
             .unwrap_or_else(|| panic!("no region for {label}"));
         assert_eq!(
             region.profile.class_at(pc),
-            Some(InsnClass::Helper),
+            Some(InsnClass::Native),
             "{label}"
         );
         self.native.cpu.jit_run_region(&region);

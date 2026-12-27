@@ -11,7 +11,10 @@ pub(super) fn config() -> AArch64Config {
             | ArmFeatures::FRINTTS
             | ArmFeatures::BF16
             | ArmFeatures::I8MM
-            | ArmFeatures::DOTPROD,
+            | ArmFeatures::DOTPROD
+            // The cases with misaligned atomic and ordered accesses compare
+            // with a CPU that permits these within 16 bytes.
+            | ArmFeatures::LSE2,
     );
     config
 }

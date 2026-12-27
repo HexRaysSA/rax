@@ -16,12 +16,13 @@ mod frame;
 mod memory;
 mod ops;
 
-use super::{X86_64Lowerer, X86HostScalarCaps};
+use super::{X86_64Lowerer, X86Cond, X86HostScalarCaps};
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_GUEST_EXIT_PC_OFFSET, X86_STATE_PTR_AT_RBP};
 use flags::check_flag_images;
 use frame::{Frame, StagedBlock, unsupported};
 pub(super) use memory::DeferredStagedAccess;
+use rax_smir::abi::x86_64::X86_GUEST_NEAR_TARGET_LIMIT_OFFSET;
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{BlockId, OpWidth, VReg};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
@@ -118,14 +119,50 @@ impl X86_64Lowerer {
         let frame = Frame::new(ops)?;
         let mut staged = StagedBlock::new(self, frame, block.guest_pc);
         staged.open();
+        // A target that is refused leaves the block before a CALL stores its
+        // return address.
+        let mut unchecked_target = match block.terminator {
+            Terminator::IndirectBranch { target, .. } => Some(target),
+            _ => None,
+        };
         for op in ops {
+            if unchecked_target.is_some() && matches!(op.kind, OpKind::Store { .. }) {
+                return Err(unsupported("store in front of the target"));
+            }
             staged.operation(op)?;
+            if let Some(target) = unchecked_target
+                && staged.locate(target).is_ok()
+            {
+                staged.check_near_target(target)?;
+                unchecked_target = None;
+            }
         }
         staged.finish(block)
     }
 }
 
 impl StagedBlock<'_> {
+    /// Leave the region in front of the transfer to `target` if that address is
+    /// beyond the limit of CS, because the transfer itself raises #GP then.
+    fn check_near_target(&mut self, target: VReg) -> Result<(), LowerError> {
+        self.release_flags();
+        self.read(PhysReg::Rcx, target)?;
+        self.emit().emit_mov_rm(
+            PhysReg::Rax,
+            PhysReg::Rbp,
+            X86_STATE_PTR_AT_RBP,
+            OpWidth::W64,
+        );
+        self.bytes(&[0x48, 0x3B, 0x88]); // cmp rcx, [rax + disp32]
+        let lowerer = &mut *self.lowerer;
+        lowerer.code.emit_i32(X86_GUEST_NEAR_TARGET_LIMIT_OFFSET);
+        let accepted = lowerer.emit_jcc_placeholder(X86Cond::Be);
+        lowerer.emit_staged_entry_state();
+        self.release_frame();
+        self.lowerer.emit_native_exit(self.guest_pc);
+        self.lowerer.patch_rel32_to_current(accepted)
+    }
+
     /// Commit the block and continue at its successors.
     fn finish(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match block.terminator {
@@ -139,7 +176,7 @@ impl StagedBlock<'_> {
                 false_target,
             } => self.conditional_branch(block.id, cond, true_target, false_target),
             // Outside 64-bit code the lifter truncates the target to the
-            // operand size, and there is no canonical form to check.
+            // operand size. `check_near_target` has compared it with the limit.
             Terminator::IndirectBranch {
                 target,
                 ref possible_targets,

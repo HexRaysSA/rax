@@ -249,6 +249,84 @@ fn xsave_reports_its_faults_before_it_writes_the_area() {
     }
 }
 
+/// Layout of Intel SDM Vol. 1 §§10.5.1 and 13.5.1. The last 48 bytes belong to
+/// software. The manual says nothing about the values of unused and reserved
+/// fields: here, FXSAVE clears them and the XSAVE family keeps them.
+#[test]
+fn a_save_stores_the_x87_state_and_only_fxsave_clears_its_reserved_fields() {
+    const FILL: u8 = 0xA5;
+    for save in [
+        // FXSAVE64, XSAVE64, XSAVEOPT64 and XSAVEC64.
+        [0x48, 0x0F, 0xAE, 0x03],
+        [0x48, 0x0F, 0xAE, 0x23],
+        [0x48, 0x0F, 0xAE, 0x33],
+        [0x48, 0x0F, 0xC7, 0x23],
+    ] {
+        let (mut vcpu, memory) = cpu(Restore::Fx, false);
+        memory.write_slice(&save, GuestAddress(CODE)).unwrap();
+        memory
+            .write_slice(&[FILL; 512], GuestAddress(AREA))
+            .unwrap();
+        assert!(vcpu.step().unwrap().is_none(), "{save:02X?}");
+
+        let is_fxsave = save[3] == 0x03;
+        let reserved = if is_fxsave { 0 } else { FILL };
+        let mut expected = [FILL; 512];
+        expected[..2].copy_from_slice(&0x0B7Fu16.to_le_bytes());
+        expected[2..4].copy_from_slice(&0x2845u16.to_le_bytes());
+        // The tag word 0xCAFE has the tag 3, empty, for R1, R2, R3 and R7.
+        expected[4] = 0b0111_0001;
+        expected[5] = reserved;
+        expected[6..8].copy_from_slice(&0x3A5u16.to_le_bytes());
+        expected[8..16].copy_from_slice(&vcpu.fpu.instr_ptr.to_le_bytes());
+        expected[16..24].copy_from_slice(&vcpu.fpu.data_ptr.to_le_bytes());
+        expected[24..28].copy_from_slice(&ORIGINAL_MXCSR.to_le_bytes());
+        expected[28..32].copy_from_slice(&0xFFFFu32.to_le_bytes());
+        for index in 0..8 {
+            // TOP is 5.
+            let slot = &mut expected[32 + 16 * index..][..16];
+            slot[..10].copy_from_slice(&vcpu.fpu.st[(5 + index) & 7]);
+            slot[10..].fill(reserved);
+        }
+        for (index, lanes) in vcpu.regs.xmm.iter().enumerate() {
+            let slot = &mut expected[160 + 16 * index..][..16];
+            slot[..8].copy_from_slice(&lanes[0].to_le_bytes());
+            slot[8..].copy_from_slice(&lanes[1].to_le_bytes());
+        }
+        if is_fxsave {
+            expected[416..464].fill(0);
+        }
+        let stored = vcpu.read_bytes(AREA, 512).unwrap();
+        assert_eq!(stored, expected, "{save:02X?}");
+    }
+}
+
+/// The area can hold code that the CPU has executed before.
+#[test]
+fn a_save_over_executed_code_changes_the_code() {
+    // FXSAVE, XSAVE, XSAVEOPT, XSAVEC and XSAVES to [RBX].
+    for save in [
+        [0x0F, 0xAE, 0x03],
+        [0x0F, 0xAE, 0x23],
+        [0x0F, 0xAE, 0x33],
+        [0x0F, 0xC7, 0x23],
+        [0x0F, 0xC7, 0x2B],
+    ] {
+        let (mut vcpu, memory) = cpu(Restore::Fx, false);
+        memory.write_slice(&save, GuestAddress(CODE)).unwrap();
+        // mov cl, 1 where ST(0) goes, which contains mov cl, 2.
+        let place = AREA + 32;
+        memory.write_slice(&[0xB1, 1], GuestAddress(place)).unwrap();
+        let top = usize::from(vcpu.fpu.top);
+        vcpu.fpu.st[top][..2].copy_from_slice(&[0xB1, 2]);
+        for (address, expected) in [(place, 1), (CODE, 1), (place, 2)] {
+            vcpu.regs.rip = address;
+            assert!(vcpu.step().unwrap().is_none(), "{save:02X?}");
+            assert_eq!(vcpu.regs.rcx & 0xFF, expected, "{save:02X?}");
+        }
+    }
+}
+
 /// SSE, AVX, ZMM_Hi256 and Hi16_ZMM state.
 type Vectors = (
     [[u64; 2]; 16],

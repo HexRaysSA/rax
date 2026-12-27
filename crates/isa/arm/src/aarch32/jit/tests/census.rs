@@ -14,8 +14,8 @@
 //! - `reject`: a region with this instruction does not compile.
 //!
 //! The interpreter defines a behavior for most UNPREDICTABLE encodings, and
-//! regions leave some of them to it. They do not count towards the class of a
-//! form that also has other encodings, and have counts of their own; see
+//! regions have a helper for many of them. They do not count towards the class
+//! of a form that also has other encodings, and have counts of their own; see
 //! [`is_unpredictable`].
 //!
 //! The tests compare the class of every form with the lists in this file.
@@ -665,13 +665,24 @@ impl Census {
     /// Checks that the interpreter runs only the forms in [`EXITS`] and
     /// [`CALLOUTS`], and that only those in [`HELPERS`] and exception returns
     /// always call a helper. A host without an optional extension may call one
-    /// for other forms, too, and these CPUs call one for `more_helpers`.
+    /// for other forms, too, and these CPUs call one for `more_helpers`. Any
+    /// UNPREDICTABLE encoding may call one.
     fn check(&self, more_helpers: &[(&str, &str)]) {
         let has_extensions = host_has_every_extension();
         let mut unexpected = Vec::new();
-        for (name, (class, word)) in &self.forms {
+        let is_in = |name: &str, list: &[(&str, &str)]| {
             let form = name.split_once(' ').map_or("", |(_, form)| form);
-            let is_in = |list: &[(&str, &str)]| list.iter().any(|(listed, _)| *listed == form);
+            list.iter().any(|(listed, _)| *listed == form)
+        };
+        for (name, (class, word)) in &self.unpredictable {
+            let is_listed = is_in(name, EXITS) || is_in(name, CALLOUTS);
+            if !is_listed && !matches!(class, Class::Native | Class::Helper) {
+                unexpected.push(format!("UNPREDICTABLE {name} {word:#010x} is {class:?}"));
+            }
+        }
+        for (name, (class, word)) in &self.forms {
+            let is_in = |list: &[(&str, &str)]| is_in(name, list);
+            let form = name.split_once(' ').map_or("", |(_, form)| form);
             let calls_helper =
                 is_in(HELPERS) || is_in(more_helpers) || form.ends_with(EXCEPTION_RETURN);
             let expected = if is_in(EXITS) {
@@ -699,35 +710,65 @@ impl Census {
     fn run_helpers(&self, cpus: &[TestEnv]) {
         /// A PC and CPSR of Supervisor mode with the T bit, for returns.
         const RETURN: u32 = 0x33;
-        for (name, (class, word)) in &self.forms {
+        let forms = self.forms.iter().map(|(name, form)| (name, form, false));
+        let unpredictable = self.unpredictable.iter();
+        let unpredictable = unpredictable.map(|(name, form)| (name, form, true));
+        for (name, (class, word), is_unpredictable) in forms.chain(unpredictable) {
             if *class != Class::Helper {
                 continue;
             }
+            let word = &without_index_shift(name, *word);
             let mut runs = 0;
-            for cpu in cpus {
+            let mut is_shown = false;
+            // With an odd offset or the PC as the base, an access is aligned
+            // only for some of these addresses.
+            let offsets = (0..8).flat_map(|offset| cpus.iter().map(move |cpu| (offset, cpu)));
+            for (offset, cpu) in offsets {
+                if offset != 0 && is_shown {
+                    break;
+                }
+                let pc = 0x1000 + (offset & 4);
                 let mut env = cpu.clone();
                 env.takes_exceptions = true;
                 env.move_ram(0);
                 env.load_words(0x2f00, &[RETURN; 0x80]);
-                env.load_words(0x1000, &[*word]);
+                env.load_words(pc, &[*word]);
                 env.cpu.cpsr.t = !name.starts_with("A32");
-                env.cpu.regs[..15].fill(0x3000);
-                env.cpu.regs[15] = 0x1000;
+                env.cpu.regs[..15].fill(0x3000 + offset);
+                env.cpu.regs[15] = pc;
                 env.cpu.spsr_svc = Psr::from_u32(RETURN);
-                if !Self::is_defined(&mut env.clone()) {
+                let mut trial = env.clone();
+                if !Self::is_defined(&mut trial) {
                     continue;
                 }
                 // The instructions after it are zero, wherever it leads to.
                 let stats = check(&env, 200, &|| format!("{name} {word:#010x}"));
-                assert!(
-                    stats.callouts == 0 && stats.system + stats.helpers == 1,
-                    "{name} {word:#010x}: {stats:?}"
-                );
                 runs += 1;
+                // An UNPREDICTABLE transfer can have an address that faults
+                // or write the code that follows it.
+                let is_abort = trial.cpu.cpsr.mode == ProcessorMode::Abort as u8;
+                let faults = trial.event.is_some() || is_abort;
+                let calls = stats.system + stats.helpers;
+                let is_expected = if is_unpredictable {
+                    faults || stats.callouts == 0 && calls != 0
+                } else {
+                    stats.callouts == 0 && calls == 1
+                };
+                assert!(is_expected, "{name} {word:#010x}: {stats:?}");
+                is_shown |= stats.callouts == 0 && calls != 0;
             }
             assert_ne!(runs, 0, "{name} {word:#010x} is undefined on each CPU");
+            assert!(is_shown, "{name} {word:#010x} faults on each CPU");
         }
     }
+}
+
+/// The A32 load or store `word` with its index register as it is. Shifted, the
+/// PC as an index leads out of memory.
+fn without_index_shift(name: &str, word: u32) -> u32 {
+    // With bit 4, these are the media instructions.
+    let has_index = name.starts_with("A32") && word & 0x0e00_0010 == 0x0600_0000;
+    if has_index { word & !0xfe0 } else { word }
 }
 
 /// Whether the host has all optional instructions that region code uses.
@@ -817,7 +858,7 @@ impl Census {
 #[test]
 fn a32_census() {
     println!("seed {SEED:#x}");
-    let mut random = Random::new(SEED);
+    let mut random = Random::fixed(SEED);
     let mut census = Census::default();
     for env in cpus() {
         census.add_a32(&env, &mut random);
@@ -841,7 +882,7 @@ fn census_of_older_architectures() {
         ("v7a-base", Aarch32CoreProfile::cortex_a9_v7a(), 400),
     ];
     for (name, profile, least) in profiles {
-        let mut random = Random::new(SEED);
+        let mut random = Random::fixed(SEED);
         let env = privileged(profile);
         let mut census = Census::default();
         census.add_a32(&env, &mut random);
@@ -984,7 +1025,7 @@ fn legal_uses_of_the_stack_pointer_and_program_counter_are_native() {
 #[test]
 fn thumb_census() {
     println!("seed {SEED:#x}");
-    let mut random = Random::new(SEED);
+    let mut random = Random::fixed(SEED);
     let mut census = Census::default();
     for env in cpus() {
         census.add_thumb(&env, &mut random);

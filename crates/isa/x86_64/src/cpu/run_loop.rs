@@ -52,12 +52,13 @@ impl X86_64Vcpu {
         maybe_spawn_mips_reporter();
         let start_time = rax_core::time::Instant::now();
         let mut batch: u64 = 0;
-        // Behind a system call, no branch leads to the first instruction.
+        // Behind an exit to the owner, for a system call or a port, no branch
+        // leads to the first instruction.
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let mut resumes_user_code = self.user_mode_enabled();
+        let mut is_first = true;
         loop {
             if self.irq_window_requested && self.can_inject_interrupt() {
                 self.irq_window_requested = false;
@@ -134,14 +135,17 @@ impl X86_64Vcpu {
                 let mut chained = false;
                 let mut deopted_at_current_rip = false;
                 let mut missed_chain_target = false;
-                let is_resumed = std::mem::take(&mut resumes_user_code);
+                let is_resumed = std::mem::take(&mut is_first);
                 for _hop in 0..MAX_JIT_CHAIN_HOPS {
                     if self.halted
                         || self.interrupt_inhibit
                         || self.jit_waits_for_interrupt_window()
                         || self.jit_disabled_for_debugger()
-                        || self.jit_cache.is_empty()
                     {
+                        break;
+                    }
+                    if self.jit_cache.is_empty() {
+                        missed_chain_target = is_resumed;
                         break;
                     }
                     if chained {
@@ -438,7 +442,7 @@ impl X86_64Vcpu {
 
             let mut budget = budget;
             let mut retired: u64 = 0;
-            let mut resumes_user_code = self.user_mode_enabled();
+            let mut is_first = true;
             let stop = loop {
                 if retired >= budget {
                     break RetirementStop::BudgetExhausted;
@@ -475,12 +479,12 @@ impl X86_64Vcpu {
                     && !self.interrupt_inhibit
                     && !self.jit_disabled_for_debugger()
                     && !self.mmu.records_everything()
-                    && !self.jit_cache.is_empty()
+                    && (is_first || !self.jit_cache.is_empty())
                 {
                     let mut chained = false;
                     let mut deopted_at_current_rip = false;
                     let mut missed_chain_target = false;
-                    let is_resumed = std::mem::take(&mut resumes_user_code);
+                    let is_resumed = std::mem::take(&mut is_first);
                     for _hop in 0..16 {
                         if retired >= budget || self.halted || self.interrupt_inhibit {
                             break;
@@ -603,6 +607,16 @@ impl X86_64Vcpu {
                     }
                     if chained && !deopted_at_current_rip {
                         continue;
+                    }
+                    // Exceptions that native code has delivered can use up the
+                    // budget and end at the address of the first instruction. An
+                    // attempt whose fault is not delivered yet was part of it.
+                    #[cfg(target_arch = "aarch64")]
+                    let has_attempt = self.jit_host.has_fault();
+                    #[cfg(target_arch = "x86_64")]
+                    let has_attempt = false;
+                    if retired >= budget && !has_attempt {
+                        break RetirementStop::BudgetExhausted;
                     }
                 }
 

@@ -28,15 +28,6 @@ impl Node {
             None => false,
         }
     }
-
-    pub(super) fn reads_timer(&self) -> bool {
-        let timer = Value::Home(Counter::Timer.first());
-        let steps = self.packet.iter().flat_map(|packet| &packet.steps);
-        steps
-            .filter(|step| matches!(step, Step::Value(value) if *value == timer))
-            .count()
-            != 0
-    }
 }
 
 const SA0: usize = CONTROL;
@@ -253,7 +244,7 @@ fn service(pc: u32, word: u32) -> Option<Packet> {
         placed: Vec::new(),
         flow: Flow::Constant(pc.wrapping_add(4)),
         lock: None,
-        plain: true,
+        single: false,
     })
 }
 
@@ -288,6 +279,7 @@ pub(super) fn record(
         return None;
     }
     let mut recorder = Recorder::new(cfg!(target_arch = "aarch64"), options.big_endian, vectors);
+    recorder.single = options.single;
     if let Some(transfer) = &transfer {
         transfer.begin(&mut recorder);
     }
@@ -424,7 +416,7 @@ pub(super) fn record(
         placed: Vec::new(),
         flow,
         lock,
-        plain: recorder.plain,
+        single: options.single,
     })
 }
 
@@ -562,9 +554,18 @@ pub(super) fn form(
     for node in &mut nodes {
         node.candidates.retain(|pc| included.contains(pc));
     }
-    guard_reservations(&mut nodes);
+    let index: HashMap<u32, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.pc, index))
+        .collect();
+    guard_reservations(&mut nodes, &index);
     for packet in nodes.iter_mut().filter_map(|node| node.packet.as_mut()) {
         place_results(packet);
+    }
+    // A packet alone in its run has no use for the pages of others.
+    if !options.single {
+        streams::assign(&mut nodes, &index);
     }
     nodes
 }
@@ -572,12 +573,7 @@ pub(super) fn form(
 /// Find the packets that a native reservation can reach, and test their
 /// stores against it. A region is always entered without a reservation, or
 /// again at the packet that it left with one.
-fn guard_reservations(nodes: &mut [Node]) {
-    let index: HashMap<u32, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(index, node)| (node.pc, index))
-        .collect();
+fn guard_reservations(nodes: &mut [Node], index: &HashMap<u32, usize>) {
     let mut pending: Vec<usize> = (0..nodes.len()).collect();
     while let Some(source) = pending.pop() {
         if !nodes[source].reserves() {
@@ -606,7 +602,7 @@ fn mark(registers: &mut Registers, cell: usize) {
         CONTROL..P3_SELECTED => registers.controls |= 1 << (cell - CONTROL),
         GUEST..SUPERVISOR => registers.guest |= 1 << (cell - GUEST),
         SUPERVISOR..GUEST_DENIED => registers.supervisor |= 1 << (cell - SUPERVISOR),
-        COUNTERS..ARGUMENTS => registers.counters |= 1 << ((cell - COUNTERS) / 2),
+        COUNTERS..TIMER_PHASE => registers.counters |= 1 << ((cell - COUNTERS) / 2),
         VECTORS..PREDICATES => registers.vectors |= 1 << ((cell - VECTORS) / VECTOR_CELLS),
         PREDICATES..MAX_CELLS => {
             registers.vector_predicates |= 1 << ((cell - PREDICATES) / VECTOR_CELLS)
@@ -686,41 +682,70 @@ pub(super) fn changes(changed: &Registers, nodes: &[Node], cell: usize) -> bool 
     }
 }
 
-/// Assign host registers to the most used register cells.
+/// Packets of each loop, from the target of a branch that leads back to the
+/// packet with the branch.
+pub(super) fn loops(nodes: &[Node], index: &HashMap<u32, usize>) -> Vec<Range<usize>> {
+    let mut loops = Vec::new();
+    for (source, node) in nodes.iter().enumerate() {
+        let Some(packet) = &node.packet else {
+            continue;
+        };
+        let mut add = |pc: u32| {
+            if let Some(&target) = index.get(&pc)
+                && target <= source
+            {
+                loops.push(target..source + 1);
+            }
+        };
+        targets(&packet.flow, &mut add);
+        node.candidates.iter().copied().for_each(add);
+    }
+    loops
+}
+
+/// Expected executions of each packet, relative to one outside of all loops.
+pub(super) fn weights(packets: usize, loops: &[Range<usize>]) -> Vec<u32> {
+    let mut weights = vec![1u32; packets];
+    for packets in loops {
+        for weight in &mut weights[packets.clone()] {
+            *weight = weight.saturating_mul(LOOP_WEIGHT).min(1 << 12);
+        }
+    }
+    weights
+}
+
+/// Assign host registers to the most used register cells and streams. Exits do
+/// not store the registers of a stream. Its cells then keep an earlier page
+/// with its distance, so a stream has either two registers or none.
 pub(super) fn pins(
     nodes: &[Node],
     index: &HashMap<u32, usize>,
     available: &[Phys],
 ) -> HashMap<usize, Phys> {
-    let mut weight = vec![1u32; nodes.len()];
-    for (source, node) in nodes.iter().enumerate() {
-        let Some(packet) = &node.packet else {
-            continue;
-        };
-        let mut raise = |pc: u32| {
-            if let Some(&target) = index.get(&pc)
-                && target <= source
-            {
-                for weight in &mut weight[target..=source] {
-                    *weight = weight.saturating_mul(LOOP_WEIGHT).min(1 << 12);
-                }
-            }
-        };
-        targets(&packet.flow, &mut raise);
-        node.candidates.iter().copied().for_each(raise);
-    }
+    let weights = weights(nodes.len(), &loops(nodes, index));
     // The state of reservations is only used around locked accesses.
     let pinnable = |cell: usize| cell < P3_SELECTED;
     let mut score: HashMap<usize, u32> = HashMap::new();
-    for (node, weight) in nodes.iter().zip(weight) {
+    for (node, weight) in nodes.iter().zip(weights) {
         let Some(packet) = &node.packet else {
             continue;
         };
-        for step in &packet.steps {
-            if let Step::Value(Value::Home(cell)) = step
-                && pinnable(*cell)
-            {
-                *score.entry(*cell).or_default() += weight;
+        // The recorder reads registers that some packets do not need.
+        let steps = packet.steps.iter().zip(packet.live());
+        for (step, _) in steps.filter(|(_, live)| *live) {
+            match step {
+                Step::Value(Value::Home(cell)) if pinnable(*cell) => {
+                    *score.entry(*cell).or_default() += weight;
+                }
+                // A leading access writes the page to either place.
+                Step::Translate {
+                    stream: Some(stream),
+                    ..
+                } if !stream.leads => {
+                    let [first, _] = stream.cells();
+                    *score.entry(first).or_default() += weight;
+                }
+                _ => {}
             }
         }
         for &(cell, _) in packet.registers.iter().filter(|(cell, _)| pinnable(*cell)) {
@@ -729,9 +754,18 @@ pub(super) fn pins(
     }
     let mut order: Vec<_> = score.into_iter().filter(|&(_, score)| score > 1).collect();
     order.sort_unstable_by_key(|&(cell, score)| (std::cmp::Reverse(score), cell));
-    order
-        .into_iter()
-        .map(|(cell, _)| cell)
-        .zip(available.iter().copied())
-        .collect()
+    let mut free = available;
+    let mut pins = HashMap::new();
+    for (first, _) in order {
+        let cells = if pinnable(first) {
+            1
+        } else {
+            streams::STREAM_STRIDE
+        };
+        if let Some((registers, rest)) = free.split_at_checked(cells) {
+            pins.extend((first..).zip(registers.iter().copied()));
+            free = rest;
+        }
+    }
+    pins
 }

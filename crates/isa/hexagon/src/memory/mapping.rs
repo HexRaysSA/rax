@@ -145,7 +145,7 @@ impl HexagonVcpu {
             .map(|(logical, _)| logical)
     }
 
-    pub(super) fn exclusive_address(&self, address: u32, access: MemoryAccessKind) -> Result<u64> {
+    pub(crate) fn exclusive_address(&self, address: u32, access: MemoryAccessKind) -> Result<u64> {
         self.translated(address, access, Target::Exclusive)
             .map(|(physical, _)| physical)
     }
@@ -237,7 +237,8 @@ impl HexagonVcpu {
         Ok(())
     }
 
-    fn mapped_spans(
+    /// Translate a range and pass each part of it in one mapping on.
+    pub(crate) fn mapped_spans(
         &self,
         mut address: u32,
         size: usize,

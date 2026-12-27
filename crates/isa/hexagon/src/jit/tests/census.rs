@@ -4,6 +4,7 @@
 use super::encodings;
 use super::samples::{self, Sample};
 use super::*;
+use crate::cpu::Service;
 use crate::decode;
 use crate::opcode::{self, opcode_min_version};
 use rax_core::error::Error;
@@ -104,7 +105,7 @@ pub(super) const SYSTEM: [(&str, u32, u16); 72] = [
 /// and WAIT suspend the hardware thread.
 const EXITS: [&str; 3] = ["Y2_break", "Y2_stop", "Y2_wait"];
 
-/// Entries of [`SYSTEM`] with code in regions. `HexagonVcpu::execute_alone`
+/// Entries of [`SYSTEM`] with code in regions. `HexagonVcpu::execute_service`
 /// has the others, and transfers of G4 and later, of S32 and later, and to
 /// supervisor registers other than SGP0, SGP1 and ELR.
 const TRANSFERS: [&str; 9] = [
@@ -119,7 +120,7 @@ const TRANSFERS: [&str; 9] = [
     "G4_tfrgcpp",
 ];
 
-/// Packets of the user instruction set that `HexagonVcpu::execute_alone`
+/// Packets of the user instruction set that `HexagonVcpu::execute_service`
 /// executes between two parts of a region.
 pub(super) const WITHOUT_CODE: [&str; 3] = [
     // The region continues in the event handler.
@@ -128,11 +129,6 @@ pub(super) const WITHOUT_CODE: [&str; 3] = [
     "Y2_icinva",
     "Y2_isync",
 ];
-
-/// Packets for which `HexagonVcpu::execute_alone` has functions of its own.
-/// It passes the others without code to the interpreter, although not to its
-/// packet transaction, so they are callouts.
-const HELPERS: [&str; 3] = ["J2_rte", "J2_trap0", "J2_trap1"];
 
 /// Vector operations that run as loops over 64-bit cells instead of in the
 /// SIMD registers of the host. Gathers and scatters compute their addresses in
@@ -200,12 +196,13 @@ const PACKETS: [(&[u32], u16); 20] = [
     (&[0x5a00_4020, 0x7061_c000], 4),
 ];
 
-/// What a region does with a packet. The names decide which packets without
-/// code are helpers. `services` shows that `execute_alone` executes all packets
-/// without code that are no exits.
+/// What a region does with a packet. The vCPU has a function for a helper, and
+/// needs its packet transaction for a callout. `services` compares these
+/// functions with the transaction.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Native,
+    Helper,
     Callout,
     Reject,
 }
@@ -215,15 +212,19 @@ fn classify(isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
     const NOP: u32 = 0x7f00_c000;
     let mut regs = HexagonRegisters::default();
     regs.set_pc(CODE);
+    let packet = std::array::from_fn(|index| words.get(index).copied());
     let mut fetch = |pc| match pc {
         CODE => Some([Some(NOP), None, None, None]),
-        _ if pc == CODE + 4 => Some(std::array::from_fn(|index| words.get(index).copied())),
+        _ if pc == CODE + 4 => Some(packet),
         _ => None,
     };
     let region = Region::compile(isa, CODE, &regs, Options::default(), 0, &mut fetch)
         .expect("region of the NOP");
     match region.index(CODE + 4) {
-        Some(index) if region.callout(index) => (Class::Callout, 0),
+        Some(index) if region.callout(index) => match Service::of_packet(&packet, isa) {
+            Some(_) => (Class::Helper, 0),
+            None => (Class::Callout, 0),
+        },
         Some(index) => (Class::Native, region.loops(index)),
         None => (Class::Reject, 0),
     }
@@ -275,10 +276,10 @@ fn every_encoding_has_a_place_in_regions() {
             match class {
                 Class::Native => native += 1,
                 Class::Reject => rejected.push(name),
-                Class::Callout if EXITS.contains(&name) => {
+                Class::Helper | Class::Callout if EXITS.contains(&name) => {
                     exits.insert(name);
                 }
-                Class::Callout if HELPERS.contains(&name) => {
+                Class::Helper => {
                     helpers.insert(name);
                 }
                 Class::Callout => {
@@ -296,18 +297,17 @@ fn every_encoding_has_a_place_in_regions() {
         );
         println!("[census] guest=hexagon-v{version} host={host} not in this revision={later}");
         assert_eq!(rejected, [""; 0], "{isa:?}");
-        assert_eq!(total, native + helpers.len() + callouts.len() + exits.len());
+        assert_eq!(callouts, BTreeSet::new(), "{isa:?}");
+        assert_eq!(total, native + helpers.len() + exits.len());
         let system = SYSTEM.iter().map(|(name, ..)| *name);
-        let others = [&EXITS[..], &HELPERS, &TRANSFERS].concat();
+        let others = [&EXITS[..], &TRANSFERS].concat();
         let expected = system
             .chain(WITHOUT_CODE)
             .filter(|name| known(name) && !others.contains(name))
             .collect();
-        assert_eq!(callouts, expected, "{isa:?}");
-        for (found, names) in [(helpers, HELPERS), (exits, EXITS)] {
-            let expected = names.into_iter().filter(|name| known(name)).collect();
-            assert_eq!(found, expected, "{isa:?}");
-        }
+        assert_eq!(helpers, expected, "{isa:?}");
+        let expected = EXITS.into_iter().filter(|name| known(name)).collect();
+        assert_eq!(exits, expected, "{isa:?}");
     }
     assert_eq!(loops, BTreeSet::from(LOOPS));
 }
@@ -356,7 +356,7 @@ fn operands_do_not_send_an_encoding_to_the_vcpu() {
             }
             let word = words[words.len() - 1];
             let writes = matches!(name, "A2_tfrrcr" | "A4_tfrpcp");
-            if class == Class::Callout && writes && COUNTERS.contains(&(word & 31)) {
+            if class == Class::Helper && writes && COUNTERS.contains(&(word & 31)) {
                 counters += 1;
                 continue;
             }
@@ -433,7 +433,7 @@ fn services_that_move_registers_are_native() {
             let expected = if NATIVE.contains(&number) {
                 Class::Native
             } else {
-                Class::Callout
+                Class::Helper
             };
             assert!(class == expected, "service {number} on {isa:?}");
         }

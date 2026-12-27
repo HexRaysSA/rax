@@ -220,8 +220,9 @@ impl Aarch64Lowerer {
                 Aarch64GuestRegs::READ_TLB_PTR_OFFSET
             };
             let result = Some(register);
-            let recent =
-                self.try_emit_recent_probe(table, &lowest, operands, run.span, elements, result)?;
+            let recent = self.try_emit_recent_probe(
+                guest_pc, table, &lowest, operands, run.span, elements, result,
+            )?;
             let mut probe = match recent {
                 Some(probe) => probe,
                 None => self.emit_range_probe(table, &lowest, operands, run.span, false, result)?,

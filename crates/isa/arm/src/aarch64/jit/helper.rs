@@ -4,11 +4,15 @@
 //! checks of a step. An instruction here is part of a block. The region has
 //! already fetched it, native code does not run while debug events are armed, and
 //! the planner has made the entry checks. [`rax_a64_instruction_helper`] then
-//! does what is left of the instruction. The functions in `vector_functions` and
-//! known authentication codes do not even need the CPU.
+//! does what is left of the instruction. The functions in `vector_functions`,
+//! `float_functions` and `streaming`, events and authentication codes need
+//! neither the decoder nor the registers in the CPU. System instructions do
+//! without the decoder and the vector registers.
 
 use super::callout::{CONTINUE, LEAVE};
-use super::pauth_results::may_change_pauth_environment;
+use super::pauth_results::{is_authenticated_load, may_change_pauth_environment};
+use super::system::is_system_function;
+use super::words::is_scalable;
 use super::*;
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
@@ -77,7 +81,14 @@ impl AArch64Cpu {
         self.cycle_count = counts.1.wrapping_add(retired);
         self.jit.multi_block_active = false;
         let honor_wait_controls = !self.jit.multi_block_user_mode;
-        let result = self.execute_fetched_instruction(word, honor_wait_controls);
+        let result = if self.sve_vl != 128 && is_scalable(word) {
+            // The planner has checked that the CPU has the instruction.
+            self.complete_instruction(|cpu| cpu.exec_wide_sve(word))
+        } else if is_system_function(word) {
+            self.complete_instruction(|cpu| cpu.exec_exception_system(word))
+        } else {
+            self.execute_fetched_instruction(word, honor_wait_controls)
+        };
         self.jit.multi_block_active = true;
         (self.insn_count, self.cycle_count) = counts;
         if reach == Reach::System {
@@ -116,6 +127,9 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
     let word = word as u32;
     if cpu.execute_recorded_pauth(registers, word, guest_pc)
         || cpu.execute_vector_function(registers, word)
+        || cpu.execute_float_function(registers, word)
+        || cpu.execute_streaming_function(registers, word)
+        || cpu.execute_event_hint(word)
     {
         return CONTINUE;
     }
@@ -123,7 +137,7 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
     let reach = Reach::of(word);
     let retired = registers.retired_count.saturating_add(completed);
 
-    let with_fp = cpu.jit.native_fp;
+    let with_fp = cpu.jit.native_fp && !is_system_function(word);
     cpu.jit_publish_with_fp(registers, with_fp);
     cpu.pc = guest_pc;
     let before = (reach == Reach::System).then(|| cpu.region_conditions(guest_pc));
@@ -150,7 +164,9 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
             cpu.region_conditions(guest_pc) == before
                 && cpu.region_may_continue(cpu.jit.multi_block_user_mode)
         });
-        if continues {
+        // The CPU has completed a load of which native code only wanted the
+        // address.
+        if continues && !is_authenticated_load(word) {
             return CONTINUE;
         }
     } else {

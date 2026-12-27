@@ -7,6 +7,10 @@
 //! [`X86A64ExtState`]. It follows the registers in memory at the distance
 //! [`X86A64ExtState::DISTANCE`], and `Aarch64GuestRegs::x86_ext_ptr` points to it.
 //!
+//! `Aarch64GuestRegs::load_fn` and `store_fn` get the address of the registers as
+//! their first argument, like all other functions of the runtime, and not `ctx`.
+//! Each of them takes over a value of RFLAGS.AC that native code has changed.
+//!
 //! The layout is fixed because native code addresses it by offset.
 
 use super::Aarch64GuestRegs;
@@ -126,13 +130,17 @@ pub struct X86A64ExtState {
     /// [`X86A64FindRegion`] for a guest PC without an entry in
     /// [`Self::jump_table`].
     pub find_region_fn: u64,
-    /// [`X86A64SetAlignmentCheck`] for CLAC and STAC.
-    pub set_alignment_check_fn: u64,
     /// Where native code goes on after an interpreter call that has ended its
     /// region: the entry of another region, or 0 to return to the trampoline.
     pub continuation: u64,
     /// Table of [`X86A64ReturnEntry`] for calls and returns.
     pub return_table: u64,
+    /// `read_tlb_ptr` and `write_tlb_ptr` for RFLAGS.AC = 0 and 1, which decides
+    /// with CR4.SMAP what supervisor code can access. CLAC and STAC select one of
+    /// the pairs and change `x86_flags_shadow`, where the runtime sees it.
+    pub tlbs_by_ac: [[u64; 2]; 2],
+    /// Fills the last 16 bytes.
+    last_reserved: u64,
 }
 
 /// Entry of the table at [`X86A64ExtState::jump_table`].
@@ -203,12 +211,6 @@ pub type X86A64EnterVectors = unsafe extern "C" fn(state: *mut Aarch64GuestRegs)
 /// instructions in `x[27]`.
 pub type X86A64FindRegion =
     unsafe extern "C" fn(state: *mut Aarch64GuestRegs, guest_pc: u64) -> u64;
-
-/// Changes RFLAGS.AC, which decides with CR4.SMAP what supervisor code can
-/// access. `Aarch64GuestRegs` has other translation tables for native accesses
-/// afterwards. The result has no meaning.
-pub type X86A64SetAlignmentCheck =
-    unsafe extern "C" fn(state: *mut Aarch64GuestRegs, value: u64) -> u64;
 
 /// Coefficients of the functions that approximate reciprocals, reciprocal square
 /// roots and powers of two.
@@ -332,9 +334,10 @@ impl Default for X86A64ExtState {
             selectors: [0; 6],
             more_reserved: [0; 6],
             find_region_fn: 0,
-            set_alignment_check_fn: 0,
             continuation: 0,
             return_table: 0,
+            tlbs_by_ac: [[0; 2]; 2],
+            last_reserved: 0,
         };
         state.set_x87(&X86X87State::default());
         state
@@ -388,10 +391,10 @@ impl X86A64ExtState {
     pub const CR3_OFFSET: i32 = 2992;
     pub const SELECTORS_OFFSET: i32 = 3000;
     pub const FIND_REGION_FN_OFFSET: i32 = 3024;
-    pub const SET_ALIGNMENT_CHECK_FN_OFFSET: i32 = 3032;
-    pub const CONTINUATION_OFFSET: i32 = 3040;
-    pub const RETURN_TABLE_OFFSET: i32 = 3048;
-    pub const SIZE: usize = 3056;
+    pub const CONTINUATION_OFFSET: i32 = 3032;
+    pub const RETURN_TABLE_OFFSET: i32 = 3040;
+    pub const TLBS_BY_AC_OFFSET: i32 = 3048;
+    pub const SIZE: usize = 3088;
 
     /// CLI, STI and POPF change IF.
     pub const RIGHT_INTERRUPT_FLAG: u64 = 1 << 0;
@@ -662,9 +665,9 @@ mod tests {
             cr3 => CR3_OFFSET,
             selectors => SELECTORS_OFFSET,
             find_region_fn => FIND_REGION_FN_OFFSET,
-            set_alignment_check_fn => SET_ALIGNMENT_CHECK_FN_OFFSET,
             continuation => CONTINUATION_OFFSET,
             return_table => RETURN_TABLE_OFFSET,
+            tlbs_by_ac => TLBS_BY_AC_OFFSET,
         );
         assert_eq!(size_of::<X86A64ExtState>(), X86A64ExtState::SIZE);
         assert_eq!(align_of::<X86A64ExtState>(), 16);

@@ -8,7 +8,7 @@
 //! to raise #AC and change nothing. Otherwise the checks have no effect.
 
 use super::differential::{check_from, differences, prepare};
-use super::encodings::Map;
+use super::encodings::{Map, has_vector_index};
 use super::group;
 use super::machine::{Machine, Mode};
 use super::wrapping::{
@@ -127,18 +127,9 @@ fn is_unsuitable(mode: Mode, insn: &[u8]) -> bool {
         Some((0, 0xA0..=0xA3 | 0x6C..=0x6F | 0xE4..=0xE7 | 0xEC..=0xEF, _)) => true,
         // PUSHF and SYSCALL store EFLAGS.AC.
         Some((0, 0x9C, _) | (1, 0x05, _)) => true,
+        // Gathers and scatters have an operand for each element and no alignment
+        // checks (Vol. 2C). `user_mode_tests::alignment` executes them.
         _ => has_vector_index(insn),
-    }
-}
-
-/// The elements of a gather or scatter are operands of their own.
-fn has_vector_index(insn: &[u8]) -> bool {
-    match *insn {
-        [0xC4, map, _, opcode, ..] => map & 0x1F == 2 && matches!(opcode, 0x90..=0x93),
-        [0x62, map, _, _, opcode, ..] => {
-            map & 7 == 2 && matches!(opcode, 0x90..=0x93 | 0xA0..=0xA3 | 0xC6 | 0xC7)
-        }
-        _ => false,
     }
 }
 
@@ -398,27 +389,26 @@ fn alignment_checks_need_cr0_am_and_eflags_ac_and_cpl_3() {
     }
 }
 
-/// Each element of a gather is an operand of its own. The operand of a masked
-/// move has more than 8 bytes, and its elements have no alignment check.
+/// Gathers and scatters do "not perform AC checks" (Vol. 2C, for example
+/// VPGATHERDD). The operand of a masked move has more than 8 bytes.
 #[test]
-fn elements_of_a_gather_have_alignment_checks_at_cpl_3() {
-    // vpgatherdd xmm1, fs:[rbx + 4 * xmm2], xmm3
-    const GATHER: &[u8] = &[0x64, 0xC4, 0xE2, 0x61, 0x90, 0x0C, 0x93];
-    // vpmaskmovd xmm1, xmm3, fs:[rbx]
-    const MASKED: &[u8] = &[0x64, 0xC4, 0xE2, 0x61, 0x8C, 0x0B];
-    for (code, has_checks) in [(GATHER, true), (MASKED, false)] {
+fn selected_elements_have_no_alignment_checks_at_cpl_3() {
+    const INSTRUCTIONS: [&[u8]; 4] = [
+        &[0x64, 0xC4, 0xE2, 0x61, 0x90, 0x0C, 0x93], // vpgatherdd xmm1, fs:[rbx+4*xmm2], xmm3
+        &[0x64, 0x62, 0xF2, 0x7D, 0x09, 0x90, 0x0C, 0x93], // vpgatherdd xmm1{k1}, fs:[rbx+4*xmm2]
+        &[0x64, 0x62, 0xF2, 0x7D, 0x09, 0xA0, 0x0C, 0x93], // vpscatterdd fs:[rbx+4*xmm2]{k1}, xmm1
+        &[0x64, 0xC4, 0xE2, 0x61, 0x8C, 0x0B],       // vpmaskmovd xmm1, xmm3, fs:[rbx]
+    ];
+    for code in INSTRUCTIONS {
         for offset in OFFSETS {
             let mut machine = user_machine(Mode::Long, code);
             place_operand(&mut machine.cpu, Mode::Long, MIDDLE, ALIGNED - offset);
             machine.cpu.regs.xmm[2] = [0; 2];
             machine.cpu.regs.xmm[3] = [u64::MAX; 2];
+            machine.cpu.regs.k[1] = 0xF;
             let outcome = step(&mut machine.cpu);
-            let is_unaligned = has_checks && offset & 3 != 0;
-            assert_eq!(
-                outcome == Outcome::AlignmentCheck,
-                is_unaligned,
-                "{code:02x?} +{offset}: {outcome:?}"
-            );
+            let completed = Outcome::Other("Ok(None)".into());
+            assert_eq!(outcome, completed, "{code:02x?} +{offset}");
         }
     }
 }

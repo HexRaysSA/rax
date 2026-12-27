@@ -21,10 +21,15 @@ const SCTLR_A: u64 = 1 << 1;
 /// Upper limit of the instructions that one native run retires.
 const BUDGET: u64 = 64;
 
-/// A word of `encoding`. Some have a wrong fixed bit, which mostly makes them
-/// unallocated.
+/// A word of `encoding`. Many have special operands, and some a wrong fixed bit,
+/// which mostly makes them unallocated.
 fn sweep_word(encoding: &Encoding, random: &mut Random) -> u32 {
-    let word = encoding.word(random);
+    let word = if random.below(3) == 0 {
+        let words = encoding.special_words(random);
+        random.pick(&words)
+    } else {
+        encoding.word(random)
+    };
     if random.below(8) == 0 {
         word ^ 1 << random.below(32)
     } else {
@@ -93,7 +98,7 @@ fn vector_register(random: &mut Random) -> u128 {
     value
 }
 
-fn every_extension() -> ArmFeatures {
+pub(super) fn every_extension() -> ArmFeatures {
     ArmFeatures::armv9_2_base()
         | ArmFeatures::CRYPTO_AES
         | ArmFeatures::CRYPTO_SHA1
@@ -170,6 +175,16 @@ impl Side {
         permit_vectors(&mut self.cpu);
     }
 
+    /// The 16 bytes that the page of `address` has at its offset before a word
+    /// runs, or zero outside the data pages.
+    pub(super) fn bytes_at(&self, address: u64) -> u128 {
+        let offset = address.wrapping_sub(USER_DATA) as usize;
+        let bytes = offset
+            .checked_add(16)
+            .and_then(|end| self.pages.get(offset..end));
+        bytes.map_or(0, |bytes| u128::from_le_bytes(bytes.try_into().unwrap()))
+    }
+
     /// Put `word` and an addition at the PC and fill the registers from `seed`.
     /// The addition is native code, so that a region with a word that the
     /// interpreter runs is worth compiling.
@@ -207,6 +222,9 @@ impl Side {
         } else {
             0
         };
+        // Streaming mode and ZA are on or off.
+        let rows = std::array::from_fn(|_| vector_register(random));
+        cpu.restore_streaming_state(random.pick(&[0, 1, 2, 3, 3, 3]), rows);
         cpu.fpcr = mask_fpcr((flush | rounding | special_values | alternate) as u32);
         // QC and the condition flags of AArch32.
         cpu.fpsr = random.pick(&[0, 1 << 27, 0x6000_0000, 0xa800_0000u32]);
@@ -231,6 +249,11 @@ impl Side {
         state.extend(vector.map(|(index, &value)| (format!("V{index}"), value)));
         let predicates = cpu.sve_p.iter().chain([&cpu.sve_ffr]).enumerate();
         state.extend(predicates.map(|(index, &value)| (format!("P{index}"), value.into())));
+        let upper = cpu.z_upper.iter().enumerate();
+        state.extend(upper.map(|(index, &value)| (format!("Z{index} (upper half)"), value)));
+        let rows = cpu.za.iter().enumerate();
+        state.extend(rows.map(|(index, &value)| (format!("ZA row {index}"), value)));
+        state.push(("SVCR".to_string(), cpu.svcr.into()));
         state
     }
 
@@ -331,7 +354,7 @@ fn the_instruction_sized_tier_matches_the_interpreter_for_every_encoding() {
 }
 
 /// [`run_region`] for the native code of one instruction.
-fn run_instruction(cpu: &mut AArch64Cpu) -> u64 {
+pub(super) fn run_instruction(cpu: &mut AArch64Cpu) -> u64 {
     cpu.jit.hot.insert(CODE, A64_JIT_HOT_THRESHOLD - 1);
     let ran = cpu.jit_step_bounded();
     if let Some(fault) = cpu.execution.native_fault.take() {

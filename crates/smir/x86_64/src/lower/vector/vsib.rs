@@ -261,22 +261,9 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push guest RAX
-        if self.software_opmask_state {
-            self.emit_load_state_ptr_rax();
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(
-                PhysReg::Rax,
-                PhysReg::Rax,
-                X86_GUEST_K_OFFSET + i32::from(lane.encoding.writemask) * 8,
-                OpWidth::W64,
-            );
-            emitter.emit_test_ri(PhysReg::Rax, 1i64 << lane.lane, OpWidth::W32);
-        } else {
-            // At most 16 lanes exist. KMOVW requires AVX512F, not AVX512BW.
-            self.emit_opmask_mask_to_rax16(lane.encoding.writemask);
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_test_ri(PhysReg::Rax, 1i64 << lane.lane, OpWidth::W32);
-        }
+        // At most 16 lanes exist. KMOVW requires AVX512F, not AVX512BW.
+        self.emit_opmask_mask_to_rax16(lane.encoding.writemask);
+        X86Emitter::new(&mut self.code).emit_test_ri(PhysReg::Rax, 1i64 << lane.lane, OpWidth::W32);
         let inactive = self.emit_jcc_placeholder(X86Cond::E);
         self.code.emit_u8(0x58);
         self.code.emit_u8(0x9D);
@@ -319,15 +306,11 @@ impl X86_64Lowerer {
             let offset = X86_GUEST_ZMM_OFFSET + i32::from(encoding.data_register) * 64;
             // A zero-mask instruction may follow a native vector producer;
             // publish its current carrier before retaining inactive low lanes.
-            if self.software_opmask_state {
-                self.emit_jit_vsib_sync_vec_reg(encoding.data_register, true);
-            } else {
-                self.emit_unaligned_vector_store(
-                    PhysReg::Zmm(encoding.data_register),
-                    VecWidth::V512,
-                    offset,
-                );
-            }
+            self.emit_unaligned_vector_store(
+                PhysReg::Zmm(encoding.data_register),
+                VecWidth::V512,
+                offset,
+            );
             {
                 let mut emitter = X86Emitter::new(&mut self.code);
                 let used = i32::from(encoding.lanes) * encoding.data_elem.bytes() as i32;
@@ -341,15 +324,11 @@ impl X86_64Lowerer {
                     );
                 }
             }
-            if self.software_opmask_state {
-                self.emit_jit_vsib_sync_vec_reg(encoding.data_register, false);
-            } else {
-                self.emit_unaligned_vector_load(
-                    PhysReg::Zmm(encoding.data_register),
-                    VecWidth::V512,
-                    offset,
-                );
-            }
+            self.emit_unaligned_vector_load(
+                PhysReg::Zmm(encoding.data_register),
+                VecWidth::V512,
+                offset,
+            );
         }
         {
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -360,21 +339,18 @@ impl X86_64Lowerer {
                 0,
                 OpWidth::W64,
             );
-            if !self.software_opmask_state {
-                emitter.emit_mov_ri(PhysReg::Rax, 0, OpWidth::W32);
-            }
+            emitter.emit_mov_ri(PhysReg::Rax, 0, OpWidth::W32);
         }
-        if !self.software_opmask_state {
-            self.code
-                .emit_bytes(&[0xC5, 0xF8, 0x92, 0xC0 | (encoding.writemask << 3)]); // KMOVW k,eax
-        }
+        self.code
+            .emit_bytes(&[0xC5, 0xF8, 0x92, 0xC0 | (encoding.writemask << 3)]); // KMOVW k,eax
         self.code.emit_u8(0x58);
     }
 
-    /// Fuse only the exact complete VSIB graph. Generated native code has
-    /// O(lanes) size, uses O(1) host stack space, and invokes one ordinary
-    /// guest-MMU helper per active lane, in ascending lane order. It emits no
-    /// host gather/scatter and does not call an instruction interpreter.
+    /// Fuse only the exact complete VSIB graph. With the opmasks in the state,
+    /// the elements are accessed in a loop with the inline TLB. Otherwise the
+    /// native code has O(lanes) size and invokes one ordinary guest-MMU helper
+    /// per active lane, in ascending lane order. It emits no host
+    /// gather/scatter and does not call an instruction interpreter.
     #[cfg(feature = "smir-jit")]
     pub(crate) fn try_lower_jit_evex_vsib_memory(
         &mut self,
@@ -405,6 +381,10 @@ impl X86_64Lowerer {
             });
         }
         self.check_vsib_address_size(sequence.encoding.address_32)?;
+        if self.software_opmask_state {
+            self.emit_vsib_loop(block.ops[index].guest_pc, sequence.encoding.into())?;
+            return Ok(Some(sequence.consumed));
+        }
         self.emit_jit_vsib_mode_guard(block.ops[index].guest_pc, true)?;
         for lane in 0..sequence.encoding.lanes {
             self.emit_guarded_jit_vsib_lane(

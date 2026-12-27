@@ -18,6 +18,7 @@ const CODE: u64 = 0x10_0000;
 const HANDLER: u64 = CODE + 0x8000;
 const GDT: u64 = 0x5000;
 const IDT: u64 = 0x6000;
+const INVALID_OPCODE: u64 = 6;
 const PAGE_FAULT: u64 = 14;
 /// Address behind the memory of the machine.
 const END: u64 = 0x40_0000;
@@ -140,8 +141,10 @@ impl Program {
         }
         // Present interrupt gate for selector 8.
         let gate = (HANDLER & 0xFFFF) | (8 << 16) | (0x8E << 40) | ((HANDLER >> 16) << 48);
-        let address = GuestAddress(IDT + PAGE_FAULT * 16);
-        memory.write_obj(gate, address).unwrap();
+        for vector in [INVALID_OPCODE, PAGE_FAULT] {
+            let address = GuestAddress(IDT + vector * 16);
+            memory.write_obj(gate, address).unwrap();
+        }
         memory.write_slice(&self.code, GuestAddress(CODE)).unwrap();
         memory
             .write_slice(&HANDLER_CODE, GuestAddress(HANDLER))
@@ -417,6 +420,50 @@ fn other_values_of_general_registers_keep_the_native_code() {
         assert_eq!(cpu.jit_region_count() == 0, changes_mode, "round {round}");
         keeps_code = !changes_mode;
     }
+}
+
+/// The handler of invalid opcodes starts with one. No instruction completes, so
+/// that only exceptions use up the batches, which all end at the same address.
+#[test]
+fn exceptions_without_an_instruction_use_up_a_batch() {
+    // The frame of an exception and the padding in front of the next one.
+    const FRAME: u64 = 40;
+    const PADDING: u64 = 8;
+    let program = Program {
+        code: vec![0x0F, 0x0B], // UD2
+        starts: Vec::new(),
+    };
+    let mut machine = program.machine(Mode::Long);
+    machine
+        .memory
+        .write_slice(&program.code, GuestAddress(HANDLER))
+        .unwrap();
+    let cpu = &mut machine.cpu;
+    let (stack, count) = (cpu.regs.rsp, cpu.insn_count);
+    assert_eq!(stack % 16, 0);
+    let (mut attempted, mut batches) = (0, 0);
+    let mut expected = 0;
+    for budget in [1, 2, 39, 64, 100, 1000].repeat(4) {
+        expected += budget;
+        // A request ends a batch earlier.
+        while cpu.exception_entries < expected {
+            let left = expected - cpu.exception_entries;
+            let exit = cpu.step_insns(left, None, &mut attempted).unwrap();
+            assert!(exit.is_none());
+            batches += 1;
+        }
+        let frames = (stack + PADDING - cpu.regs.rsp) / (FRAME + PADDING);
+        assert_eq!(frames, expected, "after {budget} exceptions");
+        assert_eq!(cpu.exception_entries, expected);
+        assert_eq!((cpu.regs.rip, cpu.insn_count), (HANDLER, count));
+    }
+    let interpreted = cpu.interpreted;
+    println!("[batches] {expected} exceptions in {batches} batches, {interpreted} interpreted");
+    // Only native code of AArch64 hosts delivers exceptions itself.
+    assert!(
+        cfg!(target_arch = "x86_64") || interpreted < expected / 4 || repeats_native_code(),
+        "{interpreted} of {expected} exceptions"
+    );
 }
 
 /// The limits hold for one batch only, and a batch ends at a request.

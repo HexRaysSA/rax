@@ -7,11 +7,13 @@
 
 use std::sync::OnceLock;
 
+use super::sve_vectors::{has_wide_form, wide_operations};
 use super::words::{
-    is_branch, is_interpreted_system, is_synchronization_barrier, is_unprivileged_pair,
-    leaves_stream, lifted_word, sets_branch_type,
+    is_branch, is_interpreted_system, is_scalable, is_synchronization_barrier,
+    is_unprivileged_pair, leaves_stream, lifted_word, sets_branch_type,
 };
 use super::*;
+use rax_model_arm::common::fp_access::is_streaming_instruction;
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
 use rax_smir::ir::types::{Address, ArchReg, ArmReg, OpId, OpWidth, SourceArch, SrcOperand, VReg};
 use rax_smir::lift::arm::aarch64::Aarch64Lifter;
@@ -50,6 +52,19 @@ pub(super) struct Guard {
     pub(super) refused: VReg,
 }
 
+impl Guard {
+    /// The guard of the instruction at `pc` with the operations and the result of
+    /// `condition`.
+    fn new(pc: u64, condition: (Vec<OpKind>, VReg)) -> Self {
+        let (kinds, refused) = condition;
+        let ops = kinds
+            .into_iter()
+            .map(|kind| SmirOp::new(OpId(0), pc, kind))
+            .collect();
+        Self { ops, refused }
+    }
+}
+
 impl PlannedInstruction {
     /// An instruction that the interpreter executes as `execution` says.
     fn interpreted(raw: u32, execution: Execution) -> Self {
@@ -68,12 +83,20 @@ impl PlannedInstruction {
     /// only if the table of results has none.
     #[cfg(test)]
     pub(super) fn calls_interpreter(&self, features: ArmFeatures) -> bool {
+        use super::float_functions::is_float_function;
+        use super::streaming::is_streaming_function;
+        use super::system::{is_event_hint, is_system_function};
         use super::vector_functions::is_vector_function;
         use rax_smir::abi::aarch64::pauth_results::A64PauthLookup;
 
         self.ops.iter().any(|op| match op.kind {
             OpKind::ArmRuntime(ArmRuntimeOp::Execute { raw, .. }) => {
-                A64PauthLookup::of(raw).is_none() && !is_vector_function(raw, features)
+                A64PauthLookup::of(raw).is_none()
+                    && !is_vector_function(raw, features)
+                    && !is_float_function(raw, features)
+                    && !is_streaming_function(raw)
+                    && !is_event_hint(raw)
+                    && !is_system_function(raw)
             }
             _ => false,
         })
@@ -135,6 +158,11 @@ impl PlannedInstruction {
     pub(super) fn writes_cpu(&self) -> bool {
         let status = super::system::aarch32_flags_field();
         self.ops.iter().any(|op| match &op.kind {
+            // The interpreter changes the predicates of an SVE instruction, and
+            // the upper halves of wide vectors.
+            OpKind::ArmRuntime(ArmRuntimeOp::Execute { raw, .. }) => {
+                super::streaming::is_streaming_function(*raw) || is_scalable(*raw)
+            }
             OpKind::ArmRuntime(ArmRuntimeOp::Store { field, .. }) => *field != status,
             OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => sequence.writes_fields(),
             _ => false,
@@ -193,8 +221,13 @@ impl<'a> Planner<'a> {
     pub(super) fn plan(&mut self, pc: u64, raw: u32) -> PlannedInstruction {
         // Hints without effect on this CPU, such as the `PACIASP` that most
         // kernel functions start with, are lifted as `NOP`.
-        let word = lifted_word(raw, self.cpu.config.features);
-        if leaves_stream(word) || self.cpu.check_instruction_entry(raw).is_err() {
+        let features = self.cpu.config.features;
+        let word = lifted_word(raw, features);
+        let is_wide = self.cpu.sve_vl != 128;
+        let is_undefined = is_streaming_instruction(raw)
+            && (is_wide || !features.contains(ArmFeatures::SME))
+            || is_wide && is_scalable(raw) && !has_wide_form(raw, features);
+        if leaves_stream(word) || is_undefined || self.cpu.check_instruction_entry(raw).is_err() {
             return PlannedInstruction::interpreted(raw, Execution::Exit);
         }
         let interpreted = PlannedInstruction::interpreted(
@@ -211,11 +244,17 @@ impl<'a> Planner<'a> {
     /// Native code for `raw`. `word` is the word to lift in its place.
     fn plan_native(&mut self, pc: u64, raw: u32, word: u32) -> Option<PlannedInstruction> {
         use super::host::{general_access, host_instruction};
+        use super::ordered::ordered_transfer;
+        use super::pairs::compare_and_swap_pair;
+        use super::pauth_results::authenticated_load;
+        use super::streaming::control_read;
         use super::sve::{Equivalent, equivalent};
         use super::sve_predicates::predicate_operations;
         use super::sve_vectors::vector_operation;
-        use super::system::{aarch32_flag_operations, system_operations, unmasked_interrupts};
-        use super::tags::{accesses_tags, tag_operations};
+        use super::system::{
+            aarch32_flag_operations, system_operations, unmasked_interrupts, zero_block,
+        };
+        use super::tags::{accesses_tags, is_tag_block, tag_operations, zeroed_tag_block};
         use super::words::{
             is_ordinary_unprivileged_access, is_vector, traps_floating_point,
             without_unused_registers,
@@ -236,6 +275,19 @@ impl<'a> Planner<'a> {
         if self.cpu.is_smp() && is_synchronization_barrier(raw) {
             return self.plan_execution(pc, raw);
         }
+        let accesses = |kind: &OpKind| kind.reads_memory() || kind.writes_memory();
+        if self.cpu.sve_vl != 128 && is_scalable(raw) {
+            let features = self.cpu.config.features;
+            let kinds = wide_operations(raw, features, || self.context.alloc_vreg())
+                .filter(|kinds| self.allow_memory || !kinds.iter().any(accesses));
+            return kinds.map(native).or_else(|| self.plan_execution(pc, raw));
+        }
+        if is_streaming_instruction(raw) {
+            return match control_read(raw) {
+                Some(kind) => Some(native(vec![kind])),
+                None => self.plan_execution(pc, raw),
+            };
+        }
         // On x86-64, code is for one value of FPCR, so only the CPU changes it.
         let system = is_interpreted_system(word)
             || traps_floating_point(raw)
@@ -250,13 +302,7 @@ impl<'a> Planner<'a> {
             };
             let guard = unmasked_interrupts(raw, || self.context.alloc_vreg());
             let mut planned = native(kinds);
-            planned.guard = guard.map(|(kinds, refused)| Guard {
-                ops: kinds
-                    .into_iter()
-                    .map(|kind| SmirOp::new(OpId(0), pc, kind))
-                    .collect(),
-                refused,
-            });
+            planned.guard = guard.map(|guard| Guard::new(pc, guard));
             return Some(planned);
         }
         if cfg!(target_arch = "x86_64") && self.cpu.alternates_fp() && is_vector(raw) {
@@ -296,28 +342,57 @@ impl<'a> Planner<'a> {
             }
             None => {}
         }
-        if accesses_tags(raw) && self.cpu.memory.has_allocation_tags() {
+        let features = self.cpu.config.features;
+        if accesses_tags(raw)
+            && (self.cpu.memory.has_allocation_tags()
+                || is_tag_block(raw) && self.cpu.current_el == 0)
+        {
             return self.plan_execution(pc, raw);
         }
-        let features = self.cpu.config.features;
-        let operations = predicate_operations(raw, features, || self.context.alloc_vreg())
+        if let Some(register) = zeroed_tag_block(raw) {
+            return zero_block(self.cpu, Address::Direct(register))
+                .filter(|_| self.allow_memory)
+                .map(native)
+                .or_else(|| self.plan_execution(pc, raw));
+        }
+        let operations = tag_operations(raw, features.has_mte(), || self.context.alloc_vreg())
+            .or_else(|| predicate_operations(raw, features, || self.context.alloc_vreg()))
+            .or_else(|| {
+                let has_codes = features.contains(ArmFeatures::PACA);
+                has_codes.then(|| authenticated_load(raw, || self.context.alloc_vreg()))?
+            })
             .or_else(|| Some(vec![vector_operation(raw, features)?]))
-            .or_else(|| tag_operations(raw, features.has_mte(), || self.context.alloc_vreg()));
+            .or_else(|| {
+                let has_transfers = features.contains(ArmFeatures::RCPC3);
+                has_transfers.then(|| ordered_transfer(raw, || self.context.alloc_vreg()))?
+            });
         if let Some(kinds) = operations {
-            let accesses = |kind: &OpKind| kind.reads_memory() || kind.writes_memory();
             return if self.allow_memory || !kinds.iter().any(accesses) {
                 Some(native(kinds))
             } else {
                 self.plan_execution(pc, raw)
             };
         }
+        let is_unprivileged_pair = is_unprivileged_pair(raw);
+        let has_access = !is_unprivileged_pair || features.contains(ArmFeatures::RCPC3);
         if self.allow_memory
-            && let Some(access) = general_access(without_unused_registers(raw))
-            && !(access.unprivileged && is_ordinary_unprivileged_access(self.cpu.current_el))
+            && has_access
+            && let Some(mut access) = general_access(without_unused_registers(raw))
         {
-            return Some(native(vec![OpKind::ArmHostAccess(access)]));
+            let is_ordinary =
+                access.unprivileged && is_ordinary_unprivileged_access(self.cpu.current_el);
+            access.unprivileged &= !is_ordinary;
+            // LDTR and STTR have SMIR as well, which is better for an ordinary access.
+            if is_unprivileged_pair || !is_ordinary {
+                return Some(native(vec![OpKind::ArmHostAccess(access)]));
+            }
         }
-        if !is_unprivileged_pair(raw)
+        if self.allow_memory
+            && let Some(kinds) = compare_and_swap_pair(raw, || self.context.alloc_vreg())
+        {
+            return Some(native(kinds));
+        }
+        if !is_unprivileged_pair
             && let Some(mut planned) = self
                 .plan_lifted(pc, raw, word)
                 .or_else(|| self.plan_host_access(pc, raw))
@@ -424,7 +499,16 @@ impl<'a> Planner<'a> {
             .lift_insn(pc, &word.to_le_bytes(), &mut self.context)
             .ok()?;
         let (mut ops, flow) = (lifted.ops, lifted.control_flow);
-        let native = ensure_fault_precise_ops(&mut ops, &mut self.context)
+        // The callbacks for loads and stores do not know that a misaligned access
+        // with acquire or release semantics may have to fault.
+        let is_ordered = ops.iter().any(|op| {
+            matches!(
+                op.kind,
+                OpKind::AtomicLoad { .. } | OpKind::AtomicStore { .. }
+            )
+        });
+        let native = !is_ordered
+            && ensure_fault_precise_ops(&mut ops, &mut self.context)
             && single_insn_host_safe(&ops, &flow, self.allow_memory);
         native.then_some(PlannedInstruction {
             raw,

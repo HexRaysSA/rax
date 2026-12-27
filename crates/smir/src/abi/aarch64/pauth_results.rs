@@ -36,10 +36,12 @@ impl A64PauthResult {
 /// Where an instruction puts its result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum A64PauthDestination {
-    /// A general-purpose register other than XZR.
+    /// A general-purpose register, where 31 is XZR, which discards the result.
     Register(u8),
     /// The PC. With `link`, X30 receives the address of the next instruction.
     Branch { link: bool },
+    /// The address of a load, before its offset is added.
+    Address,
 }
 
 /// How to find the result of an instruction.
@@ -47,22 +49,25 @@ pub enum A64PauthDestination {
 pub struct A64PauthLookup {
     /// A number for the computation and its key, from 1 to 255.
     pub operation: u8,
-    /// The register with the pointer, where 31 is XZR.
-    pub pointer: u8,
-    /// A register 31 is XZR.
+    /// Where the pointer comes from. A register 31 is XZR.
+    pub pointer: PauthModifier,
+    /// Where the modifier comes from. A register 31 is XZR.
     pub modifier: PauthModifier,
     pub destination: A64PauthDestination,
 }
 
 impl A64PauthLookup {
     /// The lookup for the instruction `raw`. There is none for instructions that
-    /// use memory or change the exception level, or that have no result.
+    /// change the exception level. The lookup for a load only finds its address.
     pub fn of(raw: u32) -> Option<Self> {
         const SIGN: u8 = 1;
         const AUTHENTICATE: u8 = 5;
         const BRANCH: u8 = 9;
         const STRIP: u8 = 11;
         const GENERIC: u8 = 13;
+        // Loads and branches can fault where other instructions return a pointer
+        // that is not valid, so they have results of their own.
+        const LOAD: u8 = 14;
 
         let key_number = |key| match key {
             PauthKeyKind::Ia => Some(0),
@@ -94,7 +99,7 @@ impl A64PauthLookup {
             } => {
                 return Some(Self {
                     operation: BRANCH + u8::from(key_b),
-                    pointer: target,
+                    pointer: PauthModifier::Register(target),
                     modifier,
                     destination: A64PauthDestination::Branch { link },
                 });
@@ -102,18 +107,27 @@ impl A64PauthLookup {
             PauthInstruction::Return { key_b } => {
                 return Some(Self {
                     operation: BRANCH + u8::from(key_b),
-                    pointer: 30,
+                    pointer: PauthModifier::Register(30),
                     modifier: PauthModifier::Sp,
                     destination: A64PauthDestination::Branch { link: false },
                 });
             }
-            PauthInstruction::ExceptionReturn { .. } | PauthInstruction::Load { .. } => {
-                return None;
+            PauthInstruction::Load { base, key_b, .. } => {
+                return Some(Self {
+                    operation: LOAD + u8::from(key_b),
+                    pointer: match base {
+                        31 => PauthModifier::Sp,
+                        number => PauthModifier::Register(number),
+                    },
+                    modifier: PauthModifier::Zero,
+                    destination: A64PauthDestination::Address,
+                });
             }
+            PauthInstruction::ExceptionReturn { .. } => return None,
         };
-        (destination != 31).then_some(Self {
+        Some(Self {
             operation,
-            pointer,
+            pointer: PauthModifier::Register(pointer),
             modifier,
             destination: A64PauthDestination::Register(destination),
         })
@@ -249,19 +263,31 @@ mod tests {
             (0xd503_237f, 2, 30, SP, register(30)),     // pacibsp
             (0xd503_23ff, 6, 30, SP, register(30)),     // autibsp
             (0xd503_211f, 1, 17, x(16), register(17)),  // pacia1716
+            (0xdac1_003f, 1, 31, x(1), register(31)),   // pacia xzr, x1
+            (0x9ac3_305f, 13, 2, x(3), register(31)),   // pacga xzr, x2, x3
         ];
         for (raw, operation, pointer, modifier, destination) in expected {
             let lookup = A64PauthLookup {
                 operation,
-                pointer,
+                pointer: x(pointer),
                 modifier,
                 destination,
             };
             assert_eq!(A64PauthLookup::of(raw), Some(lookup), "{raw:#010x}");
         }
+        for (raw, operation, pointer) in [
+            (0xf820_0420, 14, x(1)), // ldraa x0, [x1]
+            (0xf8bf_8fe2, 15, SP),   // ldrab x2, [sp, #-64]!
+        ] {
+            let lookup = A64PauthLookup {
+                operation,
+                pointer,
+                modifier: ZERO,
+                destination: A64PauthDestination::Address,
+            };
+            assert_eq!(A64PauthLookup::of(raw), Some(lookup), "{raw:#010x}");
+        }
         for raw in [
-            0xdac1_003f, // pacia xzr, x1
-            0xf820_0420, // ldraa x0, [x1]
             0xd69f_0bff, // eretaa
             0xd65f_03c0, // ret
             0xd503_201f, // nop

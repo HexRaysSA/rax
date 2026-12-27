@@ -435,3 +435,8 @@ fn mode32_accesses_to_code_and_watched_memory_leave_native_code() {
 fn mode16_accesses_to_code_and_watched_memory_leave_native_code() {
     sweep(Mode::Real16);
 }
+
+#[test]
+fn virtual_8086_accesses_to_code_and_watched_memory_leave_native_code() {
+    sweep(Mode::Virtual8086);
+}

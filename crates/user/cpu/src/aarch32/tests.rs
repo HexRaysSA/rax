@@ -314,7 +314,8 @@ fn exclusive_pairs_of_parallel_threads_are_atomic() {
         // which it also makes the next stores to the page.
         let all_native = natives == [true; 4] && RegionJit::supported();
         for stats in cpus.iter().filter_map(|cpu| cpu.jit.stats()) {
-            let is_native = stats.native_instructions > 50 * stats.callouts.max(1000);
+            let calls = stats.callouts + stats.system;
+            let is_native = stats.native_instructions > 50 * calls.max(1000);
             assert!(is_native || !all_native, "{stats:?}");
         }
     }
@@ -482,7 +483,7 @@ fn stores_stay_native_beside_another_thread() {
     assert!(matches!(cpu.run(u64::MAX), A32Exit::Svc { .. }));
     if let Some(stats) = cpu.jit.stats().filter(|_| RegionJit::supported()) {
         assert!(stats.native_instructions > 99_000, "{stats:?}");
-        assert!(stats.callouts < 100, "{stats:?}");
+        assert!(stats.callouts + stats.system < 100, "{stats:?}");
     }
 
     // A reservation of the other thread on the page ends at the store.

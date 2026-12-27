@@ -1,4 +1,4 @@
-//! State-backed moves, arithmetic and address computations in place.
+//! State-backed moves, arithmetic, shifts and address computations in place.
 //!
 //! Guest RSP, RBP and R16 to R31 are words of the state block, and every other
 //! guest register is live in the host register with its number. An operation on
@@ -12,10 +12,11 @@
 //! sequence are those of its arithmetic instruction, if it has one.
 
 use crate::X86_STATE_PTR_AT_RBP;
-use crate::lower::{X86_64Lowerer, X86Emitter};
+use crate::lower::{ShiftCount, ShiftRegOp, X86_64Lowerer, X86Cond, X86Emitter};
 use crate::regalloc::PhysReg;
+use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::X86AluEncoding;
-use rax_smir::ir::types::{DispSize, OpWidth};
+use rax_smir::ir::types::{DispSize, OpWidth, SrcOperand, VReg};
 
 use super::X86StateGroup1Op;
 
@@ -100,6 +101,15 @@ impl X86_64Lowerer {
         );
     }
 
+    /// Load any guest register. The flags stay.
+    fn emit_in_place_load(&mut self, to: PhysReg, index: u8, state: PhysReg, width: OpWidth) {
+        let mut emitter = X86Emitter::new(&mut self.code);
+        match live(index) {
+            Some(from) => emitter.emit_mov_rr(to, from, width),
+            None => emitter.emit_mov_rm(to, state, slot(index), width),
+        }
+    }
+
     /// Copy one 64-bit word through the host stack. The flags stay.
     fn emit_in_place_copy(&mut self, from: (PhysReg, i32), to: (PhysReg, i32)) {
         let mut emitter = X86Emitter::new(&mut self.code);
@@ -166,6 +176,8 @@ impl X86_64Lowerer {
                         width,
                     );
                 }
+                // A 32-bit move to itself only clears the upper half.
+                None if index == destination => {}
                 None => {
                     self.emit_in_place_copy((state, slot(index)), (state, slot(destination)));
                 }
@@ -316,14 +328,16 @@ impl X86_64Lowerer {
         emitter.emit_push(state);
         emitter.emit_push(value);
         self.emit_in_place_state(state);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        match live(first) {
-            Some(from) => emitter.emit_mov_rr(value, from, width),
-            None => emitter.emit_mov_rm(value, state, slot(first), width),
-        }
+        self.emit_in_place_load(value, first, state, width);
         match displacement {
             Some(displacement) if !sets_flags => {
-                emitter.emit_lea_disp_width(value, value, displacement, DispSize::Auto, width);
+                X86Emitter::new(&mut self.code).emit_lea_disp_width(
+                    value,
+                    value,
+                    displacement,
+                    DispSize::Auto,
+                    width,
+                );
             }
             _ => self.emit_in_place_alu(alu, value, second, state, width),
         }
@@ -385,6 +399,142 @@ impl X86_64Lowerer {
         if destination == 5 {
             emitter.emit_mov_mr(PhysReg::Rbp, 0, value, OpWidth::W64);
         }
+    }
+
+    /// `destination = source SHIFT count` for 32 and 64 bits, except for the
+    /// rotates through CF. The host instruction on the operand sets the flags,
+    /// so those that are undefined get the value that they get behind a shift of
+    /// a live register.
+    pub(crate) fn lower_in_place_shift(
+        &mut self,
+        kind: ShiftRegOp,
+        destination: VReg,
+        source: VReg,
+        count: &SrcOperand,
+        width: OpWidth,
+        flags: FlagUpdate,
+    ) -> bool {
+        if !matches!(width, OpWidth::W32 | OpWidth::W64)
+            || matches!(kind, ShiftRegOp::Rcl | ShiftRegOp::Rcr)
+        {
+            return false;
+        }
+        let (Some(destination), Some(source)) = (
+            Self::x86_gpr_index(destination),
+            Self::x86_gpr_index(source),
+        ) else {
+            return false;
+        };
+        let (count_register, count) = match count {
+            SrcOperand::Imm(1) => (None, ShiftCount::One),
+            SrcOperand::Imm(value) => (None, ShiftCount::Imm(*value as u8)),
+            SrcOperand::Reg(register) => match Self::x86_gpr_index(*register) {
+                Some(index) => (Some(index), ShiftCount::Cl),
+                None => return false,
+            },
+            _ => return false,
+        };
+
+        // A variable count has to be in RCX.
+        let rcx = count_register.map(|_| 1);
+        let (state, value) = scratch(&[Some(destination), Some(source), count_register, rcx]);
+        let in_memory = destination == source && live(destination).is_none();
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_push(state);
+        if !in_memory {
+            emitter.emit_push(value);
+        }
+        self.emit_in_place_state(state);
+        if !in_memory {
+            self.emit_in_place_load(value, source, state, width);
+        }
+        let other_count = count_register.filter(|&index| index != 1);
+        if let Some(index) = other_count {
+            // The count is loaded behind the source, which can be RCX.
+            X86Emitter::new(&mut self.code).emit_push(PhysReg::Rcx);
+            self.emit_in_place_load(PhysReg::Rcx, index, state, OpWidth::W32);
+        }
+
+        let keeps_flags = !flags.updates_any();
+        if keeps_flags {
+            self.code.emit_u8(0x9C); // pushfq
+        }
+        if in_memory {
+            X86Emitter::new(&mut self.code).emit_shift_m_disp(
+                kind.digit(),
+                state,
+                slot(destination),
+                DispSize::Auto,
+                width,
+                count,
+            );
+        } else {
+            match count {
+                ShiftCount::One => self.emit_shift_reg_imm(kind, value, 1, width),
+                ShiftCount::Imm(count) => self.emit_shift_reg_imm(kind, value, count, width),
+                ShiftCount::Cl => self.emit_shift_reg_cl(kind, value, width),
+            }
+        }
+        if keeps_flags {
+            self.code.emit_u8(0x9D); // popfq
+        }
+
+        if other_count.is_some() {
+            // The result can replace RCX, so it is stored behind this.
+            X86Emitter::new(&mut self.code).emit_pop(PhysReg::Rcx);
+        }
+        if in_memory {
+            self.emit_in_place_zero_upper(state, destination, width);
+            self.emit_in_place_rbp(state, destination);
+        } else {
+            self.emit_in_place_result(Some(destination), state, value);
+            X86Emitter::new(&mut self.code).emit_pop(value);
+        }
+        X86Emitter::new(&mut self.code).emit_pop(state);
+        true
+    }
+
+    /// `if condition { destination = source }` for 32 and 64 bits. The 32-bit
+    /// form clears the upper half of the destination in both cases.
+    pub(crate) fn lower_in_place_cmov(
+        &mut self,
+        condition: X86Cond,
+        destination: u8,
+        source: u8,
+        width: OpWidth,
+    ) -> bool {
+        if !matches!(width, OpWidth::W32 | OpWidth::W64) {
+            return false;
+        }
+        let (state, value) = scratch(&[Some(destination), Some(source)]);
+        let result = live(destination).unwrap_or(value);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_push(state);
+        if result == value {
+            emitter.emit_push(value);
+        }
+        self.emit_in_place_state(state);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        if result == value {
+            emitter.emit_mov_rm(value, state, slot(destination), width);
+        }
+        match live(source) {
+            Some(from) => emitter.emit_cmovcc(condition, result, from, width),
+            None => emitter.emit_cmovcc_rm_disp(
+                condition,
+                result,
+                state,
+                slot(source),
+                DispSize::Auto,
+                width,
+            ),
+        }
+        if result == value {
+            self.emit_in_place_result(Some(destination), state, value);
+            X86Emitter::new(&mut self.code).emit_pop(value);
+        }
+        X86Emitter::new(&mut self.code).emit_pop(state);
+        true
     }
 
     /// `destination = base + index * scale + displacement` for 32 and 64 bits.

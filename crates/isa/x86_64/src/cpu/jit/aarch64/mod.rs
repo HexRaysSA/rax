@@ -11,7 +11,6 @@
 mod callout;
 mod compile;
 mod context;
-mod decoded;
 mod graph;
 mod jump_cache;
 mod memory;
@@ -27,9 +26,9 @@ use std::sync::OnceLock;
 use rax_core::error::Error;
 
 pub(in crate::cpu) use super::source::RegionSource;
-use super::{extensions, source};
+use super::{decoded, extensions, source};
+use crate::cpu::X86_64Vcpu;
 use context::NativeContext;
-pub(in crate::cpu) use decoded::DecodedCall;
 use stats::NativeStats;
 use verify::WriteLog;
 
@@ -93,6 +92,17 @@ impl NativeHost {
     /// Take that fault. A caller that drops it has to repeat the instruction.
     pub(in crate::cpu) fn take_fault(&mut self) -> Option<Error> {
         self.fault.take()
+    }
+}
+
+impl X86_64Vcpu {
+    /// Take the fault of the instruction at RIP to report it. The attempt ends the
+    /// interrupt shadow of the instruction in front of it.
+    pub(in crate::cpu) fn jit_report_fault(&mut self) -> Option<Error> {
+        let fault = self.jit_host.take_fault()?;
+        self.interrupt_inhibit = false;
+        self.attempted_rip = self.regs.rip;
+        Some(fault)
     }
 }
 

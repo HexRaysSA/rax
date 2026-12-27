@@ -3,13 +3,14 @@
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
-use rax_model_arm::common::fp_access::FpAccessClass;
+use rax_model_arm::common::fp_access::{FpAccessClass, is_streaming_instruction};
+
+/// FPSR after a change of PSTATE.SM (`ResetSVEState`): QC and all cumulative
+/// exception bits are set.
+const STREAMING_CHANGE_FPSR: u32 = 0x0800_009f;
 
 pub(super) fn recognizes(word: u32) -> bool {
-    word & 0xffff_f8ff == 0xd503_407f && word & 0x600 != 0
-        || word & 0xffdf_ffe0 == 0xd51b_4240
-        || word & 0xffff_ff00 == 0xc008_0000
-        || word & 0xfec0_000c == 0xa080_0000
+    is_streaming_instruction(word)
 }
 
 impl AArch64Cpu {
@@ -37,47 +38,70 @@ impl AArch64Cpu {
         if word & 0xffff_ffe0 == 0xd53b_4240 {
             self.set_x(register, self.svcr.into());
         } else if word >> 24 == 0xd5 {
-            let next = if word & 0xffff_ffe0 == 0xd51b_4240 {
-                self.get_x(register) as u8 & 3
-            } else {
-                let mask = ((word >> 9) & 3) as u8;
-                let enable = word & 0x100 != 0;
-                if enable {
-                    self.svcr | mask
-                } else {
-                    self.svcr & !mask
-                }
-            };
-            if (self.svcr ^ next) & 1 != 0 {
+            if self.write_streaming_control(word, self.get_x(register)) {
                 self.v.fill(0);
-                self.sve_p.fill(0);
-                self.sve_ffr = 0;
             }
-            if (self.svcr ^ next) & 2 != 0 {
-                self.za.fill(0);
-            }
-            self.svcr = next;
-        } else if self.svcr & 2 == 0 {
-            return Err(ArmError::UndefinedInstruction(word));
-        } else if word >> 24 == 0xc0 {
-            for (row, value) in self.za.iter_mut().enumerate() {
-                if word & (1 << (row % 8)) != 0 {
-                    *value = 0;
-                }
-            }
-        } else if self.svcr & 1 == 0 {
-            return Err(ArmError::UndefinedInstruction(word));
         } else {
-            self.integer_outer_product(word);
+            let [left, right] = [5, 16].map(|field| self.v[(word >> field & 31) as usize]);
+            if !self.use_tiles(word, left, right) {
+                return Err(ArmError::UndefinedInstruction(word));
+            }
         }
 
         Ok(CpuExit::Continue)
     }
 
-    fn integer_outer_product(&mut self, word: u32) {
+    /// Execute `SMSTART`, `SMSTOP`, or `MSR SVCR` with `value` in its register.
+    /// Returns whether PSTATE.SM changes. The caller then has to clear the vector
+    /// registers. FPSR of the CPU has its new value.
+    pub(in crate::aarch64) fn write_streaming_control(&mut self, word: u32, value: u64) -> bool {
+        let next = if word & 0xffff_ffe0 == 0xd51b_4240 {
+            value as u8 & 3
+        } else {
+            let mask = ((word >> 9) & 3) as u8;
+            let enable = word & 0x100 != 0;
+            if enable {
+                self.svcr | mask
+            } else {
+                self.svcr & !mask
+            }
+        };
+        let changed = self.svcr ^ next;
+        if changed & 1 != 0 {
+            self.sve_p.fill(0);
+            self.sve_ffr = 0;
+            self.fpsr = STREAMING_CHANGE_FPSR;
+        }
+        if changed & 2 != 0 {
+            self.za.fill(0);
+        }
+        self.svcr = next;
+        changed & 1 != 0
+    }
+
+    /// Execute `ZERO` of ZA tiles, or an outer product of the vectors `left` and
+    /// `right`. Returns `false` if the instruction is UNDEFINED in this mode.
+    pub(in crate::aarch64) fn use_tiles(&mut self, word: u32, left: u128, right: u128) -> bool {
+        if self.svcr & 2 == 0 {
+            return false;
+        }
+        if word >> 24 == 0xc0 {
+            for (row, value) in self.za.iter_mut().enumerate() {
+                if word & (1 << (row % 8)) != 0 {
+                    *value = 0;
+                }
+            }
+            return true;
+        }
+        if self.svcr & 1 == 0 {
+            return false;
+        }
+        self.integer_outer_product(word, left.to_le_bytes(), right.to_le_bytes());
+        true
+    }
+
+    fn integer_outer_product(&mut self, word: u32, left: [u8; 16], right: [u8; 16]) {
         let tile = (word & 3) as usize;
-        let left = self.v[(word >> 5 & 31) as usize].to_le_bytes();
-        let right = self.v[(word >> 16 & 31) as usize].to_le_bytes();
         let rows = self.sve_p[(word >> 10 & 7) as usize];
         let columns = self.sve_p[(word >> 13 & 7) as usize];
         let extend = |byte: u8, unsigned| {

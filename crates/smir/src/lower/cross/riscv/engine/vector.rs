@@ -434,7 +434,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if let Some(elements) =
             ElementLoop::new(&decoded, xlen, self.state.facts, self.options.fast_tlb)
         {
-            return self.lower_element_loop(elements, decoded, xlen, state);
+            return self.lower_element_loop(elements, None, decoded, xlen, state);
         }
         self.call_vector(&decoded, xlen, state)
     }
@@ -588,20 +588,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         // The host environment already contains the flags the callback added
         // because only `frm` and a set inexact flag influence it.
         self.state.dirty = self.state.dirty.minus(set);
-    }
-
-    /// Store `vstart` and run the instruction from that element.
-    pub(super) fn call_vector_from(
-        &mut self,
-        element: u32,
-        insn: &Insn,
-        xlen: u8,
-        state: &RvVectorState,
-    ) -> Result<(), LowerError> {
-        if element != 0 {
-            self.define_constant(csr(0x008), u64::from(element))?;
-        }
-        self.call_vector(insn, xlen, state)
     }
 
     /// Bits of the elements an instruction writes: `vl` of them, reduced by

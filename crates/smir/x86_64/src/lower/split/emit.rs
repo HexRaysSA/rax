@@ -148,6 +148,15 @@ impl<'a> Split<'a> {
         }
     }
 
+    /// Keep `register`, an operand that has no field of its own, from being a
+    /// temporary.
+    pub(super) fn reserve(&mut self, register: u8) {
+        debug_assert!(self.borrowed.is_empty());
+        if register < 16 {
+            self.occupied |= 1 << register;
+        }
+    }
+
     /// Start the instruction: RAX becomes the state pointer.
     pub(super) fn open(&mut self) {
         self.lowerer.code.emit_u8(0x50); // push rax

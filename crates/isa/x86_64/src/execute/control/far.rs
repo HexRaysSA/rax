@@ -87,23 +87,25 @@ impl X86_64Vcpu {
         }
     }
 
-    pub(crate) fn far_jump_plain_write(
-        &mut self,
-        address: u64,
-        size: usize,
-        supervisor: bool,
-    ) -> bool {
+    /// Whether a helper of native code may store `size` bytes at `address` with the
+    /// rights of `cpl`. Such a store does not fault, reaches RAM only, and does not
+    /// change code of this CPU, also not through another mapping of its page.
+    pub(crate) fn far_transfer_may_store(&mut self, address: u64, size: u8, cpl: u8) -> bool {
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         {
+            let Some(last) = address.checked_add(u64::from(size) - 1) else {
+                return false;
+            };
             let mut sregs = self.sregs.clone();
-            if supervisor {
-                crate::privilege::set_cpl(&mut sregs, 0);
-            }
-            return self.mmu.write_range_is_plain_ram(address, size, &sregs);
+            crate::privilege::set_cpl(&mut sregs, cpl);
+            !self.mmu.store_hits_own_code(address, last, &sregs)
+                && self
+                    .mmu
+                    .write_range_is_plain_ram(address, usize::from(size), &sregs)
         }
         #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
         {
-            let _ = (address, size, supervisor);
+            let _ = (address, size, cpl);
             false
         }
     }
@@ -160,16 +162,8 @@ impl X86_64Vcpu {
         native_preflight: bool,
     ) -> Result<(), X86FarJumpLoadFault> {
         if old_low != target.accessed_low {
-            if native_preflight {
-                let Some(last) = descriptor_address.checked_add(7) else {
-                    return Err(X86FarJumpLoadFault::NativeDeopt);
-                };
-                if self.mmu.is_code_page(descriptor_address)
-                    || self.mmu.is_code_page(last)
-                    || !self.far_jump_plain_write(descriptor_address, 8, true)
-                {
-                    return Err(X86FarJumpLoadFault::NativeDeopt);
-                }
+            if native_preflight && !self.far_transfer_may_store(descriptor_address, 8, 0) {
+                return Err(X86FarJumpLoadFault::NativeDeopt);
             }
             // Verification currently restores logged stores through the guest
             // access path. At CPL3 a supervisor-only descriptor would therefore

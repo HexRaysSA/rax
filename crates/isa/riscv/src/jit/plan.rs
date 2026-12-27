@@ -11,6 +11,7 @@ use rax_smir::lift::riscv::{RiscVExtensions, RiscVLifter};
 use rax_smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
 
 use super::helpers::{Callout, Registers};
+use crate::execute::always_traps;
 
 /// How a region executes one instruction.
 pub(super) enum Plan {
@@ -69,7 +70,7 @@ impl Planner {
 
     fn lift(&mut self, pc: u64, insn: &Insn) -> Option<(LiftResult, bool)> {
         // The decoder has applied the reserved-field, XLEN and extension checks.
-        if insn.is_illegal() || self.needs_runtime(insn) {
+        if always_traps(insn.op) || self.needs_runtime(insn) {
             return None;
         }
         let mut lifted = if manages_cache_block(insn.op) {
@@ -273,8 +274,8 @@ fn exchanged_registers(insn: &Insn, csr_access: bool) -> Registers {
         };
     }
     match insn.op {
-        Op::Illegal
-        | Op::Ecall
+        op if always_traps(op) => Registers::None,
+        Op::Ecall
         | Op::Ebreak
         | Op::Mret
         | Op::Sret
@@ -323,7 +324,7 @@ fn is_private_state(csr: u16) -> bool {
 
 /// Whether the instruction can retire with the PC after it.
 fn falls_through(insn: &Insn) -> bool {
-    !insn.is_illegal()
+    !always_traps(insn.op)
         && !matches!(
             insn.op,
             Op::Ecall | Op::Ebreak | Op::Mret | Op::Sret | Op::Uret | Op::CmJt | Op::Jal | Op::Jalr

@@ -160,16 +160,15 @@ impl X86_64Vcpu {
 ///
 /// # Safety
 ///
-/// `context` points to the vCPU that entered the native region on this thread,
-/// and no reference to it is live while native code runs.
+/// `state` is the register state of a region that this thread is running.
 pub(super) unsafe extern "C" fn rax_x86_a64_load(
-    context: *mut X86_64Vcpu,
+    state: *mut Aarch64GuestRegs,
     address: u64,
     size: u32,
     signed: u32,
 ) -> LoadResult {
     // SAFETY: see the function contract.
-    let cpu = unsafe { &mut *context };
+    let cpu = unsafe { vcpu(state) };
     let Some(value) = cpu.jit_load(address, size) else {
         return LoadResult::DECLINED;
     };
@@ -190,26 +189,29 @@ pub(super) unsafe extern "C" fn rax_x86_a64_load(
 ///
 /// As for [`rax_x86_a64_load`].
 pub(super) unsafe extern "C" fn rax_x86_a64_store(
-    context: *mut X86_64Vcpu,
+    state: *mut Aarch64GuestRegs,
     address: u64,
     value: u64,
     size: u32,
 ) -> u64 {
     // SAFETY: see the function contract.
-    let cpu = unsafe { &mut *context };
+    let cpu = unsafe { vcpu(state) };
     cpu.jit_order_access(Ordering::Release);
     u64::from(cpu.jit_store(address, value, size).is_some())
 }
 
-/// The vCPU that a native region belongs to.
+/// The vCPU that a native region belongs to, with the current value of RFLAGS.AC.
 ///
 /// # Safety
 ///
 /// `state` is the register state of a region that this thread is running.
 unsafe fn vcpu<'a>(state: *mut Aarch64GuestRegs) -> &'a mut X86_64Vcpu {
     // SAFETY: the runner stores the address of its exclusively borrowed vCPU
-    // and does not use it until native code has returned.
-    unsafe { &mut *((*state).ctx as *mut X86_64Vcpu) }
+    // and does not use it until native code has returned. No other reference to
+    // the state exists while native code runs.
+    let (cpu, regs) = unsafe { (&mut *((*state).ctx as *mut X86_64Vcpu), &*state) };
+    cpu.jit_import_alignment_check(regs);
+    cpu
 }
 
 /// Implements [`X86A64ReadBytes`](rax_smir::abi::aarch64::x86_guest::X86A64ReadBytes).

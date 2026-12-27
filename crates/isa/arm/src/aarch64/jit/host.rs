@@ -69,6 +69,9 @@ const EXTENSION_ENCODINGS: &[(u32, u32, u8)] = &[
 struct HostAccesses {
     /// FEAT_LSE: atomic memory operations and compare and swap.
     atomics: bool,
+    /// Exclusive accesses to pairs of registers, with the monitor of
+    /// [`super::exclusive`] or that of the lowerer for x86-64.
+    exclusive_pairs: bool,
     /// FEAT_LRCPC: `LDAPR`.
     load_acquire_rcpc: bool,
     /// FEAT_LRCPC2: `LDAPUR` and `STLUR`.
@@ -90,12 +93,13 @@ fn host_accesses() -> HostAccesses {
     host().accesses
 }
 
-/// Every x86-64 host supports ordered loads and stores. The atomic operations
-/// have SMIR operations.
+/// Every x86-64 host supports ordered loads and stores. The atomic operations and
+/// the exclusive accesses to one register have SMIR operations.
 #[cfg(target_arch = "x86_64")]
 fn host_accesses() -> HostAccesses {
     HostAccesses {
         atomics: false,
+        exclusive_pairs: true,
         load_acquire_rcpc: true,
         rcpc_offsets: true,
     }
@@ -137,6 +141,7 @@ fn host() -> &'static Host {
             flag_manipulation: is_aarch64_feature_detected!("flagm"),
             accesses: HostAccesses {
                 atomics: is_aarch64_feature_detected!("lse"),
+                exclusive_pairs: is_aarch64_feature_detected!("lse"),
                 load_acquire_rcpc: is_aarch64_feature_detected!("rcpc"),
                 rcpc_offsets: is_aarch64_feature_detected!("rcpc2"),
             },
@@ -186,8 +191,13 @@ enum Addressing {
     Register(SrcOperand),
 }
 
+/// Whether native code can use `LDAPR`.
+pub(super) fn supports_load_acquire_rcpc() -> bool {
+    host_accesses().load_acquire_rcpc
+}
+
 /// The guest register that holds the base address of a load or store.
-fn base_register(word: u32) -> VReg {
+pub(super) fn base_register(word: u32) -> VReg {
     match word >> 5 & 31 {
         31 => VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
         number => VReg::Arch(ArchReg::Arm(ArmReg::X(number as u8))),
@@ -195,7 +205,7 @@ fn base_register(word: u32) -> VReg {
 }
 
 /// The address `offset` bytes after the base register.
-fn base_offset(base: VReg, offset: i64) -> Address {
+pub(super) fn base_offset(base: VReg, offset: i64) -> Address {
     Address::BaseOffset {
         base,
         offset,
@@ -203,11 +213,76 @@ fn base_offset(base: VReg, offset: i64) -> Address {
     }
 }
 
+/// The access of `LDTP`, `STTP`, `LDTNP` or `STTNP`. The host uses `LDP` or
+/// `STP`, because it is not privileged itself.
+fn unprivileged_pair(word: u32) -> Option<ArmHostAccess> {
+    if word & 0xfe00_0000 != 0xe800_0000 {
+        return None;
+    }
+    let [rt, rn, rt2] = [0, 5, 10].map(|low| word >> low & 31);
+    let loads = word >> 22 & 1 != 0;
+    let amount = i64::from((word << 10) as i32 >> 25) * 8;
+    let (offset, writes_back) = match word >> 23 & 3 {
+        0 | 2 => (amount, false),
+        1 => (0, true),
+        _ => (amount, true),
+    };
+    // A load to the base register is CONSTRAINED UNPREDICTABLE. The register
+    // keeps the loaded value.
+    let replaces_base = loads && rn != 31 && [rt, rt2].contains(&rn);
+    let base = base_register(word);
+    let access = ArmHostAccess {
+        host: 0xa900_0000 | u32::from(loads) << 22 | rt2 << 10 | rt,
+        address: base_offset(base, offset),
+        writeback: (writes_back && !replaces_base).then_some(ArmWriteback {
+            register: base,
+            amount: SrcOperand::Imm(amount),
+        }),
+        unprivileged: true,
+    };
+    access.bytes().is_some().then_some(access)
+}
+
+/// The access of a pre-indexed store of its own base register. This is
+/// CONSTRAINED UNPREDICTABLE, and the register is stored without the offset. The
+/// SMIR of other pre-indexed stores changes the base register first.
+fn store_of_own_base(word: u32) -> Option<ArmHostAccess> {
+    let [rt, rn, rt2] = [0, 5, 10].map(|low| word >> low & 31);
+    let is_single = word & 0x3fe0_0c00 == 0x3800_0c00;
+    let is_pair = word & 0x7fc0_0000 == 0x2980_0000;
+    let stores_base = rn != 31 && (rt == rn || is_pair && rt2 == rn);
+    if !(is_single || is_pair) || !stores_base {
+        return None;
+    }
+    let (host, offset) = if is_pair {
+        let bytes = 4 << (word >> 31);
+        let offset = i64::from((word << 10) as i32 >> 25) * bytes;
+        (word & !(0x7f << 15 | 31 << 5 | 1 << 23), offset)
+    } else {
+        let offset = i64::from((word << 11) as i32 >> 23);
+        (word & 0xc000_001f | 0x3900_0000, offset)
+    };
+    let base = base_register(word);
+    Some(ArmHostAccess {
+        host,
+        address: base_offset(base, offset),
+        writeback: Some(ArmWriteback {
+            register: base,
+            amount: SrcOperand::Imm(offset),
+        }),
+        unprivileged: false,
+    })
+}
+
 /// The operation that executes `word`, an ordered, atomic, exclusive or
 /// unprivileged access to general-purpose registers, in its original encoding.
 /// `None` if it is another instruction or the host does not implement it. The
-/// ordinary loads and stores have SMIR operations.
+/// ordinary loads and stores have SMIR operations, except a few that store their
+/// base register.
 pub(super) fn general_access(word: u32) -> Option<ArmHostAccess> {
+    if let Some(access) = unprivileged_pair(word).or_else(|| store_of_own_base(word)) {
+        return Some(access);
+    }
     let host_features = host_accesses();
     // Without the base register and without an unscaled offset.
     let direct = word & !(31 << 5);
@@ -242,15 +317,12 @@ pub(super) fn general_access(word: u32) -> Option<ArmHostAccess> {
             return None;
         }
         (direct, 0)
-    } else if host_features.atomics
-        && (word & 0x3fa0_7c00 == 0x0800_7c00 || word & 0xffa0_0000 == 0xc820_0000)
+    } else if host_features.atomics && word & 0x3fa0_7c00 == 0x0800_7c00
+        || host_features.exclusive_pairs && word & 0xbfa0_0000 == 0x8820_0000
     {
-        // LDXR and STXR, then LDXP and STXP of doublewords. A status register
-        // that is also the base is CONSTRAINED UNPREDICTABLE.
-        let status = word >> 16 & 31;
-        if status != 31 && status == word >> 5 & 31 {
-            return None;
-        }
+        // LDXR and STXR, then LDXP and STXP. A status register that is also the
+        // base or a source is CONSTRAINED UNPREDICTABLE. As in the interpreter,
+        // it receives the status after the store.
         (direct, 0)
     } else {
         return None;
@@ -520,6 +592,11 @@ mod tests {
                 (0xc87f_0440, 0xc87f_0400, Address::Direct(x(2)), false),
                 // stxp wzr, x4, x5, [x3]
                 (0xc83f_1464, 0xc83f_1404, Address::Direct(x(3)), false),
+                // ldxp w0, w1, [x2] and stlxp w5, w1, w0, [x2]
+                (0x887f_0440, 0x887f_0400, Address::Direct(x(2)), false),
+                (0x8825_8041, 0x8825_8001, Address::Direct(x(2)), false),
+                // stxr w1, x0, [x1], which is CONSTRAINED UNPREDICTABLE
+                (0xc801_7c20, 0xc801_7c00, Address::Direct(x(1)), false),
             ]);
         }
         for (word, host, address, unprivileged) in accesses {
@@ -534,10 +611,50 @@ mod tests {
         for word in [
             0xf940_0020, // ldr x0, [x1]
             0xf840_0020, // ldur x0, [x1]
-            0xc801_7c20, // stxr w1, x0, [x1], CONSTRAINED UNPREDICTABLE
-            0x887f_0440, // ldxp w0, w1, [x2]
+            0xc87f_0040, // ldxp x0, x0, [x2], which is UNDEFINED
             0x4832_7cc4, // casp x18, x19, x4, x5, [x6]
             0xf8a0_4820, // prfm
+        ] {
+            assert_eq!(general_access(word), None, "{word:#010x}");
+        }
+    }
+
+    #[test]
+    fn unprivileged_pairs_and_stores_of_the_base_register_have_ordinary_transfers() {
+        let x3 = VReg::Arch(ArchReg::Arm(ArmReg::X(3)));
+        // (word, host word, offset, writeback, unprivileged)
+        for (word, host, offset, writeback, unprivileged) in [
+            (0xe97f_0861_u32, 0xa940_0801, -16, None, true), // ldtp x1, x2, [x3, #-16]
+            (0xe881_0861, 0xa900_0801, 0, Some(16), true),   // sttp x1, x2, [x3], #16
+            (0xe844_0861, 0xa940_0801, 64, None, true),      // ldtnp x1, x2, [x3, #64]
+            // ldtp x3, x2, [x3, #16]! and ldtp x1, x3, [x3], #-32
+            (0xe9c1_0863, 0xa940_0803, 16, None, true),
+            (0xe8fe_0c61, 0xa940_0c01, 0, None, true),
+            (0xe982_0463, 0xa900_0403, 32, Some(32), true), // sttp x3, x1, [x3, #32]!
+            (0xf800_8c63, 0xf900_0003, 8, Some(8), false),  // str x3, [x3, #8]!
+            (0xb81f_cc63, 0xb900_0003, -4, Some(-4), false), // str w3, [x3, #-4]!
+            (0x7800_2c63, 0x7900_0003, 2, Some(2), false),  // strh w3, [x3, #2]!
+            (0x381f_fc63, 0x3900_0003, -1, Some(-1), false), // strb w3, [x3, #-1]!
+            (0xa981_1063, 0xa900_1003, 16, Some(16), false), // stp x3, x4, [x3, #16]!
+            (0x29bf_0c64, 0x2900_0c04, -8, Some(-8), false), // stp w4, w3, [x3, #-8]!
+        ] {
+            let expected = ArmHostAccess {
+                host,
+                address: base_offset(x3, offset),
+                writeback: writeback.map(|amount| ArmWriteback {
+                    register: x3,
+                    amount: SrcOperand::Imm(amount),
+                }),
+                unprivileged,
+            };
+            assert_eq!(general_access(word), Some(expected), "{word:#010x}");
+        }
+        for word in [
+            0xf800_8c64, // str x4, [x3, #8]!
+            0xf800_8463, // str x3, [x3], #8
+            0xa981_1464, // stp x4, x5, [x3, #16]!
+            0xa9c1_1063, // ldp x3, x4, [x3, #16]!
+            0xf800_8fff, // str xzr, [sp, #8]!
         ] {
             assert_eq!(general_access(word), None, "{word:#010x}");
         }

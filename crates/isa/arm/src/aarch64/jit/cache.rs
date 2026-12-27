@@ -3,6 +3,8 @@
 use super::{JitModeTag, JitRegion};
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::mask_fpcr;
+use rax_model_arm::common::features::ArmFeatures;
+use rax_model_arm::common::fp_access::FpAccessClass;
 
 impl AArch64Cpu {
     /// Enable/disable JIT of memory-touching regions (Load/Store via helpers).
@@ -37,7 +39,7 @@ impl AArch64Cpu {
     }
 
     /// Cache-key discriminator: TTBR0 frame, EL, MMU enable, FPEN, SP policy
-    /// and effective data/system FP permission. Denied cold-cache memos cannot
+    /// and effective permission for each class of FP, SVE and SME access. Denied cold-cache memos cannot
     /// suppress promotion after CPTR or host-control permissions are enabled.
     pub(crate) fn jit_mode_tag(&self) -> JitModeTag {
         let fp = self.fp_access_controls();
@@ -55,21 +57,16 @@ impl AArch64Cpu {
             | (((self.sysregs.el1.sctlr & 1) as u64) << 2)
             | (((self.sysregs.el1.cpacr >> 20) & 0x3) << 3)
             | ((self.sp_alignment_enabled() as u64) << 5)
-            | (u64::from(
-                fp.fault(rax_model_arm::common::fp_access::FpAccessClass::Data)
-                    .is_some(),
-            ) << 6)
-            | (u64::from(
-                fp.fault(rax_model_arm::common::fp_access::FpAccessClass::System)
-                    .is_some(),
-            ) << 7)
-            | (u64::from(
-                fp.fault(rax_model_arm::common::fp_access::FpAccessClass::Sve)
-                    .is_some(),
-            ) << 8)
+            | (u64::from(fp.fault(FpAccessClass::Data).is_some()) << 6)
+            | (u64::from(fp.fault(FpAccessClass::System).is_some()) << 7)
+            | (u64::from(fp.fault(FpAccessClass::Sve).is_some()) << 8)
             | (u64::from(self.sp_sel) << 9)
             // A process can start its second thread at any time.
-            | (u64::from(self.jit_has_peers()) << 10);
+            | (u64::from(self.jit_has_peers()) << 10)
+            | (u64::from(
+                self.config.features.contains(ArmFeatures::SME)
+                    && fp.fault(FpAccessClass::Sme).is_some(),
+            ) << 11);
         JitModeTag {
             translation_and_controls,
             features: self.fp_profile_key(),
@@ -80,6 +77,7 @@ impl AArch64Cpu {
             },
             bounded: false,
             memory_enabled: self.execution.mem,
+            wide_vectors: self.sve_vl != 128,
         }
     }
 }

@@ -82,18 +82,6 @@ fn segment_invalid_in_64bit(sreg: u8) -> bool {
     matches!(sreg, 0 | 1 | 2 | 3)
 }
 
-fn segment_name(sreg: u8) -> &'static str {
-    match sreg {
-        0 => "ES",
-        1 => "CS",
-        2 => "SS",
-        3 => "DS",
-        4 => "FS",
-        5 => "GS",
-        _ => "UNKNOWN",
-    }
-}
-
 /// PUSH Sreg (ES/CS/SS/DS/FS/GS)
 pub fn push_sreg(
     vcpu: &mut X86_64Vcpu,

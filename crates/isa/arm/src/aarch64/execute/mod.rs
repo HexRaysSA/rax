@@ -16,6 +16,7 @@ mod pauth;
 mod simd;
 mod sme;
 pub(super) mod sve;
+pub(super) mod tags;
 
 #[cfg(test)]
 mod fp_control_tests;

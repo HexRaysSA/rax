@@ -141,7 +141,7 @@ fn execute(machine: &mut Machine, limit: u64, native: bool) -> Stop {
         }
         if native {
             let progressed = run_region(cpu, SLICE.min(limit - retired));
-            if let Some(fault) = cpu.jit_host.take_fault() {
+            if let Some(fault) = cpu.jit_report_fault() {
                 break format!("{fault:?}");
             }
             if let Some(exit) = cpu.jit_callout_exit.take() {

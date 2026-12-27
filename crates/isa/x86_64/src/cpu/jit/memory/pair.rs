@@ -1,6 +1,9 @@
-//! Native helpers for the APX register-pair stack operations.
+//! Native helpers for the APX register-pair stack operations. Native code calls
+//! them for a stack that is not in the inline TLB, and they enter its page.
 
+use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
+use crate::memory::AccessType;
 
 /// JIT APX POP2 helper. A complete aligned 16-byte read is staged before any
 /// architectural state changes. `dst_low` is the EVEX V register and receives
@@ -40,6 +43,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_pair_load(
     state.gpr[4] = rsp.wrapping_add(16);
     state.gpr[dst_low as usize] = low;
     state.gpr[dst_high as usize] = high;
+    InlineTables::of(state).fill(vcpu, rsp, 16, AccessType::Read);
     1
 }
 
@@ -93,5 +97,6 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_pair_store(
         return 0;
     }
     state.gpr[4] = new_rsp;
+    InlineTables::of(state).fill(vcpu, new_rsp, 16, AccessType::Write);
     1
 }

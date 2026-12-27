@@ -278,7 +278,9 @@ fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
     assert_eq!(stats.region_callouts, 50);
     assert_eq!(stats.native_packets - stats.region_packets, 13);
     assert_eq!((stats.compilations, stats.cache_hits), (1, 12));
-    assert_eq!((stats.fallbacks, stats.short_callouts), (0, 0));
+    // The TRAP0 that ends the machine needs no transaction.
+    let traps = u64::from(std::env::var_os("RAX_JIT_VERIFY").is_none());
+    assert_eq!((stats.fallbacks, stats.short_callouts), (0, traps));
 }
 
 /// ICINVA alone in its packet needs neither the transaction nor native code.
@@ -296,7 +298,7 @@ fn run_executes_a_cache_instruction_between_the_packets_of_a_region() {
     assert_eq!(stats.region_callouts, 50);
     if std::env::var_os("RAX_JIT_VERIFY").is_none() {
         // The last one is the TRAP0 that ends the machine.
-        assert_eq!((stats.short_callouts, stats.compilations), (49, 0));
+        assert_eq!((stats.short_callouts, stats.compilations), (50, 0));
     }
 }
 

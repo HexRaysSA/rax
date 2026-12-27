@@ -3,8 +3,9 @@
 //! Every instruction runs natively in random states until it retires. The class
 //! of an instruction is the worst class of its sampled encodings:
 //! - `native`: generated code alone. A miss of the inline TLB calls a helper.
-//! - `helper`: generated code that always calls a helper.
-//! - `callout`: the interpreter runs the instruction and the region continues.
+//! - `helper`: generated code that always calls a helper, or the function of the
+//!   runtime that executes the decoded instruction.
+//! - `callout`: the interpreter fetches, decodes and runs the instruction.
 //! - `exit`: the instruction leaves the hart.
 //! - `reject`: no native code contains the instruction.
 //!
@@ -15,10 +16,11 @@ use std::collections::BTreeMap;
 use rax_model_riscv::{Insn, Priv, RiscVExit, Xlen};
 use rax_smir::optimize::OptLevel;
 
-use super::super::helpers::calls;
+use super::super::helpers::{calls, fetches};
 use super::walker::{CODE, DATA, Random, Sample, State, hart, instructions, place};
 use crate::cpu::RiscVCpu;
 use crate::cpu::checkpoint::CoreContext;
+use crate::jit::verify_enabled;
 
 const SEED: u64 = 0xce45;
 /// Random states in which an encoding may trap before it is given up.
@@ -35,8 +37,9 @@ const EXITS: &[(&str, &str)] = &[
     ("H3Block", "the embedder parks the hart until an interrupt"),
 ];
 
-/// Prefixes of instructions that the interpreter may execute for a region.
-const CALLOUTS: &[(&str, &str)] = &[
+/// Prefixes of instructions that call the runtime in every state.
+const HELPERS: &[(&str, &str)] = &[
+    ("Lr", "reserves in the runtime without a matching SC"),
     ("Mret", "changes privilege, translation and interrupts"),
     ("Sret", "changes privilege, translation and interrupts"),
     ("Csr satp", "replaces the translation"),
@@ -89,14 +92,19 @@ pub(super) fn measure(
         cpu.sepc = CODE;
         cpu.jvt = DATA;
         cpu.set_pc(CODE);
-        let (stats, helpers) = (cpu.jit_stats(), calls());
+        let (stats, helpers, fetched) = (cpu.jit_stats(), calls(), fetches());
         let exit = cpu.run_jit(1, OptLevel::O2);
         let after = cpu.jit_stats();
+        let is_interpreted = after.interpreter_fallbacks - stats.interpreter_fallbacks
+            != after.runtime_instructions - stats.runtime_instructions;
+        if !verify_enabled() {
+            assert_eq!(fetches() != fetched, is_interpreted, "{:?}", sample.insn);
+        }
         let class = if after.native_executions == stats.native_executions {
             Class::Reject
         } else if !matches!(exit, RiscVExit::Continue | RiscVExit::Trap(_)) {
             Class::Exit
-        } else if after.interpreter_fallbacks != stats.interpreter_fallbacks {
+        } else if is_interpreted {
             Class::Callout
         } else if calls() != helpers {
             Class::Helper
@@ -141,15 +149,6 @@ fn classify(xlen: Xlen) -> BTreeMap<&'static str, (Class, bool)> {
     }
     classes
 }
-
-/// Instructions that call a helper in every state.
-const HELPERS: &[(&str, &str)] = &[
-    ("Lr", "reserves in the runtime without a matching SC"),
-    (
-        "Sc",
-        "ends a reservation of the runtime without a matching LR",
-    ),
-];
 
 /// Whether generated code can use every extension it has a form for. An x86-64
 /// host without them, or with `RAX_JIT_HOST_BASELINE` set, calls helpers for
@@ -226,10 +225,8 @@ fn ordinary_states_need_no_helper() {
             println!("{name}: {native} of {retirements} states without a call");
         }
         native_count += usize::from(native != 0);
-        let expected = [EXITS, CALLOUTS, HELPERS]
-            .into_iter()
-            .any(|list| listed(list, name))
-            || is_unimplemented(name);
+        let expected =
+            [EXITS, HELPERS].into_iter().any(|list| listed(list, name)) || is_unimplemented(name);
         if native == 0 && !expected {
             unexpected.push(format!("{name}: {retirements} states"));
         }
@@ -240,7 +237,7 @@ fn ordinary_states_need_no_helper() {
         instructions(Xlen::Rv64).len(),
     );
     assert!(native_count > 0);
-    if host_has_all_extensions() {
+    if host_has_all_extensions() && !verify_enabled() {
         assert!(unexpected.is_empty(), "{unexpected:#?}");
     }
 }
@@ -276,16 +273,18 @@ fn census(xlen: Xlen, guest: &str) {
         }
     }
 
+    if verify_enabled() {
+        return;
+    }
     let mut unexpected = Vec::new();
     for (name, &(class, retired)) in &classes {
         let exits = EXITS.iter().any(|(exit, _)| exit == name);
         let expected = if is_unimplemented(name) {
-            matches!(class, Class::Helper | Class::Callout) && !retired
+            class == Class::Helper && !retired
         } else {
             let allowed = match class {
                 Class::Exit => exits,
-                Class::Callout => listed(CALLOUTS, name),
-                Class::Reject => false,
+                Class::Callout | Class::Reject => false,
                 Class::Native | Class::Helper => !exits,
             };
             allowed && retired

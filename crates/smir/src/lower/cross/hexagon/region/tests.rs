@@ -1,5 +1,6 @@
 //! Shape and exits of regions. The vCPU tests compare the results of all
 //! packets with the interpreter.
+use super::machine::{Place, Recent};
 use super::*;
 
 const PC: u32 = 0x1000;
@@ -57,12 +58,18 @@ fn accesses_stop_without_an_entry_for_their_page() {
         region.run(frame, 0, 100).expect("budget")
     };
     let miss = |index: usize, address, access| {
-        let need = Need::Page {
+        let need = Need::Page(Probe {
             access,
             bytes: 4,
             aligned: true,
-        };
-        let miss = Some(Miss { address, need });
+            purpose: Purpose::Scalar,
+            slot: 0,
+        });
+        let miss = Some(Miss {
+            address,
+            need,
+            first: true,
+        });
         (index as u32, RegionExit::Packet { index, miss })
     };
     let read = miss(0, SOURCE + 8, PageAccess::Read);
@@ -89,10 +96,6 @@ fn accesses_stop_without_an_entry_for_their_page() {
 
     // Host addresses find the entries of stores.
     frame.remove_writable_page(target as usize);
-    assert_eq!(run(&mut frame), write);
-    insert_target(&mut frame);
-    // The same for a guest address in the page.
-    frame.remove_writable_entry(TARGET + PAGE - 1);
     assert_eq!(run(&mut frame), write);
     insert_target(&mut frame);
 
@@ -125,6 +128,404 @@ fn accesses_stop_without_an_entry_for_their_page() {
     assert_eq!(run(&mut frame), write);
     frame.clear_pages();
     assert_eq!(run(&mut frame), read);
+}
+
+/// Stream of each access of a region, and whether the access leads.
+fn streams_of(code: &[u32]) -> Vec<Option<(usize, bool)>> {
+    let registers = HexagonRegisters::default();
+    let isa = HexagonIsa::V68;
+    let nodes = form::form(isa, PC, &registers, Options::default(), &mut image(code));
+    let packets = nodes.iter().map(|node| node.packet.as_ref().expect("code"));
+    packets
+        .flat_map(|packet| &packet.steps)
+        .filter_map(|step| match step {
+            Step::Translate { stream, .. } => Some(stream.map(|stream| {
+                let [page, _] = stream.cells();
+                ((page - STREAMS) / 2, stream.leads)
+            })),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn accesses_near_each_other_share_a_stream() {
+    const RETURN: u32 = 0x529f_c000; // { jumpr r31 }
+    const LOOP: u32 = 0x6903_c028; // { loop0(.+4,#100) }
+    const END: [u32; 2] = [0x7f00_8000, 0x7f00_c000]; // { nop; nop }:endloop0
+    const FIRST: u32 = 0x9180_c001; // { r1 = memw(r0+#0) }
+    const SECOND: u32 = 0x9180_c022; // { r2 = memw(r0+#4) }
+    const THIRD: u32 = 0x9180_c044; // { r4 = memw(r0+#8) }
+    let leads = |stream| Some((stream, true));
+    let follows = |stream| Some((stream, false));
+
+    assert_eq!(streams_of(&[FIRST, RETURN]), [None]);
+    let streams = streams_of(&[FIRST, SECOND, RETURN]);
+    assert_eq!(streams, [leads(0), follows(0)]);
+    // { r5 = memw(r29+#4); r6 = memw(r29+#8) }
+    let streams = streams_of(&[0x3c15_1c26, RETURN]);
+    assert_eq!(streams, [leads(0), follows(0)]);
+    // { r2 = memw(r0+#2048) }
+    assert_eq!(streams_of(&[FIRST, 0x9380_c002, RETURN]), [None, None]);
+    // { r5 = memw_locked(r0) }
+    assert_eq!(streams_of(&[FIRST, 0x9200_c005, RETURN]), [None, None]);
+    // { r0 = r3 } gives the next access a new base.
+    let streams = streams_of(&[FIRST, 0x7063_c000, SECOND, THIRD, RETURN]);
+    assert_eq!(streams, [None, leads(0), follows(0)]);
+    // { memw(r0+#4) = r1 } and { memw(r0+#12) = r2 }
+    let streams = streams_of(&[FIRST, 0xa180_c101, THIRD, 0xa180_c203, RETURN]);
+    assert_eq!(streams, [leads(0), leads(8), follows(0), follows(8)]);
+    // { r5 = memw(##0x20010) }, and the same for 0x20020 and 0x21020
+    let absolute = [
+        0x4800,
+        0x4980_c205,
+        0x4800,
+        0x4980_c405,
+        0x4840,
+        0x4980_c405,
+        RETURN,
+    ];
+    assert_eq!(streams_of(&absolute), [leads(0), follows(0), None]);
+
+    // An address that moves by small steps, and one from memory:
+    // { r4 = memw(r0++#4) } { r5 = memw(r1+r4<<#2) }
+    let code = [LOOP, 0x9b80_c024, 0x3a81_e405, END[0], END[1], RETURN];
+    assert_eq!(streams_of(&code), [follows(0), None]);
+    // { r5 = memw(r1+r2<<#2) } { r2 = add(r2,#1); nop }:endloop0
+    let code = [LOOP, 0x3a81_e205, 0xb002_8022, 0x7f00_c000, RETURN];
+    assert_eq!(streams_of(&code), [follows(0)]);
+    // The elements of a list are anywhere, and only the fields of one of them
+    // are near each other.
+    // { r0 = memw(r0+#0) } { jump .-4 }
+    assert_eq!(streams_of(&[0x9180_c000, 0x59ff_fffe]), [None]);
+    // { r1 = memw(r0+#4) } { r0 = memw(r0+#0) } { jump .-8 }
+    let streams = streams_of(&[0x9180_c021, 0x9180_c000, 0x59ff_fffc]);
+    assert_eq!(streams, [leads(0), follows(0)]);
+
+    // { r5 = memw(rN+#0) } for more bases than streams
+    let loads = [3, 4, 6, 7, 8, 9, 11, 12, 13].map(|base: u32| 0x9180_c005 | base << 16);
+    let code = [&[LOOP], &loads[..], &END, &[RETURN]].concat();
+    let mut expected: Vec<_> = (0..8).map(follows).collect();
+    expected.push(None);
+    assert_eq!(streams_of(&code), expected);
+}
+
+#[test]
+fn a_stream_ends_with_the_entry_of_its_page() {
+    const SOURCE: u32 = 0x2000;
+    const TARGET: u32 = 0x3000;
+    /// Page with the same entry as the source.
+    const BESIDE: u32 = SOURCE + PAGE * TABLE_ENTRIES as u32;
+    // The sums need all host registers, so the streams stay in the frame.
+    let code = [
+        0x6900_c00a, // { loop0(0x1004,#2) }
+        0x9b80_c025, // { r5 = memw(r0++#4) }
+        0xab82_c508, // { memw(r2++#4) = r5 }
+        0xf308_4908, // { r8 = add(r8,r9)
+        0xf309_4809, //   r9 = add(r9,r8)
+        0x3876_3867, //   r6 = add(r6,r7); r7 = add(r7,r6) }
+        0xf30a_4b0a, // { r10 = add(r10,r11)
+        0xf30b_4a0b, //   r11 = add(r11,r10)
+        0xf30c_4d0c, //   r12 = add(r12,r13)
+        0xf30d_cc0d, //   r13 = add(r13,r12) }
+        0xf30e_4f0e, // { r14 = add(r14,r15)
+        0xf30f_4e0f, //   r15 = add(r15,r14)
+        0x3898_3889, //   r16 = add(r16,r17); r17 = add(r17,r16) }
+        0xf313_9213, // { r19 = add(r19,r18)
+        0xf314_5514, //   r20 = add(r20,r21)
+        0x38ba_38cd, //   r18 = add(r18,r19); r21 = add(r21,r20) }:endloop0
+        0x529f_c000, // { jumpr r31 }
+    ];
+    let mut registers = HexagonRegisters::default();
+    registers.r[0] = SOURCE + 8;
+    registers.r[2] = TARGET + 16;
+    registers.r[31] = 0x9000;
+    let region = compile(&code, &registers);
+    let page = |byte| Box::new(HostPage([byte; PAGE as usize]));
+    let [mut source, mut other, mut target] = [0x11, 0x22, 0].map(page);
+    let [source, other, target] =
+        [&mut source, &mut other, &mut target].map(|page| page.0.as_mut_ptr());
+
+    use PageAccess::{Read, Write};
+    // SAFETY: All pages live until the end of the test, and only the code of
+    // the region uses them.
+    let insert = |frame: &mut RegionFrame, address, host, permitted: &[PageAccess]| unsafe {
+        frame.insert_page(address, host, permitted);
+    };
+    let run = |frame: &mut RegionFrame| {
+        frame.load(&registers);
+        region.run(frame, 0, 100).expect("budget").1
+    };
+    let miss = |index, address, access| {
+        let need = Need::Page(Probe {
+            access,
+            bytes: 4,
+            aligned: true,
+            purpose: Purpose::Scalar,
+            slot: 0,
+        });
+        let first = true;
+        let miss = Some(Miss {
+            address,
+            need,
+            first,
+        });
+        RegionExit::Packet { index, miss }
+    };
+    let read = miss(1, SOURCE + 8, Read);
+    let write = miss(2, TARGET + 16, Write);
+    let done = RegionExit::Leave { pc: 0x9000 };
+    let set = |address| {
+        let mut pages = PageSet::default();
+        pages.insert(address);
+        pages
+    };
+
+    type Change<'a> = &'a dyn Fn(&mut RegionFrame);
+    let changes: [(&str, Change<'_>, RegionExit); 9] = [
+        ("all pages", &|frame| frame.clear_pages(), read),
+        ("source", &|frame| frame.remove_pages(&set(SOURCE)), read),
+        ("beside", &|frame| frame.remove_pages(&set(BESIDE)), read),
+        ("target", &|frame| frame.remove_pages(&set(TARGET)), write),
+        ("stores", &|frame| frame.clear_writable_pages(), write),
+        (
+            "stores of one page",
+            &|frame| frame.remove_writable_page(target as usize),
+            write,
+        ),
+        (
+            "permission to load",
+            &|frame| insert(frame, SOURCE, source, &[Write]),
+            read,
+        ),
+        (
+            "permission to store",
+            &|frame| insert(frame, TARGET, target, &[Read]),
+            write,
+        ),
+        (
+            "another page",
+            &|frame| insert(frame, BESIDE, other, &[Read]),
+            read,
+        ),
+    ];
+    let mut frame = RegionFrame::default();
+    let restore = |frame: &mut RegionFrame| {
+        insert(frame, SOURCE, source, &[Read]);
+        insert(frame, TARGET, target, &[Write]);
+        assert_eq!(run(frame), done);
+        let pages = [Read, Write].map(|access| {
+            let cell = streams::page_cells(access).next().expect("streams");
+            frame.cell(cell)
+        });
+        assert_eq!(pages, [SOURCE, TARGET].map(u64::from), "pages in cells");
+    };
+    for (name, change, expected) in changes {
+        restore(&mut frame);
+        change(&mut frame);
+        assert_eq!(run(&mut frame), expected, "{name}");
+    }
+
+    restore(&mut frame);
+    insert(&mut frame, SOURCE, other, &[Read]);
+    assert_eq!(run(&mut frame), done);
+    // SAFETY: The region has returned, so nothing writes to the page.
+    let stored = unsafe { std::slice::from_raw_parts(target, 28) };
+    let expected = [&[0; 16], &[0x22; 8][..], &[0; 4]].concat();
+    assert_eq!(stored, expected, "source at another host address");
+}
+
+/// Both cells of a stream always describe the same page, whichever of them has
+/// a host register in the region that left them.
+#[test]
+fn regions_with_other_host_registers_agree_on_the_page_of_a_stream() {
+    const FIRST: u32 = 0x2000;
+    const SECOND: u32 = 0x3000;
+    const SUMS: std::ops::Range<u32> = 5..25;
+    // { loop0(0x1004,#2) } { r2 = memw(r0+#0) } { r3 = memw(r0+#4) }
+    // { r1 = memw(r0++#4) } and { rN = add(rN,#1) } twice for each sum
+    // { nop; nop }:endloop0 { jumpr r31 }
+    let compiled: Vec<_> = (0..=SUMS.len())
+        .map(|sums| {
+            let mut code = vec![0x6900_c00a, 0x9180_c002, 0x9180_c023, 0x9b80_c021];
+            for register in SUMS.take(sums) {
+                code.extend([0xb000_c020 | register << 16 | register; 2]);
+            }
+            code.extend([0x7f00_8000, 0x7f00_c000, 0x529f_c000]);
+            compile(&code, &HexagonRegisters::default())
+        })
+        .collect();
+    let mut pages = [0x11, 0x22].map(|byte| Box::new(HostPage([byte; PAGE as usize])));
+    let mut frame = RegionFrame::default();
+    for (address, page) in [FIRST, SECOND].into_iter().zip(&mut pages) {
+        // SAFETY: Both pages live until the end of the test, and only the code
+        // of the regions uses them.
+        unsafe { frame.insert_page(address, page.0.as_mut_ptr(), &[PageAccess::Read]) };
+    }
+    let load = |frame: &mut RegionFrame, region: usize, address| {
+        let mut registers = HexagonRegisters::default();
+        registers.r[0] = address;
+        registers.r[31] = 0x9000;
+        frame.load(&registers);
+        let exit = compiled[region].run(frame, 0, 1000).expect("budget").1;
+        assert_eq!(exit, RegionExit::Leave { pc: 0x9000 });
+        frame.cell(1)
+    };
+    for region in 0..compiled.len() {
+        for other in [0, SUMS.len()] {
+            let steps = [
+                (other, FIRST),
+                (region, SECOND),
+                (region, FIRST),
+                (other, SECOND),
+                (region, FIRST),
+                (other, FIRST),
+                (region, SECOND),
+                (other, SECOND),
+            ];
+            for (step, (index, address)) in steps.into_iter().enumerate() {
+                let expected = if address == FIRST {
+                    0x1111_1111
+                } else {
+                    0x2222_2222
+                };
+                let loaded = load(&mut frame, index, address);
+                assert_eq!(
+                    loaded, expected,
+                    "region {region}, other {other}, step {step}"
+                );
+            }
+        }
+    }
+}
+
+/// Scalar and vector access to the page of a stream.
+const RECALLED: [Probe; 2] = [
+    Probe {
+        access: PageAccess::Read,
+        bytes: 4,
+        aligned: true,
+        purpose: Purpose::Scalar,
+        slot: 0,
+    },
+    Probe {
+        access: PageAccess::Read,
+        bytes: 128,
+        aligned: false,
+        purpose: Purpose::Line,
+        slot: 0,
+    },
+];
+
+/// The words come from llvm-mc. X2 has the guest address.
+#[test]
+fn aarch64_compares_an_address_with_the_page_of_its_stream() {
+    let in_cells = Recent {
+        page: Place::Cell(256),
+        distance: Place::Cell(257),
+    };
+    let in_registers = Recent {
+        page: Place::Register(19),
+        distance: Place::Register(20),
+    };
+    let [scalar, line] = RECALLED;
+    let recall = |probe, recent, result| {
+        arm_code(false, |emitter| {
+            let other = emitter.label();
+            assert_eq!(emitter.recall_page(1, 2, probe, recent, other), result);
+            emitter.bind(other);
+        })
+    };
+    let expected = [
+        0xf944_0010, // ldr x16, [x0, #2048]
+        0x1214_5451, // and w17, w2, #0xfffff003
+        0xeb10_023f, // cmp x17, x16
+        0x5400_0041, // b.ne .+8
+        0xf944_0411, // ldr x17, [x0, #2056]
+    ];
+    assert_eq!(recall(scalar, in_cells, 17), expected);
+    // and w17, w2, #0xfffff003; cmp x17, x19; b.ne .+4
+    let expected = [0x1214_5451, 0xeb13_023f, 0x5400_0021];
+    assert_eq!(recall(scalar, in_registers, 20), expected);
+    let expected = [
+        0xf944_0010, // ldr x16, [x0, #2048]
+        0xcb10_0051, // sub x17, x2, x16
+        0xf13e_023f, // cmp x17, #3968
+        0x5400_0048, // b.hi .+8
+        0xf944_0411, // ldr x17, [x0, #2056]
+    ];
+    assert_eq!(recall(line, in_cells, 17), expected);
+
+    // str x16, [x0, #2048]; str x17, [x0, #2056]
+    let code = arm_code(false, |e| e.keep_page(in_cells, 17));
+    assert_eq!(code, [0xf904_0010, 0xf904_0411]);
+    // mov x19, x16; mov x20, x17
+    let code = arm_code(false, |e| e.keep_page(in_registers, 17));
+    assert_eq!(code, [0xaa10_03f3, 0xaa11_03f4]);
+}
+
+/// The bytes come from llvm-mc. R8 has the guest address.
+#[test]
+fn x86_compares_an_address_with_the_page_of_its_stream() {
+    let code = |emit: &dyn Fn(&mut x86_64::Emitter<'_>)| {
+        let mut code = CodeBuffer::new();
+        let mut emitter = x86_64::Emitter::new(&mut code, false);
+        emit(&mut emitter);
+        emitter.finish().expect("branches");
+        code.as_slice().to_vec()
+    };
+    let in_cells = Recent {
+        page: Place::Cell(256),
+        distance: Place::Cell(257),
+    };
+    // R12 and RBX
+    let in_registers = Recent {
+        page: Place::Register(12),
+        distance: Place::Register(3),
+    };
+    let [scalar, line] = RECALLED;
+    let recall = |probe, recent, result| {
+        code(&|emitter| {
+            let other = emitter.label();
+            assert_eq!(emitter.recall_page(9, 8, probe, recent, other), result);
+            emitter.bind(other);
+        })
+    };
+    const MOVE: &[u8] = &[0x44, 0x89, 0xc1]; // mov ecx, r8d
+    const DISTANCE: &[u8] = &[0x4c, 0x8b, 0x8f, 0x08, 0x08, 0, 0]; // mov r9, [rdi+2056]
+    let expected = [
+        MOVE,
+        &[0x81, 0xe1, 0x03, 0xf0, 0xff, 0xff], // and ecx, -4093
+        &[0x48, 0x3b, 0x8f, 0, 0x08, 0, 0],    // cmp rcx, [rdi+2048]
+        &[0x0f, 0x85, 7, 0, 0, 0],             // jne .+13
+        DISTANCE,
+    ];
+    assert_eq!(recall(scalar, in_cells, 9), expected.concat());
+    let expected = [
+        MOVE,
+        &[0x4c, 0x29, 0xe1],                   // sub rcx, r12
+        &[0x48, 0x81, 0xf9, 0x80, 0x0f, 0, 0], // cmp rcx, 3968
+        &[0x0f, 0x87, 0, 0, 0, 0],             // ja .+6
+    ];
+    assert_eq!(recall(line, in_registers, 3), expected.concat());
+    let expected = [
+        MOVE,
+        &[0x48, 0x2b, 0x8f, 0, 0x08, 0, 0], // sub rcx, [rdi+2048]
+        &[0x48, 0x81, 0xf9, 0x80, 0x0f, 0, 0],
+        &[0x0f, 0x87, 7, 0, 0, 0], // ja .+13
+        DISTANCE,
+    ];
+    assert_eq!(recall(line, in_cells, 9), expected.concat());
+
+    // mov [rdi+2048], rcx; mov [rdi+2056], r9
+    let expected = [
+        [0x48, 0x89, 0x8f, 0, 0x08, 0, 0],
+        [0x4c, 0x89, 0x8f, 0x08, 0x08, 0, 0],
+    ];
+    assert_eq!(code(&|e| e.keep_page(in_cells, 9)), expected.concat());
+    // mov r12, rcx; mov rbx, r9
+    let expected = [0x49, 0x89, 0xcc, 0x4c, 0x89, 0xcb];
+    assert_eq!(code(&|e| e.keep_page(in_registers, 9)), expected);
 }
 
 /// Code of `emit` for memory that other processors use, or for private memory.
@@ -288,8 +689,15 @@ const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
     (
         "{ p0 = cmp.eq(r0,r1); if (p0.new) jump:nt 0x20 }",
         &[0x1400_c110],
-        // cmp w1, w2; mov x3, #255; csel x19, x3, xzr, eq; b.eq
-        &[0x6b02_003f, 0xd280_1fe3, 0x9a9f_0073, 0x5400_01a0],
+        // cmp w1, w2; mov x3, #255; csel x3, x3, xzr, eq; str x3, [x0, #256];
+        // b.eq
+        &[
+            0x6b02_003f,
+            0xd280_1fe3,
+            0x9a9f_0063,
+            0xf900_8003,
+            0x5400_01a0,
+        ],
         1,
     ),
     // One comparison for the predicate and both selections, of which the
@@ -297,8 +705,8 @@ const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
     (
         "{ p0 = cmp.gt(r0,r1); if (p0.new) r2 = add(r3,#1); if (!p0.new) r2 = add(r4,#1) }",
         &[0xf240_4100, 0x7403_6022, 0x7484_e022],
-        // csel x19, x4, x3, le
-        &[0x9a83_d093],
+        // csel x4, x5, x4, le
+        &[0x9a84_d0a4],
         1,
     ),
     (
@@ -326,17 +734,16 @@ const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
     (
         "{ r3 = add(r1,#1); if (p0) r1 = memw(r2+#4) }",
         &[0xb001_4023, 0x4182_c021],
-        // add w20, w19, #1; tst x2, #0x1; csel x19, x4, x19, ne
-        &[0x1100_0674, 0xf240_005f, 0x9a93_1093],
+        // add w1, w19, #1; tst x2, #0x1; csel x19, x4, x19, ne
+        &[0x1100_0661, 0xf240_005f, 0x9a93_1093],
         2,
     ),
-    // The predicate is computed in its register behind the load, which can
-    // leave the region.
+    // The predicate is computed behind the load, which can leave the region.
     (
         "{ p1 = cmp.gtu(r0,r1); if (p1.new) r2 = memw(r3+#0) }",
         &[0xf260_4101, 0x4383_c802],
-        // ldr w19, [x17, x3]; cmp w1, w2; mov x3, #255; csel x20, xzr, x3, ls
-        &[0xb863_6a33, 0x6b02_003f, 0xd280_1fe3, 0x9a83_93f4],
+        // ldr w19, [x17, x3]; cmp w1, w2; mov x3, #255; csel x1, xzr, x3, ls
+        &[0xb863_6a33, 0x6b02_003f, 0xd280_1fe3, 0x9a83_93e1],
         3,
     ),
     (
@@ -349,8 +756,8 @@ const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
     (
         "{ p1 = cmp.gt(r0,#5); if (p0) r3 = add(r3,#1) }",
         &[0x7540_40a1, 0x7403_c023],
-        // tst x2, #0x1; csel x19, x1, x19, ne
-        &[0xf240_005f, 0x9a93_1033],
+        // tst x3, #0x1; csel x19, x2, x19, ne
+        &[0xf240_007f, 0x9a93_1053],
         2,
     ),
     (

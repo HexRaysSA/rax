@@ -2,14 +2,15 @@
 //!
 //! An access whose bytes lie in one page of guest RAM probes the fast TLB once
 //! and moves whole registers. Such an access cannot fault, so no element order
-//! is observable by the hart. Everything else runs in the runtime.
+//! is observable by the hart. The elements of other accesses move one by one,
+//! in the runtime from the first one without a translation.
 
 use rax_model_riscv::{Insn, Op};
 
 use super::masm::{Alu, Cc, Gpr, Label, Masm, Shift, Simd};
 use super::values::{csr, vector_offset};
 use super::vector::{Facts, effects, element_bits, is_legal, maximum_length};
-use super::vector_loop::{ElementLoop, vectors};
+use super::vector_loop::{PAGE, vectors};
 use super::{Engine, frame};
 use crate::ir::ops::RvVectorState;
 use crate::lower::LowerError;
@@ -22,7 +23,6 @@ const MASKED_STORE_ELEMENTS: u32 = 16;
 const SEGMENT_ELEMENTS: u32 = 64;
 /// Most elements an indexed access translates and moves one by one.
 const INDEXED_ELEMENTS: u32 = 16;
-const PAGE: i64 = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -163,14 +163,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Kind::Unit | Kind::Whole | Kind::Mask if !plan.masked => {
                     e.cross_page(plan, insn, xlen, state, done)?;
                 }
-                // The elements lie in several pages.
-                Kind::Unit | Kind::Strided | Kind::Segments => {
-                    match ElementLoop::new(&insn, xlen, e.state.facts, true) {
-                        Some(elements) => e.lower_element_loop(elements, insn, xlen, state)?,
-                        None => e.call_vector(&insn, xlen, state)?,
-                    }
-                }
-                _ => e.call_vector(&insn, xlen, state)?,
+                _ => e.move_elements_from(None, insn, xlen, state)?,
             }
             e.m.jump(done);
             Ok(())
@@ -622,9 +615,9 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Translate and move the elements of an indexed access one by one. With
-    /// `active` only those that `vl` and the mask select. When a translation
-    /// misses, the runtime continues with the first element that has no effect
-    /// yet.
+    /// `active` only those that `vl` and the mask select. An element for which
+    /// this fails can lie in two pages. The element loop then continues with the
+    /// first element that has no effect yet.
     #[allow(clippy::too_many_arguments)]
     fn move_indexed(
         &mut self,
@@ -647,15 +640,14 @@ impl<'a, M: Masm> Engine<'a, M> {
             let register = insn.rd + i as u8;
             let first = i * lanes;
             let resume = self.cold(move |e| {
-                e.define(csr(0x008), M::T2)?;
-                e.call_vector(&insn, xlen, state)?;
+                e.move_elements_from(Some(M::T2), insn, xlen, state)?;
                 e.m.jump(done);
                 Ok(())
             });
             let mut miss = self.resume_at(first, resume);
             let mut value = self.vector_operand(register, M::V3);
             if plan.load {
-                // The runtime reads the register again after a miss.
+                // The element loop reads the register again after a miss.
                 self.m.vmov(M::V3, value);
                 value = M::V3;
             }

@@ -642,7 +642,7 @@ impl Aarch64Lowerer {
         }
     }
 
-    fn emit_state_access(&mut self, register: u8, slot: u32, load: bool) {
+    pub(super) fn emit_state_access(&mut self, register: u8, slot: u32, load: bool) {
         self.emit_ldst_unsigned(register, A64_STATE_REG, 3, u32::from(load), slot / 8);
     }
 

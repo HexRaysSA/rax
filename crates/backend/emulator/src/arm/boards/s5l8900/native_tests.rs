@@ -2,7 +2,7 @@
 
 use rax_isa_arm::aarch32::system::cp15::{Cpacr, Sctlr};
 
-use super::super::native_pair::Pair;
+use super::super::native_pair::{ACROSS_PAGES, Pair};
 use super::time::{ElapsedClock, ElapsedImage};
 use super::*;
 
@@ -193,6 +193,13 @@ fn exclusive_accesses_and_swaps_match_in_every_budget() {
             pair.assert_mostly_native();
         }
     }
+}
+
+#[test]
+fn accesses_across_pages_use_both_translations() {
+    let mut pair = boards(&ACROSS_PAGES);
+    translate(&mut pair, &[0]);
+    pair.check_accesses_across_pages(TABLE);
 }
 
 #[test]

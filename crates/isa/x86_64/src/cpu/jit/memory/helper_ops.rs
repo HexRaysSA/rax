@@ -1,33 +1,26 @@
 //! Fault-precise JIT runtime callbacks for Track 2C helper-backed x86 ops:
 //! - `rax_jit_x87_op`: helper-backed x87 control and data operations
 //! - `rax_jit_cmpxchg8b16b`: atomic `CMPXCHG8B`/`CMPXCHG16B` transactions
-//! - `rax_jit_xsave`: `FXSAVE`/`FXRSTOR`/`XSAVE*`/`XRSTOR*` transfers
 //! - `rax_jit_cache_control`: `CLFLUSH`/`CLFLUSHOPT`/`CLWB` validation
 
 use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
-use crate::cpu::jit::jit_mxcsr_masks_all_exceptions;
 use crate::flags;
 use crate::memory::AccessType;
-use rax_core::width::MemWidth;
 use rax_smir::abi::x86_64::GuestRegs;
-use rax_smir::ir::memory::{MemoryError, SmirMemory};
-use rax_smir::ir::ops::{X86X87ControlKind, X86X87DataKind, X86XSaveKind};
-use rax_smir::ir::types::{AtomicOp, Condition, FenceKind, GuestAddr, MemoryOrder};
-use rax_smir_interpreter::context::{ArchRegState, SmirContext};
+use rax_smir::ir::memory::MemoryError;
+use rax_smir::ir::ops::{X86X87ControlKind, X86X87DataKind};
+use rax_smir::ir::types::Condition;
 use rax_smir_interpreter::interpret::{SmirInterpreter, X87Memory};
 use rax_smir_x86_64::lower::{
     X86_CACHE_CONTROL_TAG_CLFLUSH, X86_CACHE_CONTROL_TAG_CLFLUSHOPT, X86_CACHE_CONTROL_TAG_CLWB,
-    X86_XSAVE_TAG_FXRSTOR, X86_XSAVE_TAG_FXSAVE, X86_XSAVE_TAG_REX_W_BIT, X86_XSAVE_TAG_XRSTOR,
-    X86_XSAVE_TAG_XRSTORS, X86_XSAVE_TAG_XSAVE, X86_XSAVE_TAG_XSAVEC, X86_XSAVE_TAG_XSAVEOPT,
-    X86_XSAVE_TAG_XSAVES, X87HelperOp, decode_x87_op_tag,
+    X87HelperOp, decode_x87_op_tag,
 };
 
 const CR0_EM: u64 = 1 << 2;
 const CR0_TS: u64 = 1 << 3;
 const CR0_NE: u64 = 1 << 5;
 const CR0_AM: u64 = 1 << 18;
-const CR4_OSXSAVE: u64 = 1 << 18;
 const EFER_LME: u64 = 1 << 8;
 const EFER_LMA: u64 = 1 << 10;
 const FSW_ES: u16 = 1 << 7;
@@ -38,7 +31,7 @@ fn is_canonical_48(addr: u64) -> bool {
 }
 
 #[inline]
-fn range_is_canonical(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
+pub(super) fn range_is_canonical(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
     if vcpu.sregs.efer & (EFER_LME | EFER_LMA) != (EFER_LME | EFER_LMA) || len == 0 {
         return true;
     }
@@ -52,7 +45,11 @@ fn range_is_canonical(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
 }
 
 #[inline]
-fn write_range_is_plain_non_code_ram(vcpu: &mut X86_64Vcpu, addr: u64, len: usize) -> bool {
+pub(super) fn write_range_is_plain_non_code_ram(
+    vcpu: &mut X86_64Vcpu,
+    addr: u64,
+    len: usize,
+) -> bool {
     if len == 0 {
         return true;
     }
@@ -82,7 +79,7 @@ fn write_range_is_plain_non_code_ram(vcpu: &mut X86_64Vcpu, addr: u64, len: usiz
 
 /// Write `bytes` and, while a verification run keeps an undo log, record the
 /// bytes that they replace. Returns whether the write succeeded.
-fn write_recorded(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8]) -> bool {
+pub(super) fn write_recorded(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8]) -> bool {
     let recorded = vcpu.jit_step_undo_log;
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
     let result = vcpu.write_bytes(addr, bytes);
@@ -90,11 +87,18 @@ fn write_recorded(vcpu: &mut X86_64Vcpu, addr: u64, bytes: &[u8]) -> bool {
     result.is_ok()
 }
 
-fn x87_from_guest_regs(gr: &GuestRegs) -> rax_smir::ir::context::X86X87State {
+/// An x87 register in its memory format.
+#[inline]
+pub(super) fn raw_x87_register(significand: u64, high: u16) -> [u8; 10] {
+    let value = u128::from(significand) | u128::from(high) << 64;
+    let [raw @ .., _, _, _, _, _, _] = value.to_le_bytes();
+    raw
+}
+
+pub(super) fn x87_from_guest_regs(gr: &GuestRegs) -> rax_smir::ir::context::X86X87State {
     let mut regs = [[0u8; 10]; 8];
     for (i, slot) in regs.iter_mut().enumerate() {
-        slot[..8].copy_from_slice(&gr.x87_payload[i].to_le_bytes());
-        slot[8..10].copy_from_slice(&(gr.x87_payload_high[i] as u16).to_le_bytes());
+        *slot = raw_x87_register(gr.x87_payload[i], gr.x87_payload_high[i] as u16);
     }
     rax_smir::ir::context::X86X87State {
         control_word: gr.x87_control_word as u16,
@@ -107,7 +111,7 @@ fn x87_from_guest_regs(gr: &GuestRegs) -> rax_smir::ir::context::X86X87State {
     }
 }
 
-fn x87_to_guest_regs(gr: &mut GuestRegs, x87: &rax_smir::ir::context::X86X87State) {
+pub(super) fn x87_to_guest_regs(gr: &mut GuestRegs, x87: &rax_smir::ir::context::X86X87State) {
     gr.x87_control_word = u64::from(x87.control_word);
     gr.x87_status_word = u64::from(x87.status_word);
     gr.x87_tag_word = u64::from(x87.tag_word);
@@ -510,281 +514,12 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
     }
 }
 
-/// Staged plain-RAM `SmirMemory` adapter used by `rax_jit_xsave`.
-struct StagedPlainRamSmirMemory<'a> {
-    vcpu: &'a mut X86_64Vcpu,
-    staged_writes: Vec<(u64, Vec<u8>)>,
-}
-
-impl SmirMemory for StagedPlainRamSmirMemory<'_> {
-    fn read(&mut self, addr: GuestAddr, buf: &mut [u8]) -> Result<(), MemoryError> {
-        if !range_is_canonical(self.vcpu, addr, buf.len())
-            || !self
-                .vcpu
-                .mmu
-                .read_range_is_plain_ram(addr, buf.len(), &self.vcpu.sregs)
-        {
-            return Err(MemoryError::AccessViolation { addr, write: false });
-        }
-        let bytes = self
-            .vcpu
-            .read_bytes(addr, buf.len())
-            .map_err(|_| MemoryError::AccessViolation { addr, write: false })?;
-        buf.copy_from_slice(&bytes);
-        Ok(())
-    }
-
-    fn write(&mut self, addr: GuestAddr, data: &[u8]) -> Result<(), MemoryError> {
-        if !write_range_is_plain_non_code_ram(self.vcpu, addr, data.len()) {
-            return Err(MemoryError::AccessViolation { addr, write: true });
-        }
-        self.staged_writes.push((addr, data.to_vec()));
-        Ok(())
-    }
-
-    fn atomic_load(
-        &mut self,
-        addr: GuestAddr,
-        _: MemWidth,
-        _: MemoryOrder,
-    ) -> Result<u64, MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: false })
-    }
-
-    fn atomic_store(
-        &mut self,
-        addr: GuestAddr,
-        _: u64,
-        _: MemWidth,
-        _: MemoryOrder,
-    ) -> Result<(), MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: true })
-    }
-
-    fn compare_and_swap(
-        &mut self,
-        addr: GuestAddr,
-        _: u64,
-        _: u64,
-        _: MemWidth,
-        _: MemoryOrder,
-        _: MemoryOrder,
-    ) -> Result<(u64, bool), MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: true })
-    }
-
-    fn atomic_rmw(
-        &mut self,
-        addr: GuestAddr,
-        _: AtomicOp,
-        _: u64,
-        _: MemWidth,
-        _: MemoryOrder,
-    ) -> Result<u64, MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: true })
-    }
-
-    fn load_exclusive(&mut self, addr: GuestAddr, _: MemWidth) -> Result<u64, MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: false })
-    }
-
-    fn store_exclusive(
-        &mut self,
-        addr: GuestAddr,
-        _: u64,
-        _: MemWidth,
-    ) -> Result<bool, MemoryError> {
-        Err(MemoryError::AccessViolation { addr, write: true })
-    }
-
-    fn clear_exclusive(&mut self) {}
-    fn fence(&mut self, _: FenceKind) {}
-
-    fn probe(&self, addr: GuestAddr, size: usize, write: bool) -> Result<(), MemoryError> {
-        if !range_is_canonical(self.vcpu, addr, size) {
-            return Err(MemoryError::AccessViolation { addr, write });
-        }
-        Ok(())
-    }
-}
-
-/// Execute `FXSAVE`/`FXRSTOR`/`XSAVE*`/`XRSTOR*` against plain RAM and the
-/// marshalled `GuestRegs` state. Returns `1` on success or `0` to request exact
-/// direct replay before modifying any architectural state or guest memory.
-pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
-    state: *mut GuestRegs,
-    addr: u64,
-    op_tag: u64,
-) -> u64 {
-    // SAFETY: Caller passes a valid aligned `*mut GuestRegs` owned by the JIT frame.
-    let Some(state) = (unsafe { state.as_mut() }) else {
-        return 0;
-    };
-    // SAFETY: `state.ctx` points to the owning `X86_64Vcpu` during native execution.
-    let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
-        return 0;
-    };
-    vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
-    if state.cr0 & (CR0_EM | CR0_TS) != 0 {
-        return 0;
-    }
-
-    let kind_code = op_tag & 0xFF;
-    let rex_w = (op_tag & X86_XSAVE_TAG_REX_W_BIT) != 0;
-    let is_fx = matches!(kind_code, X86_XSAVE_TAG_FXSAVE | X86_XSAVE_TAG_FXRSTOR);
-    if is_fx {
-        if addr & 0xF != 0 {
-            return 0;
-        }
-    } else {
-        if state.cr4 & CR4_OSXSAVE == 0 || addr & 0x3F != 0 {
-            return 0;
-        }
-        if matches!(kind_code, X86_XSAVE_TAG_XSAVES | X86_XSAVE_TAG_XRSTORS) && state.cpl != 0 {
-            return 0;
-        }
-    }
-
-    // Build a SmirContext synchronized with GuestRegs (and vcpu.regs.k when vector_active==0).
-    let mut ctx = SmirContext::new_x86_64();
-    if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
-        x86.x87 = x87_from_guest_regs(state);
-        x86.mxcsr = state.mxcsr as u32;
-        x86.xcr0 = state.xcr0;
-        x86.cs_l = state.cs_l != 0;
-        x86.pkru = state.pkru as u32;
-        for i in 0..32 {
-            x86.xmm[i][..8].copy_from_slice(&state.zmm[i]);
-        }
-        x86.k = if state.vector_active != 0 {
-            state.k
-        } else {
-            vcpu.regs.k
-        };
-        x86.gpr[16..32].copy_from_slice(&state.gpr[16..32]);
-    }
-
-    let requested = u64::from(state.gpr[0] as u32) | (u64::from(state.gpr[2] as u32) << 32);
-    let mut mem = StagedPlainRamSmirMemory {
-        vcpu,
-        staged_writes: Vec::new(),
-    };
-
-    let is_restore = matches!(
-        kind_code,
-        X86_XSAVE_TAG_FXRSTOR | X86_XSAVE_TAG_XRSTOR | X86_XSAVE_TAG_XRSTORS
-    );
-    let ok = match kind_code {
-        X86_XSAVE_TAG_FXSAVE => {
-            let image = SmirInterpreter::x86_fxsave_image(&ctx, rex_w);
-            mem.write(addr, &image).is_ok()
-        }
-        X86_XSAVE_TAG_FXRSTOR => {
-            let mut image = [0u8; 512];
-            if mem.read(addr, &mut image).is_err() {
-                false
-            } else {
-                let mxcsr = u32::from_le_bytes(image[24..28].try_into().unwrap());
-                if mxcsr & !0x0000_FFFF != 0 {
-                    false
-                } else {
-                    SmirInterpreter::restore_x86_fxsave_image(&mut ctx, &image, rex_w);
-                    true
-                }
-            }
-        }
-        X86_XSAVE_TAG_XSAVE => SmirInterpreter::save_x86_xsave_standard(
-            &ctx,
-            &mut mem,
-            addr,
-            rex_w,
-            requested,
-            X86XSaveKind::XSave,
-        )
-        .is_ok(),
-        X86_XSAVE_TAG_XSAVEOPT => SmirInterpreter::save_x86_xsave_standard(
-            &ctx,
-            &mut mem,
-            addr,
-            rex_w,
-            requested,
-            X86XSaveKind::XSaveOpt,
-        )
-        .is_ok(),
-        X86_XSAVE_TAG_XSAVEC => {
-            SmirInterpreter::save_x86_xsave_compacted(&ctx, &mut mem, addr, rex_w, requested)
-                .is_ok()
-        }
-        X86_XSAVE_TAG_XSAVES => {
-            SmirInterpreter::save_x86_xsave_compacted(&ctx, &mut mem, addr, rex_w, requested)
-                .is_ok()
-        }
-        X86_XSAVE_TAG_XRSTOR => matches!(
-            SmirInterpreter::restore_x86_xsave(&mut ctx, &mut mem, addr, rex_w, requested, false),
-            Ok(true)
-        ),
-        X86_XSAVE_TAG_XRSTORS => matches!(
-            SmirInterpreter::restore_x86_xsave(&mut ctx, &mut mem, addr, rex_w, requested, true),
-            Ok(true)
-        ),
-        _ => false,
-    };
-    if !ok {
-        return 0;
-    }
-    // An unmasked exception of a native vector instruction would become a host
-    // signal, and native MMX instructions do not check for a pending x87
-    // exception. The interpreter runs a restore that leads to either.
-    if let ArchRegState::X86_64(x86) = &ctx.arch_regs
-        && is_restore
-    {
-        let unmasks = state.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(x86.mxcsr);
-        let had_error = state.x87_status_word & u64::from(FSW_ES) != 0;
-        if unmasks || !had_error && x86.x87.status_word & FSW_ES != 0 {
-            return 0;
-        }
-    }
-
-    for (write_addr, bytes) in mem.staged_writes {
-        if !write_recorded(mem.vcpu, write_addr, &bytes) {
-            return 0;
-        }
-    }
-
-    if is_restore {
-        if let ArchRegState::X86_64(x86) = &ctx.arch_regs {
-            x87_to_guest_regs(state, &x86.x87);
-            mem.vcpu.fpu.load_x87(&x86.x87);
-            state.mxcsr = x86.mxcsr;
-            mem.vcpu.mxcsr = x86.mxcsr;
-            if state.pkru != x86.pkru {
-                state.pkru = x86.pkru;
-                mem.vcpu.pkru = x86.pkru;
-                // The inline TLB holds pages that the previous keys permitted.
-                let mut rflags = mem.vcpu.regs.rflags & !flags::bits::AC;
-                if state.ac_flag != 0 {
-                    rflags |= flags::bits::AC;
-                }
-                mem.vcpu.prepare_jit_fast_tlbs(rflags, x86.pkru);
-            }
-            for i in 0..32 {
-                state.zmm[i].copy_from_slice(&x86.xmm[i][..8]);
-            }
-            if state.vector_active != 0 {
-                state.k = x86.k;
-            } else {
-                mem.vcpu.regs.k = x86.k;
-            }
-            state.gpr[16..32].copy_from_slice(&x86.gpr[16..32]);
-        }
-    }
-    1
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::rax_jit_xsave;
     use super::*;
     use rax_contracts::{VCpu, VcpuExit};
+    use rax_smir_x86_64::lower::{X86_XSAVE_TAG_FXRSTOR, X86_XSAVE_TAG_FXSAVE};
     use std::sync::Arc;
     use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 

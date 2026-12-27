@@ -245,16 +245,8 @@ impl X86_64Vcpu {
         };
 
         if low != descriptor.accessed_low {
-            if native_preflight {
-                let Some(last) = descriptor_address.checked_add(7) else {
-                    return Err(X86SegmentSelectorLoadFault::NativeDeopt);
-                };
-                if self.mmu.is_code_page(descriptor_address)
-                    || self.mmu.is_code_page(last)
-                    || !self.far_jump_plain_write(descriptor_address, 8, true)
-                {
-                    return Err(X86SegmentSelectorLoadFault::NativeDeopt);
-                }
+            if native_preflight && !self.far_transfer_may_store(descriptor_address, 8, 0) {
+                return Err(X86SegmentSelectorLoadFault::NativeDeopt);
             }
             // Verification restores logged stores through the guest access
             // path. A user-mode supervisor descriptor cannot be undone there;

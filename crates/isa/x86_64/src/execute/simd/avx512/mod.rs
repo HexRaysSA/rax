@@ -301,7 +301,6 @@ pub enum IntOp {
     AvgB,
     AvgW,
     MullW,
-    MullD,
     MulHighSW,
     MulHighRoundSW,
     MulHighUW,
@@ -366,7 +365,6 @@ impl IntOp {
             | IntOp::MaxUW => 2,
             IntOp::AddD
             | IntOp::SubD
-            | IntOp::MullD
             | IntOp::MaddWD
             | IntOp::MinSD
             | IntOp::MinUD
@@ -397,7 +395,6 @@ impl IntOp {
             self,
             IntOp::AddD
                 | IntOp::SubD
-                | IntOp::MullD
                 | IntOp::MulDQ
                 | IntOp::MulUDQ
                 | IntOp::MinSD
@@ -547,12 +544,6 @@ fn int_op_elem(op: IntOp, a: &[u8], b: &[u8], out: &mut [u8]) {
         IntOp::SubD => {
             let r = u32::from_le_bytes([a[0], a[1], a[2], a[3]])
                 .wrapping_sub(u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-            out[0..4].copy_from_slice(&r.to_le_bytes());
-        }
-        IntOp::MullD => {
-            let r = (i32::from_le_bytes([a[0], a[1], a[2], a[3]]))
-                .wrapping_mul(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                as u32;
             out[0..4].copy_from_slice(&r.to_le_bytes());
         }
         IntOp::MaddWD => {
@@ -2209,19 +2200,6 @@ fn read_packed_conversion_src(
 fn write_lane_bits(data: &mut [u8; 64], lane: usize, elem_size: usize, value: u64) {
     let base = lane * elem_size;
     data[base..base + elem_size].copy_from_slice(&value.to_le_bytes()[..elem_size]);
-}
-
-#[inline]
-fn int_elem_to_f64(bits: u64, elem_size: usize, signed: bool) -> f64 {
-    match (elem_size, signed) {
-        (2, true) => (bits as u16 as i16) as f64,
-        (2, false) => (bits as u16) as f64,
-        (4, true) => (bits as u32 as i32) as f64,
-        (4, false) => (bits as u32) as f64,
-        (8, true) => (bits as i64) as f64,
-        (8, false) => bits as f64,
-        _ => 0.0,
-    }
 }
 
 fn write_masked_conversion_result(

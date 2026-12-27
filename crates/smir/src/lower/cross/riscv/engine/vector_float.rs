@@ -2,6 +2,7 @@
 //! reductions.
 
 use super::analysis::FCSR;
+use super::fp::{INEXACT, INVALID, OVERFLOW, UNDERFLOW};
 use super::masm::{Alu, Cc, Farith, Fsz, Label, Lane, Masm, Round, Shift, Simd};
 use super::vector_plan::{WideFloat, Work, conversion_widths, float_size};
 use super::{Engine, frame, unsupported};
@@ -73,36 +74,42 @@ impl<'a, M: Masm> Engine<'a, M> {
         odd: bool,
         i: u32,
         masked: bool,
-        slow: Label,
     ) {
         let sources = self.wide_sources(work, i, masked);
         let low = sources[0];
         let high = sources.get(1).copied().unwrap_or(low);
         let size = float_size(work.bits());
         if odd && size == Fsz::H {
-            self.narrow_to_odd_halves(&sources, slow);
+            self.narrow_to_odd_halves(sources);
             if masked {
                 self.active_lanes(size.bits(), M::V2, i);
             }
             return;
         }
         self.m.float_narrow(odd, size, M::V3, low, high);
-        self.complete_underflow(size, masked, slow);
+        self.complete_underflow(work, i, masked);
         self.canonicalize_lanes(size, vec![M::V3], |_| ());
     }
 
     /// `V3` = the binary32 numbers in one or two registers as binary16 numbers,
-    /// rounded to odd. Continues at `slow` if a number is neither zero nor in the
-    /// normal range of binary16. Changes `T1`, `T2` and `V0` to `V2`.
-    fn narrow_to_odd_halves(&mut self, sources: &[Simd], slow: Label) {
+    /// rounded to odd. Changes `T1`, `T2` and `V0` to `V2`.
+    fn narrow_to_odd_halves(&mut self, sources: Vec<Simd>) {
         /// Bits of a significand that binary16 lacks.
         const LOST: u64 = (1 << 13) - 1;
         /// Smallest normal and largest number of binary16.
         const LEAST: u64 = 0x3880_0000;
         const LARGEST: u64 = 0x477f_e000;
         let size = Fsz::S;
+        let ready = self.m.new_label();
+        let registers = sources.clone();
+        // Numbers that are neither zero nor in the normal range of binary16.
+        let special = self.cold(move |e| {
+            e.narrow_each_to_odd_half(&registers);
+            e.m.jump(ready);
+            Ok(())
+        });
         self.m.imm(M::T2, 0);
-        for &source in sources {
+        for &source in &sources {
             // The shift moves the sign out of the lane. One is subtracted for the
             // second comparison, which makes zero the largest number.
             self.m
@@ -117,7 +124,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.collect_lanes(size.bits(), M::V2);
         }
         self.m.cmp_imm(true, M::T2, 0);
-        self.m.jump_if(Cc::Ne, slow);
+        self.m.jump_if(Cc::Ne, special);
 
         // This conversion only raises the inexact flag.
         let low = sources[0];
@@ -134,6 +141,128 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         let high = if sources.len() > 1 { M::V3 } else { M::V0 };
         self.m.float_narrow(false, Fsz::H, M::V3, M::V0, high);
+        self.m.bind(ready);
+    }
+
+    /// [`Self::narrow_to_odd_halves`] for all numbers, one after the other. Adds
+    /// their flags to `fflags`.
+    fn narrow_each_to_odd_half(&mut self, sources: &[Simd]) {
+        /// The numbers and then the results, each of which overwrites numbers
+        /// that have been converted.
+        const BUFFER: i32 = frame::OUTGOING;
+        const INDEX: i32 = frame::BYTES;
+        /// The register that holds the active elements.
+        const SAVED: i32 = frame::NEXT_PAGE;
+        self.m.store(M::T0, M::FRAME, SAVED, 8);
+        for (&source, offset) in sources.iter().zip([BUFFER, BUFFER + 16]) {
+            self.m.fstore(source, M::FRAME, offset, 16);
+        }
+        let head = self.m.new_label();
+        self.m.imm(M::T1, 0);
+        self.m.bind(head);
+        self.m.store(M::T1, M::FRAME, INDEX, 8);
+        self.m.shift_imm(Shift::Shl, true, M::T1, M::T1, 2);
+        self.m.load_indexed(M::T0, M::FRAME, M::T1, 4, false);
+        self.round_to_odd_half();
+        self.m.load(M::T1, M::FRAME, INDEX, 8, false);
+        self.m.shift_imm(Shift::Shl, true, M::T2, M::T1, 1);
+        self.m.store_indexed(M::T0, M::FRAME, M::T2, 2);
+        self.m.alu_imm(Alu::Add, true, M::T1, M::T1, 1);
+        self.m.cmp_imm(true, M::T1, 4 * sources.len() as i64);
+        self.m.jump_if(Cc::Ult, head);
+        self.m.fload(M::V3, M::FRAME, BUFFER, 16);
+        self.m.load(M::T0, M::FRAME, SAVED, 8, false);
+    }
+
+    /// Replace the binary32 number in `T0` by a binary16 number, rounded to odd,
+    /// and add its flags to `fflags`. Changes `T1` and `T2`.
+    fn round_to_odd_half(&mut self) {
+        /// Binary32 encodings of the smallest normal number of binary16 and of
+        /// the number above its range, and the difference between the encodings
+        /// of the same number.
+        const LEAST: i64 = 0x3880_0000;
+        const ABOVE: i64 = 0x4780_0000;
+        const REBIAS: i64 = 0x3800_0000;
+        const FRACTION: i64 = 0x7f_ffff;
+        const QUIET: u64 = 0x40_0000;
+        /// Bits of a fraction that binary16 lacks.
+        const LOST: i64 = 0x1fff;
+        /// The number and its sign.
+        const SIGN: i32 = frame::HOST_ADDRESS;
+        let [small, large, signed, done] = std::array::from_fn(|_| self.m.new_label());
+        self.m.store(M::T0, M::FRAME, SIGN, 8);
+        self.m
+            .alu_imm(Alu::And, false, M::T0, M::T0, i64::from(i32::MAX));
+        self.m.cmp_imm(false, M::T0, LEAST);
+        self.m.jump_if(Cc::Ult, small);
+        self.m.cmp_imm(false, M::T0, ABOVE);
+        self.m.jump_if(Cc::Uge, large);
+
+        self.m.alu_imm(Alu::And, false, M::T1, M::T0, LOST);
+        self.m.alu_imm(Alu::Sub, false, M::T0, M::T0, REBIAS);
+        self.m.shift_imm(Shift::Shr, false, M::T0, M::T0, 13);
+        self.set_odd(INEXACT);
+        self.m.jump(signed);
+
+        // The unit of a subnormal number is 2^-24, and the one of the significand
+        // is 2^(e-150) for the exponent field e.
+        self.m.bind(small);
+        let is_subnormal = self.m.new_label();
+        self.m.shift_imm(Shift::Shr, false, M::T1, M::T0, 23);
+        self.m.alu_imm(Alu::And, false, M::T0, M::T0, FRACTION);
+        self.m.cmp_imm(false, M::T1, 0);
+        self.m.jump_if(Cc::Eq, is_subnormal);
+        self.m.alu_imm(Alu::Or, false, M::T0, M::T0, FRACTION + 1);
+        self.m.bind(is_subnormal);
+        self.m.imm(M::T2, 126);
+        self.m.alu(Alu::Sub, false, M::T2, M::T2, M::T1);
+        // All digits are lost by this distance.
+        self.m.imm(M::T1, 25);
+        self.m.cmp(false, M::T2, M::T1);
+        self.m.select(Cc::Ult, M::T2, M::T2, M::T1);
+        // The lower half receives the digits that the result lacks.
+        self.m.shift_imm(Shift::Shl, true, M::T0, M::T0, 32);
+        self.m.shift(Shift::Shr, true, M::T0, M::T0, M::T2);
+        self.m.extend(M::T1, M::T0, 32, false);
+        self.m.shift_imm(Shift::Shr, true, M::T0, M::T0, 32);
+        self.set_odd(INEXACT | UNDERFLOW);
+        self.m.jump(signed);
+
+        self.m.bind(large);
+        let [infinite, quiet] = std::array::from_fn(|_| self.m.new_label());
+        self.m.cmp_imm(false, M::T0, Fsz::S.infinity() as i64);
+        self.m.jump_if(Cc::Uge, infinite);
+        self.record_flags(INEXACT | OVERFLOW);
+        self.m.imm(M::T0, Fsz::H.infinity() - 1);
+        self.m.jump(signed);
+        self.m.bind(infinite);
+        self.m.mov(M::T1, M::T0);
+        self.m.imm(M::T0, Fsz::H.infinity());
+        self.m.jump_if(Cc::Eq, signed);
+        self.m.test_imm(M::T1, QUIET);
+        self.m.jump_if(Cc::Ne, quiet);
+        self.record_flags(INVALID);
+        self.m.bind(quiet);
+        self.m.imm(M::T0, Fsz::H.canonical_nan());
+        self.m.jump(done);
+
+        self.m.bind(signed);
+        self.m.load(M::T1, M::FRAME, SIGN, 8, false);
+        self.m.shift_imm(Shift::Shr, false, M::T1, M::T1, 31);
+        self.m.shift_imm(Shift::Shl, false, M::T1, M::T1, 15);
+        self.m.alu(Alu::Or, false, M::T0, M::T0, M::T1);
+        self.m.bind(done);
+    }
+
+    /// Make the number in `T0` odd and add `flags` to `fflags` if `T1` is not
+    /// zero. Changes `T2`.
+    fn set_odd(&mut self, flags: i64) {
+        let exact = self.m.new_label();
+        self.m.cmp_imm(false, M::T1, 0);
+        self.m.jump_if(Cc::Eq, exact);
+        self.m.alu_imm(Alu::Or, false, M::T0, M::T0, 1);
+        self.record_flags(flags);
+        self.m.bind(exact);
     }
 
     /// Add the lane masks in `value`, which changes, to the ones in `T2`. Changes
@@ -147,7 +276,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     /// Registers holding the elements of twice the result width that belong to
     /// result register `i`, in `V0` and `V3` unless they are pinned. With
     /// `masked` the elements `V2` does not select are 0. Changes `V1`.
-    fn wide_sources(&mut self, work: &Work<'a>, i: u32, masked: bool) -> Vec<Simd> {
+    pub(super) fn wide_sources(&mut self, work: &Work<'a>, i: u32, masked: bool) -> Vec<Simd> {
         let bits = work.result_bits();
         let first = work.insn.rs2 + 2 * i as u8;
         let halves = if work.fills_registers() { 2 } else { 1 };
@@ -296,7 +425,9 @@ impl<'a, M: Masm> Engine<'a, M> {
         let large = self.cold(move |e| {
             e.m.store(M::T0, M::FRAME, SAVED_INTEGER, 8);
             for lane in 0..2 {
-                e.fit_double(signed, lanes, lane);
+                e.m.extract_lane(64, M::T0, lanes, lane);
+                e.fit_double(signed);
+                e.m.insert_lane(64, lanes, lane, M::T0);
             }
             e.m.load(M::T0, M::FRAME, SAVED_INTEGER, 8, false);
             e.m.jump(ready);
@@ -318,30 +449,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.cmp_imm(true, M::T1, 0);
         self.m.jump_if(Cc::Ne, large);
         self.m.bind(ready);
-    }
-
-    /// Move the 11 lowest bits of a large integer into a sticky bit, which lies
-    /// below the last place of its binary32 number. Changes `T0` and `T1`.
-    fn fit_double(&mut self, signed: bool, lanes: Simd, lane: u32) {
-        const DROPPED: i64 = 0x7ff;
-        let exact = self.m.new_label();
-        self.m.extract_lane(64, M::T0, lanes, lane);
-        if signed {
-            // Only the sign remains of a magnitude below 2^53.
-            self.m.shift_imm(Shift::Sar, true, M::T1, M::T0, 53);
-            self.m.alu_imm(Alu::Add, true, M::T1, M::T1, 1);
-            self.m.cmp_imm(true, M::T1, 1);
-        } else {
-            self.m.shift_imm(Shift::Shr, true, M::T1, M::T0, 53);
-            self.m.cmp_imm(true, M::T1, 0);
-        }
-        self.m.jump_if(Cc::Ule, exact);
-        self.m.alu_imm(Alu::And, true, M::T1, M::T0, DROPPED);
-        self.m.alu_imm(Alu::Add, true, M::T1, M::T1, DROPPED);
-        self.m.alu(Alu::Or, true, M::T1, M::T1, M::T0);
-        self.m.alu_imm(Alu::And, true, M::T1, M::T1, !DROPPED);
-        self.m.insert_lane(64, lanes, lane, M::T1);
-        self.m.bind(exact);
     }
 
     /// Prepare the sum of the elements. With `masked` the element in `T2`

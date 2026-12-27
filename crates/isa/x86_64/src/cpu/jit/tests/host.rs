@@ -1,0 +1,114 @@
+//! What the tests of random code need from the host.
+//!
+//! Regions follow one another in `jit_run_fast_chain` on an x86-64 host. On an
+//! AArch64 host they do that by themselves.
+
+use std::sync::Arc;
+
+use super::super::JitRegion;
+use crate::cpu::X86_64Vcpu;
+
+#[cfg(target_arch = "aarch64")]
+use rax_smir::lower::aarch64::without_afp_for_test;
+#[cfg(target_arch = "x86_64")]
+pub(super) use rax_smir_x86_64::host::{HostLevel, with_host_level};
+
+/// A host with fewer instructions than this one can have.
+#[cfg(target_arch = "aarch64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostLevel {
+    /// Native code checks floating-point operands and results for the cases in
+    /// which x86 and AArch64 differ.
+    WithoutAfp,
+}
+
+/// Run `body` with native code for a processor of `level`. It must not start
+/// threads.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn with_host_level<R>(level: HostLevel, body: impl FnOnce() -> R) -> R {
+    match level {
+        HostLevel::WithoutAfp => without_afp_for_test(body),
+    }
+}
+
+/// The level with the most other code. An x86-64 processor without AVX leaves
+/// most VEX and EVEX instructions to the interpreter.
+#[cfg(target_arch = "x86_64")]
+pub(super) const REDUCED: HostLevel = HostLevel::Sse42;
+#[cfg(target_arch = "aarch64")]
+pub(super) const REDUCED: HostLevel = HostLevel::WithoutAfp;
+
+/// Run `region`, which starts at RIP, and the regions behind it up to about
+/// `limit` instructions. An x86-64 host returns to the region table at most
+/// `hops` times.
+///
+/// Returns whether native code can go on at RIP. Otherwise the interpreter has to
+/// execute the instruction there, or to report its fault. `None` if the region
+/// cannot have others behind it, and has not run.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn run_regions(
+    cpu: &mut X86_64Vcpu,
+    region: &Arc<JitRegion>,
+    hops: usize,
+    limit: u64,
+) -> Option<bool> {
+    use crate::cpu::ChainLimit;
+
+    if !region.fast_chainable {
+        return None;
+    }
+    let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
+    let limit = ChainLimit::Poll(limit);
+    let chain = cpu.jit_run_fast_chain(region, rip, tag, &mut 0, hops, limit);
+    chain.map(|(deopted, _)| !deopted)
+}
+
+#[cfg(target_arch = "aarch64")]
+pub(super) fn run_regions(
+    cpu: &mut X86_64Vcpu,
+    region: &Arc<JitRegion>,
+    _hops: usize,
+    limit: u64,
+) -> Option<bool> {
+    let (rip, before) = (cpu.regs.rip, cpu.insn_count);
+    cpu.jit_run_cached_region(region, limit);
+    let retired = cpu.insn_count - before;
+    assert!(
+        retired <= limit,
+        "{retired} instructions instead of {limit}"
+    );
+    Some((retired != 0 || cpu.regs.rip != rip) && !cpu.jit_host.has_fault())
+}
+
+/// Run `region`, which starts at RIP, for up to `iterations` backward edges, and
+/// verify it with `RAX_JIT_VERIFY`.
+pub(super) fn run_alone(cpu: &mut X86_64Vcpu, region: &JitRegion, iterations: u64) {
+    #[cfg(target_arch = "x86_64")]
+    cpu.jit_run_region_with_budget(region, iterations);
+    #[cfg(target_arch = "aarch64")]
+    cpu.jit_run_region_native_with_budget(region, iterations);
+}
+
+/// Whether native code has stopped in front of an instruction whose fault the run
+/// loop has to deliver.
+pub(super) fn has_undelivered_fault(cpu: &X86_64Vcpu) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    return cpu.jit_host.has_fault();
+    #[cfg(target_arch = "x86_64")]
+    {
+        // The next instruction repeats the fault.
+        let _ = cpu;
+        false
+    }
+}
+
+/// Forget all regions, because other code is at their addresses.
+pub(super) fn forget_regions(cpu: &mut X86_64Vcpu) {
+    cpu.jit_cache.clear();
+    cpu.jit_ineligible.clear();
+    #[cfg(target_arch = "x86_64")]
+    cpu.jit_chain.clear();
+    #[cfg(target_arch = "aarch64")]
+    cpu.jit_host.invalidate_code();
+    cpu.drain_smc();
+}

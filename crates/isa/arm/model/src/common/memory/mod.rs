@@ -244,7 +244,13 @@ pub trait ArmMemory: Send + Sync + Debug {
         Ok(())
     }
 
-    /// Called with the original logical address before scalar data accesses.
+    /// Called with the original logical address before the data accesses of
+    /// AArch64, a vector register being one or two of them. Atomic and exclusive
+    /// accesses, `LDAR`, `STLR` and `LDAPR` do not call it.
+    ///
+    /// The CPU caches the host pointers that [`Self::jit_ram_page_host_ptr`]
+    /// returns and accesses such a page without this call. A memory that
+    /// compares tags returns no pointers for the pages it checks.
     fn check_tags(&self, _address: u64, _bytes: usize, _write: bool) -> Result<(), ArmError> {
         Ok(())
     }

@@ -4,34 +4,40 @@
 //! equal to guest memory, and `space` keeps what was found out about the
 //! address spaces of the guest.
 //!
-//! A region stops in front of every packet it cannot complete. The vCPU raises
-//! the exception of a scalar access and executes a system instruction by
-//! itself. Any other packet runs through the ordinary packet transaction,
-//! which owns devices, debugger stops and all other faults.
+//! A region stops in front of every packet it cannot complete. If its accesses
+//! need more than the table of pages has, the vCPU does them and runs the
+//! packet `alone`. It also raises the exception of an access and executes a
+//! system instruction by itself. Any other packet runs through the ordinary
+//! packet transaction, which owns devices, debugger stops and all other
+//! exceptions.
 use super::Cache;
-use crate::cpu::HexagonVcpu;
+use crate::cpu::{HexagonVcpu, Service};
 use crate::decode::MemWidth;
 use crate::hvm::mmu::AddressSpace;
 use rax_contracts::VcpuExit;
-use rax_core::error::{MemoryAccessKind, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 use rax_core::stops::StopRanges;
 use rax_memory::atomic_ram;
 use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::reservations;
 use rax_smir::lower::cross::hexagon::region::{
-    Miss, Need, Options, PAGE, PageAccess, Region, RegionExit, RegionFrame, Registers,
-    SystemRegister,
+    Counter, MAX_RUN, Miss, Need, Options, PAGE, PageAccess, Probe, Purpose, Region, RegionExit,
+    RegionFrame, Registers, SystemRegister,
 };
 use rax_state::hexagon::HexagonRegisters;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod accesses;
+mod alone;
 mod code;
+mod elements;
+mod faults;
 mod group;
 mod space;
-mod stores;
 mod verify;
 
+use alone::Alone;
 use code::{Check, CodePage, Compiled};
 use group::Turn;
 pub(super) use space::Descriptor;
@@ -54,6 +60,7 @@ const MISSES: u32 = 4;
 /// and create CPUs. A thread that needs an answer waits for the end of such a
 /// run, which takes some microseconds.
 const QUANTUM: u64 = 1 << 14;
+const _: () = assert!(QUANTUM <= MAX_RUN as u64);
 /// USR.PCGME, which lets PKTCOUNT count the packets of guest mode.
 const PCGME: u32 = 1 << 11;
 /// S20 among the supervisor registers. It has the pending interrupts.
@@ -73,11 +80,10 @@ type Place = (u32, usize);
 enum Slot {
     Cold(u8),
     Compiled(Position),
-    /// Only the vCPU can execute the packet with these words. They were last
-    /// compared in this generation of a space.
+    /// Only the vCPU can execute the packet with these words.
     Rejected {
-        generation: u64,
         words: [Option<u32>; 4],
+        service: Option<Service>,
     },
 }
 
@@ -131,8 +137,8 @@ pub(super) struct Regions {
 /// How the packet at the PC can run.
 enum Start {
     Region(Position),
-    /// Only the vCPU can execute it.
-    Packet,
+    /// Only the vCPU can execute it, with this function if it has one.
+    Packet(Option<Service>),
     /// It was not executed often enough, or its fetch has an effect.
     Cold,
 }
@@ -143,9 +149,11 @@ enum Stop {
     Again,
     /// The vCPU executes this packet. The region may continue behind it.
     Packet(Position),
-    /// The same, but the access that missed can be the only reason.
+    /// The same, but this access of the packet may have an exception.
     Access(Position, Miss),
-    /// The same, but the vCPU has to fetch the packet again.
+    /// The packet has this exception.
+    Fault(Position, Error),
+    /// The vCPU has to fetch the packet again before it executes it.
     Fetch(Position),
 }
 
@@ -538,6 +546,14 @@ impl Regions {
         &self.compiled[region].as_ref().expect("live region").region
     }
 
+    /// Function of the vCPU for a packet that stopped its region.
+    fn service(&self, at: Position) -> Option<Service> {
+        self.compiled[at.region]
+            .as_ref()
+            .expect("live region")
+            .services[at.packet]
+    }
+
     fn has_vectors(&self, region: usize) -> bool {
         self.compiled[region]
             .as_ref()
@@ -569,8 +585,11 @@ impl Regions {
     /// Copy the results back to the vCPU.
     fn publish(&mut self, registers: &mut HexagonRegisters) {
         if self.loaded {
-            self.space.frame.store(registers, self.changed);
-            self.space.frame.store_vectors(registers, self.changed);
+            let changed = self.changed;
+            self.space.frame.store(registers, changed);
+            if changed.vectors != 0 || changed.vector_predicates != 0 {
+                self.space.frame.store_vectors(registers, changed);
+            }
             self.changed = Registers::default();
             self.system = Registers::default();
             self.loaded = false;
@@ -668,49 +687,59 @@ impl HexagonVcpu {
                 break;
             }
             regions.refresh(self);
+            let mut event_due = self.event_due();
             let start = match std::mem::take(&mut resume) {
-                _ if self.event_due() => Start::Cold,
+                _ if event_due => Start::Cold,
                 Some(position) => Start::Region(position),
                 None => self.locate(regions, self.regs.pc()),
             };
             let mut at = None;
-            let mut words = None;
-            let mut missed = None;
+            let mut service = None;
+            let mut fault = None;
             match start {
                 Start::Region(start) => {
                     let stop = self.run_compiled(regions, start, limit, &mut steps);
                     self.publish_region(regions);
-                    let stopped = match stop {
+                    let (stopped, is_fetched) = match stop {
                         Stop::Again => continue,
                         _ if steps >= limit => continue,
-                        Stop::Packet(stopped) => {
-                            words = Some(*regions.region(stopped.region).words(stopped.packet));
-                            stopped
-                        }
+                        Stop::Packet(stopped) => (stopped, true),
                         Stop::Access(stopped, miss) => {
-                            missed = Some(miss);
-                            stopped
+                            let words = regions.region(stopped.region).words(stopped.packet);
+                            fault = self.refusal(miss, words);
+                            (stopped, true)
                         }
-                        Stop::Fetch(stopped) => stopped,
+                        Stop::Fault(stopped, error) => {
+                            fault = Some(Err(error));
+                            (stopped, true)
+                        }
+                        Stop::Fetch(stopped) => (stopped, false),
                     };
                     at = Some(stopped);
+                    if is_fetched {
+                        service = regions.service(stopped);
+                    }
+                    event_due = self.event_due();
                 }
-                // The words of the slot can be older than the last store.
-                Start::Packet => words = self.packet_at(self.regs.pc()),
+                Start::Packet(known) => service = known,
                 Start::Cold => {}
             }
             steps += 1;
             self.jit.stats.region_callouts += u64::from(at.is_some());
             let attempted = self.regs.pc();
-            let alone = match (missed, words) {
-                (Some(miss), _) => self.raise_miss(miss),
-                (None, Some(words)) if !self.jit.verify => self.execute_alone(&words),
-                _ => None,
+            let short = if event_due {
+                None
+            } else if let Some(outcome) = fault.filter(|fault| self.handles(fault)) {
+                Some(self.raise(outcome))
+            } else {
+                service
+                    .filter(|_| !self.jit.verify)
+                    .map(|service| self.execute_service(service))
             };
-            let exit = if let Some(exit) = alone {
+            let exit = if let Some(result) = short {
                 self.jit.attempted = attempted;
                 self.jit.stats.short_callouts += 1;
-                exit
+                result?
             } else {
                 let vector = at.is_none_or(|at| regions.region(at.region).vector(at.packet));
                 callouts -= 1;
@@ -732,37 +761,18 @@ impl HexagonVcpu {
         Ok((steps.max(1), None))
     }
 
-    /// Raise the exception of an access that `install` refused, unless there
-    /// is another reason for that.
-    fn raise_miss(&mut self, miss: Miss) -> Option<Option<VcpuExit>> {
-        let Need::Page { access, bytes, .. } = miss.need else {
-            return None;
-        };
-        let access = match access {
-            PageAccess::Read => MemoryAccessKind::Read,
-            PageAccess::Write => MemoryAccessKind::Write,
-            PageAccess::Locked => return None,
-        };
-        let width = match bytes {
-            1 => MemWidth::Byte,
-            2 => MemWidth::Half,
-            4 => MemWidth::Word,
-            8 => MemWidth::Double,
-            _ => return None,
-        };
-        self.raise_access_fault(miss.address, access, width)
-    }
-
     fn publish_region(&mut self, regions: &mut Regions) {
         self.keep_reservation(regions);
         let changed = regions.changed;
-        for register in changed.system() {
-            // The region may have ended in front of its packet that writes the
-            // register. An exception can leave a value in ELR that no write
-            // has, so an old value must not be written again.
-            let value = regions.space.frame.system(register);
-            if value != self.system_register(register) {
-                self.set_system_register(register, value);
+        if changed.guest != 0 || changed.supervisor != 0 {
+            for register in changed.system() {
+                // The region may have ended in front of its packet that writes
+                // the register. An exception can leave a value in ELR that no
+                // write has, so an old value must not be written again.
+                let value = regions.space.frame.system(register);
+                if value != self.system_register(register) {
+                    self.set_system_register(register, value);
+                }
             }
         }
         regions.publish(&mut self.regs);
@@ -806,8 +816,13 @@ impl HexagonVcpu {
             regions.space.frame.set_system(register, value);
         }
         for counter in missing.counters() {
-            let (value, step) = self.region_counter(counter);
-            regions.space.frame.set_counter(counter, value, step);
+            let frame = &mut regions.space.frame;
+            if counter == Counter::Timer {
+                frame.set_timer(self.region_timer());
+            } else {
+                let (value, step) = self.region_counter(counter);
+                frame.set_counter(counter, value, step);
+            }
         }
         regions.system.guest |= missing.guest;
         // A timer can raise its line at the end of the run.
@@ -866,27 +881,23 @@ impl HexagonVcpu {
             return Start::Cold;
         };
         let place = (pc, page);
-        let generation = regions.space.generation;
-        match regions.slots.entry(place).or_insert(Slot::Cold(0)) {
+        let known = match regions.slots.entry(place).or_insert(Slot::Cold(0)) {
             Slot::Cold(count) if *count + 1 < self.jit.region_threshold => {
                 *count += 1;
                 return Start::Cold;
             }
-            Slot::Rejected { generation: at, .. } if *at == generation => return Start::Packet,
-            Slot::Cold(_) | Slot::Rejected { .. } => {}
+            Slot::Cold(_) => None,
+            Slot::Rejected { words, service } => Some((*words, *service)),
             Slot::Compiled(at) => return Start::Region(*at),
-        }
+        };
         let Some(words) = self.packet_at(pc) else {
             return Start::Cold;
         };
-        if let Some(Slot::Rejected {
-            generation: at,
-            words: known,
-        }) = regions.slots.get_mut(&place)
-            && *known == words
+        // Nobody counts the stores to a page without compiled code.
+        if let Some((known, service)) = known
+            && known == words
         {
-            *at = generation;
-            return Start::Packet;
+            return Start::Packet(service);
         }
         if regions.compiled.len() >= CAPACITY {
             regions.clear();
@@ -897,9 +908,10 @@ impl HexagonVcpu {
                 Start::Region(regions.insert(self, compiled))
             }
             None => {
-                let rejected = Slot::Rejected { generation, words };
+                let service = Service::of_packet(&words, self._isa);
+                let rejected = Slot::Rejected { words, service };
                 regions.slots.insert(place, rejected);
-                Start::Packet
+                Start::Packet(service)
             }
         }
     }
@@ -1015,7 +1027,12 @@ impl HexagonVcpu {
             let Some((last, retired, exit)) = regions.run(at, budget as u32) else {
                 // Fewer packets than the next block are left.
                 match self.locate_tail(regions, at) {
-                    Some(tail) => at = tail,
+                    Some(tail) => {
+                        // It does not test its stores against a reservation
+                        // that another region left.
+                        self.keep_reservation(regions);
+                        at = tail;
+                    }
                     None => return Stop::Packet(at),
                 }
                 continue;
@@ -1034,9 +1051,6 @@ impl HexagonVcpu {
                         packet: index,
                     };
                     self.regs.set_pc(regions.region(last).pc(index));
-                    if retired != 0 && regions.region(last).starts_run(index) {
-                        continue;
-                    }
                     misses += 1;
                     if misses <= MISSES
                         && let Some(miss) = miss
@@ -1044,18 +1058,17 @@ impl HexagonVcpu {
                     {
                         continue;
                     }
-                    let stored = miss.and_then(|miss| self.store_alone(regions, at, miss));
-                    let Some(reported) = stored else {
-                        return match miss {
-                            Some(miss) if regions.region(last).only_translates(index) => {
-                                Stop::Access(at, miss)
+                    let alone = miss.and_then(|miss| self.run_alone(regions, at, miss));
+                    match alone {
+                        Some(Alone::Retired(changed)) => {
+                            *steps += 1;
+                            if changed {
+                                return Stop::Again;
                             }
-                            _ => Stop::Packet(at),
-                        };
-                    };
-                    *steps += 1;
-                    if reported {
-                        return Stop::Again;
+                        }
+                        Some(Alone::Refused(error)) => return Stop::Fault(at, error),
+                        Some(Alone::Missed(miss)) => return Stop::Access(at, miss),
+                        None => return Stop::Packet(at),
                     }
                     self.regs.pc()
                 }
