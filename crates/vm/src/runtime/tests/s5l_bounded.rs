@@ -73,9 +73,17 @@ impl Fixture {
         Self { path, vm }
     }
 }
-/// Instructions in a turn of one of `count` CPUs with a wall clock.
+/// Whether this build runs the code of the board natively.
+fn has_native_code() -> bool {
+    cfg!(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )) && std::env::var_os("RAX_NO_JIT").is_none()
+}
+/// Instructions in a turn of one of `count` CPUs with a wall clock. The turn of
+/// a lone CPU is longer only where the board runs in batches of native code.
 fn turn_length(count: u8) -> u64 {
-    if count == 1 {
+    if count == 1 && has_native_code() {
         coordinator::LONE_CPU_TURN
     } else {
         crate::vcpu::DEFAULT_RETIREMENT_QUANTUM
@@ -125,12 +133,8 @@ fn s5l_tight_loop_yields_after_the_exact_coordinator_quantum() {
             let turn = turn_length(count);
             assert_eq!(f.vm.coordinator.retired, turn * (index as u64 + 1));
             assert_eq!(f.vm.vcpus[index].instruction_count(), turn);
-            let has_native_code = cfg!(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            )) && std::env::var_os("RAX_NO_JIT").is_none();
             let native = f.vm.vcpus[index].bounded_native_test_count();
-            if has_native_code {
+            if has_native_code() {
                 assert!(native > turn - 100, "{native} of {turn} ran natively");
             } else {
                 assert_eq!(native, 0);

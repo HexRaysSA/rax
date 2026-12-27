@@ -332,7 +332,7 @@ sha256 = "3ae8e4e78087e7567ff6665d215905c0f903953f104c887aa2f15dd855dfb6fe"
 path = "bin/x86_64/int_atomic_orders"
 source = "src/int_atomic_orders.c"
 target = "x86_64-linux-musl"
-sha256 = "a37637ae17312b58336bfe854a6753149a63987b43121f2c71f61481cab065d7"
+sha256 = "9d670689f72e8df7b673733d1f3bce6fa4b86929f892d076faf2c1a33853c917"
 
 [[fixture]]
 path = "bin/x86_64/int_bigint"
@@ -914,7 +914,7 @@ sha256 = "6acbf81abe46ea3213f4c718db40af885a2656564bef66a05b17f8171c07cfd1"
 path = "bin/aarch64/int_atomic_orders"
 source = "src/int_atomic_orders.c"
 target = "aarch64-linux-musl"
-sha256 = "3de3dbe02ee073bc741de89ba0018bbb0c1afd268b1d77b71970eaaa47db1909"
+sha256 = "1a866582007aacfa15f19369054189fc9f4ea949e5781e46763132bbfe14d703"
 
 [[fixture]]
 path = "bin/aarch64/int_bigint"
@@ -1496,7 +1496,7 @@ sha256 = "5c84bb8f9efe0a775df198bf9ae55d062d65a0d4bbacc0ad7cd3f9246b42df7e"
 path = "bin/riscv64/int_atomic_orders"
 source = "src/int_atomic_orders.c"
 target = "riscv64-linux-musl"
-sha256 = "30c616124bee7a692c51a2a76467d7c4dda524b4b19a0503e78fd3539b50b440"
+sha256 = "bb70542fcad71159566c318c3afaf3ca9f41d6453b0efd196c59e1c7bd7320c8"
 
 [[fixture]]
 path = "bin/riscv64/int_bigint"

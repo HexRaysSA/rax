@@ -133,7 +133,6 @@ impl SmirInterpreter {
         format: X86SimdFpFormat,
         mode: FpRoundMode,
         mxcsr: u32,
-        scalar: bool,
     ) -> X86SimdFpResult {
         let (sign, exponent, _, _) = Self::x86_simd_fp_masks(format);
         let first_nan = Self::x86_simd_fp_is_nan(first_bits, format);
@@ -227,9 +226,10 @@ impl SmirInterpreter {
 
         let finite = Self::x86_simd_fp_decode(first, format);
         let scale = Self::x86_simd_fp_floor_bounded(second, format);
-        // Intel specifies gradual underflow for packed VSCALEFPH, while the
-        // scalar VSCALEFSH form explicitly honors MXCSR.FTZ.
-        let round_mxcsr = if format.total_bits == 16 && !scalar {
+        // FP16 results are never flushed to zero. The SDM names FTZ in the text
+        // of VSCALEFSH but not in that of VSCALEFPH. Intel CPUs ignore it for
+        // both, as a Xeon of the CI showed.
+        let round_mxcsr = if format.total_bits == 16 {
             mxcsr & !(1 << 15)
         } else {
             mxcsr

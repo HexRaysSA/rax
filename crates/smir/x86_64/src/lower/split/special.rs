@@ -367,13 +367,11 @@ impl Split<'_> {
                         let value = split.widen_half(first, part, scalar)?;
                         let exponent = split.widen_half(second, part, scalar)?;
                         let scaled = split.temporary()?;
-                        let mut elements = split.elements(SINGLE_PRECISION, wide);
-                        elements
+                        // The conversion to FP16 ignores MXCSR.FTZ, and so do both
+                        // forms of the instruction.
+                        split
+                            .elements(SINGLE_PRECISION, wide)
                             .scoped(|elements| elements.scale_exactly(scaled, value, exponent))?;
-                        if scalar {
-                            // Only the scalar form honors MXCSR.FTZ.
-                            elements.flush_tiny_half(scaled)?;
-                        }
                         Ok(scaled)
                     })?;
                     // In FP32, a signaling NaN looks like a quiet one, which an
@@ -826,31 +824,6 @@ impl Elements<'_, '_> {
         self.select(target, other, one, value);
         self.float(MULTIPLY, target, target, register(factor));
         Ok(())
-    }
-
-    /// Replace values that are denormal in FP16 by zero if MXCSR.FTZ is set.
-    fn flush_tiny_half(&mut self, value: u8) -> Result<(), LowerError> {
-        self.scoped(|elements| {
-            let register = Operand::Register;
-            let format = elements.format;
-            let magnitude = elements.repeated(format.magnitude());
-            let tiny = elements.temporary()?;
-            let (size, other) = (elements.temporary()?, elements.temporary()?);
-            elements.control_bit(tiny, FTZ_BIT);
-            elements.and(size, value, magnitude);
-            elements.set(other, elements.repeated(format.power(-14)));
-            elements.greater(other, other, register(size));
-            elements.and(tiny, tiny, register(other));
-            elements.greater(size, size, elements.repeated(0));
-            elements.and(tiny, tiny, register(size));
-            // The host flushes this product and records it.
-            elements.and(other, tiny, elements.repeated(format.power(-126)));
-            let half = elements.repeated(format.power(-1));
-            elements.float(MULTIPLY, other, other, half);
-            elements.and(tiny, tiny, magnitude);
-            elements.clear(value, tiny, register(value));
-            Ok(())
-        })
     }
 
     /// Put the quiet form of a signaling NaN in `operand` into `target`.

@@ -1,4 +1,5 @@
-//! `VRCP14` and `VRSQRT14`.
+//! `VRCP14` and `VRSQRT14`, and `VRCPPH` and `VRSQRTPH`, which round their
+//! estimates.
 //!
 //! Both instructions divide the significand into 64 segments, with 32 of them
 //! for each parity of the exponent in the case of the square root, and evaluate
@@ -11,12 +12,12 @@
 
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
 use crate::ir::ops::{OpKind, SmirOp};
-use crate::ir::types::VReg;
+use crate::ir::types::{VReg, VecElementType};
 
-use super::super::encoding::{ADD, CMEQ, MLS, SHL, SUB, USHR};
+use super::super::encoding::{ADD, CMEQ, FCVTL_HALF, FCVTN_HALF, MLS, SHL, SUB, USHR};
 use super::super::graph::{Byte, Graph, Id, Inline, ZERO_BITS, ZERO_PIECE};
 use super::Builder;
-use super::special::{Format, Lanes};
+use super::special::{ESTIMATE, Format, Lanes};
 
 /// Bits of the operand that select an entry of the table.
 const INDEX_BITS: u32 = 6;
@@ -82,10 +83,79 @@ impl Builder {
                 };
                 (Estimate::ReciprocalRoot, *dst, *merge, *src, lanes)
             }
+            OpKind::X86RecipFp16 {
+                dst,
+                merge,
+                src,
+                mask,
+                width,
+                lanes,
+                mask_zeroing,
+                ..
+            }
+            | OpKind::X86RsqrtFp16 {
+                dst,
+                merge,
+                src,
+                mask,
+                width,
+                lanes,
+                mask_zeroing,
+                ..
+            } => {
+                let estimate = match &op.kind {
+                    OpKind::X86RecipFp16 { .. } => Estimate::Reciprocal,
+                    _ => Estimate::ReciprocalRoot,
+                };
+                let lanes = Lanes {
+                    elem: VecElementType::F16,
+                    count: *lanes,
+                    width: *width,
+                    mask: *mask,
+                    zeroing: *mask_zeroing,
+                };
+                self.estimate_half_lanes(estimate, *dst, *merge, *src, lanes)?;
+                return Ok(true);
+            }
             _ => return Ok(false),
         };
         self.estimate_lanes(estimate, dst, merge, src, lanes)?;
         Ok(true)
+    }
+
+    /// `VRCPPH` and `VRSQRTPH`, which round the FP32 estimate to FP16. The one of
+    /// a finite number that is not zero is a normal FP32 number.
+    fn estimate_half_lanes(
+        &mut self,
+        estimate: Estimate,
+        dst: VReg,
+        merge: Option<VReg>,
+        src: VReg,
+        lanes: Lanes,
+    ) -> Inline<()> {
+        let source = self.vector_ids(src, lanes.bytes())?;
+        self.check_lanes(lanes, |graph, piece| {
+            let half = Format::new(lanes.elem.bytes());
+            let outside = graph.is_outside(half, source[piece], 1, None, false);
+            match estimate {
+                Estimate::Reciprocal => outside,
+                Estimate::ReciprocalRoot => graph.orr(outside, source[piece]),
+            }
+        })?;
+        let single = Format::new(4);
+        let graph = self.graph();
+        let wide = graph.widen_fp(FCVTL_HALF, ESTIMATE, &source, 2 * lanes.bytes());
+        let mut estimates = Vec::new();
+        for (piece, wide) in (0u32..).zip(wide) {
+            let count = (u32::from(lanes.count) - 4 * piece).min(4);
+            let result = graph.estimate(estimate, single, wide, count)?;
+            // The estimate has 17 significant bits. One more bit behind them only
+            // decides ties, which the CPU rounds away from zero.
+            let last_bit = graph.splat(single.lane, 1);
+            estimates.push(graph.orr(result, last_bit));
+        }
+        let results = graph.narrow_fp(FCVTN_HALF, ESTIMATE, &estimates);
+        self.write_destination(&lanes.destination(dst, merge), &results)
     }
 
     fn estimate_lanes(

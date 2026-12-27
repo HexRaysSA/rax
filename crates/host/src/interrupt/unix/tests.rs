@@ -774,14 +774,12 @@ fn failed_registration_leaves_nothing_behind() {
         // Room for the 2 MiB stack of the callback thread, but not for that
         // of the waiting thread as well.
         let one_stack = 3 << 20;
-        let mut limits = vec![
-            (libc::RLIMIT_NOFILE, 0, libc::EMFILE),
-            (libc::RLIMIT_AS, 1, libc::EAGAIN),
-        ];
+        let mut limits = vec![(libc::RLIMIT_NOFILE, 0, libc::EMFILE)];
         // The address and thread sanitizers reserve terabytes, map memory of
         // their own for each thread, and end the process if they cannot.
         let has_sanitizer = address_space() > 1 << 40;
         if !has_sanitizer {
+            limits.push((libc::RLIMIT_AS, 1, libc::EAGAIN));
             limits.push((libc::RLIMIT_AS, address_space() + one_stack, libc::EAGAIN));
         }
 

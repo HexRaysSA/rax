@@ -418,8 +418,7 @@ fn compare(conversion: Conversion, numbers: &[u64]) -> usize {
             } else {
                 mxcsr >> 13
             };
-            let scalar = conversion.shape != Shape::Packed;
-            let controls = controls(mxcsr, rounding, scalar);
+            let controls = controls(mxcsr, rounding);
             for (index, &number) in numbers.iter().enumerate() {
                 let lane = index as u32 % conversion.lanes();
                 let (element, flags) = conversion.model(number, controls);
@@ -593,8 +592,8 @@ fn conversions_to_integers_follow_the_definitions() {
 /// The model itself, for values that are easy to see.
 #[test]
 fn the_model_rounds_at_the_limits() {
-    let nearest = controls(ALL_MASKED, 0, false);
-    let up = controls(ALL_MASKED, 2, false);
+    let nearest = controls(ALL_MASKED, 0);
+    let up = controls(ALL_MASKED, 2);
     let integer =
         |number: f64, target, controls| to_integer(DOUBLE, target, number.to_bits(), controls);
     assert_eq!(integer(2.5, DWORD, nearest), (2, PRECISION));

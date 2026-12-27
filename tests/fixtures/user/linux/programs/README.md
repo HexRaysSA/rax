@@ -92,6 +92,12 @@ changed line.
      parent it is ready and waits with `sigsuspend` instead of `pause`:
      upstream, a signal sent between the child's `write` and its `pause` is
      lost and the child hangs, which on one CPU happens every time.
+   - `int_atomic_orders` uses a strong compare-exchange where upstream uses a
+     weak one without repeating it. The store of a weak exchange may fail for
+     any reason, for example because of an interrupt, and the result is then
+     another one. That happened in 3 of 20,000 runs directly on an Apple M4
+     Max and in 14 of 20,000 runs under `rax-user` on it. The recordings are
+     those of the weak exchange without a failure, which are the same.
 2. **Observable results** (`/* rax: print the result so that runs can be
    compared */`): programs that only stored their result into a `volatile`
    sink print it before returning from `main`, as `name=value` lines.
@@ -113,7 +119,10 @@ changed line.
 
 - Toolchain: Zig 0.16.0 (`zig cc`/`zig c++`: bundled clang, musl 1.2.5,
   libc++), Homebrew bottle `zig 0.16.0_1` on macOS 27 arm64, as for the
-  fixtures one directory up.
+  fixtures one directory up. Only `int_atomic_orders` comes from the official
+  release of Zig 0.16.0. For the source before its last change, that release
+  produced the same code and data, and only the compiler names in `.comment`
+  differed (clang 21.1.0, and 21.1.8 in the bottle).
 - Flags: morok's (`-O2`, `-std=c11` or `-std=c++23`, `-D_GNU_SOURCE`,
   `-lm`), plus `-static -s -fno-sanitize=all -ffile-prefix-map=<dir>=.`
   for self-contained, reproducible executables (`manifest.toml` records

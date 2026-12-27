@@ -853,7 +853,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
             X86_SIMD_F32,
             FpRoundMode::RoundNearest,
             mxcsr,
-            false,
         )
     };
     assert_eq!(run32(1.5, 2.75, 0x1F80).bits, u64::from(6.0f32.to_bits()));
@@ -870,7 +869,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(nan.bits, first_qnan);
     assert_eq!(nan.status, 1);
@@ -881,7 +879,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(
         qnan_positive_infinity.bits,
@@ -894,7 +891,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(qnan_negative_infinity.bits, 0);
     assert_eq!(qnan_negative_infinity.status, 0);
@@ -905,7 +901,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(denormal_then_nan.status, 1, "src2 NaN suppresses src1 DE");
 
@@ -931,7 +926,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(denormal.bits, 1);
     assert_eq!(denormal.status, 1 << 1);
@@ -941,7 +935,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1FC0,
-        false,
     );
     assert_eq!(daz.bits, 0);
     assert_eq!(daz.status, 0);
@@ -953,7 +946,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(no_daz.bits, u64::from(0.5f32.to_bits()));
     assert_eq!(no_daz.status, 0, "src2 denormal never raises DE");
@@ -963,30 +955,14 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1FC0,
-        false,
     );
     assert_eq!(with_daz.bits, u64::from(1.0f32.to_bits()));
 
-    let fp16_gradual = SmirInterpreter::x86_simd_scale_f(
-        1,
-        0,
-        X86_SIMD_F16,
-        FpRoundMode::RoundNearest,
-        0x9FC0,
-        false,
-    );
-    assert_eq!(fp16_gradual.bits, 1, "packed FP16 ignores DAZ and FTZ");
+    // Both forms of the FP16 instruction use this function.
+    let fp16_gradual =
+        SmirInterpreter::x86_simd_scale_f(1, 0, X86_SIMD_F16, FpRoundMode::RoundNearest, 0x9FC0);
+    assert_eq!(fp16_gradual.bits, 1, "FP16 ignores DAZ and FTZ");
     assert_eq!(fp16_gradual.status, 1 << 1);
-    let fp16_scalar_ftz = SmirInterpreter::x86_simd_scale_f(
-        1,
-        0,
-        X86_SIMD_F16,
-        FpRoundMode::RoundNearest,
-        0x9FC0,
-        true,
-    );
-    assert_eq!(fp16_scalar_ftz.bits, 0, "scalar FP16 honors FTZ");
-    assert_eq!(fp16_scalar_ftz.status, (1 << 1) | (1 << 4) | (1 << 5));
 
     let max_f32 = 0x7F7F_FFFFu64;
     let overflow_nearest = SmirInterpreter::x86_simd_scale_f(
@@ -995,7 +971,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundNearest,
         0x1F80,
-        false,
     );
     assert_eq!(overflow_nearest.bits, u64::from(f32::INFINITY.to_bits()));
     assert_eq!(overflow_nearest.status, (1 << 3) | (1 << 5));
@@ -1005,7 +980,6 @@ fn x86_scale_f_exact_semantics_cover_floor_specials_daz_ftz_and_rounding() {
         X86_SIMD_F32,
         FpRoundMode::RoundTowardZero,
         0x1F80,
-        false,
     );
     assert_eq!(overflow_zero.bits, max_f32);
     assert_eq!(overflow_zero.status, (1 << 3) | (1 << 5));

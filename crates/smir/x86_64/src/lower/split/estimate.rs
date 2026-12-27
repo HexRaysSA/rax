@@ -211,6 +211,18 @@ impl Elements<'_, '_> {
         self.keep_nans(target, value)
     }
 
+    /// Change the FP32 estimate in `target` so that a conversion to FP16, which
+    /// rounds ties to even, rounds them away from zero. An estimate has 17
+    /// significant bits, and one more bit behind them only decides ties. An
+    /// infinity stays. `free` changes.
+    pub(super) fn round_ties_away(&mut self, target: u8, free: u8) {
+        let register = Operand::Register;
+        self.and(free, target, self.repeated(self.format.magnitude()));
+        self.equal(free, free, self.repeated(self.format.infinity()));
+        self.clear(free, free, self.repeated(1));
+        self.or(target, target, register(free));
+    }
+
     /// `VRSQRT14`.
     pub(super) fn reciprocal_root(&mut self, target: u8, value: u8) -> Result<(), LowerError> {
         // Added to the exponent, so that it stays positive for a denormal.

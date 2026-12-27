@@ -361,49 +361,6 @@ impl Builder {
                     .collect();
                 self.write_ids(*dst, &results, lanes.bytes(), false)?;
             }
-            OpKind::X86RecipFp16 {
-                dst,
-                merge,
-                src,
-                mask,
-                width,
-                lanes,
-                mask_zeroing,
-                ..
-            }
-            | OpKind::X86RsqrtFp16 {
-                dst,
-                merge,
-                src,
-                mask,
-                width,
-                lanes,
-                mask_zeroing,
-                ..
-            } => {
-                let is_root = matches!(op.kind, OpKind::X86RsqrtFp16 { .. });
-                if is_root && !self.features.afp {
-                    // The default NaN is positive.
-                    return Err(NoInline);
-                }
-                let lanes = Lanes {
-                    elem: VecElementType::F16,
-                    count: *lanes,
-                    width: *width,
-                    mask: *mask,
-                    zeroing: *mask_zeroing,
-                };
-                let source = self.vector_ids(*src, lanes.bytes())?;
-                let shape = FpShape::new(4, u32::from(lanes.count).min(4), ESTIMATE);
-                let graph = self.graph();
-                let wide: Vec<Id> = graph
-                    .widen_fp(FCVTL_HALF, ESTIMATE, &source, 2 * lanes.bytes())
-                    .into_iter()
-                    .map(|wide| graph.reciprocal(shape, wide, is_root))
-                    .collect();
-                let results = graph.narrow_fp(FCVTN_HALF, ESTIMATE, &wide);
-                self.write_destination(&lanes.destination(*dst, *merge), &results)?;
-            }
             _ => return Ok(false),
         }
         Ok(true)

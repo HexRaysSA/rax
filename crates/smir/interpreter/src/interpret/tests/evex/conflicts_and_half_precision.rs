@@ -374,6 +374,45 @@ fn executes_evex_fp16_minmax_selection_exceptions_masks_and_scalar_merge() {
         assert_eq!(&x86.xmm[1][2..], &[0; 14]);
     }
 }
+/// As for the wider formats, a quiet NaN reports invalid too, and an element with
+/// a NaN reports no denormal operand.
+#[test]
+fn fp16_minmax_reports_every_nan_and_no_denormal_beside_it() {
+    const INVALID: u32 = 1 << 0;
+    const DENORMAL: u32 = 1 << 1;
+    for opcode in [0x5D, 0x5F] {
+        for (first, second, flags) in [
+            (0x7E11, 0x3C00, INVALID),
+            (0x3C00, 0xFE22, INVALID),
+            (0x7E11, 0x0001, INVALID),
+            (0x0001, 0x7C01, INVALID),
+            (0x0001, 0x3C00, DENORMAL),
+            (0x3C00, 0x8001, DENORMAL),
+            (0x3C00, 0x7C00, 0),
+        ] {
+            let mut ctx = SmirContext::new_x86_64();
+            let mut memory = FlatMemory::new(0x200);
+            if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+                for lane in 0..8 {
+                    SmirInterpreter::set_lane(&mut x86.xmm[2], lane, 16, first);
+                    SmirInterpreter::set_lane(&mut x86.xmm[3], lane, 16, second);
+                }
+                x86.mxcsr = 0x1F80;
+            }
+            let bytes = [0x62, 0xF5, 0x6C, 0x08, opcode, 0xCB];
+            let exit = execute_lifted_x86(&bytes, &mut ctx, &mut memory);
+            assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+            let ArchRegState::X86_64(x86) = &ctx.arch_regs else {
+                unreachable!("the context is one of x86-64");
+            };
+            assert_eq!(
+                x86.mxcsr,
+                0x1F80 | flags,
+                "{opcode:02X} {first:04X} {second:04X}"
+            );
+        }
+    }
+}
 #[test]
 fn executes_evex_map5_fp16_embedded_rounding_independent_of_mxcsr() {
     for (p2, mxcsr_rounding, expected_positive, expected_negative) in [

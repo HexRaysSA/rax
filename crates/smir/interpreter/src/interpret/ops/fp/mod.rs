@@ -1181,14 +1181,8 @@ impl SmirInterpreter {
                     }
                     let first_bits = Self::get_lane(&first, lane, elem_bits);
                     let second_bits = Self::get_lane(&second, lane, elem_bits);
-                    let converted = Self::x86_simd_scale_f(
-                        first_bits,
-                        second_bits,
-                        format,
-                        mode,
-                        mxcsr,
-                        *scalar,
-                    );
+                    let converted =
+                        Self::x86_simd_scale_f(first_bits, second_bits, format, mode, mxcsr);
                     status |= converted.status;
                     Self::set_lane(&mut result, lane, elem_bits, converted.bits);
                 }

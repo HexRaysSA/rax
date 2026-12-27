@@ -11,6 +11,7 @@
 //! operand or result is a denormal, so that these bits have no effect here. The
 //! operands therefore need a check of their own for the denormal exception.
 
+use super::elements::SINGLE_PRECISION;
 use super::emit::{
     Operand, Split, VMOVDQU_LOAD, VPAND, VPANDN, VPBLENDVB, VPOR, VPXOR, Vex, compare_equal,
     constant, dwords, memory_operand, vex, vex_w1,
@@ -30,16 +31,12 @@ const VCMPPS: Vex = vex(1, 0, 0xC2);
 const VADDPS: Vex = vex(1, 0, 0x58);
 const VMULPS: Vex = vex(1, 0, 0x59);
 const VSUBPS: Vex = vex(1, 0, 0x5C);
-const VDIVPS: Vex = vex(1, 0, 0x5E);
-const VSQRTPS: Vex = vex(1, 0, 0x51);
 
-/// 1.0 in FP32.
-const ONE: u32 = 0x3F80_0000;
-
-/// Quiet predicates of `VCMPPS`.
+/// Quiet predicate of `VCMPPS`.
 const NOT_EQUAL: u8 = 0x0C;
-const LESS: u8 = 0x11;
-const GREATER: u8 = 0x1E;
+/// Signaling predicates of `VCMPPS`.
+const LESS: u8 = 0x01;
+const GREATER: u8 = 0x0E;
 
 /// Sign bit of an FP32 element.
 pub(super) const SIGN: u64 = 0x8000_0000;
@@ -52,7 +49,8 @@ enum Operation {
     /// Sum, difference, product or quotient with this opcode.
     Binary(u8),
     SquareRoot,
-    /// Minimum or maximum: the first operand where the predicate holds.
+    /// Minimum or maximum: the first operand where the predicate holds. The
+    /// predicate raises the invalid exception for quiet NaNs too.
     Select(u8),
     /// Comparison with an opmask destination.
     Compare,
@@ -61,7 +59,8 @@ enum Operation {
     /// The opcode of the FP32 instruction is the same.
     Fused(u8),
     /// `VRCPPH`, `VRCPSH`, or the reciprocal of the square root. The result is
-    /// the nearest one, and MXCSR has no part in it.
+    /// the rounded estimate of `VRCP14` or `VRSQRT14`, and MXCSR has no part in
+    /// it.
     Reciprocal {
         root: bool,
     },
@@ -269,15 +268,17 @@ impl Split<'_> {
                 return split.rounding_to_nearest(|split| {
                     split.each_part(scalar, result, |split, part| {
                         let value = split.widen_half(second, part, scalar)?;
-                        if root {
-                            let source = Operand::Register(value);
-                            split.op(VSQRTPS, !scalar, value, 0, source, None);
-                        }
-                        let quotient = split.temporary()?;
-                        split.op(VMOVDQU_LOAD, !scalar, quotient, 0, dwords(ONE), None);
-                        let divisor = Operand::Register(value);
-                        split.op(VDIVPS, !scalar, quotient, quotient, divisor, None);
-                        Ok(quotient)
+                        let estimate = split.temporary()?;
+                        let mut elements = split.elements(SINGLE_PRECISION, !scalar);
+                        elements.scoped(|elements| {
+                            if root {
+                                elements.reciprocal_root(estimate, value)
+                            } else {
+                                elements.reciprocal(estimate, value)
+                            }
+                        })?;
+                        elements.round_ties_away(estimate, value);
+                        Ok(estimate)
                     })
                 });
             }
@@ -300,7 +301,7 @@ impl Split<'_> {
                     split.note_denormals(denormals, &[old, first, second], &[result])
                 }
                 Operation::Select(predicate) => {
-                    split.note_denormals(denormals, &[first, second], &[])?;
+                    split.note_denormals(denormals, &[first, second], &[first, second])?;
                     let chosen = split.half_condition(scalar, first, second, predicate)?;
                     let first = Operand::Register(first);
                     split.half_op_imm(VPBLENDVB, result, second, first, chosen << 4);

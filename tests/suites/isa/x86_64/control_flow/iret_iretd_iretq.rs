@@ -926,3 +926,43 @@ fn test_iretd_iretq_difference() {
     let regs = run_until_hlt(&mut vcpu).unwrap();
     assert_eq!(regs.rax, 0xcdab);
 }
+
+/// Intel SDM Vol. 3A 7.14.2: IA-32e mode aligns RSP to 16 bytes in front of the
+/// frame of each event, also on the interrupted stack. The frame contains the
+/// RSP from before, which IRETQ restores.
+#[test]
+fn test_iretq_restores_the_rsp_from_before_an_aligned_event_frame() {
+    // INT 0x30; HLT.
+    let code = [0xCD, 0x30, 0xF4];
+    for misalignment in 0..=16 {
+        let interrupted = STACK_ADDR - misalignment;
+        let top = interrupted & !0xF;
+        for (is_software, error_code) in [(true, None), (false, None), (false, Some(0x5A))] {
+            let (mut vcpu, memory) = setup_vm(&code, None);
+            // IRETQ
+            memory
+                .write_slice(&[0x48, 0xCF], GuestAddress(INT_HANDLER_ADDR))
+                .unwrap();
+            let mut regs = vcpu.get_regs().unwrap();
+            regs.rsp = interrupted;
+            vcpu.set_regs(&regs).unwrap();
+
+            if is_software {
+                assert!(vcpu.step().unwrap().is_none());
+            } else {
+                vcpu.inject_exception(13, error_code).unwrap();
+            }
+            let mut regs = vcpu.get_regs().unwrap();
+            let error_size = if error_code.is_some() { 8 } else { 0 };
+            let context = format!("RSP {interrupted:#x}, {is_software}, {error_code:?}");
+            assert_eq!(regs.rip, INT_HANDLER_ADDR, "{context}");
+            assert_eq!(regs.rsp, top - 5 * 8 - error_size, "{context}");
+
+            // The handler removes the error code.
+            regs.rsp += error_size;
+            vcpu.set_regs(&regs).unwrap();
+            assert!(vcpu.step().unwrap().is_none());
+            assert_eq!(vcpu.get_regs().unwrap().rsp, interrupted, "{context}");
+        }
+    }
+}

@@ -1048,39 +1048,15 @@ impl SmirInterpreter {
                     let a_bits = Self::get_lane(&first, lane, 16) as u16;
                     let b_bits = Self::get_lane(&second, lane, 16) as u16;
                     let computed = match op {
-                        Avx10FP16Op::Min | Avx10FP16Op::Max => {
-                            // AVX512-FP16 always handles denormal FP16 inputs;
-                            // MXCSR.DAZ is ignored, but the denormal-operand
-                            // exception remains architecturally observable.
-                            let mut lane_status = 0u32;
-                            if Self::x86_simd_fp_is_denormal(u64::from(a_bits), X86_SIMD_F16)
-                                || Self::x86_simd_fp_is_denormal(u64::from(b_bits), X86_SIMD_F16)
-                            {
-                                lane_status |= 1 << 1;
-                            }
-                            if Self::x86_simd_fp_is_snan(u64::from(a_bits), X86_SIMD_F16)
-                                || Self::x86_simd_fp_is_snan(u64::from(b_bits), X86_SIMD_F16)
-                            {
-                                lane_status |= 1;
-                            }
-                            // Intel MIN/MAX selects source 2 for unordered or
-                            // equal operands. Preserve the selected FP16 bits
-                            // exactly, including an SNaN in source 2.
-                            let a = Self::x86_fp16_to_f32(a_bits);
-                            let b = Self::x86_fp16_to_f32(b_bits);
-                            X86SimdFpResult {
-                                bits: u64::from(
-                                    if (*op == Avx10FP16Op::Min && a < b)
-                                        || (*op == Avx10FP16Op::Max && a > b)
-                                    {
-                                        a_bits
-                                    } else {
-                                        b_bits
-                                    },
-                                ),
-                                status: lane_status,
-                            }
-                        }
+                        // A NaN of either kind reports invalid, and then the
+                        // lane reports no denormal operand.
+                        Avx10FP16Op::Min | Avx10FP16Op::Max => Self::x86_simd_fp_min_max(
+                            u64::from(a_bits),
+                            u64::from(b_bits),
+                            X86_SIMD_F16,
+                            fp16_mxcsr,
+                            *op == Avx10FP16Op::Min,
+                        ),
                         Avx10FP16Op::Add => Self::x86_simd_fp_add(
                             u64::from(a_bits),
                             u64::from(b_bits),

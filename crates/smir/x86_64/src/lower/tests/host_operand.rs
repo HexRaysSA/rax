@@ -188,11 +188,60 @@ mod native {
         }
     }
 
+    /// What an instruction does to the status flags. A CPU gives an undefined flag
+    /// any value, for example the one of a host instruction in front.
+    #[derive(Clone, Copy)]
+    struct FlagEffect {
+        defined: u64,
+        undefined: u64,
+    }
+
+    impl FlagEffect {
+        const CF: u64 = 1;
+        const AF: u64 = 1 << 4;
+        const OF: u64 = 1 << 11;
+
+        const NONE: Self = Self::defining(0);
+        const ARITHMETIC: Self = Self::defining(STATUS);
+        /// INC and DEC.
+        const COUNT: Self = Self::defining(STATUS & !Self::CF);
+        const LOGIC: Self = Self {
+            defined: STATUS & !Self::AF,
+            undefined: Self::AF,
+        };
+        const MULTIPLICATION: Self = Self {
+            defined: Self::CF | Self::OF,
+            undefined: STATUS & !(Self::CF | Self::OF),
+        };
+
+        const fn defining(defined: u64) -> Self {
+            Self {
+                defined,
+                undefined: 0,
+            }
+        }
+
+        /// The effect of ADD, OR, ADC, SBB, AND, SUB, XOR and CMP.
+        fn of_digit(digit: u8) -> Self {
+            match digit {
+                1 | 4 | 6 => Self::LOGIC,
+                _ => Self::ARITHMETIC,
+            }
+        }
+
+        /// The undefined flags behind the instruction, with those in front.
+        fn after(self, undefined: u64) -> u64 {
+            undefined & !self.defined | self.undefined
+        }
+    }
+
     struct Generator<'a> {
         random: &'a mut Random,
         roles: Roles,
         mode: X86LiftMode,
         code: Vec<u8>,
+        /// The flags without a defined value in front of the next instruction.
+        undefined: u64,
     }
 
     #[derive(Clone, Copy)]
@@ -308,7 +357,8 @@ mod native {
             self.code.extend(&value[..size.min(4)]);
         }
 
-        fn instruction(&mut self) {
+        /// Encode a random instruction that reads no undefined flag.
+        fn instruction(&mut self) -> FlagEffect {
             let sizes = self.sizes();
             let size = self.random.pick(sizes);
             let wide = u8::from(size > 1);
@@ -317,57 +367,96 @@ mod native {
             let memory = Some(self.operand());
             let digit = self.random.below(8) as u8;
             match choice {
-                0 | 1 => self.emit(size, false, 0x8A | wide, register, memory, 0),
-                2 | 3 => self.emit(size, false, 0x88 | wide, register, memory, 0),
+                0 | 1 => {
+                    self.emit(size, false, 0x8A | wide, register, memory, 0);
+                    FlagEffect::NONE
+                }
+                2 | 3 => {
+                    self.emit(size, false, 0x88 | wide, register, memory, 0);
+                    FlagEffect::NONE
+                }
                 4 => {
                     self.emit(size, false, 0xC6 | wide, 0, memory, 0);
                     self.immediate(size);
+                    FlagEffect::NONE
                 }
-                5 | 6 => self.emit(size, false, digit << 3 | 2 | wide, register, memory, 0),
-                7 | 8 => self.emit(size, false, digit << 3 | wide, register, memory, 0),
+                5 | 6 => {
+                    self.emit(size, false, digit << 3 | 2 | wide, register, memory, 0);
+                    FlagEffect::of_digit(digit)
+                }
+                7 | 8 => {
+                    self.emit(size, false, digit << 3 | wide, register, memory, 0);
+                    FlagEffect::of_digit(digit)
+                }
                 9 | 10 => {
                     self.emit(size, false, 0x80 | wide, digit, memory, 0);
                     self.immediate(size);
+                    FlagEffect::of_digit(digit)
                 }
                 11 if size > 1 => {
                     self.emit(size, false, 0x83, digit, memory, 0);
                     self.immediate(1);
+                    FlagEffect::of_digit(digit)
                 }
-                11 | 12 => self.emit(size, false, 0x84 | wide, register, memory, 0),
+                11 | 12 => {
+                    self.emit(size, false, 0x84 | wide, register, memory, 0);
+                    FlagEffect::LOGIC
+                }
                 13 => {
-                    self.emit(size, false, 0xF6 | wide, digit & 3, memory, 0);
-                    if digit & 3 < 2 {
-                        self.immediate(size);
+                    // TEST in two encodings, NOT and NEG.
+                    let digit = digit & 3;
+                    self.emit(size, false, 0xF6 | wide, digit, memory, 0);
+                    match digit {
+                        0 | 1 => {
+                            self.immediate(size);
+                            FlagEffect::LOGIC
+                        }
+                        2 => FlagEffect::NONE,
+                        _ => FlagEffect::ARITHMETIC,
                     }
                 }
-                14 => self.emit(size, false, 0xFE | wide, digit & 1, memory, 0),
+                14 => {
+                    self.emit(size, false, 0xFE | wide, digit & 1, memory, 0);
+                    FlagEffect::COUNT
+                }
                 15 if size > 1 => {
                     // MOVZX and MOVSX.
                     let opcode = 0xB6 | (digit & 1) << 3 | digit >> 1 & 1;
                     self.emit(size, true, opcode, register, memory, 0);
+                    FlagEffect::NONE
                 }
-                15 | 16 if size > 1 => match digit & 3 {
-                    0 | 1 => self.emit(size, true, 0xAF, register, memory, 0),
-                    2 => {
-                        self.emit(size, false, 0x69, register, memory, 0);
-                        self.immediate(size);
+                16 if size > 1 => {
+                    match digit & 3 {
+                        0 | 1 => self.emit(size, true, 0xAF, register, memory, 0),
+                        2 => {
+                            self.emit(size, false, 0x69, register, memory, 0);
+                            self.immediate(size);
+                        }
+                        _ => {
+                            self.emit(size, false, 0x6B, register, memory, 0);
+                            self.immediate(1);
+                        }
                     }
-                    _ => {
-                        self.emit(size, false, 0x6B, register, memory, 0);
-                        self.immediate(1);
-                    }
-                },
-                15 | 16 => {}
-                17 if size == 8 => self.emit(size, false, 0x63, register, memory, 0),
+                    FlagEffect::MULTIPLICATION
+                }
+                15 | 16 => FlagEffect::NONE,
+                17 if size == 8 => {
+                    self.emit(size, false, 0x63, register, memory, 0);
+                    FlagEffect::NONE
+                }
                 17 => {
-                    // SETcc reads the flags.
+                    // SETcc reads the flags. The first four conditions are those
+                    // of OF and CF, which every instruction here defines or keeps.
                     let register = self.value(1);
-                    let opcode = 0x90 | self.random.below(16) as u8;
-                    self.emit(1, true, opcode, 0, None, register);
+                    let has_all = self.undefined & !FlagEffect::AF == 0;
+                    let condition = self.random.below(if has_all { 16 } else { 4 });
+                    self.emit(1, true, 0x90 | condition as u8, 0, None, register);
+                    FlagEffect::NONE
                 }
                 _ => {
                     let from = self.value(size);
                     self.emit(size, false, digit << 3 | wide, from, None, register);
+                    FlagEffect::of_digit(digit)
                 }
             }
         }
@@ -422,15 +511,20 @@ mod native {
             roles,
             mode,
             code: Vec::new(),
+            undefined: 0,
         };
+        // Offsets of instructions and the undefined flags in front of them.
+        let mut undefined_flags = vec![(0, 0)];
         for _ in 0..12 {
             generator.code.clear();
-            generator.instruction();
+            let effect = generator.instruction();
             // A callout executes what the general forms refuse.
             let mut instruction = generator.code.clone();
             instruction.push(0xF4);
             if try_lower(&instruction, mode, GENERAL).is_ok() {
                 code.append(&mut generator.code);
+                generator.undefined = effect.after(generator.undefined);
+                undefined_flags.push((code.len() as u64, generator.undefined));
             }
         }
         code.push(0xF4); // hlt
@@ -462,10 +556,15 @@ mod native {
                     actual.state.retired_count, expected.state.retired_count,
                     "{context}"
                 );
+                let offset = expected.state.exit_pc - (PC & lift_mask(mode));
+                let undefined = undefined_flags
+                    .iter()
+                    .rfind(|(start, _)| *start <= offset)
+                    .map_or(0, |(_, flags)| *flags);
                 assert_eq!(
-                    actual.state.rflags & STATUS,
-                    expected.state.rflags & STATUS,
-                    "{context}"
+                    actual.state.rflags & STATUS & !undefined,
+                    expected.state.rflags & STATUS & !undefined,
+                    "{context} undefined={undefined:#x}"
                 );
                 assert_eq!(
                     actual.memory.accesses, expected.memory.accesses,

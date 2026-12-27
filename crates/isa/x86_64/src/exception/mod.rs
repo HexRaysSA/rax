@@ -559,10 +559,12 @@ impl X86_64Vcpu {
         let old_rip = self.regs.rip;
 
         let stack_switch = gate.ist != 0 || target_cpl < old_cpl;
+        // Intel SDM Vol. 3A 7.14.2: with EFER.LMA set, the frame is always
+        // aligned to 16 bytes, also on the interrupted stack.
         let mut frame_rsp = if stack_switch {
             self.load_ia32e_event_stack(gate.ist, target_cpl, source)?
         } else {
-            old_rsp
+            old_rsp & !0xF
         };
 
         let mut frame = [0_u64; 6];

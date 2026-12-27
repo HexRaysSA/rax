@@ -85,7 +85,7 @@ fn assert_architectural_state(
 }
 
 /// VRCPPH/VRSQRTPH results are implementation-specific approximations with
-/// relative error below 2^-11 + 2^-14 (SDM Vol. 2C Tables 5-28 and 5-38).
+/// relative error below 2^-11 + 2^-14 (SDM Vol. 2C Tables 5-26 and 5-36).
 const FP16_ESTIMATE_RELATIVE_ERROR_BOUND: f64 = 1.0 / 2048.0 + 1.0 / 16384.0;
 
 fn fp16_estimate_is_rsqrt(operation: PackedUnaryOperation) -> Option<bool> {
@@ -153,10 +153,11 @@ fn fp16_estimate_violation(rsqrt: bool, input: u16, output: u16) -> Option<&'sta
         return Some("denormal input must return a normal result");
     }
     let error = (actual - exact).abs();
-    // The relative bound is unrepresentable for some subnormal reciprocals;
-    // there, the result must be the nearest binary16 value.
-    let subnormal_nearest = output & 0x7C00 == 0 && error <= 2.0f64.powi(-25);
-    (error / exact.abs() >= FP16_ESTIMATE_RELATIVE_ERROR_BOUND && !subnormal_nearest)
+    // The relative bound is unrepresentable for some subnormal reciprocals. There,
+    // half of the last bit takes the place of its larger term.
+    let subnormal_bound = 2.0f64.powi(-25) + exact.abs() / 16384.0;
+    let is_near_subnormal = output & 0x7C00 == 0 && error <= subnormal_bound;
+    (error / exact.abs() >= FP16_ESTIMATE_RELATIVE_ERROR_BOUND && !is_near_subnormal)
         .then_some("relative error bound")
 }
 
@@ -435,7 +436,7 @@ fn fp16_estimate_checker_accepts_sdm_approximations_and_rejects_violations() {
         Some("denormal input must return a normal result")
     );
 
-    // Exact rows of SDM Vol. 2C Tables 5-28 and 5-38.
+    // Exact rows of SDM Vol. 2C Tables 5-26 and 5-36.
     for (rsqrt, input, output) in [
         (true, 0x0400, 0x5800),
         (true, 0x4400, 0x3800),

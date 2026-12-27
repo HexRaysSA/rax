@@ -62,8 +62,6 @@ struct Controls {
     rounding: Rounding,
     denormals_are_zeros: bool,
     flush_to_zero: bool,
-    /// The scalar form of the instruction.
-    scalar: bool,
 }
 
 /// `significand * 2^exponent`.
@@ -494,9 +492,9 @@ fn scale(format: Format, [first, second, _]: [u64; 3], _: u8, controls: Controls
     }
     let mut value = format.exact(first);
     value.exponent += format.exact(second).floor();
-    // The text of VSCALEFPH does not list FTZ among the controls of the
-    // underflow response, the text of VSCALEFSH does.
-    let flush = controls.flush_to_zero && (format != HALF || controls.scalar);
+    // The text of VSCALEFSH lists FTZ among the controls of the underflow
+    // response, but Intel CPUs ignore it there as for all other FP16 results.
+    let flush = controls.flush_to_zero && format != HALF;
     let (result, flags) = format.encode(value, controls.rounding, flush);
     (result, flags | denormal)
 }
@@ -721,12 +719,11 @@ fn modes() -> impl Iterator<Item = u32> {
     })
 }
 
-fn controls(mxcsr: u32, rounding: u32, scalar: bool) -> Controls {
+fn controls(mxcsr: u32, rounding: u32) -> Controls {
     Controls {
         rounding: Rounding::from_control(rounding),
         denormals_are_zeros: mxcsr & DENORMALS_ARE_ZEROS != 0,
         flush_to_zero: mxcsr & FLUSH_TO_ZERO != 0,
-        scalar,
     }
 }
 
@@ -780,7 +777,7 @@ fn compare(operation: &Operation, format: Format, immediates: &[u8], operands: &
                     } else {
                         mxcsr >> 13
                     };
-                    let controls = controls(mxcsr, rounding, scalar);
+                    let controls = controls(mxcsr, rounding);
                     for &sources in operands {
                         let words = sources.map(|source| repeated(format, source));
                         let (result, flags) = execute(&mut cpu, words, mxcsr);
@@ -1132,7 +1129,7 @@ fn complex_products_round_after_each_fused_operation() {
                     } else {
                         mxcsr >> 13
                     };
-                    let controls = controls(mxcsr, rounding, false);
+                    let controls = controls(mxcsr, rounding);
                     for index in combinations.clone() {
                         let value =
                             |place: u32| values[index / values.len().pow(place) % values.len()];

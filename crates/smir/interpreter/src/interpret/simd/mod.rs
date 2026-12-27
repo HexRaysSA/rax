@@ -125,10 +125,15 @@ impl SmirInterpreter {
         }
     }
 
+    /// VRCPPH result of one element, or its VRSQRTPH result if `rsqrt`.
+    ///
+    /// The SDM limits only the error (Vol. 2C, Tables 5-26 and 5-36). Intel CPUs
+    /// round the VRCP14 or VRSQRT14 estimate to the nearest FP16 value, and away
+    /// from zero if there are two of them. A Xeon of the CI, on which other
+    /// roundings differed in the last bit, confirms this for both instructions.
     pub fn x86_fp16_approx(bits: u16, rsqrt: bool) -> u16 {
         let magnitude = bits & 0x7FFF;
-        let fraction = bits & 0x03FF;
-        if magnitude & 0x7C00 == 0x7C00 && fraction != 0 {
+        if magnitude > 0x7C00 {
             // Both instructions quiet NaNs without changing the binary16
             // sign or payload. No SIMD floating-point exception is raised.
             return bits | 0x0200;
@@ -137,13 +142,21 @@ impl SmirInterpreter {
             // This includes every negative finite nonzero value and -INF.
             return 0xFE00;
         }
-        let input = Self::x86_fp16_to_f32(bits);
-        let result = if rsqrt {
-            1.0f32 / input.sqrt()
+        // No FP32 value of an FP16 operand is a denormal, so DAZ and FTZ have no
+        // part in the estimate.
+        let input = u64::from(Self::x86_fp16_to_f32(bits).to_bits());
+        let estimate = if rsqrt {
+            Self::x86_simd_rsqrt14(input, X86_SIMD_F32, 0)
         } else {
-            1.0f32 / input
+            Self::x86_simd_recip14(input, X86_SIMD_F32, 0)
         };
-        Self::x86_f32_to_fp16(result, 0)
+        let estimate = f32::from_bits(estimate.bits as u32);
+        if estimate.is_infinite() {
+            return (bits & 0x8000) | 0x7C00;
+        }
+        // The estimate has 17 significant bits. The lowest bit of the FP32
+        // fraction puts a tie above the middle and changes no other result.
+        Self::x86_f32_to_fp16(f32::from_bits(estimate.to_bits() | 1), 0)
     }
 
     pub(crate) fn x86_fp16_round_increment(

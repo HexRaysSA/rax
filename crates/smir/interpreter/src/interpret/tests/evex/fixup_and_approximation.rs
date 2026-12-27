@@ -396,10 +396,12 @@ fn x86_fp16_approx_exhaustively_satisfies_special_cases_and_error_bound() {
                 assert!(input.abs() <= 2.0f64.powi(-16));
             } else if reciprocal & 0x7C00 == 0 {
                 // The stated relative bound is unrepresentable for some
-                // binary16 subnormal reciprocals. Round-to-nearest instead
-                // supplies the tight binary16 absolute-error bound.
+                // binary16 subnormal reciprocals. The error of the rounding is
+                // at most half of the last bit there, and that of the rounded
+                // estimate below 2^-14 of its value.
+                let bound = 2.0f64.powi(-25) + 2.0f64.powi(-14) * reference.abs();
                 assert!(
-                    (actual - reference).abs() <= 2.0f64.powi(-25),
+                    (actual - reference).abs() <= bound,
                     "VRCPH {bits:04X}: subnormal absolute error {:e}",
                     (actual - reference).abs()
                 );
@@ -444,6 +446,41 @@ fn x86_fp16_approx_exhaustively_satisfies_special_cases_and_error_bound() {
             let expected_rsqrt = SmirInterpreter::x86_f32_to_fp16(2.0f32.powi(-exponent / 2), 0);
             assert_eq!(SmirInterpreter::x86_fp16_approx(bits, true), expected_rsqrt);
         }
+    }
+}
+/// Results of a Xeon with AVX512-FP16 for which the nearest FP16 value, or a tie
+/// rounded to even, would be another one.
+#[test]
+fn x86_fp16_approx_returns_the_results_of_intel_cpus() {
+    for (input, expected) in [
+        (0x5BFF, 0x1C00),
+        (0x3BFF, 0x3C00),
+        (0x51B8, 0x2599),
+        (0x70B7, 0x06CA),
+        (0x3EEC, 0x38A0),
+    ] {
+        for sign in [0, 0x8000] {
+            assert_eq!(
+                SmirInterpreter::x86_fp16_approx(input | sign, false),
+                expected | sign,
+                "VRCPPH {:04X}",
+                input | sign
+            );
+        }
+    }
+    for (input, expected) in [
+        (0x77FF, 0x1DA8),
+        (0x03FF, 0x5800),
+        (0x0EE6, 0x5218),
+        (0x4612, 0x367F),
+        (0x576C, 0x2DE0),
+        (0x5BFE, 0x2C00),
+    ] {
+        assert_eq!(
+            SmirInterpreter::x86_fp16_approx(input, true),
+            expected,
+            "VRSQRTPH {input:04X}"
+        );
     }
 }
 #[test]

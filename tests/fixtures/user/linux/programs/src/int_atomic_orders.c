@@ -45,8 +45,10 @@ uint64_t atomic_mix(uint32_t seed) {
     sum ^= old64;
 
     uint64_t expected64 = old64 + add64;
+    /* rax: was 1 (weak): a weak exchange may fail without a reason, for example
+     * because of an interrupt, and the printed result then differed */
     __atomic_compare_exchange_n(&atomic_u64, &expected64, expected64 ^ 0x5a5a5a5a5a5a5a5aull,
-                                1, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+                                0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
     sum += expected64;
 
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
