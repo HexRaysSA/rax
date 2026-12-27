@@ -37,6 +37,8 @@ simultaneous full-backing checkpoint captures can exhaust runner memory.
 Core tests, sanitizers and toolchain jobs have a six-hour limit including
 compilation. All-target builds have 150 minutes on macOS and 75 minutes
 on Linux.
+The library runs include ignored tests, except those named `measure_...`,
+which print times and check nothing. Name such a test accordingly.
 AddressSanitizer runs the entire `rax-user-windows` test library on one Linux runner.
 A second Linux runner runs the rest of the library, then the unfiltered
 x86-64, assembly, ARM and SMIR component integration binaries.

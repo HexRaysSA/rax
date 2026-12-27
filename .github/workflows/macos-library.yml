@@ -46,7 +46,8 @@ jobs:
           )
           filters=("${heavy[@]}")
           if [ "${{ matrix.partition }}" = "remaining" ]; then
-            filters=()
+            # Tests named `measure_...` print times and check nothing.
+            filters=(--skip measure_)
             for group in "${heavy[@]}"; do filters+=(--skip "$group"); done
           fi
           witness="$RUNNER_TEMP/rax-library.out"

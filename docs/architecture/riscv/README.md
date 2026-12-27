@@ -156,8 +156,8 @@ compares single instructions, short sequences and random loops in native regions
 with direct execution. The operands are boundary values and seeded random numbers.
 `RAX_RISCV_NATIVE_CASES=n` runs `n` times as many cases, and
 `RAX_RISCV_NATIVE_SEED=n` chooses other random operands and loops. The ignored test
-`kernel_timings` measures a scalar, an FP and a vector loop, and
-`instruction_timings` single instructions. `RAX_RISCV_WORDS` replaces those by its own sequences, which are
+`measure_kernels` times a scalar, an FP and a vector loop, and
+`measure_instructions` single instructions. `RAX_RISCV_WORDS` replaces those by its own sequences, which are
 separated by spaces and consist of hexadecimal instruction words separated by
 commas. `RAX_RISCV_CENSUS=1` with `--lib -- census --nocapture` prints every
 instruction that is not entirely generated code. The `native_lowering` tests also

@@ -93,8 +93,9 @@ mod tests {
             .unwrap();
         for index in 0..SIZE as u64 / page {
             let is_used = index == 5 || index == 8;
-            let address = index * page + 7;
-            assert_eq!(is_untouched(&memory, address, 1), !is_used, "page {index}");
+            // An Intel host has four pages here, of which only one was used.
+            let is_whole = is_untouched(&memory, index * page, page as usize);
+            assert_eq!(is_whole, !is_used, "page {index}");
         }
         assert!(is_untouched(&memory, 0, 5 * page as usize));
         assert!(!is_untouched(&memory, 0, 5 * page as usize + 1));

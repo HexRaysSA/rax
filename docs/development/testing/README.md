@@ -377,13 +377,13 @@ native code:
   end of the mapped memory and checks that a fault changes neither a register nor
   the memory. It leaves out instructions that may complete in part.
 
-`vector_throughput` prints the time per instruction for host arithmetic, for SMIR
-operations and for the direct handlers, of single instructions and of two loops.
+`measure_vector_throughput` prints the time per instruction for host arithmetic, for
+SMIR operations and for the direct handlers, of single instructions and of two loops.
 Run it alone, with optimized code:
 
 ```sh
 CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_TEST_OPT_LEVEL=3 \
-  cargo test --locked -p rax-isa-x86_64 --lib -- --ignored --nocapture vector_throughput
+  cargo test --locked -p rax-isa-x86_64 --lib -- --ignored --nocapture measure_vector_throughput
 ```
 
 ### X86 instructions on x86-64 hosts

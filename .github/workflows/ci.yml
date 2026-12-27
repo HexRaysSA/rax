@@ -254,6 +254,7 @@ jobs:
         # Avoid overlapping rustc for the full library and its test harness.
         # A failure does not end the run: the Linux x86-64 runner is the only
         # host with AVX-512, and its results are needed for every binary.
+        # Tests named `measure_...` print times and check nothing.
         env:
           CARGO_BUILD_JOBS: "1"
         shell: bash
@@ -288,7 +289,7 @@ jobs:
             --test concurrency_user_parallel \
             --test concurrency_gdb_parallel \
             --test concurrency_observability_oracle \
-            -- --include-ignored --test-threads=1 --nocapture
+            -- --include-ignored --test-threads=1 --nocapture --skip measure_
       # Host fixtures exercise production backend boundaries without creating
       # a VM. SDK parity runs on macOS; non-macOS SDK targets are cfg-empty.
       # Enabling hvf also compiles the native adapter on each macOS architecture.

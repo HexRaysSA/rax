@@ -51,7 +51,11 @@ fn run_direct_to(vcpu: &mut X86_64Vcpu, target: u64) {
 #[test]
 fn jit_unmasked_mxcsr_executes_exception_free_replay_and_rejects_fp_arithmetic() {
     let safe = [0x66, 0x0F, 0x38, 0x17, 0xC1, 0xEB, 0x00, 0xF4]; // PTEST XMM0,XMM1
-    let unsafe_fp = [0x0F, 0x58, 0xC1, 0xEB, 0x00, 0xF4]; // ADDPS XMM0,XMM1
+    let unsafe_fp = [
+        &[0x0F, 0x58, 0xC1, 0xEB, 0x00, 0xF4][..], // ADDPS XMM0,XMM1
+        &[0xC5, 0xFB, 0x2D, 0x03, 0xEB, 0x00, 0xF4], // VCVTSD2SI EAX,[RBX]
+        &[0xC5, 0xFA, 0x2C, 0x03, 0xEB, 0x00, 0xF4], // VCVTTSS2SI EAX,[RBX]
+    ];
     for mxcsr in [0x0041, 0x0000, 0x1F00] {
         let mut direct = test_vcpu(memory_with_code(&safe));
         let mut native = test_vcpu(memory_with_code(&safe));
@@ -61,9 +65,12 @@ fn jit_unmasked_mxcsr_executes_exception_free_replay_and_rejects_fp_arithmetic()
             cpu.regs.xmm[1] = [u64::MAX, 0];
         }
         run_direct_to(&mut direct, 7);
-        let mut rejected = test_vcpu(memory_with_code(&unsafe_fp));
-        rejected.mxcsr = mxcsr;
-        assert!(rejected.jit_compile_region().unwrap().is_none());
+        for code in unsafe_fp {
+            let mut rejected = test_vcpu(memory_with_code(code));
+            rejected.mxcsr = mxcsr;
+            let region = rejected.jit_compile_region().unwrap();
+            assert!(region.is_none(), "{code:02X?}");
+        }
         if !rax_smir_x86_64::admission::x86_native_unmasked_mxcsr_supported() {
             assert!(native.jit_compile_region().unwrap().is_none());
             continue;

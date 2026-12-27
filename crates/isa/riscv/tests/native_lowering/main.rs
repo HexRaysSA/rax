@@ -1271,10 +1271,10 @@ fn kernels_match_direct_execution() {
 
 /// Time per guest instruction of three loops. Run alone with optimization:
 /// `cargo test -p rax-isa-riscv --features smir-jit --test native_lowering --
-/// --ignored --nocapture --test-threads=1 kernel_timings`.
+/// --ignored --nocapture --test-threads=1 measure_kernels`.
 #[test]
 #[ignore = "measurement"]
-fn kernel_timings() {
+fn measure_kernels() {
     const ITERATIONS: u64 = 4_000_000;
     const REPETITIONS: usize = 9;
     for mut kernel in kernels() {
@@ -1304,12 +1304,12 @@ fn kernel_timings() {
     }
 }
 
-/// Time that single instructions add to a loop. Run like `kernel_timings`.
+/// Time that single instructions add to a loop. Run like `measure_kernels`.
 /// `RAX_RISCV_WORDS` replaces the instructions by its own: sequences separated by
 /// spaces of hexadecimal words separated by commas.
 #[test]
 #[ignore = "measurement"]
-fn instruction_timings() {
+fn measure_instructions() {
     const ITERATIONS: u64 = 200_000;
     const REPETITIONS: usize = 9;
     let instructions: [(&str, u32); 32] = [

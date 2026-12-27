@@ -1631,14 +1631,14 @@ Eight ignored tests measure time or processor cycles. Run them alone, with
 
 | Test | Measures |
 |---|---|
-| `speed_of_kernels` | A scalar loop, a loop with calls, HVX filters and table accesses on all paths |
-| `speed_of_an_image` | The flat program image in `RAX_HEXAGON_IMAGE`, at each optimization level and with several slice lengths |
-| `speed_of_compilation` | The time to compile a region and a single packet |
-| `speed_of_systems` | Programs with system calls, page faults, timer interrupts, reads of counters and a Monitor |
-| `speed_of_locked_accesses` | Atomic additions in private memory and in memory shared with another CPU |
-| `speed_of_special_conditions` | Big-endian data, memory shared with another CPU, scatters with masks of bytes, DMA transfers and floating-point traps |
-| `cycles_of_regions` | The cycles and instructions of a macOS host per packet, for most of these programs. Other work of the host changes them much less than the time |
-| `cycles_of_an_image` | The same for the image in `RAX_HEXAGON_IMAGE` |
+| `measure_kernels` | A scalar loop, a loop with calls, HVX filters and table accesses on all paths |
+| `measure_an_image` | The flat program image in `RAX_HEXAGON_IMAGE`, at each optimization level and with several slice lengths |
+| `measure_compilation` | The time to compile a region and a single packet |
+| `measure_systems` | Programs with system calls, page faults, timer interrupts, reads of counters and a Monitor |
+| `measure_locked_accesses` | Atomic additions in private memory and in memory shared with another CPU |
+| `measure_special_conditions` | Big-endian data, memory shared with another CPU, scatters with masks of bytes, DMA transfers and floating-point traps |
+| `measure_cycles_of_regions` | The cycles and instructions of a macOS host per packet, for most of these programs. Other work of the host changes them much less than the time. `RAX_HEXAGON_KERNEL` selects the programs with this text in their name, and `RAX_HEXAGON_SAMPLES` sets the number of measurements |
+| `measure_cycles_of_an_image` | The same for the image in `RAX_HEXAGON_IMAGE` |
 
 ### Vector memory
 

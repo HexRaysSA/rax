@@ -17,6 +17,7 @@
 
 use rax_smir::ir::SmirFunction;
 use rax_smir::ir::X86InstructionBytes;
+use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{ArchReg, VReg, X86Reg};
 use rax_smir::ir::types::{BlockId, GuestAddr};
 use std::collections::HashMap;
@@ -106,7 +107,7 @@ pub fn x86_native_vector_mask_independent_excluding(
                 index += sequence.consumed;
             } else {
                 let op = &block.ops[index];
-                if matches!(op.kind, rax_smir::ir::ops::OpKind::X86Opmask(_)) {
+                if matches!(op.kind, OpKind::X86Opmask(_)) {
                     // Opmask instructions do not observe or modify MXCSR.
                     index += 1;
                     continue;
@@ -124,9 +125,16 @@ pub fn x86_native_vector_mask_independent_excluding(
                             ))
                         )
                     });
+                // A conversion of a memory operand to a general register names
+                // no vector register.
+                let converts_to_integer = matches!(
+                    op.kind,
+                    OpKind::X86FpToInt { .. } | OpKind::X86ScalarFpToIntSat { .. }
+                );
                 if super::is_x86_native_vector_op(&op.kind)
                     || super::x86_jit_vector_mem_shape_valid(&op.kind)
                     || touches_vector_register
+                    || converts_to_integer
                 {
                     return false;
                 }

@@ -53,6 +53,37 @@ fn slow_instructions(cpu: &AArch64Cpu) -> u64 {
     cpu.jit.stats.as_ref().unwrap().fallback_instructions
 }
 
+/// [`compare`] for a program with exclusive stores. The host may clear its
+/// monitor at any time, for example for an interrupt. The guest then stores
+/// again, which never happens in the interpreter.
+#[track_caller]
+fn compare_undisturbed(
+    context: &str,
+    setup: Setup,
+    program: &[u32],
+    configure: impl Fn(&mut AArch64Cpu),
+) -> AArch64Cpu {
+    const ATTEMPTS: usize = 50;
+    let run = |jit| {
+        let mut cpu = setup.cpu(program, jit);
+        configure(&mut cpu);
+        run_until(&mut cpu, CODE + 4 * program.len() as u64, context);
+        cpu
+    };
+    let direct = run(false);
+    let mut native = run(true);
+    for _ in 1..ATTEMPTS {
+        // The programs repeat a failed store or count it in X13.
+        let has_repeated = native.instruction_count() > direct.instruction_count();
+        if !has_repeated && native.get_x(13) <= direct.get_x(13) {
+            break;
+        }
+        native = run(true);
+    }
+    assert_same_state(&native, &direct, context);
+    native
+}
+
 /// Compares `program`, a loop, with the interpreter at both exception levels
 /// and checks that it hardly ever leaves native code. The memory may have other
 /// writers, for which native code has other instructions.
@@ -74,7 +105,7 @@ fn compare_loop_after(
 ) -> AArch64Cpu {
     let [_, cpu] = [1, 0].map(|el| {
         let context = format!("{name}, EL{el}");
-        let cpu = compare(&context, Setup::at(el), program, &configure);
+        let cpu = compare_undisturbed(&context, Setup::at(el), program, &configure);
         assert!(!took_exception(&cpu), "{context}: exception");
         let slow = slow_instructions(&cpu);
         assert!(slow <= FEW, "{context}: {slow} slow instructions");
@@ -422,7 +453,7 @@ fn reserved_pages_accept_the_store_exclusive_of_native_code() {
         STXR_X12,
         back(0x3500_000b, 3), // cbnz w11, ldxr
     ]);
-    let cpu = compare("reserving memory", Setup::at(1), &program, |cpu| {
+    let cpu = compare_undisturbed("reserving memory", Setup::at(1), &program, |cpu| {
         configure(cpu);
         install_reserving_memory(cpu);
     });

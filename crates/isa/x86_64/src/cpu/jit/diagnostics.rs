@@ -42,7 +42,7 @@ thread_local! {
     };
 }
 
-/// SIGSEGV/SIGBUS/SIGILL handler: a host fault inside native JIT code prints
+/// SIGSEGV/SIGBUS/SIGILL/SIGFPE handler: a host fault inside native JIT code prints
 /// the guest region entry + faulting address, restores any raw terminal state,
 /// then restores the default disposition and re-raises.
 #[cfg(all(target_arch = "x86_64", unix))]
@@ -150,6 +150,7 @@ pub(super) fn jit_install_crash_handler() {
         libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGBUS, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGILL, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGFPE, &sa, std::ptr::null_mut());
     });
 }
 

@@ -283,6 +283,7 @@ static void timed(void) {
 
 static volatile long handler_tid;
 static volatile sig_atomic_t go;
+static volatile sig_atomic_t has_gone;
 
 static void record_tid(int sig) {
     (void)sig;
@@ -301,7 +302,19 @@ static void *wait_for_go(void *arg) {
     }
     waiting_tid = gettid_();
     while (!go) pause();
+    has_gone = 1;
     return 0;
+}
+
+/* Ends wait_for_go. A signal between its look at `go` and pause() interrupts
+   nothing, so that one signal is not always enough. */
+static void let_go(pthread_t t, int sig) {
+    has_gone = 0;
+    go = 1;
+    while (!has_gone) {
+        pthread_kill(t, sig);
+        sched_yield();
+    }
 }
 
 static void *sigwaiter(void *arg) {
@@ -325,8 +338,7 @@ static void signals(void) {
     handler_tid = 0;
     pthread_kill(t, SIGUSR1);
     while (!handler_tid) sched_yield();
-    go = 1;
-    pthread_kill(t, SIGUSR1);
+    let_go(t, SIGUSR1);
     pthread_join(t, 0);
     CHECK("pthread-kill", handler_tid == target);
 
@@ -343,8 +355,7 @@ static void signals(void) {
     handler_tid = 0;
     kill(getpid(), SIGUSR2);
     while (!handler_tid) sched_yield();
-    go = 1;
-    pthread_kill(t, SIGUSR2);
+    let_go(t, SIGUSR2);
     pthread_join(t, 0);
     pthread_sigmask(SIG_SETMASK, &old, 0);
     CHECK("process-signal-target", handler_tid == target);
@@ -496,7 +507,13 @@ static int status_threads(void) {
     return n;
 }
 
+/* A joined thread may finish exiting just after the join returns. */
+static void wait_for_joined_threads(void) {
+    for (int i = 0; i < 2000 && count_tasks() != 1; i++) usleep(1000);
+}
+
 static void proc_threads(void) {
+    wait_for_joined_threads();
     pthread_barrier_init(&hold, 0, 4);
     pthread_t t[3];
     for (int i = 0; i < 3; i++) pthread_create(&t[i], 0, park, 0);
@@ -516,8 +533,7 @@ static void proc_threads(void) {
           strcmp(self, "main-thread") == 0 && strcmp(other, "threads") == 0);
     pthread_barrier_wait(&hold);
     for (int i = 0; i < 3; i++) pthread_join(t[i], 0);
-    /* A joined thread may finish exiting just after the join returns. */
-    for (int i = 0; i < 2000 && count_tasks() != 1; i++) usleep(1000);
+    wait_for_joined_threads();
     CHECK("proc-task-after-join", count_tasks() == 1);
 }
 

@@ -297,7 +297,12 @@ fn check(program: impl Fn() -> Program, exchange: impl Fn(&Run) -> (Vec<Failure>
                 slice,
                 disturbed,
             };
-            let (failures, native) = exchange(&run);
+            let (mut failures, native) = exchange(&run);
+            if disturbed {
+                // The other transfers drop the native code all the time, so it
+                // may be absent after each round.
+                failures.retain(|failure| *failure != Failure::OnlyInterpreted);
+            }
             let run = format!(
                 "{processors} processors in slices of {slice}, other transfers: {disturbed}"
             );

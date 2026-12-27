@@ -154,7 +154,7 @@ fn nanoseconds(runs: u32, divisor: f64, mut run: impl FnMut()) -> f64 {
 
 #[test]
 #[ignore = "measurement"]
-fn runs_and_helper_calls() {
+fn measure_runs_and_helper_calls() {
     type Space = fn(&[u8]) -> Box<dyn EbpfMemory>;
     let host = std::env::consts::ARCH;
     let spaces: [(&str, Space); 2] = [("flat", flat), ("ram", shared)];
@@ -203,7 +203,7 @@ fn runs_and_helper_calls() {
 /// has them.
 #[test]
 #[ignore = "measurement"]
-fn runs_with_a_function_registry() {
+fn measure_runs_with_a_function_registry() {
     let program = [le(0xb7, 0, 0, 0, 1), le(0x95, 0, 0, 0, 0)].concat();
     for functions in [1u32, 100, 2000] {
         let mut memory = SbpfMemoryMapping::with_regions(vec![

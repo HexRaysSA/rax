@@ -97,7 +97,7 @@ owner = "rax-isa-x86_64"
 reason = "One harness and its case tables per suite. Split by instruction family when next modified."
 files = [
     ["tests/suites/coverage/x86_64/avx512_inventory.rs", 3147, 120998],
-    ["tests/suites/differential/x86_64/fuzz.rs", 6314, 213947],
+    ["tests/suites/differential/x86_64/fuzz.rs", 6306, 213757],
     ["tests/suites/differential/x86_64/kvm.rs", 60782, 2486690],
     ["tests/suites/differential/x86_64/kvm_avx512.rs", 47401, 1617029],
     ["tests/suites/differential/x86_64/qemu_evex.rs", 9748, 292601],

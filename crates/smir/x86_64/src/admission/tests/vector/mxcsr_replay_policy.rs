@@ -749,6 +749,34 @@ fn unmasked_vector_admission_requires_every_executed_vector_op_to_have_safe_exac
 }
 
 #[test]
+fn unmasked_vector_admission_rejects_conversions_of_memory_to_general_registers() {
+    use rax_smir::optimize::OptLevel;
+    use std::collections::HashMap;
+
+    // The sources are at [RBX].
+    let conversions = [
+        ("CVTSD2SI", &[0xF2, 0x0F, 0x2D, 0x03][..]),
+        ("CVTTSS2SI", &[0xF3, 0x0F, 0x2C, 0x03]),
+        ("VCVTSS2SI", &[0xC5, 0xFA, 0x2D, 0x03]),
+        ("VCVTTSS2SI", &[0xC5, 0xFA, 0x2C, 0x03]),
+        ("VCVTSD2SI", &[0xC4, 0xE1, 0xFB, 0x2D, 0x03]),
+        ("VCVTTSD2SI", &[0xC4, 0xE1, 0xFB, 0x2C, 0x03]),
+        ("EVEX VCVTSD2SI", &[0x62, 0xF1, 0xFF, 0x08, 0x2D, 0x03]),
+        ("VCVTTSD2USI", &[0x62, 0xF1, 0xFF, 0x08, 0x78, 0x03]),
+        ("VCVTTSD2SIS", &[0x62, 0xF5, 0xFF, 0x08, 0x6D, 0x03]),
+    ];
+    for level in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+        for (name, bytes) in conversions {
+            let function = lifted_function(bytes, level);
+            assert!(
+                !x86_native_vector_mask_independent_excluding(&function, &HashMap::new()),
+                "{name} at {level:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn mxcsr_replay_policy_covers_every_audited_positive_and_conservative_family() {
     assert_eq!(INDEPENDENT.len(), 91);
     assert_eq!(REQUIRES_MASKS.len(), 38);

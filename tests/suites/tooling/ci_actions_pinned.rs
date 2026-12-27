@@ -563,14 +563,24 @@ fn scheduled_full_suite_serializes_native_jit_shards_and_preserves_diagnostics()
     let contents = read_workflow(&workflow)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", workflow.display()));
 
-    for shard in ["unit", "smir-host"] {
+    // The unit shard runs the library, where tests that only measure are ignored.
+    for (shard, harness) in [
+        (
+            "unit",
+            "harness: \"--include-ignored --test-threads=1 --nocapture --skip measure_\"",
+        ),
+        (
+            "smir-host",
+            "harness: \"--include-ignored --test-threads=1 --nocapture\"",
+        ),
+    ] {
         let marker = format!("name: {shard},");
         let shard_line = contents
             .lines()
             .find(|line| line.contains(&marker))
             .unwrap_or_else(|| panic!("scheduled Full suite is missing the {shard} shard"));
         assert!(
-            shard_line.contains("harness: \"--include-ignored --test-threads=1 --nocapture\""),
+            shard_line.contains(harness),
             "scheduled Full suite {shard} shard must serialize native tests and preserve output"
         );
     }
@@ -976,7 +986,7 @@ fn asan_partitions_only_the_library_and_preserves_core_integrations() {
     for marker in [
         "san: [address, address-windows-process, thread]",
         "if: startsWith(matrix.san, 'address')",
-        "harness=(--include-ignored --test-threads=1)",
+        "harness=(--include-ignored --test-threads=1 --skip measure_)",
         r#"if [[ "$PARTITION" == address-windows-process ]]; then"#,
         r#""${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}""#,
         r#""${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}""#,

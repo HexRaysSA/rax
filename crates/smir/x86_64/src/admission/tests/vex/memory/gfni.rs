@@ -796,11 +796,19 @@ fn native_memory_sources_match_interpretation_and_fault_without_commit() {
             let requirements = x86_native_replay_feature_requirements(&function, &HashMap::new());
             assert!(requirements.needs_avx);
             assert!(requirements.needs_gfni);
-            let (code, entry) = lower_native(&function);
+            let borrowed = {
+                let _borrowed = crate::lower::BorrowedOperands::new();
+                lower_native(&function).0
+            };
             assert!(
-                code.windows(case.emitted.len())
-                    .any(|window| window == case.emitted)
+                borrowed
+                    .windows(case.emitted.len())
+                    .any(|window| window == case.emitted),
+                "{level:?} {}: missing {:02X?} in {borrowed:02X?}",
+                case.name,
+                case.emitted
             );
+            let (code, entry) = lower_native(&function);
             let exec = ExecMem::new(&code).expect("map VEX GFNI memory replay");
 
             for (source_ordinal, source) in source_values(case_ordinal).into_iter().enumerate() {

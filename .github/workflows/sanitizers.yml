@@ -63,7 +63,8 @@ jobs:
           # A failure in one crate must not hide what the others show.
           asan=(cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
                 --no-default-features --no-fail-fast)
-          harness=(--include-ignored --test-threads=1)
+          # Tests named `measure_...` print times and check nothing.
+          harness=(--include-ignored --test-threads=1 --skip measure_)
           status=0
           if [[ "$PARTITION" == address-windows-process ]]; then
             "${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}" || status=$?
@@ -114,4 +115,4 @@ jobs:
         run: |
           read -r -a integrations <<< "$CORE_INTEGRATIONS"
           cargo build --all-targets --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
-          cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib "${integrations[@]}" -- --include-ignored --test-threads=1
+          cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit --lib "${integrations[@]}" -- --include-ignored --test-threads=1 --skip measure_

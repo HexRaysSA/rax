@@ -341,7 +341,7 @@ fn compiled_programs_compute_the_expected_results() {
 /// optimization.
 #[test]
 #[ignore = "measures speed"]
-fn speed() {
+fn measure_compiled_programs() {
     let numbers = [
         [100, 2_000],
         [22, 30],

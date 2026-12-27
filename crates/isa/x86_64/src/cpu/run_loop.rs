@@ -10,6 +10,7 @@ use super::{ChainLimit, maybe_spawn_mips_reporter};
 use super::{
     Error, LAPIC_POLL_STRIDE, Result, VCpu, VcpuExit, X86_64Vcpu, publish_instruction_count,
 };
+use rax_contracts::budget::{self, ErrorRetirement};
 use rax_contracts::{RetirementRun, RetirementStop};
 
 /// Regions that a run with a budget can enter without another look at it.
@@ -361,6 +362,41 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Runs at most `budget` instructions in the interpreter. As bounded native
+    /// code, the run stays inside `jit_pc_bounds` and ends behind an access that
+    /// the owner watches and in front of the next instruction when another
+    /// thread has called the CPU.
+    fn run_in_steps(&mut self, budget: u64) -> Result<RetirementRun> {
+        let mut retired = 0;
+        let stop = loop {
+            let is_outside = self
+                .jit_pc_bounds
+                .is_some_and(|(low, high)| !(low..high).contains(&self.regs.rip));
+            if retired >= budget || is_outside {
+                break RetirementStop::BudgetExhausted;
+            }
+            // Every run makes progress.
+            if retired != 0 && self.is_called_by_owner() {
+                break RetirementStop::StateChange;
+            }
+            if retired != 0 && self.mmu.has_watched_access() {
+                break RetirementStop::BudgetExhausted;
+            }
+            let run = budget::run_with_step(self, 1, ErrorRetirement::NoRetirement, |cpu| {
+                let exit = cpu.step_insn()?;
+                if let Some(vector) = cpu.user_trap_pending() {
+                    return Err(Error::GuestEvent { vector });
+                }
+                Ok(exit)
+            })?;
+            retired += run.retired;
+            if !matches!(run.stop, RetirementStop::BudgetExhausted) {
+                break run.stop;
+            }
+        };
+        Ok(RetirementRun { retired, stop })
+    }
+
     /// Execute at most `budget` retired guest instructions, using bounded
     /// native JIT regions when `budget > 1` while guaranteeing `retired <= budget`
     /// and exact `TimingContext::record_retirement` accounting.
@@ -368,8 +404,6 @@ impl X86_64Vcpu {
     /// An exception that native code delivers uses up the budget like an
     /// instruction and is counted in `exception_entries`.
     pub(super) fn run_retirement_budget_inner(&mut self, budget: u64) -> Result<RetirementRun> {
-        use rax_contracts::budget::{self, ErrorRetirement};
-
         if budget == 0 {
             return Ok(RetirementRun {
                 retired: 0,
@@ -381,51 +415,7 @@ impl X86_64Vcpu {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
-        {
-            if let Some((lo, hi)) = self.jit_pc_bounds {
-                let mut retired = 0u64;
-                while retired < budget {
-                    let cur_rip = self.regs.rip;
-                    if cur_rip < lo || cur_rip >= hi {
-                        break;
-                    }
-                    let exit = match self.step_insn() {
-                        Ok(exit) => exit,
-                        Err(error) => {
-                            return Ok(RetirementRun {
-                                retired,
-                                stop: RetirementStop::Fault(error),
-                            });
-                        }
-                    };
-                    retired += 1;
-                    rax_core::timing::record_retirement(1);
-                    if let Some(exit) = exit {
-                        return Ok(RetirementRun {
-                            retired,
-                            stop: RetirementStop::Exit(exit),
-                        });
-                    }
-                    if let Some(vector) = self.user_trap_pending() {
-                        return Ok(RetirementRun {
-                            retired,
-                            stop: RetirementStop::Fault(Error::GuestEvent { vector }),
-                        });
-                    }
-                }
-                return Ok(RetirementRun {
-                    retired,
-                    stop: RetirementStop::BudgetExhausted,
-                });
-            }
-            return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
-                let exit = cpu.step_insn()?;
-                if let Some(vector) = cpu.user_trap_pending() {
-                    return Err(Error::GuestEvent { vector });
-                }
-                Ok(exit)
-            });
-        }
+        return self.run_in_steps(budget);
 
         #[cfg(all(
             feature = "smir-jit",
@@ -443,13 +433,7 @@ impl X86_64Vcpu {
                 || self.mmu.records_everything())
                 && self.jit_pc_bounds.is_none()
             {
-                return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
-                    let exit = cpu.step_insn()?;
-                    if let Some(vector) = cpu.user_trap_pending() {
-                        return Err(Error::GuestEvent { vector });
-                    }
-                    Ok(exit)
-                });
+                return self.run_in_steps(budget);
             }
 
             let mut budget = budget;

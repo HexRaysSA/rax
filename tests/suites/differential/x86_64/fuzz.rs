@@ -27,6 +27,7 @@
 use std::sync::Arc;
 
 use rax::isa::x86_64::{X86_64Vcpu, flags};
+use rax::smir::ir::memory::MemoryError as SmirMemoryError;
 use rax::vm::vcpu::{Registers, SystemRegisters, VCpu, VcpuExit};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -3700,30 +3701,31 @@ fn smir_optimize_block(block: rax::smir::ir::SmirBlock) -> rax::smir::ir::SmirBl
         .expect("entry block survives optimization")
 }
 
+/// Code for the lifter, which starts at `base`.
+struct CodeReader {
+    base: u64,
+    bytes: Vec<u8>,
+}
+
+impl rax::smir::lift::MemoryReader for CodeReader {
+    fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>, SmirMemoryError> {
+        let off = addr
+            .checked_sub(self.base)
+            .filter(|&o| (o as usize) < self.bytes.len())
+            .ok_or(SmirMemoryError::OutOfBounds { addr })? as usize;
+        let n = (self.bytes.len() - off).min(size);
+        Ok(self.bytes[off..off + n].to_vec())
+    }
+}
+
 fn run_smir(code: &[u8], init: &Registers, scratch_init: &[u8; 64]) -> Result<SmirOutcome, String> {
     use rax::smir::interpret::SmirInterpreter;
     use rax::smir::ir::context::{ExitReason, SmirContext};
     use rax::smir::ir::flags::MaterializedFlags;
-    use rax::smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
+    use rax::smir::ir::memory::{FlatMemory, SmirMemory};
     use rax::smir::ir::types::{ArchReg, SourceArch, X86Reg};
     use rax::smir::lift::x86_64::X86_64Lifter;
-    use rax::smir::lift::{LiftContext, MemoryReader, SmirLifter};
-
-    // Lifter reads code starting at CODE_ADDR.
-    struct CodeReader {
-        base: u64,
-        bytes: Vec<u8>,
-    }
-    impl MemoryReader for CodeReader {
-        fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>, MemoryError> {
-            let off = addr
-                .checked_sub(self.base)
-                .filter(|&o| (o as usize) < self.bytes.len())
-                .ok_or(MemoryError::OutOfBounds { addr })? as usize;
-            let n = (self.bytes.len() - off).min(size);
-            Ok(self.bytes[off..off + n].to_vec())
-        }
-    }
+    use rax::smir::lift::{LiftContext, SmirLifter};
 
     let reader = CodeReader {
         base: CODE_ADDR,
@@ -5357,33 +5359,18 @@ fn run_smir_lowered(
     use rax::smir::interpret::SmirInterpreter;
     use rax::smir::ir::context::{ExitReason, SmirContext};
     use rax::smir::ir::flags::MaterializedFlags;
-    use rax::smir::ir::memory::{FlatMemory, MemoryError, SmirMemory};
+    use rax::smir::ir::memory::{FlatMemory, SmirMemory};
     use rax::smir::ir::types::{ArchReg, BlockId, FunctionId, SourceArch, X86Reg};
     use rax::smir::ir::{SmirBlock, SmirFunction, Terminator, TrapKind};
     use rax::smir::lift::x86_64::X86_64Lifter;
-    use rax::smir::lift::{LiftContext, MemoryReader, SmirLifter};
+    use rax::smir::lift::{ControlFlow, LiftContext, SmirLifter};
     use rax::smir::lower::SmirLowerer;
     use rax::smir::lower::x86_64::X86_64Lowerer;
-
-    struct CR {
-        base: u64,
-        bytes: Vec<u8>,
-    }
-    impl MemoryReader for CR {
-        fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>, MemoryError> {
-            let off = addr
-                .checked_sub(self.base)
-                .filter(|&o| (o as usize) < self.bytes.len())
-                .ok_or(MemoryError::OutOfBounds { addr })? as usize;
-            let n = (self.bytes.len() - off).min(size);
-            Ok(self.bytes[off..off + n].to_vec())
-        }
-    }
 
     // 1) lift original
     let mut lifter = X86_64Lifter::strict();
     let mut lctx = LiftContext::new(SourceArch::X86_64);
-    let reader = CR {
+    let reader = CodeReader {
         base: CODE_ADDR,
         bytes: code.to_vec(),
     };
@@ -5420,6 +5407,11 @@ fn run_smir_lowered(
             Ok(r) => {
                 if r.bytes_consumed == 0 {
                     break;
+                }
+                // A shared routine moves the registers through the guest state,
+                // which only the native validator has.
+                if matches!(r.control_flow, ControlFlow::Call { .. }) {
+                    return Ok(SmirOutcome::Skipped("calls a routine".to_string()));
                 }
                 for op in r.ops {
                     block2.push_op(op);

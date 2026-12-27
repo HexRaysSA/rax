@@ -77,7 +77,7 @@ fn run(cpu: &mut HexagonVcpu, packets: u64, slice: u64) {
 
 #[test]
 #[ignore = "measures cycles"]
-fn cycles_of_regions() {
+fn measure_cycles_of_regions() {
     let new = |code| Program::new(HexagonIsa::V68, code);
     for (name, code) in [
         ("scalar dot product", DOT_PRODUCT),
@@ -158,7 +158,7 @@ fn check_kernel(name: &str, cpu: &HexagonVcpu) {
 /// describes.
 #[test]
 #[ignore = "measures cycles"]
-fn cycles_of_an_image() {
+fn measure_cycles_of_an_image() {
     let Some(path) = std::env::var_os("RAX_HEXAGON_IMAGE") else {
         println!("[cycles] RAX_HEXAGON_IMAGE is not set");
         return;

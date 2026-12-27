@@ -154,7 +154,7 @@ fn ordinary_stores_of_parallel_threads_are_not_lost() {
 /// exchange. Run with `--ignored --nocapture --test-threads=1`.
 #[test]
 #[ignore = "measurement"]
-fn uncontended_lock_timings() {
+fn measure_an_uncontended_lock() {
     const ROUNDS: u64 = 200_000;
     const REPETITIONS: usize = 9;
     let program = [
@@ -331,7 +331,7 @@ fn a_system_call_makes_code_written_through_another_mapping_visible() {
 /// some pages. Run with `--ignored --nocapture --test-threads=1`.
 #[test]
 #[ignore = "measurement"]
-fn system_call_timings() {
+fn measure_system_calls() {
     const PAGES: u64 = 16;
     const RUNS: u32 = 200_000;
     let program = [

@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_TEST_OPT_LEVEL=3 \
-//!     cargo test -p rax-isa-x86_64 --lib -- --ignored --nocapture vector_throughput
+//!     cargo test -p rax-isa-x86_64 --lib -- --ignored --nocapture measure_vector_throughput
 //! ```
 //!
 //! `RAX_THROUGHPUT_CASE` limits it to cases with this text in their names and
@@ -165,7 +165,7 @@ fn time(body: &[&[u8]], measurements: usize) -> (f64, u64) {
 
 #[test]
 #[ignore = "measures time"]
-fn vector_throughput() {
+fn measure_vector_throughput() {
     println!(
         "{:20} {:>8} {:>8} {:>8}",
         "ns/instruction", "default", "exact", "handler"

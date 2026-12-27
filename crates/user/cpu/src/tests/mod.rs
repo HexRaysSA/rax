@@ -429,11 +429,12 @@ fn a64_budget_bounds_a_run() {
     assert_eq!(cpu.pc(), CODE);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
-fn a64_user_native_slice_stops_at_budget_and_revalidates_later_words() {
-    use vm_memory::{Bytes, GuestAddress};
-
+fn a64_user_native_slice_stops_at_budget_and_sees_later_changes_of_its_code() {
     let mut cpu = a64(&[
         0x9100_0400, // ADD X0,X0,#1
         0x9100_0421, // ADD X1,X1,#1
@@ -447,16 +448,12 @@ fn a64_user_native_slice_stops_at_budget_and_revalidates_later_words() {
     );
     assert_eq!(cpu.core().instruction_count(), 1001);
 
+    // The address space reports this store.
     let epoch = cpu.space().code_epoch();
-    let physical = cpu
-        .space()
-        .translate(CODE + 4, MemoryAccessKind::Fetch)
-        .unwrap();
     cpu.space()
-        .physical_memory()
-        .write_slice(&A64_SVC_0.to_le_bytes(), GuestAddress(physical))
+        .write_raw(CODE + 4, &A64_SVC_0.to_le_bytes())
         .unwrap();
-    assert_eq!(cpu.space().code_epoch(), epoch);
+    assert_ne!(cpu.space().code_epoch(), epoch);
     assert_eq!(
         cpu.run_linux(1001, true),
         A64Exit::Svc {

@@ -185,7 +185,7 @@ fn interpret(mut machine: Machine) -> Observation {
 
 #[test]
 #[ignore = "measurement"]
-fn native_code_against_the_interpreter() {
+fn measure_native_code_against_the_interpreter() {
     type Space = fn(&[u8]) -> Machine;
     type Program = fn(i32) -> Vec<u8>;
     let spaces: [(&str, Space); 2] = [("rfc9669/ram", shared_ram), ("sbpf-v3/segments", segments)];

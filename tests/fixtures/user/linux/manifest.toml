@@ -54,7 +54,7 @@ sha256 = "d554045c62950d234d02a5e9aefe80262439368528492a007b10c8170cc10b18"
 path = "bin/x86_64/threads"
 source = "src/threads.c"
 target = "x86_64-linux-musl"
-sha256 = "b5e582c616f347056dfcca8078c9e757ee0f7d4ab9c2042bdf354ceaea886e4d"
+sha256 = "31de45b409ff247c736a9d44bd889f4ae0e4378a63f82e17143441a123321758"
 
 [[fixture]]
 path = "bin/x86_64/threadexit"
@@ -420,7 +420,7 @@ sha256 = "f5e195fa55df1f83d5a8275154ced0ebd6e023f4ad4e095d94d2eb37c4fe39aa"
 path = "bin/aarch64/threads"
 source = "src/threads.c"
 target = "aarch64-linux-musl"
-sha256 = "2c7aa693846b2246f6de8aeaed1835b1cecd322024da1a74eb9c2c0bca6e1741"
+sha256 = "a1190dbf0f5305db45d95ff5224ebf44435c4dc65d86734dfc6fac07d30d4825"
 
 [[fixture]]
 path = "bin/aarch64/threadexit"
@@ -786,7 +786,7 @@ sha256 = "53b6a76426c609a3d0301ff5a00c8eaea6248b18b86d0c8c867f50d5b8610caa"
 path = "bin/riscv64/threads"
 source = "src/threads.c"
 target = "riscv64-linux-musl"
-sha256 = "7d343b217e95bab7fc38d6d2d02785b083644c2fdd520a68898be764206db0ff"
+sha256 = "92bbcb46728bcd3a01aef0a7f567687839cd492d1e88e034c37f2048109be0b7"
 
 [[fixture]]
 path = "bin/riscv64/threadexit"
@@ -1158,7 +1158,7 @@ sha256 = "483e4d110e68414b182094542da4e5bec2887c417d1686c67041a4ad01afc928"
 path = "bin/i386/threads"
 source = "src/threads.c"
 target = "x86-linux-musl"
-sha256 = "3fd533ab15516205b4b6b3dfd56336f2a4c52eb63d815708a3700517dc5ca999"
+sha256 = "7f28653cc3f34dfae62253662c34aba4495e18331d7daf1ea061cb5c68346d18"
 
 [[fixture]]
 path = "bin/i386/threadexit"
@@ -1478,7 +1478,7 @@ path = "bin/arm/threads"
 source = "src/threads.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "36b0c4115441a5910426e67c65661b434518febab7efb231f8f4b11aeef06f3f"
+sha256 = "8588c0f0baf31972c926509f0c74331f027bf9db07bdafd45de56407b5cbab38"
 
 [[fixture]]
 path = "bin/arm/threadexit"
@@ -1870,7 +1870,7 @@ path = "bin/thumb/threads"
 source = "src/threads.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "3fe612639727d675575eabea5a8f5bcd1005c7cf1931cf02588c6e774b6709aa"
+sha256 = "61ae2208b9e5075ac96a7bd2756166f9d2d2efc7a2f1e1e8a2bc5c5299a23541"
 
 [[fixture]]
 path = "bin/thumb/threadexit"

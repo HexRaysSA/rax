@@ -71,7 +71,7 @@ fn run_slices(cpu: &mut HexagonVcpu, packets: u64, slice: u64) {
 /// against the time of the interpreter.
 #[test]
 #[ignore = "measures time"]
-fn speed_of_compilation() {
+fn measure_compilation() {
     for (name, code) in [
         ("scalar dot product", DOT_PRODUCT),
         ("calls and returns", CALLS),
@@ -122,7 +122,7 @@ fn speed_of_compilation() {
 /// image named by `RAX_HEXAGON_IMAGE` is loaded and entered at 0x1000.
 #[test]
 #[ignore = "measures time"]
-fn speed_of_an_image() {
+fn measure_an_image() {
     let Some(path) = std::env::var_os("RAX_HEXAGON_IMAGE") else {
         println!("[speed] RAX_HEXAGON_IMAGE is not set");
         return;
@@ -172,7 +172,7 @@ fn speed_of_an_image() {
 /// need far more of them than an operating system does.
 #[test]
 #[ignore = "measures time"]
-fn speed_of_systems() {
+fn measure_systems() {
     let new = |code| Program::new(HexagonIsa::V68, code);
     let mut sections = CRITICAL.to_vec();
     sections[COUNT_GUEST] = 0x7f00_c000; // { nop }
@@ -280,7 +280,7 @@ fn compare_in_shared_memory(name: &str, code: &[u32]) {
 
 #[test]
 #[ignore = "measures time"]
-fn speed_of_locked_accesses() {
+fn measure_locked_accesses() {
     compare_with_single_packets("locked additions", || start(ADDITIONS));
     compare_in_shared_memory("locked additions", ADDITIONS);
 }
@@ -289,7 +289,7 @@ fn speed_of_locked_accesses() {
 /// often.
 #[test]
 #[ignore = "measures time"]
-fn speed_of_special_conditions() {
+fn measure_special_conditions() {
     for (name, code) in [
         ("scalar dot product", DOT_PRODUCT),
         ("calls and returns", CALLS),
@@ -315,7 +315,7 @@ fn speed_of_special_conditions() {
 
 #[test]
 #[ignore = "measures time"]
-fn speed_of_kernels() {
+fn measure_kernels() {
     for (name, code) in [
         ("scalar dot product", DOT_PRODUCT),
         ("calls and returns", CALLS),
