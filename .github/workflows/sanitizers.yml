@@ -60,16 +60,19 @@ jobs:
         run: |
           # Windows process replay alone took over three hours under ASan.
           # Partition only the library and keep integration binaries unfiltered.
+          # A failure in one crate must not hide what the others show.
           asan=(cargo +nightly test -Z build-std --target x86_64-unknown-linux-gnu
-                --no-default-features)
+                --no-default-features --no-fail-fast)
           harness=(--include-ignored --test-threads=1)
+          status=0
           if [[ "$PARTITION" == address-windows-process ]]; then
-            "${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}"
+            "${asan[@]}" -p rax-user-windows --lib -- "${harness[@]}" || status=$?
           else
-            "${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}"
+            "${asan[@]}" --workspace --exclude rax-user-windows --exclude rax-capi --features all-guests,all-personalities,x86_64-suite --lib -- "${harness[@]}" || status=$?
             read -r -a integrations <<< "$CORE_INTEGRATIONS"
-            "${asan[@]}" -p rax --features all-guests,all-personalities,x86_64-suite "${integrations[@]}" -- "${harness[@]}"
+            "${asan[@]}" -p rax --features all-guests,all-personalities,x86_64-suite "${integrations[@]}" -- "${harness[@]}" || status=$?
           fi
+          exit "$status"
       - name: cargo test under -Zsanitizer=thread
         if: matrix.san == 'thread'
         env:
