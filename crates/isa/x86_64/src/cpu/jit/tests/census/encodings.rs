@@ -64,7 +64,8 @@ impl Map {
     pub(super) fn exists_in(self, mode: Mode) -> bool {
         match self {
             Self::Rex2 | Self::ApxMap4 => mode == Mode::Long,
-            Self::Vex | Self::Xop | Self::Evex => mode != Mode::Real16,
+            // They raise #UD in real mode and in virtual-8086 mode.
+            Self::Vex | Self::Xop | Self::Evex => !mode.is_16_bit(),
             _ => true,
         }
     }
@@ -74,7 +75,7 @@ impl Map {
 const TAIL: [u8; 8] = [1, 0, 0, 0, 0, 0, 0, 0];
 
 fn memory_rm(mode: Mode) -> u8 {
-    if mode == Mode::Real16 { 7 } else { 3 }
+    if mode.is_16_bit() { 7 } else { 3 }
 }
 
 fn push(out: &mut Vec<Vec<u8>>, parts: &[&[u8]]) {

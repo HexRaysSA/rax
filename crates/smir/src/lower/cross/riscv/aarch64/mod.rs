@@ -29,7 +29,6 @@ impl RegionHost for Aarch64Host {
         let inline = Inline {
             float: true,
             half: features.half,
-            half_from_integers: true,
             fma: true,
         };
         engine::compile(

@@ -51,6 +51,27 @@ fn local_virtual_counts_match(
             .all(|(reg, count)| virtual_uses.get(reg) == Some(count))
 }
 
+/// Whether `op` uses one of the general registers R16 to R31, other than in its
+/// address or as the destination of the conversion `encoding`.
+fn uses_unexpected_new_gpr(op: &SmirOp, encoding: &X86LegacySseMemoryEncoding) -> bool {
+    let new_gpr = |reg: &VReg| match reg {
+        VReg::Arch(ArchReg::X86(x86)) => x86.gpr_index().filter(|&index| index >= 16),
+        _ => None,
+    };
+    let is_source = match &op.kind {
+        // The address is their only source.
+        OpKind::X86CheckAlignment { .. }
+        | OpKind::Load { .. }
+        | OpKind::VLoad { .. }
+        | OpKind::Lea { .. } => false,
+        OpKind::Store { src, .. } | OpKind::VStore { src, .. } => new_gpr(src).is_some(),
+        kind => kind.source_vregs().iter().any(|reg| new_gpr(reg).is_some()),
+    };
+    let dests = op.kind.dests();
+    let mut new_dests = dests.iter().filter_map(new_gpr);
+    is_source || new_dests.any(|index| encoding.state_gpr_dst != Some(index))
+}
+
 fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp, encoding: &X86LegacySseMemoryEncoding) -> bool {
     let mmx_destination = (encoding.special == X86LegacySseMemorySpecial::MmxDst)
         .then_some(VReg::Arch(ArchReg::X86(X86Reg::Mm(encoding.reg_index))));
@@ -73,7 +94,12 @@ fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp, encoding: &X86LegacySseMemory
             | OpKind::PredStore { .. }
             | OpKind::X86String { .. }
             | OpKind::X86Cpuid { .. }
+            // The span is replayed as one instruction, which would lose the check.
+            | OpKind::X86RequireApx
     ) {
+        return true;
+    }
+    if uses_unexpected_new_gpr(op, encoding) {
         return true;
     }
     op.kind
@@ -91,9 +117,6 @@ fn op_is_forbidden_in_legacy_sse_span(op: &SmirOp, encoding: &X86LegacySseMemory
                         | X86Reg::K(_)
                         | X86Reg::Xmm(16..=31)
                 ))
-            ) || matches!(
-                reg,
-                VReg::Arch(ArchReg::X86(x86)) if x86.gpr_index().is_some_and(|idx| idx >= 16)
             )
         })
 }

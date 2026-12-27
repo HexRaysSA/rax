@@ -33,8 +33,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
-use rax_contracts::{MemAccess, MemRecord, VCpu, VcpuExit};
+use rax_contracts::{MemAccess, MemRecord, MemWatch, OwnerChanges, StopRanges, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_devices::interrupt::gic::Gic;
 use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
 use rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency;
@@ -97,13 +98,52 @@ struct LateBound {
 #[derive(Default)]
 struct MemRecorder {
     enabled: AtomicBool,
+    /// The accesses to record, or all of them without a watch.
+    watch: Mutex<Option<Arc<MemWatch>>>,
+    /// Called when an access in the watch has been recorded, which ends the run
+    /// behind the instruction.
+    kick: OnceLock<Arc<VcpuKick>>,
     records: Mutex<Vec<MemRecord>>,
 }
 
+/// The request that ends a run behind a watched access.
+const WATCHED_ACCESS: u32 = kick_bits::DEBUG;
+
 impl MemRecorder {
+    fn watch(&self) -> Option<Arc<MemWatch>> {
+        self.watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether the memory records every access, so that all instructions have to
+    /// be interpreted.
+    fn records_everything(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed) && self.watch().is_none()
+    }
+
+    /// Whether an access of the kind `access` in the page at `page` can have to
+    /// be recorded.
+    fn observes_page(&self, page: u64, access: MemoryAccessKind) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+            && self.watch().is_none_or(|watch| match access {
+                MemoryAccessKind::Fetch => watch.has_fetches_in_page(page),
+                MemoryAccessKind::Read | MemoryAccessKind::Write => watch.has_data_in_page(page),
+            })
+    }
+
     fn record(&self, access: MemAccess, addr: u64, bytes: &[u8]) {
         if !self.enabled.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(watch) = self.watch() {
+            if !watch.records(access, addr) {
+                return;
+            }
+            if let Some(kick) = self.kick.get() {
+                kick.raise(WATCHED_ACCESS);
+            }
         }
         let mut low = [0u8; 8];
         let copied = bytes.len().min(low.len());
@@ -123,13 +163,23 @@ impl MemRecorder {
         }
     }
 
-    fn set_enabled(&self, enabled: bool) {
-        self.enabled.store(enabled, Ordering::Relaxed);
+    /// Record the accesses in `watch`, all accesses, or none. Returns whether
+    /// that is a change.
+    fn set(&self, enabled: bool, watch: Option<Arc<MemWatch>>) -> bool {
+        let was_enabled = self.enabled.swap(enabled, Ordering::Relaxed);
+        let mut current = self
+            .watch
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_new = was_enabled != enabled || *current != watch;
+        *current = watch;
+        drop(current);
         if !enabled {
             if let Ok(mut records) = self.records.lock() {
                 records.clear();
             }
         }
+        is_new
     }
 
     fn drain(&self, out: &mut Vec<MemRecord>) {
@@ -318,6 +368,10 @@ impl GuestBridge {
 }
 
 impl ArmMemory for GuestBridge {
+    fn has_allocation_tags(&self) -> bool {
+        false
+    }
+
     fn send_event(&self) -> std::result::Result<(), ArmError> {
         if let Some(cluster) = &self.cluster {
             cluster
@@ -418,7 +472,7 @@ impl ArmMemory for GuestBridge {
     }
 
     fn jit_ram_snapshot(&self, addr: u64, buf: &mut [u8]) -> bool {
-        if self.recorder.enabled.load(Ordering::Relaxed) {
+        if self.recorder.records_everything() {
             return false;
         }
         if let Some(translation) = self.translation.as_deref() {
@@ -456,6 +510,30 @@ impl ArmMemory for GuestBridge {
 
     fn jit_code_page_host_ptr(&self, phys_page: u64) -> Option<*mut u8> {
         self.host_page(phys_page, MemoryAccessKind::Fetch)
+    }
+
+    fn has_page_reservation(&self, page: u64) -> bool {
+        self.host_page(page, MemoryAccessKind::Read)
+            .is_some_and(|host| self.exclusive.domain().has_page_reservation(host as usize))
+    }
+
+    /// Answers for the pages with watched addresses, which have no host pointer.
+    /// The interpreter makes the watched accesses.
+    fn jit_admits_access(&self, addr: u64, len: usize, write: bool) -> Option<bool> {
+        if !self.recorder.enabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let watch = self.recorder.watch()?;
+        if !watch.has_data_in_page(addr & !0xFFF) {
+            return None;
+        }
+        let kind = if write {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        let last = addr.saturating_add((len as u64).saturating_sub(1));
+        Some(!watch.has_data_in(addr, last) && self.atomic_host_ptr(addr, len, &[kind]).is_some())
     }
 
     fn atomic_load_le(
@@ -787,6 +865,11 @@ pub struct Aarch64Vcpu {
     insn_count: Arc<AtomicU64>,
     /// Steps in batches that entered an exception instead of retiring.
     exception_entries: u64,
+    /// Addresses that a batch of the embedder does not run over.
+    stop_ranges: Arc<StopRanges>,
+    /// Whether the embedder can have changed the memory since native code was
+    /// compared with it.
+    has_owner_changes: bool,
     /// Last heartbeat log (wall clock).
     last_heartbeat: rax_core::time::Instant,
     heartbeat_offset: std::time::Duration,
@@ -851,6 +934,8 @@ impl Aarch64Vcpu {
             exclusive: monitor.clone(),
         };
         let mut cpu = AArch64Cpu::new_with_cpu_id(config, Box::new(bridge), id);
+        // The recorder is new, so it has no other kick.
+        let _ = recorder.kick.set(cpu.kick().clone());
         if devices_enabled {
             if let Some(clock) = rax_core::timing::TimingContext::current() {
                 cpu.bind_system_counter(clock);
@@ -876,6 +961,8 @@ impl Aarch64Vcpu {
             recorder,
             insn_count: Arc::new(AtomicU64::new(0)),
             exception_entries: 0,
+            stop_ranges: Arc::default(),
+            has_owner_changes: true,
             last_heartbeat: rax_core::time::Instant::now(),
             heartbeat_offset: std::time::Duration::ZERO,
             trace_reg_last: 0,

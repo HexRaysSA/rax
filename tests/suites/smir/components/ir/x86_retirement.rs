@@ -72,8 +72,8 @@ fn restores_eliminated_instruction_order_after_cross_instruction_block_merging()
     a64.set_native_exits(exits);
     x86.set_jit_fault_deopt_guards(true);
     let lowered = x86.lower_function(&optimized).unwrap();
-    // Both guest NOPs have identities in SMIR. The first falls through
-    // without emitting bytes and the second commits their combined count.
+    // Both guest NOPs have identities in SMIR. The first falls through without
+    // emitting bytes, and the exit commits their combined count.
     let first = lowered.block_offsets[&BlockId(0)];
     let second = lowered.block_offsets[&BlockId(1)];
     let exit = lowered.block_offsets[&BlockId(2)];
@@ -85,11 +85,25 @@ fn restores_eliminated_instruction_order_after_cross_instruction_block_merging()
         &code[first - 4..first],
         &(-(lowered.stack_size as i32)).to_le_bytes()
     );
-    assert!(
-        code[second..exit]
-            .windows(4)
-            .any(|w| w == [0x48, 0x8d, 0x49, 2])
-    );
+    // An edge counts with LEA RCX,[RCX+disp8], and an exit with
+    // LEA RDX,[RDX+disp8]. The exit has the only update.
+    let updates: Vec<_> = code
+        .windows(4)
+        .enumerate()
+        .filter(|(_, insn)| matches!(insn[..3], [0x48, 0x8d, 0x49 | 0x52]))
+        .map(|(position, insn)| (position >= exit, insn[3]))
+        .collect();
+    assert_eq!(updates, [(true, 2)], "exit at {exit}: {code:02x?}");
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    {
+        use crate::smir::lower::runtime::{ExecMem, GuestRegs};
+
+        let mut registers = GuestRegs::default();
+        registers.retired_count = 40;
+        let executable = ExecMem::new(&code).unwrap();
+        executable.run(lowered.entry_offset, &mut registers);
+        assert_eq!((registers.exit_pc, registers.retired_count), (0x102, 42));
+    }
     assert!(a64.lower_function(&optimized).is_ok());
 }
 

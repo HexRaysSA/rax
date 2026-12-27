@@ -227,6 +227,13 @@ pub enum BarrierKind {
 
 /// Production-grade ARM memory interface.
 pub trait ArmMemory: Send + Sync + Debug {
+    /// Whether the memory may hold allocation tags. If it returns `false`, native
+    /// code performs the tag loads and stores of AArch64 without calling
+    /// [`Self::allocation_tag`] and [`Self::set_allocation_tag`].
+    fn has_allocation_tags(&self) -> bool {
+        true
+    }
+
     /// Allocation tags of a flat address space. Untagged backends read zero
     /// and discard tag stores. The address identifies a 16-byte granule.
     fn allocation_tag(&self, _address: u64) -> Result<u8, ArmError> {
@@ -404,6 +411,19 @@ pub trait ArmMemory: Send + Sync + Debug {
         false
     }
 
+    /// Whether an exclusive monitor of any CPU may have a reservation in the 4 KiB
+    /// page at the physical address `page`.
+    #[doc(hidden)]
+    fn has_page_reservation(&self, _page: u64) -> bool {
+        true
+    }
+
+    /// Provide host pointers for stores to the 4 KiB page at the physical address
+    /// `page` again, if the memory refuses them only because of a reservation
+    /// that no longer exists.
+    #[doc(hidden)]
+    fn readmit_direct_stores(&mut self, _page: u64) {}
+
     // =========================================================================
     // Instruction Fetch
     // =========================================================================
@@ -426,7 +446,9 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// starting at `phys_page` (`phys_page & 0xFFF == 0`), ONLY if the entire
     /// 4 KiB page is contiguous host RAM with no MMIO overlap, no access
     /// recording, no COW/copy-tracking (for `write == true`), and no side
-    /// effects. Returns `None` by default (fail-closed).
+    /// effects. Accesses through the pointer skip [`Self::check_tags`], so a
+    /// memory with tag checks returns `None`. Returns `None` by default
+    /// (fail-closed).
     #[doc(hidden)]
     fn jit_ram_page_host_ptr(&self, _phys_page: u64, _write: bool) -> Option<*mut u8> {
         None
@@ -864,6 +886,10 @@ impl Default for StandardMemory {
 }
 
 impl ArmMemory for StandardMemory {
+    fn has_allocation_tags(&self) -> bool {
+        false
+    }
+
     fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         // MPU check
         self.do_mpu_check(addr, buf.len(), AccessType::Read)?;
@@ -1046,6 +1072,10 @@ impl FlatMemory {
 }
 
 impl ArmMemory for FlatMemory {
+    fn has_allocation_tags(&self) -> bool {
+        false
+    }
+
     fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         let offset = self.translate(addr, buf.len())?;
         buf.copy_from_slice(&self.data[offset..offset + buf.len()]);

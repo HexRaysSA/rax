@@ -441,6 +441,12 @@ impl Aarch64GuestRegs {
     pub const ACCESS_WRITES: u64 = 1 << 0;
     /// The access of an `access_callout_fn` has the permissions of EL0.
     pub const ACCESS_UNPRIVILEGED: u64 = 1 << 1;
+    /// Native code can repeat the instruction of an `access_callout_fn`, a
+    /// load-exclusive that uses the monitor of the host.
+    pub const ACCESS_REPEATABLE: u64 = 1 << 2;
+    /// Result of an `access_callout_fn` that has done nothing but provide the
+    /// translation. Native code repeats the instruction.
+    pub const ACCESS_REPEATS: u64 = 2;
 
     /// A native exit, rather than an ordinary `Return`, recorded `pc`.
     pub const EXIT_VALID: u64 = 1 << 0;

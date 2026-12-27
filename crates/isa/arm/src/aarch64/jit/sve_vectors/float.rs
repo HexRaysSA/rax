@@ -10,7 +10,7 @@ use super::*;
 /// The Advanced SIMD opcodes for halfwords and for words. That for doublewords
 /// is the one for words with bit 22 set.
 #[derive(Clone, Copy)]
-struct Forms {
+pub(super) struct Forms {
     half: u32,
     single: u32,
 }
@@ -21,7 +21,7 @@ const fn forms(half: u32, single: u32) -> Forms {
 
 impl Forms {
     /// `None` for BF16, which has the element size 0.
-    fn sized(self, size: u32) -> Option<u32> {
+    pub(super) fn sized(self, size: u32) -> Option<u32> {
         match size {
             0 => None,
             1 => Some(self.half),
@@ -32,7 +32,7 @@ impl Forms {
 
 const FADD: Forms = forms(0x4e40_1400, 0x4e20_d400);
 const FSUB: Forms = forms(0x4ec0_1400, 0x4ea0_d400);
-const FMUL: Forms = forms(0x6e40_1c00, 0x6e20_dc00);
+pub(super) const FMUL: Forms = forms(0x6e40_1c00, 0x6e20_dc00);
 const FMULX: Forms = forms(0x4e40_1c00, 0x4e20_dc00);
 const FDIV: Forms = forms(0x6e40_3c00, 0x6e20_fc00);
 const FABD: Forms = forms(0x6ec0_1400, 0x6ea0_d400);
@@ -40,7 +40,7 @@ const FMAXNM: Forms = forms(0x4e40_0400, 0x4e20_c400);
 const FMINNM: Forms = forms(0x4ec0_0400, 0x4ea0_c400);
 const FMAX: Forms = forms(0x4e40_3400, 0x4e20_f400);
 const FMIN: Forms = forms(0x4ec0_3400, 0x4ea0_f400);
-const FMLA: Forms = forms(0x4e40_0c00, 0x4e20_cc00);
+pub(super) const FMLA: Forms = forms(0x4e40_0c00, 0x4e20_cc00);
 const FMLS: Forms = forms(0x4ec0_0c00, 0x4ea0_cc00);
 const FNEG: Forms = forms(0x6ef8_f800, 0x6ea0_f800);
 const FCMEQ: Forms = forms(0x4e40_2400, 0x4e20_e400);
@@ -53,7 +53,7 @@ const FACGT: Forms = forms(0x6ec0_2c00, 0x6ea0_ec00);
 const UNSIGNED: u32 = 1 << 29;
 
 /// The bits of zero or a power of two for elements of `1 << size` bytes.
-fn number(size: u32, value: f64) -> u64 {
+pub(super) fn number(size: u32, value: f64) -> u64 {
     match size {
         1 if value == 0.0 => 0,
         // Only the bias of the exponent differs from that of a double.
@@ -64,7 +64,7 @@ fn number(size: u32, value: f64) -> u64 {
 }
 
 /// The sign bit of an element of `1 << size` bytes.
-fn sign_bit(size: u32) -> u64 {
+pub(super) fn sign_bit(size: u32) -> u64 {
     1 << ((8 << size) - 1)
 }
 
@@ -85,14 +85,20 @@ impl Builder {
             0b001 if self.field(19, 2) == 0b10 => self.compare_with_zero(),
             0b001 => self.floating_reduction(),
             0b010 | 0b011 | 0b110 | 0b111 => self.floating_comparison(),
-            0b100 => self.predicated_floating_binary(),
+            0b100 => match self.zm() {
+                0b01001 => self.scale(),
+                0b10000..=0b10111 => self.trigonometric_accumulate(),
+                _ => self.predicated_floating_binary(),
+            },
+            0b101 if self.field(19, 5) == 0b00011 => self.binary_exponent(),
             0b101 => self.predicated_floating_unary(),
+            _ if self.field(10, 3) == 0b011 => self.trigonometric_square(),
             _ => None,
         }
     }
 
     /// `rn` with zeros in the inactive elements.
-    fn active(&mut self, rn: u32, mask: u32) -> u32 {
+    pub(super) fn active(&mut self, rn: u32, mask: u32) -> u32 {
         self.binary(AND, rn, mask)
     }
 

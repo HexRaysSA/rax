@@ -87,10 +87,9 @@ impl NativeContext {
     ) {
         self.jumps
             .select(epoch, &mut |page| cpu.jit_code_address(page));
-        if let Some((guest_pc, region)) = region {
-            self.jumps.insert(guest_pc, region);
-        }
-        self.ext.jump_tables = self.jumps.tables();
+        self.jumps.enter(region);
+        self.ext.jump_table = self.jumps.jump_table();
+        self.ext.return_table = self.jumps.return_table();
     }
 
     /// Why native code did not reach the region at `guest_pc` by itself.
@@ -99,8 +98,8 @@ impl NativeContext {
     }
 }
 
-/// Implements [`X86A64EnterVectors`] for native code that goes on in a region
-/// with vector code.
+/// Implements [`X86A64EnterVectors`] for the first vector instruction of a run
+/// or behind an instruction of the interpreter.
 ///
 /// # Safety
 ///
@@ -111,6 +110,10 @@ unsafe extern "C" fn rax_x86_a64_enter_vectors(state: *mut Aarch64GuestRegs) {
     let (cpu, context) = unsafe { running(state) };
     context.ext.vectors_active = 1;
     cpu.jit_export_vectors(context);
+    #[cfg(test)]
+    {
+        cpu.jit_host.vector_entries += 1;
+    }
 }
 
 /// The vCPU and the context of the native code that called the runtime.
@@ -156,15 +159,24 @@ impl X86_64Vcpu {
     /// Move the guest state that native code owns into its layout, with the
     /// vector state if `vectors` is set. The flags must be materialized.
     pub(super) fn jit_export_state(&mut self, context: &mut NativeContext, vectors: bool) {
-        context.regs.x[..16].copy_from_slice(&general_registers!(self.regs));
-        if self.apx {
-            context.ext.egpr = extended_registers!(self.regs);
-        }
+        self.jit_export_registers(context);
         context.ext.vectors_active = u64::from(vectors);
         if vectors {
             self.jit_export_vectors(context);
         }
         self.jit_export_environment(context);
+    }
+
+    /// Move the general-purpose registers and the flags into the layout of native
+    /// code. The flags must be materialized.
+    pub(super) fn jit_export_registers(&self, context: &mut NativeContext) {
+        let NativeContext { regs, ext, .. } = context;
+        regs.x[..16].copy_from_slice(&general_registers!(self.regs));
+        if self.apx {
+            ext.egpr = extended_registers!(self.regs);
+        }
+        set_regs_rflags(regs, self.regs.rflags);
+        regs.x86_flags_shadow = self.regs.rflags;
     }
 
     /// Move the flags and what depends on the mode and privilege level of the
@@ -179,8 +191,7 @@ impl X86_64Vcpu {
             self.sregs.cr0 & 1 != 0 && self.sregs.cs.l && self.regs.rflags & flags::bits::VM == 0,
         );
         let sregs = &self.sregs;
-        ext.segment_bases =
-            [&sregs.es, &sregs.cs, &sregs.ss, &sregs.ds].map(|segment| segment.base);
+        ext.segment_bases = [sregs.es.base, sregs.cs.base, sregs.ss.base, sregs.ds.base];
         if ext.vectors_active != 0 {
             self.jit_export_vector_rights(ext);
         }
@@ -192,11 +203,19 @@ impl X86_64Vcpu {
         ext.xcr0 = self.xcr0;
         ext.efer = self.sregs.efer;
         ext.rflags = self.regs.rflags;
-        ext.cpl = u64::from(self.sregs.cs.selector & 3);
+        ext.cpl = u64::from(self.cpl());
     }
 
     /// Reverse of [`Self::jit_export_state`].
     pub(super) fn jit_import_state(&mut self, context: &mut NativeContext) {
+        self.jit_import_registers(context);
+        if std::mem::take(&mut context.ext.vectors_active) != 0 {
+            self.jit_import_vectors(context);
+        }
+    }
+
+    /// The part of [`Self::jit_import_state`] besides the vector state.
+    pub(super) fn jit_import_registers(&mut self, context: &NativeContext) {
         self.jit_import_system(context);
         let regs = &context.regs;
         let values = &regs.x;
@@ -212,9 +231,6 @@ impl X86_64Vcpu {
         };
         if self.apx {
             extended_registers!(self.regs) = context.ext.egpr;
-        }
-        if std::mem::take(&mut context.ext.vectors_active) != 0 {
-            self.jit_import_vectors(context);
         }
     }
 
@@ -281,7 +297,7 @@ impl X86_64Vcpu {
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.mmu
             .sync_jit_fast_tlb_context(&self.sregs, self.regs.rflags, self.pkru);
-        let readable = !self.mmu.mem_rec_on()
+        let readable = !self.mmu.records_everything()
             && (self.mmu.has_flat_translation() || self.mmu.user_tables.is_none())
             && !self.jit_checks_alignment();
         let writable = readable && !rax_memory::reservations::write_watches_active();
@@ -299,9 +315,6 @@ impl X86_64Vcpu {
 
     /// Whether data accesses without natural alignment fault.
     pub(super) fn jit_checks_alignment(&self) -> bool {
-        const CR0_AM: u64 = 1 << 18;
-        self.sregs.cr0 & CR0_AM != 0
-            && self.regs.rflags & flags::bits::AC != 0
-            && self.sregs.cs.selector & 3 == 3
+        self.alignment_checks_enabled()
     }
 }

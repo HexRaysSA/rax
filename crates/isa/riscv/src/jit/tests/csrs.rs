@@ -20,9 +20,19 @@ const SSCRATCH: u32 = 0x140;
 const SEPC: u32 = 0x141;
 const MSTATUS: u32 = 0x300;
 const MIE: u32 = 0x304;
-/// CSRs with native accesses. `mhartid` is read-only.
-const NATIVE: [u32; 13] = [
-    SSTATUS, SIE, SSCRATCH, SEPC, 0x142, 0x143, MSTATUS, MIE, 0x340, 0x341, 0x342, 0x343, 0xf14,
+const STVEC: u32 = 0x105;
+const SCOUNTEREN: u32 = 0x106;
+const SIP: u32 = 0x144;
+const MEDELEG: u32 = 0x302;
+const MIDELEG: u32 = 0x303;
+const MTVEC: u32 = 0x305;
+const MCOUNTEREN: u32 = 0x306;
+const MIP: u32 = 0x344;
+/// CSRs with native accesses. The last four are read-only.
+const NATIVE: [u32; 27] = [
+    SSTATUS, SIE, STVEC, SCOUNTEREN, SSCRATCH, SEPC, 0x142, 0x143, SIP, MSTATUS, 0x301, MEDELEG,
+    MIDELEG, MIE, MTVEC, MCOUNTEREN, 0x340, 0x341, 0x342, 0x343, MIP, 0x34a, 0x34b, 0xf11, 0xf12,
+    0xf13, 0xf14,
 ];
 const STATUS_SIE: u64 = 1 << 1;
 const STATUS_MIE: u64 = 1 << 3;
@@ -65,14 +75,27 @@ fn prepare(random: &mut Random, cpu: &mut RiscVCpu) {
     }
     // Interrupts that are not enabled stay pending without being taken.
     let interrupts = |random: &mut Random| random.next() & IMPLEMENTED_INTERRUPT_MASK;
-    cpu.csr_write(0x303, interrupts(random)).unwrap();
+    cpu.csr_write(MIDELEG as u16, interrupts(random)).unwrap();
     if random.one_in(2) {
         cpu.set_interrupt_pending(interrupts(random), true);
+    }
+    if random.one_in(2) {
+        cpu.csr_write(MIP as u16, interrupts(random)).unwrap();
     }
     cpu.csr_write(MIE as u16, interrupts(random)).unwrap();
     // A trap continues in the handler at 0, which has no instructions.
     for csr in [SSTATUS, SSCRATCH, SEPC, 0x142, 0x143, MSTATUS, 0x341, 0x342] {
         cpu.csr_write(csr as u16, status(random) & word).unwrap();
+    }
+    for csr in [SCOUNTEREN, MEDELEG, MCOUNTEREN] {
+        cpu.csr_write(csr as u16, random.next() & word).unwrap();
+    }
+    if random.one_in(4) {
+        // Handlers in every mode that a program can write.
+        for csr in [STVEC, MTVEC] {
+            let mode = random.below(4);
+            cpu.csr_write(csr as u16, (CODE + 0x800) | mode).unwrap();
+        }
     }
 }
 
@@ -172,6 +195,82 @@ fn trap_handlers_and_critical_sections_call_no_helper() {
         STATUS_SIE
     );
     assert_eq!(cpu.csr_read(SIE as u16), Ok(SUPERVISOR_TIMER));
+}
+
+/// Firmware sets up traps and forwards interrupts with these registers.
+#[test]
+fn machine_registers_need_no_helper() {
+    let registers = [
+        STVEC, SCOUNTEREN, SIP, 0x301, MEDELEG, MIDELEG, MTVEC, MCOUNTEREN, MIP, 0x34a, 0x34b,
+    ];
+    let mut program = vec![csrr(6, 0xf11), csrr(7, 0xf12), csrr(8, 0xf13)];
+    for csr in registers {
+        for function in [1, 2, 3, 5, 6, 7] {
+            program.push(access(function, csr, 10, 9));
+            program.push(csrr(11, csr));
+            program.push(add(12, 12, 11));
+        }
+    }
+    program.push(ECALL);
+    for value in [0, 0b1, 0b10, 0b11, 0x222, 0x8000_0b03, u64::MAX] {
+        let count = program.len() as u64 + 1;
+        let before = helpers::calls();
+        let (_, exit) = compare(RiscVConfig::rv64gc(), &program, count, |cpu| {
+            cpu.set_x(9, value);
+            // A pending interrupt that is not enabled stays pending.
+            cpu.set_interrupt_pending(IMPLEMENTED_INTERRUPT_MASK, true);
+            cpu.csr_write(MIE as u16, 0).unwrap();
+        });
+        assert_eq!(exit, RiscVExit::Ecall, "{value:#x}");
+        // Delegation leaves to the runtime while the hart has the external
+        // interrupt, and the environment call is one more.
+        let calls = helpers::calls() - before;
+        assert_eq!(calls, 6 + 1, "{value:#x}");
+    }
+}
+
+/// Every write that makes an enabled interrupt deliverable ends the native code
+/// before the next instruction.
+#[test]
+fn a_register_that_makes_an_interrupt_deliverable_ends_the_region() {
+    const HANDLER: u64 = CODE + 0x800;
+    const SOFTWARE: u64 = 1 << cause::INT_S_SOFTWARE;
+    for (csr, function, delegated, pending, privilege) in [
+        // The interrupt becomes pending.
+        (MIP, 2, 0, 0, Priv::Machine),
+        (MIP, 1, 0, 0, Priv::Machine),
+        (MIP, 6, 0, 0, Priv::Machine),
+        (SIP, 2, SOFTWARE, 0, Priv::Supervisor),
+        (SIP, 6, SOFTWARE, 0, Priv::Supervisor),
+        // The mode that takes it changes to the current one.
+        (MIDELEG, 1, SOFTWARE, SOFTWARE, Priv::Machine),
+    ] {
+        let source = match function {
+            // x9 holds the interrupt, and x0 nothing.
+            _ if csr == MIDELEG => 0,
+            6 => SOFTWARE as u32,
+            _ => 9,
+        };
+        let change = access(function, csr, 0, source);
+        let program = [addi(5, 5, 1), change, addi(5, 5, 1), ECALL];
+        let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, 5, |cpu| {
+            cpu.write_memory(HANDLER, &assemble(&[addi(6, 6, 1), 0]))
+                .unwrap();
+            for vector in [STVEC, MTVEC] {
+                cpu.csr_write(vector as u16, HANDLER).unwrap();
+            }
+            cpu.csr_write(MIDELEG as u16, delegated).unwrap();
+            cpu.csr_write(MIE as u16, SOFTWARE).unwrap();
+            cpu.csr_write(MIP as u16, pending).unwrap();
+            cpu.csr_write(MSTATUS as u16, STATUS_SIE | STATUS_MIE)
+                .unwrap();
+            cpu.set_x(9, SOFTWARE);
+            cpu.set_privilege(privilege);
+        });
+        let what = format!("{csr:#x} {function}");
+        assert_eq!(exit, RiscVExit::Trap(Trap::illegal(0)), "{what}");
+        assert_eq!((cpu.x(5), cpu.x(6)), (1, 1), "{what}");
+    }
 }
 
 #[test]

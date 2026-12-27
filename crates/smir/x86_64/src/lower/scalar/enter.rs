@@ -109,6 +109,7 @@ impl X86_64Lowerer {
             op: "X86Enter".into(),
             operand: "requires exact C8 iw ib provenance and matching masked payload".into(),
         })?;
+        let completed = self.emit_inline_enter(&encoding)?;
 
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
@@ -166,6 +167,9 @@ impl X86_64Lowerer {
         self.emit_flag_preserving_stack_pop8();
         self.emit_native_exit(block.ops[op_index].guest_pc);
         self.patch_rel32_to_current(done)?;
+        if let Some(completed) = completed {
+            self.patch_rel32_to_current(completed)?;
+        }
         Ok(true)
     }
 }

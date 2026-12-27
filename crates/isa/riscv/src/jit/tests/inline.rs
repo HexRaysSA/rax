@@ -9,22 +9,39 @@ use rax_smir::optimize::OptLevel;
 use super::super::helpers::calls;
 use super::census::{Class, host_has_all_extensions, measure};
 use super::config;
-use super::walker::{CODE, DATA, Random, Sample, State, hart, place};
+use super::walker::{CODE, DATA, RAM, RAM_LEN, Random, Sample, State, hart, place};
+use crate::cpu::RiscVCpu;
 
 const SEED: u64 = 0x1_4115;
 /// Random states for each form.
 const STATES: usize = 16;
 
 /// Vector types by their `SEW` and `LMUL` fields.
-const M1: u64 = 0;
-const M2: u64 = 1;
+pub(super) const M1: u64 = 0;
+pub(super) const M2: u64 = 1;
 const M4: u64 = 2;
 const M8: u64 = 3;
-const MF2: u64 = 7;
+pub(super) const MF2: u64 = 7;
+
+/// Major opcodes of vector memory instructions.
+const VECTOR_LOAD: u32 = 0x07;
+const VECTOR_STORE: u32 = 0x27;
 
 /// Run `word` in random states that `change` completes. The result has to equal
 /// direct execution and generated code must not call anything.
 fn check(isa: Isa, word: u32, change: impl Fn(&mut Random, &mut State)) {
+    check_unless(isa, word, 1, change, |_| false);
+}
+
+/// [`check`] for `rounds` times as many states. Generated code may call the
+/// runtime for the results that `may_call` accepts.
+pub(super) fn check_unless(
+    isa: Isa,
+    word: u32,
+    rounds: usize,
+    mut change: impl FnMut(&mut Random, &mut State),
+    may_call: impl Fn(&RiscVCpu) -> bool,
+) {
     let config = config(Xlen::Rv64, isa);
     let sample = Sample {
         config,
@@ -35,19 +52,19 @@ fn check(isa: Isa, word: u32, change: impl Fn(&mut Random, &mut State)) {
     let mut direct = hart(config, SEED);
     let initial = native.checkpoint_state();
     place(&mut direct, &sample.insn);
-    for _ in 0..STATES {
+    for _ in 0..STATES * rounds {
         let mut state = State::typical(&mut random);
         change(&mut random, &mut state);
         let what = format!("{word:#010x} {:?} in {state:x?}", sample.insn.op);
         let (class, retired) = measure(&mut native, &initial, &state, &sample);
         assert!(retired, "{what}");
-        if host_has_all_extensions() {
-            assert_eq!(class, Class::Native, "{what}");
-        }
         initial.clone().install_architectural(&mut direct);
         state.install(&mut direct);
         direct.set_pc(CODE);
         direct.step();
+        if host_has_all_extensions() && !may_call(&direct) {
+            assert_eq!(class, Class::Native, "{what}");
+        }
         for index in 0..32u8 {
             assert_eq!(native.x(index), direct.x(index), "x{index} {what}");
             assert_eq!(native.f(index), direct.f(index), "f{index} {what}");
@@ -57,11 +74,19 @@ fn check(isa: Isa, word: u32, change: impl Fn(&mut Random, &mut State)) {
         assert_eq!(native.vcsr(), direct.vcsr(), "vcsr {what}");
         assert_eq!(native.vl(), direct.vl(), "vl {what}");
         assert_eq!(native.vtype(), direct.vtype(), "vtype {what}");
+        if word & 0x7f == VECTOR_STORE {
+            let [stored, expected] = [&native, &direct].map(|cpu| {
+                let mut bytes = [0; 1024];
+                cpu.read_memory(DATA - 512, &mut bytes).unwrap();
+                bytes
+            });
+            assert_eq!(stored, expected, "memory {what}");
+        }
     }
 }
 
 /// `vtype` and a random length up to the largest one.
-fn set_type(random: &mut Random, state: &mut State, sew: u64, lmul: u64) {
+pub(super) fn set_type(random: &mut Random, state: &mut State, sew: u64, lmul: u64) {
     let register = 16 >> sew;
     let most = match lmul {
         M1..=M8 => register << lmul,
@@ -82,7 +107,7 @@ fn random_vectors(random: &mut Random, state: &mut State) {
 }
 
 /// Set every element of `SEW` 16, 32 or 64 to the result of `element`.
-fn fill(state: &mut State, sew: u64, mut element: impl FnMut() -> u64) {
+pub(super) fn fill(state: &mut State, sew: u64, mut element: impl FnMut() -> u64) {
     for lane in state
         .v
         .iter_mut()
@@ -93,7 +118,7 @@ fn fill(state: &mut State, sew: u64, mut element: impl FnMut() -> u64) {
     }
 }
 
-const OPFVV: u32 = 1;
+pub(super) const OPFVV: u32 = 1;
 
 #[test]
 fn classes_of_all_numbers_are_inline() {
@@ -185,7 +210,67 @@ fn rounding_to_odd_is_inline() {
     }
 }
 
-const OPFVF: u32 = 5;
+/// Zeros and numbers from the smallest normal to the largest one of binary16.
+#[test]
+fn rounding_to_odd_binary16_numbers_is_inline() {
+    const LEAST: u64 = 0x3880_0000;
+    const LARGEST: u64 = 0x477f_e000;
+    for lmul in [MF2, M1, M4] {
+        for unmasked in [false, true] {
+            for mode in 0..5 {
+                let word = op_v(0b010010, OPFVV, unmasked, 0b10101);
+                check(Isa::rv64gc(), word, |random, state| {
+                    set_type(random, state, 1, lmul);
+                    state.fcsr = mode << 5;
+                    fill(state, 2, || {
+                        // Exact, next to it, a tie, or arbitrary below the last
+                        // place.
+                        let below = [0, 1, 0x0fff, 0x1000, 0x1fff, random.below(0x2000)];
+                        let below = below[random.below(6) as usize];
+                        let above = LEAST + (random.below(LARGEST - LEAST) & !0x1fff);
+                        let magnitudes = [0, LEAST, LARGEST, LARGEST - 1, above | below];
+                        let magnitude = magnitudes[(random.below(10) as usize).min(4)];
+                        random.below(2) << 31 | magnitude
+                    });
+                });
+            }
+        }
+    }
+}
+
+/// A configuration with an illegal type sets `vill` instead of trapping.
+/// Programs probe the supported types with it.
+#[test]
+fn illegal_vector_types_are_recorded_inline() {
+    // A reserved LMUL, elements of 128 bits, elements larger than the group, and
+    // a reserved bit.
+    let types = [0b0_0000_0100, 0b0_0010_0000, 0b0_0001_1101, 0b1_0000_0000];
+    for vtype in types {
+        for rd in [0, 5, 10] {
+            for rs1 in [0, 5, 31] {
+                let fields = vtype << 20 | rs1 << 15 | 7 << 12 | rd << 7 | 0x57;
+                // vsetvli and vsetivli
+                for word in [fields, 0b11 << 30 | fields] {
+                    check(Isa::rv64gc(), word, |random, state| {
+                        random_vectors(random, state);
+                    });
+                }
+                // vsetvl with the type in x5
+                let register = 1 << 31 | 5 << 20 | rs1 << 15 | 7 << 12 | rd << 7 | 0x57;
+                check(Isa::rv64gc(), register, |random, state| {
+                    let types = [
+                        vtype.into(),
+                        u64::from(vtype) | 1 << 63,
+                        random.next() | 256,
+                    ];
+                    state.x[5] = types[random.below(3) as usize];
+                });
+            }
+        }
+    }
+}
+
+pub(super) const OPFVF: u32 = 5;
 
 /// Vector instructions with binary16 elements, except for `vfncvt.rod.f.f.w`,
 /// on numbers from 2 up to 3 whose results are ordinary.
@@ -421,6 +506,59 @@ fn permutations_of_all_groups_are_inline() {
     }
 }
 
+/// Instructions that read or write mask bits, for every number of elements and
+/// with `v0` as the destination of the bits.
+#[test]
+fn masks_of_all_groups_are_inline() {
+    const OPIVV: u32 = 0;
+    const OPMVV: u32 = 2;
+    // Integer and floating-point comparisons.
+    let integers = (0b011000..=0b011101).map(|funct6| (funct6, OPIVV));
+    let floats = [0b011000, 0b011001, 0b011011, 0b011100].map(|funct6| (funct6, OPFVV));
+    let mut words = Vec::new();
+    for (funct6, funct3) in integers.chain(floats) {
+        for unmasked in [false, true] {
+            let word = op_v(funct6, funct3, unmasked, 16);
+            words.extend([(word, funct3), (word & !(31 << 7), funct3)]);
+        }
+    }
+    // Carries, and the logical operations on masks.
+    for funct6 in [0b010001, 0b010011] {
+        words.extend([false, true].map(|unmasked| (op_v(funct6, OPIVV, unmasked, 16), OPIVV)));
+    }
+    words.extend((0b011000..=0b011111).map(|funct6| (op_v(funct6, OPMVV, true, 16), OPMVV)));
+    // vadd.vv, vminu.vv, vmerge.vvm, vfsgnjn.vv and vfmin.vv
+    for funct6 in [0b000000, 0b000100, 0b010111] {
+        words.push((op_v(funct6, OPIVV, false, 16), OPIVV));
+    }
+    for funct6 in [0b001001, 0b000100] {
+        words.push((op_v(funct6, OPFVV, false, 16), OPFVV));
+    }
+    for sew in 0..4 {
+        for lmul in [MF2, M1, M2, M4, M8] {
+            if lmul == MF2 && sew == 3 {
+                continue;
+            }
+            for &(word, funct3) in &words {
+                if funct3 == OPFVV && sew == 0 {
+                    continue;
+                }
+                check(Isa::rv64gc(), word, |random, state| {
+                    random_vectors(random, state);
+                    set_type(random, state, sew, lmul);
+                    if random.one_in(2) {
+                        // Equal elements in both sources.
+                        let sources = state.v[8..24].iter_mut();
+                        for bytes in sources.flat_map(|v| v.chunks_exact_mut(1 << sew)) {
+                            bytes.fill([0, 0x3c, 0xbc][random.below(3) as usize]);
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
 /// Groups of 128 elements, whose masks need two host registers.
 #[test]
 fn groups_of_128_elements_are_inline() {
@@ -462,6 +600,92 @@ fn groups_of_128_elements_are_inline() {
                 state.x[16] = random.next();
                 state.vcsr = random.below(2);
             });
+        }
+    }
+}
+
+/// Vector load or store at `x10` with elements of `8 << sew` bits, the registers
+/// from `v8` and `selector` in the field of `rs2`.
+fn access(opcode: u32, fields: u32, unmasked: bool, selector: u32, sew: u64) -> u32 {
+    let width = [0, 5, 6, 7][sew as usize];
+    (fields - 1) << 29
+        | u32::from(unmasked) << 25
+        | selector << 20
+        | 10 << 15
+        | width << 12
+        | 8 << 7
+        | opcode
+}
+
+/// Accesses that continue in the next page, both of which have a translation.
+/// An element of a misaligned access and a segment can lie in both.
+#[test]
+fn accesses_to_two_pages_are_inline() {
+    const WHOLE_REGISTERS: u32 = 0b01000;
+    const FAULT_ONLY_FIRST: u32 = 0b10000;
+    for sew in 0..4 {
+        for lmul in [MF2, M1, M2] {
+            if lmul == MF2 && sew == 3 {
+                continue;
+            }
+            // Words, the elements in each segment and whether the address is a
+            // multiple of the element size.
+            let mut forms = vec![
+                (access(VECTOR_STORE, 1, true, 0, sew), 1, false),
+                (access(VECTOR_LOAD, 2, true, WHOLE_REGISTERS, sew), 1, false),
+            ];
+            for selector in [0, FAULT_ONLY_FIRST] {
+                for unmasked in [false, true] {
+                    let word = access(VECTOR_LOAD, 1, unmasked, selector, sew);
+                    forms.push((word, 1, !unmasked));
+                }
+            }
+            for fields in 2..=4 {
+                for unmasked in [false, true] {
+                    for (opcode, selector) in [
+                        (VECTOR_LOAD, 0),
+                        (VECTOR_LOAD, FAULT_ONLY_FIRST),
+                        (VECTOR_STORE, 0),
+                    ] {
+                        let word = access(opcode, fields, unmasked, selector, sew);
+                        forms.push((word, u64::from(fields), true));
+                    }
+                }
+            }
+            for (word, fields, aligned) in forms {
+                check(Isa::rv64gc(), word, |random, state| {
+                    random_vectors(random, state);
+                    set_type(random, state, sew, lmul);
+                    let elements = state.vl * fields;
+                    // Bytes in the first page.
+                    let bytes = if aligned {
+                        (1 + random.below(elements)) << sew
+                    } else {
+                        1 + random.below(elements << sew)
+                    };
+                    state.x[10] = DATA - bytes;
+                });
+            }
+        }
+    }
+}
+
+/// A fault-only-first load ends at the first active element without memory,
+/// also if generated code has loaded the elements before it.
+#[test]
+fn masked_loads_end_with_the_memory() {
+    const FAULT_ONLY_FIRST: u32 = 0b10000;
+    for sew in 0..4 {
+        for fields in 1..=3 {
+            let word = access(VECTOR_LOAD, fields, false, FAULT_ONLY_FIRST, sew);
+            let change = |random: &mut Random, state: &mut State| {
+                random_vectors(random, state);
+                set_type(random, state, sew, M2);
+                // The first element is inactive or has memory.
+                let elements = u64::from(fields) * (1 + random.below(state.vl));
+                state.x[10] = RAM + RAM_LEN as u64 - (elements << sew);
+            };
+            check_unless(Isa::rv64gc(), word, 4, change, |_| true);
         }
     }
 }
@@ -601,7 +825,7 @@ fn shifts_of_every_element_size_are_inline() {
 
 /// OP-V word with `vs2` = 8, the `vs1`, `rs1` or immediate field `second` and
 /// `vd` = 24.
-fn op_v(funct6: u32, funct3: u32, unmasked: bool, second: u32) -> u32 {
+pub(super) fn op_v(funct6: u32, funct3: u32, unmasked: bool, second: u32) -> u32 {
     funct6 << 26
         | u32::from(unmasked) << 25
         | 8 << 20

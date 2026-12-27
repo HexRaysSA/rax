@@ -287,6 +287,7 @@ fn lifted_xsave_xsaveopt_xrstor_roundtrip_masks_initialization_and_faults() {
 
     let x87_raw = [1, 2, 3, 4, 5, 6, 7, 0x80, 0xFF, 0x3F];
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+        x86.cs_l = true;
         x86.xcr0 = ALL;
         x86.x87.control_word = 0x027F;
         x86.x87.status_word = 3 << 11;
@@ -481,6 +482,78 @@ fn lifted_xsave_xsaveopt_xrstor_roundtrip_masks_initialization_and_faults() {
     opt_memory.read(24, &mut mxcsr).unwrap();
     assert_eq!(u32::from_le_bytes(mxcsr), 0x1F80);
 }
+/// Intel SDM Vol. 1, 10.5.1.2 and 13.13: outside 64-bit mode the instructions
+/// neither transfer XMM8 to XMM15, their upper parts and ZMM16 to ZMM31, nor
+/// write the locations of these registers.
+#[test]
+fn lifted_state_transfers_outside_64_bit_mode_use_eight_vector_registers() {
+    // All components except the opmask registers.
+    const COMPONENTS: u64 = 0xC7;
+    const AREA: u64 = 0x100;
+    let standard = [(160, 0..2), (576, 2..4), (1152, 4..8)];
+    let compacted = [(160, 0..2), (576, 2..4), (832, 4..8)];
+    let context = |seed: u64| {
+        let mut ctx = SmirContext::new_x86_64();
+        ctx.write_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rbx)), AREA);
+        ctx.write_vreg(VReg::Arch(ArchReg::X86(X86Reg::Rax)), COMPONENTS);
+        let ArchRegState::X86_64(x86) = &mut ctx.arch_regs else {
+            unreachable!()
+        };
+        x86.cs_l = false;
+        x86.xcr0 = 0xE7;
+        for (index, register) in x86.xmm.iter_mut().enumerate() {
+            for (lane, value) in register[..8].iter_mut().enumerate() {
+                *value = seed | (index * 8 + lane) as u64;
+            }
+        }
+        ctx
+    };
+    let registers = |ctx: &SmirContext| match &ctx.arch_regs {
+        ArchRegState::X86_64(x86) => x86.xmm,
+        _ => unreachable!(),
+    };
+
+    const FXRSTOR: [u8; 3] = [0x0F, 0xAE, 0x0B];
+    const XRSTOR: [u8; 3] = [0x0F, 0xAE, 0x2B];
+    const XRSTORS: [u8; 3] = [0x0F, 0xC7, 0x1B];
+    for (name, save, restore, components) in [
+        ("FXSAVE", [0x0F, 0xAE, 0x03], FXRSTOR, &standard[..1]),
+        ("XSAVE", [0x0F, 0xAE, 0x23], XRSTOR, &standard[..]),
+        ("XSAVEOPT", [0x0F, 0xAE, 0x33], XRSTOR, &standard[..]),
+        ("XSAVEC", [0x0F, 0xC7, 0x23], XRSTOR, &compacted[..]),
+        ("XSAVES", [0x0F, 0xC7, 0x2B], XRSTORS, &compacted[..]),
+    ] {
+        let mut memory = FlatMemory::new(0x1000);
+        memory.write(AREA, &[0xA5; 0xB00]).unwrap();
+        memory.write(AREA + 512, &[0; 64]).unwrap();
+        let mut source = context(0x1100_0000);
+        execute_lifted_x86(&save, &mut source, &mut memory);
+
+        let mut expected = vec![0xA5; 0xB00];
+        for (offset, lanes) in components {
+            let bytes: Vec<u8> = registers(&source)[..8]
+                .iter()
+                .flat_map(|register| &register[lanes.clone()])
+                .flat_map(|lane| lane.to_le_bytes())
+                .collect();
+            expected[*offset..][..bytes.len()].copy_from_slice(&bytes);
+        }
+        let mut image = vec![0; 0xB00];
+        memory.read(AREA, &mut image).unwrap();
+        assert_eq!(image[160..512], expected[160..512], "{name}");
+        assert_eq!(image[576..], expected[576..], "{name}");
+
+        let mut target = context(0x2200_0000);
+        let mut expected = registers(&target);
+        for (_, lanes) in components {
+            for (register, source) in expected[..8].iter_mut().zip(registers(&source)) {
+                register[lanes.clone()].copy_from_slice(&source[lanes.clone()]);
+            }
+        }
+        execute_lifted_x86(&restore, &mut target, &mut memory);
+        assert_eq!(registers(&target), expected, "{name}");
+    }
+}
 #[test]
 fn lifted_compacted_xsave_family_layout_restore_and_validation() {
     fn read_u64(memory: &mut FlatMemory, addr: u64) -> u64 {
@@ -504,6 +577,7 @@ fn lifted_compacted_xsave_family_layout_restore_and_validation() {
 
     let x87_raw = [9, 8, 7, 6, 5, 4, 3, 0x80, 0xFF, 0x3F];
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+        x86.cs_l = true;
         x86.xcr0 = ALL;
         x86.x87.set_logical_raw(0, x87_raw);
         // XINUSE[1] excludes MXCSR, but compacted saves have a specified

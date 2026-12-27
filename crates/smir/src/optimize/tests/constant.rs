@@ -121,7 +121,8 @@ fn constant_propagation_folds_crc32c_and_propagates_zero_extended_result() {
 #[test]
 fn aarch32_selective_flags_and_shift_32_survive_and_propagate_exactly() {
     let mut block = SmirBlock::new(BlockId(0), 0x1000);
-    let src = VReg::virt(0);
+    // The register tells the pass that the guest has the shifts of Arm.
+    let src = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
     let movs = VReg::virt(1);
     let lsr = VReg::virt(2);
     let asr = VReg::virt(3);
@@ -186,7 +187,6 @@ fn aarch32_selective_flags_and_shift_32_survive_and_propagate_exactly() {
     ));
 
     assert!(constant_propagation(&mut block) >= 2);
-    assert_eq!(constant_folding(&mut block), 0);
     assert!(matches!(
         block.ops[1].kind,
         OpKind::And { flags, .. } if flags == nz
@@ -358,46 +358,49 @@ fn aarch32_register_shift_metadata_and_low_byte_constants_are_exact() {
     ));
 }
 #[test]
-fn test_constant_folding() {
-    let mut block = SmirBlock::new(BlockId(0), 0x1000);
-
-    let v0 = VReg::virt(0);
-    let v1 = VReg::virt(1);
-
-    // and v0, v1, 0 -> mov v0, 0
-    block.push_op(make_op(
-        0,
-        OpKind::And {
-            dst: v0,
-            src1: v1,
-            src2: SrcOperand::Imm(0),
-            width: OpWidth::W64,
-            flags: FlagUpdate::None,
-        },
-    ));
-
-    block.set_terminator(Terminator::Return { values: vec![v0] });
-
-    let folded = constant_folding(&mut block);
-
-    assert_eq!(folded, 1);
-
-    // Check it was folded to a mov
-    if let OpKind::Mov { src, .. } = &block.ops[0].kind {
-        assert!(matches!(src, SrcOperand::Imm(0)));
-    } else {
-        panic!("Expected Mov operation");
+fn an_operation_with_a_known_result_is_a_constant() {
+    let dst = VReg::Arch(ArchReg::RiscV(RiscVReg::X(10)));
+    let source = VReg::Arch(ArchReg::RiscV(RiscVReg::X(11)));
+    let and_zero = OpKind::And {
+        dst,
+        src1: source,
+        src2: SrcOperand::Imm(0),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    };
+    let xor_itself = OpKind::Xor {
+        dst,
+        src1: source,
+        src2: SrcOperand::Reg(source),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    };
+    for kind in [and_zero, xor_itself] {
+        let kinds = simplified(vec![kind.clone()]);
+        assert!(
+            matches!(
+                kinds[..],
+                [OpKind::Mov {
+                    src: SrcOperand::Imm(0),
+                    ..
+                }]
+            ),
+            "{kind:?} became {kinds:?}"
+        );
     }
 }
 #[test]
 fn retains_x86_vector_identities_that_clear_state_above_the_encoded_width() {
-    let mut block = SmirBlock::new(BlockId(0), 0x1000);
     let dst = VReg::Arch(ArchReg::X86(X86Reg::Xmm(0)));
     let src1 = VReg::Arch(ArchReg::X86(X86Reg::Xmm(1)));
     let src2 = VReg::Arch(ArchReg::X86(X86Reg::Xmm(2)));
     let src3 = VReg::Arch(ArchReg::X86(X86Reg::Xmm(3)));
-    block.push_op(make_op(
-        0,
+
+    // Although each low 128-bit result is a source copy, all three x86
+    // operations clear shared vector state above bit 127. An unhinted VMov
+    // copies the complete internal vector value and is therefore not
+    // semantically equivalent, including when destination and source alias.
+    let kinds = simplified(vec![
         OpKind::X86TernaryLogic {
             dst,
             src1,
@@ -409,9 +412,6 @@ fn retains_x86_vector_identities_that_clear_state_above_the_encoded_width() {
             elem: VecElementType::I32,
             zeroing: false,
         },
-    ));
-    block.push_op(make_op(
-        1,
         OpKind::X86PackedRotate {
             dst,
             src: src1,
@@ -423,9 +423,6 @@ fn retains_x86_vector_identities_that_clear_state_above_the_encoded_width() {
             left: true,
             zeroing: false,
         },
-    ));
-    block.push_op(make_op(
-        2,
         OpKind::X86PackedFunnelShift {
             dst,
             src: src2,
@@ -438,69 +435,18 @@ fn retains_x86_vector_identities_that_clear_state_above_the_encoded_width() {
             left: false,
             zeroing: false,
         },
-    ));
-    block.set_terminator(Terminator::Return { values: vec![dst] });
-
-    // Although each low 128-bit result is a source copy, all three x86
-    // operations clear shared vector state above bit 127. An unhinted VMov
-    // copies the complete internal vector value and is therefore not
-    // semantically equivalent, including when destination and source alias.
-    assert_eq!(constant_folding(&mut block), 0);
-    assert!(matches!(
-        block.ops[0].kind,
-        OpKind::X86TernaryLogic {
-            imm: 0xAA,
-            width: VecWidth::V128,
-            ..
-        }
-    ));
-    assert!(matches!(
-        block.ops[1].kind,
-        OpKind::X86PackedRotate {
-            amount: 64,
-            width: VecWidth::V128,
-            ..
-        }
-    ));
-    assert!(matches!(
-        block.ops[2].kind,
-        OpKind::X86PackedFunnelShift {
-            amount: 128,
-            width: VecWidth::V128,
-            ..
-        }
-    ));
-}
-#[test]
-fn test_xor_same_register_fold() {
-    let mut block = SmirBlock::new(BlockId(0), 0x1000);
-
-    let v0 = VReg::virt(0);
-    let v1 = VReg::virt(1);
-
-    // xor v0, v1, v1 -> mov v0, 0
-    block.push_op(make_op(
-        0,
-        OpKind::Xor {
-            dst: v0,
-            src1: v1,
-            src2: SrcOperand::Reg(v1),
-            width: OpWidth::W64,
-            flags: FlagUpdate::None,
-        },
-    ));
-
-    block.set_terminator(Terminator::Return { values: vec![v0] });
-
-    let folded = constant_folding(&mut block);
-
-    assert_eq!(folded, 1);
-
-    if let OpKind::Mov { src, .. } = &block.ops[0].kind {
-        assert!(matches!(src, SrcOperand::Imm(0)));
-    } else {
-        panic!("Expected Mov operation");
-    }
+    ]);
+    assert!(
+        matches!(
+            kinds[..],
+            [
+                OpKind::X86TernaryLogic { imm: 0xAA, .. },
+                OpKind::X86PackedRotate { amount: 64, .. },
+                OpKind::X86PackedFunnelShift { amount: 128, .. },
+            ]
+        ),
+        "{kinds:?}"
+    );
 }
 #[test]
 fn optimize_function_preserves_faulting_load_after_mul_zero_fold() {
@@ -508,7 +454,7 @@ fn optimize_function_preserves_faulting_load_after_mul_zero_fold() {
 
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
     let load_tmp = builder.alloc_vreg();
-    let dst = VReg::Arch(ArchReg::X86(X86Reg::Rax));
+    let dst = VReg::Arch(ArchReg::RiscV(RiscVReg::X(10)));
 
     builder.push_op(
         0x1000,
@@ -592,6 +538,51 @@ fn test_copy_propagation() {
     } else {
         panic!("expected Add");
     }
+}
+/// `stp x29, x30, [sp, #-32]!` and `mov x29, sp`. The temporary with the
+/// written-back address dies at the write of SP, unless the second instruction
+/// reads it in the place of SP.
+#[test]
+fn a_temporary_does_not_take_the_place_of_a_register() {
+    let arm = |register| VReg::Arch(ArchReg::Arm(register));
+    let sp = arm(ArmReg::Sp);
+    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+    let address = builder.alloc_vreg();
+    let move_register = |dst, src| OpKind::Mov {
+        dst,
+        src: SrcOperand::Reg(src),
+        width: OpWidth::W64,
+    };
+    let below = |dst| OpKind::Add {
+        dst,
+        src1: sp,
+        src2: SrcOperand::Imm(-32),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    };
+    let store = |addr| OpKind::StorePair {
+        src1: arm(ArmReg::X(29)),
+        src2: arm(ArmReg::X(30)),
+        addr,
+        width: MemWidth::B8,
+    };
+    builder.push_op(0x1000, below(address));
+    builder.push_op(0x1000, store(Address::Direct(address)));
+    builder.push_op(0x1000, move_register(sp, address));
+    builder.push_op(0x1004, move_register(arm(ArmReg::X(29)), sp));
+    builder.set_terminator(Terminator::Return { values: vec![] });
+    let mut function = builder.finish();
+    function.attrs.precise_memory_exits = true;
+
+    optimize_function(&mut function, OptLevel::O2);
+    let kinds: Vec<&OpKind> = function.blocks[0].ops.iter().map(|op| &op.kind).collect();
+    let folded = store(Address::BaseOffset {
+        base: sp,
+        offset: -32,
+        disp_size: crate::ir::types::DispSize::Auto,
+    });
+    let expected = [folded, below(sp), move_register(arm(ArmReg::X(29)), sp)];
+    assert_eq!(format!("{kinds:?}"), format!("{expected:?}"));
 }
 #[test]
 fn test_copy_propagation_w32_not_recorded() {
@@ -878,4 +869,7 @@ fn propagated_shift_counts_follow_the_guest() {
     assert!(matches!(ebpf, None | Some(2)), "{ebpf:?}");
     let arm = result(|index| VReg::Arch(ArchReg::Arm(ArmReg::X(index))));
     assert_eq!(arm, Some(0));
+    // Nothing in a block of temporaries tells which rule holds.
+    let unknown = result(|index| VReg::virt(u32::from(index)));
+    assert_eq!(unknown, None);
 }

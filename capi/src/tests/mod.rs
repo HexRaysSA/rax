@@ -731,6 +731,8 @@ mod context_pauth;
 mod context_riscv;
 mod context_x86;
 mod header_sync;
+mod hook_order;
+mod hook_programs;
 mod process;
 mod registers_ext;
 mod riscv_state;

@@ -7,22 +7,23 @@
 use rax_contracts::{RetirementRun, RetirementStop, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu};
-use rax_isa_arm::aarch32::memory::mmu_v6::V6Access;
+use rax_isa_arm::aarch32::jit::system;
+use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access};
 use rax_model_arm::decoder::DecodedInsn;
 
-use super::super::native::{self, NativeBoard, NativeExecution, PageUse, Quiet};
+use super::super::native::{self, NativeBoard, NativeExecution, PageUse, PhysicalPage, Quiet};
+use super::super::read_descriptor;
 use super::{Armv6Vcpu, S3C_RAM_BASE, S3C_RAM_SIZE, S3cBridge};
 
 impl S3cBridge {
-    /// The physical address of a RAM byte, without a trace of the query.
-    fn probe_ram(&self, va: u32, access: V6Access) -> Option<u32> {
-        let mut inner = self.inner.borrow_mut();
-        let last_fault = inner.last_fault;
-        let translated = Self::translate(&self.mem, &mut inner, va, access);
-        inner.last_fault = last_fault;
-        translated
-            .ok()
-            .filter(|pa| (S3C_RAM_BASE..S3C_RAM_BASE + S3C_RAM_SIZE).contains(pa))
+    /// The RAM page behind the page at `page`, without a trace of the query.
+    fn probe_ram(&self, page: u32, access: V6Access) -> Option<PhysicalPage> {
+        let inner = self.inner.borrow();
+        let walk = |address| read_descriptor(&self.mem, u64::from(address));
+        let translation =
+            mmu_v6::translate_v6(&inner.mmu, page, inner.privileged, access, walk).ok()?;
+        let is_ram = (S3C_RAM_BASE..S3C_RAM_BASE + S3C_RAM_SIZE).contains(&translation.pa);
+        is_ram.then(|| translation.into())
     }
 }
 
@@ -68,6 +69,11 @@ impl NativeBoard for Armv6Vcpu {
         self.settle(outcome)
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        self.sync_mmu();
+        system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn)
+    }
+
     fn retire(&mut self, instructions: u32) {
         let instructions = u64::from(instructions);
         self.bridge.inner.borrow_mut().pwm.tick(instructions);
@@ -86,14 +92,19 @@ impl NativeBoard for Armv6Vcpu {
         Quiet::new(instructions, is_irq_pending, false, &self.cpu)
     }
 
-    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<u64> {
+    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage> {
         self.sync_mmu();
         let access = match access {
             // Instruction fetches take the read permission.
             PageUse::Fetch | PageUse::Read => V6Access::Read,
             PageUse::Write => V6Access::Write,
         };
-        self.bridge.probe_ram(page, access).map(u64::from)
+        self.bridge.probe_ram(page, access)
+    }
+
+    fn reads_code(&mut self, _page: u32, _code: PhysicalPage) -> bool {
+        // See `physical_page`.
+        true
     }
 
     fn exclusive_address(&self) -> Option<u32> {

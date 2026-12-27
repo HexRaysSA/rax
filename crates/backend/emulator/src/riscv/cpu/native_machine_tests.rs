@@ -14,7 +14,7 @@ use super::RiscVVcpu;
 use crate::riscv::platform::{BASE as CLINT, FINISHER_BASE, FREQUENCY_HZ, Platform};
 use crate::riscv::test_asm::{
     ECALL, FENCE, MRET, SFENCE_VMA, add, addi, amoadd_w, amoswap_w, andi, bge, blt, bne, csrr,
-    jump, ld, lr_w, lw, sc_w, sd, sw, write_words,
+    jalr, jump, ld, lr_w, lw, sc_w, sd, sw, write_words,
 };
 
 pub(super) const RAM: u64 = 0x8000_0000;
@@ -430,6 +430,100 @@ fn harts_that_fence_each_other_do_not_wait_for_ever() {
         .unwrap();
     for hart in workers.map(|worker| worker.join().unwrap()) {
         assert_eq!((hart.cpu.x(5), hart.cpu.x(6)), (0, 0));
+    }
+}
+
+/// One hart replaces an instruction that the other one executes all the time
+/// through another mapping. `FENCE.I` behind a load of the announcement has to
+/// make it visible, and the old instruction must not come back after that.
+#[test]
+fn a_hart_sees_the_code_of_another_one_after_its_fence_i() {
+    const ROUNDS: u64 = 1200;
+    const FENCE_I: u32 = 0x0000_100f;
+    const FUNCTION: u64 = HANDLER;
+    let (announced, acknowledged, failed) = (DATA, DATA + 0x100, DATA + 0x200);
+    // Round n makes the function return n.
+    let writer = [
+        add(12, 12, 14),
+        sw(12, 15),
+        FENCE,
+        sw(5, 13),
+        lw(7, 16, 0),
+        blt(7, 5, -4),
+        addi(5, 5, 1),
+        bne(5, 18, -28),
+        sw(19, 20),
+        jump(0),
+    ];
+    let reader = [
+        jalr(1, 15),
+        blt(6, 9, 40), // failure
+        lw(7, 13, 0),
+        bge(9, 7, -12),
+        FENCE,
+        FENCE_I,
+        jalr(1, 15),
+        bne(6, 7, 16), // failure
+        addi(9, 7, 0),
+        sw(9, 16),
+        jump(-40),
+        // Failure
+        addi(8, 0, 1),
+        sw(8, 17),
+        jump(0),
+    ];
+    for native in [[true, true], [false, true], [true, false]] {
+        let timing = Arc::new(TimingContext::with_mode(ClockMode::Wall));
+        let (memory, platform) = machine(2, timing);
+        write_words(&memory, PROGRAM, &writer);
+        write_words(&memory, OTHER_PROGRAM, &reader);
+        write_words(&memory, FUNCTION, &[addi(6, 0, 0), jalr(0, 1)]);
+        let mut harts = [0, 1].map(|id| hart(id, &memory, &platform));
+        for (hart, is_native) in harts.iter_mut().zip(native) {
+            hart.set_jit_enabled(is_native);
+            hart.cpu.set_x(13, announced);
+            hart.cpu.set_x(16, acknowledged);
+        }
+        let [writer, reader] = &mut harts;
+        writer.cpu.set_pc(PROGRAM);
+        for (register, value) in [
+            (5, 1),
+            (12, u64::from(addi(6, 0, 0))),
+            (14, 1 << 20),
+            (15, FUNCTION),
+            (18, ROUNDS + 1),
+            (19, 0x5555),
+            (20, FINISHER_BASE),
+        ] {
+            writer.cpu.set_x(register, value);
+        }
+        reader.cpu.set_x(15, FUNCTION - RAM + ALIAS);
+        reader.cpu.set_x(17, failed);
+        enter_supervisor(reader, OTHER_PROGRAM);
+
+        let workers = harts.map(|hart| std::thread::spawn(move || run_to_shutdown(hart)));
+        let word = |address| -> u32 {
+            memory
+                .load(GuestAddress(address), Ordering::SeqCst)
+                .unwrap()
+        };
+        while word(failed) == 0 && workers.iter().all(|worker| !worker.is_finished()) {
+            std::thread::yield_now();
+        }
+        platform
+            .write(FINISHER_BASE, &0x5555u32.to_le_bytes())
+            .unwrap();
+        let [writer, reader] = workers.map(|worker| worker.join().unwrap());
+        assert_eq!(
+            (word(failed), u64::from(word(acknowledged)), reader.cpu.x(9)),
+            (0, ROUNDS, ROUNDS),
+            "native {native:?}: the function returned {} in round {}",
+            reader.cpu.x(6),
+            reader.cpu.x(7),
+        );
+        for (hart, is_native) in [&writer, &reader].into_iter().zip(native) {
+            assert_eq!(hart.jit_stats().native_executions != 0, is_native);
+        }
     }
 }
 

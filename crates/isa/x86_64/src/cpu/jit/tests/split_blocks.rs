@@ -5,6 +5,7 @@ use super::super::profile::InsnClass;
 use super::census::differential::{Random, accept_host_exceptions, check_from, differences};
 use super::census::encodings::{Map, generate};
 use super::census::machine::{Direct, Machine, Mode};
+use super::random_operands::setting;
 use std::collections::{BTreeMap, BTreeSet};
 use vm_memory::Bytes;
 
@@ -12,6 +13,12 @@ const THREADS: usize = 4;
 /// Variants of every encoding with other registers, masks and addresses.
 const VARIANTS: u64 = 1;
 const SEED: u64 = 0x5B11_7B10;
+
+/// Seed of all operands. `RAX_SPLIT_SEED` replaces the default.
+fn base_seed() -> u64 {
+    static VALUE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| setting("RAX_SPLIT_SEED", SEED))
+}
 
 const F32_EDGES: [u32; 20] = [
     0,
@@ -59,23 +66,72 @@ const F64_EDGES: [u64; 20] = [
     0x3FE0_0000_0000_0000,
 ];
 
+const F16_EDGES: [u16; 32] = [
+    0, 0x8000, 0x3C00, 0xBC00, 0x7C00, 0xFC00, 0x7E00, 0xFE12, 0x7C01, 0xFD00, 0x0001, 0x8001,
+    0x03FF, 0x83FF, 0x0400, 0x8400, 0x7BFF, 0xFBFF, 0x3800, 0xB800, 0x4100, 0xC100, 0x3BFF, 0x3C01,
+    0x5BFF, 0x5C00, 0xDC00, 0x77FF, 0x7800, 0xF800, 0x0200, 0x1400,
+];
+
 /// Fill the vector and mask registers and the operand memory. One state in
 /// four has integer boundaries, the others have floating-point boundaries.
 fn randomize(machine: &mut Machine, seed: u64) {
-    let mut random = Random(seed ^ SEED);
-    let kind = random.next() & 3;
-    let mut lane = || match kind {
-        0 => random.operand(),
-        1 => F64_EDGES[random.next() as usize % F64_EDGES.len()],
-        2 => {
+    let mut random = Random(seed ^ base_seed());
+    match random.next() & 3 {
+        0 => fill(machine, random, Random::operand),
+        1 => fill(machine, random, |random| {
+            F64_EDGES[random.next() as usize % F64_EDGES.len()]
+        }),
+        2 => fill(machine, random, |random| {
             let choice = random.next();
             let low = F32_EDGES[(choice & 0xFFFF) as usize % F32_EDGES.len()];
             let high = F32_EDGES[(choice >> 32) as usize % F32_EDGES.len()];
             u64::from(low) | (u64::from(high) << 32)
-        }
+        }),
         // Normal numbers of moderate size.
-        _ => (random.next() & 0x807F_FFFF_807F_FFFF) | 0x3F80_0000_4000_0000,
-    };
+        _ => fill(machine, random, |random| {
+            (random.next() & 0x807F_FFFF_807F_FFFF) | 0x3F80_0000_4000_0000
+        }),
+    }
+}
+
+/// As [`randomize`], with FP16 boundaries, FP16 numbers of similar size or
+/// arbitrary words. One state in two has another rounding mode, and one in four
+/// has DAZ and FTZ.
+fn randomize_half_precision(machine: &mut Machine, seed: u64) {
+    let mut random = Random(seed ^ base_seed());
+    let choice = random.next();
+    if choice & 4 != 0 {
+        machine.cpu.mxcsr = (machine.cpu.mxcsr & !0x6000) | (choice >> 3 & 3) as u32 * 0x2000;
+    }
+    if choice & 0x60 == 0 {
+        // Denormals are zeros, and tiny results are flushed to zero.
+        machine.cpu.mxcsr |= 0x8040;
+    }
+    match choice & 3 {
+        0 => fill(machine, random, Random::next),
+        1 => fill(machine, random, |random| {
+            (random.next() & 0x8FFF_8FFF_8FFF_8FFF) | 0x3000_3000_3000_3000
+        }),
+        _ => fill(machine, random, |random| {
+            let choice = random.next().to_le_bytes();
+            let words = [0, 2, 4, 6].map(|index| {
+                let edge = F16_EDGES[usize::from(choice[index]) % F16_EDGES.len()];
+                // Some neighbors of the boundaries.
+                edge ^ u16::from(choice[index + 1] & 7 == 0)
+            });
+            let mut lane = 0;
+            for word in words {
+                lane = lane << 16 | u64::from(word);
+            }
+            lane
+        }),
+    }
+}
+
+/// Fill the vector registers and the operand memory from `lane`, and the mask
+/// registers with random bits.
+fn fill(machine: &mut Machine, mut random: Random, value: fn(&mut Random) -> u64) {
+    let mut lane = || value(&mut random);
     let regs = &mut machine.cpu.regs;
     for index in 0..16 {
         regs.xmm[index] = std::array::from_fn(|_| lane());
@@ -122,15 +178,37 @@ fn variant(mode: Mode, encoding: &[u8], random: &mut Random) -> Vec<u8> {
     insn
 }
 
+/// Encodings to compare, and the states to run them from.
+#[derive(Clone, Copy)]
+struct Sweep {
+    mode: Mode,
+    selects: fn(&[u8]) -> bool,
+    variants: u64,
+    adjust: fn(&mut Machine, u64),
+}
+
 fn sweep(mode: Mode) {
+    run_sweep(Sweep {
+        mode,
+        selects: |_| true,
+        variants: VARIANTS,
+        adjust: randomize,
+    });
+}
+
+fn run_sweep(sweep: Sweep) {
+    let mode = sweep.mode;
     let encodings: BTreeSet<Vec<u8>> = generate(Map::Evex, mode).into_iter().collect();
-    let encodings: Vec<_> = encodings.into_iter().collect();
+    let encodings: Vec<_> = encodings
+        .into_iter()
+        .filter(|encoding| (sweep.selects)(encoding))
+        .collect();
     let mut failures: BTreeMap<String, String> = BTreeMap::new();
     let mut compared = 0;
     std::thread::scope(|scope| {
         let workers: Vec<_> = encodings
             .chunks(encodings.len().div_ceil(THREADS))
-            .map(|chunk| scope.spawn(move || sweep_chunk(mode, chunk)))
+            .map(|chunk| scope.spawn(move || sweep_chunk(sweep, chunk)))
             .collect();
         for worker in workers {
             let (found, count) = worker.join().unwrap();
@@ -139,8 +217,9 @@ fn sweep(mode: Mode) {
         }
     });
     println!(
-        "[split-blocks] {} seed={SEED:#x} compared={compared} failing groups={}",
+        "[split-blocks] {} seed={} compared={compared} failing groups={}",
         mode.name(),
+        base_seed(),
         failures.len()
     );
     for (group, example) in &failures {
@@ -150,7 +229,8 @@ fn sweep(mode: Mode) {
     assert!(compared > 1000);
 }
 
-fn sweep_chunk(mode: Mode, chunk: &[Vec<u8>]) -> (BTreeMap<String, String>, usize) {
+fn sweep_chunk(sweep: Sweep, chunk: &[Vec<u8>]) -> (BTreeMap<String, String>, usize) {
+    let mode = sweep.mode;
     let mut scout = Machine::new(mode);
     let mut native = Machine::new(mode);
     let mut direct = Machine::new(mode);
@@ -162,14 +242,29 @@ fn sweep_chunk(mode: Mode, chunk: &[Vec<u8>]) -> (BTreeMap<String, String>, usiz
             continue;
         }
         let bytes = u64::from_le_bytes(encoding[..8].try_into().unwrap());
-        let mut random = Random(bytes ^ SEED);
-        for _ in 0..VARIANTS {
-            let insn = variant(mode, encoding, &mut random);
+        let mut random = Random(bytes ^ base_seed());
+        for number in 0..sweep.variants {
+            let mut insn = variant(mode, encoding, &mut random);
             let Direct::Retired(length) = scout.step(&insn) else {
                 continue;
             };
+            if insn[1] & 7 == 3 && number != 0 {
+                // Another immediate operand. VRANGE reserves its upper half.
+                let bits = if matches!(insn[4], 0x50 | 0x51) {
+                    0x0F
+                } else {
+                    0xFF
+                };
+                insn[length as usize - 1] = random.next() as u8 & bits;
+                if scout.step(&insn) != Direct::Retired(length) {
+                    continue;
+                }
+            }
             let insn = &insn[..length as usize];
-            let Some(found) = check_from(&mut native, &mut direct, insn, &randomize) else {
+            let adjust = |machine: &mut Machine, state: u64| {
+                (sweep.adjust)(machine, state ^ number << 40);
+            };
+            let Some(found) = check_from(&mut native, &mut direct, insn, &adjust) else {
                 continue;
             };
             compared += 1;
@@ -192,6 +287,245 @@ fn mode64_registers_masks_and_aliases_match_the_interpreter() {
 #[test]
 fn mode32_registers_masks_and_aliases_match_the_interpreter() {
     sweep(Mode::Protected32);
+}
+
+#[test]
+fn half_precision_boundaries_match_the_interpreter() {
+    run_sweep(Sweep {
+        mode: Mode::Long,
+        // Maps 5 and 6, and the FP16 forms of map 3.
+        selects: |insn| match insn[1] & 7 {
+            5 | 6 => true,
+            3 => insn[2] & 3 != 1,
+            _ => false,
+        },
+        variants: 6,
+        adjust: randomize_half_precision,
+    });
+}
+
+/// As [`randomize`], with integers and floating-point numbers around the limits
+/// of the integer types, in every rounding mode.
+fn randomize_near_limits(machine: &mut Machine, seed: u64) {
+    let mut random = Random(seed ^ base_seed());
+    let choice = random.next();
+    machine.cpu.mxcsr = (machine.cpu.mxcsr & !0x6000) | (choice >> 3 & 3) as u32 * 0x2000;
+    if choice & 0x60 == 0 {
+        machine.cpu.mxcsr |= 0x8040;
+    }
+    /// A power of two or a small number, with a change in the last places.
+    fn near_limit(random: &mut Random) -> f64 {
+        let choice = random.next();
+        let exponent = [0, 7, 8, 15, 16, 31, 32, 63, 64, 1, 10, 52, 53, 24, 23, 11];
+        let limit = 2f64.powi(exponent[(choice & 15) as usize]);
+        let distance = [0.0, 0.5, 1.0, 0.25, 0.75, 1.5, 0.499, 0.501][(choice >> 4 & 7) as usize];
+        let magnitude = if choice & 0x80 == 0 {
+            limit - distance
+        } else {
+            limit + distance
+        };
+        if choice & 0x100 == 0 {
+            magnitude
+        } else {
+            -magnitude
+        }
+    }
+    match choice & 7 {
+        0 | 1 => fill(machine, random, |random| {
+            [near_limit(random), near_limit(random)]
+                .map(|value| u64::from((value as f32).to_bits()))
+                .into_iter()
+                .fold(0, |lane, bits| lane << 32 | bits)
+        }),
+        2 | 3 => fill(machine, random, |random| near_limit(random).to_bits()),
+        4 => fill(machine, random, |random| near_limit(random) as i64 as u64),
+        5 => fill(machine, random, |random| near_limit(random) as u64),
+        6 => fill(machine, random, |random| {
+            let [low, high] = [near_limit(random), near_limit(random)];
+            u64::from(low as i32 as u32) | u64::from(high as u32) << 32
+        }),
+        _ => randomize(machine, seed.rotate_left(17)),
+    }
+}
+
+#[test]
+fn conversions_near_integer_limits_match_the_interpreter() {
+    run_sweep(Sweep {
+        mode: Mode::Long,
+        selects: |insn| match (insn[1] & 7, insn[4]) {
+            (1, 0x78..=0x7B | 0xE6 | 0x5B | 0x5A) => true,
+            (5, 0x5A | 0x5B | 0x1D | 0x68..=0x6D | 0x78..=0x7D | 0x2A | 0x2C | 0x2D) => true,
+            (6, 0x13) => true,
+            _ => false,
+        },
+        variants: 8,
+        adjust: randomize_near_limits,
+    });
+}
+
+/// Numbers of one format for the functions of exponents and significands, with
+/// every rounding mode, and with DAZ and FTZ independent of each other.
+fn randomize_special(machine: &mut Machine, seed: u64) {
+    let mut random = Random(seed ^ base_seed());
+    let choice = random.next();
+    machine.cpu.mxcsr &= !0xE040;
+    machine.cpu.mxcsr |= (choice >> 3 & 3) as u32 * 0x2000;
+    machine.cpu.mxcsr |= if choice & 0x60 == 0 { 0x40 } else { 0 };
+    machine.cpu.mxcsr |= if choice & 0x180 == 0 { 0x8000 } else { 0 };
+    /// A boundary, a number with a small exponent of either sign, an integer or
+    /// half of one, a tiny number, or arbitrary bits.
+    fn number(random: &mut Random, fraction: u32, exponents: u32, edges: &[u64]) -> u64 {
+        let choice = random.next();
+        let bits = random.next();
+        let width = 1 + exponents + fraction;
+        let sign = (choice >> 8 & 1) << (width - 1);
+        let digits = match choice >> 9 & 3 {
+            0 => 0,
+            1 => 1 << (fraction - 1),
+            _ => bits & ((1 << fraction) - 1),
+        };
+        let bias = (1u64 << (exponents - 1)) - 1;
+        let small = (choice >> 16 & 15) + bias - 7;
+        match choice & 7 {
+            0 | 1 => edges[(choice >> 24) as usize % edges.len()],
+            2 | 3 => sign | small << fraction | digits,
+            4 => {
+                // A multiple of 1/2 with a magnitude below 2^k.
+                let count = (choice >> 16 & 7) as u32;
+                let kept = !0 << (fraction - count.min(fraction));
+                sign | (bias + u64::from(count)) << fraction | digits & kept
+            }
+            5 => sign | (choice >> 16 & 3) << fraction | digits,
+            6 => bits & (u64::MAX >> (64 - width)),
+            _ => sign | (bias + (choice >> 16) % (bias + 1)) << fraction | digits,
+        }
+    }
+    match choice & 7 {
+        0..=2 => fill(machine, random, |random| {
+            let edges = F16_EDGES.map(u64::from);
+            (0..4).fold(0, |lane, _| lane << 16 | number(random, 10, 5, &edges))
+        }),
+        3 | 4 => fill(machine, random, |random| {
+            let edges = F32_EDGES.map(u64::from);
+            (0..2).fold(0, |lane, _| lane << 32 | number(random, 23, 8, &edges))
+        }),
+        _ => fill(machine, random, |random| number(random, 52, 11, &F64_EDGES)),
+    }
+}
+
+/// Extreme and equal elements for sums of products, and arbitrary bits.
+fn randomize_products(machine: &mut Machine, seed: u64) {
+    /// Lane from four words of `values`.
+    fn words(random: &mut Random, values: &[u16]) -> u64 {
+        let choice = random.next().to_le_bytes();
+        (0..4).fold(0, |lane, index| {
+            lane << 16 | u64::from(values[usize::from(choice[index]) % values.len()])
+        })
+    }
+    let mut random = Random(seed ^ base_seed());
+    match random.next() & 7 {
+        // Most sums exceed 32 bits.
+        0 | 1 => fill(machine, random, |random| {
+            words(random, &[0x8000, 0x7FFF, 0xFFFF, 0x8000, 0x8080, 0x7F7F])
+        }),
+        // Accumulators near the limits, and small products.
+        2 => fill(machine, random, |random| {
+            words(random, &[0x7FFF, 0xFFFF, 0x8000, 0x0000, 0x0001, 0x00FF])
+        }),
+        // Equal elements.
+        3 => fill(machine, random, |random| {
+            let choice = random.next();
+            (choice & 3) << 32 | choice >> 8 & 3
+        }),
+        4 | 5 => fill(machine, random, Random::next),
+        _ => randomize(machine, seed.rotate_left(23)),
+    }
+}
+
+/// Dot products, 52-bit products, sums of absolute differences, bit matrices,
+/// ciphers, conflicts, compression, and moves of single words.
+#[test]
+fn products_and_bit_operations_match_the_interpreter() {
+    run_sweep(Sweep {
+        mode: Mode::Long,
+        selects: |insn| match (insn[1] & 7, insn[4]) {
+            (2, 0x50..=0x53 | 0xD2 | 0xD3 | 0xB4 | 0xB5) => true,
+            (2, 0x72) => insn[2] & 3 >= 2,
+            (2, 0x83 | 0x8F | 0xC4 | 0xCF | 0xDC..=0xDF) => true,
+            (2, 0x62 | 0x63 | 0x88..=0x8B) => true,
+            (3, 0x42 | 0x44 | 0xCE | 0xCF) => true,
+            (1, 0xE6) => insn[2] & 3 == 2,
+            (5, 0x10 | 0x11 | 0x6E | 0x7E) => true,
+            _ => false,
+        },
+        variants: 12,
+        adjust: randomize_products,
+    });
+}
+
+/// VGETEXP, VGETMANT, VRNDSCALE, VREDUCE, VSCALEF, VRANGE, VMINMAX, VFIXUPIMM and
+/// VFPCLASS with every kind of operand and immediate.
+#[test]
+fn special_functions_match_the_interpreter() {
+    run_sweep(Sweep {
+        mode: Mode::Long,
+        selects: |insn| match (insn[1] & 7, insn[4]) {
+            (2 | 6, 0x42 | 0x43 | 0x2C | 0x2D) => insn[2] & 3 == 1,
+            (3, 0x08..=0x0B | 0x26 | 0x27 | 0x50..=0x57 | 0x66 | 0x67) => insn[2] & 3 < 2,
+            _ => false,
+        },
+        variants: 12,
+        adjust: randomize_special,
+    });
+}
+
+/// Numbers for the estimates of reciprocals and square roots: any exponent, the
+/// exponents at both ends, denormals of every size, and exact powers of two.
+fn randomize_estimates(machine: &mut Machine, seed: u64) {
+    fn number(random: &mut Random, fraction: u32, exponents: u32) -> u64 {
+        let (choice, bits) = (random.next(), random.next());
+        let largest = (1u64 << exponents) - 1;
+        let digits = match choice >> 8 & 3 {
+            0 => 0,
+            _ => bits & ((1 << fraction) - 1),
+        };
+        // Only the root depends on the sign.
+        let sign = u64::from(choice >> 16 & 7 == 0) << (exponents + fraction);
+        let exponent = match choice & 7 {
+            0..=2 => (choice >> 24) & largest,
+            3 => largest - (choice >> 24 & 3),
+            4 => choice >> 24 & 3,
+            _ => {
+                let small = (1u64 << fraction | digits) >> (1 + (choice >> 24) % 56);
+                return sign | small;
+            }
+        };
+        sign | exponent << fraction | digits
+    }
+    let mut random = Random(seed ^ base_seed());
+    let choice = random.next();
+    machine.cpu.mxcsr &= !0xE040;
+    machine.cpu.mxcsr |= (choice >> 3 & 3) as u32 * 0x2000;
+    machine.cpu.mxcsr |= if choice & 0x60 == 0 { 0x40 } else { 0 };
+    machine.cpu.mxcsr |= if choice & 0x180 == 0 { 0x8000 } else { 0 };
+    if choice & 1 == 0 {
+        fill(machine, random, |random| {
+            (0..2).fold(0, |lane, _| lane << 32 | number(random, 23, 8))
+        });
+    } else {
+        fill(machine, random, |random| number(random, 52, 11));
+    }
+}
+
+/// VRCP14 and VRSQRT14, which have exact results for every operand.
+#[test]
+fn estimates_match_the_interpreter() {
+    run_sweep(Sweep {
+        mode: Mode::Long,
+        selects: |insn| matches!((insn[1] & 7, insn[2] & 3, insn[4]), (2, 1, 0x4C..=0x4F)),
+        variants: 48,
+        adjust: randomize_estimates,
+    });
 }
 
 /// VEX and legacy instructions that share the code of split blocks, with
@@ -309,8 +643,9 @@ fn narrow_sweep(mode: Mode) {
         }
     }
     println!(
-        "[split-blocks] {} narrow seed={SEED:#x} compared={compared} failing={}",
+        "[split-blocks] {} narrow seed={} compared={compared} failing={}",
         mode.name(),
+        base_seed(),
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -626,6 +961,54 @@ const MEMORY_FORMS: &[(&str, &[u8])] = &[
     (
         "vcompressps [rbx], zmm18",
         &[0x62, 0xE2, 0x7D, 0x48, 0x8A, 0x13],
+    ),
+    (
+        "vpexpandd zmm1{k3}, [rbx]",
+        &[0x62, 0xF2, 0x7D, 0x4B, 0x89, 0x0B],
+    ),
+    (
+        "vpexpandb zmm1{k3}{z}, [rbx]",
+        &[0x62, 0xF2, 0x7D, 0xCB, 0x62, 0x0B],
+    ),
+    (
+        "vmovdqu8 [rbx]{k3}, xmm2",
+        &[0x62, 0xF1, 0x7F, 0x0B, 0x7F, 0x13],
+    ),
+    (
+        "vmovdqu8 [rbx]{k3}, ymm18",
+        &[0x62, 0xE1, 0x7F, 0x2B, 0x7F, 0x13],
+    ),
+    (
+        "vmovss [rbx]{k3}, xmm2",
+        &[0x62, 0xF1, 0x7E, 0x0B, 0x11, 0x13],
+    ),
+    (
+        "vpmovqb [rbx]{k3}, zmm2",
+        &[0x62, 0xF2, 0x7E, 0x4B, 0x32, 0x13],
+    ),
+    (
+        "vpmovqb [rbx]{k3}, xmm2",
+        &[0x62, 0xF2, 0x7E, 0x0B, 0x32, 0x13],
+    ),
+    (
+        "vpmovqd [rbx]{k3}, xmm2",
+        &[0x62, 0xF2, 0x7E, 0x0B, 0x35, 0x13],
+    ),
+    (
+        "vpmovqd [rbx]{k3}, zmm2",
+        &[0x62, 0xF2, 0x7E, 0x4B, 0x35, 0x13],
+    ),
+    (
+        "vfmaddcph zmm1{k3}, zmm2, [rbx]",
+        &[0x62, 0xF6, 0x6E, 0x4B, 0x56, 0x0B],
+    ),
+    (
+        "vdpbf16ps zmm1{k3}, zmm2, [rbx]{1to16}",
+        &[0x62, 0xF2, 0x6E, 0x5B, 0x52, 0x0B],
+    ),
+    (
+        "vpmadd52huq zmm1{k3}, zmm2, [rbx]",
+        &[0x62, 0xF2, 0xED, 0x4B, 0xB5, 0x0B],
     ),
     (
         "vp4dpwssds zmm1{k3}, zmm8+3, [rbx]",

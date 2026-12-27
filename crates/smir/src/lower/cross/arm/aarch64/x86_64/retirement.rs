@@ -10,6 +10,7 @@ use crate::hash::FastHashMap;
 use crate::ir::types::{BlockId, DispSize, OpWidth};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 
+use super::homes::StateWord;
 use super::region::Fused;
 use super::{Aarch64X86_64Lowerer, RHS, STATE};
 
@@ -47,14 +48,51 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    /// Add `count` instructions to the retirement count.
+    /// Add `count` instructions to the retirement count. Uses `RHS` unless the
+    /// count has a register. RFLAGS keeps its value if it holds NZCV.
     pub(super) fn emit_count_instructions(&mut self, count: u64) {
+        let keeps_flags = self.holds_host_nzcv();
         let mut left = count;
         while left != 0 {
             let step = left.min(i32::MAX as u64);
-            self.emit_add_to_counter(Aarch64GuestRegs::RETIRED_COUNT_OFFSET, step as i32);
+            match self.homes.word(StateWord::RetiredCount) {
+                Some(host) if keeps_flags => self.asm().emit_lea(host, host, step as i32),
+                Some(host) => self.asm().emit_add_ri(host, step as i64, OpWidth::W64),
+                None => {
+                    self.emit_add_to_counter(Aarch64GuestRegs::RETIRED_COUNT_OFFSET, step as i32);
+                }
+            }
             left -= step;
         }
+    }
+
+    /// Weight of the accesses to the retirement count in the guest state that a
+    /// register for it saves. Only a linked region has one.
+    pub(super) fn retirement_accesses(&self, func: &SmirFunction) -> u32 {
+        /// The count is loaded and stored for each addition.
+        const ADDITION: u32 = 2;
+        if self.linked.is_none() {
+            return 0;
+        }
+        let mut accesses = 0_u32;
+        for block in &func.blocks {
+            let Some(plan) = self.region.blocks.get(&block.id) else {
+                continue;
+            };
+            let successors = block.terminator.successors();
+            let adds = successors.is_empty()
+                || successors.iter().any(|successor| !self.carries(*successor));
+            let checks = successors
+                .iter()
+                .filter(|successor| {
+                    self.native_exit_edges
+                        .contains_key(&(block.id, **successor))
+                })
+                .count() as u32;
+            let accessed = checks + if adds { ADDITION } else { 0 };
+            accesses = accesses.saturating_add(plan.weight.saturating_mul(accessed));
+        }
+        accesses
     }
 
     /// Instructions before `block` that nothing has counted when it starts.

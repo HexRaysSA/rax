@@ -1,7 +1,11 @@
 //! Descriptor-table register memory operands for SGDT, SIDT, LGDT and LIDT.
 
 use crate::cpu::X86_64Vcpu;
-use rax_core::error::Result;
+use rax_core::error::{MemoryAccessKind, Result};
+
+/// Alignment of the contents of GDTR and IDTR in memory, which SGDT and SIDT
+/// check at CPL 3 (Intel SDM 086 Vol. 3A, Table 7-7).
+const IMAGE_ALIGNMENT: u8 = 4;
 
 impl X86_64Vcpu {
     /// Read a complete descriptor-table pseudo-descriptor before exposing
@@ -62,6 +66,7 @@ impl X86_64Vcpu {
             payload[2..6].copy_from_slice(&base32.to_le_bytes());
             (6, 4, u64::from(base32))
         };
+        self.check_alignment(addr, IMAGE_ALIGNMENT, MemoryAccessKind::Write)?;
         let result = self.mmu.write(addr, &payload[..len], &self.sregs);
         #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
         if result.is_ok() {

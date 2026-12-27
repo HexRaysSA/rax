@@ -215,6 +215,40 @@ fn sve_fscale_updates_status() {
     assert_eq!(cpu.fpsr & (FPSR_UFC | FPSR_IXC), FPSR_UFC | FPSR_IXC);
 }
 #[test]
+fn sve_scaling_and_squaring_flush_tiny_results() {
+    const FZ: u32 = 1 << 24;
+    const FZ16: u32 = 1 << 19;
+    const RM: u32 = 0b10 << 22;
+    const ROUNDED: u32 = FPSR_UFC | FPSR_IXC;
+    // FPRoundBase flushes a value below the smallest normal number before it
+    // rounds, and sets no more than UFC. FSCALE scales -1.0, and FTSMUL squares
+    // 2^-100.
+    let cases = [
+        (0x6589_8020, FZ, 0xbf80_0000, -140, 0x8000_0000, FPSR_UFC), // FSCALE .S
+        (0x6589_8020, RM, 0xbf80_0000, -140, 0x8000_0200, 0),
+        (0x6589_8020, RM, 0xbf80_0000, -152, 0x8000_0001, ROUNDED),
+        (0x6549_8020, FZ16 | RM, 0xbc00, -20, 0x8000, FPSR_UFC), // FSCALE .H
+        (0x6549_8020, FZ | RM, 0xbc00, -25, 0x8001, ROUNDED),
+        (0x6581_0c00, FZ, 0x0d80_0000, 1, 0x8000_0000, FPSR_UFC), // FTSMUL .S
+        (0x6581_0c00, 0, 0x0d80_0000, 1, 0x8000_0000, ROUNDED),
+    ];
+    for (word, fpcr, operand, other, expected, status) in cases {
+        let mut cpu = create_cpu_with_insn(word);
+        cpu.sysregs.el1.cpacr |= (0b11 << 20) | (0b11 << 16); // FPEN + ZEN
+        cpu.fpcr = fpcr;
+        cpu.set_simd(0, operand);
+        cpu.set_simd(1, u128::from(other as u32));
+        cpu.set_sve_pred(0, 0x000f);
+
+        assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+        let element_bits = 8 << (word >> 22 & 3);
+        let element = cpu.get_simd(0) & ((1 << element_bits) - 1);
+        let case = format!("{word:#x} with FPCR {fpcr:#x} and {other}");
+        assert_eq!(element, expected, "{case}");
+        assert_eq!(cpu.fpsr, status, "{case}");
+    }
+}
+#[test]
 fn sve_fscale_preserves_half_nan_payloads() {
     // FSCALE Z0.H, P0/M, Z0.H, Z0.H
     let mut cpu = create_cpu_with_insn(0x6549_8000);

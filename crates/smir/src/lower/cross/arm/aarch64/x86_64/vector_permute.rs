@@ -167,7 +167,7 @@ impl Aarch64X86_64Lowerer {
     ) -> Result<bool, LowerError> {
         let first = table_register(table, tables, lanes)?;
         let bytes = usize::from(lanes);
-        if !self.host.sse42 || !matches!(bytes, 8 | 16) {
+        if !matches!(bytes, 8 | 16) {
             return Ok(false);
         }
         let index = self.read_vector(index, X0)?;

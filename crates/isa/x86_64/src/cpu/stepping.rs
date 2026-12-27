@@ -24,6 +24,29 @@ impl X86_64Vcpu {
     /// shadow that protected this boundary. Fetch/decode/execution faults also
     /// consume the shadow because delivery of that event ends inhibition.
     pub fn step(&mut self) -> Result<Option<VcpuExit>> {
+        #[cfg(test)]
+        {
+            self.interpreted += 1;
+        }
+        self.attempt(Self::step_inner)
+    }
+
+    /// Like [`Self::step`] for the instruction at RIP, which `decoded` describes.
+    /// The caller knows that its bytes and the mode have not changed since then.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn step_decoded(&mut self, decoded: &DecodeCacheEntry) -> Result<Option<VcpuExit>> {
+        self.attempt(|cpu| cpu.step_decoded_inner(decoded))
+    }
+
+    /// Execute the instruction at RIP with `execute`, as [`Self::step`] describes.
+    #[inline(always)]
+    fn attempt(
+        &mut self,
+        execute: impl FnOnce(&mut Self) -> Result<Option<VcpuExit>>,
+    ) -> Result<Option<VcpuExit>> {
         self.io_completion_result()?;
         // A zero-progress native exit can fall straight through to step()
         // without another cache lookup. Consume the restart even if this
@@ -37,10 +60,6 @@ impl X86_64Vcpu {
         }
         self.interrupt_inhibit = false;
         self.attempted_rip = self.regs.rip;
-        #[cfg(test)]
-        {
-            self.interpreted += 1;
-        }
         let before = self.insn_count;
         self.instruction_faulted = false;
         let single_step = self.user_single_step_enabled();
@@ -65,8 +84,17 @@ impl X86_64Vcpu {
             self.sregs.dr6 |= breakpoints;
             self.inject_exception(1, None).map(|()| None)
         } else {
-            self.step_inner()
+            match execute(self) {
+                Err(Error::AlignmentFault { .. }) => {
+                    self.inject_exception(17, Some(0)).map(|()| None)
+                }
+                result => result,
+            }
         };
+        if !self.sregs.cs.l {
+            // EIP wraps behind an instruction at the end of 4 GiB.
+            self.regs.rip &= u64::from(u32::MAX);
+        }
         let faulted = std::mem::take(&mut self.instruction_faulted);
         if result.is_err() || faulted {
             if self.user_mode_enabled()

@@ -247,7 +247,7 @@ fn an_enabled_dtcm_hides_ram() {
     // RAM, the empty TCM, RAM as before, and RAM after the third store.
     assert_eq!(cpu.regs[2], 64 * (7 + 7 + 2));
     assert_eq!(cpu.regs[3], 2);
-    assert!(pair.native_instructions() > 500);
+    pair.assert_native_share(90);
 }
 
 #[test]
@@ -281,7 +281,131 @@ fn an_enabled_itcm_hides_code_in_ram() {
     });
     pair.run_total(2000, 1000);
     assert_eq!(pair.native.cpu.regs[2], 64 + 64 * 16);
-    assert!(pair.native_instructions() > 500);
+    pair.assert_native_share(90);
+}
+
+/// The sum of an immediate over `count` iterations of a loop that adds one to
+/// it after those with a multiple of 32 iterations left.
+fn sum_of_changing_immediate(count: u32) -> u32 {
+    let mut immediate = 1;
+    let mut sum = 0;
+    for left in (1..=count).rev() {
+        sum += immediate;
+        immediate += u32::from(left % 32 == 0);
+    }
+    sum
+}
+
+#[test]
+fn code_in_the_itcm_uses_the_dtcm_and_changes_itself() {
+    // Neither of the TCMs has RAM behind it.
+    const ITCM: u32 = 0x0020_0000;
+    const DTCM: u32 = 0x0030_0000;
+    let words: [u32; 12] = [
+        0xe491_3004, // loop: ldr r3, [r1], #4
+        0xe022_23e3, // eor r2, r2, r3, ror #7
+        0xe581_2000, // str r2, [r1]
+        0xe3c1_1c01, // bic r1, r1, #0x100
+        0xe284_4001, // changed: add r4, r4, #1
+        0xe310_001f, // tst r0, #31
+        0x0598_6010, // ldreq r6, [r8, #16]
+        0x0286_6001, // addeq r6, r6, #1
+        0x0588_6010, // streq r6, [r8, #16]
+        0xe250_0001, // subs r0, r0, #1
+        0x1aff_fff4, // bne loop
+        0xeaff_fffe, // stop: b stop
+    ];
+    let mut pair = versatile(&[]);
+    pair.each(|board| {
+        let tcm = &mut board.cpu.tcm;
+        tcm.itcm.write_region_reg(ITCM | 1);
+        tcm.dtcm.write_region_reg(DTCM | 1);
+        for (address, word) in (ITCM..).step_by(4).zip(words) {
+            assert!(tcm.try_write_data(address, &word.to_le_bytes()));
+        }
+        assert!(tcm.try_write_data(DTCM, &0x1234_5678u32.to_le_bytes()));
+        let regs = &mut board.cpu.regs;
+        (regs[0], regs[1], regs[8], regs[15]) = (300, DTCM, ITCM, ITCM);
+    });
+    pair.run_total(4000, 1000);
+    assert_eq!(pair.native.cpu.regs[4], sum_of_changing_immediate(300));
+    let tcm = &pair.native.cpu.tcm;
+    assert!(*tcm == pair.interpreted.cpu.tcm);
+    let mut changed = [0; 4];
+    assert!(tcm.try_fetch(ITCM + 16, &mut changed));
+    assert_eq!(u32::from_le_bytes(changed), 0xe284_4001 + 300 / 32);
+    pair.assert_native_share(80);
+}
+
+#[test]
+fn a_dtcm_over_the_itcm_hides_it_from_data_accesses() {
+    let words = [
+        0xe591_3000, // loop: ldr r3, [r1]
+        0xe082_2003, // add r2, r2, r3
+        0xe581_2000, // str r2, [r1]
+        0xe250_0001, // subs r0, r0, #1
+        0x1aff_fffa, // bne loop
+        0xeaff_fffe, // stop: b stop
+    ];
+    let mut pair = versatile(&words);
+    pair.each(|board| {
+        let tcm = &mut board.cpu.tcm;
+        tcm.itcm.write_region_reg(1);
+        for (address, word) in (0..).step_by(4).zip(words) {
+            assert!(tcm.try_write_data(address, &word.to_le_bytes()));
+        }
+        tcm.dtcm.write_region_reg(1);
+        assert!(tcm.try_write_data(0, &1u32.to_le_bytes()));
+        // The data are at the address of the code.
+        board.cpu.regs[0] = 20;
+    });
+    pair.run_total(1000, 1000);
+    assert_eq!(pair.native.cpu.regs[2], 1 << 19);
+    pair.assert_native_share(80);
+}
+
+#[test]
+fn code_in_the_boot_rom_changes_itself() {
+    const ROM: u32 = 0x2400_0000;
+    let words: [u32; 12] = [
+        0xe59f_3024, // loop: ldr r3, constant
+        0xe082_2003, // add r2, r2, r3
+        0xe581_2000, // str r2, [r1]
+        0xe284_4001, // changed: add r4, r4, #1
+        0xe598_500c, // ldr r5, [r8, #12]
+        0xe310_001f, // tst r0, #31
+        0x0285_5001, // addeq r5, r5, #1
+        0x0588_500c, // streq r5, [r8, #12]
+        0xe250_0001, // subs r0, r0, #1
+        0x1aff_fff5, // bne loop
+        0xeaff_fffe, // stop: b stop
+        0x0102_0304, // constant
+    ];
+    let rom: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    for entry in [ROM, 0] {
+        let mut pair = boards(Arm32BoardKind::IntegratorCp, 0x1000, &[]);
+        pair.each(|board| {
+            // The alias at 0 hides RAM.
+            board.load_integrator_boot_rom(&rom, entry == 0);
+            let regs = &mut board.cpu.regs;
+            (regs[0], regs[1], regs[8], regs[15]) = (300, 0x8000_2000, ROM, entry);
+        });
+        pair.run_total(4000, 1000);
+        let regs = &pair.native.cpu.regs;
+        assert_eq!(regs[2], 300u32.wrapping_mul(0x0102_0304));
+        assert_eq!(regs[4], sum_of_changing_immediate(300));
+        pair.assert_native_share(80);
+        // A new image takes effect without a write of the CPU.
+        let mut changed = rom.clone();
+        changed[44..48].copy_from_slice(&5u32.to_le_bytes());
+        pair.each(|board| {
+            board.load_integrator_boot_rom(&changed, false);
+            let regs = &mut board.cpu.regs;
+            (regs[0], regs[2], regs[15]) = (10, 0, ROM);
+        });
+        pair.run_total(200, 200);
+        assert_eq!(pair.native.cpu.regs[2], 50);
+    }
 }
 
 #[test]

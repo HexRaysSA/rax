@@ -17,7 +17,9 @@ pub(super) mod encodings;
 #[cfg(target_arch = "x86_64")]
 mod limits;
 pub(super) mod machine;
+mod natural_alignment;
 mod undefined;
+mod wrapping;
 
 use super::super::profile::InsnClass;
 use encodings::Map;
@@ -58,6 +60,11 @@ impl Class {
     }
 }
 
+/// Remark for a helper that is the handler of the interpreter. Native code gives
+/// it the decoded instruction.
+#[cfg(target_arch = "aarch64")]
+const HANDLER: &str = " (handler of the interpreter)";
+
 /// CLC, so that every region contains native work around the instruction.
 const LEAD: &[u8] = &[0xF8];
 const THREADS: usize = 4;
@@ -66,7 +73,7 @@ fn lift_mode(mode: Mode) -> X86LiftMode {
     match mode {
         Mode::Long => X86LiftMode::Mode64,
         Mode::Protected32 => X86LiftMode::Mode32,
-        Mode::Real16 => X86LiftMode::Mode16,
+        Mode::Real16 | Mode::Virtual8086 => X86LiftMode::Mode16,
     }
 }
 
@@ -115,6 +122,10 @@ fn classify(machine: &mut Machine, insn: &[u8]) -> (Class, String) {
         .refusal_at(pc + 1)
         .unwrap_or_default()
         .to_string();
+    #[cfg(target_arch = "aarch64")]
+    if region.runs_handler_at(pc + 1) {
+        refusal.push_str(HANDLER);
+    }
     if std::env::var_os("RAX_CENSUS_OPS").is_some() {
         refusal.push_str(&operation_names(machine.mode, insn));
     }
@@ -346,6 +357,15 @@ impl Census {
             }
         }
         println!("{}", self.line(None));
+        #[cfg(target_arch = "aarch64")]
+        println!(
+            "[census] guest=x86/{} helpers that are handlers of the interpreter: {}",
+            self.mode.name(),
+            self.classes
+                .values()
+                .filter(|(class, remark)| *class == Class::Helper && remark.contains(HANDLER))
+                .count()
+        );
         if !self.missing.is_empty() {
             println!(
                 "[census] guest=x86/{} not counted, because their faults cannot be delivered: {}",
@@ -398,4 +418,9 @@ fn mode32_instruction_classes() {
 #[test]
 fn mode16_instruction_classes() {
     examine(Mode::Real16);
+}
+
+#[test]
+fn virtual_8086_instruction_classes() {
+    examine(Mode::Virtual8086);
 }

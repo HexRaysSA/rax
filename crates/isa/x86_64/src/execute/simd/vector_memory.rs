@@ -8,7 +8,7 @@
 //! not fault.
 
 use crate::cpu::X86_64Vcpu;
-use rax_core::error::Result;
+use rax_core::error::{MemoryAccessKind, Result};
 
 /// Whether `length` bytes at `address` are in more than one page.
 #[inline]
@@ -45,15 +45,85 @@ impl X86_64Vcpu {
             .preflight_operand_write(address, length, &self.sregs)
     }
 
+    /// Raise #AC for a memory operand of `length` bytes if alignment checks are
+    /// enabled. They apply to operands of 2, 4 and 8 bytes (Intel SDM Vol. 1,
+    /// Table 14-21 and 15.7). Compressed elements can have any length, also none.
+    #[inline(always)]
+    pub(crate) fn check_operand_alignment(
+        &self,
+        address: u64,
+        length: usize,
+        access: MemoryAccessKind,
+    ) -> Result<()> {
+        if !matches!(length, 2 | 4 | 8) {
+            return Ok(());
+        }
+        self.check_alignment(address, length as u8, access)
+    }
+
     /// Read `N` quadwords. The caller changes its destination register only
     /// after all of them arrived.
     #[inline]
     pub(crate) fn load_words<const N: usize>(&mut self, address: u64) -> Result<[u64; N]> {
+        self.check_operand_alignment(address, N * 8, MemoryAccessKind::Read)?;
         let mut words = [0; N];
         for (index, word) in words.iter_mut().enumerate() {
-            *word = self.read_mem(self.segment_linear(address, index as u64 * 8), 8)?;
+            *word = self.read_mem_part(self.segment_linear(address, index as u64 * 8), 8)?;
         }
         Ok(words)
+    }
+
+    /// Read the 128 bits at `address` as their low and high quadword.
+    #[inline]
+    pub(crate) fn load_xmm(&mut self, address: u64) -> Result<(u64, u64)> {
+        let [low, high] = self.load_words(address)?;
+        Ok((low, high))
+    }
+
+    /// Read bits 128 to 255 of the 256-bit operand at `address` as their low and
+    /// high quadword.
+    #[inline]
+    pub(crate) fn load_ymm_high(&mut self, address: u64) -> Result<(u64, u64)> {
+        self.load_xmm(self.segment_linear(address, 16))
+    }
+
+    /// Read the 128 bits at `address`, or 256 bits if `vex_l` is set. The upper
+    /// half of 128 bits is zero.
+    #[inline]
+    pub(crate) fn load_ymm(&mut self, address: u64, vex_l: u8) -> Result<[u64; 4]> {
+        if vex_l != 0 {
+            return self.load_words(address);
+        }
+        let [low, high] = self.load_words(address)?;
+        Ok([low, high, 0, 0])
+    }
+
+    /// [`Self::load_ymm`] as doublewords.
+    #[inline]
+    pub(crate) fn load_dwords(&mut self, address: u64, vex_l: u8) -> Result<[u32; 8]> {
+        let words = self.load_ymm(address, vex_l)?;
+        Ok(std::array::from_fn(|index| {
+            (words[index / 2] >> (index % 2 * 32)) as u32
+        }))
+    }
+
+    /// Read the low `length` bytes of a 128-bit operand, 2, 4, 8 or 16. The
+    /// others are zero.
+    #[inline]
+    pub(crate) fn load_part_of_xmm(&mut self, address: u64, length: usize) -> Result<[u64; 2]> {
+        if length == 16 {
+            return self.load_words(address);
+        }
+        Ok([self.read_mem(address, length as u8)?, 0])
+    }
+
+    /// Replace the low 256 bits of vector register `register`, one of the first
+    /// 16.
+    #[inline]
+    pub(crate) fn set_ymm_words(&mut self, register: usize, words: [u64; 4]) {
+        let [low, middle, high, top] = words;
+        self.regs.xmm[register] = [low, middle];
+        self.regs.ymm_high[register] = [high, top];
     }
 
     /// Write all of `words`, or nothing when a page of the operand faults.
@@ -63,11 +133,12 @@ impl X86_64Vcpu {
         address: u64,
         words: [u64; N],
     ) -> Result<()> {
+        self.check_operand_alignment(address, N * 8, MemoryAccessKind::Write)?;
         if crosses_page(address, N * 8) {
             self.preflight_vector_store(address, N * 8)?;
         }
         for (index, word) in words.into_iter().enumerate() {
-            self.write_mem(self.segment_linear(address, index as u64 * 8), word, 8)?;
+            self.write_mem_part(self.segment_linear(address, index as u64 * 8), word, 8)?;
         }
         Ok(())
     }
@@ -82,6 +153,7 @@ impl X86_64Vcpu {
         selected: u64,
         data: &[u8],
     ) -> Result<()> {
+        self.check_operand_alignment(address, data.len(), MemoryAccessKind::Write)?;
         let (element_bytes, selected) = widest_elements(element_bytes, selected, data.len());
         if crosses_page(address, data.len()) {
             for element in selected_elements(selected, data.len() / element_bytes) {
@@ -93,7 +165,7 @@ impl X86_64Vcpu {
             let start = element * element_bytes;
             let mut bytes = [0; 8];
             bytes[..element_bytes].copy_from_slice(&data[start..start + element_bytes]);
-            self.write_mem(
+            self.write_mem_part(
                 self.segment_linear(address, start as u64),
                 u64::from_le_bytes(bytes),
                 element_bytes as u8,

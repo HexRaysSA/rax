@@ -1,11 +1,17 @@
 //! Unit tests for `Aarch64X86_64Lowerer`.
 
+use std::collections::HashMap;
+
 use super::Aarch64X86_64Lowerer;
+use super::homes::StateWord;
+use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{
-    Address, ArchReg, ArmReg, AtomicOp, BlockId, FunctionId, MemWidth, MemoryOrder, VReg, VirtualId,
+    Address, ArchReg, ArmReg, AtomicOp, BlockId, FunctionId, MemWidth, MemoryOrder, SignExtend,
+    VReg, VirtualId,
 };
 use crate::ir::{FunctionBuilder, Terminator};
+use crate::lower::aarch64::A64LinkedRegion;
 use crate::lower::{LowerError, SmirLowerer};
 
 fn x(n: u8) -> VReg {
@@ -58,6 +64,75 @@ fn cas_requires_atomic_compare_exchange_helper() {
         op.contains("CAS") && op.contains("atomic compare-and-swap helper"),
         "unexpected unsupported op: {op}"
     );
+}
+
+/// Lower a loop of the instruction `kind` that ends when X1 is zero.
+fn lower_loop(kind: OpKind, linked: bool) -> Aarch64X86_64Lowerer {
+    let mut b = FunctionBuilder::new(FunctionId(0), 0x1000);
+    let head = b.current_block();
+    let after = b.create_block(0x1004);
+    b.push_op(0x1000, kind);
+    b.set_terminator(Terminator::CondBranch {
+        cond: x(1),
+        true_target: head,
+        false_target: after,
+    });
+    b.switch_to_block(after);
+    b.set_terminator(Terminator::Return { values: vec![] });
+
+    let mut lowerer = Aarch64X86_64Lowerer::new();
+    lowerer.set_hot_gpr_cache(true);
+    lowerer.set_fast_tlb(true);
+    if linked {
+        lowerer.set_linked_region(A64LinkedRegion::default());
+    }
+    lowerer.set_native_exit_edges(HashMap::from([((head, head), 0x1000)]));
+    lowerer.set_budgeted_native_exit_edges(true);
+    lowerer.set_block_insn_counts(HashMap::from([(head, 1)]));
+    lowerer.lower_function(&b.finish()).unwrap();
+    lowerer
+}
+
+/// How often the code uses the word at `offset` of the guest state.
+fn accesses(lowerer: &Aarch64X86_64Lowerer, offset: i32) -> usize {
+    let offset = offset.to_le_bytes();
+    let code = lowerer.code.data();
+    code.windows(4).filter(|bytes| *bytes == offset).count()
+}
+
+#[test]
+fn a_loop_keeps_the_retirement_count_in_a_register() {
+    let lowerer = lower_loop(OpKind::Nop, true);
+    assert!(lowerer.homes.word(StateWord::RetiredCount).is_some());
+    // The count is only in the guest state for the check at the entry, the load
+    // after it and the store at the exit.
+    assert_eq!(
+        accesses(&lowerer, Aarch64GuestRegs::RETIRED_COUNT_OFFSET),
+        3
+    );
+
+    // The other tiers read the count while the code runs.
+    let lowerer = lower_loop(OpKind::Nop, false);
+    assert!(lowerer.homes.word(StateWord::RetiredCount).is_none());
+}
+
+#[test]
+fn a_loop_keeps_the_pointer_to_the_table_of_its_loads_in_a_register() {
+    let load = OpKind::Load {
+        dst: x(2),
+        addr: Address::Direct(x(3)),
+        width: MemWidth::B8,
+        sign: SignExtend::Zero,
+    };
+    let lowerer = lower_loop(load, true);
+    assert!(lowerer.homes.word(StateWord::ReadTable).is_some());
+    assert!(lowerer.homes.word(StateWord::WriteTable).is_none());
+    // The entry and the code behind the helper call for a miss load the pointer.
+    let pointer = Aarch64GuestRegs::READ_TLB_PTR_OFFSET;
+    assert!((1..=2).contains(&accesses(&lowerer, pointer)));
+
+    let lowerer = lower_loop(OpKind::Nop, true);
+    assert!(lowerer.homes.word(StateWord::ReadTable).is_none());
 }
 
 #[test]

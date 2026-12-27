@@ -17,8 +17,9 @@ use crate::lower::LowerError;
 use super::asm::{Logic, SP, ZR};
 use super::entry::extension;
 use super::memory::{Source, access_size};
-use super::system::{FLAGS_SHADOW, RSP, rflags};
-use super::{RETIRED, RegionEmitter, S0, S1, STATE, frame, scalar_bits, unsupported};
+use super::system::{FLAGS_SHADOW, rflags};
+use super::thunks::BUDGET;
+use super::{REMAINING, RegionEmitter, S0, S1, STATE, frame, scalar_bits, unsupported};
 
 /// log2 of the size of a selector in memory.
 const SELECTOR_SIZE: u32 = 1;
@@ -89,7 +90,7 @@ impl RegionEmitter<'_> {
 
     /// Let the interpreter raise the exception if the guest lacks `right`, one
     /// of the `RIGHT_*` bits of [`X86A64ExtState`].
-    fn require_right(&mut self, right: u64) {
+    pub(super) fn require_right(&mut self, right: u64) {
         self.asm
             .ldr(3, S0, STATE, extension(X86A64ExtState::RIGHTS_OFFSET));
         let encoded = self.asm.try_logic_imm(true, Logic::And, S0, S0, right);
@@ -119,9 +120,9 @@ impl RegionEmitter<'_> {
         self.asm.str(3, S1, STATE, FLAGS_SHADOW);
         self.asm.ubfx(true, S0, S0, rflags::IF.trailing_zeros(), 1);
         let count = u64::from(self.state.retired) + 1;
-        let encoded = self
-            .asm
-            .try_addsub_imm(true, false, false, S1, RETIRED, count);
+        self.asm.ldr(3, S1, STATE, BUDGET);
+        self.asm.sub(true, S1, S1, REMAINING);
+        let encoded = self.asm.try_addsub_imm(true, false, false, S1, S1, count);
         debug_assert!(encoded, "region size fits an immediate");
         // If IF was set, a count that has passed.
         self.asm.addsub(true, true, false, S1, S1, S0, 1);
@@ -226,14 +227,12 @@ impl RegionEmitter<'_> {
                     MemWidth::B4 => SELECTOR_SIZE,
                     width => access_size(*width)?,
                 };
-                let stack = self.stack_offset(RSP, -slot)?;
+                let stack = self.pushed_operand(slot)?;
                 let selector = self.alloc_temp()?;
                 self.asm.ldr(SELECTOR_SIZE, selector, STATE, offset);
-                let address = self.stack_address(stack);
-                self.emit_store(&address, written, Source::Reg(selector))?;
-                self.set_stack_pointer(stack);
+                self.emit_store(&stack.address, written, Source::Reg(selector))?;
+                self.commit_push(stack);
                 self.free_temp(selector);
-                self.free_temp(stack);
             }
         }
         Ok(())

@@ -14,7 +14,10 @@
 //! (`mach_syscall`), and `osfmk/arm64/machine_routines.c`
 //! (`platform_syscall`).
 
+use std::sync::Arc;
+
 use super::abi::{self, DarwinAbi, Errno, Ret, class};
+use rax_core::sync::VcpuKick;
 use rax_isa_arm::aarch64::AArch64Config;
 use rax_isa_x86_64::{X86EventSource, X86UserEvent};
 use rax_model_arm::common::cpu::{ArmCpu, ArmVersion};
@@ -173,7 +176,9 @@ impl DarwinCpu {
     /// A CPU for `abi` over `space`, every register zero
     /// (`thread_state_initialize`). The x86-64 CPU enables the x87, SSE,
     /// and AVX state components (`XCR0` = 7), as XNU does on the Haswell
-    /// machine RAX presents; the arm64 CPU starts with `PSTATE.SSBS` set
+    /// machine RAX presents, and has no alignment checks: XNU leaves `CR0.AM`
+    /// clear, as its `user_trap` (`osfmk/i386/trap.c`) has no case for vector
+    /// 17 and panics; the arm64 CPU starts with `PSTATE.SSBS` set
     /// (`PSR64_USER64_DEFAULT` on cores with `FEAT_SSBS2`) and ignores the
     /// top byte of data addresses but not of instruction addresses
     /// (`TCR_EL1` has `TCR_TBI0_TOPBYTE_IGNORED` and, with `HAS_APPLE_PAC`,
@@ -183,9 +188,10 @@ impl DarwinCpu {
         match abi {
             DarwinAbi::X86_64 => {
                 let mut cpu = X86UserCpu::new(space);
-                cpu.vcpu_mut()
-                    .set_xcr0(XCR0_HASWELL)
+                let vcpu = cpu.vcpu_mut();
+                vcpu.set_xcr0(XCR0_HASWELL)
                     .expect("x87, SSE, and AVX are a valid XCR0");
+                vcpu.set_user_alignment_checks(false);
                 DarwinCpu::X86_64(cpu)
             }
             DarwinAbi::Arm64 => {
@@ -383,11 +389,13 @@ impl DarwinCpu {
         }
     }
 
-    /// Stop native code that another thread made stale from running again.
-    pub(crate) fn refresh_native_code(&mut self) {
+    /// Where other threads request an answer from this CPU. It answers changes
+    /// of memory itself. A request of the scheduler ends [`Self::run`], and
+    /// stays until the scheduler takes it.
+    pub fn kick(&self) -> &Arc<VcpuKick> {
         match self {
-            DarwinCpu::X86_64(cpu) => cpu.discard_native_code(),
-            DarwinCpu::Arm64(cpu) => cpu.refresh_native_code(),
+            DarwinCpu::X86_64(cpu) => cpu.kick(),
+            DarwinCpu::Arm64(cpu) => cpu.kick(),
         }
     }
 

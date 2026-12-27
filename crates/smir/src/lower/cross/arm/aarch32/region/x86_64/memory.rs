@@ -208,17 +208,20 @@ impl Emitter {
             self.multiple_access(transfer, A32NativeState::READ_TABLE_OFFSET, site);
         for (index, register) in listed(transfer.list).enumerate() {
             let source = mem(RAX, start + 4 * index as u32);
-            let loaded = match register {
-                15 => RDX,
-                register => match guest(register) {
-                    Rm::Reg(host) => host,
-                    Rm::Mem { .. } => RCX,
-                },
+            if register == 15 {
+                self.asm.mov(RDX, source);
+                self.order_bytes(RDX, 4);
+                continue;
+            }
+            let destination = transferred(transfer, register);
+            let loaded = match destination {
+                Rm::Reg(host) => host,
+                Rm::Mem { .. } => RCX,
             };
             self.asm.mov(loaded, source);
             self.order_bytes(loaded, 4);
             if loaded == RCX {
-                self.asm.store(guest(register), RCX);
+                self.asm.store(destination, RCX);
             }
         }
         // The base is not in the list when it is written back.
@@ -244,7 +247,7 @@ impl Emitter {
                 self.asm.mov_imm(destination, pc);
                 continue;
             }
-            let stored = match guest(register) {
+            let stored = match transferred(transfer, register) {
                 Rm::Reg(host) => host,
                 field => {
                     self.asm.mov(RCX, field);
@@ -472,4 +475,14 @@ impl Emitter {
 /// The registers of a transfer list, lowest first.
 fn listed(list: u16) -> impl Iterator<Item = u8> {
     (0..16).filter(move |register| list >> register & 1 != 0)
+}
+
+/// Where the register `register` of the list of `transfer` is.
+fn transferred(transfer: &Multiple, register: u8) -> Rm {
+    match register {
+        13 | 14 if transfer.user => {
+            state(A32NativeState::USER_STACK_OFFSET + 4 * u32::from(register - 13))
+        }
+        _ => guest(register),
+    }
 }

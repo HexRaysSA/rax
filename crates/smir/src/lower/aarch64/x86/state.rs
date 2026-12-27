@@ -10,12 +10,12 @@
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
 use crate::ir::flags::FlagSet;
-use crate::ir::types::{ArchReg, VReg, VirtualId, X86Reg};
+use crate::ir::types::{ArchReg, BlockId, VReg, VirtualId, X86Reg};
 use crate::lower::LowerError;
 
 use super::asm::{Asm, Logic, Shift, ZR, cond, nzcv_bit};
 use super::windows::Windows;
-use super::{AF_HOME, PF_HOME, RETIRED, RegionEmitter, S2, STATE, TEMPS, unsupported};
+use super::{AF_HOME, PF_HOME, REMAINING, RegionEmitter, S2, STATE, TEMPS, unsupported};
 
 /// Offset of the pointer to [`X86A64ExtState`].
 pub(super) const EXT_POINTER: usize = Aarch64GuestRegs::X86_EXT_PTR_OFFSET as usize;
@@ -105,14 +105,14 @@ pub(super) struct StaticState {
     pub carry_inverted: bool,
     pub parity: Parity,
     pub auxiliary: Auxiliary,
-    /// Guest instructions completed since [`RETIRED`] was last written.
+    /// Completed guest instructions that [`REMAINING`] still contains.
     pub retired: u32,
     pub windows: Windows,
 }
 
 impl StaticState {
-    /// CF in PSTATE.C, PF and AF in their home registers, count written, no
-    /// windows.
+    /// CF in PSTATE.C, PF and AF in their home registers, all completed
+    /// instructions subtracted, no windows.
     pub const CANONICAL: Self = Self {
         carry_inverted: false,
         parity: Parity::Home,
@@ -308,27 +308,54 @@ impl RegionEmitter<'_> {
         self.want_carry(false);
     }
 
-    /// Reach the canonical state that every block head expects.
+    /// Reach the canonical state that every thunk and every other region expects.
     pub(super) fn settle(&mut self, live: u8) {
         self.settle_flags(live);
         self.flush_retired();
     }
 
+    /// Reach the state that the head of `target` expects. It is canonical except
+    /// for the count of [`Self::head_count`].
+    pub(super) fn settle_for(&mut self, target: BlockId) {
+        self.settle_flags(self.live_at(target));
+        let count = self.head_count(target);
+        self.set_retired(count);
+    }
+
+    /// Flags that are live at the head of a block.
+    fn live_at(&self, target: BlockId) -> u8 {
+        self.live_in.get(&target).copied().unwrap_or(ALL)
+    }
+
+    /// Instructions that have completed at the head of `target` without a change
+    /// of [`REMAINING`]. The first edge with code decides, and needs no change.
+    pub(super) fn head_count(&mut self, target: BlockId) -> u32 {
+        *self.head_counts.entry(target).or_insert(self.state.retired)
+    }
+
     pub(super) fn flush_retired(&mut self) {
-        let count = i64::from(self.state.retired);
-        if count != 0 {
-            self.asm.add_imm(true, RETIRED, RETIRED, count, S2);
-            self.state.retired = 0;
+        self.set_retired(0);
+    }
+
+    /// Change [`REMAINING`] so that `count` completed instructions are left to
+    /// subtract from it.
+    fn set_retired(&mut self, count: u32) {
+        let completed = i64::from(self.state.retired) - i64::from(count);
+        if completed != 0 {
+            self.asm.add_imm(true, REMAINING, REMAINING, -completed, S2);
+            self.state.retired = count;
         }
     }
 
-    /// Whether [`Self::settle`] would emit nothing.
-    pub(super) fn is_settled(&self, live: u8) -> bool {
+    /// Whether [`Self::settle_for`] would emit nothing.
+    pub(super) fn is_settled_for(&mut self, target: BlockId) -> bool {
+        let live = self.live_at(target);
+        let count = self.head_count(target);
         let state = &self.state;
         (live & PF == 0 || state.parity == Parity::Home)
             && (live & AF == 0 || state.auxiliary == Auxiliary::Home)
             && (live & CF == 0 || !state.carry_inverted)
-            && state.retired == 0
+            && state.retired == count
     }
 
     /// Announce that `reg` is about to receive a new value.

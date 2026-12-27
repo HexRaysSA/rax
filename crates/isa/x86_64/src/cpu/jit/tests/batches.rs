@@ -5,7 +5,10 @@
 //! address that can be the start of any instruction. Exits, their instructions,
 //! all registers and the memory have to agree.
 
-use rax_contracts::{VCpu, VcpuExit};
+use std::sync::Arc;
+
+use rax_contracts::{StopRanges, VCpu, VcpuExit};
+use rax_state::snapshot::CpuState;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::census::differential::Random;
@@ -153,17 +156,56 @@ impl Program {
     }
 }
 
-/// Run until `count` instructions have retired, the next one is at `until` or
-/// one has ended with an exit, and answer the exit. Returns a description of
-/// the exit and of its instruction.
-fn run(machine: &mut Machine, count: u64, until: Option<u64>, in_batches: bool) -> String {
+/// Where a run ends besides its number of instructions.
+#[derive(Debug, Default)]
+struct Limits {
+    until: Option<u64>,
+    /// The first instruction of the run does not count.
+    stops: Arc<StopRanges>,
+}
+
+impl Limits {
+    fn random(program: &Program, random: &mut Random) -> Self {
+        let choice = random.next();
+        let start = |shift: u32| {
+            let position = (choice >> shift) as usize % program.starts.len();
+            program.starts[position]
+        };
+        let until = (choice & 3 == 0).then(|| start(8));
+        let stops = match choice >> 2 & 7 {
+            0 => vec![(start(16), start(16))],
+            1 => vec![(start(16), start(16)), (start(24), start(24))],
+            2 => vec![(start(16), start(24)), (start(32), start(32))],
+            _ => Vec::new(),
+        };
+        let stops = Arc::new(StopRanges::new(stops));
+        Self { until, stops }
+    }
+}
+
+/// Run until `count` instructions have retired, `limits` end the run in front of
+/// the next one or one has ended with an exit, and answer the exit. Returns a
+/// description of the exit and of its instruction.
+fn run(machine: &mut Machine, count: u64, limits: &Limits, in_batches: bool) -> String {
+    let until = limits.until;
     let cpu = &mut machine.cpu;
-    let end = cpu.insn_count + count;
+    assert!(cpu.set_stop_ranges(&limits.stops));
+    let start = cpu.insn_count;
+    let end = start + count;
     while cpu.insn_count < end && until != Some(cpu.regs.rip) {
-        let budget = if in_batches { end - cpu.insn_count } else { 1 };
+        let is_first = cpu.insn_count == start;
+        if !is_first && limits.stops.contains(cpu.regs.rip) {
+            break;
+        }
+        let left = end - cpu.insn_count;
         let mut attempted = 0;
-        let result = cpu.step_insns(budget, until, &mut attempted).unwrap();
-        let Some(exit) = result else {
+        let result = match (in_batches, is_first) {
+            (false, _) => cpu.step_insns(1, until, &mut attempted),
+            (true, true) => cpu.step_insns(left.min(40), until, &mut attempted),
+            // Nothing has changed since the first batch.
+            (true, false) => cpu.continue_insns(left, until, &mut attempted),
+        };
+        let Some(exit) = result.unwrap() else {
             continue;
         };
         let description = format!("{exit:?} at {attempted:#x}");
@@ -177,6 +219,12 @@ fn run(machine: &mut Machine, count: u64, until: Option<u64>, in_batches: bool) 
         return description;
     }
     String::new()
+}
+
+/// Whether the interpreter repeats native code. It then counts the instructions
+/// of both, so that their number does not tell what has run natively.
+pub(super) fn repeats_native_code() -> bool {
+    std::env::var_os("RAX_JIT_VERIFY").is_some()
 }
 
 fn state(machine: &Machine) -> String {
@@ -196,25 +244,22 @@ fn compare(mode: Mode, seed: u64) {
         while stepped.cpu.insn_count < LIMIT {
             let choice = random.next();
             let count = 1 + (choice >> 8) % [3, 200, 5000][(choice % 3) as usize];
-            let until = (choice >> 32 & 3 == 0).then(|| {
-                let position = (choice >> 40) as usize % program.starts.len();
-                program.starts[position]
-            });
+            let limits = Limits::random(&program, &mut random);
             let context = format!(
-                "{} program {index} {:02x?} from {:#x}, {count} until {until:x?}",
+                "{} program {index} {:02x?} from {:#x}, {count} with {limits:x?}",
                 mode.name(),
                 program.code,
                 stepped.cpu.regs.rip,
             );
-            if until == Some(stepped.cpu.regs.rip) {
+            if limits.until == Some(stepped.cpu.regs.rip) {
                 // Leave the address behind.
                 for machine in [&mut stepped, &mut batched] {
-                    run(machine, 1, None, false);
+                    run(machine, 1, &Limits::default(), false);
                 }
                 continue;
             }
-            let expected = run(&mut stepped, count, until, false);
-            let actual = run(&mut batched, count, until, true);
+            let expected = run(&mut stepped, count, &limits, false);
+            let actual = run(&mut batched, count, &limits, true);
             assert_eq!(actual, expected, "{context}");
             assert_eq!(
                 batched.cpu.insn_count, stepped.cpu.insn_count,
@@ -228,7 +273,10 @@ fn compare(mode: Mode, seed: u64) {
     }
     let share = interpreted * 100 / retired;
     println!("[batches] {}: {share} % interpreted", mode.name());
-    assert!(share < 60, "{interpreted} of {retired} instructions");
+    assert!(
+        share < 60 || repeats_native_code(),
+        "{interpreted} of {retired} instructions"
+    );
 }
 
 #[test]
@@ -285,7 +333,89 @@ fn native_loops_stop_in_front_of_an_address() {
         assert_eq!((cpu.regs.rdi as u32, cpu.regs.rdx), (0, 0), "{pass}");
         assert_eq!(cpu.insn_count - count, 40_000, "{pass}");
         let interpreted = cpu.interpreted - interpreted;
-        assert!(interpreted < 2000, "{pass}: {interpreted} interpreted");
+        assert!(
+            interpreted < 2000 || repeats_native_code(),
+            "{pass}: {interpreted} interpreted"
+        );
+    }
+}
+
+/// The owner stores to the code between two batches, as it can between two
+/// steps. [`VCpu::continue_insns`] promises that it has not.
+#[test]
+fn a_batch_compares_native_code_only_if_the_owner_can_have_changed_it() {
+    let program = Program {
+        code: vec![0x83, 0xC0, 0, 0xEB, 0xFB], // ADD EAX, 0; JMP to the ADD
+        starts: Vec::new(),
+    };
+    let mut machine = program.machine(Mode::Long);
+    let mut attempted = 0;
+    let mut expected = machine.cpu.regs.rax as u32;
+    for increment in 1..=20u8 {
+        let immediate = GuestAddress(CODE + 2);
+        machine.memory.write_obj(increment, immediate).unwrap();
+        let cpu = &mut machine.cpu;
+        cpu.step_insns(4000, None, &mut attempted).unwrap();
+        expected += 2000 * u32::from(increment);
+        assert_eq!(cpu.regs.rax as u32, expected, "ADD EAX, {increment}");
+        let comparison = cpu.mmu.source_comparison();
+        assert!(comparison.is_some());
+        for budget in [2, 40, 400] {
+            cpu.continue_insns(budget, None, &mut attempted).unwrap();
+            expected += budget as u32 / 2 * u32::from(increment);
+            assert_eq!(cpu.regs.rax as u32, expected, "{budget} instructions");
+        }
+        assert_eq!(cpu.mmu.source_comparison(), comparison);
+    }
+    assert_ne!(machine.cpu.jit_region_count(), 0);
+
+    // A comparison takes longer than a few instructions in the interpreter.
+    let cpu = &mut machine.cpu;
+    let before = cpu.interpreted;
+    cpu.step_insns(20, None, &mut attempted).unwrap();
+    assert_eq!(cpu.interpreted - before, 20);
+    cpu.step_insns(100, None, &mut attempted).unwrap();
+    let before = cpu.interpreted;
+    cpu.continue_insns(20, None, &mut attempted).unwrap();
+    assert!(cpu.interpreted - before < 20 || repeats_native_code());
+}
+
+/// An embedder writes registers in front of each guest function that it calls.
+#[test]
+fn other_values_of_general_registers_keep_the_native_code() {
+    let program = Program {
+        code: vec![0x83, 0xC0, 1, 0xEB, 0xFB], // ADD EAX, 1; JMP to the ADD
+        starts: Vec::new(),
+    };
+    let mut machine = program.machine(Mode::Long);
+    let mut start = machine.cpu.regs.rax as u32;
+    let mut keeps_code = false;
+    for round in 0..12 {
+        let mut attempted = 0;
+        let cpu = &mut machine.cpu;
+        let interpreted = cpu.interpreted;
+        cpu.step_insns(4000, None, &mut attempted).unwrap();
+        assert_eq!(cpu.regs.rax as u32, start.wrapping_add(2000));
+        assert_ne!(cpu.jit_region_count(), 0);
+        let interpreted = cpu.interpreted - interpreted;
+        assert!(
+            !keeps_code || interpreted < 40 || repeats_native_code(),
+            "round {round}: {interpreted} interpreted"
+        );
+        start = 50 * round;
+
+        // CR0.TS decides what vector instructions do.
+        let changes_mode = round % 4 == 3;
+        let CpuState::X86_64(mut state) = cpu.get_state().unwrap() else {
+            panic!("expected x86-64 state");
+        };
+        state.regs.rax = u64::from(start);
+        state.sregs.fs.base += 0x1000;
+        state.sregs.cr0 ^= u64::from(changes_mode) << 3;
+        cpu.update_state(&CpuState::X86_64(state)).unwrap();
+        cpu.set_current_pc(CODE).unwrap();
+        assert_eq!(cpu.jit_region_count() == 0, changes_mode, "round {round}");
+        keeps_code = !changes_mode;
     }
 }
 
@@ -308,6 +438,6 @@ fn a_batch_restores_the_limits_and_returns_at_a_request() {
     let interpreted = cpu.interpreted;
     cpu.step_insns(50_000, None, &mut attempted).unwrap();
     assert_eq!(cpu.insn_count, 55_000);
-    assert!(cpu.interpreted - interpreted < 1000);
+    assert!(cpu.interpreted - interpreted < 1000 || repeats_native_code());
     assert!(!kick.is_pending());
 }

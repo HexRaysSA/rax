@@ -19,12 +19,12 @@ use rax_smir::lift::{LiftContext, SmirLifter};
 #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
 use rax_smir::runtime::executable_memory::running_under_rosetta;
 use std::collections::{BTreeMap, BTreeSet};
-use vm_memory::{Bytes, GuestAddress};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 /// Operand states per encoding.
 const STATES: u64 = 4;
 /// Limit for the count of repeated string instructions.
-const MAX_REPETITIONS: u64 = 0x1F;
+pub(super) const MAX_REPETITIONS: u64 = 0x1F;
 /// Encodings that one machine runs in order at least.
 const MIN_CHUNK: usize = 256;
 /// Reported differences per opcode group.
@@ -75,12 +75,14 @@ impl Random {
     }
 }
 
-/// Guest memory that the generated operands address.
-fn windows(mode: Mode) -> [(u64, usize); 3] {
+/// Guest memory that the generated operands address. The last window is used
+/// with an operand that crosses the end of the address space.
+fn windows(mode: Mode) -> [(u64, usize); 4] {
     [
         (mode.data(), 0xA00),
         (mode.stack() - 0x100, 0x200),
         (0, 0x40),
+        (0x3F_FE00, 0x200),
     ]
 }
 
@@ -113,18 +115,28 @@ pub(in super::super) fn prepare(machine: &mut Machine, pc: u64, state: u64) {
     if mode == Mode::Long {
         cpu.regs.r19 = mode.data() + 0x900;
     }
-    cpu.regs.rflags = 0x202 | (random.next() & STATUS_FLAGS);
+    cpu.regs.rflags = mode.flags() | (random.next() & STATUS_FLAGS);
     cpu.regs.rip = pc;
     for (address, len) in windows(mode) {
-        let bytes: Vec<u8> = (0..len.div_ceil(8))
-            .flat_map(|_| random.operand().to_le_bytes())
-            .take(len)
-            .collect();
-        machine
-            .memory
-            .write_slice(&bytes, GuestAddress(address))
-            .unwrap();
+        write_random(&machine.memory, address, len, &mut random);
     }
+}
+
+/// Fill `len` bytes at `address` with operands.
+pub(super) fn write_random(
+    memory: &GuestMemoryMmap,
+    address: u64,
+    len: usize,
+    random: &mut Random,
+) {
+    // The tests run without optimization, where iterator chains over bytes are
+    // slow.
+    let mut bytes = vec![0; len];
+    for chunk in bytes.chunks_mut(8) {
+        let value = random.operand().to_le_bytes();
+        chunk.copy_from_slice(&value[..chunk.len()]);
+    }
+    memory.write_slice(&bytes, GuestAddress(address)).unwrap();
 }
 
 /// Status flags that the architecture leaves undefined after `insn` with the
@@ -302,6 +314,10 @@ pub(in super::super) fn differences(
             bytes
         };
         let (native, direct) = (read(native), read(direct));
+        if native == direct {
+            // Much faster than the search for a difference.
+            continue;
+        }
         if let Some(offset) = (0..len).find(|&offset| native[offset] != direct[offset]) {
             compare(
                 format!("memory at {:#x}", address + offset as u64),
@@ -367,7 +383,7 @@ fn differences_after_repetition(
 }
 
 /// Run the interpreter over the instructions that the region retired.
-fn follow(cpu: &mut X86_64Vcpu, instructions: u64) -> Result<(), String> {
+pub(in super::super) fn follow(cpu: &mut X86_64Vcpu, instructions: u64) -> Result<(), String> {
     for index in 0..instructions {
         let pc = cpu.regs.rip;
         let result = cpu.step();
@@ -384,7 +400,7 @@ fn follow(cpu: &mut X86_64Vcpu, instructions: u64) -> Result<(), String> {
 }
 
 /// Whether `insn` is a string instruction with a repeat prefix.
-fn is_repeated(insn: &[u8]) -> bool {
+pub(in super::super) fn is_repeated(insn: &[u8]) -> bool {
     let opcode = insn
         .iter()
         .position(|byte| !matches!(byte, 0x66 | 0x67 | 0x48 | 0xF2 | 0xF3));
@@ -493,7 +509,20 @@ fn hands_over(mode: Mode, insn: &[u8], state: u64, next: u64, reference: &X86_64
     state == REGULAR_STATE
         && next < super::machine::SLOT
         && !must_exit(mode, insn)
+        && !(mode == Mode::Virtual8086 && is_supervisor_state_access(insn))
         && !reference.fpu.has_pending_error()
+}
+
+/// XSAVES and XRSTORS, which raise #GP(0) above level 0.
+#[cfg(target_arch = "x86_64")]
+fn is_supervisor_state_access(insn: &[u8]) -> bool {
+    match insn.iter().position(|&byte| byte == 0x0F) {
+        Some(escape) => matches!(
+            insn[escape + 1..],
+            [0xC7, modrm, ..] if matches!(modrm >> 3 & 7, 3 | 5)
+        ),
+        None => false,
+    }
 }
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -530,7 +559,7 @@ pub(in super::super) fn unreliable_exceptions(insn: &[u8]) -> u32 {
     };
     match (map, opcode) {
         (1, 0xC2) => DENORMAL,
-        (2, 0x96 | 0x97 | 0xA6 | 0xA7 | 0xB6 | 0xB7) => MXCSR_STICKY,
+        (2 | 6, 0x96 | 0x97 | 0xA6 | 0xA7 | 0xB6 | 0xB7) => MXCSR_STICKY,
         _ => 0,
     }
 }
@@ -616,7 +645,9 @@ pub(in super::super) fn check_behind(
     adjust: &dyn Fn(&mut Machine, u64),
     reference: Reference,
 ) -> Option<Vec<String>> {
-    if host_deviates(insn) {
+    // An override of the data segment with FS does not change the operation.
+    let operation = insn.strip_prefix(&[0x64]).unwrap_or(insn);
+    if host_deviates(operation) {
         return None;
     }
     let distance = lead.len() as u64;
@@ -634,7 +665,7 @@ pub(in super::super) fn check_behind(
     let mut region = compile(native)?;
     let mut region_tag = native.cpu.jit_mode_tag();
     let windows = windows(native.mode);
-    let repeated = is_repeated(insn);
+    let repeated = is_repeated(operation);
     let mut found = Vec::new();
     for state in 0..STATES {
         for warm in [false, true] {
@@ -669,7 +700,7 @@ pub(in super::super) fn check_behind(
                     result
                 }
             };
-            accept_host_exceptions(native, direct, insn);
+            accept_host_exceptions(native, direct, operation);
             let mut result = match followed {
                 Ok(()) if native.cpu.regs.rip == pc + distance && retired == 1 => {
                     let mut found =
@@ -785,4 +816,9 @@ fn mode32_native_code_matches_the_interpreter() {
 #[test]
 fn mode16_native_code_matches_the_interpreter() {
     assert_native_matches(Mode::Real16);
+}
+
+#[test]
+fn virtual_8086_native_code_matches_the_interpreter() {
+    assert_native_matches(Mode::Virtual8086);
 }

@@ -50,7 +50,7 @@ impl AArch64Cpu {
     /// Each attempted hot PC has an independent bounded-mode cache key. A self
     /// branch returns after one retirement rather than spinning inside native code.
     pub(in super::super) fn jit_step_bounded(&mut self) -> bool {
-        if self.execution.disabled
+        if self.native_code_is_off()
             || self.aarch32.is_some()
             || self.fp_traps_enabled()
             || self.alternates_fp()

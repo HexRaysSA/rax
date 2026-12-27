@@ -268,3 +268,26 @@ fn elements_can_be_in_two_pages() {
         run(access);
     }
 }
+
+/// Native code is for vectors of 128 bits only.
+#[test]
+fn vectors_of_256_bits_stay_in_the_interpreter() {
+    // ptrue p0.b; add z0.d, p0/m, z0.d, z2.d; cntd x3
+    let program = [PTRUE_P0, 0x04c0_0040, 0x04e0_e3e3, ADD_X0_1];
+    let setup = Setup {
+        features: ArmFeatures::armv9_2_base(),
+        ..Setup::at(1)
+    };
+    for (wide, upper, doublewords) in [(false, 5, 2), (true, 5 + 7, 4)] {
+        let name = format!("wide {wide}");
+        let cpu = compare(&name, setup, &program, |cpu| {
+            permit_vectors(cpu);
+            cpu.set_wide_vectors(wide);
+            cpu.set_z_upper(0, 5);
+            cpu.set_z_upper(2, 7);
+        });
+        assert_eq!(cpu.z_upper(0), upper, "{name}");
+        assert_eq!(cpu.get_x(3), doublewords, "{name}");
+        assert_eq!(native_instructions(&cpu) == 0, wide, "{name}: native");
+    }
+}

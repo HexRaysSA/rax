@@ -170,7 +170,15 @@ impl OpKind {
 
     /// Get destination register(s) if any
     pub fn dests(&self) -> Vec<VReg> {
-        match self {
+        let mut result = Vec::new();
+        self.append_dests(&mut result);
+        result
+    }
+
+    /// Append the registers of [`Self::dests`] to `result`. Walks over many
+    /// operations use one vector for all of them.
+    pub fn append_dests(&self, result: &mut Vec<VReg>) {
+        let registers = match self {
             // Even packets without an explicit C19:18 transfer can
             // increment PKTCOUNT. The staged half-writes publish here too.
             OpKind::HexagonEncodedCommit { isa, .. } => {
@@ -406,7 +414,7 @@ impl OpKind {
             | OpKind::TestCondition { dst, .. }
             | OpKind::SetCC { dst, .. }
             | OpKind::HexagonGuestRead { dst, .. }
-            | OpKind::ReadSysReg { dst, .. } => vec![*dst],
+            | OpKind::ReadSysReg { dst, .. } => return result.push(*dst),
 
             OpKind::HexagonSystem(op) => op.destinations().collect(),
             OpKind::HexagonSupervisor(op) => op.destination().into_iter().collect(),
@@ -553,7 +561,7 @@ impl OpKind {
             // CABAC decode writes the Rdd pair (dst) AND the P0 predicate.
             OpKind::HexCabacDecBin { dst, pred, .. } => vec![*dst, *pred],
 
-            OpKind::RvFp { dst, fcsr_dst, .. } => vec![*dst, *fcsr_dst],
+            OpKind::RvFp { dst, fcsr_dst, .. } => return result.extend([*dst, *fcsr_dst]),
 
             OpKind::RvIntCrypto { dst, .. } => vec![*dst],
 
@@ -673,7 +681,7 @@ impl OpKind {
                 v
             }
 
-            OpKind::MulAdd { dst, .. } | OpKind::MulSub { dst, .. } => vec![*dst],
+            OpKind::MulAdd { dst, .. } | OpKind::MulSub { dst, .. } => return result.push(*dst),
 
             OpKind::RepStos { dst, count, .. } => vec![*dst, *count],
 
@@ -703,7 +711,7 @@ impl OpKind {
                 dsts
             }
 
-            OpKind::LoadPair { dst1, dst2, .. } => vec![*dst1, *dst2],
+            OpKind::LoadPair { dst1, dst2, .. } => return result.extend([*dst1, *dst2]),
 
             OpKind::Cas { dst, success, .. } => vec![*dst, *success],
 
@@ -738,6 +746,7 @@ impl OpKind {
             | OpKind::CheckMemoryAlignment { .. }
             | OpKind::X86CheckAlignment { .. }
             | OpKind::X86CheckAlignmentAc { .. }
+            | OpKind::X86CheckStore { .. }
             | OpKind::Fence { .. }
             | OpKind::FCmp { .. }
             | OpKind::X86FpCompare { .. }
@@ -820,8 +829,9 @@ impl OpKind {
             | OpKind::Nop
             | OpKind::SpinHint
             | OpKind::Undefined { .. }
-            | OpKind::Breakpoint => vec![],
-        }
+            | OpKind::Breakpoint => return,
+        };
+        result.extend(registers);
     }
 
     /// Check if this operation has side effects
@@ -888,6 +898,7 @@ impl OpKind {
                     | OpKind::CheckMemoryAlignment { .. }
                     | OpKind::X86CheckAlignment { .. }
                     | OpKind::X86CheckAlignmentAc { .. }
+                    | OpKind::X86CheckStore { .. }
                     | OpKind::X86X87Control {
                         kind:
                             X86X87ControlKind::Init

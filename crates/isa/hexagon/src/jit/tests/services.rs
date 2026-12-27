@@ -1,13 +1,14 @@
 //! Instructions that the vCPU executes without a packet transaction, against
 //! the transaction.
-use super::programs::{ATOMICS, LOCKED};
+use super::census::SYSTEM;
+use super::programs::{ATOMICS, LOCAL_MEMORY, LOCKED};
 use super::runs::{Engine, Machine, Mode, Program, compare_with, share};
 use super::*;
-use crate::HexagonHardware;
 use crate::decode;
 use crate::hardware::Event;
 use crate::hvm::mmu::AddressSpace;
 use crate::hvm::{Hvm, trap_word};
+use crate::{HexagonCore, HexagonHardware};
 use rax_core::error::MemoryAccessKind;
 use std::collections::BTreeSet;
 
@@ -39,6 +40,16 @@ fn service(random: &mut Random) -> (u32, (&'static str, u8)) {
 fn prepare(machine: &mut Machine, seed: u64) {
     let random = &mut Random(seed);
     let cpu = &mut machine.cpu;
+    prepare_registers(cpu, random);
+    if cpu.hvm.is_some() {
+        cpu.hvm = Some(virtual_machine(random, &machine.ram, cpu.endian));
+    } else if cpu.hardware.is_some() {
+        cpu.hardware = Some(Box::new(HexagonHardware::new(cpu._isa)));
+        prepare_monitor(cpu, random);
+    }
+}
+
+fn prepare_registers(cpu: &mut HexagonVcpu, random: &mut Random) {
     let mut regs = registers(random, false);
     if random.below(2) == 0 {
         // An operation of vmintop and its line, or an address of code.
@@ -56,16 +67,6 @@ fn prepare(machine: &mut Machine, seed: u64) {
         0 => cpu.monitor.clear(),
         1 => cpu.monitor.mark(DATA.into(), 8),
         half => cpu.monitor.mark(u64::from(DATA) + 4 * (half - 2), 4),
-    }
-    if cpu.hvm.is_some() {
-        cpu.hvm = Some(virtual_machine(random, &machine.ram, cpu.endian));
-    } else if cpu.hardware.is_some() {
-        let mut hw = monitor_board(random, cpu._isa);
-        if hw.hvx_enabled() {
-            // The packet that enables a vector context copies it.
-            hw.seed_vectors(hw.vector_index(), &cpu.regs);
-        }
-        cpu.hardware = Some(Box::new(hw));
     }
 }
 
@@ -99,8 +100,8 @@ fn virtual_machine(random: &mut Random, ram: &GuestMemoryMmap, endian: Endiannes
     vm
 }
 
-fn monitor_board(random: &mut Random, isa: HexagonIsa) -> HexagonHardware {
-    let mut hw = HexagonHardware::new(isa);
+fn prepare_monitor(cpu: &mut HexagonVcpu, random: &mut Random) {
+    let hw = cpu.hardware.as_deref_mut().expect("Monitor");
     for index in [0, 1, 3, 4, 5, 7, 16, 20, 21, 22, 30, 31] {
         hw.write(index, random.word());
     }
@@ -111,7 +112,12 @@ fn monitor_board(random: &mut Random, isa: HexagonIsa) -> HexagonHardware {
     for index in 0..4 {
         hw.write_guest(index, random.word());
     }
-    hw
+    if hw.hvx_enabled() {
+        // The packet that enables a vector context copies it.
+        hw.seed_vectors(hw.vector_index(), &cpu.regs);
+    }
+    // Regions start with the counters of the hardware.
+    hw.project_clocks(&mut cpu.regs.c);
 }
 
 /// All state that one of the instructions can change.
@@ -119,11 +125,11 @@ fn snapshot(machine: &Machine) -> impl PartialEq + std::fmt::Debug + use<> {
     let cpu = &machine.cpu;
     let state = (cpu.regs.r, cpu.regs.c, cpu.regs.p, cpu.instruction_count());
     let system = (cpu.hvm.clone(), cpu.hardware().cloned());
-    let mut data = [0; 16];
+    let mut data = vec![0; 0x500];
     let ram = &machine.ram;
     ram.read_slice(&mut data, GuestAddress(DATA.into()))
         .unwrap();
-    let memory = (data, cpu.monitor.get());
+    let memory = (data, cpu.monitor.get(), cpu.dma);
     (state, system, memory, cpu.fp_traps(), cpu.halted)
 }
 
@@ -135,17 +141,18 @@ fn compare(machines: &mut [Machine; 2], word: u32, label: &str) -> bool {
     if !fast.cpu.regions_allowed() {
         return false;
     }
-    let vectors = (fast.cpu.regs.v, fast.cpu.regs.q);
+    let vectors = |machine: &Machine| (machine.cpu.regs.v, machine.cpu.regs.q);
     let before = snapshot(fast);
     let executed = fast.cpu.execute_alone(&[Some(word), None, None, None]);
-    if executed {
-        assert!(exact.cpu.step_counted().unwrap().is_none(), "{label}");
+    if let Some(exit) = &executed {
+        let expected = exact.cpu.step_counted().unwrap();
+        assert_eq!(format!("{exit:?}"), format!("{expected:?}"), "{label}");
         assert_eq!(snapshot(fast), snapshot(exact), "{label}");
-        assert!(vectors == (fast.cpu.regs.v, fast.cpu.regs.q), "{label}");
+        assert!(vectors(fast) == vectors(exact), "{label}");
     } else {
         assert_eq!(snapshot(fast), before, "{label}");
     }
-    executed
+    executed.is_some()
 }
 
 #[test]
@@ -181,10 +188,282 @@ fn services_without_a_transaction_have_the_results_of_one() {
                 expected.insert(("trap1 of a register", number));
             }
         } else {
-            expected.extend([0, 1, 2, 3, 4, 5, 11, 14, 15, 17, 20, 21, 22].map(|n| ("trap1", n)));
+            // vmstop of the only processor ends the machine.
+            expected.extend(
+                (0..=22)
+                    .filter(|n| !matches!(n, 6..=9 | 12 | 19))
+                    .map(|n| ("trap1", n)),
+            );
         }
         assert_eq!(executed, expected);
     }
+}
+
+/// Transfers of counters and other control registers, which the generated
+/// opcode tables contain.
+const USER: [(&str, u32); 6] = [
+    ("A2_tfrrcr", 0x6222_c012),
+    ("A4_tfrpcp", 0x6322_c012),
+    ("A2_tfrcrr", 0x6a1e_c002),
+    ("A4_tfrcpp", 0x681e_c002),
+    ("Y2_icinva", 0x56c2_c000),
+    ("Y2_isync", 0x57c0_c002),
+];
+
+/// Entries of [`SYSTEM`] that a user program can execute.
+const OPEN: [&str; 7] = [
+    "Y4_trace",
+    "Y6_dmlink",
+    "Y6_dmpause",
+    "Y6_dmpoll",
+    "Y6_dmresume",
+    "Y6_dmstart",
+    "Y6_dmwait",
+];
+
+/// An instruction that is alone in its packet.
+struct Instruction {
+    name: &'static str,
+    word: u32,
+    /// Bits of the operands. The others select another instruction, or an
+    /// encoding that the decoder does not accept.
+    operands: u32,
+}
+
+/// An instruction without the numbers of its operands.
+fn shape(word: u32) -> String {
+    let insn = decode::decode(word, None, HexagonIsa::V68).insn;
+    format!("{insn:?}").replace(|c: char| c.is_ascii_digit(), "")
+}
+
+impl Instruction {
+    fn new((name, word): (&'static str, u32)) -> Self {
+        const FIELDS: u32 = 0x001f_3f1f;
+        let operands = (0..32)
+            .map(|bit| 1 << bit)
+            .filter(|bit| FIELDS & bit != 0 && shape(word ^ bit) == shape(word))
+            .sum();
+        Self {
+            name,
+            word,
+            operands,
+        }
+    }
+
+    /// The word with random operands.
+    fn vary(&self, random: &mut Random) -> u32 {
+        let other = self.word ^ (random.next() as u32 & self.operands);
+        if shape(other) == shape(self.word) {
+            other
+        } else {
+            self.word
+        }
+    }
+}
+
+/// All instructions that are no services.
+fn instructions() -> Vec<Instruction> {
+    (SYSTEM.iter())
+        .map(|(name, word, _)| (*name, *word))
+        .chain(USER)
+        .filter(|(name, _)| !matches!(*name, "J2_trap1" | "J2_rte"))
+        .map(Instruction::new)
+        .collect()
+}
+
+/// Registers that get addresses of data. The Monitor uses them as physical
+/// ones.
+fn data_addresses(random: &mut Random) -> [(usize, u32); 4] {
+    std::array::from_fn(|_| {
+        let address = DATA + random.below(0x100) as u32 * 4;
+        (random.below(32) as usize, address)
+    })
+}
+
+#[test]
+fn system_instructions_without_a_transaction_have_the_results_of_one() {
+    let mut random = Random(0x1b87_3593_cc9e_2d51);
+    let table = instructions();
+    for mode in [
+        Mode::User,
+        Mode::Virtual(&[], AddressSpace::Bootstrap),
+        Mode::Monitor(&[]),
+    ] {
+        let mut executed = BTreeSet::new();
+        let program = Program {
+            mode,
+            ..Program::new(HexagonIsa::V68, &[])
+        };
+        let mut machines = [(); 2].map(|()| program.start(Engine::Interpreter));
+        for turn in 0..40_000 {
+            let instruction = &table[turn % table.len()];
+            let word = instruction.vary(&mut random);
+            let seed = random.next();
+            let addresses = data_addresses(&mut random);
+            for machine in &mut machines {
+                load(&machine.ram, CODE, &[word]);
+                prepare(machine, seed);
+                machine.cpu.halted = false;
+                if turn % 8 == 0 {
+                    machine.cpu.dma = Default::default();
+                }
+                for (register, address) in addresses {
+                    machine.cpu.regs.r[register] = address;
+                }
+                // Not longer than what the snapshot compares.
+                machine.cpu.regs.c[6] &= 0x3f;
+                machine.cpu.regs.c[7] &= 0x3f;
+            }
+            let label = format!("turn {turn}, {word:#010x}, {}", instruction.name);
+            if compare(&mut machines, word, &label) {
+                executed.insert(instruction.name);
+            }
+        }
+        let system = table.iter().map(|instruction| instruction.name);
+        let expected: BTreeSet<_> = match mode {
+            // A breakpoint reports to the debugger. The addresses of memcpy
+            // need translations.
+            Mode::Monitor(_) => system
+                .filter(|name| !matches!(*name, "Y2_break" | "L6_memcpy"))
+                .collect(),
+            // The others need the privilege of a Monitor.
+            Mode::User | Mode::Virtual(..) => {
+                let guest = matches!(mode, Mode::Virtual(..));
+                let user = USER.iter().map(|(name, _)| *name);
+                user.chain(OPEN)
+                    .chain(system.filter(|name| guest && name.starts_with("G4_")))
+                    .collect()
+            }
+        };
+        assert_eq!(executed, expected);
+    }
+}
+
+/// Threads of a core share many registers and the translation buffer, take
+/// locks from each other, and start and stop their peers.
+#[test]
+fn threads_of_a_core_need_no_transaction_for_a_system_instruction() {
+    const THREADS: u32 = 3;
+    // MMUEN and ICEN. The code has no translation, and it changes in every
+    // turn.
+    const FETCH: u32 = 0b11;
+    let mut random = Random(0x3ad8_025f_a4c1_6e97);
+    let table = instructions();
+    let mut cores = [(); 2].map(|()| {
+        let core = HexagonCore::new(HexagonIsa::V68, THREADS as u8).unwrap();
+        let ram = memory();
+        [0, 1, 2].map(|id: u32| Machine {
+            ram: Arc::clone(&ram),
+            cpu: core.vcpu(id, Arc::clone(&ram), Endianness::Little).unwrap(),
+            events: Vec::new(),
+        })
+    });
+    let mut executed = BTreeSet::new();
+    let mut waits = 0;
+    for turn in 0..30_000 {
+        let (word, name) = if random.below(8) == 0 {
+            let (word, (name, _)) = service(&mut random);
+            (word, name)
+        } else {
+            let instruction = &table[turn % table.len()];
+            (instruction.vary(&mut random), instruction.name)
+        };
+        let id = random.below(THREADS.into()) as usize;
+        let seed = random.next();
+        let addresses = data_addresses(&mut random);
+        for threads in &mut cores {
+            let Machine { ram, cpu, .. } = &mut threads[id];
+            load(ram, CODE, &[word]);
+            let random = &mut Random(seed);
+            assert!(cpu.start_hardware_thread());
+            prepare_registers(cpu, random);
+            for (register, address) in addresses {
+                cpu.regs.r[register] = address;
+            }
+            if turn % 8 == 0 {
+                cpu.dma = Default::default();
+            }
+            cpu.hold_core(|cpu, (): &mut ()| {
+                let config = cpu.hardware().expect("Monitor thread").read(18);
+                prepare_monitor(cpu, random);
+                if random.below(2) == 0 {
+                    // The owner of a lock keeps it.
+                    let hw = cpu.hardware.as_deref_mut().expect("Monitor thread");
+                    hw.write(18, config & !FETCH);
+                }
+            })
+            .unwrap();
+        }
+        let label = format!("turn {turn}, {word:#010x}, {name} in thread {id}");
+        let [fast, exact] = &mut cores;
+        let (alone, result) = (fast[id].cpu)
+            .hold_core(|cpu, (): &mut ()| {
+                let allowed = cpu.regions_allowed();
+                let alone = allowed.then(|| cpu.execute_alone(&[Some(word), None, None, None]));
+                match alone.flatten() {
+                    Some(exit) => (true, Ok(exit)),
+                    None => (false, cpu.step_counted()),
+                }
+            })
+            .unwrap();
+        let expected = (exact[id].cpu)
+            .hold_core(|cpu, (): &mut ()| cpu.step_counted())
+            .unwrap();
+        assert_eq!(format!("{result:?}"), format!("{expected:?}"), "{label}");
+        assert_eq!(snapshot(&fast[id]), snapshot(&exact[id]), "{label}");
+        let vectors = |machine: &Machine| (machine.cpu.regs.v, machine.cpu.regs.q);
+        assert!(vectors(&fast[id]) == vectors(&exact[id]), "{label}");
+        // A store ends the reservations of the peers.
+        for (a, b) in fast.iter().zip(exact) {
+            assert_eq!(a.cpu.monitor.get(), b.cpu.monitor.get(), "{label}");
+        }
+        if alone {
+            executed.insert(name);
+        }
+        waits += u32::from(!alone && matches!(result, Ok(Some(VcpuExit::Hlt))));
+    }
+    let services = ["rte", "trap0", "trap1", "trap1 of a register"];
+    let expected: BTreeSet<_> = (table.iter())
+        .map(|instruction| instruction.name)
+        .filter(|name| !matches!(*name, "Y2_break" | "L6_memcpy"))
+        .chain(services)
+        .collect();
+    assert_eq!(executed, expected);
+    // For a lock that a peer has.
+    assert!(waits > 10, "{waits}");
+}
+
+/// Copies from RAM to the local memory of the core, behind [`LOCAL_MEMORY`].
+///
+/// ```text
+/// { r2 = ##0x20000 ; r3 = ##0x30000 }
+/// { r6 = #127 }
+/// { m0 = r6 }
+/// loop:
+/// { memcpy(r2,r3,m0) }
+/// { v1 = vmem(r2+#0) }
+/// { r12 = add(r12,#1) ; v2.w = vadd(v2.w,v1.w) }
+/// { memw(r3+#4) = r12 }
+/// { jump loop }
+/// ```
+const COPIES: &[u32] = &[
+    0x00004800, 0x78004002, 0x00004c00, 0x7800c003, 0x7800cfe6, 0x6226c006, 0x9202c340, 0x2802c001,
+    0xb00c402c, 0x1c41c202, 0xa183cc01, 0x59fffff6,
+];
+
+#[test]
+fn copies_to_local_memory_need_no_transaction() {
+    let code = [LOCAL_MEMORY, COPIES].concat();
+    let program = Program {
+        mode: Mode::Monitor(&[]),
+        ..Program::new(HexagonIsa::V68, &code)
+    };
+    let (interpreter, regions) = compare_with(&program, 24, |_, _: &mut Machine| {});
+    assert_eq!(interpreter.events, [""; 0]);
+    let copies = interpreter.registers().r[12];
+    let stats = regions.cpu.jit_stats();
+    assert!(copies > 100, "{copies}");
+    assert!(stats.short_callouts + 32 > copies.into(), "{stats:?}");
 }
 
 #[test]
@@ -279,7 +558,7 @@ fn pairs_of_instructions_are_none_of_them() {
                 machine.cpu.regs.r = [DATA; 32];
                 let before = snapshot(&machine);
                 let executed = machine.cpu.execute_alone(&[Some(word), None, None, None]);
-                assert!(!executed, "{{ {text} }} of {name}");
+                assert!(executed.is_none(), "{{ {text} }} of {name}");
                 assert_eq!(snapshot(&machine), before, "{{ {text} }}");
             }
         }
@@ -537,13 +816,13 @@ fn other_packets_need_the_transaction() {
     let service = Some(trap_word(0, 14));
     for words in [
         [Some(0x7f00_c000), None, None, None],
-        [Some(0x57c0_c002), None, None, None],
         [Some(0x0000_4000), service, None, None],
         [Some(0x7f00_4000), service, None, None],
         [None; 4],
     ] {
-        assert!(!machine.cpu.execute_alone(&words), "{words:x?}");
+        assert!(machine.cpu.execute_alone(&words).is_none(), "{words:x?}");
     }
-    assert!(machine.cpu.execute_alone(&[service, None, None, None]));
+    let done = machine.cpu.execute_alone(&[service, None, None, None]);
+    assert!(matches!(done, Some(None)));
     assert_eq!(machine.cpu.instruction_count(), 1);
 }

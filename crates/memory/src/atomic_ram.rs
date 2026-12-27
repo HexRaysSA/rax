@@ -176,10 +176,13 @@ pub unsafe fn read_bytes_relaxed_ptr(mut ptr: *const u8, mut dst: &mut [u8]) {
         let addr = ptr as usize;
         let len = dst.len();
         if len >= 8 && (addr & 7) == 0 {
-            let v = unsafe { (&*(ptr as *const AtomicU64)).load(Ordering::Relaxed) };
-            dst[..8].copy_from_slice(&v.to_ne_bytes());
-            ptr = unsafe { ptr.add(8) };
-            dst = &mut dst[8..];
+            let (words, rest) = dst.as_chunks_mut();
+            for word in words {
+                let v = unsafe { (&*(ptr as *const AtomicU64)).load(Ordering::Relaxed) };
+                *word = v.to_ne_bytes();
+                ptr = unsafe { ptr.add(8) };
+            }
+            dst = rest;
         } else if len >= 4 && (addr & 3) == 0 {
             let v = unsafe { (&*(ptr as *const AtomicU32)).load(Ordering::Relaxed) };
             dst[..4].copy_from_slice(&v.to_ne_bytes());
@@ -210,13 +213,17 @@ pub unsafe fn write_bytes_relaxed_ptr(mut ptr: *mut u8, mut src: &[u8]) {
         let addr = ptr as usize;
         let len = src.len();
         if len >= 8 && (addr & 7) == 0 {
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(&src[..8]);
-            unsafe {
-                (&*(ptr as *const AtomicU64)).store(u64::from_ne_bytes(buf), Ordering::Relaxed)
-            };
-            ptr = unsafe { ptr.add(8) };
-            src = &src[8..];
+            let (words, rest) = src.as_chunks();
+            for word in words {
+                // SAFETY: `ptr` stays 8-byte aligned, and each word of `src` has
+                // its 8 bytes in the range that the caller guarantees.
+                unsafe {
+                    (&*(ptr as *const AtomicU64))
+                        .store(u64::from_ne_bytes(*word), Ordering::Relaxed)
+                };
+                ptr = unsafe { ptr.add(8) };
+            }
+            src = rest;
         } else if len >= 4 && (addr & 3) == 0 {
             let mut buf = [0u8; 4];
             buf.copy_from_slice(&src[..4]);
@@ -238,6 +245,73 @@ pub unsafe fn write_bytes_relaxed_ptr(mut ptr: *mut u8, mut src: &[u8]) {
             ptr = unsafe { ptr.add(1) };
             src = &src[1..];
         }
+    }
+}
+
+/// Copy `len` bytes from `src` to `dst`, as [`read_bytes_relaxed_ptr`] and
+/// [`write_bytes_relaxed_ptr`] access them, in no particular order.
+///
+/// # Safety
+/// `[src, src + len)` and `[dst, dst + len)` must point into live guest RAM
+/// allocations, the second one into a writable one. They must not overlap.
+pub unsafe fn copy_bytes_relaxed_ptr(src: *const u8, dst: *mut u8, len: usize) {
+    const BLOCK: usize = 64;
+    let is_aligned = (src as usize | dst as usize) & 7 == 0;
+    let mut done = 0;
+    #[cfg(target_arch = "aarch64")]
+    if is_aligned && len >= BLOCK {
+        done = len - len % BLOCK;
+        // SAFETY: The caller guarantees both ranges. Each register of a pair at
+        // an address that is a multiple of 8 is an access of its own that no
+        // other one divides (Arm ARM B2.2.1), as with a relaxed atomic. The
+        // operands name everything that the code changes.
+        unsafe {
+            std::arch::asm!(
+                "2:",
+                "ldp {a}, {b}, [{src}]",
+                "ldp {c}, {d}, [{src}, #16]",
+                "ldp {e}, {f}, [{src}, #32]",
+                "ldp {g}, {h}, [{src}, #48]",
+                "add {src}, {src}, #64",
+                "stp {a}, {b}, [{dst}]",
+                "stp {c}, {d}, [{dst}, #16]",
+                "stp {e}, {f}, [{dst}, #32]",
+                "stp {g}, {h}, [{dst}, #48]",
+                "add {dst}, {dst}, #64",
+                "subs {left}, {left}, #64",
+                "b.ne 2b",
+                src = inout(reg) src => _,
+                dst = inout(reg) dst => _,
+                left = inout(reg) done => _,
+                a = out(reg) _,
+                b = out(reg) _,
+                c = out(reg) _,
+                d = out(reg) _,
+                e = out(reg) _,
+                f = out(reg) _,
+                g = out(reg) _,
+                h = out(reg) _,
+                options(nostack),
+            );
+        }
+    }
+    while is_aligned && len - done >= 8 {
+        // SAFETY: Both quadwords are in the ranges of the caller and aligned.
+        unsafe {
+            let word = (*src.add(done).cast::<AtomicU64>()).load(Ordering::Relaxed);
+            (*dst.add(done).cast::<AtomicU64>()).store(word, Ordering::Relaxed);
+        }
+        done += 8;
+    }
+    let mut block = [0; BLOCK];
+    while done < len {
+        let bytes = &mut block[..BLOCK.min(len - done)];
+        // SAFETY: Both parts are in the ranges of the caller.
+        unsafe {
+            read_bytes_relaxed_ptr(src.add(done), bytes);
+            write_bytes_relaxed_ptr(dst.add(done), bytes);
+        }
+        done += bytes.len();
     }
 }
 
@@ -592,18 +666,19 @@ pub unsafe fn atomic_cas_128_le_ptr(
         let mut lo = expected.0;
         let mut hi = expected.1;
         let success: u8;
+        // RBX cannot be named as an operand, so the code exchanges its value for
+        // that of RSI around the instruction. The compiler can still choose RBX
+        // for an operand of the class `reg`. The pointer is read between the
+        // exchanges and therefore needs a register with a name.
         // SAFETY: ptr is 16-byte aligned and points to 16 writable RAM bytes.
-        // rbx cannot be used directly as an inline asm operand on LLVM x86-64
-        // when PIC/frame-pointer uses it, so we spill/restore rbx via xchg or
-        // push/pop around lock cmpxchg16b.
         unsafe {
             core::arch::asm!(
-                "xchg rbx, {new_lo}",
-                "lock cmpxchg16b [{ptr}]",
-                "xchg rbx, {new_lo}",
+                "xchg rbx, rsi",
+                "lock cmpxchg16b [rdi]",
+                "xchg rbx, rsi",
                 "sete {ok}",
-                ptr = in(reg) ptr,
-                new_lo = in(reg) replacement.0,
+                in("rdi") ptr,
+                in("rsi") replacement.0,
                 in("rcx") replacement.1,
                 inout("rax") lo,
                 inout("rdx") hi,
@@ -904,6 +979,39 @@ mod tests {
             let hi = u64::from_le_bytes(out[8..16].try_into().unwrap());
             assert_eq!(lo, 1200, "offset={offset}");
             assert_eq!(hi, 2400, "offset={offset}");
+        }
+    }
+
+    #[test]
+    fn blocks_of_each_length_and_alignment_change_only_their_range() {
+        const DESTINATION: u64 = 512;
+        let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096)]).unwrap();
+        let pointer = |offset| contiguous_host_ptr(&memory, offset, 1).unwrap();
+        let source: [u8; 400] = std::array::from_fn(|index| (index % 251) as u8 + 1);
+        for (from, to) in (0..8).flat_map(|from| (0..8).map(move |to| (from, to))) {
+            for length in (0..24).chain([63, 64, 65, 127, 128, 200, 329]) {
+                let place = format!("{length} bytes from {from} to {to}");
+                let bytes = &source[..length];
+                let mut expected = [0; 512];
+                expected[to..][..length].copy_from_slice(bytes);
+                let mut loaded = vec![0; length];
+                write_bytes_relaxed(&memory, 0, &[0; 1024]).unwrap();
+                // SAFETY: Both ranges are in the memory, and they end before
+                // the other one.
+                unsafe {
+                    write_bytes_relaxed_ptr(pointer(from as u64), bytes);
+                    read_bytes_relaxed_ptr(pointer(from as u64), &mut loaded);
+                    copy_bytes_relaxed_ptr(
+                        pointer(from as u64),
+                        pointer(DESTINATION + to as u64),
+                        length,
+                    );
+                }
+                assert_eq!(loaded, bytes, "{place}");
+                let mut copy = [0; 512];
+                read_bytes_relaxed(&memory, DESTINATION, &mut copy).unwrap();
+                assert_eq!(copy, expected, "{place}");
+            }
         }
     }
 }

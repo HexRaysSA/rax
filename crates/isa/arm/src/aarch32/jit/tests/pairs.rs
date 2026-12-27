@@ -141,13 +141,39 @@ fn an_access_between_a_load_and_its_store_keeps_both_in_the_interpreter() {
         ("a store", 0xe58a_4000, 200),      // str r4, [r10]
         ("a barrier", 0xf57f_f05b, 200),    // dmb ish
         ("another base", 0xe288_8000, 200), // add r8, r8, #0
-        // clrex, which has the monitor of the interpreter to close
-        ("a clear", 0xf57f_f01f, 300),
+        // clrex, which has the monitor of the interpreter to close. The store
+        // then fails without a reservation.
+        ("a clear", 0xf57f_f01f, 200),
     ];
     for (name, word, callouts) in between {
         let env = sharing(v7(), &[0xe198_0f9f, word, 0xe188_1f90]);
         let stats = check(&env, 500, &|| format!("{name} between"));
         assert_eq!(stats.callouts, callouts, "{name}: {stats:?}");
+    }
+}
+
+/// A system stores exclusively to clear the monitor before it returns from an
+/// exception. The store fails, whatever its address is, if that is aligned.
+#[test]
+fn a_store_without_any_reservation_fails_in_native_code() {
+    for address in [DATA, READ_ONLY, READ_ONLY + 0x1000, DATA + 1, DATA + 4] {
+        for size in 0..4u32 {
+            // Word, doubleword, byte and halfword: strex r3, r0, [r8]
+            let mut env = sharing(v7(), &[0xe188_3f90 | size << 21, 0xe085_5003]);
+            env.cpu.regs[8] = address;
+            let label = || format!("size {size} at {address:#x}");
+            let stats = check(&env, 400, &label);
+            let bytes = [4, 8, 1, 2][size as usize];
+            if address % bytes == 0 {
+                assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
+                assert!(stats.native_instructions > 350, "{}: {stats:?}", label());
+            }
+            // One that the condition skips, and one with an open monitor.
+            env.load_words(CODE, &[0x0188_3f90 | size << 21]);
+            check(&env, 400, &label);
+            env.monitor.mark_exclusive(DATA + 8, 4);
+            check(&env, 400, &label);
+        }
     }
 }
 

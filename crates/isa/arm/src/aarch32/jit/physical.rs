@@ -11,19 +11,98 @@
 //! page and then takes the pointers to it from the others. They look at the
 //! mark after their monitor has admitted a page, so either they see it or the
 //! CPU waits for them.
+//!
+//! The TCMs of a CPU and the ROM of its board are no RAM of the machine. No
+//! device and no other CPU accesses them, and [`PrivatePage`] describes their
+//! pages.
 
 use super::{CodeChanges, PAGE_SIZE};
+use crate::aarch32::memory::tcm::TcmState;
 use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{Ordering, fence};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
+
+/// The first identity of a [`PrivatePage`]. Physical addresses have 40 bits at
+/// most.
+const PRIVATE_PAGES: u64 = 1 << 40;
+/// Distance between the identities of two private memories.
+const PRIVATE_MEMORY_SIZE: u64 = 1 << 32;
+
+/// A page of memory that only the CPU accesses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrivatePage {
+    identity: u64,
+    host: *mut u8,
+    is_writable: bool,
+}
+
+impl PrivatePage {
+    fn new(memory: u64, offset: u32, host: *mut u8, is_writable: bool) -> Self {
+        PrivatePage {
+            identity: PRIVATE_PAGES + memory * PRIVATE_MEMORY_SIZE + u64::from(offset),
+            host,
+            is_writable,
+        }
+    }
+
+    /// The page of the TCM that serves instruction fetches or data accesses
+    /// at the modified virtual address `address`. It is valid while
+    /// [`TcmState::sram_addresses`] has the same value.
+    pub fn of_tcm(tcm: &mut TcmState, address: u32, is_fetch: bool) -> Option<Self> {
+        let data = if is_fetch {
+            None
+        } else {
+            tcm.dtcm.host_page(address)
+        };
+        let (memory, (offset, host)) = match data {
+            Some(page) => (0, page),
+            None => (1, tcm.itcm.host_page(address)?),
+        };
+        Some(Self::new(memory, offset, host, true))
+    }
+
+    /// The page at `offset` in the ROM `image`, if the image has all of it.
+    /// It is valid until the image moves.
+    pub fn of_rom(image: &[u8], offset: usize) -> Option<Self> {
+        let page = image.get(offset..offset + PAGE_SIZE)?;
+        Some(Self::new(2, offset as u32, page.as_ptr().cast_mut(), false))
+    }
+}
+
+/// The memory behind a guest page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backing {
+    /// RAM of the machine at this physical address.
+    Ram(u64),
+    Private(PrivatePage),
+}
+
+impl Backing {
+    /// A number that no other page has.
+    pub fn identity(&self) -> u64 {
+        match self {
+            Backing::Ram(physical) => *physical,
+            Backing::Private(page) => page.identity,
+        }
+    }
+}
 
 struct CodePage {
     host: usize,
     /// The write epoch up to which stores were reported.
     epoch: u64,
+}
+
+/// The private pages with compiled code.
+#[derive(Default)]
+struct PrivateCode {
+    pages: HashSet<u64>,
+    /// The number of writes to private memory at the last query.
+    writes: u64,
+    has_changed: bool,
 }
 
 /// The RAM pages of one CPU and the code it compiled from them.
@@ -34,6 +113,7 @@ pub struct PhysicalPages {
     /// The monitor of the CPU, if it announces its direct stores.
     monitor: Option<Monitor>,
     code: HashMap<u64, CodePage>,
+    private_code: PrivateCode,
     /// The directory's epoch at the last query.
     epoch: u64,
     recheck: bool,
@@ -50,6 +130,7 @@ impl PhysicalPages {
             domain,
             monitor: None,
             code: HashMap::new(),
+            private_code: PrivateCode::default(),
             recheck: false,
         }
     }
@@ -62,6 +143,19 @@ impl PhysicalPages {
         let mut pages = Self::new(memory);
         pages.monitor = Some(monitor);
         pages
+    }
+
+    /// The host address of a page for loads or for stores. Stores to a page
+    /// with compiled code or to ROM have none.
+    pub fn host(&self, page: Backing, write: bool) -> Option<*mut u8> {
+        match page {
+            Backing::Ram(physical) if write => self.writable(physical),
+            Backing::Ram(physical) => self.readable(physical),
+            Backing::Private(page) => {
+                let has_code = self.private_code.pages.contains(&page.identity);
+                (!write || page.is_writable && !has_code).then_some(page.host)
+            }
+        }
     }
 
     /// The host address of the RAM page at `physical`, if all of it is RAM.
@@ -108,18 +202,35 @@ impl PhysicalPages {
         is_admitted && !self.directory.is_code_page(host)
     }
 
-    /// Copies the RAM page at `physical`.
-    pub fn read(&self, physical: u64, bytes: &mut [u8; PAGE_SIZE]) -> bool {
+    /// Copies a page.
+    pub fn read(&self, page: Backing, bytes: &mut [u8; PAGE_SIZE]) -> bool {
         use vm_memory::Bytes;
-        self.readable(physical).is_some()
-            && self
-                .memory
-                .read_slice(bytes, GuestAddress(physical))
-                .is_ok()
+        match page {
+            Backing::Ram(physical) => {
+                self.readable(physical).is_some()
+                    && self
+                        .memory
+                        .read_slice(bytes, GuestAddress(physical))
+                        .is_ok()
+            }
+            Backing::Private(page) => {
+                // SAFETY: The owner of the memory has just made `page` from
+                // a borrow of all its bytes, and only the thread of the CPU
+                // accesses them.
+                *bytes = unsafe { page.host.cast::<[u8; PAGE_SIZE]>().read() };
+                true
+            }
+        }
     }
 
-    /// Compiled code now depends on the page at `physical`.
-    pub fn track(&mut self, physical: u64) {
+    /// Compiled code now depends on the page with this
+    /// [identity](Backing::identity).
+    pub fn track(&mut self, identity: u64) {
+        if identity >= PRIVATE_PAGES {
+            self.private_code.pages.insert(identity);
+            return;
+        }
+        let physical = identity;
         let Some(host) = self.readable(physical) else {
             return;
         };
@@ -145,10 +256,19 @@ impl PhysicalPages {
     }
 
     /// No compiled code depends on the page any more.
-    pub fn untrack(&mut self, physical: u64) {
-        if let Some(page) = self.code.remove(&physical) {
+    pub fn untrack(&mut self, identity: u64) {
+        self.private_code.pages.remove(&identity);
+        if let Some(page) = self.code.remove(&identity) {
             self.directory.unmark_code_page(page.host);
         }
+    }
+
+    /// Notes how often the interpreter has written private memory. If it has
+    /// since the last call, the next [`Self::changes`] report the private
+    /// pages with compiled code.
+    pub fn follow_private_writes(&mut self, writes: u64) {
+        self.private_code.has_changed |= self.private_code.writes != writes;
+        self.private_code.writes = writes;
     }
 
     /// Has the next [`Self::changes`] report every page with compiled code.
@@ -158,20 +278,27 @@ impl PhysicalPages {
 
     /// The pages with compiled code that were written since the last call.
     pub fn changes(&mut self) -> CodeChanges {
+        let has_private_change = std::mem::take(&mut self.private_code.has_changed);
         if std::mem::take(&mut self.recheck) {
             return CodeChanges::Ranges(vec![(0, u64::MAX)]);
         }
         let epoch = self.directory.smc_epoch();
-        if epoch == self.epoch {
+        if epoch == self.epoch && !has_private_change {
             return CodeChanges::None;
         }
-        self.epoch = epoch;
         let mut ranges = Vec::new();
-        for (&physical, page) in &mut self.code {
-            let written = self.directory.page_write_epoch(page.host);
-            if written != page.epoch {
-                page.epoch = written;
-                ranges.push((physical, PAGE_SIZE as u64));
+        if has_private_change {
+            let pages = self.private_code.pages.iter();
+            ranges.extend(pages.map(|&identity| (identity, PAGE_SIZE as u64)));
+        }
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            for (&physical, page) in &mut self.code {
+                let written = self.directory.page_write_epoch(page.host);
+                if written != page.epoch {
+                    page.epoch = written;
+                    ranges.push((physical, PAGE_SIZE as u64));
+                }
             }
         }
         if ranges.is_empty() {
@@ -206,6 +333,59 @@ mod tests {
         assert!(pages.readable(BASE + 0x2000).is_some());
         assert!(pages.readable(BASE + 0x3000).is_none());
         assert!(pages.readable(BASE - 0x1000).is_none());
+    }
+
+    #[test]
+    fn private_pages_follow_the_count_of_writes() {
+        let mut pages = PhysicalPages::new(memory());
+        let mut tcm = TcmState::default();
+        assert_eq!(PrivatePage::of_tcm(&mut tcm, 0x8000, true), None);
+        tcm.itcm.write_region_reg(0x8001);
+        tcm.dtcm.write_region_reg(0x1_0001);
+        let code = PrivatePage::of_tcm(&mut tcm, 0x9004, true).unwrap();
+        let data = PrivatePage::of_tcm(&mut tcm, 0x1_1000, false).unwrap();
+        assert_eq!(PrivatePage::of_tcm(&mut tcm, 0x1_1000, true), None);
+        assert_eq!(PrivatePage::of_tcm(&mut tcm, 0x9ffc, false), Some(code));
+        let [code, data] = [code, data].map(Backing::Private);
+        assert_ne!(code.identity(), data.identity());
+
+        assert!(tcm.try_write_data(0x9ffc, &[1, 2, 3, 4]));
+        let mut bytes = [0; PAGE_SIZE];
+        assert!(pages.read(code, &mut bytes));
+        assert_eq!(bytes[0xffc..], [1, 2, 3, 4]);
+
+        assert!(pages.host(code, true).is_some());
+        pages.track(code.identity());
+        assert_eq!(pages.host(code, true), None);
+        assert!(pages.host(code, false).is_some());
+        assert!(pages.host(data, true).is_some());
+        let changed = CodeChanges::Ranges(vec![(code.identity(), PAGE_SIZE as u64)]);
+        pages.follow_private_writes(tcm.writes());
+        assert_eq!(pages.changes(), changed);
+        assert_eq!(pages.changes(), CodeChanges::None);
+        pages.follow_private_writes(tcm.writes());
+        assert_eq!(pages.changes(), CodeChanges::None);
+        assert!(tcm.try_write_data(0x1_0000, &[1]));
+        pages.follow_private_writes(tcm.writes());
+        assert_eq!(pages.changes(), changed, "the count has no address");
+        pages.untrack(code.identity());
+        assert!(pages.host(code, true).is_some());
+        assert!(tcm.try_write_data(0x9000, &[1]));
+        pages.follow_private_writes(tcm.writes());
+        assert_eq!(pages.changes(), CodeChanges::None);
+    }
+
+    #[test]
+    fn a_rom_has_pages_for_loads_only() {
+        let pages = PhysicalPages::new(memory());
+        let image = vec![7; 2 * PAGE_SIZE + 5];
+        let page = PrivatePage::of_rom(&image, PAGE_SIZE).unwrap();
+        let page = Backing::Private(page);
+        let host = image.as_ptr().wrapping_add(PAGE_SIZE);
+        assert_eq!(pages.host(page, false), Some(host.cast_mut()));
+        assert_eq!(pages.host(page, true), None);
+        assert_eq!(PrivatePage::of_rom(&image, 2 * PAGE_SIZE), None);
+        assert_eq!(PrivatePage::of_rom(&[], 0), None);
     }
 
     #[test]

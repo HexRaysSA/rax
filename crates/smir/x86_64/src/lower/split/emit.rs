@@ -80,6 +80,8 @@ pub(super) enum Operand {
     State(i32),
     /// Offset from the stack pointer.
     Stack(i32),
+    /// Offset from RSI, the host address of an access that hits the inline TLB.
+    Host(i32),
     /// Value in the constant pool of the function.
     Constant([u8; 32]),
 }
@@ -154,11 +156,15 @@ impl<'a> Split<'a> {
 
     /// Return every borrowed register to the guest.
     pub(super) fn close(&mut self) {
+        self.return_borrowed();
+        self.lowerer.code.emit_u8(0x58); // pop rax
+    }
+
+    fn return_borrowed(&mut self) {
         for register in std::mem::take(&mut self.borrowed) {
             let slot = Operand::State(slot(register));
             self.op(VMOVDQU_LOAD, true, register, 0, slot, None);
         }
-        self.lowerer.code.emit_u8(0x58); // pop rax
     }
 
     /// Emit a VEX instruction with 256-bit or 128-bit operands.
@@ -190,6 +196,10 @@ impl<'a> Split<'a> {
             Operand::Register(register) => code.emit_u8(0xC0 | reg | (register & 7)),
             Operand::State(offset) => {
                 code.emit_u8(0x80 | reg); // [rax + disp32]
+                code.emit_i32(offset);
+            }
+            Operand::Host(offset) => {
+                code.emit_u8(0x86 | reg); // [rsi + disp32]
                 code.emit_i32(offset);
             }
             Operand::Stack(offset) => {
@@ -560,8 +570,21 @@ impl<'a> Split<'a> {
     }
 
     pub(super) fn restore_mxcsr(&mut self) {
-        let saved = Operand::State(X86_GUEST_VECTOR_SCRATCH_OFFSET);
-        self.op(VLDMXCSR_VSTMXCSR, false, 2, 0, saved, None);
+        self.load_mxcsr(Operand::State(X86_GUEST_VECTOR_SCRATCH_OFFSET));
+    }
+
+    pub(super) fn load_mxcsr(&mut self, source: Operand) {
+        self.op(VLDMXCSR_VSTMXCSR, false, 2, 0, source, None);
+    }
+
+    pub(super) fn store_mxcsr(&mut self, target: Operand) {
+        self.op(VLDMXCSR_VSTMXCSR, false, 3, 0, target, None);
+    }
+
+    /// Add `bytes` to the stack pointer.
+    pub(super) fn move_stack(&mut self, bytes: i8) {
+        let code = &mut self.lowerer.code;
+        code.emit_bytes(&[0x48, 0x8D, 0x64, 0x24, bytes as u8]); // lea rsp, [rsp+disp8]
     }
 
     /// Run `body` and take back the exceptions that it records in MXCSR. The
@@ -589,6 +612,37 @@ pub(super) fn memory_operand(offset: i32) -> Operand {
 }
 
 impl X86_64Lowerer {
+    /// Store the doublewords or quadwords of the transfer slot that opmask
+    /// `mask` selects to the operand of `size` bytes at `[RSI]`. RAX holds the
+    /// state pointer.
+    pub(in super::super) fn emit_selected_lanes(
+        &mut self,
+        element: u32,
+        mask: u8,
+        size: u32,
+    ) -> Result<(), LowerError> {
+        // VPMASKMOVD and VPMASKMOVQ write no other byte.
+        const VPMASKMOVD: Vex = vex(2, 1, 0x8E);
+        const VPMASKMOVQ: Vex = vex_w1(2, 1, 0x8E);
+        let mut split = Split::new(self, Evex::without_operands(size));
+        for half in 0..split.halves() {
+            split.scoped(|split| {
+                let lanes = split.expand_mask(mask, half, element)?;
+                if size < 16 {
+                    let operand = constant(4, |lane| if lane * 4 < size { u64::MAX } else { 0 });
+                    split.half_op(VPAND, lanes, lanes, operand);
+                }
+                let position = half as i32 * HALF;
+                let value = split.load(memory_operand(position))?;
+                let store = if element == 8 { VPMASKMOVQ } else { VPMASKMOVD };
+                split.half_op(store, value, lanes, Operand::Host(position));
+                Ok(())
+            })?;
+        }
+        split.return_borrowed();
+        Ok(())
+    }
+
     /// Emit the constants of all split instructions behind the code.
     pub(in super::super) fn emit_split_constants(&mut self) -> Result<(), LowerError> {
         for constant in std::mem::take(&mut self.split_constants) {

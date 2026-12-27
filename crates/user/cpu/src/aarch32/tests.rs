@@ -113,7 +113,11 @@ fn batches_of_instructions_end_where_single_steps_do() {
                     assert_eq!(batched.step_instruction(), None, "{context}");
                     assert_eq!(stepped.step_instruction(), None, "{context}");
                 }
-                let steps = batched.step_instructions(budget, until);
+                let steps = if turn % 3 != 0 {
+                    batched.continue_instructions(budget, until)
+                } else {
+                    batched.step_instructions(budget, until)
+                };
                 assert_eq!(
                     steps,
                     single_steps(&mut stepped, budget, until),

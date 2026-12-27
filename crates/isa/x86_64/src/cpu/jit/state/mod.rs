@@ -15,12 +15,15 @@ use super::aarch64::RegionSource;
 #[cfg(target_arch = "x86_64")]
 use super::source::RegionSource;
 use crate::flags;
+#[cfg(target_arch = "x86_64")]
+use crate::privilege;
 use rax_smir::ir::SmirFunction;
 
 pub(in super::super) use crate::int_hash::{IntMap as JitHashMap, IntSet as JitHashSet};
 #[cfg(target_arch = "x86_64")]
 pub(super) use operations::{
-    is_computation, is_independent_of_vectors, is_kernel_control, is_serializing,
+    can_call_out_of_chain, is_computation, is_independent_of_vectors, is_kernel_control,
+    is_segment_load, is_serializing, is_system_query,
 };
 
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
@@ -129,6 +132,9 @@ pub(in super::super) struct JitRegion {
     /// RIP behind the last instruction of this region. No instruction of it is
     /// in front of its entry.
     pub(in super::super) end_rip: u64,
+    /// The [`X86_64Vcpu::code_limit`] that the native code contains.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) code_limit: u64,
     /// Exact upper bound on retired guest instructions in one acyclic slice
     /// (before exiting or crossing a `loop_budget`-guarded backward edge).
     /// `None` when the region contains runtime callouts (`rax_jit_call`) or
@@ -143,19 +149,15 @@ pub(in super::super) struct JitRegion {
     /// the region.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) continuation_entries: Vec<(u64, usize)>,
-    /// Entry for another region with the same `uses_vectors`, which has
-    /// allocated the common stack frame.
+    /// Entry for another region, which has allocated the common stack frame.
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) chain_offset: usize,
-    /// Entry for another region that differs in `uses_vectors`.
-    #[cfg(target_arch = "aarch64")]
-    pub(in super::super) crossing_offset: usize,
-    /// Whether XMM registers live in host registers.
-    #[cfg(target_arch = "aarch64")]
-    pub(in super::super) uses_vectors: bool,
     /// Descriptors that the native code points to.
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) _helper_ops: Vec<Box<rax_smir::abi::aarch64::x86_guest::X86A64HelperOp>>,
+    /// Instructions that the native code hands to the runtime.
+    #[cfg(target_arch = "aarch64")]
+    pub(in super::super) _decoded_calls: Vec<Box<super::aarch64::DecodedCall>>,
     /// Whether an instruction of the region reads a clock or random numbers.
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(in super::super) uses_timestamp: bool,
@@ -247,8 +249,9 @@ pub(in super::super) struct JitRegion {
     pub(in super::super) mutates_paging_controls: bool,
     /// Whether the region can run in a chain, where the guest registers stay in
     /// `GuestRegs` between the regions. It has no MMX or I/O operations, no
-    /// callouts and no gathers. Its only system operations are those of
-    /// `is_kernel_control`.
+    /// calls and no gathers. Its only system operations are those of
+    /// `is_kernel_control`, `is_system_query` and `is_segment_load`, and its
+    /// callouts are those of `can_call_out_of_chain`.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) fast_chainable: bool,
     /// Whether `rax_jit_call` can run the region with the `GuestRegs` of the
@@ -368,6 +371,20 @@ impl JitRegion {
         #[cfg(target_arch = "aarch64")]
         let starts_within = |_| true;
         bounds.is_none_or(|(low, high)| starts_within(low) && self.end_rip <= high)
+    }
+
+    /// Whether the native code can run in a code segment with the last offset
+    /// `limit`. The region key does not tell on an AArch64 host, and in
+    /// compatibility mode it does not on an x86-64 host. There, a limit below
+    /// 4 GiB leaves direct branches to the interpreter, so that only the code of
+    /// the region itself has to be within the segment.
+    pub(super) fn has_code_limit(&self, limit: u64) -> bool {
+        #[cfg(target_arch = "aarch64")]
+        return self.code_limit == limit;
+        #[cfg(target_arch = "x86_64")]
+        {
+            limit == u64::from(u32::MAX) || self.end_rip <= limit + 1
+        }
     }
 
     /// Value of `GuestRegs::vector_active` that the native code requires.
@@ -533,15 +550,22 @@ impl JitRegion {
 }
 
 impl X86_64Vcpu {
+    /// Whether RFLAGS.AC or PKRU decides about a data access: with CR4.SMAP,
+    /// CR4.PKE or alignment checks.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    fn data_accesses_depend_on_controls(&self) -> bool {
+        const CR4_SMAP: u64 = 1 << 21;
+        const CR4_PKE: u64 = 1 << 22;
+        self.sregs.cr4 & (CR4_SMAP | CR4_PKE) != 0 || privilege::checks_alignment(&self.sregs)
+    }
+
     /// Synchronize live native `RFLAGS.AC` and `PKRU` into the MMU's data-access
-    /// protection state before a JIT memory helper translates a guest address.
-    ///
-    /// Fast path: when neither `CR4.SMAP` (bit 21) nor `CR4.PKE` (bit 22) is
-    /// enabled, neither control affects translation; return immediately.
+    /// protection state before a JIT memory helper checks a guest address.
     #[cfg(target_arch = "x86_64")]
     #[inline]
     pub(in super::super) fn sync_paging_controls_from_values(&mut self, ac_flag: bool, pkru: u32) {
-        if self.sregs.cr4 & ((1 << 21) | (1 << 22)) == 0 {
+        if !self.data_accesses_depend_on_controls() {
             return;
         }
         let rflags = if ac_flag {
@@ -564,7 +588,7 @@ impl X86_64Vcpu {
         pkru: u32,
     ) -> [[u64; 2]; 2] {
         const CR4_SMAP: u64 = 1 << 21;
-        let depends_on_ac = self.sregs.cr4 & CR4_SMAP != 0 && self.sregs.cs.selector & 3 != 3;
+        let depends_on_ac = self.sregs.cr4 & CR4_SMAP != 0 && self.cpl() != 3;
         let mut prepare = |rflags: u64| {
             self.mmu
                 .sync_jit_fast_tlb_context(&self.sregs, rflags, pkru);
@@ -588,7 +612,7 @@ impl X86_64Vcpu {
     #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub(in super::super) fn sync_paging_controls_from_active_jit(&mut self) {
-        if self.sregs.cr4 & ((1 << 21) | (1 << 22)) == 0 {
+        if !self.data_accesses_depend_on_controls() {
             return;
         }
         let ptr = self.jit_active_guest_regs.as_const_ptr();
@@ -620,10 +644,9 @@ impl X86_64Vcpu {
     /// Determine the architectural JIT lifting mode for the current vCPU state.
     ///
     /// - 64-bit mode (`CS.L = 1`): [`X86LiftMode::Mode64`].
-    /// - Virtual-8086 mode (`!CS.L`, `RFLAGS.VM = 1`): fail closed (`None`).
-    /// - 32-bit default mode (`!CS.L`, `CS.DB = 1`, `!RFLAGS.VM`, protected,
-    ///   compatibility, or 32-bit unreal/real mode): [`X86LiftMode::Mode32`].
-    /// - 16-bit default mode (`!CS.L`, `!CS.DB`, `!RFLAGS.VM`, 16-bit real or
+    /// - 32-bit default mode (`!CS.L`, `CS.DB = 1`, protected, compatibility, or
+    ///   32-bit unreal/real mode): [`X86LiftMode::Mode32`].
+    /// - 16-bit default mode (`!CS.L`, `!CS.DB`, 16-bit real, virtual-8086 or
     ///   16-bit protected mode): [`X86LiftMode::Mode16`].
     ///
     /// Matches real x86 hardware and `decode/mod.rs` (`default_16bit = !cs.db`):
@@ -631,19 +654,15 @@ impl X86_64Vcpu {
     /// `CR0.PE`, while `jit_needs_segmented_addressing()` keeps `CR0.PE == 0`
     /// on the segmented path.
     #[inline]
-    pub(in super::super) fn jit_execution_mode(
-        &self,
-    ) -> Option<rax_smir::lift::x86_64::X86LiftMode> {
+    pub(in super::super) fn jit_execution_mode(&self) -> rax_smir::lift::x86_64::X86LiftMode {
+        use rax_smir::lift::x86_64::X86LiftMode;
+
         if self.sregs.cs.l {
-            return Some(rax_smir::lift::x86_64::X86LiftMode::Mode64);
-        }
-        if (self.regs.rflags & flags::bits::VM) != 0 {
-            return None;
-        }
-        if self.sregs.cs.db {
-            Some(rax_smir::lift::x86_64::X86LiftMode::Mode32)
+            X86LiftMode::Mode64
+        } else if self.sregs.cs.db {
+            X86LiftMode::Mode32
         } else {
-            Some(rax_smir::lift::x86_64::X86LiftMode::Mode16)
+            X86LiftMode::Mode16
         }
     }
 
@@ -685,6 +704,60 @@ impl X86_64Vcpu {
         (self.jit_cache_pc(rip), self.jit_mode_tag())
     }
 
+    /// Highest target of a near transfer outside of 64-bit code, as in
+    /// `near_branch_target`. A CS that nothing has loaded has no limit.
+    #[cfg(target_arch = "x86_64")]
+    pub(in super::super) fn jit_near_target_limit(&self) -> u32 {
+        if self.sregs.cs.present {
+            self.sregs.cs.limit
+        } else {
+            u32::MAX
+        }
+    }
+
+    /// Bits of the mode tag for the limit of CS, which regions contain for their
+    /// direct branches. They are 0 for 64-bit code and for a limit of 4 GiB.
+    ///
+    /// Without long mode, CR3 has 32 bits. The bits above it take the 20 bits of
+    /// a limit in bytes or the complement of one in pages.
+    #[cfg(target_arch = "x86_64")]
+    fn jit_near_limit_tag(&self) -> u64 {
+        const HAS_LIMIT: u64 = 1 << 6;
+        const LIMIT_SHIFT: u32 = 32;
+        let limit = self.jit_near_target_limit();
+        if self.sregs.cs.l || limit == u32::MAX {
+            0
+        } else if self.has_long_mode_cr3() {
+            HAS_LIMIT
+        } else if limit < 1 << 20 {
+            HAS_LIMIT | u64::from(limit) << LIMIT_SHIFT
+        } else {
+            u64::from(!limit >> 12) << LIMIT_SHIFT
+        }
+    }
+
+    /// Highest target of a direct near branch that a region can contain. The
+    /// limit does not fit into the tag of compatibility mode, so that a region
+    /// contains no such branch there if CS has less than 4 GiB.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_direct_target_limit(&self) -> u64 {
+        let limit = self.jit_near_target_limit();
+        if self.sregs.cs.l || limit == u32::MAX {
+            u64::MAX
+        } else if self.has_long_mode_cr3() {
+            0
+        } else {
+            u64::from(limit)
+        }
+    }
+
+    /// Whether CR3 can have more than 32 bits.
+    #[cfg(target_arch = "x86_64")]
+    fn has_long_mode_cr3(&self) -> bool {
+        const LMA: u64 = 1 << 10;
+        self.sregs.efer & LMA != 0 || self.sregs.cr3 >> 32 != 0
+    }
+
     /// Normalize a guest linear address for the current execution mode: 64-bit
     /// in long mode, 32-bit wrapped modulo 2^32 in 32-bit compatibility or
     /// protected mode (matching `X86_64Vcpu::segment_linear`).
@@ -704,7 +777,7 @@ impl X86_64Vcpu {
     /// rather than injecting a speculative fetch fault for the whole region.
     #[inline]
     pub(in super::super) fn jit_source_pages_accessible(&mut self, region: &JitRegion) -> bool {
-        if self.jit_execution_mode().is_none() {
+        if !region.has_code_limit(self.code_limit()) {
             return false;
         }
         if let Some((tlb_gen, cr3, ctx)) = self.mmu.jit_exec_validation_key(&self.sregs) {
@@ -780,6 +853,7 @@ impl X86_64Vcpu {
                 | (u64::from(self.jit_call) << 3)
                 | (u64::from(jit_mxcsr_masks_all_exceptions(self.mxcsr)) * JIT_TAG_MXCSR_MASKED)
                 | (u64::from(self.jit_strict_host) << 5)
+                | self.jit_near_limit_tag()
                 | (super::extensions::Extensions::of(self).key() << 52)
         }
         #[cfg(target_arch = "aarch64")]

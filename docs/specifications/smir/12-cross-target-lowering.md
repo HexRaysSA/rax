@@ -59,7 +59,7 @@ Cons:
 - NZCV stays in RFLAGS until an instruction changes RFLAGS, and is written to the guest state only where it is still needed. Address calculations, conditions and constants become part of the instruction that uses them.
 - Slow paths, exits and the code around callbacks follow the blocks of the function and share the parts that move registers.
 
-`HostFeatures` detects the extensions of the processor when a region is compiled. Only SSE2 is required. An operation for which the processor lacks an instruction calls its callback.
+`HostFeatures` detects the extensions of the processor when a region is compiled. Only SSE2 is required. Without SSE4.2 or AVX2, [sequences of SSE2 instructions](../../../crates/smir/src/lower/cross/arm/aarch64/x86_64/sse2.rs) replace the integer vector, rounding and variable shift instructions that the processor lacks. An operation that needs FMA, F16C, AES, PCLMULQDQ or SHA calls its callback if the processor does not have it.
 
 Host floating-point instructions run with one value of FPCR, whose rounding mode and flushing of subnormal numbers are in MXCSR. The runtime states that value with `set_fpcr`, and a function ends before an instruction that changes FPCR. Without `set_fpcr` it is the reset value, and the code tests FPCR before it computes. The exceptions that MXCSR records become the cumulative bits of FPSR before an operation or a callback uses FPSR, and at exits. The callback computes the results that differ:
 
@@ -83,6 +83,8 @@ Pointer authentication looks for the operands in `pauth_results_ptr` and calls t
 - NZCV has the form that `LAHF` and `SETO` give it after a comparison, if the processor has `LAHF` in 64-bit mode. The code converts it where the runtime enters, where it returns, and around callbacks that use the guest state, so the runtime never sees this form.
 - A block that only one edge leads to does not count its predecessor's instructions separately. It adds both numbers to `retired_count` at once. An exit or callback in the block adds what is missing first.
 
+In a region with a loop, `retired_count` and the pointers to the inline TLB can [live in host registers](../../../crates/smir/src/lower/cross/arm/aarch64/x86_64/homes.rs) that no guest register needs more often. The count goes back to the state before everything that reads it there.
+
 The [admission gate](../../../crates/smir/src/runtime/admission/aarch64_to_x86_64.rs) refuses traps, operations of other guests and system registers that `Aarch64GuestRegs` does not have. A region contains such an instruction, and one without SMIR, as a call of the interpreter. The census test of the lowerer fails if it cannot compile an encoding that the gate accepts, and the [one of the region compiler](../../development/testing/README.md#aarch64-encoding-sweep) if a region cannot contain an instruction.
 
 ## 6. AArch64 host identity lowering
@@ -92,8 +94,8 @@ The AArch64 host path uses AArch64 native instruction emission and a trampoline 
 Some operations exist for this pair of guest and host only, or go through the runtime on both hosts. The SMIR interpreter does not execute them, and the optimizer treats them by their declared registers and effects:
 
 - `ArmHost` is a guest instruction on registers that the host executes in its original encoding, after the runtime has established that it has the extension.
-- `ArmHostAccess` is a load or store whose transfer keeps its encoding, at the address that the inline TLB gives. After a miss, the interpreter executes the instruction, including its writeback. A load-exclusive records its address and value in the `A64ExclusiveMonitor` of the CPU, and the store-exclusive compares the memory with this value and replaces it.
-- `ArmRuntime` reads or writes a field of the guest CPU, or has the CPU execute one instruction word. `ArmRuntimeOp::Sequence` is one guest instruction as several A64 instructions, for example an SVE instruction on a host without SVE. Its temporaries are three general-purpose registers and vector registers that the instruction does not name. A sequence can use guest memory at the address that the inline TLB gives. If the TLB does not have the address, or if the checks that a sequence can start with fail, the interpreter executes the instruction.
+- `ArmHostAccess` is a load or store whose transfer keeps its encoding, at the address that the inline TLB gives. After a miss, the interpreter executes the instruction, including its writeback. A load-exclusive records its address and value in the `A64ExclusiveMonitor` of the CPU, and the store-exclusive compares the memory with this value and replaces it. With `set_host_monitor`, for memory that others store to, both are exclusive accesses of the host. The runtime marks the record when it executes in between, and the store then fails.
+- `ArmRuntime` reads or writes a field of the guest CPU, or has the CPU execute one instruction word. `ArmRuntimeOp::Sequence` is one guest instruction as several A64 instructions, for example an SVE instruction on a host without SVE. Its temporaries are three general-purpose registers and vector registers that the instruction does not name. A sequence can use guest memory at the address that the inline TLB gives. If the TLB does not have the address, or if the checks that a sequence can start with fail, the interpreter executes the instruction. The elements of a gather or scatter each have an address of their own, which `ArmStep::Locate` replaces by the host address. No step changes the guest before the last one of these.
 
 `Aarch64X86_64Lowerer` accepts the first two for the encodings that it translates, which `lowers_encoded_instruction` and `lowers_encoded_access` report, and the sequences whose steps it can all translate, which `lowers_sequence` reports.
 
@@ -136,10 +138,11 @@ If the helper finds an exception, the region ends before the instruction with un
 
 - assigns the most used integer, FP and vector registers and the temporaries of a region to host registers, and writes changed ones to the state only at exits and before helpers that read them;
 - tracks the vector type and, where it is constant, the vector length through the region, starting with the `vtype` that the runtime expects at the entry;
-- computes FP and vector results with host instructions, and calls the helper when a result needs a flag other than inexact or a canonical NaN;
+- computes FP and vector results with host instructions and lets the host collect the exception flags. Paths outside the main path replace NaNs with the canonical NaN, and results at the smallest normal number go to the helper on AArch64, which detects underflow before rounding;
 - lowers a comparison and its reader as one group and refuses a condition without a comparison in the same block, because these guests have no status flags;
 - uses the shifted operands that the [optimizer](09-optimization.md#64-definitions-in-front-of-their-reader) forms, and leaves out the mask of a shift count that the host masks itself;
-- defers a change of the rounding mode until an operation depends on it, and names the mode in host conversions that can encode it;
+- defers a change of the rounding mode until an operation depends on it, and names the mode in host conversions that can encode it. Arithmetic that names another mode than `rne` rounds to nearest and corrects the result by its exact error;
+- places vector constants behind the code and loads them relative to the PC;
 - accesses guest RAM through the inline TLB, and performs AMOs with the atomic instructions of the host when the runtime allows it;
 - turns an `LR` and the `SC` that follows it into a compare-and-swap if no other memory access lies between them;
 - reads and writes the trap, status and scratch CSRs in the hart, whose layout the runtime passes in `RiscVHartLayout`;

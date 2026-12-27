@@ -7,6 +7,9 @@
 //! - Syscalls, Mach traps, MIG servers, exceptions, signals, `ulock`, and
 //!   `psynch` acquire the process mutex briefly and notify sleeping sibling
 //!   threads via `state_cv` + per-thread [`WakePipe`].
+//! - Such a kernel entry needs every thread at an instruction boundary, because
+//!   it may address any of them. It waits [`PATIENCE`] for the slices that run,
+//!   and then ends them with [`kick_bits::QUIESCE`].
 //! - `execve`, `exit`, `fork` (in host-service mode), and task suspension
 //!   cleanly drain and join every worker thread before handing control back to
 //!   [`DarwinProcess`], guaranteeing zero POSIX multithreaded-`fork()` hazards.
@@ -20,7 +23,7 @@ use super::process::{DarwinProcess, ExitStatus, Thread};
 use super::scheduling::UserSlice;
 use super::signal;
 use super::syscall;
-use rax_core::sync::{QuiesceBarrier, VcpuKick, kick_bits};
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_user_core::fork::ParallelForkGuard;
 use rax_user_core::sched::{CpuSlotAllocator, WakePipe};
 
@@ -29,6 +32,11 @@ pub(super) enum ParallelOutcome {
     ContinueLocal,
     Cancelled,
 }
+
+/// How long a thread that has left the guest waits for the others before it
+/// calls them. Threads that make many system calls leave by themselves in this
+/// time, and only one that computes loses the rest of its slice.
+const PATIENCE: Duration = Duration::from_micros(20);
 
 struct WorkerWake {
     kick: Arc<VcpuKick>,
@@ -58,15 +66,16 @@ pub(super) fn run_parallel(
 
     struct Scheduler<'a> {
         process: &'a mut DarwinProcess,
-        running: usize,
+        /// The kicks of the CPUs in the guest.
+        running: Vec<Arc<VcpuKick>>,
+        /// Threads that have left the guest and wait for the others.
         returning: usize,
     }
     let proc_mutex = Mutex::new(Scheduler {
         process,
-        running: 0,
+        running: Vec::new(),
         returning: 0,
     });
-    let quiesce = Arc::new(QuiesceBarrier::new());
     let state_cv = Condvar::new();
     let workers_map: Mutex<HashMap<u64, WorkerWake>> = Mutex::new(HashMap::new());
     let spawned_tids = Mutex::new(initial_tids);
@@ -78,7 +87,6 @@ pub(super) fn run_parallel(
         proc: &'ctx Mutex<Scheduler<'proc>>,
         space: rax_user_core::mm::AddressSpace,
         cpu_slots: Arc<CpuSlotAllocator>,
-        quiesce: Arc<QuiesceBarrier>,
         state_cv: &'ctx Condvar,
         workers_map: &'ctx Mutex<HashMap<u64, WorkerWake>>,
         spawned_tids: &'ctx Mutex<HashSet<u64>>,
@@ -109,7 +117,6 @@ pub(super) fn run_parallel(
         proc: &proc_mutex,
         space,
         cpu_slots,
-        quiesce,
         state_cv: &state_cv,
         workers_map: &workers_map,
         spawned_tids: &spawned_tids,
@@ -211,31 +218,30 @@ pub(super) fn run_parallel(
 
     fn worker_main(ctx: &ScopedCtx<'_, '_>, tid: u64) {
         let _ordering = rax_user_core::sched::run_guest(None, true);
-        let kick = Arc::new(VcpuKick::new());
-        ctx.space.register_kick(&kick);
+        // `thread_set_state` and `setcontext` replace the CPU of a thread.
+        let mut kick = Arc::new(VcpuKick::new());
         let wake_pipe =
             Arc::new(WakePipe::new().expect("failed to create Darwin worker wake pipe"));
-        {
-            let mut map = ctx.workers_map.lock().unwrap_or_else(|e| e.into_inner());
-            map.insert(
-                tid,
-                WorkerWake {
-                    kick: kick.clone(),
-                    wake_pipe: wake_pipe.clone(),
-                },
-            );
-        }
         let ebr = ctx.space.ebr_domain().register();
-        let mut q_part = ctx.quiesce.register(kick.clone());
+        let publish = |kick: &Arc<VcpuKick>| {
+            let mut map = ctx.workers_map.lock().unwrap_or_else(|e| e.into_inner());
+            let wake = WorkerWake {
+                kick: kick.clone(),
+                wake_pipe: wake_pipe.clone(),
+            };
+            map.insert(tid, wake);
+        };
+        publish(&kick);
 
         'worker: loop {
-            if ctx.stop_all.load(Ordering::Acquire)
+            // This iteration answers the requests so far. A later one stays in
+            // the kick and ends the run.
+            let requests = kick.take_all();
+            if requests & kick_bits::STOP != 0
+                || ctx.stop_all.load(Ordering::Acquire)
                 || ctx.cancelled.is_some_and(|c| c.load(Ordering::Acquire))
             {
                 break 'worker;
-            }
-            if ctx.quiesce.is_stop_requested() {
-                q_part.poll_safepoint();
             }
 
             // ---- Pre-entry: timers, kevent, posted wakes, sleep check ----
@@ -297,13 +303,11 @@ pub(super) fn run_parallel(
                         ctx.wake_all(kick_bits::STOP);
                         break 'worker;
                     }
-                    q_part.enter_inactive();
                     drop(guard);
 
                     sleep_worker(&wake_pipe, &fds, deadline, ctx);
 
                     wake_pipe.drain();
-                    q_part.leave_inactive();
 
                     continue 'worker;
                 }
@@ -337,25 +341,20 @@ pub(super) fn run_parallel(
                 t.mach.csw += 1;
                 super::workq::run_pending(&mut dp.proc, &mut t);
                 let slice = UserSlice::capture(&dp.proc, &t);
-                guard.running += 1;
+                if !Arc::ptr_eq(&kick, t.cpu.kick()) {
+                    kick = t.cpu.kick().clone();
+                    kick.take_all();
+                    ctx.space.register_kick(&kick);
+                    ebr.set_kick(&kick);
+                    publish(&kick);
+                }
+                guard.running.push(kick.clone());
                 (t, slice)
             };
 
             // Run user code outside the process mutex.
             let trap = {
                 let cpu_slot = ctx.cpu_slots.acquire();
-                let pending_kicks = kick.take_all();
-                if (pending_kicks & (kick_bits::TLB | kick_bits::SMC)) != 0 {
-                    thread.cpu.refresh_native_code();
-                }
-                if (pending_kicks & kick_bits::STOP) != 0 {
-                    drop(cpu_slot);
-                    let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.process.proc.threads.insert(tid, thread);
-                    guard.running -= 1;
-                    ctx.state_cv.notify_all();
-                    break 'worker;
-                }
                 let ebr_pin = ebr.pin();
                 let tr = slice.run(&mut thread, ctx.slice_insns);
                 drop(ebr_pin);
@@ -371,13 +370,28 @@ pub(super) fn run_parallel(
                 // slice and block new entries until all in-flight CPUs have
                 // reached a boundary. Waiting releases the process mutex.
                 guard.process.proc.threads.insert(tid, thread);
-                guard.running -= 1;
+                guard.running.retain(|running| !Arc::ptr_eq(running, &kick));
                 guard.returning += 1;
-                if guard.running == 0 {
+                if guard.running.is_empty() {
                     ctx.state_cv.notify_all();
                 }
-                while guard.running != 0 {
-                    guard = ctx.state_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                let mut has_called = false;
+                while !guard.running.is_empty() {
+                    if has_called {
+                        guard = ctx.state_cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    }
+                    guard = ctx
+                        .state_cv
+                        .wait_timeout_while(guard, PATIENCE, |state| !state.running.is_empty())
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
+                    // The bit stays in the kick until the next iteration of
+                    // the thread, which cannot enter the guest before that.
+                    for running in &guard.running {
+                        running.raise(kick_bits::QUIESCE);
+                    }
+                    has_called = true;
                 }
                 guard.returning -= 1;
                 if guard.returning == 0 {
@@ -437,7 +451,6 @@ pub(super) fn run_parallel(
             }
         }
 
-        q_part.enter_inactive();
         {
             let mut map = ctx.workers_map.lock().unwrap_or_else(|e| e.into_inner());
             map.remove(&tid);

@@ -5,6 +5,7 @@ use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
 use crate::memory::AccessType;
+use crate::memory::elements::{Comparand, ComparedElements, ElementOrder};
 use rax_core::width::{MemWidth, OpWidth};
 use rax_smir::abi::x86_64::GuestRegs;
 use rax_smir::ir::ops::{X86RepMode, X86StringKind};
@@ -71,6 +72,21 @@ fn string_linear_span(
     }
     linear_start.checked_add(total_bytes.checked_sub(1)?)?;
     Some((linear_start, len))
+}
+
+/// Number of elements from `offset` on that end before the index wraps at
+/// `addr_mask`. Their linear addresses are consecutive within a page.
+#[inline]
+fn elements_before_wrap(offset: u64, order: ElementOrder, addr_mask: u64) -> u64 {
+    let size = u64::from(order.size);
+    let above = addr_mask - offset;
+    if above < size - 1 {
+        0
+    } else if order.forward {
+        above.saturating_add(1) / size
+    } else {
+        offset / size + 1
+    }
 }
 
 #[inline]
@@ -311,9 +327,16 @@ fn exec_bulk_stos_chunk(
     true
 }
 
-/// Execute a pre-validated forward `MOVS` chunk page-by-page using bulk
-/// `read_phys`/`write_phys` whenever source and destination do not exhibit
-/// forward-propagating overlap.
+/// Copy at most a page of RAM, with all loads in front of the stores.
+#[inline(never)]
+fn copy_through_buffer(vcpu: &mut X86_64Vcpu, source: u64, destination: u64, bytes: usize) -> bool {
+    let mut buffer = [0; PAGE_SIZE as usize];
+    let buffer = &mut buffer[..bytes];
+    vcpu.mmu.read_phys(source, buffer).is_ok() && vcpu.mmu.write_phys(destination, buffer).is_ok()
+}
+
+/// Execute a pre-validated forward `MOVS` chunk page-by-page using bulk copies
+/// whenever source and destination do not exhibit forward-propagating overlap.
 fn exec_bulk_movs_chunk(
     vcpu: &mut X86_64Vcpu,
     src_seg_base: u64,
@@ -326,7 +349,6 @@ fn exec_bulk_movs_chunk(
     write_addr_reg: impl Fn(u64, u64) -> u64,
 ) -> bool {
     let stride = u64::from(size);
-    let mut buf = [0u8; PAGE_SIZE as usize];
     let mut left = count;
     while left > 0 {
         let src_off_reg = *rsi & addr_mask;
@@ -377,8 +399,8 @@ fn exec_bulk_movs_chunk(
             continue;
         }
 
-        if vcpu.mmu.read_phys(src_paddr, &mut buf[..bytes]).is_err()
-            || vcpu.mmu.write_phys(dst_paddr, &buf[..bytes]).is_err()
+        if !vcpu.mmu.copy_ram(src_paddr, dst_paddr, bytes)
+            && !copy_through_buffer(vcpu, src_paddr, dst_paddr, bytes)
         {
             return false;
         }
@@ -416,13 +438,8 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
-    // Outside 64-bit mode, admit both flat/segmented Mode32 and 16-bit Real /
-    // Protected modes; VM86 and 64-bit widths fail closed.
-    if !vcpu.sregs.cs.l
-        && ((state.rflags & flags::bits::VM) != 0
-            || width == MemWidth::B8
-            || address_width == OpWidth::W64)
-    {
+    // 64-bit widths exist in 64-bit mode only.
+    if !vcpu.sregs.cs.l && (width == MemWidth::B8 || address_width == OpWidth::W64) {
         return 0;
     }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
@@ -683,12 +700,65 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
             }
             return 0;
         }
-        iters += 1;
 
         let src_off = rsi & addr_mask;
         let dst_off = rdi & addr_mask;
         let src_addr = vcpu.segment_linear(src_seg_base, src_off);
         let dst_addr = vcpu.segment_linear(dst_seg_base, dst_off);
+
+        let compares = matches!(kind, X86StringKind::Scas | X86StringKind::Cmps);
+        if repeated && compares && !verifying {
+            let compares_memory = kind == X86StringKind::Cmps;
+            let order = ElementOrder { size, forward };
+            let mut limit = remaining
+                .min(max_iters - iters)
+                .min(elements_before_wrap(dst_off, order, addr_mask));
+            let comparand = if compares_memory {
+                limit = limit.min(elements_before_wrap(src_off, order, addr_mask));
+                Comparand::Memory(src_addr)
+            } else {
+                Comparand::Value(rax & val_mask)
+            };
+            let until_equal = rep == X86RepMode::Repne;
+            let is_canonical = range_is_canonical(vcpu, dst_addr, 1)
+                && (!compares_memory || range_is_canonical(vcpu, src_addr, 1));
+            let compared = if is_canonical {
+                vcpu.mmu.compare_elements(
+                    comparand,
+                    dst_addr,
+                    order,
+                    limit,
+                    until_equal,
+                    &vcpu.sregs,
+                )
+            } else {
+                None
+            };
+            if let Some(ComparedElements { count, last }) = compared {
+                let distance = count * stride;
+                let behind = |offset: u64| {
+                    let next = if forward {
+                        offset.wrapping_add(distance)
+                    } else {
+                        offset.wrapping_sub(distance)
+                    };
+                    next & addr_mask
+                };
+                if compares_memory {
+                    rsi = write_addr_reg(rsi, behind(src_off));
+                }
+                rdi = write_addr_reg(rdi, behind(dst_off));
+                iters += count;
+                remaining -= count;
+                rcx = write_addr_reg(rcx, remaining);
+                comparison = Some(last);
+                if (last.0 == last.1) == until_equal {
+                    break;
+                }
+                continue;
+            }
+        }
+        iters += 1;
 
         let step_ok = match kind {
             X86StringKind::Movs => {

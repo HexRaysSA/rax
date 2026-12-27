@@ -790,7 +790,7 @@ fn call_handler(c: &mut Ctx<'_>, s: Sysno, a: [u64; 6]) -> Result<Outcome, Errno
             a[3] as u32,
         )),
         S::Mincore => r(mem::mincore(c, a[0], a[1], a[2])),
-        S::RiscvFlushIcache => r(Ok(0)),
+        S::RiscvFlushIcache => r(process::riscv_flush_icache(c, a[2])),
         S::MemfdCreate => r(memfd::memfd_create(c, a[0], a[1] as u32)),
         S::ProcessVmReadv => r(procmem::process_vm_readv(
             c,
@@ -921,7 +921,7 @@ fn call_handler(c: &mut Ctx<'_>, s: Sysno, a: [u64; 6]) -> Result<Outcome, Errno
             a[3],
             a[4] as u32,
         )),
-        S::Membarrier => r(process::membarrier(a[0] as i32, a[1] as u32)),
+        S::Membarrier => r(process::membarrier(c, a[0] as i32, a[1] as u32)),
 
         // ---------------------------------------------------------- time
         S::ClockGettime => r(time::clock_gettime(c, a[0] as i32, a[1])),

@@ -220,10 +220,21 @@ impl Drop for ExecutableMemory {
                 // if another thread immediately receives the same executable
                 // virtual address. Keep the address reserved for this process while
                 // releasing its physical pages, which prevents stale-code aliasing.
-                unsafe {
-                    libc::mprotect(self.ptr as *mut libc::c_void, self.len, libc::PROT_NONE);
-                    libc::madvise(self.ptr as *mut libc::c_void, self.len, libc::MADV_DONTNEED);
-                }
+                // `MADV_DONTNEED` would leave them to the process on macOS.
+                //
+                // SAFETY: the range is the mapping of `self`, which nobody uses
+                // any more. The new mapping replaces it at the same address.
+                let reserved = unsafe {
+                    libc::mmap(
+                        self.ptr as *mut libc::c_void,
+                        self.len,
+                        libc::PROT_NONE,
+                        libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                        -1,
+                        0,
+                    )
+                };
+                debug_assert_eq!(reserved, self.ptr as *mut libc::c_void);
                 return;
             }
             unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
@@ -346,5 +357,37 @@ mod concurrency_tests {
             "800 allocations across 4 threads should fit inside 1-2 shared slabs, got {}",
             ExecSlabPool::slab_count()
         );
+    }
+
+    /// The pages of `range` that occupy memory, as the kernel counts them.
+    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+    fn resident_pages((start, length): (*const u8, usize)) -> usize {
+        let mut states = vec![0u8; length.div_ceil(0x1000)];
+        // SAFETY: `mincore` writes one byte for each page of at least 4 KiB and
+        // does not access the pages.
+        let status = unsafe {
+            libc::mincore(
+                start.cast::<libc::c_void>(),
+                length,
+                states.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(status, 0, "{}", std::io::Error::last_os_error());
+        let is_resident = |state: &&u8| **state & libc::MINCORE_INCORE as u8 != 0;
+        states.iter().filter(is_resident).count()
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+    #[test]
+    fn dropped_code_occupies_no_memory_at_its_reserved_address() {
+        if !super::running_under_rosetta() {
+            eprintln!("skipped: the address is only reserved under Rosetta");
+            return;
+        }
+        let code = ExecutableMemory::new(&[0xC3; 0x10_0000]).unwrap();
+        let mapping = code.mapping_bounds();
+        assert_ne!(resident_pages(mapping), 0);
+        drop(code);
+        assert_eq!(resident_pages(mapping), 0);
     }
 }

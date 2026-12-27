@@ -150,11 +150,11 @@ impl GuestBridge {
 
     /// The host address of the page at `page` for native accesses of the kind
     /// `access`, or `None` if each of them has to come to the bridge. That is
-    /// so while accesses are recorded, for devices, for pages which the
-    /// embedder refuses, and for stores to pages with instructions or a
+    /// so for pages whose accesses are recorded, for devices, for pages which
+    /// the embedder refuses, and for stores to pages with instructions or a
     /// reservation.
     pub(super) fn host_page(&self, page: u64, access: MemoryAccessKind) -> Option<*mut u8> {
-        if page & 0xFFF != 0 || self.recorder.enabled.load(Ordering::Relaxed) {
+        if page & 0xFFF != 0 || self.recorder.observes_page(page, access) {
             return None;
         }
         let is_write = access == MemoryAccessKind::Write;

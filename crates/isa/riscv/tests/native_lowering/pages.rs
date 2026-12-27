@@ -10,7 +10,7 @@ const PAGE_END: u64 = DATA + 0x1000;
 /// present in the fast TLB.
 fn check_page_crossings(xlen: Xlen, seed: u64, cases: usize) {
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let words = vector_memory_words();
     let words = words.into_iter().filter(|word| word >> 26 & 3 == 0);
     for word in words {

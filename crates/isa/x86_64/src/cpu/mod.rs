@@ -46,7 +46,7 @@ use super::decode::Decoder;
 use super::execute;
 use super::mmu::Mmu;
 use crate::flags;
-use rax_contracts::{VCpu, VcpuExit};
+use rax_contracts::{StopRanges, VCpu, VcpuExit};
 use rax_state::snapshot::{CpuState, Registers, SystemRegisters, X86_64CpuState};
 
 /// Byte offset of each GPR field within `Registers`, indexed by x86 register
@@ -89,7 +89,7 @@ const GPR_OFFSETS: [usize; 32] = [
     std::mem::offset_of!(Registers, r30),
     std::mem::offset_of!(Registers, r31),
 ];
-use rax_core::error::{Error, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 
 /// x87 FPU state.
 #[derive(Clone, Debug)]
@@ -521,6 +521,9 @@ pub struct X86_64Vcpu {
     /// Regions that native code can continue in without the run loop.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
     jit_chain: NativeChain,
+    /// Counters attached by `RAX_JIT_STATS`.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_stats: Option<Box<jit::NativeStats>>,
     /// Set by [`rax_jit_call`] (the lift-through-calls helper) when a callee
     /// yields a VMM-bound exit (I/O, HLT, …): `jit_run_region_native` recovers it
     /// and propagates it so the run loop returns it to the VMM. `None` otherwise.
@@ -562,6 +565,8 @@ pub struct X86_64Vcpu {
     /// Windows ARM64EC homogeneous code ranges so neither native regions nor
     /// budgeted interpreter steps execute across an ISA boundary).
     pub(super) jit_pc_bounds: Option<(u64, u64)>,
+    /// Addresses that a batch of the embedder does not run over.
+    stop_ranges: Arc<StopRanges>,
     /// RIP of the last instruction that the interpreter attempted, or that left
     /// native code with an exit. An exit does not tell its instruction.
     attempted_rip: u64,
@@ -571,6 +576,9 @@ pub struct X86_64Vcpu {
     /// Instructions that the interpreter has attempted.
     #[cfg(test)]
     interpreted: u64,
+    /// Instructions of these that `simd::ordinary` has completed.
+    #[cfg(test)]
+    pub(crate) ordinary_executions: u64,
     /// Asynchronous cross-thread kick & JIT safepoint handle for this vCPU.
     pub(crate) kick: Arc<rax_core::sync::kick::VcpuKick>,
 }
@@ -966,6 +974,9 @@ mod xop_vpcom_tests;
 
 #[cfg(test)]
 mod rex2_admission_tests;
+
+#[cfg(test)]
+mod rex2_vector_tests;
 
 #[cfg(test)]
 mod sti_tests;

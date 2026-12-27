@@ -1331,6 +1331,7 @@ impl SmirLifter for EbpfLifter {
                     dialect: self.dialect,
                     endian: self.endian,
                     size: insn.size,
+                    jumps: matches!(insn.op, EbpfOp::Jump { .. }),
                 },
             ),
         );

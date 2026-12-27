@@ -15,6 +15,11 @@ mod regions;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod services;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod system;
 mod transaction;
 mod vcpu;
 
@@ -27,7 +32,7 @@ use vm_memory::GuestMemoryMmap;
 use crate::decode::{self, DecodedInsn, VLoadMode, decode_duplex, isa_supports_insn};
 use crate::execute::{Forwarding, PacketClaims};
 use crate::opcode::Opcode;
-use rax_contracts::{VCpu, VcpuExit};
+use rax_contracts::{StopRanges, VCpu, VcpuExit};
 use rax_core::error::{Error, Result};
 use rax_core::guest::{Endianness, HexagonIsa};
 use rax_memory::reservations::{MemoryDomain, Monitor, Reservation};
@@ -122,7 +127,7 @@ pub struct HexagonVcpu {
     core: Option<HexagonCore>,
     /// The caller has the lock of `core`, and `hardware` is newer than it.
     holds_core: bool,
-    dma: crate::HexagonDma,
+    pub(crate) dma: crate::HexagonDma,
     pub(crate) halted: bool,
     pub(crate) pending_mmio: Option<MmioPending>,
     pending_packet: Option<PacketState>,
@@ -172,6 +177,8 @@ pub struct HexagonVcpu {
     checkpoint_publication: Option<PendingPublication>,
     /// Asynchronous wakeup/exit-request handle shared with VMM / HVM cluster.
     kick: Arc<rax_core::sync::VcpuKick>,
+    /// Addresses in front of which `VCpu::step_insns` stops.
+    pub(crate) stop_ranges: Arc<StopRanges>,
 }
 
 struct PendingPublication {
@@ -219,6 +226,7 @@ impl HexagonVcpu {
             packets: 0,
             checkpoint_publication: None,
             kick: Arc::new(rax_core::sync::VcpuKick::new()),
+            stop_ranges: Arc::default(),
         }
     }
 

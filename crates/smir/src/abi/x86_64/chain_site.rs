@@ -22,6 +22,12 @@ pub const X86_CHAINED_CALL32_AT_RBP: i32 = 72;
 /// As [`X86_CHAINED_RETURN_AT_RBP`], with 32-bit operands on a flat 32-bit
 /// stack.
 pub const X86_CHAINED_RETURN32_AT_RBP: i32 = 80;
+/// Transfer to the valid target in RDX, which the region enters with a jump. RCX
+/// is the number of completed instructions that the state does not count yet,
+/// with the transfer, and RAX the state pointer. Upwards from RSP, the stack has
+/// the guest RDX and RCX, the status flags as LAHF and SETO leave them in AX, and
+/// the guest RAX.
+pub const X86_CHAINED_JUMP_AT_RBP: i32 = 88;
 
 /// Operands behind the call for a CALL or an exit.
 #[repr(C)]

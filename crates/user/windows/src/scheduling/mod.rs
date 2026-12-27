@@ -252,6 +252,8 @@ impl Scheduler {
 /// Direct installed-leaf tests use this same boundary as the scheduler so a
 /// paired AMD64 thread cannot decode its selected x64 entry as ARM64 startup.
 fn run_cpu(p: &Proc, cpu: &mut WinCpu, budget: u64) -> CpuStop {
+    // The caller has the whole process, so it has obeyed earlier requests.
+    cpu.kick().take_all();
     if p.arch == WinArch::X64
         && (p.modules.has_hybrid_code() || p.vm.has_code_bitmap() || cpu.is_arm64ec())
     {

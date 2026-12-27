@@ -249,6 +249,9 @@ impl Aarch64Lowerer {
         if true_target == false_target {
             return self.lower_branch_edge(source, true_target);
         }
+        if self.try_lower_loop_branch(source, cond, folded_cond, true_target, false_target)? {
+            return Ok(());
+        }
 
         if let Some(cond) = folded_cond {
             if cond == Condition::Always {

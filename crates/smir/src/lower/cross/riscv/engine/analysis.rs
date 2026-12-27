@@ -169,9 +169,9 @@ pub(super) struct HostRegisters {
     pub simd: &'static [Simd],
     /// Most registers kept for values inside a block.
     pub max_temporaries: usize,
-    /// Operations set the sticky flags of the host as RISC-V does. Checks of
-    /// results then compare with a constant in a SIMD register.
-    pub exact_flags: bool,
+    /// The host detects underflow before rounding. Results are then compared
+    /// with a constant in a SIMD register.
+    pub early_underflow: bool,
     pub has_atomics: bool,
 }
 
@@ -196,6 +196,8 @@ pub(super) struct Analysis {
     /// The `vtype` the entry must check because `facts_in` relies on it.
     pub entry_vtype: Option<u8>,
     pub temporaries: Vec<Gpr>,
+    /// Host instructions compute floating-point results.
+    pub has_floats: bool,
     pub has_float_environment: bool,
     pub has_vector: bool,
     pub reservations: Reservations,
@@ -457,6 +459,7 @@ impl Analysis {
         let mut vector_weight = [0u64; 32];
         let mut single_weight = [0u64; 32];
         let mut has_float_environment = false;
+        let mut has_floats = false;
         let mut may_underflow = false;
         let mut has_vector = false;
         let mut pressure = Vec::with_capacity(func.blocks.len());
@@ -494,6 +497,7 @@ impl Analysis {
                     int_weight[FCSR] += weight;
                 }
                 may_underflow |= fp::may_underflow(kind, inline);
+                has_floats |= fp::is_inline(kind, inline) || vector::needs_environment(kind);
                 if runs[i].follows(position) {
                     continue;
                 }
@@ -596,7 +600,7 @@ impl Analysis {
             }
         }
         let least_pin =
-            (host.exact_flags && may_underflow && front < back).then(|| host.simd[front]);
+            (host.early_underflow && may_underflow && front < back).then(|| host.simd[front]);
 
         let pinned = RegSet {
             g: mask_of(&int_pins[..GUEST_GPRS]),
@@ -663,6 +667,7 @@ impl Analysis {
             facts_in,
             entry_vtype,
             temporaries,
+            has_floats,
             has_float_environment,
             has_vector,
             reservations,
@@ -792,6 +797,7 @@ pub(super) fn forward<T: Clone + PartialEq>(
         .collect()
 }
 
+/// Pinned registers whose value is still needed at each block entry.
 fn liveness(
     func: &SmirFunction,
     graph: &Graph,

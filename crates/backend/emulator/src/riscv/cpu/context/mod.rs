@@ -416,6 +416,8 @@ impl RiscVVcpu {
             last_remote_tlb_epoch: _,
             last_remote_icache_epoch: _,
             attempted: _,
+            stop_ranges: _,
+            has_owner_changes: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -513,6 +515,7 @@ impl RiscVVcpu {
         {
             candidate.jit_enabled = self.jit_enabled;
         }
+        candidate.stop_ranges = self.stop_ranges.clone();
         candidate.install_context(context)?;
         candidate.checkpoint_activation = Some(PendingActivation {
             reservation,

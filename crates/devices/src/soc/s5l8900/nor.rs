@@ -26,6 +26,11 @@ pub struct S5lNor {
 }
 
 impl S5lNor {
+    /// Whether reads return the array contents.
+    pub fn reads_array(&self) -> bool {
+        self.mode == NorMode::ReadArray
+    }
+
     /// Fill `buf` from `offset` when an identification mode is active.
     ///
     /// Returns `false` in read-array mode and leaves `buf` unchanged.

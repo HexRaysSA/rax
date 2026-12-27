@@ -128,6 +128,33 @@ fn direct_rex2_reservations_are_exhaustive_precise_and_cached_without_commit() {
     }
 }
 
+/// The payload of REX2 is 0xF0 when M0, R4, X4 and B4 are set. That is also the
+/// byte of the LOCK prefix.
+#[test]
+fn direct_rex2_payload_f0_is_not_a_lock_prefix() {
+    // IMUL r16d, r16d.
+    let imul = [0xD5, 0xF0, 0xAF, 0xC0];
+    let mut vcpu = test_vcpu(memory_with_code(&imul));
+    vcpu.set_apx_enabled(true);
+    for pass in 0..2 {
+        vcpu.regs.rip = 0;
+        vcpu.regs.r16 = 0x0200;
+        assert!(vcpu.step().expect("REX2 IMUL").is_none());
+        assert_eq!(vcpu.regs.rip, 4, "pass {pass}");
+        assert_eq!(vcpu.regs.r16, 0x4_0000, "pass {pass}");
+    }
+    let decoded = crate::decode::metadata::decode(64, 0, &imul).expect("describe REX2 IMUL");
+    assert_eq!((decoded.mnemonic.as_str(), decoded.size), ("imul", 4));
+
+    // A LOCK prefix in front of REX2 counts, whatever the payload is.
+    assert_direct_ud_on_cold_and_cache_hit(&[0xF0, 0xD5, 0xF0, 0xAF, 0xC0], "LOCK IMUL");
+    // LOCK ADD [r16], eax.
+    let mut vcpu = test_vcpu(memory_with_code(&[0xF0, 0xD5, 0x10, 0x01, 0x00]));
+    vcpu.set_apx_enabled(true);
+    assert!(vcpu.step().expect("LOCK REX2 ADD").is_none());
+    assert_eq!(vcpu.regs.rip, 5);
+}
+
 #[test]
 fn direct_rex2_emms_is_dynamic_and_cache_stable() {
     let mut vcpu = test_vcpu(memory_with_code(&[0xD5, 0x80, 0x77]));

@@ -1,7 +1,8 @@
 //! Precise AVX10.2 MAP5 saturating floating-point-to-integer conversions.
 
 use super::{
-    evex_mask, evex_reg_vec, evex_rm_vec, evex_scaled_disp8_addr, read_reg_bytes, write_vec_vl,
+    evex_mask, evex_reg_vec, evex_rm_vec, evex_scaled_disp8_addr, load_masked_mem_bytes,
+    read_reg_bytes, write_vec_vl,
 };
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
@@ -342,15 +343,7 @@ pub fn evex_saturating_fp_to_int(
                 }
             }
         } else {
-            for lane in 0..lanes {
-                if mask & (1u64 << lane) != 0 {
-                    let value = vcpu
-                        .read_mem(addr.wrapping_add((lane * fp_bytes) as u64), fp_bytes as u8)?
-                        .to_le_bytes();
-                    let start = lane * fp_bytes;
-                    source[start..start + fp_bytes].copy_from_slice(&value[..fp_bytes]);
-                }
-            }
+            source = load_masked_mem_bytes(vcpu, addr, src_bytes, fp_bytes, mask)?;
         }
     } else {
         source = read_reg_bytes(vcpu, source_register, src_bytes.max(16));

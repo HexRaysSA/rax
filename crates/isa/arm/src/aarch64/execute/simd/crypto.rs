@@ -212,13 +212,7 @@ impl AArch64Cpu {
                 if (insn >> 15) & 1 == 0 {
                     // SM3SS1 Vd.4S, Vn.4S, Vm.4S, Va.4S (Va = Ra at bits[14:10]).
                     let ra = ((insn >> 10) & 0x1F) as usize;
-                    let t = (self.v[rn] >> 96) as u32;
-                    let val = t
-                        .rotate_left(12)
-                        .wrapping_add((self.v[rm] >> 96) as u32)
-                        .wrapping_add((self.v[ra] >> 96) as u32)
-                        .rotate_left(7);
-                    self.v[rd] = (val as u128) << 96;
+                    self.v[rd] = sm3_ss1(self.v[rn], self.v[rm], self.v[ra]);
                     return Ok(CpuExit::Continue);
                 } else if (insn >> 14) & 0x3 == 0b10 {
                     // SM3TT1A/SM3TT1B/SM3TT2A/SM3TT2B (sel = bits[11:10], i = imm2).

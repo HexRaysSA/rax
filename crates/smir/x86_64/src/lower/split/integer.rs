@@ -24,10 +24,6 @@ const VPADDB: Vex = vex(1, 1, 0xFC);
 const VPMULUDQ: Vex = vex(1, 1, 0xF4);
 const VPSRLW_XMM: Vex = vex(1, 1, 0xD1);
 const VPBLENDW: Vex = vex(3, 1, 0x0E);
-const VPADDD: Vex = vex(1, 1, 0xFE);
-const VPMADDWD: Vex = vex(1, 1, 0xF5);
-/// `VPSRLW`, `VPSRAW` and `VPSLLW` by an immediate.
-const VPSHIFTW: Vex = vex(1, 1, 0x71);
 pub(super) const VBLENDVPS: Vex = vex(3, 1, 0x4A);
 
 /// Direction of a shift.
@@ -60,11 +56,6 @@ pub(super) enum Integer {
     PopulationCount(u32),
     LeadingZeros,
     FunnelShift(u32),
-    /// `VPDPBUSD`, `VPDPBUSDS`, `VPDPWSSD`.
-    DotProduct {
-        bytes: bool,
-        saturate: bool,
-    },
 }
 
 /// Integer operation of `insn`.
@@ -83,10 +74,6 @@ pub(super) fn integer(insn: &Evex) -> Option<Integer> {
         (2, 1, 0x44) => Integer::LeadingZeros,
         (2 | 3, 1, 0x70 | 0x72) if insn.w => Integer::FunnelShift(2),
         (2 | 3, 1, 0x71 | 0x73) => Integer::FunnelShift(insn.wide_element()),
-        (2, 1, 0x50..=0x52) if !insn.w => Integer::DotProduct {
-            bytes: insn.opcode != 0x52,
-            saturate: insn.opcode == 0x51,
-        },
         _ => return None,
     })
 }
@@ -101,7 +88,6 @@ impl Integer {
             | Self::AbsoluteQuadwords
             | Self::MultiplyQuadwords => 8,
             Self::Rotate | Self::LeadingZeros => insn.wide_element(),
-            Self::DotProduct { .. } => 4,
             Self::PopulationCount(element) | Self::FunnelShift(element) => element,
         }
     }
@@ -260,61 +246,7 @@ impl Split<'_> {
                 self.population_count(element, filled)
             }
             Integer::FunnelShift(_) => self.funnel_shift(element, half, second),
-            Integer::DotProduct { bytes, saturate } => {
-                let first = self.first(half);
-                let first = self.load(first)?;
-                let second = self.load(second)?;
-                let sum = if bytes {
-                    self.byte_products(first, second)?
-                } else {
-                    let sum = self.temporary()?;
-                    self.half_op(VPMADDWD, sum, first, Operand::Register(second));
-                    sum
-                };
-                let old = self.half(insn.reg, half);
-                self.accumulate(sum, old, saturate)
-            }
         }
-    }
-
-    /// Sum of the four products of unsigned bytes in `first` and signed bytes
-    /// in `second`, per doubleword.
-    fn byte_products(&mut self, first: u8, second: u8) -> Result<u8, LowerError> {
-        // Words hold the even and the odd bytes, extended by their sign.
-        let sum = self.temporary()?;
-        let bytes = self.temporary()?;
-        self.half_op(VPAND, sum, first, constant(2, |_| 0x00FF));
-        self.half_op_imm(VPSHIFTW, 6, bytes, Operand::Register(second), 8); // vpsllw
-        self.half_op_imm(VPSHIFTW, 4, bytes, Operand::Register(bytes), 8); // vpsraw
-        self.half_op(VPMADDWD, sum, sum, Operand::Register(bytes));
-        let odd = self.temporary()?;
-        self.half_op_imm(VPSHIFTW, 2, odd, Operand::Register(first), 8); // vpsrlw
-        self.half_op_imm(VPSHIFTW, 4, bytes, Operand::Register(second), 8);
-        self.half_op(VPMADDWD, odd, odd, Operand::Register(bytes));
-        self.half_op(VPADDD, sum, sum, Operand::Register(odd));
-        Ok(sum)
-    }
-
-    /// Add doublewords, with signed saturation if requested.
-    fn accumulate(&mut self, sum: u8, old: Operand, saturate: bool) -> Result<u8, LowerError> {
-        let value = self.temporary()?;
-        self.half_op(VPADDD, value, sum, old);
-        if !saturate {
-            return Ok(value);
-        }
-        let old = self.load(old)?;
-        // An overflow gives a result whose sign differs from both operands.
-        let overflow = self.temporary()?;
-        let other = self.temporary()?;
-        self.half_op(VPXOR, overflow, value, Operand::Register(sum));
-        self.half_op(VPXOR, other, value, Operand::Register(old));
-        self.half_op(VPAND, overflow, overflow, Operand::Register(other));
-        // The limit has the sign of the operands.
-        self.half_op_imm(vex(1, 1, 0x72), 4, other, Operand::Register(old), 31); // vpsrad
-        self.half_op(VPXOR, other, other, dwords(0x7FFF_FFFF));
-        let limit = Operand::Register(other);
-        self.half_op_imm(VBLENDVPS, value, value, limit, overflow << 4);
-        Ok(value)
     }
 
     /// `first > second`. The registers may hold unsigned elements.

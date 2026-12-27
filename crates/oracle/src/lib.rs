@@ -1248,14 +1248,11 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::HexagonCheckGprWrites { mask, cond, sense } => {
             hexagon_ir::write_claim_json("hexagon_check_gpr_writes", *mask, *cond, *sense)
         }
-        OpKind::EbpfInstruction {
-            dialect,
-            endian,
-            size,
-        } => json!({
-            "opcode": "ebpf_instruction", "dialect": format!("{dialect:?}"),
-            "endian": format!("{endian:?}"), "size": size,
-        }),
+        #[cfg(feature = "guest-ebpf")]
+        OpKind::EbpfInstruction { .. } => ebpf::operation_json(kind),
+        // No lifter of this build creates the operation.
+        #[cfg(not(feature = "guest-ebpf"))]
+        OpKind::EbpfInstruction { .. } => op_json!("ebpf_instruction"),
         OpKind::ArmSimdLong(operation) => arm_simd_resize::long_json(operation),
         OpKind::ArmSimdNarrow(operation) => arm_simd_resize::narrow_json(operation),
         OpKind::ArmSimdSaturating(operation) => arm_simd_saturating::operation_json(operation),
@@ -2436,6 +2433,7 @@ fn smir_op_kind_json(kind: &OpKind) -> Value {
         OpKind::X86CheckAlignment { addr, alignment } => {
             op_json!("x86_check_alignment", addr, alignment)
         }
+        OpKind::X86CheckStore { addr, bytes } => op_json!("x86_check_store", addr, bytes),
         OpKind::X86CheckAlignmentAc {
             addr,
             access_size,

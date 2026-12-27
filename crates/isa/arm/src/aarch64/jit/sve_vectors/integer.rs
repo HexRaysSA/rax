@@ -14,6 +14,16 @@ const USHL: u32 = 0x6e20_4400;
 /// The bit that makes many instructions unsigned.
 const UNSIGNED: u32 = 1 << 29;
 
+/// What happens to the low half of a product whose high half is the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Rounding {
+    None,
+    /// To the closest number, and to the larger one of two.
+    Up,
+    /// To the closest number, and to the smaller one of two.
+    Down,
+}
+
 impl Builder {
     /// Major opcode 0x04.
     pub(super) fn integer(&mut self) -> Option<()> {
@@ -427,6 +437,8 @@ impl Builder {
                 self.copy(zd, result);
             }
             0b101000..=0b101011 => self.address(),
+            0b101100 => return self.trigonometric_select(),
+            0b101110 if zm == 0 => return self.exponential_accelerator(),
             0b110000..=0b110011 => return self.add_element_count(),
             _ => return None,
         }
@@ -553,10 +565,22 @@ impl Builder {
     }
 
     fn doubling_multiply_high_doublewords(&mut self, rounds: bool, rn: u32, rm: u32) -> u32 {
+        let rounding = if rounds { Rounding::Up } else { Rounding::None };
+        let (result, overflows) = self.high_doublewords(rounding, rn, rm);
+        self.three(ADD | 3 << 22, result, result, overflows);
+        result
+    }
+
+    /// The high halves of twice the products of doublewords, and minus one for
+    /// those that are too large by one. They have the smallest number instead,
+    /// which no other product gives.
+    pub(super) fn high_doublewords(&mut self, rounding: Rounding, rn: u32, rm: u32) -> (u32, u32) {
         const SMULH: u32 = 0x9b40_7c00;
         const MUL: u32 = 0x9b00_7c00;
         const EXTR_63: u32 = 0x93c0_fc00;
         const UBFX_BIT_62: u32 = 0xd37e_f800;
+        const AND_LOW_63: u32 = 0x9240_f800;
+        const LSR_63: u32 = 0xd37f_fc00;
         const ADD_GENERAL: u32 = 0x8b00_0000;
         let result = self.temporary();
         for index in 0..2 {
@@ -566,9 +590,20 @@ impl Builder {
             self.general_binary(MUL, G0, G0, G1);
             // Bits [126:63] of the product.
             self.general_binary(EXTR_63, G1, G2, G0);
-            if rounds {
-                self.general(UBFX_BIT_62 | G0 << 5 | G0, RD | RN);
-                self.general_binary(ADD_GENERAL, G1, G1, G0);
+            match rounding {
+                Rounding::None => {}
+                Rounding::Up => {
+                    self.general(UBFX_BIT_62 | G0 << 5 | G0, RD | RN);
+                    self.general_binary(ADD_GENERAL, G1, G1, G0);
+                }
+                Rounding::Down => {
+                    // One if bits [62:0] are more than half of their range.
+                    self.general(AND_LOW_63 | G0 << 5 | G0, RD | RN);
+                    self.immediate(G2, (1 << 62) - 1);
+                    self.general_binary(ADD_GENERAL, G0, G0, G2);
+                    self.general(LSR_63 | G0 << 5 | G0, RD | RN);
+                    self.general_binary(ADD_GENERAL, G1, G1, G0);
+                }
             }
             if index == 0 {
                 self.general_to_vector(true, result, G1);
@@ -579,8 +614,7 @@ impl Builder {
         // Only the square of the smallest number overflows, to that number.
         let smallest = self.constant(splat(3, 1 << 63));
         self.three(CMEQ | 3 << 22, smallest, smallest, result);
-        self.three(ADD | 3 << 22, result, result, smallest);
-        result
+        (result, smallest)
     }
 
     /// `ADR`.

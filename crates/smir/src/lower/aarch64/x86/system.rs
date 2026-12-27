@@ -15,6 +15,15 @@ use super::{AF_HOME, PF_HOME, RegionEmitter, S0, S1, S2, STATE, scalar_bits, uns
 pub(super) const RSP: u8 = 4;
 const RBP: u8 = 5;
 
+/// An operand that an instruction stores in front of the stack.
+#[derive(Clone, Copy)]
+pub(super) struct PushedOperand {
+    pub address: EffectiveAddress,
+    bytes: i64,
+    /// Temporary with the new stack offset, if the address needs one.
+    offset: Option<u8>,
+}
+
 /// RFLAGS image whose arithmetic flags are stale while a region runs.
 pub(super) const FLAGS_SHADOW: usize = Aarch64GuestRegs::X86_FLAGS_SHADOW_OFFSET as usize;
 
@@ -92,6 +101,9 @@ impl RegionEmitter<'_> {
             OpKind::X86StackFlags(flags) => {
                 self.require_apx(flags.requires_apx)?;
                 let bytes = scalar_bits(flags.width)? / 8;
+                if self.function.attrs.x86_mode16 {
+                    self.require_right(X86A64ExtState::RIGHT_STACK_FLAGS);
+                }
                 match flags.kind {
                     X86StackFlagsKind::Push => self.emit_push_flags(bytes)?,
                     X86StackFlagsKind::Pop => self.emit_pop_flags(bytes)?,
@@ -137,6 +149,38 @@ impl RegionEmitter<'_> {
             EffectiveAddress::segmented(offset, 32, Some(SegmentBase::SS), true)
         } else {
             EffectiveAddress::register(offset)
+        }
+    }
+
+    /// Address of a new operand of `bytes` bytes on the stack.
+    pub(super) fn pushed_operand(&mut self, bytes: i64) -> Result<PushedOperand, LowerError> {
+        // The other modes have segments, or addresses that wrap.
+        if !self.options.mode32 {
+            return Ok(PushedOperand {
+                address: EffectiveAddress::displaced(RSP, -bytes),
+                bytes,
+                offset: None,
+            });
+        }
+        let offset = self.stack_offset(RSP, -bytes)?;
+        Ok(PushedOperand {
+            address: self.stack_address(offset),
+            bytes,
+            offset: Some(offset),
+        })
+    }
+
+    /// Let RSP address an operand after its store.
+    pub(super) fn commit_push(&mut self, operand: PushedOperand) {
+        match operand.offset {
+            Some(offset) => {
+                self.set_stack_pointer(offset);
+                self.free_temp(offset);
+            }
+            None => {
+                self.touch(RSP);
+                self.asm.add_imm(true, RSP, RSP, -operand.bytes, S2);
+            }
         }
     }
 

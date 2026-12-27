@@ -174,6 +174,38 @@ const RECIPROCAL_SQUARE_ROOT: [(u64, u64); 64] = [
     (259, 263178),
 ];
 
+/// The linear functions of VRCP14 for native code. The highest six fraction bits
+/// of the operand select an entry, and the ten bits below them are the position p
+/// in its segment. Bits 9:0 of the entry are the slope s and bits 28:10 the offset
+/// t. The significand of the result, with 16 fraction bits, is
+/// (128 * t - s * (p - 512)) >> 9.
+pub const fn reciprocal_lines() -> [u32; 64] {
+    let mut lines = [0; 64];
+    let mut index = 0;
+    while index < lines.len() {
+        let (slope, free_term) = RECIPROCAL[index];
+        lines[index] = (slope | (2 * free_term) << 10) as u32;
+        index += 1;
+    }
+    lines
+}
+
+/// The linear functions of VRSQRT14 for native code, see [`reciprocal_lines`]. The
+/// index of an entry consists of the lowest bit of the biased exponent and the
+/// highest five fraction bits.
+pub const fn reciprocal_square_root_lines() -> [u32; 64] {
+    let mut lines = [0; 64];
+    let mut index = 0;
+    while index < lines.len() {
+        // The bias is odd, so an even biased exponent stands for an odd one.
+        let is_odd = index < 32;
+        let (slope, free_term) = RECIPROCAL_SQUARE_ROOT[2 * (index % 32) + is_odd as usize];
+        lines[index] = (slope | free_term << 10) as u32;
+        index += 1;
+    }
+    lines
+}
+
 const MXCSR_DAZ: u32 = 1 << 6;
 const MXCSR_FTZ: u32 = 1 << 15;
 
@@ -442,6 +474,26 @@ mod tests {
             let root = f64::from_bits(reciprocal_square_root(bits, Format::Binary64, 0));
             assert!((root * value.sqrt() - 1.0).abs() < bound, "{bits:#018x}");
             bits += 0x0000_3a57_9b1d_4c33;
+        }
+    }
+
+    /// Native code computes the fractions of the results from the packed lines.
+    #[test]
+    fn packed_lines() {
+        fn fraction(line: u32, position: u64) -> u64 {
+            let (slope, offset) = (i64::from(line & 0x3FF), i64::from(line >> 10));
+            let significand = (128 * offset - slope * (position as i64 - 512)) >> 9;
+            (significand as u64 - (1 << 16)) << 7
+        }
+        let (lines, root_lines) = (reciprocal_lines(), reciprocal_square_root_lines());
+        // Both parities of the exponent.
+        for bits in (0x3f80_0001..0x4080_0000u64).step_by(0x1f7) {
+            let line = lines[(bits >> 17) as usize % 64];
+            let estimate = reciprocal(bits, Format::Binary32, 0) & 0x7f_ffff;
+            assert_eq!(fraction(line, bits >> 7 & 0x3ff), estimate, "{bits:#x}");
+            let line = root_lines[(bits >> 18) as usize % 64];
+            let estimate = reciprocal_square_root(bits, Format::Binary32, 0) & 0x7f_ffff;
+            assert_eq!(fraction(line, bits >> 8 & 0x3ff), estimate, "{bits:#x}");
         }
     }
 

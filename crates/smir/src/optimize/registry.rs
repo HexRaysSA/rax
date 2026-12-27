@@ -1,4 +1,4 @@
-//! Registration list of the local, flag, memory and vector passes.
+//! Registration list of the local and memory passes.
 //!
 //! The pipeline in [`super::pipeline`] runs its own global passes and every
 //! pass of [`PASSES`]. To add a pass, add its module to `mod.rs` and one entry
@@ -9,31 +9,32 @@
 //!   ready for the pipeline uses `None`: the tests still run it,
 //! - `counter` names the [`OptStats`] field that receives the number of
 //!   changes. The pipeline repeats its rounds until no pass reports a change,
-//!   so a pass returns zero when it left the function as it was.
+//!   so a pass returns zero when it left the block as it was.
 //!
-//! A block pass may only read registers that the block already reads, or that
-//! it defines itself before the read: the live sets of the other blocks stay as
-//! they are.
+//! A pass may only read registers and flags that the block already reads before
+//! it writes them, or that it defines itself before the read: the live sets of
+//! the other blocks stay as they are.
 //!
 //! The random-program tests of `rax-smir-interpreter` run every entry alone and
 //! as part of the pipeline, through [`super::pass_names`] and
 //! [`super::run_passes`].
 
-use crate::ir::flags::FlagSet;
 use crate::ir::types::VReg;
-use crate::ir::{FunctionAttrs, SmirBlock, SmirFunction};
+use crate::ir::{FunctionAttrs, SmirBlock};
 
 use super::analysis::registers::{RegisterTable, contains};
+use super::local::facts::Facts;
+use super::local::guest::Guest;
 use super::{OptLevel, OptStats};
 
-/// Facts about the code around a block that a block pass may rely on.
+/// Facts about the code around a block that a pass may rely on.
 ///
-/// Both live-out sets are upper bounds: they contain everything that a
-/// successor, a region exit or the interpreter can observe after the block.
+/// The live-out set is an upper bound: it contains everything that a successor,
+/// a region exit or the interpreter can observe after the block.
 pub(super) struct BlockContext<'a> {
     pub(super) attrs: &'a FunctionAttrs,
-    /// Status flags observable after the block.
-    pub(super) flags_out: FlagSet,
+    /// Guest of the function.
+    pub(super) guest: Guest,
     table: &'a RegisterTable,
     registers_out: &'a [u64],
 }
@@ -41,13 +42,13 @@ pub(super) struct BlockContext<'a> {
 impl<'a> BlockContext<'a> {
     pub(super) fn new(
         attrs: &'a FunctionAttrs,
-        flags_out: FlagSet,
+        guest: Guest,
         table: &'a RegisterTable,
         registers_out: &'a [u64],
     ) -> Self {
         Self {
             attrs,
-            flags_out,
+            guest,
             table,
             registers_out,
         }
@@ -67,18 +68,12 @@ impl<'a> BlockContext<'a> {
 /// Position of a pass in the pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
-    /// Every round, before dead-code elimination of the next round.
+    /// Every round. The passes repeat on each block, together with dead-code
+    /// elimination, until none of them changes it.
     Round,
     /// Once, after the last round. Passes that select operation shapes for the
     /// lowerers belong here, because no later pass takes the shapes apart.
     Final,
-}
-
-/// Entry point of a pass. It returns the number of changes it made.
-#[derive(Clone, Copy)]
-pub(super) enum PassBody {
-    Block(fn(&mut SmirBlock, &BlockContext<'_>) -> usize),
-    Function(fn(&mut SmirFunction) -> usize),
 }
 
 /// One registered pass.
@@ -87,7 +82,9 @@ pub(super) struct Pass {
     pub(super) stage: Stage,
     pub(super) level: Option<OptLevel>,
     pub(super) counter: fn(&mut OptStats) -> &mut usize,
-    pub(super) body: PassBody,
+    /// Entry point of the pass. It returns the number of changes it made. The
+    /// facts are memory that all passes share, with arbitrary contents.
+    pub(super) run: fn(&mut SmirBlock, &BlockContext<'_>, &mut Facts) -> usize,
 }
 
 impl Pass {
@@ -104,68 +101,24 @@ impl Pass {
 /// Registered passes in execution order within their stage.
 pub(super) const PASSES: &[Pass] = &[
     Pass {
-        name: "constant-folding",
-        stage: Stage::Round,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.expressions_folded,
-        body: PassBody::Block(|block, _| super::constant_folding(block)),
-    },
-    Pass {
-        name: "strength-reduction",
-        stage: Stage::Round,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.strength_reductions,
-        body: PassBody::Block(|block, _| super::strength_reduction(block)),
-    },
-    Pass {
         name: "scalar-simplification",
         stage: Stage::Round,
         level: Some(OptLevel::O2),
         counter: |stats| &mut stats.local_rewrites,
-        body: PassBody::Block(super::local::simplify_scalars_in),
-    },
-    Pass {
-        name: "redundant-compares",
-        stage: Stage::Round,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.flag_rewrites,
-        body: PassBody::Block(super::flags::remove_compares),
-    },
-    Pass {
-        name: "forwarded-conditions",
-        stage: Stage::Round,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.flag_rewrites,
-        body: PassBody::Function(super::flags::forward_conditions),
+        run: super::local::simplify_scalars_in,
     },
     Pass {
         name: "folded-addresses",
         stage: Stage::Round,
         level: Some(OptLevel::O2),
         counter: |stats| &mut stats.memory_rewrites,
-        body: PassBody::Block(super::memory::fold_addresses),
-    },
-    Pass {
-        name: "redundant-loads",
-        stage: Stage::Round,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.redundant_loads_eliminated,
-        body: PassBody::Function(super::redundant_load_elimination),
+        run: super::memory::fold_addresses,
     },
     Pass {
         name: "absorbed-definitions",
         stage: Stage::Final,
         level: Some(OptLevel::O2),
         counter: |stats| &mut stats.local_rewrites,
-        body: PassBody::Block(super::local::absorb_definitions),
-    },
-    // Local proof pass for generic, unhinted vector moves. Source encoding
-    // hints and provenance-covered operations remain unchanged.
-    Pass {
-        name: "vector-alignment",
-        stage: Stage::Final,
-        level: Some(OptLevel::O2),
-        counter: |stats| &mut stats.vector_alignments_inferred,
-        body: PassBody::Function(super::vector_alignment_inference),
+        run: super::local::absorb_definitions,
     },
 ];

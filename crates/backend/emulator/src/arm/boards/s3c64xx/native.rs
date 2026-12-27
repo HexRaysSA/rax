@@ -129,6 +129,70 @@ fn translate(pair: &mut Pair<Armv6Vcpu>) {
     });
 }
 
+/// A kernel that switches to another process in each round, as Linux does:
+/// the kernel has global mappings, and each process its own table, ASID and
+/// memory.
+#[test]
+fn address_spaces_share_what_is_known_about_the_kernel() {
+    const ROUNDS: u32 = 200;
+    const PROCESS_TABLES: [u32; 2] = [S3C_RAM_BASE + 0x4000, S3C_RAM_BASE + 0x8000];
+    const PAGE_TABLES: u32 = S3C_RAM_BASE + 0xc000;
+    const PROCESS_PAGES: u32 = S3C_RAM_BASE + 0xd000;
+    /// A small page that all modes may read and write, with the nG bit.
+    const PRIVATE_PAGE: u32 = 0x832;
+    let words = [
+        0xee0d_1f30, // loop: mcr p15, 0, r1, c13, c0, 1 (CONTEXTIDR)
+        0xee02_5f10, // mcr p15, 0, r5, c2, c0, 0 (TTBR0)
+        0xee07_0f95, // mcr p15, 0, r0, c7, c5, 4 (ISB)
+        0xe598_3000, // ldr r3, [r8]
+        0xe283_3001, // add r3, r3, #1
+        0xe588_3000, // str r3, [r8]
+        0xe599_4000, // ldr r4, [r9]
+        0xe084_4003, // add r4, r4, r3
+        0xe589_4000, // str r4, [r9]
+        0xeb00_0005, // bl first
+        0xeb00_0006, // bl second
+        0xe025_5006, // eor r5, r5, r6
+        0xe281_1001, // add r1, r1, #1
+        0xe257_7001, // subs r7, r7, #1
+        0x1aff_fff0, // bne loop
+        0xeaff_fffe, // stop: b stop
+        0xe02a_a004, // first: eor r10, r10, r4
+        0xe12f_ff1e, // bx lr
+        0xe08a_a1aa, // second: add r10, r10, r10, lsr #3
+        0xe12f_ff1e, // bx lr
+    ];
+    let mut pair = boards(&words);
+    for (number, table) in (0..).zip(PROCESS_TABLES) {
+        let page_table = PAGE_TABLES + 0x400 * number;
+        pair.store_words(table + 0xc00 * 4, &[S3C_RAM_BASE | SECTION]);
+        pair.store_words(table + 4, &[page_table | 1]);
+        let page = PROCESS_PAGES + 0x1000 * number;
+        pair.store_words(page_table, &[page | PRIVATE_PAGE]);
+    }
+    pair.each(|cpu| {
+        cpu.cpu.regs[1] = 0x101;
+        cpu.cpu.regs[5] = PROCESS_TABLES[0];
+        cpu.cpu.regs[6] = PROCESS_TABLES[0] ^ PROCESS_TABLES[1];
+        cpu.cpu.regs[7] = ROUNDS;
+        cpu.cpu.regs[8] = 0x0010_0000;
+        cpu.cpu.regs[9] = 0xc000_3000;
+        cpu.cpu.regs[15] = 0xc000_0000;
+        cpu.cpu.cp15.ttbr0 = u64::from(PROCESS_TABLES[0]);
+        cpu.cpu.cp15.dacr = 1;
+        cpu.cpu.cp15.sctlr = Sctlr::from_bits(cpu.cpu.cp15.sctlr.bits() | 1);
+    });
+    pair.run_total(u64::from(ROUNDS) * 19, 1000);
+    assert_eq!(pair.native.cpu.regs[7], 0);
+    pair.assert_native_share(80);
+    let stats = pair.native.native.stats();
+    // Each round is in a new address space, which has to translate the page of
+    // its process for the load and the store.
+    let process_fills = u64::from(2 * ROUNDS);
+    assert!(stats.fills <= process_fills + 40, "{stats:?}");
+    assert!(stats.finds < 40, "{stats:?}");
+}
+
 #[test]
 fn a_loop_runs_natively_in_every_budget() {
     let words = [

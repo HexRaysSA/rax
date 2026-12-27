@@ -29,7 +29,6 @@ impl RegionHost for X86_64Host {
         let inline = Inline {
             float: features.modern,
             half: features.f16c,
-            half_from_integers: false,
             fma: features.modern,
         };
         engine::compile(

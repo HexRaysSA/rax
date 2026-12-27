@@ -39,7 +39,9 @@ const EXITS: &[(&str, &str)] = &[
 const CALLOUTS: &[(&str, &str)] = &[
     ("Mret", "changes privilege, translation and interrupts"),
     ("Sret", "changes privilege, translation and interrupts"),
-    ("Csr ", "privileged state"),
+    ("Csr satp", "replaces the translation"),
+    ("Csr mstatus", "a write can change privilege or translation"),
+    ("Csr sstatus", "a write can change the translation"),
     ("Pause", "gives the host thread away in a long wait"),
     ("Wrs", "gives the host thread away in a long wait"),
     ("FenceI", "invalidates native code"),

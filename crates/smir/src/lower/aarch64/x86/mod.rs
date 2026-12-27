@@ -16,15 +16,17 @@
 //! | X23 | AF in bit 4 |
 //! | X24 | a byte whose even parity is PF |
 //! | X25, X26 | fast TLB for reads and for writes |
-//! | X27 | retired guest instructions |
+//! | X27 | guest instructions that the budget still allows |
 //! | X28 | [`Aarch64GuestRegs`] |
-//! | V0..V15 | XMM0..XMM15 in a region with vector instructions |
+//! | V0..V15 | XMM0..XMM15 while `X86A64ExtState::vectors_live` is set |
 //! | V16..V31 | scratch, and values that vector instructions keep for later ones |
 //! | NZCV | SF, ZF, CF and OF, where C equals CF |
 //!
 //! The entry trampoline loads and stores the general-purpose registers and
-//! NZCV. Vector regions load and store V0 to V15 themselves. Every region saves
-//! X30 in its own frame, whose size is the same for all of them.
+//! NZCV. The region loads V0 to V15 if it needs them. Every region saves
+//! X30 in its own frame, whose size is the same for all of them. The runtime
+//! counts retired instructions in `x[27]`, so the entry and the thunks convert
+//! between this count and X27.
 //!
 //! # Precise state
 //!
@@ -53,6 +55,7 @@ mod string;
 mod system;
 mod thunks;
 mod vector;
+mod vector_checks;
 mod windows;
 
 use std::collections::{HashMap, HashSet};
@@ -80,7 +83,7 @@ const AF_HOME: u8 = 23;
 const PF_HOME: u8 = 24;
 const READ_TLB: u8 = 25;
 const WRITE_TLB: u8 = 26;
-const RETIRED: u8 = 27;
+const REMAINING: u8 = 27;
 const STATE: u8 = super::A64_STATE_REG;
 
 /// Frame offsets. Every region uses the same frame, so that one region can
@@ -98,7 +101,9 @@ mod frame {
     pub const ARG2: usize = LINK + 32;
     /// NZCV across a helper call.
     pub const NZCV: usize = LINK + 40;
-    pub const SIZE: usize = LINK + 48;
+    /// Target of a near transfer that the jump table does not have.
+    pub const TARGET: usize = LINK + 48;
+    pub const SIZE: usize = LINK + 64;
 }
 
 const _: () = assert!(frame::SIZE % 16 == 0);
@@ -133,14 +138,17 @@ pub struct X86A64RegionOptions {
     pub no_control_transfer: bool,
     /// The guest runs outside 64-bit mode.
     pub mode32: bool,
+    /// Last offset in a code segment of less than 4 GiB outside 64-bit mode. A
+    /// direct branch to an offset behind it has to be one of the `callouts`.
+    pub code_limit: Option<u32>,
     /// Intel APX is enabled.
     pub apx: bool,
     /// AMD TBM is enabled and the mode of the CPU permits it.
     pub tbm: bool,
     /// Ordering of plain guest accesses if other vCPUs run concurrently.
     pub tso: ResolvedTsoStrategy,
-    /// Continue in other regions through the tables at
-    /// `X86A64ExtState::jump_tables` instead of returning to the dispatcher.
+    /// Continue in other regions through the table at
+    /// `X86A64ExtState::jump_table` instead of returning to the dispatcher.
     pub jump_cache: bool,
     /// MXCSR has an unmasked exception, which only a helper can detect before
     /// it writes a result.
@@ -153,19 +161,14 @@ pub struct X86A64RegionCode {
     pub code: Vec<u8>,
     /// Entry for the trampoline, which allocates the region frame.
     pub entry_offset: usize,
-    /// Entry for another region of the same kind, with the frame already
-    /// allocated. The kinds are regions with and without `uses_vectors`.
+    /// Entry for another region, with the frame already allocated.
     pub chain_offset: usize,
-    /// Like `chain_offset`, for a region of the other kind.
-    pub crossing_offset: usize,
     /// Class of each block, in emission order.
     pub instructions: Vec<(BlockId, X86A64InstructionClass)>,
     /// Why the emitter left an instruction to the interpreter.
     pub refusals: Vec<(BlockId, LowerError)>,
     /// Upper bound of the instructions between two budget checks.
     pub max_slice_instructions: u32,
-    /// The region keeps XMM registers in V0..V15.
-    pub uses_vectors: bool,
     /// Descriptors that the code points to. They must live as long as the code.
     pub helper_ops: Vec<Box<X86A64HelperOp>>,
 }
@@ -180,9 +183,8 @@ pub const X86_CALLOUT_WRITE_MISS: u64 = 1 << 1;
 pub const X86_CALLOUT_NO_SUCCESSOR: u64 = 1 << 2;
 /// The instruction has no native form, so that the interpreter always runs it.
 pub const X86_CALLOUT_PLANNED: u64 = 1 << 3;
-/// The region keeps vector registers in host registers and needs them in the
-/// register file to continue.
-pub const X86_CALLOUT_VECTORS: u64 = 1 << 4;
+/// The sixth argument is what [`X86A64Decode`] has returned for the instruction.
+pub const X86_CALLOUT_DECODED: u64 = 1 << 4;
 /// The instruction is `0F 05`, SYSCALL, of 64-bit code.
 pub const X86_CALLOUT_SYSCALL: u64 = 1 << 5;
 /// The instruction is `48 0F 07`, SYSRET to 64-bit code.
@@ -201,8 +203,14 @@ pub const X86_CALLOUT_SIZE_SHIFT: u32 = 10;
 /// reads.
 pub const X86_CALLOUT_READ_MISS: u64 = 1 << 12;
 
+/// Decodes the instruction at a guest PC for the runtime, which [`X86A64Callout`]
+/// then runs each time without another look at its bytes. The result means
+/// nothing to native code and must stay valid as long as the code. `None` leaves
+/// the instruction to the interpreter.
+pub type X86A64Decode<'a> = &'a dyn Fn(u64) -> Option<u64>;
+
 /// Runs the instruction at `guest_pc` through the interpreter, or the one that
-/// `info` names through a function of the runtime.
+/// `info` describes through a function of the runtime.
 ///
 /// `x[0..16]`, `nzcv`, `x[23]` (AF in bit 4), `x[24]` (PF as the even parity of
 /// the low byte), `x[27]` (retired instructions) and `x86_flags_shadow` hold the
@@ -210,7 +218,8 @@ pub const X86_CALLOUT_READ_MISS: u64 = 1 << 12;
 /// `x[24]`, and may replace `read_tlb_ptr` and `write_tlb_ptr`. Native code
 /// accounts for the instruction itself in `x[27]` if the region continues.
 /// `vectors_active` tells whether the vector state is there, too. It must be if
-/// a region with [`X86_CALLOUT_VECTORS`] continues.
+/// the region continues and `vectors_live` is set, because native code then loads
+/// it again.
 ///
 /// Returns 1 if execution continues at `next_pc` and 2 if it continues at
 /// `alternative_pc`. With 0 the region ends: the function has then set `pc`,
@@ -268,6 +277,8 @@ struct Instruction {
     /// Condition that the last operation evaluates for the terminator, and the
     /// register that names its result.
     branch_condition: Option<(Condition, VReg)>,
+    /// Register with the host address at which a near return continues.
+    return_address: Option<u8>,
     uses_helper: bool,
 }
 
@@ -284,8 +295,10 @@ struct InstructionRecord {
     /// Cold code of this instruction resumes at `end`.
     resumed: bool,
     /// `X86_CALLOUT_PLANNED` if the instruction has no native form, and the bits
-    /// that name an instruction for the runtime.
+    /// that describe an instruction for the runtime.
     callout_info: u64,
+    /// The sixth argument with [`X86_CALLOUT_DECODED`].
+    decoded: u64,
 }
 
 /// Operand that missed the fast TLB before the instruction had any effect. The
@@ -346,19 +359,47 @@ enum ColdKind {
         access: memory::ColdAddress,
         opened: Option<u8>,
     },
+    /// The jump table does not have the target of a near transfer.
+    UnknownTarget {
+        record: usize,
+        target: control::NearTarget,
+        resume: Label,
+    },
+    /// The return table has another return address for the stack slot.
+    UnknownReturn {
+        record: usize,
+        target: control::NearTarget,
+        resume: Label,
+    },
+    /// The jump table does not have the target of a direct call.
+    UnknownCallee {
+        resume: Label,
+    },
+    /// The host registers do not hold the vector state.
+    MissingVectors {
+        resume: Label,
+    },
 }
 
 struct RegionEmitter<'f> {
     asm: Asm,
     function: &'f SmirFunction,
     options: &'f X86A64RegionOptions,
-    /// Blocks that the interpreter is known to run.
+    decode: X86A64Decode<'f>,
+    /// Blocks that the runtime is known to run.
     known_callouts: HashSet<BlockId>,
+    /// Emitted blocks that the runtime runs.
+    callouts: Vec<BlockId>,
     /// Flags that each block or its successors read before defining them.
     live_in: HashMap<BlockId, u8>,
     runs: windows::Runs,
     /// Heads of the blocks that branches reach.
     heads: HashMap<BlockId, Label>,
+    /// Instructions that have completed at the head of a block without a change
+    /// of [`REMAINING`].
+    head_counts: HashMap<BlockId, u32>,
+    /// The code that is emitted now follows the region body.
+    is_cold: bool,
     state: StaticState,
     insn: Instruction,
     records: Vec<InstructionRecord>,
@@ -368,34 +409,38 @@ struct RegionEmitter<'f> {
     refusals: Vec<(BlockId, LowerError)>,
     /// Upper bound of the instructions between two budget checks.
     slice: u32,
+    /// Whether the region has vector instructions in native code.
     uses_vectors: bool,
     vectors: vector::VectorState,
+    vector_checks: vector_checks::VectorChecks,
 }
 
 /// Lower one x86 region. If it has x87 instructions, the code must run only
-/// while CR0.EM and CR0.TS are clear.
+/// while CR0.EM and CR0.TS are clear. `decode` gets the guest PC of each
+/// instruction without a native form, possibly more than once.
 ///
 /// Fails only if `function` is not a region of single-instruction blocks or if
 /// the code exceeds the reach of host branches.
 pub fn lower_x86_region(
     function: &SmirFunction,
     options: &X86A64RegionOptions,
+    decode: X86A64Decode<'_>,
 ) -> Result<X86A64RegionCode, LowerError> {
     if !function.attrs.x86_instruction_retirement {
         return Err(unsupported("x86 region without instruction blocks"));
     }
     crate::ir::validate_x86_retirement(function, &options.exits).map_err(unsupported)?;
 
-    // Whether an instruction needs the interpreter shows only when it is
-    // emitted. The interpreter can observe flags that liveness then regarded as
-    // dead, so repeat the emission if that changes the liveness.
+    // Whether an instruction needs the runtime shows only when it is emitted. The
+    // runtime can observe flags that liveness then regarded as dead, so repeat
+    // the emission if that changes the liveness.
     let mut callouts = options.callouts.clone();
     let (code, loops) = loop {
-        let mut emitter =
-            RegionEmitter::new(function, options, &callouts, vector::LoopPlan::default());
+        let loops = vector::LoopPlan::default();
+        let mut emitter = RegionEmitter::new(function, options, decode, &callouts, loops);
         let code = emitter.emit_region()?;
         let known = callouts.len();
-        callouts.extend(emitter.callouts());
+        callouts.extend(&emitter.callouts);
         if callouts.len() == known
             || liveness::live_in(function, options, &callouts) == emitter.live_in
         {
@@ -410,10 +455,10 @@ pub fn lower_x86_region(
     // iteration. Emit the region again with this knowledge.
     let peeled = peel::peel_loops(function, &options.exits, &callouts, loops.clearing_loops());
     let function = peeled.as_ref().unwrap_or(function);
-    let mut emitter = RegionEmitter::new(function, options, &callouts, loops);
+    let mut emitter = RegionEmitter::new(function, options, decode, &callouts, loops);
     let result = emitter.emit_region();
-    let is_complete =
-        emitter.callouts().all(|id| callouts.contains(&id)) && emitter.vectors.has_all_loop_edges();
+    let is_complete = emitter.callouts.iter().all(|id| callouts.contains(id))
+        && emitter.vectors.has_all_loop_edges();
     Ok(match result {
         Ok(optimized) if is_complete => X86A64RegionCode {
             // Without the copies of instructions.
@@ -425,10 +470,11 @@ pub fn lower_x86_region(
 }
 
 impl<'f> RegionEmitter<'f> {
-    /// `callouts` has the blocks that the interpreter is known to run.
+    /// `callouts` has the blocks that the runtime is known to run.
     fn new(
         function: &'f SmirFunction,
         options: &'f X86A64RegionOptions,
+        decode: X86A64Decode<'f>,
         callouts: &HashSet<BlockId>,
         loops: vector::LoopPlan,
     ) -> Self {
@@ -443,10 +489,14 @@ impl<'f> RegionEmitter<'f> {
             asm,
             function,
             options,
+            decode,
             known_callouts: callouts.clone(),
+            callouts: Vec::new(),
             live_in: liveness::live_in(function, options, callouts),
             runs: windows::Runs::default(),
             heads: HashMap::new(),
+            head_counts: HashMap::new(),
+            is_cold: false,
             state: StaticState::CANONICAL,
             insn: Instruction::default(),
             records: Vec::new(),
@@ -455,15 +505,12 @@ impl<'f> RegionEmitter<'f> {
             classes: Vec::new(),
             refusals: Vec::new(),
             slice: 0,
-            uses_vectors: false,
+            uses_vectors: function.blocks.iter().any(|block| {
+                !options.callouts.contains(&block.id) && vector::is_vector_instruction(&block.ops)
+            }),
             vectors: vector::VectorState::new(loops),
+            vector_checks: vector_checks::VectorChecks::default(),
         }
-    }
-
-    /// Emitted blocks that the interpreter runs.
-    fn callouts(&self) -> impl Iterator<Item = BlockId> {
-        let classes = self.classes.iter();
-        classes.filter_map(|(id, class)| (*class == X86A64InstructionClass::Callout).then_some(*id))
     }
 
     fn emit_region(&mut self) -> Result<X86A64RegionCode, LowerError> {
@@ -480,24 +527,37 @@ impl<'f> RegionEmitter<'f> {
             self.options,
             &self.known_callouts,
         );
+        self.head_counts = self.loop_heads(&order);
+        self.vector_checks = vector_checks::VectorChecks::new(
+            &order,
+            |id| {
+                let has_code = !self.options.exits.contains_key(&id);
+                has_code.then(|| self.function.get_block(id)).flatten()
+            },
+            |id| self.options.callouts.contains(&id),
+        );
 
-        // Whether the region has vector code shows only at its end, where the
-        // entries follow.
         let body = self.asm.label();
         self.asm.bind(body);
         let chain_offset = self.asm.position();
         self.emit_safepoint(self.block_pc(self.function.entry)?);
+        if self.vector_checks.is_on_entry_to(self.function.entry) {
+            self.emit_vector_check();
+        }
 
         let mut falls_through = true;
         for (index, id) in order.iter().copied().enumerate() {
             let sole_predecessor = index != 0 && falls_through && predecessors[&id] == 1;
             if !sole_predecessor {
                 if falls_through {
-                    self.settle(self.live_in[&id]);
+                    self.settle_for(id);
                 }
                 let head = self.head(id);
                 self.asm.bind(head);
-                self.state = StaticState::CANONICAL;
+                self.state = StaticState {
+                    retired: self.head_count(id),
+                    ..StaticState::CANONICAL
+                };
                 self.enter_vector_block(id, predecessors[&id]);
             }
             let next = order.get(index + 1).copied();
@@ -513,6 +573,7 @@ impl<'f> RegionEmitter<'f> {
             ));
         }
 
+        self.is_cold = true;
         while !self.cold.is_empty() {
             for stub in std::mem::take(&mut self.cold) {
                 self.emit_cold_stub(stub)?;
@@ -520,17 +581,15 @@ impl<'f> RegionEmitter<'f> {
         }
         self.emit_vector_tail()?;
         self.emit_thunks();
-        let entries = self.emit_entries(body);
+        let entry_offset = self.emit_trampoline_entry(body);
         self.asm.resolve()?;
         Ok(X86A64RegionCode {
             code: self.asm.lowerer.code.as_slice().to_vec(),
-            entry_offset: entries.trampoline,
+            entry_offset,
             chain_offset,
-            crossing_offset: entries.crossing,
             max_slice_instructions: self.slice,
             instructions: self.classes.clone(),
             refusals: std::mem::take(&mut self.refusals),
-            uses_vectors: self.uses_vectors,
             helper_ops: self.take_helper_ops(),
         })
     }
@@ -596,8 +655,13 @@ impl<'f> RegionEmitter<'f> {
                         pending.push(*later);
                         current = Some(*next);
                     }
-                    // A callee returns through the dispatcher or the jump
-                    // cache, not through an edge of this region.
+                    // The interpreter leaves the region at the calls that it runs.
+                    Terminator::Call { continuation, .. }
+                        if !self.options.no_control_transfer
+                            && !self.known_callouts.contains(&id) =>
+                    {
+                        current = Some(*continuation);
+                    }
                     _ => {}
                 }
             }
@@ -607,7 +671,8 @@ impl<'f> RegionEmitter<'f> {
 
     /// Instructions on the longest path between two budget checks. Every edge
     /// that does not increase the guest PC has a check, so the other edges form
-    /// no cycle and a pass in descending address order sees successors first.
+    /// no cycle and a pass in descending address order sees successors first. The
+    /// code behind a call begins with a check.
     fn longest_slice(&self, order: &[BlockId]) -> u32 {
         let mut blocks: Vec<&SmirBlock> = order
             .iter()
@@ -617,14 +682,30 @@ impl<'f> RegionEmitter<'f> {
         blocks.sort_by_key(|block| std::cmp::Reverse(block.guest_pc));
         let mut lengths: HashMap<BlockId, u32> = HashMap::with_capacity(blocks.len());
         for block in blocks {
+            let is_call = matches!(block.terminator, Terminator::Call { .. });
             let rest = control::region_successors(&block.terminator)
                 .iter()
-                .filter(|target| !self.is_backward(block, **target))
+                .filter(|target| !is_call && !self.is_backward(block, **target))
                 .filter_map(|target| lengths.get(target))
                 .max();
             lengths.insert(block.id, 1 + rest.copied().unwrap_or(0));
         }
         lengths.into_values().max().unwrap_or(0)
+    }
+
+    /// Blocks that close a loop count the instructions of each iteration, so all
+    /// of them have changed [`REMAINING`] at the head. Elsewhere, the first edge
+    /// that is emitted decides.
+    fn loop_heads(&self, order: &[BlockId]) -> HashMap<BlockId, u32> {
+        let blocks = order.iter().filter_map(|id| self.function.get_block(*id));
+        let edges = blocks.flat_map(|block| {
+            let targets = control::region_successors(&block.terminator).into_iter();
+            targets.map(move |target| (block, target))
+        });
+        edges
+            .filter(|(block, target)| self.is_backward(block, *target))
+            .map(|(_, target)| (target, 0))
+            .collect()
     }
 
     fn predecessor_counts(&self, order: &[BlockId]) -> HashMap<BlockId, usize> {
@@ -648,8 +729,10 @@ impl<'f> RegionEmitter<'f> {
             return Ok(false);
         }
         let block = self.block(id)?;
+        if self.vector_checks.is_before(id) {
+            self.emit_vector_check();
+        }
         if self.options.callouts.contains(&id) {
-            self.classes.push((id, X86A64InstructionClass::Callout));
             return self.emit_planned_callout(block, next);
         }
 
@@ -657,7 +740,6 @@ impl<'f> RegionEmitter<'f> {
         let state = self.state;
         let cold = self.cold.len();
         let records = self.records.len();
-        let uses_vectors = self.uses_vectors;
         match self.emit_instruction(block, next) {
             Ok(falls_through) => {
                 let class = if self.insn.uses_helper {
@@ -675,8 +757,6 @@ impl<'f> RegionEmitter<'f> {
                 self.state = state;
                 self.cold.truncate(cold);
                 self.records.truncate(records);
-                self.uses_vectors = uses_vectors;
-                self.classes.push((id, X86A64InstructionClass::Callout));
                 self.emit_planned_callout(block, next)
             }
         }
@@ -709,6 +789,7 @@ impl<'f> RegionEmitter<'f> {
             auxiliary_defined: false,
             resumed: false,
             callout_info: 0,
+            decoded: 0,
         });
         Ok(())
     }
@@ -755,6 +836,9 @@ impl<'f> RegionEmitter<'f> {
             self.insn.op_index = index + fused - 1;
             self.insn.is_last_op = index + fused == ops.len();
             self.insn.live_after = live[index + fused];
+            if self.insn.is_last_op {
+                self.check_return_target(block)?;
+            }
             self.drop_dead_flags(live[index]);
             self.emit_op(&ops[index..index + fused])?;
             index += fused;
@@ -806,7 +890,7 @@ impl<'f> RegionEmitter<'f> {
         self.asm.bind(record.end);
     }
 
-    /// Run the instruction through the interpreter as part of the hot path.
+    /// Run the instruction through the runtime as part of the hot path.
     fn emit_planned_callout(
         &mut self,
         block: &SmirBlock,
@@ -815,8 +899,19 @@ impl<'f> RegionEmitter<'f> {
         self.begin_instruction(block)?;
         self.settle(ALL);
         self.vectors.forget_registers();
+        self.callouts.push(block.id);
+        let mut info = X86_CALLOUT_PLANNED | self.transfer_name(block);
+        let decoded = (self.decode)(block.guest_pc);
+        let class = if decoded.is_some() {
+            info |= X86_CALLOUT_DECODED;
+            X86A64InstructionClass::Helper
+        } else {
+            X86A64InstructionClass::Callout
+        };
+        self.classes.push((block.id, class));
         let record = self.insn.record;
-        self.records[record].callout_info = X86_CALLOUT_PLANNED | self.transfer_name(block);
+        self.records[record].callout_info = info;
+        self.records[record].decoded = decoded.unwrap_or(0);
         let end = self.records[record].end;
         self.asm.bind(end);
         match &block.terminator {
@@ -936,6 +1031,34 @@ impl<'f> RegionEmitter<'f> {
                 self.asm.b(access.resume);
                 Ok(())
             }
+            ColdKind::UnknownTarget {
+                record,
+                target,
+                resume,
+            } => {
+                self.emit_unknown_target(record, target);
+                self.asm.b(resume);
+                Ok(())
+            }
+            ColdKind::UnknownReturn {
+                record,
+                target,
+                resume,
+            } => {
+                self.emit_unknown_return(record, target, resume);
+                Ok(())
+            }
+            ColdKind::UnknownCallee { resume } => {
+                self.emit_unknown_callee();
+                self.asm.b(resume);
+                Ok(())
+            }
+            ColdKind::MissingVectors { resume } => {
+                let thunk = self.thunks.vectors(&mut self.asm);
+                self.asm.bl(thunk);
+                self.asm.b(resume);
+                Ok(())
+            }
         }
     }
 
@@ -957,11 +1080,11 @@ impl<'f> RegionEmitter<'f> {
         let (parity, auxiliary) = (record.parity_defined, record.auxiliary_defined);
         // At `end` the static count is one higher than it was here, which
         // accounts for the instruction the interpreter has completed.
-        self.asm.add_imm(true, RETIRED, RETIRED, -retired, S2);
+        self.asm.add_imm(true, REMAINING, REMAINING, retired, S2);
         self.rebuild_flags(&target, parity, auxiliary);
         // The interpreter may have invalidated translations.
         for window in target.windows.iter() {
-            self.close_window(Some(window.distance));
+            self.close_window(Some(window.pointer));
         }
         self.asm.b(end);
     }
@@ -978,6 +1101,11 @@ impl<'f> RegionEmitter<'f> {
         let record = &self.records[record];
         let (guest_pc, next_pc) = (record.guest_pc, record.next_pc);
         let mut info = record.callout_info;
+        if info & X86_CALLOUT_DECODED != 0 {
+            debug_assert!(access.is_none(), "no native form that misses the TLB");
+            self.asm.movi(S0, record.decoded);
+            self.asm.str(3, S0, SP, frame::ARG0);
+        }
         if let Some(MissedAccess { address, write }) = access {
             let reg = self.emit_address(&address, S0);
             self.asm.str(3, reg, SP, frame::ARG0);
@@ -1000,7 +1128,14 @@ impl<'f> RegionEmitter<'f> {
         self.asm.movi(S0, guest_pc);
         self.asm.movi(S1, next_pc.unwrap_or(0));
         let thunk = self.thunks.callout(&mut self.asm);
-        self.asm.bl(thunk);
+        if next_pc.is_some() {
+            self.asm.bl(thunk);
+        } else {
+            // The thunk does not return. After a host call without its return,
+            // for example for each system call, the host would predict the
+            // returns of all current guest calls wrong.
+            self.asm.b(thunk);
+        }
         self.state = StaticState::CANONICAL;
     }
 

@@ -23,7 +23,7 @@ pub fn pblendvb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -61,7 +61,7 @@ pub fn blendvps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -99,7 +99,7 @@ pub fn blendvpd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -129,7 +129,7 @@ pub fn ptest(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -435,7 +435,7 @@ pub fn pmuldq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -458,7 +458,7 @@ pub fn pcmpeqq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -486,7 +486,7 @@ pub fn movntdqa(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let xmm_dst = reg as usize;
     // The cache-placement hint is not architectural in the emulator. Stage
     // the complete aligned read before committing either destination qword.
-    let value = [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?];
+    let value = vcpu.load_words(addr)?;
     vcpu.regs.xmm[xmm_dst] = value;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -500,7 +500,7 @@ pub fn packusdw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -536,7 +536,7 @@ pub fn pmulld(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -562,7 +562,7 @@ pub fn phminposuw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -607,7 +607,7 @@ pub fn pcmpgtq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -639,7 +639,7 @@ pub fn pminsb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -672,7 +672,7 @@ pub fn pminsd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -698,7 +698,7 @@ pub fn pminuw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -731,7 +731,7 @@ pub fn pminud(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -757,7 +757,7 @@ pub fn pmaxsb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -790,7 +790,7 @@ pub fn pmaxsd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -816,7 +816,7 @@ pub fn pmaxuw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -849,7 +849,7 @@ pub fn pmaxud(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };

@@ -277,12 +277,12 @@ fn scanner_cases() -> Vec<VpshufbitqmbMemoryCase> {
     cases
 }
 
-fn expected_op_count(case: VpshufbitqmbMemoryCase, level: OptLevel) -> usize {
+fn expected_op_count(case: VpshufbitqmbMemoryCase) -> usize {
     if case.mask == 0 {
         2
     } else {
         let lanes = case.width.bytes() as usize;
-        5 * lanes + 4 - usize::from(level == OptLevel::O2)
+        5 * lanes + 4
     }
 }
 
@@ -411,7 +411,7 @@ fn all_18_scanner_cells_optimize_admit_and_lower_exactly() {
             assert_eq!(exact.memory_size, case.width.bytes());
             assert_eq!(
                 exact.consumed,
-                expected_op_count(case, level),
+                expected_op_count(case),
                 "{level:?} {case:?}"
             );
             assert_eq!(exact.consumed, function.blocks[0].ops.len());

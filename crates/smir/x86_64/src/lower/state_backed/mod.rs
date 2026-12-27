@@ -21,5 +21,6 @@ pub(crate) use in_place::*;
 pub use lea::*;
 pub(crate) use multiply::*;
 pub use mulx::*;
+pub(crate) use replay::is_state_backed_gpr;
 pub use tbm::*;
 pub(crate) use vec_gpr::*;

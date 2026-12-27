@@ -2,11 +2,12 @@
 //! same accumulator interface as the machine emitters. Frame cells that hold
 //! scalars become names of values here, so only register files, loop operands
 //! and vector lines are left in the frame when a region is emitted.
+use super::super::float::{FloatOp, Kind, STATUS};
 use super::super::memory::{ADDRESS, Action, ENABLED, GUARD_ADDRESS, VALUE};
 use super::super::*;
 use super::{
-    COUNTERS, Counter, LOCKED, PageAccess, RANGES, RESERVED_BYTES, RESERVED_HOST, START,
-    VECTOR_CELLS,
+    COUNTERS, Counter, FLOAT_FLAGS, LOCKED, PageAccess, RANGES, RESERVED_BYTES, RESERVED_HOST,
+    START, VECTOR_CELLS,
 };
 use OpWidth::{W32, W64};
 use rax_model_hexagon::memory_access::width_bytes;
@@ -85,6 +86,14 @@ pub(super) enum Step {
         from: usize,
     },
     Fence,
+    /// Operation in the floating point registers of the host. An operation
+    /// that rounds needs `STATUS` of USR. The new flags are in the upper half
+    /// of a narrow result, and in FLOAT_FLAGS behind one of 64 bits.
+    Float {
+        op: FloatOp,
+        operands: [Id; 3],
+        status: Option<Id>,
+    },
     /// Leave the packet before any architectural effect if not zero.
     Guard(Id),
     /// Host address of a checked access, or zero if it is disabled.
@@ -196,6 +205,9 @@ pub(super) struct Recorder {
     big_endian: bool,
     vectors: Option<simd::Machine>,
     pub(super) supported: bool,
+    /// All accesses are scalar loads and stores without an update, a release
+    /// or a reservation.
+    pub(super) plain: bool,
 }
 
 /// Effect of a packet on the reservation in the frame.
@@ -219,7 +231,7 @@ fn scratch(reg: Reg) -> usize {
     }
 }
 
-fn low_mask(bits: u32) -> u64 {
+pub(super) fn low_mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX
     } else {
@@ -255,7 +267,7 @@ fn compare(condition: Condition, width: OpWidth, a: u64, b: u64) -> Option<bool>
     })
 }
 
-fn inverted(condition: Condition) -> Option<Condition> {
+pub(super) fn inverted(condition: Condition) -> Option<Condition> {
     use Condition::*;
     Some(match condition {
         Eq => Ne,
@@ -272,7 +284,7 @@ fn inverted(condition: Condition) -> Option<Condition> {
     })
 }
 
-fn fold(op: Binary, width: OpWidth, a: u64, b: u64) -> u64 {
+pub(super) fn fold(op: Binary, width: OpWidth, a: u64, b: u64) -> u64 {
     if width == W32 {
         let (a, b) = (a as u32, b as u32);
         return u64::from(match op {
@@ -343,6 +355,7 @@ impl Recorder {
             big_endian,
             vectors,
             supported: true,
+            plain: true,
         }
     }
 
@@ -371,7 +384,7 @@ impl Recorder {
         }
     }
 
-    fn bits(&self, id: Id) -> u32 {
+    pub(super) fn bits(&self, id: Id) -> u32 {
         u32::from(self.significant[id as usize])
     }
 
@@ -468,22 +481,7 @@ impl Recorder {
                 }
                 None
             }
-            Value::Select(condition, a, b) => {
-                if a == b {
-                    return Some(a);
-                }
-                if let Some(value) = self.as_constant(condition) {
-                    return Some(if value != 0 { a } else { b });
-                }
-                if self.bits(condition) == 1 && self.as_constant(b) == Some(0) {
-                    if self.as_constant(a) == Some(1) {
-                        return Some(condition);
-                    }
-                }
-                // The test only asks whether the condition is zero.
-                let test = self.test(condition);
-                (test != condition).then(|| self.value(Value::Select(test, a, b)))
-            }
+            Value::Select(condition, a, b) => self.simplify_select(condition, a, b),
             Value::Field {
                 source,
                 lsb,
@@ -502,33 +500,6 @@ impl Recorder {
         }
     }
 
-    /// A value that is zero exactly if `id` is zero.
-    fn test(&self, id: Id) -> Id {
-        match self.as_value(id) {
-            Some(Value::Binary(Sub, _, zero, bit))
-                if self.as_constant(zero) == Some(0) && self.bits(bit) == 1 =>
-            {
-                bit
-            }
-            Some(Value::Compare(Condition::Ne, W64, a, b)) if self.as_constant(b) == Some(0) => {
-                self.test(a)
-            }
-            _ => id,
-        }
-    }
-
-    fn not(&mut self, id: Id) -> Option<Id> {
-        match self.as_value(id)? {
-            Value::Compare(condition, width, a, b) => {
-                Some(self.value(Value::Compare(inverted(condition)?, width, a, b)))
-            }
-            Value::Binary(Xor, _, a, one) if self.as_constant(one) == Some(1) => {
-                (self.bits(a) == 1).then_some(a)
-            }
-            _ => None,
-        }
-    }
-
     fn simplify_binary(&mut self, op: Binary, width: OpWidth, a: Id, b: Id) -> Option<Id> {
         let (x, y) = (self.as_constant(a), self.as_constant(b));
         if let (Some(x), Some(y)) = (x, y) {
@@ -541,6 +512,11 @@ impl Recorder {
         if x == Some(0) && matches!(op, Shl | Shr | Sar) {
             return Some(a);
         }
+        let ones = low_mask(if width == W32 { 32 } else { 64 });
+        if matches!(op, Sub) && x.is_some_and(|x| x & ones == ones) {
+            let ones = self.constant(ones);
+            return Some(self.value(Value::Binary(Xor, width, b, ones)));
+        }
         let narrow = width == W64 || self.bits(a) <= 32;
         let same = |this: &mut Self| {
             if narrow { a } else { this.word(a) }
@@ -551,6 +527,9 @@ impl Recorder {
                 Xor | Sub => return Some(self.constant(0)),
                 _ => {}
             }
+        }
+        if let Some(value) = self.combine_selections(op, width, a, b) {
+            return Some(value);
         }
         let y = y?;
         match (op, y) {
@@ -568,6 +547,9 @@ impl Recorder {
         let effective = y & if width == W64 { u64::MAX } else { 0xffff_ffff };
         match op {
             And => {
+                if let Some(value) = self.simplify_mask(a, effective) {
+                    return Some(value);
+                }
                 let known = low_mask(self.bits(a));
                 if effective & known == known {
                     return Some(same(self));
@@ -645,89 +627,6 @@ impl Recorder {
         }
     }
 
-    fn simplify_field(&mut self, source: Id, lsb: u32, bits: u32, signed: bool) -> Option<Id> {
-        if lsb == 0 && bits == 64 {
-            return Some(source);
-        }
-        if let Some(value) = self.as_constant(source) {
-            let shifted = value << (64 - lsb - bits);
-            let result = if signed {
-                ((shifted as i64) >> (64 - bits)) as u64
-            } else {
-                shifted >> (64 - bits)
-            };
-            return Some(self.constant(result));
-        }
-        let known = self.bits(source);
-        if known <= lsb {
-            return Some(self.constant(0));
-        }
-        if signed && known < lsb + bits {
-            // The sign bit is known to be zero.
-            return Some(self.field(source, lsb, bits, false));
-        }
-        if !signed && lsb == 0 && known <= bits {
-            return Some(source);
-        }
-        match self.as_value(source)? {
-            Value::Field {
-                source: inner,
-                lsb: base,
-                bits: limit,
-                ..
-            } if lsb + bits <= u32::from(limit) => {
-                Some(self.field(inner, lsb + u32::from(base), bits, signed))
-            }
-            // A mask made from a truth value has that value in every bit.
-            Value::Binary(Sub, W64, zero, bit)
-                if self.as_constant(zero) == Some(0) && self.bits(bit) == 1 && bits == 1 =>
-            {
-                (!signed).then_some(bit)
-            }
-            // The low word of these operations only needs the low words of
-            // the inputs, and a 32-bit host operation clears the upper half.
-            Value::Binary(op @ (Add | Sub | And | Or | Xor | Mul), W64, a, b)
-                if !signed && lsb == 0 && bits == 32 =>
-            {
-                let (a, b) = (self.low(a), self.low(b));
-                Some(self.value(Value::Binary(op, W32, a, b)))
-            }
-            Value::Binary(Shl, W64, a, count)
-                if !signed
-                    && lsb == 0
-                    && bits == 32
-                    && self.as_constant(count).is_some_and(|n| n < 32) =>
-            {
-                let a = self.low(a);
-                Some(self.value(Value::Binary(Shl, W32, a, count)))
-            }
-            Value::Select(condition, a, b) if !signed && lsb == 0 && bits == 32 => {
-                let (a, b) = (self.word(a), self.word(b));
-                Some(self.value(Value::Select(condition, a, b)))
-            }
-            Value::Binary(And, width, a, mask) => {
-                // Drop a mask that keeps every extracted bit.
-                let mask = self.as_constant(mask)? & low_mask(if width == W32 { 32 } else { 64 });
-                let wanted = low_mask(bits) << lsb;
-                (mask & wanted == wanted).then(|| self.field(a, lsb, bits, signed))
-            }
-            _ => None,
-        }
-    }
-
-    /// Any value with the same low 32 bits.
-    fn low(&self, id: Id) -> Id {
-        match self.as_value(id) {
-            Some(Value::Field {
-                source,
-                lsb: 0,
-                bits: 32..,
-                ..
-            }) => self.low(source),
-            _ => id,
-        }
-    }
-
     fn unsupported(&mut self) -> Id {
         self.supported = false;
         self.constant(0)
@@ -749,6 +648,11 @@ impl Recorder {
     pub(super) fn counter(&mut self, counter: Counter) -> Id {
         let start = self.value(Value::Home(START));
         let budget = self.value(Value::Budget);
+        if counter == Counter::Timer {
+            let later = self.value(Value::Compare(Condition::Ne, W64, start, budget));
+            self.step(Step::Guard(later), 0);
+            return self.value(Value::Home(counter.first()));
+        }
         let retired = self.value(Value::Binary(Sub, W64, start, budget));
         let step = self.value(Value::Home(counter.step()));
         let advance = self.value(Value::Binary(Mul, W64, retired, step));
@@ -814,8 +718,9 @@ impl Recorder {
 
     /// Issue a gather or a scatter. False if it needs the vCPU.
     fn issue_elements(&mut self, plan: memory::Indexed) -> bool {
-        // An earlier store of the packet could overlap with an element.
-        if self.issued.iter().any(|issued| issued.write) {
+        // An earlier store of the packet could overlap with an element of the
+        // gather. The elements of a scatter are written behind it.
+        if plan.gather().is_some() && self.issued.iter().any(|issued| issued.write) {
             return false;
         }
         let line = |span: vectors::Span| span.base(VECTOR_CELLS);
@@ -897,6 +802,10 @@ impl Recorder {
         if self.scattered {
             return false;
         }
+        self.plain &= matches!(
+            kind,
+            TransferKind::Scalar(Action::Load | Action::LoadBytes | Action::Store, _)
+        );
         if let TransferKind::Indexed(plan) = kind {
             return self.issue_elements(plan);
         }
@@ -904,7 +813,7 @@ impl Recorder {
         let enabled = match self.as_constant(enabled) {
             Some(1) => None,
             Some(_) => return false,
-            None => Some(enabled),
+            None => Some(self.test(enabled)),
         };
         let address = self.cell(ADDRESS);
         let address = self.word(address);
@@ -1303,6 +1212,45 @@ impl Host for Recorder {
         self.step(Step::Fence, 0);
     }
 
+    fn computes(&self, op: FloatOp) -> bool {
+        self.vectors.is_some() && self.active.is_none() && op.available()
+    }
+
+    fn float(&mut self, op: FloatOp, first: usize) -> Option<()> {
+        let mut operands = [0, 1, 2].map(|index| self.cell(first + index));
+        if !op.wide_operands() {
+            // The host only reads the low halves.
+            operands = operands.map(|operand| self.low(operand));
+        }
+        let status = op.rounds().then(|| {
+            let usr = self.cell(first + 3);
+            let mask = self.constant(STATUS.into());
+            self.value(Value::Binary(And, W32, usr, mask))
+        });
+        let step = Step::Float {
+            op,
+            operands,
+            status,
+        };
+        let (result, flags) = if !op.raises() {
+            let bits = if op.wide() { 64 } else { 32 };
+            (self.step(step, bits), self.constant(0))
+        } else if op.wide() {
+            let result = self.step(step, 64);
+            (result, self.step(Step::Cell(FLOAT_FLAGS), 6))
+        } else {
+            let both = self.step(step, 38);
+            let result = if matches!(op.shape().0, Kind::Compare(_)) {
+                self.field(both, 0, 1, false)
+            } else {
+                self.word(both)
+            };
+            (result, self.field(both, 32, 6, false))
+        };
+        self.registers = [Some(result), Some(flags), None];
+        Some(())
+    }
+
     fn vector_machine(&self) -> Option<simd::Machine> {
         self.vectors
     }
@@ -1398,6 +1346,12 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
             visit(outside);
             visit(address);
         }
+        Step::Float {
+            operands, status, ..
+        } => {
+            operands.into_iter().for_each(&mut visit);
+            status.into_iter().for_each(visit);
+        }
         Step::Cell(_)
         | Step::Loop { .. }
         | Step::Vectors(_)
@@ -1410,8 +1364,10 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
 
 /// Steps with an effect besides their value.
 pub(super) fn effect(step: &Step) -> bool {
-    !matches!(
-        step,
-        Step::Value(_) | Step::Cell(_) | Step::Row { .. } | Step::Fetch { .. }
-    )
+    match step {
+        Step::Value(_) | Step::Cell(_) | Step::Row { .. } | Step::Fetch { .. } => false,
+        // The flags of a wide result are in a cell.
+        Step::Float { op, .. } => op.wide() && op.raises(),
+        _ => true,
+    }
 }

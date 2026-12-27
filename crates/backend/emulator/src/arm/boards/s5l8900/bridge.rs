@@ -9,11 +9,7 @@ impl S5lBridge {
         va: u32,
         access: V6Access,
     ) -> std::result::Result<u32, MemoryError> {
-        let walk = |pa: u32| -> Option<u32> {
-            let mut buf = [0u8; 4];
-            mem.read_slice(&mut buf, GuestAddress(pa as u64)).ok()?;
-            Some(u32::from_le_bytes(buf))
-        };
+        let walk = |pa: u32| read_descriptor(mem, u64::from(pa));
         match mmu_v6::translate_v6(&inner.mmu, va, inner.privileged, access, walk) {
             Ok(t) => Ok(t.pa),
             Err(V6Fault { fsr, domain }) => {

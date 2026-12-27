@@ -3,19 +3,9 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use super::call::near_branch_op_size;
-use super::jump::mask_ip;
+use super::near::{near_branch_op_size, near_branch_target};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
-
-/// Address of a taken branch. The operand size truncates it as for the other
-/// near branches; the address size selects the counter only.
-fn taken_target(vcpu: &X86_64Vcpu, ctx: &InsnContext, next_rip: u64, disp: i64) -> u64 {
-    mask_ip(
-        next_rip.wrapping_add_signed(disp),
-        near_branch_op_size(vcpu, ctx),
-    )
-}
 
 fn loop_counter_width(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
@@ -28,25 +18,6 @@ fn loop_counter_width(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     }
 }
 
-fn decrement_loop_counter(vcpu: &mut X86_64Vcpu, width: u8) -> u64 {
-    match width {
-        2 => {
-            let cx = (vcpu.regs.rcx as u16).wrapping_sub(1);
-            vcpu.regs.rcx = (vcpu.regs.rcx & !0xffff) | u64::from(cx);
-            u64::from(cx)
-        }
-        4 => {
-            let ecx = (vcpu.regs.rcx as u32).wrapping_sub(1);
-            vcpu.regs.rcx = u64::from(ecx);
-            u64::from(ecx)
-        }
-        _ => {
-            vcpu.regs.rcx = vcpu.regs.rcx.wrapping_sub(1);
-            vcpu.regs.rcx
-        }
-    }
-}
-
 fn loop_counter_value(vcpu: &X86_64Vcpu, width: u8) -> u64 {
     match width {
         2 => u64::from(vcpu.regs.rcx as u16),
@@ -55,68 +26,67 @@ fn loop_counter_value(vcpu: &X86_64Vcpu, width: u8) -> u64 {
     }
 }
 
+/// Continue behind the instruction, or `disp` bytes further if `is_taken`. The
+/// operand size truncates the target as for the other near branches. The address
+/// size selects the counter only.
+fn branch(vcpu: &mut X86_64Vcpu, ctx: &InsnContext, disp: i64, is_taken: bool) -> Result<()> {
+    let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+    vcpu.regs.rip = if is_taken {
+        let op_size = near_branch_op_size(vcpu, ctx);
+        near_branch_target(vcpu, next_rip.wrapping_add_signed(disp), op_size)?
+    } else {
+        next_rip
+    };
+    Ok(())
+}
+
+/// Decrement the counter and branch if it is not zero and `condition` holds. A
+/// fault of the branch leaves the counter unchanged.
+fn count_and_branch(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &mut InsnContext,
+    condition: bool,
+) -> Result<Option<VcpuExit>> {
+    let disp = i64::from(ctx.consume_u8()? as i8);
+    let width = loop_counter_width(vcpu, ctx);
+    let old = vcpu.regs.rcx;
+    vcpu.regs.rcx = match width {
+        2 => (old & !0xFFFF) | u64::from((old as u16).wrapping_sub(1)),
+        4 => u64::from((old as u32).wrapping_sub(1)),
+        _ => old.wrapping_sub(1),
+    };
+    let is_taken = condition && loop_counter_value(vcpu, width) != 0;
+    if let Err(fault) = branch(vcpu, ctx, disp, is_taken) {
+        vcpu.regs.rcx = old;
+        return Err(fault);
+    }
+    Ok(None)
+}
+
 /// LOOPNZ/LOOPNE rel8 (0xE0) - Decrement ECX/RCX; jump if not zero and ZF=0
 pub fn loopnz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     vcpu.materialize_flags();
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
-
-    let counter = decrement_loop_counter(vcpu, loop_counter_width(vcpu, ctx));
-
-    let zf = (vcpu.regs.rflags & flags::bits::ZF) != 0;
-
-    if counter != 0 && !zf {
-        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
-    } else {
-        vcpu.regs.rip = next_rip;
-    }
-    Ok(None)
+    let is_zero = vcpu.regs.rflags & flags::bits::ZF != 0;
+    count_and_branch(vcpu, ctx, !is_zero)
 }
 
 /// LOOPZ/LOOPE rel8 (0xE1) - Decrement ECX/RCX; jump if not zero and ZF=1
 pub fn loopz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     vcpu.materialize_flags();
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
-
-    let counter = decrement_loop_counter(vcpu, loop_counter_width(vcpu, ctx));
-
-    let zf = (vcpu.regs.rflags & flags::bits::ZF) != 0;
-
-    if counter != 0 && zf {
-        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
-    } else {
-        vcpu.regs.rip = next_rip;
-    }
-    Ok(None)
+    let is_zero = vcpu.regs.rflags & flags::bits::ZF != 0;
+    count_and_branch(vcpu, ctx, is_zero)
 }
 
 /// LOOP rel8 (0xE2) - Decrement ECX/RCX; jump if not zero
 pub fn loop_rel8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
-
-    let counter = decrement_loop_counter(vcpu, loop_counter_width(vcpu, ctx));
-
-    if counter != 0 {
-        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
-    } else {
-        vcpu.regs.rip = next_rip;
-    }
-    Ok(None)
+    count_and_branch(vcpu, ctx, true)
 }
 
 /// JRCXZ/JECXZ rel8 (0xE3) - Jump if RCX/ECX is zero
 pub fn jrcxz(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let next_rip = vcpu.regs.rip + ctx.cursor as u64;
-
-    let counter = loop_counter_value(vcpu, loop_counter_width(vcpu, ctx));
-
-    if counter == 0 {
-        vcpu.regs.rip = taken_target(vcpu, ctx, next_rip, disp);
-    } else {
-        vcpu.regs.rip = next_rip;
-    }
+    let disp = i64::from(ctx.consume_u8()? as i8);
+    let width = loop_counter_width(vcpu, ctx);
+    let is_taken = loop_counter_value(vcpu, width) == 0;
+    branch(vcpu, ctx, disp, is_taken)?;
     Ok(None)
 }

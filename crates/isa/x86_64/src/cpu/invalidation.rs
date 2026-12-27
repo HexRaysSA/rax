@@ -7,6 +7,7 @@
 //! `smir-jit` because direct execution uses the decode cache alone.
 
 use super::{DECODE_PAGE_BANK_SIZE, X86_64Vcpu};
+use rax_core::sync::kick::kick_bits;
 
 impl X86_64Vcpu {
     /// Drain the MMU's self-modifying-code journal (code pages written by ANY
@@ -22,28 +23,45 @@ impl X86_64Vcpu {
                 self.invalidate_code_page(page_base);
             }
         }
-        let remote = self
-            .kick
-            .take(rax_core::sync::kick::kick_bits::SMC | rax_core::sync::kick::kick_bits::TLB);
-        if remote != 0 {
-            if remote & rax_core::sync::kick::kick_bits::TLB != 0 {
-                self.mmu.flush_tlb();
-            }
-            if remote & rax_core::sync::kick::kick_bits::SMC != 0 {
-                self.clear_decode_cache();
-                self.mmu.clear_code_pages();
-                #[cfg(all(
-                    feature = "smir-jit",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
-                ))]
-                {
-                    self.clear_jit_lookup_tables();
-                    if self.jit_active_source_range.is_some() {
-                        self.jit_active_region_stale = true;
-                    }
+        if self.kick.is_pending() {
+            self.drain_remote_changes();
+        }
+    }
+
+    /// Apply the changes of other processors. A kick does not tell what has
+    /// changed. An embedder that reports changes knows it, so its run ends
+    /// instead, see [`Self::is_called_by_owner`].
+    #[cold]
+    fn drain_remote_changes(&mut self) {
+        if self.mmu.owner_reports_mappings() {
+            return;
+        }
+        let remote = self.kick.take(kick_bits::SMC | kick_bits::TLB);
+        if remote & kick_bits::TLB != 0 {
+            self.mmu.flush_tlb();
+        }
+        if remote & kick_bits::SMC != 0 {
+            self.clear_decode_cache();
+            self.mmu.clear_code_pages();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                self.clear_jit_lookup_tables();
+                if self.jit_active_source_range.is_some() {
+                    self.jit_active_region_stale = true;
                 }
             }
         }
+    }
+
+    /// Whether a run in user mode has to end before the next instruction,
+    /// because another thread has kicked the CPU. The embedder has stated that
+    /// it reports changes, and accounts for them before it runs the CPU again.
+    #[inline(always)]
+    pub(super) fn is_called_by_owner(&self) -> bool {
+        self.kick.is_pending() && self.mmu.owner_reports_mappings()
     }
 
     /// Invalidate every cached decode and JIT region overlapping the 4 KiB page

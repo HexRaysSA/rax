@@ -4,14 +4,11 @@ use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::execute::control::near_branch_target;
 use crate::execute::system::{
     X86SegmentLoadTarget, X86SegmentSelectorLoadFault, X86SystemDescriptorFault,
 };
-
-#[inline(always)]
-fn is_canonical_48(addr: u64) -> bool {
-    ((addr as i64) << 16 >> 16) as u64 == addr
-}
+use crate::linear::is_canonical_range;
 
 /// MOV r8, imm8 (0xB0-0xB7)
 pub fn mov_r8_imm8(
@@ -216,10 +213,7 @@ pub fn mov_sreg_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
             vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
         ctx.cursor = modrm_start + 1 + extra;
         let width = if ctx.any_rex_w() { 8 } else { 2 };
-        let canonical_range = addr.checked_add(u64::from(width - 1)).is_some_and(|last| {
-            vcpu.sregs.efer & (1 << 10) == 0 || is_canonical_48(addr) && is_canonical_48(last)
-        });
-        if !canonical_range {
+        if vcpu.sregs.cs.l && !is_canonical_range(addr, width.into()) {
             vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
             return Ok(None);
         }
@@ -279,16 +273,14 @@ fn load_pointer_to_segment(
     ctx.cursor = modrm_start + 1 + extra;
 
     let pointer_size = u64::from(op_size) + 2;
-    let canonical_range = addr.checked_add(pointer_size - 1).is_some_and(|last| {
-        vcpu.sregs.efer & (1 << 10) == 0 || is_canonical_48(addr) && is_canonical_48(last)
-    });
-    if !canonical_range {
+    if vcpu.sregs.cs.l && !is_canonical_range(addr, pointer_size) {
         vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
         return Ok(None);
     }
 
     let offset = vcpu.read_mem(addr, op_size)?;
-    let selector = vcpu.read_mem(addr + u64::from(op_size), 2)? as u16;
+    let selector_address = vcpu.segment_linear(addr, u64::from(op_size));
+    let selector = vcpu.read_mem(selector_address, 2)? as u16;
     match vcpu.load_segment_selector(target, selector, false) {
         Ok(()) => {}
         Err(X86SegmentSelectorLoadFault::Architectural(
@@ -392,16 +384,8 @@ pub fn mov_rm_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
         let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
         // The rel16 form sign-extends into RIP, or into EIP outside 64-bit mode;
         // it does not truncate the resulting target to 16 bits.
-        let mut fallback = next_rip.wrapping_add_signed(offset);
-        if !vcpu.sregs.cs.l {
-            fallback &= 0xFFFF_FFFF;
-        }
-        if !is_canonical_48(fallback) {
-            vcpu.inject_exception(13, Some(0))?;
-            return Ok(None);
-        }
+        vcpu.regs.rip = near_branch_target(vcpu, next_rip.wrapping_add_signed(offset), 4)?;
         vcpu.regs.rax = 0;
-        vcpu.regs.rip = fallback;
         return Ok(None);
     }
     if reg != 0 {
@@ -431,7 +415,7 @@ pub fn mov_rm_imm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
 
 #[cfg(test)]
 mod tests {
-    use super::is_canonical_48;
+    use crate::execute::system::is_canonical_48;
 
     #[test]
     fn canonical_48_boundaries_cover_both_sign_extensions() {

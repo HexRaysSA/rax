@@ -84,12 +84,6 @@ pub(super) enum Transfer {
 }
 
 impl Transfer {
-    /// Whether the inline code needs byte shuffles and the insertion of any
-    /// element.
-    pub(super) fn needs_sse42(self) -> bool {
-        matches!(self, Self::Structures { .. } | Self::Lane { .. })
-    }
-
     /// The vector registers, one bit for each, or `None` for another transfer.
     pub(super) fn vectors(self) -> Option<u32> {
         match self {
@@ -254,8 +248,7 @@ fn byte_of_three(element: usize, offset: usize) -> (usize, usize) {
 impl Aarch64X86_64Lowerer {
     /// Whether an access to a page in the fast TLB calls nothing.
     pub(super) fn accesses_inline(&self, access: &ArmHostAccess) -> bool {
-        self.fast_tlb_enabled
-            && (self.host.sse42 || decode(access.host).is_some_and(|t| !t.needs_sse42()))
+        self.fast_tlb_enabled && decode(access.host).is_some()
     }
 
     pub(super) fn lower_encoded_access(

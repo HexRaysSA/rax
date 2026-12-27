@@ -1870,6 +1870,7 @@ mod jit_differential;
 ))]
 mod riscv64_random;
 mod riscv64_threads;
+mod shootdown;
 mod x86_64_mappings;
 
 #[test]

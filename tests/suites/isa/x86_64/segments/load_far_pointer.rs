@@ -201,7 +201,7 @@ fn far_pointer_full_range_canonical_fault_uses_effective_segment_and_does_not_co
         (
             "LSS SS-based #SS",
             &[0x48, 0x0F, 0xB2, 0x0C, 0x24][..],
-            u64::MAX - 8,
+            0x0000_7FFF_FFFF_FFF8,
             12,
         ),
     ] {

@@ -35,7 +35,7 @@ use super::scheduling::After;
 use super::signal::SigInfo;
 use super::signal::deliver::recalc_sigpending;
 use super::wait::{self, Resume};
-use rax_core::sync::{QuiesceBarrier, VcpuKick, kick_bits};
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_user_core::fork::ParallelForkGuard;
 use rax_user_core::sched::{CpuSlotAllocator, WakePipe};
 
@@ -418,14 +418,14 @@ pub(super) fn run_parallel(
         let tid = t.tid;
         // Clear any stale kick bits left from a previous parallel epoch or
         // quiesce-for-fork before launching workers.
-        let _ = t.kick.take_all();
+        let _ = t.kick().take_all();
         initial_tids.insert(tid);
         let wake_pipe = Arc::new(
             WakePipe::new().unwrap_or_else(|_| panic!("failed to create Linux worker wake pipe")),
         );
         let inbox = inboxes.register(
             tid,
-            t.kick.clone(),
+            t.kick().clone(),
             wake_pipe.clone(),
             t.sched.clone(),
             t.comm.clone(),
@@ -447,7 +447,6 @@ pub(super) fn run_parallel(
     // returning, and we swap `LinuxProcess` in/out using a thin `Mutex<&mut LinuxProcess>`
     // — zero ownership tricks needed inside `std::thread::scope`!
     let proc_mutex = Mutex::new(process);
-    let quiesce = Arc::new(QuiesceBarrier::new());
     let state_cv = Condvar::new();
     let spawned_tids = Mutex::new(initial_tids);
     let spawn_queue: Mutex<Vec<PendingWorker>> = Mutex::new(Vec::new());
@@ -461,7 +460,6 @@ pub(super) fn run_parallel(
         futex: Arc<super::futex::FutexTable>,
         cpu_slots: Arc<CpuSlotAllocator>,
         inboxes: Arc<ParallelInboxes>,
-        quiesce: Arc<QuiesceBarrier>,
         state_cv: &'ctx Condvar,
         spawned_tids: &'ctx Mutex<HashSet<i32>>,
         spawn_queue: &'ctx Mutex<Vec<PendingWorker>>,
@@ -487,7 +485,6 @@ pub(super) fn run_parallel(
         futex,
         cpu_slots,
         inboxes: inboxes.clone(),
-        quiesce,
         state_cv: &state_cv,
         spawned_tids: &spawned_tids,
         spawn_queue: &spawn_queue,
@@ -507,22 +504,25 @@ pub(super) fn run_parallel(
         } = pending;
         let _ordering = rax_user_core::sched::run_guest(None, true);
         let tid = initial.tid;
-        let kick = initial.kick.clone();
+        let kick = initial.kick().clone();
         let mut thread_opt = Some(initial);
         ctx.space.register_kick(&kick);
         let ebr = ctx.space.ebr_domain().register();
-        let mut q_part = ctx.quiesce.register(kick.clone());
+        ebr.set_kick(&kick);
         rax_observability::memtrace::set_current_actor_id(tid as u32);
         rax_user_core::trace::set_current_tid(Some(tid));
 
         'worker: loop {
-            if ctx.stop_all.load(Ordering::Acquire)
+            // This iteration answers the requests so far: it takes the signals,
+            // and the CPU compares its pointers and its code with the address
+            // space when it enters the guest. A later request stays in the kick
+            // and ends the run or the wait.
+            let requests = kick.take_all();
+            if requests & kick_bits::STOP != 0
+                || ctx.stop_all.load(Ordering::Acquire)
                 || ctx.cancelled.is_some_and(|c| c.load(Ordering::Acquire))
             {
                 break 'worker;
-            }
-            if ctx.quiesce.is_stop_requested() {
-                q_part.poll_safepoint();
             }
 
             // ---- Pre-entry: drain async inbox signals, deliver signals, rseq ----
@@ -659,7 +659,6 @@ pub(super) fn run_parallel(
                         (fw, b.wait.fds.clone(), dl)
                     };
                     let seen_int = futex_wake.as_ref().map_or(0, Wake::interrupt_seq);
-                    q_part.enter_inactive();
                     drop(guard);
 
                     sleep_worker(
@@ -673,7 +672,6 @@ pub(super) fn run_parallel(
                     );
 
                     wake_pipe.drain();
-                    q_part.leave_inactive();
 
                     // Re-extract our thread on the next iteration, unless an
                     // exit/execve/handoff already replaced `proc.threads` (e.g.
@@ -703,11 +701,9 @@ pub(super) fn run_parallel(
                     break 'worker;
                 };
                 if super::ptrace::tracee::parked(&proc.threads[pos]) {
-                    q_part.enter_inactive();
                     drop(guard);
                     sleep_worker(&kick, &wake_pipe, None, 0, &[], None, ctx);
                     wake_pipe.drain();
-                    q_part.leave_inactive();
                     let mut guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
                     if ctx.stop_all.load(Ordering::Acquire)
                         || guard.state.exit.is_some()
@@ -774,6 +770,8 @@ pub(super) fn run_parallel(
             let pinned_single = (affinity & ctx.cpu_slots.online_mask()).count_ones() == 1
                 && ctx.cpu_slots.max_cpus() > 1;
             let cpu_slot = ctx.cpu_slots.acquire_for_mask(affinity);
+            // Before the first access to guest memory without the process lock.
+            let ebr_pin = ebr.pin();
             if thread.cpu_id != cpu_slot.cpu_id() {
                 thread.cpu_id = cpu_slot.cpu_id();
                 if let Some(r) = &mut thread.rseq {
@@ -782,17 +780,6 @@ pub(super) fn run_parallel(
                 }
             }
 
-            let pending_kicks = kick.take_all();
-            if (pending_kicks & (kick_bits::TLB | kick_bits::SMC)) != 0 {
-                thread.cpu.refresh_native_code();
-            }
-            if (pending_kicks & kick_bits::STOP) != 0 {
-                thread_opt = Some(thread);
-                drop(cpu_slot);
-                break 'worker;
-            }
-
-            let ebr_pin = ebr.pin();
             let event = if step {
                 thread.cpu.step()
             } else {
@@ -957,7 +944,6 @@ pub(super) fn run_parallel(
                 guard.threads.push(thread);
             }
         }
-        q_part.enter_inactive();
         rax_user_core::trace::set_current_tid(None);
         rax_observability::memtrace::set_current_actor_id(0);
         ctx.inboxes.unregister(tid);
@@ -981,7 +967,7 @@ pub(super) fn run_parallel(
                 );
                 let inbox = ctx.inboxes.register(
                     tid,
-                    t.kick.clone(),
+                    t.kick().clone(),
                     wake_pipe.clone(),
                     t.sched.clone(),
                     t.comm.clone(),
@@ -1021,10 +1007,13 @@ pub(super) fn run_parallel(
         deadline: Option<Instant>,
         ctx: &ScopedCtx<'_, '_>,
     ) {
-        if ctx.stop_all.load(Ordering::Acquire)
-            || ctx.cancelled.is_some_and(|c| c.load(Ordering::Acquire))
-            || kick.is_pending()
-        {
+        // A sleeping thread uses no memory, so changes of it can wait.
+        let is_called = || {
+            ctx.stop_all.load(Ordering::Acquire)
+                || ctx.cancelled.is_some_and(|c| c.load(Ordering::Acquire))
+                || kick.peek() & !kick_bits::RUN_NOTIFICATIONS != 0
+        };
+        if is_called() {
             return;
         }
         if let Some(fw) = futex_wake {
@@ -1075,10 +1064,7 @@ pub(super) fn run_parallel(
         let _ = (wake_pipe, fds);
 
         let guard = ctx.proc.lock().unwrap_or_else(|e| e.into_inner());
-        if ctx.stop_all.load(Ordering::Acquire)
-            || ctx.cancelled.is_some_and(|c| c.load(Ordering::Acquire))
-            || kick.is_pending()
-        {
+        if is_called() {
             return;
         }
         let wait_dur = match deadline {
@@ -1147,7 +1133,7 @@ pub(super) fn run_parallel(
     let proc_inner = proc_mutex.into_inner().unwrap_or_else(|e| e.into_inner());
     proc_inner.state.parallel_inboxes = None;
     for t in &proc_inner.threads {
-        let _ = t.kick.take_all();
+        let _ = t.kick().take_all();
     }
     // Reclaim any EBR-deferred frames now that all worker participants dropped.
     proc_inner.state.space.ebr_domain().collect_all();

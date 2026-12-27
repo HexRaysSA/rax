@@ -9,10 +9,9 @@ use std::sync::OnceLock;
 
 use super::words::{
     is_branch, is_interpreted_system, is_synchronization_barrier, is_unprivileged_pair,
-    keeps_sp_aligned, leaves_stream, lifted_word, sets_branch_type,
+    leaves_stream, lifted_word, sets_branch_type,
 };
 use super::*;
-use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
 use rax_smir::ir::types::{Address, ArchReg, ArmReg, OpId, OpWidth, SourceArch, SrcOperand, VReg};
 use rax_smir::lift::arm::aarch64::Aarch64Lifter;
@@ -37,20 +36,18 @@ pub(super) struct PlannedInstruction {
     pub(super) ops: Vec<SmirOp>,
     pub(super) flow: ControlFlow,
     pub(super) execution: Execution,
-    pub(super) stack_guard: Option<StackGuard>,
+    pub(super) guard: Option<Guard>,
     /// The PSTATE.BTYPE that the instruction leaves in the CPU.
     pub(super) branch_type: u8,
 }
 
-/// A check before an instruction that may leave SP misaligned. Native code
-/// accesses memory through SP without checking its alignment, so it must not
-/// continue with a misaligned one.
+/// A condition under which native code has to leave the instruction to the CPU.
 #[derive(Clone, Debug)]
-pub(super) struct StackGuard {
-    /// Computes `misaligned` without side effects.
+pub(super) struct Guard {
+    /// Computes `refused` without side effects.
     pub(super) ops: Vec<SmirOp>,
-    /// Not zero if the instruction would leave SP misaligned.
-    pub(super) misaligned: VReg,
+    /// Not zero if native code must leave.
+    pub(super) refused: VReg,
 }
 
 impl PlannedInstruction {
@@ -61,21 +58,22 @@ impl PlannedInstruction {
             ops: Vec::new(),
             flow: ControlFlow::NextInsn,
             execution,
-            stack_guard: None,
+            guard: None,
             branch_type: 0,
         }
     }
 
-    /// Whether native code has the interpreter execute the instruction every
-    /// time. The interpreter computes an authentication code only if the table of
-    /// results has none.
+    /// Whether native code has the interpreter of a CPU with `features` execute
+    /// the instruction every time. The interpreter computes an authentication code
+    /// only if the table of results has none.
     #[cfg(test)]
-    pub(super) fn calls_interpreter(&self) -> bool {
+    pub(super) fn calls_interpreter(&self, features: ArmFeatures) -> bool {
+        use super::vector_functions::is_vector_function;
         use rax_smir::abi::aarch64::pauth_results::A64PauthLookup;
 
         self.ops.iter().any(|op| match op.kind {
             OpKind::ArmRuntime(ArmRuntimeOp::Execute { raw, .. }) => {
-                A64PauthLookup::of(raw).is_none()
+                A64PauthLookup::of(raw).is_none() && !is_vector_function(raw, features)
             }
             _ => false,
         })
@@ -84,18 +82,21 @@ impl PlannedInstruction {
     /// Whether native code calls a helper whenever it executes the instruction.
     #[cfg(all(test, target_arch = "aarch64"))]
     pub(super) fn calls_helper(&self) -> bool {
-        // Atomic operations are inline as `ArmHostAccess` only.
-        self.ops.iter().any(|op| {
-            matches!(
-                op.kind,
-                OpKind::AtomicLoad { .. }
-                    | OpKind::AtomicStore { .. }
-                    | OpKind::AtomicRmw { .. }
-                    | OpKind::Cas { .. }
-                    | OpKind::CasPair { .. }
-                    | OpKind::LoadExclusive { .. }
-                    | OpKind::StoreExclusive { .. }
-            )
+        use rax_smir::abi::aarch64::pauth_results::A64PauthLookup;
+
+        self.ops.iter().any(|op| match op.kind {
+            // Atomic operations are inline as `ArmHostAccess` only.
+            OpKind::AtomicLoad { .. }
+            | OpKind::AtomicStore { .. }
+            | OpKind::AtomicRmw { .. }
+            | OpKind::Cas { .. }
+            | OpKind::CasPair { .. }
+            | OpKind::LoadExclusive { .. }
+            | OpKind::StoreExclusive { .. } => true,
+            OpKind::ArmRuntime(ArmRuntimeOp::Execute { raw, .. }) => {
+                A64PauthLookup::of(raw).is_none()
+            }
+            _ => false,
         })
     }
 
@@ -213,8 +214,12 @@ impl<'a> Planner<'a> {
         use super::sve::{Equivalent, equivalent};
         use super::sve_predicates::predicate_operations;
         use super::sve_vectors::vector_operation;
-        use super::system::{aarch32_flag_operations, system_operations};
-        use super::words::{is_ordinary_unprivileged_access, is_vector, traps_floating_point};
+        use super::system::{aarch32_flag_operations, system_operations, unmasked_interrupts};
+        use super::tags::{accesses_tags, tag_operations};
+        use super::words::{
+            is_ordinary_unprivileged_access, is_vector, traps_floating_point,
+            without_unused_registers,
+        };
 
         let native = |kinds: Vec<OpKind>| PlannedInstruction {
             raw,
@@ -224,7 +229,7 @@ impl<'a> Planner<'a> {
                 .collect(),
             flow: ControlFlow::NextInsn,
             execution: Execution::Native,
-            stack_guard: None,
+            guard: None,
             branch_type: 0,
         };
         // The other CPUs of a cluster have to complete its TLBI and IC operations.
@@ -240,10 +245,19 @@ impl<'a> Planner<'a> {
             // maintenance by address is one.
             let operations = system_operations(self.cpu, raw, || self.context.alloc_vreg())
                 .filter(|kinds| self.allow_memory || !kinds.iter().any(OpKind::reads_memory));
-            return match operations {
-                Some(kinds) if is_interpreted_system(word) => Some(native(kinds)),
-                _ => self.plan_execution(pc, raw),
+            let Some(kinds) = operations.filter(|_| is_interpreted_system(word)) else {
+                return self.plan_execution(pc, raw);
             };
+            let guard = unmasked_interrupts(raw, || self.context.alloc_vreg());
+            let mut planned = native(kinds);
+            planned.guard = guard.map(|(kinds, refused)| Guard {
+                ops: kinds
+                    .into_iter()
+                    .map(|kind| SmirOp::new(OpId(0), pc, kind))
+                    .collect(),
+                refused,
+            });
+            return Some(planned);
         }
         if cfg!(target_arch = "x86_64") && self.cpu.alternates_fp() && is_vector(raw) {
             return self.plan_execution(pc, raw);
@@ -282,11 +296,14 @@ impl<'a> Planner<'a> {
             }
             None => {}
         }
+        if accesses_tags(raw) && self.cpu.memory.has_allocation_tags() {
+            return self.plan_execution(pc, raw);
+        }
         let features = self.cpu.config.features;
-        let temporary = || self.context.alloc_vreg();
-        let sve = predicate_operations(raw, features, temporary)
-            .or_else(|| Some(vec![vector_operation(raw, features)?]));
-        if let Some(kinds) = sve {
+        let operations = predicate_operations(raw, features, || self.context.alloc_vreg())
+            .or_else(|| Some(vec![vector_operation(raw, features)?]))
+            .or_else(|| tag_operations(raw, features.has_mte(), || self.context.alloc_vreg()));
+        if let Some(kinds) = operations {
             let accesses = |kind: &OpKind| kind.reads_memory() || kind.writes_memory();
             return if self.allow_memory || !kinds.iter().any(accesses) {
                 Some(native(kinds))
@@ -295,10 +312,8 @@ impl<'a> Planner<'a> {
             };
         }
         if self.allow_memory
-            && let Some(access) = general_access(raw)
+            && let Some(access) = general_access(without_unused_registers(raw))
             && !(access.unprivileged && is_ordinary_unprivileged_access(self.cpu.current_el))
-            // Peers clear the monitor of the memory system only.
-            && !(access.is_exclusive() && self.cpu.jit_has_peers())
         {
             return Some(native(vec![OpKind::ArmHostAccess(access)]));
         }
@@ -346,7 +361,7 @@ impl<'a> Planner<'a> {
                 ControlFlow::IndirectBranch { target }
             }),
             execution: Execution::Native,
-            stack_guard: None,
+            guard: None,
             branch_type,
         })
     }
@@ -409,11 +424,6 @@ impl<'a> Planner<'a> {
             .lift_insn(pc, &word.to_le_bytes(), &mut self.context)
             .ok()?;
         let (mut ops, flow) = (lifted.ops, lifted.control_flow);
-        let stack_guard = if self.sp_checked && writes_sp(&ops) && !keeps_sp_aligned(raw) {
-            Some(self.guard_stack(pc, &ops)?)
-        } else {
-            None
-        };
         let native = ensure_fault_precise_ops(&mut ops, &mut self.context)
             && single_insn_host_safe(&ops, &flow, self.allow_memory);
         native.then_some(PlannedInstruction {
@@ -421,7 +431,7 @@ impl<'a> Planner<'a> {
             ops,
             flow,
             execution: Execution::Native,
-            stack_guard,
+            guard: None,
             branch_type: 0,
         })
     }
@@ -433,9 +443,6 @@ impl<'a> Planner<'a> {
             return None;
         }
         let operations = super::host::host_access(raw, pc, || self.context.alloc_vreg())?;
-        if self.sp_checked && !super::host::writeback_keeps_sp_aligned(&operations) {
-            return None;
-        }
         Some(PlannedInstruction {
             raw,
             ops: operations
@@ -444,47 +451,8 @@ impl<'a> Planner<'a> {
                 .collect(),
             flow: ControlFlow::NextInsn,
             execution: Execution::Native,
-            stack_guard: None,
+            guard: None,
             branch_type: 0,
-        })
-    }
-
-    /// The check that an instruction with the only operation `ops` needs because
-    /// it writes SP. Returns `None` if the new SP cannot be computed in advance.
-    fn guard_stack(&mut self, pc: u64, ops: &[SmirOp]) -> Option<StackGuard> {
-        let [op] = ops else {
-            return None;
-        };
-        let mut kind = op.kind.clone();
-        let destination = match &mut kind {
-            OpKind::Mov { dst, .. } => dst,
-            OpKind::Add { dst, flags, .. }
-            | OpKind::Sub { dst, flags, .. }
-            | OpKind::And { dst, flags, .. }
-            | OpKind::Or { dst, flags, .. }
-            | OpKind::Xor { dst, flags, .. }
-                if !flags.updates_any() =>
-            {
-                dst
-            }
-            _ => return None,
-        };
-        let stack_pointer = self.context.alloc_vreg();
-        let misaligned = self.context.alloc_vreg();
-        *destination = stack_pointer;
-        let test = OpKind::And {
-            dst: misaligned,
-            src1: stack_pointer,
-            src2: SrcOperand::Imm(0xf),
-            width: OpWidth::W64,
-            flags: FlagUpdate::None,
-        };
-        Some(StackGuard {
-            ops: vec![
-                SmirOp::new(OpId(0), pc, kind),
-                SmirOp::new(OpId(1), pc, test),
-            ],
-            misaligned,
         })
     }
 }
@@ -494,15 +462,6 @@ impl<'a> Planner<'a> {
 fn jit_strict_host() -> bool {
     static STRICT: OnceLock<bool> = OnceLock::new();
     *STRICT.get_or_init(|| std::env::var_os("RAX_JIT_STRICT_HOST").is_some())
-}
-
-/// Whether one lifted instruction writes SP.
-fn writes_sp(ops: &[SmirOp]) -> bool {
-    ops.iter().any(|op| {
-        op.kind
-            .dests()
-            .contains(&VReg::Arch(ArchReg::Arm(ArmReg::Sp)))
-    })
 }
 
 fn op_writes_flags(kind: &OpKind) -> bool {

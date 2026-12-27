@@ -24,7 +24,6 @@ mod apx_prefix;
 #[cfg(target_arch = "x86_64")]
 mod atomic;
 mod batches;
-#[cfg(target_arch = "x86_64")]
 mod bit_strings;
 #[cfg(target_arch = "x86_64")]
 mod cache_maintenance;
@@ -56,6 +55,8 @@ mod far_pointer_load;
 #[cfg(target_arch = "x86_64")]
 mod far_return;
 #[cfg(target_arch = "x86_64")]
+mod far_transfers;
+#[cfg(target_arch = "x86_64")]
 mod fast_system_transfer;
 #[cfg(target_arch = "x86_64")]
 mod fence_alias;
@@ -67,6 +68,8 @@ mod hot_loops;
 #[cfg(target_arch = "x86_64")]
 mod hypercall;
 #[cfg(target_arch = "x86_64")]
+mod interrupt_window;
+#[cfg(target_arch = "x86_64")]
 mod invlpg;
 #[cfg(target_arch = "x86_64")]
 mod invpcid;
@@ -76,6 +79,7 @@ mod io;
 mod leave;
 #[cfg(target_arch = "x86_64")]
 mod lmsw;
+mod masked_extraction;
 #[cfg(target_arch = "x86_64")]
 mod memory_exits;
 #[cfg(target_arch = "x86_64")]
@@ -91,6 +95,8 @@ mod mxcsr;
 #[cfg(target_arch = "x86_64")]
 mod narrow_memory;
 #[cfg(target_arch = "x86_64")]
+mod near_targets;
+#[cfg(target_arch = "x86_64")]
 mod opmask;
 #[cfg(target_arch = "x86_64")]
 mod optimized_programs;
@@ -105,18 +111,23 @@ mod pmc;
 #[cfg(target_arch = "x86_64")]
 mod pop_segment;
 mod prefix_fields;
-#[cfg(target_arch = "x86_64")]
+mod privilege_changes;
 mod random_kernel;
 #[cfg(target_arch = "x86_64")]
 mod random_operands;
 #[cfg(target_arch = "x86_64")]
 mod random_programs;
 #[cfg(target_arch = "x86_64")]
+mod random_segments;
+#[cfg(target_arch = "x86_64")]
 mod read_control;
 #[cfg(target_arch = "x86_64")]
 mod read_debug;
 #[cfg(target_arch = "x86_64")]
+mod refused_accesses;
+#[cfg(target_arch = "x86_64")]
 mod regions;
+mod replaced_functions;
 #[cfg(target_arch = "x86_64")]
 mod reserved_nop;
 #[cfg(target_arch = "x86_64")]
@@ -151,6 +162,7 @@ mod tsc;
 mod vector_memory_inline;
 #[cfg(target_arch = "x86_64")]
 mod vector_memory_source;
+mod virtual_8086;
 #[cfg(target_arch = "x86_64")]
 mod vsib;
 #[cfg(target_arch = "x86_64")]

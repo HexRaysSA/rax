@@ -75,6 +75,20 @@ impl MemHook {
     pub fn matches(&self, addr: u64) -> bool {
         self.begin > self.end || (addr >= self.begin && addr <= self.end)
     }
+
+    /// The first and the last address that [match](Self::matches).
+    pub fn range(&self) -> (u64, u64) {
+        matched_range(self.begin, self.end)
+    }
+}
+
+/// The first and the last address of a hook. `begin > end` means "any address".
+fn matched_range(begin: u64, end: u64) -> (u64, u64) {
+    if begin > end {
+        (0, u64::MAX)
+    } else {
+        (begin, end)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,6 +105,11 @@ impl<C: Copy> RangeHook<C> {
     #[inline]
     pub fn matches(&self, addr: u64) -> bool {
         self.begin > self.end || (addr >= self.begin && addr <= self.end)
+    }
+
+    /// The first and the last address that [match](Self::matches).
+    pub fn range(&self) -> (u64, u64) {
+        matched_range(self.begin, self.end)
     }
 }
 

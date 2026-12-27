@@ -1,6 +1,7 @@
 //! Data-processing instructions.
 
 use super::*;
+use rax_model_arm::common::cpu::AccessType;
 
 #[test]
 fn casp32_effective_addresses_wrap() {
@@ -43,6 +44,8 @@ fn casp64_unaligned_wrap_address_faults() {
         Err(ArmError::MemoryError(info)) => {
             assert_eq!(info.address, base);
             assert_eq!(info.fault_type, MemoryFaultType::Alignment);
+            // ESR_ELx.WnR is 0 if a read of the address would have faulted too.
+            assert_eq!(info.access, AccessType::Read);
         }
         other => panic!("expected CASP64 alignment fault, got {other:?}"),
     }

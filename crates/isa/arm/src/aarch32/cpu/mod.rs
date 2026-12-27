@@ -459,10 +459,10 @@ pub struct Armv7Cpu {
     /// ARM926 c10 register shadow. VMSAv5 currently walks on every access.
     #[serde(skip)]
     pub tlb_lockdown: u32,
-    /// Counts CP15 writes that can change address translation, so that cached
-    /// translations of the native runtime can follow them.
+    /// What TLB maintenance and writes of CP15 controls have ended since the
+    /// native runtime dropped such translations last.
     #[serde(skip)]
-    pub(crate) translation_writes: u32,
+    pub(crate) ended_translations: super::memory::tlb::EndedTranslations,
     /// ARM926EJ-S CP14 (`opc1 = 7`) Jazelle DBX state (`JIDR`, `JOSCR`, `JMCR`).
     #[serde(skip)]
     pub jazelle: super::execute::jazelle::JazelleState,
@@ -555,7 +555,7 @@ impl Armv7Cpu {
             tcm: Default::default(),
             dcc: Default::default(),
             tlb_lockdown: 0,
-            translation_writes: 0,
+            ended_translations: Default::default(),
             jazelle: Default::default(),
             xscale: Default::default(),
             instruction_size: 4,

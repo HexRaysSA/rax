@@ -5,15 +5,17 @@
 //! CARGO_PROFILE_DEV_OPT_LEVEL=3 CARGO_PROFILE_TEST_OPT_LEVEL=3 \
 //!     cargo test -p rax-isa-x86_64 --lib -- --ignored --nocapture vector_throughput
 //! ```
+//!
+//! `RAX_THROUGHPUT_CASE` limits it to cases with this text in their names and
+//! runs each of them 100 times as long, for example to profile one instruction.
 
 use super::tests::{DATA, cpu};
 use super::{evaluations, with_handlers, with_operations};
-use crate::execute::simd::ordinary::tests::executions;
 use std::hint::black_box;
 use std::time::Instant;
 use vm_memory::{Bytes, GuestAddress};
 
-const CASES: [(&str, &[u8]); 49] = [
+const CASES: [(&str, &[u8]); 61] = [
     ("addps xmm", &[0x0F, 0x58, 0xCA]),
     ("mulsd", &[0xF2, 0x0F, 0x59, 0xCA]),
     ("vaddps ymm", &[0xC5, 0xEC, 0x58, 0xCB]),
@@ -60,6 +62,18 @@ const CASES: [(&str, &[u8]); 49] = [
     ("vmulph xmm", &[0x62, 0xF5, 0x6C, 0x08, 0x59, 0xCB]),
     ("vaddsh", &[0x62, 0xF5, 0x6E, 0x08, 0x58, 0xCB]),
     ("vfmadd231ph zmm", &[0x62, 0xF6, 0x6D, 0x48, 0xB8, 0xCB]),
+    ("vfmulcph zmm", &[0x62, 0xF6, 0x6E, 0x48, 0xD6, 0xCB]),
+    ("vfmaddcph zmm", &[0x62, 0xF6, 0x6E, 0x48, 0x56, 0xCB]),
+    ("vfmulcsh", &[0x62, 0xF6, 0x6E, 0x08, 0xD7, 0xCB]),
+    ("vcvtph2ps ymm", &[0xC4, 0xE2, 0x7D, 0x13, 0xCA]),
+    ("vcvtph2psx zmm", &[0x62, 0xF6, 0x7D, 0x48, 0x13, 0xCA]),
+    ("vcvtps2phx ymm", &[0x62, 0xF5, 0x7D, 0x48, 0x1D, 0xCA]),
+    ("vcvtph2pd zmm", &[0x62, 0xF5, 0x7C, 0x48, 0x5A, 0xCA]),
+    ("vcvtpd2ph xmm", &[0x62, 0xF5, 0xFD, 0x48, 0x5A, 0xCA]),
+    ("vcvtdq2ph ymm", &[0x62, 0xF5, 0x7C, 0x48, 0x5B, 0xCA]),
+    ("vcvtph2w zmm", &[0x62, 0xF5, 0x7D, 0x48, 0x7D, 0xCA]),
+    ("vcvtsi2sh", &[0x62, 0xF5, 0x66, 0x08, 0x2A, 0xC8]),
+    ("vcvttsh2si", &[0x62, 0xF5, 0x7E, 0x08, 0x2C, 0xC2]),
     ("movups xmm, m", &[0x0F, 0x10, 0x0B]),
     ("movups m, xmm", &[0x0F, 0x11, 0x0B]),
     ("vmovups m, ymm", &[0xC5, 0xFC, 0x11, 0x0B]),
@@ -100,10 +114,13 @@ const LOOPS: [(&str, &[&[u8]]); 2] = [
 /// Copies of the instructions in front of a branch to the first one.
 const COPIES: usize = 16;
 const ROUNDS: usize = 800;
+/// The shortest of this many measurements counts.
+const MEASUREMENTS: usize = 15;
 
-/// Nanoseconds for each instruction of `body`. The result of a destructive form
-/// is an operand of the next copy; all rounds begin with the same registers.
-fn time(body: &[&[u8]]) -> f64 {
+/// Nanoseconds for each instruction of `body`, and the number of instructions
+/// that `simd::ordinary` has completed. The result of a destructive form is an
+/// operand of the next copy; all rounds begin with the same registers.
+fn time(body: &[&[u8]], measurements: usize) -> (f64, u64) {
     let instructions = body.len() * COPIES;
     let mut code = body.concat().repeat(COPIES);
     let distance = -(code.len() as i32 + 5);
@@ -135,14 +152,15 @@ fn time(body: &[&[u8]]) -> f64 {
         }
     };
     run(ROUNDS / 10);
-    let best = (0..15)
+    let best = (0..measurements)
         .map(|_| {
             let start = Instant::now();
             run(ROUNDS);
             start.elapsed().as_secs_f64()
         })
         .fold(f64::INFINITY, f64::min);
-    best * 1e9 / (ROUNDS * instructions) as f64
+    let time = best * 1e9 / (ROUNDS * instructions) as f64;
+    (time, cpu.ordinary_executions)
 }
 
 #[test]
@@ -152,22 +170,31 @@ fn vector_throughput() {
         "{:20} {:>8} {:>8} {:>8}",
         "ns/instruction", "default", "exact", "handler"
     );
+    let selection = std::env::var("RAX_THROUGHPUT_CASE").unwrap_or_default();
+    let measurements = if selection.is_empty() {
+        MEASUREMENTS
+    } else {
+        100 * MEASUREMENTS
+    };
     for (name, insn) in CASES {
-        report(name, &[insn]);
+        if name.contains(&selection) {
+            report(name, &[insn], measurements);
+        }
     }
     for (name, body) in LOOPS {
-        report(name, body);
+        if name.contains(&selection) {
+            report(name, body, measurements);
+        }
     }
 }
 
 /// Print the time that each implementation needs for `body`.
-fn report(name: &str, body: &[&[u8]]) {
-    let before = (executions(), evaluations());
-    let default = time(body);
-    let ordinary = executions() - before.0;
-    let lifted = evaluations() - before.1;
-    let exact = with_operations(|| time(body));
-    let handler = with_handlers(|| time(body));
+fn report(name: &str, body: &[&[u8]], measurements: usize) {
+    let before = evaluations();
+    let (default, ordinary) = time(body, measurements);
+    let lifted = evaluations() - before;
+    let (exact, _) = with_operations(|| time(body, measurements));
+    let (handler, _) = with_handlers(|| time(body, measurements));
     println!(
         "{name:20} {default:8.1} {exact:8.1} {handler:8.1}  ordinary={ordinary} lifted={lifted}"
     );

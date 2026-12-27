@@ -4,7 +4,7 @@ use super::differential::{Random, check, randomize};
 use super::env::{CODE, TestEnv};
 use super::sync::looping;
 use crate::aarch32::cpu::{ProcessorMode, Psr};
-use crate::aarch32::jit::RegionJit;
+use crate::aarch32::jit::{RegionJit, RegionStats};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::common::features::ArmFeatures;
@@ -42,8 +42,9 @@ fn looping_thumb(halfwords: &[u16]) -> TestEnv {
     env.load_halfwords(CODE, &code);
     env
 }
+
 /// Runs code that is all native on every host that has native code.
-fn check_native(env: &TestEnv, budget: u32, label: &dyn Fn() -> String) {
+fn check_native(env: &TestEnv, budget: u32, label: &dyn Fn() -> String) -> RegionStats {
     let stats = check(env, budget, label);
     if RegionJit::supported() {
         assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
@@ -53,6 +54,7 @@ fn check_native(env: &TestEnv, budget: u32, label: &dyn Fn() -> String) {
             label()
         );
     }
+    stats
 }
 
 #[test]
@@ -261,13 +263,18 @@ fn saved_status_transfers_run_natively() {
 }
 
 #[test]
-fn thread_registers_and_cache_maintenance_run_natively() {
+fn copied_registers_and_cache_maintenance_run_natively() {
     let body = [
         0xee1d_3f90, // mrc p15, 0, r3, c13, c0, 4
         0xe084_4003, // add r4, r4, r3
         0xee1d_3f50, // mrc p15, 0, r3, c13, c0, 2
         0xe024_4263, // eor r4, r4, r3, ror #4
         0xee1d_3f70, // mrc p15, 0, r3, c13, c0, 3
+        0xe084_4003, // add r4, r4, r3
+        0xee0d_4f50, // mcr p15, 0, r4, c13, c0, 2
+        0xee0d_3f70, // mcr p15, 0, r3, c13, c0, 3
+        0x1e0d_4f90, // mcrne p15, 0, r4, c13, c0, 4
+        0xee11_3f10, // mrc p15, 0, r3, c1, c0, 0
         0xe084_4003, // add r4, r4, r3
         0xee07_0f9a, // mcr p15, 0, r0, c7, c10, 4
         0xee07_0fba, // mcr p15, 0, r0, c7, c10, 5
@@ -282,7 +289,8 @@ fn thread_registers_and_cache_maintenance_run_natively() {
             env.cpu.cp15.tpidrprw = 0x8001_2340;
             let label = || format!("{:?} in {mode:?} mode", profile.isa);
             if mode == ProcessorMode::Supervisor {
-                check_native(&env, 1200, &label);
+                let stats = check_native(&env, 1200, &label);
+                assert_eq!(stats.system, 0, "{}: {stats:?}", label());
             }
             for budget in 1..16 {
                 check(&env, budget, &label);

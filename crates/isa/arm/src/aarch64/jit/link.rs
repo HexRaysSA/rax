@@ -11,7 +11,8 @@
 //! - A branch only finds a region that the runtime entered with the same
 //!   PSTATE.BTYPE.
 //! - A changed mapping, changed code and cache maintenance empty the tables, so
-//!   that the next exit returns to the runtime.
+//!   that the next exit returns to the runtime. The tables of EL0 belong to one
+//!   address space and are exchanged with it, see [`super::address_spaces`].
 //!
 //! The regions check the rest themselves: the instruction budget, exit requests
 //! and the alignment of SP.
@@ -24,8 +25,8 @@
 
 use std::sync::Arc;
 
+use super::address_spaces::Half;
 use super::compile::MultiBlockRegion;
-use super::tlb::is_upper_half;
 use super::*;
 use rax_smir::abi::aarch64::jump_table::A64JumpTables;
 use rax_smir::hash::FastHashMap;
@@ -35,30 +36,48 @@ struct LinkTable {
     jumps: A64JumpTables,
     /// The regions whose code is in `jumps`, by their slot.
     regions: FastHashMap<usize, Arc<MultiBlockRegion>>,
+    /// Whether a region in the [`Half`] was added since all were removed.
+    used: [bool; 2],
     mode: JitModeTag,
     pc_bounds: Option<(u64, u64)>,
 }
 
 impl LinkTable {
-    /// Move the regions whose address `is_stale` to `removed`.
-    fn invalidate(
-        &mut self,
-        removed: &mut Vec<Arc<MultiBlockRegion>>,
-        is_stale: impl Fn(u64) -> bool,
-    ) {
+    /// Move the regions in `half` of the address space, or all without one, to
+    /// `removed`.
+    fn invalidate(&mut self, removed: &mut Vec<Arc<MultiBlockRegion>>, half: Option<Half>) {
+        let concerned = |other| half.is_none_or(|half| half == other);
+        let used = &mut self.used;
+        let stale = Half::BOTH.map(|half| concerned(half) && used[half as usize]);
+        if stale == [false; 2] {
+            return;
+        }
         let jumps = &mut self.jumps;
         self.regions.retain(|&slot, region| {
-            let stale = is_stale(region.entry_pc);
+            let stale = concerned(Half::of(region.entry_pc));
             if stale {
                 jumps.remove(slot);
                 removed.push(Arc::clone(region));
             }
             !stale
         });
+        for (used, stale) in used.iter_mut().zip(stale) {
+            *used &= !stale;
+        }
+    }
+
+    fn insert(&mut self, slot: usize, region: &Arc<MultiBlockRegion>, code: u64) {
+        self.jumps.insert(slot, region.entry_pc, code);
+        self.regions.insert(slot, Arc::clone(region));
+        self.used[Half::of(region.entry_pc) as usize] = true;
     }
 }
 
-/// All tables of a CPU.
+/// The tables of EL0, without and with FP and SIMD state, for one address space.
+#[derive(Default)]
+pub(super) struct UserLinks([Option<Box<LinkTable>>; 2]);
+
+/// All tables of a CPU for the current address space.
 #[derive(Default)]
 pub(crate) struct RegionLinks {
     /// Two tables for each exception level, the second with FP and SIMD state.
@@ -82,12 +101,32 @@ impl RegionLinks {
         self.no_links.get_or_insert_default().address()
     }
 
-    /// Remove the regions in the lower half of the address space and, with
-    /// `upper_half`, those in the upper half.
-    pub(super) fn invalidate(&mut self, upper_half: bool) {
+    /// Remove the regions in `half` of the address space, or all without one.
+    /// [`Aarch64JitState::unlink_regions`] includes the other address spaces.
+    pub(super) fn invalidate(&mut self, half: Option<Half>) {
         for table in self.tables.iter_mut().flatten() {
-            table.invalidate(&mut self.removed, |pc| upper_half || !is_upper_half(pc));
+            table.invalidate(&mut self.removed, half);
         }
+    }
+
+    /// As [`Self::invalidate`] for tables that were set aside. Native code may
+    /// still execute their regions.
+    pub(super) fn invalidate_user(&mut self, links: &mut UserLinks, half: Option<Half>) {
+        for table in links.0.iter_mut().flatten() {
+            table.invalidate(&mut self.removed, half);
+        }
+    }
+
+    /// Remove the regions in the lower half that run above EL0.
+    pub(super) fn invalidate_kernel_lower_half(&mut self) {
+        for table in self.tables[2..].iter_mut().flatten() {
+            table.invalidate(&mut self.removed, Some(Half::Lower));
+        }
+    }
+
+    /// Exchange the tables of EL0, which is not running.
+    pub(super) fn swap_user(&mut self, other: &mut UserLinks) {
+        self.tables[..2].swap_with_slice(&mut other.0);
     }
 
     /// The table for regions that run at `el` under these conditions, `with_fp`
@@ -104,12 +143,13 @@ impl RegionLinks {
             Box::new(LinkTable {
                 jumps: Default::default(),
                 regions: Default::default(),
+                used: [false; 2],
                 mode,
                 pc_bounds,
             })
         });
         if table.mode != mode || table.pc_bounds != pc_bounds {
-            table.invalidate(&mut self.removed, |_| true);
+            table.invalidate(&mut self.removed, None);
             table.mode = mode;
             table.pc_bounds = pc_bounds;
         }
@@ -139,8 +179,7 @@ impl AArch64Cpu {
         let known = table.jumps.pc(slot) == pc;
         if !known && !self.jit.stale_code.is_pending() && self.jit_branch_may_land(pc) {
             let table = self.jit.links.table(el, with_fp, mode, pc_bounds);
-            table.jumps.insert(slot, pc, code);
-            table.regions.insert(slot, Arc::clone(region));
+            table.insert(slot, region, code);
         }
         address
     }

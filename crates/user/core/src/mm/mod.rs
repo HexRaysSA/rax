@@ -30,8 +30,13 @@
 //! the old translation have left their pinned sections.
 //!
 //! Compiled code uses host pointers of pages. A change that takes a populated
-//! page or one of its accesses away advances [`AddressSpace::mapping_epoch`]
-//! and kicks the CPUs that run at the time, which then drop their pointers.
+//! page or one of its accesses away advances [`AddressSpace::mapping_epoch`],
+//! kicks the CPUs that run at the time, and returns when they have dropped
+//! their pointers. The caller must not be needed by a running CPU: no lock that
+//! guest execution takes may be held during such a change. Other changes, such
+//! as a new mapping or an additional access, disturb nobody. A CPU that uses a
+//! handle of its own, see [`AddressSpace::for_cpu`], is also not disturbed by
+//! changes of data pages that it has not used.
 //!
 //! # Code invalidation
 //!
@@ -48,6 +53,7 @@ mod arena;
 mod backing;
 mod copy_tracking;
 mod file_cow;
+mod held_pages;
 mod mapped_file;
 pub mod pagetable;
 #[cfg(unix)]
@@ -56,6 +62,7 @@ mod private_copy;
 mod process_snapshot;
 mod shared;
 mod shared_words;
+mod shootdown;
 mod source;
 mod vma;
 #[cfg(windows)]
@@ -86,12 +93,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use vm_memory::GuestMemoryMmap;
 
+use held_pages::HeldPages;
 use pagetable::{
     PTE_COPY_STATE, PTE_COW, PTE_FRAME, PTE_PRIVATE, PTE_TRACK_PRIVATE, PTE_VALID, PageTable,
     make_pte,
 };
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_core::sync::kick_bits;
 use rax_memory::FlatTranslation;
+use shootdown::{Shootdown, SpaceCpu, direct_accesses};
 
 /// Guest page size in bytes.
 pub const PAGE_SIZE: u64 = 4096;
@@ -272,7 +282,7 @@ struct Inner {
     shared_code: AtomicBool,
     extents: Mutex<Extents>,
     residency: OnceLock<Residency>,
-    kicks: Mutex<Vec<Weak<rax_core::sync::VcpuKick>>>,
+    cpus: Mutex<Vec<SpaceCpu>>,
 }
 
 #[derive(Default)]
@@ -285,6 +295,9 @@ struct Residency {
 #[derive(Clone)]
 pub struct AddressSpace {
     inner: Arc<Inner>,
+    /// The notes of the CPU that uses this handle, see
+    /// [`AddressSpace::for_cpu`].
+    held: Option<Arc<HeldPages>>,
 }
 
 /// An address-space reference that does not keep the process's mappings alive.
@@ -293,7 +306,9 @@ pub struct WeakAddressSpace(Weak<Inner>);
 
 impl WeakAddressSpace {
     pub fn upgrade(&self) -> Option<AddressSpace> {
-        self.0.upgrade().map(|inner| AddressSpace { inner })
+        self.0
+            .upgrade()
+            .map(|inner| AddressSpace { inner, held: None })
     }
 }
 
@@ -359,8 +374,9 @@ impl AddressSpace {
                 shared_code: AtomicBool::new(false),
                 extents: Mutex::new(Extents::default()),
                 residency: OnceLock::new(),
-                kicks: Mutex::new(Vec::new()),
+                cpus: Mutex::new(Vec::new()),
             }),
+            held: None,
         })
     }
 
@@ -373,29 +389,6 @@ impl AddressSpace {
     #[inline]
     pub fn ebr_domain(&self) -> &Arc<rax_core::sync::EpochDomain> {
         self.inner.arena.ebr_domain()
-    }
-
-    /// Register a sibling thread's [`VcpuKick`] handle to receive TLB and
-    /// self-modifying-code shootdowns whenever mappings or code pages change.
-    pub fn register_kick(&self, kick: &Arc<rax_core::sync::VcpuKick>) {
-        let mut kicks = self
-            .inner
-            .kicks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        kicks.retain(|w| w.strong_count() > 0);
-        if !kicks.iter().any(|w| w.as_ptr() == Arc::as_ptr(kick)) {
-            kicks.push(Arc::downgrade(kick));
-        }
-    }
-
-    /// A number that changes whenever a populated page was removed or moved, or
-    /// lost an access that [`Self::jit_ram_page_host_ptr`] or
-    /// [`Self::direct_store_page`] had admitted. A CPU can keep the pointers of
-    /// these functions between runs while the number stays the same.
-    pub fn mapping_epoch(&self) -> u64 {
-        // Stores that nobody observes are admitted without a monitor.
-        self.inner.mapping_epoch.load(Ordering::Acquire) << 1 | u64::from(self.observes_stores())
     }
 
     /// Whether a page of a shared object was ever executable. Such a page can be
@@ -416,41 +409,6 @@ impl AddressSpace {
     fn observes_stores(&self) -> bool {
         self.inner.arena.ebr_domain().has_participants()
             || rax_memory::reservations::write_watches_active()
-    }
-
-    /// Record a change for [`Self::mapping_epoch`]. A removed frame is not
-    /// reused before CPUs that can hold a pointer to it have left the guest, so
-    /// this call has to precede the release of the frame.
-    fn advance_mapping_epoch(&self) {
-        self.inner.mapping_epoch.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Broadcast a TLB + SMC invalidation kick to every registered sibling thread.
-    pub fn broadcast_tlb_smc(&self) {
-        self.broadcast(rax_core::sync::kick_bits::TLB | rax_core::sync::kick_bits::SMC);
-    }
-
-    fn broadcast(&self, bits: u32) {
-        let targets: Vec<Arc<rax_core::sync::VcpuKick>> = {
-            let mut kicks = self
-                .inner
-                .kicks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut live = Vec::with_capacity(kicks.len());
-            kicks.retain(|w| {
-                if let Some(k) = w.upgrade() {
-                    live.push(k);
-                    true
-                } else {
-                    false
-                }
-            });
-            live
-        };
-        for kick in targets {
-            kick.raise(bits);
-        }
     }
 
     /// Atomically load an aligned 32-bit guest word (for futex/ulock/kuser).
@@ -589,7 +547,7 @@ impl AddressSpace {
         }
         let mut vmas = self.vmas();
         self.note_shared_code(&mapping.backing, mapping.perms);
-        let replaced = vmas.insert(Vma {
+        vmas.insert(Vma {
             start,
             end,
             perms: mapping.perms,
@@ -602,12 +560,9 @@ impl AddressSpace {
         if copy {
             vmas.enable_shared_cow(start, end);
         }
-        if replaced.iter().any(|v| v.perms.contains(Perms::EXEC)) {
-            self.log_code_change(start, len);
-        } else if released {
-            self.broadcast(rax_core::sync::kick_bits::TLB);
-        }
         vmas.coalesce(start, end);
+        drop(vmas);
+        self.complete(released);
         Ok(())
     }
 
@@ -616,13 +571,10 @@ impl AddressSpace {
     pub fn unmap(&self, start: u64, len: u64) -> Result<(), MmError> {
         let end = check_range(start, len, self.inner.va_limit)?;
         let mut vmas = self.vmas();
-        let removed = vmas.remove(start, end);
-        self.release_pages(start, end);
-        if removed.iter().any(|v| v.perms.contains(Perms::EXEC)) {
-            self.log_code_change(start, len);
-        } else {
-            self.broadcast_tlb_smc();
-        }
+        vmas.remove(start, end);
+        let released = self.release_pages(start, end);
+        drop(vmas);
+        self.complete(released);
         Ok(())
     }
 
@@ -635,35 +587,30 @@ impl AddressSpace {
         if let Some(hole) = first_hole(&vmas, start, end) {
             return Err(MmError::NotMapped { addr: hole });
         }
-        let mut lost_exec = false;
         vmas.update(start, end, |v| {
-            lost_exec |= v.perms.contains(Perms::EXEC) && !perms.contains(Perms::EXEC);
             self.note_shared_code(&v.backing, perms);
             v.perms = perms;
         });
+        let mut change = Shootdown::default();
         self.inner
             .table
             .for_each_populated(start >> 12, end >> 12, |_, slot| {
-                let pte = slot.load(Ordering::Acquire);
-                slot.store(
-                    make_pte(
-                        pte & PTE_FRAME,
-                        if pte & PTE_COW != 0 {
-                            perms & !Perms::WRITE
-                        } else {
-                            perms
-                        },
-                    ) | (pte & PTE_COPY_STATE),
-                    Ordering::Release,
-                );
+                // A store of another thread can acquire the private copy of the
+                // page now, without the lock.
+                change.note_update(slot, |pte| {
+                    let is_shared_copy = pte & PTE_COW != 0;
+                    let perms = if is_shared_copy {
+                        perms & !Perms::WRITE
+                    } else {
+                        perms
+                    };
+                    Some(make_pte(pte & PTE_FRAME, perms) | (pte & PTE_COPY_STATE))
+                });
             });
-        self.advance_mapping_epoch();
-        if lost_exec {
-            self.log_code_change(start, len);
-        } else {
-            self.broadcast_tlb_smc();
-        }
+        self.publish(&mut change, start, len);
         vmas.coalesce(start, end);
+        drop(vmas);
+        self.complete(change);
         Ok(())
     }
 
@@ -696,14 +643,11 @@ impl AddressSpace {
         if let Some(hole) = first_hole(&vmas, old, old_end) {
             return Err(MmError::NotMapped { addr: hole });
         }
-        let replaced = vmas.remove(new, new_end);
-        let released = self.release_pages(new, new_end);
+        vmas.remove(new, new_end);
+        let mut change = self.release_pages(new, new_end);
         let tracked = vmas.private_copy_ranges(old, old_end);
         let copied = vmas.shared_cow_ranges(old, old_end);
-        let pieces = vmas.remove(old, old_end);
-        let had_exec = pieces.iter().any(|v| v.perms.contains(Perms::EXEC))
-            || replaced.iter().any(|v| v.perms.contains(Perms::EXEC));
-        for mut piece in pieces {
+        for mut piece in vmas.remove(old, old_end) {
             piece.start = piece.start - old + new;
             piece.end = piece.end - old + new;
             vmas.insert(piece);
@@ -717,23 +661,22 @@ impl AddressSpace {
         let table = &self.inner.table;
         let delta_vpn = (new >> 12).wrapping_sub(old >> 12);
         let mut moved = Vec::new();
+        let mut removed = Shootdown::default();
         table.for_each_populated(old >> 12, old_end >> 12, |vpn, slot| {
-            moved.push((vpn, slot.swap(0, Ordering::AcqRel)));
+            let pte = slot.swap(0, Ordering::AcqRel);
+            removed.note_removed(pte);
+            moved.push((vpn, pte));
         });
-        let changed = released || !moved.is_empty();
-        self.advance_mapping_epoch();
+        self.publish(&mut removed, old, len);
+        change |= removed;
         for (vpn, pte) in moved {
             table
                 .slot(vpn.wrapping_add(delta_vpn))
                 .store(pte, Ordering::Release);
         }
-        if had_exec {
-            self.log_code_change(old, len);
-            self.log_code_change(new, len);
-        } else if changed {
-            self.broadcast(rax_core::sync::kick_bits::TLB);
-        }
         vmas.coalesce(new, new_end);
+        drop(vmas);
+        self.complete(change);
         Ok(())
     }
 
@@ -748,15 +691,9 @@ impl AddressSpace {
         if let Some(hole) = first_hole(&vmas, start, end) {
             return Err(MmError::NotMapped { addr: hole });
         }
-        let exec = vmas
-            .overlapping(start, end)
-            .any(|v| v.perms.contains(Perms::EXEC));
         let released = self.release_pages(start, end);
-        if exec {
-            self.log_code_change(start, len);
-        } else if released {
-            self.broadcast(rax_core::sync::kick_bits::TLB);
-        }
+        drop(vmas);
+        self.complete(released);
         Ok(())
     }
 
@@ -772,27 +709,29 @@ impl AddressSpace {
     }
 
     /// Frees every populated frame in `[start, end)`, and drops the pages'
-    /// references to attached extents. Caller holds the VMA lock. Returns
-    /// whether there were any.
-    fn release_pages(&self, start: u64, end: u64) -> bool {
+    /// references to attached extents. The caller holds the VMA lock and calls
+    /// [`Self::complete`] when it has released it.
+    fn release_pages(&self, start: u64, end: u64) -> Shootdown {
         let arena = &self.inner.arena;
         let mut shared = Vec::new();
-        let mut released = false;
+        let mut private = Vec::new();
+        let mut released = Shootdown::default();
         self.inner
             .table
             .for_each_populated(start >> 12, end >> 12, |_, slot| {
                 let pte = slot.swap(0, Ordering::AcqRel);
                 if pte & PTE_VALID != 0 {
-                    released = true;
-                    self.advance_mapping_epoch();
+                    released.note_removed(pte);
                     let frame = pte & PTE_FRAME;
                     if arena.is_extent(frame) {
                         shared.push(frame & !(EXTENT - 1));
                     } else {
-                        arena.free(frame);
+                        private.push(frame);
                     }
                 }
             });
+        self.publish(&mut released, start, end - start);
+        arena.free_all(private);
         if !shared.is_empty() {
             let mut ext = self.inner.extents.lock().unwrap();
             for base in shared {
@@ -889,13 +828,12 @@ impl AddressSpace {
                 _ => None,
             })
             .collect();
-        let mut released = false;
+        let mut released = Shootdown::default();
         for (start, end) in gone {
             released |= self.release_pages(start, end);
         }
-        if released {
-            self.broadcast(rax_core::sync::kick_bits::TLB);
-        }
+        drop(vmas);
+        self.complete(released);
     }
 
     /// Writes the modified pages of the shared objects mapped in
@@ -997,6 +935,7 @@ impl AddressSpace {
         if addr >= self.inner.va_limit {
             return Err(fault(addr, access, MemoryFaultKind::Unmapped));
         }
+        self.note_held(addr);
         let pte = self.inner.table.get(addr >> 12);
         if pte & PTE_VALID != 0 {
             if access == MemoryAccessKind::Write && pte & PTE_COW != 0 {
@@ -1026,9 +965,10 @@ impl AddressSpace {
     }
 
     /// Return a direct host pointer to the 4 KiB RAM page mapped at `va_page`
-    /// (`va_page & 0xFFF == 0`) when the page is already populated, permitted,
-    /// and (for writes) not COW, not executable, and not private-copy-tracked.
-    /// Returns `None` otherwise so the caller falls back to full translation.
+    /// (`va_page & 0xFFF == 0`) when the page is populated and a CPU can keep
+    /// the access: not to a page before its first-write copy, and for writes
+    /// not to code or a page whose private copy is tracked. Returns `None`
+    /// otherwise so the caller falls back to full translation.
     pub fn jit_ram_page_host_ptr(&self, va_page: u64, write: bool) -> Option<*mut u8> {
         if write {
             if rax_memory::reservations::write_watches_active() {
@@ -1067,25 +1007,11 @@ impl AddressSpace {
         if !self.available() || va_page & PAGE_MASK != 0 || va_page >= self.inner.va_limit {
             return None;
         }
+        self.note_held(va_page);
         let pte = self.inner.table.get(va_page >> 12);
-        if pte & PTE_VALID == 0 {
+        let access = if write { Perms::WRITE } else { Perms::READ };
+        if !direct_accesses(pte).contains(access) {
             return None;
-        }
-        if write {
-            let need = u64::from(Perms::WRITE.bits());
-            let slow_flags = PTE_COW | u64::from(Perms::EXEC.bits()) | PTE_TRACK_PRIVATE;
-            if pte & need == 0 || pte & slow_flags != 0 {
-                return None;
-            }
-        } else {
-            let need = u64::from(Perms::READ.bits());
-            // Reject PTE_COW on reads too: a writable MAP_PRIVATE page clears
-            // WRITE in the PTE and sets PTE_COW until the first write triggers
-            // copy_shared_page. Caching the pre-COW frame in a read fast-TLB
-            // would observe stale bytes after a write in the same JIT slice.
-            if pte & need == 0 || pte & PTE_COW != 0 {
-                return None;
-            }
         }
         let frame = pte & PTE_FRAME;
         self.inner
@@ -1422,7 +1348,15 @@ impl AddressSpace {
         }
     }
 
+    /// Records a store to code and lets running CPUs notice it. The CPU that
+    /// stores can be one of them, so this does not wait. The other processor has
+    /// to synchronize in order to execute the new code on real machines, too.
     fn log_code_change(&self, start: u64, len: u64) {
+        self.record_code_change(start, len);
+        self.request(kick_bits::SMC);
+    }
+
+    fn record_code_change(&self, start: u64, len: u64) {
         let mut log = self.inner.code.lock().unwrap();
         if log.entries.len() == CODE_LOG_CAPACITY {
             log.entries.pop_front();
@@ -1432,8 +1366,6 @@ impl AddressSpace {
         self.inner
             .epoch
             .store(log.base + log.entries.len() as u64, Ordering::Release);
-        drop(log);
-        self.broadcast_tlb_smc();
     }
 
     /// Whether the physical arena remains accessible after host mapping operations.
@@ -1444,11 +1376,13 @@ impl AddressSpace {
     }
 
     /// Publish explicit instruction-cache synchronization by a personality.
-    /// Consumers invalidate this range at their next user-entry boundary.
+    /// Consumers invalidate this range at their next user-entry boundary, and
+    /// CPUs in the guest have done it when this returns.
     /// The caller validates its architectural address range first.
     pub fn synchronize_code(&self, start: u64, len: u64) {
         if len != 0 {
-            self.log_code_change(start, len);
+            self.record_code_change(start, len);
+            self.interrupt_cpus(kick_bits::SMC);
         }
     }
 

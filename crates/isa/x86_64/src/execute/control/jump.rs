@@ -1,85 +1,82 @@
 //! Jump instructions: JMP, Jcc.
 
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::Result;
 
-use super::call::{near_branch_op_size, validate_far_selector};
+use super::near::{near_branch_op_size, near_branch_target};
+use super::segmented::{complete, operand_width};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 
-/// Truncate an instruction pointer to the operand-size width: a 16-bit jump
-/// wraps IP within 64 KiB (real/16-bit mode), 32-bit within 4 GiB; 64-bit is
-/// unchanged. Relative jumps use the operand size for the displacement width
-/// and the IP wrap. The fall-through address of a conditional jump does not
+/// Displacement of a near branch with rel16 for a 16-bit operand size and
+/// otherwise rel32, which is sign-extended in 64-bit mode as well.
+#[inline]
+fn consume_displacement(ctx: &mut InsnContext, op_size: u8) -> Result<i64> {
+    Ok(if op_size == 2 {
+        i64::from(ctx.consume_u16()? as i16)
+    } else {
+        i64::from(ctx.consume_u32()? as i32)
+    })
+}
+
+/// Branch `disp` bytes behind the instruction. A 16-bit operand size truncates
+/// the target to 16 bits. The fall-through address of a conditional jump does not
 /// depend on the operand size.
-pub(super) fn mask_ip(ip: u64, op_size: u8) -> u64 {
-    match op_size {
-        2 => ip & 0xFFFF,
-        4 => ip & 0xFFFF_FFFF,
-        _ => ip,
-    }
+#[inline]
+fn jump_relative(vcpu: &mut X86_64Vcpu, ctx: &InsnContext, disp: i64, op_size: u8) -> Result<()> {
+    let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+    vcpu.regs.rip = near_branch_target(vcpu, next_rip.wrapping_add_signed(disp), op_size)?;
+    Ok(())
 }
 
 /// JMP rel8 (0xEB)
 pub fn jmp_rel8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     let op_size = near_branch_op_size(vcpu, ctx);
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let target = (vcpu.regs.rip as i64 + ctx.cursor as i64 + disp) as u64;
-    vcpu.regs.rip = mask_ip(target, op_size);
+    let disp = i64::from(ctx.consume_u8()? as i8);
+    jump_relative(vcpu, ctx, disp, op_size)?;
     Ok(None)
 }
 
-/// JMP rel16/rel32 (0xE9). The displacement is rel16 for a 16-bit operand size,
-/// else rel32 (sign-extended, including in 64-bit mode).
+/// JMP rel16/rel32 (0xE9)
 pub fn jmp_rel32(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     let op_size = near_branch_op_size(vcpu, ctx);
-    let disp = if op_size == 2 {
-        ctx.consume_u16()? as i16 as i64
-    } else {
-        ctx.consume_u32()? as i32 as i64
-    };
-    let target = (vcpu.regs.rip as i64 + ctx.cursor as i64 + disp) as u64;
-    vcpu.regs.rip = mask_ip(target, op_size);
+    let disp = consume_displacement(ctx, op_size)?;
+    jump_relative(vcpu, ctx, disp, op_size)?;
     Ok(None)
 }
 
 /// JMPABS imm64 (APX REX2 + 0xA1)
 pub fn jmp_abs(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    vcpu.regs.rip = ctx.consume_u64()?;
+    let target = ctx.consume_u64()?;
+    vcpu.regs.rip = near_branch_target(vcpu, target, 8)?;
     Ok(None)
 }
 
 /// Jcc rel8 (0x70-0x7F)
 pub fn jcc_rel8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, cc: u8) -> Result<Option<VcpuExit>> {
     let op_size = near_branch_op_size(vcpu, ctx);
-    let disp = ctx.consume_u8()? as i8 as i64;
-    let taken_target = (vcpu.regs.rip as i64 + ctx.cursor as i64 + disp) as u64;
-    let fall_through = vcpu.regs.rip + ctx.cursor as u64;
-
-    // Evaluate condition and branch
-    if vcpu.check_condition(cc) {
-        vcpu.regs.rip = mask_ip(taken_target, op_size);
-    } else {
-        vcpu.regs.rip = fall_through;
-    }
-    Ok(None)
+    let disp = i64::from(ctx.consume_u8()? as i8);
+    jump_conditional(vcpu, ctx, cc, disp, op_size)
 }
 
 /// Jcc rel16/rel32 (0x0F 0x80-0x8F)
 pub fn jcc_rel32(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, cc: u8) -> Result<Option<VcpuExit>> {
     let op_size = near_branch_op_size(vcpu, ctx);
-    let disp = if op_size == 2 {
-        ctx.consume_u16()? as i16 as i64
-    } else {
-        ctx.consume_u32()? as i32 as i64
-    };
-    let taken_target = (vcpu.regs.rip as i64 + ctx.cursor as i64 + disp) as u64;
-    let fall_through = vcpu.regs.rip + ctx.cursor as u64;
+    let disp = consume_displacement(ctx, op_size)?;
+    jump_conditional(vcpu, ctx, cc, disp, op_size)
+}
 
-    // Evaluate condition and branch
+#[inline]
+fn jump_conditional(
+    vcpu: &mut X86_64Vcpu,
+    ctx: &InsnContext,
+    cc: u8,
+    disp: i64,
+    op_size: u8,
+) -> Result<Option<VcpuExit>> {
     if vcpu.check_condition(cc) {
-        vcpu.regs.rip = mask_ip(taken_target, op_size);
+        jump_relative(vcpu, ctx, disp, op_size)?;
     } else {
-        vcpu.regs.rip = fall_through;
+        vcpu.regs.rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
     }
     Ok(None)
 }
@@ -93,58 +90,14 @@ pub fn jmp_far_ptr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     }
 
     let offset = match ctx.op_size {
-        2 => ctx.consume_u16()? as u64,
-        4 => ctx.consume_u32()? as u64,
-        _ => {
-            return Err(Error::Emulator(format!(
-                "JMP FAR ptr16:16/ptr16:32 invalid operand size: {}",
-                ctx.op_size
-            )));
-        }
+        2 => u64::from(ctx.consume_u16()?),
+        _ => u64::from(ctx.consume_u32()?),
     };
     let selector = ctx.consume_u16()?;
-    validate_far_selector(vcpu, selector)?;
-    // A far JMP reloads CS from the target descriptor; the CPL is unchanged
-    // (it does not switch privilege the way a far CALL/interrupt through a gate
-    // can). The mode-establishing flush jump after `mov cr0` (real→protected,
-    // or the protected→long handoff) lands here — just load the descriptor.
-
-    // Load CS:IP from the real descriptor (lenient: flat fallback for a sparse
-    // descriptor table so legacy flat-segment code keeps working). The far-JMP
-    // variant additionally refuses to lower the CPL, so guest user code cannot
-    // escalate to ring 0 by selecting a ring-0 CS (see load_code_segment_far_jmp).
-    vcpu.load_code_segment_far_jmp(selector);
-    vcpu.regs.rip = offset;
-    Ok(None)
-}
-
-/// JMP FAR m16:16/m16:32/m16:64 (0xFF /5)
-/// Far jump with memory indirect - loads segment:offset from memory.
-/// Offset size follows the operand-size attribute (16/32 in non-64-bit, 16/32/64 in 64-bit).
-pub fn jmp_far_mem(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let modrm_start = ctx.cursor;
-    let _modrm = ctx.consume_u8()?;
-
-    // Get memory address
-    let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-
-    let offset_size = ctx.op_size;
-
-    // Read offset and selector from memory
-    let offset = vcpu.read_mem(addr, offset_size)?;
-    let selector = vcpu.mmu.read_u16(addr + offset_size as u64, &vcpu.sregs)?;
-    validate_far_selector(vcpu, selector)?;
-    // A far JMP reloads CS from the target descriptor; the CPL is unchanged
-    // (it does not switch privilege the way a far CALL/interrupt through a gate
-    // can). The mode-establishing flush jump after `mov cr0` (real→protected,
-    // or the protected→long handoff) lands here — just load the descriptor.
-
-    // Load CS:IP from the real descriptor (lenient: flat fallback). As in
-    // jmp_far_ptr, refuse to lower the CPL so a far JMP cannot escalate privilege.
-    vcpu.load_code_segment_far_jmp(selector);
-    vcpu.regs.rip = offset;
-    Ok(None)
+    let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+    let width = operand_width(ctx.op_size);
+    let result = vcpu.jump_far_segmented(selector, offset, width, next_rip);
+    complete(vcpu, result)
 }
 
 #[cfg(test)]
@@ -156,6 +109,7 @@ mod tests {
 
     use crate::cpu::MAX_INSN_LEN;
     use crate::flags;
+    use rax_core::error::Error;
 
     const HIGH_RIP: u64 = 0xFFFF_FFFF_8124_9EE0;
 

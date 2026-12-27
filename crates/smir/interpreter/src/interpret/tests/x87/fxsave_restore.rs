@@ -232,6 +232,7 @@ fn lifted_fxsave_fxrstor_preserve_exact_state_layout_tags_and_faults() {
     ctx.write_vreg(rax, 0x200);
     memory.write(0x200, &[0xA5; 512]).unwrap();
     if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+        x86.cs_l = true;
         x86.x87.control_word = 0x0B7F;
         x86.x87.status_word = 0x1845; // TOP=3
         x86.x87.tag_word = expected_tag_word;

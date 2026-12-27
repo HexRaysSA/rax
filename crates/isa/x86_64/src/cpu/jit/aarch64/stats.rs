@@ -33,6 +33,15 @@ pub(super) enum CalloutCause {
     Operand,
 }
 
+/// Calls of the runtime for one instruction.
+#[derive(Clone, Copy, Default)]
+struct Callouts {
+    count: u64,
+    /// Calls behind which the region ended.
+    left: u64,
+    time: Duration,
+}
+
 /// Counters of one vCPU.
 pub(super) struct NativeStats {
     started: Instant,
@@ -45,8 +54,7 @@ pub(super) struct NativeStats {
     /// Entries of native code that retired nothing, by guest PC.
     refused: HashMap<u64, u64>,
     /// Instructions that the interpreter or the runtime ran for native code.
-    callouts: HashMap<(CalloutCause, String), u64>,
-    callouts_that_left: HashMap<String, u64>,
+    callouts: HashMap<(CalloutCause, String), Callouts>,
     /// Instructions whose operations a helper has executed.
     helped: HashMap<String, u64>,
     /// Instructions that the run loop interpreted.
@@ -88,7 +96,6 @@ impl NativeStats {
             exits: HashMap::new(),
             refused: HashMap::new(),
             callouts: HashMap::new(),
-            callouts_that_left: HashMap::new(),
             helped: HashMap::new(),
             interpreted: HashMap::new(),
             interpreted_at: HashMap::new(),
@@ -130,10 +137,10 @@ impl NativeStats {
         time: Duration,
     ) {
         self.callout_time += time;
-        if left {
-            *self.callouts_that_left.entry(insn.clone()).or_default() += 1;
-        }
-        *self.callouts.entry((cause, insn)).or_default() += 1;
+        let callouts = self.callouts.entry((cause, insn)).or_default();
+        callouts.count += 1;
+        callouts.left += u64::from(left);
+        callouts.time += time;
     }
 
     pub(super) fn count_region(&mut self, instructions: usize, bytes: usize, time: Duration) {
@@ -199,7 +206,7 @@ impl fmt::Display for NativeStats {
             let calls = self.callouts.iter();
             let calls =
                 calls.filter(|((cause, _), _)| (*cause == CalloutCause::Runtime) == by_runtime);
-            calls.map(|(_, count)| count).sum()
+            calls.map(|(_, callouts)| callouts.count).sum()
         };
         let [callouts, runtime] = [calls(false), calls(true)];
         let total = (self.native + interpreted).max(1);
@@ -259,11 +266,15 @@ impl fmt::Display for NativeStats {
                 .callouts
                 .iter()
                 .filter(|((entry, _), _)| *entry == cause)
-                .map(|((_, insn), count)| (insn.clone(), *count))
+                .map(|((_, insn), callouts)| (insn.clone(), callouts.count))
                 .collect();
             for (insn, count) in largest(&table) {
-                let left = self.callouts_that_left.get(&insn).copied().unwrap_or(0);
-                writeln!(f, "jit-stats: call {cause:?} {count} {insn} (left {left})")?;
+                let Callouts { left, time, .. } = self.callouts[&(cause, insn.clone())];
+                let mean = time.as_nanos() / u128::from(count.max(1));
+                writeln!(
+                    f,
+                    "jit-stats: call {cause:?} {count} {insn} (left {left}, {mean} ns each)"
+                )?;
             }
         }
         for (insn, count) in largest(&self.helped) {
@@ -439,7 +450,10 @@ mod tests {
         let insn = || "fb".to_string();
         stats.count_entry("first use");
         stats.count_callout(CalloutCause::Planned, insn(), true, Duration::ZERO);
-        stats.count_callout(CalloutCause::Runtime, "f3 a4".into(), false, Duration::ZERO);
+        for nanos in [100, 300] {
+            let time = Duration::from_nanos(nanos);
+            stats.count_callout(CalloutCause::Runtime, "f3 a4".into(), false, time);
+        }
         stats.count_region(3, 64, Duration::ZERO);
         stats.helped.insert("d9 /6 r".into(), 3);
         stats.code_writes.insert(0x2000, 5);
@@ -449,14 +463,14 @@ mod tests {
         stats.count_restored_regions(7);
         let report = stats.to_string();
         for line in [
-            "native 0 (0.000%), of these interpreter calls 1 (100.000%) and runtime calls 1",
-            "call Runtime 1 f3 a4 (left 0)",
+            "native 0 (0.000%), of these interpreter calls 1 (100.000%) and runtime calls 2",
+            "call Runtime 2 f3 a4 (left 0, 200 ns each)",
             "regions 1 with 3 instructions in 64 bytes, 2 reused, 1 found, 7 restored",
             "writes to 1 pages with code 5, which dropped 4 regions",
             "code writes 5 at 0x2000",
             "entry 1 first use",
             "exit 1 call",
-            "call Planned 1 fb (left 1)",
+            "call Planned 1 fb (left 1, 0 ns each)",
             "helper 3 d9 /6 r",
             "nothing ran natively 1 at 0x1000",
         ] {

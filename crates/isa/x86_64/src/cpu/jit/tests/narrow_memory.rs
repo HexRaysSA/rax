@@ -700,7 +700,7 @@ fn a_region_continues_behind_segment_loads() {
 /// A loop with a call in its body whose callee calls a leaf.
 fn call_tree(mode: Mode) -> Vec<u8> {
     match mode {
-        Mode::Real16 => vec![
+        Mode::Real16 | Mode::Virtual8086 => vec![
             0xB9, 0xB8, 0x0B, // mov cx, 3000
             0x51, // 3: push cx
             0xE8, 0x05, 0x00, // call 12

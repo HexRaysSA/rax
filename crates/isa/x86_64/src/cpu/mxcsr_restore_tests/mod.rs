@@ -223,6 +223,226 @@ fn fxsave_reports_its_faults_before_it_writes_the_area() {
     }
 }
 
+/// Intel SDM Vol. 2D, XSAVE, XSAVEOPT, XSAVEC and XSAVES, "Protected Mode
+/// Exceptions".
+#[test]
+fn xsave_reports_its_faults_before_it_writes_the_area() {
+    const XSAVES: [u8; 3] = [0x0F, 0xC7, 0x2B];
+    for save in [
+        [0x0F, 0xAE, 0x23],
+        [0x0F, 0xAE, 0x33],
+        [0x0F, 0xC7, 0x23],
+        XSAVES,
+    ] {
+        for (offset, cpl) in [(8, 0), (16, 0), (32, 0), (0, 3)] {
+            if cpl != 0 && save != XSAVES {
+                continue;
+            }
+            let (mut vcpu, memory) = cpu(Restore::Fx, false);
+            memory.write_slice(&save, GuestAddress(CODE)).unwrap();
+            vcpu.sregs.cs.selector = cpl;
+            vcpu.regs.rbx = AREA + offset;
+            let before = vcpu.read_bytes(AREA, 0xB00).unwrap();
+            fault(&mut vcpu, 13);
+            assert_eq!(vcpu.read_bytes(AREA, 0xB00).unwrap(), before, "{save:02X?}");
+        }
+    }
+}
+
+/// SSE, AVX, ZMM_Hi256 and Hi16_ZMM state.
+type Vectors = (
+    [[u64; 2]; 16],
+    [[u64; 2]; 16],
+    [[u64; 4]; 16],
+    [[u64; 8]; 16],
+);
+
+fn vectors(vcpu: &X86_64Vcpu) -> Vectors {
+    let regs = &vcpu.regs;
+    (regs.xmm, regs.ymm_high, regs.zmm_high, regs.zmm_ext)
+}
+
+/// Offsets of the SSE, AVX, ZMM_Hi256 and Hi16_ZMM state in an area for the
+/// components 0xE7, and the bytes of one register in each.
+type Areas = [(u64, u64); 4];
+const STANDARD_AREAS: Areas = [(160, 16), (576, 16), (1152, 32), (1664, 64)];
+const COMPACTED_AREAS: Areas = [(160, 16), (576, 16), (896, 32), (1408, 64)];
+const AVX512_COMPONENTS: u64 = 0xE7;
+
+/// A CPU in compatibility mode with AVX-512 state.
+fn compatibility_cpu(code: &[u8]) -> (X86_64Vcpu, Arc<GuestMemoryMmap>) {
+    let (mut vcpu, memory) = cpu(Restore::Fx, false);
+    memory.write_slice(code, GuestAddress(CODE)).unwrap();
+    vcpu.sregs.cs.l = false;
+    vcpu.sregs.cs.db = true;
+    vcpu.sregs.cs.limit = u32::MAX;
+    vcpu.sregs.ds.limit = u32::MAX;
+    vcpu.xcr0 = AVX512_COMPONENTS;
+    vcpu.regs.rax = AVX512_COMPONENTS;
+    vcpu.regs.rdx = 0;
+    (vcpu, memory)
+}
+
+/// Intel SDM Vol. 1 §§10.5.1.2, 13.6 and 13.13: outside 64-bit mode the
+/// locations of XMM8 to XMM15, of the upper parts of YMM8 to YMM15 and ZMM8 to
+/// ZMM15, and of ZMM16 to ZMM31 keep their contents.
+#[test]
+fn a_save_outside_64_bit_mode_omits_the_upper_vector_registers() {
+    const FILL: u8 = 0xA5;
+    for (name, code, areas) in [
+        ("FXSAVE", [0x0F, 0xAE, 0x03], &STANDARD_AREAS[..1]),
+        ("XSAVE", [0x0F, 0xAE, 0x23], &STANDARD_AREAS[..]),
+        ("XSAVEOPT", [0x0F, 0xAE, 0x33], &STANDARD_AREAS[..]),
+        ("XSAVEC", [0x0F, 0xC7, 0x23], &COMPACTED_AREAS[..]),
+        ("XSAVES", [0x0F, 0xC7, 0x2B], &COMPACTED_AREAS[..]),
+    ] {
+        let (mut vcpu, memory) = compatibility_cpu(&code);
+        memory
+            .write_slice(&[FILL; 0xB00], GuestAddress(AREA))
+            .unwrap();
+        memory
+            .write_slice(&[0; 64], GuestAddress(AREA + 512))
+            .unwrap();
+        let registers = vectors(&vcpu);
+        assert!(vcpu.step().unwrap().is_none(), "{name}");
+        for (component, &(offset, size)) in areas.iter().enumerate() {
+            for index in 0..16 {
+                let address = AREA + offset + index as u64 * size;
+                let bytes = vcpu.read_bytes(address, size as usize).unwrap();
+                let lanes = match component {
+                    0 => &registers.0[index][..],
+                    1 => &registers.1[index][..],
+                    2 => &registers.2[index][..],
+                    _ => &registers.3[index][..],
+                };
+                let expected: Vec<u8> = if index < 8 && component < 3 {
+                    lanes.iter().flat_map(|lane| lane.to_le_bytes()).collect()
+                } else {
+                    vec![FILL; size as usize]
+                };
+                assert_eq!(bytes, expected, "{name} {component} {index}");
+            }
+        }
+        if areas.len() > 1 {
+            // Hi16_ZMM state is always in its initial configuration.
+            let header = vcpu.read_mem64(AREA + 512).unwrap();
+            assert_eq!(header, AVX512_COMPONENTS & !(1 << 7), "{name}");
+        }
+    }
+}
+
+/// Intel SDM Vol. 1 §§10.5.1.2 and 13.13: outside 64-bit mode a restore updates
+/// neither the upper eight registers nor ZMM16 to ZMM31, whether it loads or
+/// initializes their components.
+#[test]
+fn a_restore_outside_64_bit_mode_keeps_the_upper_vector_registers() {
+    for (kind, areas) in [
+        (Restore::Fx, &STANDARD_AREAS[..1]),
+        (Restore::Standard, &STANDARD_AREAS[..]),
+        (Restore::Compacted, &COMPACTED_AREAS[..]),
+        (Restore::Supervisor, &COMPACTED_AREAS[..]),
+    ] {
+        for present in [AVX512_COMPONENTS, 0] {
+            let (mut vcpu, memory) = compatibility_cpu(&kind.bytes(false));
+            image(&memory, AREA, kind, present, 0x3FA1);
+            if kind.compacted() {
+                put(&memory, AREA + 520, COMPACTED | AVX512_COMPONENTS, 8);
+            }
+            let loads = present != 0 || matches!(kind, Restore::Fx);
+            for &(offset, size) in areas {
+                for lane in 0..size * 2 {
+                    put(&memory, AREA + offset + lane * 8, 0x7700 | lane, 8);
+                }
+            }
+            let mut expected = vectors(&vcpu);
+            let value = |size: u64, index: usize, lane: usize| {
+                if loads {
+                    0x7700 | (index as u64 * size / 8 + lane as u64)
+                } else {
+                    0
+                }
+            };
+            for index in 0..8 {
+                expected.0[index] = std::array::from_fn(|lane| value(16, index, lane));
+                if areas.len() > 1 {
+                    expected.1[index] = std::array::from_fn(|lane| value(16, index, lane));
+                    expected.2[index] = std::array::from_fn(|lane| value(32, index, lane));
+                }
+            }
+            assert!(vcpu.step().unwrap().is_none(), "{kind:?} {present:#x}");
+            assert_eq!(vectors(&vcpu), expected, "{kind:?} {present:#x}");
+        }
+    }
+}
+
+/// Turn on paging without a translation for the page at `absent`.
+fn map_all_but(vcpu: &mut X86_64Vcpu, memory: &GuestMemoryMmap, absent: u64) {
+    const TABLES: u64 = 0x8000;
+    for level in 0..3 {
+        let table = TABLES + level * 0x1000;
+        put(memory, table, (table + 0x1000) | 3, 8);
+    }
+    for page in (0..0x10).filter(|page| page * 0x1000 != absent) {
+        put(memory, TABLES + 0x3000 + page * 8, page * 0x1000 | 3, 8);
+    }
+    vcpu.sregs.cr3 = TABLES;
+    vcpu.sregs.cr4 |= 1 << 5;
+    vcpu.sregs.cr0 |= 1 << 31;
+}
+
+#[test]
+fn a_restore_with_a_page_fault_changes_nothing() {
+    const ABSENT: u64 = 0x5000;
+    for (kind, offset) in [
+        // The fault is behind the x87 state.
+        (Restore::Fx, 0x100),
+        // The fault is behind the header.
+        (Restore::Standard, 0x240),
+        (Restore::Compacted, 0x240),
+        (Restore::Supervisor, 0x240),
+    ] {
+        let (mut vcpu, memory) = cpu(kind, false);
+        let area = ABSENT - offset;
+        image(&memory, area, kind, 7, 0x3FA1);
+        map_all_but(&mut vcpu, &memory, ABSENT);
+        vcpu.regs.rbx = area;
+        let before = payload(&vcpu);
+        let result = vcpu.step();
+        assert!(
+            matches!(result, Err(Error::PageFault { vaddr: ABSENT, .. })),
+            "{kind:?}: {result:?}"
+        );
+        assert_eq!(payload(&vcpu), before, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_save_with_a_page_fault_changes_nothing() {
+    const ABSENT: u64 = 0x5000;
+    for (save, offset) in [
+        // FXSAVE, with the fault behind the x87 state.
+        ([0x0F, 0xAE, 0x03], 0x100),
+        // XSAVE, XSAVEOPT, XSAVEC and XSAVES, with the fault behind the header.
+        ([0x0F, 0xAE, 0x23], 0x240),
+        ([0x0F, 0xAE, 0x33], 0x240),
+        ([0x0F, 0xC7, 0x23], 0x240),
+        ([0x0F, 0xC7, 0x2B], 0x240),
+    ] {
+        let (mut vcpu, memory) = cpu(Restore::Fx, false);
+        memory.write_slice(&save, GuestAddress(CODE)).unwrap();
+        map_all_but(&mut vcpu, &memory, ABSENT);
+        vcpu.regs.rbx = ABSENT - offset;
+        let area = |vcpu: &mut X86_64Vcpu| vcpu.read_bytes(ABSENT - offset, offset as usize);
+        let before = area(&mut vcpu).unwrap();
+        let result = vcpu.step();
+        assert!(
+            matches!(result, Err(Error::PageFault { vaddr: ABSENT, .. })),
+            "{save:02X?}: {result:?}"
+        );
+        assert_eq!(area(&mut vcpu).unwrap(), before, "{save:02X?}");
+    }
+}
+
 #[test]
 fn x87_pointers_have_64_bits_only_with_rex_w() {
     const INSTRUCTION: u64 = 0x1122_3344_5566_7788;

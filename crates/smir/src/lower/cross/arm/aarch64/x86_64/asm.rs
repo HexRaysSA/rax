@@ -52,6 +52,11 @@ impl Sse {
         }
     }
 
+    /// Whether every x86-64 processor has the instruction.
+    pub(super) fn is_sse2(self) -> bool {
+        self.map == X86VecMap::Map0F
+    }
+
     /// The same operation on the element type that `prefix` selects.
     pub(super) const fn with_prefix(self, prefix: X86SsePrefix) -> Self {
         Self { prefix, ..self }
@@ -296,8 +301,12 @@ impl Aarch64X86_64Lowerer {
         X86Emitter::new(&mut self.code)
     }
 
-    /// Emit the legacy form `op register, operand`.
+    /// Emit the legacy form `op register, operand`, or a sequence with the same
+    /// effect on a host without the instruction.
     pub(super) fn sse(&mut self, op: Sse, register: PhysReg, operand: PhysReg) {
+        if self.emit_sse2_sequence(op, register, operand, 0) {
+            return;
+        }
         let prefix = op.prefix_byte();
         let mut e = self.asm();
         match op.map {
@@ -306,8 +315,12 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    /// Emit the legacy form `op register, operand, immediate`.
+    /// Emit the legacy form `op register, operand, immediate`, or a sequence with
+    /// the same effect on a host without the instruction.
     pub(super) fn sse_imm(&mut self, op: Sse, register: PhysReg, operand: PhysReg, immediate: u8) {
+        if self.emit_sse2_sequence(op, register, operand, immediate) {
+            return;
+        }
         let prefix = op.prefix_byte();
         if op.map == X86VecMap::Map0F3A {
             self.asm()

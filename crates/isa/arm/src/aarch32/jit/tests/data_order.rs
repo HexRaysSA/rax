@@ -434,10 +434,11 @@ fn setend_continues_in_code_for_the_other_order() {
         0xe1ca_10b2,
     ];
     let env = start(v7(), Order { big_endian: false }, &words);
-    // The two that change the order are callouts, and nothing else is.
+    // The runtime executes the two that change the order, and nothing else.
     let stats = check(&env, 900, &|| "A32".to_string());
-    assert!(stats.native_instructions > 600, "{stats:?}");
-    assert!((180..220).contains(&stats.callouts), "{stats:?}");
+    assert!(stats.native_instructions > 800, "{stats:?}");
+    assert!((180..220).contains(&stats.system), "{stats:?}");
+    assert_eq!(stats.callouts, 0, "{stats:?}");
     let mut after = env;
     interpret(&mut after, 7);
     assert_eq!(u64::from(after.cpu.regs[0]), order.element(0, 4));

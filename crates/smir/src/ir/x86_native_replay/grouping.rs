@@ -122,7 +122,9 @@ pub(super) fn x86_native_replay_spans_where(
                         || op.kind.writes_memory()
                         || matches!(
                             &op.kind,
-                            OpKind::X86CheckAlignment { .. } | OpKind::X86CheckAlignmentAc { .. }
+                            OpKind::X86CheckAlignment { .. }
+                                | OpKind::X86CheckAlignmentAc { .. }
+                                | OpKind::X86CheckStore { .. }
                         )
                 })
             {

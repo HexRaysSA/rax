@@ -1,6 +1,7 @@
 //! AArch64 arithmetic and shared Advanced SIMD operations.
 
 mod bf16;
+mod bit_permute;
 mod fp;
 mod half_controlled;
 mod integer;
@@ -9,6 +10,7 @@ mod sve;
 pub(crate) use crate::simd::bfloat16::*;
 pub(crate) use crate::simd::crypto::*;
 pub(crate) use bf16::*;
+pub(crate) use bit_permute::permute_bits;
 pub(crate) use fp::*;
 pub(super) use half_controlled::sve_fp16_binop_with_fpcr;
 pub(crate) use integer::*;

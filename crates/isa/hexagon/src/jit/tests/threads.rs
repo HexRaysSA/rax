@@ -1,6 +1,7 @@
 //! Hardware threads of one core. They change the same memory, translation
 //! buffer, instruction cache and vector contexts.
 use super::runs::{Engine, Machine};
+use super::stores::jump;
 use super::*;
 use crate::HexagonCore;
 
@@ -202,6 +203,68 @@ fn threads_that_take_turns_equal_the_interpreter() {
             assert_ne!(thread.cpu.jit_stats().verified_packets, 0);
         }
     }
+}
+
+/// Without the instruction cache, an `isync` is enough to fetch what a peer has
+/// stored. Only the reader has code in its page, and both threads have many
+/// turns in one run.
+///
+/// ```text
+/// { memw(r1+#0) = r2 }                            // at `patch`
+/// { r2 = xor(r2,r4) }
+/// { r3 = add(r3,#1) }
+/// { jump CODE }
+/// .org 0x2000
+/// { isync }
+/// patch:
+/// { r5 = add(r5,#1) }                             // or #2
+/// { r6 = add(r6,#1) }
+/// { jump 0x2000 }
+/// ```
+#[test]
+fn a_store_changes_the_uncached_code_of_a_peer() {
+    const READER: u32 = 0x2000;
+    const ONE: u32 = 0xb005_c025;
+    const TWO: u32 = 0xb005_c045;
+    let writer = [0xa181_c200, 0xf162_c402, 0xb003_c023, jump(-3)];
+    let reader = [0x57c0_c002, ONE, 0xb006_c026, jump(-3)];
+    let mut cores = [Engine::Interpreter, Engine::Regions, Engine::Verified].map(|engine| {
+        let core = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
+        let mut threads = start(&core, engine, 0);
+        load(&threads[0].ram, CODE, &writer);
+        load(&threads[0].ram, READER, &reader);
+        let r = &mut threads[0].cpu.regs.r;
+        (r[1], r[2], r[4]) = (READER + 4, TWO, ONE ^ TWO);
+        assert!(threads[1].cpu.start_hardware_thread());
+        threads[1].cpu.regs.set_pc(READER);
+        for thread in &mut threads {
+            thread.cpu.begin_regions();
+        }
+        threads
+    });
+    let mut random = Random(0x4cf5_ad43_2745_937f);
+    for turn in 0..300 {
+        let packets = 1 + random.below([12, 90][turn % 2]);
+        let id = random.below(2) as usize;
+        for threads in &mut cores {
+            let mut left = packets;
+            while left != 0 {
+                let (steps, exit) = threads[id].cpu.step_regions(left).unwrap();
+                assert!(exit.is_none(), "{exit:?}");
+                left -= steps;
+            }
+        }
+        let [expected, others @ ..] = &cores;
+        for (threads, engine) in others.iter().zip(["regions", "verified regions"]) {
+            let label = format!("thread {id} with {engine}, turn {turn} of {packets}");
+            assert_eq!(threads[id].state(), expected[id].state(), "{label}");
+        }
+    }
+    let r = &cores[0][1].cpu.regs.r;
+    assert!(r[5] > r[6] + 100 && r[5] < 2 * r[6] - 100, "{r:?}");
+    let [writer, reader] = [0, 1].map(|id| cores[1][id].cpu.jit_stats());
+    assert_ne!(writer.marked_stores, 0, "{writer:?}");
+    assert_ne!(reader.region_packets, 0, "{reader:?}");
 }
 
 /// Every thread has a host thread of its own.

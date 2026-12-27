@@ -607,8 +607,6 @@ pub struct Thread {
     pub cpu_id: u32,
     /// Per-thread CPU affinity mask (`sched_setaffinity`/`sched_getaffinity`).
     pub cpu_affinity: u64,
-    /// Asynchronous wakeup / TLB+SMC / signal kick handle for parallel execution.
-    pub kick: Arc<rax_core::sync::VcpuKick>,
 }
 
 impl Thread {
@@ -649,8 +647,13 @@ impl Thread {
             uring_rings: Vec::new(),
             cpu_id: 0,
             cpu_affinity: u64::MAX,
-            kick: Arc::new(rax_core::sync::VcpuKick::new()),
         }
+    }
+
+    /// Where other threads request an answer from this one: the kick of its
+    /// CPU, which looks at it while it runs.
+    pub fn kick(&self) -> &Arc<rax_core::sync::VcpuKick> {
+        self.cpu.kick()
     }
 }
 

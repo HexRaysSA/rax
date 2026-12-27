@@ -273,6 +273,10 @@ impl OpKind {
                     suppress_exceptions: false,
                     ..
                 }
+                | OpKind::VMinMax {
+                    suppress_exceptions: false,
+                    ..
+                }
                 | OpKind::X86Exp2 {
                     suppress_exceptions: false,
                     ..

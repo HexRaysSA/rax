@@ -7,10 +7,13 @@
 //! how one instruction runs in the interpreter, where guest RAM is and how
 //! instructions are counted.
 //!
-//! The interpreter owns every effect that is not plain computation or RAM
-//! access. An instruction with such an effect runs through
-//! [`RegionEnv::step`] at its exact place in the instruction stream, with the
-//! architectural state written back, and the region goes on after it.
+//! The interpreter owns every effect outside the CPU and its RAM. An
+//! instruction with such an effect runs through [`RegionEnv::step`] at its
+//! exact place in the instruction stream, with the architectural state written
+//! back, and the region goes on after it. Instructions of the system level that
+//! have no such effect run through [`RegionEnv::execute_system`]. Native code
+//! goes on after them wherever they lead, for example in the handler of a
+//! supervisor call.
 
 use super::cpu::Armv7Cpu;
 use rax_model_arm::decoder::DecodedInsn;
@@ -42,6 +45,7 @@ mod rehearsal;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod run;
+pub mod system;
 #[cfg(not(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -52,6 +56,11 @@ mod unavailable;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod verify;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod views;
 
 #[cfg(all(
     test,
@@ -94,7 +103,8 @@ pub enum RunExit {
     Budget,
     /// An instruction returned [`Step::Resync`].
     Resync,
-    /// An instruction returned [`Step::Stop`].
+    /// An instruction returned [`Step::Stop`], or
+    /// [`RegionEnv::is_interrupted`] returned `true`.
     Stop,
 }
 
@@ -121,6 +131,17 @@ pub enum StaleAddresses {
     Translations,
 }
 
+/// Where a translation holds. The default makes no promise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TranslationScope {
+    /// Whether the page has a descriptor of its own, so that TLB maintenance
+    /// for other pages does not end the translation.
+    pub is_page: bool,
+    /// The domain of a global mapping. A TLB uses it in every address space
+    /// in which the DACR has the same field for this domain.
+    pub global_domain: Option<u8>,
+}
+
 /// The CPU and memory that native code runs against.
 pub trait RegionEnv {
     fn cpu(&mut self) -> &mut Armv7Cpu;
@@ -137,6 +158,17 @@ pub trait RegionEnv {
         self.step()
     }
 
+    /// Executes the instruction at the PC, whose decoding is `insn`, with
+    /// [`system::execute`]. The instruction changes only the CPU and RAM, and
+    /// it is accounted for like a native one, in
+    /// [`retire`](Self::retire).
+    ///
+    /// Returns `false` if [`step_decoded`](Self::step_decoded) has to run it.
+    /// The registers are then those from before the call.
+    fn execute_system(&mut self, _insn: &DecodedInsn) -> bool {
+        false
+    }
+
     /// Accounts for instructions that native code has completed. It is
     /// called before [`step`](Self::step) and before a run returns.
     fn retire(&mut self, instructions: u32);
@@ -149,6 +181,18 @@ pub trait RegionEnv {
     /// Reads the code page with its identity.
     fn code_page(&mut self, page: u32, bytes: &mut [u8; PAGE_SIZE]) -> Option<u64>;
 
+    /// Whether loads of the current mode at the code page `page` read the
+    /// memory that its instructions are fetched from, and have no other
+    /// effect. Native code then contains the values that loads near the PC
+    /// have. It asks for [`code_changes`](Self::code_changes) after each
+    /// interpreted instruction, so every store to the page must be reported by
+    /// then. The answer stays valid as long as the
+    /// [identity](Self::code_identity), and the last query for an identity was
+    /// about this page.
+    fn loads_code(&mut self, _page: u32) -> bool {
+        false
+    }
+
     /// The host address of the RAM behind a guest page, if the current mode
     /// may access all of it with no other effect. A page with compiled code
     /// must not be offered for writing. The query has no architectural
@@ -156,10 +200,28 @@ pub trait RegionEnv {
     /// [`RegionJit::flush_data`], [`RegionJit::flush_translations`] or
     /// translation change, or until [`begin_access`](Self::begin_access)
     /// says otherwise.
+    ///
+    /// Like [`code_identity`](Self::code_identity) and
+    /// [`loads_code`](Self::loads_code), it does no floating-point
+    /// arithmetic, whose exceptions the guest would find in its FPSCR.
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8>;
+
+    /// Where the translation holds that [`code_identity`](Self::code_identity)
+    /// or [`ram_page`](Self::ram_page) made last.
+    fn last_translation(&self) -> TranslationScope {
+        TranslationScope::default()
+    }
 
     /// The code that changed since the last call.
     fn code_changes(&mut self) -> CodeChanges;
+
+    /// Whether another thread wants the run to end. The run loop asks each time
+    /// native code or a sequence of interpreted instructions has ended, which
+    /// is after at most 65,536 instructions, or 4096 if the RAM is
+    /// [shared](Self::is_shared).
+    fn is_interrupted(&mut self) -> bool {
+        false
+    }
 
     /// Compiled code now depends on the page with this identity.
     fn track_code(&mut self, _identity: u64) {}
@@ -193,8 +255,9 @@ pub trait RegionEnv {
     }
 
     /// The interrupts that are taken once the CPU does not mask them, in the
-    /// positions of CPSR.I and CPSR.F. An instruction that unmasks one runs
-    /// in [`step`](Self::step). The answer holds until the next step.
+    /// positions of CPSR.I and CPSR.F. The runtime leaves native code after
+    /// an instruction that unmasks one, so that the next [`step`](Self::step)
+    /// takes it. The answer holds until then.
     fn pending_interrupts(&mut self) -> u32 {
         0
     }
@@ -284,8 +347,17 @@ pub struct RegionStats {
     pub interpreted_instructions: u64,
     /// Instructions a region had the interpreter run.
     pub callouts: u64,
+    /// Callouts and system instructions after which native code went on at
+    /// another block, because the instruction branched or changed the state
+    /// that code depends on.
+    pub links: u64,
+    /// Jumps for which native code asked the runtime, because its table did
+    /// not have the target.
+    pub finds: u64,
     /// Instructions a region ran through the floating-point helper.
     pub helpers: u64,
+    /// Instructions of a region that [`RegionEnv::execute_system`] ran.
+    pub system: u64,
     /// Inline translations filled.
     pub fills: u64,
     /// Regions removed because their code changed.

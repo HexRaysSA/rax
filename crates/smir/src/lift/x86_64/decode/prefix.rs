@@ -5,6 +5,7 @@ use crate::lift::x86_64::*;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{X86SsePrefix, X86VecMap};
 use crate::lift::LiftError;
+use rax_model_x86_64::apx::VectorFields;
 use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
 use rax_model_x86_64::simd::register_fields::{
     evex_reg_is_general, evex_rm_is_general, evex_vvvv_is_unused, vex_vvvv_is_unused,
@@ -73,6 +74,17 @@ impl Rex2Prefix {
     #[inline]
     pub(crate) fn b_ext(self) -> u8 {
         (if self.b_hi { 16 } else { 0 }) | (if self.b_lo { 8 } else { 0 })
+    }
+
+    /// The prefix without the bits R4 and B4 that the instruction ignores,
+    /// because their field of ModR/M is one of the vector `fields`.
+    pub(crate) fn without_vector_bits(self, fields: VectorFields, modrm: Option<u8>) -> Self {
+        let has_register = modrm.is_some_and(|modrm| modrm >> 6 == 3);
+        Self {
+            r_hi: self.r_hi && !fields.reg,
+            b_hi: self.b_hi && !(fields.rm && has_register),
+            ..self
+        }
     }
 }
 

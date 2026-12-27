@@ -44,9 +44,7 @@ impl Mmu {
         if self.user_table_read(vaddr, buf).is_some() {
             return Ok(());
         }
-        // Create a temporary sregs with CPL=0 (supervisor)
-        let mut supervisor_sregs = sregs.clone();
-        supervisor_sregs.cs.selector &= !0x3; // Clear CPL bits to 0
+        let supervisor_sregs = privilege::supervisor(sregs);
         self.implicit_system_access(|mmu| mmu.read(vaddr, buf, &supervisor_sregs))
     }
 
@@ -69,8 +67,7 @@ impl Mmu {
         if self.user_table_write(vaddr, buf).is_some() {
             return Ok(());
         }
-        let mut supervisor_sregs = sregs.clone();
-        supervisor_sregs.cs.selector &= !0x3;
+        let supervisor_sregs = privilege::supervisor(sregs);
         self.implicit_system_access(|mmu| mmu.write(vaddr, buf, &supervisor_sregs))
     }
 
@@ -211,6 +208,27 @@ impl Mmu {
     /// Read a u16 from virtual address.
     #[inline(always)]
     pub fn read_u16(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u16> {
+        self.check_alignment(vaddr, 2, MemoryAccessKind::Read, sregs)?;
+        self.read_part_u16(vaddr, sregs)
+    }
+
+    /// Read a u32 from virtual address.
+    #[inline(always)]
+    pub fn read_u32(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u32> {
+        self.check_alignment(vaddr, 4, MemoryAccessKind::Read, sregs)?;
+        self.read_part_u32(vaddr, sregs)
+    }
+
+    /// Read a u64 from virtual address.
+    #[inline(always)]
+    pub fn read_u64(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u64> {
+        self.check_alignment(vaddr, 8, MemoryAccessKind::Read, sregs)?;
+        self.read_part_u64(vaddr, sregs)
+    }
+
+    /// Read 2 bytes of a larger operand, which raises no #AC.
+    #[inline(always)]
+    pub(crate) fn read_part_u16(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u16> {
         #[cfg(feature = "profiling")]
         profiling::memory::record_read(2);
 
@@ -235,9 +253,9 @@ impl Mmu {
         }
     }
 
-    /// Read a u32 from virtual address.
+    /// Read 4 bytes of a larger operand, which raises no #AC.
     #[inline(always)]
-    pub fn read_u32(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u32> {
+    pub(crate) fn read_part_u32(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u32> {
         #[cfg(feature = "profiling")]
         profiling::memory::record_read(4);
 
@@ -262,9 +280,9 @@ impl Mmu {
         }
     }
 
-    /// Read a u64 from virtual address.
+    /// Read 8 bytes of a larger operand, which raises no #AC.
     #[inline(always)]
-    pub fn read_u64(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u64> {
+    pub(crate) fn read_part_u64(&mut self, vaddr: u64, sregs: &SystemRegisters) -> Result<u64> {
         #[cfg(feature = "profiling")]
         profiling::memory::record_read(8);
 
@@ -352,6 +370,32 @@ impl Mmu {
     /// Write a u16 to virtual address.
     #[inline(always)]
     pub fn write_u16(&mut self, vaddr: u64, value: u16, sregs: &SystemRegisters) -> Result<()> {
+        self.check_alignment(vaddr, 2, MemoryAccessKind::Write, sregs)?;
+        self.write_part_u16(vaddr, value, sregs)
+    }
+
+    /// Write a u32 to virtual address.
+    #[inline(always)]
+    pub fn write_u32(&mut self, vaddr: u64, value: u32, sregs: &SystemRegisters) -> Result<()> {
+        self.check_alignment(vaddr, 4, MemoryAccessKind::Write, sregs)?;
+        self.write_part_u32(vaddr, value, sregs)
+    }
+
+    /// Write a u64 to virtual address.
+    #[inline(always)]
+    pub fn write_u64(&mut self, vaddr: u64, value: u64, sregs: &SystemRegisters) -> Result<()> {
+        self.check_alignment(vaddr, 8, MemoryAccessKind::Write, sregs)?;
+        self.write_part_u64(vaddr, value, sregs)
+    }
+
+    /// Write 2 bytes of a larger operand, which raises no #AC.
+    #[inline(always)]
+    pub(crate) fn write_part_u16(
+        &mut self,
+        vaddr: u64,
+        value: u16,
+        sregs: &SystemRegisters,
+    ) -> Result<()> {
         self.note_smc(vaddr);
         #[cfg(feature = "profiling")]
         profiling::memory::record_write(2);
@@ -374,9 +418,14 @@ impl Mmu {
         }
     }
 
-    /// Write a u32 to virtual address.
+    /// Write 4 bytes of a larger operand, which raises no #AC.
     #[inline(always)]
-    pub fn write_u32(&mut self, vaddr: u64, value: u32, sregs: &SystemRegisters) -> Result<()> {
+    pub(crate) fn write_part_u32(
+        &mut self,
+        vaddr: u64,
+        value: u32,
+        sregs: &SystemRegisters,
+    ) -> Result<()> {
         self.note_smc(vaddr);
         #[cfg(feature = "profiling")]
         profiling::memory::record_write(4);
@@ -399,9 +448,14 @@ impl Mmu {
         }
     }
 
-    /// Write a u64 to virtual address.
+    /// Write 8 bytes of a larger operand, which raises no #AC.
     #[inline(always)]
-    pub fn write_u64(&mut self, vaddr: u64, value: u64, sregs: &SystemRegisters) -> Result<()> {
+    pub(crate) fn write_part_u64(
+        &mut self,
+        vaddr: u64,
+        value: u64,
+        sregs: &SystemRegisters,
+    ) -> Result<()> {
         self.note_smc(vaddr);
         #[cfg(feature = "profiling")]
         profiling::memory::record_write(8);

@@ -80,7 +80,7 @@ fn entry_address(mode: Mode) -> GuestAddress {
     match mode {
         Mode::Long => GuestAddress(LONG_ENTRY),
         Mode::Protected32 => GuestAddress(DIRECTORY),
-        Mode::Real16 => unreachable!("16-bit code has no pages"),
+        Mode::Real16 | Mode::Virtual8086 => unreachable!("16-bit code has no pages"),
     }
 }
 

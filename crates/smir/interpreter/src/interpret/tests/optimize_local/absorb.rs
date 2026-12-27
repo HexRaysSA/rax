@@ -4,8 +4,7 @@ use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Address, MemWidth, OpWidth, ShiftOp, SignExtend, SrcOperand};
 use rax_smir::optimize::{RegionContract, run_passes};
 
-use super::flags::run_and_compare;
-use super::{Guest, I, Operand, Ops, R, WORD_WIDTHS, function};
+use super::{BOUNDARIES, Guest, I, Operand, Ops, R, WORD_WIDTHS, execute, function};
 
 type Binary = fn(Ops, u8, u8, Operand) -> OpKind;
 
@@ -26,8 +25,43 @@ const SHIFTS: [(Binary, ShiftOp); 3] = [
     (Ops::sar, ShiftOp::Asr),
 ];
 
+/// Run the pass over a function of one block and compare the runs before and
+/// after it. Returns the remaining operations.
+fn run_and_compare(guest: Guest, kinds: &[OpKind]) -> Vec<OpKind> {
+    let original = function(kinds);
+    let mut optimized = original.clone();
+    let passes = ["absorbed-definitions"];
+    let changes = run_passes(&mut optimized, &passes, &RegionContract::default())
+        .expect("the pass is registered");
+    let result: Vec<OpKind> = optimized.blocks[0]
+        .ops
+        .iter()
+        .map(|op| op.kind.clone())
+        .collect();
+    if changes != 0 {
+        for (position, &first) in BOUNDARIES.iter().enumerate() {
+            for (offset, &second) in BOUNDARIES.iter().enumerate() {
+                let third = BOUNDARIES[(position + offset) % BOUNDARIES.len()];
+                let inputs = [first, second, third];
+                let mut expected = execute(guest, &original, inputs);
+                let mut actual = execute(guest, &optimized, inputs);
+                if guest == Guest::RiscV {
+                    // RISC-V has no status flags.
+                    expected.rflags = 0;
+                    actual.rflags = 0;
+                }
+                assert_eq!(
+                    actual, expected,
+                    "{guest:?} inputs {inputs:x?}\n{kinds:#?}\nbecame\n{result:#?}"
+                );
+            }
+        }
+    }
+    result
+}
+
 fn absorb(kinds: &[OpKind]) -> Vec<OpKind> {
-    run_and_compare(Guest::RiscV, kinds, &["absorbed-definitions"])
+    run_and_compare(Guest::RiscV, kinds)
 }
 
 fn riscv(width: OpWidth) -> Ops {
@@ -38,7 +72,7 @@ fn riscv(width: OpWidth) -> Ops {
 }
 
 fn assert_unchanged(guest: Guest, kinds: &[OpKind]) {
-    let result = run_and_compare(guest, kinds, &["absorbed-definitions"]);
+    let result = run_and_compare(guest, kinds);
     assert_eq!(format!("{result:#?}"), format!("{kinds:#?}"));
 }
 

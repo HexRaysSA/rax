@@ -21,6 +21,7 @@ use crate::optimize::registry::BlockContext;
 use super::build::{Binary, Shift, as_binary, as_shift, binary, constant};
 use super::facts::{Facts, is_barrier};
 use super::guest::{Guest, has_plain_operands, is_bitmask_immediate};
+use super::operands::{reads_register, writes_register};
 use super::transfer::{known_result, scalar_result};
 use super::updates_flags;
 
@@ -181,7 +182,7 @@ fn reader(
         if position > index + MAX_DISTANCE {
             return None;
         }
-        if op.kind.source_vregs().contains(&register) {
+        if reads_register(&op.kind, register) {
             if reader.is_some() {
                 return None;
             }
@@ -192,14 +193,13 @@ fn reader(
         if is_observed || is_barrier(&op.kind) {
             return None;
         }
-        let dests = op.kind.dests();
-        if dests.contains(&register) {
+        if writes_register(&op.kind, register) {
             return reader.filter(|_| op_fully_defines(&op.kind));
         }
         if reader.is_none()
             && definition
                 .source()
-                .is_some_and(|source| dests.contains(&source))
+                .is_some_and(|source| writes_register(&op.kind, source))
         {
             return None;
         }
@@ -212,8 +212,9 @@ fn reader(
 pub(in crate::optimize) fn absorb_definitions(
     block: &mut SmirBlock,
     context: &BlockContext<'_>,
+    _: &mut Facts,
 ) -> usize {
-    if Guest::of_block(block) != Guest::RiscV {
+    if context.guest != Guest::RiscV {
         return 0;
     }
     let mut absorbed = 0;

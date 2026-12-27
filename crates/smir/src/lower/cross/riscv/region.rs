@@ -56,6 +56,19 @@ pub enum RiscVHartRegister {
     },
     /// `mie`, or `sie` if `delegated`.
     InterruptEnables { delegated: bool },
+    /// `mip`, or `sip` if `delegated`. Only the supervisor interrupts change,
+    /// and only the software interrupt through `sip`.
+    PendingInterrupts { delegated: bool },
+    /// `mideleg`, whose value selects the mode that takes an interrupt. Reads and
+    /// writes apply `mask`.
+    Delegation { mask: u64 },
+    /// Address of a trap handler at `offset`. The low two bits of a new value
+    /// are the mode: 1 remains, and every other one becomes 0. `mask` has the
+    /// bits of the register except bit 1.
+    TrapVector { offset: i32, mask: u64 },
+    /// A register without storage. It has the same value for every access and
+    /// ignores writes.
+    Constant { value: u64 },
     /// A counter shifted right by `shift` bits, of which `mask` remains. The
     /// access does not change it.
     Counter {
@@ -118,7 +131,8 @@ pub struct RiscVRegionExits {
     /// `retirement_budget`, and exit with `EXIT_BUDGET` at the block's PC when
     /// they do not. `loop_budget` is then unused.
     pub exact_budget: bool,
-    /// Search `chain_table_ptr` on exits to a guest PC before returning.
+    /// Search `chain_table_ptr` on exits to a guest PC, and ask `resolve_fn` for
+    /// an address that it does not have, before returning.
     pub chained: bool,
 }
 
@@ -136,7 +150,9 @@ mod tests {
     };
     use crate::ir::flags::FlagUpdate;
     use crate::ir::ops::OpKind;
-    use crate::ir::types::{ArchReg, Condition, FunctionId, OpWidth, RiscVReg, SrcOperand, VReg};
+    use crate::ir::types::{
+        ArchReg, BlockId, Condition, FunctionId, OpWidth, RiscVReg, SrcOperand, VReg,
+    };
     use crate::ir::{FunctionBuilder, SmirFunction, Terminator};
     use crate::lower::SmirLowerer;
     #[cfg(target_arch = "aarch64")]
@@ -181,8 +197,9 @@ mod tests {
             }
         }
 
+        /// Where a chained exit continues.
         fn code_address(&self) -> u64 {
-            self.memory.as_ptr() as u64 + self.entry as u64
+            self.memory.as_ptr() as u64
         }
 
         fn run(&self, state: &mut RiscVGuestRegs) {
@@ -398,6 +415,39 @@ mod tests {
         assert_eq!([state.f[0], state.f[31]], [BOX | 0x3f80_0001; 2]);
     }
 
+    /// A far call computes its target from the PC before it jumps through a
+    /// register.
+    #[test]
+    fn a_jump_to_a_known_block_compares_nothing() {
+        const TARGET: u64 = 0x2_0000;
+        let code = |jump: &dyn Fn(VReg, BlockId) -> Terminator| {
+            let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+            let address = builder.alloc_vreg();
+            let target = builder.create_block(TARGET);
+            builder.push_op(
+                0x1000,
+                OpKind::Mov {
+                    dst: address,
+                    src: SrcOperand::Imm(TARGET as i64),
+                    width: OpWidth::W64,
+                },
+            );
+            builder.set_terminator(jump(address, target));
+            builder.switch_to_block(target);
+            builder.push_op(TARGET, increment(1));
+            builder.set_terminator(Terminator::Return { values: vec![] });
+            let mut lowerer = HostLowerer::new();
+            lowerer.lower_function(&builder.finish()).unwrap();
+            lowerer.finalize().unwrap()
+        };
+        let direct = code(&|_, target| Terminator::Branch { target });
+        let computed = code(&|address, target| Terminator::IndirectBranch {
+            target: address,
+            possible_targets: vec![target],
+        });
+        assert_eq!(computed, direct);
+    }
+
     #[test]
     fn a_jump_that_leaves_the_region_is_recorded() {
         const JUMP: u64 = 0x1_2345_6004;
@@ -539,9 +589,46 @@ mod tests {
             assert_eq!(state.exit_reason, EXIT_RETURN);
         }
 
+        // The runtime can know a region that the table does not have.
+        let elsewhere = RvChainEntry {
+            region: 0x66,
+            ..entry
+        };
+        let resolving = |context: u64, target: u64, result: u64| RiscVGuestRegs {
+            resolve_fn: resolve_to_context as *const () as usize as u64,
+            ctx: result,
+            ..start(context, target)
+        };
+        let known = &raw const elsewhere as u64;
+        for (context, target) in [(8, TARGET), (7, same_slot)] {
+            let mut state = resolving(context, target, known);
+            first.run(&mut state);
+            assert_eq!(state.x[1..3], [1, 0x41]);
+            assert_eq!((state.pc, state.region_token), (TARGET + 4, 0x66));
+
+            let mut state = resolving(context, target, 0);
+            first.run(&mut state);
+            assert_eq!((state.pc, state.region_token), (target, 0x44));
+        }
+
         request.store(2, std::sync::atomic::Ordering::Relaxed);
-        let mut state = start(7, TARGET);
-        first.run(&mut state);
-        assert_eq!((state.pc, state.region_token), (TARGET, 0x44));
+        for mut state in [start(7, TARGET), resolving(8, TARGET, known)] {
+            first.run(&mut state);
+            assert_eq!((state.pc, state.region_token), (TARGET, 0x44));
+        }
+    }
+
+    /// `resolve_fn` that returns the entry in `ctx` once. The entered region
+    /// asks again when it ends.
+    #[cfg(target_arch = "x86_64")]
+    unsafe extern "sysv64" fn resolve_to_context(state: *mut RiscVGuestRegs) -> u64 {
+        // SAFETY: Generated code passes its register file.
+        std::mem::take(unsafe { &mut (*state).ctx })
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe extern "C" fn resolve_to_context(state: *mut RiscVGuestRegs) -> u64 {
+        // SAFETY: Generated code passes its register file.
+        std::mem::take(unsafe { &mut (*state).ctx })
     }
 }

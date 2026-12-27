@@ -8,12 +8,15 @@ use crate::ir::ops::OpKind;
 use crate::ir::types::BlockId;
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 
+use super::analysis::graph::Graph;
+
 /// Fold degenerate conditional branches and drop unreachable blocks.
 ///
 /// - A `CondBranch` whose two targets are identical becomes an unconditional
-///   `Branch` (the condition no longer matters).
-/// - Blocks not reachable from the entry are removed (they can arise after
-///   constant folding / block merging).
+///   `Branch` (the condition no longer matters), except after an eBPF jump,
+///   which checks its target only when it is taken.
+/// - Blocks not reachable from the entry are removed. They arise when a branch
+///   becomes unconditional or blocks are merged.
 ///
 /// Runs in O(B + E) time. Returns the number of transformations applied.
 pub fn branch_folding(func: &mut SmirFunction) -> usize {
@@ -28,16 +31,28 @@ pub(super) fn fold_equal_targets(func: &mut SmirFunction) -> usize {
             true_target,
             false_target,
             ..
-        } = &block.terminator
+        } = block.terminator
+            && true_target == false_target
+            && !checks_taken_target(block)
         {
-            if true_target == false_target {
-                let target = *true_target;
-                block.set_terminator(Terminator::Branch { target });
-                changes += 1;
-            }
+            block.set_terminator(Terminator::Branch {
+                target: true_target,
+            });
+            changes += 1;
         }
     }
     changes
+}
+
+/// Whether the taken edge of the branch that ends `block` can trap although
+/// the other edge leads to the same block: an eBPF jump checks its target at
+/// the jump, and the next instruction is checked when it is fetched.
+pub(super) fn checks_taken_target(block: &SmirBlock) -> bool {
+    block
+        .ops
+        .iter()
+        .rev()
+        .any(|op| matches!(op.kind, OpKind::EbpfInstruction { .. }))
 }
 
 /// Drop the blocks that no path from the entry reaches.
@@ -103,28 +118,20 @@ fn remove_unreachable(func: &mut SmirFunction) -> usize {
 pub(super) struct YieldingBlocks(FastHashSet<BlockId>);
 
 impl YieldingBlocks {
-    pub(super) fn of(func: &SmirFunction) -> Self {
+    /// The blocks of `func`, whose edges are `graph`.
+    pub(super) fn of(func: &SmirFunction, graph: &Graph) -> Self {
         if !func.attrs.yield_backward_edges {
             return Self::default();
         }
-        let addresses: FastHashMap<BlockId, u64> = func
-            .blocks
-            .iter()
-            .map(|block| (block.id, block.guest_pc))
-            .collect();
-        let yields = |block: &&SmirBlock| {
+        let yields = |&(index, block): &(usize, &SmirBlock)| {
             let end = block.ops.last().map_or(block.guest_pc, |op| op.guest_pc);
-            block.terminator.successors().into_iter().any(|target| {
-                target == block.id || addresses.get(&target).is_some_and(|&pc| pc < end)
+            graph.successors(index).iter().any(|&target| {
+                let target = target as usize;
+                target == index || func.blocks[target].guest_pc < end
             })
         };
-        Self(
-            func.blocks
-                .iter()
-                .filter(yields)
-                .map(|block| block.id)
-                .collect(),
-        )
+        let blocks = func.blocks.iter().enumerate().filter(yields);
+        Self(blocks.map(|(_, block)| block.id).collect())
     }
 
     /// Add blocks after which control can leave for other reasons.
@@ -132,7 +139,14 @@ impl YieldingBlocks {
         self.0.extend(blocks);
     }
 
-    pub(super) fn contains(&self, block: BlockId) -> bool {
+    /// Record in `graph` that control can leave the function after the blocks.
+    pub(super) fn add_exits(&self, graph: &mut Graph) {
+        for &block in &self.0 {
+            graph.add_exit(block);
+        }
+    }
+
+    fn contains(&self, block: BlockId) -> bool {
         self.0.contains(&block)
     }
 }
@@ -145,7 +159,8 @@ impl YieldingBlocks {
 ///
 /// Returns the number of blocks merged.
 pub fn block_merging(func: &mut SmirFunction) -> usize {
-    merge_blocks(func, &mut YieldingBlocks::of(func), &|_| false)
+    let mut yielding = YieldingBlocks::of(func, &Graph::new(func));
+    merge_blocks(func, &mut yielding, &|_| false)
 }
 
 /// [`block_merging`] that keeps the edges in `yielding` between blocks, and

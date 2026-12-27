@@ -183,9 +183,10 @@ impl X86_64Lowerer {
         if BORROWED_OPERANDS.get() {
             return Ok(false);
         }
-        // The frame of the probe holds RAX, RSI and RDI, and the state holds RSP
-        // and RBP. The instruction can write any other register directly.
-        let to_rax = matches!(operand.result, OperandResult::Register(0 | 4..=7));
+        // The frame of the probe holds RAX, RSI and RDI, and the state holds RSP,
+        // RBP and R16 to R31. The instruction can write any other register
+        // directly.
+        let to_rax = matches!(operand.result, OperandResult::Register(0 | 4..=7 | 16..=31));
         let Some(rewritten) = with_rsi_operand(&operand.instruction, to_rax) else {
             return Ok(false);
         };
@@ -272,7 +273,7 @@ impl X86_64Lowerer {
                     0 => emitter.emit_mov_mr(rsp, SAVED_RAX, rax, OpWidth::W64),
                     6 => emitter.emit_mov_mr(rsp, SAVED_RSI, rax, OpWidth::W64),
                     7 => emitter.emit_mov_mr(rsp, SAVED_RDI, rax, OpWidth::W64),
-                    4 | 5 => {
+                    4 | 5 | 16..=31 => {
                         let (rdi, rbp) = (PhysReg::Rdi, PhysReg::Rbp);
                         emitter.emit_mov_rm(rdi, rbp, X86_STATE_PTR_AT_RBP, OpWidth::W64);
                         emitter.emit_mov_mr(rdi, i32::from(destination) * 8, rax, OpWidth::W64);

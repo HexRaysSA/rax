@@ -19,6 +19,8 @@
 
 mod checkpoint;
 
+use super::set_bits;
+
 /// Maximum number of external interrupts supported.
 pub const MAX_INTERRUPTS: usize = 496;
 
@@ -202,6 +204,17 @@ impl Nvic {
         let idx = irq as usize / 32;
         let bit = irq as usize % 32;
         (self.pending[idx] >> bit) & 1 != 0
+    }
+
+    /// The interrupts that are pending and enabled, in ascending order.
+    pub(in crate::cortex_m) fn deliverable(&self) -> impl Iterator<Item = u16> + '_ {
+        let words = self.pending.iter().zip(&self.enabled).enumerate();
+        words
+            .flat_map(|(index, (&pending, &enabled))| {
+                let bits = set_bits(u64::from(pending & enabled));
+                bits.map(move |bit| 32 * index as u16 + bit)
+            })
+            .take_while(|&irq| usize::from(irq) < self.num_interrupts)
     }
 
     /// Set an interrupt pending.
@@ -639,6 +652,24 @@ mod tests {
         nvic.enable(63);
         assert!(nvic.is_enabled(63));
         assert!(!nvic.is_enabled(64)); // Out of range
+    }
+
+    #[test]
+    fn deliverable_interrupts_are_enabled_pending_and_implemented() {
+        for implemented in [1, 32, 65, 240, 496] {
+            let mut nvic = Nvic::new(implemented, 8);
+            assert_eq!(nvic.deliverable().count(), 0);
+            for reg in 0..16u32 {
+                nvic.write_ispr(reg as usize, 0x8421_0c03_u32.rotate_left(reg));
+                nvic.write_iser(reg as usize, 0x9669_ffff_u32.rotate_right(reg));
+            }
+            let expected: Vec<u16> = (0..512)
+                .filter(|&irq| nvic.is_pending(irq) && nvic.is_enabled(irq))
+                .collect();
+            assert!(!expected.is_empty(), "{implemented} interrupts");
+            let deliverable: Vec<u16> = nvic.deliverable().collect();
+            assert_eq!(deliverable, expected, "{implemented} interrupts");
+        }
     }
 
     #[test]

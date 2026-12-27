@@ -1,8 +1,7 @@
 //! AMD XOP packed rotate and signed-direction shift execution.
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::execute::system::is_canonical_48;
-use crate::flags;
+use crate::linear::is_canonical_range;
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
@@ -66,6 +65,26 @@ fn write_vector_zero_upper(vcpu: &mut X86_64Vcpu, register: u8, width: usize, by
     vcpu.regs.zmm_high[index] = [0; 4];
 }
 
+/// Read a memory operand. Returns `None` after #SS(0), #GP(0) or #AC(0); XOP
+/// operands of 16 and 32 bytes have an alignment of 16 bytes for #AC.
+fn load_operand<const N: usize>(
+    vcpu: &mut X86_64Vcpu,
+    address: u64,
+    stack_segment: bool,
+) -> Result<Option<[u8; N]>> {
+    if vcpu.sregs.cs.l && !is_canonical_range(address, N as u64) {
+        vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
+        return Ok(None);
+    }
+    if address & 15 != 0 && vcpu.alignment_checks_enabled() {
+        vcpu.inject_exception(17, Some(0))?;
+        return Ok(None);
+    }
+    let mut bytes = [0; N];
+    vcpu.mmu.read(address, &mut bytes, &vcpu.sregs)?;
+    Ok(Some(bytes))
+}
+
 #[inline]
 fn transform_element(value: u64, bits: u32, count: i8, kind: XopPackedBitKind) -> u64 {
     let mask = if bits == 64 {
@@ -125,14 +144,6 @@ fn transform_vector(
     result
 }
 
-#[inline]
-fn alignment_check_enabled(vcpu: &X86_64Vcpu) -> bool {
-    const CR0_AM: u64 = 1 << 18;
-    vcpu.sregs.cr0 & CR0_AM != 0
-        && vcpu.regs.rflags & flags::bits::AC != 0
-        && vcpu.sregs.cs.selector & 3 == 3
-}
-
 /// Execute VPROT[B/W/D/Q], VPSHL[B/W/D/Q], or VPSHA[B/W/D/Q].
 ///
 /// Encoding and dynamic XOP/#NM validation have already completed. Memory
@@ -183,22 +194,10 @@ pub(crate) fn execute_xop_packed_bit(
     };
 
     let rm_value = if let Some((address, stack_segment)) = memory_operand {
-        if vcpu.sregs.cs.l {
-            let canonical = address
-                .checked_add(15)
-                .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last));
-            if !canonical {
-                vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-                return Ok(None);
-            }
-        }
-        if address & 15 != 0 && alignment_check_enabled(vcpu) {
-            vcpu.inject_exception(17, Some(0))?;
+        let Some(bytes) = load_operand::<16>(vcpu, address, stack_segment)? else {
             return Ok(None);
-        }
-
-        let bytes = vcpu.read_bytes(address, 16)?;
-        bytes.try_into().expect("complete 16-byte XOP memory read")
+        };
+        bytes
     } else {
         xmm_bytes(vcpu, rm)
     };
@@ -250,23 +249,18 @@ pub(crate) fn execute_xop_vpcmov(
     let selected_register = (immediate >> 4) & if vcpu.sregs.cs.l { 0x0F } else { 0x07 };
 
     let rm_value = if let Some((address, stack_segment)) = memory_operand {
-        if vcpu.sregs.cs.l {
-            let canonical = address
-                .checked_add(width as u64 - 1)
-                .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last));
-            if !canonical {
-                vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-                return Ok(None);
-            }
-        }
-        if address & 15 != 0 && alignment_check_enabled(vcpu) {
-            vcpu.inject_exception(17, Some(0))?;
+        let loaded = if width == 32 {
+            load_operand::<32>(vcpu, address, stack_segment)?
+        } else {
+            load_operand::<16>(vcpu, address, stack_segment)?.map(|low| {
+                let mut bytes = [0_u8; 32];
+                bytes[..16].copy_from_slice(&low);
+                bytes
+            })
+        };
+        let Some(bytes) = loaded else {
             return Ok(None);
-        }
-
-        let loaded = vcpu.read_bytes(address, width)?;
-        let mut bytes = [0_u8; 32];
-        bytes[..width].copy_from_slice(&loaded);
+        };
         bytes
     } else {
         vector_bytes(vcpu, rm, width)
@@ -344,23 +338,10 @@ pub(crate) fn execute_xop_vpcom(
     let predicate = ctx.consume_u8()? & 7;
 
     let source2 = if let Some((address, stack_segment)) = memory_operand {
-        if vcpu.sregs.cs.l {
-            let canonical = address
-                .checked_add(15)
-                .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last));
-            if !canonical {
-                vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-                return Ok(None);
-            }
-        }
-        if address & 15 != 0 && alignment_check_enabled(vcpu) {
-            vcpu.inject_exception(17, Some(0))?;
+        let Some(bytes) = load_operand::<16>(vcpu, address, stack_segment)? else {
             return Ok(None);
-        }
-        let bytes = vcpu.read_bytes(address, 16)?;
+        };
         bytes
-            .try_into()
-            .expect("complete 16-byte VPCOM memory read")
     } else {
         xmm_bytes(vcpu, rm)
     };

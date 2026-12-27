@@ -893,17 +893,50 @@ pub fn riscv_hwprobe(
     Ok(0)
 }
 
-/// `membarrier`: with one CPU executing every thread, each barrier is
-/// already satisfied.
-pub fn membarrier(cmd: i32, flags: u32) -> SysResult {
+/// `riscv_flush_icache`: every thread of the process executes what was stored
+/// before, wherever that was. The range is not looked at, as in Linux. With
+/// `SYS_RISCV_FLUSH_ICACHE_LOCAL`, only the caller has to, and it does so when
+/// it returns to the guest.
+pub fn riscv_flush_icache(c: &Ctx<'_>, flags: u64) -> SysResult {
+    const LOCAL: u64 = 1;
+    if flags & !LOCAL != 0 {
+        return Err(Errno(EINVAL));
+    }
+    if flags & LOCAL == 0 {
+        c.p.space.synchronize_cpus(true);
+    }
+    Ok(0)
+}
+
+/// `membarrier`: each thread that runs in the guest passes a memory barrier
+/// before the call returns. A thread outside of it does so when it enters.
+pub fn membarrier(c: &Ctx<'_>, cmd: i32, flags: u32) -> SysResult {
     const QUERY: i32 = 0;
-    const SUPPORTED: u64 = 1 | 2 | 4 | 8 | 16 | 32 | 64;
+    const GLOBAL: i32 = 1 << 0;
+    const GLOBAL_EXPEDITED: i32 = 1 << 1;
+    const REGISTER_GLOBAL_EXPEDITED: i32 = 1 << 2;
+    const PRIVATE_EXPEDITED: i32 = 1 << 3;
+    const REGISTER_PRIVATE_EXPEDITED: i32 = 1 << 4;
+    const PRIVATE_EXPEDITED_SYNC_CORE: i32 = 1 << 5;
+    const REGISTER_PRIVATE_EXPEDITED_SYNC_CORE: i32 = 1 << 6;
+    const SUPPORTED: i32 = GLOBAL
+        | GLOBAL_EXPEDITED
+        | REGISTER_GLOBAL_EXPEDITED
+        | PRIVATE_EXPEDITED
+        | REGISTER_PRIVATE_EXPEDITED
+        | PRIVATE_EXPEDITED_SYNC_CORE
+        | REGISTER_PRIVATE_EXPEDITED_SYNC_CORE;
     if flags != 0 {
         return Err(Errno(EINVAL));
     }
     match cmd {
-        QUERY => Ok(SUPPORTED),
-        c if c > 0 && (c as u64) & SUPPORTED == c as u64 && (c as u64).is_power_of_two() => Ok(0),
-        _ => Err(Errno(EINVAL)),
+        QUERY => return Ok(SUPPORTED as u64),
+        GLOBAL | GLOBAL_EXPEDITED | PRIVATE_EXPEDITED => c.p.space.synchronize_cpus(false),
+        PRIVATE_EXPEDITED_SYNC_CORE => c.p.space.synchronize_cpus(true),
+        REGISTER_GLOBAL_EXPEDITED
+        | REGISTER_PRIVATE_EXPEDITED
+        | REGISTER_PRIVATE_EXPEDITED_SYNC_CORE => {}
+        _ => return Err(Errno(EINVAL)),
     }
+    Ok(0)
 }

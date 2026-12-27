@@ -2401,10 +2401,7 @@ impl X86_64Lowerer {
         // Snapshot live legacy GPRs before evaluating the address. Guest RSP
         // and RBP are deliberately absent from the spill and retain their
         // frozen values in GuestRegs; EGPRs are already state-backed.
-        self.emit_unpark_flags();
-        self.code.emit_u8(0x50); // push rax
-        self.emit_load_state_ptr_rax();
-        self.code.emit_u8(0x9C); // pushfq
+        self.emit_access_frame();
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_x86_state_address_rsi(addr)?;
 

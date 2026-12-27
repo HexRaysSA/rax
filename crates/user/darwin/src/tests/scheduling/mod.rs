@@ -5,4 +5,5 @@ use super::harness;
 mod bounded;
 mod continuation;
 mod exclusive;
+mod parallel;
 mod threads;

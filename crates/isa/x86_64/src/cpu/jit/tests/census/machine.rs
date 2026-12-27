@@ -5,6 +5,8 @@
 //! executes instead of faulting on its operands.
 
 use super::super::*;
+use crate::execute::system::x86_real_mode_segment;
+use crate::flags;
 use rax_state::snapshot::{Registers, SystemRegisters};
 use rax_state::x86_64::Segment;
 use std::sync::Arc;
@@ -14,6 +16,9 @@ const MEMORY_SIZE: usize = 0x40_0000;
 const PML4: u64 = 0x1000;
 const PDPT: u64 = 0x2000;
 const PD: u64 = 0x3000;
+/// The TSS of virtual-8086 mode, whose I/O permission bitmap permits all ports.
+const TSS: u64 = 0x1_0000;
+const IO_BITMAP: u16 = 0x68;
 /// Distance between two code slots. It holds one instruction and its frame.
 pub(super) const SLOT: u64 = 0x40;
 
@@ -22,6 +27,8 @@ pub(in super::super) enum Mode {
     Long,
     Protected32,
     Real16,
+    /// Virtual-8086 mode with an IOPL of 3.
+    Virtual8086,
 }
 
 impl Mode {
@@ -30,28 +37,37 @@ impl Mode {
             Self::Long => "mode64",
             Self::Protected32 => "mode32",
             Self::Real16 => "mode16",
+            Self::Virtual8086 => "vm86",
         }
+    }
+
+    pub(in super::super) fn is_16_bit(self) -> bool {
+        matches!(self, Self::Real16 | Self::Virtual8086)
     }
 
     /// First and one-past-last address of the code slots.
     fn code_window(self) -> (u64, u64) {
-        match self {
-            Self::Long | Self::Protected32 => (0x10_0000, 0x20_0000),
-            Self::Real16 => (0x4000, 0x8000),
+        if self.is_16_bit() {
+            (0x4000, 0x8000)
+        } else {
+            (0x10_0000, 0x20_0000)
         }
     }
 
     pub(in super::super) fn data(self) -> u64 {
-        match self {
-            Self::Long | Self::Protected32 => 0x20_0000,
-            Self::Real16 => 0x9000,
-        }
+        if self.is_16_bit() { 0x9000 } else { 0x20_0000 }
     }
 
     pub(super) fn stack(self) -> u64 {
+        if self.is_16_bit() { 0xF000 } else { 0x30_0000 }
+    }
+
+    /// RFLAGS with clear status flags.
+    pub(super) fn flags(self) -> u64 {
+        const ENABLED: u64 = 0x202;
         match self {
-            Self::Long | Self::Protected32 => 0x30_0000,
-            Self::Real16 => 0xF000,
+            Self::Virtual8086 => ENABLED | flags::bits::VM | flags::bits::IOPL_MASK,
+            Self::Long | Self::Protected32 | Self::Real16 => ENABLED,
         }
     }
 }
@@ -95,14 +111,16 @@ fn segment(selector: u16, base: u64, limit: u32, code: bool, mode: Mode) -> Segm
 }
 
 fn system_registers(mode: Mode) -> SystemRegisters {
-    let limit = if mode == Mode::Real16 {
-        0xFFFF
+    let limit = if mode.is_16_bit() { 0xFFFF } else { u32::MAX };
+    let (code, data) = if mode == Mode::Virtual8086 {
+        let segment = x86_real_mode_segment(0, true);
+        (segment.clone(), segment)
     } else {
-        u32::MAX
+        let data = segment(0x10, 0, limit, false, mode);
+        (segment(0x08, 0, limit, true, mode), data)
     };
-    let data = segment(0x10, 0, limit, false, mode);
     let mut sregs = SystemRegisters {
-        cs: segment(0x08, 0, limit, true, mode),
+        cs: code,
         ds: data.clone(),
         es: data.clone(),
         fs: data.clone(),
@@ -126,6 +144,11 @@ fn system_registers(mode: Mode) -> SystemRegisters {
             sregs.efer = 1;
         }
         Mode::Real16 => sregs.cr0 = 0x32,
+        Mode::Virtual8086 => {
+            sregs.cr0 = 0x33;
+            sregs.tr.base = TSS;
+            sregs.tr.limit = u32::from(IO_BITMAP) + 0x2000;
+        }
     }
     sregs
 }
@@ -143,7 +166,7 @@ fn registers(mode: Mode) -> Registers {
         rdi: data + 0x400,
         rsp: mode.stack(),
         rbp: mode.stack() + 0x80,
-        rflags: 0x202,
+        rflags: mode.flags(),
         ..Registers::default()
     };
     if mode == Mode::Long {
@@ -219,6 +242,12 @@ impl Machine {
             for (address, entry) in Self::page_tables() {
                 memory.write_obj(entry, GuestAddress(address)).unwrap();
             }
+        }
+        if mode == Mode::Virtual8086 {
+            const BITMAP_OFFSET: u64 = 0x66;
+            memory
+                .write_obj(IO_BITMAP, GuestAddress(TSS + BITMAP_OFFSET))
+                .unwrap();
         }
         let data: Vec<u8> = (0..0x1000u32).map(|n| (n * 7 + 1) as u8).collect();
         memory

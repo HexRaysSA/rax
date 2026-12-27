@@ -285,9 +285,15 @@ impl X86InstructionBytes {
     /// mandatory prefix. One optional final REX prefix extends the encoded GPR
     /// and XMM fields. REX.W selects `PINSRQ` at opcode 0F3A 22H and is ignored
     /// for `PINSRB` and both `PINSRW` forms; MMX indices remain three bits.
-    /// Memory sources, other or repeated prefixes, non-final or duplicate REX,
-    /// REX2, VEX/EVEX, truncated instructions, and trailing bytes fail closed.
+    /// REX2 is accepted for a source from R16 to R31. Memory sources, other or
+    /// repeated prefixes, non-final or duplicate REX, other REX2 forms,
+    /// VEX/EVEX, truncated instructions, and trailing bytes fail closed.
     pub fn legacy_register_scalar_insert_replay(&self) -> Option<X86LegacyScalarInsertReplay> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            let mut replay = form.rex.legacy_register_scalar_insert_replay()?;
+            replay.source += form.rm;
+            return Some(replay);
+        }
         let (operand_size, rex, tail) = match self.as_slice() {
             [0x66, rex @ 0x40..=0x4F, tail @ ..] => (true, Some(*rex), tail),
             [0x66, tail @ ..] => (true, None, tail),
@@ -336,8 +342,12 @@ impl X86InstructionBytes {
     /// Rewrite a validated scalar-insert source to RAX/EAX while retaining the
     /// exact destination, operation, width selector, and immediate. The x86-64
     /// lowerer uses this for guest RSP/RBP sources, which must be loaded from
-    /// guest state rather than read from the host stack/frame registers.
+    /// guest state rather than read from the host stack/frame registers, and for
+    /// R16 to R31, which exist only there.
     pub fn legacy_scalar_insert_with_source_rax(&self) -> Option<Self> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            return form.rex.legacy_scalar_insert_with_source_rax();
+        }
         let replay = self.legacy_register_scalar_insert_replay()?;
         let mut rewritten = *self;
         let modrm_index = self.as_slice().len().checked_sub(2)?;

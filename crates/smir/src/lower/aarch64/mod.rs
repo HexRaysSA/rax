@@ -49,12 +49,14 @@ mod jit;
 mod lanes;
 mod linked;
 mod logic;
+mod loop_edges;
 mod memory;
 mod mov;
 mod operand_table;
 mod ops;
 mod pauth;
 mod permute;
+mod recent_pages;
 mod require_apx;
 mod require_tbm;
 mod resize;
@@ -91,10 +93,11 @@ pub use saturating::aarch64_saturating_shape_valid;
 pub use scalar_simd::integer_scalar_provenance_valid;
 pub use tso::ResolvedTsoStrategy;
 pub use x86::{
-    X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_IRET, X86_CALLOUT_MOVS, X86_CALLOUT_NO_SUCCESSOR,
-    X86_CALLOUT_PLANNED, X86_CALLOUT_READ_MISS, X86_CALLOUT_SIZE_SHIFT, X86_CALLOUT_STOS,
-    X86_CALLOUT_SYSCALL, X86_CALLOUT_SYSRET, X86_CALLOUT_VECTORS, X86_CALLOUT_WRITE_MISS,
-    X86A64Callout, X86A64InstructionClass, X86A64RegionCode, X86A64RegionOptions, lower_x86_region,
+    X86_CALLOUT_DECODED, X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_IRET, X86_CALLOUT_MOVS,
+    X86_CALLOUT_NO_SUCCESSOR, X86_CALLOUT_PLANNED, X86_CALLOUT_READ_MISS, X86_CALLOUT_SIZE_SHIFT,
+    X86_CALLOUT_STOS, X86_CALLOUT_SYSCALL, X86_CALLOUT_SYSRET, X86_CALLOUT_WRITE_MISS,
+    X86A64Callout, X86A64Decode, X86A64InstructionClass, X86A64RegionCode, X86A64RegionOptions,
+    lower_x86_region,
 };
 #[cfg(any(test, feature = "test-instrumentation"))]
 pub use x86_simd::without_afp_for_test;
@@ -225,6 +228,10 @@ pub struct Aarch64Lowerer {
     /// Enable inline 1024-entry direct-mapped fast-TLB probes on scalar and vector
     /// loads/stores and on register pairs.
     fast_tlb_enabled: bool,
+    /// Compare addresses with the last page of their base register first.
+    recent_pages: bool,
+    /// Use the exclusive monitor of the host for guest exclusives.
+    host_monitor: bool,
     /// Cold helper slow paths emitted at the tail of `lower_function`.
     deferred_mem_slow_paths: Vec<fast_tlb::DeferredA64MemSlowPath>,
     /// Constants to emit behind the code.

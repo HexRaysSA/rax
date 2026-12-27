@@ -38,6 +38,7 @@ use tracing::{debug, info};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 use super::native::NativeExecution;
+use super::read_descriptor;
 
 mod bridge;
 mod context;

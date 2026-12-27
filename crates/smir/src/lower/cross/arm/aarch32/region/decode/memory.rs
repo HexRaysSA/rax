@@ -250,6 +250,7 @@ impl Decoder<'_> {
 
     /// LDM and STM. `before` and `up` are the P and U bits.
     fn multiple(&self, load: bool, before: bool, up: bool) -> Option<Op> {
+        let mut user = false;
         let (rn, list, writeback) = if self.thumb {
             let mut rn = None;
             let mut list = None;
@@ -263,7 +264,8 @@ impl Decoder<'_> {
             let writeback = self.insn.state != ExecutionState::Thumb2 || self.bit(21);
             (rn?, list?, writeback)
         } else {
-            if self.bit(22) {
+            user = self.bit(22);
+            if user && !self.has_native_user_registers(load) {
                 return None;
             }
             (self.field(16, 4), self.field(0, 16) as u16, self.bit(21))
@@ -288,8 +290,17 @@ impl Decoder<'_> {
                 } else {
                     -bytes
                 }),
+                user,
             },
         )
+    }
+
+    /// Whether native code can execute an A32 LDM or STM with `^`. It returns
+    /// from an exception if it loads the PC. Writeback is UNPREDICTABLE.
+    fn has_native_user_registers(&self, load: bool) -> bool {
+        let is_return = load && self.bit(15);
+        let writes_base = self.bit(21);
+        self.config.banks_stack && !self.config.big_endian && !is_return && !writes_base
     }
 
     fn push(&self) -> Option<Op> {
@@ -302,6 +313,7 @@ impl Decoder<'_> {
                 list,
                 first: -bytes,
                 writeback: Some(-bytes),
+                user: false,
             },
         )
     }
@@ -319,6 +331,7 @@ impl Decoder<'_> {
                 list,
                 first: 0,
                 writeback: Some(bytes),
+                user: false,
             },
         )
     }

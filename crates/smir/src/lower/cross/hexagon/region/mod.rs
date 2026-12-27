@@ -15,13 +15,17 @@ use crate::abi::hexagon::frame::CONTROL;
 use crate::abi::hexagon::vectors::VECTOR_CELLS;
 use rax_model_hexagon::decode::{self, PacketRules};
 use std::collections::HashMap;
+use std::ops::{Range, RangeInclusive};
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
 mod emit;
+mod float;
 mod form;
 mod frame;
 mod machine;
+mod place;
+mod simplify;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -79,7 +83,11 @@ const COUNTER_CELLS: usize = 2 * Counter::ALL.len();
 /// Operands of chunk loops.
 const ARGUMENTS: usize = (COUNTERS + COUNTER_CELLS).next_multiple_of(2);
 const ARGUMENT_CELLS: usize = 34;
-const SPILL: usize = ARGUMENTS + ARGUMENT_CELLS;
+/// Operands of a floating point operation that needs a call, and USR behind
+/// them. The flags of an operation with a result of 64 bits replace USR.
+const FLOAT: usize = ARGUMENTS + ARGUMENT_CELLS;
+const FLOAT_FLAGS: usize = FLOAT + 3;
+const SPILL: usize = FLOAT_FLAGS + 1;
 const SPILL_CELLS: usize = 64;
 /// Spare vector lines for exchanges between registers.
 const SPARE: usize = SPILL + SPILL_CELLS;
@@ -209,7 +217,8 @@ pub struct Registers {
     pub counters: u8,
 }
 
-/// Register pair that every packet advances by the same number.
+/// Register pair that advances with every packet, by the same number unless
+/// it is `Timer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Counter {
     /// Time stamp of a virtual machine, which `vmgettime` returns.
@@ -220,10 +229,19 @@ pub enum Counter {
     PktCount,
     /// S31:30, the processor cycles of the core.
     PCycle,
+    /// C31:30, the ticks of a timer whose period is not a whole number of
+    /// packets. Only the first packet of a run can read it.
+    Timer,
 }
 
 impl Counter {
-    pub const ALL: [Self; 4] = [Self::Time, Self::UpCycle, Self::PktCount, Self::PCycle];
+    pub const ALL: [Self; 5] = [
+        Self::Time,
+        Self::UpCycle,
+        Self::PktCount,
+        Self::PCycle,
+        Self::Timer,
+    ];
 
     /// Cell with the value at the start of the run.
     fn first(self) -> usize {
@@ -241,6 +259,7 @@ impl Counter {
         let counter = match cell.checked_sub(CONTROL)? {
             14 | 15 => Self::UpCycle,
             18 | 19 => Self::PktCount,
+            30 | 31 => Self::Timer,
             _ => return None,
         };
         Some((counter, (cell - CONTROL) & 1 != 0))
@@ -317,7 +336,8 @@ pub struct Options {
     /// Check the budget before every packet instead of once per block, so a
     /// caller can stop after any packet.
     pub single: bool,
-    /// Use the SIMD registers of the host for vector operations.
+    /// Use the SIMD registers of the host for vector operations and for scalar
+    /// floating point.
     pub simd: bool,
     /// Scalars in memory start with their most significant byte.
     pub big_endian: bool,
@@ -349,6 +369,9 @@ struct Entry {
     vector: bool,
     loops: usize,
     reserves: bool,
+    stores_once: bool,
+    only_translates: bool,
+    first: bool,
 }
 
 /// Compiled region. Guest words are only trusted while the owner knows that
@@ -359,6 +382,8 @@ pub struct Region {
     /// Code offset where links enter.
     loader: usize,
     entries: Vec<Entry>,
+    /// The lowest and the highest address of a packet.
+    span: RangeInclusive<u32>,
     exits: Vec<Exit>,
     used: Registers,
     changed: Registers,
@@ -416,12 +441,27 @@ impl Region {
 
     /// Index of the packet at `pc`.
     pub fn index(&self, pc: u32) -> Option<usize> {
+        // Handlers of events usually have other addresses.
+        if !self.span.contains(&pc) {
+            return None;
+        }
         self.entries.iter().position(|entry| entry.pc == pc)
     }
 
     /// Whether the vCPU has to execute the packet.
     pub fn callout(&self, index: usize) -> bool {
         self.entries[index].charge == 0
+    }
+
+    /// Packets that take their part of the budget together with this native
+    /// one. `enter` needs a budget for the rest of them.
+    pub fn block(&self, index: usize) -> Range<usize> {
+        let charge = |index: usize| self.entries[index].charge;
+        let mut start = index;
+        while start != 0 && charge(start - 1) == charge(start) + 1 {
+            start -= 1;
+        }
+        start..index + charge(index) as usize
     }
 
     /// Whether the packet has HVX instructions.
@@ -439,6 +479,24 @@ impl Region {
     /// against one.
     pub fn reserves(&self, index: usize) -> bool {
         self.entries[index].reserves
+    }
+
+    /// Whether the only store of the packet is one to contiguous bytes.
+    pub fn stores_once(&self, index: usize) -> bool {
+        self.entries[index].stores_once
+    }
+
+    /// Whether nothing but the translation of its scalar loads and stores can
+    /// stop the packet. If that fails for the address of a miss, the packet
+    /// raises this exception and has no other effect.
+    pub fn only_translates(&self, index: usize) -> bool {
+        self.entries[index].only_translates
+    }
+
+    /// Whether the packet has to be the first one of a run, which stops in
+    /// front of it otherwise.
+    pub fn starts_run(&self, index: usize) -> bool {
+        self.entries[index].first
     }
 
     pub fn pc(&self, index: usize) -> u32 {
@@ -549,6 +607,9 @@ struct Assembled {
 impl Assembled {
     fn finish(self, mapping: ExecutableMemory, code_bytes: usize, nodes: &[Node]) -> Region {
         let (used, changed) = form::registers(nodes);
+        let addresses = nodes.iter().map(|node| node.pc);
+        let lowest = addresses.clone().min().unwrap_or_default();
+        let highest = addresses.max().unwrap_or_default();
         let entries = nodes
             .iter()
             .zip(self.offsets)
@@ -561,6 +622,9 @@ impl Assembled {
                 vector: node.vector,
                 loops: node.packet.as_ref().map_or(0, Packet::loops),
                 reserves: node.reserved || node.reserves(),
+                stores_once: (node.packet.as_ref()).is_some_and(Packet::stores_once),
+                only_translates: (node.packet.as_ref()).is_some_and(Packet::only_translates),
+                first: node.reads_timer(),
             })
             .collect();
         Region {
@@ -568,6 +632,7 @@ impl Assembled {
             identity: self.identity,
             loader: self.loader,
             entries,
+            span: lowest..=highest,
             exits: self.exits,
             used,
             changed,
@@ -772,14 +837,20 @@ impl<'a> Assembly<'a> {
                 .ok_or(Limit::Packet(index))?;
             cold.extend(emission.cold.into_iter().map(|stub| (index, left, stub)));
         }
+        let mut function = None;
         for (index, refund, stub) in cold {
-            emit::cold(machine, stub, epilogue, |need| {
+            let number = |need| {
                 let target = match need {
                     Some(need) => Target::Miss { index, need },
                     None => Target::Packet(index),
                 };
                 exits.number(target, refund)
-            });
+            };
+            emit::cold(machine, stub, epilogue, &mut function, number);
+        }
+        if let Some(function) = function {
+            machine.bind(function);
+            machine.float_function();
         }
         for (label, index, refund) in exhausted {
             machine.bind(label);

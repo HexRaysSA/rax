@@ -184,19 +184,117 @@ unsafe fn holds(view: &MemoryView, start: u64, expected: &[u8]) -> Option<bool> 
         let current = unsafe { std::slice::from_raw_parts(host, expected.len()) };
         return Some(current == expected);
     }
-    let words = host.cast::<AtomicU64>();
-    let (expected, rest) = expected.as_chunks::<WORD>();
-    if !words.is_aligned() || !rest.is_empty() {
+    let (blocks, rest) = expected.as_chunks::<BLOCK>();
+    let (rest, bytes) = rest.as_chunks::<WORD>();
+    if !host.cast::<AtomicU64>().is_aligned() || !bytes.is_empty() {
         return None;
     }
-    let mut difference = 0;
-    for (index, word) in expected.iter().enumerate() {
+    // SAFETY: the region holds all blocks from here on.
+    let mut difference = unsafe { differing_bits(host, blocks) };
+    // SAFETY: the offset is at most the length of `expected`.
+    let words = unsafe { host.add(size_of_val(blocks)) }.cast::<AtomicU64>();
+    for (index, word) in rest.iter().enumerate() {
         // SAFETY: the region holds as many aligned words, and other threads
         // write to shared RAM with atomic operations only.
         let current = unsafe { &*words.add(index) }.load(Ordering::Relaxed);
         difference |= current ^ u64::from_ne_bytes(*word);
     }
     Some(difference == 0)
+}
+
+/// Bytes that [`differing_bits`] compares at once. Each helper call on shared
+/// RAM compares the whole program, and atomic loads of single words take
+/// several times as long.
+const BLOCK: usize = 64;
+
+/// Zero if the bytes at `host` equal `expected`. Other threads can write to
+/// them at the same time.
+///
+/// # Safety
+///
+/// `host` must be valid for reads of all blocks and aligned to eight bytes.
+unsafe fn differing_bits(host: *const u8, expected: &[[u8; BLOCK]]) -> u64 {
+    if expected.is_empty() {
+        return 0;
+    }
+    let difference: u64;
+    // SAFETY: the loop reads `expected.len()` blocks from both addresses,
+    // which the caller and the slice permit. It writes no memory. Machine
+    // instructions may read what other threads write. Each byte that they
+    // load was in memory during the loop, and that is all the result needs.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!(
+            "movi v0.2d, #0",
+            "2:",
+            "ldp q1, q2, [{host}], #32",
+            "ldp q3, q4, [{host}], #32",
+            "ldp q5, q6, [{expected}], #32",
+            "ldp q7, q16, [{expected}], #32",
+            "eor v1.16b, v1.16b, v5.16b",
+            "eor v2.16b, v2.16b, v6.16b",
+            "eor v3.16b, v3.16b, v7.16b",
+            "eor v4.16b, v4.16b, v16.16b",
+            "orr v1.16b, v1.16b, v2.16b",
+            "orr v3.16b, v3.16b, v4.16b",
+            "orr v0.16b, v0.16b, v1.16b",
+            "orr v0.16b, v0.16b, v3.16b",
+            "subs {blocks}, {blocks}, #1",
+            "b.ne 2b",
+            "umaxp v0.4s, v0.4s, v0.4s",
+            "fmov {difference}, d0",
+            host = inout(reg) host => _,
+            expected = inout(reg) expected.as_ptr() => _,
+            blocks = inout(reg) expected.len() => _,
+            difference = lateout(reg) difference,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _, out("v4") _,
+            out("v5") _, out("v6") _, out("v7") _, out("v16") _,
+            options(nostack, readonly),
+        );
+    }
+    // SAFETY: as above.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::asm!(
+            "pxor {all}, {all}",
+            "2:",
+            "movdqu {a}, [{host}]",
+            "movdqu {b}, [{host} + 16]",
+            "movdqu {c}, [{expected}]",
+            "movdqu {d}, [{expected} + 16]",
+            "pxor {a}, {c}",
+            "pxor {b}, {d}",
+            "por {all}, {a}",
+            "por {all}, {b}",
+            "movdqu {a}, [{host} + 32]",
+            "movdqu {b}, [{host} + 48]",
+            "movdqu {c}, [{expected} + 32]",
+            "movdqu {d}, [{expected} + 48]",
+            "pxor {a}, {c}",
+            "pxor {b}, {d}",
+            "por {all}, {a}",
+            "por {all}, {b}",
+            "add {host}, 64",
+            "add {expected}, 64",
+            "dec {blocks}",
+            "jnz 2b",
+            "movq {host}, {all}",
+            "psrldq {all}, 8",
+            "movq {difference}, {all}",
+            "or {difference}, {host}",
+            all = out(xmm_reg) _,
+            a = out(xmm_reg) _,
+            b = out(xmm_reg) _,
+            c = out(xmm_reg) _,
+            d = out(xmm_reg) _,
+            host = inout(reg) host => _,
+            expected = inout(reg) expected.as_ptr() => _,
+            blocks = inout(reg) expected.len() => _,
+            difference = lateout(reg) difference,
+            options(nostack, readonly),
+        );
+    }
+    difference
 }
 
 impl CompiledProgram {
@@ -353,6 +451,30 @@ mod tests {
         program.clear();
         assert_ne!(program.version(), version);
         assert!(program.ranges().is_empty() && program.matches(&views[0], &mut ram));
+    }
+
+    /// Two whole blocks and some words, so that every byte of a block and of
+    /// the rest differs once.
+    #[test]
+    fn a_change_of_any_byte_of_shared_memory_is_found() {
+        const TEXT: usize = 2 * BLOCK + 6 * size_of::<u64>();
+        let mut ram = ram();
+        let mut program = CompiledProgram::default();
+        let reader = ProgramReader::new(&mut ram, None);
+        program.extend(&reader, &[(0x1008, 0x1008 + TEXT as u64)]);
+        let mut view = MemoryView::default();
+        assert!(ram.native_view(&mut view));
+        assert!(view.shared.is_some());
+        for offset in 0..TEXT {
+            let address = 0x1008 + offset as u64;
+            let mut byte = [0];
+            ram.read_bytes(address, &mut byte).unwrap();
+            ram.write_bytes(address, &[byte[0] ^ 1 << (offset % 8)])
+                .unwrap();
+            assert!(!program.matches(&view, &mut ram), "byte {offset}");
+            ram.write_bytes(address, &byte).unwrap();
+            assert!(program.matches(&view, &mut ram), "byte {offset}");
+        }
     }
 
     #[test]

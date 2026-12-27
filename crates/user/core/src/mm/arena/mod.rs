@@ -270,24 +270,35 @@ impl FrameArena {
         Err(MmError::OutOfMemory)
     }
 
-    /// Returns `frame` to the pool. When parallel reader threads are active on
+    /// Returns `frame` to the pool, see [`Self::free_all`].
+    pub fn free(&self, frame: u64) {
+        self.free_all(vec![frame]);
+    }
+
+    /// Returns `frames` to the pool. When parallel reader threads are active on
     /// this arena's [`EpochDomain`], recycling is deferred until every pinned
     /// reader passes a quiescent point.
-    pub fn free(&self, frame: u64) {
-        debug_assert_eq!(frame & (PAGE_SIZE - 1), 0);
-        debug_assert!(frame < self.size);
+    pub fn free_all(&self, frames: Vec<u64>) {
+        debug_assert!(
+            frames
+                .iter()
+                .all(|frame| frame & (PAGE_SIZE - 1) == 0 && *frame < self.size)
+        );
+        if frames.is_empty() {
+            return;
+        }
         {
             let mut st = self.state.lock().unwrap();
-            st.in_use -= 1;
+            st.in_use -= frames.len() as u64;
             if !self.ebr.has_participants() {
-                st.free.push(frame);
+                st.free.extend(frames);
                 return;
             }
         }
         let state = self.state.clone();
         self.ebr.defer(move || {
             if let Ok(mut st) = state.lock() {
-                st.free.push(frame);
+                st.free.extend(frames);
             }
         });
     }

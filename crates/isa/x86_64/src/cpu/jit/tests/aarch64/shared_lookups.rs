@@ -7,7 +7,7 @@ use vm_memory::{Bytes, GuestAddress};
 use super::super::census::differential::{Random, prepare};
 use super::super::census::machine::{Machine, Mode};
 use super::super::source_changes::{PAGE_TABLE, map_small_pages};
-use super::{Pair, region_at_rip};
+use super::{Pair, host_code, region_at_rip};
 
 pub(super) const CODE: u64 = 0x10_0000;
 /// Distance between two programs.
@@ -207,23 +207,23 @@ pub(super) fn start(machine: &mut Machine, pc: u64, base: u64, state: u64) {
     machine.cpu.mmu.flush_tlb();
 }
 
-/// Lookups in front of the first unconditional branch of the region at RIP.
-/// Misses continue behind it.
-fn count_lookups(machine: &mut Machine) -> usize {
+/// Host instructions in front of the first unconditional branch of the region at
+/// RIP. Misses continue behind it.
+fn frequent_code(machine: &mut Machine) -> Vec<u32> {
     let region = region_at_rip(&mut machine.cpu).expect("the program has a region");
-    let (base, len) = region.exec.mapping_bounds();
-    // SAFETY: the mapping belongs to the region and is readable.
-    let bytes = unsafe { std::slice::from_raw_parts(base, len) };
     let is_unconditional_branch = |word: u32| word & 0xFC00_0000 == 0x1400_0000;
+    host_code(&region)
+        .into_iter()
+        .take_while(|word| !is_unconditional_branch(*word))
+        .collect()
+}
+
+/// Lookups in [`frequent_code`].
+fn count_lookups(machine: &mut Machine) -> usize {
     // UBFX X<d>, X<n>, #12, #A64_FAST_TLB_BITS
     let is_lookup =
-        |word: u32| word & !0x3FF == 0xD340_0000 | 12 << 16 | (11 + A64_FAST_TLB_BITS) << 10;
-    bytes[region.chain_offset..]
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
-        .take_while(|word| !is_unconditional_branch(*word))
-        .filter(|word| is_lookup(*word))
-        .count()
+        |word: &&u32| **word & !0x3FF == 0xD340_0000 | 12 << 16 | (11 + A64_FAST_TLB_BITS) << 10;
+    frequent_code(machine).iter().filter(is_lookup).count()
 }
 
 #[test]
@@ -236,6 +236,28 @@ fn accesses_of_a_run_share_a_lookup() {
         start(&mut pair.native, pc, base, 0);
         let lookups = count_lookups(&mut pair.native);
         assert_eq!(lookups, program.lookups, "{}", program.name);
+    }
+}
+
+/// The test of the shared lookup and the access itself.
+#[test]
+fn a_further_access_of_a_run_takes_two_host_instructions() {
+    const LOAD: [u8; 4] = [0x48, 0x8B, 0x4B, 0x08]; // mov rcx, [rbx + 8]
+    const STORE: [u8; 4] = [0x48, 0x89, 0x43, 0x18]; // mov [rbx + 18h], rax
+    const PUSH: [u8; 1] = [0x50]; // push rax
+    let mut pair = machines();
+    pair.native.cpu.jit_host.verify = false;
+    let mut length = |pc: u64, body: &[u8]| {
+        pair.load(pc, &in_a_loop(body));
+        start(&mut pair.native, pc, DATA + 0x8000, 0);
+        frequent_code(&mut pair.native).len()
+    };
+    // PUSH also changes RSP.
+    let accesses = [(&LOAD[..], 2), (&STORE, 2), (&PUSH, 3)];
+    for ((access, expected), pc) in accesses.into_iter().zip((CODE..).step_by(SLOT as usize)) {
+        let [short, long] = [(pc, 3), (pc + SLOT / 2, 5)]
+            .map(|(place, count)| length(place, &access.repeat(count)));
+        assert_eq!(long - short, 2 * expected, "{access:02x?}");
     }
 }
 

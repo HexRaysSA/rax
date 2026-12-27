@@ -36,7 +36,7 @@ impl X86_64Vcpu {
             // VRSQRTPS: packed singles
             if vex_l == 0 {
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -45,20 +45,10 @@ impl X86_64Vcpu {
                 self.regs.ymm_high[xmm_dst][0] = 0;
                 self.regs.ymm_high[xmm_dst][1] = 0;
             } else {
-                let (src0, src1, src2, src3) = if is_memory {
-                    (
-                        self.read_mem(addr, 8)?,
-                        self.read_mem(addr + 8, 8)?,
-                        self.read_mem(addr + 16, 8)?,
-                        self.read_mem(addr + 24, 8)?,
-                    )
+                let [src0, src1, src2, src3] = if is_memory {
+                    self.load_words(addr)?
                 } else {
-                    (
-                        self.regs.xmm[rm as usize][0],
-                        self.regs.xmm[rm as usize][1],
-                        self.regs.ymm_high[rm as usize][0],
-                        self.regs.ymm_high[rm as usize][1],
-                    )
+                    self.ymm_words(rm as usize)
                 };
                 self.regs.xmm[xmm_dst][0] = rsqrt_packed_f32(src0);
                 self.regs.xmm[xmm_dst][1] = rsqrt_packed_f32(src1);
@@ -99,7 +89,7 @@ impl X86_64Vcpu {
             // VRCPPS: packed singles
             if vex_l == 0 {
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -108,20 +98,10 @@ impl X86_64Vcpu {
                 self.regs.ymm_high[xmm_dst][0] = 0;
                 self.regs.ymm_high[xmm_dst][1] = 0;
             } else {
-                let (src0, src1, src2, src3) = if is_memory {
-                    (
-                        self.read_mem(addr, 8)?,
-                        self.read_mem(addr + 8, 8)?,
-                        self.read_mem(addr + 16, 8)?,
-                        self.read_mem(addr + 24, 8)?,
-                    )
+                let [src0, src1, src2, src3] = if is_memory {
+                    self.load_words(addr)?
                 } else {
-                    (
-                        self.regs.xmm[rm as usize][0],
-                        self.regs.xmm[rm as usize][1],
-                        self.regs.ymm_high[rm as usize][0],
-                        self.regs.ymm_high[rm as usize][1],
-                    )
+                    self.ymm_words(rm as usize)
                 };
                 self.regs.xmm[xmm_dst][0] = rcp_packed_f32(src0);
                 self.regs.xmm[xmm_dst][1] = rcp_packed_f32(src1);

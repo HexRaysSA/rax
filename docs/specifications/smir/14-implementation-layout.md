@@ -39,7 +39,7 @@
 | `crates/smir/interpreter/src/interpret/` | Direct interpreter over cached SMIR blocks. |
 | `crates/smir/src/optimize/pipeline.rs`, `optimize/registry.rs` | Pass order, rounds, region contract, and the list of local passes. |
 | `crates/smir/src/optimize/analysis/`, `optimize/liveness.rs` | Register tables, operation effects, control-flow graph with dominators and loops, and live sets. |
-| `crates/smir/src/optimize/` | Passes: `dead_code.rs`, `cfg.rs`, `global/` for value numbering, `local/` for scalar simplification, `flags/` for comparisons and conditions, `memory/` for addresses, `redundant_loads.rs` and `vector_alignment.rs`. |
+| `crates/smir/src/optimize/` | Passes: `dead_code.rs`, `cfg.rs`, `global/` for value numbering, `local/` for scalar simplification, and `memory/` for addresses. |
 
 ## 5. Lowering
 

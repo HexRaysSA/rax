@@ -347,36 +347,14 @@ impl X86_64Vcpu {
     /// whole instruction runs without interleaving); the only architectural
     /// behaviour to add is this decode-time legality check.
     ///
-    /// The LOCK prefix is not carried in a dedicated `InsnContext` field (to
-    /// avoid widening the struct used on every fetch); instead it is recovered
-    /// here by scanning the instruction's prefix region. `opcode` is the
-    /// primary opcode byte, `opcode_cursor` is its offset in `ctx.bytes` (so the
-    /// prefixes, including any 0xF0, occupy `[0, opcode_cursor)`), and
-    /// `ctx.cursor` points just past the primary opcode in both the full-decode
-    /// and decode-cache-hit paths.
+    /// Callers check `InsnContext::has_lock` first, which the prefix decoder
+    /// sets and the decode cache keeps. A search for the byte 0xF0 in front of
+    /// the opcode would also find the payload of a REX2 prefix. `opcode` is the
+    /// primary opcode byte, and `ctx.cursor` points just past it.
     ///
     /// Returns `Ok(true)` if the LOCK was illegal and #UD was delivered, so the
     /// caller must stop dispatching this instruction. Returns `Ok(false)` if the
     /// instruction may proceed.
-    #[inline(always)]
-    #[allow(dead_code)] // retained for non-cache callers / documentation; the hot
-    // path now caches the LOCK verdict and calls `enforce_lock_prefix_cold` directly.
-    pub(crate) fn enforce_lock_prefix(
-        &mut self,
-        ctx: &InsnContext,
-        opcode: u8,
-        opcode_cursor: usize,
-    ) -> Result<bool> {
-        // Fast path (inlined into the hot loop): no LOCK prefix (0xF0) among the
-        // prefix bytes => nothing to enforce. This is the overwhelmingly common
-        // case (prefix-less instructions resolve to an empty scan). Only when a
-        // 0xF0 is actually present do we take the cold legality path.
-        if !ctx.bytes[..opcode_cursor.min(ctx.bytes_len)].contains(&0xF0) {
-            return Ok(false);
-        }
-        self.enforce_lock_prefix_cold(ctx, opcode)
-    }
-
     #[cold]
     #[inline(never)]
     pub(crate) fn enforce_lock_prefix_cold(
@@ -504,6 +482,21 @@ impl X86_64Vcpu {
             segment_base,
             linear_mask,
         })
+    }
+
+    /// [`Self::narrow_address`] for the memory operand whose ModR/M byte is at
+    /// `modrm_start`.
+    #[inline]
+    pub(crate) fn modrm_narrow_address(
+        &self,
+        ctx: &InsnContext,
+        modrm_start: usize,
+    ) -> Result<Option<NarrowAddress>> {
+        if self.modrm_address_size(ctx) == ModrmAddressSize::Addr64 {
+            return Ok(None);
+        }
+        let (_, _, segment_base, _) = self.decode_modrm_addr_with_segment(ctx, modrm_start)?;
+        Ok(self.narrow_address(ctx, segment_base))
     }
 
     #[inline]

@@ -327,16 +327,114 @@ fn xbegin_continues_at_a_fallback_address_of_32_bits() {
         }
         let mut pair = Pair::new(mode);
         let base = if mode == Mode::Long { 0 } else { CODE };
-        pair.load(base + PC, &code);
-        pair.both(|machine| {
-            machine.cpu.sregs.cs.base = base;
-            (machine.cpu.regs.rip, machine.cpu.regs.rax) = (PC, 1);
-        });
-        let label = format!("{} {code:02x?}", mode.name());
-        let stop = pair.assert_agrees(1, &label);
-        assert_eq!(stop.retired, 1, "{label}");
-        let regs = &pair.native.cpu.regs;
-        assert_eq!((regs.rip, regs.rax), (fallback, 0), "{label}");
+        for limit in [0xFFFF, u32::MAX] {
+            pair.load(base + PC, &code);
+            pair.both(|machine| {
+                (machine.cpu.sregs.cs.base, machine.cpu.sregs.cs.limit) = (base, limit);
+                (machine.cpu.regs.rip, machine.cpu.regs.rax) = (PC, 1);
+            });
+            let label = format!("{} {code:02x?} limit {limit:#x}", mode.name());
+            let stop = pair.assert_agrees(1, &label);
+            // 64-bit code ignores the limit.
+            let continues = mode == Mode::Long || fallback <= u64::from(limit);
+            let expected = if continues { (fallback, 0) } else { (PC, 1) };
+            assert_eq!(stop.retired, u64::from(continues), "{label}");
+            let regs = &pair.native.cpu.regs;
+            assert_eq!((regs.rip, regs.rax), expected, "{label}");
+        }
+    }
+}
+
+/// A near branch to an offset behind the limit of CS raises #GP itself, whether
+/// its target is part of the region or not. Another limit at the same base needs
+/// another region.
+#[test]
+fn near_branches_respect_the_limit_of_the_code_segment() {
+    const PC: u64 = 0x1000;
+    const LIMIT: u32 = 0x101F;
+    /// INC EDX in front of each branch keeps the region going. EAX, the word at
+    /// `[EBX]` and the displacements name offset 0x1020 or, with one less, the
+    /// last one in the segment.
+    const BRANCHES: [(&str, &[u8]); 10] = [
+        ("jmp rel8", &[0x42, 0xEB, 0x1D]),
+        ("jmp rel32", &[0x42, 0xE9, 0x1A, 0, 0, 0]),
+        ("jz rel8", &[0x42, 0x39, 0xC0, 0x74, 0x1B]),
+        ("call rel32", &[0x42, 0xE8, 0x1A, 0, 0, 0]),
+        ("jecxz", &[0x42, 0xE3, 0x1D]),
+        ("jmp eax", &[0x42, 0xFF, 0xE0]),
+        ("call eax", &[0x42, 0xFF, 0xD0]),
+        ("jmp [ebx]", &[0x42, 0xFF, 0x23]),
+        ("call [ebx]", &[0x42, 0xFF, 0x13]),
+        ("push eax; ret", &[0x42, 0x50, 0xC3]),
+    ];
+    let mut pair = Pair::new(Mode::Protected32);
+    let mut base = CODE;
+    for (name, branch) in BRANCHES {
+        // Nothing reports the new code to the CPU.
+        base += 0x1000;
+        for limit in [LIMIT, LIMIT + 1, u32::MAX, LIMIT] {
+            for _ in 0..2 {
+                // HLT at every possible target.
+                let mut code = [HLT; 0x22];
+                code[..branch.len()].copy_from_slice(branch);
+                pair.load(base + PC, &code);
+                pair.both(|machine| {
+                    let data = machine.mode.data();
+                    let cpu = &mut machine.cpu;
+                    (cpu.sregs.cs.base, cpu.sregs.cs.limit) = (base, limit);
+                    (cpu.regs.rip, cpu.regs.rcx) = (PC, 0);
+                    (cpu.regs.rax, cpu.regs.rbx) = (PC + 0x20, data);
+                    let target = (PC as u32 + 0x20).to_le_bytes();
+                    machine
+                        .memory
+                        .write_slice(&target, GuestAddress(data))
+                        .unwrap();
+                });
+                let label = format!("{name} limit {limit:#x}");
+                let stop = pair.assert_agrees(8, &label);
+                let faults = limit == LIMIT;
+                assert_eq!(
+                    stop.reason.contains("GeneralProtection"),
+                    faults,
+                    "{label}: {stop:?}"
+                );
+                let rip = pair.native.cpu.regs.rip;
+                assert_eq!(rip <= PC + branch.len() as u64, faults, "{label}: {rip:#x}");
+            }
+        }
+    }
+}
+
+/// Code runs up to the last byte of the segment. The instruction that begins
+/// behind it or crosses the end raises #GP.
+#[test]
+fn code_behind_the_limit_of_the_code_segment_faults() {
+    const PC: u64 = 0x2000;
+    let mut pair = Pair::new(Mode::Protected32);
+    // INC EDX; MOV ESI, imm32; INC EDX.
+    let code = [&[0x42u8; 6][..], &[0xBE, 1, 2, 3, 4], &[0x42; 6]].concat();
+    for length in 1..code.len() as u64 {
+        for _ in 0..2 {
+            pair.load(CODE + PC, &code);
+            pair.both(|machine| {
+                let cpu = &mut machine.cpu;
+                cpu.sregs.cs.base = CODE;
+                cpu.sregs.cs.limit = (PC + length - 1) as u32;
+                (cpu.regs.rip, cpu.regs.rdx) = (PC, 0);
+            });
+            let label = format!("{length} bytes");
+            let stop = pair.assert_agrees(30, &label);
+            assert!(
+                stop.reason.contains("GeneralProtection"),
+                "{label}: {stop:?}"
+            );
+            let complete = match length {
+                0..6 => length,
+                6..11 => 6,
+                _ => length - 4,
+            };
+            assert_eq!(stop.retired, complete, "{label}");
+        }
     }
 }
 

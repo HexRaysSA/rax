@@ -1,6 +1,7 @@
 //! INVPCID decode-independent validation and direct execution.
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::linear::is_canonical_range;
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
@@ -65,11 +66,7 @@ fn invpcid_decoded(
 
     // In 64-bit mode every byte of the 16-byte source must be canonical.
     // Select #SS(0) only when the effective segment is SS.
-    if vcpu.sregs.cs.l
-        && !addr
-            .checked_add(15)
-            .is_some_and(|last| super::is_canonical_48(addr) && super::is_canonical_48(last))
-    {
+    if vcpu.sregs.cs.l && !is_canonical_range(addr, 16) {
         vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
         return Ok(None);
     }

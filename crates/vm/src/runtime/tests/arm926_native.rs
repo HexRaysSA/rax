@@ -65,7 +65,12 @@ fn turns_retire_a_native_loop_in_every_clock_mode() {
             state.regs.pc = 0x100;
             vm.vcpus[0].set_state(&CpuState::Aarch32(state)).unwrap();
             vm.run_arm926_turn().unwrap();
-            assert_native(&vm, 1000, profile);
+            let turn = if clock_mode == ClockMode::Wall {
+                coordinator::LONE_CPU_TURN
+            } else {
+                crate::vcpu::DEFAULT_RETIREMENT_QUANTUM
+            };
+            assert_native(&vm, turn, profile);
         }
     }
 }

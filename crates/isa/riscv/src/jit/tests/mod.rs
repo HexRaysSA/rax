@@ -16,6 +16,7 @@ mod reservations;
 mod shared;
 mod shifted;
 mod single;
+mod special_numbers;
 mod systems;
 mod translation;
 mod walker;

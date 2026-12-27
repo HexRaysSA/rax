@@ -9,11 +9,11 @@ use rax_core::timing::ClockMode;
 // delay independently of the single-vCPU host slice to keep x86 PIO responsive.
 const PARALLEL_X86_HOST_SLICE: std::time::Duration = std::time::Duration::from_millis(1);
 
-/// Instructions or packets in a turn of the only AArch64, RISC-V or Hexagon CPU
-/// of a machine with a wall clock, the same number as in the quantum of a CPU
-/// with its own host thread. Every turn polls the console, checks the code of a
-/// Hexagon CPU again and interprets the last instructions of an AArch64 or
-/// RISC-V one, where the budget is smaller than a native region.
+/// Instructions or packets in a turn of the only Arm, RISC-V or Hexagon CPU of a
+/// machine with a wall clock, the same number as in the quantum of a CPU with
+/// its own host thread. Every turn polls the console, checks the code of a
+/// Hexagon CPU again and interprets the last instructions of an Arm or RISC-V
+/// one, where the budget is smaller than a native region.
 pub(super) const LONE_CPU_TURN: u64 = 32_768;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -322,7 +322,10 @@ impl Vmm {
         let batch_hexagon =
             self.checkpoint_config.arch == ArchKind::Hexagon && !x86_single_step && !has_gdb;
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
-        if (batch_hexagon || batch_aarch64 || batch_riscv && !x86_single_step && !has_gdb)
+        if (batch_hexagon
+            || batch_aarch64
+            || batch_aarch32
+            || batch_riscv && !x86_single_step && !has_gdb)
             && self.vcpus.len() == 1
             && self.timing_context.mode() == ClockMode::Wall
             && self.snapshot_config.is_none()

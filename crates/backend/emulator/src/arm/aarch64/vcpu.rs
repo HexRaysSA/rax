@@ -19,6 +19,17 @@ impl Aarch64Vcpu {
         self.shutdown.then_some(VcpuExit::Shutdown)
     }
 
+    /// Record all accesses, those in `watch`, or none.
+    fn observe_memory(&mut self, enabled: bool, watch: Option<Arc<MemWatch>>) {
+        if self.recorder.watch().is_some() {
+            self.cpu.kick().take(WATCHED_ACCESS);
+        }
+        if self.recorder.set(enabled, watch) {
+            // Accesses through a cached translation do not reach the recorder.
+            self.cpu.invalidate_cached_translations();
+        }
+    }
+
     pub(super) fn publish_terminal_exit(&mut self) -> Result<()> {
         if let Some(cluster) = &self.cluster {
             cluster.set_shutdown(true)?;
@@ -481,10 +492,7 @@ impl VCpu for Aarch64Vcpu {
             .validate_sregs(&state.sregs)
             .map_err(|error| Error::Emulator(error.to_string()))?;
         self.cpu
-            .import_sregs(&state.sregs)
-            .map_err(|error| Error::Emulator(error.to_string()))?;
-        self.cpu
-            .set_pstate_bits(state.regs.pstate)
+            .overlay_system_state(state.regs.pstate, &state.sregs)
             .map_err(|error| Error::Emulator(error.to_string()))?;
         for i in 0..31 {
             self.cpu.set_gpr(i as u8, state.regs.x[i]);
@@ -722,13 +730,20 @@ impl VCpu for Aarch64Vcpu {
     }
 
     fn set_mem_recording(&mut self, on: bool) {
-        self.recorder.set_enabled(on);
-        // Accesses through a cached translation do not reach the recorder.
-        self.cpu.invalidate_cached_translations();
+        self.observe_memory(on, None);
+    }
+
+    fn set_mem_watch(&mut self, watch: &Arc<MemWatch>) -> bool {
+        self.observe_memory(true, Some(Arc::clone(watch)));
+        true
     }
 
     fn drain_mem_records(&mut self, out: &mut Vec<MemRecord>) {
         self.recorder.drain(out);
+        // Otherwise the request belongs to a debugger.
+        if self.recorder.watch().is_some() {
+            self.cpu.kick().take(WATCHED_ACCESS);
+        }
     }
 
     fn current_pc(&self) -> u64 {
@@ -775,6 +790,21 @@ impl VCpu for Aarch64Vcpu {
         attempted: &mut u64,
     ) -> Result<Option<VcpuExit>> {
         self.ensure_checkpoint_active()?;
-        self.step_batch(budget, until, attempted)
+        self.step_batch(budget, until, attempted, OwnerChanges::Possible)
+    }
+
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.ensure_checkpoint_active()?;
+        self.step_batch(budget, until, attempted, OwnerChanges::None)
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.stop_ranges = Arc::clone(stops);
+        true
     }
 }

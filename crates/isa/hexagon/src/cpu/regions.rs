@@ -92,6 +92,7 @@ impl HexagonVcpu {
             (Counter::PCycle, Some(hw)) => (hw.pcycle(), hw.pcycle_step()),
             // Only a Monitor can read it.
             (Counter::PCycle, None) => (0, 0),
+            (Counter::Timer, _) => control(30, 0),
         }
     }
 
@@ -151,7 +152,13 @@ impl HexagonVcpu {
     /// Whether another CPU can exist for the memory. A CPU that looks at this
     /// number again notices a new one without the locks of the memory.
     pub(crate) fn memory_users(&self) -> usize {
-        Arc::strong_count(&self.domain)
+        Arc::strong_count(&self.domain) + self.domain.registrations()
+    }
+
+    /// Whether a CPU accesses some of the memory through another map. The
+    /// directory of code pages does not learn of its stores.
+    pub(crate) fn has_foreign_stores(&self) -> bool {
+        self.domain.has_monitors_of_other_views()
     }
 
     /// Whether stores to a page may bypass the reservation monitors and the

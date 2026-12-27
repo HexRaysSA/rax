@@ -179,6 +179,10 @@ impl Gic {
         if !(NUM_SGI as u32..SPI_START).contains(&intid) {
             return;
         }
+        // Devices report their level at every turn of the machine.
+        if self.is_up_to_date && self.sources.ppi_level(cpu_id, intid) == Some(level) {
+            return;
+        }
         if let (Some(inputs), Some(cpu)) = (
             self.sources.ppis.get_mut(cpu_id),
             self.cpu_interfaces.get_mut(cpu_id),
@@ -197,6 +201,9 @@ impl Gic {
         let Some(index) = intid.checked_sub(SPI_START).map(|n| n as usize) else {
             return;
         };
+        if self.is_up_to_date && self.sources.spi_level(intid) == Some(level) {
+            return;
+        }
         if let (Some(input), Some(config)) =
             (self.sources.spis.get_mut(index), self.spis.get_mut(index))
         {

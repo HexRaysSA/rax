@@ -4,6 +4,7 @@ use crate::cpu::jit::JIT_DEFAULT_LOOP_BUDGET;
 use crate::cpu::jit::admission::jit_default_enabled;
 use crate::cpu::jit::state::{jit_mxcsr_masks_all_exceptions, merge_native_rflags};
 use crate::cpu::{LAPIC_POLL_STRIDE, X86_64Vcpu};
+use crate::execute::control::near_branch_target;
 use crate::flags;
 use rax_contracts::VcpuExit;
 
@@ -17,7 +18,8 @@ use rax_contracts::VcpuExit;
 /// Returns `1` after a clean return. Returns `0` and writes `gr.exit_pc` when
 /// the stack push faults, the callee yields a VMM-bound exit, interpretation
 /// fails, or the callee modifies a source page of the active native region. A
-/// push fault leaves guest RSP unchanged and deoptimizes at `call_pc`; active
+/// push fault or a target that raises #GP leaves guest RSP unchanged and
+/// deoptimizes at `call_pc`; active
 /// source-page modification preserves completed callee state and resumes at
 /// the callee's current guest PC without entering a stale native continuation.
 ///
@@ -82,7 +84,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
         }
         && vcpu.jit_mem_log.is_none()
         && vcpu.jit_mem_trace.is_none()
-        && !vcpu.mmu.mem_rec_on()
+        && !vcpu.mmu.records_everything()
         && gr.vector_active == 0
         && gr.xmm_state_active == 0
         && gr.mxcsr_state_active == 0
@@ -170,7 +172,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
                         || vcpu.mmu.has_smc_dirty()
                         || vcpu.jit_active_region_stale
                         || vcpu.jit_callout_exit.is_some()
-                        || vcpu.user_trap_pending().is_some()
+                        || vcpu.must_report()
                         || gr.stack_flags_rflags_valid != 0
                         || gr.interrupt_inhibit != 0
                         || (had_callouts
@@ -253,11 +255,13 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     let pre_cs_base = vcpu.sregs.cs.base;
     let pre_ss_db = vcpu.sregs.ss.db;
     let pre_flat = !vcpu.jit_needs_segmented_addressing();
+    let pre_virtual_8086 = vcpu.in_virtual_8086_mode();
     let pre_x87_error = vcpu.fpu.has_pending_error();
 
     // The target operand, if memory-indirect, has already been read by the
-    // lowered MMU helper. The architectural return-address push is next. push64
-    // updates RSP only after a successful write, so its error path is precise.
+    // lowered MMU helper. The CALL checks the target and pushes its return
+    // address then. push64 updates RSP only after a successful write, so both
+    // error paths are precise.
     vcpu.mmu.set_data_access_state(vcpu.regs.rflags, vcpu.pkru);
     if gr.retirement_active != 0 {
         vcpu.insn_count = gr.retired_count;
@@ -266,13 +270,13 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
     let (pushed, effective_target) = if fast_already_pushed {
         (true, fast_resume_rip)
-    } else if vcpu.sregs.cs.l {
-        (vcpu.push64(return_pc).is_ok(), target_pc)
     } else {
-        (
-            vcpu.push32(return_pc as u32).is_ok(),
-            target_pc & 0xFFFF_FFFF,
-        )
+        let is_64_bit = vcpu.sregs.cs.l;
+        match near_branch_target(vcpu, target_pc, if is_64_bit { 8 } else { 4 }) {
+            Ok(target) if is_64_bit => (vcpu.push64(return_pc).is_ok(), target),
+            Ok(target) => (vcpu.push32(return_pc as u32).is_ok(), target),
+            Err(_) => (false, target_pc),
+        }
     };
     let mut ok = if pushed {
         if !fast_already_pushed && gr.retirement_active != 0 {
@@ -299,9 +303,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
             // return_pc so CALL $+5 and a final store cannot bypass the stale-
             // region escape. Unrelated code-page writes leave this region live.
             vcpu.drain_smc();
-            if vcpu.jit_active_region_stale
-                || vcpu.jit_callout_exit.is_some()
-                || vcpu.user_trap_pending().is_some()
+            if vcpu.jit_active_region_stale || vcpu.jit_callout_exit.is_some() || vcpu.must_report()
             {
                 ok = 0;
                 break;
@@ -347,8 +349,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
                             vcpu.jit_call_depth -= 1;
                             let delta = vcpu.insn_count.wrapping_sub(before_insns);
                             steps = steps.saturating_add(delta.max(1));
-                            if vcpu.jit_callout_exit.is_some() || vcpu.user_trap_pending().is_some()
-                            {
+                            if vcpu.jit_callout_exit.is_some() || vcpu.must_report() {
                                 ok = 0;
                                 break;
                             }
@@ -371,7 +372,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
             let rip_before = vcpu.regs.rip;
             match vcpu.step() {
                 Ok(None) => {
-                    if vcpu.user_trap_pending().is_some() {
+                    if vcpu.must_report() {
                         ok = 0;
                         break;
                     }
@@ -422,7 +423,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
             || vcpu.sregs.cs.base != pre_cs_base
             || vcpu.sregs.ss.db != pre_ss_db
             || (!vcpu.jit_needs_segmented_addressing()) != pre_flat
-            || (!vcpu.sregs.cs.l && (vcpu.regs.rflags & flags::bits::VM) != 0);
+            || vcpu.in_virtual_8086_mode() != pre_virtual_8086;
         if mode_changed {
             ok = 0;
         }

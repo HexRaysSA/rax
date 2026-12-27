@@ -20,9 +20,13 @@
 //! A store through a cached translation does not reach the exclusive monitors of
 //! the other PEs. The first load-exclusive from a page therefore makes it an
 //! *observed* page. It completes a broadcast, after which no PE has a cached
-//! translation for stores to the page, and no PE adds one again. The stores to
-//! it go through the shared memory, with a translation that only gives the
-//! physical address.
+//! translation for stores to the page, and no PE adds one. The stores to it go
+//! through the shared memory, with a translation that only gives the physical
+//! address.
+//!
+//! Compiled load-exclusives use the monitor of an AArch64 host, which notices
+//! all stores. A page stops being an observed one when compiled code loads
+//! exclusively from it and no PE has a reservation there.
 //!
 //! # Compiled code
 //!
@@ -31,13 +35,18 @@
 //! with the memory again before it uses the region.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use super::translations::Translations;
 use super::*;
+use crate::aarch64::system::TlbInvalidation;
 
 /// Number of pages that a [`PageSet`] tells apart: those of 4 GiB.
 const PAGE_SET_BITS: usize = 1 << 20;
+/// Pages above this physical address stay observed ones.
+const OBSERVED_LIMIT: u64 = 1 << 40;
 
 /// A set of physical 4 KiB pages. Pages that are 4 GiB apart count as one.
 #[derive(Default)]
@@ -63,6 +72,19 @@ impl PageSet {
             words.take(PAGE_SET_BITS / 64).collect()
         });
         words[word].fetch_or(bit, Ordering::SeqCst);
+    }
+
+    fn remove(&self, page: u64) {
+        let (word, bit) = Self::word_and_bit(page);
+        if let Some(words) = self.0.get() {
+            words[word].fetch_and(!bit, Ordering::SeqCst);
+        }
+    }
+
+    /// The physical pages below [`OBSERVED_LIMIT`] that count as one with `page`.
+    fn pages_like(page: u64) -> impl Iterator<Item = u64> {
+        const SPAN: u64 = (PAGE_SET_BITS as u64) << 12;
+        (page % SPAN..OBSERVED_LIMIT).step_by(SPAN as usize)
     }
 }
 
@@ -94,17 +116,49 @@ impl Drop for OpenCaches {
     }
 }
 
+/// The latest `TLBI` operations of all PEs. A PE that has missed more of them
+/// drops all its translations.
+struct TlbiLog {
+    /// The number of operations so far.
+    epoch: u64,
+    /// Each one at its epoch modulo the length.
+    operations: [TlbInvalidation; Self::LENGTH],
+}
+
+impl TlbiLog {
+    /// More than a kernel broadcasts for one mapping that it changes.
+    const LENGTH: usize = 64;
+
+    fn slot(epoch: u64) -> usize {
+        (epoch % Self::LENGTH as u64) as usize
+    }
+}
+
+impl Default for TlbiLog {
+    fn default() -> Self {
+        Self {
+            epoch: 0,
+            operations: [TlbInvalidation::All; Self::LENGTH],
+        }
+    }
+}
+
 /// The part of the cluster state that the caches need.
 #[derive(Default)]
 pub(crate) struct ClusterCaches {
     /// Raised after every broadcast.
     epoch: AtomicU64,
+    tlbi_log: Mutex<TlbiLog>,
     members: Mutex<Vec<Arc<CacheUse>>>,
     /// Pages for which no PE has a cached translation for stores.
     observed: PageSet,
     /// Pages for which no PE adds one. They are in `observed` as soon as the
     /// broadcast that drops the existing ones is complete.
     becoming_observed: PageSet,
+    /// Shared by the PEs that make a reservation in an observed page, so that it
+    /// stays one until the memory system knows the reservation. Holds the number
+    /// of pages that have stopped being observed ones.
+    reserving: RwLock<u64>,
     /// Native code that the PEs have compiled.
     translations: Arc<Translations>,
 }
@@ -127,6 +181,32 @@ impl ClusterCaches {
         members.retain(|member| Arc::strong_count(member) > 1);
         members.push(Arc::clone(&cache_use));
         cache_use
+    }
+
+    /// Publish `operation` for the other PEs. Returns its epoch, which `latest`
+    /// shows to those that do not take the lock.
+    pub(crate) fn log_tlbi(&self, operation: TlbInvalidation, latest: &AtomicU64) -> u64 {
+        let mut log = self.tlbi_log.lock().unwrap_or_else(PoisonError::into_inner);
+        log.epoch += 1;
+        let epoch = log.epoch;
+        log.operations[TlbiLog::slot(epoch)] = operation;
+        latest.store(epoch, Ordering::Release);
+        epoch
+    }
+
+    /// The latest epoch and the operations after the epoch `seen`, or `None` if
+    /// they are no longer known.
+    fn tlbi_since(&self, seen: u64) -> (u64, Option<Vec<TlbInvalidation>>) {
+        let log = self.tlbi_log.lock().unwrap_or_else(PoisonError::into_inner);
+        let missed = log.epoch.wrapping_sub(seen);
+        let known = missed <= TlbiLog::LENGTH as u64;
+        let operations = known.then(|| {
+            let epochs = seen + 1..=log.epoch;
+            epochs
+                .map(|epoch| log.operations[TlbiLog::slot(epoch)])
+                .collect()
+        });
+        (log.epoch, operations)
     }
 
     /// Make a change that the caller has published part of what a PE applies
@@ -175,6 +255,35 @@ impl ClusterCaches {
     pub(super) fn observes_stores(&self, page: u64) -> bool {
         self.becoming_observed.contains(page)
     }
+
+    /// Keep all observed pages while the caller makes a reservation.
+    fn keep_observed_pages(&self) -> RwLockReadGuard<'_, u64> {
+        self.reserving
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn change_observed_pages(&self) -> RwLockWriteGuard<'_, u64> {
+        self.reserving
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Let stores to the physical `page` use cached translations again, unless
+    /// `is_reserved` finds a reservation in a page that counts as the same.
+    fn stop_observing(&self, page: u64, is_reserved: impl Fn(u64) -> bool) {
+        let mut stopped = self.change_observed_pages();
+        // Another PE may be about to observe the page.
+        if page >= OBSERVED_LIMIT
+            || !self.observed.contains(page)
+            || PageSet::pages_like(page).any(is_reserved)
+        {
+            return;
+        }
+        self.observed.remove(page);
+        self.becoming_observed.remove(page);
+        *stopped += 1;
+    }
 }
 
 impl AArch64Cpu {
@@ -191,6 +300,20 @@ impl AArch64Cpu {
         self.cluster_coherency
             .as_ref()
             .is_some_and(|coherency| coherency.caches.observes_stores(page))
+    }
+
+    /// Apply the `TLBI` operations that this CPU has not seen.
+    #[cold]
+    pub(super) fn apply_tlbi_of_peers(&mut self) {
+        let Some(coherency) = self.cluster_coherency.clone() else {
+            return;
+        };
+        let (epoch, operations) = coherency.caches.tlbi_since(self.seen_tlbi_epoch);
+        self.seen_tlbi_epoch = epoch;
+        let everything = vec![TlbInvalidation::All];
+        for operation in operations.unwrap_or(everything) {
+            self.jit_invalidate_translations(operation);
+        }
     }
 
     /// Permit the use of cached translations and compiled code until the result
@@ -262,7 +385,7 @@ impl AArch64Cpu {
     /// Returns false if they did not yet. The CPU has then applied broadcasts of
     /// its peers, and the caller has to translate its address again.
     #[inline]
-    pub(in crate::aarch64) fn observe_stores(&mut self, pa: u64) -> bool {
+    fn observe_stores(&mut self, pa: u64) -> bool {
         let observed = self.stores_are_observed(pa);
         if !observed {
             self.start_observing_stores(pa & !0xfff);
@@ -275,12 +398,79 @@ impl AArch64Cpu {
         let Some(coherency) = self.cluster_coherency.clone() else {
             return;
         };
-        coherency.caches.becoming_observed.insert(page);
-        self.jit.fast_tlb.invalidate_writes();
-        self.broadcast_tlbi();
+        let stopped = {
+            let stopped = coherency.caches.keep_observed_pages();
+            coherency.caches.becoming_observed.insert(page);
+            *stopped
+        };
+        self.jit.forget_stores();
+        self.broadcast_tlbi(TlbInvalidation::Stores);
         self.complete_broadcasts();
-        // Another CPU that finds the page here does not wait.
-        coherency.caches.observed.insert(page);
+        // Another CPU that finds the page here does not wait. If a page has
+        // stopped being observed since then, that may have been this one, and a
+        // CPU may have cached a translation again. The caller repeats this.
+        let current = coherency.caches.keep_observed_pages();
+        if *current == stopped {
+            coherency.caches.observed.insert(page);
+        }
+    }
+
+    /// Let stores to the page of `address` use cached translations again, if no
+    /// CPU has a reservation in it.
+    pub(super) fn jit_readmit_stores(&mut self, address: u64) {
+        let page = address & !0xfff;
+        let Some(physical) = self.jit_translate_normal_page(page, true) else {
+            return;
+        };
+        self.memory.readmit_direct_stores(physical);
+        if self.is_smp()
+            && let Some(coherency) = &self.cluster_coherency
+        {
+            let is_reserved = |page| self.memory.has_page_reservation(page);
+            coherency.caches.stop_observing(physical, is_reserved);
+            self.jit
+                .fast_tlb
+                .forget_observed_page(self.current_el, page);
+        }
+    }
+
+    /// Read `bytes` bytes at `address` and arm the exclusive monitor of the memory
+    /// system. All later stores to them reach it.
+    pub(in crate::aarch64) fn jit_read_exclusive(
+        &mut self,
+        address: u64,
+        bytes: usize,
+    ) -> Result<Vec<u8>, ArmError> {
+        loop {
+            let pa = self.translate_address(address, false, false)?;
+            if !self.observe_stores(pa) {
+                continue;
+            }
+            if let Some(data) = self.read_observed_exclusive(pa, bytes)? {
+                let va = self.effective_data_address(address, self.current_el);
+                self.jit.fast_tlb.invalidate_write_page(va);
+                self.jit.note_memory_monitor();
+                return Ok(data);
+            }
+        }
+    }
+
+    /// Read `bytes` bytes at the physical address `pa` and make a reservation
+    /// there. Returns nothing if the page is not an observed one.
+    pub(super) fn read_observed_exclusive(
+        &mut self,
+        pa: u64,
+        bytes: usize,
+    ) -> Result<Option<Vec<u8>>, ArmError> {
+        let coherency = self.cluster_coherency.clone();
+        let _pages = coherency
+            .as_ref()
+            .filter(|coherency| coherency.is_smp())
+            .map(|coherency| coherency.caches.keep_observed_pages());
+        if !self.stores_are_observed(pa) {
+            return Ok(None);
+        }
+        Ok(Some(self.memory.read_exclusive(pa, bytes)?))
     }
 }
 
@@ -300,6 +490,35 @@ mod tests {
         for page in [0x4000, 0x6000, 0x4_5000] {
             assert!(!set.contains(page), "{page:#x}");
         }
+    }
+
+    #[test]
+    fn a_page_is_observed_as_long_as_a_page_like_it_is_reserved() {
+        const PAGE: u64 = 0x7000;
+        let caches = ClusterCaches::default();
+        let observe = |page| {
+            caches.becoming_observed.insert(page);
+            caches.observed.insert(page);
+        };
+        let is_observed = || caches.observes_stores(PAGE) || caches.observed.contains(PAGE);
+        observe(PAGE);
+        for reserved in [PAGE, PAGE + (1 << 32), PAGE + (3 << 32)] {
+            caches.stop_observing(PAGE, |page| page == reserved);
+            assert!(is_observed(), "reservation in {reserved:#x}");
+        }
+        assert_eq!(*caches.keep_observed_pages(), 0);
+        caches.stop_observing(PAGE, |page| page == PAGE + 0x1000);
+        assert!(!is_observed(), "no reservation");
+        assert_eq!(*caches.keep_observed_pages(), 1);
+
+        // Another CPU waits until no cached translation is left.
+        caches.becoming_observed.insert(PAGE);
+        caches.stop_observing(PAGE, |_| false);
+        assert!(caches.observes_stores(PAGE), "about to be observed");
+        // Nobody can tell whether all the pages like it are reserved.
+        observe(OBSERVED_LIMIT + PAGE);
+        caches.stop_observing(OBSERVED_LIMIT + PAGE, |_| false);
+        assert!(is_observed(), "high address");
     }
 
     #[test]

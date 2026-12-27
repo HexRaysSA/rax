@@ -147,6 +147,7 @@ fn guest_boundaries_are_observable_and_rejected_by_native_admission() {
         dialect: EbpfDialect::Rfc9669,
         endian: Endian::Big,
         size: 8,
+        jumps: false,
     };
     assert!(kind.has_side_effects());
     assert!(kind.source_vregs().is_empty());

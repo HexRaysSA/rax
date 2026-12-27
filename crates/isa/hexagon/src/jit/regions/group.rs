@@ -51,7 +51,11 @@ impl Regions {
         let own = hw.read(8) as usize;
         let private = cpu.has_private_memory(group.monitors.iter().flatten());
         // A thread cannot give up pointers while it waits for the lock.
-        self.share(!private, private && !reservations::write_watches_active());
+        self.share(
+            cpu,
+            !private,
+            private && !reservations::write_watches_active(),
+        );
         if self.turn.marks != group.marks {
             self.stop_stores();
         }

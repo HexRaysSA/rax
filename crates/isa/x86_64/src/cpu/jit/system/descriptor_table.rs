@@ -36,7 +36,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_descriptor_table_store(
     let Some(last) = addr.checked_add(1 + base_size) else {
         return 0;
     };
-    if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
+    if vcpu.mmu.store_hits_own_code(addr, last, &vcpu.sregs)
+        || vcpu.mmu.is_watched(addr, 2 + base_size)
+    {
         return 0;
     }
     let (limit, base) = match table {
@@ -418,7 +420,11 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
                 };
             } else if matches!(target, X86SegmentLoadTarget::Ss) {
                 vcpu.inhibit_events_after_stack_segment_load();
+                state.interrupt_inhibit = 1;
             }
+            // Regions of the chain go on with these.
+            state.fs_base = vcpu.sregs.fs.base;
+            state.gs_base = vcpu.sregs.gs.base;
             return true;
         }
 

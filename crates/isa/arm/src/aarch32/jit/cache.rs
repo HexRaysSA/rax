@@ -1,22 +1,20 @@
-//! Compiled regions and inline translations.
+//! Compiled regions.
 
-use super::config::Fingerprint;
+use super::config::{Fingerprint, TranslationState, region_config};
 use super::discover::{SITE_CAPACITY, Source};
-use super::{PAGE_SIZE, RegionStats, StaleAddresses};
+use super::views::Views;
+use super::{PAGE_SIZE, RegionEnv, RegionStats, StaleAddresses};
 use rax_model_arm::decoder::DecodedInsn;
-use rax_smir::abi::aarch32::region::{
-    A32_JUMP_ENTRIES, A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32JumpEntry, A32JumpTable, A32TlbEntry,
-    A32TranslationTable,
-};
 use rax_smir::lower::cross::arm::aarch32::region::{RegionConfig, ServiceSite};
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Regions kept before everything is dropped.
 const REGION_COUNT_LIMIT: usize = 8192;
 /// Host code bytes kept before everything is dropped.
 const CODE_SIZE_LIMIT: usize = 48 << 20;
-/// CPU configurations with their own regions and translations.
+/// CPU configurations with their own regions.
 const CONTEXT_LIMIT: usize = 8;
 /// CPU states whose context is remembered. Several share one context.
 const FINGERPRINT_LIMIT: usize = 32;
@@ -26,190 +24,63 @@ const HEAT_LIMIT: usize = 1 << 16;
 /// tried again.
 const RETRY_AFTER: i32 = 512;
 
-/// The page of the interpreter's open exclusive monitor. A store to it can
-/// end the reservation, whatever guest address it uses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct WatchedPage {
-    /// Address of the guest page.
-    pub(super) address: u32,
-    /// Host address of the page, or `None` if it is not RAM.
-    pub(super) host: Option<u64>,
-}
+/// Hashes guest addresses and page identities, whose distribution an attacker
+/// gains nothing from: the maps have limits.
+#[derive(Default)]
+struct AddressHasher(u64);
 
-impl WatchedPage {
-    /// Whether the guest page at `address`, which `host` backs, is this page.
-    fn contains(&self, address: u32, host: u64) -> bool {
-        self.address == address || self.host == Some(host)
+impl AddressHasher {
+    fn add(&mut self, value: u64) {
+        // 2^64 divided by the golden ratio, which is odd.
+        const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+        self.0 = (self.0.rotate_left(5) ^ value).wrapping_mul(FACTOR);
     }
 }
 
-/// The host address of the page that a filled entry translates to.
-fn host_page(entry: &A32TlbEntry) -> u64 {
-    entry.addend.wrapping_add(entry.page << A32_PAGE_SHIFT)
-}
-
-/// A direct-mapped table of inline translations with the slots in use.
-pub(super) struct Translations {
-    table: Box<A32TranslationTable>,
-    filled: Vec<u16>,
-    /// A page that the table does not translate.
-    watched: Option<WatchedPage>,
-}
-
-impl Translations {
-    pub(super) fn new() -> Self {
-        Translations {
-            table: Box::new(A32TranslationTable {
-                entries: [A32TlbEntry::EMPTY; A32_TLB_ENTRIES],
-            }),
-            filled: Vec::new(),
-            watched: None,
+impl Hasher for AddressHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.add(u64::from(byte));
         }
     }
 
-    pub(super) fn table(&self) -> *const A32TranslationTable {
-        &*self.table
+    fn write_u32(&mut self, value: u32) {
+        self.add(u64::from(value));
     }
 
-    /// Whether the page that contains `address` has a translation.
-    pub(super) fn covers(&self, address: u32) -> bool {
-        let page = address >> A32_PAGE_SHIFT;
-        self.table.entries[A32TranslationTable::index(page)].page == u64::from(page)
+    fn write_u64(&mut self, value: u64) {
+        self.add(value);
     }
 
-    /// Drops the translation of `watched` and refuses it from now on. Any
-    /// page that was watched before can be filled again.
-    pub(super) fn watch(&mut self, watched: Option<WatchedPage>) {
-        if self.watched == watched {
-            return;
-        }
-        self.watched = watched;
-        let Some(watched) = watched else {
-            return;
-        };
-        let entries = &mut self.table.entries;
-        self.filled.retain(|&index| {
-            let entry = &mut entries[usize::from(index)];
-            let address = (entry.page as u32) << A32_PAGE_SHIFT;
-            let is_watched = watched.contains(address, host_page(entry));
-            if is_watched {
-                *entry = A32TlbEntry::EMPTY;
-            }
-            !is_watched
-        });
-    }
-
-    /// Whether the page at `page` in the RAM at `host` can be filled.
-    pub(super) fn accepts(&self, page: u32, host: *mut u8) -> bool {
-        !self
-            .watched
-            .is_some_and(|watched| watched.contains(page, host as u64))
-    }
-
-    /// Translates the page that contains `address` to the RAM at `host`.
-    pub(super) fn fill(&mut self, address: u32, host: *mut u8) {
-        let page = address >> A32_PAGE_SHIFT;
-        let index = A32TranslationTable::index(page);
-        let entry = &mut self.table.entries[index];
-        if *entry == A32TlbEntry::EMPTY {
-            self.filled.push(index as u16);
-        }
-        *entry = A32TlbEntry {
-            page: u64::from(page),
-            addend: (host as u64).wrapping_sub(u64::from(page) << A32_PAGE_SHIFT),
-        };
-    }
-
-    pub(super) fn flush(&mut self) {
-        for index in self.filled.drain(..) {
-            self.table.entries[usize::from(index)] = A32TlbEntry::EMPTY;
-        }
+    fn finish(&self) -> u64 {
+        // The map takes its slot from the low bits, and the product has its
+        // best bits at the top.
+        self.0.rotate_left(26)
     }
 }
 
-/// The jump cache with the slots in use.
-pub(super) struct Jumps {
-    table: Box<A32JumpTable>,
-    filled: Vec<u16>,
-}
+type AddressMap<K, V> = HashMap<K, V, BuildHasherDefault<AddressHasher>>;
 
-impl Jumps {
-    fn new() -> Self {
-        Jumps {
-            table: Box::new(A32JumpTable {
-                entries: [A32JumpEntry::EMPTY; A32_JUMP_ENTRIES],
-            }),
-            filled: Vec::new(),
-        }
-    }
-
-    pub(super) fn table(&self) -> *const A32JumpTable {
-        &*self.table
-    }
-
-    pub(super) fn code(&self, target: u32) -> Option<u64> {
-        let entry = self.table.entries[A32JumpTable::index(target)];
-        (entry.target == u64::from(target)).then_some(entry.code)
-    }
-
-    fn insert(&mut self, target: u32, code: u64) {
-        let index = A32JumpTable::index(target);
-        let entry = &mut self.table.entries[index];
-        if *entry == A32JumpEntry::EMPTY {
-            self.filled.push(index as u16);
-        }
-        *entry = A32JumpEntry {
-            target: u64::from(target),
-            code,
-        };
-        if self.filled.len() > 2 * A32_JUMP_ENTRIES {
-            self.filled.sort_unstable();
-            self.filled.dedup();
-        }
-    }
-
-    fn remove(&mut self, target: u32) {
-        let entry = &mut self.table.entries[A32JumpTable::index(target)];
-        if entry.target == u64::from(target) {
-            // The slot stays in the list of used slots, which may hold it
-            // twice after the next insertion.
-            *entry = A32JumpEntry::EMPTY;
-        }
-    }
-
-    fn flush(&mut self) {
-        for index in self.filled.drain(..) {
-            self.table.entries[usize::from(index)] = A32JumpEntry::EMPTY;
-        }
-    }
-}
-
-/// Regions and translations of one CPU configuration.
+/// Regions of one CPU configuration.
 pub(super) struct Context {
     pub(super) config: RegionConfig,
-    pub(super) reads: Translations,
-    pub(super) writes: Translations,
-    pub(super) jumps: Jumps,
-    /// Blocks by guest address with the T bit, and code page identity.
-    entries: HashMap<(u32, u64), Entry>,
+    /// Blocks by guest address with the T bit, and [`Source::key`] of the page.
+    entries: AddressMap<(u32, u64), Entry>,
     /// Entries seen at addresses without code.
-    heat: HashMap<u32, i32>,
+    heat: AddressMap<u32, i32>,
 }
 
 impl Context {
     fn new(config: RegionConfig) -> Self {
         Context {
             config,
-            reads: Translations::new(),
-            writes: Translations::new(),
-            jumps: Jumps::new(),
-            entries: HashMap::new(),
-            heat: HashMap::new(),
+            entries: AddressMap::default(),
+            heat: AddressMap::default(),
         }
     }
 
-    pub(super) fn contains(&self, target: u32, identity: u64) -> bool {
-        self.entries.contains_key(&(target, identity))
+    pub(super) fn contains(&self, target: u32, key: u64) -> bool {
+        self.entries.contains_key(&(target, key))
     }
 
     /// Counts an entry at `target` and tells whether it has reached the
@@ -236,6 +107,9 @@ pub(super) struct Entry {
     pub(super) code: u64,
     /// The budget that the block needs to start, in instructions.
     pub(super) budget: u32,
+    /// Whether the region has code on several pages. The identity of one page
+    /// is enough to find another region.
+    is_spread: bool,
 }
 
 /// A service site with what the runtime needs to serve it.
@@ -255,19 +129,27 @@ pub(super) struct RegionRecord {
     pub(super) blocks: Vec<(u32, usize, u32)>,
     pub(super) sites: Vec<Site>,
     pub(super) sources: Vec<Source>,
-    /// The value of [`Cache::translation`] for which `sources` was checked.
-    pub(super) validated: u64,
 }
 
 impl RegionRecord {
-    /// The identity of the page the block at `target` starts in.
-    fn identity(&self, target: u32) -> u64 {
-        let page = target & !(PAGE_SIZE as u32 - 1);
+    /// The key of the page the block at `target` starts in.
+    fn key(&self, target: u32) -> u64 {
         self.sources
             .iter()
-            .find(|source| source.page == page)
-            .map_or(u64::MAX, |source| source.identity)
+            .find(|source| source.page == page_of(target))
+            .map_or(u64::MAX, Source::key)
     }
+}
+
+/// The address of the page that contains `target`.
+pub(super) fn page_of(target: u32) -> u32 {
+    target & !(PAGE_SIZE as u32 - 1)
+}
+
+/// The state of the CPU for which code is looked up.
+struct Selection {
+    fingerprint: Fingerprint,
+    context: usize,
 }
 
 /// Code pages whose tracking has to change in the embedding.
@@ -290,23 +172,45 @@ pub(super) struct Cache {
     /// Regions by the identity of each page they were compiled from.
     pages: HashMap<u64, Vec<usize>>,
     code_size: usize,
-    /// Counts translation changes.
-    pub(super) translation: u64,
+    /// The inline translations and jump targets.
+    pub(super) views: Views,
     /// Exclusive loads, by address with the T bit, that always run in the
     /// interpreter when other CPUs share the memory.
     pub(super) unpairable: HashSet<u32>,
     pub(super) tracking: Tracking,
     pub(super) stats: RegionStats,
+    selection: Option<Selection>,
+    /// Compile the code for a host without optional instructions.
+    #[cfg(test)]
+    pub(super) baseline_host: bool,
 }
 
 impl Cache {
-    /// The context of a CPU with `fingerprint`. `config` computes its
-    /// configuration.
-    pub(super) fn context(
-        &mut self,
-        fingerprint: Fingerprint,
-        config: impl FnOnce() -> RegionConfig,
-    ) -> usize {
+    /// Selects the configuration and the address space of the CPU for the
+    /// lookups that follow, and returns the context of its regions.
+    pub(super) fn select<E: RegionEnv>(&mut self, env: &mut E) -> usize {
+        let cpu = env.cpu();
+        let ended = std::mem::take(&mut cpu.ended_translations);
+        let translation = TranslationState::of(cpu);
+        self.views.maintain(ended);
+        let fingerprint = Fingerprint::of(env);
+        let context = match &self.selection {
+            Some(known) if known.fingerprint == fingerprint => known.context,
+            _ => {
+                let context = self.context(fingerprint, env);
+                self.selection = Some(Selection {
+                    fingerprint,
+                    context,
+                });
+                context
+            }
+        };
+        self.views.select(context, translation);
+        context
+    }
+
+    /// The context of a CPU with `fingerprint`, which is that of `env`.
+    fn context<E: RegionEnv>(&mut self, fingerprint: Fingerprint, env: &mut E) -> usize {
         let known = self
             .fingerprints
             .iter()
@@ -314,7 +218,12 @@ impl Cache {
         if let Some(&(_, context)) = known {
             return context;
         }
-        let context = self.context_for(config());
+        let config = RegionConfig {
+            #[cfg(test)]
+            baseline_host: self.baseline_host,
+            ..region_config(env)
+        };
+        let context = self.context_for(config);
         if self.fingerprints.len() >= FINGERPRINT_LIMIT {
             self.fingerprints.clear();
         }
@@ -351,7 +260,9 @@ impl Cache {
     /// [`bury`]: Self::bury
     pub(super) fn clear(&mut self) {
         self.remove_all();
+        self.selection = None;
         self.contexts.clear();
+        self.views.clear();
         self.fingerprints.clear();
         self.unpairable.clear();
     }
@@ -360,9 +271,9 @@ impl Cache {
     pub(super) fn remove_all(&mut self) {
         self.graveyard.extend(self.regions.drain(..).flatten());
         self.free.clear();
+        self.views.flush_jumps();
         for context in &mut self.contexts {
             context.entries.clear();
-            context.jumps.flush();
         }
         self.code_size = 0;
         self.tracking.started.clear();
@@ -371,38 +282,47 @@ impl Cache {
             .extend(self.pages.drain().map(|(identity, _)| identity));
     }
 
-    /// Forgets which host pages guest addresses refer to.
-    pub(super) fn flush_data(&mut self) {
-        for context in &mut self.contexts {
-            context.reads.flush();
-        }
-        self.flush_writes();
-    }
-
-    fn flush_writes(&mut self) {
-        for context in &mut self.contexts {
-            context.writes.flush();
-        }
-    }
-
     /// Forgets the host addresses that native code must not use any more.
+    /// Regions are checked against a new translation when they are entered
+    /// next.
     pub(super) fn drop_stale(&mut self, addresses: StaleAddresses) {
         match addresses {
             StaleAddresses::None => {}
-            StaleAddresses::Writes => self.flush_writes(),
-            StaleAddresses::All => self.flush_data(),
-            StaleAddresses::Translations => self.flush_translations(),
+            StaleAddresses::Writes => self.views.flush_writes(),
+            StaleAddresses::All => self.views.flush_data(),
+            StaleAddresses::Translations => self.views.flush_translations(),
         }
     }
 
-    /// Forgets all that depends on address translation. Regions are checked
-    /// against the new translation when they are entered next.
-    pub(super) fn flush_translations(&mut self) {
-        self.flush_data();
-        for context in &mut self.contexts {
-            context.jumps.flush();
+    /// Whether the region with the site `number` still has the code of the
+    /// CPU in the selected state, which is one of `context`.
+    pub(super) fn is_current<E: RegionEnv>(
+        &mut self,
+        number: u32,
+        context: usize,
+        env: &mut E,
+    ) -> bool {
+        let slot = number as usize / SITE_CAPACITY;
+        let region = self.regions.get(slot).and_then(Option::as_ref);
+        let is_kept = region.is_some_and(|region| region.context == context);
+        is_kept && self.validate(slot, env)
+    }
+
+    /// Checks that the region in `slot` is at its addresses in the selected
+    /// address space, and removes it otherwise.
+    fn validate<E: RegionEnv>(&mut self, slot: usize, env: &mut E) -> bool {
+        let Some(record) = &self.regions[slot] else {
+            return false;
+        };
+        let view = self.views.current_mut();
+        let is_unchanged = record
+            .sources
+            .iter()
+            .all(|source| view.code(source.page, env) == Some(source.key()));
+        if !is_unchanged {
+            self.remove(slot);
         }
-        self.translation += 1;
+        is_unchanged
     }
 
     /// The site with the number a running region passed to the runtime.
@@ -411,30 +331,43 @@ impl Cache {
         region.as_ref()?.sites.get(number as usize % SITE_CAPACITY)
     }
 
-    /// Finds the block at `target` and enters it in the jump cache.
-    /// `identity_of` gives the current identity of a code page.
-    pub(super) fn lookup(
-        &mut self,
-        context: usize,
-        target: u32,
-        identity: u64,
-        mut identity_of: impl FnMut(u32) -> Option<u64>,
-    ) -> Option<Entry> {
-        let entry = *self.contexts[context].entries.get(&(target, identity))?;
-        let translation = self.translation;
-        let record = self.regions[entry.region].as_mut()?;
-        if record.validated != translation {
-            let unchanged = record
-                .sources
-                .iter()
-                .all(|source| identity_of(source.page) == Some(source.identity));
-            if !unchanged {
-                self.remove(entry.region);
+    /// Whether native code can jump to `target` in the state that was
+    /// selected last.
+    pub(super) fn has_jump(&self, target: u32) -> bool {
+        self.selection.is_some() && self.views.current().jumps.code(target).is_some()
+    }
+
+    /// Whether an attempt to compile a region at `target` in the state that
+    /// was selected last has failed.
+    pub(super) fn cannot_start(&self, target: u32) -> bool {
+        self.selection.as_ref().is_some_and(|selection| {
+            let heat = &self.contexts[selection.context].heat;
+            heat.get(&target).is_some_and(|&heat| heat < 0)
+        })
+    }
+
+    /// Finds the block at `target` in the state that was selected last and
+    /// enters it in the jump cache. The caller passes [`Self::tracking`] on,
+    /// because a region that is not at its address any more is removed.
+    pub(super) fn find<E: RegionEnv>(&mut self, target: u32, env: &mut E) -> Option<Entry> {
+        let context = self.selection.as_ref()?.context;
+        let view = self.views.current_mut();
+        let key = view.code(page_of(target), env)?;
+        let entry = *self.contexts[context].entries.get(&(target, key))?;
+        // The record of a region is not in the caches of the host as a rule.
+        let sources = if entry.is_spread {
+            if !self.validate(entry.region, env) {
                 return None;
             }
-            record.validated = translation;
-        }
-        self.contexts[context].jumps.insert(target, entry.code);
+            self.regions[entry.region]
+                .as_ref()
+                .map_or(&[][..], |record| &record.sources)
+        } else {
+            &[]
+        };
+        let pages = sources.iter().map(|source| source.page);
+        let jumps = &mut self.views.current_mut().jumps;
+        jumps.insert(target, entry.code, pages);
         Some(entry)
     }
 
@@ -459,13 +392,14 @@ impl Cache {
         let base = record.code.as_ptr() as u64;
         let context = &mut self.contexts[record.context];
         for &(target, offset, budget) in &record.blocks {
-            let key = (target, record.identity(target & !1));
+            let key = (target, record.key(target));
             context.entries.insert(
                 key,
                 Entry {
                     region: slot,
                     code: base + offset as u64,
                     budget,
+                    is_spread: record.sources.len() > 1,
                 },
             );
             context.heat.remove(&target);
@@ -490,7 +424,7 @@ impl Cache {
         };
         let context = &mut self.contexts[record.context];
         for &(target, _, _) in &record.blocks {
-            let key = (target, record.identity(target & !1));
+            let key = (target, record.key(target));
             if context
                 .entries
                 .get(&key)
@@ -498,7 +432,7 @@ impl Cache {
             {
                 context.entries.remove(&key);
             }
-            context.jumps.remove(target);
+            self.views.remove_jump(record.context, target);
         }
         for source in &record.sources {
             if let Some(regions) = self.pages.get_mut(&source.identity) {

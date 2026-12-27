@@ -115,7 +115,7 @@ impl SharedFileExtent {
             .unwrap()
             .iter()
             .filter_map(Weak::upgrade)
-            .map(|inner| super::AddressSpace { inner })
+            .map(|inner| super::AddressSpace { inner, held: None })
             .collect()
     }
 }

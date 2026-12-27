@@ -16,6 +16,12 @@
 //! exception exits and OS-level thread switches or asynchronous deliveries
 //! clear it. Other ISA adapters retain their own reservation policies.
 //!
+//! Each adapter has a [`rax_core::sync::VcpuKick`], and its compiled code looks
+//! at it after a few instructions. The adapter answers changes of memory itself
+//! and continues. Every other reason, for example a signal, ends the run like
+//! the end of a time slice, except that a run of one instruction executes it.
+//! The scheduler has to take such a reason before it runs the CPU again.
+//!
 //! When a [`rax_user_core::trace`] sink or [`rax_observability::memtrace`]
 //! session is active, every adapter (`x86_64`/i386, `aarch64`, `riscv64`, and
 //! `arm`/Thumb) bypasses native JIT bursts and executes via single-instruction
@@ -47,6 +53,7 @@ pub mod x86_64;
 mod tests;
 
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_user_core::mm::CodeChanges;
 #[cfg(feature = "guest-arm")]
 use rax_user_core::trace;
@@ -121,6 +128,12 @@ fn trace_instruction(isa: &str, space: &impl memory::A32AddressSpace, pc: u64, m
         fetched += 1;
     }
     trace::write_insn(isa, pc, &bytes[..fetched]);
+}
+
+/// Whether another thread wants the scheduler to get control of the CPU.
+#[inline]
+pub(crate) fn is_called(kick: &VcpuKick) -> bool {
+    kick.peek() & !kick_bits::RUN_NOTIFICATIONS != 0
 }
 
 /// Takes the code changes a consumer at `epoch` has not applied yet and

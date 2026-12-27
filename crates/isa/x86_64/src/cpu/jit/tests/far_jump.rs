@@ -539,9 +539,11 @@ fn jit_far_jump_fault_deoptimizes_before_direct_exception_and_preserves_cs_rip()
 fn jit_rejects_far_jump_outside_long_code_mode_while_direct_keeps_legacy_path() {
     let memory = memory_with_code(&[0xFF, 0x28, 0xF4]);
     install_pointer(&memory, 0x1234, 0x10, 4);
+    install_descriptor(&memory, 0x10, &code_descriptor(0, true, false, true, true));
     let mut compatibility = test_vcpu(memory);
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
+    compatibility.sregs.cs.limit = 0xFFFF;
     compatibility.regs.rax = POINTER;
 
     assert!(

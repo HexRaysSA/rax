@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
+use rax_core::stops::StopRanges;
 use rax_model_riscv::decode::decode_with_parcel_fetch;
 use rax_model_riscv::{Insn, Memory, RiscVConfig, Trap, cause};
 
@@ -26,7 +27,7 @@ pub(super) struct CodeReader<'a> {
     memory: &'a dyn Memory,
     fetch: Option<Sv39>,
     pages: Vec<CodePage>,
-    stops: Arc<[u64]>,
+    stops: Arc<StopRanges>,
 }
 
 impl<'a> CodeReader<'a> {
@@ -40,7 +41,7 @@ impl<'a> CodeReader<'a> {
     }
 
     /// Do not decode the instructions at `stops`.
-    pub fn stopping_at(mut self, stops: Arc<[u64]>) -> Self {
+    pub fn stopping_at(mut self, stops: Arc<StopRanges>) -> Self {
         self.stops = stops;
         self
     }
@@ -175,7 +176,7 @@ impl<'a> CodeReader<'a> {
     /// has to fetch it.
     pub fn instruction(&mut self, config: &RiscVConfig, address: u64) -> Option<Insn> {
         let alignment = if config.isa.c { 0b1 } else { 0b11 };
-        if address & alignment != 0 || self.stops.contains(&address) {
+        if address & alignment != 0 || self.stops.contains(address) {
             return None;
         }
         decode_with_parcel_fetch(address, config.xlen, &config.isa, |parcel| {

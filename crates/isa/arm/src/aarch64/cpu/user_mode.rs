@@ -190,8 +190,7 @@ impl AArch64Cpu {
             self.jit.code_pages.clear();
             self.jit.stale_code = Default::default();
             self.jit.bounded_runs = 0;
-            self.jit.fast_tlb.invalidate_all();
-            self.jit.mapping_changed(true);
+            self.jit.forget_translations();
             // A restored CPU may have a reservation in the memory system.
             self.jit.note_memory_monitor();
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]

@@ -65,6 +65,9 @@ impl Op {
             Op::LoadDual { rt, rt2, address } => {
                 one(*rt) | one(*rt2) | optional(address.written_base())
             }
+            Op::LoadMultiple { transfer, .. } if transfer.user => {
+                transfer.list & ALL & !(one(13) | one(14))
+            }
             Op::LoadMultiple { transfer, .. } => {
                 transfer.list & ALL | transfer.writeback.map_or(0, |_| one(transfer.rn))
             }
@@ -95,6 +98,7 @@ impl Op {
             | Op::ReadStatus { rd }
             | Op::ReadSavedStatus { rd, .. }
             | Op::ReadThreadId { rd, .. }
+            | Op::ReadSystemControl { rd }
             | Op::StoreExclusive { rd, .. } => one(*rd),
             Op::MultiplyLong { lo, hi, .. }
             | Op::MultiplyHalfLong { lo, hi, .. }
@@ -106,12 +110,13 @@ impl Op {
                 link.map_or(0, |_| one(14))
             }
             Op::BranchLinkSuffix { .. } => one(14),
-            Op::Callout(_) => ALL,
+            Op::System(_) | Op::Callout(_) => ALL,
             Op::Nop
             | Op::Barrier
             | Op::WriteFlags { .. }
             | Op::WriteStatus { .. }
             | Op::WriteSavedStatus { .. }
+            | Op::WriteThreadId { .. }
             | Op::ClearExclusive
             | Op::StoreRelease { .. }
             | Op::CompareBranch { .. }

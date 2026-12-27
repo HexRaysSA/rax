@@ -160,6 +160,8 @@ impl X86_64Vcpu {
             jit_chained_calls: super::jit_chained_calls_enabled(),
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_chain: Default::default(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_stats: super::jit::NativeStats::from_environment(),
             jit_callout_exit: None,
             jit_strict_host: {
                 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -183,10 +185,13 @@ impl X86_64Vcpu {
             user: None,
             jit_disabled_by_embedder: false,
             jit_pc_bounds: None,
+            stop_ranges: Arc::default(),
             attempted_rip: 0,
             exception_entries: 0,
             #[cfg(test)]
             interpreted: 0,
+            #[cfg(test)]
+            ordinary_executions: 0,
             kick,
         }
     }

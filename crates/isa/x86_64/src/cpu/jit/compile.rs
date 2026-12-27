@@ -8,10 +8,17 @@ use super::{
     diagnostics::jit_bail_log,
     frontier::FrontierPolicy,
     source::RegionSource,
-    state::{is_computation, is_independent_of_vectors, is_kernel_control, is_serializing},
+    state::{
+        can_call_out_of_chain, is_computation, is_independent_of_vectors, is_kernel_control,
+        is_segment_load, is_serializing, is_system_query,
+    },
 };
 use crate::cpu::X86_64Vcpu;
 use rax_core::error::Result;
+#[cfg(target_arch = "x86_64")]
+use rax_smir::{ir::SmirFunction, lift::x86_64::X86LiftMode};
+#[cfg(target_arch = "x86_64")]
+use std::collections::HashSet;
 
 /// Maximum guest-code prefix examined for one JIT region and retained for an
 /// exact ineligibility memo. At 4096 B, every region spans at most two 4 KiB
@@ -41,6 +48,38 @@ fn refused_block(
         .filter(|&(_, &offset)| offset <= relocation.offset)
         .max_by_key(|&(_, &offset)| offset)
         .map(|(&block, _)| block)
+}
+
+/// Rewrite the vector instructions of `func` into the forms that the byte
+/// classifiers of the host lowerer read.
+///
+/// Without APX, an instruction with REX2 raises #UD and stays as it is. With it,
+/// the check in front of the instruction is dropped, because the key of a region
+/// contains the extensions of the CPU.
+#[cfg(target_arch = "x86_64")]
+fn canonicalize_simd(func: &mut SmirFunction, mode: X86LiftMode, has_apx: bool) {
+    let mut unguarded = HashSet::new();
+    for (&key, instruction) in &mut func.x86_instruction_bytes {
+        let is_rex2 = mode == X86LiftMode::Mode64 && instruction.is_rex2_simd();
+        if is_rex2 && !has_apx {
+            continue;
+        }
+        if is_rex2 {
+            unguarded.insert(key);
+        }
+        if let Some(canonical) = instruction.simd_canonical(mode) {
+            *instruction = canonical;
+        }
+    }
+    if unguarded.is_empty() {
+        return;
+    }
+    for block in &mut func.blocks {
+        let id = block.id;
+        block
+            .ops
+            .retain(|op| !op.is_x86_apx_guard() || !unguarded.contains(&(id, op.guest_pc)));
+    }
 }
 
 impl X86_64Vcpu {
@@ -148,11 +187,10 @@ impl X86_64Vcpu {
             X86_64Lowerer, X86HostScalarCaps, X86VectorFrame, x86_calls_can_end_region,
         };
         use std::borrow::Cow;
-        use std::collections::{HashMap, HashSet, VecDeque};
+        use std::collections::{HashMap, VecDeque};
 
-        let Some(lift_mode) = self.jit_execution_mode() else {
-            return Ok(None);
-        };
+        let started = self.jit_timer();
+        let lift_mode = self.jit_execution_mode();
         let entry = self.regs.rip;
         let cs_base = if self.sregs.cs.l {
             0
@@ -171,7 +209,9 @@ impl X86_64Vcpu {
         }
         if !self.sregs.cs.l {
             let lin_rem = 0x1_0000_0000u64.saturating_sub(fetch_entry) as usize;
-            max_win = max_win.min(lin_rem);
+            // An instruction with a byte behind the limit raises #GP(0).
+            let segment_rem = (self.code_limit() + 1).saturating_sub(entry) as usize;
+            max_win = max_win.min(lin_rem).min(segment_rem);
         }
         if let Some((lo, hi)) = self.jit_pc_bounds {
             if entry < lo || entry >= hi {
@@ -281,13 +321,8 @@ impl X86_64Vcpu {
             };
             let end_rip = JitRegion::end_of_code(&func, entry);
             let source = RegionSource::collect(&func, cs_base, !is_long_mode, &source_pages);
-            // The byte classifiers of the host lowerer read 64-bit code.
             #[cfg(target_arch = "x86_64")]
-            for instruction in func.x86_instruction_bytes.values_mut() {
-                if let Some(canonical) = instruction.simd_canonical(lift_mode) {
-                    *instruction = canonical;
-                }
-            }
+            canonicalize_simd(&mut func, lift_mode, self.apx_enabled());
             // A loop without a frontier returns on its backward edges, whether
             // or not the caller asked for that. The optimizer keeps the flags
             // alive on yielding edges, so it has to know.
@@ -312,6 +347,10 @@ impl X86_64Vcpu {
                     .map(move |&optimize| (cm, optimize, HashSet::<BlockId>::new()))
             })
             .collect();
+        // Whether a region can use the host registers of guest registers that it
+        // does not name.
+        #[cfg(target_arch = "x86_64")]
+        let mut can_borrow = true;
         #[cfg(target_arch = "x86_64")]
         let mut without_avx512 = None;
         'modes: while let Some((cm, optimize, lowering_failures)) = attempts.pop_front() {
@@ -406,6 +445,23 @@ impl X86_64Vcpu {
                 super::profile::RegionProfile::new(func, &exits, &fallback_blocks, refusals);
             #[cfg(target_arch = "x86_64")]
             let uses_fallback_insns = !fallback_blocks.is_empty();
+            // Whether the chain of regions can execute every block.
+            #[cfg(target_arch = "x86_64")]
+            let has_only_chain_operations = func
+                .blocks
+                .iter()
+                .filter(|b| !exits.contains_key(&b.id))
+                .all(|b| {
+                    if fallback_blocks.contains_key(&b.id) {
+                        return can_call_out_of_chain(b);
+                    }
+                    b.ops.iter().all(|op| {
+                        is_computation(&op.kind)
+                            || is_kernel_control(&op.kind)
+                            || is_system_query(&op.kind)
+                            || is_segment_load(&op.kind)
+                    })
+                });
             #[cfg(target_arch = "x86_64")]
             let sse_xmm16_vector_state = vector_mode == X86VectorStateMode::SseXmm16;
             #[cfg(target_arch = "x86_64")]
@@ -573,11 +629,12 @@ impl X86_64Vcpu {
             let max_slice_insns =
                 JitRegion::compute_max_slice_insns(&func, &exits, &edge_exits, has_callouts);
             #[cfg(target_arch = "x86_64")]
-            let fast_chainable = (uses_vector || !uses_xmm_state && !uses_mxcsr_state)
+            let fast_chainable = (uses_vector || !uses_xmm_state)
                 && !has_callouts
                 && !uses_mmx
                 && !uses_x87_tag_state
-                && !uses_system_state
+                && !ops_use_cr8
+                && has_only_chain_operations
                 && !uses_io
                 && !mutates_paging_controls
                 && vsib_instructions.is_empty();
@@ -603,6 +660,10 @@ impl X86_64Vcpu {
             lowerer.set_mem_helpers(allow_mem);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_compact_code(true);
+            // Without a callout, no helper of such a region executes another guest
+            // instruction.
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_borrowed_registers(fast_chainable && can_borrow && !uses_fallback_insns);
             // Rust callbacks may clobber every host vector register. x87
             // arithmetic, atomics and cache control call them as well, also
             // without a guest-memory operand.
@@ -618,6 +679,13 @@ impl X86_64Vcpu {
             }
             #[cfg(target_arch = "x86_64")]
             let lowered = lowerer.lower_function_with_analysis(func, block_analyses);
+            #[cfg(target_arch = "x86_64")]
+            if lowered.is_err() && lowerer.borrowed_registers() > 0 {
+                // An operation can lack the registers.
+                can_borrow = false;
+                attempts.push_front((cm, optimize, lowering_failures));
+                continue 'modes;
+            }
             #[cfg(target_arch = "x86_64")]
             if let Some(block) = refused_block(&lowerer, &lowered)
                 && !lowering_failures.contains(&block)
@@ -664,6 +732,9 @@ impl X86_64Vcpu {
             let Some((_, Some((_, source_pages, source, end_rip)))) = lifted else {
                 continue 'modes;
             };
+            if let Some(started) = started {
+                self.jit_count_region(source.len(), code.len(), started.elapsed());
+            }
             return Ok(Some(JitRegion {
                 exec,
                 entry_offset: res.entry_offset,

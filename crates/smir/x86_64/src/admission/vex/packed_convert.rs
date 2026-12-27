@@ -45,8 +45,7 @@ fn prefix(pp: u8) -> Option<X86SsePrefix> {
 /// destination, reserved `vvvv`, and 8-/16-/32-byte memory tuple. The loaded
 /// virtual must have exactly one definition and one use, the consumer must be
 /// adjacent at the same guest PC, and no additional operation may share the
-/// instruction boundary. The load may remain unhinted or carry the aligned
-/// hint established by vector-alignment inference.
+/// instruction boundary. The load may carry no hint or the aligned one.
 ///
 /// Classification is O(1); callers construct definition/use maps once in O(N)
 /// time and O(V) space for N operations and V virtual registers.

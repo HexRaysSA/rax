@@ -9,7 +9,7 @@
 //! |---|---|
 //! | `RAX`, `RCX`, `RDX`, `RSI`, `R8`, `XMM0`–`XMM5` | scratch of one operation |
 //! | `RDI` | guest state |
-//! | `RBX`, `R12`–`R15`, `R9`–`R11` | guest X registers and SP, temporaries |
+//! | `RBX`, `R12`–`R15`, `R9`–`R11` | guest X registers and SP, words of the guest state, temporaries |
 //! | `XMM8`–`XMM15` | guest V registers, temporaries |
 //! | `XMM6`, `XMM7` | temporaries |
 //!
@@ -17,6 +17,7 @@
 //! the other registers to the guest state and to stack slots, and loads them
 //! again afterwards.
 
+use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::pauth_results::A64PauthLookup;
 use crate::ir::SmirFunction;
 use crate::ir::ops::{ArmRuntimeOp, OpKind};
@@ -27,6 +28,7 @@ use crate::lower::regalloc::PhysReg;
 use super::asm::Mem;
 use super::region::{Class, Temporary};
 use super::stubs::Stub;
+use super::tlb::TlbTable;
 use super::{A64_SP_OFFSET, A64_V_OFFSET, A64_X0_OFFSET, Aarch64X86_64Lowerer, STATE};
 
 const CALLEE_SAVED: [PhysReg; 5] = [
@@ -53,6 +55,31 @@ const RESERVED_FOR_TEMPORARIES: usize = 2;
 
 /// Slot number of SP among the general guest registers.
 const SP_SLOT: usize = 31;
+/// Slot number of the first [`StateWord`], after those of guest registers.
+const FIRST_WORD_SLOT: usize = 32;
+
+/// A word of the guest state that is no guest register. The code of a linked
+/// region uses it so often that it deserves a host register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StateWord {
+    /// The slot is old while a register has the count.
+    RetiredCount,
+    /// The pointers to the tables for ordinary accesses.
+    ReadTable,
+    WriteTable,
+}
+
+impl StateWord {
+    const ALL: [Self; 3] = [Self::RetiredCount, Self::ReadTable, Self::WriteTable];
+
+    const fn offset(self) -> i32 {
+        match self {
+            Self::RetiredCount => Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
+            Self::ReadTable => TlbTable::Read.pointer(),
+            Self::WriteTable => TlbTable::Write.pointer(),
+        }
+    }
+}
 
 /// Number of the general guest register `reg`: 0 to 30 for X0 to X30, 31 for SP.
 fn general_slot(reg: ArmReg) -> Option<usize> {
@@ -63,7 +90,8 @@ fn general_slot(reg: ArmReg) -> Option<usize> {
     }
 }
 
-/// A guest register that a host register holds for the whole function.
+/// A guest register or a [`StateWord`] that a host register holds for the whole
+/// function.
 #[derive(Clone, Copy, Debug)]
 struct Pinned {
     /// Offset of the register's slot in the guest state.
@@ -89,6 +117,8 @@ pub(super) struct Homes {
     vectors: Vec<Pinned>,
     general_of: [Option<PhysReg>; 32],
     vector_of: [Option<PhysReg>; 32],
+    /// In the order of [`StateWord::ALL`].
+    words: [Option<PhysReg>; StateWord::ALL.len()],
     /// Callee-saved registers in use and the frame slots with their old values.
     saved: Vec<(PhysReg, i32)>,
     temporaries: Vec<LiveTemporary>,
@@ -97,6 +127,11 @@ pub(super) struct Homes {
 }
 
 impl Homes {
+    /// The register with `word` between the entry and the exits.
+    pub(super) fn word(&self, word: StateWord) -> Option<PhysReg> {
+        self.words[word as usize]
+    }
+
     /// Temporaries that have a register during the current operation.
     pub(super) fn temporaries(&self) -> Vec<LiveTemporary> {
         self.temporaries.clone()
@@ -340,8 +375,45 @@ impl Aarch64X86_64Lowerer {
         uses
     }
 
-    /// Assign host registers to the guest registers for which that saves more
-    /// memory accesses than it adds at the entry, the exits and helper calls.
+    /// Uses of the [`StateWord`]s. Only a linked region has registers for them.
+    fn count_word_uses(&self, func: &SmirFunction) -> [Uses; StateWord::ALL.len()] {
+        let mut uses = [Uses::default(); StateWord::ALL.len()];
+        if self.linked.is_none() {
+            return uses;
+        }
+        uses[StateWord::RetiredCount as usize] = Uses {
+            accesses: self.retirement_accesses(func),
+            written: true,
+        };
+        if !self.fast_tlb_enabled {
+            return uses;
+        }
+        for block in &func.blocks {
+            let Some(plan) = self.region.blocks.get(&block.id) else {
+                continue;
+            };
+            for (index, op) in block.ops.iter().enumerate() {
+                // The first access of a run looks up the address for all.
+                if plan.runs.follows(index) {
+                    continue;
+                }
+                for (word, table) in [
+                    (StateWord::ReadTable, TlbTable::Read),
+                    (StateWord::WriteTable, TlbTable::Write),
+                ] {
+                    if table.used_by(&op.kind) {
+                        let lookups = &mut uses[word as usize].accesses;
+                        *lookups = lookups.saturating_add(plan.weight);
+                    }
+                }
+            }
+        }
+        uses
+    }
+
+    /// Assign host registers to the guest registers and the [`StateWord`]s for
+    /// which that saves more memory accesses than it adds at the entry, the exits
+    /// and helper calls.
     pub(super) fn assign_homes(&mut self, func: &SmirFunction) {
         self.homes = Homes::default();
         if self.omit_frame {
@@ -365,9 +437,11 @@ impl Aarch64X86_64Lowerer {
         let transfers = |written: bool, calls: u32| {
             (1 + u32::from(written)).saturating_mul(calls.saturating_add(1))
         };
+        // The entry of a linked region saves every callee-saved register anyway.
+        let saving = if self.linked.is_some() { 0 } else { 2 };
         let caller_saved_cost = |written: bool| transfers(written, uses.calls.all);
         let callee_saved_cost =
-            |written: bool| transfers(written, uses.calls.guest_state).saturating_add(2);
+            |written: bool| transfers(written, uses.calls.guest_state).saturating_add(saving);
 
         let mut callee_saved: Vec<PhysReg> = CALLEE_SAVED.into_iter().rev().collect();
         let mut caller_saved: Vec<PhysReg> = if calls_everywhere {
@@ -375,38 +449,44 @@ impl Aarch64X86_64Lowerer {
         } else {
             CALLER_SAVED.into_iter().rev().collect()
         };
-        let mut ranked: Vec<(usize, Uses)> = uses.general.iter().copied().enumerate().collect();
+        let words = self.count_word_uses(func);
+        let mut ranked: Vec<(usize, Uses)> =
+            uses.general.into_iter().chain(words).enumerate().collect();
         ranked.sort_by_key(|(slot, uses)| (std::cmp::Reverse(uses.accesses), *slot));
         let reserved = uses.temporaries.min(RESERVED_FOR_TEMPORARIES);
         let available = callee_saved.len() + caller_saved.len() - reserved;
         for (slot, uses) in ranked.into_iter().take(available) {
-            let cheap = !caller_saved.is_empty()
-                && caller_saved_cost(uses.written) <= callee_saved_cost(uses.written);
-            let cost = if cheap || callee_saved.is_empty() {
-                caller_saved_cost(uses.written)
+            let costs = [
+                caller_saved_cost(uses.written),
+                callee_saved_cost(uses.written),
+            ];
+            let takes_caller_saved =
+                callee_saved.is_empty() || !caller_saved.is_empty() && costs[0] < costs[1];
+            let (pool, cost) = if takes_caller_saved {
+                (&mut caller_saved, costs[0])
             } else {
-                callee_saved_cost(uses.written)
+                (&mut callee_saved, costs[1])
             };
             if uses.accesses <= cost {
                 continue;
             }
-            let pool = if cheap || callee_saved.is_empty() {
-                &mut caller_saved
-            } else {
-                &mut callee_saved
-            };
             let Some(host) = pool.pop() else { break };
-            let offset = if slot == SP_SLOT {
-                A64_SP_OFFSET
+            let offset = if let Some(index) = slot.checked_sub(FIRST_WORD_SLOT) {
+                self.homes.words[index] = Some(host);
+                StateWord::ALL[index].offset()
             } else {
-                A64_X0_OFFSET + slot as i32 * 8
+                self.homes.general_of[slot] = Some(host);
+                if slot == SP_SLOT {
+                    A64_SP_OFFSET
+                } else {
+                    A64_X0_OFFSET + slot as i32 * 8
+                }
             };
             self.homes.general.push(Pinned {
                 offset,
                 host,
                 written: uses.written,
             });
-            self.homes.general_of[slot] = Some(host);
             if CALLEE_SAVED.contains(&host) {
                 self.reserve_save_slot(host);
             }

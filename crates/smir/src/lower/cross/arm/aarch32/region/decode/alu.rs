@@ -61,7 +61,7 @@ impl Decoder<'_> {
     }
 
     /// The destination of a data-processing result. A flag-setting write to
-    /// the PC is an exception return, which the interpreter runs.
+    /// the PC is an exception return, which the runtime executes.
     pub(super) fn alu_dest(&self, rd: u32, flags: bool) -> Option<Dest> {
         match core_register(rd) {
             Some(rd) => Some(Dest::Reg(rd)),

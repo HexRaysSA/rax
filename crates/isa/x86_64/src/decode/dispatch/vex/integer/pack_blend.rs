@@ -19,7 +19,7 @@ impl X86_64Vcpu {
         let xmm_mask = self.vex_immediate_register(imm);
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -33,7 +33,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -80,7 +80,7 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -92,7 +92,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -123,7 +123,7 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -136,7 +136,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -168,7 +168,7 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -181,7 +181,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -213,7 +213,7 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -226,7 +226,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -259,7 +259,7 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let (src2_lo, src2_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -271,7 +271,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src2_hi2, src2_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -303,34 +303,11 @@ impl X86_64Vcpu {
         let xmm_src1 = vvvv as usize;
 
         let src2 = if is_memory {
-            [
-                self.read_mem(addr, 8)?,
-                self.read_mem(addr + 8, 8)?,
-                if vex_l == 1 {
-                    self.read_mem(addr + 16, 8)?
-                } else {
-                    0
-                },
-                if vex_l == 1 {
-                    self.read_mem(addr + 24, 8)?
-                } else {
-                    0
-                },
-            ]
+            self.load_ymm(addr, vex_l)?
         } else {
-            [
-                self.regs.xmm[rm as usize][0],
-                self.regs.xmm[rm as usize][1],
-                self.regs.ymm_high[rm as usize][0],
-                self.regs.ymm_high[rm as usize][1],
-            ]
+            self.ymm_words(rm as usize)
         };
-        let src1 = [
-            self.regs.xmm[xmm_src1][0],
-            self.regs.xmm[xmm_src1][1],
-            self.regs.ymm_high[xmm_src1][0],
-            self.regs.ymm_high[xmm_src1][1],
-        ];
+        let src1 = self.ymm_words(xmm_src1);
         let dst_lo = [
             self.blend_dwords(src1[0], src2[0], imm8),
             self.blend_dwords(src1[1], src2[1], imm8 >> 2),

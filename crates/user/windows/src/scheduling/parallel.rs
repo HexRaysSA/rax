@@ -385,8 +385,8 @@ fn release_quiesce(shared: &SyncState<'_>, guard: &mut Shared<'_>, tid: u32) {
 
 fn worker_loop(shared: &SyncState<'_>, tid: u32) {
     let _ordering = rax_user_core::sched::run_guest(None, true);
-    let kick = Arc::new(VcpuKick::new());
-    shared.space.register_kick(&kick);
+    // Another fiber of the thread has another CPU.
+    let mut kick = Arc::new(VcpuKick::new());
     let ebr_part = shared.space.ebr_domain().register();
 
     loop {
@@ -661,12 +661,14 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
         let stop = if is_hybrid {
             run_cpu(g.proc, &mut t.cpu, shared.slice_insns)
         } else {
-            // Clear stale pause/stop bits before entering guest execution,
-            // honoring any pending SMC/TLB invalidation first.
-            let pending = kick.take_all();
-            if pending & (kick_bits::SMC | kick_bits::TLB) != 0 {
-                t.cpu.refresh_native_code();
+            if !Arc::ptr_eq(&kick, t.cpu.kick()) {
+                kick = Arc::clone(t.cpu.kick());
+                shared.space.register_kick(&kick);
+                ebr_part.set_kick(&kick);
             }
+            // Pause and stop requests so far are obeyed: this thread holds the
+            // lock. A later one stays in the kick and ends the run.
+            kick.take_all();
             g.in_flight.insert(tid, Arc::clone(&kick));
             g.proc.parallel_in_flight = g.in_flight.len();
             drop(g);
@@ -674,7 +676,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             // === TRUE PARALLEL OFF-LOCK USER-MODE EXECUTION ===
             let _slot = shared.cpu_slots.acquire();
             let _ebr_pin = ebr_part.pin();
-            let stop = t.cpu.run_interruptible(shared.slice_insns, &kick);
+            let stop = t.cpu.run(shared.slice_insns);
             drop(_ebr_pin);
             drop(_slot);
 

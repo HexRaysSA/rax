@@ -14,7 +14,7 @@ use rax_engine::vm::memory::vm::{
 };
 use rax_engine::vm::vcpu::MemAccess;
 
-use crate::engine::{Engine, PAGE, engine_mut, engine_ref};
+use crate::engine::{Engine, PAGE, engine_mut, engine_ref, engine_to_read};
 use crate::guard;
 use crate::status::RaxStatus;
 
@@ -536,7 +536,9 @@ pub extern "C" fn rax_mem_read(
     len: usize,
 ) -> RaxStatus {
     guard(|| {
-        let e = match unsafe { engine_mut(engine) } {
+        // SAFETY: One thread drives a handle at a time, also inside a hook,
+        // where the run loop holds no borrow of the engine.
+        let e = match unsafe { engine_to_read(engine) } {
             Some(e) => e,
             None => return RaxStatus::Handle,
         };

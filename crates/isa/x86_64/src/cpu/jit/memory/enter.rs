@@ -151,7 +151,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_enter(
     let vcpu_mode_ok = if long_mode {
         vcpu.sregs.efer & (1 << 10) != 0 && vcpu.sregs.cs.l
     } else {
-        !vcpu.sregs.cs.l && state.rflags & crate::flags::bits::VM == 0
+        !vcpu.sregs.cs.l
     };
     if !vcpu_mode_ok
         || (requires_apx != 0 && !vcpu.apx_enabled())

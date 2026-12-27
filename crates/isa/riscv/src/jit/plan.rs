@@ -84,6 +84,8 @@ impl Planner {
         };
         if insn.op == Op::CboZero {
             self.zero_whole_block(pc, insn, &mut lifted);
+        } else if injects_sign(insn) {
+            self.inject_sign(pc, insn, &mut lifted);
         }
         if !self.control_flow_is_native(&lifted.control_flow) {
             return None;
@@ -176,6 +178,46 @@ impl Planner {
             .into_iter()
             .map(|kind| SmirOp::new(self.context.next_op_id(), pc, kind))
             .collect();
+    }
+
+    /// Use the operation of the host for a sign injection. The lifter describes
+    /// it with integer operations, for which generated code would move both
+    /// operands to general-purpose registers.
+    fn inject_sign(&mut self, pc: u64, insn: &Insn, lifted: &mut LiftResult) {
+        let float = |n| VReg::Arch(ArchReg::RiscV(RiscVReg::F(n)));
+        let fcsr = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(Csr::Fcsr as u16)));
+        let kind = OpKind::RvFp {
+            dst: float(insn.rd),
+            fcsr_dst: fcsr,
+            src1: float(insn.rs1),
+            src2: float(insn.rs2),
+            src3: VReg::Imm(0),
+            fcsr_src: fcsr,
+            op: insn.op,
+            rm_field: 0,
+            xlen: match self.config.xlen {
+                Xlen::Rv32 => 32,
+                Xlen::Rv64 => 64,
+            },
+        };
+        lifted.ops = vec![SmirOp::new(self.context.next_op_id(), pc, kind)];
+    }
+}
+
+/// Whether `insn` is a sign injection other than a copy of a binary64 number,
+/// which the lifter describes as a move.
+fn injects_sign(insn: &Insn) -> bool {
+    match insn.op {
+        Op::FsgnjD => insn.rs1 != insn.rs2,
+        Op::FsgnjnD
+        | Op::FsgnjxD
+        | Op::FsgnjS
+        | Op::FsgnjnS
+        | Op::FsgnjxS
+        | Op::FsgnjH
+        | Op::FsgnjnH
+        | Op::FsgnjxH => true,
+        _ => false,
     }
 }
 
@@ -397,5 +439,39 @@ fn extensions_for_isa(isa: &Isa) -> RiscVExtensions {
         xthead: isa.xthead,
         xhazard3: isa.xhazard3,
         xida_sltw: isa.xida_sltw,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rax_model_riscv::decode;
+
+    use super::*;
+
+    /// Integer operations would take both operands to general-purpose registers
+    /// of the host and the result back.
+    #[test]
+    fn a_sign_injection_is_one_operation() {
+        let config = RiscVConfig::rv64gc();
+        let mut planner = Planner::new(config, false);
+        for format in [0b00, 0b01, 0b10] {
+            for form in 0..3 {
+                for rs2 in [11, 12] {
+                    let word = 0b00100 << 27 | format << 25 | rs2 << 20 | 11 << 15;
+                    let word = word | form << 12 | 10 << 7 | 0x53;
+                    let insn = decode(word, config.xlen, &config.isa);
+                    let Plan::Native { lifted, .. } = planner.plan(0, &insn) else {
+                        panic!("{:?} has no generated code", insn.op);
+                    };
+                    let kinds: Vec<_> = lifted.ops.iter().map(|op| &op.kind).collect();
+                    let is_copy = insn.op == Op::FsgnjD && rs2 == 11;
+                    match kinds[..] {
+                        [OpKind::Mov { .. }] => assert!(is_copy, "{word:#x}"),
+                        [OpKind::RvFp { .. }] => assert!(!is_copy, "{word:#x}"),
+                        _ => panic!("{word:#x}: {kinds:?}"),
+                    }
+                }
+            }
+        }
     }
 }

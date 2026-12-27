@@ -11,6 +11,7 @@ mod atomics;
 mod calls;
 mod crypto;
 mod csr;
+mod directed;
 mod environment;
 mod exits;
 mod fp;
@@ -27,6 +28,7 @@ mod vector_estimate;
 mod vector_fixed;
 mod vector_float;
 mod vector_loop;
+mod vector_mask;
 mod vector_memory;
 mod vector_ops;
 mod vector_permute;
@@ -37,6 +39,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use self::analysis::{Analysis, HostRegisters, RegSet};
 use self::masm::{Cc, Gpr, Label, Masm};
 use self::page_loops::PageLoops;
+use self::values::state_offset;
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{BlockId, VReg, VirtualId};
@@ -78,6 +81,9 @@ struct State {
     rounding: environment::Rounding,
     /// The reservation of an LR may be open.
     open_reservation: bool,
+    /// The bits of `v0` alone tell which elements of the vector instruction
+    /// that is being compiled are active.
+    lanes_from_mask: bool,
     pc: u64,
     /// First unused frame slot. Blocks reuse the slots of other blocks.
     next_slot: i32,
@@ -156,8 +162,6 @@ pub(in crate::lower::cross::riscv) struct Engine<'a, M: Masm> {
     /// Index of the current block.
     block: usize,
     frame_size: u32,
-    saved_registers: Vec<Gpr>,
-    saved_simd: Vec<u8>,
 }
 
 pub(super) fn unsupported<T>(what: impl std::fmt::Display) -> Result<T, LowerError> {
@@ -179,7 +183,7 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
         volatile: M::VOLATILE,
         simd: M::SIMD,
         max_temporaries,
-        exact_flags: M::EXACT_FLAGS,
+        early_underflow: M::EARLY_UNDERFLOW,
         has_atomics: m.has_atomics(),
     };
     if func.get_block(func.entry).is_none() {
@@ -226,8 +230,6 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
         skip: None,
         block: 0,
         frame_size: 0,
-        saved_registers: Vec::new(),
-        saved_simd: Vec::new(),
     };
     engine.run()
 }
@@ -239,7 +241,6 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.labels.insert(block.id, label);
         }
         self.assign_shared_slots();
-        self.collect_saved_registers();
 
         // The frame size is only known after the last block, so the slots of a
         // block are bounded by its number of virtual registers up front.
@@ -251,11 +252,12 @@ impl<'a, M: Masm> Engine<'a, M> {
                 limit: MAX_FRAME,
             });
         }
-        let size = size as i32;
         self.frame_size = size as u32;
-        let saved = self.saved_registers.clone();
-        let saved_simd = self.saved_simd.clone();
-        self.m.prologue(size as u32, &saved, &saved_simd);
+        // Other regions continue at offset 0, with the registers of the host
+        // saved and the state pointer in its register.
+        let start = self.m.new_label();
+        self.m.bind(start);
+        self.m.allocate_frame(self.frame_size);
         let order = self.regions.order.clone();
         self.enter_region(order[0])?;
 
@@ -263,19 +265,25 @@ impl<'a, M: Masm> Engine<'a, M> {
             let next = order.get(position + 1).map(|&i| self.func.blocks[i].id);
             self.lower_block(index, next)?;
         }
-        while let Some(cold) = self.cold.pop_front() {
-            self.m.bind(cold.entry);
-            self.state = cold.state;
-            (cold.code)(&mut self)?;
-        }
+        self.emit_cold()?;
         if self.dispatch_used {
-            self.emit_dispatch();
+            // Its call has code out of line as well.
+            self.emit_dispatch()?;
+            self.emit_cold()?;
         }
         self.m.bind(self.leave);
-        self.m.teardown(size as u32, &saved, &saved_simd);
-        self.m.ret();
+        self.m.release_frame(self.frame_size);
+        self.m.restore_host();
 
-        if self.slots_end > size {
+        let entry = self.m.new_label();
+        self.m.bind(entry);
+        self.m.save_host();
+        // Callbacks read `x0` from the state.
+        self.m.imm(M::T0, 0);
+        self.m.store(M::T0, M::STATE, state_offset(0), 8);
+        self.m.jump(start);
+
+        if self.slots_end as usize > size {
             return unsupported("frame slots exceed the reserved size");
         }
         let code = self.m.finish()?;
@@ -286,12 +294,22 @@ impl<'a, M: Masm> Engine<'a, M> {
             .collect();
         let result = LowerResult {
             code_size: code.len(),
-            entry_offset: 0,
+            entry_offset: self.m.offset_of(entry),
             block_offsets,
             relocations: Vec::new(),
-            stack_size: size as usize + 8 * (saved.len() + saved_simd.len() + 2),
+            stack_size: size + M::SAVED_BYTES,
         };
         Ok((code, result))
+    }
+
+    /// Emit the code that [`Self::cold`] collected.
+    fn emit_cold(&mut self) -> Result<(), LowerError> {
+        while let Some(cold) = self.cold.pop_front() {
+            self.m.bind(cold.entry);
+            self.state = cold.state;
+            (cold.code)(self)?;
+        }
+        Ok(())
     }
 
     /// Most slots a single block can use: one per virtual register it names and
@@ -353,25 +371,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.slots_end = self.block_slots;
     }
 
-    fn collect_saved_registers(&mut self) {
-        let used = self
-            .regions
-            .int_pins
-            .iter()
-            .flatten()
-            .chain(&self.regions.temporaries);
-        self.saved_registers = used.copied().filter(|reg| M::SAVED.contains(reg)).collect();
-        self.saved_simd = self
-            .regions
-            .float_pins
-            .iter()
-            .chain(&self.regions.vector_pins)
-            .chain([&self.regions.least_pin])
-            .flatten()
-            .copied()
-            .collect();
-    }
-
     /// Run `code` out of line with the current state. Returns its entry.
     fn cold(&mut self, code: impl FnOnce(&mut Self) -> Result<(), LowerError> + 'a) -> Label {
         let entry = self.m.new_label();
@@ -399,6 +398,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             environment: self.regions.has_float_environment,
             rounding: environment::Rounding::default(),
             open_reservation: self.regions.reservations.open_in[index],
+            lanes_from_mask: false,
             pc: block.guest_pc,
             next_slot: self.block_slots,
         };
@@ -593,8 +593,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 let selector = self.value(*selector, M::T0)?;
                 for (case, target) in targets.iter().enumerate() {
                     self.m.cmp_imm(true, selector, case as i64);
-                    let label = self.block_label(*target)?;
-                    self.m.jump_if(Cc::Eq, label);
+                    self.branch_if_equal(block.id, *target)?;
                 }
                 self.branch_to(block.id, *default, next)
             }
@@ -607,6 +606,11 @@ impl<'a, M: Masm> Engine<'a, M> {
                 target,
                 possible_targets,
             } => {
+                if let Some(address) = self.constant(*target)
+                    && let Some(known) = self.block_at(address, possible_targets)
+                {
+                    return self.branch_to(block.id, known, next);
+                }
                 self.emit_likely_targets(block.id, *target, possible_targets)?;
                 if let Some(&pc) = self.options.exits.observed_jumps.get(&block.id) {
                     self.record_jump(pc, *target)?;
@@ -730,6 +734,15 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.options.backedges.contains_key(&(from, target)) || self.counts_iterations(target)
     }
 
+    /// The block of `candidates` that starts at the guest address `address`.
+    fn block_at(&self, address: u64, candidates: &[BlockId]) -> Option<BlockId> {
+        candidates.iter().copied().find(|&candidate| {
+            self.func
+                .get_block(candidate)
+                .is_some_and(|block| block.guest_pc == address)
+        })
+    }
+
     /// Continue in the block of the region that starts at the guest address in
     /// `target`. Falls through when none of `likely` does.
     fn emit_likely_targets(
@@ -748,15 +761,20 @@ impl<'a, M: Masm> Engine<'a, M> {
             };
             self.m.imm(M::T1, block.guest_pc);
             self.m.cmp(true, address, M::T1);
-            if self.edge_needs_code(from, candidate) {
-                let other = self.m.new_label();
-                self.m.jump_if(Cc::Ne, other);
-                self.branch_to(from, candidate, None)?;
-                self.m.bind(other);
-            } else {
-                let label = self.block_label(candidate)?;
-                self.m.jump_if(Cc::Eq, label);
-            }
+            self.branch_if_equal(from, candidate)?;
+        }
+        Ok(())
+    }
+
+    fn branch_if_equal(&mut self, from: BlockId, target: BlockId) -> Result<(), LowerError> {
+        if self.edge_needs_code(from, target) {
+            let other = self.m.new_label();
+            self.m.jump_if(Cc::Ne, other);
+            self.branch_to(from, target, None)?;
+            self.m.bind(other);
+        } else {
+            let label = self.block_label(target)?;
+            self.m.jump_if(Cc::Eq, label);
         }
         Ok(())
     }

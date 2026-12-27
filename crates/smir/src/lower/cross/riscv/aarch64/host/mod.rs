@@ -10,16 +10,19 @@ use self::encoding::*;
 use crate::lower::LowerError;
 use crate::lower::cross::riscv::engine::masm::{
     AesRound, Alu, Amo, Cc, DivResults, Farith, Fcmp, Fsz, Gpr, Label, Lane, Masm, Round,
-    STACK_PROBE_BYTES, Shift, Simd, Unary,
+    STACK_PROBE_BYTES, Shift, Simd, Unary, lane_weights, repeated_lane,
 };
 
 const A: Gpr = 16;
 const B: Gpr = 17;
 const SP: Gpr = 31;
 const FP: Gpr = 29;
-const LR: Gpr = 30;
 /// Sticky underflow flag of FPSR.
 const UFC: i64 = 1 << 3;
+/// `DN` of FPCR: Operations return the default NaN, which is the canonical one
+/// of RISC-V. The helpers also run with it, because none depends on the payload
+/// of a NaN that the host computes.
+const DEFAULT_NANS: i64 = 1 << 25;
 
 /// Optional host features.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +31,8 @@ pub(super) struct Features {
     pub half: bool,
     pub aes: bool,
     pub pmull: bool,
+    /// Conversion of binary64 numbers to integers modulo 2^32.
+    pub modular: bool,
 }
 
 impl Features {
@@ -41,6 +46,7 @@ impl Features {
                 half: std::arch::is_aarch64_feature_detected!("fp16"),
                 aes: std::arch::is_aarch64_feature_detected!("aes"),
                 pmull: std::arch::is_aarch64_feature_detected!("pmull"),
+                modular: std::arch::is_aarch64_feature_detected!("jsconv"),
             }
         }
         #[cfg(not(target_arch = "aarch64"))]
@@ -55,7 +61,7 @@ impl Features {
 enum Reach {
     /// `imm26` of `B`.
     Far,
-    /// `imm19` of `B.cond` and `CBNZ`.
+    /// `imm19` of `B.cond`, `CBNZ` and `LDR (literal)`.
     Near,
 }
 
@@ -80,12 +86,14 @@ fn register_opcode(op: Alu) -> u32 {
     }
 }
 
-/// Instruction words with symbolic branch targets.
+/// Instruction words with symbolic branch targets, and constants that follow
+/// them.
 #[derive(Default)]
 pub(super) struct Assembler {
     words: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
+    constants: Vec<(u128, Label)>,
     features: Features,
 }
 
@@ -112,6 +120,35 @@ impl Assembler {
 
     fn branch_if(&mut self, condition: u32, label: Label) {
         self.branch(0x5400_0000 | condition, label, Reach::Near);
+    }
+
+    /// Load `dst` with a constant that is placed behind the code.
+    fn load_constant(&mut self, dst: Simd, value: u128) {
+        let known = self.constants.iter().find(|(known, _)| *known == value);
+        let label = match known {
+            Some((_, label)) => *label,
+            None => {
+                let label = self.new_label();
+                self.constants.push((value, label));
+                label
+            }
+        };
+        self.branch(LDR_LITERAL_Q | u32::from(dst), label, Reach::Near);
+    }
+
+    fn place_constants(&mut self) {
+        let constants = std::mem::take(&mut self.constants);
+        if constants.is_empty() {
+            return;
+        }
+        while !self.words.len().is_multiple_of(4) {
+            self.emit(UDF);
+        }
+        for (value, label) in constants {
+            self.bind(label);
+            self.words
+                .extend((0..4).map(|word| (value >> (32 * word)) as u32));
+        }
     }
 
     fn three(&mut self, opcode: u32, wide: bool, rd: Gpr, rn: Gpr, rm: Gpr) {
@@ -168,27 +205,31 @@ impl Assembler {
         }
     }
 
-    /// Split `registers` into pairs stored below the frame pointer.
-    fn saved_pairs(saved: &[Gpr], saved_simd: &[Simd]) -> (Vec<(bool, u8, u8, i32)>, u32) {
-        let mut pairs = Vec::new();
-        let mut offset = 0;
-        let mut integers = vec![Self::STATE];
-        integers.extend_from_slice(saved);
-        let simd: Vec<Simd> = saved_simd
-            .iter()
-            .copied()
-            .filter(|reg| (8..16).contains(reg))
-            .collect();
-        for (is_simd, registers) in [(false, integers), (true, simd)] {
-            for pair in registers.chunks(2) {
-                offset -= 16;
-                let second = pair.get(1).copied().unwrap_or(pair[0]);
-                pairs.push((is_simd, pair[0], second, offset));
-            }
+    /// Load or store the registers that `save_host` keeps below the frame
+    /// pointer.
+    fn access_saved(&mut self, load: bool) {
+        for (index, (simd, first)) in SAVED_PAIRS.into_iter().enumerate() {
+            let offset = -16 * (index as i32 + 1);
+            self.emit(pair(load, simd, first, first + 1, FP, offset));
         }
-        (pairs, offset.unsigned_abs())
     }
 }
+
+/// Pairs of the registers x19 to x28 and d8 to d15 that AAPCS64 lets a function
+/// change only for itself, as the class (SIMD or not) and the first register.
+const SAVED_PAIRS: [(bool, u8); 9] = [
+    (false, 19),
+    (false, 21),
+    (false, 23),
+    (false, 25),
+    (false, 27),
+    (true, 8),
+    (true, 10),
+    (true, 12),
+    (true, 14),
+];
+/// Bytes of [`SAVED_PAIRS`] below the frame pointer.
+const SAVED_AREA: i32 = 16 * SAVED_PAIRS.len() as i32;
 
 impl Masm for Assembler {
     const STATE: Gpr = 19;
@@ -208,8 +249,11 @@ impl Masm for Assembler {
         8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
         31,
     ];
-    // Underflow is detected before rounding, the other flags as in RISC-V.
-    const EXACT_FLAGS: bool = true;
+    // With the frame record.
+    const SAVED_BYTES: usize = SAVED_AREA as usize + 16;
+    const CANONICAL_NANS: bool = true;
+    const EARLY_UNDERFLOW: bool = true;
+    const ADDS_LANES: bool = true;
 
     fn new_label(&mut self) -> Label {
         self.labels.push(None);
@@ -221,6 +265,7 @@ impl Masm for Assembler {
     }
 
     fn finish(&mut self) -> Result<Vec<u8>, LowerError> {
+        self.place_constants();
         for fixup in std::mem::take(&mut self.fixups) {
             let Some(target) = self.labels[fixup.label.0] else {
                 return Err(LowerError::UndefinedLabel {
@@ -252,51 +297,32 @@ impl Masm for Assembler {
         self.labels[label.0].unwrap_or(0) * 4
     }
 
-    fn prologue(&mut self, size: u32, saved: &[Gpr], saved_simd: &[Simd]) {
-        debug_assert!(!saved.contains(&LR));
-        let (pairs, area) = Self::saved_pairs(saved, saved_simd);
+    fn save_host(&mut self) {
         self.emit(PUSH_FRAME);
         self.emit(add_immediate(ADD, true, FP, SP, 0, false));
-        self.add_value(true, SP, SP, -i64::from(area), A);
-        for (simd, first, second, offset) in pairs {
-            self.emit(pair(false, simd, first, second, FP, offset));
-        }
+        self.add_value(true, SP, SP, -i64::from(SAVED_AREA), A);
+        self.access_saved(false);
+        self.mov(Self::STATE, 0);
+    }
+
+    fn restore_host(&mut self) {
+        self.access_saved(true);
+        self.emit(add_immediate(ADD, true, SP, FP, 0, false));
+        self.emit(POP_FRAME);
+        self.emit(RET);
+    }
+
+    fn allocate_frame(&mut self, size: u32) {
         // Touch every page in order, so that an overflow reaches a guard page.
         for _ in 0..size / STACK_PROBE_BYTES {
             self.add_value(true, SP, SP, -i64::from(STACK_PROBE_BYTES), A);
             self.store(ZR, SP, 0, 8);
         }
         self.add_value(true, SP, SP, -i64::from(size % STACK_PROBE_BYTES), A);
-        self.mov(Self::STATE, 0);
     }
 
-    fn teardown(&mut self, _size: u32, saved: &[Gpr], saved_simd: &[Simd]) {
-        let (pairs, _) = Self::saved_pairs(saved, saved_simd);
-        for (simd, first, second, offset) in pairs {
-            // A single register was stored twice and LDP cannot load one
-            // register twice.
-            if first == second {
-                self.addressed(FP, offset, |base, offset| {
-                    if simd {
-                        simd_access(true, 8, first, base, Offset::Immediate(offset))
-                    } else {
-                        access(Access::LoadZero, 8, first, base, Offset::Immediate(offset))
-                    }
-                });
-            } else {
-                self.emit(pair(true, simd, first, second, FP, offset));
-            }
-        }
-        self.emit(add_immediate(ADD, true, SP, FP, 0, false));
-        self.emit(POP_FRAME);
-    }
-
-    fn ret(&mut self) {
-        self.emit(RET);
-    }
-
-    fn save_state_argument(&mut self) {
-        self.mov(0, Self::STATE);
+    fn release_frame(&mut self, _size: u32) {
+        self.add_value(true, SP, FP, -i64::from(SAVED_AREA), A);
     }
 
     fn jump_register(&mut self, target: Gpr) {
@@ -314,6 +340,12 @@ impl Masm for Assembler {
     fn jump_if_word(&mut self, address: Gpr, target: Label) {
         self.load(A, address, 0, 4, false);
         self.branch(compare_and_branch(false, A), target, Reach::Near);
+    }
+
+    fn jump_if_state(&mut self, cc: Cc, offset: i32, target: Label) {
+        self.load(A, Self::STATE, offset, 8, false);
+        self.cmp_imm(true, A, 0);
+        self.jump_if(cc, target);
     }
 
     fn call_state(&mut self, offset: i32) {
@@ -819,6 +851,15 @@ impl Masm for Assembler {
         self.emit(opcode | float_type(size) | registers(dst, a, b));
     }
 
+    fn fextremum(&mut self, op: Farith, size: Fsz, dst: Simd, a: Simd, b: Simd) {
+        let opcode = if op == Farith::Max {
+            0x1e20_6800
+        } else {
+            0x1e20_7800
+        };
+        self.emit(opcode | float_type(size) | registers(dst, a, b));
+    }
+
     fn fsqrt(&mut self, size: Fsz, dst: Simd, a: Simd) {
         self.emit(0x1e21_c000 | float_type(size) | registers(dst, a, 0));
     }
@@ -847,8 +888,13 @@ impl Masm for Assembler {
         self.branch_if(OVERFLOW, target);
     }
 
-    fn fcmp_set(&mut self, op: Fcmp, size: Fsz, dst: Gpr, a: Simd, b: Simd) {
-        self.compare_floats(size, a, b);
+    fn fcmp_set(&mut self, op: Fcmp, signaling: bool, size: Fsz, dst: Gpr, a: Simd, b: Simd) {
+        if signaling {
+            self.compare_signaling(size, a, b);
+        } else {
+            self.compare_floats(size, a, b);
+        }
+        // None of these conditions holds for unordered operands.
         let condition = match op {
             Fcmp::Eq => condition(Cc::Eq),
             Fcmp::Lt => MINUS,
@@ -857,12 +903,11 @@ impl Masm for Assembler {
         self.emit(set(condition, dst));
     }
 
-    fn jump_unless_ordinary(&mut self, size: Fsz, value: Simd, least: Option<Simd>, target: Label) {
+    fn jump_if_tiny(&mut self, size: Fsz, value: Simd, least: Option<Simd>, target: Label) {
         const FABS: u32 = 0x1e20_c000;
         let least = least.unwrap_or_else(|| {
             self.emit(match size {
-                // MOVI V5.8H, #0x04, LSL #8
-                Fsz::H => 0x4f00_a485,
+                Fsz::H => splat_upper_byte(5, 0x04),
                 Fsz::S => splat_word(5, 0x80, 16),
                 // The lower half also becomes 2^20.
                 Fsz::D => splat_word(5, 0x10, 16),
@@ -871,8 +916,8 @@ impl Masm for Assembler {
         });
         self.emit(FABS | float_type(size) | registers(4, value, 0));
         self.compare_floats(size, 4, least);
-        // Less than, equal or unordered.
-        self.jump_if(Cc::Sle, target);
+        // Less than or equal.
+        self.jump_if(Cc::Ule, target);
     }
 
     fn fconvert(&mut self, dst_size: Fsz, dst: Simd, src_size: Fsz, src: Simd) {
@@ -915,6 +960,27 @@ impl Masm for Assembler {
         self.convert_to_integer(round, signed, wide, dst, size, src, invalid);
     }
 
+    fn special_float_to_int(
+        &mut self,
+        round: Round,
+        signed: bool,
+        wide: bool,
+        dst: Gpr,
+        size: Fsz,
+        src: Simd,
+    ) {
+        self.convert_special_to_integer(round, signed, wide, dst, size, src);
+    }
+
+    fn has_modular_conversion(&self) -> bool {
+        self.features.modular
+    }
+
+    fn double_to_word(&mut self, dst: Gpr, src: Simd) {
+        const FJCVTZS: u32 = 0x1e7e_0000;
+        self.emit(FJCVTZS | registers(dst, src, 0));
+    }
+
     fn fsign(&mut self, size: Fsz, invert: bool, xor: bool, dst: Simd, a: Simd, b: Simd) {
         self.combine_signs(size, invert, xor, dst, a, b);
     }
@@ -924,18 +990,20 @@ impl Masm for Assembler {
         // them as 0, 3, 2, 1.
         self.three(SUB, false, A, ZR, frm);
         self.emit(bitfield(false, false, A, A, 32 - 22, 1));
+        self.alu_imm(Alu::Or, false, A, A, DEFAULT_NANS);
         self.emit(write_system(FPCR, A));
     }
 
     fn float_leave(&mut self) {
-        self.emit(write_system(FPCR, ZR));
+        self.imm(A, DEFAULT_NANS as u64);
+        self.emit(write_system(FPCR, A));
     }
 
     fn float_suspend(&mut self, offset: i32) {
         self.emit(read_system(FPCR, A));
         self.emit(read_system(FPSR, B));
         self.emit(word_pair(false, A, B, SP, offset));
-        self.emit(write_system(FPCR, ZR));
+        self.float_leave();
     }
 
     fn float_resume(&mut self, offset: i32) {
@@ -950,6 +1018,11 @@ impl Masm for Assembler {
         self.read_flags();
         self.alu_imm(Alu::And, false, A, A, !UNDERFLOW);
         self.three(ORR, true, dst, dst, A);
+    }
+
+    fn float_prepare(&mut self, fflags: Gpr) {
+        self.float_leave();
+        self.float_drop_flags(fflags);
     }
 
     fn jump_unless_underflow(&mut self, target: Label) {
@@ -1063,6 +1136,25 @@ impl Masm for Assembler {
         self.convert_lanes_to_integers(round, signed, bits, size, dst, src, scratch, invalid);
     }
 
+    fn converts_all_lanes(&self, round: Round, signed: bool, bits: u32, size: Fsz) -> bool {
+        // In the other formats of the mode of FPCR, a negative number can be out
+        // of range and have a fraction.
+        bits == size.bits() && (signed || round != Round::Current)
+    }
+
+    fn special_float_lanes_to_int(
+        &mut self,
+        round: Round,
+        signed: bool,
+        bits: u32,
+        size: Fsz,
+        dst: Simd,
+        src: Simd,
+        scratch: Simd,
+    ) {
+        self.convert_special_lanes_to_integers(round, signed, bits, size, dst, src, scratch);
+    }
+
     fn int_lanes_to_float(&mut self, signed: bool, size: Fsz, dst: Simd, src: Simd) {
         let opcode = if signed { V_SCVTF } else { V_UCVTF };
         self.emit(float_lanes(opcode, size, dst, src, 0));
@@ -1086,6 +1178,16 @@ impl Masm for Assembler {
         self.emit(duplicate_lane(bits, dst, src));
     }
 
+    fn splat_constant(&mut self, bits: u32, dst: Simd, value: u64) {
+        let value = repeated_lane(bits, value);
+        let byte = value as u8;
+        if value == repeated_lane(8, byte.into()) {
+            self.emit(splat_byte(dst, byte));
+        } else {
+            self.load_constant(dst, u128::from(value) << 64 | u128::from(value));
+        }
+    }
+
     fn vzero(&mut self, dst: Simd) {
         self.emit(splat_byte(dst, 0));
     }
@@ -1105,8 +1207,18 @@ impl Masm for Assembler {
         self.gather_mask(bits, dst, src);
     }
 
-    fn lane_mask_from_gpr(&mut self, bits: u32, dst: Simd, src: Gpr) {
-        self.spread_mask(bits, dst, src);
+    fn lane_mask_from_gpr(&mut self, bits: u32, dst: Simd, src: Gpr, first: u32) {
+        self.spread_mask(bits, dst, src, first);
+    }
+
+    fn lane_mask_from_bits(&mut self, bits: u32, dst: Simd, src: Simd, first: u32) {
+        self.splat_lane(bits, 4, src);
+        self.load_lane_weights(bits, 5, first);
+        self.emit(lanes(V_CMTST, bits, dst, 4, 5));
+    }
+
+    fn load_lane_weights(&mut self, bits: u32, dst: Simd, first: u32) {
+        self.load_constant(dst, lane_weights(bits, first));
     }
 
     fn widen(&mut self, bits: u32, signed: bool, high: bool, dst: Simd, src: Simd) {
@@ -1193,30 +1305,16 @@ impl Masm for Assembler {
         self.emit(word);
     }
 
-    fn jump_if_nan_lanes(&mut self, size: Fsz, a: Simd, b: Simd, _scratch: Simd, target: Label) {
-        self.check_nan_lanes(size, a, b, target);
+    fn float_lanes_extremum(&mut self, op: Farith, size: Fsz, dst: Simd, a: Simd, b: Simd) {
+        self.lanes_extremum(op == Farith::Max, size, dst, a, b);
     }
 
-    fn jump_unless_ordinary_lanes(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        value: Simd,
-        scratch: Simd,
-        target: Label,
-    ) {
-        self.check_ordinary_lanes(size, exact_small, value, scratch, target);
+    fn jump_if_tiny_lanes(&mut self, size: Fsz, values: &[Simd], scratch: Simd, target: Label) {
+        self.check_tiny_lanes(size, values, scratch, target);
     }
 
-    fn jump_unless_ordinary_pair(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        values: [Simd; 2],
-        scratch: Simd,
-        target: Label,
-    ) {
-        self.check_ordinary_pair(size, exact_small, values, scratch, target);
+    fn jump_if_least_lanes(&mut self, size: Fsz, values: &[Simd], scratch: Simd, target: Label) {
+        self.check_least_lanes(size, values, scratch, target);
     }
 }
 
@@ -1230,5 +1328,44 @@ fn load_kind(signed: bool) -> Access {
         Access::LoadSigned
     } else {
         Access::LoadZero
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constants_follow_the_code() {
+        let mut code = Assembler::default();
+        code.splat_constant(32, 1, 0x3f80_0000);
+        code.splat_constant(8, 2, 0xab);
+        code.splat_constant(64, 3, 0x3f80_0000_3f80_0000);
+        code.lane_mask_from_gpr(32, 4, 5, 4);
+        let bytes = code.finish().unwrap();
+        let words: Vec<u32> = bytes
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect();
+        // llvm-mc -triple=aarch64 -show-encoding
+        let expected = [
+            0x9c00_0101, // ldr q1, #32
+            0x4f05_e562, // movi v2.16b, #0xab
+            0x9c00_00c3, // ldr q3, #24
+            0x4e04_0ca4, // dup v4.4s, w5
+            0x9c00_0105, // ldr q5, #32
+            0x4ea5_8c84, // cmtst v4.4s, v4.4s, v5.4s
+            UDF,
+            UDF,
+            0x3f80_0000,
+            0x3f80_0000,
+            0x3f80_0000,
+            0x3f80_0000,
+            1 << 4,
+            1 << 5,
+            1 << 6,
+            1 << 7,
+        ];
+        assert_eq!(words, expected);
     }
 }

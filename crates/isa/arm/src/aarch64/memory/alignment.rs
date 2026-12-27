@@ -1,7 +1,7 @@
 //! Stack-pointer checks precede effective-address formation and data alignment.
 
 use crate::aarch64::cpu::AArch64Cpu;
-use rax_model_arm::aarch64::control::sctlr;
+use rax_model_arm::aarch64::control::{hcr, sctlr};
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 impl AArch64Cpu {
@@ -11,8 +11,14 @@ impl AArch64Cpu {
         } else {
             sctlr::SA
         };
-        let controls = self.pauth_controls();
-        controls.sctlr[controls.regime_el()] & control != 0
+        // Every entry to native code comes here. Only a program of a host at EL2
+        // needs the other controls, which decide whether HCR_EL2 has an effect.
+        let regime = if self.current_el == 0 && self.sysregs.hcr_el2 & hcr::TGE != 0 {
+            self.pauth_controls().regime_el() as u8
+        } else {
+            self.current_el
+        };
+        self.sysregs.bank(regime).sctlr & control != 0
     }
 
     pub(crate) fn checked_sp(&self, access: AccessType) -> Result<u64, ArmError> {
@@ -56,6 +62,58 @@ mod tests {
                         assert_eq!(info.fault_type, MemoryFaultType::SpAlignment);
                         assert_eq!(info.access, access);
                         assert_eq!(info.address, 0x1008);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use crate::aarch64::AArch64Config;
+    use rax_model_arm::common::features::ArmFeatures;
+    use rax_model_arm::common::memory::FlatMemory;
+
+    #[test]
+    fn a_program_of_a_host_at_el2_uses_the_controls_of_el2() {
+        const NS: u64 = 1;
+        let mut config = AArch64Config {
+            initial_el: 0,
+            ..AArch64Config::v9_0()
+        };
+        config.features.insert(ArmFeatures::VHE);
+        for el in 0..=3 {
+            for hcr in [0, hcr::TGE, hcr::E2H, hcr::TGE | hcr::E2H] {
+                for scr in [0, NS] {
+                    for banks in 0..8 {
+                        let mut cpu =
+                            AArch64Cpu::new(config.clone(), Box::new(FlatMemory::new(0, 0x1000)));
+                        cpu.current_el = el;
+                        // All exception levels exist, in AArch64 state only.
+                        cpu.sysregs.id_aa64pfr0_el1 = 0x1111;
+                        cpu.sysregs.hcr_el2 = hcr;
+                        cpu.sysregs.scr_el3 = scr;
+                        for bank in 1..=3 {
+                            let is_checked = banks >> (bank - 1) & 1 != 0;
+                            let controls = if is_checked {
+                                sctlr::SA | sctlr::SA0
+                            } else {
+                                0
+                            };
+                            cpu.sysregs.bank_mut(bank).sctlr = controls;
+                        }
+                        let controls = cpu.pauth_controls();
+                        let regime = controls.regime_el();
+                        assert_eq!(
+                            cpu.sp_alignment_enabled(),
+                            controls.sctlr[regime] & sctlr::SA != 0,
+                            "EL{el}, HCR_EL2 {hcr:#x}, SCR_EL3 {scr:#x}, banks {banks:#b}"
+                        );
+                        if el == 0 && hcr == hcr::TGE | hcr::E2H && scr == NS {
+                            assert_eq!(regime, 2);
+                        }
                     }
                 }
             }

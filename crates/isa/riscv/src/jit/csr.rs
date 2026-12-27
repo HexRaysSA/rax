@@ -2,6 +2,7 @@
 
 use std::mem::offset_of;
 
+use rax_model_riscv::csr::{MTINST, MTVAL2};
 use rax_model_riscv::{Csr, Insn, Op, RiscVConfig, Xlen};
 use rax_smir::lower::cross::riscv::region::{
     RiscVCounter, RiscVCsrAccess, RiscVCsrChange, RiscVCsrOperand, RiscVCsrOperation,
@@ -9,8 +10,8 @@ use rax_smir::lower::cross::riscv::region::{
 };
 
 use crate::cpu::RiscVCpu;
-use crate::exception::S_INTERRUPT_MASK;
-use crate::execute::sstatus_mask;
+use crate::exception::{DELEGATABLE_EXCEPTION_MASK, S_INTERRUPT_MASK};
+use crate::execute::{misa, sstatus_mask};
 
 pub(super) const HART_LAYOUT: RiscVHartLayout = RiscVHartLayout {
     mstatus: offset_of!(RiscVCpu, mstatus) as i32,
@@ -44,20 +45,37 @@ pub(super) fn access(insn: &Insn, config: &RiscVConfig) -> Option<RiscVCsrAccess
         },
     });
     Some(RiscVCsrAccess {
-        register: register(Csr::from_addr(insn.csr)?, writes, config)?,
+        register: match Csr::from_addr(insn.csr) {
+            Some(csr) => register(csr, writes, config)?,
+            None => unnamed_register(insn.csr, config)?,
+        },
         change,
         rd: insn.rd,
         privilege: ((insn.csr >> 8) & 0b11) as u8,
     })
 }
 
+/// CSRs that the hart does not store.
+fn unnamed_register(address: u16, config: &RiscVConfig) -> Option<RiscVHartRegister> {
+    let is_trap_detail = config.isa.h && matches!(address, MTINST | MTVAL2);
+    // Xsoteria stores every CSR that has no other meaning.
+    (is_trap_detail && !config.isa.xsoteria).then_some(RiscVHartRegister::Constant { value: 0 })
+}
+
 fn register(csr: Csr, writes: bool, config: &RiscVConfig) -> Option<RiscVHartRegister> {
+    /// Counter enables have 32 bits. They restrict only modes below the ones
+    /// that may write them, so a write never changes what the hart may read.
+    const COUNTER_ENABLES: u64 = 0xffff_ffff;
     let word = config.xlen.mask();
     let address = word & if config.isa.c { !0b1 } else { !0b11 };
     let summary = 1u64 << (config.xlen.bits() - 1);
     let value = |offset: usize, mask: u64| RiscVHartRegister::Value {
         offset: offset as i32,
         mask,
+    };
+    let vector = |offset: usize| RiscVHartRegister::TrapVector {
+        offset: offset as i32,
+        mask: word & !0b10,
     };
     let counter = |counter: RiscVCounter, shift: u8| RiscVHartRegister::Counter {
         counter,
@@ -82,6 +100,25 @@ fn register(csr: Csr, writes: bool, config: &RiscVConfig) -> Option<RiscVHartReg
         Csr::Mcause => value(offset_of!(RiscVCpu, mcause), word),
         Csr::Mtval => value(offset_of!(RiscVCpu, mtval), word),
         Csr::Mhartid if !writes => value(offset_of!(RiscVCpu, mhartid), word),
+        Csr::Mvendorid | Csr::Marchid | Csr::Mimpid if !writes => {
+            RiscVHartRegister::Constant { value: 0 }
+        }
+        Csr::Misa => RiscVHartRegister::Constant {
+            value: misa(config),
+        },
+        Csr::Medeleg => value(
+            offset_of!(RiscVCpu, medeleg),
+            DELEGATABLE_EXCEPTION_MASK & word,
+        ),
+        Csr::Mideleg => RiscVHartRegister::Delegation {
+            mask: S_INTERRUPT_MASK,
+        },
+        Csr::Mcounteren => value(offset_of!(RiscVCpu, mcounteren), COUNTER_ENABLES),
+        Csr::Scounteren => value(offset_of!(RiscVCpu, scounteren), COUNTER_ENABLES),
+        Csr::Stvec => vector(offset_of!(RiscVCpu, stvec)),
+        Csr::Mtvec => vector(offset_of!(RiscVCpu, mtvec)),
+        Csr::Mip => RiscVHartRegister::PendingInterrupts { delegated: false },
+        Csr::Sip => RiscVHartRegister::PendingInterrupts { delegated: true },
         Csr::Sstatus => RiscVHartRegister::Status {
             readable: sstatus_mask(config.xlen),
             writable: sstatus_mask(config.xlen) & !summary,

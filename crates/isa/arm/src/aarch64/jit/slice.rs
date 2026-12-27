@@ -307,7 +307,7 @@ impl AArch64Cpu {
             || self.pc & 3 != 0
             || (!backedge && cached.is_none())
             || matches!(cached, Some((_, cached_user, None)) if *cached_user == user)
-            || self.execution.disabled
+            || self.native_code_is_off()
             || self.execution.native_fault.is_some()
             || self.aarch32.is_some()
             || self.il

@@ -232,7 +232,12 @@ impl Split<'_> {
 
     /// Expand the mask bits from `first` on to the elements of a 128-bit
     /// vector. The bits must be in one byte.
-    fn expand_bits(&mut self, mask: u8, first: u32, element: u32) -> Result<u8, LowerError> {
+    pub(super) fn expand_bits(
+        &mut self,
+        mask: u8,
+        first: u32,
+        element: u32,
+    ) -> Result<u8, LowerError> {
         let source = X86_GUEST_K_OFFSET + i32::from(mask) * 8 + (first / 8) as i32;
         let expanded = self.temporary()?;
         let source = Operand::State(source);

@@ -280,10 +280,7 @@ impl ArmRuntimeOp {
         match *self {
             Self::Execute { raw, .. } => effects(raw).is_some_and(|effects| effects.memory),
             Self::Load { .. } | Self::Store { .. } => false,
-            Self::Sequence(ref sequence) => {
-                let access = sequence.access.as_ref();
-                access.is_some_and(|access| access.stores == stores)
-            }
+            Self::Sequence(ref sequence) => sequence.accesses_memory(stores),
         }
     }
 }

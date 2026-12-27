@@ -10,8 +10,9 @@
 //! The program is 64-bit code or 32-bit code of compatibility mode.
 //!
 //! Native code runs in two ways. The run loop promotes and runs everything by
-//! itself up to the end of the program. Slices end at random instructions, where
-//! the complete state has to agree and an interrupt can arrive.
+//! itself up to the end of the program. Slices end at random instructions, at an
+//! address or at an interrupt window, where the complete state has to agree and an
+//! interrupt can arrive.
 //!
 //! `RAX_KERNEL_SEED` and `RAX_KERNEL_COUNT` replace the defaults, and
 //! `RAX_KERNEL_FIRST` is the number of the first program.
@@ -26,10 +27,17 @@ use rax_contracts::{RetirementRun, RetirementStop, VCpu};
 use rax_core::sync::kick::kick_bits;
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
+#[cfg(target_arch = "aarch64")]
+use super::aarch64::{randomize, setting};
+use super::batches::repeats_native_code;
 use super::census::differential::{Random, differences};
 use super::census::machine::{Machine, Mode};
+#[cfg(target_arch = "x86_64")]
 use super::random_operands::{randomize, setting};
+#[cfg(target_arch = "x86_64")]
+use crate::cpu::ChainLimit;
 use crate::cpu::X86_64Vcpu;
+use crate::cpu::jit::JitRegion;
 use kernel::load_kernel;
 use program::{Image, Program, below, pick};
 
@@ -386,25 +394,44 @@ fn run_freely(program: &Program, image: &Image, direct: &Machine) -> Result<u64,
     }
 }
 
-/// Execute some instructions as the run loop does it. A region is compiled as
-/// soon as its start is reached.
-fn run_slice(cpu: &mut X86_64Vcpu, random: &mut Random) -> Result<(), String> {
+/// Execute some instructions as the run loop does it, or as many single steps up
+/// to the address `until`. A region is compiled as soon as its start is reached.
+/// Returns the address if the slice had to stop there.
+fn run_slice(
+    cpu: &mut X86_64Vcpu,
+    random: &mut Random,
+    until: Option<u64>,
+) -> Result<Option<u64>, String> {
     if cpu.interrupt_inhibit {
-        return cpu.step().map(|_| ()).map_err(|error| format!("{error:?}"));
+        // The instruction behind POP SS or STI can fault, too.
+        return ended(cpu.run_retirement_budget_inner(1)).map(|()| None);
     }
     cpu.drain_smc();
     let budget = pick(random, &[1, 1, 2, 5, 30, 300, 3000]);
-    if below(random, 4) == 0 {
-        let run = cpu.run_retirement_budget_inner(budget);
-        return ended(run);
+    let before = cpu.insn_count;
+    match below(random, 8) {
+        0 | 1 => {
+            let run = cpu.run_retirement_budget_inner(budget);
+            return ended(run).map(|()| None);
+        }
+        2 => {
+            let result = cpu.step_insns(budget, until, &mut 0);
+            let retired = cpu.insn_count - before;
+            assert!(retired <= budget, "{retired} instead of {budget}");
+            return match result {
+                Ok(_) => Ok(until),
+                Err(error) => Err(format!("{error:?}")),
+            };
+        }
+        _ => {}
     }
-    let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
-    let key = cpu.jit_cache_key(rip);
+    let key = cpu.jit_cache_key(cpu.regs.rip);
     if !cpu.jit_cache.contains_key(&key) && below(random, 3) == 0 {
         let region = cpu
             .jit_unwritten_translation(key, true)
             .or_else(|| cpu.jit_match_translation(key, true))
             .or_else(|| cpu.jit_compile_hot_translation(key, true));
+        #[cfg(target_arch = "x86_64")]
         if let Some(region) = &region {
             cpu.jit_insert_continuations(region, key.1);
         }
@@ -412,33 +439,72 @@ fn run_slice(cpu: &mut X86_64Vcpu, random: &mut Random) -> Result<(), String> {
     }
     let region = cpu.jit_cache.get(&key).cloned().flatten();
     let region = region.filter(|region| cpu.jit_source_pages_accessible(region));
-    let before = cpu.insn_count;
-    let mut may_continue = true;
-    if let Some(region) = region {
-        let mut batch = 0;
-        let chain = if region.fast_chainable {
-            let hops = pick(random, &[1, 2, 128]);
-            cpu.jit_run_fast_chain(&region, rip, tag, &mut batch, hops, budget)
-        } else {
-            None
-        };
-        match chain {
-            Some((deopted, _)) => may_continue = !deopted,
-            None => {
-                let iterations = 1 + below(random, 5) as u64;
-                cpu.jit_run_region_with_budget(&region, iterations);
-                may_continue = cpu.insn_count != before || cpu.regs.rip != rip;
-            }
-        }
-        // The helper of a CALL can yield to the VMM.
-        cpu.jit_callout_exit = None;
-    } else {
-        may_continue = false;
-    }
+    let may_continue = region.is_some_and(|region| run_region(cpu, &region, budget, random));
     if !may_continue {
-        return ended(cpu.run_retirement_budget_inner(1));
+        ended(cpu.run_retirement_budget_inner(1))?;
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Wait in the run loop for the first instruction in front of which the CPU can
+/// take an interrupt. The system calls and the handlers run with IF clear.
+fn run_to_window(cpu: &mut X86_64Vcpu) -> Result<(), String> {
+    cpu.request_interrupt_window(true);
+    let mut result = Ok(());
+    while result.is_ok() && cpu.irq_window_requested && !cpu.halted {
+        result = cpu.run().map(|_| ());
+    }
+    cpu.request_interrupt_window(false);
+    result.map_err(|error| format!("{error:?}"))
+}
+
+/// Enter `region`, which starts at RIP. Returns whether native code can go on.
+#[cfg(target_arch = "x86_64")]
+fn run_region(
+    cpu: &mut X86_64Vcpu,
+    region: &Arc<JitRegion>,
+    budget: u64,
+    random: &mut Random,
+) -> bool {
+    let (rip, tag, before) = (cpu.regs.rip, cpu.jit_mode_tag(), cpu.insn_count);
+    let mut batch = 0;
+    let chain = if region.fast_chainable {
+        let hops = pick(random, &[1, 2, 128]);
+        let limit = ChainLimit::Poll(budget);
+        cpu.jit_run_fast_chain(region, rip, tag, &mut batch, hops, limit)
+    } else {
+        None
+    };
+    let may_continue = match chain {
+        Some((deopted, _)) => !deopted,
+        None => {
+            let iterations = 1 + below(random, 5) as u64;
+            cpu.jit_run_region_with_budget(region, iterations);
+            cpu.insn_count != before || cpu.regs.rip != rip
+        }
+    };
+    // The helper of a CALL can yield to the VMM.
+    cpu.jit_callout_exit = None;
+    may_continue
+}
+
+/// Enter `region`, which starts at RIP. Returns whether native code can go on.
+/// The interpreter has to report a fault that native code could not deliver.
+#[cfg(target_arch = "aarch64")]
+fn run_region(
+    cpu: &mut X86_64Vcpu,
+    region: &Arc<JitRegion>,
+    budget: u64,
+    _random: &mut Random,
+) -> bool {
+    let (rip, before) = (cpu.regs.rip, cpu.insn_count);
+    cpu.jit_run_cached_region(region, budget);
+    let retired = cpu.insn_count - before;
+    assert!(
+        retired <= budget,
+        "{retired} instructions instead of {budget}"
+    );
+    (cpu.insn_count != before || cpu.regs.rip != rip) && !cpu.jit_host.has_fault()
 }
 
 /// The kernel handles every exception.
@@ -454,15 +520,27 @@ fn ended(run: rax_core::error::Result<RetirementRun>) -> Result<(), String> {
 }
 
 /// Bring the interpreter to the instruction in front of which native code is.
-fn follow(direct: &mut Machine, native: &Machine) -> Result<(), String> {
+/// `stops` tells whether native code had to stop at a place between the two.
+fn follow(
+    direct: &mut Machine,
+    native: &Machine,
+    stops: impl Fn(&X86_64Vcpu) -> bool,
+) -> Result<(), String> {
     let mut attempts = 0;
+    let mut is_first = true;
     while direct.cpu.insn_count < native.cpu.insn_count
         || direct.cpu.regs.rip != native.cpu.regs.rip && attempts < 4
     {
         if direct.cpu.insn_count >= native.cpu.insn_count {
             // Only the delivery of an exception does not retire.
             attempts += 1;
+        } else if !is_first && stops(&direct.cpu) {
+            return Err(format!(
+                "native code has passed {:#x} at instruction {}",
+                direct.cpu.regs.rip, direct.cpu.insn_count
+            ));
         }
+        is_first = false;
         ended(direct.cpu.run_retirement_budget_inner(1))?;
     }
     Ok(())
@@ -488,7 +566,9 @@ fn run_slices(program: &Program, image: &Image) -> Result<(), Vec<String>> {
     let mut direct = boot(program, image);
     direct.cpu.jit_disabled_by_embedder = true;
     let mut random = Random(program.environment.state.rotate_left(17) | 1);
-    for _ in 0..SLICES {
+    // Where the last slices have started. Many are in a loop.
+    let mut starts = [CODE; 16];
+    for number in 0..SLICES {
         if native.cpu.halted {
             break;
         }
@@ -498,8 +578,16 @@ fn run_slices(program: &Program, image: &Image) -> Result<(), Vec<String>> {
             _ => {}
         }
         let (rip, before) = (native.cpu.regs.rip, native.cpu.insn_count);
-        let mut result = run_slice(&mut native.cpu, &mut random);
-        result = result.and_then(|()| follow(&mut direct, &native));
+        starts[number % starts.len()] = rip;
+        let waits = !native.cpu.can_inject_interrupt() && below(&mut random, 8) == 0;
+        let mut result = if waits {
+            run_to_window(&mut native.cpu)
+                .and_then(|()| follow(&mut direct, &native, |cpu| cpu.can_inject_interrupt()))
+        } else {
+            let until = (below(&mut random, 4) != 0).then(|| pick(&mut random, &starts));
+            run_slice(&mut native.cpu, &mut random, until)
+                .and_then(|until| follow(&mut direct, &native, |cpu| until == Some(cpu.regs.rip)))
+        };
         let mut found = compare(&native, &direct, image, false, ACCESSED);
         if result.is_ok()
             && !found.is_empty()
@@ -508,7 +596,7 @@ fn run_slices(program: &Program, image: &Image) -> Result<(), Vec<String>> {
             // Native code has marked the page of a store as dirty that it leaves
             // to the interpreter.
             result = ended(native.cpu.run_retirement_budget_inner(1));
-            result = result.and_then(|()| follow(&mut direct, &native));
+            result = result.and_then(|()| follow(&mut direct, &native, |_| false));
             found = compare(&native, &direct, image, false, ACCESSED);
         }
         if let Err(error) = result {
@@ -525,7 +613,7 @@ fn run_slices(program: &Program, image: &Image) -> Result<(), Vec<String>> {
             return Err(found);
         }
         let at = direct.cpu.regs.rip;
-        if below(&mut random, 12) == 0
+        if (waits || below(&mut random, 12) == 0)
             && !image.undefined.contains(&at)
             && !direct.cpu.halted
             && native.cpu.can_inject_interrupt()
@@ -664,7 +752,7 @@ fn run_programs(is_64_bit: bool) {
         "too many programs without an end: {endless}"
     );
     assert!(
-        native > retired / 4,
+        native > retired / 4 || repeats_native_code(),
         "too little native code: {native} of {retired}"
     );
     assert!(faults > count, "too few page faults: {faults}");

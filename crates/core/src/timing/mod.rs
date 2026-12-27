@@ -32,7 +32,8 @@ static TIMER_PENDING: AtomicBool = AtomicBool::new(false);
 /// Simulated CPU frequency in Hz (3 GHz - typical modern CPU)
 pub const CPU_FREQUENCY_HZ: u64 = 3_000_000_000;
 
-/// LAPIC timer base frequency in Hz (typically 1 GHz for modern systems)
+/// Frequency of the modeled LAPIC timer in Hz before the divide configuration.
+/// `CPUID` leaf 0x15 announces it as the frequency of the crystal clock.
 pub const LAPIC_TIMER_FREQ_HZ: u64 = 1_000_000_000;
 
 /// PIT oscillator frequency (1.193182 MHz - fixed by hardware design)

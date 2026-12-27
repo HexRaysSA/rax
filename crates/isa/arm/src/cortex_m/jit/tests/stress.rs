@@ -383,6 +383,7 @@ pub(super) fn restart(pair: &mut Pair, random: &mut Random) {
 fn programs_with_interrupts_agree_with_the_interpreter() {
     const PROGRAMS: u32 = 60;
     let mut random = Random::new(0x57E5_5000);
+    let mut calls = 0;
     for variant in VARIANTS {
         let mut generator = Generator::new(variant, &mut random);
         let mut pair = Pair::new(variant);
@@ -399,6 +400,10 @@ fn programs_with_interrupts_agree_with_the_interpreter() {
             jit.hot_arrivals = 1 + random.below(3);
             jit.verify = random.below(4) == 0;
             let interrupts = random.below(3) != 0;
+            // Single steps with interrupts leave the exception of an SVC to
+            // the embedder.
+            let takes_calls = !interrupts && random.below(4) != 0;
+            pair.both(|cpu| cpu.takes_calls = takes_calls);
             pair.enter(CODE, 0);
             for round in 0..40 {
                 let limit = budget(&mut random);
@@ -427,6 +432,7 @@ fn programs_with_interrupts_agree_with_the_interpreter() {
                 }
             }
             native += stats(&pair.native).native;
+            calls += stats(&pair.native).calls;
             assert_eq!(stats(&pair.native).failed, 0, "{program:x?}");
             compile_eagerly(&mut pair.native);
             pair.native.jit.as_mut().unwrap().stats = Stats::default();
@@ -435,4 +441,6 @@ fn programs_with_interrupts_agree_with_the_interpreter() {
         assert!(native > u64::from(PROGRAMS) * 200);
         assert!(taken > PROGRAMS);
     }
+    println!("{calls} calls and returns without the interpreter");
+    assert!(calls > 200);
 }

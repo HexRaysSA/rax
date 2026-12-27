@@ -50,7 +50,7 @@ impl X86_64Vcpu {
 
     /// Run `region` and the regions behind it for at most `limit` instructions.
     /// Nothing runs while the host pointers of the fast TLB are out of date.
-    pub(super) fn jit_enter_native(
+    pub(in crate::cpu::jit) fn jit_enter_native(
         &mut self,
         region: &JitRegion,
         cached: Option<&Arc<JitRegion>>,
@@ -75,7 +75,8 @@ impl X86_64Vcpu {
         context.entry_count = self.insn_count;
         context.recorded = 0;
         context.prepare_jump_cache(self, epoch, cached.map(|region| (entry, region)));
-        self.jit_export_state(&mut context, region.uses_vectors);
+        // The first vector instruction gets the vector state.
+        self.jit_export_state(&mut context, false);
 
         let mut requests = self.kick.bits_ptr();
         if self.kick.is_pending() {
@@ -108,6 +109,7 @@ impl X86_64Vcpu {
             Box::from_raw(context)
         };
         self.kick.end_direct_stores();
+        debug_assert_eq!(context.ext.vectors_live, 0);
 
         self.jit_import_state(&mut context);
         self.regs.rip = context.regs.pc;

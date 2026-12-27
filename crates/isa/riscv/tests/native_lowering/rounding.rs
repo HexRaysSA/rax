@@ -70,7 +70,7 @@ fn check(harts: &mut Harts, random: &mut Random, mode: u32, case: Case) {
 #[test]
 fn vector_instructions_in_another_rounding_mode_match_direct_execution() {
     let mut harts = Harts::new(Xlen::Rv64);
-    let mut random = Random(0x0f10_0001);
+    let mut random = Random::seeded(0x0f10_0001);
     let mut instructions = 0;
     for word in vector_words() {
         let source = match word >> 12 & 7 {
@@ -96,10 +96,46 @@ fn vector_instructions_in_another_rounding_mode_match_direct_execution() {
     assert!(instructions > 80, "{instructions}");
 }
 
+/// Numbers that no integer holds next to zeros and small numbers. A host without
+/// ties away from zero computes the fractions of the small ones, and the
+/// difference of equal numbers is -0 while it still rounds down.
+#[test]
+fn numbers_out_of_range_convert_in_another_rounding_mode() {
+    const AWAY: u32 = 4;
+    let mut harts = Harts::new(Xlen::Rv64);
+    let mut random = Random::seeded(0x0f10_0003);
+    for (sew, numbers) in [
+        (1, HALVES.map(u64::from).to_vec()),
+        (2, SINGLES.map(u64::from).to_vec()),
+        (3, DOUBLES.to_vec()),
+    ] {
+        // vfcvt.xu.f.v and vfcvt.x.f.v
+        for form in 0..2 {
+            let vtype = sew << 3;
+            let instruction =
+                0b010010 << 26 | 1 << 25 | 16 << 20 | form << 15 | 1 << 12 | 8 << 7 | 0x57;
+            let code = [vsetivli(31, vtype), set_mode(0, AWAY), instruction];
+            harts.set_code(&code);
+            for old_mode in (0..4).cycle().take(4 * scaled(100)) {
+                let mut state = State::new();
+                for lane in state.v[16].chunks_exact_mut(1 << sew) {
+                    let number = random.pick(&numbers) * random.below(2);
+                    lane.copy_from_slice(&number.to_le_bytes()[..lane.len()]);
+                }
+                state.fcsr = old_mode << 5;
+                let source = state.v[16];
+                harts.compare(&state, code.len() as u64, &|| {
+                    format!("{instruction:#010x} mode {old_mode} source {source:02x?}")
+                });
+            }
+        }
+    }
+}
+
 #[test]
 fn scalar_instructions_in_another_rounding_mode_match_direct_execution() {
     let mut harts = Harts::new(Xlen::Rv64);
-    let mut random = Random(0x0f10_0002);
+    let mut random = Random::seeded(0x0f10_0002);
     let mut instructions = 0;
     for word in scalar_float_words(Xlen::Rv64) {
         if word >> 12 & 7 != DYNAMIC {

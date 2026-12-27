@@ -28,7 +28,7 @@ use super::encoded_instruction::lowers_encoded_instruction;
 use super::region::Class;
 use super::runtime_call::{CalloutAccess, Position};
 use super::tlb::TlbTable;
-use super::{ACC, Aarch64X86_64Lowerer, B0};
+use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0};
 
 /// The gate belongs to the runtime. Without it, there is no native code, and the
 /// lowerer refuses the steps that it would have to translate.
@@ -115,6 +115,8 @@ enum Action {
     Encoded(ArmHostOp),
     /// An access at the host address.
     Access(Transfer),
+    /// The lookup of an element.
+    Locate,
     /// Continue `distance` steps after this one.
     Skip { test: Test, distance: usize },
     /// Anything but an instruction.
@@ -135,7 +137,9 @@ struct Step {
 }
 
 impl Step {
-    fn new(step: &ArmStep, access: Option<&ArmSequenceAccess>) -> Option<Self> {
+    /// `stores` tells whether the memory that the sequence has the address of is
+    /// stored to.
+    fn new(step: &ArmStep, stores: Option<bool>) -> Option<Self> {
         let transfer = Self {
             action: Action::Transfer,
             reads: 0,
@@ -153,6 +157,11 @@ impl Step {
                 commits: true,
                 ..transfer
             },
+            ArmStep::Locate => Self {
+                action: Action::Locate,
+                gives_up: true,
+                ..transfer
+            },
             ArmStep::Instruction { word, general } => {
                 if let Some((test, distance)) = decode_branch(word) {
                     return Some(Self {
@@ -160,11 +169,11 @@ impl Step {
                         ..transfer
                     });
                 }
-                if let Some(access) = access.filter(|_| names_address(step))
+                if let Some(stores) = stores.filter(|_| names_address(step))
                     && let Some(accessed) = decode(word & !(31 << 5))
                 {
                     let registers = accessed.vectors()?;
-                    let (reads, writes) = if access.stores {
+                    let (reads, writes) = if stores {
                         (registers, 0)
                     } else {
                         // A lane keeps the others.
@@ -174,7 +183,7 @@ impl Step {
                         action: Action::Access(accessed),
                         reads,
                         writes,
-                        commits: access.stores,
+                        commits: stores,
                         ..transfer
                     });
                 }
@@ -276,11 +285,18 @@ fn general_temporaries(step: &ArmStep) -> u32 {
             .filter(|shift| general >> shift & 1 != 0)
             .fold(0, |mask, shift| mask | 1 << (word >> shift & 31)),
         ArmStep::Constant { .. } => 0,
+        ArmStep::Locate => 1 << ARM_SEQUENCE_ADDRESS,
         ArmStep::Load { general, .. }
         | ArmStep::Store { general, .. }
         | ArmStep::Fetch { general, .. }
         | ArmStep::Deliver { general, .. } => 1 << general,
     }
+}
+
+/// Whether the memory that `sequence` has the address of is stored to.
+fn memory_is_stored_to(sequence: &ArmSequence) -> Option<bool> {
+    let access = sequence.access.as_ref().map(|access| access.stores);
+    access.or_else(|| sequence.elements.map(|elements| elements.stores))
 }
 
 /// When native code looks up the host address.
@@ -314,8 +330,9 @@ impl SequencePlan {
             return None;
         }
         let access = sequence.access.as_ref();
+        let stores = memory_is_stored_to(sequence);
         let translate = |steps: &[ArmStep]| -> Option<Vec<Step>> {
-            steps.iter().map(|step| Step::new(step, access)).collect()
+            steps.iter().map(|step| Step::new(step, stores)).collect()
         };
         let checks = translate(&sequence.checks)?;
         let mut steps = translate(&sequence.steps)?;
@@ -328,10 +345,11 @@ impl SequencePlan {
         let mut skips = false;
         for (index, step) in steps.iter().enumerate() {
             if let Action::Skip { distance, .. } = step.action {
-                // Only instructions have the length that branches count.
+                // The guest may not see which steps are skipped.
                 let skipped = sequence.steps.get(index + 1..index + distance)?;
-                let instructions = |step: &ArmStep| matches!(step, ArmStep::Instruction { .. });
-                if !skipped.iter().all(instructions) {
+                let is_computed =
+                    |step: &ArmStep| matches!(step, ArmStep::Instruction { .. } | ArmStep::Locate);
+                if !skipped.iter().all(is_computed) {
                     return None;
                 }
                 skips = true;
@@ -446,7 +464,7 @@ impl Aarch64X86_64Lowerer {
         (plan.lookup == Lookup::None || self.fast_tlb_enabled)
             && plan.steps.iter().all(|step| match &step.action {
                 Action::Encoded(operation) => self.has_inline_instruction(operation.raw),
-                Action::Access(transfer) => self.host.sse42 || !transfer.needs_sse42(),
+                Action::Locate => self.fast_tlb_enabled,
                 _ => true,
             })
     }
@@ -535,14 +553,7 @@ impl Aarch64X86_64Lowerer {
             && let Some(access) = &sequence.access
         {
             let mem = self.emit_sequence_lookup(guest_pc, access, given_up)?;
-            let address = self.dst_gpr(x(ARM_SEQUENCE_ADDRESS), ACC);
-            match mem.index {
-                Some(index) => self
-                    .asm()
-                    .emit_lea_sib(address, Some(mem.base), index, 1, mem.disp),
-                None => self.asm().emit_lea(address, mem.base, mem.disp),
-            }
-            self.write_gpr(x(ARM_SEQUENCE_ADDRESS), address)?;
+            self.set_sequence_address(mem)?;
         }
 
         // Branches that have not reached their targets.
@@ -560,16 +571,39 @@ impl Aarch64X86_64Lowerer {
                         Some(access) => self.emit_sequence_lookup(guest_pc, access, given_up)?,
                         None => Mem::at(self.read_gpr(x(ARM_SEQUENCE_ADDRESS), B0)?, 0),
                     };
-                    if access.is_some_and(|access| access.stores) {
+                    if memory_is_stored_to(sequence) == Some(true) {
                         self.emit_encoded_store(*transfer, mem, false)?;
                     } else {
                         self.emit_encoded_load(*transfer, mem)?;
                     }
                 }
+                Action::Locate => {
+                    let elements = sequence.elements.ok_or_else(|| LowerError::UnsupportedOp {
+                        op: "AArch64 element without an access".into(),
+                    })?;
+                    let address = self.read_gpr(x(ARM_SEQUENCE_ADDRESS), ADDR)?;
+                    let table = TlbTable::new(elements.stores, false);
+                    let bytes = i64::from(elements.bytes);
+                    let (mem, miss) = self.emit_table_lookup(address, bytes, table);
+                    given_up.other.push(miss);
+                    self.set_sequence_address(mem)?;
+                }
                 action => self.lower_step(guest_pc, step, action, given_up)?,
             }
         }
         self.join_steps(&mut branches, plan.steps.len())
+    }
+
+    /// Put the address of `mem` in its temporary.
+    fn set_sequence_address(&mut self, mem: Mem) -> Result<(), LowerError> {
+        let address = self.dst_gpr(x(ARM_SEQUENCE_ADDRESS), ACC);
+        match mem.index {
+            Some(index) => self
+                .asm()
+                .emit_lea_sib(address, Some(mem.base), index, 1, mem.disp),
+            None => self.asm().emit_lea(address, mem.base, mem.disp),
+        }
+        self.write_gpr(x(ARM_SEQUENCE_ADDRESS), address)
     }
 
     /// Let the branches to step `index` lead here.
@@ -642,7 +676,7 @@ impl Aarch64X86_64Lowerer {
                 }
                 return Ok(());
             }
-            Action::Access(_) | Action::Skip { .. } | Action::Transfer => {}
+            Action::Access(_) | Action::Locate | Action::Skip { .. } | Action::Transfer => {}
         }
         match *step {
             ArmStep::Constant { vector, value } => {
@@ -666,8 +700,8 @@ impl Aarch64X86_64Lowerer {
                 self.renaming = renaming;
                 Ok(())
             }
-            ArmStep::Instruction { word, .. } => Err(LowerError::UnsupportedOp {
-                op: format!("AArch64 step {word:#010x}"),
+            ArmStep::Instruction { .. } | ArmStep::Locate => Err(LowerError::UnsupportedOp {
+                op: format!("AArch64 step {step:x?}"),
             }),
         }
     }
@@ -705,6 +739,7 @@ mod tests {
             requires_zero: None,
             steps,
             access: None,
+            elements: None,
             vector_sources: 0b0110,
             vector_destinations: 0b1001,
             vector_temporaries: 1 << 31,
@@ -787,10 +822,41 @@ mod tests {
         assert_eq!((plan.delayed, plan.copied), (1, 1));
         assert_eq!(plan.general, 1);
 
-        // Only instructions have the length that the branch counts, and it has to
+        // The guest would see whether the store is skipped, and the branch has to
         // end in the sequence.
         assert!(self::plan(vec![skip_one.clone(), store(), vector(ADD_V0_V1_V2)]).is_none());
         assert!(self::plan(vec![skip_one]).is_none());
+    }
+
+    #[test]
+    fn no_element_is_stored_before_all_are_found() {
+        let store_element = ArmStep::Instruction {
+            word: ST1_V1,
+            general: 1 << 5,
+        };
+        let with_elements = |steps| {
+            let mut sequence = sequence(steps);
+            sequence.elements = Some(crate::ir::ops::ArmElementAccess {
+                bytes: 8,
+                stores: true,
+            });
+            SequencePlan::new(&sequence)
+        };
+        let found = with_elements(vec![
+            ArmStep::Locate,
+            vector(ADD_V0_V1_V2),
+            ArmStep::Locate,
+            store_element.clone(),
+        ])
+        .unwrap();
+        assert_eq!(found.lookup, Lookup::None);
+        assert_eq!(
+            (found.general, found.delayed),
+            (1 << ARM_SEQUENCE_ADDRESS, 1)
+        );
+        assert!(with_elements(vec![ArmStep::Locate, store_element, ArmStep::Locate]).is_none());
+        // No other sequence can look up an address.
+        assert!(plan(vec![ArmStep::Locate]).is_none());
     }
 
     #[test]

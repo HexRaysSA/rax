@@ -420,6 +420,44 @@ fn a_procedure_called_with_changing_vector_types_stays_native() {
     assert!(stats.cache_misses < 20, "{stats:?}");
 }
 
+/// Generated code does not write `vl` when the elements of the old type fit the
+/// new one, and an exit at any place still shows the correct configuration.
+#[test]
+fn a_new_vector_type_keeps_or_shortens_the_length() {
+    const VL: u32 = 0xc20;
+    const VTYPE: u32 = 0xc21;
+    // e8,m1; e8,m8; e16,mf4; e32,m1; e64,m1; e64,m2
+    const TYPES: [u32; 6] = [0x00, 0x03, 0x0e, 0x10, 0x18, 0x19];
+    for old in TYPES {
+        for new in TYPES {
+            // vsetivli x5, 3, old
+            let constant = 0b11 << 30 | old << 20 | 3 << 15 | 7 << 12 | 5 << 7 | 0x57;
+            let program = |first| {
+                [
+                    first,
+                    vadd_vi(8, 8, 1),
+                    vsetvli(0, 0, new),
+                    vadd_vi(16, 8, 2),
+                    csrr(6, VL),
+                    vsetvli(0, 0, new),
+                    csrr(7, VTYPE),
+                    vadd_vi(24, 16, 3),
+                    ECALL,
+                ]
+            };
+            for budget in [1, 2, 3, 4, 6, 100] {
+                compare(RiscVConfig::rv64gc(), &program(constant), budget, |_| {});
+                for length in [0, 1, 2, 3, 5, 200] {
+                    let first = vsetvli(5, 12, old);
+                    compare(RiscVConfig::rv64gc(), &program(first), budget, |cpu| {
+                        cpu.set_x(12, length);
+                    });
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn stack_instructions_complete_partially_before_a_fault() {
     let zcmp = config(
@@ -709,6 +747,64 @@ fn a_device_access_ends_a_slice_before_the_instruction() {
         assert_eq!(value.as_slice(), expected.to_le_bytes());
     }
     assert_eq!(cpu.instret(), cpu.cycle);
+}
+
+/// The hosts cannot round to nearest with ties away from zero. Regions that
+/// expect one of the other modes make way for code that checks the mode in every
+/// operation, which the reserved modes trap.
+#[test]
+fn loops_stay_native_in_a_rounding_mode_that_the_host_lacks() {
+    const AWAY: u32 = 4;
+    const RESERVED: u32 = 5;
+    let program = [
+        0x02b5_7553, // fadd.d fa0, fa0, fa1
+        0x0ac5_f5d3, // fsub.d fa1, fa1, fa2
+        addi(5, 5, -1),
+        bne(5, 0, -12),
+        ECALL,
+    ];
+    let prepare = |frm: u32| {
+        move |cpu: &mut RiscVCpu| {
+            cpu.set_x(5, 2000);
+            cpu.set_f(10, 1f64.to_bits());
+            // Half of the last place of one, so that the first sum is a tie.
+            cpu.set_f(11, (f64::EPSILON / 2.0).to_bits());
+            cpu.set_f(12, (f64::EPSILON / 4096.0).to_bits());
+            cpu.set_fcsr(frm << 5);
+        }
+    };
+    let config = RiscVConfig::rv64gc();
+    let (cpu, exit) = compare(config, &program, u64::MAX, prepare(AWAY));
+    assert_eq!(exit, RiscVExit::Ecall);
+    let stats = cpu.jit_stats();
+    assert!(stats.interpreter_fallbacks < 100, "{stats:?}");
+    let (_, exit) = compare(config, &program, u64::MAX, prepare(RESERVED));
+    assert!(matches!(exit, RiscVExit::Trap(_)), "{exit:?}");
+    for budget in 0..20 {
+        compare(config, &program, budget, prepare(AWAY));
+    }
+}
+
+/// AArch64 branches conditionally over at most 1 MiB. The code of this loop is
+/// larger as a single region, so it has to become several.
+#[test]
+fn a_loop_whose_code_exceeds_the_reach_of_a_branch_is_native() {
+    const ROUNDS: u64 = 4;
+    // vfrec7.v v8, v16
+    let estimate = 0b010011 << 26 | 1 << 25 | 16 << 20 | 5 << 15 | 1 << 12 | 8 << 7 | 0x57;
+    // e32, m8
+    let mut program = vec![vsetvli(0, 6, 2 << 3 | 3)];
+    program.resize(180, estimate);
+    let length = 4 * program.len() as i32;
+    program.extend([addi(5, 5, -1), bne(5, 0, -length - 4), ECALL]);
+    let prepare = |cpu: &mut RiscVCpu| {
+        cpu.set_x(5, ROUNDS);
+        cpu.set_x(6, 29);
+    };
+    let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, u64::MAX, prepare);
+    assert_eq!(exit, RiscVExit::Ecall);
+    let stats = cpu.jit_stats();
+    assert!(stats.interpreter_fallbacks < 10, "{stats:?}");
 }
 
 #[test]

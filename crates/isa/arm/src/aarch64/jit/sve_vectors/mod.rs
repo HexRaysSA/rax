@@ -13,10 +13,13 @@
 
 mod builder;
 mod compare;
+mod elements;
 mod float;
+mod functions;
 mod integer;
 mod memory;
 mod permute;
+mod search;
 mod widening;
 
 use super::*;
@@ -47,8 +50,9 @@ pub(super) fn vector_operation(word: u32, features: ArmFeatures) -> Option<OpKin
             .or_else(|| builder.multiplication()),
         0x45 => builder.widening(),
         0x64 | 0x65 => builder.floating_point(),
-        0x84 | 0x85 | 0xa4 | 0xa5 => builder.load(),
-        0xe4 | 0xe5 => builder.store(),
+        0x84 | 0x85 | 0xc4 | 0xc5 => builder.gather_or_scatter().or_else(|| builder.load()),
+        0xa4 | 0xa5 => builder.load(),
+        0xe4 | 0xe5 => builder.gather_or_scatter().or_else(|| builder.store()),
         _ => None,
     }?;
     let sequence = builder.finish()?;
@@ -128,9 +132,43 @@ mod tests {
     }
 
     #[test]
+    fn every_active_element_is_found_before_a_register_or_memory_changes() {
+        let count = |steps: &[ArmStep], predicate: &dyn Fn(&ArmStep) -> bool| {
+            steps.iter().filter(|step| predicate(step)).count()
+        };
+        let is_lookup = |step: &ArmStep| matches!(step, ArmStep::Locate);
+        // ldff1sh {z1.s}, p2/z, [sp, z3.s, sxtw #1]
+        let gather = sequence(0x84e3_2be1).unwrap();
+        let elements = gather.elements.unwrap();
+        assert!(!elements.stores && elements.bytes == 2 && gather.access.is_none());
+        assert_eq!(count(&gather.steps, &is_lookup), 4);
+        assert_eq!(gather.vector_sources, 1 << 3);
+        assert_eq!(gather.vector_destinations, 1 << 1);
+        // Only the last step writes the result: mov v1.16b, v30.16b.
+        let copy = ArmStep::Instruction {
+            word: 0x4ebe_1fc1,
+            general: 0,
+        };
+        assert_eq!(gather.steps.last(), Some(&copy));
+
+        // st1d {z1.d}, p2, [z3.d]
+        let scatter = sequence(0xe5c0_a861).unwrap();
+        let elements = scatter.elements.unwrap();
+        assert!(elements.stores && elements.bytes == 8);
+        let last_lookup = scatter.steps.iter().rposition(is_lookup).unwrap();
+        // st1 {v1.d}[_], [<2>]
+        let is_store = |step: &ArmStep| match *step {
+            ArmStep::Instruction { word, .. } => word & 0xbfff_ffff == 0x0d00_8441,
+            _ => false,
+        };
+        assert_eq!(count(&scatter.steps[..last_lookup], &is_store), 0);
+        assert_eq!(count(&scatter.steps[last_lookup..], &is_store), 2);
+    }
+
+    #[test]
     fn instructions_without_a_sequence_or_a_feature_have_none() {
         for word in [
-            0x8400_4000, // ld1b {z0.s}, p0/z, [x0, z0.s, uxtw]
+            0xc402_a420, // ld1q {z0.q}, p1/z, [z1.d, x2]
             0x4500_b400, // bdep z0.b, z0.b, z0.b
             0x4ea3_8441, // add v1.4s, v2.4s, v3.4s
         ] {

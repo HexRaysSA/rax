@@ -252,14 +252,14 @@ impl Mmu {
     /// would protect.
     #[inline(always)]
     fn accesses_user_pages(sregs: &SystemRegisters, rflags: u64) -> bool {
-        sregs.cr4 >> 21 & 1 != 0 && rflags >> 18 & 1 != 0 && sregs.cs.selector & 3 != 3
+        sregs.cr4 >> 21 & 1 != 0 && rflags >> 18 & 1 != 0 && !privilege::is_user(sregs)
     }
 
     /// Use the tables for the privilege level and RFLAGS.AC. Requires that
     /// [`Self::sync_jit_fast_tlb_context`] has prepared them.
     #[inline(always)]
     pub(in super::super) fn select_jit_fast_tlb(&mut self, sregs: &SystemRegisters, rflags: u64) {
-        self.jit_fast_tlb.current = if sregs.cs.selector & 3 == 3 {
+        self.jit_fast_tlb.current = if privilege::is_user(sregs) {
             2
         } else {
             usize::from(Self::accesses_user_pages(sregs, rflags))
@@ -274,7 +274,7 @@ impl Mmu {
         pkru: u32,
         has_flat: bool,
     ) -> (u64, u64) {
-        let cpl = u64::from(sregs.cs.selector & 3);
+        let cpl = u64::from(privilege::cpl(sregs));
         let wp = (sregs.cr0 >> 16) & 1;
         let pg = (sregs.cr0 >> 31) & 1;
         let pe = sregs.cr0 & 1;
@@ -350,7 +350,7 @@ impl Mmu {
     /// contiguous non-MMIO RAM (`ram_ptr::<4096>` or `FlatTranslation::jit_ram_page_host_ptr`).
     #[inline(always)]
     pub(in super::super) fn populate_jit_read_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.mem_rec_on
+        if self.observes_data(vaddr & !0xFFF, 0x1000)
             || self.protection.is_implicit()
             || rax_observability::memtrace::is_active()
         {
@@ -381,7 +381,7 @@ impl Mmu {
     /// after a verified store translation.
     #[inline(always)]
     pub(in super::super) fn populate_jit_write_tlb(&mut self, vaddr: u64, paddr: u64) {
-        if self.mem_rec_on
+        if self.observes_data(vaddr & !0xFFF, 0x1000)
             || self.protection.is_implicit()
             || self.is_code_page(vaddr)
             || rax_observability::memtrace::is_active()

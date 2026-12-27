@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 
 const CODE: u64 = ENTRY;
-const OTHER: u64 = CODE + 0x100;
+pub(super) const OTHER: u64 = CODE + 0x100;
 const HANDLER: u64 = CODE + 0x200;
-const DATA: u64 = CODE + 0x7000;
+pub(super) const DATA: u64 = CODE + 0x7000;
 const STATUS: u64 = DATA + 8;
 const PAGE: u64 = 0x4000;
 
@@ -32,12 +32,12 @@ const B_SELF: u32 = 0x1400_0000;
 const LDXR_X8_X6: u32 = 0xc85f_7cc8;
 const STXR_W9_X8_X6: u32 = 0xc809_7cc8;
 
-fn write_words(process: &DarwinProcess, address: u64, words: &[u32]) {
+pub(super) fn write_words(process: &DarwinProcess, address: u64, words: &[u32]) {
     let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
     process.proc.space.write_raw(address, &bytes).unwrap();
 }
 
-fn process() -> DarwinProcess {
+pub(super) fn process() -> DarwinProcess {
     let mut config = DarwinConfig::embedded(
         "/exclusive-test",
         vec![b"/exclusive-test".to_vec()],
@@ -95,12 +95,12 @@ fn status(process: &DarwinProcess) -> u32 {
 }
 
 #[derive(Clone, Copy)]
-enum Peer {
+pub(super) enum Peer {
     User,
     KernelOnly,
 }
 
-fn add_peer(process: &mut DarwinProcess, peer: Peer) -> u64 {
+pub(super) fn add_peer(process: &mut DarwinProcess, peer: Peer) -> u64 {
     let tid = *process.proc.threads.keys().next().unwrap() + 1;
     let kport = Port::new(KObject::Thread(tid));
     let port = process.proc.insert_send(&kport);

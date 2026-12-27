@@ -1,21 +1,19 @@
-//! Exact helper-backed lowering for long-mode x86 `LEAVE`.
+//! Lowering of x86 `LEAVE`. The mode and the stack segment are part of the key
+//! of a region, so that no code has to check them.
 
 use std::collections::HashMap;
 
+use crate::LowerError;
 use crate::regalloc::PhysReg;
-use crate::{
-    LowerError, X86_GUEST_AC_FLAG_OFFSET, X86_GUEST_CPL_OFFSET, X86_GUEST_CR0_OFFSET,
-    X86_GUEST_CS_L_OFFSET, X86_GUEST_EFER_OFFSET,
-};
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, X86LeaveOp, X86LeaveWidth};
 use rax_smir::ir::types::{
-    Address, ArchReg, BlockId, DispSize, OpWidth, SignExtend, SrcOperand, VReg, X86Reg,
+    Address, ArchReg, BlockId, OpWidth, SignExtend, SrcOperand, VReg, X86Reg,
 };
 use rax_smir::ir::{SmirBlock, X86InstructionBytes};
 use rax_smir::lift::x86_64::decode_prefixes;
 
-use super::{X86_64Lowerer, X86Cond, X86Emitter};
+use super::{X86_64Lowerer, X86Emitter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct X86LeaveEncoding {
@@ -134,155 +132,6 @@ pub(crate) fn x86_leave_encoding_for_mode(
 }
 
 impl X86_64Lowerer {
-    /// Continue only in the expected execution mode (64-bit `EFER.LMA && CS.L`
-    /// for Mode64, or protected 32-bit `CR0.PE && !CS.L` for Mode32). A cached
-    /// region is keyed by CS.L, but the dynamic guard also makes direct lowerer
-    /// use and stale-region execution fail closed before LEAVE commits `RSP := RBP`.
-    fn emit_x86_leave_mode_guard(
-        &mut self,
-        guest_pc: u64,
-        lift_mode: rax_smir::lift::x86_64::X86LiftMode,
-    ) -> Result<(), LowerError> {
-        use rax_smir::lift::x86_64::X86LiftMode;
-        const EFER_LMA: i64 = 1 << 10;
-        const CR0_PE: i64 = 1;
-
-        self.code.emit_u8(0x9C); // pushfq
-        self.code.emit_u8(0x50); // push rax
-        self.emit_load_state_ptr_rax();
-        if lift_mode == X86LiftMode::Mode16 {
-            self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-            self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-            self.code.emit_u8(0);
-            let enabled = self.emit_jcc_placeholder(X86Cond::E);
-
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_u8(0x9D); // popfq
-            self.emit_native_exit(guest_pc);
-
-            self.patch_rel32_to_current(enabled)?;
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_u8(0x9D); // popfq
-            return Ok(());
-        }
-        if lift_mode == X86LiftMode::Mode32 {
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_test_mi_disp(
-                    crate::regalloc::PhysReg::Rax,
-                    X86_GUEST_CR0_OFFSET,
-                    DispSize::Auto,
-                    CR0_PE,
-                    OpWidth::W64,
-                );
-            }
-            let pe_disabled = self.emit_jcc_placeholder(X86Cond::E);
-            self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-            self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-            self.code.emit_u8(0);
-            let enabled = self.emit_jcc_placeholder(X86Cond::E);
-
-            self.patch_rel32_to_current(pe_disabled)?;
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_u8(0x9D); // popfq
-            self.emit_native_exit(guest_pc);
-
-            self.patch_rel32_to_current(enabled)?;
-            self.code.emit_u8(0x58); // pop rax
-            self.code.emit_u8(0x9D); // popfq
-            return Ok(());
-        }
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_test_mi_disp(
-                crate::regalloc::PhysReg::Rax,
-                X86_GUEST_EFER_OFFSET,
-                DispSize::Auto,
-                EFER_LMA,
-                OpWidth::W64,
-            );
-        }
-        let lma_disabled = self.emit_jcc_placeholder(X86Cond::E);
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cs_l],0
-        self.code.emit_u32(X86_GUEST_CS_L_OFFSET as u32);
-        self.code.emit_u8(0);
-        let enabled = self.emit_jcc_placeholder(X86Cond::Ne);
-
-        self.patch_rel32_to_current(lma_disabled)?;
-        self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_native_exit(guest_pc);
-
-        self.patch_rel32_to_current(enabled)?;
-        self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
-        Ok(())
-    }
-
-    /// Deoptimize an active unaligned #AC case before LEAVE changes any guest
-    /// register. Direct replay then raises the exact architectural fault.
-    fn emit_x86_leave_alignment_guard(
-        &mut self,
-        guest_pc: u64,
-        width: X86LeaveWidth,
-    ) -> Result<(), LowerError> {
-        const CR0_AM: i64 = 1 << 18;
-
-        self.code.emit_u8(0x9C); // pushfq
-        self.code.emit_u8(0x50); // push rax
-        self.emit_load_state_ptr_rax();
-
-        let mut success = Vec::with_capacity(4);
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_test_mi_disp(
-                crate::regalloc::PhysReg::Rax,
-                X86_GUEST_CR0_OFFSET,
-                DispSize::Auto,
-                CR0_AM,
-                OpWidth::W64,
-            );
-        }
-        success.push(self.emit_jcc_placeholder(X86Cond::E));
-        self.code.emit_bytes(&[0x48, 0x83, 0xB8]); // cmp qword [rax+cpl],3
-        self.code.emit_u32(X86_GUEST_CPL_OFFSET as u32);
-        self.code.emit_u8(3);
-        success.push(self.emit_jcc_placeholder(X86Cond::Ne));
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_test_mi_disp(
-                crate::regalloc::PhysReg::Rax,
-                X86_GUEST_AC_FLAG_OFFSET,
-                DispSize::Auto,
-                1,
-                OpWidth::W64,
-            );
-        }
-        success.push(self.emit_jcc_placeholder(X86Cond::E));
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_test_mi_disp(
-                crate::regalloc::PhysReg::Rax,
-                5 * 8,
-                DispSize::Auto,
-                i64::from(width.bytes() - 1),
-                OpWidth::W64,
-            );
-        }
-        success.push(self.emit_jcc_placeholder(X86Cond::E));
-
-        self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
-        self.emit_native_exit(guest_pc);
-
-        for branch in success {
-            self.patch_rel32_to_current(branch)?;
-        }
-        self.code.emit_u8(0x58); // pop rax
-        self.code.emit_u8(0x9D); // popfq
-        Ok(())
-    }
-
     /// Commit the helper-staged frame-pointer value without changing flags or
     /// any unrelated guest register. The caller's staged qword is at [RSP].
     fn emit_x86_leave_staged_rbp_commit(&mut self, width: X86LeaveWidth) -> Result<(), LowerError> {
@@ -336,25 +185,14 @@ impl X86_64Lowerer {
             operand: "requires exact C9 provenance and matching payload".into(),
         })?;
         let guest_pc = block.ops[op_index].guest_pc;
-        self.emit_x86_leave_mode_guard(guest_pc, lift_mode)?;
         if encoding.requires_apx {
             self.emit_x86_require_apx_guard(guest_pc)?;
         }
 
-        if lift_mode == rax_smir::lift::x86_64::X86LiftMode::Mode64 {
-            self.emit_x86_leave_alignment_guard(guest_pc, encoding.width)?;
-        }
         let rsp = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
         let rbp = VReg::Arch(ArchReg::X86(X86Reg::Rbp));
-        let non64 = lift_mode != rax_smir::lift::x86_64::X86LiftMode::Mode64;
-        let sp_width = if !non64 {
-            OpWidth::W64
-        } else if self.x86_stack16 {
-            OpWidth::W16
-        } else {
-            OpWidth::W32
-        };
-        let rbp_inner = if non64 && self.x86_segmented {
+        let sp_width = self.stack_pointer_width();
+        let rbp_inner = if sp_width != OpWidth::W64 && self.x86_segmented {
             Address::SegmentRel {
                 segment: VReg::Arch(ArchReg::X86(X86Reg::SsBase)),
                 base: Some(rbp),
@@ -370,6 +208,16 @@ impl X86_64Lowerer {
             OpWidth::W32 => Address::X86Addr32(Box::new(rbp_inner)),
             _ => rbp_inner,
         };
+        let width = match encoding.width {
+            X86LeaveWidth::W16 => OpWidth::W16,
+            X86LeaveWidth::W32 => OpWidth::W32,
+            X86LeaveWidth::W64 => OpWidth::W64,
+        };
+        // The helper of a refused load checks the alignment as well.
+        if self.emit_called_leave(guest_pc, width, &stack_addr) {
+            return Ok(true);
+        }
+
         // Stage the popped value in private host-stack space. The helper fault
         // path releases this frame before exiting, with GuestRegs untouched.
         {

@@ -8,7 +8,7 @@
 //!   Linux `rseq`, `getcpu`, `sched_getaffinity`, Darwin `commpage`/`hw.ncpu`,
 //!   and Windows `PEB.NumberOfProcessors`).
 //! - [`WakePipe`]: non-blocking wakeup pipe for interrupting host `poll(2)` on
-//!   cross-thread signals, `exit_group`, `execve`, or [`QuiesceBarrier`].
+//!   cross-thread signals, `exit_group` or `execve`.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex};

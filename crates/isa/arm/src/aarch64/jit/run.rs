@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::callout::{rax_a64_access_callout, rax_a64_exec_fallback_insn};
 use super::compile::MultiBlockRegion;
+use super::exceptions::Refusal;
 use super::fallback::{
     rax_a64_clear_excl, rax_a64_load_excl, rax_a64_pair_load, rax_a64_pair_store,
     rax_a64_store_excl,
@@ -59,8 +60,9 @@ impl MultiBlockRegion {
 
 /// Outcome of one multi-block native burst.
 pub struct JitBurstResult {
-    /// Exact number of guest instructions retired natively (plus fallback steps).
-    pub retired: u64,
+    /// Guest instructions that have executed. All of them have retired except
+    /// those whose exception the burst has delivered.
+    pub attempts: u64,
     /// Optional non-`Continue` exit or error produced by an inline fallback block.
     pub fallback_exit: Option<Result<CpuExit, ArmError>>,
     /// Native code stopped before the instruction at the PC because it cannot
@@ -87,8 +89,7 @@ impl AArch64Cpu {
             return;
         };
         if tlbi != self.seen_tlbi_epoch {
-            self.seen_tlbi_epoch = tlbi;
-            self.invalidate_jit_fast_tlb();
+            self.apply_tlbi_of_peers();
         }
         if ic_fast != self.seen_ic_epoch {
             let (ic, ic_page) = self
@@ -153,12 +154,13 @@ impl AArch64Cpu {
         true
     }
 
-    /// Whether `region` may run with the stack pointer `sp`. A misaligned SP
-    /// goes to the interpreter if the region accesses memory through it, so that
-    /// the access takes its SP alignment fault.
+    /// Whether `region`, which is for the current mode, may run with the stack
+    /// pointer `sp`. A misaligned SP goes to the interpreter if the region
+    /// accesses memory through it, so that the access takes its SP alignment
+    /// fault.
     #[inline]
     pub(super) fn jit_stack_allows(&self, region: &MultiBlockRegion, sp: u64) -> bool {
-        !region.uses_sp_memory || sp & 15 == 0 || !self.sp_alignment_enabled()
+        !region.needs_aligned_sp || sp & 15 == 0
     }
 
     /// Look up a cached multi-block region for `(pc, current_mode)`.
@@ -192,7 +194,7 @@ impl AArch64Cpu {
     /// Directly try to compile & execute one multi-block region at `self.pc`
     /// (for tests and immediate hot promotion). Returns exact retired count.
     pub fn jit_try_multi_block(&mut self, budget: u64) -> u64 {
-        if budget == 0 || !a64_jit_globally_enabled() || self.execution.disabled {
+        if budget == 0 || !a64_jit_globally_enabled() || self.native_code_is_off() {
             return 0;
         }
         let _caches = self.jit_open_caches();
@@ -208,7 +210,7 @@ impl AArch64Cpu {
         if budget < region.max_slice_insns || !self.jit_stack_allows(&region, self.current_sp()) {
             return 0;
         }
-        self.jit_run_fast_chain(region, budget, false).retired
+        self.jit_run_fast_chain(region, budget, false).attempts
     }
 
     /// Execute one single native pass of `region` (used by `verify.rs`).
@@ -271,7 +273,7 @@ impl AArch64Cpu {
         self.jit.guest_regs_pool = Some(gr);
 
         JitBurstResult {
-            retired,
+            attempts: retired,
             fallback_exit,
             gave_up,
         }
@@ -304,15 +306,47 @@ impl AArch64Cpu {
         }
     }
 
-    /// Fast region chaining executor: runs up to `A64_JIT_MAX_CHAIN_HOPS`
-    /// consecutive cached multi-block regions in one marshalled burst without
-    /// re-marshalling `Aarch64GuestRegs` between `BL`/`BLR`/`BR`/`RET`/branches.
+    /// Provide what native code needs besides the registers and what depends on
+    /// the exception level: the TLBs, the exclusive monitor and the results of
+    /// pointer authentication.
+    fn jit_provide_for_level(&mut self, gr: &mut Aarch64GuestRegs) {
+        self.jit_arm_fast_tlb(gr, true);
+        self.jit_provide_monitor(gr);
+        self.jit_select_pauth_results(gr);
+    }
+
+    /// Whether a burst may go on at `pc`: it is within the bounds, and
+    /// PSTATE.BTYPE permits the branch to it.
+    fn jit_burst_may_reach(&self, pc: u64) -> bool {
+        self.pc_bounds
+            .is_none_or(|(low, high)| low <= pc && pc < high)
+            && self.jit_branch_may_land(pc)
+    }
+
+    /// [`Self::jit_run_burst`] up to the first instruction that native code
+    /// refuses.
     pub(super) fn jit_run_fast_chain(
         &mut self,
         initial: Arc<MultiBlockRegion>,
         max_insns: u64,
         user_mode: bool,
     ) -> JitBurstResult {
+        self.jit_run_burst(initial, max_insns, user_mode, Refusal::EndsBurst)
+    }
+
+    /// Fast region chaining executor: runs up to `A64_JIT_MAX_CHAIN_HOPS`
+    /// consecutive cached multi-block regions in one marshalled burst without
+    /// re-marshalling `Aarch64GuestRegs` between `BL`/`BLR`/`BR`/`RET`/branches.
+    pub(super) fn jit_run_burst(
+        &mut self,
+        initial: Arc<MultiBlockRegion>,
+        max_insns: u64,
+        user_mode: bool,
+        refusal: Refusal,
+    ) -> JitBurstResult {
+        if !user_mode {
+            self.jit_poll_interrupts();
+        }
         if self.jit_verifies_run() {
             return self.jit_run_region_verified(&initial, user_mode);
         }
@@ -328,23 +362,22 @@ impl AArch64Cpu {
         self.marshal_into_pooled(&mut gr, fp_marshalled);
         gr.ctx = (self as *mut AArch64Cpu) as u64;
 
-        let mode = self.jit_mode_tag();
-        let fp_ctrls = self.fp_access_controls();
+        let mut mode = self.jit_mode_tag();
+        let mut fp_ctrls = self.fp_access_controls();
 
         self.jit.multi_block_active = true;
         self.jit.multi_block_user_mode = user_mode;
         self.jit.fallback_exit = None;
 
-        self.jit_arm_fast_tlb(&mut gr, true);
-        self.jit_provide_monitor(&mut gr);
-        self.jit_select_pauth_results(&mut gr);
+        self.jit_provide_for_level(&mut gr);
         self.jit.links.start_burst();
 
         let mut region = initial;
         // Native code compares the budget as a signed number.
         let mut remaining = max_insns.min(i64::MAX as u64);
-        let mut total_retired = 0u64;
+        let mut attempts = 0u64;
         let mut hops = 0u32;
+        let mut gave_up = false;
 
         loop {
             if remaining < region.max_slice_insns {
@@ -378,6 +411,7 @@ impl AArch64Cpu {
 
             let entered = self.jit_timer();
             region.enter(&mut gr, fp_marshalled);
+            self.jit.lose_host_monitor();
             self.jit_charge(JitActivity::Native, entered);
             self.jit_remove_branch_tag(&region, &mut gr);
             self.jit_count(|stats| stats.count_return(gr.pc, gr.exit_reason));
@@ -395,43 +429,77 @@ impl AArch64Cpu {
             }
             self.insn_count = self.insn_count.wrapping_add(retired);
             self.cycle_count = self.cycle_count.wrapping_add(retired);
-            total_retired = total_retired.saturating_add(retired);
+            attempts = attempts.saturating_add(retired);
             remaining = remaining.saturating_sub(retired);
             hops += 1;
             if let Some(clock) = &mut self.jit.burst_clock {
-                clock.retired = total_retired;
+                clock.attempts = attempts;
             }
+
+            let is_refused = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
+            let has_faulted = matches!(self.jit.fallback_exit, Some(Err(_)));
+            gave_up = is_refused;
+            let needs_interpreter = match refusal {
+                Refusal::EndsBurst => false,
+                Refusal::IsExecuted => is_refused || has_faulted,
+                Refusal::IsExecutedExceptFaults => is_refused,
+            };
 
             // Stop chaining on fault, fallback bail/exit, SMC, budget exhaustion,
             // zero forward progress, or hop limit.
             if self.jit.stale_code.is_pending()
-                || self.jit.fallback_exit.is_some()
                 || self.kick.is_pending()
-                || retired == 0
                 || hops >= A64_JIT_MAX_CHAIN_HOPS
                 || remaining == 0
-                || matches!(
-                    gr.exit_reason,
-                    Aarch64GuestRegs::EXIT_REASON_FAULT
-                        | Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL
-                        | Aarch64GuestRegs::EXIT_REASON_BUDGET
-                )
+                || !needs_interpreter
+                    && (self.jit.fallback_exit.is_some()
+                        || retired == 0
+                        || matches!(
+                            gr.exit_reason,
+                            Aarch64GuestRegs::EXIT_REASON_FAULT
+                                | Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL
+                                | Aarch64GuestRegs::EXIT_REASON_BUDGET
+                        ))
             {
                 break;
             }
 
-            // Re-arm fast TLB pointer if still allowed (e.g. a fallback couldn't
-            // have invalidated MMU because mode_tag would have exited with bail).
-            let next_pc = gr.pc;
-            if let Some((lo, hi)) = self.pc_bounds
-                && (next_pc < lo || next_pc >= hi)
-            {
+            let mut found = None;
+            let interpreted = if needs_interpreter {
+                gave_up = false;
+                let finished = self.jit_finish_refused(&mut gr, fp_marshalled, refusal);
+                if finished.is_none() {
+                    break;
+                }
+                finished
+            } else if !self.jit_burst_may_reach(gr.pc) {
                 break;
+            } else {
+                found = self.jit.multi_cache.get(&(gr.pc, mode)).cloned();
+                if found.is_none() && !user_mode {
+                    self.jit_change_level(&mut gr)
+                } else {
+                    None
+                }
+            };
+            if let Some(continues) = interpreted {
+                attempts += 1;
+                remaining -= 1;
+                if let Some(clock) = &mut self.jit.burst_clock {
+                    clock.attempts = attempts;
+                }
+                if !continues {
+                    break;
+                }
+                mode = self.jit_mode_tag();
+                fp_ctrls = self.fp_access_controls();
+                self.jit_provide_for_level(&mut gr);
+                if !self.jit_burst_may_reach(gr.pc) {
+                    break;
+                }
+                found = self.jit.multi_cache.get(&(gr.pc, mode)).cloned();
             }
-            if !self.jit_branch_may_land(next_pc) {
-                break;
-            }
-            let Some(next) = self.jit.multi_cache.get(&(next_pc, mode)).cloned() else {
+            let Some(next) = found else {
                 break;
             };
             if let Some((low, high)) = self.pc_bounds
@@ -451,22 +519,21 @@ impl AArch64Cpu {
 
         self.jit.multi_block_active = false;
         let fallback_exit = self.jit.fallback_exit.take();
-        let gave_up = gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT;
         self.jit_publish_with_fp(&gr, fp_marshalled);
-        if total_retired > 0 {
+        if attempts > 0 {
             self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         }
         self.jit.guest_regs_pool = Some(gr);
         self.jit_charge(JitActivity::Burst, burst_started);
         self.jit_count(|stats| {
             let fallbacks = stats.fallback_instructions - fallbacks_before.unwrap_or(0);
-            stats.native_instructions += total_retired.saturating_sub(fallbacks);
+            stats.native_instructions += attempts.saturating_sub(fallbacks);
             stats.bursts += 1;
             stats.hops += u64::from(hops);
         });
 
         JitBurstResult {
-            retired: total_retired,
+            attempts,
             fallback_exit,
             gave_up,
         }
@@ -500,9 +567,10 @@ impl AArch64Cpu {
             return None;
         }
         let res = self.with_direct_stores(|cpu| cpu.jit_run_fast_chain(region, budget, true));
-        if res.retired == 0 && res.fallback_exit.is_none() {
+        if res.attempts == 0 && res.fallback_exit.is_none() {
             return None;
         }
-        Some((res.retired, res.fallback_exit))
+        // Without `Refusal::IsExecuted`, every attempt has retired.
+        Some((res.attempts, res.fallback_exit))
     }
 }

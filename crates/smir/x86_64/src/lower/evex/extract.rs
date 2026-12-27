@@ -7,6 +7,7 @@ use super::{X86_64Lowerer, X86Emitter};
 use crate::admission::X86JitEvexExtractMemorySequence;
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_JIT_VECTOR_SCRATCH_INDEX, X86_STATE_PTR_AT_RBP};
+use rax_smir::abi::x86_64::X86_JIT_VECTOR_CHECKED_SCRATCH_BASE;
 use rax_smir::ir::SmirBlock;
 use rax_smir::ir::ops::{OpKind, X86SsePrefix, X86VecMap};
 use rax_smir::ir::types::{DispSize, VReg, VecWidth};
@@ -48,11 +49,10 @@ impl X86_64Lowerer {
     ///
     /// Scalar E9NF forms replay to preserved RAX and perform one precise
     /// 1-/2-/4-/8-byte helper write. Chunk E6NF forms replay against private
-    /// stack storage. A masked chunk first performs the mandatory complete
-    /// guest read and seeds that storage; every chunk then performs the
-    /// mandatory complete 16- or 32-byte guest write. Helper failure exits at
-    /// the instruction PC without committing registers, flags, opmasks, or
-    /// MXCSR.
+    /// stack storage, and a helper stores the result. With a writemask it
+    /// stores only the selected elements, but the complete 16- or 32-byte
+    /// operand must be writable. Helper failure exits at the instruction PC
+    /// without committing registers, flags, opmasks, or MXCSR.
     pub(crate) fn try_lower_jit_evex_extract_memory_destination(
         &mut self,
         block: &SmirBlock,
@@ -105,26 +105,20 @@ impl X86_64Lowerer {
             }
             X86JitEvexExtractMemorySequence::Chunk(sequence) => {
                 let address = match &block.ops[index + sequence.address_offset].kind {
-                    OpKind::VLoad { addr, .. } | OpKind::VStore { addr, .. } => addr,
+                    OpKind::Lea { addr, .. } | OpKind::VStore { addr, .. } => addr,
                     _ => unreachable!("validated EVEX chunk extraction owns vector memory"),
                 };
                 let encoding = sequence.encoding;
                 let size = encoding.chunk_width.bytes();
-
-                if encoding.writemask.is_some() {
-                    // E6NF requires this full read even when every live mask
-                    // bit is clear. It occurs before private-frame allocation
-                    // so a helper fault needs no additional stack cleanup.
-                    self.emit_jit_vector_mem_helper(
-                        block.ops[index].guest_pc,
-                        true,
-                        X86_JIT_VECTOR_SCRATCH_INDEX as u8,
-                        address,
-                        size,
-                        true,
-                        true,
-                    )?;
-                }
+                // E6NF: the complete operand must be writable, but only the
+                // selected elements are stored. The others are never read.
+                let slot = encoding
+                    .writemask
+                    .map_or(X86_JIT_VECTOR_SCRATCH_INDEX, |mask| {
+                        X86_JIT_VECTOR_CHECKED_SCRATCH_BASE
+                            + 8 * encoding.elem.bytes().trailing_zeros()
+                            + u32::from(mask)
+                    });
 
                 {
                     let mut emitter = X86Emitter::new(&mut self.code);
@@ -133,13 +127,6 @@ impl X86_64Lowerer {
                         PhysReg::Rsp,
                         -EVEX_E4_MASKED_VECTOR_FRAME_SIZE,
                     );
-                }
-                if encoding.writemask.is_some() {
-                    match encoding.chunk_width {
-                        VecWidth::V128 => self.emit_jit_vector_scratch_stack_store_128(),
-                        VecWidth::V256 => self.emit_jit_vector_scratch_stack_store_256(),
-                        _ => unreachable!("validated EVEX extraction chunk width"),
-                    }
                 }
                 self.code.emit_bytes(encoding.stack_instruction.as_slice());
                 self.emit_evex_extract_stack_to_vector_scratch(encoding.chunk_width);
@@ -150,7 +137,7 @@ impl X86_64Lowerer {
                 self.emit_jit_vector_mem_helper(
                     block.ops[index].guest_pc,
                     false,
-                    X86_JIT_VECTOR_SCRATCH_INDEX as u8,
+                    slot as u8,
                     address,
                     size,
                     false,

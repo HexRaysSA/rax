@@ -1,5 +1,5 @@
 //! Every encoding in a region against the interpreter.
-use super::census::CALLOUTS;
+use super::census::WITHOUT_CODE;
 use super::runs::Machine;
 use super::samples::{self, Sample};
 use super::*;
@@ -118,7 +118,7 @@ fn sweep_as(
 }
 
 /// Put random instructions of one word in front of a random sample.
-fn group(samples: &[Sample], random: &mut Random) -> Vec<u32> {
+pub(super) fn group(samples: &[Sample], random: &mut Random) -> Vec<u32> {
     let mut pick = || {
         let sample = &samples[random.below(samples.len() as u64) as usize];
         samples::vary(sample, random)
@@ -327,9 +327,9 @@ fn random_packets_equal_the_interpreter() {
 
 #[test]
 fn scalar_encodings_equal_the_interpreter() {
-    let mut expected = BTreeSet::from(CALLOUTS);
-    // TRAP0 enters an event handler. V69 does not have the hinted jumps.
-    expected.extend(["J2_trap0", "J2_callrh", "J2_jumprh"]);
+    let mut expected = BTreeSet::from(WITHOUT_CODE);
+    // V69 does not have the hinted jumps.
+    expected.extend(["J2_callrh", "J2_jumprh"]);
     // Without a reservation, a store-conditional goes to the vCPU.
     expected.extend(["S2_storew_locked", "S4_stored_locked"]);
     let callouts = sweep(&samples::scalar(), 12, 0x9e37_79b9_7f4a_7c15);
@@ -540,7 +540,7 @@ fn atomic_additions_of_scatters_equal_the_interpreter() {
 fn narrow_lanes_at_the_limits_of_their_ranges_equal_the_interpreter() {
     let mut samples = samples::scalar();
     samples.extend(samples::hvx());
-    samples.retain(|sample| !CALLOUTS.contains(&sample.name()));
+    samples.retain(|sample| !WITHOUT_CODE.contains(&sample.name()));
     let callouts = sweep_with(&samples, 12, 0xbb67_ae85_84ca_a73b, |random, regs| {
         // Half of the packets keep their addresses.
         if random.below(2) == 0 {

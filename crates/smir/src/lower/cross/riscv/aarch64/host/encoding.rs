@@ -26,6 +26,8 @@ pub(super) fn condition(cc: Cc) -> u32 {
 
 /// `VS`: the last `FCMP` was unordered, or an addition overflowed.
 pub(super) const OVERFLOW: u32 = 6;
+/// `VC`: the opposite of [`OVERFLOW`].
+pub(super) const NO_OVERFLOW: u32 = 7;
 /// `MI`: the last `FCMP` found the first operand smaller.
 pub(super) const MINUS: u32 = 4;
 
@@ -339,6 +341,8 @@ pub(super) const V_MLA: u32 = 0x4e20_9400;
 pub(super) const V_MLS: u32 = 0x6e20_9400;
 pub(super) const V_CMEQ: u32 = 0x6e20_8c00;
 pub(super) const V_CMTST: u32 = 0x4e20_8c00;
+/// Signed comparison with zero.
+pub(super) const V_CMGE_ZERO: u32 = 0x6e20_8800;
 pub(super) const V_CMGT: u32 = 0x4e20_3400;
 pub(super) const V_CMHI: u32 = 0x6e20_3400;
 pub(super) const V_SMAX: u32 = 0x4e20_6400;
@@ -355,6 +359,7 @@ pub(super) const V_USHL: u32 = 0x6e20_4400;
 pub(super) const V_AND: u32 = 0x4e20_1c00;
 pub(super) const V_BIC: u32 = 0x4e60_1c00;
 pub(super) const V_ORR: u32 = 0x4ea0_1c00;
+pub(super) const V_ORN: u32 = 0x4ee0_1c00;
 pub(super) const V_EOR: u32 = 0x6e20_1c00;
 pub(super) const V_BSL: u32 = 0x6e60_1c00;
 pub(super) const V_BIT: u32 = 0x6ea0_1c00;
@@ -373,19 +378,27 @@ pub(super) const V_UZP2: u32 = 0x4e00_5800;
 pub(super) const V_ZIP1: u32 = 0x4e00_3800;
 /// Two-register operations.
 pub(super) const V_NEG: u32 = 0x6e20_b800;
+pub(super) const V_MVN: u32 = 0x6e20_5800;
 pub(super) const V_XTN: u32 = 0x0e21_2800;
 pub(super) const V_CNT: u32 = 0x0e20_5800;
 pub(super) const AESE: u32 = 0x4e28_4800;
 pub(super) const AESD: u32 = 0x4e28_5800;
 pub(super) const AESMC: u32 = 0x4e28_6800;
 pub(super) const AESIMC: u32 = 0x4e28_7800;
+/// `LDR Qt, label`
+pub(super) const LDR_LITERAL_Q: u32 = 0x9c00_0000;
+/// `UDF #0`
+pub(super) const UDF: u32 = 0;
 /// Reductions across lanes.
 pub(super) const V_ADDV: u32 = 0x4e31_b800;
 pub(super) const V_UMAXV: u32 = 0x6e30_a800;
+pub(super) const V_UMINV: u32 = 0x6e31_a800;
 /// `ADDP Dd, Vn.2D`
 pub(super) const V_ADDP_D: u32 = 0x5ef1_b800;
 /// `UMAXP Vd.2S`
 pub(super) const V_UMAXP_2S: u32 = 0x2ea0_a400;
+/// `UMINP Vd.2S`
+pub(super) const V_UMINP_2S: u32 = 0x2ea0_ac00;
 /// `PMULL Vd.1Q, Vn.1D, Vm.1D`
 pub(super) const PMULL: u32 = 0x0ee0_e000;
 /// `TBL Vd.16B, {Vn.16B}, Vm.16B`
@@ -399,6 +412,8 @@ pub(super) fn lanes_immediate(opcode: u32, field: u32, rd: u8, rn: u8) -> u32 {
 }
 
 pub(super) const V_SHL: u32 = 0x4f00_5400;
+/// Shift left and insert above the lowest bits of the destination.
+pub(super) const V_SLI: u32 = 0x6f00_5400;
 pub(super) const V_USHR: u32 = 0x6f00_0400;
 pub(super) const V_SSHR: u32 = 0x4f00_0400;
 /// Extensions of the low half; bit 30 selects the high half.
@@ -481,6 +496,9 @@ pub(super) const V_FMUL: u32 = 0x6e20_dc00;
 pub(super) const V_FDIV: u32 = 0x6e20_fc00;
 pub(super) const V_FMAX: u32 = 0x4e20_f400;
 pub(super) const V_FMIN: u32 = 0x4ea0_f400;
+/// These prefer a number to a quiet NaN.
+pub(super) const V_FMAXNM: u32 = 0x4e20_c400;
+pub(super) const V_FMINNM: u32 = 0x4ea0_c400;
 pub(super) const V_FMLA: u32 = 0x4e20_cc00;
 pub(super) const V_FMLS: u32 = 0x4ea0_cc00;
 pub(super) const V_FCMEQ: u32 = 0x4e20_e400;
@@ -494,6 +512,13 @@ pub(super) const V_FACGT: u32 = 0x6ea0_ec00;
 pub(super) const V_FCMGE_ZERO: u32 = 0x6ea0_c800;
 /// Rounds in the mode of FPCR and reports inexact results.
 pub(super) const V_FRINTX: u32 = 0x6e21_9800;
+/// These round to an integral value without a report.
+pub(super) const V_FRINTN: u32 = 0x4e21_8800;
+pub(super) const V_FRINTM: u32 = 0x4e21_9800;
+pub(super) const V_FRINTP: u32 = 0x4ea1_8800;
+pub(super) const V_FRINTZ: u32 = 0x4ea1_9800;
+pub(super) const V_FRINTA: u32 = 0x6e21_8800;
+pub(super) const V_FRINTI: u32 = 0x6ea1_9800;
 pub(super) const V_SCVTF: u32 = 0x4e21_d800;
 pub(super) const V_UCVTF: u32 = 0x6e21_d800;
 /// Conversions to signed integers; [`UNSIGNED`] selects unsigned ones.
@@ -609,6 +634,8 @@ mod tests {
             (lanes(V_SADDLP, 16, 1, 2, 0), 0x4e60_2841),
             (lanes(V_UADDLP, 16, 1, 2, 0), 0x6e60_2841),
             (lanes_immediate(V_SHL, 32 + 3, 1, 2), 0x4f23_5441),
+            (lanes_immediate(V_SLI, 32 + 31, 1, 2), 0x6f3f_5441),
+            (lanes(V_CMGE_ZERO, 64, 1, 2, 0), 0x6ee0_8841),
             (duplicate_general(32, 1, 2), 0x4e04_0c41),
             (read_lane(64, 1, 2, 1), 0x4e18_3c41),
             (write_lane(8, 1, 5, 2), 0x4e0b_1c41),
@@ -635,6 +662,18 @@ mod tests {
             (float_lanes(V_FCVTN | HALF, Fsz::D, 1, 2, 0), 0x4e61_6841),
             (splat_upper_byte(1, 0x10), 0x4f00_a601),
             (V_FCVTXN | HALF | registers(1, 2, 0), 0x6e61_6841),
+            (float_lanes(V_FMINNM, Fsz::S, 1, 2, 3), 0x4ea3_c441),
+            (float_lanes(V_FMAXNM, Fsz::H, 1, 2, 3), 0x4e43_0441),
+            (float_lanes(V_FRINTN, Fsz::D, 1, 2, 0), 0x4e61_8841),
+            (float_lanes(V_FRINTM, Fsz::S, 1, 2, 0), 0x4e21_9841),
+            (float_lanes(V_FRINTP, Fsz::H, 1, 2, 0), 0x4ef9_8841),
+            (float_lanes(V_FRINTZ, Fsz::S, 1, 2, 0), 0x4ea1_9841),
+            (float_lanes(V_FRINTA, Fsz::D, 1, 2, 0), 0x6e61_8841),
+            (float_lanes(V_FRINTI, Fsz::S, 1, 2, 0), 0x6ea1_9841),
+            (lanes(V_UMINV, 32, 1, 2, 0), 0x6eb1_a841),
+            (V_UMINP_2S | registers(1, 2, 3), 0x2ea3_ac41),
+            (V_ORN | registers(1, 2, 3), 0x4ee3_1c41),
+            (V_MVN | registers(1, 2, 0), 0x6e20_5841),
             (float_lanes(V_FCVTNS, Fsz::D, 1, 2, 0), 0x4e61_a841),
             (float_lanes(V_FCVTMS, Fsz::S, 1, 2, 0), 0x4e21_b841),
             (float_lanes(V_FCVTAS, Fsz::D, 1, 2, 0), 0x4e61_c841),

@@ -72,6 +72,23 @@ pub fn fp_uses_int_src1(op: RvFpInsn) -> bool {
     )
 }
 
+/// Number of registers that this operation reads, for the operations that
+/// [`eval_scalar_fp`](super::eval_scalar_fp) covers. The fields of the other
+/// source registers select the operation.
+pub fn fp_operand_count(op: RvFpInsn) -> usize {
+    use RvFpInsn::*;
+    match op {
+        FmaddS | FmsubS | FnmsubS | FnmaddS | FmaddD | FmsubD | FnmsubD | FnmaddD | FmaddH
+        | FmsubH | FnmsubH | FnmaddH => 3,
+        FaddS | FsubS | FmulS | FdivS | FaddD | FsubD | FmulD | FdivD | FaddH | FsubH | FmulH
+        | FdivH | FsgnjS | FsgnjnS | FsgnjxS | FsgnjD | FsgnjnD | FsgnjxD | FsgnjH | FsgnjnH
+        | FsgnjxH | FminS | FmaxS | FminD | FmaxD | FminH | FmaxH | FminmS | FmaxmS | FminmD
+        | FmaxmD | FminmH | FmaxmH | FeqS | FltS | FleS | FeqD | FltD | FleD | FeqH | FltH
+        | FleH | FleqS | FltqS | FleqD | FltqD | FleqH | FltqH => 2,
+        _ => 1,
+    }
+}
+
 /// Whether this scalar FP operation consumes or produces a 64-bit integer and
 /// is therefore illegal when XLEN is 32.
 pub fn fp_requires_rv64(op: RvFpInsn) -> bool {

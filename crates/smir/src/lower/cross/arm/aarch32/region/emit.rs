@@ -116,6 +116,10 @@ pub(super) trait HostEmitter: Sized {
     /// Emits the store of an exclusive pair, whose result goes to `rd`.
     fn paired_store(&mut self, rd: u8, access: &Exclusive, site: u32);
 
+    /// Emits an exclusive store in shared memory whose load is not known. The
+    /// runtime runs it if there can be a reservation.
+    fn unpaired_store(&mut self, rd: u8, access: &Exclusive, site: u32);
+
     /// When the host code of a data-processing operation calls the runtime.
     fn runtime_use(&self, op: &SimdOp) -> RuntimeUse;
 
@@ -350,7 +354,7 @@ fn block_at(region: &Region, target: u32) -> Option<usize> {
 /// Whether the code of an operation calls the runtime for all operands.
 fn always_calls_runtime<E: HostEmitter>(op: &Op, emitter: &E) -> bool {
     match op {
-        Op::Callout(_) | Op::Simd(SimdOp::Helper) => true,
+        Op::System(_) | Op::Callout(_) | Op::Simd(SimdOp::Helper) => true,
         Op::Simd(op @ (SimdOp::Scalar(_) | SimdOp::Vector(_))) => {
             emitter.runtime_use(op) == RuntimeUse::Always
         }
@@ -630,17 +634,19 @@ impl<E: HostEmitter> Driver<'_, E> {
                 self.sites.push(service(kind, false));
                 return Class::Native;
             }
-            (op, Role::Unpaired) => {
+            (&Op::StoreExclusive { rd, access }, Role::Unpaired) => {
+                self.enter_group(insn.condition);
+                self.emitter.unpaired_store(rd, &access, site);
+                self.sites.push(service(ServiceKind::UnpairedStore, false));
+                return Class::Callout;
+            }
+            (_, Role::Unpaired) => {
                 self.enter_group(None);
-                let kind = match op {
-                    Op::StoreExclusive { .. } => ServiceKind::UnpairedStore,
-                    _ => ServiceKind::Callout,
-                };
                 let callout = Insn {
                     op: Op::Callout(CalloutFlow::Falls),
                     ..insn.clone()
                 };
-                self.sites.push(service(kind, false));
+                self.sites.push(service(ServiceKind::Callout, false));
                 return self.emitter.instruction(&callout, site, live);
             }
             _ => {}
@@ -668,11 +674,9 @@ impl<E: HostEmitter> Driver<'_, E> {
             }
             _ => {}
         }
-        // The interpreter evaluates the condition of a callout itself.
-        let condition = insn
-            .condition
-            .filter(|_| !matches!(insn.op, Op::Callout(_)));
-        self.enter_group(condition);
+        // The interpreter checks the condition of its instructions itself.
+        let is_callout = matches!(insn.op, Op::Callout(_));
+        self.enter_group(insn.condition.filter(|_| !is_callout));
 
         // In a segment, the copy that calls the runtime has the site.
         let kind = self
@@ -680,10 +684,10 @@ impl<E: HostEmitter> Driver<'_, E> {
             .filter(|_| self.segment.is_none());
         let class = self.emitter.instruction(insn, site, live);
         if let Some(kind) = kind {
-            let leaves = insn.op.is_control() && kind != ServiceKind::Callout;
+            let leaves = insn.op.is_control() && !insn.op.is_served();
             self.sites.push(service(kind, leaves));
         }
-        if insn.op.flags_written() != 0 {
+        if insn.op.flags_written() != 0 || insn.op.is_served() {
             self.close_group();
         }
         class
@@ -777,17 +781,19 @@ impl<E: HostEmitter> Driver<'_, E> {
             Op::StoreExclusive {
                 access: exclusive, ..
             } => Some(access(u32::from(exclusive.size), true)),
-            Op::ClearExclusive | Op::WriteStatus { .. } => Some(ServiceKind::Callout),
+            Op::ClearExclusive => Some(ServiceKind::Callout),
+            Op::WriteStatus { .. } => Some(ServiceKind::System),
             Op::LoadAcquire { size, .. } => Some(access(u32::from(*size), false)),
             Op::StoreRelease { size, .. } | Op::Swap { size, .. } => {
                 Some(access(u32::from(*size), true))
             }
             Op::Simd(SimdOp::Helper) => Some(ServiceKind::Helper),
-            Op::Simd(SimdOp::WriteFpscr { .. }) => Some(ServiceKind::Callout),
+            Op::Simd(SimdOp::WriteFpscr { .. }) => Some(ServiceKind::System),
             Op::Simd(op @ (SimdOp::Scalar(_) | SimdOp::Vector(_))) => {
                 (!self.emitter.runs_inline(op)).then_some(ServiceKind::Helper)
             }
             Op::Simd(op) => op.access().map(|(size, write)| access(size, write)),
+            Op::System(_) => Some(ServiceKind::System),
             Op::Callout(_) => Some(ServiceKind::Callout),
             _ => None,
         }

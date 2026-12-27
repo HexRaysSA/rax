@@ -59,6 +59,11 @@ impl Encoding {
         word & !self.mask | self.value
     }
 
+    /// Whether `word` is one of this encoding.
+    pub(super) fn matches(&self, word: u32) -> bool {
+        word & self.mask == self.value & self.mask
+    }
+
     /// The encoding with `bits` from bit 31 down, where `x` is a variable bit.
     fn parse(name: &str, bits: impl Iterator<Item = u8>) -> Self {
         let (mut mask, mut value, mut length) = (0, 0, 0);

@@ -1,10 +1,12 @@
 //! Fault-precise IA-32e execution for far RET (`CA`/`CB`) and IRET (`CF`).
 
 use crate::cpu::X86_64Vcpu;
-use crate::execute::system::{X86SystemDescriptorFault, is_canonical_48};
+use crate::execute::system::X86SystemDescriptorFault;
+use crate::linear::is_canonical_range;
+use crate::privilege;
 use rax_core::error::Error;
 use rax_core::width::OpWidth;
-use rax_state::snapshot::{Segment, SystemRegisters};
+use rax_state::snapshot::Segment;
 
 use super::{
     X86FarJumpTarget, X86FarReturnStack, decode_x86_far_return_code, decode_x86_far_return_stack,
@@ -26,10 +28,7 @@ pub(crate) enum X86FarReturnLoadFault {
 
 #[inline]
 fn stack_range_is_canonical(address: u64, size: u64) -> bool {
-    size != 0
-        && address
-            .checked_add(size - 1)
-            .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
+    size != 0 && is_canonical_range(address, size)
 }
 
 #[inline]
@@ -43,7 +42,7 @@ fn width_bytes(width: OpWidth) -> Option<u8> {
 }
 
 #[inline]
-fn outer_stack_pointer(
+pub(super) fn outer_stack_pointer(
     loaded: u64,
     target: &X86FarJumpTarget,
     stack: &X86FarReturnStack,
@@ -74,13 +73,6 @@ fn invalidate_outer_data_segment(segment: &mut Segment, new_cpl: u8) {
 }
 
 impl X86_64Vcpu {
-    #[inline]
-    fn far_return_supervisor_state(&self) -> SystemRegisters {
-        let mut sregs = self.sregs.clone();
-        sregs.cs.selector &= !3;
-        sregs
-    }
-
     fn read_far_return_stack_slot(
         &mut self,
         address: u64,
@@ -114,7 +106,7 @@ impl X86_64Vcpu {
         Ok((raw, address))
     }
 
-    fn load_return_stack(
+    pub(super) fn load_return_stack(
         &mut self,
         return_ss: u16,
         target_cpl: u8,
@@ -147,7 +139,7 @@ impl X86_64Vcpu {
         address: u64,
         native_preflight: bool,
     ) -> Result<(), X86FarReturnLoadFault> {
-        let supervisor = self.far_return_supervisor_state();
+        let supervisor = privilege::supervisor(&self.sregs);
         self.mmu
             .preflight_write_range(address, 8, &supervisor)
             .map_err(X86FarReturnLoadFault::Memory)?;
@@ -165,7 +157,7 @@ impl X86_64Vcpu {
         Ok(())
     }
 
-    fn commit_far_return(
+    pub(super) fn commit_far_return(
         &mut self,
         code_address: u64,
         code_raw: u64,
@@ -221,7 +213,7 @@ impl X86_64Vcpu {
         }
 
         let new_cpl = (target.segment.selector & 3) as u8;
-        let outer = new_cpl > (self.sregs.cs.selector & 3) as u8;
+        let outer = new_cpl > self.cpl();
         if let Some((_, stack)) = new_stack {
             self.sregs.ss = stack.segment;
         }
@@ -249,8 +241,11 @@ impl X86_64Vcpu {
         if !stack_range_is_canonical(base, 5 * u64::from(width)) {
             return Err(X86FarReturnLoadFault::StackSegment { error_code: 0 });
         }
-        let mut slot =
-            |i: u64| self.read_far_return_stack_slot(base + i * u64::from(width), width, false);
+        // The stack can continue at address 0 behind the end of the address space.
+        let mut slot = |i: u64| {
+            let address = base.wrapping_add(i * u64::from(width));
+            self.read_far_return_stack_slot(address, width, false)
+        };
         let ip = slot(0)?;
         let cs = slot(1)? as u16;
         let flags = slot(2)?;

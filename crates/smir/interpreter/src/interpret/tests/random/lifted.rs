@@ -4,7 +4,7 @@
 //! come from the lifters, so they also contain floating-point, vector, system
 //! and memory operations with the operands that guest code gives them. The
 //! comparison covers the whole register state: every general-purpose, vector
-//! and control register, the status flags, and memory.
+//! and control register, the status flags, memory and the accesses to it.
 //!
 //! `RAX_LIFT_PROGRAMS` sets the number of programs per guest and `RAX_LIFT_SEED`
 //! the first seed.
@@ -19,6 +19,7 @@ use rax_smir::ir::types::{
     ArchReg, ArmReg, BlockId, Condition, FunctionId, GuestAddr, HexagonReg, OpId, OpWidth,
     RiscVReg, SourceArch, SrcOperand, VReg, X86Reg,
 };
+use rax_smir::ir::validate::FunctionShape;
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use rax_smir::lift::arm::aarch64::Aarch64Lifter;
 use rax_smir::lift::hexagon::HexagonLifter;
@@ -29,6 +30,7 @@ use rax_smir::optimize::{
     OptLevel, RegionContract, optimize_function, optimize_region, pass_names, run_passes,
 };
 
+use super::accesses::{Access, RecordedMemory, different_accesses};
 use super::program::Random;
 use super::{environment, listing};
 use crate::context::{ArchRegState, SmirContext, VecValue};
@@ -523,6 +525,7 @@ struct Outcome {
     exit: String,
     state: String,
     memory: Vec<u8>,
+    accesses: Vec<Access>,
 }
 
 fn is_memory_fault(exit: &str) -> bool {
@@ -548,7 +551,8 @@ pub(super) fn initial_state(guest: Guest, seed: u64) -> (SmirContext, FlatMemory
 
 /// Interpret `function`. `None` means that it does not end in time.
 fn run(function: &SmirFunction, guest: Guest, seed: u64) -> Option<Outcome> {
-    let (mut context, mut memory) = initial_state(guest, seed);
+    let (mut context, memory) = initial_state(guest, seed);
+    let mut memory = RecordedMemory::new(memory);
     let mut interpreter = SmirInterpreter::new();
     interpreter.add_function(function.clone());
     let blocks: HashMap<GuestAddr, &SmirBlock> = function
@@ -568,11 +572,15 @@ fn run(function: &SmirFunction, guest: Guest, seed: u64) -> Option<Outcome> {
         }
     })?;
     let mut data = vec![0; DATA_SIZE];
-    memory.read(DATA, &mut data).expect("inside the data");
+    memory
+        .memory
+        .read(DATA, &mut data)
+        .expect("inside the data");
     Some(Outcome {
         exit: format!("{exit:?}"),
         state: snapshot(guest, &mut context),
         memory: data,
+        accesses: memory.accesses,
     })
 }
 
@@ -683,6 +691,9 @@ fn difference(
 ) -> Option<String> {
     let mut optimized = original.clone();
     transform(&mut optimized);
+    if let Err(message) = FunctionShape::of(original).check(&optimized) {
+        return Some(message);
+    }
     let expected = run(original, guest, seed)?;
     // Counters and random numbers differ between two runs of one program.
     if run(original, guest, seed).as_ref() != Some(&expected) {
@@ -693,6 +704,9 @@ fn difference(
     };
     if expected.exit != actual.exit {
         return Some(format!("{} instead of {}", actual.exit, expected.exit));
+    }
+    if let Some(text) = different_accesses(&expected.accesses, &actual.accesses) {
+        return Some(text);
     }
     if expected.memory != actual.memory {
         return Some("memory differs".into());

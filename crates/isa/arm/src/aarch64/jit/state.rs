@@ -1,5 +1,6 @@
 //! Compiled regions, their cache key and the per-CPU native tier state.
 
+use super::address_spaces::AddressSpaces;
 use super::callout::BurstClock;
 use super::compile::MultiBlockRegion;
 use super::entry::{ArrivalCounters, IneligibleHead, NextEntry};
@@ -92,9 +93,9 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) next_entry: NextEntry,
     /// Native code for other address spaces and CPUs.
     pub(in crate::aarch64) translations: std::sync::Arc<Translations>,
-    /// Generation of the mappings in the lower and in the upper half of the
-    /// address space, for O(1) cached region validation.
-    pub(in crate::aarch64) mapping_generations: [u64; 2],
+    /// What the TLBs, `links` and `multi_cache` rely on in the current address
+    /// space and in those that were set aside.
+    pub(in crate::aarch64) spaces: AddressSpaces,
     /// Pages to add to the fast TLB after the current instruction.
     pub(in crate::aarch64) missed_pages: MissedPages,
     /// Reusable pooled `Aarch64GuestRegs` frame with helper pointers initialized once.
@@ -123,6 +124,9 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) has_unreported_stores: bool,
     /// Timer progress of the active burst. `None` if the caller keeps the time.
     pub(in crate::aarch64) burst_clock: Option<BurstClock>,
+    /// The bits of PSTATE.DAIF that may mask an interrupt which was pending when
+    /// native code was entered or last called the CPU. Native code reads them.
+    pub(in crate::aarch64) pending_interrupts: u8,
     /// Interpreted instructions since the last sample of the system counter.
     pub(in crate::aarch64) clock_age: u8,
     /// Store undo log active only under `RAX_JIT_VERIFY=1`.
@@ -151,8 +155,10 @@ pub(crate) struct Aarch64JitState {
     /// Results of pointer authentication, if the CPU implements it. They do not
     /// depend on memory or compiled code.
     pub(in crate::aarch64) pauth_results: Option<Box<PauthResults>>,
-    /// The exclusive monitor that native code uses if the CPU has no peers.
+    /// The record of the exclusive monitor that native code uses.
     pub(in crate::aarch64) monitor: A64ExclusiveMonitor,
+    /// Whether that is the monitor of the host, because the CPU has peers.
+    pub(in crate::aarch64) uses_host_monitor: bool,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     pub(in crate::aarch64) slices: SliceCache,
 }
@@ -169,7 +175,7 @@ impl Default for Aarch64JitState {
             ineligible: Default::default(),
             next_entry: Default::default(),
             translations: Default::default(),
-            mapping_generations: [1; 2],
+            spaces: Default::default(),
             missed_pages: Default::default(),
             guest_regs_pool: None,
             code_pages: Default::default(),
@@ -182,6 +188,7 @@ impl Default for Aarch64JitState {
             exit_pc: 0,
             has_unreported_stores: false,
             burst_clock: None,
+            pending_interrupts: 0,
             clock_age: 0,
             verify_mem_undo: None,
             verify_fallback_dirty: false,
@@ -194,6 +201,7 @@ impl Default for Aarch64JitState {
             broadcasts_pending: false,
             pauth_results: None,
             monitor: MONITOR_IN_MEMORY,
+            uses_host_monitor: false,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slices: Default::default(),
         }

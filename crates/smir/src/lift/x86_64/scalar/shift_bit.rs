@@ -567,14 +567,19 @@ impl X86_64Lifter {
                 },
             ));
             let base_addr = ctx.alloc_vreg();
-            ops.push(SmirOp::new(
-                OpId(ops.len() as u16),
-                pc,
+            // A segment offset of 16 or 32 bits wraps before the segment base is
+            // added.
+            let x86_addr = modrm.addr.as_ref().unwrap();
+            let is_narrow = x86_addr.address_width != OpWidth::W64;
+            let kind = if is_narrow {
+                self.x86_narrow_offset(base_addr, x86_addr, next_pc)
+            } else {
                 OpKind::Lea {
                     dst: base_addr,
                     addr,
-                },
-            ));
+                }
+            };
+            ops.push(SmirOp::new(OpId(ops.len() as u16), pc, kind));
             let effective_addr = ctx.alloc_vreg();
             ops.push(SmirOp::new(
                 OpId(ops.len() as u16),
@@ -587,7 +592,11 @@ impl X86_64Lifter {
                     flags: FlagUpdate::None,
                 },
             ));
-            addr = Address::Direct(effective_addr);
+            addr = if is_narrow {
+                self.x86_narrow_address(x86_addr, effective_addr)
+            } else {
+                Address::Direct(effective_addr)
+            };
         }
 
         let bit_index = match index {

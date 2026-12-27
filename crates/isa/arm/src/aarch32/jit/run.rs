@@ -1,21 +1,24 @@
 //! The run loop and the service entry of native regions.
 
-use super::cache::{Cache, Entry, RegionRecord, Site, WatchedPage};
-use super::config::{Fingerprint, NoMemory, TranslationKey, region_config};
+use super::cache::{Cache, Entry, RegionRecord, Site, page_of};
+use super::config::NoMemory;
 use super::discover::{KnownCode, SITE_CAPACITY, discover};
 use super::verify::Trial;
-use super::{CodeChanges, PAGE_SIZE, RegionEnv, RegionStats, RunExit, StaleAddresses, Step};
+use super::views::WatchedPage;
+use super::{
+    CodeChanges, PAGE_SIZE, RegionEnv, RegionStats, RunExit, StaleAddresses, Step, system,
+};
 use crate::aarch32::cpu::{Armv7Cpu, Psr};
 use crate::aarch32::execute::instructions::{ExecResult, Executor};
 use rax_model_arm::common::vfp::Fpscr;
 use rax_smir::abi::aarch32::region::{
-    A32_SERVICE_CONTINUE, A32_SERVICE_EXIT, A32_SERVICE_RETRY, A32_TLB_ENTRIES, A32EnterFn,
-    A32NativeState, A32TlbEntry, A32TranslationTable,
+    A32_SERVICE_CONTINUE, A32_SERVICE_EXIT, A32_SERVICE_JUMP, A32_SERVICE_RETRY, A32_SITE_FIND,
+    A32_TLB_ENTRIES, A32EnterFn, A32NativeState, A32TlbEntry, A32TranslationTable,
 };
 use rax_smir::lower::cross::arm::aarch32::region::op::Exclusive;
 use rax_smir::lower::cross::arm::aarch32::region::{
-    RegionConfig, RuntimeCode, STATUS_A, STATUS_F, STATUS_I, ServiceKind, ServiceSite, compile,
-    compile_runtime, host_supported,
+    RuntimeCode, STATUS_A, STATUS_F, STATUS_I, ServiceKind, ServiceSite, compile, compile_runtime,
+    host_supported,
 };
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 use std::collections::HashMap;
@@ -29,6 +32,9 @@ const NATIVE_BUDGET: i32 = 32;
 /// Instructions after which native code leaves when other CPUs share the
 /// memory. They can wait for that.
 const SHARED_BUDGET: i32 = 4096;
+/// Instructions after which native code leaves in any case, because another
+/// thread can want the run to end.
+const LONGEST_BUDGET: i32 = 1 << 16;
 
 /// CPSR bits that the region state keeps in other fields: NZCVQ, IT and GE.
 const SEPARATE_STATUS: u32 = 0xfe0f_fc00;
@@ -67,18 +73,12 @@ unsafe impl Sync for NativeState {}
 pub struct RegionJit {
     enabled: bool,
     verify: bool,
-    /// Compile the code for a host without optional instructions.
-    #[cfg(test)]
-    baseline_host: bool,
     threshold: u32,
     cache: Cache,
     state: NativeState,
     /// A table without translations. It takes the place of the tables that
     /// an open reservation closes.
     no_writes: Box<A32TranslationTable>,
-    /// The CPU properties and context of the last entry.
-    current: Option<(Fingerprint, usize)>,
-    translation: Option<TranslationKey>,
 }
 
 impl std::fmt::Debug for RegionJit {
@@ -117,16 +117,12 @@ impl RegionJit {
         RegionJit {
             enabled,
             verify,
-            #[cfg(test)]
-            baseline_host: false,
             threshold,
             cache: Cache::default(),
             state: NativeState(Box::default()),
             no_writes: Box::new(A32TranslationTable {
                 entries: [A32TlbEntry::EMPTY; A32_TLB_ENTRIES],
             }),
-            current: None,
-            translation: None,
         }
     }
 
@@ -163,7 +159,7 @@ impl RegionJit {
     /// empty.
     #[cfg(test)]
     pub(super) fn set_baseline_host(&mut self) {
-        self.baseline_host = true;
+        self.cache.baseline_host = true;
     }
 
     /// Compiled regions in the cache.
@@ -179,7 +175,6 @@ impl RegionJit {
     pub fn clear(&mut self) {
         self.cache.clear();
         self.cache.bury();
-        self.current = None;
     }
 
     /// Drops the regions that contain `address`, which
@@ -190,13 +185,13 @@ impl RegionJit {
 
     /// Drops the host addresses obtained from [`RegionEnv::ram_page`].
     pub fn flush_data(&mut self) {
-        self.cache.flush_data();
+        self.cache.drop_stale(StaleAddresses::All);
     }
 
     /// Drops all that was learned about the guest's address space: the host
     /// addresses of data and the identities of code pages.
     pub fn flush_translations(&mut self) {
-        self.cache.flush_translations();
+        self.cache.drop_stale(StaleAddresses::Translations);
     }
 
     /// Runs at most `budget` instructions, natively where that is possible.
@@ -211,6 +206,7 @@ impl RegionJit {
                 _ => self.interpret(env, &mut remaining),
             };
             match step {
+                Step::Continue if env.is_interrupted() => return RunExit::Stop,
                 Step::Continue => {}
                 Step::Resync => return RunExit::Resync,
                 Step::Stop => return RunExit::Stop,
@@ -225,41 +221,9 @@ impl RegionJit {
             return None;
         }
         apply_code_changes(&mut self.cache, env);
-        let cpu = env.cpu();
-        // An instruction after an illegal exception return is undefined
-        // whatever it is.
-        if cpu.cpsr.it_state != 0 || cpu.cpsr.j || cpu.cpsr.il || cpu.is_halted {
-            return None;
-        }
-        let thumb = cpu.cpsr.t;
-        let pc = cpu.regs[15];
-        if pc & if thumb { 1 } else { 3 } != 0 {
-            return None;
-        }
-        let translation = TranslationKey::of(cpu);
-        if self.translation != Some(translation) {
-            self.cache.flush_translations();
-            self.translation = Some(translation);
-        }
-        let fingerprint = Fingerprint::of(env);
-        let context = match &self.current {
-            Some((current, context)) if *current == fingerprint => *context,
-            _ => {
-                let context = self.cache.context(fingerprint, || RegionConfig {
-                    #[cfg(test)]
-                    baseline_host: self.baseline_host,
-                    ..region_config(env)
-                });
-                self.current = Some((fingerprint, context));
-                context
-            }
-        };
-
-        let target = pc | u32::from(thumb);
-        let identity = env.code_identity(pc & !(PAGE_SIZE as u32 - 1))?;
-        let found = self
-            .cache
-            .lookup(context, target, identity, |page| env.code_identity(page));
+        let target = native_target(env.cpu())?;
+        let context = self.cache.select(env);
+        let found = self.cache.find(target, env);
         self.follow_tracking(env);
         if found.is_some() {
             return found;
@@ -272,20 +236,22 @@ impl RegionJit {
         if !self.cache.contexts[context].heat(target, threshold) {
             return None;
         }
-        if !self.compile(env, context, target, identity) {
+        let view = self.cache.views.current_mut();
+        let key = view.code(page_of(target), env)?;
+        if !self.compile(env, context, target, key) {
             return None;
         }
-        self.cache
-            .lookup(context, target, identity, |page| env.code_identity(page))
+        self.cache.find(target, env)
     }
 
-    /// Compiles the region at `target` and tells whether it is in the cache.
+    /// Compiles the region at `target`, whose page has the `key`, and tells
+    /// whether it is in the cache.
     fn compile<E: RegionEnv>(
         &mut self,
         env: &mut E,
         context: usize,
         target: u32,
-        identity: u64,
+        key: u64,
     ) -> bool {
         let thumb = target & 1 != 0;
         let pc = target & !1;
@@ -296,7 +262,7 @@ impl RegionJit {
         let known = KnownCode {
             is_compiled: |address| {
                 address & page_mask == pc & page_mask
-                    && context_record.contains(address | u32::from(thumb), identity)
+                    && context_record.contains(address | u32::from(thumb), key)
             },
             is_unpairable: |address| unpairable.contains(&(address | u32::from(thumb))),
         };
@@ -310,7 +276,6 @@ impl RegionJit {
 
         let Some(slot) = self.cache.reserve() else {
             self.cache.clear();
-            self.current = None;
             self.follow_tracking(env);
             return false;
         };
@@ -354,7 +319,6 @@ impl RegionJit {
                 blocks,
                 sites,
                 sources: discovery.sources,
-                validated: self.cache.translation,
             },
         );
         self.follow_tracking(env);
@@ -375,8 +339,12 @@ impl RegionJit {
         follow_tracking(&mut self.cache, env);
     }
 
-    /// Interprets up to the next branch, or up to code that is compiled.
+    /// Interprets up to the next branch, or up to code that is compiled. After
+    /// an instruction that no region can start with, the next one is another
+    /// place to start.
     fn interpret<E: RegionEnv>(&mut self, env: &mut E, remaining: &mut i32) -> Step {
+        let is_alone =
+            native_target(env.cpu()).is_some_and(|target| self.cache.cannot_start(target));
         loop {
             let (pc, thumb) = {
                 let cpu = env.cpu();
@@ -398,11 +366,8 @@ impl RegionJit {
             if !is_sequential {
                 return Step::Continue;
             }
-            if *remaining >= NATIVE_BUDGET
-                && let Some((_, context)) = &self.current
-                && let Some(context) = self.cache.contexts.get(*context)
-                && context.jumps.code(next | u32::from(thumb)).is_some()
-            {
+            let can_enter = is_alone || self.cache.has_jump(next | u32::from(thumb));
+            if can_enter && *remaining >= NATIVE_BUDGET {
                 return Step::Continue;
             }
         }
@@ -410,13 +375,11 @@ impl RegionJit {
 
     /// Runs native code from `entry` until it leaves.
     fn enter<E: RegionEnv>(&mut self, env: &mut E, entry: Entry, remaining: &mut i32) -> Step {
-        let (Some(runtime), Some((fingerprint, context)), Some(translation)) =
-            (shared_runtime(), self.current, self.translation)
-        else {
+        let Some(runtime) = shared_runtime() else {
             return self.interpret(env, remaining);
         };
         let is_shared = env.is_shared();
-        let mut budget = *remaining;
+        let mut budget = (*remaining).min(LONGEST_BUDGET);
         if is_shared {
             budget = budget.min(SHARED_BUDGET);
         }
@@ -435,9 +398,6 @@ impl RegionJit {
         let mut session = Session {
             env,
             cache: &mut self.cache,
-            context,
-            fingerprint,
-            translation,
             is_shared,
             no_writes: &*self.no_writes,
             accounted: budget,
@@ -487,9 +447,6 @@ impl RegionJit {
 struct Session<'a, E> {
     env: &'a mut E,
     cache: &'a mut Cache,
-    context: usize,
-    fingerprint: Fingerprint,
-    translation: TranslationKey,
     /// Whether other CPUs can access the RAM. Native code makes no
     /// reservations then.
     is_shared: bool,
@@ -539,15 +496,18 @@ unsafe fn serve<E: RegionEnv>(state: *mut A32NativeState, number: u32, address: 
         let session = (*state).context.cast::<Session<'_, E>>();
         (&mut *state, &mut *session)
     };
+    if number == A32_SITE_FIND {
+        return session.find(state, address);
+    }
     session.serve(state, number, address)
 }
 
 impl<E: RegionEnv> Session<'_, E> {
     /// Copies the CPU state to the native state.
     fn load(&mut self, state: &mut A32NativeState) {
-        let context = &self.cache.contexts[self.context];
-        state.read_table = context.reads.table();
-        state.jump_table = context.jumps.table();
+        let view = self.cache.views.current();
+        state.read_table = view.reads.table();
+        state.jump_table = view.jumps.table();
         state.pending_interrupts = self.env.pending_interrupts();
         self.select_store_tables(state);
         load_registers(state, self.env.cpu());
@@ -566,7 +526,7 @@ impl<E: RegionEnv> Session<'_, E> {
                 host: host.map(|host| host as u64),
             }
         });
-        let writes = &mut self.cache.contexts[self.context].writes;
+        let writes = &mut self.cache.views.current_mut().writes;
         writes.watch(watched);
         state.write_table = writes.table();
         state.exclusive_table = if self.is_shared || watched.is_some() {
@@ -603,7 +563,7 @@ impl<E: RegionEnv> Session<'_, E> {
             self.env.close_exclusive();
         }
         self.select_store_tables(state);
-        self.cache.contexts[self.context].writes.covers(address) || self.fill(address, size, true)
+        self.cache.views.current().writes.covers(address) || self.fill(address, size, true)
     }
 
     /// Prepares the load of an exclusive pair, which replaces a reservation of
@@ -616,7 +576,7 @@ impl<E: RegionEnv> Session<'_, E> {
             self.env.close_exclusive();
         }
         self.select_store_tables(state);
-        self.cache.contexts[self.context].reads.covers(address) || self.fill(address, size, false)
+        self.cache.views.current().reads.covers(address) || self.fill(address, size, false)
     }
 
     /// Runs the store of an exclusive pair on the state of the CPU. `loaded`
@@ -683,7 +643,7 @@ impl<E: RegionEnv> Session<'_, E> {
                 // The reservation kept native code from the table for stores.
                 let has_table = write
                     && self.publish_reservation(state)
-                    && self.cache.contexts[self.context].writes.covers(address);
+                    && self.cache.views.current().writes.covers(address);
                 if has_table || self.fill(address, u32::from(size), write) {
                     return A32_SERVICE_RETRY;
                 }
@@ -694,6 +654,7 @@ impl<E: RegionEnv> Session<'_, E> {
                 }
             }
             ServiceKind::Helper => {
+                state.collect_exceptions();
                 if let Some(decoded) = decoded {
                     let cpu = self.env.cpu();
                     store_registers(state, cpu, site.pc, site.thumb, site.it.0);
@@ -701,6 +662,7 @@ impl<E: RegionEnv> Session<'_, E> {
                     // its own registers. The interpreter raises it again.
                     let before = cpu.vfp.clone();
                     let result = Executor::new(cpu, &mut NoMemory).execute(decoded);
+                    A32NativeState::forget_exceptions();
                     if matches!(result, ExecResult::Continue) {
                         load_registers(state, cpu);
                         self.cache.stats.helpers += 1;
@@ -720,10 +682,16 @@ impl<E: RegionEnv> Session<'_, E> {
                 }
             }
             ServiceKind::UnpairedStore => missed_load = std::mem::take(&mut state.paired_load),
+            ServiceKind::System => {
+                if let Some(reply) = self.run_system(state, number, &site) {
+                    return reply;
+                }
+            }
             ServiceKind::Callout => {}
         }
 
         self.publish_reservation(state);
+        state.collect_exceptions();
         store_registers(state, self.env.cpu(), site.pc, site.thumb, site.it.0);
         let before = state.budget + i32::from(site.unretired);
         self.retire(self.accounted - before);
@@ -748,21 +716,106 @@ impl<E: RegionEnv> Session<'_, E> {
         if missed_load != 0 {
             self.cache.forbid_pair(missed_load);
         }
-        let can_go_on = step == Step::Continue && !site.leaves && missed_load == 0;
-        if can_go_on && self.can_resume(&site) {
+        let next = if step == Step::Continue && missed_load == 0 {
+            self.next_code(number, &site)
+        } else {
+            None
+        };
+        if let Some(next) = next {
             if self.verify {
                 self.trial = Trial::begin(self.env, self.accounted);
             }
-            let stale = self.env.begin_access();
-            self.cache.drop_stale(stale);
-            if stale != StaleAddresses::Translations {
-                self.load(state);
-                return A32_SERVICE_CONTINUE;
+            if let Some(reply) = self.go_on(state, next, self.accounted) {
+                return reply;
             }
         }
         state.budget = self.accounted;
         self.outcome = Some(step);
         A32_SERVICE_EXIT
+    }
+
+    /// Lets native code go on at `next` with the state of the CPU. `budget` is
+    /// what is left of it after the last instruction. Returns `None` if native
+    /// code has to be left, because the translations have changed.
+    fn go_on(&mut self, state: &mut A32NativeState, next: NextCode, budget: i32) -> Option<u32> {
+        let stale = self.env.begin_access();
+        self.cache.drop_stale(stale);
+        if stale == StaleAddresses::Translations {
+            return None;
+        }
+        self.load(state);
+        A32NativeState::forget_exceptions();
+        let NextCode::Block(code) = next else {
+            return Some(A32_SERVICE_CONTINUE);
+        };
+        // The rest of the block, for which its entry has charged the budget,
+        // does not run.
+        state.budget = budget;
+        state.jump_code = code;
+        self.cache.stats.links += 1;
+        Some(A32_SERVICE_JUMP)
+    }
+
+    /// Executes the system instruction of the site `number` without a step of
+    /// the interpreter, and finds the code to go on with. Returns `None` if
+    /// the interpreter has to run it after all.
+    fn run_system(
+        &mut self,
+        state: &mut A32NativeState,
+        number: u32,
+        site: &ServiceSite,
+    ) -> Option<u32> {
+        // The comparison with the interpreter covers native code.
+        if self.verify {
+            return None;
+        }
+        self.publish_reservation(state);
+        state.collect_exceptions();
+        store_registers(state, self.env.cpu(), site.pc, site.thumb, site.it.0);
+        let insn = self.cache.site(number)?.decoded.as_ref()?;
+        if let Some(ends) = system::transfer_range(self.env.cpu(), insn) {
+            // A device has to see an access at its time, and so has a flash
+            // memory, which native code can only read.
+            let is_store = insn.raw >> 20 & 1 == 0;
+            let mut is_ram = |address| self.env.ram_page(page_of(address), is_store).is_some();
+            if !ends.into_iter().all(&mut is_ram) {
+                return None;
+            }
+        }
+        let only_reads = system::only_reads_state(insn);
+        if !only_reads {
+            self.env.end_access();
+        }
+        let is_executed = self.env.execute_system(insn);
+        // Those of arithmetic that the owner of the CPU has done.
+        A32NativeState::forget_exceptions();
+        if !is_executed {
+            return None;
+        }
+        self.cache.stats.system += 1;
+        if only_reads {
+            load_registers(state, self.env.cpu());
+            return Some(A32_SERVICE_CONTINUE);
+        }
+
+        let budget = state.budget + i32::from(site.unretired) - 1;
+        let masked = self.env.cpu().cpsr.to_u32() & (STATUS_I | STATUS_F);
+        let is_interrupted = self.env.pending_interrupts() & !masked != 0;
+        if !is_interrupted
+            && let Some(next) = self.next_code(number, site)
+            && let Some(reply) = self.go_on(state, next, budget)
+        {
+            return Some(reply);
+        }
+        state.budget = budget;
+        self.retire(self.accounted - budget);
+        self.accounted = budget;
+        self.outcome = Some(if is_interrupted {
+            Step::Resync
+        } else {
+            Step::Continue
+        });
+        Some(A32_SERVICE_EXIT)
     }
 
     /// Has the interpreter run the instruction of the site `number`.
@@ -781,11 +834,11 @@ impl<E: RegionEnv> Session<'_, E> {
     /// Fills the inline translation for an access, unless the inline code
     /// would still refuse it.
     fn fill(&mut self, address: u32, size: u32, write: bool) -> bool {
-        let context = &mut self.cache.contexts[self.context];
+        let view = self.cache.views.current_mut();
         let table = if write {
-            &mut context.writes
+            &mut view.writes
         } else {
-            &mut context.reads
+            &mut view.reads
         };
         let offset = address % PAGE_SIZE as u32;
         let page = address - offset;
@@ -803,25 +856,76 @@ impl<E: RegionEnv> Session<'_, E> {
             return false;
         }
         table.fill(address, host);
+        view.note_translation(page, self.env);
         self.cache.stats.fills += 1;
         true
     }
 
-    /// Whether the region can go on after the interpreter has run the
-    /// instruction at `site`.
-    fn can_resume(&mut self, site: &ServiceSite) -> bool {
+    /// Finds the code to go on with after the CPU has run the instruction at
+    /// `site`, which has the number `number`. The instruction can have changed
+    /// the mode, the address space or the code.
+    fn next_code(&mut self, number: u32, site: &ServiceSite) -> Option<NextCode> {
+        apply_code_changes(self.cache, self.env);
         let cpu = self.env.cpu();
-        let falls_through = cpu.regs[15] == site.pc.wrapping_add(u32::from(site.size))
+        let falls_through = !site.leaves
+            && cpu.regs[15] == site.pc.wrapping_add(u32::from(site.size))
             && cpu.cpsr.t == site.thumb
             && cpu.cpsr.it_state == following_it(site)
-            && !cpu.cpsr.j
-            && !cpu.cpsr.il
-            && !cpu.is_halted;
-        falls_through
-            && TranslationKey::of(cpu) == self.translation
-            && Fingerprint::of(self.env) == self.fingerprint
-            && !apply_code_changes(self.cache, self.env)
+            && is_executing(cpu);
+        let target = native_target(cpu);
+        if !falls_through && (target.is_none() || self.verify) {
+            return None;
+        }
+        let context = self.cache.select(self.env);
+        if falls_through && self.cache.is_current(number, context, self.env) {
+            return Some(NextCode::Region);
+        }
+        // A comparison with the interpreter covers one entry.
+        let target = target.filter(|_| !self.verify)?;
+        let entry = self.cache.find(target, self.env);
+        follow_tracking(self.cache, self.env);
+        entry.map(|entry| NextCode::Block(entry.code))
     }
+
+    /// Finds the block at `target` for native code that is about to jump there
+    /// and whose jump cache does not have it.
+    fn find(&mut self, state: &mut A32NativeState, target: u32) -> u32 {
+        let entry = self.cache.find(target, self.env);
+        follow_tracking(self.cache, self.env);
+        let Some(entry) = entry else {
+            state.exit_pc = target;
+            state.collect_exceptions();
+            return A32_SERVICE_EXIT;
+        };
+        self.cache.stats.finds += 1;
+        state.jump_code = entry.code;
+        A32_SERVICE_JUMP
+    }
+}
+
+/// Where native code goes on after an instruction that the CPU has run.
+enum NextCode {
+    /// After the instruction, in the region that contains it.
+    Region,
+    /// At the block with this code address.
+    Block(u64),
+}
+
+/// Whether the CPU executes the instruction at the PC. It does not while it
+/// is halted, and an instruction after an illegal exception return is
+/// undefined whatever it is.
+fn is_executing(cpu: &Armv7Cpu) -> bool {
+    !cpu.cpsr.j && !cpu.cpsr.il && !cpu.is_halted
+}
+
+/// The PC with the T bit in bit 0 if a block can start in the state of the
+/// CPU.
+fn native_target(cpu: &Armv7Cpu) -> Option<u32> {
+    let thumb = cpu.cpsr.t;
+    let pc = cpu.regs[15];
+    let is_aligned = pc & if thumb { 1 } else { 3 } == 0;
+    let can_start = is_aligned && cpu.cpsr.it_state == 0 && is_executing(cpu);
+    can_start.then_some(pc | u32::from(thumb))
 }
 
 /// The value of `size` big-endian bytes, which `bytes` has in the order of the
@@ -898,6 +1002,8 @@ fn load_registers(state: &mut A32NativeState, cpu: &mut Armv7Cpu) {
     state.saved_status = cpu.get_current_spsr().map_or(0, Psr::to_u32);
     state.thread_id = [cpu.cp15.tpidrurw, cpu.cp15.tpidruro];
     state.privileged_thread_id = cpu.cp15.tpidrprw;
+    state.user_stack = cpu.regs_usr;
+    state.system_control = cpu.cp15.sctlr.bits();
     state.fpscr = cpu.vfp.read_fpscr();
     state.fp_raised = 0;
     // The host code for these units runs without a flush.
@@ -926,6 +1032,9 @@ fn store_registers(state: &A32NativeState, cpu: &mut Armv7Cpu, pc: u32, thumb: b
     if let Some(saved) = cpu.get_current_spsr_mut() {
         *saved = Psr::from_u32(state.saved_status);
     }
+    [cpu.cp15.tpidrurw, cpu.cp15.tpidruro] = state.thread_id;
+    cpu.cp15.tpidrprw = state.privileged_thread_id;
+    cpu.regs_usr = state.user_stack;
     let before = cpu.vfp.fpscr.bits();
     let fpscr = before & !FPSCR_RESULTS | state.fpscr & FPSCR_RESULTS | state.fp_raised;
     if fpscr != before {

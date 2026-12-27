@@ -7,29 +7,34 @@
 //!
 //! The embedder owns guest memory and can write it between runs without
 //! telling anyone. Each run therefore starts without translations and
-//! compares all compiled code with memory.
+//! compares all compiled code with memory, except for
+//! [`VCpu::continue_insns`](rax_contracts::VCpu::continue_insns).
 
 use std::sync::Arc;
 
-use rax_contracts::VcpuExit;
+use rax_contracts::{OwnerChanges, StopRanges, VcpuExit};
 use rax_core::error::{Error, MemoryAccessKind, Result};
 use rax_memory::reservations::Monitor;
-use rax_model_arm::decoder::DecodedInsn;
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 use vm_memory::GuestMemoryMmap;
 
 use super::Aarch32Vcpu;
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu};
-use crate::aarch32::jit::physical::PhysicalPages;
+use crate::aarch32::jit::physical::{Backing, PhysicalPages, PrivatePage};
 use crate::aarch32::jit::{
-    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, StaleAddresses, Step,
+    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, StaleAddresses, Step, system,
 };
 
 /// Most instructions of one [`RegionJit::run`].
 const SLICE: u32 = 1 << 30;
 
-/// A shorter run is not worth the comparison of the compiled code with
-/// memory.
-const NATIVE_MINIMUM: u64 = 64;
+/// The interpreter executes a shorter run in less time than native code needs to
+/// start.
+const NATIVE_MINIMUM: u64 = 8;
+
+/// The same if the compiled code has to be compared with the memory before every
+/// run.
+const COMPARED_MINIMUM: u64 = 24;
 
 /// The smallest unit with its own translation and permissions: a tiny page
 /// or a subpage of a small page (ARM DDI 0198E, 3.2).
@@ -42,8 +47,13 @@ pub(super) struct NativeExecution {
     pages: PhysicalPages,
     /// The address where the last run had to stop. No region contains it.
     excluded: Option<u32>,
+    /// The addresses where every run stops. No region contains one of them.
+    stop_ranges: Arc<StopRanges>,
     /// The [`Monitor::translation_changes`] that native code has followed.
     translation_changes: u64,
+    /// Whether the embedder can have changed the memory since native code was
+    /// compared with it.
+    has_owner_changes: bool,
 }
 
 impl NativeExecution {
@@ -52,7 +62,16 @@ impl NativeExecution {
             regions: Some(Box::default()),
             pages: PhysicalPages::for_monitor(memory, monitor),
             excluded: None,
+            stop_ranges: Arc::default(),
             translation_changes: 0,
+            has_owner_changes: true,
+        }
+    }
+
+    pub(super) fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) {
+        if self.stop_ranges != *stops {
+            self.stop_ranges = Arc::clone(stops);
+            self.clear();
         }
     }
 
@@ -94,7 +113,8 @@ impl Aarch32Vcpu {
     pub(super) fn run_to_exit(&mut self) -> Result<VcpuExit> {
         let mut attempted = 0;
         loop {
-            if let Some(exit) = self.advance(u64::from(SLICE), None, &mut attempted)? {
+            let changes = OwnerChanges::Possible;
+            if let Some(exit) = self.advance(SLICE.into(), None, &mut attempted, changes)? {
                 return Ok(exit);
             }
         }
@@ -107,11 +127,17 @@ impl Aarch32Vcpu {
         budget: u64,
         until: Option<u64>,
         attempted: &mut u64,
+        changes: OwnerChanges,
     ) -> Result<Option<VcpuExit>> {
         // The PC has 32 bits, so a larger address is never reached.
         let until = until.and_then(|address| u32::try_from(address).ok());
         let is_shared = self.native.pages.is_shared();
-        if budget < NATIVE_MINIMUM || !self.native.enabled() {
+        let minimum = match changes {
+            OwnerChanges::Possible => COMPARED_MINIMUM,
+            OwnerChanges::None => NATIVE_MINIMUM,
+        };
+        self.native.has_owner_changes |= changes == OwnerChanges::Possible;
+        if budget < minimum || !self.native.enabled() {
             return self.interpret(budget, until, attempted);
         }
         self.check_publication()?;
@@ -119,8 +145,10 @@ impl Aarch32Vcpu {
         let Some(mut regions) = self.native.regions.take() else {
             return Err(Error::Emulator("the vCPU is already running".into()));
         };
-        regions.flush_translations();
-        self.native.pages.recheck();
+        if std::mem::take(&mut self.native.has_owner_changes) {
+            regions.flush_translations();
+            self.native.pages.recheck();
+        }
         if self.native.excluded != until {
             if let Some(address) = until {
                 regions.exclude(address);
@@ -129,6 +157,8 @@ impl Aarch32Vcpu {
         }
         let mut env = EmbedEnv {
             until,
+            stops: Arc::clone(&self.native.stop_ranges),
+            is_first: true,
             is_shared,
             attempted: self.cpu.regs[15],
             vcpu: self,
@@ -159,10 +189,11 @@ impl Aarch32Vcpu {
         until: Option<u32>,
         attempted: &mut u64,
     ) -> Result<Option<VcpuExit>> {
-        for _ in 0..budget {
+        for step in 0..budget {
             let pc = self.cpu.regs[15];
             *attempted = u64::from(pc);
-            if until == Some(pc) {
+            let is_stop = step != 0 && self.native.stop_ranges.contains(*attempted);
+            if is_stop || until == Some(pc) {
                 break;
             }
             if let Some(exit) = self.step_one()? {
@@ -178,6 +209,10 @@ struct EmbedEnv<'a> {
     vcpu: &'a mut Aarch32Vcpu,
     /// The run ends in front of the instruction at this address.
     until: Option<u32>,
+    /// The run also ends in front of these, except for its first instruction.
+    stops: Arc<StopRanges>,
+    /// Whether no instruction of the run has been executed yet.
+    is_first: bool,
     /// Whether another vCPU can access the memory during the run. An embedder
     /// adds vCPUs only between runs.
     is_shared: bool,
@@ -203,11 +238,12 @@ impl EmbedEnv<'_> {
         state.v5_fault = None;
     }
 
-    /// The physical page behind the guest page at `page`, if the current
-    /// mode may access all of it and no TCM covers it.
-    fn physical_page(&mut self, page: u32, access: MemoryAccessKind) -> Option<u64> {
+    /// The memory behind the guest page at `page`, if the current mode may
+    /// access all of it.
+    fn backing(&mut self, page: u32, access: MemoryAccessKind) -> Option<Backing> {
         self.vcpu.sync_mmu();
         let mut first = None;
+        let mut is_contiguous = true;
         for offset in (0..PAGE_SIZE as u32).step_by(SUBPAGE_SIZE) {
             let address = page.wrapping_add(offset);
             let Ok((modified, physical)) = self.vcpu.bridge.translate_mva_pa(address, access)
@@ -215,19 +251,17 @@ impl EmbedEnv<'_> {
                 self.forget_fault();
                 return None;
             };
-            let tcm = &self.vcpu.cpu.tcm;
-            let is_tightly_coupled = match access {
-                MemoryAccessKind::Fetch => tcm.itcm.offset_of(modified, 1).is_some(),
-                MemoryAccessKind::Read | MemoryAccessKind::Write => tcm.contains_data(modified, 1),
-            };
-            let base = *first.get_or_insert(physical);
-            if is_tightly_coupled || physical != base.wrapping_add(offset) {
-                return None;
-            }
+            let (_, base) = *first.get_or_insert((modified, physical));
+            is_contiguous &= physical == base.wrapping_add(offset);
         }
-        first
-            .filter(|physical| physical % PAGE_SIZE as u32 == 0)
-            .map(u64::from)
+        let (modified, physical) = first?;
+        // A TCM covers whole pages, whatever their translation is.
+        let is_fetch = access == MemoryAccessKind::Fetch;
+        if let Some(page) = PrivatePage::of_tcm(&mut self.vcpu.cpu.tcm, modified, is_fetch) {
+            return Some(Backing::Private(page));
+        }
+        let is_page = is_contiguous && physical % PAGE_SIZE as u32 == 0;
+        is_page.then(|| Backing::Ram(u64::from(physical)))
     }
 }
 
@@ -238,51 +272,78 @@ impl RegionEnv for EmbedEnv<'_> {
 
     fn step(&mut self) -> Step {
         self.attempted = self.vcpu.cpu.regs[15];
-        if self.until == Some(self.attempted) {
+        let is_stop = !self.is_first && self.stops.contains(self.attempted.into());
+        if is_stop || self.until == Some(self.attempted) {
             return Step::Stop;
         }
+        self.is_first = false;
         let result = self.vcpu.step_one();
         self.finish(result)
     }
 
     fn step_decoded(&mut self, insn: &DecodedInsn) -> Step {
         self.attempted = self.vcpu.cpu.regs[15];
+        self.is_first = false;
         self.vcpu.sync_mmu();
         let result = self.vcpu.execute(insn);
         self.finish(result)
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        let vcpu = &mut *self.vcpu;
+        vcpu.sync_mmu();
+        // The bridge serves the TCMs. Transfers of coprocessor registers are
+        // those of the CPU, which has them for that.
+        let is_transfer = matches!(insn.mnemonic, Mnemonic::MCR | Mnemonic::MRC);
+        let lends_tcm = !is_transfer && vcpu.cpu.core_profile().has_tcm();
+        if lends_tcm {
+            std::mem::swap(&mut vcpu.cpu.tcm, &mut *vcpu.bridge.tcm.borrow_mut());
+        }
+        let is_done = system::execute(&mut vcpu.cpu, &mut vcpu.bridge, &mut vcpu.excl, insn);
+        if lends_tcm {
+            std::mem::swap(&mut vcpu.cpu.tcm, &mut *vcpu.bridge.tcm.borrow_mut());
+        }
+        if is_done {
+            vcpu.follow_tlb_maintenance(insn);
+        } else {
+            // The interpreter reports the fault of the access.
+            self.forget_fault();
+        }
+        is_done
+    }
+
     fn retire(&mut self, instructions: u32) {
+        self.is_first &= instructions == 0;
         self.vcpu.insn_count = self.vcpu.insn_count.wrapping_add(u64::from(instructions));
     }
 
     fn code_identity(&mut self, page: u32) -> Option<u64> {
-        let physical = self.physical_page(page, MemoryAccessKind::Fetch)?;
-        self.vcpu.native.pages.readable(physical)?;
-        Some(physical)
+        let page = self.backing(page, MemoryAccessKind::Fetch)?;
+        self.vcpu.native.pages.host(page, false)?;
+        Some(page.identity())
     }
 
     fn code_page(&mut self, page: u32, bytes: &mut [u8; PAGE_SIZE]) -> Option<u64> {
-        let physical = self.physical_page(page, MemoryAccessKind::Fetch)?;
-        self.vcpu
-            .native
-            .pages
-            .read(physical, bytes)
-            .then_some(physical)
+        let page = self.backing(page, MemoryAccessKind::Fetch)?;
+        let is_read = self.vcpu.native.pages.read(page, bytes);
+        is_read.then_some(page.identity())
     }
 
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        if write {
-            let physical = self.physical_page(page, MemoryAccessKind::Write)?;
-            self.vcpu.native.pages.writable(physical)
+        let access = if write {
+            MemoryAccessKind::Write
         } else {
-            let physical = self.physical_page(page, MemoryAccessKind::Read)?;
-            self.vcpu.native.pages.readable(physical)
-        }
+            MemoryAccessKind::Read
+        };
+        let page = self.backing(page, access)?;
+        self.vcpu.native.pages.host(page, write)
     }
 
     fn code_changes(&mut self) -> CodeChanges {
-        self.vcpu.native.pages.changes()
+        let writes = self.vcpu.cpu.tcm.writes();
+        let pages = &mut self.vcpu.native.pages;
+        pages.follow_private_writes(writes);
+        pages.changes()
     }
 
     fn track_code(&mut self, identity: u64) {
@@ -328,7 +389,7 @@ impl RegionEnv for EmbedEnv<'_> {
     }
 
     fn is_hooked(&self, address: u32) -> bool {
-        self.until == Some(address)
+        self.until == Some(address) || self.stops.contains(address.into())
     }
 
     fn is_shared(&self) -> bool {

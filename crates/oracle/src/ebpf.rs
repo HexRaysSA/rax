@@ -9,6 +9,7 @@ use super::{
 use rax_model_ebpf::decode::{
     EbpfDialect, EbpfInsn, EbpfOp, INSN_SIZE as EBPF_INSN_SIZE, decode_insn as ebpf_decode_insn,
 };
+use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::SourceArch;
 
 pub(super) fn decode_ebpf(bytes: &[u8], opts: &OracleOptions) -> Result<Value, String> {
@@ -51,6 +52,21 @@ pub(super) fn decode_ebpf(bytes: &[u8], opts: &OracleOptions) -> Result<Value, S
         "smir": smir,
         "side_effects": side_effects_not_run(),
     }))
+}
+
+pub(super) fn operation_json(operation: &OpKind) -> Value {
+    match operation {
+        OpKind::EbpfInstruction {
+            dialect,
+            endian,
+            size,
+            jumps,
+        } => json!({
+            "opcode": "ebpf_instruction", "dialect": format!("{dialect:?}"),
+            "endian": format!("{endian:?}"), "size": size, "jumps": jumps,
+        }),
+        _ => json!({ "opcode": "invalid_ebpf_instruction" }),
+    }
 }
 
 fn ebpf_control_flow(insn: &EbpfInsn, pc: u64, dialect: EbpfDialect) -> Value {

@@ -10,14 +10,9 @@
 //! Linux can run bounded native slices over its local address space.
 
 use super::CpuAddressSpace;
-use super::{AccessFault, AccessFaultKind, Isa, host_nanos, trace_instruction};
+use super::{AccessFault, AccessFaultKind, Isa, host_nanos, is_called, trace_instruction};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
-use rax_core::sync::VcpuKick;
-#[cfg(all(
-    feature = "smir-jit",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-use rax_core::sync::kick_bits;
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::atomic_ram::{self, RamAtomicOp};
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit, MemoryFaultType};
@@ -133,6 +128,10 @@ fn to_memory_error(fault: GuestMemoryFault, size: usize) -> MemoryError {
 }
 
 impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
+    fn has_allocation_tags(&self) -> bool {
+        false
+    }
+
     fn read(&self, addr: u64, buf: &mut [u8]) -> MemResult<()> {
         self.space
             .read(addr, buf)
@@ -192,6 +191,12 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
 
     fn take_store_revocation(&mut self) -> bool {
         self.exclusive.take_revocation()
+    }
+
+    fn readmit_direct_stores(&mut self, page: u64) {
+        if let Some(host) = self.space.jit_ram_page_host_ptr(page, false) {
+            self.exclusive.readmit_direct_stores(host as usize);
+        }
     }
 
     fn atomic_rmw_le(
@@ -296,7 +301,7 @@ impl<M: CpuAddressSpace> ArmMemory for MemoryWithSpace<M> {
     }
 
     fn has_concurrent_writers(&self) -> bool {
-        !self.exclusive.domain().has_single_monitor()
+        self.exclusive.domain().has_several_monitors()
     }
 
     fn requires_alignment(&self) -> bool {
@@ -338,7 +343,8 @@ pub enum A64Exit {
     Exception { pc: u64, ec: u8, iss: u32 },
     /// A memory access faulted; the PC is left at the instruction.
     Fault(AccessFault),
-    /// The instruction budget was spent.
+    /// The instruction budget was spent, or another thread has called the
+    /// scheduler through the [kick](CpuWithSpace::kick).
     Yield,
     /// The core failed in a way no guest program can cause.
     Internal(String),
@@ -393,18 +399,21 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             gic_config: None,
             ..config
         };
+        let kick = Arc::new(VcpuKick::new());
+        let space = space.for_cpu(&kick);
+        space.register_kick(&kick);
         let mut cpu = AArch64Cpu::new(config, Box::new(MemoryWithSpace::with_space(space.clone())));
+        cpu.set_kick(kick);
         cpu.enter_el0();
-        space.register_kick(cpu.kick());
         CpuWithSpace {
             cpu,
-            space: space.clone(),
-            entry: super::execution::Entry::new(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             code_epoch: space.code_epoch(),
+            space,
+            entry: super::execution::Entry::new(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
@@ -462,13 +471,21 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Accounts for mappings or code that another thread changed. Native code
-    /// that did not change is kept.
+    /// that did not change is kept. A run does this itself.
     pub fn refresh_native_code(&mut self) {
+        // A change after this raises the kick again, which ends native code.
+        self.cpu.kick().take(kick_bits::RUN_NOTIFICATIONS);
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         self.synchronize_native_code();
+    }
+
+    /// Where other threads request an answer from this CPU, see the
+    /// [crate documentation](crate).
+    pub fn kick(&self) -> &Arc<VcpuKick> {
+        self.cpu.kick()
     }
 
     /// Drops the page pointers and the compiled code that changes of the address
@@ -478,8 +495,6 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     fn synchronize_native_code(&mut self) {
-        // A change after this raises the kick again, which ends native code.
-        self.cpu.kick().take(kick_bits::TLB | kick_bits::SMC);
         match super::take_code_changes(&self.space, &mut self.code_epoch) {
             CodeChanges::None => {}
             CodeChanges::Ranges(ranges) => {
@@ -492,6 +507,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let current = self.space.mapping_epoch();
         if current.is_none() || self.mapping_epoch != current {
             self.cpu.forget_jit_data_pointers();
+            self.space.forget_held_pages();
             self.mapping_epoch = current;
         }
     }
@@ -601,7 +617,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         if native {
-            self.synchronize_native_code();
+            self.refresh_native_code();
             if !self.space.reports_code_changes() {
                 self.cpu.recheck_native_code();
             }
@@ -663,14 +679,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             if let Err(error) = self.admit() {
                 return A64Exit::Internal(error);
             }
-            let mut pc = self.cpu.get_pc();
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "x86_64", target_arch = "aarch64")
-            ))]
-            if native && self.cpu.kick().peek() & (kick_bits::TLB | kick_bits::SMC) != 0 {
-                self.synchronize_native_code();
+            if self.cpu.kick().is_pending() {
+                if ordinal != 0 && is_called(self.cpu.kick()) {
+                    return A64Exit::Yield;
+                }
+                self.refresh_native_code();
             }
+            let mut pc = self.cpu.get_pc();
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

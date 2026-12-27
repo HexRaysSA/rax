@@ -456,7 +456,8 @@ Effective address decoding lives in `decode/address/`, virtual reads and writes
 in `memory/access.rs`, and page faults in `memory/fault.rs`. Linear addresses,
 the user GDT and extended state each have a module directory with tests.
 The `execute/simd/avx512_*.rs` files are in `execute/simd/avx512/` without the
-prefix. Operand and opmask access is in `avx512/operands.rs`. The
+prefix. Operand and opmask access is in `avx512/operands.rs`, and VCOMPRESS and
+VEXPAND are in `avx512/compress.rs`. The
 `decode/dispatch/evex/apx_*.rs` files are in `decode/dispatch/evex/apx/` in the
 same way, and `apx.rs` is its `mod.rs`. A test filter such as
 `evex::apx_count_tests::` is now `evex::apx::count_tests::`.
@@ -686,7 +687,7 @@ Tests that need only one engine crate live beside it.
 | `smir::interpret::tests::` | `smir_components`, `interpret::` |
 | `smir::lift::x86_64::tests::` | `smir_components`, `lift::x86_64::` |
 | `smir::lift::{armv5,riscv,hexagon}_tests::` | `smir_components`, `lift::armv5::`, `lift::riscv::` and `lift::hexagon::` |
-| `smir::optimize::tests::conditional_liveness::`, `smir::optimize::tests::vector_alignment::` | `smir_components`, `optimize::` |
+| `smir::optimize::tests::conditional_liveness::` | `smir_components`, `optimize::` |
 | Other `smir::optimize::tests::` | `rax-smir`, `optimize::tests::x86_64::` |
 | `smir::lower::aarch64::tests::`, `smir::lower::validation::tests::` | `smir_components`, `lower::aarch64::` and `lower::validation::tests::` |
 | `smir::lower::cross::aarch64_guest_to_x86_64_host::tests::` | `smir_components`, `lower::cross::aarch64_to_x86_64::` |

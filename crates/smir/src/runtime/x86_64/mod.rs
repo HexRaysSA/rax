@@ -9,8 +9,8 @@ mod ymm;
 use super::executable_memory::ExecutableMemory;
 use crate::abi::x86_64::{
     GuestRegs, X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
-    X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP, X86_VECTOR_STATE_XMM16,
-    X86_VECTOR_STATE_YMM16,
+    X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
+    X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
 };
 use std::mem::offset_of;
 
@@ -55,7 +55,7 @@ impl ExecutableMemory {
 //   vector region, ZMM0-ZMM31+K0-K7 into the identical host regs -> `call` the
 //   block -> store the live architectural state back into GuestRegs.
 // RSP (gpr[4]) is NOT loaded — the block runs on the host stack (it owns no
-// guest stack). Alignment: 6 callee pushes (48) + `sub rsp,72` (120 total) leaves
+// guest stack). Alignment: 6 callee pushes (48) + `sub rsp,88` (136 total) leaves
 // rsp 16-aligned at the `call`.
 #[cfg(target_arch = "x86_64")]
 macro_rules! x86_enter_native_trampoline {
@@ -73,9 +73,9 @@ macro_rules! x86_enter_native_trampoline {
             "push r14",
             "push r15",
             // [rsp]=entry [rsp+8]=state, then the words that `chain` describes:
-            // [rsp+16]=continuation [rsp+24]=region, and the five routines of
-            // `chain_transfer` from [rsp+32] on.
-            "sub rsp, 72",
+            // [rsp+16]=continuation [rsp+24]=region, and the six routines of
+            // `chain_transfer` from [rsp+32] on. The last word aligns the stack.
+            "sub rsp, 88",
             "mov [rsp], rdi",
             "mov [rsp+8], rsi",
             $chain,
@@ -314,7 +314,7 @@ macro_rules! x86_enter_native_trampoline {
             "mov rcx, [rsp]", // saved guest RAX
             "mov [rax+0], rcx",
             "add rsp, 8",  // pop saved RAX
-            "add rsp, 72", // pop locals
+            "add rsp, 88", // pop locals
             "pop r15",
             "pop r14",
             "pop r13",
@@ -342,6 +342,8 @@ macro_rules! x86_store_chain_transfers {
             "mov [rsp + 56], rax\n",
             concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_return32]\n"),
             "mov [rsp + 64], rax\n",
+            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_jump]\n"),
+            "mov [rsp + 72], rax\n",
         )
     };
 }
@@ -354,6 +356,7 @@ const _: () = {
     assert!(X86_CHAINED_RETURN_AT_RBP == 48 + 16);
     assert!(X86_CHAINED_CALL32_AT_RBP == 56 + 16);
     assert!(X86_CHAINED_RETURN32_AT_RBP == 64 + 16);
+    assert!(X86_CHAINED_JUMP_AT_RBP == 72 + 16);
 };
 
 #[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]

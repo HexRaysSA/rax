@@ -1,6 +1,7 @@
 //! State classes of the operations in a region.
 
-use rax_smir::ir::ops::OpKind;
+use rax_smir::ir::SmirBlock;
+use rax_smir::ir::ops::{OpKind, X86SystemSelector, X86SystemSelectorLoadOp};
 use rax_smir::ir::types::FenceKind;
 
 /// Whether the operation belongs to a serializing instruction (Intel SDM
@@ -18,8 +19,37 @@ pub(in crate::cpu::jit) fn is_serializing(kind: &OpKind) -> bool {
             | OpKind::X86Lmsw(..)
             | OpKind::X86WriteDebug { .. }
             | OpKind::X86DescriptorTableLoad(..)
-            | OpKind::X86SystemSelectorLoad(..)
+    ) || matches!(kind, OpKind::X86SystemSelectorLoad(_) if !is_segment_load(kind))
+}
+
+/// Whether the operation loads ES, SS, DS, FS or GS.
+///
+/// Its helper, or the callout for it, leaves the bases of the segments in the
+/// register file. A region with such an operation can follow others: 64-bit code
+/// does not depend on the descriptors, and a callout compares the mode.
+pub(in crate::cpu::jit) fn is_segment_load(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
+            selector: X86SystemSelector::Es
+                | X86SystemSelector::Ss
+                | X86SystemSelector::Ds
+                | X86SystemSelector::Fs
+                | X86SystemSelector::Gs,
+            ..
+        })
     )
+}
+
+/// Whether the chain can run `block` in the interpreter. The instruction finds
+/// the general registers, the flags and the system registers in the CPU then,
+/// but not the vector registers and the x87 state.
+pub(in crate::cpu::jit) fn can_call_out_of_chain(block: &SmirBlock) -> bool {
+    block.ops.iter().all(|op| {
+        is_segment_load(&op.kind)
+            || is_kernel_control(&op.kind)
+            || is_integer_computation(&op.kind) && !is_serializing(&op.kind)
+    })
 }
 
 /// Whether the operation reads and changes only guest memory, the flags, the
@@ -50,10 +80,40 @@ pub(in crate::cpu::jit) fn is_kernel_control(kind: &OpKind) -> bool {
     )
 }
 
+/// Whether the operation only reads registers of the system, or writes the base
+/// of FS or GS.
+///
+/// It needs the registers of `load_system_registers`, and changes nothing that
+/// the selection of a region or the translation of an address depends on. A
+/// region with such an operation can follow others without the run loop.
+pub(in crate::cpu::jit) fn is_system_query(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::X86ReadTsc(..)
+            | OpKind::X86ReadPmc(..)
+            | OpKind::X86ReadPid { .. }
+            | OpKind::X86Random { .. }
+            | OpKind::X86XGetBv { .. }
+            | OpKind::X86XTest { .. }
+            | OpKind::X86Smsw(..)
+            | OpKind::X86SystemSelectorStore(..)
+            | OpKind::X86SelectorQuery(..)
+            | OpKind::X86SelectorVerify(..)
+            | OpKind::X86DescriptorTableStore(..)
+            | OpKind::X86ReadDebug { .. }
+            | OpKind::X86FsGsBase { .. }
+            | OpKind::X86CacheControl { .. }
+            | OpKind::X86Pkru { write: false, .. }
+            | OpKind::X86RequireSse4a { .. }
+            | OpKind::X86RequireTbm { .. }
+            | OpKind::X86RequireXop { .. }
+    )
+}
+
 /// Whether the operation depends neither on a vector register that it does not
 /// name nor on MXCSR.
 pub(in crate::cpu::jit) fn is_independent_of_vectors(kind: &OpKind) -> bool {
-    is_scalar_computation(kind) || is_kernel_control(kind)
+    is_scalar_computation(kind) || is_kernel_control(kind) || is_system_query(kind)
 }
 
 /// Whether the operation reads and changes only guest memory, the flags, the
@@ -141,7 +201,10 @@ fn is_integer_computation(kind: &OpKind) -> bool {
             | OpKind::X86CheckAlignment { .. }
             | OpKind::X86CheckAlignmentAc { .. }
             | OpKind::X86String { .. }
+            | OpKind::X86Enter { .. }
             | OpKind::X86Leave { .. }
+            | OpKind::X86Tbm { .. }
+            | OpKind::AtomicCmpXadd { .. }
             | OpKind::X86Adx { .. }
             | OpKind::X86Count { .. }
             | OpKind::X86Bls { .. }
@@ -219,7 +282,18 @@ fn is_vector_computation(kind: &OpKind) -> bool {
             | OpKind::X86Round { .. }
             | OpKind::X86ScalarFpToIntSat { .. }
             | OpKind::X86Sha32 { .. }
+            | OpKind::X86Sha512Msg1 { .. }
+            | OpKind::X86Sha512Msg2 { .. }
+            | OpKind::X86Sha512Rounds2 { .. }
+            | OpKind::X86Sm3Msg1 { .. }
+            | OpKind::X86Sm3Msg2 { .. }
+            | OpKind::X86Sm3Rounds2 { .. }
+            | OpKind::X86Sm4 { .. }
+            | OpKind::X86Sse4aBitfield { .. }
+            | OpKind::X86Sse4aMovntStore { .. }
+            | OpKind::X86XopPackedBit { .. }
             | OpKind::X86Sqrt { .. }
+            | OpKind::X86LoadMxcsr { .. }
             | OpKind::X86StoreMxcsr { .. }
             | OpKind::X86VectorFpCompare { .. }
     )
@@ -231,6 +305,7 @@ fn is_evex_computation(kind: &OpKind) -> bool {
         kind,
         OpKind::PredLoad { .. }
             | OpKind::PredStore { .. }
+            | OpKind::X86CheckStore { .. }
             | OpKind::PredVLoad { .. }
             | OpKind::VCompress { .. }
             | OpKind::VConflict { .. }
@@ -293,7 +368,6 @@ mod tests {
             kind: X86X87ControlKind::Wait,
             addr: None,
         };
-        // This one validates its operand and ends the region.
         let load_mxcsr = OpKind::X86LoadMxcsr {
             addr: Address::Direct(rax),
             requires_apx: false,
@@ -303,7 +377,7 @@ mod tests {
         assert!(is_computation(&vector));
         assert!(is_computation(&store_mxcsr));
         assert!(is_computation(&wait));
-        assert!(!is_computation(&load_mxcsr));
+        assert!(is_computation(&load_mxcsr));
         assert!(!is_computation(&OpKind::X86Clts));
     }
 

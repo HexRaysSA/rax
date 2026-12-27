@@ -1,14 +1,17 @@
 //! Interpreter call for one instruction in the middle of a native region.
 
+use std::time::Instant;
+
 use rax_core::error::Error;
 use rax_core::timing;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::lower::aarch64::{
-    X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_NO_SUCCESSOR, X86_CALLOUT_PLANNED,
-    X86_CALLOUT_READ_MISS, X86_CALLOUT_VECTORS, X86_CALLOUT_WRITE_MISS, X86A64Callout,
+    X86_CALLOUT_DECODED, X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_NO_SUCCESSOR,
+    X86_CALLOUT_PLANNED, X86_CALLOUT_READ_MISS, X86_CALLOUT_WRITE_MISS, X86A64Callout,
 };
 
 use super::context::{NativeContext, running};
+use super::decoded::{DecodedCall, Scope};
 use super::jump_cache::ChainEpoch;
 use super::stats::CalloutCause;
 use crate::cpu::X86_64Vcpu;
@@ -48,6 +51,20 @@ impl Environment {
     }
 }
 
+/// An instruction that native code hands to the runtime.
+struct Callout<'a> {
+    guest_pc: u64,
+    /// The guest PCs at which the region can go on: the next one, and another
+    /// one if the instruction can branch.
+    successors: [Option<u64>; 2],
+    /// `X86_CALLOUT_*` bits.
+    info: u64,
+    /// Address of an operand that missed the fast TLB.
+    missed: Option<u64>,
+    /// The instruction, if it has no native form.
+    decoded: Option<&'a DecodedCall>,
+}
+
 /// Runs one instruction through the interpreter; see [`X86A64Callout`].
 ///
 /// # Safety
@@ -72,27 +89,21 @@ pub(super) unsafe extern "C" fn rax_x86_a64_callout(
         cpu.jit_count_interpreter_call();
         return cpu.jit_decline_callout(context, guest_pc);
     }
-    let measured = cpu
-        .jit_timer()
-        .map(|_| cpu.jit_name_instruction(guest_pc))
-        .zip(cpu.jit_timer());
-    let (result, cause) = if cpu.jit_transfer(context, guest_pc, info) {
-        (LEAVE, CalloutCause::Runtime)
-    } else if cpu.jit_copy_block(context, info) {
-        (NEXT, CalloutCause::Runtime)
-    } else {
-        cpu.jit_count_interpreter_call();
-        let vectors = info & X86_CALLOUT_VECTORS != 0;
-        let result = cpu.jit_callout(context, guest_pc, [next, alternative], vectors, missed);
-        if info & X86_CALLOUT_PLANNED != 0 {
-            (result, CalloutCause::Planned)
-        } else {
-            (result, CalloutCause::Operand)
-        }
+    let callout = Callout {
+        guest_pc,
+        successors: [next, alternative],
+        info,
+        missed,
+        // SAFETY: the address is that of an instruction which the region with
+        // the call owns. The region lives until native code has returned.
+        decoded: (info & X86_CALLOUT_DECODED != 0)
+            .then(|| unsafe { &*(address as *const DecodedCall) }),
     };
-    if let (Some((insn, started)), Some(stats)) = (measured, &mut cpu.jit_host.stats) {
-        stats.count_callout(cause, insn, result == LEAVE, started.elapsed());
-    }
+    let result = if cpu.jit_host.stats.is_some() {
+        cpu.jit_measure_callout(context, &callout)
+    } else {
+        cpu.jit_complete_callout(context, &callout).0
+    };
     if result != LEAVE
         && let Some(address) = missed
     {
@@ -115,6 +126,44 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Run an instruction through a function of the runtime or the interpreter.
+    fn jit_complete_callout(
+        &mut self,
+        context: &mut NativeContext,
+        callout: &Callout<'_>,
+    ) -> (u64, CalloutCause) {
+        let &Callout { guest_pc, info, .. } = callout;
+        if self.jit_transfer(context, guest_pc, info) {
+            return (LEAVE, CalloutCause::Runtime);
+        }
+        if self.jit_copy_block(context, info) {
+            return (NEXT, CalloutCause::Runtime);
+        }
+        let cause = if callout.decoded.is_some() {
+            CalloutCause::Runtime
+        } else {
+            self.jit_count_interpreter_call();
+            if info & X86_CALLOUT_PLANNED != 0 {
+                CalloutCause::Planned
+            } else {
+                CalloutCause::Operand
+            }
+        };
+        (self.jit_callout(context, callout), cause)
+    }
+
+    /// [`Self::jit_complete_callout`] for a CPU with counters.
+    #[cold]
+    fn jit_measure_callout(&mut self, context: &mut NativeContext, callout: &Callout<'_>) -> u64 {
+        let name = self.jit_name_instruction(callout.guest_pc);
+        let started = Instant::now();
+        let (result, cause) = self.jit_complete_callout(context, callout);
+        if let Some(stats) = &mut self.jit_host.stats {
+            stats.count_callout(cause, name, result == LEAVE, started.elapsed());
+        }
+        result
+    }
+
     /// End the region in front of the instruction at `guest_pc`.
     fn jit_decline_callout(&mut self, context: &mut NativeContext, guest_pc: u64) -> u64 {
         self.jit_import_state(context);
@@ -123,18 +172,22 @@ impl X86_64Vcpu {
         self.jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL)
     }
 
-    /// Run the instruction at `guest_pc`, behind which the region goes on at one
-    /// of `successors`. It needs the vector state there if `vectors` is set.
-    /// `missed` is the address of an operand that missed the fast TLB.
-    fn jit_callout(
-        &mut self,
-        context: &mut NativeContext,
-        guest_pc: u64,
-        [next_pc, alternative_pc]: [Option<u64>; 2],
-        vectors: bool,
-        missed: Option<u64>,
-    ) -> u64 {
-        self.jit_import_state(context);
+    /// Run the instruction through the interpreter, which fetches and decodes it
+    /// if it is not in `callout`.
+    fn jit_callout(&mut self, context: &mut NativeContext, callout: &Callout<'_>) -> u64 {
+        let &Callout {
+            guest_pc,
+            successors: [next_pc, alternative_pc],
+            missed,
+            decoded,
+            ..
+        } = callout;
+        let is_general = decoded.is_some_and(|call| call.scope == Scope::General);
+        if is_general {
+            self.jit_import_registers(context);
+        } else {
+            self.jit_import_state(context);
+        }
         self.regs.rip = guest_pc;
         self.insn_count = context.regs.x[27];
 
@@ -150,10 +203,14 @@ impl X86_64Vcpu {
         }
 
         // The region was entered in this epoch.
-        let before = Environment::of(self, context.jumps.epoch());
+        let entered = context.jumps.epoch();
+        let before = (!is_general).then(|| Environment::of(self, entered));
         let count = self.insn_count;
         let undo = self.jit_prepare_undo(missed);
-        let result = self.step();
+        let result = match decoded {
+            Some(call) => self.step_decoded(&call.instruction),
+            None => self.step(),
+        };
         self.materialize_flags();
         match result {
             Ok(None) => {}
@@ -195,12 +252,14 @@ impl X86_64Vcpu {
         };
         // The epoch includes whether MXCSR masks all exceptions.
         let epoch = self.jit_chain_epoch();
-        let unchanged =
-            self.insn_count == count.wrapping_add(1) && Environment::of(self, epoch) == before;
+        let unchanged = self.insn_count == count.wrapping_add(1)
+            && match before {
+                Some(before) => Environment::of(self, epoch) == before,
+                None => epoch == entered,
+            };
         // For example after MOV SS or if the instruction has set TF.
-        let must_interpret = self.interrupt_inhibit
-            || self.jit_disabled_for_debugger()
-            || self.user_trap_pending().is_some();
+        let must_interpret =
+            self.interrupt_inhibit || self.jit_disabled_for_debugger() || self.must_report();
         if successor == LEAVE || !unchanged || must_interpret {
             self.jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
             if let Some(epoch) = epoch.filter(|_| !must_interpret) {
@@ -210,7 +269,14 @@ impl X86_64Vcpu {
         }
         // Native code counts the instruction.
         context.regs.x[27] = count;
-        self.jit_export_state(context, vectors);
+        if is_general {
+            // The vector state is still where it was.
+            self.jit_export_registers(context);
+        } else {
+            // Native code loads what it had in host registers.
+            let vectors = context.ext.vectors_live != 0;
+            self.jit_export_state(context, vectors);
+        }
         successor
     }
 
@@ -233,13 +299,15 @@ impl X86_64Vcpu {
         delivered
     }
 
-    /// End the region with the current state of the vCPU.
+    /// End the region with the current state of the vCPU. The vector state stays
+    /// in `context` if it is there.
     fn jit_leave_callout(&mut self, context: &mut NativeContext, reason: u64) -> u64 {
         context.regs.pc = self.regs.rip;
         context.regs.exit_reason = reason;
         context.regs.x[27] = self.insn_count;
         context.ext.continuation = 0;
-        self.jit_export_state(context, false);
+        self.jit_export_registers(context);
+        self.jit_export_environment(context);
         LEAVE
     }
 

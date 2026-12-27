@@ -29,8 +29,11 @@ use crate::ir::types::{
 use crate::ir::{SmirFunction, Terminator};
 use crate::optimize::analysis::effects::OpEffects;
 use crate::optimize::analysis::graph::{EntryKind, Graph, Structure};
+use crate::optimize::analysis::register_map::RegisterMap;
 use crate::optimize::analysis::registers::{holds_plain_value, holds_status_flags, members};
+use crate::optimize::cfg::checks_taken_target;
 use crate::optimize::liveness::Liveness;
+use crate::optimize::local::facts::is_barrier;
 use crate::optimize::local::guest::{Guest, has_plain_operands};
 use crate::optimize::local::is_cheap_constant;
 use crate::optimize::local::transfer::scalar_result;
@@ -63,20 +66,6 @@ struct State {
     fact: Option<u32>,
 }
 
-/// Whether `kind` can change registers or flags that its metadata does not
-/// list.
-fn is_barrier(kind: &OpKind) -> bool {
-    matches!(
-        kind,
-        OpKind::ArmPauth(..)
-            | OpKind::Syscall { .. }
-            | OpKind::Swi { .. }
-            | OpKind::WriteSysReg { .. }
-            | OpKind::Undefined { .. }
-            | OpKind::Breakpoint
-    )
-}
-
 struct Pass<'a> {
     numbers: Numbering,
     guest: Guest,
@@ -88,7 +77,7 @@ struct Pass<'a> {
     facts: Vec<Fact>,
     /// Values that some fact mentions.
     has_facts: FastHashMap<Value, ()>,
-    virtuals: FastHashMap<VReg, Value>,
+    virtuals: RegisterMap<Value>,
 }
 
 /// Registers and flags that the blocks of a loop write.
@@ -145,7 +134,7 @@ impl Pass<'_> {
     fn read(&mut self, register: VReg, state: &State) -> Value {
         let value = match register {
             VReg::Imm(constant) => return self.numbers.constant(constant as u64),
-            VReg::Virtual(_) => match self.virtuals.get(&register) {
+            VReg::Virtual(_) => match self.virtuals.get(register) {
                 Some(&value) => value,
                 None => {
                     let value = self.numbers.unknown(64);
@@ -738,7 +727,7 @@ pub(in crate::optimize) fn simplify_values(
         tracked_count: tracked_count as usize,
         facts: Vec::new(),
         has_facts: FastHashMap::default(),
-        virtuals: FastHashMap::default(),
+        virtuals: RegisterMap::default(),
     };
 
     let region = Region {
@@ -788,8 +777,10 @@ pub(in crate::optimize) fn simplify_values(
         } = body.terminator
         {
             let condition = pass.read(cond, &state);
+            let one_target = true_target == false_target && !checks_taken_target(body);
+            let folds = folds_branches && (one_target || true_target != false_target);
             match pass.numbers.constant_of(condition) {
-                Some(constant) if folds_branches => {
+                Some(constant) if folds => {
                     let target = if constant != 0 {
                         true_target
                     } else {

@@ -116,16 +116,15 @@ fn leave_metadata_and_helper_requirements_are_exact() {
     assert!(lower_with(&function, true, false).is_err());
 
     let code = lower_with(&function, true, true).expect("exact LEAVE must lower");
-    for offset in [
-        X86_GUEST_EFER_OFFSET,
-        X86_GUEST_CS_L_OFFSET,
-        X86_GUEST_LOAD_FN_OFFSET,
+    // The mode is a part of the key of a region, which the code does not check.
+    for (offset, is_used) in [
+        (X86_GUEST_LOAD_FN_OFFSET, true),
+        (X86_GUEST_EFER_OFFSET, false),
+        (X86_GUEST_CS_L_OFFSET, false),
     ] {
-        let offset = offset.to_le_bytes();
-        assert!(
-            code.windows(offset.len()).any(|window| window == offset),
-            "missing GuestRegs offset {offset:02X?}"
-        );
+        let bytes = offset.to_le_bytes();
+        let has_offset = code.windows(bytes.len()).any(|window| window == bytes);
+        assert_eq!(has_offset, is_used, "GuestRegs offset {offset:#x}");
     }
 }
 

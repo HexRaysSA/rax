@@ -33,11 +33,20 @@ pub trait CpuAddressSpace: A32AddressSpace + FlatTranslation + Send + Sync + 'st
     /// does not do so changes mappings only between runs.
     fn register_kick(&self, _kick: &Arc<VcpuKick>) {}
 
+    /// The handle for all accesses of the CPU with this kick, so that changes of
+    /// pages that the CPU does not use need not concern it.
+    fn for_cpu(&self, _kick: &Arc<VcpuKick>) -> Self {
+        self.clone()
+    }
+
     /// While this number stays the same, page pointers of an earlier run remain
     /// valid, see [`AddressSpace::mapping_epoch`]. `None` limits them to one run.
     fn mapping_epoch(&self) -> Option<u64> {
         None
     }
+
+    /// States that the CPU of this handle has dropped all page pointers.
+    fn forget_held_pages(&self) {}
 
     /// Whether [`Self::code_changes_since`] reports every change of executable
     /// memory. A CPU otherwise compares its compiled code with memory before it
@@ -75,8 +84,16 @@ impl CpuAddressSpace for AddressSpace {
         AddressSpace::register_kick(self, kick);
     }
 
+    fn for_cpu(&self, kick: &Arc<VcpuKick>) -> Self {
+        AddressSpace::for_cpu(self, kick)
+    }
+
     fn mapping_epoch(&self) -> Option<u64> {
         Some(AddressSpace::mapping_epoch(self))
+    }
+
+    fn forget_held_pages(&self) {
+        AddressSpace::forget_held_pages(self);
     }
 
     fn reports_code_changes(&self) -> bool {
@@ -210,11 +227,25 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
         self.write(addr, bytes)
     }
 
+    /// See [`CpuAddressSpace::register_kick`].
+    #[doc(hidden)]
+    fn a32_register_kick(&self, _kick: &Arc<VcpuKick>) {}
+
+    /// See [`CpuAddressSpace::for_cpu`].
+    #[doc(hidden)]
+    fn a32_for_cpu(&self, _kick: &Arc<VcpuKick>) -> Self {
+        self.clone()
+    }
+
     /// See [`CpuAddressSpace::mapping_epoch`].
     #[doc(hidden)]
     fn a32_mapping_epoch(&self) -> Option<u64> {
         None
     }
+
+    /// See [`CpuAddressSpace::forget_held_pages`].
+    #[doc(hidden)]
+    fn a32_forget_held_pages(&self) {}
 
     /// Physical backing RAM for cross-thread exclusive monitors and host atomics.
     #[doc(hidden)]
@@ -299,8 +330,17 @@ impl A32AddressSpace for AddressSpace {
     ) -> Result<(), GuestMemoryFault> {
         CpuAddressSpace::store(self, addr, bytes, monitor)
     }
+    fn a32_register_kick(&self, kick: &Arc<VcpuKick>) {
+        AddressSpace::register_kick(self, kick);
+    }
+    fn a32_for_cpu(&self, kick: &Arc<VcpuKick>) -> Self {
+        AddressSpace::for_cpu(self, kick)
+    }
     fn a32_mapping_epoch(&self) -> Option<u64> {
         CpuAddressSpace::mapping_epoch(self)
+    }
+    fn a32_forget_held_pages(&self) {
+        AddressSpace::forget_held_pages(self);
     }
     fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
         Some(AddressSpace::physical_memory(self).clone())

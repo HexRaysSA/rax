@@ -91,6 +91,12 @@ impl RegionSource {
         is_confirmed
     }
 
+    /// Number of bytes of guest code.
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::cpu) fn len(&self) -> usize {
+        self.ranges.iter().map(|range| range.code.len()).sum()
+    }
+
     /// Require a comparison, because the code lies in other physical pages.
     pub(in crate::cpu) fn move_to_other_pages(&self) {
         self.confirmed.store(0, Relaxed);

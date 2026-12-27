@@ -129,6 +129,8 @@ pub struct Aarch64JitStats {
     uncompiled_words: FastHashMap<u32, u64>,
     pub(super) bursts: u64,
     pub(super) hops: u64,
+    /// `SVC` and `ERET` that a burst went on after. They count as native.
+    pub(super) level_changes: u64,
     pub(super) compiled_regions: u64,
     /// Instructions of the compiled regions. One that belongs to several of them
     /// counts several times.
@@ -136,7 +138,14 @@ pub struct Aarch64JitStats {
     pub(super) reused_regions: u64,
     pub(super) rejected_regions: u64,
     pub(super) tlb_fills: u64,
+    /// Times that all translations, those of an ASID or those of one page were
+    /// dropped.
     pub(super) tlb_flushes: u64,
+    pub(super) space_flushes: u64,
+    pub(super) page_flushes: u64,
+    /// Changes of the address space, and those back to a recent one.
+    pub(super) space_switches: u64,
+    pub(super) resumed_spaces: u64,
     pub(super) code_flushes: u64,
     pub(super) exclusives: u64,
     native_time: Duration,
@@ -170,12 +179,17 @@ impl Aarch64JitStats {
             uncompiled_words: FastHashMap::default(),
             bursts: 0,
             hops: 0,
+            level_changes: 0,
             compiled_regions: 0,
             compiled_instructions: 0,
             reused_regions: 0,
             rejected_regions: 0,
             tlb_fills: 0,
             tlb_flushes: 0,
+            space_flushes: 0,
+            page_flushes: 0,
+            space_switches: 0,
+            resumed_spaces: 0,
             code_flushes: 0,
             exclusives: 0,
             native_time: Duration::ZERO,
@@ -248,8 +262,8 @@ impl fmt::Display for Aarch64JitStats {
         }
         writeln!(
             f,
-            "jit-stats: bursts {} hops {} exclusives {}",
-            self.bursts, self.hops, self.exclusives
+            "jit-stats: bursts {} hops {} level changes {} exclusives {}",
+            self.bursts, self.hops, self.level_changes, self.exclusives
         )?;
         let mut returns: Vec<_> = self.returns.iter().collect();
         returns.sort_unstable_by_key(|&(&exit, &count)| (Reverse(count), exit));
@@ -269,8 +283,17 @@ impl fmt::Display for Aarch64JitStats {
         )?;
         writeln!(
             f,
-            "jit-stats: tlb fills {} flushes {} code flushes {}",
-            self.tlb_fills, self.tlb_flushes, self.code_flushes
+            "jit-stats: tlb fills {} flushes {} of an ASID {} of a page {} code flushes {}",
+            self.tlb_fills,
+            self.tlb_flushes,
+            self.space_flushes,
+            self.page_flushes,
+            self.code_flushes
+        )?;
+        writeln!(
+            f,
+            "jit-stats: address space switches {} back to a recent one {}",
+            self.space_switches, self.resumed_spaces
         )?;
         // Compilation starts inside a dispatch step, never inside a region.
         let elapsed = self.started.elapsed();

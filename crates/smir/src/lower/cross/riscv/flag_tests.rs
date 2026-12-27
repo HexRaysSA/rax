@@ -157,12 +157,12 @@ fn the_next_region_sees_flags_of_the_one_before() {
     const CLEAR_INEXACT: u32 = 0x0010_f873;
     let (first, entry) = compile(0x1000, &[Some(DIVIDE)]);
     for (instruction, remaining) in [(READ_FCSR, INEXACT), (CLEAR_INEXACT, 0)] {
-        let (second, offset) = compile(0x1004, &[Some(instruction), Some(LOAD)]);
+        let (second, _) = compile(0x1004, &[Some(instruction), Some(LOAD)]);
         let mut table = vec![RvChainEntry::INVALID; RV_CHAIN_ENTRIES];
         table[RvChainEntry::index(0x1004)] = RvChainEntry {
             pc: 0x1004,
             context: 7,
-            code: second.as_ptr() as u64 + offset as u64,
+            code: second.as_ptr() as u64,
             region: 0,
         };
         for fcsr in [0, INEXACT, OVERFLOW] {

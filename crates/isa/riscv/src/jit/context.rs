@@ -4,6 +4,7 @@
 use rax_model_riscv::Trap;
 use rax_model_riscv::vector::VectorMemory;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
+use rax_smir::optimize::OptLevel;
 
 use super::runtime::TimeSource;
 use super::tlb::{MappedPage, PAGE_OFFSET, PAGE_SIZE};
@@ -29,6 +30,8 @@ pub(super) struct JitContext {
     pub data: Option<Sv39>,
     /// Whether successful accesses may fill the fast TLB.
     pub fast_tlb: bool,
+    /// Optimization of the regions that chained exits enter.
+    pub level: OptLevel,
     pub time: TimeSource,
     /// The hart delivers environment calls that are not the embedder's.
     pub continues_in_handlers: bool,
@@ -167,11 +170,12 @@ impl JitContext {
     pub fn load(&mut self, address: u64, data: &mut [u8]) -> Result<(), Trap> {
         let in_page = data.len() as u64 <= PAGE_SIZE - (address & PAGE_OFFSET);
         if self.data.is_none() && !in_page {
-            return self
-                .cpu()
+            self.cpu()
                 .mem
                 .read(address, data)
-                .map_err(|_| Access::Load.access_fault(address));
+                .map_err(|_| Access::Load.access_fault(address))?;
+            self.fill_untranslated_pages(address, data.len(), false);
+            return Ok(());
         }
         let mut next = address;
         let mut rest = data;
@@ -195,7 +199,9 @@ impl JitContext {
     pub fn store(&mut self, address: u64, data: &[u8]) -> Result<(), Trap> {
         let in_page = data.len() as u64 <= PAGE_SIZE - (address & PAGE_OFFSET);
         if self.data.is_none() && !in_page {
-            return self.store_physical(address, address, data);
+            self.store_physical(address, address, data)?;
+            self.fill_untranslated_pages(address, data.len(), true);
+            return Ok(());
         }
         let mut next = address;
         let mut rest = data;
@@ -314,6 +320,14 @@ impl JitContext {
                 size_log2: mapped.size_log2,
             };
             cpu.jit.tlbs.insert(page, host_page, write);
+        }
+    }
+
+    /// [`Self::fill_fast_tlb`] for both pages of a successful access of `size`
+    /// bytes at a physical address.
+    fn fill_untranslated_pages(&mut self, address: u64, size: usize, write: bool) {
+        for address in [address, address.wrapping_add(size as u64 - 1)] {
+            self.fill_fast_tlb(address, Mapped::untranslated(address), write);
         }
     }
 
@@ -449,6 +463,22 @@ impl JitContext {
         let changed = state.chain_context != context;
         state.chain_context = context;
         changed
+    }
+
+    /// Find the region at the PC in the state for a chained exit that the chain
+    /// table does not serve. Returns the address of its entry, or 0.
+    pub fn resolve_chain(&mut self) -> u64 {
+        // SAFETY: `state` points to the register file of this burst. No
+        // reference to it is live in the caller.
+        let state = unsafe { &mut *self.state };
+        if state.retired_count >= state.chain_budget.min(state.retirement_budget) {
+            return 0;
+        }
+        let context = self.cpu().fetch_context();
+        state.chain_context = context;
+        let (pc, vtype, level) = (state.pc, state.vtype, self.level);
+        let entry = self.cpu().resolve_chain(pc, vtype, context, level);
+        entry.unwrap_or(0)
     }
 
     /// Value of `RiscVGuestRegs::readable_counters` for the current privilege.

@@ -61,6 +61,8 @@ impl Drop for PageWriter<'_> {
 struct AllocationTrackers {
     frozen: AtomicBool,
     has_registered_monitors: AtomicBool,
+    /// Live monitors, whatever view of the allocation they belong to.
+    monitors: AtomicU32,
     active_monitors: AtomicU32,
     page_res_counts: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
     page_writers: Box<[AtomicU32; PAGE_RES_BUCKETS]>,
@@ -85,6 +87,7 @@ impl AllocationTrackers {
         Self {
             frozen: AtomicBool::new(false),
             has_registered_monitors: AtomicBool::new(false),
+            monitors: AtomicU32::new(0),
             active_monitors: AtomicU32::new(0),
             page_res_counts: buckets,
             page_writers: writers,
@@ -115,7 +118,45 @@ struct SlotEntry {
     reservation: Mutex<Option<PhysicalReservation>>,
     on_invalidate: OnceLock<MonitorWake>,
     trackers: Vec<(PhysicalKey, Arc<AllocationTrackers>)>,
+    /// Set for the monitor of a processor.
+    registration: OnceLock<Registration>,
     processor: processors::Processor,
+}
+
+/// Keeps a monitor in the numbers of live monitors.
+struct Registration {
+    allocations: Vec<Arc<AllocationTrackers>>,
+    /// `MemoryDomain::monitors` of the domain that registered the monitor.
+    view: Arc<AtomicU32>,
+}
+
+impl Registration {
+    fn new(domain: &MemoryDomain) -> Self {
+        let allocations = domain.allocations.iter();
+        let registration = Self {
+            allocations: allocations
+                .map(|allocation| Arc::clone(&allocation.trackers))
+                .collect(),
+            view: Arc::clone(&domain.monitors),
+        };
+        for count in registration.counts() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        registration
+    }
+
+    fn counts(&self) -> impl Iterator<Item = &AtomicU32> {
+        let allocations = self.allocations.iter().map(|trackers| &trackers.monitors);
+        allocations.chain(std::iter::once(&*self.view))
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        for count in self.counts() {
+            count.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 impl SlotEntry {
@@ -124,6 +165,7 @@ impl SlotEntry {
             reservation: Mutex::new(None),
             on_invalidate: OnceLock::new(),
             trackers,
+            registration: OnceLock::new(),
             processor: processors::Processor::default(),
         }
     }
@@ -326,6 +368,8 @@ pub struct MemoryDomain {
     _backing: GuestMemoryMmap,
     /// Compiled pages of `_backing`, looked up by the first tracked store.
     code_pages: OnceLock<Arc<CodePageDirectory>>,
+    /// Live monitors that this domain registered.
+    monitors: Arc<AtomicU32>,
 }
 enum DomainGuards<'a> {
     One(MutexGuard<'a, State>),
@@ -436,6 +480,7 @@ impl MemoryDomain {
                 .collect(),
             _backing: memory.clone(),
             code_pages: OnceLock::new(),
+            monitors: Arc::default(),
         });
         registry.views.insert(key, Arc::downgrade(&domain));
         domain
@@ -505,6 +550,38 @@ impl MemoryDomain {
         self.allocations
             .iter()
             .any(|a| a.trackers.has_registered_monitors.load(Ordering::Relaxed))
+    }
+
+    fn allocation_monitors(&self) -> impl Iterator<Item = u32> {
+        self.allocations
+            .iter()
+            .map(|allocation| allocation.trackers.monitors.load(Ordering::SeqCst))
+    }
+
+    /// Number that changes when a processor registers a monitor for memory of
+    /// this domain, also through another view of its allocations. A processor
+    /// that is not registered yet has not accessed the memory. Callers poll this
+    /// number often, so the load does not wait for their own stores.
+    pub fn registrations(&self) -> usize {
+        self.allocations
+            .iter()
+            .map(|allocation| allocation.trackers.monitors.load(Ordering::Acquire) as usize)
+            .sum()
+    }
+
+    /// Whether another processor than the one with a monitor of this domain
+    /// can access the memory, also through another view of it. This takes no
+    /// lock.
+    pub fn has_several_monitors(&self) -> bool {
+        self.allocation_monitors().any(|count| count > 1)
+    }
+
+    /// Whether a processor accesses allocations of this memory through another
+    /// view of them. Its stores are not reported to the directory of compiled
+    /// pages of this view.
+    pub fn has_monitors_of_other_views(&self) -> bool {
+        let own = self.monitors.load(Ordering::SeqCst);
+        self.allocation_monitors().any(|count| count > own)
     }
 
     /// Whether at most one live monitor can reserve bytes of this memory, also
@@ -639,6 +716,10 @@ impl MemoryDomain {
             state.monitors.retain(|slot| slot.strong_count() != 0);
             state.monitors.push(Arc::downgrade(&slot));
         }
+        // Whoever sees the new numbers also finds the monitor in the lists.
+        let registration = Registration::new(self);
+        assert!(slot.registration.set(registration).is_ok(), "new monitor");
+        drop(guards);
         Monitor {
             domain: self.clone(),
             granule,

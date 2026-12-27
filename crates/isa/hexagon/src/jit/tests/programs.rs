@@ -248,6 +248,50 @@ pub(super) const FLOW: &[u32] = &[
     0xef0a4b2c, 0xa1c2cc02, 0x918240ae, 0xa1a2d205, 0x59ffffb8,
 ];
 
+/// Predicated loads and stores in a hardware loop. Most of them only run in
+/// some of its iterations.
+///
+/// ```text
+/// start:
+/// { r2 = ##0x10000 ; r1:0 = combine(#0,#1) }
+/// { r7:6 = combine(#3,#5) ; memd(r2+#0) = r1:0 }
+/// { loop0(body,#200) ; memw(r2+#8) = ##0x12345678 }
+/// { r5:4 = combine(#0,#0) }
+/// body:
+/// { p0 = tstbit(r0,#0) ; r3 = and(r0,#12) }
+/// { r8 = add(r0,r3) ; if (p0) r4 = memw(r2+r3<<#0) }
+/// { r6 = add(r6,r4) ; if (!p0) r5 = memub(r2+#9) }
+/// { p1 = cmp.gtu(r6,r8) ; r0 = add(r0,#3) ; if (p1.new) r7 = memw(r2+#4) }
+/// { r9 = xor(r9,r5) ; if (!p1) memw(r2+#4) = r6 }
+/// { r0 = add(r0,r7) ; if (p1) r9 = add(r9,#1) }:endloop0
+/// { jump start }
+/// ```
+pub(super) const CONDITIONAL: &[u32] = &[
+    0x00004400, 0x28023c20, 0x7c026066, 0xa1c2c000, 0x69064140, 0x01235159, 0x3c42c138, 0x7c00c004,
+    0x85004000, 0x7600c183, 0xf3004308, 0x3082c304, 0xf3064406, 0x4522c125, 0xf2664801, 0xb0004060,
+    0x4382c827, 0xf1694509, 0x4482c609, 0xf3008700, 0x7429c029, 0x59ffffd6,
+];
+
+/// Packets that write one register with opposite predicates.
+///
+/// ```text
+/// start:
+/// { r0 = ##0x20000 ; r5 = #0x4000 }
+/// { loop0(body,#1000) ; r2 = #0 }
+/// body:
+/// { r4 = memw(r0++#4) }
+/// { p0 = cmp.gt(r4,r5) ; if (p0.new) r2 = add(r2,#1) ; if (!p0.new) r2 = add(r2,#-1) }
+/// { p1 = cmp.gt(r4,#0) ; if (p1.new) r3 = add(r4,#1) ; if (!p1.new) r3 = add(r4,#7) }
+/// { p2 = cmp.gtu(r4,r2) ; if (!p2.new) r6 = add(r3,r6) ; if (p2.new) r6 = xor(r3,r6) }
+/// { r7 = add(r7,r3) ; nop }:endloop0
+/// { jump start }
+/// ```
+pub(super) const CHOICES: &[u32] = &[
+    0x00004800, 0x78004000, 0x7840c005, 0x691f4050, 0x7800c002, 0x9b80c024, 0xf2444500, 0x74026022,
+    0x7482ffe2, 0x75444001, 0x74246023, 0x74a4e0e3, 0xf2644202, 0xfb0366c6, 0xf963e646, 0xf3078307,
+    0x7f00c000, 0x59ffffde,
+];
+
 /// Recursive calls, indirect calls and returns.
 ///
 /// ```text
@@ -280,6 +324,36 @@ pub(super) const CALLS: &[u32] = &[
     0x6a49c803, 0xc402c363, 0x50a3c000, 0x59ffffea, 0xb012c032, 0x529fc000, 0xb012c152, 0x529fc000,
     0xb012c292, 0x529fc000, 0xb012c3d2, 0x529fc000, 0xa09dc001, 0x75404020, 0xa19dc000, 0x5c20400c,
     0x7060c001, 0x5bff7ff6, 0xbfe0ffe0, 0x919dc001, 0xed00c100, 0x961ec01e,
+];
+
+/// Scalar floating point with values that stay normal. Every pass rounds
+/// some of them.
+///
+/// ```text
+/// start:
+/// { r16 = ##0x10000 ; r17 = ##0x3f000000 }
+/// { r18 = ##0x3f8ccccd ; r5:4 = combine(#0,#0) }
+/// { r7 = ##0x3dcccccd ; r6 = #0 }
+/// { r9 = ##0x3fb99999 ; r8 = ##0x9999999a }
+/// { r11 = ##0x3ff00000 ; r10 = #0 }
+/// { r19 = #0 ; loop0(inner,#1000) }
+/// inner:
+/// { r2 = convert_w2sf(r19) ; r19 = add(r19,#3) }
+/// { r3 = sfmpy(r2,r7) ; r5 = sfadd(r4,r18) }
+/// { r4 = sfmpy(r5,r17) ; r12 = r4 }
+/// { r4 += sfmpy(r3,r7) ; r13 = sfsub(r3,r12) }
+/// { p0 = sfcmp.gt(r13,r4) ; r14 = convert_sf2w(r13):chop }
+/// { if (p0) r6 = add(r6,r14) ; r11:10 = dfadd(r11:10,r9:8) }
+/// { r4 -= sfmpy(r13,r7) ; r15 = sfmax(r13,r18) }
+/// { r19 = and(r19,#0xff) ; r4 = sfmpy(r4,r17) }:endloop0
+/// { jump start }
+/// ```
+pub(super) const FLOATS: &[u32] = &[
+    0x00004400, 0x78004010, 0x03f04000, 0x7800c011, 0x03f87333, 0x28da3c02, 0x03dc7333, 0x28d72806,
+    0x03fb6666, 0x78004329, 0x09996666, 0x7800c348, 0x03ff4000, 0x7800400b, 0x7800c00a, 0x691f4050,
+    0x7800c013, 0x8b534002, 0xb013c073, 0xeb424703, 0xeb04d205, 0xeb455104, 0x7064c00c, 0xef034784,
+    0xeb03cc2d, 0xc7ed4480, 0x8b8dc02e, 0xe80a486a, 0xfb06ce06, 0xeb8d520f, 0xef0dc7a4, 0xeb449104,
+    0x7613dff3, 0x59ffffbe,
 ];
 
 /// Changes the immediate of the packet behind the store, and stores to a

@@ -93,6 +93,8 @@ enum FixupKind {
     Imm19,
     /// `TBZ` and `TBNZ`, reaching 32 KiB. Only for targets close by.
     Imm14,
+    /// `ADR`, reaching 1 MiB.
+    Address,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -184,9 +186,11 @@ impl Asm {
             let target = self.labels[fixup.label.0].ok_or_else(|| {
                 LowerError::Internal("x86 region branch to an unbound label".into())
             })?;
+            // Instructions have 4 bytes, so that the two lowest bits of the
+            // distance, which ADR has in another field, are zero.
             let (bits, shift) = match fixup.kind {
                 FixupKind::Imm26 => (26, 0),
-                FixupKind::Imm19 => (19, 5),
+                FixupKind::Imm19 | FixupKind::Address => (19, 5),
                 FixupKind::Imm14 => (14, 5),
             };
             let field = Aarch64Lowerer::branch_scaled_imm(fixup.offset, target, bits)?;
@@ -246,6 +250,11 @@ impl Asm {
         self.branch_to(word, label, FixupKind::Imm14);
     }
 
+    /// Host address of `label`.
+    pub(super) fn adr(&mut self, rd: u8, label: Label) {
+        self.branch_to(0x1000_0000 | u32::from(rd), label, FixupKind::Address);
+    }
+
     pub(super) fn br(&mut self, rn: u8) {
         self.word(0xd61f_0000 | (u32::from(rn) << 5));
     }
@@ -255,7 +264,13 @@ impl Asm {
     }
 
     pub(super) fn ret(&mut self) {
-        self.word(0xd65f_03c0);
+        self.ret_to(30);
+    }
+
+    /// Jump to the address in `rn`, which the host predicts to be behind the last
+    /// `BL` or `BLR` without a return.
+    pub(super) fn ret_to(&mut self, rn: u8) {
+        self.word(0xd65f_0000 | (u32::from(rn) << 5));
     }
 
     // ---------------------------------------------------------------------

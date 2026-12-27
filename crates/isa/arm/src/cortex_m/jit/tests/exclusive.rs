@@ -130,7 +130,15 @@ fn deferred(code: &[u16], size: Size) -> (usize, usize) {
         dsp: true,
     };
     let entry = Loc { pc: CODE, it: 0 };
-    let plan = discover(cpu.memory(), entry, features, Mode::default(), size, None).unwrap();
+    let plan = discover(
+        cpu.memory(),
+        entry,
+        features,
+        Mode::default(),
+        size,
+        &cpu.stops,
+    )
+    .unwrap();
     let count = |test: &dyn Fn(Loc) -> bool| plan.insns.keys().filter(|&&loc| test(loc)).count();
     (
         count(&|loc| plan.deferrals.defers(loc)),

@@ -253,8 +253,9 @@ fn jit_sysenter_sysexit_match_direct_for_ia32e_32_and_64_bit_transitions() {
         assert_eq!(native.sregs.cs.db, !case.expected_cs_l, "{}", case.name);
         assert_eq!(native.sregs.cs.base, 0, "{}", case.name);
         assert_eq!(native.sregs.ss.base, 0, "{}", case.name);
-        assert_eq!(native.sregs.cs.limit, 0xF_FFFF, "{}", case.name);
-        assert_eq!(native.sregs.ss.limit, 0xF_FFFF, "{}", case.name);
+        // FFFFFH pages of 4 KiB.
+        assert_eq!(native.sregs.cs.limit, u32::MAX, "{}", case.name);
+        assert_eq!(native.sregs.ss.limit, u32::MAX, "{}", case.name);
         if case.expected_cs == 8 {
             assert_eq!(
                 native.regs.rflags & (flags::bits::IF | flags::bits::VM),
@@ -406,6 +407,7 @@ fn jit_rejects_fast_system_transfer_outside_long_code_mode_and_direct_remains_au
     let mut compatibility = test_vcpu(memory);
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
+    compatibility.sregs.cs.limit = u32::MAX;
 
     assert!(
         compatibility.jit_compile_region().unwrap().is_none(),

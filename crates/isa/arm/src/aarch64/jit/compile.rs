@@ -46,10 +46,9 @@ pub(crate) struct RegionCode {
     pub(crate) entry_pc: u64,
     pub(crate) uses_fp: bool,
     pub(crate) fp_access: FpAccessRequirements,
-    /// A native instruction accesses memory through SP, so SP must be aligned on
-    /// entry when stack-alignment checking applies. Native code never makes an
-    /// aligned SP misaligned: it leaves before an instruction that would.
-    pub(crate) uses_sp_memory: bool,
+    /// Native code accesses memory through the SP that it is entered with, which
+    /// must be aligned. See [`super::stack`].
+    pub(crate) needs_aligned_sp: bool,
     /// Native code writes fields of the CPU, so running the region twice is not
     /// the same as running it once.
     pub(crate) writes_cpu: bool,
@@ -195,14 +194,13 @@ fn lower_for_host(
     })
 }
 
-/// Lower `graph` for an AArch64 host. The code finds out when it runs whether the
-/// CPU has peers, see `Aarch64GuestRegs::exclusive_monitor_ptr`, and the entry
-/// loads FPCR.
+/// Lower `graph` for an AArch64 host. Exclusive accesses use the monitor of the
+/// host if the CPU `has_peers`. The entry loads FPCR.
 #[cfg(target_arch = "aarch64")]
 fn lower_for_host(
     graph: &RegionGraph,
     allow_memory: bool,
-    _has_peers: bool,
+    has_peers: bool,
     _fpcr: u32,
 ) -> Option<LoweredCode> {
     use rax_smir::lower::aarch64::Aarch64Lowerer;
@@ -222,6 +220,8 @@ fn lower_for_host(
     lowerer.set_hybrid_state_regs(true);
     lowerer.set_mem_helpers(allow_memory);
     lowerer.set_fast_tlb(allow_memory);
+    lowerer.set_recent_pages(true);
+    lowerer.set_host_monitor(has_peers);
     lowerer.set_atomic_pair_helpers(allow_memory);
     lowerer.set_shared_state_transfer(true);
     lowerer.set_aarch64_control_exits(true);
@@ -299,7 +299,7 @@ impl AArch64Cpu {
     /// Compile the region that starts at the PC. Returns `None` if native code
     /// cannot start there.
     pub(crate) fn jit_compile_multi_block(&mut self) -> Option<Arc<MultiBlockRegion>> {
-        if self.execution.disabled || self.aarch32.is_some() || self.il {
+        if self.native_code_is_off() || self.aarch32.is_some() || self.il {
             return None;
         }
         let entry = self.pc;
@@ -364,7 +364,7 @@ impl AArch64Cpu {
             entry_pc: self.pc,
             uses_fp,
             fp_access,
-            uses_sp_memory: graph.uses_sp_memory,
+            needs_aligned_sp: graph.needs_aligned_sp,
             writes_cpu: graph.writes_cpu,
             max_slice_insns: longest_pass,
             bytes: source.byte_count() + code.len(),

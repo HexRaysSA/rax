@@ -13,7 +13,7 @@
 //!
 //! MXCSR has the rounding mode of the guest's FPSCR while region code runs,
 //! and collects the exceptions that native arithmetic raises. The entry, the
-//! exit and the service call switch it.
+//! exit and the service call switch the rounding mode.
 
 mod alu;
 mod asm;
@@ -23,6 +23,7 @@ mod byte_order;
 mod copies;
 mod crypto;
 mod estimate;
+mod exceptions;
 mod float;
 mod flush;
 mod half;
@@ -49,13 +50,19 @@ use super::op::{CalloutFlow, Exclusive, Insn, Op, PcWrite, Value, flags};
 use super::simd::SimdOp;
 use super::windows::Window;
 use super::{Class, RegionConfig, RuntimeCode};
-use crate::abi::aarch32::region::{A32_JUMP_ENTRIES, A32JumpTable, A32NativeState};
+use crate::abi::aarch32::region::{
+    A32_FAR_JUMP_ENTRIES, A32_FAR_JUMP_FOLD, A32_JUMP_ENTRIES, A32_JUMP_FOLD, A32_JUMP_SHIFT,
+    A32_SERVICE_JUMP, A32_SITE_FIND, A32JumpTable, A32NativeState,
+};
 use asm::{
     Arith, Assembler, Cond, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX,
     RSI, RSP, Reg, Rm, ShiftOp, mem,
 };
 use copies::Copies;
+use exceptions::MXCSR_FLAGS;
 use rax_model_arm::decoder::Condition;
+
+pub(super) use exceptions::take_exceptions;
 
 /// Points to the [`A32NativeState`].
 const STATE: Reg = RBP;
@@ -177,6 +184,8 @@ pub(super) struct Emitter {
     features: HostFeatures,
     stubs: Vec<Stub>,
     exit: Label,
+    /// Asks the runtime for the block at the address in EAX.
+    miss: Label,
     /// The guest flags in EFLAGS, valid at this code position only.
     host_flags: Option<(HostFlags, usize)>,
     /// The singles of a vector operation are halves that the code widened.
@@ -199,12 +208,14 @@ impl HostEmitter for Emitter {
     fn new(config: &RegionConfig) -> Self {
         let mut asm = Assembler::default();
         let exit = asm.new_label();
+        let miss = asm.new_label();
         Emitter {
             asm,
             config: *config,
             features: HostFeatures::of(config),
             stubs: Vec::new(),
             exit,
+            miss,
             host_flags: None,
             widened: false,
             falls_through: false,
@@ -295,7 +306,7 @@ impl HostEmitter for Emitter {
             .mov_64(RCX, state(A32NativeState::JUMP_TABLE_OFFSET));
         self.asm.mov_imm(Rm::Reg(RAX), address);
         self.asm.cmp_mem_64(mem(RCX, slot), RAX);
-        self.asm.jcc(Cond::NotEqual, self.exit);
+        self.asm.jcc(Cond::NotEqual, self.miss);
         self.asm.jmp_indirect(mem(RCX, slot + 8));
     }
 
@@ -351,6 +362,10 @@ impl HostEmitter for Emitter {
         self.store_of_pair(rd, access, site);
     }
 
+    fn unpaired_store(&mut self, rd: u8, access: &Exclusive, site: u32) {
+        self.store_without_pair(rd, access, site);
+    }
+
     fn runtime_use(&self, op: &SimdOp) -> RuntimeUse {
         match self.strategy(op) {
             Strategy::Inline => RuntimeUse::Never,
@@ -375,6 +390,7 @@ impl HostEmitter for Emitter {
         for stub in std::mem::take(&mut self.stubs) {
             self.stub(stub);
         }
+        self.find_target();
         self.asm.bind(self.exit);
         self.asm.jmp_indirect(state(A32NativeState::EXIT_OFFSET));
         self.asm.finish()
@@ -475,6 +491,15 @@ impl Emitter {
                 self.asm.mov(RAX, state(which.state_offset()));
                 self.asm.store(guest(*rd), RAX);
             }
+            Op::WriteThreadId { rt, which } => {
+                self.asm.mov(RAX, guest(*rt));
+                self.asm.store(state(which.state_offset()), RAX);
+            }
+            Op::ReadSystemControl { rd } => {
+                self.asm
+                    .mov(RAX, state(A32NativeState::SYSTEM_CONTROL_OFFSET));
+                self.asm.store(guest(*rd), RAX);
+            }
             Op::BranchRegister {
                 target,
                 link,
@@ -499,6 +524,10 @@ impl Emitter {
                 } else {
                     PcWrite::Thumb
                 });
+            }
+            Op::System(_) => {
+                self.serve(site);
+                return Class::Helper;
             }
             Op::Callout(flow) => {
                 self.serve(site);
@@ -552,16 +581,42 @@ impl Emitter {
 
     /// Goes on at the guest address in EAX, with the T bit in bit 0.
     fn leave_to_register(&mut self) {
+        self.jump_to_entry(A32_JUMP_FOLD, A32_JUMP_ENTRIES, 0, self.miss);
+    }
+
+    /// Jumps to the code for the guest address in EAX if it is in the part of
+    /// the jump cache that starts at the entry `first`, and to `miss`
+    /// otherwise.
+    fn jump_to_entry(&mut self, fold: u32, entries: usize, first: usize, miss: Label) {
+        let part = first as u32 * 16;
         self.asm.mov(RCX, Rm::Reg(RAX));
-        self.asm.shift_imm(ShiftOp::Shr, Rm::Reg(RCX), 1);
+        self.asm.shift_imm(ShiftOp::Shr, Rm::Reg(RCX), fold as u8);
+        self.asm.arith(Arith::Xor, RCX, Rm::Reg(RAX));
         self.asm
-            .arith_imm(Arith::And, Rm::Reg(RCX), A32_JUMP_ENTRIES as u32 - 1);
+            .shift_imm(ShiftOp::Shr, Rm::Reg(RCX), A32_JUMP_SHIFT as u8);
+        self.asm
+            .arith_imm(Arith::And, Rm::Reg(RCX), entries as u32 - 1);
         self.asm.shift_imm(ShiftOp::Shl, Rm::Reg(RCX), 4);
         self.asm
             .arith_64(Arith::Add, RCX, state(A32NativeState::JUMP_TABLE_OFFSET));
-        self.asm.cmp_mem_64(mem(RCX, 0), RAX);
-        self.asm.jcc(Cond::NotEqual, self.exit);
-        self.asm.jmp_indirect(mem(RCX, 8));
+        self.asm.cmp_mem_64(mem(RCX, part), RAX);
+        self.asm.jcc(Cond::NotEqual, miss);
+        self.asm.jmp_indirect(mem(RCX, part + 8));
+    }
+
+    /// The code at [`Self::miss`], for a target that another one has replaced
+    /// in the first part of the jump cache.
+    fn find_target(&mut self) {
+        let unknown = self.asm.new_label();
+        self.asm.bind(self.miss);
+        self.jump_to_entry(
+            A32_FAR_JUMP_FOLD,
+            A32_FAR_JUMP_ENTRIES,
+            A32_JUMP_ENTRIES,
+            unknown,
+        );
+        self.asm.bind(unknown);
+        self.call_service(A32_SITE_FIND);
     }
 
     /// Goes on at the value in EAX, which `write` turns into an address.
@@ -638,14 +693,26 @@ fn collect_exceptions(asm: &mut Assembler) {
     asm.arith_store(Arith::Or, RAISED, RCX);
 }
 
-/// Collects the raised exceptions and restores the host's MXCSR. Uses ECX.
-fn leave_guest_mxcsr(asm: &mut Assembler) {
-    collect_exceptions(asm);
-    asm.load_mxcsr(HOST_MXCSR);
+/// Exchanges the control bits of MXCSR for those in `control` if the guest and
+/// the host use different ones, and keeps the raised exceptions. Uses ECX.
+fn switch_mxcsr(asm: &mut Assembler, control: Rm) {
+    const SWITCHED: Rm = state(A32NativeState::THUNK_RETURN_OFFSET);
+    let same = asm.new_label();
+    asm.mov(RCX, GUEST_MXCSR);
+    asm.arith(Arith::Cmp, RCX, HOST_MXCSR);
+    asm.jcc(Cond::Equal, same);
+    asm.store_mxcsr(SWITCHED);
+    asm.mov(RCX, SWITCHED);
+    asm.arith_imm(Arith::And, Rm::Reg(RCX), MXCSR_FLAGS);
+    asm.arith(Arith::Or, RCX, control);
+    asm.store(SWITCHED, RCX);
+    asm.load_mxcsr(SWITCHED);
+    asm.bind(same);
 }
 
 /// Emits the entry, exit and service code. All of it follows the System V
-/// convention, also on Windows, where the runtime declares it.
+/// convention, also on Windows, where the runtime declares it. The service
+/// code leaves the raised exceptions in MXCSR.
 pub(super) fn compile_runtime() -> RuntimeCode {
     const SAVED: [Reg; 6] = [RBX, RBP, R12, R13, R14, R15];
     let mut asm = Assembler::default();
@@ -660,6 +727,7 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.mov_64(STATE, Rm::Reg(RDI));
     asm.mov_64(RAX, Rm::Reg(RSI));
     asm.store_mxcsr(HOST_MXCSR);
+    asm.arith_imm(Arith::And, HOST_MXCSR, !MXCSR_FLAGS);
     asm.load_mxcsr(GUEST_MXCSR);
     load_guest_registers(&mut asm);
     asm.jmp_indirect(Rm::Reg(RAX));
@@ -667,7 +735,8 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     let exit = asm.position();
     asm.store(state(A32NativeState::EXIT_PC_OFFSET), RAX);
     store_guest_registers(&mut asm);
-    leave_guest_mxcsr(&mut asm);
+    collect_exceptions(&mut asm);
+    asm.load_mxcsr(HOST_MXCSR);
     asm.bind(restore_host);
     asm.arith_imm_64(Arith::Add, Rm::Reg(RSP), 8);
     for register in SAVED.into_iter().rev() {
@@ -678,7 +747,7 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     let service = asm.position();
     let resume = asm.new_label();
     store_guest_registers(&mut asm);
-    leave_guest_mxcsr(&mut asm);
+    switch_mxcsr(&mut asm, HOST_MXCSR);
     asm.mov_64(RDI, Rm::Reg(STATE));
     asm.mov(RSI, Rm::Reg(RDX));
     asm.mov(RDX, Rm::Reg(RAX));
@@ -691,9 +760,15 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.arith_imm_64(Arith::Add, Rm::Reg(RSP), 8);
     asm.jmp(restore_host);
     asm.bind(resume);
-    asm.load_mxcsr(GUEST_MXCSR);
+    switch_mxcsr(&mut asm, GUEST_MXCSR);
     load_guest_registers(&mut asm);
+    let jump = asm.new_label();
+    asm.arith_imm(Arith::Cmp, Rm::Reg(RAX), A32_SERVICE_JUMP);
+    asm.jcc(Cond::Equal, jump);
     asm.ret();
+    asm.bind(jump);
+    asm.arith_imm_64(Arith::Add, Rm::Reg(RSP), 8);
+    asm.jmp_indirect(state(A32NativeState::JUMP_CODE_OFFSET));
 
     RuntimeCode {
         code: asm.finish(),

@@ -1,5 +1,7 @@
 //! CPUID feature projection and extended state sizing.
 
+use rax_core::timing::{CPU_FREQUENCY_HZ, LAPIC_TIMER_FREQ_HZ};
+
 const XCR0_X87: u64 = 1 << 0;
 const XCR0_SSE: u64 = 1 << 1;
 const XCR0_AVX: u64 = 1 << 2;
@@ -165,11 +167,14 @@ pub fn evaluate_cpuid(leaf: u32, subleaf: u32, state: X86CpuidState) -> (u32, u3
             (0, 0, 0, 0)
         }
         0x15 => {
-            // TSC/Crystal ratio - helps kernel determine TSC frequency
             // Return: EAX = denominator, EBX = numerator, ECX = crystal frequency in Hz
             // TSC_freq = crystal_freq * EBX / EAX
-            // We'll say 3 GHz TSC with 25 MHz crystal: 3000000000 = 25000000 * 120 / 1
-            (1, 120, 25_000_000, 0)
+            // A processor with this leaf counts its APIC timer with the crystal
+            // clock (Intel SDM Vol. 3A, APIC Timer), so a guest that finds the
+            // leaf derives the timer period from ECX without a calibration.
+            const _: () = assert!(CPU_FREQUENCY_HZ.is_multiple_of(LAPIC_TIMER_FREQ_HZ));
+            let ratio = (CPU_FREQUENCY_HZ / LAPIC_TIMER_FREQ_HZ) as u32;
+            (1, ratio, LAPIC_TIMER_FREQ_HZ as u32, 0)
         }
         0x16 => {
             // Processor frequency info (MHz)

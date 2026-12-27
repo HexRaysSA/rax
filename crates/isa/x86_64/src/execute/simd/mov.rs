@@ -231,11 +231,7 @@ pub fn movdqa_xmm_xmm_m128(
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        // Read 128 bits from memory
-        let low = vcpu.read_mem(addr, 8)?;
-        let high = vcpu.read_mem(addr + 8, 8)?;
-        vcpu.regs.xmm[xmm_dst][0] = low;
-        vcpu.regs.xmm[xmm_dst][1] = high;
+        vcpu.regs.xmm[xmm_dst] = vcpu.load_words(addr)?;
     } else {
         // XMM to XMM move
         let xmm_src = rm as usize;
@@ -258,10 +254,7 @@ pub fn movdqu_xmm_xmm_m128(
 
     if is_memory {
         // MOVDQU allows unaligned memory access
-        let low = vcpu.read_mem(addr, 8)?;
-        let high = vcpu.read_mem(addr + 8, 8)?;
-        vcpu.regs.xmm[xmm_dst][0] = low;
-        vcpu.regs.xmm[xmm_dst][1] = high;
+        vcpu.regs.xmm[xmm_dst] = vcpu.load_words(addr)?;
     } else {
         // XMM to XMM move
         let xmm_src = rm as usize;
@@ -289,9 +282,7 @@ pub fn movdqa_xmm_m128_xmm(
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        // Write 128 bits to memory
-        vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-        vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
+        vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
     } else {
         // XMM to XMM move
         let xmm_dst = rm as usize;

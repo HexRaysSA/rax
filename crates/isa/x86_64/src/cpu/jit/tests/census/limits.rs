@@ -14,6 +14,23 @@ fn callout_limit(mode: Mode) -> usize {
         Mode::Long => 0,
         Mode::Protected32 => 172,
         Mode::Real16 => 302,
+        Mode::Virtual8086 => 292,
+    }
+}
+
+/// Whether the EVEX instruction `insn` calls a helper on such a host. All other
+/// ones consist of VEX instructions there, or are instructions of the host.
+fn may_call_helper(insn: &[u8]) -> bool {
+    match (insn[1] & 7, insn[2] & 3, insn[4]) {
+        // Gathers and scatters, and CMPccXADD.
+        (2, 1, 0x90..=0x93 | 0xA0..=0xA3 | 0xE0..=0xEF) => true,
+        // VEXP2, VRCP28 and VRSQRT28.
+        (2, 1, 0xC8 | 0xCA..=0xCD) => true,
+        // Four iterations of a product, and VP2INTERSECT.
+        (2, 3, 0x52 | 0x53 | 0x9A | 0x9B | 0xAA | 0xAB | 0x68) => true,
+        // PUSH2 and POP2 of APX.
+        (4, 0, 0x8F | 0xFF) => true,
+        _ => false,
     }
 }
 
@@ -86,6 +103,13 @@ pub(super) fn assert_limits(census: &Census) {
     assert_reachable(census);
     if has_avx512() || X86_64Lowerer::host_splits_evex() {
         assert_callouts(census, callout_limit(census.mode));
+        // Outside 64-bit code, 62h can also be BOUND.
+        let helpers: Vec<_> = census
+            .instructions(Class::Helper)
+            .filter(|insn| census.mode == Mode::Long && insn[0] == 0x62)
+            .filter(|insn| !may_call_helper(insn))
+            .collect();
+        assert!(helpers.is_empty(), "helpers for {helpers:02x?}");
     }
 }
 

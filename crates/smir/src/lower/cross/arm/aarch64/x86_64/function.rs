@@ -32,6 +32,7 @@ impl Aarch64X86_64Lowerer {
         self.virtual_slots.clear();
         self.pointers = PointerSlots::default();
         self.call_block = None;
+        self.sse2_block = None;
         self.monitor = None;
         self.homes = Homes::default();
         self.active_runs.clear();
@@ -112,9 +113,10 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Whether `func` keeps every value in the guest state and calls nothing.
-    /// Only a slice can be small enough for the frame to matter.
+    /// Only a slice can be small enough for the frame to matter. The sequences for
+    /// instructions that an older host lacks use it.
     fn needs_no_frame(&self, func: &SmirFunction) -> bool {
-        if !self.lowers_unguarded_slice() || self.any_operation(func, may_exit) {
+        if !self.host.avx2 || !self.lowers_unguarded_slice() || self.any_operation(func, may_exit) {
             return false;
         }
         let exits = self.exits();

@@ -237,7 +237,7 @@ impl CoreCheckpoint {
             ineligible: _,
             next_entry: _,
             translations: _,
-            mapping_generations: _,
+            spaces: _,
             missed_pages: _,
             guest_regs_pool: _,
             code_pages: _,
@@ -250,6 +250,7 @@ impl CoreCheckpoint {
             exit_pc: _,
             has_unreported_stores: _,
             burst_clock: _,
+            pending_interrupts: _,
             clock_age: _,
             verify_mem_undo: _,
             verify_fallback_dirty: _,
@@ -264,6 +265,7 @@ impl CoreCheckpoint {
             broadcasts_pending: _,
             pauth_results: _,
             monitor: _,
+            uses_host_monitor: _,
         } = jit;
         let mut ordered_breakpoints: Vec<_> = breakpoints.iter().copied().collect();
         ordered_breakpoints.sort_unstable();

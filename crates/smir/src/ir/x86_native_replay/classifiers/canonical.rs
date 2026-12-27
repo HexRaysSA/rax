@@ -32,6 +32,9 @@ impl X86InstructionBytes {
     /// source in the bytes that no register, operation or immediate depends
     /// on:
     ///
+    /// - An MMX or SSE instruction with REX2 gets the prefix REX if it does not
+    ///   name one of the general registers R16 to R31. Such a register in an
+    ///   address becomes `[RBX]`.
     /// - A legacy SSE instruction that F2 or F3 selects loses the prefix 66.
     /// - Outside 64-bit mode, the W bit of a VEX or EVEX instruction with a
     ///   general register operand becomes 0. The operand has 32 bits for both
@@ -48,6 +51,7 @@ impl X86InstructionBytes {
     /// `None` leaves the instruction as it is.
     pub fn simd_canonical(&self, mode: X86LiftMode) -> Option<Self> {
         let steps = [
+            Self::without_rex2,
             Self::without_ignored_operand_size,
             Self::without_ignored_w,
             Self::without_ignored_extensions,
@@ -61,14 +65,23 @@ impl X86InstructionBytes {
         canonical
     }
 
+    fn without_rex2(&self, mode: X86LiftMode) -> Option<Self> {
+        if mode != X86LiftMode::Mode64 {
+            return None;
+        }
+        let form = self.rex2_form()?;
+        (form.reg | form.rm == 0).then_some(form.rex)
+    }
+
     fn without_ignored_operand_size(&self, mode: X86LiftMode) -> Option<Self> {
         let bytes = self.as_slice();
-        let length = bytes.iter().position(|byte| {
-            !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E | 0x64..=0x67 | 0xF2 | 0xF3)
-        })?;
-        let (prefixes, code) = bytes.split_at(length);
+        let (prefixes, code) = bytes.split_at(legacy_prefix_len(bytes)?);
         let opcode = match *code {
-            [0x40..=0x4F, 0x0F, opcode, ..] if mode == X86LiftMode::Mode64 => opcode,
+            [0xD5, 0x80..=0xFF, opcode, ..] | [0x40..=0x4F, 0x0F, opcode, ..]
+                if mode == X86LiftMode::Mode64 =>
+            {
+                opcode
+            }
             [0x0F, opcode, ..] => opcode,
             _ => return None,
         };
@@ -234,6 +247,13 @@ impl X86InstructionBytes {
     }
 }
 
+/// Number of legacy prefixes in front of an instruction other than LOCK.
+pub(super) fn legacy_prefix_len(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .position(|byte| !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E | 0x64..=0x67 | 0xF2 | 0xF3))
+}
+
 /// Position of the ModR/M byte of a VEX instruction.
 fn vex_modrm(code: &[u8]) -> Option<usize> {
     let (map, opcode) = match code[0] {
@@ -326,6 +346,90 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn rex2_becomes_rex_unless_an_operand_is_a_new_general_register() {
+        for (source, expected) in [
+            // PADDD xmm10, xmm9 with R4 and B4, and PSUBB mm2, mm1.
+            (
+                &[0x66, 0xD5, 0xD5, 0xFE, 0xD1][..],
+                &[0x66, 0x45, 0x0F, 0xFE, 0xD1][..],
+            ),
+            (&[0xD5, 0xD0, 0xF8, 0xD1], &[0x0F, 0xF8, 0xD1]),
+            // CVTSI2SD xmm2, rcx with R4, and PSRLD xmm9, 5 with B4.
+            (
+                &[0xF2, 0xD5, 0xC8, 0x2A, 0xD1],
+                &[0xF2, 0x48, 0x0F, 0x2A, 0xD1],
+            ),
+            (
+                &[0x66, 0xD5, 0x91, 0x72, 0xD1, 5],
+                &[0x66, 0x41, 0x0F, 0x72, 0xD1, 5],
+            ),
+            // MOVUPS xmm10, [r9+r12*2+8]: the address has no new register.
+            (
+                &[0xD5, 0xC7, 0x10, 0x54, 0x61, 8],
+                &[0x47, 0x0F, 0x10, 0x54, 0x61, 8],
+            ),
+            // SHUFPS xmm10, gs:[r17+8], 1, the same with a 32-bit displacement
+            // and with [r17+r28*2].
+            (
+                &[0x65, 0xD5, 0x94, 0xC6, 0x51, 8, 1],
+                &[0x65, 0x44, 0x0F, 0xC6, 0x13, 1],
+            ),
+            (
+                &[0x65, 0xD5, 0x94, 0xC6, 0x91, 8, 0, 0, 0, 1],
+                &[0x65, 0x44, 0x0F, 0xC6, 0x13, 1],
+            ),
+            (
+                &[0x65, 0xD5, 0xB6, 0xC6, 0x14, 0x61, 1],
+                &[0x65, 0x44, 0x0F, 0xC6, 0x13, 1],
+            ),
+            // SHUFPS xmm2, [r28*2+disp32], 1 and PINSRW xmm2, [r16], 1.
+            (
+                &[0xD5, 0xA2, 0xC6, 0x14, 0x65, 8, 0, 0, 0, 1],
+                &[0x0F, 0xC6, 0x13, 1],
+            ),
+            (
+                &[0x66, 0xD5, 0x90, 0xC4, 0x10, 1],
+                &[0x66, 0x0F, 0xC4, 0x13, 1],
+            ),
+            // MOVSD xmm2, [rip+8]: B4 has no effect.
+            (
+                &[0xF2, 0xD5, 0x90, 0x10, 0x15, 8, 0, 0, 0],
+                &[0xF2, 0x0F, 0x10, 0x15, 8, 0, 0, 0],
+            ),
+            // CVTTSD2SI rcx, xmm2 with 66, which has no effect either.
+            (
+                &[0x66, 0xF2, 0xD5, 0x98, 0x2C, 0xCA],
+                &[0xF2, 0x48, 0x0F, 0x2C, 0xCA],
+            ),
+        ] {
+            assert_eq!(
+                canonical(source, Mode64).as_deref(),
+                Some(expected),
+                "{source:02X?}"
+            );
+            // AAD in other modes.
+            assert_eq!(canonical(source, Mode32), None, "{source:02X?}");
+        }
+        for bytes in [
+            // CVTSI2SD xmm2, r17d; CVTTSD2SI r17d, xmm2; MOVMSKPS r18d, xmm1.
+            &[0xF2, 0xD5, 0x90, 0x2A, 0xD1][..],
+            &[0xF2, 0xD5, 0xC0, 0x2C, 0xCA],
+            &[0xD5, 0xC0, 0x50, 0xD1],
+            // MOVNTI [r16], ecx; IMUL r18d, ecx; ADD r18d, ecx.
+            &[0xD5, 0x90, 0xC3, 0x08],
+            &[0xD5, 0xC0, 0xAF, 0xD1],
+            &[0xD5, 0x40, 0x03, 0xD1],
+        ] {
+            assert_eq!(canonical(bytes, Mode64), None, "{bytes:02X?}");
+        }
+        // CVTSI2SD xmm2, r17d with 66 keeps REX2, which names the register.
+        assert_eq!(
+            canonical(&[0x66, 0xF2, 0xD5, 0x90, 0x2A, 0xD1], Mode64).as_deref(),
+            Some(&[0xF2, 0xD5, 0x90, 0x2A, 0xD1][..])
+        );
     }
 
     #[test]

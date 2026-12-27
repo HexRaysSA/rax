@@ -2,10 +2,11 @@
 
 use crate::cpu::X86_64Vcpu;
 use crate::memory::AccessType;
+use rax_core::error::MemoryAccessKind;
 use rax_smir::abi::x86_64::GuestRegs;
 use rax_smir::abi::x86_64::{
-    X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE, X86_JIT_VECTOR_LOAD_CLEAR,
-    X86_JIT_VECTOR_LOAD_PLAIN_RAM, X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
+    X86_JIT_VECTOR_CHECKED_SCRATCH_BASE, X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE,
+    X86_JIT_VECTOR_LOAD_CLEAR, X86_JIT_VECTOR_LOAD_PLAIN_RAM, X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
     X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE, X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST,
     X86_JIT_VECTOR_SCRATCH_INDEX,
 };
@@ -47,6 +48,17 @@ fn log_old_bytes(vcpu: &mut X86_64Vcpu, addr: u64, len: usize, unit: usize) {
             return;
         }
     }
+}
+
+/// Forms of a store with an opmask.
+#[derive(Clone, Copy)]
+enum MaskedStore {
+    /// Store the selected lanes. Other lanes cause no fault.
+    Selected,
+    /// Store as many of the lowest lanes as the opmask selects.
+    Compressed,
+    /// Store the selected lanes if the complete operand is writable.
+    Checked,
 }
 
 /// The lowest `count` bits.
@@ -137,6 +149,13 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
     let addr = vcpu.jit_normalize_linear(addr);
     let mut bytes = [0u8; 64];
     let bytes = &mut bytes[..size as usize];
+    if vcpu.mmu.is_watched(addr, u64::from(size))
+        || vcpu
+            .check_operand_alignment(addr, bytes.len(), MemoryAccessKind::Read)
+            .is_err()
+    {
+        return 0;
+    }
     if flags & X86_JIT_VECTOR_LOAD_PLAIN_RAM != 0
         && !vcpu
             .mmu
@@ -183,33 +202,40 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_load(
 /// Indices above [`X86_JIT_VECTOR_MASKED_SCRATCH_BASE`] do the same for lanes
 /// of 1, 2, 4 and 8 bytes. Indices above
 /// [`X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE`] write the lowest lanes, as many
-/// as the opmask selects.
+/// as the opmask selects. Indices above
+/// [`X86_JIT_VECTOR_CHECKED_SCRATCH_BASE`] write the selected lanes if the
+/// complete operand is writable ordinary RAM.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
     state: *mut GuestRegs,
     addr: u64,
     src_idx: u32,
     size: u32,
 ) -> u64 {
-    // Lane size and opmask register of a masked store, and whether the store
-    // is compressed.
+    // Lane size and opmask register of a masked store.
     let masked = match src_idx {
         0..=X86_JIT_VECTOR_SCRATCH_INDEX => None,
         index @ X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE
-            ..=X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST => {
-            Some((2, index - X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE, false))
-        }
+            ..=X86_JIT_VECTOR_MASKED_WORD_SCRATCH_LAST => Some((
+            2,
+            index - X86_JIT_VECTOR_MASKED_WORD_SCRATCH_BASE,
+            MaskedStore::Selected,
+        )),
         index => {
-            let compressed = index >= X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE;
-            let base = if compressed {
-                X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE
+            let (base, form) = if index >= X86_JIT_VECTOR_CHECKED_SCRATCH_BASE {
+                (X86_JIT_VECTOR_CHECKED_SCRATCH_BASE, MaskedStore::Checked)
+            } else if index >= X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE {
+                (
+                    X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE,
+                    MaskedStore::Compressed,
+                )
             } else {
-                X86_JIT_VECTOR_MASKED_SCRATCH_BASE
+                (X86_JIT_VECTOR_MASKED_SCRATCH_BASE, MaskedStore::Selected)
             };
             let selector = index.wrapping_sub(base);
             if selector >= 32 || selector % 8 == 0 {
                 return 0;
             }
-            Some((1 << (selector / 8), selector % 8, compressed))
+            Some((1 << (selector / 8), selector % 8, form))
         }
     };
     let minimum = match masked {
@@ -228,6 +254,12 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let addr = vcpu.jit_normalize_linear(addr);
+    if vcpu
+        .check_operand_alignment(addr, size as usize, MemoryAccessKind::Write)
+        .is_err()
+    {
+        return 0;
+    }
     let source = if src_idx >= X86_JIT_VECTOR_SCRATCH_INDEX {
         &state.vector_scratch
     } else {
@@ -239,24 +271,38 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_vec_store(
         chunk.copy_from_slice(&word[..chunk.len()]);
     }
 
-    if let Some((lane, register, compressed)) = masked {
+    if let Some((lane, register, form)) = masked {
         let mut mask = state.k[register as usize];
-        if compressed {
-            mask = low_bits((mask & low_bits(size / lane)).count_ones());
+        match form {
+            MaskedStore::Selected => {}
+            MaskedStore::Compressed => {
+                mask = low_bits((mask & low_bits(size / lane)).count_ones());
+            }
+            MaskedStore::Checked => {
+                let is_writable =
+                    vcpu.mmu
+                        .write_range_is_plain_ram(addr, size as usize, &vcpu.sregs);
+                if !is_writable {
+                    return 0;
+                }
+            }
         }
-        return u64::from(masked_store(
-            vcpu,
-            addr,
-            &bytes[..size as usize],
-            lane as usize,
-            mask,
-        ));
+        if !masked_store(vcpu, addr, &bytes[..size as usize], lane as usize, mask) {
+            return 0;
+        }
+        // Without a selected lane, the page has to stay clean.
+        if mask & low_bits(size / lane) != 0 && state.has_write_tlb() {
+            populate_inline_tlb(vcpu, addr, size, AccessType::Write);
+        }
+        return 1;
     }
 
     let Some(last) = addr.checked_add(u64::from(size) - 1) else {
         return 0;
     };
-    if vcpu.mmu.is_code_page(addr) || vcpu.mmu.is_code_page(last) {
+    if vcpu.mmu.store_hits_own_code(addr, last, &vcpu.sregs)
+        || vcpu.mmu.is_watched(addr, u64::from(size))
+    {
         return 0;
     }
     log_old_bytes(vcpu, addr, size as usize, 8);
@@ -756,17 +802,47 @@ mod tests {
             }
         }
 
+        // A checked store writes the selected lanes, but only if the complete
+        // operand is RAM.
+        for (lane_log2, register) in (0..4u32).zip([4u32, 1, 7, 2]) {
+            let lane = 1usize << lane_log2;
+            let tag = X86_JIT_VECTOR_CHECKED_SCRATCH_BASE + 8 * lane_log2 + register;
+            for size in [16usize, 32, 64] {
+                for mask in masks {
+                    let what = format!("lane={lane} size={size} mask={mask:#x}");
+                    let start = 0x10000 - size as u64;
+                    mem.write_slice(&[0x11; 64], GuestAddress(0x10000 - 64))
+                        .unwrap();
+                    assert_eq!(store(start + 1, tag, size as u32, mask), 0, "{what}");
+                    let mut after = [0u8; 64];
+                    mem.read_slice(&mut after, GuestAddress(0x10000 - 64))
+                        .unwrap();
+                    assert_eq!(after, [0x11; 64], "{what}");
+
+                    assert_eq!(store(start, tag, size as u32, mask), 1, "{what}");
+                    let mut after = vec![0u8; size];
+                    mem.read_slice(&mut after, GuestAddress(start)).unwrap();
+                    for (index, &byte) in after.iter().enumerate() {
+                        let is_selected = mask >> (index / lane) & 1 != 0;
+                        let expected = if is_selected { source[index] } else { 0x11 };
+                        assert_eq!(byte, expected, "{what}: byte {index}");
+                    }
+                }
+            }
+        }
+
         // K0 and tags behind the last lane size name no masked store, and a
         // lane does not exceed the transfer.
         for base in [
             X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
             X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE,
+            X86_JIT_VECTOR_CHECKED_SCRATCH_BASE,
         ] {
             for (tag, size) in [(base, 16), (base + 8, 16), (base + 25, 4)] {
                 assert_eq!(store(0x4000, tag, size, u64::MAX), 0, "tag={tag}");
             }
         }
-        let behind = X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE + 33;
+        let behind = X86_JIT_VECTOR_CHECKED_SCRATCH_BASE + 33;
         assert_eq!(store(0x4000, behind, 16, u64::MAX), 0);
     }
 

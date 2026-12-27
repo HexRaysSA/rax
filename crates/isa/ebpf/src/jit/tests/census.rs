@@ -2,10 +2,10 @@
 //!
 //! A form is an opcode with the subtype that other fields select. Each form
 //! runs once in the interpreter and once natively. A form is native when the
-//! generated code completes it, a helper when the runtime performs part of it,
-//! a callout when the instruction itself is a request to the host, an exit
-//! when the interpreter has to execute it, and rejected when it does not
-//! compile.
+//! generated code completes it, a helper when it calls the runtime or a
+//! function of the host and goes on, a callout when the interpreter executes
+//! it between two parts of the native code, an exit when native code does not
+//! go on behind it, and rejected when it does not compile.
 
 use std::collections::BTreeMap;
 
@@ -178,19 +178,21 @@ fn classify(form: Form, encoding: &[u8], dialect: EbpfDialect, endian: Endian) -
         .iter()
         .any(|site| site.pc == TEXT && matches!(site.action, EbpfSiteAction::Helper(_)));
     if stats.interpreted_instructions != 0 {
-        Class::Exit
-    } else if calls_host {
-        Class::Callout
-    } else if stats.runtime_accesses != 0 {
+        if stats.native_instructions != 0 {
+            Class::Callout
+        } else {
+            Class::Exit
+        }
+    } else if calls_host || stats.runtime_accesses != 0 {
         Class::Helper
     } else {
         Class::Native
     }
 }
 
-/// Print and check the census of one dialect. The only instructions that
-/// leave the generated code are the calls whose target is a host function.
-fn census(guest: &str, dialect: EbpfDialect, endian: Endian, total: usize, callouts: &[Form]) {
+/// Print and check the census of one dialect. The only instructions that need
+/// a function outside of the generated code are the calls of host functions.
+fn census(guest: &str, dialect: EbpfDialect, endian: Endian, total: usize, helpers: &[Form]) {
     let forms = forms(dialect, endian);
     let mut classes: BTreeMap<Class, Vec<Form>> = BTreeMap::new();
     for (form, encoding) in &forms {
@@ -209,10 +211,10 @@ fn census(guest: &str, dialect: EbpfDialect, endian: Endian, total: usize, callo
         count(Class::Reject),
     );
     let of = |class| classes.get(&class).map_or(&[][..], Vec::as_slice);
-    assert_eq!(of(Class::Helper), &[]);
-    assert_eq!(of(Class::Exit), &[]);
-    assert_eq!(of(Class::Reject), &[]);
-    assert_eq!(of(Class::Callout), callouts);
+    assert_eq!(of(Class::Helper), helpers);
+    for class in [Class::Callout, Class::Exit, Class::Reject] {
+        assert_eq!(of(class), &[], "{class:?}");
+    }
     assert_eq!(forms.len(), total, "{:x?}", forms.keys());
 }
 
@@ -236,10 +238,10 @@ fn rfc9669() {
     // Three kinds of CALL, and EXIT.
     let calls = 3 + 1;
     let total = memory + alu32 + alu64 + swaps + jumps + calls;
-    let callouts = [STATIC_HELPER, BTF_HELPER];
+    let helpers = [STATIC_HELPER, BTF_HELPER];
     let dialect = EbpfDialect::Rfc9669;
-    census("ebpf-le", dialect, Endian::Little, total, &callouts);
-    census("ebpf-be", dialect, Endian::Big, total, &callouts);
+    census("ebpf-le", dialect, Endian::Little, total, &helpers);
+    census("ebpf-be", dialect, Endian::Big, total, &helpers);
 }
 
 #[test]

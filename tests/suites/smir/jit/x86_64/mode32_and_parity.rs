@@ -1,5 +1,5 @@
 //! Track E end-to-end JIT runtime tests: 32-bit compatibility / flat protected
-//! mode (`X86LiftMode::Mode32`), fail-closed 16-bit & non-flat mode gating,
+//! mode (`X86LiftMode::Mode32`), 16-bit, virtual-8086 and non-flat mode gating,
 //! and 64-bit `66h` near control-flow parity.
 
 use super::*;
@@ -160,7 +160,7 @@ fn mode32_jit_executes_inc_dec_disp32_stack_lea_gs_wrap_call_and_matches_direct(
 }
 
 #[test]
-fn mode_gating_admits_16bit_and_non_flat_while_vm86_fails_closed() {
+fn mode_gating_admits_16bit_non_flat_and_virtual_8086_code() {
     // Simple loop: dec cx/ecx (FF C9); jnz -4 (75 FC); hlt (F4)
     let code = [0xFF, 0xC9, 0x75, 0xFC, 0xF4];
 
@@ -234,16 +234,43 @@ fn mode_gating_admits_16bit_and_non_flat_while_vm86_fails_closed() {
         );
     }
 
-    // 5. Virtual-8086 mode (RFLAGS.VM = 1) -> must remain fail-closed!
+    // 5. Virtual-8086 mode (RFLAGS.VM = 1), which has real-mode segments at CPL 3
+    //    -> admitted by Mode16 JIT!
     {
         let (mut vcpu, _) = make_mode32_vcpu(&code, 0x2000, 0x8000);
+        let mut sregs = vcpu.get_sregs().unwrap();
+        sregs.efer = 0;
+        let segment = |selector: u16, code| Segment {
+            base: u64::from(selector) << 4,
+            limit: 0xFFFF,
+            type_: 3,
+            dpl: 3,
+            db: false,
+            g: false,
+            ..flat32_segment(selector, code)
+        };
+        sregs.cs = segment(0x200, true);
+        sregs.ss = segment(0, false);
+        sregs.ds = segment(0, false);
+        sregs.es = segment(0, false);
+        sregs.fs = segment(0, false);
+        sregs.gs = segment(0, false);
+        vcpu.set_sregs(&sregs).unwrap();
         let mut regs = vcpu.get_regs().unwrap();
         regs.rflags |= 1 << 17; // VM
+        regs.rip = 0;
         regs.rcx = 80;
         vcpu.set_regs(&regs).unwrap();
-        assert!(!vcpu.jit_try_block().unwrap(), "VM86 mode must fail closed");
-        assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-        assert_eq!(vcpu.jit_region_count(), 0);
+        // HLT is privileged there, so the run ends in front of it.
+        let run = vcpu.run_retirement_budget(160).unwrap();
+        assert_eq!(run.retired, 160);
+        let regs = vcpu.get_regs().unwrap();
+        assert_eq!((regs.rcx, regs.rip), (0, 4));
+        assert_ne!(regs.rflags & 1 << 17, 0);
+        assert!(
+            vcpu.jit_region_count() > 0,
+            "virtual-8086 mode hot loop should compile natively"
+        );
     }
 }
 

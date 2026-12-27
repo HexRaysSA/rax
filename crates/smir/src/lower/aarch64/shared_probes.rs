@@ -100,12 +100,13 @@ impl BlockProbes {
 
 impl SharedProbes {
     pub(super) fn new<'a>(blocks: impl Iterator<Item = &'a SmirBlock>) -> Self {
-        Self {
-            blocks: blocks
-                .filter_map(|block| Some((block.id, BlockProbes::new(block)?)))
-                .collect(),
-            ..Self::default()
+        let mut probes = Self::default();
+        for block in blocks {
+            if let Some(runs) = BlockProbes::new(block) {
+                probes.blocks.insert(block.id, runs);
+            }
         }
+        probes
     }
 
     /// Offset of the TLB pointer for the access at `position` of `block`, which
@@ -138,6 +139,11 @@ impl SharedProbes {
     pub(super) fn begin_block(&mut self, block: Option<BlockId>) {
         self.block = block;
         self.active.clear();
+    }
+
+    /// Whether the next operations are those of a block, not of a slow path.
+    pub(super) fn is_in_block(&self) -> bool {
+        self.block.is_some()
     }
 
     /// The run of the access of `bytes` bytes at `guest_pc` in the current block.
@@ -213,8 +219,13 @@ impl Aarch64Lowerer {
             } else {
                 Aarch64GuestRegs::READ_TLB_PTR_OFFSET
             };
-            let mut probe =
-                self.emit_range_probe(table, &lowest, operands, run.span, false, Some(register))?;
+            let result = Some(register);
+            let recent =
+                self.try_emit_recent_probe(table, &lowest, operands, run.span, elements, result)?;
+            let mut probe = match recent {
+                Some(probe) => probe,
+                None => self.emit_range_probe(table, &lowest, operands, run.span, false, result)?,
+            };
             probe.shared = Some(HostAddress {
                 register,
                 starts: true,
@@ -248,6 +259,7 @@ impl Aarch64Lowerer {
         Ok(FastTlbProbe {
             scratches,
             host_addr: register,
+            index: None,
             offset: 0,
             free,
             branch_sites: vec![(missing, SlowBranchKind::Cbz(register))],
@@ -255,6 +267,7 @@ impl Aarch64Lowerer {
                 register,
                 starts: false,
             }),
+            recent: None,
         })
     }
 

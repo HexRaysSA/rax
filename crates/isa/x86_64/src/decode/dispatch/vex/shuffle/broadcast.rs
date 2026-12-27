@@ -95,8 +95,7 @@ impl X86_64Vcpu {
         }
         let xmm_dst = reg as usize;
 
-        let src_lo = self.read_mem(addr, 8)?;
-        let src_hi = self.read_mem(addr + 8, 8)?;
+        let (src_lo, src_hi) = self.load_xmm(addr)?;
 
         self.regs.xmm[xmm_dst][0] = src_lo;
         self.regs.xmm[xmm_dst][1] = src_hi;

@@ -15,6 +15,8 @@ mod pair;
 mod store;
 mod string;
 mod vector;
+#[cfg(test)]
+mod watch_tests;
 
 pub(super) use {
     atomic::{rax_jit_mem_atomic_rmw, rax_jit_mem_cas},

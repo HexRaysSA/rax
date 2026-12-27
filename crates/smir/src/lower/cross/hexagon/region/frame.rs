@@ -5,6 +5,7 @@ use crate::abi::hexagon::frame::PRED;
 use crate::abi::hexagon::vectors::{
     load_predicate, load_vector, publish_predicate, publish_vector,
 };
+use std::ops::RangeInclusive;
 
 /// Bytes of one entry of the translation table.
 pub const PAGE: u32 = 4096;
@@ -41,6 +42,14 @@ impl PageSet {
     pub fn insert(&mut self, address: u32) {
         let index = (address / PAGE) as usize % TABLE_ENTRIES;
         self.0[index / 64] |= 1 << (index % 64);
+    }
+
+    /// Add all pages with an address in this range.
+    pub fn insert_range(&mut self, addresses: RangeInclusive<u32>) {
+        let pages = addresses.start() / PAGE..=addresses.end() / PAGE;
+        for page in pages.take(TABLE_ENTRIES) {
+            self.insert(page * PAGE);
+        }
     }
 
     pub fn extend(&mut self, other: &Self) {
@@ -85,13 +94,10 @@ impl RegionFrame {
         for (cell, value) in self.cells[PRED..].iter_mut().zip(registers.p) {
             *cell = value.into();
         }
-        // Packets read C4 from the predicates and know their PC, C9. Those
-        // from C18 on are counters.
-        for range in [0..4, 5..9, 10..18] {
-            let controls = &mut self.cells[CONTROL..][range.clone()];
-            for (cell, &value) in controls.iter_mut().zip(&registers.c[range]) {
-                *cell = value.into();
-            }
+        // Nothing reads the cells of C4 and C9, because packets take C4 from the
+        // predicates and know their PC. Those from C18 on are counters.
+        for (cell, &value) in self.cells[CONTROL..].iter_mut().zip(&registers.c[..18]) {
+            *cell = value.into();
         }
         self.cells[CONTROL + GP] = registers.control(GP).into();
     }
@@ -235,9 +241,11 @@ impl RegionFrame {
             return;
         }
         self.clear_ranges();
-        let entries = self.cells[TABLE..LINKS].chunks_exact_mut(TABLE_STRIDE);
-        for (index, entry) in entries.enumerate() {
-            if pages.0[index / 64] & 1 << (index % 64) != 0 {
+        for (group, mut set) in pages.0.into_iter().enumerate() {
+            while set != 0 {
+                let index = 64 * group + set.trailing_zeros() as usize;
+                set &= set - 1;
+                let entry = self.entry(index as u32 * PAGE);
                 entry[TABLE_READ] = INVALID;
                 entry[TABLE_WRITE] = INVALID;
                 entry[TABLE_LOCKED] = INVALID;
@@ -250,6 +258,11 @@ impl RegionFrame {
         for entry in self.cells[TABLE..LINKS].chunks_exact_mut(TABLE_STRIDE) {
             entry[TABLE_WRITE] = INVALID;
         }
+    }
+
+    /// Send stores to the page of this guest address to the vCPU.
+    pub fn remove_writable_entry(&mut self, address: u32) {
+        self.entry(address)[TABLE_WRITE] = INVALID;
     }
 
     /// Send stores to the page with this host address to the vCPU, through

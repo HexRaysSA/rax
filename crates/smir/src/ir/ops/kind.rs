@@ -26,14 +26,15 @@ pub enum OpKind {
     ArmRuntime(ArmRuntimeOp),
     /// An observable eBPF guest instruction boundary. Preserved by optimization;
     /// carries the dialect/byte order and charges one guest instruction.
+    /// `jumps` marks an unconditional jump: a jump checks its target even if that is
+    /// the next instruction. A conditional one keeps its `CondBranch` for this reason.
     EbpfInstruction {
         dialect: rax_model_ebpf::EbpfDialect,
         endian: Endian,
         size: u8,
+        jumps: bool,
     },
-    // ========================================================================
     // INTEGER ARITHMETIC
-    // ========================================================================
     /// Integer addition: dst = src1 + src2
     Add {
         dst: VReg,
@@ -173,9 +174,7 @@ pub enum OpKind {
         flags: FlagUpdate,
     },
 
-    // ========================================================================
     // BITWISE LOGICAL
-    // ========================================================================
     /// Bitwise AND: dst = src1 & src2
     And {
         dst: VReg,
@@ -226,9 +225,7 @@ pub enum OpKind {
         flags: FlagUpdate,
     },
 
-    // ========================================================================
     // SHIFTS AND ROTATES
-    // ========================================================================
     /// Logical shift left: dst = src << amount
     Shl {
         dst: VReg,
@@ -483,9 +480,7 @@ pub enum OpKind {
         width: OpWidth,
     },
 
-    // ========================================================================
     // BIT MANIPULATION
-    // ========================================================================
     /// Bit test: CF = bit(src, index)
     Bt {
         src: VReg,
@@ -662,9 +657,7 @@ pub enum OpKind {
         op_width: OpWidth,
     },
 
-    // ========================================================================
     // DATA MOVEMENT
-    // ========================================================================
     /// Register-to-register move
     Mov {
         dst: VReg,
@@ -748,9 +741,7 @@ pub enum OpKind {
     /// Register-only x86 CMPXCHG, including legacy high-byte and APX EGPR forms.
     X86Cmpxchg(X86CmpxchgOp),
 
-    // ========================================================================
     // MEMORY OPERATIONS
-    // ========================================================================
     /// Load from memory
     Load {
         dst: VReg,
@@ -1072,14 +1063,21 @@ pub enum OpKind {
         natural_alignment: bool,
     },
 
+    /// Raise the fault of a store of `bytes` bytes at `addr` without storing.
+    ///
+    /// EVEX exception class E6NF needs it: a store with an opmask writes only
+    /// the selected elements, but the complete operand must be writable.
+    X86CheckStore {
+        addr: Address,
+        bytes: u8,
+    },
+
     /// Memory fence
     Fence {
         kind: FenceKind,
     },
 
-    // ========================================================================
     // FLOATING POINT (scalar)
-    // ========================================================================
     /// FP add
     FAdd {
         dst: VReg,
@@ -1746,9 +1744,7 @@ pub enum OpKind {
         suppress_exceptions: bool,
     },
 
-    // ========================================================================
     // SIMD / VECTOR OPERATIONS
-    // ========================================================================
     /// Vector add
     VAdd {
         dst: VReg,
@@ -3185,9 +3181,7 @@ pub enum OpKind {
         mask_zeroing: bool,
     },
 
-    // ========================================================================
     // AVX10.1 OPERATIONS
-    // ========================================================================
     /// Integer dot product: dst = acc + dot(src1, src2).
     ///
     /// VNNI uses I8/I16 sources with I32 accumulators. PMADDUBSW uses I8
@@ -3393,9 +3387,7 @@ pub enum OpKind {
         zeroing: bool,
     },
 
-    // ========================================================================
     // AVX10.2 OPERATIONS
-    // ========================================================================
     /// x86 AVX10.2 saturating FP-to-integer conversion.
     ///
     /// This variant represents VCVT[T]{PH,PS,BF16}2I[U]BS and the AVX10.2
@@ -3429,8 +3421,9 @@ pub enum OpKind {
         suppress_exceptions: bool,
     },
 
-    /// VMINMAX with explicit predicate
-    /// VMINMAXPS, VMINMAXPD, VMINMAXSS, VMINMAXSD
+    /// Minimum or maximum as in IEEE 754-2019: VMINMAXPH, VMINMAXPS, VMINMAXPD
+    /// and their scalar forms. A signaling NaN records the invalid exception and
+    /// a denormal operand without a NaN beside it the denormal exception.
     VMinMax {
         dst: VReg,
         src1: VReg,
@@ -3438,7 +3431,9 @@ pub enum OpKind {
         mask: Option<VReg>,
         elem: VecElementType,
         width: VecWidth,
-        /// Immediate encoding the min/max selection
+        /// Bits 1:0 select minimum, maximum, minimum magnitude or maximum
+        /// magnitude. Bits 3:2 select the sign: of `src1`, of the selected
+        /// operand, positive or negative. Bit 4 prefers a number to a NaN.
         imm: u8,
         zeroing: bool,
         scalar: bool,
@@ -3770,9 +3765,7 @@ pub enum OpKind {
         zeroing: bool,
     },
 
-    // ========================================================================
     // FLAG OPERATIONS
-    // ========================================================================
     /// Read flags to register
     ReadFlags {
         dst: VReg,
@@ -3877,8 +3870,9 @@ pub enum OpKind {
 
     /// x86 LDMXCSR/VLDMXCSR: load the 32-bit SIMD control/status register.
     /// `requires_apx` records a legacy REX2 encoding so #UD precedes the
-    /// memory access when APX is disabled. Native execution leaves at the
-    /// exact `next_pc` after a successful, reserved-bit-validated commit.
+    /// memory access when APX is disabled. Native execution can leave at the
+    /// exact `next_pc` after a successful, reserved-bit-validated commit that
+    /// changes the exception masks.
     X86LoadMxcsr {
         addr: Address,
         requires_apx: bool,
@@ -4166,9 +4160,7 @@ pub enum OpKind {
         width: OpWidth,
     },
 
-    // ========================================================================
     // SYSTEM / PRIVILEGED
-    // ========================================================================
     /// System call
     Syscall {
         num: VReg,
@@ -4215,9 +4207,7 @@ pub enum OpKind {
         subleaf: VReg,
     },
 
-    // ========================================================================
     // HEXAGON SCALAR FLOATING POINT (F2_*)
-    // ========================================================================
     /// Scalar Hexagon operation on raw integer or floating-point bits. A
     /// predicate result is 0x00 or 0xff. Unary operations ignore src2.
     /// The operation reads USR.FPRND and accumulates IEEE flags into USR.
@@ -4298,9 +4288,7 @@ pub enum OpKind {
         src2: VReg,
     },
 
-    // ========================================================================
     // RISC-V SCALAR FLOATING POINT (OP-FP / FMA)
-    // ========================================================================
     /// RISC-V scalar OP-FP / FMA instruction, computed bit-exactly via the same
     /// soft-float primitives as the qemu-verified `RiscVCpu` interpreter
     /// (`rax_model_riscv::float::eval_scalar_fp`). Covers arithmetic, FMA, min/max,
@@ -4373,9 +4361,7 @@ pub enum OpKind {
         state: Box<RvVectorState>,
     },
 
-    // ========================================================================
     // META / DEBUG
-    // ========================================================================
     /// No-op
     Nop,
 

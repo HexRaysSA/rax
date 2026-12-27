@@ -2,7 +2,7 @@
 
 use crate::decode::dispatch::evex::*;
 use rax_contracts::VcpuExit;
-use rax_core::error::Result;
+use rax_core::error::{MemoryAccessKind, Result};
 use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
@@ -202,10 +202,11 @@ impl X86_64Vcpu {
     }
 
     pub(crate) fn load_zmm_data(&mut self, addr: u64, vl: usize) -> Result<[u8; 64]> {
+        self.check_operand_alignment(addr, vl, MemoryAccessKind::Read)?;
         let mut data = [0u8; 64];
         for i in 0..(vl / 8) {
             let start = i * 8;
-            let val = self.read_mem(self.segment_linear(addr, start as u64), 8)?;
+            let val = self.read_mem_part(self.segment_linear(addr, start as u64), 8)?;
             data[start..start + 8].copy_from_slice(&val.to_le_bytes());
         }
         Ok(data)

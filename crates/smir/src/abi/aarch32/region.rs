@@ -5,8 +5,11 @@ use core::mem::offset_of;
 
 /// Entries of one [`A32TranslationTable`].
 pub const A32_TLB_ENTRIES: usize = 1024;
-/// Entries of the jump cache.
+/// Entries of the first part of an [`A32JumpTable`]. A host instruction can
+/// address all of them with a constant offset.
 pub const A32_JUMP_ENTRIES: usize = 2048;
+/// Entries of the second part.
+pub const A32_FAR_JUMP_ENTRIES: usize = 8192;
 /// log2 of the page size of an inline translation.
 pub const A32_PAGE_SHIFT: u32 = 12;
 /// Host addresses that a block can keep for several accesses.
@@ -18,6 +21,14 @@ pub const A32_SERVICE_EXIT: u32 = 0;
 pub const A32_SERVICE_CONTINUE: u32 = 1;
 /// The runtime filled the inline translation; repeat the access.
 pub const A32_SERVICE_RETRY: u32 = 2;
+/// The runtime completed the instruction; go on with the block whose code is
+/// at [`A32NativeState::jump_code`].
+pub const A32_SERVICE_JUMP: u32 = 3;
+
+/// The site number with which native code asks for the block at the address
+/// that it passes, because the jump cache has no entry for it. The runtime
+/// replies with [`A32_SERVICE_JUMP`] or with [`A32_SERVICE_EXIT`].
+pub const A32_SITE_FIND: u32 = u32::MAX;
 
 /// An inline translation from a guest page to host memory.
 #[repr(C)]
@@ -66,17 +77,34 @@ impl A32JumpEntry {
     };
 }
 
-/// A direct-mapped table from guest addresses to region entries.
+/// A table from guest addresses to region entries with two direct-mapped
+/// parts. A target has a slot in each. Native code looks at the first one and
+/// then, if another target is there, at the second one.
 #[repr(C, align(64))]
 #[derive(Clone, Debug)]
 pub struct A32JumpTable {
-    pub entries: [A32JumpEntry; A32_JUMP_ENTRIES],
+    pub entries: [A32JumpEntry; A32_JUMP_ENTRIES + A32_FAR_JUMP_ENTRIES],
 }
 
+/// The slot of a jump target is taken from the bits of the target from this
+/// one on, after [`A32_JUMP_FOLD`] or [`A32_FAR_JUMP_FOLD`].
+pub const A32_JUMP_SHIFT: u32 = 1;
+/// The target is combined with itself shifted right by this. Two pages of A32
+/// code, which has no odd halfword addresses, then share the first part.
+pub const A32_JUMP_FOLD: u32 = A32_JUMP_ENTRIES.ilog2();
+/// The same for the second part, which has room for eight pages of A32 code.
+pub const A32_FAR_JUMP_FOLD: u32 = A32_FAR_JUMP_ENTRIES.ilog2();
+
 impl A32JumpTable {
-    /// The slot of a guest address with the T bit in bit 0.
+    /// The slot of a guest address with the T bit in bit 0 in the first part.
     pub fn index(target: u32) -> usize {
-        (target >> 1) as usize % A32_JUMP_ENTRIES
+        ((target ^ target >> A32_JUMP_FOLD) >> A32_JUMP_SHIFT) as usize % A32_JUMP_ENTRIES
+    }
+
+    /// Its slot in the second part, counted from the start of the table.
+    pub fn far_index(target: u32) -> usize {
+        let folded = (target ^ target >> A32_FAR_JUMP_FOLD) >> A32_JUMP_SHIFT;
+        A32_JUMP_ENTRIES + folded as usize % A32_FAR_JUMP_ENTRIES
     }
 }
 
@@ -167,7 +195,7 @@ pub struct A32NativeState {
     pub paired_value: u64,
     /// CPSR.I and CPSR.F positions of the interrupts that wait to be
     /// unmasked. Native code leaves an instruction that unmasks one to the
-    /// interpreter.
+    /// runtime.
     pub pending_interrupts: u32,
     /// The SPSR of the current mode, or 0 if it has none.
     pub saved_status: u32,
@@ -176,6 +204,12 @@ pub struct A32NativeState {
     /// Host addresses that several accesses of a block share, where the host
     /// has no registers for them. Valid within the block.
     pub windows: [u64; A32_WINDOWS],
+    /// The code address for [`A32_SERVICE_JUMP`].
+    pub jump_code: u64,
+    /// SP and LR of User mode, unless the current mode uses them itself.
+    pub user_stack: [u32; 2],
+    /// SCTLR.
+    pub system_control: u32,
 }
 
 impl Default for A32NativeState {
@@ -214,6 +248,9 @@ impl Default for A32NativeState {
             saved_status: 0,
             privileged_thread_id: 0,
             windows: [0; A32_WINDOWS],
+            jump_code: 0,
+            user_stack: [0; 2],
+            system_control: 0,
         }
     }
 }
@@ -251,6 +288,9 @@ impl A32NativeState {
     pub const SAVED_STATUS_OFFSET: u32 = offset_of!(Self, saved_status) as u32;
     pub const PRIVILEGED_THREAD_ID_OFFSET: u32 = offset_of!(Self, privileged_thread_id) as u32;
     pub const WINDOWS_OFFSET: u32 = offset_of!(Self, windows) as u32;
+    pub const JUMP_CODE_OFFSET: u32 = offset_of!(Self, jump_code) as u32;
+    pub const USER_STACK_OFFSET: u32 = offset_of!(Self, user_stack) as u32;
+    pub const SYSTEM_CONTROL_OFFSET: u32 = offset_of!(Self, system_control) as u32;
 
     /// Stores the condition flags in the forms both hosts read.
     pub fn set_nzcv(&mut self, n: bool, z: bool, c: bool, v: bool) {
@@ -290,6 +330,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn neighboring_code_does_not_share_jump_slots() {
+        type Index = fn(u32) -> usize;
+        let near: Index = A32JumpTable::index;
+        let parts = [
+            (near, 0..A32_JUMP_ENTRIES),
+            (
+                A32JumpTable::far_index,
+                A32_JUMP_ENTRIES..A32_JUMP_ENTRIES + A32_FAR_JUMP_ENTRIES,
+            ),
+        ];
+        for (index, slots) in parts {
+            for size in [2, 4] {
+                // One page of T32 or two of A32 code fill the first part.
+                let code = slots.len() as u32 * size;
+                for start in [0, 0x8000, 0x0040_8000, 0xc000_8000] {
+                    let mut used = std::collections::BTreeSet::new();
+                    for address in (start..start + code).step_by(size as usize) {
+                        let target = address | u32::from(size == 2);
+                        assert!(slots.contains(&index(target)), "{target:#x}");
+                        assert!(used.insert(index(target)), "{target:#x}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn state_layout_is_stable() {
         assert_eq!(A32NativeState::R_OFFSET, 0);
         assert_eq!(A32NativeState::EXIT_PC_OFFSET, 60);
@@ -311,7 +378,10 @@ mod tests {
         assert_eq!(A32NativeState::SAVED_STATUS_OFFSET, 260);
         assert_eq!(A32NativeState::PRIVILEGED_THREAD_ID_OFFSET, 264);
         assert_eq!(A32NativeState::WINDOWS_OFFSET, 272);
-        assert_eq!(size_of::<A32NativeState>(), 296);
+        assert_eq!(A32NativeState::JUMP_CODE_OFFSET, 296);
+        assert_eq!(A32NativeState::USER_STACK_OFFSET, 304);
+        assert_eq!(A32NativeState::SYSTEM_CONTROL_OFFSET, 312);
+        assert_eq!(size_of::<A32NativeState>(), 320);
         assert_eq!(size_of::<A32TlbEntry>(), 16);
         assert_eq!(size_of::<A32JumpEntry>(), 16);
     }

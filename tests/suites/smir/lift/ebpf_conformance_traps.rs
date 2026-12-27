@@ -581,6 +581,55 @@ fn jumps_out_of_the_text_trap_at_the_jump() {
 }
 
 #[test]
+fn a_taken_jump_to_the_end_of_the_text_traps_at_the_jump() {
+    // The jump is the last of three slots and leads to the next one.
+    const JUMP: u64 = 16;
+    const TEXT_END: u64 = 24;
+    let trap = |pc| EbpfTrap::CallOutsideTextSegment {
+        pc,
+        target_pc: TEXT_END,
+    };
+    for (dialect, endian) in dialects() {
+        let set = encode_insn(0xb7, 1, 0, 0, 7, endian);
+        let other = encode_insn(0xb7, 2, 0, 0, 1, endian);
+        let exit = encode_insn(0x95, 0, 0, 0, 0, endian);
+        let jump = encode_insn(0x05, 0, 0, 0, 0, endian);
+        let jump_if_seven = encode_insn(0x15, 1, 0, 0, 7, endian);
+        let config = EbpfConfig {
+            dialect,
+            endian,
+            text_range: Some((0, TEXT_END)),
+            ..EbpfConfig::default()
+        };
+        for (name, first, last, r1, expected, executed) in [
+            ("always", other, jump, 0, trap(JUMP), 3),
+            ("taken", other, jump_if_seven, 7, trap(JUMP), 3),
+            ("not taken", other, jump_if_seven, 6, trap(TEXT_END), 4),
+            ("known", set, jump_if_seven, 0, trap(JUMP), 3),
+        ] {
+            let text = [first, other, last];
+            // Optimization can join code that follows the text to the jump.
+            for program in [text.concat(), [text.concat(), exit.to_vec()].concat()] {
+                let regs = [(1, r1)];
+                let label = format!("{dialect:?} {name}, {} bytes", program.len());
+                let (exit, count, pc) = direct_trap(&program, &config, &regs, 256);
+                assert_eq!(exit, EbpfExit::Trap(expected), "{label}");
+                assert_eq!(count, executed, "{label}");
+                for opt in [OptLevel::O0, OptLevel::O1, OptLevel::O2] {
+                    let (reason, smir_count, smir_pc) =
+                        smir_trap(&program, &config, &regs, 256, opt);
+                    assert!(
+                        matches!(reason, ExitReason::EbpfTrap(trap) if trap == expected),
+                        "{label} {opt:?}: {reason:?}"
+                    );
+                    assert_eq!((smir_count, smir_pc), (count, pc), "{label} {opt:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn sbpf_call_entry_follows_the_reference_order_and_stays_precise() {
     use rax::isa::ebpf::MM_BYTECODE_START;
     let le = Endian::Little;

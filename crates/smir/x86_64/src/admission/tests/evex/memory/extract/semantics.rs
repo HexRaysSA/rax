@@ -1,5 +1,7 @@
 //! Independent E6NF/E9NF semantics, optimizer parity, and fault frontiers.
 
+use std::cell::RefCell;
+
 use super::*;
 use rax_smir::ir::TrapKind;
 use rax_smir::ir::flags::MaterializedFlags;
@@ -232,6 +234,8 @@ struct RecordingMemory {
     inner: FlatMemory,
     reads: Vec<(GuestAddr, usize)>,
     writes: Vec<(GuestAddr, usize)>,
+    /// Checks for write access without an access.
+    write_checks: RefCell<Vec<(GuestAddr, usize)>>,
     fault_reads: bool,
     fault_writes: bool,
 }
@@ -244,6 +248,7 @@ impl RecordingMemory {
             inner,
             reads: Vec::new(),
             writes: Vec::new(),
+            write_checks: RefCell::default(),
             fault_reads,
             fault_writes,
         }
@@ -342,6 +347,9 @@ impl SmirMemory for RecordingMemory {
     }
 
     fn probe(&self, addr: GuestAddr, size: usize, write: bool) -> Result<(), MemoryError> {
+        if write {
+            self.write_checks.borrow_mut().push((addr, size));
+        }
         if (write && self.fault_writes) || (!write && self.fault_reads) {
             Err(MemoryError::PageFault {
                 addr,
@@ -354,8 +362,47 @@ impl SmirMemory for RecordingMemory {
     }
 }
 
+/// The SDM leaves the elements without a mask bit unchanged, so the instruction
+/// neither reads nor writes them. Another CPU can store to them meanwhile.
 #[test]
-fn e6nf_empty_and_out_of_range_masks_still_issue_one_full_read_and_write() {
+fn e6nf_masked_extraction_accesses_only_the_selected_elements() {
+    for (ordinal, shape) in CHUNK_SHAPES.into_iter().enumerate() {
+        let case = ExtractMemoryCase::Chunk {
+            shape,
+            source: 31,
+            writemask: Some(5),
+            immediate: 0xFF,
+        };
+        let element = shape.elem().bytes() as usize;
+        for mask_value in 1..=lane_mask(case.lanes()) {
+            let initial = initial_state(case, ordinal, MEMORY_ADDRESS, mask_value);
+            let bytes = memory_bytes(ordinal);
+            for level in LEVELS {
+                let function = optimize(lift_case(case), level);
+                let mut memory = RecordingMemory::new(&bytes, false, false);
+                let (result, _) = execute(&function, &initial, &mut memory);
+                assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
+                let selected: Vec<_> = (0..case.lanes())
+                    .filter(|lane| mask_value >> lane & 1 != 0)
+                    .map(|lane| (MEMORY_ADDRESS + (lane * element) as u64, element))
+                    .collect();
+                assert_eq!(
+                    memory.writes, selected,
+                    "{level:?} {case:?} {mask_value:#x}"
+                );
+                assert!(memory.reads.is_empty(), "{level:?} {case:?}");
+                assert_eq!(
+                    *memory.write_checks.borrow(),
+                    [(MEMORY_ADDRESS, case.memory_size() as usize)],
+                    "{level:?} {case:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn e6nf_empty_and_out_of_range_masks_check_the_complete_operand() {
     let shapes = [
         CHUNK_SHAPES[0],
         CHUNK_SHAPES[1],
@@ -381,13 +428,12 @@ fn e6nf_empty_and_out_of_range_masks_still_issue_one_full_read_and_write() {
             let (result, actual_state) = execute(&function, &initial, &mut memory);
             assert!(matches!(result, BlockResult::Exit(ExitReason::Halt)));
             assert_eq!(actual_state, initial, "{case:?}");
+            assert!(memory.reads.is_empty(), "{case:?}");
+            assert!(memory.writes.is_empty(), "{case:?}");
             assert_eq!(
-                memory.reads,
-                vec![(MEMORY_ADDRESS, case.memory_size() as usize)]
-            );
-            assert_eq!(
-                memory.writes,
-                vec![(MEMORY_ADDRESS, case.memory_size() as usize)]
+                *memory.write_checks.borrow(),
+                [(MEMORY_ADDRESS, case.memory_size() as usize)],
+                "{case:?}"
             );
             let mut observed = [0u8; 64];
             memory.inner.read(MEMORY_ADDRESS, &mut observed).unwrap();
@@ -399,48 +445,36 @@ fn e6nf_empty_and_out_of_range_masks_still_issue_one_full_read_and_write() {
 }
 
 #[test]
-fn e6nf_read_and_write_faults_are_ordered_and_noncommitting() {
+fn e6nf_write_faults_do_not_depend_on_the_mask_and_commit_nothing() {
     let case = ExtractMemoryCase::Chunk {
         shape: CHUNK_SHAPES[11],
         source: 31,
         writemask: Some(7),
         immediate: 0xFF,
     };
-    let initial = initial_state(case, 9, MEMORY_ADDRESS, 0);
     let bytes = memory_bytes(9);
     let function = optimize(lift_case(case), OptLevel::O2);
-
-    let mut read_fault = RecordingMemory::new(&bytes, true, false);
-    let (result, actual_state) = execute(&function, &initial, &mut read_fault);
-    assert!(matches!(
-        result,
-        BlockResult::Exit(ExitReason::MemoryFault {
-            addr: MEMORY_ADDRESS,
-            write: false
-        })
-    ));
-    assert_eq!(actual_state, initial);
-    assert_eq!(read_fault.reads, vec![(MEMORY_ADDRESS, 32)]);
-    assert!(read_fault.writes.is_empty());
-
-    let mut write_fault = RecordingMemory::new(&bytes, false, true);
-    let (result, actual_state) = execute(&function, &initial, &mut write_fault);
-    assert!(matches!(
-        result,
-        BlockResult::Exit(ExitReason::MemoryFault {
-            addr: MEMORY_ADDRESS,
-            write: true
-        })
-    ));
-    assert_eq!(actual_state, initial);
-    assert_eq!(write_fault.reads, vec![(MEMORY_ADDRESS, 32)]);
-    assert_eq!(write_fault.writes, vec![(MEMORY_ADDRESS, 32)]);
-    let mut observed = [0u8; 64];
-    write_fault
-        .inner
-        .read(MEMORY_ADDRESS, &mut observed)
-        .unwrap();
-    assert_eq!(observed, bytes);
+    for mask_value in [0, 1, 1 << (case.lanes() - 1), u64::MAX] {
+        let initial = initial_state(case, 9, MEMORY_ADDRESS, mask_value);
+        let mut memory = RecordingMemory::new(&bytes, false, true);
+        let (result, actual_state) = execute(&function, &initial, &mut memory);
+        assert!(
+            matches!(
+                result,
+                BlockResult::Exit(ExitReason::MemoryFault {
+                    addr: MEMORY_ADDRESS,
+                    write: true
+                })
+            ),
+            "{mask_value:#x}"
+        );
+        assert_eq!(actual_state, initial, "{mask_value:#x}");
+        assert!(memory.reads.is_empty(), "{mask_value:#x}");
+        assert!(memory.writes.is_empty(), "{mask_value:#x}");
+        let mut observed = [0u8; 64];
+        memory.inner.read(MEMORY_ADDRESS, &mut observed).unwrap();
+        assert_eq!(observed, bytes, "{mask_value:#x}");
+    }
 }
 
 #[test]

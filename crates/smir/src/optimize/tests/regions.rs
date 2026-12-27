@@ -123,6 +123,7 @@ fn x86_region(program: &Program, entry: GuestAddr) -> Option<SmirFunction> {
         .lift_function_from_slice(entry, window, &mut context)
         .ok()?;
     function.attrs.yield_backward_edges = true;
+    function.attrs.precise_memory_exits = true;
     function.attrs.x86_instruction_retirement = false;
     Some(function)
 }
@@ -255,6 +256,33 @@ fn block_region(
 /// Guest architectures with a corpus.
 pub(super) const GUESTS: [&str; 3] = ["x86_64", "aarch64", "riscv64"];
 
+/// The programs that the measurements read: the fixtures, or the ELF files at
+/// the absolute paths in `RAX_OPT_FILES`, separated by spaces.
+pub(super) fn measured_programs() -> Vec<String> {
+    match std::env::var("RAX_OPT_FILES") {
+        Ok(files) => files.split_whitespace().map(str::to_string).collect(),
+        Err(_) => ["events", "aio", "admin", "epoll", "exec"]
+            .map(str::to_string)
+            .to_vec(),
+    }
+}
+
+/// The region of the program `name` that starts at `entry`.
+pub(super) fn region_at(guest: &str, name: &str, entry: GuestAddr) -> Option<SmirFunction> {
+    let program = program(guest, name);
+    match guest {
+        "x86_64" => x86_region(&program, entry),
+        "aarch64" => {
+            let mut lifter = crate::lift::arm::aarch64::Aarch64Lifter::new();
+            block_region(&program, &mut lifter, SourceArch::Aarch64, entry)
+        }
+        _ => {
+            let mut lifter = crate::lift::riscv::RiscVLifter::rv64gc();
+            block_region(&program, &mut lifter, SourceArch::RiscV64, entry)
+        }
+    }
+}
+
 /// One region for every loop head of the fixture programs in `names`.
 pub(super) fn corpus(guest: &str, names: &[&str]) -> Vec<SmirFunction> {
     let mut regions = Vec::new();
@@ -362,14 +390,14 @@ fn print_region() {
 #[test]
 #[ignore = "measurement; run with --ignored --nocapture"]
 fn measure_opportunities_in_real_regions() {
-    use super::super::analysis::effects::BlockEffects;
+    use super::super::analysis::effects::Effects;
     use super::super::analysis::graph::{EntryKind, Graph, Structure};
     use super::super::analysis::registers::RegisterTable;
 
     for guest in GUESTS {
         let (mut invariant, mut looped, mut edges) = (0, 0, 0);
         let (mut adjacent, mut adjacent_arranged) = (0, 0);
-        let (mut threadable, mut tests) = (0, 0);
+        let (mut threadable, mut tests, mut convertible, mut costly) = (0, 0, 0, 0);
         for mut region in corpus(guest, &["events", "aio", "admin", "epoll", "exec"]) {
             let stops = stops(guest, &region);
             optimize_region(&mut region, OptLevel::O2, &contract(guest, &stops));
@@ -377,15 +405,11 @@ fn measure_opportunities_in_real_regions() {
             let entry = graph.position(region.entry).unwrap();
             let structure = Structure::new(&graph, entry);
             let mut table = RegisterTable::default();
-            let effects: Vec<BlockEffects> = region
-                .blocks
-                .iter()
-                .map(|block| {
-                    let mut effects = BlockEffects::default();
-                    effects.collect(block, &region.attrs, &mut table);
-                    effects
-                })
-                .collect();
+            let mut effects = Effects::default();
+            effects.reset(region.blocks.len(), region.op_count());
+            for (index, block) in region.blocks.iter().enumerate() {
+                effects.collect(index, block, &region.attrs, &mut table);
+            }
             let mut in_loop = HashSet::new();
             for head in 0..graph.len() {
                 if !structure.is_reachable(head)
@@ -396,7 +420,7 @@ fn measure_opportunities_in_real_regions() {
                 let body = structure.loop_body(&graph, head);
                 let mut written = HashSet::new();
                 for &block in &body {
-                    let effects = &effects[block as usize];
+                    let effects = effects.block(block as usize);
                     for op in effects.ops() {
                         written.extend(effects.destinations(op).iter().copied());
                     }
@@ -405,7 +429,7 @@ fn measure_opportunities_in_real_regions() {
                     if !in_loop.insert(block) {
                         continue;
                     }
-                    let effects = &effects[block as usize];
+                    let effects = effects.block(block as usize);
                     for (op, effect) in region.blocks[block as usize].ops.iter().zip(effects.ops())
                     {
                         looped += 1;
@@ -451,11 +475,51 @@ fn measure_opportunities_in_real_regions() {
                 });
                 threadable += usize::from(only_tests);
             }
+            // A branch around a few operations that could run in any case.
+            let skippable = |block: usize, join: usize| {
+                graph.predecessors(block).len() == 1
+                    && graph.successors(block) == [join as u32]
+                    && !graph.exits(block)
+                    && region.blocks[block].ops.len() <= 4
+                    && region.blocks[block]
+                        .ops
+                        .iter()
+                        .zip(effects.block(block).ops())
+                        .all(|(op, effect)| {
+                            !effect.required
+                                && !op.kind.reads_memory()
+                                && effect.flags_written.is_empty()
+                        })
+            };
+            for block in 0..graph.len() {
+                if let &[first, second] = graph.successors(block) {
+                    let (first, second) = (first as usize, second as usize);
+                    let converts = skippable(first, second) || skippable(second, first);
+                    convertible += usize::from(converts);
+                }
+            }
+            // Only these results are cheaper to keep than to compute again.
+            for block in &region.blocks {
+                costly += block
+                    .ops
+                    .iter()
+                    .filter(|op| {
+                        matches!(
+                            op.kind,
+                            OpKind::MulU { .. }
+                                | OpKind::MulS { .. }
+                                | OpKind::DivU { .. }
+                                | OpKind::DivS { .. }
+                        )
+                    })
+                    .count();
+            }
         }
         println!(
             "[opportunities] guest={guest} loop ops={looped} invariant temporaries={invariant} \
              blocks with successors={edges} followed by one={adjacent} arranged={adjacent_arranged} \
-             branches={tests} that only test flags={threadable}"
+             branches={tests} that only test flags={threadable} around few ops={convertible} \
+             products and quotients={costly}"
         );
     }
 }
@@ -490,46 +554,110 @@ fn measure_access_runs_in_real_regions() {
     }
 }
 
+/// Regions of the guests that `RAX_OPT_GUEST` selects, all without it, with the
+/// blocks after which their code can stop.
+fn measured_regions() -> Vec<(&'static str, Vec<SmirFunction>, Vec<HashSet<BlockId>>)> {
+    let selected = std::env::var("RAX_OPT_GUEST").ok();
+    GUESTS
+        .into_iter()
+        .filter(|&guest| selected.as_deref().is_none_or(|name| name == guest))
+        .map(|guest| {
+            let regions = corpus(guest, &["events", "aio", "admin", "epoll", "exec"]);
+            let stops = regions.iter().map(|region| stops(guest, region)).collect();
+            (guest, regions, stops)
+        })
+        .collect()
+}
+
+/// Least time of several pipeline runs over `regions` without the passes in
+/// `without`, with the result of one. `RAX_OPT_ROUNDS` sets the number of runs,
+/// for example to have time for a profiler.
+fn time_pipeline<'a>(
+    regions: &[SmirFunction],
+    level: OptLevel,
+    without: &[&str],
+    contract: impl Fn(usize) -> RegionContract<'a>,
+) -> (std::time::Duration, Vec<SmirFunction>, OptStats) {
+    let rounds: usize = std::env::var("RAX_OPT_ROUNDS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(5);
+    let mut best = std::time::Duration::MAX;
+    let mut result = (Vec::new(), OptStats::new());
+    for _ in 0..rounds {
+        let mut optimized = regions.to_vec();
+        let mut total = OptStats::new();
+        let start = std::time::Instant::now();
+        for (index, region) in optimized.iter_mut().enumerate() {
+            total.merge(&optimize_unchecked(
+                region,
+                level,
+                &contract(index),
+                without,
+            ));
+        }
+        best = best.min(start.elapsed());
+        result = (optimized, total);
+    }
+    (best, result.0, result.1)
+}
+
 /// Prints the size of the optimized regions and the time of the pipeline.
+/// `RAX_OPT_LEVEL`, one of `O1`, `O2` and `region`, selects one configuration;
+/// `region` is that of the region compilers.
 #[test]
 #[ignore = "measurement; run with --ignored --nocapture"]
 fn measure_pipeline_on_real_regions() {
-    for guest in GUESTS {
-        let regions = corpus(guest, &["events", "aio", "admin", "epoll", "exec"]);
+    let selected = std::env::var("RAX_OPT_LEVEL").ok();
+    for (guest, regions, stops) in measured_regions() {
         let blocks: usize = regions.iter().map(|region| region.blocks.len()).sum();
         println!(
             "[optimizer] guest={guest} regions={} blocks={blocks} ops={}",
             regions.len(),
             op_count(&regions)
         );
-        let stops: Vec<_> = regions.iter().map(|region| stops(guest, region)).collect();
-        for (level, known_contract) in [
-            (OptLevel::O1, false),
-            (OptLevel::O2, false),
-            (OptLevel::O2, true),
+        for (name, level) in [
+            ("O1", OptLevel::O1),
+            ("O2", OptLevel::O2),
+            ("region", OptLevel::O2),
         ] {
-            let mut best = std::time::Duration::MAX;
-            let mut total = OptStats::new();
-            let mut remaining = 0;
-            for _ in 0..5 {
-                let mut optimized = regions.clone();
-                total = OptStats::new();
-                let start = std::time::Instant::now();
-                for (region, stops) in optimized.iter_mut().zip(&stops) {
-                    let contract = if known_contract {
-                        contract(guest, stops)
-                    } else {
-                        RegionContract::default()
-                    };
-                    total.merge(&optimize_unchecked(region, level, &contract));
-                }
-                best = best.min(start.elapsed());
-                remaining = op_count(&optimized);
+            if selected.as_deref().is_some_and(|selected| selected != name) {
+                continue;
             }
+            let (time, optimized, stats) =
+                time_pipeline(&regions, level, &[], |index| match name {
+                    "region" => contract(guest, &stops[index]),
+                    _ => RegionContract::default(),
+                });
             println!(
-                "[optimizer] guest={guest} level={level:?} contract={known_contract} \
-                 ops={remaining} time={:.2} ms {total:?}",
-                best.as_secs_f64() * 1e3
+                "[optimizer] guest={guest} level={name} ops={} time={:.2} ms {stats:?}",
+                op_count(&optimized),
+                time.as_secs_f64() * 1e3
+            );
+        }
+    }
+}
+
+/// Prints how many more operations are left and how much time is saved without
+/// each pass.
+#[test]
+#[ignore = "measurement; run with --ignored --nocapture"]
+fn measure_each_pass_on_real_regions() {
+    for (guest, regions, stops) in measured_regions() {
+        let run = |without: &[&str]| {
+            let (time, optimized, _) = time_pipeline(&regions, OptLevel::O2, without, |index| {
+                contract(guest, &stops[index])
+            });
+            (time.as_secs_f64() * 1e3, op_count(&optimized))
+        };
+        let (time, ops) = run(&[]);
+        println!("[pass] guest={guest} all passes: ops={ops} time={time:.2} ms");
+        for name in pass_names() {
+            let (other_time, other_ops) = run(&[name]);
+            println!(
+                "[pass] guest={guest} without {name}: ops={:+} time={:+.2} ms",
+                other_ops as i64 - ops as i64,
+                other_time - time
             );
         }
     }

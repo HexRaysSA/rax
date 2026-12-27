@@ -10,6 +10,9 @@ an arbitrary-binary-output equality test. Each run gets a
 `rax-user` processes share (System V and POSIX IPC, abstract socket names,
 the emulated inotify hub), as each recording ran in a fresh container:
 runs in parallel must not see each other's queues and identifiers.
+`uringio` also creates files with fixed names in `/tmp`, which all runs share.
+The runner therefore holds a lock in the host's temporary folder while this
+program runs, so that not even another test process runs it at the same time.
 
 The execution matrix is x86-64, AArch64, and RV64 for every case, and
 i386 for the cases whose programs `build.sh` builds for it: those that run

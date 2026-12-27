@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::pairs::shape;
-use super::regions::{contract, corpus, stops};
+use super::regions::{contract, corpus, measured_programs, region_at, stops};
 use super::*;
 use crate::ir::types::SourceArch;
 use crate::lift::{ControlFlow, LiftContext, SmirLifter};
@@ -399,8 +399,8 @@ fn optimized(guest: &str, region: &SmirFunction) -> SmirFunction {
 
 /// Prints one region before and after optimization, with its native code in
 /// hexadecimal. `RAX_OPT_CODE` holds guest, host and entry, as in
-/// `riscv64:x86_64:1009aca`. Prints nothing without it, because CI runs
-/// ignored tests.
+/// `riscv64:x86_64:1009aca`, and `RAX_OPT_FILES` other programs than the
+/// fixtures. Prints nothing without `RAX_OPT_CODE`, because CI runs ignored tests.
 #[test]
 #[ignore = "prints one region; run with --ignored --nocapture"]
 fn print_code_of_a_region() {
@@ -415,9 +415,9 @@ fn print_code_of_a_region() {
         .into_iter()
         .find(|compiler| (compiler.0, compiler.1) == (guest, host))
         .expect("a guest and a host with a region compiler");
-    let region = corpus(guest, &PROGRAMS)
-        .into_iter()
-        .find(|region| region.guest_range.0 == entry)
+    let region = measured_programs()
+        .iter()
+        .find_map(|name| region_at(guest, name, entry))
         .expect("a region with this entry");
     let optimized = optimized(guest, &region);
     for (name, region) in [("before", &region), ("after", &optimized)] {

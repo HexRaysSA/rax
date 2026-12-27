@@ -20,7 +20,7 @@ fn is_canonical_48(addr: u64) -> bool {
 fn build_cs(selector: u16, dpl: u8, l: bool, db: bool) -> Segment {
     Segment {
         base: 0,
-        limit: 0xFFFFF,
+        limit: 0xFFFF_FFFF, // 0xFFFFF pages
         selector,
         type_: 0x0B, // Execute/Read, accessed
         present: true,
@@ -37,7 +37,7 @@ fn build_cs(selector: u16, dpl: u8, l: bool, db: bool) -> Segment {
 fn build_ss(selector: u16, dpl: u8) -> Segment {
     Segment {
         base: 0,
-        limit: 0xFFFFF,
+        limit: 0xFFFF_FFFF, // 0xFFFFF pages
         selector,
         type_: 0x03, // Read/Write, accessed
         present: true,
@@ -93,8 +93,7 @@ pub(crate) fn enter_system_call(vcpu: &mut X86_64Vcpu, next_rip: u64) {
 pub(crate) fn return_from_system_call(vcpu: &mut X86_64Vcpu, is_64: bool) -> bool {
     // SDM Vol. 2B SYSRET operation: #GP(0) when CPL != 0, checked after the
     // #UD conditions and before RCX canonicality.
-    let cpl = (vcpu.sregs.cs.selector & 0x3) as u8;
-    if cpl != 0 {
+    if vcpu.cpl() != 0 {
         return false;
     }
 
@@ -165,7 +164,7 @@ pub fn sysret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if !has_syscall(vcpu) {
         return vcpu.inject_undefined_instruction();
     }
-    if !return_from_system_call(vcpu, ctx.rex_w()) {
+    if !return_from_system_call(vcpu, ctx.any_rex_w()) {
         return raise_gp0(vcpu);
     }
     Ok(None)

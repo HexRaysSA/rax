@@ -125,8 +125,7 @@ pub fn movaps_load(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-        vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
+        vcpu.regs.xmm[xmm_dst] = vcpu.load_words(addr)?;
     } else {
         let xmm_src = rm as usize;
         vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
@@ -146,8 +145,7 @@ pub fn movaps_store(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-        vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
+        vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
     } else {
         let xmm_dst = rm as usize;
         vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
@@ -166,7 +164,7 @@ pub fn andps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -181,7 +179,7 @@ pub fn andnps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -196,7 +194,7 @@ pub fn orps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -211,7 +209,7 @@ pub fn xorps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -274,7 +272,7 @@ pub fn psub_packed(
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -440,7 +438,7 @@ pub fn paddb_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -473,7 +471,7 @@ pub fn paddw_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -506,7 +504,7 @@ pub fn paddd_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -539,7 +537,7 @@ pub fn paddq_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -609,7 +607,7 @@ pub fn paddsb_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -646,7 +644,7 @@ pub fn paddsw_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -683,7 +681,7 @@ pub fn paddusb_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -720,7 +718,7 @@ pub fn paddusw_packed(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -805,7 +803,7 @@ pub fn pand(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -837,7 +835,7 @@ pub fn pandn(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -869,7 +867,7 @@ pub fn por(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuEx
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let src: simd_native::Xmm = if is_memory {
-        [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+        vcpu.load_words(addr)?
     } else {
         vcpu.regs.xmm[rm as usize]
     };
@@ -905,7 +903,7 @@ pub fn pcmpeqb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -942,7 +940,7 @@ pub fn pcmpeqw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -979,7 +977,7 @@ pub fn pcmpeqd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1016,7 +1014,7 @@ pub fn pcmpgtb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1053,7 +1051,7 @@ pub fn pcmpgtw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1090,7 +1088,7 @@ pub fn pcmpgtd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1214,7 +1212,7 @@ pub fn pmaddwd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1299,7 +1297,7 @@ pub fn pmaxsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1354,7 +1352,7 @@ pub fn pminsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1409,7 +1407,7 @@ pub fn pmaxub(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1464,7 +1462,7 @@ pub fn pminub(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1642,7 +1640,7 @@ pub fn movsldup(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let xmm_dst = reg as usize;
 
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1663,7 +1661,7 @@ pub fn movshdup(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let xmm_dst = reg as usize;
 
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1721,7 +1719,7 @@ pub fn psadbw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1850,7 +1848,7 @@ pub fn pavgb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1910,7 +1908,7 @@ pub fn pavgw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -1974,7 +1972,7 @@ pub fn packsswb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -2053,7 +2051,7 @@ pub fn packssdw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -2136,7 +2134,7 @@ pub fn packuswb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };

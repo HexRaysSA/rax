@@ -5,7 +5,7 @@
 //! latch; the personality can recover the original typed error exactly once.
 
 use std::io;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vm_memory::GuestMemoryMmap;
@@ -26,6 +26,8 @@ pub(super) struct Inner {
     view: View,
     physical: Arc<GuestMemoryMmap>,
     code_epoch: AtomicU64,
+    /// Whether the owner could not name the changed code in its last answer.
+    has_unreported_code: AtomicBool,
     execution: Mutex<Execution>,
     failure: Mutex<Option<Failure>>,
     trace_mappings: Mutex<Option<Vec<TraceMapping>>>,
@@ -80,6 +82,7 @@ impl OwnerMemory {
             view,
             physical,
             code_epoch: AtomicU64::new(0),
+            has_unreported_code: AtomicBool::new(true),
             execution: Mutex::new(Execution::default()),
             failure: Mutex::new(None),
             trace_mappings: Mutex::new(None),
@@ -274,6 +277,7 @@ impl OwnerMemory {
                 .access
                 .fail(io::Error::other("invalid code-change ranges")));
         }
+        self.0.has_unreported_code.store(all, Ordering::Release);
         self.0.code_epoch.store(now, Ordering::Release);
         Ok((
             if all {
@@ -371,7 +375,7 @@ impl A32AddressSpace for OwnerMemory {
     }
 
     fn a32_reports_code_changes(&self) -> bool {
-        true
+        <Self as CpuAddressSpace>::reports_code_changes(self)
     }
 }
 
@@ -400,6 +404,24 @@ impl CpuAddressSpace for OwnerMemory {
                 (CodeChanges::All, epoch)
             }
         }
+    }
+
+    fn reports_code_changes(&self) -> bool {
+        !self.0.has_unreported_code.load(Ordering::Acquire)
+    }
+
+    fn is_resident(&self, address: u64) -> bool {
+        self.query_resident_accessible(address).unwrap_or(false)
+    }
+
+    /// Each entry of a CPU changes the execution epoch if others have changed
+    /// mappings since the last one.
+    fn mapping_epoch(&self) -> Option<u64> {
+        self.0
+            .execution
+            .lock()
+            .ok()
+            .map(|execution| execution.epoch)
     }
 
     fn probe(

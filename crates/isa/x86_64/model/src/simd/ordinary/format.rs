@@ -7,6 +7,9 @@ pub trait Format {
     /// The number that the host computes with.
     type Number: Real;
 
+    /// Bytes of an element.
+    const BYTES: usize;
+
     /// The first elements of `vector`.
     fn load<const LANES: usize>(vector: &Vector) -> [Self::Number; LANES];
 
@@ -57,6 +60,8 @@ macro_rules! native_format {
         impl Format for $float {
             type Number = Self;
 
+            const BYTES: usize = size_of::<Self>();
+
             #[inline(always)]
             fn load<const LANES: usize>(vector: &Vector) -> [Self; LANES] {
                 first_elements(vector)
@@ -98,6 +103,8 @@ const BIAS: u32 = (127 - 15) << 23;
 
 impl Format for Half {
     type Number = f32;
+
+    const BYTES: usize = 2;
 
     #[inline(always)]
     fn load<const LANES: usize>(vector: &Vector) -> [f32; LANES] {

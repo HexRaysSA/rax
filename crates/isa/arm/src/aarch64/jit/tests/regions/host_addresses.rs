@@ -2,6 +2,7 @@
 //! register, accesses to the page that a base register used last, and accesses
 //! to two pages in the fast TLB.
 
+use super::encodings::run_region;
 use super::*;
 use crate::aarch64::jit::tests::walker::Random;
 
@@ -65,6 +66,30 @@ fn structures() -> Vec<(u32, u64)> {
 }
 
 #[test]
+fn a_load_that_replaces_its_base_has_no_writeback() {
+    for (word, offset, name) in [
+        (0xf840_8421, 0, "ldr x1, [x1], #8"),
+        (0xf85f_8c21, -8_i64, "ldr x1, [x1, #-8]!"),
+        (0x3840_1421, 0, "ldrb w1, [x1], #1"),
+        (0xb880_4c21, 4, "ldrsw x1, [x1, #4]!"),
+        (0xa8c1_0821, 0, "ldp x1, x2, [x1], #16"),
+        (0xa9c1_0422, 16, "ldp x2, x1, [x1, #16]!"),
+        (0x68c1_0821, 0, "ldpsw x1, x2, [x1], #8"),
+    ] {
+        let program = [LOAD_X3_X4, word, ADD_X0_1];
+        let address = USER_DATA + 0x100;
+        let cpu = compare(name, Setup::at(1), &program, |cpu| {
+            cpu.set_x(1, address);
+            cpu.set_x(4, address.wrapping_add_signed(offset));
+        });
+        assert!(!took_exception(&cpu), "{name}: exception");
+        assert_ne!(cpu.get_x(1) >> 12, address >> 12, "{name}: X1");
+        assert_eq!(native_instructions(&cpu), 3, "{name}: native");
+        assert_eq!(fallback_instructions(&cpu), 0, "{name}: interpreted");
+    }
+}
+
+#[test]
 fn structures_across_two_pages_are_not_interpreted_again() {
     for (word, length) in structures() {
         // The first of two rounds makes the page of the code readable.
@@ -106,6 +131,67 @@ fn structures_fault_in_the_page_without_permission() {
                 cpu.set_x(6, second - length / 2);
             });
             assert!(took_exception(&cpu), "{context}: no exception");
+        }
+    }
+}
+
+/// `STZ2G X0` with every index form and `offset` in bytes, from the base `rn`.
+/// Returns the word with the bytes from its base to its address.
+fn two_zeroed_granules(rn: u32, offset: i64) -> [(u32, i64); 3] {
+    const POST_INDEX: u32 = 1;
+    let field = (offset / 16) as u32 & 0x1ff;
+    [POST_INDEX, 2, 3].map(|mode| {
+        let word = 0xd9e0_0000 | field << 12 | mode << 10 | rn << 5;
+        (word, if mode == POST_INDEX { 0 } else { offset })
+    })
+}
+
+#[test]
+fn stz2g_zeroes_no_granule_before_the_instruction_is_attempted() {
+    const SP: u32 = 31;
+    for (second, el, permitted) in [
+        (KERNEL_DATA, 1, true),
+        (KERNEL_DATA, 0, false),
+        (USER_READ_ONLY, 1, false),
+        (OTHER_DATA, 0, true),
+        (VECTORS, 1, false),
+    ] {
+        let words = [1, SP].into_iter().flat_map(|rn| {
+            [-4096, -16, 16, 4080]
+                .into_iter()
+                .flat_map(move |offset| two_zeroed_granules(rn, offset))
+        });
+        for (word, displacement) in words {
+            let context = format!("{word:#010x} at EL{el} to {second:#x}");
+            // Native code already stores to the first page.
+            let program = [STORE_X3_X2, word, ADD_X0_1];
+            let address = second - 16;
+            let configure = |cpu: &mut AArch64Cpu| {
+                let base = address.wrapping_add_signed(-displacement);
+                cpu.set_x(2, second - 0x100);
+                cpu.set_x(1, base + 5);
+                cpu.set_current_sp(base);
+            };
+            let [mut native, mut direct] = [true, false].map(|jit| {
+                let mut cpu = Setup::at(el).cpu(&program, jit);
+                configure(&mut cpu);
+                cpu
+            });
+            compile_here(&mut native);
+            let attempts = run_region(&mut native);
+            assert!(attempts > 0, "{context}: no region");
+            for _ in 0..attempts {
+                direct.step_system().unwrap();
+            }
+            assert_same_state(&native, &direct, &context);
+
+            let cpu = compare(&context, Setup::at(el), &program, configure);
+            assert_eq!(took_exception(&cpu), !permitted, "{context}: exception");
+            let mut data = [1; 32];
+            if permitted {
+                cpu.memory.read(PHYSICAL + address, &mut data).unwrap();
+                assert_eq!(data, [0; 32], "{context}: data");
+            }
         }
     }
 }
@@ -291,6 +377,38 @@ fn an_address_is_translated_again_after_its_page_changed() {
         });
         assert_eq!(took_exception(&cpu), faults, "{context}: exception");
         assert!(native_instructions(&cpu) > 0, "{context}: interpreted");
+    }
+}
+
+/// The tag of an empty entry is the address of the last byte.
+#[test]
+fn an_empty_entry_is_not_the_last_page() {
+    for (word, offset) in [
+        (0x3940_0020, 0),  // ldrb w0, [x1]
+        (0x7940_0020, 0),  // ldrh w0, [x1]
+        (0xb940_0020, 0),  // ldr w0, [x1]
+        (0xf940_0020, 0),  // ldr x0, [x1]
+        (0xf940_0420, 8),  // ldr x0, [x1, #8]
+        (0xa940_0c20, 0),  // ldp x0, x3, [x1]
+        (0xa941_0c20, 16), // ldp x0, x3, [x1, #16]
+        (0x3dc0_0020, 0),  // ldr q0, [x1]
+        (0x3900_0020, 0),  // strb w0, [x1]
+        (0xf900_0020, 0),  // str x0, [x1]
+        (0xad00_0420, 0),  // stp q0, q1, [x1]
+    ] {
+        // An address behind the end is one of the lower half, which is mapped.
+        for distance in offset + 1..=40_u64 {
+            let address = distance.wrapping_neg();
+            for program in [&[word][..], &[LOAD_X3_X2, STORE_X3_X2, word], &[word, word]] {
+                let context = format!("{word:#010x} at {address:#x} after {}", program.len());
+                let cpu = compare(&context, Setup::at(1), program, |cpu| {
+                    permit_vectors(cpu);
+                    cpu.set_x(1, address);
+                    cpu.set_x(2, STACK);
+                });
+                assert!(took_exception(&cpu), "{context}: no exception");
+            }
+        }
     }
 }
 

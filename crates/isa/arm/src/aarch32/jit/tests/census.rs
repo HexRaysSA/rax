@@ -14,8 +14,9 @@
 //! - `reject`: a region with this instruction does not compile.
 //!
 //! The interpreter defines a behavior for most UNPREDICTABLE encodings, and
-//! regions leave many of them to it. They do not count towards the class of a
-//! form that also has other encodings; see [`is_unpredictable`].
+//! regions leave some of them to it. They do not count towards the class of a
+//! form that also has other encodings, and have counts of their own; see
+//! [`is_unpredictable`].
 //!
 //! The tests compare the class of every form with the lists in this file.
 //! `RAX_A32_CENSUS=1` prints every form that is not native, and
@@ -23,10 +24,10 @@
 
 use std::collections::BTreeMap;
 
-use super::differential::{Random, interpret};
+use super::differential::{Random, check, interpret};
 use super::env::{CODE, RAM_BASE, TestEnv};
 use super::vector::thumb_vector;
-use crate::aarch32::cpu::ProcessorMode;
+use crate::aarch32::cpu::{ProcessorMode, Psr};
 use crate::aarch32::jit::config::region_config;
 use crate::aarch32::jit::discover::{KnownCode, discover};
 use rax_core::guest::Aarch32Isa;
@@ -116,7 +117,12 @@ const SPARSE_A32: &[u32] = &[
     0xf4d0_f000, // pli [r0]
     0xee10_0f10, // mrc p15, 0, r0, c0, c0, 0
     0xee07_0fba, // mcr p15, 0, r0, c7, c10, 5
+    0xee07_0f90, // mcr p15, 0, r0, c7, c0, 4
+    0xee10_0e10, // mrc p14, 0, r0, c0, c0, 0
+    0xee01_0e10, // mcr p14, 0, r0, c1, c0, 0
+    0xeef2_0e10, // mrc p14, 7, r0, c2, c0, 0
     0xec51_0f02, // mrrc p15, 0, r0, r1, c2
+    0xec51_0f1e, // mrrc p15, 1, r0, r1, c14
     0xec41_0f02, // mcrr p15, 0, r0, r1, c2
     0xed90_5e00, // ldc p14, c5, [r0]
     0xed80_5e00, // stc p14, c5, [r0]
@@ -142,6 +148,7 @@ const SPARSE_T32: &[u32] = &[
     0xf3af_8005, // sevl.w
     0xf3af_80f1, // dbg #1
     0xf3af_8014, // csdb
+    0xfa01_f002, // lsl.w r0, r1, r2
     0xf3af_8010, // esb.w
     0xf3ef_8000, // mrs r0, apsr
     0xf3ff_8000, // mrs r0, spsr
@@ -199,7 +206,12 @@ const SPARSE_T32: &[u32] = &[
     0xf990_f000, // pli [r0]
     0xee10_0f10, // mrc p15, 0, r0, c0, c0, 0
     0xee07_0fba, // mcr p15, 0, r0, c7, c10, 5
+    0xee07_0f90, // mcr p15, 0, r0, c7, c0, 4
+    0xee10_0e10, // mrc p14, 0, r0, c0, c0, 0
+    0xee01_0e10, // mcr p14, 0, r0, c1, c0, 0
+    0xeef2_0e10, // mrc p14, 7, r0, c2, c0, 0
     0xec51_0f02, // mrrc p15, 0, r0, r1, c2
+    0xec51_0f1e, // mrrc p15, 1, r0, r1, c14
     0xec41_0f02, // mcrr p15, 0, r0, r1, c2
     0xed90_5e00, // ldc p14, c5, [r0]
     0xed80_5e00, // stc p14, c5, [r0]
@@ -254,15 +266,15 @@ impl Class {
     ];
 }
 
+/// The forms that the interpreter runs within a region.
+const CALLOUTS: &[(&str, &str)] = &[
+    ("MCR of the debug channel", "a debugger waits for the word"),
+    ("MRC of the debug channel", "a debugger waits for the word"),
+];
 /// The forms at which a region ends.
 const EXITS: &[(&str, &str)] = &[
-    ("BKPT", "takes a breakpoint exception"),
-    ("BXJ", "can enter the Jazelle state"),
-    ("ERET", "returns from an exception"),
-    ("HVC", "takes an exception to Hyp mode"),
-    ("RFE", "returns from an exception"),
+    ("MCR that waits for an interrupt", "waits for an interrupt"),
     ("SMC", "takes an exception to Monitor mode"),
-    ("SVC", "takes a supervisor call exception"),
     ("WFE", "waits for an event"),
     ("WFI", "waits for an interrupt"),
 ];
@@ -270,15 +282,29 @@ const EXITS: &[(&str, &str)] = &[
 const EXCEPTION_RETURN: &str = " exception return";
 /// The number of the FPSCR in VMRS and VMSR.
 const FPSCR: u32 = 1;
-/// The forms that call a helper.
-const HELPERS: &[(&str, &str)] = &[("VJCVT.S32.F64", "converts modulo 2^32")];
-/// The forms that the interpreter runs inside a region.
-const CALLOUTS: &[(&str, &str)] = &[
+/// The forms that call a helper, apart from those that restore the CPSR.
+const HELPERS: &[(&str, &str)] = &[
+    ("BKPT", "takes a breakpoint exception"),
+    ("ERET", "returns from an exception"),
+    ("HVC", "takes an exception to Hyp mode"),
     ("MCR", "writes a system register"),
+    ("MCRR", "writes a system register"),
     ("MRC", "reads a system register"),
+    ("MRRC", "reads a system register"),
+    (
+        "POP of User registers",
+        "is an UNPREDICTABLE LDM with writeback",
+    ),
+    (
+        "PUSH of User registers",
+        "is an UNPREDICTABLE STM with writeback",
+    ),
+    ("RFE", "returns from an exception"),
     ("SEV", "signals an event to other CPUs"),
     ("SEVL", "sets the event register"),
     ("SRS", "stores to the stack of another mode"),
+    ("SVC", "takes a supervisor call exception"),
+    ("VJCVT.S32.F64", "converts modulo 2^32"),
     (
         "VMRS of a system register",
         "can trap to a more privileged mode",
@@ -314,21 +340,21 @@ fn cpus() -> Vec<TestEnv> {
         Aarch32CoreProfile::cortex_a32_v8a32(),
         Aarch32CoreProfile::for_isa(Aarch32Isa::V7A),
     ];
-    profiles
-        .into_iter()
-        .map(|profile| {
-            let mut env = TestEnv::with_profile(profile);
-            if profile.isa == Aarch32Isa::V8A32 {
-                env.enable_extensions();
-            }
-            env.cpu.change_mode(ProcessorMode::Supervisor);
-            env.cpu.cpsr.mode = ProcessorMode::Supervisor as u8;
-            for register in 0..15 {
-                env.cpu.regs[register] = RAM_BASE + 0x3000;
-            }
-            env
-        })
-        .collect()
+    profiles.into_iter().map(privileged).collect()
+}
+
+/// A CPU in Supervisor mode with addresses of RAM in all registers.
+fn privileged(profile: Aarch32CoreProfile) -> TestEnv {
+    let mut env = TestEnv::with_profile(profile);
+    if profile.isa == Aarch32Isa::V8A32 {
+        env.enable_extensions();
+    }
+    env.cpu.change_mode(ProcessorMode::Supervisor);
+    env.cpu.cpsr.mode = ProcessorMode::Supervisor as u8;
+    for register in 0..15 {
+        env.cpu.regs[register] = RAM_BASE + 0x3000;
+    }
+    env
 }
 
 /// The variant of a form whose class differs from that of the plain one.
@@ -348,6 +374,10 @@ fn variant(insn: &DecodedInsn, op: &Op) -> &'static str {
     match insn.mnemonic {
         Mnemonic::MRS | Mnemonic::MSR if raw >> saved_status_bit & 1 != 0 => " SPSR",
         Mnemonic::VMRS | Mnemonic::VMSR if raw >> 16 & 15 != FPSCR => " of a system register",
+        Mnemonic::MCR if raw & 0x00ef_0fff == 0x0007_0f90 => " that waits for an interrupt",
+        Mnemonic::MCR | Mnemonic::MRC if raw >> 8 & 15 == 14 && matches!(op, Op::Callout(_)) => {
+            " of the debug channel"
+        }
         Mnemonic::B
         | Mnemonic::BL
         | Mnemonic::BX
@@ -357,7 +387,7 @@ fn variant(insn: &DecodedInsn, op: &Op) -> &'static str {
         | Mnemonic::TBB
         | Mnemonic::TBH => "",
         _ if is_data_processing_return(insn) => EXCEPTION_RETURN,
-        _ if op.is_control() && !matches!(op, Op::Callout(_)) => " to PC",
+        _ if op.is_control() && !op.is_served() => " to PC",
         _ => "",
     }
 }
@@ -380,6 +410,7 @@ fn is_data_processing_return(insn: &DecodedInsn) -> bool {
 /// - names R15, or in a 32-bit Thumb one R13, where some instruction of its
 ///   class must not;
 /// - transfers its base register and also writes it back;
+/// - writes back the base register of a transfer of the User registers;
 /// - has an unusual register list; or
 /// - does not have ones in a field that should be one.
 fn is_unpredictable(insn: &DecodedInsn) -> bool {
@@ -463,7 +494,10 @@ fn is_unpredictable_a32(raw: u32) -> bool {
         0b010 | 0b011 => names_pc || writes_back && field(12) == field(16),
         0b100 => {
             let base = field(16);
-            raw & 0xffff == 0 || base == 15 || raw >> 21 & 1 != 0 && raw >> base & 1 != 0
+            let has_writeback = raw >> 21 & 1 != 0;
+            let is_return = raw >> 20 & 1 != 0 && raw >> 15 & 1 != 0;
+            let is_of_user = raw >> 28 != 15 && raw >> 22 & 1 != 0 && !is_return;
+            raw & 0xffff == 0 || base == 15 || has_writeback && (is_of_user || raw >> base & 1 != 0)
         }
         0b110 | 0b111 => names_pc,
         _ => false,
@@ -577,29 +611,32 @@ impl Census {
 
     /// Adds the forms of which only UNPREDICTABLE encodings were found.
     fn finish(&mut self) {
-        for (name, form) in std::mem::take(&mut self.unpredictable) {
-            self.forms.entry(name).or_insert(form);
+        for (name, form) in &self.unpredictable {
+            self.forms.entry(name.clone()).or_insert(*form);
         }
         self.undefined
             .retain(|name, _| !self.forms.contains_key(name));
     }
 
-    fn count(&self, set: &str, class: Class) -> usize {
-        self.forms
-            .iter()
-            .filter(|(name, (of, _))| name.starts_with(set) && *of == class)
-            .count()
-    }
-
-    fn report(&self, guest: &str, set: &str) {
+    /// Prints the number of `forms` of the instruction set `set` in each
+    /// class.
+    fn print_counts(guest: &str, set: &str, forms: &BTreeMap<String, Form>) {
         let host = std::env::consts::ARCH;
-        let [native, helper, callout, exit, reject] =
-            Class::ALL.map(|class| self.count(set, class));
+        let count = |class| {
+            let of_set = forms.iter().filter(|(name, _)| name.starts_with(set));
+            of_set.filter(|(_, (of, _))| *of == class).count()
+        };
+        let [native, helper, callout, exit, reject] = Class::ALL.map(count);
         let total = native + helper + callout + exit + reject;
         println!(
             "[census] guest={guest} host={host} total={total} native={native} helper={helper} \
              callout={callout} exit={exit} reject={reject}"
         );
+    }
+
+    fn report(&self, guest: &str, set: &str) {
+        Self::print_counts(guest, set, &self.forms);
+        Self::print_counts(&format!("{guest}-unpredictable"), set, &self.unpredictable);
         let undefined = self
             .undefined
             .iter()
@@ -610,40 +647,85 @@ impl Census {
         );
         if let Some(listed) = std::env::var_os("RAX_A32_CENSUS") {
             let lists_native = listed == "all";
-            for (name, (class, word)) in &self.forms {
-                if name.starts_with(set) && (lists_native || *class != Class::Native) {
-                    println!("  {class:?} {name} {word:#010x}");
+            let print = |forms: &BTreeMap<String, Form>, suffix: &str| {
+                for (name, (class, word)) in forms {
+                    if name.starts_with(set) && (lists_native || *class != Class::Native) {
+                        println!("  {class:?} {name}{suffix} {word:#010x}");
+                    }
                 }
-            }
+            };
+            print(&self.forms, "");
+            print(&self.unpredictable, " (unpredictable)");
             for (name, word) in undefined {
                 println!("  Undefined {name} {word:#010x}");
             }
         }
     }
 
-    /// Checks that regions end only at the forms in [`EXITS`] and at
-    /// exception returns, that the interpreter runs only those in
-    /// [`CALLOUTS`] and the transfers of User mode registers, and that only
-    /// those in [`HELPERS`] always call a helper. A host without an optional
-    /// extension may call one for other forms, too.
-    fn check(&self) {
+    /// Checks that the interpreter runs only the forms in [`EXITS`] and
+    /// [`CALLOUTS`], and that only those in [`HELPERS`] and exception returns
+    /// always call a helper. A host without an optional extension may call one
+    /// for other forms, too, and these CPUs call one for `more_helpers`.
+    fn check(&self, more_helpers: &[(&str, &str)]) {
         let has_extensions = host_has_every_extension();
+        let mut unexpected = Vec::new();
         for (name, (class, word)) in &self.forms {
             let form = name.split_once(' ').map_or("", |(_, form)| form);
             let is_in = |list: &[(&str, &str)]| list.iter().any(|(listed, _)| *listed == form);
-            let expected = if form.ends_with(EXCEPTION_RETURN) || is_in(EXITS) {
+            let calls_helper =
+                is_in(HELPERS) || is_in(more_helpers) || form.ends_with(EXCEPTION_RETURN);
+            let expected = if is_in(EXITS) {
                 Class::Exit
-            } else if form.ends_with(USER_REGISTERS) || is_in(CALLOUTS) {
+            } else if is_in(CALLOUTS) {
                 Class::Callout
-            } else if is_in(HELPERS) {
+            } else if calls_helper {
                 Class::Helper
             } else {
                 Class::Native
             };
-            if (*class, expected) == (Class::Helper, Class::Native) && !has_extensions {
+            let is_missing = (*class, expected) == (Class::Helper, Class::Native);
+            if *class != expected && (has_extensions || !is_missing) {
+                unexpected.push(format!(
+                    "{name} {word:#010x} is {class:?}, not {expected:?}"
+                ));
+            }
+        }
+        assert_eq!(unexpected, Vec::<String>::new());
+    }
+
+    /// Runs each form that calls a helper. The runtime can hand such an
+    /// instruction to the interpreter after all, which the class does not
+    /// show.
+    fn run_helpers(&self, cpus: &[TestEnv]) {
+        /// A PC and CPSR of Supervisor mode with the T bit, for returns.
+        const RETURN: u32 = 0x33;
+        for (name, (class, word)) in &self.forms {
+            if *class != Class::Helper {
                 continue;
             }
-            assert_eq!(*class, expected, "{name} {word:#010x}");
+            let mut runs = 0;
+            for cpu in cpus {
+                let mut env = cpu.clone();
+                env.takes_exceptions = true;
+                env.move_ram(0);
+                env.load_words(0x2f00, &[RETURN; 0x80]);
+                env.load_words(0x1000, &[*word]);
+                env.cpu.cpsr.t = !name.starts_with("A32");
+                env.cpu.regs[..15].fill(0x3000);
+                env.cpu.regs[15] = 0x1000;
+                env.cpu.spsr_svc = Psr::from_u32(RETURN);
+                if !Self::is_defined(&mut env.clone()) {
+                    continue;
+                }
+                // The instructions after it are zero, wherever it leads to.
+                let stats = check(&env, 200, &|| format!("{name} {word:#010x}"));
+                assert!(
+                    stats.callouts == 0 && stats.system + stats.helpers == 1,
+                    "{name} {word:#010x}: {stats:?}"
+                );
+                runs += 1;
+            }
+            assert_ne!(runs, 0, "{name} {word:#010x} is undefined on each CPU");
         }
     }
 }
@@ -675,12 +757,9 @@ fn host_has_every_extension() -> bool {
     }
 }
 
-#[test]
-fn a32_census() {
-    println!("seed {SEED:#x}");
-    let mut random = Random::new(SEED);
-    let mut census = Census::default();
-    for env in cpus() {
+impl Census {
+    /// Classifies the A32 encodings on the CPU of `env`.
+    fn add_a32(&mut self, env: &TestEnv, random: &mut Random) {
         for opcode in 0..0x100u32 {
             for operation in 0..0x10u32 {
                 for condition in [0xe000_0000, 0xf000_0000u32] {
@@ -692,20 +771,99 @@ fn a32_census() {
                             fields |= if loads { 0x0c0f } else { 0x0c00 };
                         }
                         let word = condition | opcode << 20 | operation << 4 | fields;
-                        census.add(&env, &word.to_le_bytes());
+                        self.add(env, &word.to_le_bytes());
                     }
                 }
             }
         }
-        let vectors = sparse_vector_words(&mut random);
+        let vectors = sparse_vector_words(random);
         for word in SPARSE_A32.iter().chain(&vectors) {
-            census.add(&env, &word.to_le_bytes());
+            self.add(env, &word.to_le_bytes());
         }
+    }
+
+    /// Classifies the Thumb encodings on the CPU of `env`.
+    fn add_thumb(&mut self, env: &TestEnv, random: &mut Random) {
+        let mut env = env.clone();
+        env.cpu.cpsr.t = true;
+        let has_thumb2 = env.cpu.core_profile().has_thumb2();
+        for halfword in 0..=u16::MAX {
+            if !has_thumb2 || !ThumbDecoder::is_32bit_instruction(halfword) {
+                self.add(&env, &halfword.to_le_bytes());
+                continue;
+            }
+            for sample in 0..SAMPLES {
+                let mut second = random.word() as u16;
+                if halfword >> 8 == 0xfa && sample % 2 == 0 {
+                    // The field that is one in operations on registers.
+                    second |= 0xf000;
+                }
+                let word = u32::from(second) << 16 | u32::from(halfword);
+                self.add(&env, &word.to_le_bytes());
+            }
+        }
+        if !has_thumb2 {
+            return;
+        }
+        for word in SPARSE_T32 {
+            self.add(&env, &word.rotate_left(16).to_le_bytes());
+        }
+        for word in sparse_vector_words(random) {
+            self.add(&env, &thumb_vector(word).to_le_bytes());
+        }
+    }
+}
+
+#[test]
+fn a32_census() {
+    println!("seed {SEED:#x}");
+    let mut random = Random::new(SEED);
+    let mut census = Census::default();
+    for env in cpus() {
+        census.add_a32(&env, &mut random);
     }
     census.finish();
     census.report("a32", "A32");
-    census.check();
+    census.check(&[]);
+    census.run_helpers(&cpus());
     assert!(census.forms.len() > 440);
+}
+
+/// The forms of each architecture version before the ones of [`cpus`].
+#[test]
+fn census_of_older_architectures() {
+    println!("seed {SEED:#x}");
+    let profiles = [
+        ("v4t", Aarch32CoreProfile::for_isa(Aarch32Isa::V4T), 100),
+        ("v5te", Aarch32CoreProfile::arm926ejs(true), 160),
+        ("v6", Aarch32CoreProfile::arm1136_v6(), 200),
+        ("v6k", Aarch32CoreProfile::arm1176_v6k(), 200),
+        ("v7a-base", Aarch32CoreProfile::cortex_a9_v7a(), 400),
+    ];
+    for (name, profile, least) in profiles {
+        let mut random = Random::new(SEED);
+        let env = privileged(profile);
+        let mut census = Census::default();
+        census.add_a32(&env, &mut random);
+        census.add_thumb(&env, &mut random);
+        census.finish();
+        for set in ["A32", "T16", "T32"] {
+            if set != "T32" || profile.has_thumb2() {
+                census.report(&format!("{}-{name}", set.to_lowercase()), set);
+            }
+        }
+        census.check(if profile.has_edsp() {
+            &[]
+        } else {
+            &[(
+                "MSR",
+                "must not write the Q flag, which these CPUs do not have",
+            )]
+        });
+        census.run_helpers(&[env]);
+        let forms = census.forms.len();
+        assert!(forms > least, "{name}: {forms} forms");
+    }
 }
 
 /// The rule of [`is_unpredictable`] also sets aside legal encodings that name
@@ -828,33 +986,13 @@ fn thumb_census() {
     println!("seed {SEED:#x}");
     let mut random = Random::new(SEED);
     let mut census = Census::default();
-    for mut env in cpus() {
-        env.cpu.cpsr.t = true;
-        for halfword in 0..=u16::MAX {
-            if !ThumbDecoder::is_32bit_instruction(halfword) {
-                census.add(&env, &halfword.to_le_bytes());
-                continue;
-            }
-            for sample in 0..SAMPLES {
-                let mut second = random.word() as u16;
-                if halfword >> 8 == 0xfa && sample % 2 == 0 {
-                    // The field that is one in operations on registers.
-                    second |= 0xf000;
-                }
-                let word = u32::from(second) << 16 | u32::from(halfword);
-                census.add(&env, &word.to_le_bytes());
-            }
-        }
-        for word in SPARSE_T32 {
-            census.add(&env, &word.rotate_left(16).to_le_bytes());
-        }
-        for word in sparse_vector_words(&mut random) {
-            census.add(&env, &thumb_vector(word).to_le_bytes());
-        }
+    for env in cpus() {
+        census.add_thumb(&env, &mut random);
     }
     census.finish();
     census.report("t16", "T16");
     census.report("t32", "T32");
-    census.check();
+    census.check(&[]);
+    census.run_helpers(&cpus());
     assert!(census.forms.len() > 470);
 }

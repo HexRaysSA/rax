@@ -105,8 +105,8 @@ impl X86_64Vcpu {
             for (element, bytes) in data[..length].chunks_exact_mut(element_bytes).enumerate() {
                 if selected >> element & 1 != 0 {
                     let offset = (element * element_bytes) as u64;
-                    let value =
-                        self.read_mem(self.segment_linear(address, offset), element_bytes as u8)?;
+                    let element_address = self.segment_linear(address, offset);
+                    let value = self.read_mem_part(element_address, element_bytes as u8)?;
                     bytes.copy_from_slice(&value.to_le_bytes()[..element_bytes]);
                 }
             }

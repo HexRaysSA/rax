@@ -23,7 +23,7 @@ impl X86_64Vcpu {
         let immediate = ctx.consume_u8()?;
         let first = self.regs.xmm[reg as usize];
         let second = if is_memory {
-            [self.read_mem(address, 8)?, self.read_mem(address + 8, 8)?]
+            self.load_words(address)?
         } else {
             self.regs.xmm[rm as usize]
         };

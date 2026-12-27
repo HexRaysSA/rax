@@ -3,11 +3,11 @@
 use std::sync::atomic::Ordering;
 
 use super::pagetable::{PTE_PRIVATE, PTE_TRACK_PRIVATE, PTE_VALID};
+use super::shootdown::Shootdown;
 use super::{AddressSpace, MmError, PAGE_SIZE, check_range, first_hole};
 
 impl AddressSpace {
     /// Enable logical copy charging after initial backing bytes are installed.
-    /// Mapping changes require stopped guest CPUs, as for map/protect/unmap.
     pub fn track_private_copies(&self, start: u64, len: u64) -> Result<(), MmError> {
         let end = check_range(start, len, self.inner.va_limit)?;
         let mut vmas = self.vmas();
@@ -15,15 +15,18 @@ impl AddressSpace {
             return Err(MmError::NotMapped { addr: hole });
         }
         vmas.track_private_copy(start, end);
+        let mut change = Shootdown::default();
         self.inner
             .table
             .for_each_populated(start >> 12, end >> 12, |_, slot| {
-                let current = slot.load(Ordering::Acquire);
-                if current & PTE_PRIVATE == 0 {
-                    slot.fetch_or(PTE_TRACK_PRIVATE, Ordering::AcqRel);
-                }
+                change.note_update(slot, |current| {
+                    let is_acquired = current & PTE_PRIVATE != 0;
+                    (!is_acquired).then_some(current | PTE_TRACK_PRIVATE)
+                });
             });
-        self.advance_mapping_epoch();
+        self.publish(&mut change, start, len);
+        drop(vmas);
+        self.complete(change);
         Ok(())
     }
 
@@ -54,8 +57,8 @@ impl AddressSpace {
         if table.get(address >> 12) & PTE_TRACK_PRIVATE == 0 {
             return;
         }
-        // Frame/permissions cannot change during execution. Concurrent writes
-        // may acquire the same charge once; preserve all unrelated entry bits.
+        // Concurrent writes may acquire the same charge once, and another thread
+        // may change the access to the page. Preserve all unrelated entry bits.
         let _ = table.slot(address >> 12).fetch_update(
             Ordering::AcqRel,
             Ordering::Acquire,

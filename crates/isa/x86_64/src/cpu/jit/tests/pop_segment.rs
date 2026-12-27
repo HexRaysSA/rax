@@ -195,13 +195,23 @@ fn jit_pop_segment_descriptor_faults_deopt_with_rsp_and_segment_noncommitting() 
 
 #[test]
 fn jit_pop_segment_noncanonical_guard_deopts_before_direct_ss_delivery() {
-    for (name, instruction, rsp) in [
-        ("B8 crossing", &[0x0F, 0xA1][..], 0x0000_7FFF_FFFF_FFFC_u64),
-        ("B8 wrap", &[0x0F, 0xA1][..], u64::MAX - 3),
+    const STACK_FAULT: &str = "IDT entry 12 not present";
+    // Both parts are canonical, and this machine has no memory there.
+    const UNMAPPED: &str = "physical range is unmapped";
+
+    for (name, instruction, rsp, expected) in [
+        (
+            "B8 crossing",
+            &[0x0F, 0xA1][..],
+            0x0000_7FFF_FFFF_FFFC_u64,
+            STACK_FAULT,
+        ),
+        ("B8 wrap", &[0x0F, 0xA1][..], u64::MAX - 3, UNMAPPED),
         (
             "B2 crossing",
             &[0x66, 0x0F, 0xA1][..],
             0x0000_7FFF_FFFF_FFFF,
+            STACK_FAULT,
         ),
     ] {
         let mut code = instruction.to_vec();
@@ -221,10 +231,7 @@ fn jit_pop_segment_noncanonical_guard_deopts_before_direct_ss_delivery() {
         assert_eq!(segment_fingerprint(&vcpu.sregs.fs), before_fs, "{name}");
 
         let error = exception_without_idt(&mut vcpu);
-        assert!(
-            error.contains("IDT entry 12 not present"),
-            "{name}: {error}"
-        );
+        assert!(error.contains(expected), "{name}: {error}");
         assert_eq!(vcpu.regs.rsp, rsp, "{name}");
         assert_eq!(segment_fingerprint(&vcpu.sregs.fs), before_fs, "{name}");
     }

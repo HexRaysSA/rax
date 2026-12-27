@@ -63,16 +63,39 @@ fn a_system_instruction_does_not_end_native_code() {
 }
 
 #[test]
-fn an_access_that_native_code_gives_up_on_is_interpreted_once() {
+fn a_fault_in_native_code_counts_as_an_attempt() {
     let mut cpu = Setup::at(1).cpu(&[ADD_X0_1, LOAD_X9, ADD_X0_1], true);
     cpu.set_x(1, UNMAPPED);
     compile_here(&mut cpu);
     cpu.jit.next_entry = NextEntry::At(CODE);
+    let counter = cpu.sysregs.cntpct_el0;
+    let (result, attempts) = cpu.step_system_accelerated(256);
+    result.unwrap();
+    assert_eq!(attempts, 2, "one instruction retired and one faulted");
+    assert_eq!(cpu.instruction_count(), 1);
+    let ticks = 2 * AArch64Cpu::TIMER_TICKS_PER_INSN;
+    assert_eq!(cpu.sysregs.cntpct_el0, counter + ticks);
+    assert!(took_exception(&cpu));
+    assert_eq!(cpu.sysregs.el1.elr, CODE + 4);
+    assert_eq!(cpu.jit.next_entry, NextEntry::At(cpu.get_pc()));
+}
+
+#[test]
+fn an_access_that_native_code_gives_up_on_is_interpreted_once() {
+    use rax_core::sync::kick_bits;
+
+    let mut cpu = Setup::at(1).cpu(&[ADD_X0_1, LOAD_X9, ADD_X0_1], true);
+    cpu.set_x(1, UNMAPPED);
+    compile_here(&mut cpu);
+    cpu.jit.next_entry = NextEntry::At(CODE);
+    // Another thread wants this one to leave native code.
+    cpu.kick().raise(kick_bits::STOP);
     let (result, attempts) = cpu.step_system_accelerated(256);
     result.unwrap();
     assert_eq!(attempts, 1, "only the first instruction retired");
     assert_eq!(cpu.get_pc(), CODE + 4);
     assert_eq!(cpu.jit.next_entry, NextEntry::After(CODE + 4));
+    cpu.kick().take(kick_bits::STOP);
 
     // The page appears before the interpreter runs the access.
     let descriptor = (PHYSICAL + USER_DATA) | PAGE | READ_WRITE;

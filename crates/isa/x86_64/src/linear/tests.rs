@@ -178,6 +178,47 @@ fn bit_strings_wrap_at_4gib() {
     }
 }
 
+/// The word of a bit string is at an offset with the address size of the
+/// instruction (SDM Vol. 1, 3.6), to which the segment base is added.
+#[test]
+fn bit_strings_wrap_at_the_address_size() {
+    const BIT: u64 = 2;
+    // The base of the bit string and of GS, the bit offset and the word.
+    for (mode, modrm, base, segment, bit_offset, word) in [
+        // GS:[EBX] and GS:[BX] with an address-size prefix.
+        (Mode::Long, 0x0B, 0xFFFF_FFF0, 0x3000, 0x100 + BIT, 0x3010),
+        (
+            Mode::Long,
+            0x0B,
+            0x10,
+            0x3100,
+            0xFFFF_FF00 + BIT,
+            0x1_0000_30F0,
+        ),
+        (Mode::Protected, 0x0F, 0xFFF0, 0x3000, 0x100 + BIT, 0x3010),
+        (Mode::Protected, 0x0F, 0x10, 0, 0xFFFF_FF00 + BIT, 0xFFF0),
+        (Mode::Compat, 0x0F, 0xFFF0, 0x3000, 0x100 + BIT, 0x3010),
+    ] {
+        for (opcode, set, cleared) in [
+            (0xA3, 0, 0),
+            (0xAB, 1 << BIT, 0),
+            (0xB3, 0, 1 << BIT),
+            (0xBB, 0, 1 << BIT),
+        ] {
+            let code = [0x67, 0x65, 0x0F, opcode, modrm];
+            let label = format!("{mode:?} {code:02x?} base {base:#x}");
+            let (mut v, m) = vcpu(mode, &code);
+            v.sregs.gs.base = segment;
+            v.regs.rbx = base;
+            v.regs.rcx = bit_offset;
+            put(&m, word, RIGHT);
+            step(&mut v, &label);
+            assert_eq!(v.regs.rflags & 1, 1, "{label}: CF");
+            assert_eq!(get(&m, word), (RIGHT | set) & !cleared, "{label}");
+        }
+    }
+}
+
 #[test]
 fn the_stack_wraps_at_4gib() {
     for mode in NOT_64 {

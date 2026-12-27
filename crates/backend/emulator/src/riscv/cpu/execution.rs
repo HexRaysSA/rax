@@ -6,7 +6,7 @@
 //! before the next timer interrupt of a retired-instruction clock, and leaves
 //! every device access to the interpreter.
 
-use rax_contracts::{RetirementRun, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{OwnerChanges, RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_core::sync::kick_bits;
 use rax_core::timing;
@@ -23,9 +23,12 @@ use crate::riscv::sbi;
 ))]
 const WALL_CLOCK_SLICE: u64 = 32_768;
 
-/// Steps of [`VCpu::step_insns`] below which it only interprets. Native code
-/// starts with a check of what the caller may have changed in the memory.
-const NATIVE_MINIMUM: u64 = 64;
+/// The interpreter executes fewer steps of [`VCpu::step_insns`] in less time
+/// than native code needs to start.
+const NATIVE_MINIMUM: u64 = 8;
+
+/// The same if native code has to be compared with the memory every time.
+const COMPARED_MINIMUM: u64 = 16;
 
 /// On whose behalf the hart executes a step.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,18 +281,29 @@ impl RiscVVcpu {
         budget: u64,
         until: Option<u64>,
         attempted: &mut u64,
+        changes: OwnerChanges,
     ) -> Result<Option<VcpuExit>> {
         self.ensure_checkpoint_active()?;
-        let is_native = self.jit_enabled() && budget >= NATIVE_MINIMUM;
+        self.has_owner_changes |= changes == OwnerChanges::Possible;
+        let minimum = match changes {
+            OwnerChanges::Possible => COMPARED_MINIMUM,
+            OwnerChanges::None => NATIVE_MINIMUM,
+        };
+        let is_native = self.jit_enabled() && budget >= minimum;
         if is_native {
-            // The caller may have changed the memory since the last call.
-            self.refresh_address_space();
-            self.set_native_stop(until);
+            if std::mem::take(&mut self.has_owner_changes) {
+                self.refresh_address_space();
+            }
+            self.set_native_stops(until);
         }
         let mut remaining = budget;
         loop {
             self.attempted = self.cpu.pc();
-            if remaining == 0 || until == Some(self.attempted) {
+            let is_first = remaining == budget;
+            if remaining == 0
+                || until == Some(self.attempted)
+                || !is_first && self.stop_ranges.contains(self.attempted)
+            {
                 *attempted = self.attempted;
                 return Ok(None);
             }
@@ -304,18 +318,22 @@ impl RiscVVcpu {
         }
     }
 
-    /// Return from native code in front of the instruction at `pc`.
-    fn set_native_stop(&mut self, pc: Option<u64>) {
+    /// Return from native code in front of the instructions in the stop ranges
+    /// and of the one at `until`.
+    fn set_native_stops(&mut self, until: Option<u64>) {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        self.cpu.set_native_stop(pc);
+        {
+            self.cpu.set_native_stop_ranges(&self.stop_ranges);
+            self.cpu.set_native_stop(until);
+        }
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         )))]
-        let _ = pc;
+        let _ = until;
     }
 
     /// Execute steps of the hart as [`run_steps`] describes.

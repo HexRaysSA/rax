@@ -110,6 +110,10 @@ fn stos_common(
 pub(crate) fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
     let delta = op_size as u64;
     debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
+    if vcpu.regs.rdi & (delta - 1) != 0 && vcpu.alignment_checks_enabled() {
+        // The slow path raises #AC.
+        return Ok(());
+    }
 
     // Build the fill pattern once. write_mem truncates RAX to op_size, so match
     // that here by taking the low `op_size` bytes in little-endian order.

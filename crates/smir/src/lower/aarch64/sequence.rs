@@ -1,10 +1,12 @@
 //! Guest instructions that the host executes as several A64 ones, see
 //! [`ArmSequence`], and the vector constants that they load.
 
-use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::{A64_FAST_TLB_BITS, Aarch64GuestRegs};
 use crate::hash::FastHashMap;
-use crate::ir::ops::{ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmSequence, ArmStep};
-use crate::ir::types::VReg;
+use crate::ir::ops::{
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmElementAccess, ArmSequence, ArmStep,
+};
+use crate::ir::types::{Address, OpWidth, VReg};
 use crate::lower::LowerError;
 
 use super::fast_tlb::{FastTlbAccess, SlowBranchKind};
@@ -27,7 +29,35 @@ struct Temporaries {
     registers: [u8; ARM_SEQUENCE_TEMPORARIES as usize],
     /// Receives the address of the CPU before a store to it.
     cpu: Option<u8>,
+    /// For the lookup of an element.
+    lookup: Option<[u8; 2]>,
     stack_bytes: u32,
+}
+
+impl Temporaries {
+    /// `word` with host registers in the fields at the bits in `general`.
+    fn renamed(&self, word: u32, general: u32) -> u32 {
+        [0, 5, 16]
+            .into_iter()
+            .filter(|shift| general >> shift & 1 != 0)
+            .fold(word, |word, shift| {
+                let number = (word >> shift & 31) as usize;
+                word & !(31 << shift) | u32::from(self.registers[number]) << shift
+            })
+    }
+}
+
+/// The bits of a branch between steps that have its offset, and the number of
+/// steps from the branch to its target.
+fn step_branch(word: u32) -> Option<(u32, usize)> {
+    let mask: u32 = match word >> 24 {
+        0x14..=0x17 => 0x03ff_ffff, // b
+        0x35 => 0x7_ffff << 5,      // cbnz of a W register
+        0x36 => 0x3fff << 5,        // tbz
+        _ => return None,
+    };
+    let distance = (word & mask) >> mask.trailing_zeros();
+    Some((mask, distance as usize))
 }
 
 impl Aarch64Lowerer {
@@ -37,6 +67,9 @@ impl Aarch64Lowerer {
         sequence: &ArmSequence,
     ) -> Result<(), LowerError> {
         let operands: Vec<VReg> = sequence.general_registers().collect();
+        if let Some(elements) = sequence.elements {
+            return self.lower_element_sequence(guest_pc, sequence, elements, &operands);
+        }
         let Some(access) = &sequence.access else {
             let avoid = self.physical_registers(operands.iter().copied());
             let count = usize::from(ARM_SEQUENCE_TEMPORARIES);
@@ -45,6 +78,7 @@ impl Aarch64Lowerer {
             let temporaries = Temporaries {
                 registers: [0, 1, 2].map(|index| scratches.registers[index]),
                 cpu: scratches.registers.get(count).copied(),
+                lookup: None,
                 stack_bytes: scratches.stack_bytes(),
             };
             self.emit_sequence_steps(sequence, temporaries)?;
@@ -78,6 +112,7 @@ impl Aarch64Lowerer {
         let temporaries = Temporaries {
             registers: [first, second, probe.host_addr()],
             cpu: None,
+            lookup: None,
             stack_bytes: probe.stack_bytes(),
         };
         for step in &sequence.checks {
@@ -101,18 +136,156 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    /// Lower a sequence whose elements each have their own address. After a
+    /// failed lookup, the runtime executes the instruction from the start.
+    fn lower_element_sequence(
+        &mut self,
+        guest_pc: u64,
+        sequence: &ArmSequence,
+        elements: ArmElementAccess,
+        operands: &[VReg],
+    ) -> Result<(), LowerError> {
+        const ZERO: u8 = 31;
+        let nowhere = Address::Absolute(0);
+        if !self.mem_helpers {
+            return Err(LowerError::UnsupportedOp {
+                op: format!("AArch64 sequence with elements {elements:x?}"),
+            });
+        }
+        if !self.wide_fast_tlb_supported(&nowhere) {
+            return self.emit_instruction_helper(guest_pc, sequence.raw, None);
+        }
+        let avoid = self.physical_registers(operands.iter().copied());
+        let scratches = self.take_scratches(&avoid, 5, true)?;
+        let [first, second, address, page, entry] =
+            [0, 1, 2, 3, 4].map(|index| scratches.registers[index]);
+        const { assert!(ARM_SEQUENCE_ADDRESS == 2) };
+        let temporaries = Temporaries {
+            registers: [first, second, address],
+            cpu: None,
+            lookup: Some([page, entry]),
+            stack_bytes: scratches.stack_bytes(),
+        };
+        let misses = self.emit_sequence_steps(sequence, temporaries)?;
+
+        // A failed lookup leaves the values of the guest in the slots.
+        let done = self.code.position();
+        self.emit(0x1400_0000); // b <done>
+        for (site, kind) in misses {
+            let (register, nonzero) = match kind {
+                SlowBranchKind::Cbz(register) => (register, false),
+                SlowBranchKind::Cbnz(register) => (register, true),
+            };
+            self.patch_compare_branch_to_current(site, register, nonzero)?;
+        }
+        self.emit_vector_slots(sequence.vector_temporaries, true);
+        let interpret = (self.code.position(), SlowBranchKind::Cbz(ZERO));
+        self.emit(0xb400_0000 | u32::from(ZERO)); // cbz xzr, <interpret>
+        self.patch_branch_to_current(done)?;
+
+        let access = FastTlbAccess::Instruction {
+            raw: sequence.raw,
+            target: None,
+        };
+        self.finish_inline_access(guest_pc, &nowhere, vec![interpret], scratches, access);
+        Ok(())
+    }
+
+    /// Emit the steps with the temporaries that they need. Returns the branches
+    /// that failed lookups take, while the vector temporaries are in use.
     fn emit_sequence_steps(
         &mut self,
         sequence: &ArmSequence,
         temporaries: Temporaries,
-    ) -> Result<(), LowerError> {
+    ) -> Result<Vec<(usize, SlowBranchKind)>, LowerError> {
         // While native code runs, the slots of the vector registers are unused.
         self.emit_vector_slots(sequence.vector_temporaries, false);
+        let mut misses = Vec::new();
+        let mut starts = Vec::with_capacity(sequence.steps.len() + 1);
         for step in &sequence.steps {
-            self.emit_sequence_step(step, temporaries)?;
+            starts.push(self.code.position());
+            if let (ArmStep::Locate, Some(elements)) = (step, sequence.elements) {
+                self.emit_element_lookup(elements, temporaries, &mut misses)?;
+            } else {
+                self.emit_sequence_step(step, temporaries)?;
+            }
         }
+        starts.push(self.code.position());
+        self.patch_step_branches(sequence, temporaries, &starts)?;
         self.emit_vector_slots(sequence.vector_temporaries, true);
+        Ok(misses)
+    }
+
+    /// Let the branches between steps, which start at `starts`, reach their
+    /// targets.
+    fn patch_step_branches(
+        &mut self,
+        sequence: &ArmSequence,
+        temporaries: Temporaries,
+        starts: &[usize],
+    ) -> Result<(), LowerError> {
+        for (index, step) in sequence.steps.iter().enumerate() {
+            let ArmStep::Instruction { word, general } = *step else {
+                continue;
+            };
+            let Some((mask, distance)) = step_branch(word) else {
+                continue;
+            };
+            let target = starts.get(index + distance);
+            let target = *target.ok_or_else(|| LowerError::UnsupportedOp {
+                op: format!("AArch64 branch {word:#010x} out of a sequence"),
+            })?;
+            let offset = Self::branch_scaled_imm(starts[index], target, mask.count_ones())?;
+            let renamed = temporaries.renamed(word, general) & !mask;
+            let word = renamed | offset << mask.trailing_zeros();
+            self.code.patch_u32(starts[index], word);
+        }
         Ok(())
+    }
+
+    /// Replace the guest address of an element by its host address.
+    fn emit_element_lookup(
+        &mut self,
+        elements: ArmElementAccess,
+        temporaries: Temporaries,
+        misses: &mut Vec<(usize, SlowBranchKind)>,
+    ) -> Result<(), LowerError> {
+        let address = temporaries.registers[usize::from(ARM_SEQUENCE_ADDRESS)];
+        let Some([page, entry]) = temporaries.lookup else {
+            return Err(LowerError::UnsupportedOp {
+                op: "AArch64 element without registers for its lookup".into(),
+            });
+        };
+        let table_offset = if elements.stores {
+            Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET
+        } else {
+            Aarch64GuestRegs::READ_TLB_PTR_OFFSET
+        };
+        let table = self.emit_slot_value(table_offset as u32, entry);
+        if self.linked.is_none() {
+            misses.push((self.code.position(), SlowBranchKind::Cbz(table)));
+            self.emit(0xb400_0000 | u32::from(table)); // cbz table, <miss>
+        }
+        // The number of the page selects the entry, with the tag and the distance
+        // to the host address.
+        let last_bit = 12 + A64_FAST_TLB_BITS - 1;
+        self.emit_bitfield(page, address, 0b10, 12, last_bit, OpWidth::W64)?;
+        self.emit_addsub_shifted(entry, table, page, false, false, 0, 4, OpWidth::W64)?;
+        let (tag, distance) = (page, entry);
+        const LDP: u32 = 0xa940_0000;
+        self.emit(LDP | u32::from(distance) << 10 | u32::from(entry) << 5 | u32::from(tag));
+        self.emit_addsub_reg(entry, address, distance, false, false, OpWidth::W64)?;
+
+        // The tag is the page of the last byte, or the runtime makes the access.
+        if elements.bytes > 1 {
+            let last = i64::from(elements.bytes - 1);
+            self.emit_addsub_imm(address, address, last, false, false, OpWidth::W64)?;
+        }
+        self.emit_logic_imm_mask(address, address, 0b00, !0xfff, OpWidth::W64)?;
+        self.emit_logic_reg_n(tag, tag, address, 0b10, false, OpWidth::W64)?; // eor
+        misses.push((self.code.position(), SlowBranchKind::Cbnz(tag)));
+        self.emit(0xb500_0000 | u32::from(tag)); // cbnz tag, <miss>
+        self.emit_mov_reg(address, entry, OpWidth::W64)
     }
 
     /// Load or store the vector registers in `mask` in their slots of the state.
@@ -135,20 +308,17 @@ impl Aarch64Lowerer {
             registers,
             cpu,
             stack_bytes,
+            ..
         } = temporaries;
         let host = |general: u8| registers[usize::from(general)];
         match *step {
             ArmStep::Instruction { word, general } => {
-                let renamed = [0, 5, 16]
-                    .into_iter()
-                    .filter(|shift| general >> shift & 1 != 0)
-                    .fold(word, |word, shift| {
-                        let register = u32::from(host((word >> shift & 31) as u8));
-                        word & !(31 << shift) | register << shift
-                    });
-                self.emit(renamed);
+                self.emit(temporaries.renamed(word, general));
                 Ok(())
             }
+            ArmStep::Locate => Err(LowerError::UnsupportedOp {
+                op: "AArch64 element without an access".into(),
+            }),
             ArmStep::Constant { vector, value } => {
                 self.emit_vector_constant(vector, value);
                 Ok(())
@@ -246,6 +416,7 @@ mod tests {
             requires_zero: None,
             steps,
             access: None,
+            elements: None,
             vector_sources: 1 << 1,
             vector_destinations: 1,
             vector_temporaries: 1 << 31,

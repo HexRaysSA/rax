@@ -428,9 +428,12 @@ fn native_far_call_replays_stack_fault_before_noncanonical_target_fault() {
 fn jit_rejects_far_call_outside_long_code_mode_while_direct_retains_legacy_path() {
     let memory = memory_with_code(&[0xFF, 0x18, 0xF4]);
     install_pointer(&memory, 0x1234, 0x10, 4);
+    install_descriptor(&memory, 0x10, &code_descriptor(0, true, false, true, true));
     let mut compatibility = test_vcpu(memory);
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
+    compatibility.sregs.cs.limit = 0xFFFF;
+    compatibility.sregs.ss.limit = 0xFFFF;
     compatibility.regs.rax = POINTER;
     assert!(compatibility.jit_compile_region().unwrap().is_none());
     assert!(compatibility.step().unwrap().is_none());

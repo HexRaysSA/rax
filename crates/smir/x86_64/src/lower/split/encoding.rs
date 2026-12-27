@@ -91,6 +91,29 @@ impl Evex {
         })
     }
 
+    /// Fields of an operation on vectors of up to `bytes` bytes that has no
+    /// register operands.
+    pub(super) fn without_operands(bytes: u32) -> Self {
+        Self {
+            lead: 0,
+            map: 0,
+            pp: 0,
+            w: false,
+            opcode: 0,
+            reg: 16,
+            rm: 16,
+            rm_general: 16,
+            source: 16,
+            extension: 0,
+            memory: true,
+            b: false,
+            length: (bytes.max(16) / 32) as u8,
+            zeroing: false,
+            mask: 0,
+            immediate: 0,
+        }
+    }
+
     /// Whether the operation uses a rounding mode or an exception behavior of
     /// its own. The vector then has 512 bits.
     pub(super) fn overrides_mxcsr(&self) -> bool {

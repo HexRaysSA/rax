@@ -6,7 +6,7 @@
 //! legacy SSE memory instruction (maps `0F`, `0F 38`, and `0F 3A`) is
 //! described in a single O(1) lookup table keyed by `(map, prefix, opcode)`
 //! and rewritten to address `[rsp]` (or `[rsp+8]` with `ModR/M.reg = RAX` when
-//! a GPR destination aliases guest `RSP`/`RBP`).
+//! a GPR destination is guest `RSP`, `RBP` or one of `R16` to `R31`).
 //!
 //! Instructions already owned by earlier specialized matchers (`SHA-NI`,
 //! `PCLMULQDQ`, `PCMPxSTRx`, `MASKMOVDQU`, MMX other than the conversions and
@@ -73,18 +73,20 @@ impl X86LegacySseMemorySpecial {
 
 /// Byte-validated legacy SSE memory-operand instruction rewritten to address
 /// the caller-staged 16-byte aligned `[rsp]` slot (or `[rsp+8]` when
-/// `state_gpr_dst` is `Some(4 | 5)`).
+/// `state_gpr_dst` is a register).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86LegacySseMemoryEncoding {
     /// Exact guest memory transfer size in bytes (`1 | 2 | 4 | 8 | 16`).
     pub mem_size: u32,
     /// `true` for memory-destination stores; `false` for memory-source loads.
     pub is_store: bool,
-    /// Decoded `ModR/M.reg` extended by `REX.R` (`0..=15`). `REX.R` has no
-    /// effect on an MMX register (`0..=7`).
+    /// Decoded `ModR/M.reg` extended by `REX.R` (`0..=15`), and by `R4` of REX2
+    /// for a general register (`0..=31`). `REX.R` has no effect on an MMX
+    /// register (`0..=7`).
     pub reg_index: u8,
-    /// When `special == GprDst` and `reg_index` is guest `RSP` (4) or `RBP` (5),
-    /// the rewritten instruction targets host `RAX` and reads `[rsp+8]`.
+    /// When `special == GprDst` and `reg_index` is guest `RSP` (4), `RBP` (5) or
+    /// one of `R16` to `R31`, which have no host register, the rewritten
+    /// instruction targets host `RAX` and reads `[rsp+8]`.
     pub state_gpr_dst: Option<u8>,
     /// Whether the opcode belongs to `PMOVSX*`/`PMOVZX*` (lifted via `Lea` + per-lane loads).
     pub is_packed_extend: bool,
@@ -458,8 +460,17 @@ impl X86InstructionBytes {
     /// Validate one canonical legacy SSE/SSE2/SSE3/SSSE3/SSE4.1/SSE4.2/AES/GFNI
     /// memory-operand instruction and rewrite its memory operand to `[rsp]`
     /// (or `[rsp+8]` with `ModR/M.reg = RAX` for `CVT*2SI` targeting guest
-    /// `RSP`/`RBP`).
+    /// `RSP`, `RBP` or `R16` to `R31`).
     pub fn legacy_sse_memory_encoding(&self) -> Option<X86LegacySseMemoryEncoding> {
+        match self.rex2_form_with_new_register() {
+            Some(form) => form.rex.sse_memory_encoding(form.reg),
+            None => self.sse_memory_encoding(0),
+        }
+    }
+
+    /// `register_offset` is 16 if `ModR/M.reg` names one of the general
+    /// registers R16 to R31, which the instruction itself cannot express.
+    fn sse_memory_encoding(&self, register_offset: u8) -> Option<X86LegacySseMemoryEncoding> {
         let bytes = self.as_slice();
         let mut cursor = 0usize;
         let mut prefix: Option<MandatoryPrefix> = None;
@@ -560,12 +571,13 @@ impl X86InstructionBytes {
         };
 
         let reg_index = ((modrm >> 3) & 0x07) | if rex_r { 8 } else { 0 };
+        let reg_index = reg_index + register_offset;
+        let has_gpr_dst = desc.special == X86LegacySseMemorySpecial::GprDst;
+        if register_offset != 0 && !has_gpr_dst {
+            return None;
+        }
         let state_gpr_dst =
-            if desc.special == X86LegacySseMemorySpecial::GprDst && matches!(reg_index, 4 | 5) {
-                Some(reg_index)
-            } else {
-                None
-            };
+            (has_gpr_dst && matches!(reg_index, 4 | 5 | 16..=31)).then_some(reg_index);
 
         let mut out = [0u8; 15];
         let mut out_len = 0usize;

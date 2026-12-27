@@ -1,12 +1,18 @@
 //! Exclusive accesses to pages that the inline fast TLB maps.
 //!
-//! The exclusive monitor of the host does not survive the code between a guest's
-//! load-exclusive and its store-exclusive, which may call the runtime. The load
+//! The exclusive monitor of the host does not survive the runtime, which the code
+//! between a guest's load-exclusive and its store-exclusive may call. The load
 //! therefore records its address and value in an [`A64ExclusiveMonitor`], and
 //! the store replaces that value in one atomic operation of the host. A changed
 //! value fails the store.
 //!
-//! The runtime provides the record if no other CPU stores to the memory.
+//! A store of the same value has to fail it too, if another CPU can execute one.
+//! Code for a CPU with peers, see [`Aarch64Lowerer::set_host_monitor`], uses the
+//! monitor of the host instead. The record then has the address and the size,
+//! which the runtime changes when it executes in between. The load requires a
+//! translation for stores as well: a page with a reservation in the memory system
+//! has none, because a store to it has to clear that reservation.
+//!
 //! Whether a store of the same CPU clears the monitor is IMPLEMENTATION DEFINED.
 //! Everything else takes the slow path, where the CPU executes the instruction
 //! with the monitor of the memory system: no record, an armed monitor in the
@@ -40,6 +46,12 @@ fn is_ordered(host: u32) -> bool {
 }
 
 impl Aarch64Lowerer {
+    /// Execute the exclusive accesses of a CPU with peers with the exclusive
+    /// monitor of the host.
+    pub fn set_host_monitor(&mut self, enable: bool) {
+        self.host_monitor = enable;
+    }
+
     /// Emit the exclusive load or store `access` of `bytes` bytes, which
     /// `interpreted` describes for the slow path. Keeps NZCV.
     pub(super) fn lower_exclusive_access(
@@ -58,7 +70,13 @@ impl Aarch64Lowerer {
             .general_fields()
             .flat_map(|field| field.registers(access.host))
             .collect();
-        let table = Self::host_access_table(access);
+        let start = self.code.position();
+        let (table, interpreted) = if self.host_monitor && !access.stores() {
+            let table = Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET;
+            (table, interpreted.repeatable_at(start))
+        } else {
+            (Self::host_access_table(access), interpreted)
+        };
         let mut probe =
             self.emit_fast_tlb_probe_in(table, &access.address, &operands, bytes, true)?;
         if !access.stores() {
@@ -114,6 +132,10 @@ impl Aarch64Lowerer {
         // The load may overwrite its base register.
         let address = self.emit_stored_register(value, base, stack_bytes)?;
         self.emit_monitor_field(address, monitor, A64ExclusiveMonitor::ADDRESS_OFFSET, false);
+        if self.host_monitor {
+            self.emit_mov_imm(value, i64::from(bytes), OpWidth::W64)?;
+            self.emit_monitor_field(value, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
+        }
 
         let is_pair = bytes == 16;
         let destinations = [register(host, 0), register(host, 10)];
@@ -130,7 +152,16 @@ impl Aarch64Lowerer {
         }
         let [first, second] = loaded;
         let record = A64ExclusiveMonitor::VALUE_OFFSET as u32 / 8;
-        if is_pair {
+        if self.host_monitor {
+            let acquire = u32::from(is_ordered(host));
+            if is_pair {
+                self.emit_ldxp_ordered(first, second, host_addr, acquire);
+            } else {
+                const LDXRB: u32 = 0x085f_7c00;
+                let size = bytes.trailing_zeros() << 30 | acquire << 15;
+                self.emit(LDXRB | size | u32::from(host_addr) << 5 | u32::from(first));
+            }
+        } else if is_pair {
             const LDP: u32 = 0xa940_0000;
             const STP: u32 = 0xa900_0000;
             let pair = |opcode: u32, slot: u32, base: u8| {
@@ -155,6 +186,9 @@ impl Aarch64Lowerer {
             if loaded == scratch && !matches!(destination, VReg::Imm(_)) {
                 self.emit_deliver_loaded(loaded, destination, stack_bytes)?;
             }
+        }
+        if self.host_monitor {
+            return Ok(());
         }
         self.emit_mov_imm(value, i64::from(bytes), OpWidth::W64)?;
         self.emit_monitor_field(value, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
@@ -191,21 +225,89 @@ impl Aarch64Lowerer {
         }
         self.emit_leave_unless_zero(value, &mut probe.branch_sites);
 
-        if bytes == 16 {
-            self.emit_replace_pair(host, avoid, probe)?;
+        if self.host_monitor {
+            self.emit_store_if_exclusive(host, bytes, avoid, probe)?;
         } else {
-            self.emit_replace_single(host, bytes, avoid, probe)?;
+            if bytes == 16 {
+                self.emit_replace_pair(host, avoid, probe)?;
+            } else {
+                self.emit_replace_single(host, bytes, avoid, probe)?;
+            }
+            // The status is 1 unless the memory had the recorded value.
+            // neg monitor, value; orr value, value, monitor; lsr value, value, #63
+            self.emit_addsub_reg(monitor, ZERO, value, true, false, OpWidth::W64)?;
+            self.emit_logic_reg_n(value, value, monitor, 0b01, false, OpWidth::W64)?;
+            self.emit_bitfield(value, value, 0b10, 63, 63, OpWidth::W64)?;
         }
-
-        // The status is 1 unless the memory had the recorded value.
-        // neg monitor, value; orr value, value, monitor; lsr value, value, #63
-        self.emit_addsub_reg(monitor, ZERO, value, true, false, OpWidth::W64)?;
-        self.emit_logic_reg_n(value, value, monitor, 0b01, false, OpWidth::W64)?;
-        self.emit_bitfield(value, value, 0b10, 63, 63, OpWidth::W64)?;
         match register(host, 16) {
             VReg::Imm(_) => Ok(()),
             status => self.emit_deliver_loaded(value, status, stack_bytes),
         }
+    }
+
+    /// Store with the monitor of the host. The second free register of `probe`
+    /// receives the status. After a number of failures without a success, the
+    /// next load-exclusive arms the monitor of the memory system.
+    fn emit_store_if_exclusive(
+        &mut self,
+        host: u32,
+        bytes: u32,
+        avoid: &[u8],
+        probe: &FastTlbProbe,
+    ) -> Result<(), LowerError> {
+        let [monitor, status] = probe.free();
+        let host_addr = probe.host_addr();
+        self.emit_monitor_field(ZERO, monitor, A64ExclusiveMonitor::SIZE_OFFSET, false);
+        let is_pair = bytes == 16;
+        let transferred = [register(host, 0), register(host, 10)];
+        let transferred = &transferred[..1 + usize::from(is_pair)];
+        let (sources, extra) = self.emit_exclusive_sources(transferred, avoid, probe)?;
+        let release = u32::from(is_ordered(host));
+        if let [first, second] = sources[..] {
+            self.emit_stxp_ordered(status, first, second, host_addr, release);
+        } else {
+            const STXRB: u32 = 0x0800_7c00;
+            self.emit(
+                STXRB
+                    | bytes.trailing_zeros() << 30
+                    | u32::from(status) << 16
+                    | release << 15
+                    | u32::from(host_addr) << 5
+                    | u32::from(sources[0]),
+            );
+        }
+        self.release_scratches(&extra);
+
+        let stored = self.code.position();
+        self.emit(0xb400_0000 | u32::from(status)); // cbz status, <stored>
+        // Nothing uses the host address after the store.
+        let failures = host_addr;
+        self.emit_monitor_field(
+            failures,
+            monitor,
+            A64ExclusiveMonitor::FAILURES_OFFSET,
+            true,
+        );
+        self.emit_addsub_imm(failures, failures, 1, false, false, OpWidth::W64)?;
+        self.emit_monitor_field(
+            failures,
+            monitor,
+            A64ExclusiveMonitor::FAILURES_OFFSET,
+            false,
+        );
+        let shift = A64ExclusiveMonitor::FAILURE_LIMIT.trailing_zeros();
+        self.emit_bitfield(failures, failures, 0b10, shift, 63, OpWidth::W64)?; // lsr
+        self.emit_monitor_field(
+            failures,
+            monitor,
+            A64ExclusiveMonitor::IN_MEMORY_OFFSET,
+            false,
+        );
+        let done = self.code.position();
+        self.emit(0x1400_0000); // b <done>
+        self.patch_compare_branch_to_current(stored, status, false)?;
+        self.emit_monitor_field(ZERO, monitor, A64ExclusiveMonitor::FAILURES_OFFSET, false);
+        self.patch_branch_to_current(done)
     }
 
     /// Replace the recorded value of up to 8 bytes at the host address. The

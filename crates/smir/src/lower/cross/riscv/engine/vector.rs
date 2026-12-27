@@ -62,7 +62,13 @@ impl Facts {
         match Configuration::new(&insn) {
             Some(configuration) => {
                 self.vtype = Some(configuration.vtype);
-                self.vl = configuration.constant_length();
+                self.vl = match configuration.length {
+                    Length::Keep => {
+                        let most = maximum_length(configuration.vtype) as u8;
+                        self.vl.map(|length| length.min(most))
+                    }
+                    _ => configuration.constant_length(),
+                };
             }
             None if is_configuration(insn.op) => {
                 self.vtype = None;
@@ -175,6 +181,13 @@ impl Configuration {
             Length::Constant(length) => Some(length.min(most)),
             Length::Keep | Length::Register(_) => None,
         }
+    }
+
+    /// Whether `vl` stays the same because the current length is one of the new
+    /// type.
+    fn keeps_length(&self, facts: Facts) -> bool {
+        let fits = |vtype| maximum_length(vtype) <= maximum_length(self.vtype);
+        self.length == Length::Keep && facts.vtype.is_some_and(fits)
     }
 }
 
@@ -299,6 +312,17 @@ pub(super) fn effects(insn: u32, xlen: u8, facts: Facts) -> Effects {
             uses.g |= 1 << insn.rs2;
         }
         defs.g |= configuration_state | (1 << insn.rd);
+        if let Some(configuration) = Configuration::new(&insn) {
+            if configuration.keeps_length(facts) {
+                defs.g &= !(1 << VL);
+            }
+            if facts.vtype == Some(configuration.vtype) {
+                defs.g &= !(1 << VTYPE);
+            }
+        }
+        if facts.vstart_zero {
+            defs.g &= !(1 << VSTART);
+        }
         uses.g &= !1;
         defs.g &= !1;
         return Effects {
@@ -393,6 +417,9 @@ impl<'a, M: Masm> Engine<'a, M> {
         if decoded.op == Op::Vsetvl {
             return self.lower_configuration_register(decoded, xlen, state);
         }
+        if is_configuration(decoded.op) {
+            return self.record_illegal_type(decoded.rd, xlen);
+        }
         if let Some(plan) = vector_plan::Plan::new(&decoded, xlen, self.state.facts)
             && self.lower_vector_operation(plan, decoded, xlen, state)?
         {
@@ -425,6 +452,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.define_constant(vl, u64::from(length))?;
                 self.define_constant(rd, u64::from(length))?;
             }
+            None if configuration.keeps_length(self.state.facts) => {}
             None => {
                 let requested = match configuration.length {
                     Length::Register(n) => self.vector_source(state.x_srcs[usize::from(n)], n)?,
@@ -437,12 +465,23 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.define(rd, M::T0)?;
             }
         }
-        self.define_constant(csr(0xc21), u64::from(configuration.vtype))?;
-        self.define_constant(csr(0x008), 0)
+        if self.state.facts.vtype != Some(configuration.vtype) {
+            self.define_constant(csr(0xc21), u64::from(configuration.vtype))?;
+        }
+        self.finish_vector()
     }
 
-    /// `vsetvl`, which takes the vector type from a register. The runtime
-    /// handles types that are not legal.
+    /// Configuration with a vector type that is not legal: only `vill` is set,
+    /// and no element is active.
+    fn record_illegal_type(&mut self, rd: u8, xlen: u8) -> Result<(), LowerError> {
+        let rd = VReg::Arch(ArchReg::RiscV(RiscVReg::X(rd)));
+        self.define_constant(csr(0xc20), 0)?;
+        self.define_constant(rd, 0)?;
+        self.define_constant(csr(0xc21), 1 << (xlen - 1))?;
+        self.finish_vector()
+    }
+
+    /// `vsetvl`, which takes the vector type from a register.
     fn lower_configuration_register(
         &mut self,
         insn: Insn,
@@ -451,7 +490,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     ) -> Result<(), LowerError> {
         let done = self.m.new_label();
         let illegal = self.cold(move |e| {
-            e.call_vector(&insn, xlen, state)?;
+            e.record_illegal_type(insn.rd, xlen)?;
             e.m.jump(done);
             Ok(())
         });
@@ -477,7 +516,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         self.define(vl, M::T0)?;
         self.define(rd, M::T0)?;
-        self.define_constant(csr(0x008), 0)?;
+        self.finish_vector()?;
         self.m.bind(done);
         Ok(())
     }
@@ -509,13 +548,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         state: &RvVectorState,
     ) -> Result<(), LowerError> {
         let effects = effects(insn.raw, xlen, self.state.facts);
-        if !M::EXACT_FLAGS
-            && self.state.environment
-            && is_float(insn)
-            && let Some(fcsr) = self.regions.int_pins[FCSR]
-        {
-            self.m.float_merge_flags(fcsr);
-        }
         self.publish(effects.uses);
         // A propagated copy replaces the register the instruction names. The
         // register itself then holds the same value or is dead.
@@ -604,6 +636,36 @@ impl<'a, M: Masm> Engine<'a, M> {
         Ok(())
     }
 
+    /// [`Self::active_elements`] for code that only uses the bits of the lanes of
+    /// `bits` bits in the registers of the result. `T0` may have more bits.
+    pub(super) fn active_element_lanes(
+        &mut self,
+        bits: u32,
+        most: u32,
+        masked: bool,
+    ) -> Result<(), LowerError> {
+        if !masked || most > 64 || self.state.facts.vl.is_some() {
+            return self.active_elements(most, masked);
+        }
+        // The mask alone describes the elements of the full length.
+        let ready = self.m.new_label();
+        let partial = self.cold(move |e| {
+            e.active_elements(most, true)?;
+            e.m.jump(ready);
+            Ok(())
+        });
+        self.require_full_length(most, partial)?;
+        let mask = self.vector_operand(0, M::V2);
+        self.m.fmov_to_gpr(true, M::T0, mask);
+        if most * bits < 128 {
+            // The register has lanes that are no elements.
+            self.m
+                .alu_imm(Alu::And, true, M::T0, M::T0, (1 << most) - 1);
+        }
+        self.m.bind(ready);
+        Ok(())
+    }
+
     /// Bits of the first `count` of up to `most` elements in the registers of
     /// [`Self::active_elements`]. `count` may be `T1`, which changes.
     pub(super) fn first_elements(&mut self, count: Gpr, most: u32) {
@@ -627,13 +689,25 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Lane mask of register `i` from the result of [`Self::active_elements`].
-    /// Changes `T1`.
+    /// Lane mask of register `i` from the result of [`Self::active_elements`],
+    /// or from `v0` if that has all bits. Changes `T1`.
     pub(super) fn active_lanes(&mut self, bits: u32, mask: Simd, i: u32) {
+        if self.state.lanes_from_mask {
+            return self.mask_operand(bits, i, mask);
+        }
         let first = i * (128 / bits);
         let word = if first < 64 { M::T0 } else { M::T2 };
-        self.m.shift_imm(Shift::Shr, true, M::T1, word, first % 64);
-        self.m.lane_mask_from_gpr(bits, mask, M::T1);
+        self.lanes_of_bits(bits, mask, word, first % 64);
+    }
+
+    /// Lane mask whose first lane is bit `first` of `word`. Changes `T1`.
+    pub(super) fn lanes_of_bits(&mut self, bits: u32, mask: Simd, word: Gpr, first: u32) {
+        if first == 0 || first + 128 / bits <= bits {
+            self.m.lane_mask_from_gpr(bits, mask, word, first);
+        } else {
+            self.m.shift_imm(Shift::Shr, true, M::T1, word, first);
+            self.m.lane_mask_from_gpr(bits, mask, M::T1, 0);
+        }
     }
 
     /// SIMD register holding vector register `n`.

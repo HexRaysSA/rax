@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use crate::ir::flags::FlagSet;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{ArchReg, BlockId, OpWidth, VReg, VecWidth};
-use crate::ir::{FunctionAttrs, SmirFunction, Terminator};
+use crate::ir::{FunctionAttrs, SmirBlock, SmirFunction, Terminator};
 
-use super::analysis::effects::{BlockEffects, flags_read};
+use super::analysis::effects::{BlockEffects, Effects, flags_read_by};
 use super::analysis::graph::Graph;
 use super::analysis::registers::{RegisterTable, contains, holds_status_flags, insert, set_words};
 use super::cfg::YieldingBlocks;
@@ -88,7 +88,12 @@ pub(super) fn op_out_width(kind: &OpKind) -> Option<OpWidth> {
 /// the safe direction; it can only cost a missed optimization, never delete a
 /// live definition).
 pub(crate) fn op_fully_defines(kind: &OpKind) -> bool {
-    let dests = kind.dests();
+    fully_defines(kind, &kind.dests())
+}
+
+/// [`op_fully_defines`] for a caller that has the destinations `dests` of
+/// `kind`.
+pub(super) fn fully_defines(kind: &OpKind, dests: &[VReg]) -> bool {
     if dests.is_empty() {
         return true;
     }
@@ -248,7 +253,7 @@ pub fn flags_observed_before(kind: &OpKind, after: FlagSet, attrs: &FunctionAttr
     }
     after
         .difference(kind.flags_must_write())
-        .union(flags_read(kind, &kind.source_vregs()))
+        .union(flags_read_by(kind))
 }
 
 /// Status flags that something observes after each block of `function`, when
@@ -262,15 +267,14 @@ pub fn flags_observed_after(
     function: &SmirFunction,
     outside: impl Fn(BlockId) -> bool,
 ) -> HashMap<BlockId, FlagSet> {
-    let graph = Graph::new(function);
-    let yielding = YieldingBlocks::of(function);
+    let mut graph = Graph::new(function);
+    YieldingBlocks::of(function, &graph).add_exits(&mut graph);
     let mut after: Vec<FlagSet> = function
         .blocks
         .iter()
         .enumerate()
         .map(|(index, block)| {
             let observed = graph.exits(index)
-                || yielding.contains(block.id)
                 || terminator_reg_uses(&block.terminator)
                     .into_iter()
                     .any(holds_status_flags);
@@ -324,20 +328,158 @@ pub fn flags_observed_after(
 
 /// Registers read by a terminator (used at the block's exit point).
 pub fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
-    let mut v = Vec::new();
+    let mut uses = Vec::new();
+    append_terminator_uses(term, &mut uses);
+    uses
+}
+
+/// [`terminator_reg_uses`] that adds the registers to `uses`.
+fn append_terminator_uses(term: &Terminator, uses: &mut Vec<VReg>) {
     match term {
-        Terminator::CondBranch { cond, .. } => v.push(*cond),
-        Terminator::Switch { index, .. } => v.push(*index),
-        Terminator::IndirectBranch { target, .. } => v.push(*target),
-        Terminator::IndirectBranchMem { addr, .. } => v.extend(addr.regs()),
-        Terminator::Return { values } => v.extend(values.iter().copied()),
+        Terminator::CondBranch { cond, .. } => uses.push(*cond),
+        Terminator::Switch { index, .. } => uses.push(*index),
+        Terminator::IndirectBranch { target, .. } => uses.push(*target),
+        Terminator::IndirectBranchMem { addr, .. } => uses.extend(addr.registers()),
+        Terminator::Return { values } => uses.extend(values.iter().copied()),
         Terminator::Call { target, args, .. } | Terminator::TailCall { target, args } => {
-            v.extend(target.regs());
-            v.extend(args.iter().copied());
+            uses.extend(target.regs());
+            uses.extend(args.iter().copied());
         }
         _ => {}
     }
-    v
+}
+
+/// Registers and flags that a block needs before it, as a function of those
+/// observed after it: `before = (after & !replaced) | read`.
+#[derive(Default)]
+struct Summaries {
+    /// Words of one register set.
+    words: usize,
+    /// Registers of the table that the sets cover.
+    registers: usize,
+    read: Vec<u64>,
+    replaced: Vec<u64>,
+    /// The same two sets of the status flags.
+    flags: Vec<(FlagSet, FlagSet)>,
+    /// Blocks whose operations changed after they were summarized.
+    outdated: Vec<bool>,
+    /// Memory for the last summary of one block.
+    previous: Vec<u64>,
+}
+
+impl Summaries {
+    /// Drop every summary and make room for `blocks` blocks and `registers`
+    /// registers.
+    fn reset(&mut self, blocks: usize, registers: usize) {
+        self.words = set_words(registers);
+        self.registers = registers;
+        self.read.clear();
+        self.read.resize(blocks * self.words, 0);
+        self.replaced.clear();
+        self.replaced.resize(blocks * self.words, 0);
+        self.flags.clear();
+        self.flags.resize(blocks, (FlagSet::EMPTY, FlagSet::EMPTY));
+        self.outdated.clear();
+        self.outdated.resize(blocks, true);
+    }
+
+    /// Words of the register sets of `block`.
+    fn range(&self, block: usize) -> std::ops::Range<usize> {
+        block * self.words..(block + 1) * self.words
+    }
+
+    /// [`Self::summarize`] `block` again. Returns whether the block still needs
+    /// the same before it when `registers_out` and `flags_out`, or less, are
+    /// observed after it.
+    fn update(
+        &mut self,
+        block: usize,
+        effects: BlockEffects<'_>,
+        table: &RegisterTable,
+        architectural: &[u64],
+        registers_out: &[u64],
+        flags_out: FlagSet,
+    ) -> bool {
+        let range = self.range(block);
+        let mut previous = std::mem::take(&mut self.previous);
+        previous.clear();
+        previous.extend_from_slice(&self.read[range.clone()]);
+        previous.extend_from_slice(&self.replaced[range.clone()]);
+        let (flags_read, flags_replaced) = self.flags[block];
+
+        self.summarize(block, effects, table, architectural);
+
+        // Of what is observed after the block, the same part has to pass.
+        let (read, replaced) = previous.split_at(self.words);
+        let mut words = registers_out
+            .iter()
+            .zip(replaced)
+            .zip(&self.replaced[range.clone()]);
+        let registers_pass = words.all(|((out, before), now)| out & (before ^ now) == 0);
+        let (flags_read_now, flags_replaced_now) = self.flags[block];
+        let passed = |replaced: FlagSet| flags_out.difference(replaced);
+        let is_same = registers_pass
+            && read == &self.read[range]
+            && passed(flags_replaced) == passed(flags_replaced_now)
+            && flags_read == flags_read_now;
+        self.previous = previous;
+        is_same
+    }
+
+    /// Summarize the operations of `block`. `architectural` holds every
+    /// architectural register of `table`.
+    fn summarize(
+        &mut self,
+        block: usize,
+        effects: BlockEffects<'_>,
+        table: &RegisterTable,
+        architectural: &[u64],
+    ) {
+        let range = self.range(block);
+        let read = &mut self.read[range.clone()];
+        let replaced = &mut self.replaced[range];
+        read.fill(0);
+        replaced.fill(0);
+        let mut flags_read = FlagSet::EMPTY;
+        let mut flags_replaced = FlagSet::EMPTY;
+        let expose = |read: &mut [u64], replaced: &[u64], number: u32| {
+            if !contains(replaced, number) {
+                insert(read, number);
+            }
+        };
+        for effect in effects.ops() {
+            if effect.exit_observes {
+                for ((read, &replaced), &observed) in
+                    read.iter_mut().zip(&*replaced).zip(architectural)
+                {
+                    *read |= observed & !replaced;
+                }
+                flags_read = flags_read.union(FlagSet::ALL_X86.difference(flags_replaced));
+            }
+            for &source in effects.sources(effect) {
+                expose(read, replaced, source);
+                for name in table.other_names(source) {
+                    expose(read, replaced, name);
+                }
+            }
+            if !effect.flags_read.is_empty() {
+                for &name in table.flag_names() {
+                    expose(read, replaced, name);
+                }
+            }
+            for &destination in effects.destinations(effect) {
+                if effect.defines_fully {
+                    insert(replaced, destination);
+                } else if effect.reads_destinations {
+                    expose(read, replaced, destination);
+                }
+            }
+            flags_read = flags_read.union(effect.flags_read.difference(flags_replaced));
+            flags_replaced = flags_replaced.union(effect.flags_must_write);
+        }
+        self.flags[block] = (flags_read, flags_replaced);
+        self.outdated[block] = false;
+    }
 }
 
 /// Registers and flags that are live after each block of a function.
@@ -346,32 +488,56 @@ pub fn terminator_reg_uses(term: &Terminator) -> Vec<VReg> {
 #[derive(Default)]
 pub(super) struct Liveness {
     table: RegisterTable,
-    /// Operation effects of each block, kept while the block does not change.
-    effects: Vec<BlockEffects>,
+    /// Operation effects, kept for a block that does not change.
+    effects: Effects,
     /// Blocks that `effects` describes.
     blocks: Vec<BlockId>,
     /// Every architectural register of the table.
     architectural: Vec<u64>,
-    words: usize,
+    summaries: Summaries,
     registers_out: Vec<u64>,
     flags_out: Vec<FlagSet>,
+    /// Sets before each block while [`Self::propagate`] runs.
+    registers_in: Vec<u64>,
+    flags_in: Vec<FlagSet>,
 }
 
 impl Liveness {
+    /// Read `block`, the one at `index`, again after its operations changed.
+    ///
+    /// The live sets stay what they were at the last [`Self::update`]. They are
+    /// still upper bounds when the changes let no block read a register or flag
+    /// from before it that it did not read there already. Returns whether the
+    /// sets cover every register of the block.
+    pub(super) fn refresh(
+        &mut self,
+        index: usize,
+        block: &SmirBlock,
+        attrs: &FunctionAttrs,
+    ) -> bool {
+        self.collect(index, block, attrs);
+        self.table.len() == self.summaries.registers
+    }
+
+    fn collect(&mut self, index: usize, block: &SmirBlock, attrs: &FunctionAttrs) {
+        self.effects.collect(index, block, attrs, &mut self.table);
+        self.summaries.outdated[index] = true;
+    }
+
     /// Bring the live sets up to date with `function`, whose edges are `graph`.
     ///
-    /// `changed` holds the blocks whose operations changed since the last call.
-    /// When the list of blocks itself changed, all of them are read again. All
-    /// state is live after the `yielding` blocks.
+    /// `changed` holds the blocks whose operations changed since the last call
+    /// or [`Self::refresh`], and `graph_changed` tells whether a terminator or
+    /// the list of blocks did.
     ///
-    /// Each block has an affine register and flag summary over a dense bitset,
-    /// so a sweep over the blocks costs O(B + E) set operations, and mostly
-    /// acyclic graphs need two sweeps.
+    /// Each block has a summary over dense bitsets, so a sweep over the blocks
+    /// costs O(B + E) set operations, and mostly acyclic graphs need two
+    /// sweeps.
     pub(super) fn update(
         &mut self,
         function: &SmirFunction,
         graph: &Graph,
-        yielding: &YieldingBlocks,
+        graph_changed: bool,
         changed: &[bool],
     ) {
         let count = function.blocks.len();
@@ -383,143 +549,161 @@ impl Liveness {
                 .all(|(&id, block)| id == block.id);
         if !same_blocks {
             self.blocks = function.blocks.iter().map(|block| block.id).collect();
-            self.effects.resize_with(count, BlockEffects::default);
+            self.effects.reset(count, function.op_count());
+            self.summaries.reset(count, 0);
         }
         for (index, block) in function.blocks.iter().enumerate() {
             if !same_blocks || changed[index] {
-                self.effects[index].collect(block, &function.attrs, &mut self.table);
+                self.collect(index, block, &function.attrs);
             }
         }
+        if same_blocks && !graph_changed && self.keeps_live_sets() {
+            debug_assert!(self.agrees_with_new_analysis(function, graph));
+            return;
+        }
 
-        // The terminators change without a change to the operations.
+        self.collect_uses(function, graph);
+        for index in 0..count {
+            if self.summaries.outdated[index] {
+                let effects = self.effects.block(index);
+                self.summaries
+                    .summarize(index, effects, &self.table, &self.architectural);
+            }
+        }
+        self.propagate(graph);
+    }
+
+    /// Bring the summaries of the changed blocks up to date. Returns whether
+    /// the live sets are still those of the function, given that the edges and
+    /// the terminators are the same as before.
+    fn keeps_live_sets(&mut self) -> bool {
+        if self.table.len() != self.summaries.registers {
+            return false;
+        }
+        let mut is_same = true;
+        for index in 0..self.blocks.len() {
+            if self.summaries.outdated[index] {
+                let range = self.summaries.range(index);
+                is_same &= self.summaries.update(
+                    index,
+                    self.effects.block(index),
+                    &self.table,
+                    &self.architectural,
+                    &self.registers_out[range],
+                    self.flags_out[index],
+                );
+            }
+        }
+        is_same
+    }
+
+    /// Whether an analysis of `function` from the start finds the same live
+    /// sets.
+    fn agrees_with_new_analysis(&self, function: &SmirFunction, graph: &Graph) -> bool {
+        let mut new = Self::default();
+        new.update(function, graph, true, &[]);
+        (0..function.blocks.len()).all(|index| {
+            let is_live = |live: &Self, register: VReg| {
+                let number = live.table.number(register);
+                number.is_some_and(|number| contains(live.registers_out(index), number))
+            };
+            self.flags_out(index) == new.flags_out(index)
+                && (0..new.table.len() as u32)
+                    .map(|number| new.table.register(number))
+                    .all(|register| is_live(self, register) == is_live(&new, register))
+        })
+    }
+
+    /// Start the sets after each block with what its terminator and the code
+    /// outside the function observe.
+    fn collect_uses(&mut self, function: &SmirFunction, graph: &Graph) {
+        let count = function.blocks.len();
+        let mut registers = Vec::new();
         let mut uses = Vec::new();
-        let mut use_ends = Vec::with_capacity(count);
         self.flags_out.clear();
         self.flags_out.resize(count, FlagSet::EMPTY);
-        for (block, flags) in function.blocks.iter().zip(&mut self.flags_out) {
-            for register in terminator_reg_uses(&block.terminator) {
-                uses.extend(self.table.intern(register));
+        for (index, block) in function.blocks.iter().enumerate() {
+            registers.clear();
+            append_terminator_uses(&block.terminator, &mut registers);
+            for &register in &registers {
+                let number = self.table.intern(register);
+                uses.extend(number.map(|number| (index, number)));
                 if holds_status_flags(register) {
-                    *flags = FlagSet::ALL_X86;
+                    self.flags_out[index] = FlagSet::ALL_X86;
                 }
             }
-            use_ends.push(uses.len());
         }
         // Phi operands are not tied to their edges here: keep them live.
-        let phi_sources: Vec<u32> = function
-            .blocks
-            .iter()
-            .flat_map(|block| &block.phis)
-            .flat_map(|phi| &phi.sources)
-            .filter_map(|&(_, source)| self.table.intern(source))
-            .collect();
-
-        let words = set_words(self.table.len());
-        self.words = words;
-        self.architectural.clear();
-        self.architectural.resize(words, 0);
-        for number in 0..self.table.len() as u32 {
-            if matches!(self.table.register(number), VReg::Arch(_)) {
-                insert(&mut self.architectural, number);
+        for phi in function.blocks.iter().flat_map(|block| &block.phis) {
+            for &(_, source) in &phi.sources {
+                let number = self.table.intern(source);
+                uses.extend((0..count).filter_map(|index| Some((index, number?))));
             }
         }
 
-        // rin = (rout & !kill) | gen, and the same for the flags.
-        let mut generated = vec![0u64; count * words];
-        let mut killed = vec![0u64; count * words];
-        let mut flags_generated = vec![FlagSet::EMPTY; count];
-        let mut flags_killed = vec![FlagSet::EMPTY; count];
-        for (index, effects) in self.effects.iter().enumerate() {
-            let range = index * words..(index + 1) * words;
-            let generated = &mut generated[range.clone()];
-            let killed = &mut killed[range];
-            let mut flags = FlagSet::EMPTY;
-            let mut dead_flags = FlagSet::EMPTY;
-            let expose = |generated: &mut [u64], killed: &[u64], number: u32| {
-                if !contains(killed, number) {
-                    insert(generated, number);
+        if self.table.len() != self.summaries.registers {
+            self.summaries.reset(count, self.table.len());
+            self.architectural.clear();
+            self.architectural.resize(self.summaries.words, 0);
+            for number in 0..self.table.len() as u32 {
+                if matches!(self.table.register(number), VReg::Arch(_)) {
+                    insert(&mut self.architectural, number);
                 }
-            };
-            for effect in effects.ops() {
-                if effect.exit_observes {
-                    for word in 0..words {
-                        generated[word] |= self.architectural[word] & !killed[word];
-                    }
-                    flags = flags.union(FlagSet::ALL_X86.difference(dead_flags));
-                }
-                for &source in effects.sources(effect) {
-                    expose(generated, killed, source);
-                    for name in self.table.other_names(source) {
-                        expose(generated, killed, name);
-                    }
-                }
-                if !effect.flags_read.is_empty() {
-                    for &name in self.table.flag_names() {
-                        expose(generated, killed, name);
-                    }
-                }
-                for &destination in effects.destinations(effect) {
-                    if effect.defines_fully {
-                        insert(killed, destination);
-                    } else if effect.reads_destinations {
-                        expose(generated, killed, destination);
-                    }
-                }
-                flags = flags.union(effect.flags_read.difference(dead_flags));
-                dead_flags = dead_flags.union(effect.flags_must_write);
             }
-            flags_generated[index] = flags;
-            flags_killed[index] = dead_flags;
         }
-
         self.registers_out.clear();
-        self.registers_out.resize(count * words, 0);
-        for (index, block) in function.blocks.iter().enumerate() {
-            let out = &mut self.registers_out[index * words..(index + 1) * words];
-            if graph.exits(index) || yielding.contains(block.id) {
-                out.copy_from_slice(&self.architectural);
-                self.flags_out[index] = FlagSet::ALL_X86;
-            }
-            let first = if index == 0 { 0 } else { use_ends[index - 1] };
-            for &number in uses[first..use_ends[index]].iter().chain(&phi_sources) {
-                insert(out, number);
-                for name in self.table.other_names(number) {
-                    insert(out, name);
-                }
+        self.registers_out.resize(count * self.summaries.words, 0);
+        for index in (0..count).filter(|&index| graph.exits(index)) {
+            self.registers_out[self.summaries.range(index)].copy_from_slice(&self.architectural);
+            self.flags_out[index] = FlagSet::ALL_X86;
+        }
+        for (index, number) in uses {
+            let out = &mut self.registers_out[self.summaries.range(index)];
+            insert(out, number);
+            for name in self.table.other_names(number) {
+                insert(out, name);
             }
         }
+    }
 
-        // The live sets only grow, so the loop ends.
-        let mut registers_in = vec![0u64; count * words];
-        let mut flags_in = vec![FlagSet::EMPTY; count];
+    /// Add what the blocks behind each block observe to the sets after it. The
+    /// sets only grow, so the loop ends.
+    fn propagate(&mut self, graph: &Graph) {
+        let summaries = &self.summaries;
+        let words = summaries.words;
+        let count = self.blocks.len();
+        self.registers_in.clear();
+        self.registers_in.resize(count * words, 0);
+        self.flags_in.clear();
+        self.flags_in.resize(count, FlagSet::EMPTY);
         let mut changed = true;
         while changed {
             changed = false;
             for index in (0..count).rev() {
-                let out = &mut self.registers_out[index * words..(index + 1) * words];
+                let out = &mut self.registers_out[summaries.range(index)];
                 let mut flags = self.flags_out[index];
                 for &next in graph.successors(index) {
                     let next = next as usize;
-                    for (word, &live) in out.iter_mut().zip(&registers_in[next * words..]) {
+                    let before = &self.registers_in[summaries.range(next)];
+                    for (word, &live) in out.iter_mut().zip(before) {
                         *word |= live;
                     }
-                    flags = flags.union(flags_in[next]);
+                    flags = flags.union(self.flags_in[next]);
                 }
                 self.flags_out[index] = flags;
 
                 for (word, &live) in out.iter().enumerate() {
                     let position = index * words + word;
-                    let next = (live & !killed[position]) | generated[position];
-                    if registers_in[position] != next {
-                        registers_in[position] = next;
+                    let next = (live & !summaries.replaced[position]) | summaries.read[position];
+                    if self.registers_in[position] != next {
+                        self.registers_in[position] = next;
                         changed = true;
                     }
                 }
-                let next = flags
-                    .difference(flags_killed[index])
-                    .union(flags_generated[index]);
-                if flags_in[index] != next {
-                    flags_in[index] = next;
+                let (flags_read, flags_replaced) = summaries.flags[index];
+                let next = flags.difference(flags_replaced).union(flags_read);
+                if self.flags_in[index] != next {
+                    self.flags_in[index] = next;
                     changed = true;
                 }
             }
@@ -530,8 +714,8 @@ impl Liveness {
         &self.table
     }
 
-    pub(super) fn effects(&self, block: usize) -> &BlockEffects {
-        &self.effects[block]
+    pub(super) fn effects(&self, block: usize) -> BlockEffects<'_> {
+        self.effects.block(block)
     }
 
     /// Every architectural register of the table.
@@ -541,7 +725,7 @@ impl Liveness {
 
     /// Registers live after `block`, including the uses of its terminator.
     pub(super) fn registers_out(&self, block: usize) -> &[u64] {
-        &self.registers_out[block * self.words..(block + 1) * self.words]
+        &self.registers_out[self.summaries.range(block)]
     }
 
     /// Status flags live after `block`.

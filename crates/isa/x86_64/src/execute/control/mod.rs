@@ -9,6 +9,8 @@ mod groups;
 mod int;
 mod jump;
 mod loop_;
+mod near;
+mod segmented;
 mod setcc;
 mod xlat;
 
@@ -22,5 +24,7 @@ pub use groups::*;
 pub use int::*;
 pub use jump::*;
 pub use loop_::*;
+pub(crate) use near::near_branch_target;
+pub(crate) use segmented::{DescriptorMark, Frame, LoadedStack, Stack, TaskSwitch, TransferFault};
 pub use setcc::*;
 pub use xlat::*;

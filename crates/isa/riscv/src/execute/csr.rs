@@ -2,7 +2,7 @@
 
 use rax_model_riscv::csr::{MTINST, MTVAL2, SATP};
 use rax_model_riscv::vector::VLEN;
-use rax_model_riscv::{Csr, Insn, Op, Priv, Trap, Xlen, cause};
+use rax_model_riscv::{Csr, Insn, Op, Priv, RiscVConfig, Trap, Xlen, cause};
 
 use crate::cpu::RiscVCpu;
 use crate::exception::{DELEGATABLE_EXCEPTION_MASK, M_INTERRUPT_MASK, S_INTERRUPT_MASK};
@@ -22,6 +22,29 @@ pub(crate) fn sstatus_mask(xlen: Xlen) -> u64 {
     let sd = 1u64 << (xlen.bits() - 1);
     let uxl = if xlen == Xlen::Rv32 { 0 } else { 0b11 << 32 };
     (SSTATUS_BASE_MASK | uxl | sd) & xlen.mask()
+}
+
+/// Value of `misa`, which ignores writes.
+pub(crate) fn misa(config: &RiscVConfig) -> u64 {
+    let mxl: u64 = if config.xlen == Xlen::Rv32 { 1 } else { 2 };
+    let shift = config.xlen.bits() - 2;
+    // Every hart configuration implements I and the S and U privilege modes.
+    let mut bits: u64 = (1 << 8) | (1 << 18) | (1 << 20);
+    let isa = &config.isa;
+    for (enabled, bit) in [
+        (isa.a, 0),
+        (isa.c, 2),
+        (isa.d, 3),
+        (isa.f, 5),
+        (isa.h, 7),
+        (isa.m, 12),
+        (isa.v, 21),
+    ] {
+        if enabled {
+            bits |= 1 << bit;
+        }
+    }
+    (mxl << shift) | bits
 }
 
 impl RiscVCpu {
@@ -112,7 +135,7 @@ impl RiscVCpu {
             Csr::InstretH => (self.instret >> 32) & 0xffff_ffff,
             Csr::Mstatus => self.mstatus_read_value(),
             Csr::Sstatus => self.mstatus_read_value() & self.sstatus_mask(),
-            Csr::Misa => self.misa(),
+            Csr::Misa => misa(&self.cfg),
             Csr::Medeleg => self.medeleg,
             Csr::Mideleg => self.mideleg,
             Csr::Mie => self.mie,
@@ -291,28 +314,6 @@ impl RiscVCpu {
 
     fn supervisor_software_interrupt_mask(&self) -> u64 {
         self.mideleg & (1 << cause::INT_S_SOFTWARE) & self.xmask()
-    }
-
-    fn misa(&self) -> u64 {
-        let mxl: u64 = if self.rv32() { 1 } else { 2 };
-        let shift = self.xbits() as u64 - 2;
-        // Every hart configuration implements I and the S and U privilege modes.
-        let mut bits: u64 = (1 << 8) | (1 << 18) | (1 << 20);
-        let isa = &self.cfg.isa;
-        for (enabled, bit) in [
-            (isa.a, 0),
-            (isa.c, 2),
-            (isa.d, 3),
-            (isa.f, 5),
-            (isa.h, 7),
-            (isa.m, 12),
-            (isa.v, 21),
-        ] {
-            if enabled {
-                bits |= 1 << bit;
-            }
-        }
-        (mxl << shift) | bits
     }
 
     #[inline]

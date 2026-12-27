@@ -8,12 +8,14 @@
 //!   tables of a cached translation are therefore marked like code pages, and
 //!   a store to a marked page drops the entries whose descriptors changed.
 //!   The first use in a call of `run` compares them all.
-//! - A Monitor processor translates with its translation buffer. The address
-//!   space, the privilege and the contents of the buffer select the space.
+//! - A Monitor processor translates with its translation buffer. Its address
+//!   space and privilege select the space, which keeps a copy of the buffer
+//!   and drops the entries for the pages of every changed line of it.
 //! - The host does not remove guest RAM or its protection. On Windows, where
 //!   it can change the protection, every call of `run` drops all entries.
-//! - A page with code or page tables has no entry for stores, so these stores
-//!   reach the vCPU, which reports them.
+//! - A page with code or page tables has no entry for stores. A packet with
+//!   such a store runs alone, with an entry for this one packet, and
+//!   `store_alone` or the vCPU reports the store.
 //! - A store has to clear reservations of other CPUs and to notify write
 //!   watches. An entry for stores therefore ends when a CPU reserves bytes of
 //!   its page. This CPU drops its entry when it makes the reservation. A peer
@@ -210,6 +212,17 @@ impl HexagonVcpu {
     /// Give regions what a missed access needs. None if the vCPU has to do
     /// the access.
     pub(super) fn install(&self, regions: &mut Regions, miss: Miss) -> Option<Installed> {
+        self.install_for(regions, miss, false)
+    }
+
+    /// The same, but also permit stores to a page with code or page tables.
+    /// The caller takes this entry back behind the next packet, before
+    /// another region runs, and reports the stores.
+    pub(super) fn install_marked(&self, regions: &mut Regions, miss: Miss) -> Option<Installed> {
+        self.install_for(regions, miss, true)
+    }
+
+    fn install_for(&self, regions: &mut Regions, miss: Miss, marked: bool) -> Option<Installed> {
         match miss.need {
             Need::Range { scatter } => {
                 self.install_range(regions, miss.address, scatter)?;
@@ -225,7 +238,7 @@ impl HexagonVcpu {
                 if misaligned || miss.address / PAGE != last / PAGE {
                     return None;
                 }
-                self.install_page(regions, miss.address & !(PAGE - 1), access)
+                self.install_page(regions, miss.address & !(PAGE - 1), access, marked)
             }
         }
     }
@@ -266,6 +279,7 @@ impl HexagonVcpu {
         regions: &mut Regions,
         page: u32,
         needed: PageAccess,
+        marked: bool,
     ) -> Option<Installed> {
         let lookup = |access| {
             let mapping = self.map_page(page, access)?;
@@ -292,7 +306,7 @@ impl HexagonVcpu {
         let mut write = write.is_some()
             && read.is_some()
             && self.permits_direct_stores(host as usize, regions.shared());
-        if write {
+        if write && !marked {
             // Another CPU marks a page before it takes entries away. If its
             // mark is not visible here, it takes this entry as well.
             fence(Ordering::SeqCst);

@@ -310,6 +310,8 @@ pub struct AddressDescriptor {
     pub contiguous: bool,
     /// Guarded page (for BTI).
     pub gp: bool,
+    /// Whether the translation applies to every ASID.
+    pub global: bool,
 }
 
 /// Memory attributes for a translated address.
@@ -519,6 +521,7 @@ impl Mmu {
                     attributes: MemoryAttributes::default(),
                     contiguous: false,
                     gp: false,
+                    global: true,
                 },
                 self.config.tg0.page_size(),
             ));
@@ -659,6 +662,7 @@ impl Mmu {
                         attributes,
                         contiguous: entry.contiguous(),
                         gp: entry.gp(),
+                        global: !entry.not_global(),
                     },
                     span,
                 ));

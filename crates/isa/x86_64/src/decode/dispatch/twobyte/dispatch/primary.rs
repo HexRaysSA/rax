@@ -9,21 +9,6 @@ use crate::execute;
 use crate::execute::simd::lifted;
 use crate::execute::simd::ordinary::{self, Fields};
 
-#[inline]
-fn is_legacy_0f_simd_opcode(opcode: u8) -> bool {
-    matches!(
-        opcode,
-        0x10..=0x17
-            | 0x28..=0x2F
-            | 0x50..=0x77
-            | 0x78..=0x79
-            | 0x7C..=0x7F
-            | 0xC2
-            | 0xC4..=0xC6
-            | 0xD0..=0xFE
-    )
-}
-
 impl X86_64Vcpu {
     #[inline(always)]
     pub(super) fn execute_0f_opcode(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
@@ -31,15 +16,7 @@ impl X86_64Vcpu {
         // RIP-relative operands include any immediate after the displacement
         // in the next-instruction address (Intel SDM Vol. 2A, 2.2.1.6).
         ctx.rip_relative_offset = super::super::super::immediate_len(0x1, opcode2);
-        // Operand-free EMMS is valid with REX2. Other legacy SIMD forms remain
-        // fail-closed until their vector-register and memory EGPR extensions
-        // are decoded distinctly.
-        if is_legacy_0f_simd_opcode(opcode2)
-            && opcode2 != 0x77
-            && self.reject_rex2_for_legacy_simd(ctx)?
-        {
-            return Ok(None);
-        }
+        ctx.ignore_rex2_vector_bits(opcode2);
 
         // Record precise opcode key for profiling
         #[cfg(feature = "profiling")]

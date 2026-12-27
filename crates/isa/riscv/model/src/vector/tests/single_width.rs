@@ -56,6 +56,10 @@ impl State {
     }
 
     fn execute(&mut self, word: u32) -> Result<(), Trap> {
+        self.execute_for(word, &Isa::rv64gc())
+    }
+
+    fn execute_for(&mut self, word: u32, isa: &Isa) -> Result<(), Trap> {
         let mut unit = VectorUnit {
             xlen: Xlen::Rv64,
             x: &mut self.x,
@@ -69,7 +73,7 @@ impl State {
             vxsat: 0,
             memory: &mut NoMemory,
         };
-        unit.execute(&decode(word, Xlen::Rv64, &Isa::rv64gc()))?;
+        unit.execute(&decode(word, Xlen::Rv64, isa))?;
         self.vstart = unit.vstart;
         self.fcsr = unit.fcsr;
         Ok(())
@@ -214,6 +218,45 @@ fn compress_packs_the_selected_elements_of_aligned_groups() {
         let result = state.execute(word).map_err(|trap| trap.cause);
         assert_eq!(result, Err(cause::ILLEGAL_INSTR), "{word:#010x} {vstart}");
         assert_eq!(state.v, before.v);
+    }
+}
+
+/// The operands of the XTheadVdot product sums are groups of the destination's
+/// size.
+#[test]
+fn byte_product_sums_reject_groups_that_are_not_aligned() {
+    const SEW32_M2: u64 = (2 << 3) | 1;
+    let isa = Isa {
+        xthead: true,
+        ..Isa::rv64gc()
+    };
+    // th.vmaqa, th.vmaqau, th.vmaqasu and th.vmaqaus. The last one has a scalar
+    // form only.
+    for (funct6, scalar) in [
+        (0b100000, false),
+        (0b100001, true),
+        (0b100010, false),
+        (0b100011, true),
+        (0b100100, false),
+        (0b100101, true),
+        (0b100111, true),
+    ] {
+        let word = |vd: u32, vs2: u32, rs1: u32| {
+            (funct6 << 26) | (1 << 25) | (vs2 << 20) | (rs1 << 15) | (6 << 12) | (vd << 7) | 0x0b
+        };
+        let run = |word| {
+            let mut state = State::new(8, SEW32_M2);
+            state
+                .execute_for(word, &isa)
+                .map_err(|trap| trap.cause)
+                .err()
+        };
+        let illegal = Some(cause::ILLEGAL_INSTR);
+        assert_eq!(run(word(4, 8, 30)), None, "{funct6:#b}");
+        assert_eq!(run(word(5, 8, 30)), illegal, "{funct6:#b}");
+        assert_eq!(run(word(4, 31, 30)), illegal, "{funct6:#b}");
+        let odd_first_operand = if scalar { None } else { illegal };
+        assert_eq!(run(word(4, 8, 31)), odd_first_operand, "{funct6:#b}");
     }
 }
 

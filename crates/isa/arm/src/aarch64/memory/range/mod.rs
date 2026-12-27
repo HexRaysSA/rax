@@ -13,7 +13,10 @@ use rax_model_arm::aarch64::control::sctlr;
 use rax_model_arm::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType};
 
 impl AArch64Cpu {
-    fn check_data_alignment(
+    /// Fault if `va` is not a multiple of `width` and `SCTLR_ELx.A`, the memory
+    /// system or its type require that. Only the type comes from the translation,
+    /// so an access checks the others before it.
+    pub(in crate::aarch64) fn check_data_alignment(
         &self,
         va: u64,
         width: usize,

@@ -1,17 +1,18 @@
 //! Host floating-point environment: the guest's rounding mode and the sticky
 //! flags.
 //!
-//! A host with [`Masm::EXACT_FLAGS`] collects the flags of the guest from the
-//! entry of native code until it returns to the runtime, because changing its
-//! sticky flags takes longer than several operations. They are a part of the
-//! flags in `fcsr` and flags that `fcsr` lacks yet. Reads of `fcsr` merge them,
-//! writes drop the ones that the guest clears, and calls preserve them. A sticky
-//! underflow flag exists only until the runtime has computed the result again.
-//! The guest must not see flags of inactive elements, so vector operations
+//! The host collects the flags of the guest from the first region with
+//! floating-point operations until native code returns to the runtime, because
+//! changing its sticky flags takes longer than several operations. They are a
+//! part of the flags in `fcsr` and flags that `fcsr` lacks yet. Reads of `fcsr`
+//! merge them, writes drop the ones that the guest clears, and calls preserve
+//! them. The guest must not see flags of inactive elements, so vector operations
 //! compute those with operands that raise none.
 //!
-//! The other hosts provide the inexact flag. A region that needs it clears it
-//! at the entry and merges it into `fcsr` at every exit.
+//! A host with [`Masm::EARLY_UNDERFLOW`] reports an underflow for some results
+//! that are none. Generated code therefore adds an underflow to `fcsr` itself
+//! and never merges the one of the host. A sticky underflow flag that `fcsr`
+//! lacks exists only until the check of the result that caused it.
 //!
 //! Selecting a host rounding mode costs more than most operations. Compilers
 //! change `frm` around single conversions, which can name their rounding mode
@@ -21,7 +22,7 @@
 use std::collections::HashMap;
 
 use super::analysis::{FCSR, Guest, guest_register};
-use super::masm::{Alu, Cc, Gpr, Masm, Shift};
+use super::masm::{Alu, Cc, Gpr, Label, Masm, Shift};
 use super::{Engine, frame, virtual_id};
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::ir::SmirBlock;
@@ -404,6 +405,28 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.alu_imm(Alu::And, false, dst, dst, 7);
     }
 
+    /// Branch to `other` unless `fcsr` names a rounding mode of the host or, with
+    /// `accepts_rmm`, one that is not reserved. Changes `T0`.
+    pub(super) fn require_mode(&mut self, fcsr: Gpr, accepts_rmm: bool, other: Label) {
+        /// Encoding of `rmm`. Only the reserved modes above it share its bit.
+        const RMM: i64 = 4;
+        let ready = self.m.new_label();
+        let high = if accepts_rmm {
+            self.cold(move |e| {
+                e.extract_mode(M::T0, fcsr);
+                e.m.cmp_imm(false, M::T0, RMM);
+                e.m.jump_if(Cc::Ne, other);
+                e.m.jump(ready);
+                Ok(())
+            })
+        } else {
+            other
+        };
+        self.m.test_imm(fcsr, (RMM << FRM_SHIFT) as u64);
+        self.m.jump_if(Cc::Ne, high);
+        self.m.bind(ready);
+    }
+
     /// Make the host use the rounding mode in `fcsr`. An operation that
     /// depends on the host's mode calls this before it uses any scratch
     /// register.
@@ -416,9 +439,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         };
         let ready = self.m.new_label();
         let select = self.cold(move |e| {
-            if !M::EXACT_FLAGS {
-                e.m.float_merge_flags(fcsr);
-            }
             e.select_environment();
             e.m.jump(ready);
             Ok(())
@@ -450,33 +470,28 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         let ready = self.m.new_label();
         let slow = self.cold(move |e| {
-            let bail = e.cold(move |e| e.emit_exit(pc, reason));
+            let other = if e.has_host_mode() {
+                e.cold(move |e| e.emit_exit(pc, reason))
+            } else {
+                // The host rounds to nearest, and the operations that depend on
+                // the mode of the guest check it themselves.
+                ready
+            };
             e.extract_mode(M::T0, fcsr);
             e.m.cmp_imm(false, M::T0, 3);
-            e.m.jump_if(Cc::Ugt, bail);
+            e.m.jump_if(Cc::Ugt, other);
             e.m.float_enter(M::T0);
             e.m.jump(ready);
             Ok(())
         });
-        self.compare_environment(fcsr);
+        // Host code also rounds to nearest.
+        self.m.test_imm(fcsr, FRM_MASK as u64);
         self.m.jump_if(Cc::Ne, slow);
         self.m.bind(ready);
         self.state.environment = true;
     }
 
-    /// Compare equal when the host environment is as host code expects it: The
-    /// guest rounds to nearest, and a host that provides only the inexact flag
-    /// has nothing to report because it is already set.
-    fn compare_environment(&mut self, fcsr: Gpr) {
-        if M::EXACT_FLAGS {
-            self.m.test_imm(fcsr, FRM_MASK as u64);
-        } else {
-            self.m.alu_imm(Alu::And, false, M::T1, fcsr, FRM_MASK | 1);
-            self.m.cmp_imm(false, M::T1, 1);
-        }
-    }
-
-    /// Restore the environment host code expects.
+    /// Restore the rounding mode host code expects.
     pub(super) fn leave_environment(&mut self) {
         if !self.state.environment {
             return;
@@ -486,11 +501,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         };
         let done = self.m.new_label();
         if !self.writes_fcsr {
-            self.compare_environment(fcsr);
+            self.m.test_imm(fcsr, FRM_MASK as u64);
             self.m.jump_if(Cc::Eq, done);
-        }
-        if !M::EXACT_FLAGS {
-            self.m.float_merge_flags(fcsr);
         }
         self.m.float_leave();
         self.m.bind(done);
@@ -507,15 +519,32 @@ impl<'a, M: Masm> Engine<'a, M> {
                 scratch
             }
         };
-        if M::EXACT_FLAGS || self.state.environment {
-            self.m.float_merge_flags(fcsr);
-        }
+        self.with_sticky_flags(move |e| e.m.float_merge_flags(fcsr));
         fcsr
+    }
+
+    /// Emit `body`, which works with sticky flags of the guest. A region without
+    /// floating-point operations runs it only after another region began to
+    /// collect them. Changes registers private to the host.
+    pub(super) fn with_sticky_flags(&mut self, body: impl FnOnce(&mut Self) + 'a) {
+        if self.regions.has_floats {
+            body(self);
+            return;
+        }
+        let done = self.m.new_label();
+        let active = self.cold(move |e| {
+            body(e);
+            e.m.jump(done);
+            Ok(())
+        });
+        self.m
+            .jump_if_state(Cc::Ne, Regs::FLOATS_ACTIVE_OFFSET, active);
+        self.m.bind(done);
     }
 
     /// Complete a write of `fcsr`, whose new value is in `fcsr`.
     pub(super) fn note_fcsr_write(&mut self, fcsr: Gpr) {
-        self.m.float_drop_flags(fcsr);
+        self.with_sticky_flags(move |e| e.m.float_drop_flags(fcsr));
         if self.state.environment {
             self.state.rounding = Rounding::default();
             self.select_environment();
@@ -524,11 +553,11 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// Add the flags raised so far to `fcsr` in the state. Changes `T0`.
     pub(super) fn publish_flags(&mut self) {
-        if M::EXACT_FLAGS {
-            self.m.load(M::T0, M::STATE, Regs::FCSR_OFFSET, 8, false);
-            self.m.float_merge_flags(M::T0);
-            self.m.store(M::T0, M::STATE, Regs::FCSR_OFFSET, 8);
-        }
+        self.with_sticky_flags(|e| {
+            e.m.load(M::T0, M::STATE, Regs::FCSR_OFFSET, 8, false);
+            e.m.float_merge_flags(M::T0);
+            e.m.store(M::T0, M::STATE, Regs::FCSR_OFFSET, 8);
+        });
     }
 
     /// Enter the environment selected by the pinned `fcsr`.
@@ -547,10 +576,21 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.float_enter(M::T0);
     }
 
-    /// Whether every operation may rely on `frm` naming a mode the host has.
-    pub(super) fn rounding_is_usable(&self) -> bool {
-        // A region that never writes `fcsr` checks the mode at its entry.
-        !self.writes_fcsr || self.state.rounding.known.is_some_and(|mode| mode <= 3)
+    /// Whether the region only runs while `frm` names a mode of the host. It
+    /// checks that at its entry and does not change the mode.
+    fn has_host_mode(&self) -> bool {
+        !self.writes_fcsr && !self.options.unknown_floats
+    }
+
+    /// Whether `frm` names one of the modes up to `largest` wherever the
+    /// operation that is being compiled runs.
+    pub(super) fn rounding_is_usable(&self, largest: u8) -> bool {
+        self.has_host_mode()
+            || self
+                .state
+                .rounding
+                .known
+                .is_some_and(|mode| mode <= largest)
     }
 }
 

@@ -188,14 +188,6 @@ pub struct FunctionAttrs {
     pub is_entry: bool,
     /// Exception handler
     pub is_exception_handler: bool,
-    /// Permit forwarding repeated ordinary loads within a basic block.
-    ///
-    /// This may be set only when every [`OpKind::Load`](crate::ir::ops::OpKind::Load)
-    /// in the function is non-faulting and non-volatile (no MMIO/device read),
-    /// and an equal address, width, and extension mode returns the same value
-    /// until an intervening SMIR memory write. Guest-memory JIT regions must
-    /// normally leave this false because each read is architecturally visible.
-    pub allow_redundant_load_elimination: bool,
     /// Preserve zero-operation `Return` blocks used as explicit interpreter
     /// handoff frontiers. Merging such a block into its predecessor would move
     /// the frontier to the predecessor and make the native runtime reject or
@@ -227,10 +219,6 @@ pub struct FunctionAttrs {
     /// status-flag image so O2 cannot eliminate writes or flag updates visible
     /// at that exit boundary.
     pub yield_backward_edges: bool,
-    /// Guest RAM may be concurrently mutated by peer vCPUs, host threads, or
-    /// DMA devices while this function executes. Optimizers must treat ordinary
-    /// loads as volatile with respect to peer writes and preserve all ordering.
-    pub concurrent_memory: bool,
 }
 
 /// Builder for constructing SMIR functions

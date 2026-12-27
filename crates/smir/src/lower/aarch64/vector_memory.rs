@@ -30,16 +30,14 @@ impl Aarch64Lowerer {
         }
         let rt = Self::fp_reg(register)?;
         let bytes = Self::vec_width_bytes(width)?;
-        // LDR/STR (unsigned offset): D has size=11 with opc=0L, and Q has
-        // size=00 with opc=1L.
+        // LDR/STR: D has size=11 with opc=0L, and Q has size=00 with opc=1L.
         let (size, opc) = if bytes == 16 {
             (0b00, 0b10)
         } else {
             (0b11, 0b00)
         };
         let probe = self.emit_fast_tlb_probe(guest_pc, addr, &[], bytes, 1, is_load)?;
-        let opc = opc | u32::from(is_load);
-        self.emit_simd_ldst_unsigned(rt, probe.host_addr(), size, opc, probe.offset());
+        self.emit(probe.access_word(rt, size, true, opc | u32::from(is_load)));
         let access = if is_load {
             FastTlbAccess::VectorLoad {
                 dst: register,

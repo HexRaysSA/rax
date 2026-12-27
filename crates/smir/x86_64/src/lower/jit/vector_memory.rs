@@ -194,7 +194,6 @@ impl X86_64Lowerer {
         if self.try_emit_inline_vector_access(access, addr)? {
             return Ok(());
         }
-        self.emit_unpark_flags();
         self.emit_vector_mem_slow_path(&access, addr)
     }
 
@@ -219,9 +218,7 @@ impl X86_64Lowerer {
         if alignment > 1 {
             self.emit_x86_check_alignment(guest_pc, addr, alignment)?;
         }
-        self.code.emit_u8(0x50); // push guest RAX
-        self.emit_load_state_ptr_rax();
-        self.code.emit_u8(0x9C); // pushfq; stack remains 16-byte aligned
+        self.emit_access_frame();
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, preserve_vectors);
         self.emit_x86_state_address_rsi(addr)?;

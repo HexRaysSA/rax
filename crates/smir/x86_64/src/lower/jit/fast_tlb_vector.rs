@@ -12,6 +12,7 @@
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::fast_tlb::host_supports_lahf_lm;
+use super::masked_store::MaskedStore;
 use crate::regalloc::PhysReg;
 use crate::{
     LowerError, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_GUEST_ZMM_OFFSET, X86_JIT_VECTOR_SCRATCH_INDEX,
@@ -65,6 +66,8 @@ enum VectorOperand {
     Register { resident: u32 },
     /// State slot at this offset.
     Slot { offset: i32 },
+    /// Selected elements of the transfer slot.
+    Masked(MaskedStore),
 }
 
 impl X86_64Lowerer {
@@ -92,7 +95,11 @@ impl X86_64Lowerer {
             });
         }
         if index > X86_JIT_VECTOR_SCRATCH_INDEX {
-            return None;
+            // The helper also publishes the registers for some lowerings.
+            let is_inline = resident == 32 && !access.publish && Self::host_splits_evex();
+            return MaskedStore::from_tag(index)
+                .filter(|_| is_inline)
+                .map(VectorOperand::Masked);
         }
         if index < 16 && resident != 0 {
             let direct = match access.size {
@@ -140,6 +147,7 @@ impl X86_64Lowerer {
                 self.emit_resident_vector_access(&access, resident);
             }
             VectorOperand::Slot { offset } => self.emit_slot_vector_access(&access, offset),
+            VectorOperand::Masked(store) => self.emit_masked_store(store, access.size)?,
         }
         let release = self.code.position();
         self.emit_fast_tlb_release(use_lahf);

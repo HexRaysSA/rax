@@ -4,19 +4,15 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use rax_model_x86_64::system::timing::CR0_PE;
 
 pub(crate) use rax_model_x86_64::system::timing::{X86PmcFault, X86PmcState, read_x86_pmc};
 
 const CR4_TSD: u64 = 1 << 2;
-const RFLAGS_VM: u64 = 1 << 17;
 
 /// RDTSC/RDTSCP are available when protected mode is disabled, CR4.TSD is
 /// clear, or execution is at CPL0. Virtual-8086 mode has effective CPL3.
 fn timestamp_read_allowed(vcpu: &X86_64Vcpu) -> bool {
-    vcpu.sregs.cr0 & CR0_PE == 0
-        || vcpu.sregs.cr4 & CR4_TSD == 0
-        || (vcpu.regs.rflags & RFLAGS_VM == 0 && vcpu.sregs.cs.selector & 3 == 0)
+    vcpu.sregs.cr4 & CR4_TSD == 0 || vcpu.cpl() == 0
 }
 
 fn check_timestamp_read(vcpu: &mut X86_64Vcpu) -> Result<bool> {
@@ -73,11 +69,6 @@ pub fn rdpmc(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         return vcpu.inject_undefined_instruction();
     }
 
-    let effective_cpl = if vcpu.regs.rflags & RFLAGS_VM != 0 {
-        3
-    } else {
-        (vcpu.sregs.cs.selector & 3) as u8
-    };
     // IA32_TSC_ADJUST changes only the timestamp-counter domain, not PMCs.
     let counter_base = vcpu.tsc().wrapping_sub(vcpu.tsc_adjust);
     let pmc_value = match read_x86_pmc(
@@ -85,7 +76,7 @@ pub fn rdpmc(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         X86PmcState {
             cr0: vcpu.sregs.cr0,
             cr4: vcpu.sregs.cr4,
-            cpl: effective_cpl,
+            cpl: vcpu.cpl(),
         },
         counter_base,
     ) {

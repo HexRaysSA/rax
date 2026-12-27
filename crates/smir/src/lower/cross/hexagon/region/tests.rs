@@ -91,6 +91,10 @@ fn accesses_stop_without_an_entry_for_their_page() {
     frame.remove_writable_page(target as usize);
     assert_eq!(run(&mut frame), write);
     insert_target(&mut frame);
+    // The same for a guest address in the page.
+    frame.remove_writable_entry(TARGET + PAGE - 1);
+    assert_eq!(run(&mut frame), write);
+    insert_target(&mut frame);
 
     // A page in the same place of the table takes the entry along.
     let mut pages = PageSet::default();
@@ -99,6 +103,23 @@ fn accesses_stop_without_an_entry_for_their_page() {
     assert_eq!(run(&mut frame), read);
     insert_source(&mut frame);
     assert_eq!(run(&mut frame), done);
+    // All pages with an address in the range. The first range ends in front
+    // of the next page with the entry of the source.
+    let behind = SOURCE + PAGE * TABLE_ENTRIES as u32;
+    for (addresses, stopped) in [
+        (TARGET..=behind - 1, write),
+        (SOURCE + PAGE - 1..=SOURCE + PAGE - 1, read),
+        (TARGET..=behind, read),
+        (0..=u32::MAX, read),
+    ] {
+        let mut pages = PageSet::default();
+        pages.insert_range(addresses);
+        frame.remove_pages(&pages);
+        assert_eq!(run(&mut frame), stopped);
+        insert_source(&mut frame);
+        insert_target(&mut frame);
+        assert_eq!(run(&mut frame), done);
+    }
 
     frame.clear_writable_pages();
     assert_eq!(run(&mut frame), write);
@@ -219,18 +240,166 @@ fn x86_stores_to_shared_memory_complete_before_the_next_load() {
     }
 }
 
+/// AArch64 code of the first packet of a region, up to its first jump without
+/// a condition. If the packet has a conditional jump, the budget check of the
+/// next one ends it.
+fn first_packet(code: &[u32]) -> Vec<u32> {
+    let code = [code, &[0x529f_c000]].concat(); // { jumpr r31 }
+    let (words, packets) = region_code(&code);
+    let words = &words[packets[0]..];
+    let end = match packets.get(1) {
+        Some(end) => end - packets[0],
+        None => 1 + words.iter().position(is_jump).expect("B"),
+    };
+    words[..end].to_vec()
+}
+
+/// AArch64 code of a region, and where the code of each packet begins.
+fn region_code(code: &[u32]) -> (Vec<u32>, Vec<usize>) {
+    let registers = HexagonRegisters::default();
+    let isa = HexagonIsa::V68;
+    let nodes = form::form(isa, PC, &registers, Options::default(), &mut image(code));
+    let mut offsets = Vec::new();
+    let words = arm_code(false, |emitter| {
+        let assembled = Assembly::new(&nodes, false, 0).run(emitter);
+        offsets = assembled.ok().expect("code").offsets;
+    });
+    (words, offsets.iter().map(|offset| offset / 4).collect())
+}
+
+/// B without a condition.
+fn is_jump(word: &u32) -> bool {
+    word >> 26 == 5
+}
+
+#[test]
+fn a_loop_ends_with_one_branch() {
+    let (code, _) = region_code(&LOOP);
+    // B.cond over the next instruction.
+    let skips = |word: u32| word & 0xffff_fff0 == 0x5400_0040;
+    let twice = |words: &[u32]| skips(words[0]) && is_jump(&words[1]);
+    assert!(!code.windows(2).any(twice), "{code:08x?}");
+}
+
+/// Packets with consecutive instructions of their code, and how many of them
+/// compare or test.
+const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
+    // One comparison for the predicate and the branch.
+    (
+        "{ p0 = cmp.eq(r0,r1); if (p0.new) jump:nt 0x20 }",
+        &[0x1400_c110],
+        // cmp w1, w2; mov x3, #255; csel x19, x3, xzr, eq; b.eq
+        &[0x6b02_003f, 0xd280_1fe3, 0x9a9f_0073, 0x5400_01a0],
+        1,
+    ),
+    // One comparison for the predicate and both selections, of which the
+    // second one has the opposite condition.
+    (
+        "{ p0 = cmp.gt(r0,r1); if (p0.new) r2 = add(r3,#1); if (!p0.new) r2 = add(r4,#1) }",
+        &[0xf240_4100, 0x7403_6022, 0x7484_e022],
+        // csel x19, x4, x3, le
+        &[0x9a83_d093],
+        1,
+    ),
+    (
+        "{ if (p0) r1 = memw(r2+#4) }",
+        &[0x4182_c021],
+        // ldr x17, [x17, #16]; ldr w19, [x17, x1]
+        &[0xf940_0a31, 0xb861_6a33],
+        1,
+    ),
+    // tbz w2, #0
+    (
+        "{ if (p0) r1 = memw(r2+#4) }",
+        &[0x4182_c021],
+        &[0x3600_0122],
+        1,
+    ),
+    // tbnz w2, #0
+    (
+        "{ if (!p0) r1 = memub(r2+#4) }",
+        &[0x4522_c081],
+        &[0x3700_0122],
+        1,
+    ),
+    // The old value of r1 is needed behind the load.
+    (
+        "{ r3 = add(r1,#1); if (p0) r1 = memw(r2+#4) }",
+        &[0xb001_4023, 0x4182_c021],
+        // add w20, w19, #1; tst x2, #0x1; csel x19, x4, x19, ne
+        &[0x1100_0674, 0xf240_005f, 0x9a93_1093],
+        2,
+    ),
+    // The predicate is computed in its register behind the load, which can
+    // leave the region.
+    (
+        "{ p1 = cmp.gtu(r0,r1); if (p1.new) r2 = memw(r3+#0) }",
+        &[0xf260_4101, 0x4383_c802],
+        // ldr w19, [x17, x3]; cmp w1, w2; mov x3, #255; csel x20, xzr, x3, ls
+        &[0xb863_6a33, 0x6b02_003f, 0xd280_1fe3, 0x9a83_93f4],
+        3,
+    ),
+    (
+        "{ r0 = memw(r0+#4) }",
+        &[0x9180_c020],
+        // ldr x17, [x17, #16]; ldr w19, [x17, x1]
+        &[0xf940_0a31, 0xb861_6a33],
+        1,
+    ),
+    (
+        "{ p1 = cmp.gt(r0,#5); if (p0) r3 = add(r3,#1) }",
+        &[0x7540_40a1, 0x7403_c023],
+        // tst x2, #0x1; csel x19, x1, x19, ne
+        &[0xf240_005f, 0x9a93_1033],
+        2,
+    ),
+    (
+        "{ memd(r2+#8) = r5:4 }",
+        &[0xa1c2_c401],
+        // orr x1, x1, x3, lsl #32; str x1, [x2]
+        &[0xaa03_8021, 0xf900_0041],
+        1,
+    ),
+    (
+        "{ r0 = addasl(r1,r2,#3) }",
+        &[0xc402_c160],
+        // add w1, w1, w2, lsl #3
+        &[0x0b02_0c21],
+        0,
+    ),
+    // mvn w1, w1
+    ("{ r0 = sub(#-1,r1) }", &[0x7661_ffe0], &[0x2a21_03e1], 0),
+];
+
+#[test]
+fn operations_of_a_packet_share_instructions() {
+    // CMP, SUBS and TST without a result.
+    let compares = |word: &&u32| {
+        let word = **word;
+        word & 0x1f == 31 && matches!(word >> 24 & 0x7f, 0x6b | 0x71 | 0x72 | 0x6a)
+    };
+    for (name, packet, expected, count) in SHAPES {
+        let code = first_packet(packet);
+        let label = format!("{name}: {code:08x?}");
+        let found = code.windows(expected.len()).any(|words| words == expected);
+        assert!(found, "{label}");
+        assert_eq!(code.iter().filter(compares).count(), count, "{label}");
+    }
+}
+
+const LOOP: [u32; 5] = [
+    0x6903_c028, // { loop0(0x1004,#100) }
+    0x7f00_8000, // { nop
+    0x3100_3801, //   r0 = add(r0,#1); r1 = add(r1,r0) }:endloop0
+    0x7061_c002, // { r2 = r1 }
+    0x529f_c000, // { jumpr r31 }
+];
+
 #[test]
 fn hardware_loop_runs_inside_one_region_until_its_budget_or_end() {
-    let code = [
-        0x6903_c028, // { loop0(0x1004,#100) }
-        0x7f00_8000, // { nop
-        0x3100_3801, //   r0 = add(r0,#1); r1 = add(r1,r0) }:endloop0
-        0x7061_c002, // { r2 = r1 }
-        0x529f_c000, // { jumpr r31 }
-    ];
     let mut registers = HexagonRegisters::default();
     registers.r[31] = 0x9000;
-    let region = compile(&code, &registers);
+    let region = compile(&LOOP, &registers);
     let mut frame = RegionFrame::default();
     for (budget, retired, exit, results) in [
         (3, 3, RegionExit::Budget { pc: 0x1004 }, [2, 1, 0]),

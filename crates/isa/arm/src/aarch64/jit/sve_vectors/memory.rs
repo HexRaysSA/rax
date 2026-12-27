@@ -86,7 +86,7 @@ impl Builder {
     }
 
     /// `opcode` with `Rt`, at the host address.
-    fn access_memory(&mut self, opcode: u32, rt: u32, stores: bool) {
+    pub(super) fn access_memory(&mut self, opcode: u32, rt: u32, stores: bool) {
         if stores {
             self.reads(rt);
         } else {
@@ -306,8 +306,8 @@ impl Builder {
         }
     }
 
-    /// `ST1` of one element.
-    fn lane_store(size: u32, index: u32) -> u32 {
+    /// `ST1` of one element, with bit 22 for `LD1`.
+    pub(super) fn lane_store(size: u32, index: u32) -> u32 {
         const ST1: u32 = 0x0d00_0000;
         // The index is in Q, S and the size bits, from the most significant one.
         let bytes = index << size;

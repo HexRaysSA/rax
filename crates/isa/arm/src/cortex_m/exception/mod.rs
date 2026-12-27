@@ -52,6 +52,16 @@ impl From<Fault> for EntryError {
 /// Floating-point Extension.
 const EXC_RETURN_ONES: u32 = 0x0FFF_FFF0;
 
+/// The positions of the ones in `word`, in ascending order.
+pub(super) fn set_bits(mut word: u64) -> impl Iterator<Item = u16> {
+    std::iter::from_fn(move || {
+        let bit = word.trailing_zeros() as u16;
+        let is_set = word != 0;
+        word &= word.wrapping_sub(1);
+        is_set.then_some(bit)
+    })
+}
+
 impl CortexMCpu {
     pub(super) fn is_active(&self, exception: u16) -> bool {
         exception != 0 && self.active[usize::from(exception / 64)] & (1 << (exception % 64)) != 0
@@ -90,8 +100,11 @@ impl CortexMCpu {
     /// `ExecutionPriority()` (B1.5.4).
     pub(super) fn execution_priority(&self) -> i32 {
         let mut highest = 256;
-        for exception in 2..512u16 {
-            if self.is_active(exception) {
+        for (index, &word) in self.active.iter().enumerate() {
+            // Exception 1 is Reset, which is never active.
+            let word = if index == 0 { word & !0b11 } else { word };
+            for bit in set_bits(word) {
+                let exception = 64 * index as u16 + bit;
                 highest = highest.min(self.group_priority(self.exception_priority(exception)));
             }
         }
@@ -230,9 +243,7 @@ impl CortexMCpu {
             return_address & !1,
             xpsr,
         ];
-        for (i, word) in words.iter().enumerate() {
-            self.set_mem_a(frame.wrapping_add(4 * i as u32), 4, *word)?;
-        }
+        self.write_frame(frame, &words)?;
         if use_psp {
             self.sp_process = frame;
         } else {
@@ -249,7 +260,7 @@ impl CortexMCpu {
     /// `ExceptionTaken()` (B1.5.6).
     fn exception_taken(&mut self, exception: u16) -> Result<(), EntryError> {
         let table = self.scb().vtor() & !0x7F;
-        let vector = self.mem_a(table.wrapping_add(4 * u32::from(exception)), 4)?;
+        let vector = self.read_vector(table.wrapping_add(4 * u32::from(exception)))?;
         self.pc = vector & !1;
         self.thread_mode = false;
         self.current_exception = exception;
@@ -258,7 +269,7 @@ impl CortexMCpu {
         // CONTROL.SPSEL (and FPCA) clear; nPRIV unchanged.
         self.control &= 1;
         self.set_active(exception, true);
-        self.memory.clear_exclusive();
+        self.end_reservation();
         self.event_register = true;
         self.sleeping = false;
         Ok(())
@@ -298,7 +309,7 @@ impl CortexMCpu {
             // again and take INVPC.
             return self.invpc(exc_return, Some(return_address));
         }
-        self.memory.clear_exclusive();
+        self.end_reservation();
         self.event_register = true;
         Ok(())
     }
@@ -335,10 +346,7 @@ impl CortexMCpu {
         } else {
             self.sp_main
         };
-        let mut words = [0u32; 8];
-        for (i, word) in words.iter_mut().enumerate() {
-            *word = self.mem_a(frame.wrapping_add(4 * i as u32), 4)?;
-        }
+        let words = self.read_frame(frame)?;
         let psr = words[7];
         self.regs[0] = words[0];
         self.regs[1] = words[1];
@@ -361,6 +369,61 @@ impl CortexMCpu {
         self.xpsr = psr & keep;
         self.current_exception = (psr & 0x1FF) as u16;
         Ok(words[6])
+    }
+
+    /// Stores the words of a frame at `frame` in ascending order.
+    fn write_frame(&mut self, frame: u32, words: &[u32; 8]) -> Result<(), Fault> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if self.store_words(frame, words) {
+            return Ok(());
+        }
+        for (i, word) in words.iter().enumerate() {
+            self.set_mem_a(frame.wrapping_add(4 * i as u32), 4, *word)?;
+        }
+        Ok(())
+    }
+
+    /// Loads the words of the frame at `frame`.
+    fn read_frame(&mut self, frame: u32) -> Result<[u32; 8], Fault> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if let Some(words) = self.load_words(frame) {
+            return Ok(words);
+        }
+        let mut words = [0; 8];
+        for (i, word) in words.iter_mut().enumerate() {
+            *word = self.mem_a(frame.wrapping_add(4 * i as u32), 4)?;
+        }
+        Ok(words)
+    }
+
+    /// Loads the vector at `address`.
+    fn read_vector(&mut self, address: u32) -> Result<u32, Fault> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if let Some([vector]) = self.load_words(address) {
+            return Ok(vector);
+        }
+        self.mem_a(address, 4)
+    }
+
+    /// Clears the exclusive monitor, unless it is known to be clear.
+    fn end_reservation(&mut self) {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if !std::mem::take(&mut self.reserved) {
+            return;
+        }
+        self.memory.clear_exclusive();
     }
 
     /// Whether the current mode is privileged (Handler mode, or Thread mode

@@ -303,8 +303,7 @@ impl Builder {
                     mask: *mask,
                     zeroing: *mask_zeroing,
                 };
-                // A denormal operand is flushed or raises an exception.
-                self.select_ordered(*dst, (*src1, *src2), lanes, *imm, *scalar, true)?;
+                self.select_ordered(*dst, (*src1, *src2), lanes, *imm, *scalar)?;
             }
             OpKind::VMinMax {
                 dst,
@@ -326,9 +325,7 @@ impl Builder {
                     mask: *mask,
                     zeroing: *zeroing,
                 };
-                // The first two sign controls are the other way around.
-                let imm = if imm & 8 == 0 { imm ^ 4 } else { *imm };
-                self.select_ordered(*dst, (*src1, *src2), lanes, imm, *scalar, false)?;
+                self.select_ordered(*dst, (*src1, *src2), lanes, *imm, *scalar)?;
             }
             OpKind::X86DotProduct {
                 dst,
@@ -514,7 +511,8 @@ impl Builder {
     }
 
     /// Select the smaller or larger operand by value or by magnitude, and then
-    /// the sign of the result, as `VRANGEPS` encodes it.
+    /// the sign of the result, as `VRANGEPS` and `VMINMAXPS` encode it. NaNs use
+    /// the helper, and so do denormals, which are flushed or raise an exception.
     fn select_ordered(
         &mut self,
         dst: VReg,
@@ -522,7 +520,6 @@ impl Builder {
         lanes: Lanes,
         imm: u8,
         scalar: bool,
-        has_flushed_operands: bool,
     ) -> Inline<()> {
         let format = Format::new(lanes.elem.bytes());
         let left = self.vector_ids(src1, lanes.bytes())?;
@@ -530,12 +527,8 @@ impl Builder {
         self.check_lanes(lanes, |graph, piece| {
             let [left, right] = [left[piece], right[piece]].map(|operand| {
                 let is_nan = graph.is_nan(format.lane, operand);
-                if has_flushed_operands {
-                    let is_tiny = graph.is_tiny(format.lane, operand, false);
-                    graph.orr(is_nan, is_tiny)
-                } else {
-                    is_nan
-                }
+                let is_tiny = graph.is_tiny(format.lane, operand, false);
+                graph.orr(is_nan, is_tiny)
             });
             graph.orr(left, right)
         })?;

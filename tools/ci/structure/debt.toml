@@ -23,39 +23,39 @@ owner = "rax-isa-arm"
 reason = "Moved unchanged with the AArch64 CPU. Split by operation class when next modified."
 files = [
     ["crates/isa/arm/src/aarch64/execute/simd/fp.rs", 2145, 96243],
-    ["crates/isa/arm/src/aarch64/execute/sve/core.rs", 3007, 141172],
+    ["crates/isa/arm/src/aarch64/execute/sve/core.rs", 2956, 138793],
 ]
 
 [[oversized]]
 owner = "rax-isa-x86_64"
 reason = "Moved unchanged with the x86-64 CPU. Split by instruction family when next modified."
 files = [
-    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5685, 188228],
-    ["crates/isa/x86_64/src/execute/simd/sse.rs", 2449, 81545],
+    ["crates/isa/x86_64/src/execute/simd/avx512/mod.rs", 5558, 184222],
+    ["crates/isa/x86_64/src/execute/simd/sse.rs", 2447, 80233],
 ]
 
 [[oversized]]
 owner = "rax-oracle"
 reason = "Moved unchanged with the static oracle. Split by guest when next modified."
-files = [["crates/oracle/src/lib.rs", 4640, 127972]]
+files = [["crates/oracle/src/lib.rs", 4638, 128084]]
 
 [[oversized]]
 owner = "rax-smir"
 reason = "One exhaustive operation enum with its metadata. Splitting it needs a new IR layout."
-files = [["crates/smir/src/ir/ops/kind.rs", 4389, 152408]]
+files = [["crates/smir/src/ir/ops/kind.rs", 4375, 150877]]
 
 [[oversized]]
 owner = "rax-smir"
 reason = "One table of merge-masked x86-64 forms. Split by operation class when next modified."
-files = [["crates/smir/src/optimize/tests/x86_64/scalar_merge.rs", 6755, 214888]]
+files = [["crates/smir/src/optimize/tests/x86_64/scalar_merge.rs", 6750, 214878]]
 
 [[oversized]]
 owner = "rax-smir-x86_64"
 reason = "Moved unchanged with the x86-64 lowerer. Split by operation class when next modified."
 files = [
     ["crates/smir/x86_64/src/admission/vector/native_ops.rs", 6924, 238773],
-    ["crates/smir/x86_64/src/lower/control.rs", 2532, 106930],
-    ["crates/smir/x86_64/src/lower/memory.rs", 2436, 90716],
+    ["crates/smir/x86_64/src/lower/control.rs", 2501, 105102],
+    ["crates/smir/x86_64/src/lower/memory.rs", 2433, 90588],
     ["crates/smir/x86_64/src/lower/ops/comparisons.rs", 2406, 103474],
     ["crates/smir/x86_64/src/lower/ops/memory.rs", 3395, 148141],
     ["crates/smir/x86_64/src/lower/ops/x86_vec_direct.rs", 2847, 107272],
@@ -126,7 +126,7 @@ files = [
 owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
-    ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99722],
+    ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99723],
     ["tests/suites/smir/jit/x86_64.rs", 15065, 533252],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
     ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],

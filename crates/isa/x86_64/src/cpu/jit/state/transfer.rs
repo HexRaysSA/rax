@@ -49,6 +49,17 @@ fn general_registers(regs: &mut Registers) -> [&mut u64; 32] {
 }
 
 impl X86_64Vcpu {
+    /// Copy the privilege level into `gr`. While the owner of the CPU waits for
+    /// an interrupt window, native code does not set RFLAGS.IF at any level.
+    pub(in crate::cpu::jit) fn load_privilege_level(&self, gr: &mut GuestRegs) {
+        gr.cpl = u64::from(self.cpl());
+        gr.interrupt_enable_cpl = if self.irq_window_requested {
+            u64::MAX
+        } else {
+            gr.cpl
+        };
+    }
+
     /// Copy the 32 ZMM registers of the CPU into `gr`.
     pub(in crate::cpu::jit) fn load_vector_lanes(&self, gr: &mut GuestRegs) {
         for index in 0..16 {
@@ -91,6 +102,71 @@ impl X86_64Vcpu {
         };
     }
 
+    /// Load what only the regions with `uses_system_state` need: the debug and
+    /// model specific registers, CR2, CR3 and the optional features. CR8 is left
+    /// to the caller.
+    pub(in crate::cpu::jit) fn load_system_registers(&self, gr: &mut GuestRegs) {
+        gr.tsc_adjust = self.tsc_adjust;
+        gr.tsc_aux = self.tsc_aux;
+        gr.misc_enable = self.misc_enable;
+        gr.pat = self.pat;
+        gr.umwait_control = self.umwait_control;
+        gr.star = self.sregs.star;
+        gr.lstar = self.sregs.lstar;
+        gr.cstar = self.sregs.cstar;
+        gr.fmask = self.sregs.fmask;
+        gr.sysenter_cs = self.sregs.sysenter_cs;
+        gr.sysenter_esp = self.sregs.sysenter_esp;
+        gr.sysenter_eip = self.sregs.sysenter_eip;
+        gr.xcr0 = self.xcr0;
+        gr.xgetbv1 = self.xgetbv1_value;
+        gr.cr2 = self.sregs.cr2;
+        gr.cr3 = self.sregs.cr3;
+        gr.dr0 = self.sregs.dr0;
+        gr.dr1 = self.sregs.dr1;
+        gr.dr2 = self.sregs.dr2;
+        gr.dr3 = self.sregs.dr3;
+        gr.dr6 = self.sregs.dr6;
+        gr.dr7 = self.sregs.dr7;
+        gr.tr_type = u64::from(self.sregs.tr.type_ & 0x0F);
+        gr.cpuid_xeon_phi_avx512 = u64::from(self.xeon_phi_avx512_enabled());
+        gr.cpuid_vp2intersect = u64::from(self.vp2intersect_enabled());
+        gr.cpuid_sse4a = u64::from(self.sse4a_enabled());
+        gr.cpuid_tbm = u64::from(self.tbm_enabled());
+        gr.cpuid_xop = u64::from(self.xop_enabled());
+    }
+
+    /// Take over the registers that system operations of native code can change.
+    /// CR8 is left to the caller.
+    pub(in crate::cpu::jit) fn store_system_registers(&mut self, gr: &GuestRegs) {
+        self.xcr0 = gr.xcr0;
+        self.pkru = gr.pkru;
+        self.tsc_adjust = gr.tsc_adjust;
+        self.tsc_aux = gr.tsc_aux;
+        self.misc_enable = gr.misc_enable;
+        self.pat = gr.pat;
+        self.umwait_control = gr.umwait_control;
+        self.sregs.cr0 = gr.cr0;
+        self.sregs.cr2 = gr.cr2;
+        self.sregs.cr3 = gr.cr3;
+        self.sregs.cr4 = gr.cr4;
+        self.sregs.dr0 = gr.dr0;
+        self.sregs.dr1 = gr.dr1;
+        self.sregs.dr2 = gr.dr2;
+        self.sregs.dr3 = gr.dr3;
+        self.sregs.dr6 = gr.dr6;
+        self.sregs.dr7 = gr.dr7;
+        self.sregs.efer = gr.efer;
+        self.sregs.star = gr.star;
+        self.sregs.lstar = gr.lstar;
+        self.sregs.cstar = gr.cstar;
+        self.sregs.fmask = gr.fmask;
+        self.sregs.sysenter_cs = gr.sysenter_cs;
+        self.sregs.sysenter_esp = gr.sysenter_esp;
+        self.sregs.sysenter_eip = gr.sysenter_eip;
+        self.sregs.fs.base = gr.fs_base;
+    }
+
     /// Copy the state that native code owns into the CPU so that the
     /// interpreter can continue from it. RIP and RFLAGS are left to the caller.
     pub(in crate::cpu::jit) fn publish_native_state(&mut self, gr: &GuestRegs) {
@@ -103,36 +179,11 @@ impl X86_64Vcpu {
             *register = value;
         }
         self.interrupt_inhibit = gr.interrupt_inhibit != 0;
-        self.sregs.fs.base = gr.fs_base;
+        self.store_system_registers(gr);
         self.sregs.gs.base = gr.gs_base;
         self.kernel_gs_base = gr.kernel_gs_base;
-        self.tsc_adjust = gr.tsc_adjust;
-        self.tsc_aux = gr.tsc_aux;
-        self.misc_enable = gr.misc_enable;
-        self.pat = gr.pat;
-        self.umwait_control = gr.umwait_control;
-        self.pkru = gr.pkru;
-        self.xcr0 = gr.xcr0;
         self.xgetbv1_value = gr.xgetbv1;
-        self.sregs.cr0 = gr.cr0;
-        self.sregs.cr2 = gr.cr2;
-        self.sregs.cr3 = gr.cr3;
-        self.sregs.cr4 = gr.cr4;
         self.sregs.cr8 = gr.cr8;
-        self.sregs.efer = gr.efer;
-        self.sregs.star = gr.star;
-        self.sregs.lstar = gr.lstar;
-        self.sregs.cstar = gr.cstar;
-        self.sregs.fmask = gr.fmask;
-        self.sregs.sysenter_cs = gr.sysenter_cs;
-        self.sregs.sysenter_esp = gr.sysenter_esp;
-        self.sregs.sysenter_eip = gr.sysenter_eip;
-        self.sregs.dr0 = gr.dr0;
-        self.sregs.dr1 = gr.dr1;
-        self.sregs.dr2 = gr.dr2;
-        self.sregs.dr3 = gr.dr3;
-        self.sregs.dr6 = gr.dr6;
-        self.sregs.dr7 = gr.dr7;
         // Native code works with materialized flags.
         self.lazy_flags = LazyFlags {
             op: LazyFlagOp::None,
@@ -210,46 +261,16 @@ impl X86_64Vcpu {
         gr.ds_base = self.sregs.ds.base;
         gr.es_base = self.sregs.es.base;
         gr.ss_base = self.sregs.ss.base;
+        gr.near_target_limit = u64::from(self.jit_near_target_limit());
         gr.kernel_gs_base = self.kernel_gs_base;
-        gr.tsc_adjust = self.tsc_adjust;
-        gr.tsc_aux = self.tsc_aux;
-        gr.misc_enable = self.misc_enable;
-        gr.pat = self.pat;
-        gr.umwait_control = self.umwait_control;
         gr.pkru = self.pkru;
-        gr.xcr0 = self.xcr0;
-        gr.xgetbv1 = self.xgetbv1_value;
         gr.cr0 = self.sregs.cr0;
-        gr.cr2 = self.sregs.cr2;
-        gr.cr3 = self.sregs.cr3;
         gr.cr4 = self.sregs.cr4;
         gr.cr8 = self.sregs.cr8;
         gr.efer = self.sregs.efer;
-        gr.star = self.sregs.star;
-        gr.lstar = self.sregs.lstar;
-        gr.cstar = self.sregs.cstar;
-        gr.fmask = self.sregs.fmask;
-        gr.sysenter_cs = self.sregs.sysenter_cs;
-        gr.sysenter_esp = self.sregs.sysenter_esp;
-        gr.sysenter_eip = self.sregs.sysenter_eip;
         gr.cs_l = u64::from(self.sregs.cs.l);
-        gr.tr_type = u64::from(self.sregs.tr.type_ & 0x0F);
-        gr.dr0 = self.sregs.dr0;
-        gr.dr1 = self.sregs.dr1;
-        gr.dr2 = self.sregs.dr2;
-        gr.dr3 = self.sregs.dr3;
-        gr.dr6 = self.sregs.dr6;
-        gr.dr7 = self.sregs.dr7;
-        gr.cpl = if rflags & flags::bits::VM != 0 {
-            3
-        } else {
-            u64::from(self.sregs.cs.selector & 3)
-        };
+        self.load_privilege_level(gr);
         gr.apx_enabled = u64::from(apx_enabled);
-        gr.cpuid_xeon_phi_avx512 = u64::from(self.xeon_phi_avx512_enabled());
-        gr.cpuid_vp2intersect = u64::from(self.vp2intersect_enabled());
-        gr.cpuid_sse4a = u64::from(self.sse4a_enabled());
-        gr.cpuid_tbm = u64::from(self.tbm_enabled());
-        gr.cpuid_xop = u64::from(self.xop_enabled());
+        self.load_system_registers(gr);
     }
 }

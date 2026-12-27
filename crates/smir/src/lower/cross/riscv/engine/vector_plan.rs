@@ -63,7 +63,7 @@ pub(super) enum Kind {
     FloatRoot,
     FloatSign(bool, bool),
     FloatWiden(WideFloat),
-    /// Binary64 to binary32, rounded to odd.
+    /// To the format of half the size, rounded to odd or in the mode of `frm`.
     FloatNarrow(bool),
     /// Class of a number as a set with one member.
     FloatClass,
@@ -358,12 +358,33 @@ impl Kind {
         )
     }
 
+    /// Floating-point arithmetic whose operands and result have the format of
+    /// the elements, except for a minimum or maximum.
+    pub(super) fn keeps_float_format(self) -> bool {
+        match self {
+            Self::FloatBinary(op, _) => !matches!(op, Farith::Min | Farith::Max),
+            Self::FloatMulAdd(..) | Self::FloatRoot => true,
+            _ => false,
+        }
+    }
+
+    /// A result below the normal range can be inexact.
+    pub(super) fn may_underflow(self) -> bool {
+        matches!(
+            self,
+            Self::FloatBinary(Farith::Mul | Farith::Div, _)
+                | Self::FloatMulAdd(..)
+                | Self::FloatNarrow(_)
+        )
+    }
+
     /// The host computes the result in its current rounding mode. Conversions to
     /// integers name their mode when it is known.
     pub(super) fn rounds(self) -> bool {
         match self {
             Self::FloatBinary(Farith::Min | Farith::Max, _) => false,
-            Self::FloatNarrow(true) | Self::FloatEstimate(_) => false,
+            // The estimate of a reciprocal can overflow.
+            Self::FloatNarrow(true) | Self::FloatEstimate(true) => false,
             Self::FloatSum | Self::FloatWidenSum => true,
             _ => self.is_float_arithmetic(),
         }
@@ -426,7 +447,6 @@ impl Plan {
         let supported = match kind {
             Kind::FloatToInteger(..) => conversion_widths(insn, bits).0 >= 16,
             Kind::IntegerToFloat(_) => conversion_widths(insn, bits).1 >= 16,
-            Kind::FloatNarrow(true) => bits == 32,
             _ => bits >= 16 || !is_float(insn),
         };
         (supported && is_legal(insn, xlen, vtype)).then_some(Self {
@@ -481,7 +501,7 @@ impl Work<'_> {
         match self.plan.kind {
             Kind::FloatToInteger(..) => conversion_widths(&self.insn, bits).0 == 16,
             Kind::IntegerToFloat(_) => conversion_widths(&self.insn, bits).1 == 16,
-            Kind::FloatClass | Kind::FloatEstimate(_) => false,
+            Kind::FloatClass => false,
             _ => is_float(&self.insn) && bits == 16,
         }
     }

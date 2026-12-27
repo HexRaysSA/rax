@@ -10,7 +10,9 @@ use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{
     ArchReg, BlockId, FunctionId, MemWidth, OpId, OpWidth, SignExtend, SourceArch, VReg,
 };
-use rax_smir::ir::{SmirBlock, SmirFunction, Terminator, TrapKind, X86InstructionBytes};
+use rax_smir::ir::{
+    CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind, X86InstructionBytes,
+};
 use rax_smir::lift::x86_64::{X86_64Lifter, X86LiftMode};
 use rax_smir::lift::{ControlFlow, LiftContext, LiftResult, SmirLifter};
 
@@ -19,7 +21,7 @@ use super::extensions::Extensions;
 /// Bound on the compile time of one region. Execution continues behind it in
 /// another region.
 const MAX_INSTRUCTIONS: usize = 512;
-const MAX_INSTRUCTION_BYTES: usize = 15;
+pub(super) const MAX_INSTRUCTION_BYTES: usize = 15;
 
 /// Guest code and the mode in which it runs.
 pub(super) struct CodeWindow<'a> {
@@ -27,6 +29,8 @@ pub(super) struct CodeWindow<'a> {
     /// Bytes from `entry` on.
     pub(super) bytes: &'a [u8],
     pub(super) mode: X86LiftMode,
+    /// Last offset in the code segment outside 64-bit mode.
+    pub(super) code_limit: u64,
     pub(super) segmented: bool,
     pub(super) stack_width_16: bool,
     pub(super) extensions: Extensions,
@@ -136,8 +140,13 @@ impl Builder<'_> {
         (!rest.is_empty()).then(|| &rest[..rest.len().min(MAX_INSTRUCTION_BYTES)])
     }
 
-    /// Refer to the block at `pc` and lift it later.
+    /// Refer to the block at `pc` and lift it later. EIP continues at 0 behind an
+    /// instruction at the end of 4 GiB.
     fn successor(&mut self, pc: u64) -> BlockId {
+        let pc = match self.window.mode {
+            X86LiftMode::Mode64 => pc,
+            _ => pc & u64::from(u32::MAX),
+        };
         let id = self.context.get_or_create_block(pc);
         self.referenced.insert(pc, id);
         self.pending.push_back(pc);
@@ -226,6 +235,26 @@ impl Builder<'_> {
         result.control_flow = ControlFlow::IndirectBranch { target };
     }
 
+    /// Target of the direct near branch in `block`, which only the interpreter
+    /// executes if the branch raises #GP when it is taken.
+    fn branch_target(&mut self, block: &SmirBlock, target: u64) -> BlockId {
+        self.check_target(block, target);
+        self.successor(target)
+    }
+
+    /// Leave the direct near branch in `block` to the interpreter if a jump to
+    /// `target` raises #GP.
+    fn check_target(&mut self, block: &SmirBlock, target: u64) {
+        let is_valid = if self.window.mode == X86LiftMode::Mode64 {
+            ((target << 16) as i64 >> 16) as u64 == target
+        } else {
+            target <= self.window.code_limit
+        };
+        if !is_valid {
+            self.graph.callouts.insert(block.id);
+        }
+    }
+
     fn terminate(&mut self, block: &mut SmirBlock, pc: u64, result: LiftResult) {
         let next = pc.wrapping_add(result.bytes_consumed as u64);
         block.ops = result.ops;
@@ -235,7 +264,7 @@ impl Builder<'_> {
             },
             ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
                 Terminator::Branch {
-                    target: self.successor(target),
+                    target: self.branch_target(block, target),
                 }
             }
             ControlFlow::CondBranch {
@@ -254,7 +283,7 @@ impl Builder<'_> {
                 ));
                 Terminator::CondBranch {
                     cond: condition,
-                    true_target: self.successor(target),
+                    true_target: self.branch_target(block, target),
                     false_target: self.successor(fallthrough),
                 }
             }
@@ -264,8 +293,8 @@ impl Builder<'_> {
                 not_taken,
             } => Terminator::CondBranch {
                 cond,
-                true_target: self.successor(taken),
-                false_target: self.successor(not_taken),
+                true_target: self.branch_target(block, taken),
+                false_target: self.branch_target(block, not_taken),
             },
             ControlFlow::CondTrap { fallthrough, .. } => {
                 // The interpreter raises the exception.
@@ -283,14 +312,15 @@ impl Builder<'_> {
                 possible_targets: vec![],
             },
             ControlFlow::Call { target } => {
-                // The callee returns through the dispatcher, so the code behind
-                // the call belongs to another region.
-                let continuation = self.context.get_or_create_block(next);
-                self.referenced.insert(next, continuation);
+                // The callee belongs to another region, which returns to the code
+                // behind the call.
+                if let CallTarget::GuestAddr(target) = target {
+                    self.check_target(block, target);
+                }
                 Terminator::Call {
                     target,
                     args: vec![],
-                    continuation,
+                    continuation: self.successor(next),
                 }
             }
             ControlFlow::Return => Terminator::Return { values: vec![] },

@@ -8,9 +8,15 @@ mod call_helpers;
 mod chain;
 mod compact;
 mod encoding;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod frame;
 mod helper_ops;
+#[cfg(feature = "smir-jit")]
+mod host_operand;
 mod jit;
 mod memory;
+#[cfg(feature = "smir-jit")]
+mod pending_count;
 mod scalar;
 mod shared;
 mod state_backed;

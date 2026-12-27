@@ -86,10 +86,11 @@ pub(crate) fn x86_stack_flags_encoding(
 impl X86_64Lowerer {
     /// Lower one exact stack-flags transaction. A successful PUSHF can continue
     /// in the current region after its state-backed RSP commit, and so can a
-    /// POPFQ that changes only IF and the flags of the host. The helper of the
-    /// other forms of POPF must leave so the bridge can import its complete
-    /// RFLAGS override. Every failure leaves at `guest_pc` for exact direct
-    /// replay. The return value is true only when every path is terminal.
+    /// POPFQ, or a POPFD of flat 32-bit code, that changes only IF and the
+    /// flags of the host. The helper of the other forms of POPF must leave so
+    /// the bridge can import its complete RFLAGS override. Every failure leaves
+    /// at `guest_pc` for exact direct replay. The return value is true only
+    /// when every path is terminal.
     pub(crate) fn emit_x86_stack_flags(
         &mut self,
         block: &SmirBlock,
@@ -111,15 +112,16 @@ impl X86_64Lowerer {
             operand: "requires exact 9C/9D provenance and a matching structured payload".into(),
         })?;
         let guest_pc = block.ops[op_index].guest_pc;
-        let is_inline = encoding.width == OpWidth::W64
-            && !encoding.requires_apx
-            && self.has_inline_stack_flags(guest_pc);
+        let width = encoding.width;
+        let is_inline = !encoding.requires_apx && self.has_inline_stack_flags(guest_pc, width);
         let popped = match encoding.kind {
             X86StackFlagsKind::Push if is_inline => {
-                self.emit_inline_push_flags(guest_pc)?;
+                self.emit_inline_push_flags(guest_pc, width)?;
                 return Ok(false);
             }
-            X86StackFlagsKind::Pop if is_inline => Some(self.emit_inline_pop_flags(guest_pc)?),
+            X86StackFlagsKind::Pop if is_inline => {
+                Some(self.emit_inline_pop_flags(guest_pc, width)?)
+            }
             _ => None,
         };
 

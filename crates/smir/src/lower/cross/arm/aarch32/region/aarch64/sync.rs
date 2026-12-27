@@ -8,7 +8,8 @@
 //! the reservation to the interpreter's monitor first.
 //!
 //! In shared memory there is no native reservation, and only the pairs of
-//! [`pairs`](super::super::pairs) run natively.
+//! [`pairs`](super::super::pairs) run natively, as well as stores that find
+//! no reservation.
 
 use super::super::emit::Label;
 use super::super::op::{Exclusive, Insn, Op};
@@ -33,7 +34,9 @@ impl Emitter {
         self.bind_service(retry);
         match insn.op {
             Op::LoadExclusive(access) => self.load_exclusive(&access, slow),
-            Op::StoreExclusive { rd, access } => self.store_exclusive(rd, &access, slow),
+            Op::StoreExclusive { rd, access } => {
+                self.store_exclusive(rd, &access, slow, resume);
+            }
             Op::ClearExclusive => self.clear_exclusive(slow, resume),
             Op::LoadAcquire { rt, rn, size } => {
                 self.asm.mov(T1, rn);
@@ -129,10 +132,10 @@ impl Emitter {
         }
     }
 
-    /// Without a reservation of the same bytes the runtime decides, because
-    /// the interpreter's monitor can be open.
-    fn store_exclusive(&mut self, rd: u8, access: &Exclusive, slow: Label) {
+    /// The runtime ends a reservation of other bytes.
+    fn store_exclusive(&mut self, rd: u8, access: &Exclusive, slow: Label, resume: Label) {
         let size = u32::from(access.size);
+        let unreserved = self.asm.new_label();
         self.add_constant(T1, access.rn, access.offset);
         self.asm.pair(
             Pair::Ldp,
@@ -141,6 +144,7 @@ impl Emitter {
             STATE,
             A32NativeState::RESERVATION_OFFSET as i32,
         );
+        self.asm.cbz(T3, unreserved);
         self.asm.rrr(Shifted::Eor, T0, T0, T1);
         self.asm.add_immediate(AddImmediate::Sub, T3, T3, size);
         self.asm.rrr(Shifted::Orr, T0, T0, T3);
@@ -173,6 +177,41 @@ impl Emitter {
         }
         self.end_reservation();
         self.asm.constant(rd, 0);
+        self.asm.b(resume);
+
+        self.asm.bind(unreserved);
+        self.fail_store(rd, size, slow);
+    }
+
+    /// The store of `size` bytes at [`T1`] without a native reservation. It
+    /// fails without an access to the memory if its address is aligned and
+    /// the interpreter's monitor is closed as well. Systems execute such a
+    /// store to clear the monitor when they return from an exception.
+    fn fail_store(&mut self, rd: u8, size: u32, slow: Label) {
+        if size > 1 {
+            self.asm.ubfx(T0, T1, 0, size.trailing_zeros());
+            self.asm.cbnz(T0, slow);
+        }
+        self.branch_if_monitor_open(slow);
+        // The load of a pair has made no reservation. Its store can be here
+        // instead of in the pair.
+        self.asm
+            .transfer(Transfer::Ldr, T0, STATE, A32NativeState::PAIRED_LOAD_OFFSET);
+        self.asm.cbnz(T0, slow);
+        self.asm.constant(rd, 1);
+    }
+
+    /// An exclusive store in shared memory whose load is not known.
+    pub(super) fn store_without_pair(&mut self, rd: u8, access: &Exclusive, site: u32) {
+        let Service {
+            slow,
+            retry,
+            resume,
+        } = self.service_stub(site);
+        self.bind_service(retry);
+        self.add_constant(T1, access.rn, access.offset);
+        self.fail_store(rd, u32::from(access.size), slow);
+        self.bind_service(resume);
     }
 
     /// Ends the native reservation. The runtime clears an open monitor of the

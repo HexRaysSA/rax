@@ -4,16 +4,18 @@
 //! host code comes from [`lower_x86_region`](rax_smir::lower::aarch64::lower_x86_region),
 //! which translates every region: an instruction without a native form calls
 //! `callout` and the region continues behind it. Calls, returns and indirect
-//! branches continue in other regions through the tables of `jump_cache`.
-//! `verify` repeats native runs with the interpreter if the user asks for it, and
-//! `stats` counts what native code and the interpreter execute.
+//! branches continue in other regions through the tables of `jump_cache` and
+//! `returns`. `verify` repeats native runs with the interpreter if the user asks
+//! for it, and `stats` counts what native code and the interpreter execute.
 
 mod callout;
 mod compile;
 mod context;
+mod decoded;
 mod graph;
 mod jump_cache;
 mod memory;
+mod returns;
 mod run;
 mod stats;
 mod system;
@@ -27,6 +29,7 @@ use rax_core::error::Error;
 pub(in crate::cpu) use super::source::RegionSource;
 use super::{extensions, source};
 use context::NativeContext;
+pub(in crate::cpu) use decoded::DecodedCall;
 use stats::NativeStats;
 use verify::WriteLog;
 
@@ -51,6 +54,9 @@ pub(in crate::cpu) struct NativeHost {
     /// Instructions that native code has handed to the interpreter.
     #[cfg(test)]
     pub(in crate::cpu) interpreter_calls: u64,
+    /// How often native code got the vector state from the CPU.
+    #[cfg(test)]
+    pub(in crate::cpu) vector_entries: u64,
 }
 
 impl Default for NativeHost {
@@ -65,6 +71,8 @@ impl Default for NativeHost {
             stats: NativeStats::from_environment(),
             #[cfg(test)]
             interpreter_calls: 0,
+            #[cfg(test)]
+            vector_entries: 0,
         }
     }
 }

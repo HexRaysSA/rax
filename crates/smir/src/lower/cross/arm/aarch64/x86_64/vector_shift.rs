@@ -38,6 +38,21 @@ const VPSRLV: u8 = 0x45;
 const VPSRAVD: u8 = 0x46;
 const VPSLLV: u8 = 0x47;
 
+/// The instruction that shifts all elements by one number like `opcode`, which
+/// is an instruction of AVX2, shifts each of them.
+fn common_shift(opcode: u8, double: bool) -> Sse {
+    match (opcode, double) {
+        (VPSLLV, false) => PSLLD,
+        (VPSLLV, true) => PSLLQ,
+        (VPSRLV, false) => PSRLD,
+        (VPSRLV, true) => PSRLQ,
+        _ => {
+            debug_assert!(opcode == VPSRAVD && !double);
+            PSRAD
+        }
+    }
+}
+
 impl Aarch64X86_64Lowerer {
     pub(super) fn lower_vector_shift(&mut self, kind: &OpKind) -> Result<bool, LowerError> {
         match kind {
@@ -242,7 +257,9 @@ impl Aarch64X86_64Lowerer {
         Ok(true)
     }
 
-    fn emit_avx2_shift(
+    /// Emit an AVX2 shift, or a sequence with the same effect on a host without
+    /// it.
+    fn emit_variable_shift(
         &mut self,
         opcode: u8,
         double: bool,
@@ -250,6 +267,10 @@ impl Aarch64X86_64Lowerer {
         src: PhysReg,
         counts: PhysReg,
     ) {
+        if !self.host.avx2 {
+            let shift = common_shift(opcode, double);
+            return self.emit_sse2_element_shift(shift, double, dst, src, counts);
+        }
         self.asm().emit_vex_rrr(
             X86VecMap::Map0F38,
             X86SsePrefix::OpSize,
@@ -271,7 +292,7 @@ impl Aarch64X86_64Lowerer {
         signed: bool,
         rounding: bool,
     ) -> Result<bool, LowerError> {
-        let Some(bytes) = vector_extent(elem, lanes).filter(|_| self.host.avx2) else {
+        let Some(bytes) = vector_extent(elem, lanes) else {
             return Ok(false);
         };
         let shift = RegisterShift {
@@ -290,7 +311,7 @@ impl Aarch64X86_64Lowerer {
     /// Set `X2` to the elements in the low `bytes` bytes of `source`, each
     /// shifted by the signed count in the low byte of the element of `counts`.
     /// Returns the jumps for results that saturate. Changes `X1` and `X3` to
-    /// `X5`. The host has AVX2.
+    /// `X5`.
     pub(super) fn emit_shift_by_register(
         &mut self,
         shift: RegisterShift,
@@ -323,7 +344,7 @@ impl Aarch64X86_64Lowerer {
             self.vector_shift_imm(PSRAD_IMM, X1, 24);
         }
         let mut slow = Vec::new();
-        self.emit_avx2_shift(VPSLLV, double, X4, source, X1);
+        self.emit_variable_shift(VPSLLV, double, X4, source, X1);
         if saturating {
             // Shifting back gives the source, unless the count is negative.
             self.emit_variable_right(X2, X4, X1, double, signed, X3);
@@ -412,11 +433,11 @@ impl Aarch64X86_64Lowerer {
                 self.load_constant(X4, splat(u64::from(bits), 4));
                 self.sse(PMINSD, X3, X4);
             }
-            self.emit_avx2_shift(VPSLLV, false, X4, X2, X3);
+            self.emit_variable_shift(VPSLLV, false, X4, X2, X3);
             if rounding {
                 self.ones_vector(X5);
                 self.sse(PXOR, X5, X3);
-                self.emit_avx2_shift(VPSRAVD, false, X5, X2, X5);
+                self.emit_variable_shift(VPSRAVD, false, X5, X2, X5);
                 // Subtracting all ones adds 1.
                 self.ones_vector(X2);
                 self.sse(PSUBD, X5, X2);
@@ -424,7 +445,7 @@ impl Aarch64X86_64Lowerer {
             } else {
                 self.zero_vector(X5);
                 self.sse(PSUBD, X5, X3);
-                self.emit_avx2_shift(VPSRAVD, false, X5, X2, X5);
+                self.emit_variable_shift(VPSRAVD, false, X5, X2, X5);
             }
             self.emit_select_by_sign(false, X2, X4, X5, X3);
             if saturating {
@@ -480,19 +501,20 @@ impl Aarch64X86_64Lowerer {
     ) {
         if !double || !signed {
             let opcode = if signed { VPSRAVD } else { VPSRLV };
-            return self.emit_avx2_shift(opcode, double, dst, source, counts);
+            return self.emit_variable_shift(opcode, double, dst, source, counts);
         }
         // AVX2 has no arithmetic shift of doublewords. The complement of a
         // negative number is not negative.
         self.zero_vector(scratch);
         self.sse(PCMPGTQ, scratch, source);
         self.vector_op(PXOR, X5, source, scratch);
-        self.emit_avx2_shift(VPSRLV, true, dst, X5, counts);
+        self.emit_variable_shift(VPSRLV, true, dst, X5, counts);
         self.sse(PXOR, dst, scratch);
     }
 
     /// Set each word or doubleword of `dst` to that of `negative` if the one of
-    /// `selector` is negative, and to that of `other` if not.
+    /// `selector` is negative, and to that of `other` if not. May change
+    /// `negative` and `selector`, which are not `dst`.
     fn emit_select_by_sign(
         &mut self,
         double: bool,
@@ -501,6 +523,16 @@ impl Aarch64X86_64Lowerer {
         negative: PhysReg,
         selector: PhysReg,
     ) {
+        if !self.host.avx {
+            self.vector_shift_imm(PSRAD_IMM, selector, 31);
+            if double {
+                self.sse_imm(PSHUFD, selector, selector, 0b1111_0101);
+            }
+            self.sse(PAND, negative, selector);
+            self.sse(PANDN, selector, other);
+            self.sse(POR, selector, negative);
+            return self.copy_vector(dst, selector);
+        }
         // VBLENDVPS and VBLENDVPD.
         let opcode = if double { 0x4B } else { 0x4A };
         self.asm().emit_vex_rrr_imm(
@@ -517,12 +549,16 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Jump if a bit in the low `bytes` bytes of `register` is set. Clears the
-    /// others. The host has SSE4.
+    /// others.
     pub(super) fn emit_jump_if_nonzero(&mut self, register: PhysReg, bytes: usize) -> usize {
         if bytes < 16 {
             self.vector_shift_imm(PSLLDQ, register, 16 - bytes as u8);
         }
-        self.sse(PTEST, register, register);
+        if self.host.sse42 {
+            self.sse(PTEST, register, register);
+        } else {
+            self.emit_sse2_bit_test(register);
+        }
         self.emit_jcc_placeholder(X86Cond::Ne)
     }
 }

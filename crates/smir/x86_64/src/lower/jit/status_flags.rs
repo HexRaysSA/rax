@@ -10,6 +10,7 @@
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::fast_tlb::host_supports_lahf_lm;
+use crate::LowerError;
 use crate::regalloc::PhysReg;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::OpKind;
@@ -25,6 +26,10 @@ pub(in super::super) struct ParkedFlags {
     parked: bool,
     /// The access that follows can leave them in the slot.
     park: bool,
+    /// Code of the block has asked where they are.
+    located: bool,
+    /// The block started with parked flags.
+    entered_parked: bool,
 }
 
 /// How a shared access handles the status flags.
@@ -53,6 +58,8 @@ pub(in super::super) enum FlagUse {
     Replaces,
     /// It accesses memory, and replaces all of them behind that.
     AccessThenReplaces,
+    /// It accesses memory, and reads them or changes a part of them behind that.
+    AccessThenReads,
 }
 
 impl FlagUse {
@@ -130,6 +137,13 @@ impl FlagUse {
     fn replaces(self) -> bool {
         matches!(self, Self::Replaces | Self::AccessThenReplaces)
     }
+
+    fn accesses(self) -> bool {
+        matches!(
+            self,
+            Self::Access | Self::AccessThenReplaces | Self::AccessThenReads
+        )
+    }
 }
 
 /// For each block, whether its last access can leave the flags in the slot.
@@ -143,22 +157,27 @@ pub(in super::super) fn parking_blocks(uses: &[FlagUse], continues: &[bool]) -> 
         parks[index] = match flag_use {
             FlagUse::Access => accepts,
             FlagUse::AccessThenReplaces => true,
-            FlagUse::Reads | FlagUse::None | FlagUse::Replaces => false,
+            FlagUse::Reads | FlagUse::None | FlagUse::Replaces | FlagUse::AccessThenReads => false,
         };
         next_accepts = match flag_use {
             FlagUse::Reads => false,
             FlagUse::None => accepts,
-            FlagUse::Access | FlagUse::Replaces | FlagUse::AccessThenReplaces => true,
+            FlagUse::Access
+            | FlagUse::Replaces
+            | FlagUse::AccessThenReplaces
+            | FlagUse::AccessThenReads => true,
         };
     }
     parks
 }
 
 impl X86_64Lowerer {
-    /// Reserve the slot if one of the blocks parks the flags.
+    /// Reserve the slot if one of the blocks parks the flags, or if the region
+    /// executes an instruction on the host address of its operand.
     pub(in super::super) fn begin_parked_flags(&mut self, parks: &[bool]) {
-        let parks = parks.contains(&true) && host_supports_lahf_lm();
-        let slot = parks.then(|| self.regalloc.alloc_stack_slot());
+        let uses_slot = parks.contains(&true) || !self.host_operands.is_empty();
+        let uses_slot = uses_slot && host_supports_lahf_lm();
+        let slot = uses_slot.then(|| self.regalloc.alloc_stack_slot());
         self.parked_flags = ParkedFlags {
             slot,
             ..ParkedFlags::default()
@@ -171,18 +190,47 @@ impl X86_64Lowerer {
             self.emit_unpark_flags();
         }
         self.parked_flags.park = parks && self.parked_flags.slot.is_some();
+        self.parked_flags.entered_parked = self.parked_flags.parked;
+        self.parked_flags.located = false;
     }
 
-    pub(in super::super) fn end_block_flags(&mut self, flag_use: FlagUse) {
-        self.parked_flags.park = false;
-        if flag_use.replaces() {
-            self.parked_flags.parked = false;
+    /// End a block. An access whose code has not asked for the parked flags is
+    /// refused: it can have taken those of the host for the ones of the guest,
+    /// for example in front of a helper.
+    pub(in super::super) fn end_block_flags(
+        &mut self,
+        flag_use: FlagUse,
+    ) -> Result<(), LowerError> {
+        let flags = &mut self.parked_flags;
+        flags.park = false;
+        if flag_use.accesses() && flags.entered_parked && !flags.located {
+            return Err(LowerError::UnsupportedOp {
+                op: "memory access that does not know the parked flags".to_string(),
+            });
         }
+        if flag_use.replaces() {
+            flags.parked = false;
+        }
+        Ok(())
+    }
+
+    /// Open the frame of a helper call for a memory access. The stack has the
+    /// status flags of the guest and its RAX above them, 16 bytes. RAX becomes
+    /// the state pointer.
+    ///
+    /// Code of an access must not save the flags in another way, because the
+    /// host does not have them while they are parked.
+    pub(in super::super) fn emit_access_frame(&mut self) {
+        self.emit_unpark_flags();
+        self.code.emit_u8(0x50); // push rax
+        self.emit_load_state_ptr_rax();
+        self.code.emit_u8(0x9C); // pushfq
     }
 
     /// Restore parked flags in front of code that does not know the slot. No
     /// register changes.
     pub(in super::super) fn emit_unpark_flags(&mut self) {
+        self.parked_flags.located = true;
         if !std::mem::take(&mut self.parked_flags.parked) {
             return;
         }
@@ -192,9 +240,18 @@ impl X86_64Lowerer {
         X86Emitter::new(&mut self.code).emit_pop(PhysReg::Rax);
     }
 
+    /// Displacement of the slot from the frame pointer, in a region that has one.
+    pub(super) fn flags_slot(&self) -> i32 {
+        self.parked_flags.slot.expect("parked flags have a slot")
+    }
+
     /// `push [slot]`
     fn emit_push_parked_flags(&mut self) {
-        let slot = self.parked_flags.slot.expect("parked flags have a slot");
+        self.emit_push_frame_word(self.flags_slot());
+    }
+
+    /// `push [rbp + slot]`
+    pub(super) fn emit_push_frame_word(&mut self, slot: i32) {
         if let Ok(slot) = i8::try_from(slot) {
             self.code.emit_bytes(&[0xFF, 0x75, slot as u8]);
         } else {
@@ -207,6 +264,7 @@ impl X86_64Lowerer {
     pub(super) fn shared_access_flags(&mut self) -> AccessFlags {
         let ParkedFlags { park, parked, .. } = self.parked_flags;
         self.parked_flags.parked = park;
+        self.parked_flags.located = true;
         match (parked, park) {
             (false, false) => AccessFlags::Restore,
             (false, true) => AccessFlags::Park,
@@ -231,6 +289,7 @@ impl X86_64Lowerer {
     /// Push the status flags of the guest. RAX is free behind this if `use_lahf`
     /// is set, and has to be free before.
     pub(super) fn emit_save_status_flags(&mut self, use_lahf: bool) {
+        self.parked_flags.located = true;
         if self.parked_flags.parked {
             self.emit_push_parked_flags();
             return;
@@ -278,10 +337,51 @@ impl X86_64Lowerer {
 mod tests {
     use super::*;
 
+    /// Lowerer in a block that starts with parked flags.
+    fn parked(flag_use: FlagUse, parks: bool) -> X86_64Lowerer {
+        let mut lowerer = X86_64Lowerer::new();
+        lowerer.parked_flags.slot = Some(-8);
+        lowerer.parked_flags.parked = true;
+        lowerer.begin_block_flags(flag_use, parks);
+        lowerer
+    }
+
+    #[test]
+    fn an_access_has_to_ask_for_parked_flags() {
+        for flag_use in [FlagUse::Access, FlagUse::AccessThenReplaces] {
+            for parks in [false, true] {
+                // PUSHFQ stores the flags of the probe in front of the block.
+                let mut lowerer = parked(flag_use, parks);
+                lowerer.code.emit_u8(0x9C);
+                assert!(lowerer.end_block_flags(flag_use).is_err());
+
+                let mut lowerer = parked(flag_use, parks);
+                lowerer.emit_access_frame();
+                assert!(!lowerer.parked_flags.parked);
+                assert!(lowerer.end_block_flags(flag_use).is_ok());
+
+                let mut lowerer = parked(flag_use, parks);
+                lowerer.emit_save_status_flags(true);
+                assert!(lowerer.end_block_flags(flag_use).is_ok());
+            }
+            // The flags are in the host.
+            let mut lowerer = X86_64Lowerer::new();
+            lowerer.begin_block_flags(flag_use, false);
+            lowerer.code.emit_u8(0x9C);
+            assert!(lowerer.end_block_flags(flag_use).is_ok());
+        }
+        // Moves can save and restore whatever the host has.
+        let mut lowerer = parked(FlagUse::None, false);
+        lowerer.code.emit_u8(0x9C);
+        assert!(lowerer.end_block_flags(FlagUse::None).is_ok());
+        assert!(lowerer.parked_flags.parked);
+    }
+
     #[test]
     fn flags_stay_parked_up_to_their_last_use() {
-        use FlagUse::{Access, AccessThenReplaces, None, Reads, Replaces};
-        let cases: [(&[FlagUse], &[bool]); 7] = [
+        use FlagUse::{Access, AccessThenReads, AccessThenReplaces, None, Reads, Replaces};
+        let cases: [(&[FlagUse], &[bool]); 8] = [
+            (&[Access, AccessThenReads, None], &[true, false, false]),
             (&[Access, Access, Reads], &[true, false, false]),
             (&[Access, None, Replaces], &[true, false, false]),
             (&[Access, None, Reads], &[false, false, false]),

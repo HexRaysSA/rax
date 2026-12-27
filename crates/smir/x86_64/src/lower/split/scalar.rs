@@ -1,10 +1,15 @@
 //! Scalar instructions, and moves between vector and general registers.
 
 use super::emit::{
-    Operand, Split, VMOVDQU_LOAD, VPAND, Vex, compare_equal, constant, memory_operand, vex, vex_w1,
+    Operand, Split, VMOVDQU_LOAD, VPAND, VPXOR, Vex, compare_equal, constant, memory_operand, vex,
+    vex_w1,
 };
 use super::encoding::Evex;
 use crate::{LowerError, X86_GUEST_K_OFFSET};
+
+const VPBLENDW: Vex = vex(3, 1, 0x0E);
+const VPINSRW: Vex = vex(1, 1, 0xC4);
+const VPEXTRW: Vex = vex(3, 1, 0x15);
 
 const RCX: u8 = 1;
 
@@ -161,6 +166,16 @@ pub(super) fn scalar(insn: &Evex) -> Option<Scalar> {
             element: 2,
             memory: 2,
         },
+        // VMOVSH between registers.
+        (5, 2, 0x10) => Scalar {
+            insn: VPBLENDW,
+            form: Form::Move,
+            element: 2,
+            memory: 0,
+        },
+        // VMOVW between a vector and a general register.
+        (5, 1, 0x6E) if !insn.memory => plain(VPINSRW, Form::Load, 0),
+        (5, 1, 0x7E) if !insn.memory => plain(VPEXTRW, Form::Extract, 0),
         (1, 2 | 3, 0xC2) => Scalar {
             insn: same,
             form: Form::Compare,
@@ -234,7 +249,7 @@ impl Split<'_> {
     }
 
     /// Low 128 bits of the register or memory operand.
-    fn scalar_source(&self) -> Operand {
+    pub(super) fn scalar_source(&self) -> Operand {
         if self.insn.memory {
             memory_operand(0)
         } else {
@@ -305,8 +320,10 @@ impl Split<'_> {
                     self.op(insn, false, value, 0, source, None);
                 } else {
                     let first = self.load(self.first(0))?;
-                    let second = self.load(source)?;
-                    self.op(insn, false, value, first, Operand::Register(second), None);
+                    let second = Operand::Register(self.load(source)?);
+                    // VPBLENDW takes the lowest word.
+                    let immediate = (insn == VPBLENDW).then_some(1);
+                    self.op(insn, false, value, first, second, immediate);
                 }
                 self.commit_scalar(value, mask)
             }
@@ -362,7 +379,12 @@ impl Split<'_> {
             Form::Load => {
                 let value = self.result(0)?;
                 let source = self.general_source();
-                self.op(insn, false, value, 0, source, None);
+                if insn == VPINSRW {
+                    self.op(VPXOR, false, value, value, Operand::Register(value), None);
+                    self.op(insn, false, value, value, source, Some(0));
+                } else {
+                    self.op(insn, false, value, 0, source, None);
+                }
                 self.commit_scalar(value, None)
             }
             Form::Insert => {
@@ -392,7 +414,9 @@ impl Split<'_> {
             Form::Extract => {
                 let source = self.half(self.insn.reg, 0);
                 let source = self.load(source)?;
-                let immediate = (insn.map == 3).then_some(immediate);
+                // VMOVW has no immediate.
+                let position = if self.insn.map == 3 { immediate } else { 0 };
+                let immediate = (insn.map == 3).then_some(position);
                 if self.insn.memory {
                     self.op(insn, false, source, 0, memory_operand(0), immediate);
                 } else if insn.opcode == 0xD6 {
@@ -425,7 +449,7 @@ impl Split<'_> {
     }
 
     /// Writemask for the low element, with all other elements selected.
-    fn low_mask(&mut self, element: u32) -> Result<Option<u8>, LowerError> {
+    pub(super) fn low_mask(&mut self, element: u32) -> Result<Option<u8>, LowerError> {
         if self.insn.mask == 0 {
             return Ok(None);
         }
@@ -454,7 +478,7 @@ impl Split<'_> {
     }
 
     /// Write the low 128 bits of the destination register and clear the rest.
-    fn commit_scalar(&mut self, value: u8, mask: Option<u8>) -> Result<(), LowerError> {
+    pub(super) fn commit_scalar(&mut self, value: u8, mask: Option<u8>) -> Result<(), LowerError> {
         let destination = self.insn.reg;
         let target = self.half(destination, 0);
         self.merge(target, value, target, mask)?;
@@ -462,7 +486,7 @@ impl Split<'_> {
     }
 
     /// General register or memory operand in `r/m`.
-    fn general_source(&self) -> Operand {
+    pub(super) fn general_source(&self) -> Operand {
         if self.insn.memory {
             memory_operand(0)
         } else {
@@ -472,7 +496,7 @@ impl Split<'_> {
 
     /// Write a guest general register through `body`, which emits an
     /// instruction with the given host register as its destination.
-    fn write_general(&mut self, register: u8, body: impl FnOnce(&mut Self, u8)) {
+    pub(super) fn write_general(&mut self, register: u8, body: impl FnOnce(&mut Self, u8)) {
         if !matches!(register, 0 | 4 | 5 | 16..) {
             return body(self, register);
         }

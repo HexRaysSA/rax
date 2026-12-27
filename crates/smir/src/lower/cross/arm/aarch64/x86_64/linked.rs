@@ -105,7 +105,9 @@ impl Aarch64X86_64Lowerer {
 
         self.code
             .patch_i32(started, (self.code.position() - started - 4) as i32);
-        refusals.push(self.emit_pass_check(ACC));
+        // No guest register has been loaded.
+        let covered = self.emit_pass_check(ACC, None);
+        refusals.push(self.emit_jcc_placeholder(covered.invert()));
         if needs_aligned_sp {
             self.asm()
                 .emit_test_mi_disp(STATE, A64_SP_OFFSET, DispSize::Auto, 0xF, OpWidth::W8);
@@ -144,13 +146,39 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Check whether the retirement budget covers the longest path to the next
-    /// check. Returns the jump that is taken if it does not. The budget is less
-    /// than 2^63 and may be exceeded, so the comparison is a signed one.
-    pub(super) fn emit_pass_check(&mut self, scratch: PhysReg) -> usize {
+    /// check, with the retirement count in `count` or in the guest state. Sets
+    /// RFLAGS for the returned condition, which holds if the budget does. It is
+    /// less than 2^63 and may be exceeded, so the comparison is a signed one.
+    pub(super) fn emit_pass_check(&mut self, scratch: PhysReg, count: Option<PhysReg>) -> X86Cond {
         let linked = self.linked.as_ref();
         let pass = linked.map_or(0, |linked| linked.region.longest_pass);
         // The budget cannot cover a pass that is longer than any budget.
         let pass = i64::try_from(pass).unwrap_or(i64::MAX);
+        // The count is far from the largest number, so the sum does not wrap.
+        if let Some(count) = count
+            && let Ok(pass) = i32::try_from(pass)
+        {
+            let mut e = self.asm();
+            e.emit_lea(scratch, count, pass);
+            e.emit_alu_mem_disp(
+                CMP_OPCODE,
+                scratch,
+                STATE,
+                Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET,
+                DispSize::Auto,
+                OpWidth::W64,
+                X86AluEncoding::RegRm,
+            );
+            return X86Cond::Le;
+        }
+        if let Some(count) = count {
+            self.asm().emit_mov_mr(
+                STATE,
+                Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
+                count,
+                OpWidth::W64,
+            );
+        }
         let mut e = self.asm();
         e.emit_mov_rm(
             scratch,
@@ -173,7 +201,7 @@ impl Aarch64X86_64Lowerer {
             self.emit_mov_imm(HI, pass, OpWidth::W64);
             self.asm().emit_cmp_rr(scratch, HI, OpWidth::W64);
         }
-        self.emit_jcc_placeholder(X86Cond::L)
+        X86Cond::Ge
     }
 
     /// Return to the runtime from an entry that must not start the region. The
@@ -194,15 +222,19 @@ impl Aarch64X86_64Lowerer {
 
     /// Record that the last instruction was a branch that set PSTATE.BTYPE to
     /// `branch_type`, for an instruction at its target that does not complete.
-    /// Changes `ACC` and RFLAGS.
-    pub(super) fn emit_typed_link(&mut self, branch_type: u8) {
+    /// The retirement count is in `count` or in the guest state. Changes `ACC`
+    /// and RFLAGS.
+    pub(super) fn emit_typed_link(&mut self, branch_type: u8, count: Option<PhysReg>) {
         let mut e = self.asm();
-        e.emit_mov_rm(
-            ACC,
-            STATE,
-            Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
-            OpWidth::W64,
-        );
+        match count {
+            Some(count) => e.emit_mov_rr(ACC, count, OpWidth::W64),
+            None => e.emit_mov_rm(
+                ACC,
+                STATE,
+                Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
+                OpWidth::W64,
+            ),
+        }
         e.emit_shl_ri(ACC, 2, OpWidth::W64);
         e.emit_add_ri(ACC, branch_type.into(), OpWidth::W64);
         e.emit_mov_mr(
@@ -252,8 +284,8 @@ impl Aarch64X86_64Lowerer {
         let missing = self.emit_jcc_placeholder(X86Cond::Ne);
         if branch_type != 0 {
             // The region at the target clears PSTATE.BTYPE before it executes an
-            // instruction.
-            self.emit_typed_link(branch_type);
+            // instruction. The code before this has stored the count.
+            self.emit_typed_link(branch_type, None);
         }
         // JMP [RHS + entry + 8]
         self.code.emit_u8(0xFF);

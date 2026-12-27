@@ -651,6 +651,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
         x86.x87 = x87_from_guest_regs(state);
         x86.mxcsr = state.mxcsr as u32;
         x86.xcr0 = state.xcr0;
+        x86.cs_l = state.cs_l != 0;
         x86.pkru = state.pkru as u32;
         for i in 0..32 {
             x86.xmm[i][..8].copy_from_slice(&state.zmm[i]);

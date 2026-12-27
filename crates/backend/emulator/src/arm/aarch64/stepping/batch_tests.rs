@@ -1,6 +1,6 @@
 //! [`VCpu::step_insns`] does what as many calls of [`VCpu::step_insn`] do.
 
-use rax_contracts::VCpu;
+use rax_contracts::{StopRanges, VCpu};
 use vm_memory::Bytes;
 
 use super::super::user_tests::{Pages, R, W, X};
@@ -36,6 +36,8 @@ struct Machine {
     vcpu: Aarch64Vcpu,
     memory: Arc<GuestMemoryMmap>,
     pages: Arc<Pages>,
+    /// Whether a batch says that the embedder has changed nothing.
+    continues: bool,
 }
 
 impl Machine {
@@ -53,6 +55,7 @@ impl Machine {
             vcpu,
             memory,
             pages,
+            continues: false,
         };
         machine.write_words(CODE, program);
         machine.write_words(SYNCHRONOUS, &[ERET]);
@@ -92,9 +95,9 @@ impl Machine {
     /// What `step_insns` is defined to do: the outcome, and the address of the
     /// instruction behind an exit or error.
     fn single_steps(&mut self, budget: u64, until: Option<u64>) -> (String, Option<u64>) {
-        for _ in 0..budget {
+        for step in 0..budget {
             let pc = self.vcpu.current_pc();
-            if until == Some(pc) {
+            if until == Some(pc) || step != 0 && self.vcpu.stop_ranges.contains(pc) {
                 break;
             }
             let result = self.vcpu.step_insn();
@@ -107,7 +110,11 @@ impl Machine {
 
     fn batch(&mut self, budget: u64, until: Option<u64>) -> (String, Option<u64>) {
         let mut attempted = 0;
-        let result = self.vcpu.step_insns(budget, until, &mut attempted);
+        let result = if self.continues {
+            self.vcpu.continue_insns(budget, until, &mut attempted)
+        } else {
+            self.vcpu.step_insns(budget, until, &mut attempted)
+        };
         let has_ended = !matches!(result, Ok(None));
         (format!("{result:?}"), has_ended.then_some(attempted))
     }
@@ -116,7 +123,8 @@ impl Machine {
 /// Run the same instructions in both machines, and compare everything.
 fn compare(batched: &mut Machine, stepped: &mut Machine, budget: u64, until: Option<u64>) {
     let start = stepped.vcpu.current_pc();
-    let what = format!("budget {budget} until {until:x?} from {start:#x}");
+    let ranges = &stepped.vcpu.stop_ranges;
+    let what = format!("budget {budget} until {until:x?} from {start:#x} stops {ranges:x?}");
     let actual = batched.batch(budget, until);
     let expected = stepped.single_steps(budget, until);
     assert_eq!(actual, expected, "{what}");
@@ -253,18 +261,38 @@ fn program(random: &mut Random, kind: Kind) -> Vec<u32> {
 fn random_batches_agree_with_single_steps() {
     let mut random = Random(0x5eed_a64b_a7c4_0001);
     let mut native_runs = 0;
+    let mut stops = 0;
     for kind in [Kind::System, Kind::User] {
-        for _ in 0..60 {
+        for number in 0..90 {
             let words = program(&mut random, kind);
             let mut batched = Machine::new(kind, &words, true);
             let mut stepped = Machine::new(kind, &words, false);
             let mut left = 12_000;
             while left > 0 {
-                let budget = [1, 63, 64, 100, 1000, 5000][random.below(6) as usize];
+                // The last third of the programs has other stops from time to
+                // time, some of them at the exception vector.
+                if number >= 60 && random.below(8) == 0 {
+                    let ranges = (0..random.below(4)).map(|_| {
+                        let index = u64::from(random.below(words.len() as u64 + 1));
+                        let first = match index {
+                            0 => SYNCHRONOUS,
+                            _ => CODE + 4 * (index - 1),
+                        };
+                        (first, first + u64::from(random.below(9)))
+                    });
+                    let ranges = Arc::new(StopRanges::new(ranges));
+                    for machine in [&mut batched, &mut stepped] {
+                        assert!(machine.vcpu.set_stop_ranges(&ranges));
+                    }
+                }
+                let budget = [1, 9, 20, 63, 100, 1000, 5000][random.below(7) as usize];
+                batched.continues = random.below(2) == 0;
                 let until = (random.below(3) == 0)
                     .then(|| CODE + 4 * u64::from(random.below(words.len() as u64)));
                 compare(&mut batched, &mut stepped, budget, until);
-                if until == Some(stepped.vcpu.current_pc()) {
+                let pc = stepped.vcpu.current_pc();
+                stops += u32::from(stepped.vcpu.stop_ranges.contains(pc));
+                if until == Some(pc) {
                     // The next batch starts behind the stop address.
                     compare(&mut batched, &mut stepped, 1, None);
                 }
@@ -276,6 +304,7 @@ fn random_batches_agree_with_single_steps() {
         }
     }
     assert!(native_runs > 2000, "{native_runs} native runs");
+    assert!(stops > 100, "{stops} stops");
 }
 
 const STORE_LOOP: [u32; 4] = [
@@ -284,6 +313,72 @@ const STORE_LOOP: [u32; 4] = [
     0xf940_0541, // ldr x1, [x10, #8]
     0x17ff_fffd, // b .-12
 ];
+
+/// Short batches are native if there is nothing to compare first.
+#[test]
+fn a_short_batch_goes_on_with_the_native_code_of_the_last_one() {
+    for kind in [Kind::System, Kind::User] {
+        let mut batched = Machine::new(kind, &STORE_LOOP, true);
+        let mut stepped = Machine::new(kind, &STORE_LOOP, false);
+        compare(&mut batched, &mut stepped, 1000, None);
+        for (continues, budget, is_native) in
+            [(false, 12, false), (true, 12, true), (false, 24, true)]
+        {
+            batched.continues = continues;
+            let before = batched.vcpu.cpu.bounded_native_runs();
+            for _ in 0..50 {
+                compare(&mut batched, &mut stepped, budget, None);
+            }
+            // A native batch enters native code once or twice. Single steps of a
+            // process never do, and those of a machine for every instruction.
+            let runs = batched.vcpu.cpu.bounded_native_runs() - before;
+            assert_eq!(
+                (50..=100).contains(&runs),
+                is_native,
+                "{kind:?} budget {budget} continues {continues}: {runs}"
+            );
+        }
+        // The change before a batch without native code is not forgotten.
+        for machine in [&mut batched, &mut stepped] {
+            machine.write_words(CODE, &[0x9100_1c00]); // add x0, x0, #7
+        }
+        batched.continues = false;
+        compare(&mut batched, &mut stepped, 4, None);
+        batched.continues = true;
+        compare(&mut batched, &mut stepped, 1000, None);
+    }
+}
+
+/// An embedder writes registers in front of each guest function that it calls.
+#[test]
+fn other_values_of_general_registers_keep_the_native_code() {
+    for kind in [Kind::System, Kind::User] {
+        let mut batched = Machine::new(kind, &STORE_LOOP, true);
+        let mut stepped = Machine::new(kind, &STORE_LOOP, false);
+        compare(&mut batched, &mut stepped, 1000, None);
+        for round in 0..12 {
+            let runs = batched.vcpu.cpu.bounded_native_runs();
+            assert_ne!(runs, 0, "{kind:?} round {round}");
+            let changes_flags = round % 4 == 3;
+            for machine in [&mut batched, &mut stepped] {
+                let CpuState::Aarch64(mut state) = machine.vcpu.get_state().unwrap() else {
+                    panic!("expected AArch64 state");
+                };
+                state.regs.x[0] = round;
+                state.regs.pc = CODE;
+                state.regs.pstate ^= u64::from(changes_flags) << 30;
+                machine
+                    .vcpu
+                    .update_state(&CpuState::Aarch64(state))
+                    .unwrap();
+            }
+            // The count begins again with the next code.
+            let is_kept = batched.vcpu.cpu.bounded_native_runs() == runs;
+            assert_eq!(is_kept, !changes_flags, "{kind:?} round {round}");
+            compare(&mut batched, &mut stepped, 1000, None);
+        }
+    }
+}
 
 #[test]
 fn the_embedder_can_change_code_between_batches() {

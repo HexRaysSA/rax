@@ -12,7 +12,6 @@ use super::vector_state::{
     Availability, Registers, evex_registers, legacy_registers, vex_registers,
 };
 use crate::cpu::X86_64Vcpu;
-use crate::flags;
 
 /// Extensions that an embedder can switch on, and registers that the guest can.
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +28,9 @@ pub(crate) struct Extensions {
     pub(crate) saturating: bool,
     /// AMD TBM, in a mode that permits it.
     pub(crate) tbm: bool,
+    /// The mode has the VEX, EVEX and XOP prefixes. The mode tag of a region
+    /// tells real mode and virtual-8086 mode apart, so [`Self::key`] does not.
+    pub(crate) vector_prefixes: bool,
     pub(crate) vectors: Availability,
 }
 
@@ -137,8 +139,6 @@ fn decode(mode: X86LiftMode, bytes: &[u8]) -> Option<Encoding> {
 
 impl Extensions {
     pub(crate) fn of(cpu: &X86_64Vcpu) -> Self {
-        const CR0_PE: u64 = 1;
-        let protected = cpu.sregs.cr0 & CR0_PE != 0 && cpu.regs.rflags & flags::bits::VM == 0;
         Self {
             apx: cpu.apx,
             sse4a: cpu.sse4a,
@@ -147,7 +147,8 @@ impl Extensions {
             media: cpu.avx10_media,
             vminmax: cpu.avx10_vminmax,
             saturating: cpu.avx10_sat_convert,
-            tbm: protected && cpu.tbm_enabled(),
+            tbm: !cpu.has_real_mode_segments() && cpu.tbm_enabled(),
+            vector_prefixes: cpu.has_vector_prefixes(),
             vectors: Availability::of(cpu),
         }
     }
@@ -209,6 +210,11 @@ impl Extensions {
 
     fn lacks_instruction(&self, encoding: Encoding) -> bool {
         match encoding {
+            Encoding::Vex { .. } | Encoding::Evex { .. } | Encoding::Xop
+                if !self.vector_prefixes =>
+            {
+                true
+            }
             Encoding::X87 { rex2 } => rex2 && !self.apx,
             Encoding::Legacy {
                 map,
@@ -220,7 +226,7 @@ impl Extensions {
             } => {
                 (rex2 && !self.apx)
                     || (map != 0 && prefix_is_reserved(map, opcode, operand_size, repeat))
-                    || (map == 1 && self.refuse_two_byte(opcode, operand_size, repeat, rex2))
+                    || (map == 1 && self.refuse_two_byte(opcode, operand_size, repeat))
                     // RAO-INT.
                     || (map == 2 && opcode == 0xFC)
             }
@@ -245,13 +251,7 @@ impl Extensions {
         }
     }
 
-    fn refuse_two_byte(
-        &self,
-        opcode: u8,
-        operand_size: bool,
-        repeat: Option<u8>,
-        rex2: bool,
-    ) -> bool {
+    fn refuse_two_byte(&self, opcode: u8, operand_size: bool, repeat: Option<u8>) -> bool {
         match opcode {
             // FEMMS and 3DNow!.
             0x0E | 0x0F => true,
@@ -260,15 +260,6 @@ impl Extensions {
             0x78 | 0x79 if operand_size || repeat.is_some() => {
                 !self.sse4a || (operand_size && repeat.is_some())
             }
-            // The interpreter does not decode vector operands with REX2. The
-            // lowerer for x86-64 hosts runs them natively.
-            0x10..=0x17
-            | 0x28..=0x2F
-            | 0x50..=0x76
-            | 0x7C..=0x7F
-            | 0xC2
-            | 0xC4..=0xC6
-            | 0xD0..=0xFE => rex2 && cfg!(target_arch = "aarch64"),
             _ => false,
         }
     }
@@ -354,6 +345,7 @@ mod tests {
         vminmax: false,
         saturating: false,
         tbm: false,
+        vector_prefixes: true,
         vectors: EVERY_REGISTER,
     };
 
@@ -471,6 +463,29 @@ mod tests {
             ..NOTHING
         };
         assert!(!tbm.refuse(mode64, &fill));
+    }
+
+    #[test]
+    fn real_mode_has_no_vector_prefixes() {
+        let mode16 = X86LiftMode::Mode16;
+        let real_mode = Extensions {
+            vector_prefixes: false,
+            ..NOTHING
+        };
+        for (bytes, has_prefix) in [
+            // VADDPS, ANDN, KADDW and VADDPS with an EVEX prefix.
+            (&[0xC5, 0xF8, 0x58, 0xC1][..], true),
+            (&[0xC4, 0xE2, 0x70, 0xF2, 0xC1], true),
+            (&[0xC5, 0xF4, 0x4A, 0xC1], true),
+            (&[0x62, 0xF1, 0x7C, 0x48, 0x58, 0xC1], true),
+            // LES and LDS, and ADDPS.
+            (&[0xC4, 0x07], false),
+            (&[0xC5, 0x07], false),
+            (&[0x0F, 0x58, 0xC1], false),
+        ] {
+            assert_eq!(real_mode.refuse(mode16, bytes), has_prefix, "{bytes:02x?}");
+            assert!(!NOTHING.refuse(mode16, bytes), "{bytes:02x?}");
+        }
     }
 
     #[test]

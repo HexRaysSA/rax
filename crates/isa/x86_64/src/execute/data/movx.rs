@@ -8,7 +8,7 @@ use crate::flags;
 
 /// ARPL r/m16, r16 (0x63 outside 64-bit mode) - Adjust RPL Field of Segment Selector.
 pub fn arpl(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    if vcpu.sregs.cs.l || vcpu.sregs.cr0 & 1 == 0 {
+    if vcpu.sregs.cs.l || vcpu.has_real_mode_segments() {
         return vcpu.inject_undefined_instruction();
     }
 

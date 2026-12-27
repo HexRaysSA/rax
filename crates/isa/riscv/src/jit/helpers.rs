@@ -74,6 +74,7 @@ pub(super) fn new_guest_registers() -> Box<RiscVGuestRegs> {
         vector_fn: jit_vector as *const () as usize as u64,
         cbo_zero_fn: jit_cbo_zero as *const () as usize as u64,
         time_fn: jit_time as *const () as usize as u64,
+        resolve_fn: jit_resolve as *const () as usize as u64,
         insn_fallback_fn: jit_callout as *const () as usize as u64,
         ..Default::default()
     })
@@ -96,6 +97,29 @@ unsafe fn time(ctx: u64, retired: u64) -> RiscVLoadResult {
         value: context.cpu().time,
         success: 1,
     }
+}
+
+/// Chain table entry for a region exit that the table does not serve, or 0. No
+/// instruction needs this call, so `calls` does not count it.
+unsafe fn resolve(state: *mut RiscVGuestRegs) -> u64 {
+    // SAFETY: Generated code passes its register file, whose `ctx` belongs to
+    // the running burst, and does not access it during the call.
+    match unsafe { JitContext::from_abi((*state).ctx) } {
+        Some(context) => context.resolve_chain(),
+        None => 0,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+unsafe extern "sysv64" fn jit_resolve(state: *mut RiscVGuestRegs) -> u64 {
+    // SAFETY: Generated code upholds the contract of the helper.
+    unsafe { resolve(state) }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe extern "C" fn jit_resolve(state: *mut RiscVGuestRegs) -> u64 {
+    // SAFETY: Generated code upholds the contract of the helper.
+    unsafe { resolve(state) }
 }
 
 unsafe fn load(ctx: u64, address: u64, size: u64, signed: u64) -> RiscVLoadResult {

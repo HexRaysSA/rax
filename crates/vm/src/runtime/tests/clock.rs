@@ -155,6 +155,51 @@ fn check(vm: &Vmm, initial: ClockState) {
     }
 }
 
+/// Intel SDM Vol. 3A, "APIC Timer": with `CPUID` leaf 0x15, the timer counts
+/// the crystal clock. Linux and others then program it without a calibration.
+#[test]
+fn the_lapic_timer_counts_the_crystal_clock_of_cpuid() {
+    const SECONDS: u64 = 3;
+    const RESULTS: u64 = 0x7000;
+    let (mut vm, _) = prepare(1, 0, false);
+    let code = [
+        0xb8, 0x15, 0, 0, 0, // MOV EAX,15h
+        0x31, 0xc9, // XOR ECX,ECX
+        0x0f, 0xa2, // CPUID
+        0xa3, 0x00, 0x70, 0, 0, // MOV [7000h],EAX
+        0x89, 0x1d, 0x04, 0x70, 0, 0, // MOV [7004h],EBX
+        0x89, 0x0d, 0x08, 0x70, 0, 0,    // MOV [7008h],ECX
+        0xf4, // HLT
+    ];
+    vm.guest_mem
+        .memory()
+        .write_slice(&code, GuestAddress(0x8000))
+        .unwrap();
+    turn(&mut vm, 0);
+    let result = |index: u64| {
+        let address = GuestAddress(RESULTS + index * 4);
+        u64::from(vm.guest_mem.memory().read_obj::<u32>(address).unwrap())
+    };
+    let (denominator, numerator, crystal) = (result(0), result(1), result(2));
+
+    {
+        let mut apic = vm.local_apics[0].lock().unwrap();
+        apic.write_register(0x3e0, 0xa); // Divide by 128.
+        apic.write_register(0x380, u32::MAX);
+    }
+    let start = vm.timing_context.checkpoint_state().retired_units;
+    vm.timing_context
+        .advance_retired(crystal * SECONDS * numerator / denominator)
+        .unwrap();
+    let cycles = vm.timing_context.checkpoint_state().retired_units - start;
+    assert_eq!(cycles, rax_core::timing::CPU_FREQUENCY_HZ * SECONDS);
+    let _scope = vm.timing_context.enter();
+    let mut apic = vm.local_apics[0].lock().unwrap();
+    apic.poll_countdown();
+    let counted = u64::from(u32::MAX - apic.read_register(0x390));
+    assert_eq!(counted, crystal * SECONDS / 128);
+}
+
 #[test]
 fn explicit_clock_selection_preserves_supported_and_unsupported_factory_boundaries() {
     let (config, _) = configuration(1);

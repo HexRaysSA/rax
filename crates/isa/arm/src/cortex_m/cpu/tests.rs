@@ -31,6 +31,38 @@ fn test_cpu_reset() {
 }
 
 #[test]
+fn the_most_urgent_active_exception_sets_the_execution_priority() {
+    let mut cpu = create_test_cpu();
+    cpu.reset();
+    assert_eq!(cpu.execution_priority(), 256);
+    // The last interrupt, those at both sides of a word of active bits,
+    // SysTick, HardFault and NMI, and the priority once they are active.
+    let steps = [
+        (255, 0xE0, 0xE0),
+        (64, 0xC0, 0xC0),
+        (63, 0xD0, 0xC0),
+        (15, 0x80, 0x80),
+        (3, 0, -1),
+        (2, 0, -2),
+    ];
+    for (exception, priority, expected) in steps {
+        match exception {
+            0..=3 => {}
+            4..=15 => cpu.nvic.set_system_priority(exception, priority),
+            _ => cpu.nvic.set_priority(exception - 16, priority),
+        }
+        cpu.set_active(exception, true);
+        assert_eq!(cpu.execution_priority(), expected, "{exception}");
+    }
+    for exception in [2, 3, 15, 64] {
+        cpu.set_active(exception, false);
+    }
+    assert_eq!(cpu.execution_priority(), 0xD0);
+    cpu.basepri = 0x40;
+    assert_eq!(cpu.execution_priority(), 0x40);
+}
+
+#[test]
 fn test_mov_imm() {
     let mut cpu = create_test_cpu();
     cpu.reset();

@@ -126,9 +126,9 @@ impl X86_64Lowerer {
     /// Lower the CALL at `call_pc` as the end of the region.
     ///
     /// The target is read and checked first, then the return address is stored,
-    /// and only then RSP changes. A fault of either access and a target that is
-    /// not canonical leave the region at `call_pc` with every guest register as
-    /// it was.
+    /// and only then RSP changes. A fault of either access and a target that
+    /// raises #GP leave the region at `call_pc` with every guest register as it
+    /// was.
     pub(crate) fn emit_jit_chained_call(
         &mut self,
         target: &CallTarget,
@@ -157,7 +157,7 @@ impl X86_64Lowerer {
             0
         };
 
-        if wide && !matches!(target, CallTarget::GuestAddr(_)) {
+        if !matches!(target, CallTarget::GuestAddr(_)) {
             self.save_near_control_scratch();
             self.emit_load_call_target(target)?;
             self.emit_check_near_target(call_pc, held)?;

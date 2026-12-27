@@ -34,6 +34,7 @@ use std::sync::Arc;
 use super::cpu::X86_64Vcpu;
 use rax_contracts::VCpu;
 use rax_core::error::{Error, Result};
+use rax_core::sync::VcpuKick;
 use rax_memory::FlatTranslation;
 use rax_state::snapshot::Registers;
 
@@ -136,6 +137,8 @@ impl X86_64Vcpu {
     /// `__USER_DS`, FS/GS null with zero bases, `EFER.SCE` set, and
     /// `CR4.OSFXSR | OSXMMEXCPT | OSXSAVE | FSGSBASE` so SSE, XSAVE-managed
     /// state, and the FS/GS-base instructions behave as they do under Linux.
+    /// `CR0.AM` is set as well: unaligned accesses raise #AC while the program
+    /// has RFLAGS.AC set. [`X86_64Vcpu::set_user_alignment_checks`] turns this off.
     ///
     /// General-purpose, vector, and flag state are reset to their `execve`
     /// values (all zero except RFLAGS = 0x202 and MXCSR = 0x1F80). XCR0 is set
@@ -172,9 +175,9 @@ impl X86_64Vcpu {
         self.sregs.es = flat(LINUX_USER_DS, false, false);
         self.sregs.fs = null.clone();
         self.sregs.gs = null;
-        // PE | MP | ET | NE | WP with PG clear: paging is replaced by the flat
+        // PE | MP | ET | NE | WP | AM with PG clear: paging is replaced by the flat
         // translation, but protected-mode semantics remain in force.
-        self.sregs.cr0 = 0x0001_0033;
+        self.sregs.cr0 = 0x0005_0033;
         self.sregs.cr3 = 0;
         // PAE | OSFXSR | OSXMMEXCPT | FSGSBASE | OSXSAVE.
         self.sregs.cr4 = (1 << 5) | (1 << 9) | (1 << 10) | (1 << 16) | (1 << 18);
@@ -221,6 +224,23 @@ impl X86_64Vcpu {
     /// Whether user-mode code runs in compatibility mode.
     pub fn user_compat(&self) -> bool {
         self.user.as_ref().is_some_and(|u| u.compat)
+    }
+
+    /// Whether RFLAGS.AC makes unaligned accesses of the program raise #AC
+    /// (`CR0.AM`). A kernel that leaves the bit clear, as XNU does, gives the
+    /// flag no effect.
+    pub fn set_user_alignment_checks(&mut self, enabled: bool) {
+        use super::privilege::CR0_AM;
+        if enabled {
+            self.sregs.cr0 |= CR0_AM;
+        } else {
+            self.sregs.cr0 &= !CR0_AM;
+        }
+    }
+
+    /// The state of [`Self::set_user_alignment_checks`].
+    pub fn user_alignment_checks(&self) -> bool {
+        self.sregs.cr0 & super::privilege::CR0_AM != 0
     }
 
     /// Reloads DS, ES, FS, and GS where they hold `selector`, as
@@ -356,6 +376,16 @@ impl X86_64Vcpu {
             X86UserTrap::Event(event) => Some(event.vector),
             X86UserTrap::SystemCall { .. } => None,
         }
+    }
+
+    /// Whether the owner has to see the last instruction before the next one:
+    /// it has raised an exception in user mode, made a watched access or opened
+    /// the interrupt window that the owner waits for.
+    #[cfg(feature = "smir-jit")]
+    pub(super) fn must_report(&self) -> bool {
+        self.user_trap_pending().is_some()
+            || self.mmu.has_watched_access()
+            || self.has_open_interrupt_window()
     }
 
     /// The general-purpose register file. RFLAGS in the returned structure
@@ -515,8 +545,17 @@ impl X86_64Vcpu {
     ///
     /// Without this statement, every run starts without translations. Native code
     /// then looks for all its regions again behind each system call.
+    ///
+    /// A change while the CPU runs is reported through [`Self::kick`]. It ends
+    /// the run before the next instruction, as the end of a time slice does. The
+    /// embedder takes the reasons from the kick before it looks for the changes.
     pub fn set_owner_reports_mappings(&mut self, reports: bool) {
         self.mmu.set_owner_reports_mappings(reports);
+    }
+
+    /// The requests of other threads to this CPU.
+    pub fn kick(&self) -> &Arc<VcpuKick> {
+        &self.kick
     }
 
     /// Discards what the CPU knows about the pages of the address space.

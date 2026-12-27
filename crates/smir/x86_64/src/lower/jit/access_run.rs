@@ -71,8 +71,6 @@ pub(in super::super) struct AccessRun {
 pub(in super::super) struct MissedRun {
     pub(in super::super) first: usize,
     pub(in super::super) last: usize,
-    /// Number of the first instruction since the last one that has been counted.
-    pub(in super::super) count: i32,
     /// `rel32` field of the jump of the miss.
     miss: usize,
     /// Hot code behind the run.
@@ -303,13 +301,11 @@ impl X86_64Lowerer {
     }
 
     /// Emit the hot code of a run whose first block is at `first` of the
-    /// layout. `count` is the number of its first instruction since the last one
-    /// that has been counted. Returns what [`Self::begin_missed_run`] needs.
+    /// layout. Returns what [`Self::begin_missed_run`] needs.
     pub(in super::super) fn emit_access_run(
         &mut self,
         run: &AccessRun,
         first: usize,
-        count: i32,
     ) -> Result<MissedRun, LowerError> {
         let use_lahf = host_supports_lahf_lm();
         let Some(address) = self.classify_fast_tlb_addr(&run.address()) else {
@@ -344,7 +340,6 @@ impl X86_64Lowerer {
         Ok(MissedRun {
             first,
             last: first + run.len() - 1,
-            count,
             miss,
             resume: self.code.position(),
         })

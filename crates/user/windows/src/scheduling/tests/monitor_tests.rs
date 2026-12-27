@@ -85,6 +85,23 @@ fn arm64_selected_peer_invalidates_outgoing_reservation() {
     assert_eq!(p.space.ptr(data, 8).unwrap(), INITIAL);
 }
 
+/// The requests of a parallel run can remain in a CPU when that run is over.
+#[test]
+fn cooperative_slices_ignore_requests_of_an_ended_parallel_run() {
+    use rax_core::sync::kick_bits;
+    let (mut p, code, data) = fixture(false);
+    Arc::make_mut(&mut p.cfg).slice_insns = 3;
+    let kick = p.threads[&8].cpu.kick();
+    kick.raise(kick_bits::STOP | kick_bits::QUIESCE);
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(
+        Scheduler::default().run_slice(&mut p, 1, &cancelled),
+        RunStatus::BudgetExhausted
+    );
+    assert_eq!(p.threads[&8].cpu.pc(), code + 12);
+    assert_eq!(p.space.ptr(data, 8).unwrap(), INITIAL + 1);
+}
+
 #[test]
 fn round_robin_selection_excludes_suspended_and_blocked_threads() {
     let mut p = process(WinArch::X64);

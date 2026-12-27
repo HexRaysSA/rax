@@ -6,13 +6,40 @@
 ))]
 use super::JIT_DEFAULT_LOOP_BUDGET;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-use super::maybe_spawn_mips_reporter;
+use super::{ChainLimit, maybe_spawn_mips_reporter};
 use super::{
     Error, LAPIC_POLL_STRIDE, Result, VCpu, VcpuExit, X86_64Vcpu, publish_instruction_count,
 };
 use rax_contracts::{RetirementRun, RetirementStop};
 
+/// Regions that a run with a budget can enter without another look at it.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+const MAX_BOUNDED_CHAIN_HOPS: usize = 128;
+
 impl X86_64Vcpu {
+    /// Whether RFLAGS.IF is set while the owner of the CPU waits for an
+    /// interrupt window. The run loop has to look at it in front of the next
+    /// instruction.
+    #[cfg(feature = "smir-jit")]
+    pub(crate) fn has_open_interrupt_window(&self) -> bool {
+        self.irq_window_requested && self.regs.rflags & crate::flags::bits::IF != 0
+    }
+
+    /// Whether no native code can run because of a request for an interrupt
+    /// window. On an x86-64 host, native code that sets RFLAGS.IF leaves its
+    /// region while there is a request, so that code with IF clear can run.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn jit_waits_for_interrupt_window(&self) -> bool {
+        if cfg!(target_arch = "x86_64") {
+            self.has_open_interrupt_window()
+        } else {
+            self.irq_window_requested
+        }
+    }
+
     pub(super) fn run_loop(&mut self) -> Result<VcpuExit> {
         if let Some(exit) = self.jit_callout_exit.take() {
             return Ok(exit);
@@ -74,6 +101,11 @@ impl X86_64Vcpu {
             // the run path: `note_smc` (in every MMU `write_u*`) journals the
             // page and this drain invalidates it once — deduplicated — before
             // the next fetch, so no per-store immediate scan is needed.
+            if self.is_called_by_owner() {
+                self.materialize_flags();
+                publish_instruction_count(self.insn_count);
+                return Ok(VcpuExit::Hlt);
+            }
             self.drain_smc();
 
             #[cfg(feature = "debug")]
@@ -105,13 +137,16 @@ impl X86_64Vcpu {
                 for _hop in 0..MAX_JIT_CHAIN_HOPS {
                     if self.halted
                         || self.interrupt_inhibit
-                        || self.irq_window_requested
+                        || self.jit_waits_for_interrupt_window()
                         || self.jit_disabled_for_debugger()
                         || self.jit_cache.is_empty()
                     {
                         break;
                     }
                     if chained {
+                        if self.is_called_by_owner() {
+                            break;
+                        }
                         self.drain_smc();
                         if batch >= JIT_CHAIN_POLL_STRIDE {
                             // Count the target here, too. A long native run ends
@@ -149,7 +184,7 @@ impl X86_64Vcpu {
                             key.1,
                             &mut batch,
                             MAX_JIT_CHAIN_HOPS,
-                            JIT_CHAIN_POLL_STRIDE,
+                            ChainLimit::Poll(JIT_CHAIN_POLL_STRIDE),
                         )
                     } else {
                         None
@@ -199,7 +234,10 @@ impl X86_64Vcpu {
                 self.regs.rip
             };
 
-            #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
             self.jit_count_interpreted();
             #[cfg(feature = "debug")]
             let before = self.insn_count;
@@ -220,7 +258,9 @@ impl X86_64Vcpu {
                         any(target_arch = "x86_64", target_arch = "aarch64")
                     ))]
                     {
-                        if !self.irq_window_requested && !self.jit_disabled_for_debugger() {
+                        if !self.jit_waits_for_interrupt_window()
+                            && !self.jit_disabled_for_debugger()
+                        {
                             self.jit_sample_backedge(_jit_rip_before);
                         }
                         // A region run on promotion may have bailed a call-out exit.
@@ -337,7 +377,6 @@ impl X86_64Vcpu {
             });
         }
         self.mmu.adopt_host_ordering();
-        self.mmu.begin_user_run();
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -401,7 +440,7 @@ impl X86_64Vcpu {
             if (budget == 1
                 || debug_stepping
                 || self.jit_disabled_for_debugger()
-                || self.mmu.mem_rec_on())
+                || self.mmu.records_everything())
                 && self.jit_pc_bounds.is_none()
             {
                 return budget::run_with_step(self, budget, ErrorRetirement::NoRetirement, |cpu| {
@@ -432,18 +471,26 @@ impl X86_64Vcpu {
                 if self.halted {
                     break RetirementStop::Exit(VcpuExit::Hlt);
                 }
+                if self.is_called_by_owner() {
+                    break RetirementStop::StateChange;
+                }
+                if self.mmu.has_watched_access() {
+                    break RetirementStop::BudgetExhausted;
+                }
 
                 self.drain_smc();
 
                 // Bounded native JIT fast path: chain across cached regions whose
                 // exact acyclic slice bound `max_slice_insns` fits within
-                // `remaining`, capping `loop_budget` to `remaining / max_slice_insns`
-                // so no invocation can ever overshoot `budget`.
+                // `remaining`. `ChainLimit::Exact` keeps native transfers within
+                // it. A region that runs alone gets a `loop_budget` of
+                // `remaining / max_slice_insns`, so that no invocation can ever
+                // overshoot `budget`.
                 if budget > 1
                     && !debug_stepping
                     && !self.interrupt_inhibit
                     && !self.jit_disabled_for_debugger()
-                    && !self.mmu.mem_rec_on()
+                    && !self.mmu.records_everything()
                     && !self.jit_cache.is_empty()
                 {
                     let mut chained = false;
@@ -455,6 +502,9 @@ impl X86_64Vcpu {
                             break;
                         }
                         if chained {
+                            if self.is_called_by_owner() || self.mmu.has_watched_access() {
+                                break;
+                            }
                             self.drain_smc();
                         }
                         let rip = self.regs.rip;
@@ -474,10 +524,9 @@ impl X86_64Vcpu {
                         };
                         let remaining = budget - retired;
                         #[cfg(target_arch = "x86_64")]
-                        let retired_tsc_conflict =
-                            region.uses_timestamp && rax_core::timing::retired_counter().is_some();
+                        let must_interpret = !self.jit_respects_limits(&region);
                         #[cfg(target_arch = "aarch64")]
-                        let retired_tsc_conflict = false;
+                        let must_interpret = false;
                         let Some(max_slice) = region
                             .max_slice_insns
                             .filter(|_| region.is_within(self.jit_pc_bounds))
@@ -492,18 +541,36 @@ impl X86_64Vcpu {
                             break;
                         };
 
-                        if retired_tsc_conflict
+                        if must_interpret
                             || max_slice == 0
                             || remaining < max_slice
                             || !self.jit_source_pages_accessible(&region)
                         {
                             break;
                         }
-                        let max_iters = (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
                         let entries = self.exception_entries;
                         let before = self.insn_count;
                         #[cfg(target_arch = "x86_64")]
-                        self.jit_run_region_with_budget(&region, max_iters);
+                        let fast = if region.fast_chainable {
+                            self.jit_run_fast_chain(
+                                &region,
+                                rip,
+                                key.1,
+                                &mut 0,
+                                MAX_BOUNDED_CHAIN_HOPS,
+                                ChainLimit::Exact(remaining),
+                            )
+                        } else {
+                            None
+                        };
+                        #[cfg(target_arch = "x86_64")]
+                        if fast.is_none() {
+                            let max_iters =
+                                (remaining / max_slice).clamp(1, JIT_DEFAULT_LOOP_BUDGET);
+                            self.jit_run_region_with_budget(&region, max_iters);
+                        }
+                        #[cfg(target_arch = "aarch64")]
+                        let fast: Option<(bool, bool)> = None;
                         #[cfg(target_arch = "aarch64")]
                         self.jit_run_cached_region(&region, remaining);
                         let entries = self.exception_entries.wrapping_sub(entries);
@@ -535,6 +602,12 @@ impl X86_64Vcpu {
                                 stop: RetirementStop::Fault(Error::GuestEvent { vector }),
                             });
                         }
+                        if let Some((deopted, missed)) = fast {
+                            deopted_at_current_rip = deopted;
+                            missed_chain_target = missed;
+                            chained = true;
+                            break;
+                        }
                         if delta == 0 && self.regs.rip == rip {
                             deopted_at_current_rip = true;
                             break;
@@ -549,7 +622,6 @@ impl X86_64Vcpu {
                     }
                 }
 
-                #[cfg(target_arch = "aarch64")]
                 self.jit_count_interpreted();
                 let rip_before = self.regs.rip;
                 let before = self.insn_count;

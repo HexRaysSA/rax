@@ -6,6 +6,24 @@ use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{ArmError, MemoryFaultInfo, MemoryFaultType};
 use rax_smir::abi::aarch64::{A64CasPairArgs, A64LoadRet};
 
+impl AArch64Cpu {
+    /// Whether an atomic access of native code has the alignment that
+    /// `SCTLR_ELx.A` requires. The access reads first, so its fault is that of a
+    /// read. An entry for one instruction delivers it. In other native code, the
+    /// interpreter repeats the access.
+    fn jit_atomic_is_aligned(&mut self, addr: u64, width: usize) -> bool {
+        match self.check_data_alignment(addr, width, false, false) {
+            Ok(()) => true,
+            Err(fault) => {
+                if self.jit.bounded_active {
+                    self.execution.native_fault = Some(fault);
+                }
+                false
+            }
+        }
+    }
+}
+
 /// JIT memory-load helper: MMU-translate + read through the vcpu. `ok == 0` on a
 /// fault. Legacy regions replay at the interpreter frontier; bounded entries
 /// retain the actual error and never replay a completed memory/device access.
@@ -21,6 +39,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_load(
     // SAFETY: the synchronous native entry exclusively owns this CPU. No
     // other CPU reference is accessed while this scoped helper executes.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let mut bytes = [0; 8];
     let length = (size as usize).min(bytes.len());
     if cpu.jit_load_across_pages(addr, &mut bytes[..length]) {
@@ -87,6 +106,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_store(
 ) -> u64 {
     // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let bytes = value.to_le_bytes();
     if cpu.jit_store_across_pages(addr, &bytes[..(size as usize).min(bytes.len())]) {
         return 1;
@@ -133,6 +153,7 @@ pub(super) unsafe extern "C" fn rax_a64_atomic_rmw(
 
     // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let Some(op) = decode_atomic_op(op_code) else {
         return A64LoadRet { value: 0, ok: 0 };
     };
@@ -144,6 +165,9 @@ pub(super) unsafe extern "C" fn rax_a64_atomic_rmw(
         _ => return A64LoadRet { value: 0, ok: 0 },
     };
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
+    if !cpu.jit_atomic_is_aligned(addr, size as usize) {
         return A64LoadRet { value: 0, ok: 0 };
     }
     if !cpu.jit_verify_log_write(addr, size as usize) {
@@ -246,6 +270,7 @@ pub(super) unsafe extern "C" fn rax_a64_cas(
 ) -> A64LoadRet {
     // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let mask = match size {
         1 => 0xffu64,
         2 => 0xffff,
@@ -254,6 +279,9 @@ pub(super) unsafe extern "C" fn rax_a64_cas(
         _ => return A64LoadRet { value: 0, ok: 0 },
     };
     if cpu.jit.multi_block_active && !cpu.jit_range_is_plain_ram(addr, size as usize, true) {
+        return A64LoadRet { value: 0, ok: 0 };
+    }
+    if !cpu.jit_atomic_is_aligned(addr, size as usize) {
         return A64LoadRet { value: 0, ok: 0 };
     }
     if !cpu.jit_verify_log_write(addr, size as usize) {
@@ -336,6 +364,7 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
 ) -> u64 {
     // SAFETY: as in `rax_a64_mem_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     // SAFETY: the native code passes a structure in its frame, which it does not
     // use until this call returns.
     let Some(a) = (unsafe { args.as_mut() }) else {
@@ -347,6 +376,9 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
     {
         return 0;
     }
+    if matches!(a.size, 4 | 8) && !cpu.jit_atomic_is_aligned(addr, total_pair_bytes) {
+        return 0;
+    }
     if matches!(a.size, 4 | 8) && !cpu.jit_verify_log_write(addr, total_pair_bytes) {
         return 0;
     }
@@ -354,7 +386,7 @@ pub(super) unsafe extern "C" fn rax_a64_cas_pair(
         if cpu.jit.bounded_active {
             cpu.execution.native_fault = Some(ArmError::MemoryError(MemoryFaultInfo {
                 address: addr,
-                access: rax_model_arm::common::cpu::AccessType::Write,
+                access: rax_model_arm::common::cpu::AccessType::Read,
                 fault_type: MemoryFaultType::Alignment,
                 stage2: false,
             }));

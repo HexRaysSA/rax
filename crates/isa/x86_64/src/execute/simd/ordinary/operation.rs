@@ -14,8 +14,8 @@ const F2: u8 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Integers {
     pub(super) signed: bool,
-    /// Whether the integers have 64 bits instead of 32.
-    pub(super) wide: bool,
+    /// Bytes of an integer: 2, 4 or 8.
+    pub(super) bytes: usize,
     /// Whether the integer is in a general register, or in memory.
     pub(super) general: bool,
 }
@@ -42,8 +42,18 @@ pub(super) enum Kind {
     CompareFlags,
     Round,
     DotProduct,
-    Widen,
-    Narrow,
+    /// Product of two complex numbers in binary16. An element is a pair of a
+    /// real and an imaginary part.
+    ComplexProduct {
+        /// Whether the second factor is replaced with its conjugate.
+        conjugate: bool,
+        /// Whether the destination is added.
+        accumulate: bool,
+    },
+    /// Conversion to another floating-point format.
+    Convert {
+        to: Precision,
+    },
     FromIntegers(Integers),
     ToIntegers {
         integers: Integers,
@@ -95,7 +105,8 @@ impl Operation {
     /// Bytes of an element of the last source operand.
     pub(super) fn source_bytes(self) -> usize {
         match self.kind {
-            Kind::FromIntegers(integers) => integers.bytes(),
+            Kind::FromIntegers(integers) => integers.bytes,
+            Kind::ComplexProduct { .. } => 2 * self.precision.bytes(),
             _ => self.precision.bytes(),
         }
     }
@@ -103,9 +114,9 @@ impl Operation {
     /// Bytes of an element of the result.
     pub(super) fn destination_bytes(self) -> usize {
         match self.kind {
-            Kind::ToIntegers { integers, .. } => integers.bytes(),
-            Kind::Widen => 8,
-            Kind::Narrow => 4,
+            Kind::ToIntegers { integers, .. } => integers.bytes,
+            Kind::Convert { to } => to.bytes(),
+            Kind::ComplexProduct { .. } => 2 * self.precision.bytes(),
             _ => self.precision.bytes(),
         }
     }
@@ -113,15 +124,15 @@ impl Operation {
     /// Whether the result can depend on MXCSR.RC. ROUNDPS and its relatives
     /// evaluate their immediate operand first.
     pub(super) fn rounds_by_mxcsr(self) -> bool {
-        !matches!(
-            self.kind,
+        match self.kind {
+            Kind::Convert { to } => to.bytes() < self.precision.bytes(),
             Kind::Compare
-                | Kind::CompareFlags
-                | Kind::Round
-                | Kind::Widen
-                | Kind::Arithmetic(Arithmetic::Minimum | Arithmetic::Maximum)
-                | Kind::ToIntegers { truncate: true, .. }
-        )
+            | Kind::CompareFlags
+            | Kind::Round
+            | Kind::Arithmetic(Arithmetic::Minimum | Arithmetic::Maximum)
+            | Kind::ToIntegers { truncate: true, .. } => false,
+            _ => true,
+        }
     }
 
     pub(super) fn has_immediate(self) -> bool {
@@ -137,12 +148,6 @@ impl Operation {
     }
 }
 
-impl Integers {
-    fn bytes(self) -> usize {
-        if self.wide { 8 } else { 4 }
-    }
-}
-
 /// The operation of an opcode. `wide` is the W bit of the prefix.
 pub(super) fn decode(
     encoding: Encoding,
@@ -153,6 +158,16 @@ pub(super) fn decode(
 ) -> Option<Operation> {
     match map {
         1 => decode_0f(encoding, prefix, opcode, wide),
+        // VCVTPH2PS.
+        2 if encoding != Encoding::Legacy && prefix == P66 && opcode == 0x13 && !wide => {
+            Some(Operation {
+                kind: Kind::Convert {
+                    to: Precision::Single,
+                },
+                precision: Precision::Half,
+                scalar: false,
+            })
+        }
         2 if encoding != Encoding::Legacy && prefix == P66 => Some(Operation {
             kind: multiply_add(opcode)?,
             precision: Precision::of(wide),
@@ -171,14 +186,85 @@ pub(super) fn decode(
                 scalar,
             })
         }
-        3 | 5 | 6 if encoding == Encoding::Evex && !wide => decode_half(map, prefix, opcode),
+        3 | 5 | 6 if encoding == Encoding::Evex => {
+            decode_half_conversion(map, prefix, opcode, wide)
+                .or_else(|| decode_half(map, prefix, opcode).filter(|_| !wide))
+        }
         _ => None,
     }
 }
 
-/// Instructions of AVX512-FP16 that operate on numbers of one format.
+/// Conversions of AVX512-FP16.
+fn decode_half_conversion(map: u8, prefix: u8, opcode: u8, wide: bool) -> Option<Operation> {
+    use Precision::{Double, Half, Single};
+
+    let elements = |signed, bytes| Integers {
+        signed,
+        bytes,
+        general: false,
+    };
+    let general = |signed| Integers {
+        signed,
+        bytes: if wide { 8 } else { 4 },
+        general: true,
+    };
+    let to_integers = |integers, truncate| {
+        let kind = Kind::ToIntegers { integers, truncate };
+        (kind, Half, integers.general)
+    };
+    let from_integers = |integers: Integers| {
+        let kind = Kind::FromIntegers(integers);
+        (kind, Half, integers.general)
+    };
+    let convert = |from, to, scalar| (Kind::Convert { to }, from, scalar);
+
+    let (kind, precision, scalar) = match (map, prefix, opcode, wide) {
+        (5, NONE, 0x1D, false) => convert(Single, Half, true),
+        (5, P66, 0x1D, false) => convert(Single, Half, false),
+        (6, NONE, 0x13, false) => convert(Half, Single, true),
+        (6, P66, 0x13, false) => convert(Half, Single, false),
+        (5, NONE, 0x5A, false) => convert(Half, Double, false),
+        (5, P66, 0x5A, true) => convert(Double, Half, false),
+        (5, F3, 0x5A, false) => convert(Half, Double, true),
+        (5, F2, 0x5A, true) => convert(Double, Half, true),
+
+        (5, F3, 0x2A | 0x7B, _) => from_integers(general(opcode == 0x2A)),
+        (5, F3, 0x2C | 0x2D, _) => to_integers(general(true), opcode == 0x2C),
+        (5, F3, 0x78 | 0x79, _) => to_integers(general(false), opcode == 0x78),
+
+        (5, NONE, 0x5B, false) => from_integers(elements(true, 4)),
+        (5, NONE, 0x5B, true) => from_integers(elements(true, 8)),
+        (5, F2, 0x7A, false) => from_integers(elements(false, 4)),
+        (5, F2, 0x7A, true) => from_integers(elements(false, 8)),
+        (5, F3 | F2, 0x7D, false) => from_integers(elements(prefix == F3, 2)),
+
+        (5, P66 | F3, 0x5B, false) => to_integers(elements(true, 4), prefix == F3),
+        (5, NONE, 0x78 | 0x79, false) => to_integers(elements(false, 4), opcode == 0x78),
+        (5, P66, 0x78 | 0x79, false) => to_integers(elements(false, 8), opcode == 0x78),
+        (5, P66, 0x7A | 0x7B, false) => to_integers(elements(true, 8), opcode == 0x7A),
+        (5, NONE | P66, 0x7C | 0x7D, false) => {
+            to_integers(elements(prefix == P66, 2), opcode == 0x7C)
+        }
+        _ => return None,
+    };
+    Some(Operation {
+        kind,
+        precision,
+        scalar,
+    })
+}
+
+/// Instructions of AVX512-FP16 that operate on numbers of one format. All of
+/// them have W0.
 fn decode_half(map: u8, prefix: u8, opcode: u8) -> Option<Operation> {
     let (kind, scalar) = match (map, prefix, opcode) {
+        (6, F3 | F2, 0x56 | 0x57 | 0xD6 | 0xD7) => (
+            Kind::ComplexProduct {
+                conjugate: prefix == F2,
+                accumulate: opcode < 0xD6,
+            },
+            opcode & 1 != 0,
+        ),
         (3, NONE, 0x08) => (Kind::Round, false),
         (3, NONE, 0x0A) => (Kind::Round, true),
         (3, NONE | F3, 0xC2) => (Kind::Compare, prefix == F3),
@@ -229,14 +315,15 @@ fn decode_0f(encoding: Encoding, prefix: u8, opcode: u8, wide: bool) -> Option<O
             scalar: false,
         })
     };
+    let bytes = |wide| if wide { 8 } else { 4 };
     let general = |signed| Integers {
         signed,
-        wide,
+        bytes: bytes(wide),
         general: true,
     };
     let elements = |signed, wide| Integers {
         signed,
-        wide,
+        bytes: bytes(wide),
         general: false,
     };
     let to_elements =
@@ -250,7 +337,9 @@ fn decode_0f(encoding: Encoding, prefix: u8, opcode: u8, wide: bool) -> Option<O
             precision,
             scalar: true,
         }),
-        0x5A => by_prefix(if double { Kind::Narrow } else { Kind::Widen }),
+        0x5A => by_prefix(Kind::Convert {
+            to: Precision::of(!double),
+        }),
         0x5B => match prefix {
             NONE => packed(Kind::FromIntegers(elements(true, wide_elements)), false),
             P66 => to_elements(elements(true, false), false, false),

@@ -31,29 +31,18 @@ impl Running {
         let (address, server, server_stop) = crate::debug::gdb::test_support::serve(client);
         let worker = std::thread::spawn(move || {
             let mut fixture = create();
-            fixture.write(0x1000, &0x2003u64.to_le_bytes());
-            fixture.write(0x2000, &0x3003u64.to_le_bytes());
-            fixture.write(0x3000, &0x83u64.to_le_bytes());
-            let original = fixture.vm.vcpus[0].get_state().unwrap();
+            fixture.enter_long_mode();
             for index in 0..usize::from(count) {
-                let mut state = original.clone();
-                let CpuState::X86_64(state) = &mut state else {
+                let vcpu = &mut fixture.vm.vcpus[index];
+                let mut state = vcpu.get_state().unwrap();
+                let CpuState::X86_64(cpu) = &mut state else {
                     unreachable!()
                 };
-                state.regs.rip = BSP + 256 * index as u64;
-                state.regs.rax = 0x100 + index as u64;
-                state.sregs.cr0 |= 1 << 31;
-                state.sregs.cr3 = 0x1000;
-                state.sregs.cr4 |= 1 << 5;
-                state.sregs.efer = (1 << 8) | (1 << 10);
-                state.sregs.cs.l = true;
-                state.sregs.cs.db = false;
-                let state = CpuState::X86_64(state.clone());
-                fixture.vm.vcpus[index].set_state(&state).unwrap();
-                fixture.vm.vcpus[index].set_debugger_active(true);
+                cpu.regs.rax = 0x100 + index as u64;
+                vcpu.set_state(&state).unwrap();
+                vcpu.set_debugger_active(true);
                 fixture.write(BSP + 256 * index as u64, &[0x48, 0xff, 0xc0, 0xeb, 0xfb]);
             }
-            fixture.vm.coordinator.online.fill(true);
             setup(&mut fixture);
             fixture.vm.gdb_channels = Some(channels);
             fixture.vm.gdb_stopped = true;
@@ -81,6 +70,10 @@ impl Running {
         let stream = self.stream.as_mut().unwrap();
         let sum = payload.bytes().fold(0u8, u8::wrapping_add);
         write!(stream, "${payload}#{sum:02x}").unwrap();
+        self.reply()
+    }
+    fn reply(&mut self) -> String {
+        let stream = self.stream.as_mut().unwrap();
         let mut byte = [0];
         loop {
             stream.read_exact(&mut byte).unwrap();
@@ -282,6 +275,24 @@ fn rsp_reconnect_discards_prior_events_and_restores_selected_step_control() {
     let boot = vm.rax(1);
     assert_eq!(vm.packet("vCont;s:2"), "T05thread:2;core:1;");
     assert_eq!(vm.rax(1), boot, "a new selected step still parks its peer");
+}
+
+/// GDB sends an interrupt while the target stops by itself. The run ends with
+/// one stop, and the next request gets its own reply.
+#[test]
+fn rsp_interrupt_of_a_target_that_stops_by_itself_yields_one_stop() {
+    let mut vm = Running::new(2);
+    for round in 0..100 {
+        let stream = vm.stream.as_mut().unwrap();
+        stream.write_all(b"$vCont;s:2#24\x03").unwrap();
+        let stop = vm.reply();
+        let current = match stop.as_str() {
+            "T05thread:2;core:1;" => "QC2",
+            "T02thread:1;core:0;" => "QC1",
+            _ => panic!("round {round}: {stop}"),
+        };
+        assert_eq!(vm.packet("qC"), current, "round {round} after {stop}");
+    }
 }
 
 #[test]

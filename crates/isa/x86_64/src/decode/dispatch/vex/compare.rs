@@ -4,6 +4,7 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::execute::simd::vector_memory::sign_mask;
 use crate::flags;
 
 impl X86_64Vcpu {
@@ -85,60 +86,15 @@ impl X86_64Vcpu {
             return self.inject_undefined_instruction();
         }
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-        let xmm_src1 = reg as usize;
-        let lane_bits = if opcode == 0x0E { 32 } else { 64 };
-        let lane_count = match (lane_bits, vex_l) {
-            (32, 1) => 8,
-            (32, _) => 4,
-            (64, 1) => 4,
-            _ => 2,
-        };
-        let reg_sign_mask = |vcpu: &X86_64Vcpu, reg: usize| -> u32 {
-            let mut mask = 0u32;
-            for lane in 0..lane_count {
-                let (qword, sign_bit) = if lane_bits == 32 {
-                    let qword = if lane < 4 {
-                        vcpu.regs.xmm[reg][lane / 2]
-                    } else {
-                        vcpu.regs.ymm_high[reg][(lane - 4) / 2]
-                    };
-                    (qword, 31 + 32 * (lane & 1))
-                } else {
-                    let qword = if lane < 2 {
-                        vcpu.regs.xmm[reg][lane]
-                    } else {
-                        vcpu.regs.ymm_high[reg][lane - 2]
-                    };
-                    (qword, 63)
-                };
-                if (qword >> sign_bit) & 1 != 0 {
-                    mask |= 1u32 << lane;
-                }
-            }
-            mask
-        };
-        let mask1 = reg_sign_mask(self, xmm_src1);
-        let mask2 = if is_memory {
-            let mut mask = 0u32;
-            for lane in 0..lane_count {
-                let val = if lane_bits == 32 {
-                    self.read_mem(addr + (lane * 4) as u64, 4)?
-                } else {
-                    self.read_mem(addr + (lane * 8) as u64, 8)?
-                };
-                let sign_set = if lane_bits == 32 {
-                    (val & 0x8000_0000) != 0
-                } else {
-                    ((val >> 63) & 1) != 0
-                };
-                if sign_set {
-                    mask |= 1u32 << lane;
-                }
-            }
-            mask
+        let length = if vex_l == 1 { 32 } else { 16 };
+        let element_bytes = if opcode == 0x0E { 4 } else { 8 };
+        let source = if is_memory {
+            self.load_ymm(addr, vex_l)?
         } else {
-            reg_sign_mask(self, rm as usize)
+            self.ymm_words(rm as usize)
         };
+        let mask1 = sign_mask(self.ymm_words(reg as usize), length, element_bytes);
+        let mask2 = sign_mask(source, length, element_bytes);
         let and_result = mask1 & mask2;
         let andn_result = mask2 & !mask1;
 
@@ -179,7 +135,7 @@ impl X86_64Vcpu {
             0 => {
                 // VCMPPS - packed single
                 let (src2_lo, src2_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -227,7 +183,7 @@ impl X86_64Vcpu {
 
                 if vex_l == 1 {
                     let (src2_hi2, src2_hi3) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],
@@ -282,7 +238,7 @@ impl X86_64Vcpu {
             1 => {
                 // VCMPPD - packed double
                 let (src2_lo, src2_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -312,7 +268,7 @@ impl X86_64Vcpu {
 
                 if vex_l == 1 {
                     let (src2_hi2, src2_hi3) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],

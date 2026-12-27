@@ -1,6 +1,8 @@
 //! Hexagon scalar floating point is lowered to integer operations on raw
-//! bits. Host FP modes, exception masks and NaN propagation never enter the
-//! result. Use the same binary formats and USR assignments as the CPU.
+//! bits, with the same binary formats and USR assignments as the CPU. Host FP
+//! modes, exception masks and NaN propagation never enter the result. Region
+//! code computes some operations in the registers of the host instead, which
+//! `host` passes to it.
 use super::expression::{Expr, Value};
 use super::*;
 use crate::ir::ops::{HexDfOp, HexFpOp, HexFpRecipKind};
@@ -13,6 +15,7 @@ use rax_model_hexagon::fp::{
 mod arithmetic;
 mod compare;
 pub(super) mod convert;
+mod host;
 pub(super) mod hvx;
 mod product;
 pub(super) mod qfloat;
@@ -67,6 +70,9 @@ fn flag(e: &Expr, raised: Value, mask: u32) -> Value {
 impl<H: Host> Compiler<'_, H> {
     pub(super) fn floating(&mut self, op: &OpKind) -> Option<()> {
         use product::Accumulate;
+        if self.host_floating(op)? {
+            return Some(());
+        }
         let e = Expr::default();
         let (dst, result) = match *op {
             OpKind::HexFp {

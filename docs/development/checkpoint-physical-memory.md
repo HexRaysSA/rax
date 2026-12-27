@@ -86,6 +86,12 @@ assume fresh target memory is zero. Write-only Unix mappings use the write path
 without a comparison read. The byte transfer costs also include bounded region
 lookup work: O(N + ceil(N / 65536) log R), with R <= 128.
 
+The backing of most machines ends with 4 GiB of padding that no guest uses. macOS
+gives a private page memory even for a load, so `read_checkpoint_memory` asks
+`mincore` first and takes the zeros of a chunk without any used page from there.
+Neither a capture nor a restore makes such padding resident. Linux maps its zero
+page for these loads, and private Windows reservations supply the zeros themselves.
+
 The digests come from the workspace crate [`rax-digest`](../../crates/digest/src/lib.rs).
 It is compiled with optimization level 3 in development and inherited test
 profiles, with debug assertions and overflow checks retained. Full guest/backing

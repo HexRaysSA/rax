@@ -14,6 +14,7 @@
 //! relative and keep their addresses.
 
 use super::cpu::X86_64Vcpu;
+use super::execute::system::is_canonical_48;
 use rax_state::snapshot::SystemRegisters;
 
 impl X86_64Vcpu {
@@ -33,6 +34,13 @@ impl X86_64Vcpu {
     pub(super) fn stack_linear(&self, offset: u64) -> u64 {
         self.segment_linear(self.stack_segment_base(), offset)
     }
+}
+
+/// Whether 64-bit code can use each of the `length` bytes at `address`. Behind
+/// 2^64 - 1 an operand continues at address 0, which is canonical as well.
+#[inline]
+pub(super) fn is_canonical_range(address: u64, length: u64) -> bool {
+    is_canonical_48(address) && is_canonical_48(address.wrapping_add(length - 1))
 }
 
 /// The next page of an access that crosses pages: outside 64-bit mode an

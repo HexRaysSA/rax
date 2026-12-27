@@ -138,34 +138,46 @@ fn lift_evex_chunk_extract_insert_covers_families_masks_e6nf_and_invalids() {
         }
     )));
 
-    // E6NF masked extract memory performs an unconditional full tuple
-    // read/merge/write. Insert memory performs an unconditional full tuple
-    // read before masking. Both use Tuple4's 16-byte disp8 scale here.
+    // E6NF masked extract memory checks write access to the full tuple and
+    // stores the selected elements. Insert memory performs an unconditional
+    // full tuple read before masking. Both use Tuple4's 16-byte disp8 scale.
     let extract_memory = lift_single(&[0x62, 0xF3, 0x7D, 0x2A, 0x39, 0x58, 0x02, 0x01]).unwrap();
     assert!(extract_memory.ops.iter().any(|op| matches!(
         op.kind,
-        OpKind::VLoad {
+        OpKind::Lea {
             addr: Address::BaseOffset {
                 offset: 32,
                 disp_size: DispSize::Disp8,
                 ..
             },
-            width: VecWidth::V128,
             ..
         }
     )));
-    assert!(extract_memory.ops.iter().any(|op| matches!(
-        op.kind,
-        OpKind::VStore {
-            width: VecWidth::V128,
-            ..
-        }
-    )));
+    let position = |matches: fn(&OpKind) -> bool| {
+        extract_memory
+            .ops
+            .iter()
+            .position(|op| matches(&op.kind))
+            .unwrap()
+    };
+    let check = position(|kind| matches!(kind, OpKind::X86CheckStore { bytes: 16, .. }));
+    let store = position(|kind| matches!(kind, OpKind::PredStore { .. }));
+    assert!(check < store);
+    let stores = extract_memory.ops.iter().filter(|op| {
+        matches!(
+            op.kind,
+            OpKind::PredStore {
+                width: MemWidth::B4,
+                ..
+            }
+        )
+    });
+    assert_eq!(stores.count(), 4);
     assert!(
         !extract_memory
             .ops
             .iter()
-            .any(|op| matches!(op.kind, OpKind::PredStore { .. }))
+            .any(|op| op.kind.reads_memory() || matches!(op.kind, OpKind::VStore { .. }))
     );
 
     let insert_memory = lift_single(&[0x62, 0xF3, 0xDD, 0x2A, 0x18, 0x58, 0x02, 0x01]).unwrap();

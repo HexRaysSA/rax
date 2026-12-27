@@ -159,7 +159,12 @@ fn assert_undefined_encodings_stop(mode: Mode, configure: fn(&mut X86_64Vcpu)) {
 
 #[test]
 fn undefined_encodings_stop_native_code() {
-    for mode in [Mode::Long, Mode::Protected32, Mode::Real16] {
+    for mode in [
+        Mode::Long,
+        Mode::Protected32,
+        Mode::Real16,
+        Mode::Virtual8086,
+    ] {
         assert_undefined_encodings_stop(mode, |_| {});
     }
 }

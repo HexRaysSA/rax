@@ -39,9 +39,7 @@ impl X86_64Vcpu {
         {
             return Err(format!("inactive/out-of-range VSIB lane {lane} at {pc:#x}"));
         }
-        let mode = self
-            .jit_execution_mode()
-            .ok_or_else(|| format!("VSIB source at {pc:#x} outside the modes of native code"))?;
+        let mode = self.jit_execution_mode();
         let address = if self.sregs.cs.l {
             pc
         } else {

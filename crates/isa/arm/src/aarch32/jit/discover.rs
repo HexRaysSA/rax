@@ -4,10 +4,15 @@
 //! instruction set. Calls are not followed, but the return address starts a
 //! block, so that a return enters the region again.
 
+use super::cache::page_of;
 use super::config::admits;
+use super::views::{code_key, is_same_section};
 use super::{PAGE_SIZE, RegionEnv};
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
-use rax_smir::lower::cross::arm::aarch32::region::op::{CalloutFlow, Insn, ItState, Op};
+use rax_smir::lower::cross::arm::aarch32::region::op::{
+    Address, AluKind, CalloutFlow, Dest, Index, Insn, ItState, LoadKind, Offset, Op, Operand2,
+    PcWrite, Value,
+};
 use rax_smir::lower::cross::arm::aarch32::region::{Block, Region, RegionConfig, decode};
 use std::collections::VecDeque;
 
@@ -29,12 +34,20 @@ pub(super) struct Source {
     /// Guest address of the page.
     pub(super) page: u32,
     pub(super) identity: u64,
+    /// [`RegionEnv::loads_code`] of the page.
+    pub(super) loads_code: bool,
     /// Offset of the first byte in the page.
     pub(super) offset: usize,
+    /// Instructions and the constants that they load.
     pub(super) bytes: Vec<u8>,
 }
 
 impl Source {
+    /// What the page must have for the region to be valid.
+    pub(super) fn key(&self) -> u64 {
+        code_key(self.identity, self.loads_code)
+    }
+
     /// Whether the page still has these bytes. `read` gives the code page at
     /// a guest address with its identity, and `buffer` is overwritten.
     pub(super) fn is_current(
@@ -68,6 +81,9 @@ impl Discovery {
 struct Decoded {
     insn: Insn,
     decoded: Option<DecodedInsn>,
+    /// Address and size of the constant that the instruction loads, if the
+    /// native code contains it.
+    literal: Option<(u32, u32)>,
 }
 
 /// Consecutive instructions that become one block.
@@ -79,6 +95,7 @@ struct Chain {
 struct CodePage {
     address: u32,
     identity: u64,
+    loads_code: bool,
     bytes: Box<[u8; PAGE_SIZE]>,
     used: Option<(usize, usize)>,
 }
@@ -86,6 +103,9 @@ struct CodePage {
 struct Explorer<'a, E> {
     env: &'a mut E,
     config: &'a RegionConfig,
+    /// Where the region starts. TLB maintenance by address ends the jump
+    /// targets of one section, so all code of a region is in this one.
+    start: u32,
     thumb: bool,
     decoder: Decoder,
     pages: Vec<CodePage>,
@@ -129,6 +149,7 @@ pub(super) fn discover<E: RegionEnv>(
     let mut explorer = Explorer {
         env,
         config,
+        start,
         thumb,
         decoder,
         pages: Vec::new(),
@@ -235,9 +256,11 @@ impl<E: RegionEnv> Explorer<'_, E> {
             return;
         }
         for step in &steps {
-            let size = u32::from(step.insn.size);
-            for page in &mut self.pages {
-                page.mark_used(step.insn.pc, size);
+            let code = (step.insn.pc, u32::from(step.insn.size));
+            for (address, size) in std::iter::once(code).chain(step.literal) {
+                for page in &mut self.pages {
+                    page.mark_used(address, size);
+                }
             }
         }
         self.instructions += steps.len();
@@ -331,23 +354,79 @@ impl<E: RegionEnv> Explorer<'_, E> {
             return Some(Decoded {
                 insn,
                 decoded: None,
+                literal: None,
             });
         };
         let nested_it = decoded.mnemonic == Mnemonic::IT && it.is_active();
         let is_missing =
             !admits(self.env.cpu(), &decoded, it.0) || !self.env.has_instruction(&decoded);
-        let insn = if nested_it || is_missing {
+        let mut insn = if nested_it || is_missing {
             decode::callout(&decoded, address, it)
         } else {
             decode::decode(&decoded, address, it, self.config)
         };
+        let literal = self.resolve_literal(&mut insn);
         Some(Decoded {
             insn,
             decoded: Some(decoded),
+            literal,
         })
     }
 
+    /// Replaces a load of a constant that is in the page of the instruction
+    /// by the constant, and returns its address and size. A store to the
+    /// constant ends the region like a store to the code, which no other CPU
+    /// may do unnoticed.
+    fn resolve_literal(&self, insn: &mut Insn) -> Option<(u32, u32)> {
+        let config = self.config;
+        if config.shared || config.foreign_code_changes || config.big_endian {
+            return None;
+        }
+        let Op::Load {
+            dest,
+            kind,
+            address:
+                Address {
+                    base: Value::Const(base),
+                    offset: Offset::Const(offset),
+                    index: Index::Offset,
+                    ..
+                },
+        } = insn.op
+        else {
+            return None;
+        };
+        let address = base.wrapping_add(offset);
+        let size = u32::from(kind.size());
+        if address % size != 0 {
+            return None;
+        }
+        let page = self
+            .pages
+            .iter()
+            .find(|page| page.address == page_of(insn.pc))
+            .filter(|page| page.address == page_of(address) && page.loads_code)?;
+        let start = (address - page.address) as usize;
+        let mut bytes = [0; 4];
+        bytes[..size as usize].copy_from_slice(&page.bytes[start..start + size as usize]);
+        let value = extend(kind, u32::from_le_bytes(bytes));
+        insn.op = match dest {
+            Dest::Pc(write) => branch_to_constant(write, value)?,
+            Dest::Reg(_) | Dest::None => Op::Alu {
+                kind: AluKind::Mov,
+                dest,
+                rn: Value::Const(0),
+                operand2: Operand2::Const { value, carry: None },
+                flags: false,
+            },
+        };
+        Some((address, size))
+    }
+
     fn halfword(&mut self, address: u32) -> Option<u16> {
+        if !is_same_section(address, self.start) {
+            return None;
+        }
         let page_address = address & !(PAGE_SIZE as u32 - 1);
         let index = match self
             .pages
@@ -361,6 +440,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 self.pages.push(CodePage {
                     address: page_address,
                     identity,
+                    loads_code: self.env.loads_code(page_address),
                     bytes,
                     used: None,
                 });
@@ -396,6 +476,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 Some(Source {
                     page: page.address,
                     identity: page.identity,
+                    loads_code: page.loads_code,
                     offset: from,
                     bytes: page.bytes[from..to].to_vec(),
                 })
@@ -420,6 +501,32 @@ impl CodePage {
             }
         }
     }
+}
+
+/// The value that a load of `kind` has for the bytes `value`.
+fn extend(kind: LoadKind, value: u32) -> u32 {
+    match kind {
+        LoadKind::Word | LoadKind::Half | LoadKind::Byte => value,
+        LoadKind::SignedHalf => value as u16 as i16 as u32,
+        LoadKind::SignedByte => value as u8 as i8 as u32,
+    }
+}
+
+/// The branch that a write of `value` to the PC is. The result of an
+/// interworking write is UNPREDICTABLE for an A32 address that is not a
+/// multiple of 4 and stays with the load.
+fn branch_to_constant(write: PcWrite, value: u32) -> Option<Op> {
+    let (target, thumb) = match write {
+        PcWrite::Interwork if value & 3 == 2 => return None,
+        PcWrite::Interwork => (value & !1, value & 1 != 0),
+        PcWrite::Arm => (value & !3, false),
+        PcWrite::Thumb => (value & !1, true),
+    };
+    Some(Op::Branch {
+        target,
+        thumb,
+        link: None,
+    })
 }
 
 /// CPSR.IT after an instruction that did not branch.

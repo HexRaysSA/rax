@@ -94,6 +94,11 @@ is bypassed and every exception or software interrupt is reported as an
 `X86UserEvent` with its vector, error code, and the return RIP the
 architectural frame would have held, and `HLT` raises #GP at CPL 3 as the
 SDM specifies. System emulation is unchanged when user mode is not enabled.
+`CR0.AM` is set, so a program that sets `EFLAGS.AC` gets `#AC` for misaligned
+data. The Linux personality delivers it as `SIGBUS` with `BUS_ADRALN`, and the
+Windows personality as `STATUS_DATATYPE_MISALIGNMENT`. The Darwin personality
+clears `CR0.AM` with `X86_64Vcpu::set_user_alignment_checks`, because XNU has no
+handler for `#AC`.
 
 Reservation lifetime depends on the ISA and exit cause. AArch64 preserves its
 exclusive monitor across a pure instruction-budget yield in the same guest

@@ -92,6 +92,9 @@ pub(super) struct MaskedLoads {
     /// Offset of the conditional stores without the constant part and its number
     /// of bits, if the offsets wrap at 16 or 32 bits.
     wrapping_offset: Option<(Id, u32)>,
+    /// Base address, offset and size of the operand that must be writable even
+    /// where no element is stored.
+    checked_store: Option<(Id, i64, u32)>,
     /// Conditions of loads of complete vectors.
     pub(super) all_required: Vec<Bit>,
     /// Elements with a clear condition have no influence on the result, so their
@@ -139,6 +142,10 @@ impl Builder {
             } => {
                 // Whether an unaligned access faults depends on RFLAGS.AC.
                 self.check_alignment(addr, u32::from(*alignment), Failure::Helper)?;
+            }
+            OpKind::X86CheckStore { addr, bytes } => {
+                let (base, offset) = self.store_location(addr)?;
+                self.masked.checked_store = Some((base, offset, u32::from(*bytes)));
             }
             OpKind::Load {
                 dst,
@@ -688,8 +695,13 @@ impl Builder {
             let conditions = std::mem::take(&mut self.masked.all_required);
             self.require_all(&conditions)?;
         }
+        let checked = self.masked.checked_store.take();
         let Some(base) = self.masked.store_base.take() else {
-            return Ok(());
+            return if checked.is_none() {
+                Ok(())
+            } else {
+                Err(NoInline)
+            };
         };
         let stores = std::mem::take(&mut self.masked.stores);
         let start = stores.iter().map(|store| store.0).min().ok_or(NoInline)?;
@@ -701,6 +713,10 @@ impl Builder {
         let lane = stores[0].1;
         let bytes = u32::try_from(end - start).map_err(|_| NoInline)?;
         if !matches!(bytes, 1 | 2 | 4 | 8 | 16 | 32 | 64) || !self.p.stores.is_empty() {
+            return Err(NoInline);
+        }
+        // The fast TLB must cover all elements, so it also does this check.
+        if checked.is_some_and(|operand| operand != (base, start, bytes)) {
             return Err(NoInline);
         }
         let mut data: Vector = [ANY_PIECE; 4];

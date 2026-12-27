@@ -32,10 +32,12 @@ default CPU count.
 All cross-plane concurrency is built on four small, TSAN-verified primitives:
 
 1. **`VcpuKick`** (`crates/core/src/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
-   `IRQ`, `IPI`, `TLB`, `SMC`, `STORES`, `DEBUG`, `QUIESCE`, `WAKE`) paired with a
-   condvar fallback (`wait_until`) and an optional backend signal callback (used
-   by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
-   blocking kernel VM-enter calls).
+   `IRQ`, `IPI`, `TLB`, `SMC`, `STORES`, `DEBUG`, `QUIESCE`, `SIGNAL`, `WAKE`) paired
+   with a condvar fallback (`wait_until`) and an optional backend signal callback
+   (used by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
+   blocking kernel VM-enter calls). A CPU answers the notifications `TLB`, `SMC`
+   and `STORES` during its run. `STOP`, `QUIESCE`, `SIGNAL` and `DEBUG` end the
+   run and stay until the scheduler takes them.
 2. **`QuiesceBarrier`** (`crates/core/src/sync/quiesce.rs`): Stop-the-world safepoint
    coordinator with zero locks on the vCPU execution fast path. Active vCPUs
    check an atomic `stop_requested` flag at safepoints; parked/idle/offline
@@ -45,7 +47,8 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
    (`EpochGuard`, `retire`) allowing lock-free readers (JIT code-cache lookups,
    user-mode page-table walks, PCI BAR resolution) to dereference immutable
    snapshots while writers defer reclamation of old tables or executable slabs
-   until every reader has exited its critical section.
+   until every reader has exited its critical section. `synchronize` waits until
+   each reader with a kick has left or has taken the requested bits.
 4. **Atomic RAM and `CodePageDirectory`** (`crates/memory/src/{atomic_ram,code_pages}.rs`):
    - `AtomicRam` provides naturally-aligned `AtomicU8`/`AtomicU16`/`AtomicU32`/`AtomicU64`
      and 128-bit CAS (`cmpxchg16b` on x86-64 / `ldaxp`+`stlxp` on AArch64 / striped
@@ -63,11 +66,11 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
      The fence pairs with one in `mark_code_page`: a thread that compiles a page
      marks it and then reads its bytes again, so either it reads the new bytes or
      the thread that stores sees the mark.
-   - Known gap: native code of x86 vCPUs stores through host pointers of its
-     inline TLB, and `mark_code_page` does not wait until the other vCPUs have
-     dropped theirs. If one vCPU replaces code in the moment between the first
-     compilation of the page by another one and its own next backward branch, the
-     other vCPU can execute the old code even behind a serializing instruction.
+   - Native code of x86 vCPUs stores through host pointers of its inline TLB, and
+     `mark_code_page` does not wait until the other vCPUs have dropped theirs.
+     `peers_report_stores` tells whether all of them have. Until then a vCPU
+     compares the source of its regions with the memory at each serializing
+     instruction (`SourceChecks` in `crates/isa/x86_64/src/memory/code.rs`).
 
 ## 3. Memory Model & Dekker-Linearizable LL/SC Coherence
 
@@ -181,6 +184,10 @@ using a **Dekker pair** per 4 KiB page hash bucket:
   `VcpuKick::SMC` and `TLB` to software x86 vCPUs, which drop replaced code and
   host pointers for stores only when they find these bits themselves. A transfer
   can end while such a vCPU sleeps in `HLT`.
+- **Sleep of a halted vCPU (`crates/vm/src/runtime/idle.rs`)**: Interrupts of
+  devices and of other vCPUs raise a kick. Nobody raises one for the vCPU's own
+  timer (x86 LAPIC, AArch64 generic timer, RISC-V `mtimecmp`), so its thread
+  sleeps until that timer interrupts, and for 2 ms at most.
 - **Fast-Path Inter-Processor Interrupts**:
   - **x86-64**: Fixed & NMI IPIs deliver directly into the target LAPIC +
     `VcpuKick::IRQ`/`IPI` without stopping the world; `INIT`/`SIPI` and
@@ -211,10 +218,37 @@ hexadecimal.
 - **Linux (`crates/user/linux/src/parallel.rs`)**: Each guest `clone(CLONE_THREAD)`
   runs on its own OS thread with an atomic `FutexTable`,
   shared `AddressSpace` (with EBR-protected page tables for concurrent
-  `mmap`/`munmap`/`mprotect`), `rseq` restart checking, and `QuiesceBarrier`
-  for `execve`, `exit_group`, and signal-group stops. Processes with active
-  `ptrace` links remain in cooperative `drive_local` to keep tracer RPC
-  visibility exact.
+  `mmap`/`munmap`/`mprotect`), and `rseq` restart checking. `execve` and
+  `exit_group` raise `STOP` in every sibling and join all workers. Processes
+  with active `ptrace` links remain in cooperative `drive_local` to keep tracer
+  RPC visibility exact.
+- **Changes of the address space (`crates/user/core/src/mm/shootdown.rs`)**: CPUs
+  of all three personalities keep host pointers of pages and compiled code. Each
+  CPU registers one kick with its `AddressSpace`, and its worker pins the
+  reclamation domain of the space only while the CPU is in the guest.
+  - A system call that takes a page or an access away raises `TLB`, and `SMC` if
+    the page could have been executed. It then waits until each CPU in the guest
+    has left or has taken the bits, as Linux waits for the interprocessor
+    interrupts of a TLB shootdown. The CPU drops its pointers when it takes the
+    bits and goes on without a return to the scheduler.
+  - Each CPU has its own handle of the space (`AddressSpace::for_cpu`), which
+    notes the 16 KiB block of a page in a small filter
+    (`crates/user/core/src/mm/held_pages.rs`) before it reads the page-table
+    entry. A change of data pages calls only the CPUs that have noted one of
+    them. A filter without a note proves that the CPU has no pointer; notes of
+    other blocks can share a bit, which costs an unnecessary call. The CPU
+    clears its notes when it has dropped its pointers. Changes of code concern
+    every CPU.
+  - New mappings and added rights interrupt nobody. A page without a valid
+    page-table entry has nothing to drop.
+  - A store to a page with code raises `SMC` and does not wait. The CPU that
+    stores can be a reader itself, and the ISA requires a barrier of the other
+    CPUs before they execute the new code.
+  - CPUs outside the guest compare the mapping and code epochs of the space when
+    they enter it.
+  - `membarrier` and `riscv_flush_icache` use the same wait with `STORES` and
+    `SMC`. A CPU executes a barrier when it takes one of these bits, and keeps
+    its pointers.
 - **Fork coordination** uses [a shared worker count](../../crates/user/core/src/fork.rs).
   Linux and Darwin register host-parallel pools for their lifetimes.
   Closed guests use in-process child snapshots. With host services enabled,
@@ -224,7 +258,10 @@ hexadecimal.
   server remains in `crates/user/linux/src/syscall/child/fork_server.rs`.
 - **Darwin (`crates/user/darwin/src/parallel.rs`) & Windows (`crates/user/windows/src/scheduling/parallel.rs`)**:
   Mirror the same 1:1 thread pool, `UserThreadingMode`, atomic `ulock`/wait
-  objects, and quiesced `execve`/`TerminateProcess` lifecycle.
+  objects, and quiesced `execve`/`TerminateProcess` lifecycle. Their services can
+  address any thread, so they run while every thread is at an instruction
+  boundary. Darwin waits 20 us for the slices that run and then ends them with
+  `QUIESCE`; Windows ends them at once, and only for services that need it.
 
 ## 7. Parallel GDB, Observability, Batch Oracle & C/C++ ABI 1.20
 
@@ -233,6 +270,10 @@ hexadecimal.
     `QuiesceBarrier`), **`QNonStop:0|1`** + async `%Stop:` notifications +
     `vStopped` drain queues, and programmatic multi-arch `target.xml` (`x86_64`,
     `aarch64`, `riscv64`, `arm32`, `cortexm`, `hexagon`).
+  - The coordinator reports recorded stops before it executes a command. A stop
+    ends with the connection that has requested it: attach, detach and a lost
+    connection drop it, so the machine runs on and the next client does not see
+    it. An interrupt of a machine that stops by itself yields one stop.
   - Memory watchpoints (`Z2` write / `Z3` read / `Z4` access) work only for
     software x86-64 and AArch64 guests with several vCPUs on parallel host
     threads. With one vCPU or in deterministic mode they can be missed or

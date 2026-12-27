@@ -42,6 +42,45 @@ fn logical_time_expires_the_timer_without_waiting_for_host_time() {
 }
 
 #[test]
+fn the_announced_time_ends_with_the_interrupt_of_the_timer() {
+    const PERIODIC: u32 = 0x0002_0000;
+    for (encoding, divisor) in [(11, 1), (3, 16), (10, 128)] {
+        for mode in [0, PERIODIC] {
+            let clock = clock();
+            let _scope = clock.enter();
+            let mut apic = timer(100);
+            apic.write_register(LAPIC_TIMER_DCR, encoding);
+            apic.write_register(LAPIC_LVT_TIMER, mode | 0x41);
+            apic.write_register(LAPIC_TIMER_ICR, 100);
+            let period = 100 * divisor;
+            assert_eq!(apic.nanos_to_timer_interrupt(), Some(period));
+            clock.advance_retired(3 * (period - 1)).unwrap();
+            assert_eq!(apic.nanos_to_timer_interrupt(), Some(1));
+            assert_eq!(apic.tick(), None);
+            clock.advance_retired(3).unwrap();
+            assert_eq!(apic.nanos_to_timer_interrupt(), Some(0));
+            assert_eq!(apic.tick(), Some(0x41));
+            let next = (mode == PERIODIC).then_some(period);
+            assert_eq!(apic.nanos_to_timer_interrupt(), next);
+        }
+    }
+}
+
+#[test]
+fn a_timer_without_an_interrupt_announces_no_time() {
+    let clock = clock();
+    let _scope = clock.enter();
+    assert_eq!(LocalApic::new(0).nanos_to_timer_interrupt(), None);
+    let mut apic = timer(100);
+    apic.write_register(LAPIC_LVT_TIMER, 0x0001_0041);
+    assert_eq!(apic.nanos_to_timer_interrupt(), None, "masked");
+    apic.write_register(LAPIC_LVT_TIMER, 0x41);
+    assert_eq!(apic.nanos_to_timer_interrupt(), Some(100));
+    apic.write_register(LAPIC_SVR, 0x0ff);
+    assert_eq!(apic.nanos_to_timer_interrupt(), None, "disabled");
+}
+
+#[test]
 fn every_divisor_preserves_periodic_phase_and_consumed_pending_periods() {
     for (encoding, divisor) in [
         (11, 1),

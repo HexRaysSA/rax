@@ -61,6 +61,7 @@ mod retirement;
 mod runtime_call;
 mod sequence;
 mod slices;
+mod sse2;
 mod stubs;
 mod system;
 #[cfg(test)]
@@ -140,6 +141,8 @@ pub struct Aarch64X86_64Lowerer {
     mxcsr_slot: i32,
     /// Frame slot of a 64-byte block for arguments and results of callbacks.
     call_block: Option<i32>,
+    /// The frame block of the code that replaces newer instructions.
+    sse2_block: Option<i32>,
     /// Frame slot of the exclusive monitor.
     monitor: Option<i32>,
 
@@ -209,6 +212,7 @@ impl Aarch64X86_64Lowerer {
             pointers: PointerSlots::default(),
             mxcsr_slot: 0,
             call_block: None,
+            sse2_block: None,
             monitor: None,
             region: RegionPlan::default(),
             homes: Homes::default(),

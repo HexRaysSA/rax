@@ -164,8 +164,12 @@ impl Guest {
         magnitude < 1 << 12 || (magnitude < 1 << 24 && magnitude & 0xfff == 0)
     }
 
-    /// Whether a logical operation with `value` needs no separate constant on
-    /// the hosts that run this guest. `value` holds the operand bits of `width`.
+    /// Whether a logical operation with `value` needs no separate constant.
+    /// `value` holds the operand bits of `width`.
+    ///
+    /// For guests other than x86 this is the rule of an AArch64 host. An x86-64
+    /// host loads a mask of more than 32 bits into a scratch register, which
+    /// pays off only if the register that held the mask is not needed any more.
     pub(super) fn is_cheap_logic_mask(self, value: u64, width: OpWidth) -> bool {
         if self == Guest::X86 {
             return width == OpWidth::W32 || i32::try_from(value as i64).is_ok();

@@ -1,12 +1,14 @@
 //! A CPU with paged RAM for comparing native code with the interpreter.
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
-use crate::aarch32::execute::instructions::{ExclusiveMonitor, ExecResult, Executor};
+use crate::aarch32::execute::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
+};
 use crate::aarch32::jit::rehearsal::RehearsedState;
-use crate::aarch32::jit::{CodeChanges, PAGE_SIZE, RegionEnv, Step};
+use crate::aarch32::jit::{CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RunExit, Step, system};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
-use rax_model_arm::decoder::{DecodedInsn, Decoder, ThumbDecoder};
+use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
 use std::collections::BTreeSet;
 
 /// Address of the first RAM byte, unless [`TestEnv::move_ram`] changes it. The
@@ -159,6 +161,11 @@ pub(super) struct TestEnv {
     /// The interrupts that are asserted, in the positions of CPSR.I and
     /// CPSR.F. The instruction that unmasks one ends the run.
     pub(super) interrupts: u32,
+    /// [`RegionEnv::loads_code`] of all pages.
+    pub(super) loads_code: bool,
+    /// Whether SVC, HVC and BKPT enter their exceptions, instead of ending the
+    /// run.
+    pub(super) takes_exceptions: bool,
 }
 
 impl TestEnv {
@@ -194,6 +201,8 @@ impl TestEnv {
             shared: false,
             exchanges: false,
             interrupts: 0,
+            loads_code: true,
+            takes_exceptions: false,
         }
     }
 
@@ -259,7 +268,8 @@ impl TestEnv {
             state: RehearsedState::new(&self.cpu, Vec::new()),
             event: self.event.clone(),
             executed: self.executed,
-            saved_status: self.cpu.get_current_spsr().map(Psr::to_u32),
+            banked_registers: banked_registers(&self.cpu),
+            saved_status: saved_status(&self.cpu),
             // The size of a closed monitor has no meaning. In shared memory
             // an exclusive load that ran natively opens no monitor.
             monitor: self
@@ -322,13 +332,41 @@ impl TestEnv {
         self.monitor = std::mem::take(&mut executor.exclusive_monitor);
         match result {
             ExecResult::Continue => self.cpu.regs[15] = pc.wrapping_add(size),
+            // The CPSR from the stack decides about the alignment.
+            ExecResult::Branch(target) if insn.mnemonic == Mnemonic::RFE => {
+                self.cpu.regs[15] = target & !1;
+            }
             ExecResult::Branch(target) => self.cpu.regs[15] = target,
+            ExecResult::Exception(
+                exception @ (ExceptionType::SupervisorCall(_)
+                | ExceptionType::HypervisorCall(_)
+                | ExceptionType::Breakpoint(_)),
+            ) if self.takes_exceptions => {
+                let vectors = self.cpu.cp15.sctlr.vector_base();
+                let mut executor = Executor::with_vbar(&mut self.cpu, &mut self.memory, vectors);
+                executor.take_exception(exception);
+                self.monitor.clear();
+                return None;
+            }
             other => return Some(format!("{other:?}")),
         }
-        if in_it {
+        if in_it && !thumb_restores_cpsr(&insn) {
             self.cpu.cpsr.advance_it_state();
         }
         None
+    }
+
+    /// Runs up to `budget` instructions with `jit`. An interrupt that a system
+    /// instruction unmasked ends the run as in [`RegionEnv::step`].
+    pub(super) fn run(&mut self, jit: &mut RegionJit, budget: u32) -> RunExit {
+        let exit = jit.run(self, budget);
+        if exit != RunExit::Resync {
+            return exit;
+        }
+        let taken = self.interrupts & !self.cpu.cpsr.to_u32();
+        assert_ne!(taken, 0, "nothing else needs the owner of the CPU");
+        self.event = Some("interrupt".into());
+        RunExit::Stop
     }
 }
 
@@ -346,14 +384,43 @@ fn calculate() {
     ]);
 }
 
+/// The core registers of the other modes.
+fn banked_registers(cpu: &Armv7Cpu) -> Vec<u32> {
+    [
+        &cpu.regs_usr_high[..],
+        &cpu.regs_fiq,
+        &cpu.regs_irq,
+        &cpu.regs_svc,
+        &cpu.regs_mon,
+        &cpu.regs_abt,
+        &cpu.regs_und,
+        &[cpu.sp_hyp],
+    ]
+    .concat()
+}
+
+/// The SPSRs of all modes.
+fn saved_status(cpu: &Armv7Cpu) -> [u32; 7] {
+    [
+        &cpu.spsr_fiq,
+        &cpu.spsr_irq,
+        &cpu.spsr_svc,
+        &cpu.spsr_mon,
+        &cpu.spsr_abt,
+        &cpu.spsr_und,
+        &cpu.spsr_hyp,
+    ]
+    .map(Psr::to_u32)
+}
+
 /// Everything a comparison looks at besides RAM.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Observed {
     pub(super) state: RehearsedState,
     pub(super) event: Option<String>,
     pub(super) executed: u64,
-    /// The SPSR of the mode.
-    saved_status: Option<u32>,
+    banked_registers: Vec<u32>,
+    saved_status: [u32; 7],
     /// Address and size of an open monitor.
     monitor: Option<(u32, u8)>,
 }
@@ -387,6 +454,21 @@ impl RegionEnv for TestEnv {
         self.step()
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        calculate();
+        let current = self.fetch().ok().map(|(insn, _)| (insn.raw, insn.mnemonic));
+        assert_eq!(current, Some((insn.raw, insn.mnemonic)));
+        let takes_exception = matches!(
+            insn.mnemonic,
+            Mnemonic::SVC | Mnemonic::HVC | Mnemonic::BKPT
+        );
+        if takes_exception && !self.takes_exceptions {
+            return false;
+        }
+        self.memory.big_endian = self.cpu.cpsr.e;
+        system::execute(&mut self.cpu, &mut self.memory, &mut self.monitor, insn)
+    }
+
     fn retire(&mut self, instructions: u32) {
         self.executed += u64::from(instructions);
     }
@@ -402,8 +484,11 @@ impl RegionEnv for TestEnv {
         Some(identity)
     }
 
+    fn loads_code(&mut self, _page: u32) -> bool {
+        self.loads_code
+    }
+
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        calculate();
         let offset = self.memory.offset(page)?;
         let is_code = self.memory.code_pages.contains(&u64::from(page));
         if write && (offset >= READ_ONLY_OFFSET || is_code) {

@@ -6,6 +6,32 @@ use rax_core::error::Result;
 use crate::cpu::{InsnContext, X86_64Vcpu};
 
 impl X86_64Vcpu {
+    /// The source of VPMOVSX or VPMOVZX `opcode`: a memory operand that is as
+    /// long as its elements need, or register `rm`.
+    fn extension_source(
+        &mut self,
+        rm: u8,
+        address: Option<u64>,
+        vex_l: u8,
+        opcode: u8,
+    ) -> Result<[u8; 16]> {
+        let words = match address {
+            Some(address) => {
+                let xmm_bytes = match opcode & 0xF {
+                    2 => 2,
+                    1 | 4 => 4,
+                    _ => 8,
+                };
+                self.load_part_of_xmm(address, xmm_bytes << vex_l)?
+            }
+            None => self.regs.xmm[rm as usize],
+        };
+        let mut bytes = [0; 16];
+        bytes[..8].copy_from_slice(&words[0].to_le_bytes());
+        bytes[8..].copy_from_slice(&words[1].to_le_bytes());
+        Ok(bytes)
+    }
+
     pub(crate) fn execute_vex_pmovsx(
         &mut self,
         ctx: &mut InsnContext,
@@ -15,71 +41,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        // Read source bytes needed
-        let src = if is_memory {
-            // Read appropriate bytes based on operation
-            let bytes_needed = match opcode {
-                0x20 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                } // BW
-                0x21 => {
-                    if vex_l == 0 {
-                        4
-                    } else {
-                        8
-                    }
-                } // BD
-                0x22 => {
-                    if vex_l == 0 {
-                        2
-                    } else {
-                        4
-                    }
-                } // BQ
-                0x23 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                } // WD
-                0x24 => {
-                    if vex_l == 0 {
-                        4
-                    } else {
-                        8
-                    }
-                } // WQ
-                0x25 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                } // DQ
-                _ => 16,
-            };
-            let mut data = [0u8; 16];
-            for i in 0..bytes_needed.min(16) {
-                data[i] = self.read_mem(addr + i as u64, 1)? as u8;
-            }
-            data
-        } else {
-            let lo = self.regs.xmm[rm as usize][0];
-            let hi = self.regs.xmm[rm as usize][1];
-            let mut data = [0u8; 16];
-            for i in 0..8 {
-                data[i] = ((lo >> (i * 8)) & 0xFF) as u8;
-            }
-            for i in 0..8 {
-                data[i + 8] = ((hi >> (i * 8)) & 0xFF) as u8;
-            }
-            data
-        };
+        let src = self.extension_source(rm, is_memory.then_some(addr), vex_l, opcode)?;
 
         match opcode {
             0x20 => {
@@ -216,69 +178,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
 
-        let src = if is_memory {
-            let bytes_needed = match opcode {
-                0x30 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                }
-                0x31 => {
-                    if vex_l == 0 {
-                        4
-                    } else {
-                        8
-                    }
-                }
-                0x32 => {
-                    if vex_l == 0 {
-                        2
-                    } else {
-                        4
-                    }
-                }
-                0x33 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                }
-                0x34 => {
-                    if vex_l == 0 {
-                        4
-                    } else {
-                        8
-                    }
-                }
-                0x35 => {
-                    if vex_l == 0 {
-                        8
-                    } else {
-                        16
-                    }
-                }
-                _ => 16,
-            };
-            let mut data = [0u8; 16];
-            for i in 0..bytes_needed.min(16) {
-                data[i] = self.read_mem(addr + i as u64, 1)? as u8;
-            }
-            data
-        } else {
-            let lo = self.regs.xmm[rm as usize][0];
-            let hi = self.regs.xmm[rm as usize][1];
-            let mut data = [0u8; 16];
-            for i in 0..8 {
-                data[i] = ((lo >> (i * 8)) & 0xFF) as u8;
-            }
-            for i in 0..8 {
-                data[i + 8] = ((hi >> (i * 8)) & 0xFF) as u8;
-            }
-            data
-        };
+        let src = self.extension_source(rm, is_memory.then_some(addr), vex_l, opcode)?;
 
         match opcode {
             0x30 => {

@@ -175,7 +175,7 @@ impl Aarch64Lowerer {
         self.emit_mov_imm(3, i64::from(raw), OpWidth::W64)?;
         let position = self.instruction_position(guest_pc);
         let callback = Aarch64GuestRegs::INSTRUCTION_HELPER_FN_OFFSET;
-        self.emit_instruction_callback(position, callback, target)
+        self.emit_instruction_callback(position, callback, target, None)
     }
 
     /// The position of an instruction of the current block.
@@ -193,12 +193,15 @@ impl Aarch64Lowerer {
     /// The callback returns 0 if native code has to leave, and has then stored
     /// the PC and the number of instructions. Without a callback, native code
     /// leaves before the instruction. Otherwise it continues with the reloaded
-    /// state, and with the PC that the callback stored in `target`.
+    /// state, and with the PC that the callback stored in `target`. With `start`,
+    /// the offset of the code for the instruction, the callback can also ask for
+    /// its repetition with [`Aarch64GuestRegs::ACCESS_REPEATS`].
     pub(super) fn emit_instruction_callback(
         &mut self,
         position: InstructionPosition,
         callback: i32,
         target: Option<VReg>,
+        start: Option<usize>,
     ) -> Result<(), LowerError> {
         self.emit_mov_reg(0, A64_STATE_REG, OpWidth::W64)?;
         self.emit_mov_imm(1, position.guest_pc as i64, OpWidth::W64)?;
@@ -210,6 +213,16 @@ impl Aarch64Lowerer {
         self.emit_pop_scratch(30);
         let leaves = self.code.position();
         self.emit(0xb400_0000); // cbz x0, <leaves>
+        if let Some(start) = start {
+            const { assert!(Aarch64GuestRegs::ACCESS_REPEATS == 1 << 1) };
+            let completed = self.code.position();
+            self.emit(0x3608_0000); // tbz x0, #1, <completed>
+            self.emit_mem_helper_reload()?;
+            self.emit_branch_to_offset(start)?;
+            let imm14 = Self::branch_scaled_imm(completed, self.code.position(), 14)?;
+            self.code
+                .patch_i32(completed, (0x3608_0000 | imm14 << 5) as i32);
+        }
         if let Some(target) = target {
             let pc = Aarch64GuestRegs::PC_OFFSET as u32 / 8;
             self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, pc);

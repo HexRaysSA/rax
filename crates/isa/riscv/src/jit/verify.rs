@@ -67,10 +67,12 @@ impl RiscVCpu {
 
         let interpreted = self.checkpoint_state();
         if native != interpreted {
+            let first = self.inspect_instruction(entry_pc);
             panic!(
                 "[RAX_JIT_VERIFY] RISC-V state differs after {} instructions from {entry_pc:#x} \
-                 ({:?} before `{}`):\n{}",
+                 (`{}`, {:?} before `{}`):\n{}",
                 run.consumed,
+                first.map_or_else(|_| "<fetch fault>".to_string(), |insn| insn.to_string()),
                 run.outcome,
                 self.disasm_pc(),
                 differences(&native, &interpreted)

@@ -118,6 +118,50 @@ const CASES: &[Case] = &[
         ],
     },
     Case {
+        // A signaling NaN.
+        name: "frintm s0, s1",
+        word: 0x1e25_4020,
+        operands: [0xff80_0035, 0],
+        results: &[
+            (0, 0xffc0_0035, FPSR_IOC),
+            (PLUS_INFINITY | FLUSH, 0xffc0_0035, FPSR_IOC),
+            (DEFAULT_NAN, 0x7fc0_0000, FPSR_IOC),
+        ],
+    },
+    Case {
+        name: "frintx d0, d1",
+        word: 0x1e67_4020,
+        operands: [0x7ff0_0000_0000_0009, 0],
+        results: &[
+            (0, 0x7ff8_0000_0000_0009, FPSR_IOC),
+            (FLUSH, 0x7ff8_0000_0000_0009, FPSR_IOC),
+        ],
+    },
+    Case {
+        // A quiet NaN, a signaling NaN, 1.5 and infinity.
+        name: "frintp v0.4s, v1.4s",
+        word: 0x4ea1_8820,
+        operands: [0x7fc0_1234_ff80_0001_3fc0_0000_7f80_0000, 0],
+        results: &[
+            (0, 0x7fc0_1234_ffc0_0001_4000_0000_7f80_0000, FPSR_IOC),
+            (
+                DEFAULT_NAN,
+                0x7fc0_0000_7fc0_0000_4000_0000_7f80_0000,
+                FPSR_IOC,
+            ),
+        ],
+    },
+    Case {
+        name: "frintx v0.2d, v1.2d",
+        word: 0x6e61_9820,
+        operands: [0x3ff8_0000_0000_0000 << 64 | 0xfff0_0000_0000_0009, 0],
+        results: &[(
+            0,
+            0x4000_0000_0000_0000 << 64 | 0xfff8_0000_0000_0009,
+            FPSR_IOC | FPSR_IXC,
+        )],
+    },
+    Case {
         // A subnormal number and a quiet NaN.
         name: "fcmge v0.4s, v1.4s, v2.4s",
         word: 0x6e22_e420,

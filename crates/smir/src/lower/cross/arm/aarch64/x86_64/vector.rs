@@ -782,25 +782,15 @@ impl Aarch64X86_64Lowerer {
         lane: u8,
         elem: VecElementType,
     ) -> Result<(), LowerError> {
-        let offset = lane_offset("VInsertLane", elem, lane)?;
+        lane_offset("VInsertLane", elem, lane)?;
         let vector = self.read_vector(vec, X0)?;
         let value = self.read_gpr(scalar, ACC)?;
-        let bytes = elem.bytes();
-        if bytes != 2 && !self.host.sse42 {
-            let block = Self::frame_mem(self.call_block());
-            self.store_vector128(block, vector);
-            let width = element_width(elem);
-            self.asm()
-                .emit_mov_mr(block.base, block.disp + offset, value, width);
-            self.load_vector128(X2, block);
-            return self.write_vector(dst, X2);
-        }
         self.copy_vector(X2, vector);
-        self.emit_insert_element(X2, value, bytes, lane);
+        self.emit_insert_element(X2, value, elem.bytes(), lane);
         self.write_vector(dst, X2)
     }
 
-    /// PINSRB, PINSRW, PINSRD or PINSRQ.
+    /// PINSRB, PINSRW, PINSRD or PINSRQ, of which SSE2 only has the second.
     pub(super) fn emit_insert_element(
         &mut self,
         vector: PhysReg,
@@ -808,6 +798,14 @@ impl Aarch64X86_64Lowerer {
         bytes: u32,
         lane: u8,
     ) {
+        if bytes != 2 && !self.host.sse42 {
+            let width = match bytes {
+                1 => OpWidth::W8,
+                4 => OpWidth::W32,
+                _ => OpWidth::W64,
+            };
+            return self.emit_sse2_insert_element(vector, value, width, lane);
+        }
         let mut e = self.asm();
         e.code.emit_u8(0x66);
         e.emit_rex(bytes == 8, vector, None, value);

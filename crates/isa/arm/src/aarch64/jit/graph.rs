@@ -13,8 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::plan::{Execution, PlannedInstruction, Planner};
+use super::plan::{Execution, Guard, PlannedInstruction, Planner};
 use super::source::{RegionSource, SourceReader};
+use super::stack::{StackState, StackStates};
 use super::words::is_sp_based_access;
 use super::*;
 use rax_model_arm::common::fp_access::FpAccessRequirements;
@@ -22,7 +23,7 @@ use rax_smir::abi::aarch64::A64FallbackBlock;
 use rax_smir::hash::{FastHashMap, FastHashSet};
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, SmirOp};
-use rax_smir::ir::types::{BlockId, FunctionId, OpId, OpWidth, SrcOperand, VReg};
+use rax_smir::ir::types::{ArchReg, ArmReg, BlockId, FunctionId, OpId, OpWidth, SrcOperand, VReg};
 use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 use rax_smir::lift::ControlFlow;
 
@@ -75,12 +76,12 @@ pub(super) struct RegionGraph {
     pub(super) instruction_counts: HashMap<BlockId, u64>,
     /// Address ranges of the native blocks in ascending order.
     pub(super) block_ranges: Vec<(u64, u64)>,
-    pub(super) uses_sp_memory: bool,
     /// The region must not start with a misaligned SP.
     pub(super) needs_aligned_sp: bool,
     /// Native code writes fields of the CPU.
     pub(super) writes_cpu: bool,
-    /// Exits before an instruction that would leave SP misaligned.
+    /// Exits before an instruction that native code cannot run now: an access
+    /// through a misaligned SP, or one that its [`Guard`] refuses.
     pub(super) guard_exits: HashSet<BlockId>,
     /// Blocks that end or complete a branch to a register that sets PSTATE.BTYPE,
     /// with its value.
@@ -256,16 +257,19 @@ impl Discovery<'_> {
 
     /// Divide the instructions into at most `limits.blocks` runs. Addresses
     /// beyond the limit are exits when something branches to them.
-    pub(super) fn assemble(self, limits: RegionLimits) -> (RegionSource, RegionGraph) {
-        let mut starts = self.leaders;
+    pub(super) fn assemble(mut self, limits: RegionLimits) -> (RegionSource, RegionGraph) {
+        let mut starts = std::mem::take(&mut self.leaders);
         starts.truncate(limits.blocks);
         starts.sort_unstable();
         let start_set = starts.iter().copied().collect();
         let clears_branch_type = self.planner.sets_branch_types();
+        let stack = self.stack_states(&start_set);
         let mut assembler = Assembler {
             planner: self.planner,
+            entry: self.entry,
             sites: self.sites,
             starts: start_set,
+            stack,
             return_addresses: self.return_addresses,
             usual_targets: self.usual_targets,
             landings: Default::default(),
@@ -277,7 +281,6 @@ impl Discovery<'_> {
                 callouts: HashMap::new(),
                 instruction_counts: HashMap::new(),
                 block_ranges: Vec::new(),
-                uses_sp_memory: false,
                 needs_aligned_sp: false,
                 writes_cpu: false,
                 guard_exits: HashSet::new(),
@@ -298,7 +301,74 @@ impl Discovery<'_> {
                 assembler.run(start);
             }
         }
-        (self.source, assembler.finish(self.entry))
+        (self.source, assembler.finish())
+    }
+
+    /// What is known about SP at the start of each run of the region, whose
+    /// blocks start at `starts`. Returns `None` if accesses do not check SP.
+    fn stack_states(&self, starts: &FastHashSet<u64>) -> Option<StackStates> {
+        if !self.planner.checks_sp() {
+            return None;
+        }
+        let mut states = StackStates::default();
+        states.reach(self.entry, StackState::AsOnEntry);
+        while let Some((start, mut state)) = states.next() {
+            let mut pc = start;
+            while let Some(site) = self.sites.get(&pc) {
+                let PlannedInstruction {
+                    raw,
+                    flow,
+                    execution,
+                    ..
+                } = &site.instruction;
+                if *execution == Execution::Exit {
+                    break;
+                }
+                // The interpreter does not check SP for an SVE prefetch.
+                state = state.after(*raw, *execution == Execution::Native);
+                self.for_each_target(pc, site, |target| states.reach(target, state));
+                if flow.ends_block() {
+                    break;
+                }
+                pc = pc.wrapping_add(4);
+                if starts.contains(&pc) {
+                    states.reach(pc, state);
+                    break;
+                }
+            }
+        }
+        Some(states)
+    }
+
+    /// Visit the addresses that the instruction at `pc` may branch to within the
+    /// region.
+    fn for_each_target(&self, pc: u64, site: &Site, visit: impl FnMut(u64)) {
+        let predicted = match site.instruction.flow {
+            ControlFlow::Branch { target }
+            | ControlFlow::DirectBranch(target)
+            | ControlFlow::Call {
+                target: CallTarget::GuestAddr(target),
+            } => return [target].into_iter().for_each(visit),
+            ControlFlow::CondBranch {
+                target,
+                fallthrough,
+                ..
+            }
+            | ControlFlow::CondBranchReg {
+                taken: target,
+                not_taken: fallthrough,
+                ..
+            } => return [target, fallthrough].into_iter().for_each(visit),
+            ControlFlow::IndirectBranch { .. } | ControlFlow::Call { .. } => {
+                if is_return(site.instruction.raw) {
+                    self.return_addresses.get(&site.function)
+                } else {
+                    self.usual_targets.get(&pc)
+                }
+            }
+            _ => None,
+        };
+        predicted.into_iter().flatten().copied().for_each(visit);
     }
 }
 
@@ -311,8 +381,11 @@ const FIRST_EXIT: u32 = 0x8000_0000;
 
 struct Assembler<'a> {
     planner: Planner<'a>,
+    entry: u64,
     sites: FastHashMap<u64, Site>,
     starts: FastHashSet<u64>,
+    /// See [`Discovery::stack_states`].
+    stack: Option<StackStates>,
     return_addresses: FastHashMap<u64, Vec<u64>>,
     usual_targets: FastHashMap<u64, Vec<u64>>,
     /// Number of landing blocks in front of each address.
@@ -383,6 +456,7 @@ impl Assembler<'_> {
             return;
         }
 
+        let mut stack = self.stack.as_ref().map(|states| states.at(start));
         let mut block = SmirBlock::new(id, start);
         let mut pc = start;
         let mut count = 0;
@@ -406,21 +480,24 @@ impl Assembler<'_> {
                 let target = self.label(pc);
                 return self.close(block, Terminator::Branch { target }, count, pc);
             };
-            self.graph.uses_sp_memory |= is_sp_based_access(instruction.raw);
             self.graph.writes_cpu |= instruction.writes_cpu();
 
-            if let Some(guard) = instruction.stack_guard {
-                let misaligned = self.exit(pc);
-                self.graph.guard_exits.insert(misaligned);
-                let aligned = BlockId(block.id.0 + 1);
-                append(&mut block, guard.ops);
-                let check = Terminator::CondBranch {
-                    cond: guard.misaligned,
-                    true_target: misaligned,
-                    false_target: aligned,
-                };
-                self.close(block, check, count, pc);
-                block = SmirBlock::new(aligned, pc);
+            if let Some(state) = &mut stack {
+                if is_sp_based_access(instruction.raw) {
+                    // The exit in front of the first instruction would lead to
+                    // this region again.
+                    self.graph.needs_aligned_sp |=
+                        *state == StackState::AsOnEntry || pc == self.entry;
+                    if *state == StackState::Unknown {
+                        let guard = self.stack_guard(pc);
+                        block = self.guard(block, guard, count, pc);
+                        count = 0;
+                    }
+                }
+                *state = state.after(instruction.raw, true);
+            }
+            if let Some(guard) = instruction.guard {
+                block = self.guard(block, guard, count, pc);
                 count = 0;
             }
             append(&mut block, instruction.ops);
@@ -493,6 +570,39 @@ impl Assembler<'_> {
             };
             return self.close(block, terminator, count, next);
         }
+    }
+
+    /// The guard of an access through SP at `pc`, which faults if SP is
+    /// misaligned.
+    fn stack_guard(&mut self, pc: u64) -> Guard {
+        let misaligned = self.planner.temporary();
+        let test = OpKind::And {
+            dst: misaligned,
+            src1: VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
+            src2: SrcOperand::Imm(0xf),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        };
+        Guard {
+            ops: vec![SmirOp::new(OpId(0), pc, test)],
+            refused: misaligned,
+        }
+    }
+
+    /// End `block`, which holds `count` instructions, with the `guard` of the
+    /// instruction at `pc`. Returns the block for that instruction.
+    fn guard(&mut self, mut block: SmirBlock, guard: Guard, count: u64, pc: u64) -> SmirBlock {
+        append(&mut block, guard.ops);
+        let refused = self.exit(pc);
+        self.graph.guard_exits.insert(refused);
+        let accepted = BlockId(block.id.0 + 1);
+        let check = Terminator::CondBranch {
+            cond: guard.refused,
+            true_target: refused,
+            false_target: accepted,
+        };
+        self.close(block, check, count, pc);
+        SmirBlock::new(accepted, pc)
     }
 
     /// The first of `targets` that are inside the region.
@@ -579,11 +689,10 @@ impl Assembler<'_> {
         self.close(block, leave, count, end);
     }
 
-    fn finish(mut self, entry: u64) -> RegionGraph {
-        self.graph.function.entry = self.label(entry);
+    fn finish(mut self) -> RegionGraph {
+        self.graph.function.entry = self.label(self.entry);
         // Landings were added with the branches that lead to them.
         self.graph.function.blocks.sort_by_key(|block| block.id.0);
-        self.graph.needs_aligned_sp = self.graph.uses_sp_memory && self.planner.checks_sp();
         let mut exits: Vec<_> = self
             .graph
             .exits

@@ -14,6 +14,10 @@ workspace = true
 [features]
 smir-jit = ["dep:rax-smir", "rax-smir/jit"]
 
+[[example]]
+name = "instruction_time"
+required-features = ["smir-jit"]
+
 [dependencies]
 rax-core.workspace = true
 rax-model-riscv = { workspace = true, features = ["decoder"] }

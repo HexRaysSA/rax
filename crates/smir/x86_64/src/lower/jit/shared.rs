@@ -9,6 +9,7 @@ use super::super::{X86_64Lowerer, X86Emitter};
 use super::access_helper::AccessHelper;
 use super::callout::GuestCallTarget;
 use super::compact::CalledAccess;
+use super::host_operand::HostTranslation;
 use super::status_flags::AccessFlags;
 use crate::regalloc::PhysReg;
 use crate::{
@@ -43,6 +44,16 @@ pub(in super::super) enum SharedCode {
         helper: AccessHelper,
         flags: AccessFlags,
     },
+    /// Replace a linear address with the host address of its element. Behind a
+    /// miss of an instruction that writes the element, it returns to the place
+    /// that the NOP behind the call names.
+    HostAddress(HostTranslation),
+    /// Replace the linear address of a probe that has missed with the address of
+    /// a copy of the element.
+    HostElement(HostTranslation),
+    /// Write the copy of an element back. The stack has the guest value of
+    /// `saved`.
+    HostStore { saved: Option<PhysReg>, size: u8 },
     /// Run an x87 data instruction on the FPU of the host. The frame of a TLB
     /// probe is on the stack.
     X87 { kind: X86X87DataKind, st: u8 },
@@ -230,6 +241,11 @@ impl X86_64Lowerer {
             SharedCode::CalledAccess { helper, flags } => {
                 self.emit_called_access_body(helper, flags);
             }
+            SharedCode::HostAddress(translation) => self.emit_host_translation_body(translation),
+            SharedCode::HostElement(translation) => {
+                self.emit_host_element_body(translation, false);
+            }
+            SharedCode::HostStore { saved, size } => self.emit_host_store_body(saved, size),
             SharedCode::X87 { kind, st } => self.emit_x87_body(kind, st),
             SharedCode::X87Control { kind } => self.emit_x87_control_body(kind),
             SharedCode::Retire { count } => self.emit_retirement_update(count),

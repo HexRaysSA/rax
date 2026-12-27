@@ -89,6 +89,12 @@ impl Console {
         for &byte in bytes {
             tx.send(byte).unwrap();
         }
+        Self::from_receiver(rx)
+    }
+
+    /// A console whose input a test sends while the VM runs.
+    #[cfg(any(test, feature = "test-instrumentation"))]
+    pub fn from_receiver(rx: Receiver<u8>) -> Self {
         Self {
             rx: Some(rx),
             armed: false,

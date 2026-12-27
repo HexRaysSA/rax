@@ -399,13 +399,11 @@ fn all_15_876_masked_broadcast_shapes_lift_optimize_admit_and_lower_exactly() {
                     &function.blocks[0].ops[index..]
                 )
             });
-            let unoptimized_consumed = if case.zeroing {
+            let expected_consumed = if case.zeroing {
                 10 + 5 * usize::from(case.lanes())
             } else {
                 11 + 6 * usize::from(case.lanes())
             };
-            let expected_consumed =
-                unoptimized_consumed - usize::from(matches!(level, OptLevel::O2));
             assert_eq!(sequence.consumed, expected_consumed, "{level:?} {case:?}");
             assert_eq!(sequence.memory_offset, 5, "{level:?} {case:?}");
             assert_eq!(

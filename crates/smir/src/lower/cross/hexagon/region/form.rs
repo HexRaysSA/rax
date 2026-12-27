@@ -3,6 +3,7 @@
 use super::*;
 use crate::abi::hexagon::frame::{PRED, SYSTEM_IN, SYSTEM_OUT};
 use decode::{GuestTransfer, SupervisorOperation, SupervisorTransfer};
+use place::place_results;
 use values::{Id, Lock, Micro, Store};
 
 pub(super) struct Node {
@@ -26,6 +27,15 @@ impl Node {
             Some(Some(lock)) => matches!(lock, Lock::Reserve { .. }),
             None => false,
         }
+    }
+
+    pub(super) fn reads_timer(&self) -> bool {
+        let timer = Value::Home(Counter::Timer.first());
+        let steps = self.packet.iter().flat_map(|packet| &packet.steps);
+        steps
+            .filter(|step| matches!(step, Step::Value(value) if *value == timer))
+            .count()
+            != 0
     }
 }
 
@@ -238,9 +248,12 @@ fn service(pc: u32, word: u32) -> Option<Packet> {
         steps: recorder.steps,
         stores: Vec::new(),
         registers,
+        kernels: Vec::new(),
         lines: Vec::new(),
+        placed: Vec::new(),
         flow: Flow::Constant(pc.wrapping_add(4)),
         lock: None,
+        plain: true,
     })
 }
 
@@ -406,9 +419,12 @@ pub(super) fn record(
         steps: recorder.steps,
         stores: recorder.stores,
         registers,
+        kernels: Vec::new(),
         lines,
+        placed: Vec::new(),
         flow,
         lock,
+        plain: recorder.plain,
     })
 }
 
@@ -547,6 +563,9 @@ pub(super) fn form(
         node.candidates.retain(|pc| included.contains(pc));
     }
     guard_reservations(&mut nodes);
+    for packet in nodes.iter_mut().filter_map(|node| node.packet.as_mut()) {
+        place_results(packet);
+    }
     nodes
 }
 
@@ -634,12 +653,18 @@ pub(super) fn registers(nodes: &[Node]) -> (Registers, Registers) {
                 Store::Elements { from, .. } => mark(&mut used, *from),
             }
         }
+        for cell in packet.kernels.iter().flat_map(simd::Kernel::inputs) {
+            mark(&mut used, cell);
+        }
         for &(cell, _) in &packet.registers {
             mark(&mut changed, cell);
         }
         for &(to, from) in &packet.lines {
             mark(&mut used, from);
             mark(&mut changed, to);
+        }
+        for &cell in &packet.placed {
+            mark(&mut changed, cell);
         }
     }
     used.vectors |= changed.vectors;

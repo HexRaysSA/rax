@@ -163,9 +163,7 @@ impl X86_64Vcpu {
         use rax_smir::lift::{LiftContext, MemoryReader, SmirLifter};
         use rax_smir::optimize::{OptLevel, RegionContract, optimize_region};
 
-        let Some(lift_mode) = self.jit_execution_mode() else {
-            return "<ineligible mode>".to_string();
-        };
+        let lift_mode = self.jit_execution_mode();
         let fetch_entry = if self.sregs.cs.l {
             entry
         } else {

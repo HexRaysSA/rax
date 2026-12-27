@@ -31,7 +31,7 @@ impl X86_64Lifter {
             (false, Some(0xF2)) => X86Sse4aBitfieldKind::Insert,
             _ => return Ok(Self::sse4a_invalid_opcode(prefix.cursor)),
         };
-        if prefix.lock || prefix.rex2.is_some() || !matches!(opcode, 0x78 | 0x79) {
+        if prefix.lock || !matches!(opcode, 0x78 | 0x79) {
             return Ok(Self::sse4a_invalid_opcode(prefix.cursor));
         }
 
@@ -107,7 +107,7 @@ impl X86_64Lifter {
             (Some(0xF2), false) => MemWidth::B8,
             _ => return Ok(Self::sse4a_invalid_opcode(prefix.cursor)),
         };
-        if prefix.lock || prefix.rex2.is_some() {
+        if prefix.lock {
             return Ok(Self::sse4a_invalid_opcode(prefix.cursor));
         }
 

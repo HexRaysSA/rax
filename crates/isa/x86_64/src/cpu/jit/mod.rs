@@ -4,7 +4,8 @@
 //! `frontier` finds where a region returns to the interpreter, `planner` picks
 //! the instructions that the interpreter runs inside a region, `compile` turns
 //! guest bytes into a region, `translations` keeps it for other address spaces,
-//! `execution` runs it and `chain` runs several in a row. Native code calls back
+//! `execution` runs it and `chain` runs several in a row, with the instructions of
+//! `privilege_transfer` and `segment_transfer` between them. Native code calls back
 //! through `memory`, `control_transfer`, `system` and `fallback`. `verify`
 //! compares a region with direct execution. Code writes and translation changes
 //! reach the region tables through `cpu/invalidation.rs`.
@@ -52,6 +53,8 @@ mod fallback;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod frontier;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod instruction_name;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod memory;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod planner;
@@ -63,6 +66,8 @@ mod privilege_transfer;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod profile;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod segment_transfer;
 /// Comparison of the guest code of a region with the memory.
 #[cfg(all(
     feature = "smir-jit",
@@ -74,6 +79,8 @@ mod source;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod state;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod stats;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod system;
 #[cfg(all(
@@ -118,10 +125,11 @@ pub(super) use {admission::JIT_HOT_THRESHOLD, compile::JIT_LIFT_WINDOW};
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 pub(super) use {
     admission::jit_mem_enabled,
-    chain::NativeChain,
+    chain::{ChainLimit, NativeChain},
     control_transfer::{jit_call_enabled, jit_chained_calls_enabled, rax_jit_call},
     fallback::{jit_strict_host_enabled, rax_jit_exec_fallback_insn},
     state::{ActiveGuestRegsPtr, jit_mxcsr_masks_all_exceptions, merge_native_rflags},
+    stats::NativeStats,
     system::{rax_jit_read_cr8, rax_jit_tsc, rax_jit_write_control},
 };
 

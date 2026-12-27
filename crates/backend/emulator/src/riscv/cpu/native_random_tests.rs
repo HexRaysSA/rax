@@ -1,11 +1,12 @@
 //! Random machine programs with devices, timer and software interrupts, both
 //! privileged modes and self-modifying code, compared with the interpreter. One
-//! or two harts take turns and share their data.
+//! or two harts take turns and share their data. Their owner runs them with exact
+//! budgets and in batches that end in front of observed addresses.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use rax_contracts::{RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_core::timing::{ClockMode, TimingContext};
 use rax_isa_riscv::cpu::Priv;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -284,8 +285,44 @@ enum Call {
     Budget(u64),
     /// `step_insns` with an optional end address.
     Steps(u64, Option<u64>),
+    /// `continue_insns` with an optional end address.
+    Continue(u64, Option<u64>),
+    /// Stop batches in front of the instructions in these ranges.
+    Stops([(u64, u64); 2]),
     /// Continue on a hart that restores the checkpoint of this one.
     Replace,
+}
+
+impl Call {
+    fn new(random: &mut Random, start: &Start, follows_batch: bool) -> Self {
+        let budget = match random.below(4) {
+            0 => 1 + random.below(4),
+            1 => 1 + random.below(100),
+            _ => 1 + random.below(3000),
+        };
+        let address = |random: &mut Random| start.base + random.pick(&start.program.starts);
+        match random.below(16) {
+            0 => Call::Replace,
+            1 => Call::Stops([(); 2].map(|()| {
+                let first = match random.below(4) {
+                    0 => HANDLER + 4 * random.below(18),
+                    _ => address(random),
+                };
+                // The first range is empty.
+                random.pick(&[(1, 0), (first, first), (first, first), (first, first + 40)])
+            })),
+            2..=7 => {
+                let end = address(random);
+                let until = random.pick(&[None, Some(end)]);
+                if follows_batch && random.below(4) != 0 {
+                    Call::Continue(budget, until)
+                } else {
+                    Call::Steps(budget, until)
+                }
+            }
+            _ => Call::Budget(budget),
+        }
+    }
 }
 
 /// The code of a hart and the state in which it starts.
@@ -398,21 +435,11 @@ impl System {
         let harts: Vec<_> = (0..1 + random.below(2))
             .map(|id| Start::new(random, id))
             .collect();
+        let mut follows_batch = [false; 2];
         let calls = (0..CALLS).map(|_| {
             let id = random.below(harts.len() as u64) as usize;
-            let budget = match random.below(4) {
-                0 => 1 + random.below(4),
-                1 => 1 + random.below(100),
-                _ => 1 + random.below(3000),
-            };
-            let call = match random.below(12) {
-                0 => Call::Replace,
-                1..=3 => {
-                    let end = harts[id].base + random.pick(&harts[id].program.starts);
-                    Call::Steps(budget, random.pick(&[None, Some(end)]))
-                }
-                _ => Call::Budget(budget),
-            };
+            let call = Call::new(random, &harts[id], follows_batch[id]);
+            follows_batch[id] = matches!(call, Call::Steps(..) | Call::Continue(..));
             (id, call)
         });
         Self {
@@ -476,13 +503,22 @@ impl System {
                     }
                     (run.retired, format!("{:?}", run.stop))
                 }
-                Call::Steps(budget, until) => {
+                Call::Steps(budget, until) | Call::Continue(budget, until) => {
                     let mut attempted = 0;
-                    let result = current.step_insns(budget, until, &mut attempted);
+                    let result = match call {
+                        Call::Continue(..) => current.continue_insns(budget, until, &mut attempted),
+                        _ => current.step_insns(budget, until, &mut attempted),
+                    };
                     if matches!(result, Ok(Some(VcpuExit::Hlt))) {
                         current.wake();
                     }
-                    (attempted, format!("{result:?}"))
+                    let is_stop = current.stop_ranges.contains(current.current_pc());
+                    let place = if is_stop { " in front of a stop" } else { "" };
+                    (attempted, format!("{result:?}{place}"))
+                }
+                Call::Stops(ranges) => {
+                    assert!(current.set_stop_ranges(&Arc::new(StopRanges::new(ranges))));
+                    (0, "stops".to_string())
                 }
                 Call::Replace => {
                     executions += current.jit_stats().native_executions;
@@ -572,6 +608,7 @@ fn random_machines_match_direct_execution() {
         "Exit(Hlt)",
         "Exit(MmioWrite",
         "Ok(None)",
+        "Ok(None) in front of a stop",
         "Ok(Some(Hlt))",
         "Ok(Some(MmioWrite",
         "replaced",

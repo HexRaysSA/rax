@@ -129,6 +129,50 @@ fn private_copy_write_probes_acquire_once_under_concurrent_translation() {
     assert_eq!(space.acquired_private_bytes(BASE, PAGE_SIZE), PAGE_SIZE);
 }
 
+/// Another thread can store to a page at the time of a change of its access.
+#[test]
+fn a_change_of_the_access_keeps_the_charge_of_a_concurrent_write() {
+    use std::sync::Barrier;
+
+    const PAGES: u64 = 32;
+    const ROUNDS: usize = 400;
+    let space = space();
+    let start = Barrier::new(2);
+    let written = Barrier::new(2);
+    let mut wrong: Vec<(usize, u64)> = Vec::new();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..ROUNDS {
+                start.wait();
+                for page in 0..PAGES {
+                    space.write(BASE + page * PAGE_SIZE, &[1]).unwrap();
+                }
+                written.wait();
+            }
+        });
+        for round in 0..ROUNDS {
+            space
+                .map(BASE, PAGES * PAGE_SIZE, Mapping::anonymous(RW))
+                .unwrap();
+            space
+                .probe(BASE, (PAGES * PAGE_SIZE) as usize, MemoryAccessKind::Read)
+                .unwrap();
+            space.track_private_copies(BASE, PAGES * PAGE_SIZE).unwrap();
+            start.wait();
+            for perms in [Perms::all(), RW, Perms::all(), RW] {
+                space.protect(BASE, PAGES * PAGE_SIZE, perms).unwrap();
+            }
+            written.wait();
+            let charged = space.acquired_private_bytes(BASE, PAGES * PAGE_SIZE);
+            // The other thread has to reach its end before a panic.
+            if charged != PAGES * PAGE_SIZE {
+                wrong.push((round, charged));
+            }
+        }
+    });
+    assert_eq!(wrong, []);
+}
+
 #[test]
 fn private_copy_raw_write_to_readonly_shared_backing_acquires_no_charge() {
     use crate::mm::{Backing, SharedObject, anonymous_file};

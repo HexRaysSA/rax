@@ -11,6 +11,7 @@ use crate::hash::FastHashMap;
 use crate::ir::SmirBlock;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, ArchReg, ArmReg, OpWidth, SrcOperand, VReg};
+use crate::optimize::analysis::register_map::RegisterMap;
 use crate::optimize::analysis::registers::holds_plain_value;
 
 /// Access of one operation.
@@ -73,7 +74,7 @@ type Value = (u32, i64);
 /// Values of the registers.
 #[derive(Default)]
 struct Values {
-    known: FastHashMap<VReg, Value>,
+    known: RegisterMap<Value>,
     roots: u32,
 }
 
@@ -89,7 +90,7 @@ impl Values {
         if !holds_plain_value(register) {
             return self.fresh();
         }
-        if let Some(&value) = self.known.get(&register) {
+        if let Some(&value) = self.known.get(register) {
             return value;
         }
         let value = self.fresh();
@@ -113,7 +114,7 @@ impl Values {
     fn write(&mut self, register: VReg, value: Value) {
         // Another name of the stack pointer can stand for the same register.
         if let VReg::Arch(ArchReg::Arm(ArmReg::SpEl(_) | ArmReg::Pstate)) = register {
-            self.known.remove(&VReg::Arch(ArchReg::Arm(ArmReg::Sp)));
+            self.known.remove(VReg::Arch(ArchReg::Arm(ArmReg::Sp)));
         }
         self.known.insert(register, value);
     }

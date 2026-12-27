@@ -19,6 +19,19 @@ pub(super) struct InterpretedAccess {
     bytes: u32,
     /// `Aarch64GuestRegs::ACCESS_*`
     access: u64,
+    /// Offset of the inline access, if the runtime can ask for its repetition.
+    start: Option<usize>,
+}
+
+impl InterpretedAccess {
+    /// Permit the repetition of the inline access at the code offset `start`.
+    pub(super) fn repeatable_at(self, start: usize) -> Self {
+        Self {
+            access: self.access | Aarch64GuestRegs::ACCESS_REPEATABLE,
+            start: Some(start),
+            ..self
+        }
+    }
 }
 
 impl Aarch64Lowerer {
@@ -73,6 +86,7 @@ impl Aarch64Lowerer {
             position: self.instruction_position(guest_pc),
             bytes,
             access,
+            start: None,
         }
     }
 
@@ -200,6 +214,6 @@ impl Aarch64Lowerer {
         self.emit_mov_imm(4, i64::from(access.bytes), OpWidth::W64)?;
         self.emit_mov_imm(5, access.access as i64, OpWidth::W64)?;
         let callback = Aarch64GuestRegs::ACCESS_CALLOUT_FN_OFFSET;
-        self.emit_instruction_callback(access.position, callback, None)
+        self.emit_instruction_callback(access.position, callback, None, access.start)
     }
 }

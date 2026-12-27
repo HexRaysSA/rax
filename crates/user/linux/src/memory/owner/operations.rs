@@ -83,6 +83,9 @@ pub(super) fn execute(
                 CodeChanges::Ranges(ranges) => (false, ranges),
                 CodeChanges::All => (true, Vec::new()),
             };
+            // Other processes write to shared code without a report.
+            let all = all || space.has_shared_code();
+            let ranges = if all { Vec::new() } else { ranges };
             Ok(Value::Code { epoch, all, ranges })
         }
         Operation::Mappings { offset } => {

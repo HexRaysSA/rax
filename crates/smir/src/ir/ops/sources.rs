@@ -1,6 +1,5 @@
 //! Exhaustive source-register metadata for scalar, memory, and system operations.
 
-use super::scalar_metadata;
 use crate::ir::ops::{
     OpKind, X86LmswOp, X86LmswSource, X86MonitorMwaitOp, X86SelectorQueryOp,
     X86SelectorQuerySource, X86SelectorVerifyOp, X86SelectorVerifySource, X86SmswOp, X86SmswTarget,
@@ -13,7 +12,13 @@ impl OpKind {
     /// Get source registers used by this operation
     pub fn source_vregs(&self) -> Vec<VReg> {
         let mut result = Vec::new();
+        self.append_source_vregs(&mut result);
+        result
+    }
 
+    /// Append the registers of [`Self::source_vregs`] to `result`. Walks over
+    /// many operations use one vector for all of them.
+    pub fn append_source_vregs(&self, result: &mut Vec<VReg>) {
         match self {
             OpKind::ArmPauth(..)
             | OpKind::ArmInstructionBegin { .. }
@@ -72,7 +77,8 @@ impl OpKind {
             | OpKind::Cmp { src1, src2, .. }
             | OpKind::Cmn { src1, src2, .. }
             | OpKind::Test { src1, src2, .. } => {
-                return scalar_metadata::scalar_alu_sources(*src1, src2);
+                result.push(*src1);
+                result.extend(src2.register());
             }
 
             OpKind::Shld {
@@ -106,7 +112,7 @@ impl OpKind {
 
             OpKind::MulU { src1, src2, .. } | OpKind::MulS { src1, src2, .. } => {
                 result.push(*src1);
-                result.extend(src2.regs());
+                result.extend(src2.register());
             }
 
             OpKind::DivU {
@@ -142,7 +148,7 @@ impl OpKind {
                     result.push(rdx);
                 }
 
-                result.extend(src2.regs());
+                result.extend(src2.register());
             }
 
             OpKind::MulAdd {
@@ -270,7 +276,7 @@ impl OpKind {
                 result.push(*dst_in);
             }
 
-            OpKind::Mov { src, .. } => return src.regs(),
+            OpKind::Mov { src, .. } => result.extend(src.register()),
 
             // Conditional move preserves `dst` when the condition is false, so
             // both `dst` and `src` are read.
@@ -297,7 +303,7 @@ impl OpKind {
             }
 
             OpKind::Lea { addr, .. } | OpKind::X86Lea { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::Xchg { reg1, reg2, .. } => {
@@ -321,19 +327,19 @@ impl OpKind {
             | OpKind::HexagonZeroLine { addr }
             | OpKind::AtomicLoad { addr, .. }
             | OpKind::LoadExclusive { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::Store { src, addr, .. } | OpKind::AtomicStore { src, addr, .. } => {
                 result.push(*src);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             // Predicated load: reads the predicate `cond` and the address base
             // register(s). The `dst` is conditionally written (in dests()).
             OpKind::PredLoad { cond, addr, .. } => {
                 result.push(*cond);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::PredVLoad {
@@ -341,7 +347,7 @@ impl OpKind {
             } => {
                 result.push(*dst);
                 result.push(*cond);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             // Predicated store: reads the predicate `cond`, the source operand
@@ -353,7 +359,7 @@ impl OpKind {
                 if let SrcOperand::Reg(r) = src {
                     result.push(*r);
                 }
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::RepStos {
@@ -373,7 +379,7 @@ impl OpKind {
             }
 
             OpKind::LoadPair { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::StorePair {
@@ -381,11 +387,11 @@ impl OpKind {
             } => {
                 result.push(*src1);
                 result.push(*src2);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::AtomicRmw { addr, src, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.push(*src);
             }
 
@@ -395,7 +401,7 @@ impl OpKind {
                 new_val,
                 ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.push(*expected);
                 result.push(*new_val);
             }
@@ -408,19 +414,19 @@ impl OpKind {
                 new_hi,
                 ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.extend([*expected_lo, *expected_hi, *new_lo, *new_hi]);
             }
 
             OpKind::AtomicCmpXadd { addr, cmp, add, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.push(*cmp);
                 result.push(*add);
             }
 
             OpKind::StoreExclusive { src, addr, .. } => {
                 result.push(*src);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::IoIn { port, .. } => {
@@ -892,7 +898,7 @@ impl OpKind {
             } => {
                 result.push(*src);
                 result.extend(mask.iter().copied());
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::ArmSimdLong(operation) => result.extend(operation.sources()),
@@ -1006,7 +1012,7 @@ impl OpKind {
 
             OpKind::X86Sse4aMovntStore { src, addr, .. } => {
                 result.push(*src);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::VConflict { src, mask, .. } => {
@@ -1614,26 +1620,27 @@ impl OpKind {
             }
 
             OpKind::VLoad { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::X86LoadMxcsr { addr, .. } | OpKind::X86StoreMxcsr { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::CheckMemoryAlignment { addr, cond, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.extend(*cond);
             }
 
             OpKind::X86CacheControl { addr, .. }
             | OpKind::X86CheckAlignment { addr, .. }
-            | OpKind::X86CheckAlignmentAc { addr, .. } => {
-                result.extend(addr.regs());
+            | OpKind::X86CheckAlignmentAc { addr, .. }
+            | OpKind::X86CheckStore { addr, .. } => {
+                result.extend(addr.registers());
             }
 
             OpKind::X86FxSave { addr, .. } | OpKind::X86FxRstor { addr, .. } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::X86XSave {
@@ -1648,7 +1655,7 @@ impl OpKind {
                 src_high,
                 ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.extend([*src_low, *src_high]);
             }
 
@@ -1673,11 +1680,11 @@ impl OpKind {
             }) => {
                 result.extend([*rcx, *hint]);
                 if let Some(addr) = addr {
-                    result.extend(addr.regs());
+                    result.extend(addr.registers());
                 }
             }
             OpKind::X86WaitPkg(X86WaitPkgOp::Umonitor { addr, .. }) => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
             OpKind::X86WaitPkg(
                 X86WaitPkgOp::Umwait {
@@ -1718,11 +1725,11 @@ impl OpKind {
             OpKind::X86Smsw(X86SmswOp {
                 target: X86SmswTarget::Memory { addr },
                 ..
-            }) => result.extend(addr.regs()),
+            }) => result.extend(addr.registers()),
             OpKind::X86SystemSelectorStore(X86SystemSelectorStoreOp {
                 target: X86SystemSelectorTarget::Memory { addr },
                 ..
-            }) => result.extend(addr.regs()),
+            }) => result.extend(addr.registers()),
             OpKind::X86SystemSelectorStore(X86SystemSelectorStoreOp {
                 target: X86SystemSelectorTarget::Stack { stack_pointer, .. },
                 ..
@@ -1734,7 +1741,7 @@ impl OpKind {
             OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
                 source: X86SystemSelectorSource::Memory { addr, .. },
                 ..
-            }) => result.extend(addr.regs()),
+            }) => result.extend(addr.registers()),
             OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
                 source: X86SystemSelectorSource::Stack { stack_pointer, .. },
                 ..
@@ -1749,7 +1756,7 @@ impl OpKind {
                     },
                 ..
             }) => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 if *offset_width == OpWidth::W16 {
                     result.push(*dst);
                 }
@@ -1761,7 +1768,7 @@ impl OpKind {
             OpKind::X86SelectorVerify(X86SelectorVerifyOp {
                 source: X86SelectorVerifySource::Memory { addr, .. },
                 ..
-            }) => result.extend(addr.regs()),
+            }) => result.extend(addr.registers()),
             OpKind::X86SelectorQuery(X86SelectorQueryOp {
                 dst,
                 source: X86SelectorQuerySource::Register { src },
@@ -1773,7 +1780,7 @@ impl OpKind {
                 ..
             }) => {
                 result.push(*dst);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
             OpKind::X86FarJump(jump) => result.extend(jump.addr.regs()),
             OpKind::X86FarCall(call) => result.extend(call.addr.regs()),
@@ -1790,7 +1797,7 @@ impl OpKind {
             OpKind::X86Lmsw(X86LmswOp {
                 source: X86LmswSource::Memory { addr },
                 ..
-            }) => result.extend(addr.regs()),
+            }) => result.extend(addr.registers()),
             OpKind::X86DescriptorTableStore(store) => result.extend(store.addr.regs()),
             OpKind::X86DescriptorTableLoad(load) => result.extend(load.addr.regs()),
             OpKind::X86Invlpg(invlpg) => result.extend(invlpg.addr.regs()),
@@ -1807,25 +1814,25 @@ impl OpKind {
                 new_hi,
                 ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
                 result.extend([*compare_lo, *compare_hi, *new_lo, *new_hi]);
             }
 
             OpKind::X86X87Control {
                 addr: Some(addr), ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::X86X87Data {
                 addr: Some(addr), ..
             } => {
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             OpKind::VStore { src, addr, .. } => {
                 result.push(*src);
-                result.extend(addr.regs());
+                result.extend(addr.registers());
             }
 
             // Operations with no source registers
@@ -1922,6 +1929,5 @@ impl OpKind {
         if self.is_hexagon_fp() {
             result.push(VReg::Arch(ArchReg::Hexagon(HexagonReg::Usr)));
         }
-        result
     }
 }

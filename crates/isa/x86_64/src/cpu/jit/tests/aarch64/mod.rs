@@ -7,6 +7,7 @@ mod bit_fields;
 pub(super) mod census;
 mod chaining;
 mod control;
+mod decoded;
 mod legacy;
 mod long_strings;
 mod masked_loads;
@@ -14,8 +15,10 @@ mod memory;
 mod operand_lengths;
 mod ordering;
 mod programs;
+mod returns;
 mod shared_lookups;
 mod stress;
+mod supervisor_programs;
 mod system;
 mod vector_loops;
 mod vector_programs;
@@ -28,9 +31,11 @@ use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
 
 use super::super::JitRegion;
-use super::census::differential::differences;
+use super::census::differential::{Random, differences, fill_x87_stack};
 use super::census::machine::{Machine, Mode};
 use crate::cpu::X86_64Vcpu;
+
+pub(super) use programs::setting;
 
 /// HLT ends every region.
 const HLT: u8 = 0xF4;
@@ -46,11 +51,34 @@ struct Stop {
     retired: u64,
 }
 
+/// Fill the vector, opmask, MMX and x87 registers, and choose the rounding mode
+/// and the handling of denormal numbers. All exceptions stay masked.
+pub(super) fn randomize(machine: &mut Machine, seed: u64) {
+    /// DAZ, the rounding mode and FTZ.
+    const CONTROL: u32 = 0xE040;
+    let mut random = Random(seed);
+    let cpu = &mut machine.cpu;
+    let regs = &mut cpu.regs;
+    for value in [&mut regs.xmm, &mut regs.ymm_high] {
+        value.as_flattened_mut().fill_with(|| random.operand());
+    }
+    for value in [regs.zmm_high.as_flattened_mut(), &mut regs.k, &mut regs.mm] {
+        value.fill_with(|| random.operand());
+    }
+    let upper = regs.zmm_ext.as_flattened_mut();
+    upper.fill_with(|| random.operand());
+    cpu.mxcsr = 0x1F80 | (random.next() as u32 & CONTROL);
+    fill_x87_stack(cpu, &mut random);
+}
+
 /// Region at RIP, from the region table or compiled now. As in the run loop, its
 /// pages have to be accessible.
 fn region_at_rip(cpu: &mut X86_64Vcpu) -> Option<Arc<JitRegion>> {
     let key = cpu.jit_cache_key(cpu.regs.rip);
-    let region = if let Some(Some(region)) = cpu.jit_cache.get(&key) {
+    let limit = cpu.code_limit();
+    let region = if let Some(Some(region)) = cpu.jit_cache.get(&key)
+        && region.has_code_limit(limit)
+    {
         Some(Arc::clone(region))
     } else {
         let region = cpu
@@ -61,6 +89,18 @@ fn region_at_rip(cpu: &mut X86_64Vcpu) -> Option<Arc<JitRegion>> {
         region
     };
     region.filter(|region| cpu.jit_source_pages_accessible(region))
+}
+
+/// Host instructions of `region`. The first ones are those of its first guest
+/// instruction.
+fn host_code(region: &JitRegion) -> Vec<u32> {
+    let (base, len) = region.exec.mapping_bounds();
+    // SAFETY: the mapping belongs to the region and is readable.
+    let bytes = unsafe { std::slice::from_raw_parts(base, len) };
+    bytes[region.chain_offset..]
+        .chunks_exact(4)
+        .map(|word| u32::from_le_bytes(word.try_into().expect("four bytes")))
+        .collect()
 }
 
 /// Enter the region at RIP. Returns whether it has retired an instruction.

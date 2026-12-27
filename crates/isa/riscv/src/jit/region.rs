@@ -53,6 +53,10 @@ impl Limits<'_> {
         executed: None,
         provisional: false,
     };
+    /// Instructions of a region that the hart often left for another one. Code
+    /// that stays in its region gains nothing from a larger one, whose
+    /// procedures share the host registers.
+    pub const JOINED_INSTRUCTIONS: usize = 1024;
     pub const SINGLE: Self = Self {
         instructions: 1,
         block_instructions: 1,
@@ -99,7 +103,8 @@ pub(super) struct Variant {
     translates: bool,
     /// `vtype` that the code may require at its entry.
     entry_vtype: u64,
-    /// Whether the code works without NaN-boxed values at its entry.
+    /// Whether the code works without NaN-boxed values at its entry and in
+    /// rounding modes that the host lacks.
     unknown_floats: bool,
     /// Whether another compilation would gain nothing: no call leaves the region
     /// because of the size of its procedure, and no jump has a target that is
@@ -161,7 +166,7 @@ impl Code {
 
     /// Host address that a chained exit jumps to.
     pub fn entry_address(&self) -> u64 {
-        self.executable.as_ptr() as u64 + self.entry_offset as u64
+        self.executable.as_ptr() as u64
     }
 
     /// Completed instructions of the unfinished block at `pc`, and whether a
@@ -191,6 +196,8 @@ pub(super) struct Region {
     specializations: u32,
     /// How often [`sample`](Self::sample) found the hart in the region.
     samples: Cell<u32>,
+    /// The samples after which the hart soon entered another region.
+    departures: Cell<u32>,
 }
 
 impl Region {
@@ -212,6 +219,7 @@ impl Region {
             float_refusals: Cell::new(0),
             specializations,
             samples: Cell::new(0),
+            departures: Cell::new(0),
         })
     }
 
@@ -238,9 +246,9 @@ impl Region {
         refusals.set(refusals.get().saturating_add(1));
     }
 
-    /// Whether registers without a NaN-boxed value stopped several entries.
-    /// The first instruction may have left for another reason, which costs one
-    /// more compilation.
+    /// Whether registers without a NaN-boxed value, or a rounding mode that the
+    /// host lacks, stopped several entries. The first instruction may have left
+    /// for another reason, which costs one more compilation.
     fn needs_unknown_floats(&self) -> bool {
         self.float_refusals.get() >= Self::MAX_REFUSALS && !self.code.variant.unknown_floats
     }
@@ -251,9 +259,17 @@ impl Region {
     }
 
     /// Note that the hart was in the region at a moment that does not depend on
-    /// the code.
-    pub fn sample(&self) {
+    /// the code, and whether it jumped to another region soon after that.
+    pub fn sample(&self, departs: bool) {
         self.samples.set(self.samples.get().saturating_add(1));
+        self.departures
+            .set(self.departures.get().saturating_add(departs.into()));
+    }
+
+    /// Whether the hart usually stays only for few instructions, because the
+    /// code that it runs is spread over several regions.
+    pub fn is_left_often(&self) -> bool {
+        self.departures.get() > self.samples.get() / 2
     }
 
     #[cfg(test)]
@@ -363,7 +379,8 @@ pub(super) struct RegionCompiler {
     /// Value of `vtype` that regions are compiled for. They check it when they
     /// depend on it.
     entry_vtype: u64,
-    /// Whether the next region must not expect NaN-boxed values at its entry.
+    /// Whether the next region must not expect NaN-boxed values and a rounding
+    /// mode of the host at its entry.
     unknown_floats: bool,
     /// Earlier compilations of the next region for other values.
     specializations: u32,
@@ -449,7 +466,10 @@ impl RegionCompiler {
             )?;
             match self.lower(graph, source, level, limits) {
                 Ok(code) => return Some(code),
-                Err(LowerError::StackOverflow { .. }) if limits.instructions > 1 => {
+                // The frame is too large, or the code for a branch of the host.
+                Err(LowerError::StackOverflow { .. } | LowerError::RelocationOutOfRange { .. })
+                    if limits.instructions > 1 =>
+                {
                     limits.instructions = limits.instructions.div_ceil(2);
                     limits.block_instructions = limits.block_instructions.div_ceil(2);
                 }

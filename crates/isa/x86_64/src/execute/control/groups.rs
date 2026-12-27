@@ -3,7 +3,9 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
-use super::call::{call_far_protected_or_real, near_branch_op_size, validate_far_selector};
+use super::call::call_near;
+use super::near::{near_branch_op_size, near_branch_target};
+use super::segmented::{complete, operand_width};
 use super::{X86FarCallLoadFault, X86FarJumpLoadFault};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::data::stack_op_size;
@@ -212,11 +214,19 @@ fn group5_call_far(
         }
     }
 
-    // Read offset and selector from memory
-    let offset = vcpu.read_mem(addr, offset_size)?;
-    let selector = vcpu.mmu.read_u16(addr + offset_size as u64, &vcpu.sregs)?;
-    let ret_addr = vcpu.regs.rip + ctx.cursor as u64;
-    call_far_protected_or_real(vcpu, offset_size, selector, offset, ret_addr)
+    let (selector, offset) = read_far_pointer(vcpu, addr, offset_size)?;
+    let return_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+    let width = operand_width(offset_size);
+    let result = vcpu.call_far_segmented(selector, offset, width, return_rip);
+    complete(vcpu, result)
+}
+
+/// Read the far pointer at the linear address `address` outside 64-bit mode.
+fn read_far_pointer(vcpu: &mut X86_64Vcpu, address: u64, offset_size: u8) -> Result<(u16, u64)> {
+    let offset = vcpu.read_mem(address, offset_size)?;
+    let selector_address = vcpu.segment_linear(address, u64::from(offset_size));
+    let selector = vcpu.read_mem(selector_address, 2)? as u16;
+    Ok((selector, offset))
 }
 
 /// JMP FAR m16:16/m16:32/m16:64 (0xFF /5), cold path.
@@ -276,17 +286,11 @@ fn group5_jmp_far(
         }
     }
 
-    // Read offset and selector from memory
-    let offset = vcpu.read_mem(addr, offset_size)?;
-    let selector = vcpu.mmu.read_u16(addr + offset_size as u64, &vcpu.sregs)?;
-    validate_far_selector(vcpu, selector)?;
-
-    // Load new CS:IP. Far JMP cannot lower CPL; use the same lenient,
-    // CPL-preserving CS load as the immediate far-JMP path so a CPL3 guest
-    // cannot escalate to ring 0 through the memory-indirect form.
-    vcpu.load_code_segment_far_jmp(selector);
-    vcpu.regs.rip = offset;
-    Ok(None)
+    let (selector, offset) = read_far_pointer(vcpu, addr, offset_size)?;
+    let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+    let width = operand_width(offset_size);
+    let result = vcpu.jump_far_segmented(selector, offset, width, next_rip);
+    complete(vcpu, result)
 }
 
 /// PUSH r/m16/32/64 (0xFF /6), cold path.
@@ -321,26 +325,6 @@ fn group5_push(
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
-}
-
-fn mask_near_ip(ip: u64, op_size: u8) -> u64 {
-    match op_size {
-        2 => ip & 0xffff,
-        4 => ip & 0xffff_ffff,
-        _ => ip,
-    }
-}
-
-fn push_near_return(vcpu: &mut X86_64Vcpu, op_size: u8, ret_addr: u64) -> Result<()> {
-    match op_size {
-        2 => vcpu.push16(ret_addr as u16),
-        4 => vcpu.push32(ret_addr as u32),
-        8 => vcpu.push64(ret_addr),
-        _ => Err(Error::Emulator(format!(
-            "invalid near CALL return size: {}",
-            op_size
-        ))),
-    }
 }
 
 /// Group 5: INC/DEC/CALL/JMP/PUSH (0xFF)
@@ -391,10 +375,8 @@ pub fn group5(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
                 ctx.cursor = modrm_start + 1 + extra;
                 vcpu.read_mem(addr, op_size)?
             };
-            let ret_addr = vcpu.regs.rip + ctx.cursor as u64;
-
-            push_near_return(vcpu, op_size, ret_addr)?;
-            vcpu.regs.rip = mask_near_ip(target, op_size);
+            let return_address = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+            call_near(vcpu, op_size, target, return_address)?;
         }
         3 => {
             // CALL FAR m16:16/m16:32/m16:64 (cold; far transfers are rare).
@@ -411,7 +393,7 @@ pub fn group5(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
                 ctx.cursor = modrm_start + 1 + extra;
                 vcpu.read_mem(addr, op_size)?
             };
-            vcpu.regs.rip = mask_near_ip(target, op_size);
+            vcpu.regs.rip = near_branch_target(vcpu, target, op_size)?;
         }
         5 => {
             // JMP FAR m16:16/m16:32/m16:64 (cold; far transfers are rare).

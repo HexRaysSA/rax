@@ -1,0 +1,502 @@
+//! Instructions that execute on the host address of their memory operand, against
+//! the general forms, which other tests compare with the interpreter.
+
+use std::collections::HashMap;
+
+use super::compact::PC;
+use super::*;
+use crate::SmirLowerer;
+use rax_smir::ir::X86LiftMode;
+
+/// How the code of a region is put together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Form {
+    /// Instructions execute on the host address of their operand.
+    host: bool,
+    /// Blocks outside of loops call the translation.
+    compact: bool,
+    /// The region uses the registers that it does not name.
+    borrows: bool,
+}
+
+const GENERAL: Form = Form {
+    host: false,
+    compact: false,
+    borrows: false,
+};
+
+struct Lowered {
+    code: Vec<u8>,
+    entry: usize,
+    /// Number of borrowed registers.
+    borrowed: usize,
+}
+
+fn lift(code: &[u8], mode: X86LiftMode) -> SmirFunction {
+    let mut lifter = X86_64Lifter::strict();
+    lifter.set_mode(mode);
+    lifter.set_interpreter_frontiers(true);
+    lifter.set_instruction_retirement(true);
+    let mut context = LiftContext::new(SourceArch::X86_64);
+    lifter
+        .lift_function_from_slice(PC & lift_mask(mode), code, &mut context)
+        .unwrap_or_else(|error| panic!("{code:02X?}: {error:?}"))
+}
+
+/// Bits of a guest PC.
+fn lift_mask(mode: X86LiftMode) -> u64 {
+    match mode {
+        X86LiftMode::Mode64 => u64::MAX,
+        _ => 0xFFFF,
+    }
+}
+
+/// Lower a program that ends with HLT, where the region leaves.
+fn lower(code: &[u8], mode: X86LiftMode, form: Form) -> Lowered {
+    try_lower(code, mode, form).unwrap_or_else(|error| panic!("{form:?} {code:02X?}: {error:?}"))
+}
+
+fn try_lower(code: &[u8], mode: X86LiftMode, form: Form) -> Result<Lowered, LowerError> {
+    let function = lift(code, mode);
+    let end = (PC & lift_mask(mode)) + code.len() as u64 - 1;
+    let exits: HashMap<_, _> = function
+        .blocks
+        .iter()
+        .filter(|block| block.guest_pc == end)
+        .map(|block| (block.id, end))
+        .collect();
+    assert!(!exits.is_empty(), "{code:02X?}: no block at the end");
+    let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_host_operands(form.host);
+    lowerer.set_compact_code(form.compact);
+    lowerer.set_borrowed_registers(form.borrows);
+    lowerer.set_mem_helpers(true);
+    lowerer.set_jit_fault_deopt_guards(true);
+    lowerer.set_native_exits(exits);
+    let result = lowerer.lower_function(&function)?;
+    assert!(result.relocations.is_empty());
+    Ok(Lowered {
+        code: lowerer.finalize()?,
+        entry: result.entry_offset,
+        borrowed: lowerer.borrowed_registers(),
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn an_instruction_with_a_memory_operand_takes_fewer_bytes() {
+    let cases: [(&str, &[u8]); 5] = [
+        ("cmp byte [rdi], 5", &[0x80, 0x3F, 0x05]),
+        ("add rax, [rbx + rcx*8]", &[0x48, 0x03, 0x04, 0xCB]),
+        ("add [rbx], rcx", &[0x48, 0x01, 0x0B]),
+        ("inc dword [rsi]", &[0xFF, 0x06]),
+        ("movzx eax, byte [rsi]", &[0x0F, 0xB6, 0x06]),
+    ];
+    for (name, instruction) in cases {
+        let size = |form, count: usize| {
+            let mut code = instruction.repeat(count);
+            code.push(0xF4);
+            lower(&code, X86LiftMode::Mode64, form).code.len()
+        };
+        for compact in [false, true] {
+            let site = |host| {
+                let form = Form {
+                    host,
+                    compact,
+                    borrows: true,
+                };
+                (size(form, 12) - size(form, 4)) / 8
+            };
+            let (general, host) = (site(false), site(true));
+            assert!(
+                host * 4 < general * 3,
+                "{name} compact={compact}: {host} bytes against {general}"
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod native {
+    use super::super::compact::native::{BASE, Memory, STATUS, state};
+    use super::*;
+    use crate::admission::{ExecMem, GuestRegs};
+
+    /// SplitMix64.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut value = self.0;
+            value = (value ^ value >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            value = (value ^ value >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
+            value ^ value >> 31
+        }
+
+        fn below(&mut self, count: usize) -> usize {
+            (self.next() % count as u64) as usize
+        }
+
+        fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+            choices[self.below(choices.len())]
+        }
+
+        fn one_in(&mut self, count: usize) -> bool {
+            self.below(count) == 0
+        }
+    }
+
+    /// Roles of the registers in a program. A register with an address keeps
+    /// its value.
+    struct Roles {
+        bases: [u8; 2],
+        index: u8,
+        values: Vec<u8>,
+    }
+
+    impl Roles {
+        /// `free` registers from R8 to R15 have no role.
+        fn new(random: &mut Random, mode: X86LiftMode, free: usize) -> Self {
+            let mut registers: Vec<u8> = match mode {
+                X86LiftMode::Mode64 => (0..=31).collect(),
+                _ => (0..=7).collect(),
+            };
+            for position in (1..registers.len()).rev() {
+                registers.swap(position, random.below(position + 1));
+            }
+            let mut left = free;
+            registers.retain(|register| {
+                let is_free = left > 0 && (8..16).contains(register);
+                left -= usize::from(is_free);
+                !is_free
+            });
+            // Most registers with an address are in the host.
+            registers.sort_by_key(|&register| register > 15);
+            let index = registers
+                .iter()
+                .position(|&register| register != 4)
+                .expect("an index register");
+            let index = registers.remove(index);
+            let last = registers.pop().expect("a base register");
+            let first = registers.remove(0);
+            Self {
+                bases: [first, last],
+                index,
+                values: registers,
+            }
+        }
+    }
+
+    struct Generator<'a> {
+        random: &'a mut Random,
+        roles: Roles,
+        mode: X86LiftMode,
+        code: Vec<u8>,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Operand {
+        base: u8,
+        index: Option<(u8, u8)>,
+        displacement: i8,
+        /// Address size of 32 bits in 64-bit code.
+        narrow: bool,
+        /// FS is the segment.
+        segment: bool,
+    }
+
+    impl Generator<'_> {
+        /// Encode an instruction of map 0 or 1. `reg` is a register or a digit.
+        fn emit(
+            &mut self,
+            size: usize,
+            escape: bool,
+            opcode: u8,
+            reg: u8,
+            memory: Option<Operand>,
+            rm: u8,
+        ) {
+            let (base, index) = match memory {
+                Some(memory) => (memory.base, memory.index),
+                None => (rm, None),
+            };
+            if memory.is_some_and(|memory| memory.segment) {
+                self.code.push(0x64);
+            }
+            if memory.is_some_and(|memory| memory.narrow) {
+                self.code.push(0x67);
+            }
+            if size == 2 {
+                self.code.push(0x66);
+            }
+            let index_register = index.map_or(0, |(register, _)| register);
+            let high = |register: u8, bit: u8| u8::from(register & 8 != 0) << bit;
+            let higher = |register: u8, bit: u8| u8::from(register & 16 != 0) << bit;
+            let low = u8::from(size == 8) << 3
+                | high(reg, 2)
+                | high(index_register, 1)
+                | high(base, 0)
+                | higher(reg, 6)
+                | higher(index_register, 5)
+                | higher(base, 4);
+            if self.mode == X86LiftMode::Mode64 {
+                if low > 0xF {
+                    // REX2 selects the map as well.
+                    self.code.extend([0xD5, low | u8::from(escape) << 7]);
+                } else {
+                    self.code.push(0x40 | low);
+                    if escape {
+                        self.code.push(0x0F);
+                    }
+                }
+            } else if escape {
+                self.code.push(0x0F);
+            }
+            self.code.push(opcode);
+            let field = (reg & 7) << 3;
+            let Some(memory) = memory else {
+                self.code.push(0xC0 | field | base & 7);
+                return;
+            };
+            match index {
+                None if base & 7 != 4 => self.code.push(0x40 | field | base & 7),
+                None => self.code.extend([0x44 | field, 0x20 | base & 7]),
+                Some((index, shift)) => {
+                    let sib = shift << 6 | (index & 7) << 3 | base & 7;
+                    self.code.extend([0x44 | field, sib]);
+                }
+            }
+            self.code.push(memory.displacement as u8);
+        }
+
+        fn operand(&mut self) -> Operand {
+            let random = &mut *self.random;
+            let is_long = self.mode == X86LiftMode::Mode64;
+            Operand {
+                base: random.pick(&self.roles.bases),
+                index: random
+                    .one_in(3)
+                    .then(|| (self.roles.index, random.below(4) as u8)),
+                displacement: random.next() as i8 >> 3,
+                narrow: is_long && random.one_in(6),
+                segment: random.one_in(8),
+            }
+        }
+
+        fn sizes(&self) -> &'static [usize] {
+            match self.mode {
+                X86LiftMode::Mode64 => &[1, 2, 4, 8],
+                _ => &[1, 2, 4],
+            }
+        }
+
+        /// Register that an instruction can change. In 32-bit code, the byte
+        /// registers behind BL are parts of the first four. At least one of
+        /// those holds a value, because an address takes three registers.
+        fn value(&mut self, size: usize) -> u8 {
+            loop {
+                let register = self.random.pick(&self.roles.values);
+                if self.mode == X86LiftMode::Mode64 || size > 1 || register < 4 {
+                    return register;
+                }
+            }
+        }
+
+        fn immediate(&mut self, size: usize) {
+            let value = self.random.next().to_le_bytes();
+            self.code.extend(&value[..size.min(4)]);
+        }
+
+        fn instruction(&mut self) {
+            let sizes = self.sizes();
+            let size = self.random.pick(sizes);
+            let wide = u8::from(size > 1);
+            let choice = self.random.below(19);
+            let register = self.value(size);
+            let memory = Some(self.operand());
+            let digit = self.random.below(8) as u8;
+            match choice {
+                0 | 1 => self.emit(size, false, 0x8A | wide, register, memory, 0),
+                2 | 3 => self.emit(size, false, 0x88 | wide, register, memory, 0),
+                4 => {
+                    self.emit(size, false, 0xC6 | wide, 0, memory, 0);
+                    self.immediate(size);
+                }
+                5 | 6 => self.emit(size, false, digit << 3 | 2 | wide, register, memory, 0),
+                7 | 8 => self.emit(size, false, digit << 3 | wide, register, memory, 0),
+                9 | 10 => {
+                    self.emit(size, false, 0x80 | wide, digit, memory, 0);
+                    self.immediate(size);
+                }
+                11 if size > 1 => {
+                    self.emit(size, false, 0x83, digit, memory, 0);
+                    self.immediate(1);
+                }
+                11 | 12 => self.emit(size, false, 0x84 | wide, register, memory, 0),
+                13 => {
+                    self.emit(size, false, 0xF6 | wide, digit & 3, memory, 0);
+                    if digit & 3 < 2 {
+                        self.immediate(size);
+                    }
+                }
+                14 => self.emit(size, false, 0xFE | wide, digit & 1, memory, 0),
+                15 if size > 1 => {
+                    // MOVZX and MOVSX.
+                    let opcode = 0xB6 | (digit & 1) << 3 | digit >> 1 & 1;
+                    self.emit(size, true, opcode, register, memory, 0);
+                }
+                15 | 16 if size > 1 => match digit & 3 {
+                    0 | 1 => self.emit(size, true, 0xAF, register, memory, 0),
+                    2 => {
+                        self.emit(size, false, 0x69, register, memory, 0);
+                        self.immediate(size);
+                    }
+                    _ => {
+                        self.emit(size, false, 0x6B, register, memory, 0);
+                        self.immediate(1);
+                    }
+                },
+                15 | 16 => {}
+                17 if size == 8 => self.emit(size, false, 0x63, register, memory, 0),
+                17 => {
+                    // SETcc reads the flags.
+                    let register = self.value(1);
+                    let opcode = 0x90 | self.random.below(16) as u8;
+                    self.emit(1, true, opcode, 0, None, register);
+                }
+                _ => {
+                    let from = self.value(size);
+                    self.emit(size, false, digit << 3 | wide, from, None, register);
+                }
+            }
+        }
+    }
+
+    struct Outcome {
+        state: GuestRegs,
+        memory: Memory,
+    }
+
+    fn run(exec: &ExecMem, entry: usize, start: &GuestRegs, refused: usize) -> Outcome {
+        let mut memory = Memory::new();
+        memory.refused = refused;
+        let table = memory.table();
+        let mut state = start.clone();
+        state.jit_read_tlb = table.as_ptr() as u64;
+        state.jit_write_tlb = table.as_ptr() as u64;
+        state.ctx = (&mut memory as *mut Memory) as u64;
+        exec.run(entry, &mut state);
+        Outcome { state, memory }
+    }
+
+    /// Run a random program in both forms, which `free` registers from R8 to R15
+    /// have no part in. Returns the number of borrowed registers.
+    fn compare(mode: X86LiftMode, free: usize, seed: u64) -> usize {
+        let mut random = Random(seed);
+        let roles = Roles::new(&mut random, mode, free);
+        let mut start = state();
+        start.fs_base = 0x40;
+        if mode != X86LiftMode::Mode64 {
+            start.gpr = start.gpr.map(|value| u64::from(value as u32));
+        }
+        // Each of these is near the end of a page or away from it. The table
+        // does not have the third page.
+        for base in roles.bases {
+            let places = [0x800, 0xFF0, 0x1008, 0x1FE8, 0x2100];
+            start.gpr[usize::from(base)] = BASE + random.pick(&places);
+        }
+        start.gpr[usize::from(roles.index)] = random.below(4) as u64;
+        let mut code = Vec::new();
+        if mode == X86LiftMode::Mode64 {
+            for register in 8..16 {
+                let is_base = roles.bases.contains(&register);
+                if is_base || roles.index == register || roles.values.contains(&register) {
+                    let fields = (register & 7) * 9;
+                    code.extend([0x4D, 0x89, 0xC0 | fields]); // mov r, r
+                }
+            }
+        }
+        let mut generator = Generator {
+            random: &mut random,
+            roles,
+            mode,
+            code: Vec::new(),
+        };
+        for _ in 0..12 {
+            generator.code.clear();
+            generator.instruction();
+            // A callout executes what the general forms refuse.
+            let mut instruction = generator.code.clone();
+            instruction.push(0xF4);
+            if try_lower(&instruction, mode, GENERAL).is_ok() {
+                code.append(&mut generator.code);
+            }
+        }
+        code.push(0xF4); // hlt
+
+        let mut borrowed = 0;
+        for compact in [false, true] {
+            let [general, host] = [false, true].map(|host| {
+                let form = Form {
+                    host,
+                    compact,
+                    borrows: host,
+                };
+                lower(&code, mode, form)
+            });
+            borrowed = host.borrowed;
+            let executables =
+                [&general, &host].map(|lowered| ExecMem::new(&lowered.code).expect("memory"));
+            let mut calls = 0;
+            let mut refused = 0;
+            while refused <= calls {
+                let expected = run(&executables[0], general.entry, &start, refused);
+                let actual = run(&executables[1], host.entry, &start, refused);
+                let context = format!(
+                    "seed={seed:#x} free={free} compact={compact} refused={refused} {mode:?} {code:02X?}"
+                );
+                assert_eq!(actual.state.gpr, expected.state.gpr, "{context}");
+                assert_eq!(actual.state.exit_pc, expected.state.exit_pc, "{context}");
+                assert_eq!(
+                    actual.state.retired_count, expected.state.retired_count,
+                    "{context}"
+                );
+                assert_eq!(
+                    actual.state.rflags & STATUS,
+                    expected.state.rflags & STATUS,
+                    "{context}"
+                );
+                assert_eq!(
+                    actual.memory.accesses, expected.memory.accesses,
+                    "{context}"
+                );
+                assert!(actual.memory.bytes == expected.memory.bytes, "{context}");
+                calls = calls.max(expected.memory.accesses);
+                refused += 1;
+            }
+        }
+        borrowed
+    }
+
+    #[test]
+    fn random_programs_match_the_general_forms() {
+        const PROGRAMS: u64 = 400;
+        for (mode, free) in [
+            (X86LiftMode::Mode64, 0),
+            (X86LiftMode::Mode64, 1),
+            (X86LiftMode::Mode64, 2),
+            (X86LiftMode::Mode64, 3),
+            (X86LiftMode::Mode64, 5),
+            // 32-bit code has none of these registers.
+            (X86LiftMode::Mode32, 8),
+        ] {
+            let least = free.min(4);
+            let borrowing = (0..PROGRAMS)
+                .filter(|&index| compare(mode, free, index << 16 | free as u64) >= least)
+                .count();
+            // The other programs have fewer than three such accesses.
+            assert!(borrowing > 200, "{mode:?} {free}: {borrowing}");
+        }
+    }
+}

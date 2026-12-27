@@ -7,28 +7,36 @@ use std::sync::Arc;
 use crate::aarch64::cpu::{AArch64Config, AArch64Cpu, Aarch64ClusterCoherency};
 use crate::aarch64::jit::entry::NextEntry;
 use crate::aarch64::jit::stats::Aarch64JitStats;
+use crate::aarch64::system::TlbInvalidation;
 use rax_model_arm::common::ArmFeatures;
 use rax_model_arm::common::cpu::ArmCpu;
 use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
+mod address_spaces;
 mod cached_translations;
 mod census;
 mod conditions;
+mod elements;
 mod encodings;
 mod entries;
+mod exceptions;
 mod exclusives;
 mod float_controls;
 mod formation;
+mod functions;
 mod helped;
 mod host_addresses;
 mod links;
+mod listing;
 mod pauth;
 mod predictions;
 mod programs;
 mod scalars;
 mod shared_code;
+mod stack;
 mod sve;
 mod system_programs;
+mod tags;
 mod vectors;
 
 // Virtual pages. Each maps to `PHYSICAL` plus its own address, except ALIAS.
@@ -51,6 +59,8 @@ const RAM_BYTES: usize = 0x8_0000;
 
 // Stage-1 page descriptors: valid, with the access flag, Normal memory.
 const PAGE: u64 = 0b11 | (1 << 10) | (3 << 8);
+/// The page belongs to the current ASID.
+const NOT_GLOBAL: u64 = 1 << 11;
 const GUARDED: u64 = 1 << 50;
 const KERNEL_READ_WRITE: u64 = 0b00 << 6;
 const READ_WRITE: u64 = 0b01 << 6;
@@ -217,7 +227,8 @@ fn assert_same_state(native: &AArch64Cpu, direct: &AArch64Cpu, context: &str) {
             (cpu.sysregs.el1.elr, cpu.sysregs.el1.spsr),
             (cpu.sysregs.el1.esr, cpu.sysregs.el1.far),
             cpu.x,
-            cpu.v,
+            (cpu.v, cpu.sve_p, cpu.sve_ffr),
+            (cpu.z_upper, cpu.svcr, cpu.za),
         )
     };
     assert_eq!(state(native), state(direct), "{context}");
@@ -580,7 +591,7 @@ fn a_branch_on_a_status_register_uses_the_value_that_was_read() {
 
 #[test]
 fn every_change_of_sp_is_checked_at_the_next_stack_access() {
-    // `(word, name, preserving)`: a preserving change keeps the region whole.
+    // `(word, name, preserving)`: a preserving change needs no check.
     let changes = [
         (0x9100_007f, "mov sp, x3", false),
         (0x9100_03bf, "mov sp, x29", false),
@@ -610,16 +621,16 @@ fn every_change_of_sp_is_checked_at_the_next_stack_access() {
                     assert_eq!(exception_class(&cpu), EC_SP_ALIGNMENT, "{context}");
                     assert_eq!(cpu.sysregs.el1.elr, CODE + 8, "{context}: ELR");
                 }
-                if preserving {
-                    assert!(!faults, "{context}: exception");
-                    assert_eq!(native_instructions(&cpu), 5, "{context}: native");
-                    assert_eq!(cpu.jit.multi_cache.len(), 1, "{context}: regions");
-                } else {
-                    let misaligned = match change {
+                let misaligned = !preserving
+                    && match change {
                         0x9100_007f | 0x9100_03bf | 0xcb24_63ff => amount == 8,
                         _ => true,
                     };
-                    assert_eq!(faults, misaligned, "{context}: exception");
+                assert_eq!(faults, misaligned, "{context}: exception");
+                let native = if faults { 2 } else { 5 };
+                assert_eq!(native_instructions(&cpu), native, "{context}: native");
+                if !faults {
+                    assert_eq!(cpu.jit.multi_cache.len(), 1, "{context}: regions");
                 }
             }
         }
@@ -942,7 +953,7 @@ fn compiled_loads_see_a_new_mapping_while_other_cpus_run() {
     // shareable domain. This CPU applies it when it opens its caches again.
     let descriptor = (PHYSICAL + USER_DATA) | PAGE | READ_WRITE;
     map_page(cpu.memory.as_mut(), OTHER_DATA, descriptor);
-    coherency.broadcast_tlbi(&Default::default());
+    coherency.broadcast_tlbi(&Default::default(), TlbInvalidation::All);
     assert_eq!(load(&mut cpu), after);
     assert_eq!(native_instructions(&cpu), 3);
 }

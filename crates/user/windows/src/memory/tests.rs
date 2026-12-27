@@ -453,6 +453,8 @@ fn protection_and_decommit_invalidate_executable_code() {
     let mut vm = vm(1 << 32);
     let base = reservation(&mut vm, PAGE_SIZE);
     vm.commit(base, PAGE_SIZE, prot::EXECUTE_READWRITE).unwrap();
+    // Only a page that a CPU has touched can have code.
+    vm.space().fetch(base, &mut [0]).unwrap();
     let epoch = vm.space().code_epoch();
     vm.protect(base, PAGE_SIZE, prot::READWRITE).unwrap();
     assert!(matches!(

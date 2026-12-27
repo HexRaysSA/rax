@@ -10,9 +10,10 @@ mod branch;
 use rax_core::time::{Duration, Instant};
 use std::sync::Arc;
 
-use super::{AccessFault, CpuAddressSpace, Isa, take_code_changes};
-use rax_contracts::{VCpu, VcpuExit};
+use super::{AccessFault, CpuAddressSpace, Isa, is_called, take_code_changes};
+use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_core::error::Error;
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_x86_64::{
     GDT_ENTRY_TLS_MAX, GDT_ENTRY_TLS_MIN, X86_64Vcpu, X86SyscallInsn, X86UserEvent, X86UserTrap,
 };
@@ -21,6 +22,9 @@ use rax_user_core::mm::{AddressSpace, CodeChanges, PAGE_SIZE};
 /// Guest-physical frames the x86-64 MMU shadows and therefore must never be
 /// handed out: the inline local-APIC MMIO page at 0xFEE0_0000.
 pub const RESERVED_PHYS: [(u64, u64); 1] = [(0xFEE0_0000, PAGE_SIZE)];
+
+/// Time slice of the core.
+const SLICE: Duration = Duration::from_millis(1);
 
 /// Why an x86-64 user-mode run ended.
 #[derive(Debug)]
@@ -76,12 +80,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             vcpu.set_jit_enabled(false);
             VCpu::set_mem_recording(&mut vcpu, true);
         }
+        let space = space.for_cpu(vcpu.kick());
         vcpu.enable_user_mode(Arc::new(space.clone()));
         vcpu.set_owner_reports_mappings(true);
         Self {
             vcpu,
-            space: space.clone(),
             code_epoch: space.code_epoch(),
+            space,
             mapping_epoch: None,
             entry: super::execution::Entry::new(),
             trace_started: false,
@@ -111,6 +116,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         child
             .vcpu
             .set_user_tsc_disabled(self.vcpu.user_tsc_disabled());
+        child
+            .vcpu
+            .set_user_alignment_checks(self.vcpu.user_alignment_checks());
         // The mode, the TLS entries, and the data segment registers with
         // their cached descriptors (copy_thread; the FS/GS bases with them).
         child.vcpu.set_user_compat(self.vcpu.user_compat());
@@ -169,17 +177,27 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         }
         self.trace_begin();
         if !rax_user_core::trace::is_enabled() && !rax_observability::memtrace::is_active() {
-            self.sync_native_code();
-            if let Some(error) = self.space.fatal_error() {
-                return X86Exit::Internal(Error::Emulator(error));
-            }
-            let result = self.vcpu.run();
+            let mut started = None;
+            let result = loop {
+                self.sync_native_code();
+                if let Some(error) = self.space.fatal_error() {
+                    return X86Exit::Internal(Error::Emulator(error));
+                }
+                let result = self.vcpu.run();
+                if !matches!(result, Ok(VcpuExit::Hlt)) || !self.has_memory_changes() {
+                    break result;
+                }
+                // Each run of the core has its own time slice.
+                if started.get_or_insert_with(Instant::now).elapsed() >= SLICE {
+                    break result;
+                }
+            };
             self.trace_flush();
             return self.exit(result);
         }
         // An active instruction trace executes the slice one instruction at a
         // time so no record depends on native-region promotion. Mirror the
-        // core's ~1 ms scheduling slice: a traced instruction is much slower,
+        // core's scheduling slice: a traced instruction is much slower,
         // but the guest-visible slicing behaviour stays bounded.
         let started = Instant::now();
         let mut retired = 0u64;
@@ -187,7 +205,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             match self.step() {
                 X86Exit::Yield => {
                     retired = retired.wrapping_add(1);
-                    if retired % 256 == 0 && started.elapsed() >= Duration::from_millis(1) {
+                    let is_over = retired % 256 == 0 && started.elapsed() >= SLICE;
+                    if is_over || is_called(self.vcpu.kick()) {
                         self.trace_flush();
                         return X86Exit::Yield;
                     }
@@ -223,6 +242,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                     X86Exit::Yield => retired = retired.wrapping_add(1),
                     exit => return (exit, retired),
                 }
+                if is_called(self.vcpu.kick()) {
+                    break;
+                }
             }
             return (X86Exit::Yield, retired);
         }
@@ -230,26 +252,41 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return (X86Exit::Internal(Error::Emulator(error)), 0);
         }
         self.trace_begin();
-        self.sync_native_code();
-        if let Some(error) = self.space.fatal_error() {
-            return (X86Exit::Internal(Error::Emulator(error)), 0);
-        }
-        let result = self.vcpu.run_retirement_budget(budget);
-        self.trace_flush();
-        match result {
-            Ok(run) => {
-                use rax_contracts::RetirementStop;
-                let exit = match run.stop {
-                    RetirementStop::BudgetExhausted | RetirementStop::StateChange => {
-                        self.exit(Ok(VcpuExit::Hlt))
-                    }
-                    RetirementStop::Exit(exit) => self.exit(Ok(exit)),
-                    RetirementStop::Fault(err) => self.exit(Err(err)),
-                };
-                (exit, run.retired)
+        let mut retired = 0;
+        let result = loop {
+            self.sync_native_code();
+            if let Some(error) = self.space.fatal_error() {
+                return (X86Exit::Internal(Error::Emulator(error)), retired);
             }
-            Err(err) => (self.exit(Err(err)), 0),
-        }
+            let run = match self.vcpu.run_retirement_budget(budget - retired) {
+                Ok(run) => run,
+                Err(error) => break Err(error),
+            };
+            retired += run.retired;
+            match run.stop {
+                RetirementStop::StateChange if retired < budget && self.has_memory_changes() => {}
+                RetirementStop::BudgetExhausted | RetirementStop::StateChange => {
+                    break Ok(VcpuExit::Hlt);
+                }
+                RetirementStop::Exit(exit) => break Ok(exit),
+                RetirementStop::Fault(error) => break Err(error),
+            }
+        };
+        self.trace_flush();
+        (self.exit(result), retired)
+    }
+
+    /// Where other threads request an answer from this CPU, see the
+    /// [crate documentation](crate). An owner that runs several CPUs at the same
+    /// time has to give it to [`CpuAddressSpace::register_kick`].
+    pub fn kick(&self) -> &Arc<VcpuKick> {
+        self.vcpu.kick()
+    }
+
+    /// Whether the core has stopped only because memory has changed.
+    fn has_memory_changes(&self) -> bool {
+        let kick = self.vcpu.kick();
+        kick.is_pending() && !is_called(kick)
     }
 
     /// Runs exactly one instruction with the core's precise step (never
@@ -357,6 +394,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Tells the core what has changed in the address space since the last run.
     /// System calls and other threads change it.
     fn sync_memory(&mut self) {
+        // A change after this raises the kick again, which ends the run.
+        self.vcpu.kick().take(kick_bits::RUN_NOTIFICATIONS);
         match take_code_changes(&self.space, &mut self.code_epoch) {
             CodeChanges::None => {}
             CodeChanges::Ranges(ranges) => {
@@ -369,6 +408,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let current = self.space.mapping_epoch();
         if current.is_none() || self.mapping_epoch != current {
             self.vcpu.invalidate_user_mappings();
+            self.space.forget_held_pages();
             self.mapping_epoch = current;
         }
     }

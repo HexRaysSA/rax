@@ -1,6 +1,6 @@
 //! C API storage/state adapter for the shared AArch32 user-mode executor.
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -8,13 +8,16 @@ use rax_engine::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKi
 use rax_engine::isa::arm::instructions::ExclusiveMonitor;
 use rax_engine::isa::arm::vfp::Fpscr;
 use rax_engine::isa::arm::{ProcessorMode, Psr};
-use rax_engine::user::cpu::arm::{A32AddressSpace, A32Exit, A32UserCpu};
+use rax_engine::user::cpu::arm::{A32AddressSpace, A32Exit, A32Steps, A32UserCpu};
 use rax_engine::vm::memory::reservations::{self, MemoryDomain, Monitor};
 use rax_engine::vm::memory::{
     FlatTranslation, atomic_ram,
     vm::{Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap},
 };
-use rax_engine::vm::vcpu::{Aarch32Registers, CpuState, MemAccess, MemRecord, VCpu, VcpuExit};
+use rax_engine::vm::sync::{VcpuKick, kick_bits};
+use rax_engine::vm::vcpu::{
+    Aarch32Registers, CpuState, MemAccess, MemRecord, MemWatch, StopRanges, VCpu, VcpuExit,
+};
 
 use super::ArmUserState;
 use crate::user::{RAX_SYSCALL_INSN_SVC, RegionTranslation};
@@ -27,13 +30,38 @@ struct RegionMemory {
     recorder: Arc<Recorder>,
 }
 
+/// The lengths of the instruction fetches of the interpreter. The compiler reads
+/// whole pages, and single bytes to look up a page.
+const FETCH_LENGTHS: [usize; 2] = [2, 4];
+
+/// The request that ends a run behind a watched access.
+const WATCHED_ACCESS: u32 = kick_bits::DEBUG;
+
 #[derive(Debug, Default)]
 struct Recorder {
     enabled: AtomicBool,
+    /// The accesses to record, or all of them without a watch.
+    watch: Mutex<Option<Arc<MemWatch>>>,
+    /// Called when an access in the watch has been recorded.
+    kick: OnceLock<Arc<VcpuKick>>,
     records: Mutex<Vec<MemRecord>>,
 }
 
 impl Recorder {
+    fn watch(&self) -> Option<Arc<MemWatch>> {
+        self.watch.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Whether an access of the kind `access` in the page at `page` can have to
+    /// be recorded.
+    fn observes_page(&self, page: u64, access: MemoryAccessKind) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+            && self.watch().is_none_or(|watch| match access {
+                MemoryAccessKind::Fetch => watch.has_fetches_in_page(page),
+                MemoryAccessKind::Read | MemoryAccessKind::Write => watch.has_data_in_page(page),
+            })
+    }
+
     fn record(&self, address: u64, bytes: &[u8], access: MemoryAccessKind) {
         if !self.enabled.load(Ordering::Relaxed) {
             return;
@@ -44,8 +72,17 @@ impl Recorder {
         let access = match access {
             MemoryAccessKind::Read => MemAccess::Read,
             MemoryAccessKind::Write => MemAccess::Write,
+            MemoryAccessKind::Fetch if !FETCH_LENGTHS.contains(&bytes.len()) => return,
             MemoryAccessKind::Fetch => MemAccess::Exec,
         };
+        if let Some(watch) = self.watch() {
+            if !watch.records(access, address) {
+                return;
+            }
+            if let Some(kick) = self.kick.get() {
+                kick.raise(WATCHED_ACCESS);
+            }
+        }
         self.records
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -122,11 +159,11 @@ impl RegionMemory {
         Ok(())
     }
 
-    /// The host address of the page at `page`, unless the recorder needs every
-    /// access.
+    /// The host address of the page at `page`, unless the recorder needs the
+    /// accesses there.
     fn host_page(&self, page: u64, access: MemoryAccessKind) -> Option<*mut u8> {
         const PAGE_SIZE: usize = 4096;
-        if self.recorder.enabled.load(Ordering::Relaxed) {
+        if self.recorder.observes_page(page, access) {
             return None;
         }
         // Regions of the engine consist of whole pages.
@@ -261,11 +298,25 @@ impl ArmUserVcpu {
             recorder: Arc::default(),
         });
         cpu.core_mut().cpsr.t = thumb;
+        // The recorder is new, so it has no other kick.
+        let _ = cpu.space().recorder.kick.set(cpu.kick().clone());
         Self {
             cpu,
             trap: None,
             count: 0,
         }
+    }
+
+    /// Records all accesses, those in `watch`, or none.
+    fn observe_memory(&mut self, enabled: bool, watch: Option<Arc<MemWatch>>) {
+        let recorder = &self.cpu.space().recorder;
+        recorder.enabled.store(enabled, Ordering::Relaxed);
+        *recorder.watch.lock().unwrap_or_else(|e| e.into_inner()) = watch;
+        if !enabled {
+            let mut records = recorder.records.lock().unwrap_or_else(|e| e.into_inner());
+            records.clear();
+        }
+        self.cpu.kick().take(WATCHED_ACCESS);
     }
 
     pub fn take_trap(&mut self) -> Option<UserTrap> {
@@ -296,63 +347,11 @@ impl ArmUserVcpu {
     }
 }
 
-impl VCpu for ArmUserVcpu {
-    fn run(&mut self) -> Result<VcpuExit> {
-        loop {
-            if let Some(exit) = self.step_insn()? {
-                return Ok(exit);
-            }
-        }
-    }
-    fn supports_stepping(&self) -> bool {
-        true
-    }
-    fn supports_mem_hooks(&self) -> bool {
-        true
-    }
-    fn set_mem_recording(&mut self, on: bool) {
-        let recorder = &self.cpu.space().recorder;
-        recorder.enabled.store(on, Ordering::Relaxed);
-        if !on {
-            recorder
-                .records
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear();
-        }
-    }
-    fn drain_mem_records(&mut self, out: &mut Vec<MemRecord>) {
-        out.append(
-            &mut self
-                .cpu
-                .space()
-                .recorder
-                .records
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()),
-        );
-    }
-    fn current_pc(&self) -> u64 {
-        u64::from(self.cpu.core().regs[15])
-    }
-    fn set_current_pc(&mut self, pc: u64) -> Result<()> {
-        let pc = u32::try_from(pc)
-            .map_err(|_| Error::InvalidConfig("AArch32 PC exceeds 32 bits".into()))?;
-        let mask = if self.cpu.thumb() { !1 } else { !3 };
-        self.cpu.core_mut().regs[15] = pc & mask;
-        Ok(())
-    }
-    fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
-        self.step_insns(1, None, &mut 0)
-    }
-    fn step_insns(
-        &mut self,
-        budget: u64,
-        until: Option<u64>,
-        attempted: &mut u64,
-    ) -> Result<Option<VcpuExit>> {
+impl ArmUserVcpu {
+    /// Counts `steps` and translates their last event for the C API. `attempted`
+    /// receives the address of the last instruction.
+    fn finish(&mut self, steps: A32Steps, attempted: &mut u64) -> Result<Option<VcpuExit>> {
         self.trap = None;
-        let steps = self.cpu.step_instructions(budget, until);
         self.count = self.count.wrapping_add(steps.completed);
         // Every instruction but a system call leaves the PC at itself when it
         // ends the run.
@@ -423,6 +422,73 @@ impl VCpu for ArmUserVcpu {
             })),
             Some(A32Exit::Internal(message)) => Err(Error::Emulator(message)),
         }
+    }
+}
+
+impl VCpu for ArmUserVcpu {
+    fn run(&mut self) -> Result<VcpuExit> {
+        loop {
+            if let Some(exit) = self.step_insn()? {
+                return Ok(exit);
+            }
+        }
+    }
+    fn supports_stepping(&self) -> bool {
+        true
+    }
+    fn kick_handle(&self) -> Option<Arc<VcpuKick>> {
+        Some(self.cpu.kick().clone())
+    }
+    fn supports_mem_hooks(&self) -> bool {
+        true
+    }
+    // Native code asks for its host addresses again in each run.
+    fn set_mem_recording(&mut self, on: bool) {
+        self.observe_memory(on, None);
+    }
+    fn set_mem_watch(&mut self, watch: &Arc<MemWatch>) -> bool {
+        self.observe_memory(true, Some(watch.clone()));
+        true
+    }
+    fn drain_mem_records(&mut self, out: &mut Vec<MemRecord>) {
+        let recorder = &self.cpu.space().recorder;
+        out.append(&mut recorder.records.lock().unwrap_or_else(|e| e.into_inner()));
+        self.cpu.kick().take(WATCHED_ACCESS);
+    }
+    fn current_pc(&self) -> u64 {
+        u64::from(self.cpu.core().regs[15])
+    }
+    fn set_current_pc(&mut self, pc: u64) -> Result<()> {
+        let pc = u32::try_from(pc)
+            .map_err(|_| Error::InvalidConfig("AArch32 PC exceeds 32 bits".into()))?;
+        let mask = if self.cpu.thumb() { !1 } else { !3 };
+        self.cpu.core_mut().regs[15] = pc & mask;
+        Ok(())
+    }
+    fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
+        self.step_insns(1, None, &mut 0)
+    }
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.cpu.set_stop_ranges(stops);
+        true
+    }
+    fn step_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        let steps = self.cpu.step_instructions(budget, until);
+        self.finish(steps, attempted)
+    }
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        let steps = self.cpu.continue_instructions(budget, until);
+        self.finish(steps, attempted)
     }
     fn translate_addr(&mut self, address: u64, access: MemAccess) -> Result<u64> {
         let access = match access {

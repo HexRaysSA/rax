@@ -64,11 +64,12 @@ fn jit_cli_matches_direct_for_if_vif_real_pvi_vme_and_apx_paths() {
             name: "real-mode",
             instruction: &[0xFA],
             configure: |vcpu| {
+                // The low bits of a paragraph number are no privilege level.
                 vcpu.sregs.cr0 = 0;
                 vcpu.sregs.cs.selector = 3;
             },
             cleared: flags::bits::IF,
-            continues: false,
+            continues: true,
         },
         Case {
             name: "protected-cpl0-iopl0",

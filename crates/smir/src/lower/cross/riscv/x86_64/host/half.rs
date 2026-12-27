@@ -6,23 +6,28 @@
 //! square root that is rounded to binary32 first equals the result of a single
 //! rounding. It is inexact in either step exactly when it is inexact.
 //!
-//! A fused operation runs in binary64, where the product is exact. The sum
-//! would be rounded twice if binary64 rounded it to a value halfway between two
-//! binary16 numbers. Then one of the terms would have to be such a value and the
-//! other one much smaller. An addend has too few bits for that, and a product in
-//! this range plus an addend of at least 2^-24 fits the 53 bits of binary64.
+//! The product of a fused operation is exact in binary32, and the sum runs in
+//! binary64. It would be rounded twice if binary64 rounded it to a value halfway
+//! between two binary16 numbers. Then one of the terms would have to be such a
+//! value and the other one much smaller. An addend has too few bits for that,
+//! and a product in this range plus an addend of at least 2^-24 fits the 53 bits
+//! of binary64.
 //!
-//! The conversions work on four lanes. The other lanes of an operand hold its
-//! NaN box, zeros or elements of a vector, which are exact in both directions.
+//! The conversions work on four lanes and raise the flags of all of them. The
+//! other lanes of a scalar register hold a NaN box or zeros, which are exact in
+//! both directions. Sums of vector elements use a register with other elements,
+//! so arithmetic clears those first.
 
 use super::Assembler;
 use super::encoding::{Op, Rm, op};
-use super::simd::{MXCSR_MODE, float_opcode, merge_zeros, scalar};
+use super::simd::{MXCSR_MODE, PXOR, float_opcode, merge_zeros, repeat, scalar};
 use crate::lower::cross::riscv::engine::masm::{Farith, Fsz, Gpr, Masm, Round, Simd};
 
 pub(super) const VCVTPH2PS: Op = op(0x66, 2, 0x13);
 /// The destination is the ModRM operand.
 pub(super) const VCVTPS2PH: Op = op(0x66, 3, 0x1d);
+/// Zero-extends the two lowest halfwords to 64 bits.
+const VPMOVZXWQ: Op = op(0x66, 2, 0x34);
 const VINSERTPS: Op = op(0x66, 3, 0x21);
 /// Clears every lane but the lowest.
 const LOWEST_LANE: u8 = 0b1110;
@@ -33,6 +38,12 @@ impl Assembler {
         self.two(VCVTPH2PS, dst, Rm::Reg(src));
     }
 
+    /// Convert the lowest binary16 lane to binary32 and clear the other lanes.
+    fn widen_lowest_half(&mut self, dst: Simd, src: Simd) {
+        self.two(VPMOVZXWQ, dst, Rm::Reg(src));
+        self.widen_half(dst, dst);
+    }
+
     /// Convert binary32 lanes to binary16.
     fn narrow_single(&mut self, dst: Simd, src: Simd) {
         self.code
@@ -41,14 +52,12 @@ impl Assembler {
 
     pub(super) fn half_arithmetic(&mut self, operation: Farith, dst: Simd, a: Simd, b: Simd) {
         let code = op(scalar(Fsz::S), 1, float_opcode(operation));
-        self.widen_half(4, a);
-        self.widen_half(5, b);
+        self.widen_lowest_half(4, a);
+        self.widen_lowest_half(5, b);
         self.three(code, dst, 4, Rm::Reg(5));
         if let Some(merge) = merge_zeros(operation) {
             self.three(code, 4, 5, Rm::Reg(4));
             self.three(merge, dst, dst, Rm::Reg(4));
-            // The other lanes now mix the bits of two numbers.
-            self.lowest_lane(dst, dst);
         }
         self.narrow_single(dst, dst);
     }
@@ -70,11 +79,19 @@ impl Assembler {
         b: Simd,
         c: Simd,
     ) {
-        for (wide, source) in [(4, a), (5, b), (dst, c)] {
-            self.widen_half(wide, source);
-            self.fconvert(Fsz::D, wide, Fsz::S, wide);
+        const MULSS: Op = op(0xf3, 1, 0x59);
+        self.widen_half(4, a);
+        self.widen_half(5, b);
+        self.three(MULSS, 4, 4, Rm::Reg(5));
+        if negate_product {
+            let sign = self.repeated(repeat(32, 1 << 31));
+            self.three(PXOR, 4, 4, sign);
         }
-        self.fused(Fsz::D, 1, negate_product, negate_addend, dst, 4, 5, dst);
+        self.fconvert(Fsz::D, 4, Fsz::S, 4);
+        self.widen_half(dst, c);
+        self.fconvert(Fsz::D, dst, Fsz::S, dst);
+        let combine = if negate_addend { 0x5c } else { 0x58 };
+        self.three(op(scalar(Fsz::D), 1, combine), dst, 4, Rm::Reg(dst));
         self.half_from_double(dst, dst);
     }
 
@@ -110,7 +127,8 @@ impl Assembler {
         self.narrow_single(dst, 4);
     }
 
-    /// Convert an integer that binary32 represents exactly.
+    /// Binary32 rounds only integers of at least 2^24, which exceed the range of
+    /// binary16 before and after that, and raise the same flags.
     pub(super) fn half_from_integer(&mut self, signed: bool, wide: bool, dst: Simd, src: Gpr) {
         self.convert_from_integer(signed, wide, Fsz::S, dst, src);
         self.narrow_single(dst, dst);

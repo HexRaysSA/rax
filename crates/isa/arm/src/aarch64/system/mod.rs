@@ -12,6 +12,12 @@ mod interrupt_delivery;
 mod psci_entry;
 mod registers;
 mod step;
+// A CPU without native code keeps no translations.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod tlbi;
 
 #[cfg(test)]
 mod clrex_tests;
@@ -31,3 +37,8 @@ pub use counter::SystemCounterState;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 pub(super) use step::SystemPreparation;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub(super) use tlbi::{TlbInvalidation, asid_in};

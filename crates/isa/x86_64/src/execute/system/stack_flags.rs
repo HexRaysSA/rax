@@ -5,14 +5,12 @@ use rax_core::error::Result;
 
 use super::control_regs::current_cpl;
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::flags;
+use crate::linear::is_canonical_range;
 
 pub(crate) use rax_model_x86_64::system::stack_flags::{
     X86StackFlagsFault, X86StackFlagsState, evaluate_x86_pop_flags, evaluate_x86_push_flags,
     validate_x86_stack_flags_access,
 };
-
-const CR0_AM: u64 = 1 << 18;
 
 fn pushf_popf_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
@@ -57,18 +55,11 @@ fn validate_long_mode_stack_address(vcpu: &mut X86_64Vcpu, width: u8, push: bool
     };
     // CS.L implies a flat SS base for linear-address generation.
     let address = offset;
-    let canonical = address
-        .checked_add(u64::from(width) - 1)
-        .is_some_and(|last| super::is_canonical_48(address) && super::is_canonical_48(last));
-    if !canonical {
+    if !is_canonical_range(address, width.into()) {
         vcpu.inject_exception(12, Some(0))?;
         return Ok(false);
     }
-    if address & (u64::from(width) - 1) != 0
-        && vcpu.sregs.cr0 & CR0_AM != 0
-        && vcpu.regs.rflags & flags::bits::AC != 0
-        && current_cpl(vcpu) == 3
-    {
+    if address & (u64::from(width) - 1) != 0 && vcpu.alignment_checks_enabled() {
         vcpu.inject_exception(17, Some(0))?;
         return Ok(false);
     }

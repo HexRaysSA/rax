@@ -23,12 +23,7 @@ impl X86_64Lowerer {
             });
         }
 
-        // The operations of the pair look like accesses that know the slot of
-        // parked flags. This code takes the flags from the host.
-        self.emit_unpark_flags();
-        self.code.emit_u8(0x50); // push guest RAX
-        self.emit_load_state_ptr_rax();
-        self.code.emit_u8(0x9C); // pushfq; keep the helper call 16-byte aligned
+        self.emit_access_frame();
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 

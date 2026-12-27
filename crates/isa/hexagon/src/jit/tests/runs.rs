@@ -26,7 +26,7 @@ pub(super) struct Machine {
 }
 
 /// The CPU of a program, with the code of its event vectors.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Mode<'a> {
     User,
     /// A virtual processor.
@@ -42,6 +42,8 @@ pub(super) struct Program<'a> {
     pub(super) ram: usize,
     pub(super) mode: Mode<'a>,
     pub(super) endian: Endianness,
+    /// Packets of the longest slice.
+    pub(super) longest: u64,
 }
 
 impl<'a> Program<'a> {
@@ -52,6 +54,7 @@ impl<'a> Program<'a> {
             ram: RAM,
             mode: Mode::User,
             endian: Endianness::Little,
+            longest: 3000,
         }
     }
 
@@ -159,7 +162,7 @@ pub(super) fn compare_with(
         let packets = match slice % 4 {
             0 => 1 + random.below(9),
             1 => 1 + random.below(300),
-            _ => 1 + random.below(3000),
+            _ => 1 + random.below(program.longest),
         };
         let mut runs = true;
         for machine in &mut machines {
@@ -183,9 +186,14 @@ pub(super) fn compare_with(
                 machine.memory(program.ram) == expected.1,
                 "memory of {label}"
             );
+            let hardware = [machine, &machines[0]].map(|m| m.cpu.hardware());
+            let changed: Vec<_> = (0..128)
+                .map(|index| (index, hardware.map(|hw| hw.map(|hw| hw.read(index)))))
+                .filter(|(_, [actual, expected])| actual != expected)
+                .collect();
             assert!(
-                machine.cpu.hardware() == machines[0].cpu.hardware(),
-                "Monitor state of {label}"
+                hardware[0] == hardware[1],
+                "Monitor state of {label}, registers {changed:x?}"
             );
             let [expected, actual] =
                 [&machines[0], machine].map(|m| (m.cpu.dma(), m.cpu.fp_traps()));
@@ -224,7 +232,7 @@ const REVISIONS: [HexagonIsa; 4] = [
 #[test]
 fn loops_calls_and_branches_stay_in_regions() {
     for isa in REVISIONS {
-        for code in [DOT_PRODUCT, FLOW, CALLS] {
+        for code in [DOT_PRODUCT, FLOW, CONDITIONAL, CHOICES, CALLS] {
             let (interpreter, regions) = compare(&Program::new(isa, code), 24);
             assert_eq!(interpreter.events, [""; 0], "{isa:?}");
             assert!(share(&regions) > 95, "{:?}", regions.cpu.jit_stats());
@@ -234,7 +242,16 @@ fn loops_calls_and_branches_stay_in_regions() {
 
 #[test]
 fn big_endian_programs_stay_in_regions() {
-    for code in [DOT_PRODUCT, FLOW, CALLS, VECTOR_FILTER, VECTORS, TABLES] {
+    for code in [
+        DOT_PRODUCT,
+        FLOW,
+        CONDITIONAL,
+        CHOICES,
+        CALLS,
+        VECTOR_FILTER,
+        VECTORS,
+        TABLES,
+    ] {
         let program = Program {
             endian: Endianness::Big,
             ..Program::new(HexagonIsa::V68, code)
@@ -651,8 +668,15 @@ fn page_faults_and_table_changes_are_precise() {
         ..Program::new(HexagonIsa::V68, PAGED_USER)
     };
     let (interpreter, regions) = compare_with(&program, 40, paged(0x8000));
-    assert!(interpreter.registers().r[20] > 100, "handled page faults");
-    assert!(share(&regions) > 50, "{:?}", regions.cpu.jit_stats());
+    let faults = u64::from(interpreter.registers().r[20]);
+    assert!(faults > 100, "handled page faults");
+    let stats = regions.cpu.jit_stats();
+    assert!(share(&regions) > 80, "{stats:?}");
+    // The handler of a fault stores to the page table twice.
+    assert!(
+        stats.marked_stores > 2 * faults - 20,
+        "{faults} faults, {stats:?}"
+    );
 }
 
 /// Tables for [`SYSTEM_CALLS`], a 4 MiB identity page and 16 pages above it.
@@ -668,9 +692,9 @@ fn a_program_and_its_kernel_stay_in_regions() {
         mode: Mode::Virtual(SERVICE, AddressSpace::Table(0x8000)),
         ..Program::new(HexagonIsa::V68, SYSTEM_CALLS)
     };
-    // Each call is a trap0 and a vmrte. One of them is the first packet of a
-    // small region, which cannot start with it.
-    for (packets, traps) in [(64, 2), (2, 1)] {
+    // Each call is a trap0 and a vmrte. If regions are small, one of them would
+    // be the first packet of a region, which cannot start with it.
+    for packets in [64, 2] {
         let (interpreter, regions) = compare_with(&program, 60, |slice, machine| {
             machine.cpu.jit.region_options.packets = packets;
             if slice == 0 {
@@ -682,7 +706,7 @@ fn a_program_and_its_kernel_stay_in_regions() {
         let stats = regions.cpu.jit_stats();
         assert!(share(&regions) > 90, "{stats:?}");
         // The first calls find no regions.
-        assert!(stats.short_callouts > traps * calls - 20, "{stats:?}");
+        assert!(stats.short_callouts > 2 * calls - 20, "{stats:?}");
         // Small regions need links, and a call keeps those of both sides.
         assert!(stats.region_links < 50, "{stats:?}");
     }

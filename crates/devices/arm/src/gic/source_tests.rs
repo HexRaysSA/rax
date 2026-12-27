@@ -254,6 +254,47 @@ fn special_intids_are_not_ordinary_pending_enabled_priority_or_routing_spis() {
 }
 
 #[test]
+fn an_input_that_keeps_its_level_only_updates_changed_state() {
+    use std::sync::atomic::Ordering;
+
+    const SPI: u32 = 40;
+    const PPI: u32 = 27;
+    let inputs: [fn(&mut Gic, bool); 2] = [
+        |gic, level| gic.set_spi_level(SPI, level),
+        |gic, level| gic.set_ppi_level(0, PPI, level),
+    ];
+    // Changes behind the back of the controller, and one that it defers.
+    let changes: [fn(&mut Gic); 2] = [
+        |gic| {
+            gic.cpu_mut(0).unwrap().private_interrupts[7]
+                .state
+                .set_pending()
+        },
+        // Edge-triggered SPIs, of which none is pending.
+        |gic| gic.write_dist(0xc08, u32::MAX),
+    ];
+    for drive in inputs {
+        for level in [false, true] {
+            for change in [None, Some(changes[0]), Some(changes[1])] {
+                let mut gic = configured(1);
+                gic.set_enabled(SPI, true);
+                drive(&mut gic, level);
+                let line = gic.irq_line(0).unwrap();
+                // Nothing but an update writes the line.
+                let published = line.load(Ordering::Relaxed);
+                line.store(!published, Ordering::Relaxed);
+                if let Some(change) = change {
+                    change(&mut gic);
+                }
+                drive(&mut gic, level);
+                let is_updated = line.load(Ordering::Relaxed) == gic.pending_interrupt(0);
+                assert_eq!(is_updated, change.is_some(), "level {level}");
+            }
+        }
+    }
+}
+
+#[test]
 fn eoi_mode_one_retains_pending_source_without_resignalling_until_deactivation() {
     let mut gic = configured(1);
     gic.cpu_mut(0).unwrap().eoi_mode = true;

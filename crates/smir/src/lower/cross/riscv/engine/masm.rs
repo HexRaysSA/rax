@@ -113,6 +113,24 @@ impl Fsz {
             Self::D => 64,
         }
     }
+
+    /// Bits of positive infinity, which are also the mask of the exponent.
+    pub fn infinity(self) -> u64 {
+        match self {
+            Self::H => 0x7c00,
+            Self::S => 0x7f80_0000,
+            Self::D => 0x7ff0_0000_0000_0000,
+        }
+    }
+
+    /// Bits of the canonical NaN.
+    pub fn canonical_nan(self) -> u64 {
+        match self {
+            Self::H => 0x7e00,
+            Self::S => 0x7fc0_0000,
+            Self::D => 0x7ff8_0000_0000_0000,
+        }
+    }
 }
 
 /// Two-operand floating-point operation in the current host rounding mode.
@@ -222,11 +240,21 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     const V3: Simd;
     /// Allocatable SIMD registers, in order of preference for scalar values.
     const SIMD: &'static [Simd];
-    /// Whether operations set the sticky flags of the host as RISC-V defines
-    /// them. The only difference is a result that rounding raises to the
-    /// smallest normal number, for which the host may report an underflow. The
-    /// other hosts provide the inexact flag.
-    const EXACT_FLAGS: bool = false;
+    /// Stack that [`Self::save_host`] takes.
+    const SAVED_BYTES: usize;
+    /// Whether operations return the canonical NaN after
+    /// [`Self::float_prepare`]. The NaNs of the other hosts are quiet, but have
+    /// to be replaced.
+    const CANONICAL_NANS: bool;
+    /// Whether the sticky underflow flag describes results before rounding. It
+    /// then is one flag too many for a result that rounding raises to the
+    /// smallest normal number, so generated code adds an underflow to `fflags`
+    /// itself. The flag of the other hosts is the one of RISC-V.
+    const EARLY_UNDERFLOW: bool;
+    /// Whether adding the lanes of a register takes less time than moving one
+    /// bit of each lane to a general-purpose register and back. The other lanes
+    /// of the sum are 0 then.
+    const ADDS_LANES: bool;
 
     fn new_label(&mut self) -> Label;
     fn bind(&mut self, label: Label);
@@ -235,22 +263,26 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// Code offset of a bound label.
     fn offset_of(&self, label: Label) -> usize;
 
-    /// Create the region frame, save `saved` registers and move the entry
-    /// argument to `STATE`. `size` counts the slots addressed from `FRAME`.
-    /// Touches the frame every [`STACK_PROBE_BYTES`].
-    fn prologue(&mut self, size: u32, saved: &[Gpr], saved_simd: &[Simd]);
-    /// Undo [`Self::prologue`] without returning.
-    fn teardown(&mut self, size: u32, saved: &[Gpr], saved_simd: &[Simd]);
-    fn ret(&mut self);
-    /// Pass `STATE` as the entry argument and jump to the region at `target`.
-    /// The frame has been torn down, so only volatile registers remain valid.
-    fn save_state_argument(&mut self);
+    /// Save every register of the host that a region can use and that a function
+    /// has to preserve, and move the entry argument to `STATE`. The registers
+    /// stay saved while regions continue in each other.
+    fn save_host(&mut self);
+    /// Undo [`Self::save_host`] and return to the caller.
+    fn restore_host(&mut self);
+    /// Create the frame of a region after [`Self::save_host`]. `size` counts the
+    /// slots addressed from `FRAME`. Touches the frame every
+    /// [`STACK_PROBE_BYTES`].
+    fn allocate_frame(&mut self, size: u32);
+    fn release_frame(&mut self, size: u32);
     fn jump_register(&mut self, target: Gpr);
 
     fn jump(&mut self, target: Label);
     fn jump_if(&mut self, cc: Cc, target: Label);
     /// Branch when the low 32 bits of `[address]` are not zero.
     fn jump_if_word(&mut self, address: Gpr, target: Label);
+    /// Branch when the 8 bytes at `STATE + offset` are zero (`Cc::Eq`) or not
+    /// (`Cc::Ne`). Only changes registers private to the host.
+    fn jump_if_state(&mut self, cc: Cc, offset: i32, target: Label);
     /// Call the function whose address is stored at `STATE + offset`.
     fn call_state(&mut self, offset: i32);
 
@@ -384,6 +416,10 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
 
     fn has_fma(&self) -> bool;
     fn farith(&mut self, op: Farith, size: Fsz, dst: Simd, a: Simd, b: Simd);
+    /// Minimum or maximum that prefers a number to a quiet NaN. The result is a
+    /// NaN if both operands are or one is a signaling NaN. Serves hosts with
+    /// [`Self::CANONICAL_NANS`].
+    fn fextremum(&mut self, _op: Farith, _size: Fsz, _dst: Simd, _a: Simd, _b: Simd) {}
     fn fsqrt(&mut self, size: Fsz, dst: Simd, a: Simd);
     /// `dst = ±(a * b) ± c` rounded once.
     #[allow(clippy::too_many_arguments)]
@@ -397,27 +433,35 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
         b: Simd,
         c: Simd,
     );
-    /// Branch when either operand is a NaN.
+    /// Raise invalid when one factor is an infinity and the other one zero. A
+    /// host without [`Self::CANONICAL_NANS`] does not do that in
+    /// [`Self::fma`] if the addend is a quiet NaN. Changes `scratch`.
+    fn raise_invalid_product(&mut self, _size: Fsz, _a: Simd, _b: Simd, _scratch: Simd) {}
+    /// Branch when either operand is a NaN. A signaling one raises invalid.
     fn jump_if_nan(&mut self, size: Fsz, a: Simd, b: Simd, target: Label);
-    /// Compare operands that are not NaN.
-    fn fcmp_set(&mut self, op: Fcmp, size: Fsz, dst: Gpr, a: Simd, b: Simd);
-    /// Branch when `value` is a NaN or its magnitude is at most the smallest
-    /// normal number. A host without [`Self::EXACT_FLAGS`] also branches when
-    /// the magnitude is at least the largest finite number. A few ordinary
-    /// numbers next to these bounds may branch as well. `least` holds
-    /// [`LEAST_NORMALS`] if a register is available for it.
-    fn jump_unless_ordinary(&mut self, size: Fsz, value: Simd, least: Option<Simd>, target: Label);
+    /// Branch when the result of an operation is a NaN. Serves hosts without
+    /// [`Self::CANONICAL_NANS`].
+    fn jump_if_nan_result(&mut self, _size: Fsz, _value: Simd, _target: Label) {}
+    /// Compare two operands. The result is 0 for a NaN. A quiet NaN raises
+    /// invalid only with `signaling`.
+    fn fcmp_set(&mut self, op: Fcmp, signaling: bool, size: Fsz, dst: Gpr, a: Simd, b: Simd);
+    /// Branch when the magnitude of `value` is at most the smallest normal
+    /// number. A few numbers above it may branch as well. `least` holds
+    /// [`LEAST_NORMALS`] if a register is available for it. Serves hosts with
+    /// [`Self::EARLY_UNDERFLOW`].
+    fn jump_if_tiny(&mut self, _size: Fsz, _value: Simd, _least: Option<Simd>, _target: Label) {}
     /// Convert between floating-point sizes in the current rounding mode.
     fn fconvert(&mut self, dst_size: Fsz, dst: Simd, src_size: Fsz, src: Simd);
     /// Convert an integer in the current rounding mode.
     fn int_to_float(&mut self, signed: bool, wide: bool, size: Fsz, dst: Simd, src: Gpr);
     /// Round to an integral value of the same size, which keeps the sign of a
-    /// zero. The source is not a NaN and `dst` differs from `src`. The inexact
-    /// flag is raised only when `inexact` is set.
+    /// zero. A NaN stays one. `dst` differs from `src`. The inexact flag is
+    /// raised only when `inexact` is set.
     fn round_to_integral(&mut self, round: Round, inexact: bool, size: Fsz, dst: Simd, src: Simd);
     /// Convert to an integer, zero-extending a 32-bit result. Branches to
-    /// `invalid` when the source is a NaN or the result may be out of range.
-    /// Changes `V3` for a binary16 source.
+    /// `invalid` unless the host converts the source by the rules of RISC-V.
+    /// The flags are then unchanged or already the correct ones. Changes `V3`
+    /// for a binary16 source.
     #[allow(clippy::too_many_arguments)]
     fn float_to_int(
         &mut self,
@@ -429,38 +473,58 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
         src: Simd,
         invalid: Label,
     );
+    /// Complete a conversion that branched to `invalid`. A NaN converts to the
+    /// largest integer.
+    fn special_float_to_int(
+        &mut self,
+        round: Round,
+        signed: bool,
+        wide: bool,
+        dst: Gpr,
+        size: Fsz,
+        src: Simd,
+    );
+    /// Whether [`Self::double_to_word`] is available.
+    fn has_modular_conversion(&self) -> bool {
+        false
+    }
+    /// `dst` = the low 32 bits of the integral part of a binary64 number, or 0
+    /// for a NaN or an infinity. Raises the flags of a conversion that saturates.
+    fn double_to_word(&mut self, _dst: Gpr, _src: Simd) {}
     /// Combine the magnitude of `a` with the sign of `b`, inverted when
     /// `invert` is set, or with the product of both signs when `xor` is set.
+    /// `dst` can be one of the operands.
     fn fsign(&mut self, size: Fsz, invert: bool, xor: bool, dst: Simd, a: Simd, b: Simd);
 
-    /// Select rounding mode `frm` (a register holding 0..=3). A host without
-    /// [`Self::EXACT_FLAGS`] also clears the sticky inexact flag. Changes
-    /// `T0..T2`.
+    /// Select rounding mode `frm` (a register holding 0..=3). Changes `T0..T2`.
     fn float_enter(&mut self, frm: Gpr);
-    /// Restore the environment host code expects.
+
+    // The remaining operations on the environment only change registers private
+    // to the host. None of them carries a sticky underflow flag of a host with
+    // `EARLY_UNDERFLOW` into `fflags` or across a call.
+
+    /// Round to nearest, as host code expects.
     fn float_leave(&mut self);
-    /// Store the floating-point environment in 8 bytes of the frame and select
-    /// the one host code expects.
+    /// Store the rounding mode and the sticky flags in 8 bytes of the frame and
+    /// select the environment host code expects.
     fn float_suspend(&mut self, offset: i32);
-    /// Restore the environment in the frame, except for a sticky underflow
-    /// flag of a host with [`Self::EXACT_FLAGS`].
+    /// Restore the rounding mode and the sticky flags in the frame.
     fn float_resume(&mut self, offset: i32);
-
-    /// Add the sticky flags to the `fflags` in `dst`, except for an underflow.
-    /// A host without [`Self::EXACT_FLAGS`] adds only the inexact flag.
+    /// Begin to collect the flags of the guest, whose `fflags` are given, until
+    /// the entry function of the runtime returns. The host rounds to nearest.
+    /// With [`Self::CANONICAL_NANS`] operations return these from now on.
+    fn float_prepare(&mut self, fflags: Gpr);
+    /// Add the sticky flags to the `fflags` in `dst`.
     fn float_merge_flags(&mut self, dst: Gpr);
-
-    // The remaining operations on the environment serve hosts with
-    // `EXACT_FLAGS`. They only change registers private to the host.
-
-    /// Branch when the sticky underflow flag is clear.
-    fn jump_unless_underflow(&mut self, _target: Label) {}
     /// Clear the sticky flags when `fflags` lacks one of them.
-    fn float_drop_flags(&mut self, _fflags: Gpr) {}
+    fn float_drop_flags(&mut self, fflags: Gpr);
     /// Store the sticky flags in 4 bytes of the frame.
-    fn float_save_flags(&mut self, _offset: i32) {}
-    /// Restore the sticky flags in the frame, except for an underflow.
-    fn float_restore_flags(&mut self, _offset: i32) {}
+    fn float_save_flags(&mut self, offset: i32);
+    /// Restore the sticky flags in the frame.
+    fn float_restore_flags(&mut self, offset: i32);
+    /// Branch when the sticky underflow flag is clear. Serves hosts with
+    /// [`Self::EARLY_UNDERFLOW`].
+    fn jump_unless_underflow(&mut self, _target: Label) {}
 
     /// Whether the lane operations below are available.
     fn has_vectors(&self) -> bool;
@@ -495,14 +559,22 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     fn splat_gpr(&mut self, bits: u32, dst: Simd, src: Gpr);
     /// Repeat the lowest lane.
     fn splat_lane(&mut self, bits: u32, dst: Simd, src: Simd);
+    /// Repeat the low `bits` bits of `value`.
+    fn splat_constant(&mut self, bits: u32, dst: Simd, value: u64);
     fn vzero(&mut self, dst: Simd);
     /// `dst = mask ? a : b` for each bit. `dst` may name any operand.
     fn vselect(&mut self, dst: Simd, mask: Simd, a: Simd, b: Simd);
     /// Gather one bit per lane into the low bits of `dst`. Every lane is all
     /// ones or all zeros.
     fn lane_mask_to_gpr(&mut self, bits: u32, dst: Gpr, src: Simd);
-    /// Set lane `i` to all ones when bit `i` of `src` is set.
-    fn lane_mask_from_gpr(&mut self, bits: u32, dst: Simd, src: Gpr);
+    /// Set lane `i` to all ones when bit `first + i` of `src` is set. These bits
+    /// are among the lowest `bits` bits of `src`, or `first` is 0 for bytes.
+    fn lane_mask_from_gpr(&mut self, bits: u32, dst: Simd, src: Gpr, first: u32);
+    /// [`Self::lane_mask_from_gpr`] for bits in a SIMD register, but not for
+    /// bytes.
+    fn lane_mask_from_bits(&mut self, bits: u32, dst: Simd, src: Simd, first: u32);
+    /// Lane `i` of `dst` = bit `first + i`, one of the lowest `bits` bits.
+    fn load_lane_weights(&mut self, bits: u32, dst: Simd, first: u32);
     /// Widen the low (`high == false`) or high half of the lanes to twice
     /// `bits`.
     fn widen(&mut self, bits: u32, signed: bool, high: bool, dst: Simd, src: Simd);
@@ -545,6 +617,9 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// to `invalid` unless every lane is a number below [`conversion_limit`],
     /// which keeps its integer within `bits` bits; the host may accept a smaller
     /// range. Changes `scratch`, which differs from `src`.
+    ///
+    /// A host for which [`Self::converts_all_lanes`] applies never branches:
+    /// Numbers out of range become the nearest integer and NaNs the largest one.
     #[allow(clippy::too_many_arguments)]
     fn float_lanes_to_int(
         &mut self,
@@ -557,36 +632,59 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
         scratch: Simd,
         invalid: Label,
     );
+    fn converts_all_lanes(&self, _round: Round, _signed: bool, _bits: u32, _size: Fsz) -> bool {
+        false
+    }
+    /// Complete a conversion that branched to `invalid` by the rules of
+    /// [`Self::converts_all_lanes`].
+    #[allow(clippy::too_many_arguments)]
+    fn special_float_lanes_to_int(
+        &mut self,
+        round: Round,
+        signed: bool,
+        bits: u32,
+        size: Fsz,
+        dst: Simd,
+        src: Simd,
+        scratch: Simd,
+    );
     /// Convert integer lanes to floating-point numbers of the same size in the
     /// current rounding mode.
     fn int_lanes_to_float(&mut self, signed: bool, size: Fsz, dst: Simd, src: Simd);
-    /// All ones in lanes where operands that are not NaN compare true. NaNs are
-    /// not equal to anything.
+    /// Minimum or maximum by the rules of RISC-V for every operand.
+    fn float_lanes_extremum(&mut self, op: Farith, size: Fsz, dst: Simd, a: Simd, b: Simd);
+    /// All ones in lanes where the comparison holds. NaNs are neither equal to
+    /// nor less than anything, and an ordered comparison with one raises
+    /// invalid.
     fn float_lanes_compare(&mut self, op: Fcmp, size: Fsz, dst: Simd, a: Simd, b: Simd);
-    /// Branch when a lane of either operand is a NaN. Changes `scratch`. A host
-    /// with [`Self::EXACT_FLAGS`] raises no flag for a signaling NaN.
-    fn jump_if_nan_lanes(&mut self, size: Fsz, a: Simd, b: Simd, scratch: Simd, target: Label);
-    /// Branch unless every lane passes [`Self::jump_unless_ordinary`]. With
-    /// `exact_small` lanes of any magnitude below the upper limit pass. The
-    /// lanes are results of operations, so none is a signaling NaN. Changes
-    /// `scratch`.
-    fn jump_unless_ordinary_lanes(
+    /// Branch when the magnitude of a lane in one or two registers is at most
+    /// the smallest normal number. The host may also send a few numbers above
+    /// it. Changes `scratch`. This and the next operation serve hosts with
+    /// [`Self::EARLY_UNDERFLOW`].
+    fn jump_if_tiny_lanes(&mut self, _size: Fsz, _values: &[Simd], _scratch: Simd, _target: Label) {
+    }
+    /// Branch when the magnitude of a lane is the smallest normal number.
+    /// Changes `scratch`.
+    fn jump_if_least_lanes(
         &mut self,
-        size: Fsz,
-        exact_small: bool,
-        value: Simd,
-        scratch: Simd,
-        target: Label,
-    );
-    /// [`Self::jump_unless_ordinary_lanes`] for two registers.
-    fn jump_unless_ordinary_pair(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        values: [Simd; 2],
-        scratch: Simd,
-        target: Label,
-    );
+        _size: Fsz,
+        _values: &[Simd],
+        _scratch: Simd,
+        _target: Label,
+    ) {
+    }
+    /// Branch when a lane of either operand is a NaN. A signaling one raises
+    /// invalid. Serves hosts without [`Self::CANONICAL_NANS`].
+    fn jump_if_nan_lanes(&mut self, _size: Fsz, _a: Simd, _b: Simd, _target: Label) {}
+    /// Branch when a lane in one or two registers with results of operations is
+    /// a NaN. This and the next two operations serve hosts without
+    /// [`Self::CANONICAL_NANS`]. They only change registers private to the
+    /// host.
+    fn jump_if_nan_results(&mut self, _size: Fsz, _values: &[Simd], _target: Label) {}
+    /// Replace every NaN by the canonical one.
+    fn canonicalize_lanes(&mut self, _size: Fsz, _value: Simd) {}
+    /// [`Self::raise_invalid_product`] for lanes.
+    fn raise_invalid_products(&mut self, _size: Fsz, _a: Simd, _b: Simd, _scratch: Simd) {}
 }
 
 /// Bound that no rounding mode moves a smaller number past the largest integer
@@ -602,7 +700,21 @@ pub(in crate::lower::cross::riscv) fn conversion_limit(signed: bool, bits: u32, 
     }
 }
 
-/// Constant for [`Masm::jump_unless_ordinary`].
+/// The low `bits` bits of `value` repeated in 64 bits.
+pub(in crate::lower::cross::riscv) fn repeated_lane(bits: u32, value: u64) -> u64 {
+    let lane = u64::MAX >> (64 - bits);
+    (value & lane) * (u64::MAX / lane)
+}
+
+/// Bit `first + i` in lane `i`. The upper eight bytes start with bit `first`
+/// again.
+pub(in crate::lower::cross::riscv) fn lane_weights(bits: u32, first: u32) -> u128 {
+    (0..128 / bits).fold(0, |weights, lane| {
+        weights | 1 << (lane * bits + first + lane % bits)
+    })
+}
+
+/// Constant for [`Masm::jump_if_tiny`].
 ///
 /// The low 16 and 32 bits are the smallest normal numbers of binary16 and
 /// binary32. As a binary64 number it exceeds the smallest normal one by less

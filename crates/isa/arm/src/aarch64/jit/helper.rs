@@ -4,7 +4,8 @@
 //! checks of a step. An instruction here is part of a block. The region has
 //! already fetched it, native code does not run while debug events are armed, and
 //! the planner has made the entry checks. [`rax_a64_instruction_helper`] then
-//! does what is left of the instruction.
+//! does what is left of the instruction. The functions in `vector_functions` and
+//! known authentication codes do not even need the CPU.
 
 use super::callout::{CONTINUE, LEAVE};
 use super::pauth_results::may_change_pauth_environment;
@@ -113,9 +114,12 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
         (registers, cpu)
     };
     let word = word as u32;
-    if cpu.execute_recorded_pauth(registers, word, guest_pc) {
+    if cpu.execute_recorded_pauth(registers, word, guest_pc)
+        || cpu.execute_vector_function(registers, word)
+    {
         return CONTINUE;
     }
+    cpu.jit.lose_host_monitor();
     let reach = Reach::of(word);
     let retired = registers.retired_count.saturating_add(completed);
 
@@ -123,11 +127,12 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
     cpu.jit_publish_with_fp(registers, with_fp);
     cpu.pc = guest_pc;
     let before = (reach == Reach::System).then(|| cpu.region_conditions(guest_pc));
-    // A region without stack accesses also runs with a misaligned SP. Native code
-    // then must not leave after an instruction that keeps SP: for `ArmHost`, the
-    // optimizer has removed the flags that only an exit would show.
-    let sp_was_usable = cpu.stack_pointer_is_usable();
+    let elements = cpu.accessed_elements(word);
     let result = cpu.execute_for_region(word, reach, retired);
+    if reach == Reach::System {
+        // The instruction may have selected another address space.
+        cpu.jit_provide_user_tables(registers);
+    }
     cpu.load_native_registers(registers, with_fp);
     if may_change_pauth_environment(word) {
         cpu.jit_select_pauth_results(registers);
@@ -135,13 +140,16 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
 
     let completes = !matches!(result, Err(_) | Ok(CpuExit::Undefined(_)));
     if matches!(result, Ok(CpuExit::Continue)) {
-        let continues = match before {
-            None => !sp_was_usable || cpu.stack_pointer_is_usable(),
-            Some(before) => {
-                cpu.region_conditions(guest_pc) == before
-                    && cpu.region_may_continue(cpu.jit.multi_block_user_mode)
-            }
-        };
+        if let Some(elements) = &elements {
+            cpu.jit_cache_elements(elements);
+        }
+        // Native code must not leave after an instruction that only reaches the
+        // registers: for `ArmHost`, the optimizer has removed the flags that only
+        // an exit would show.
+        let continues = before.is_none_or(|before| {
+            cpu.region_conditions(guest_pc) == before
+                && cpu.region_may_continue(cpu.jit.multi_block_user_mode)
+        });
         if continues {
             return CONTINUE;
         }

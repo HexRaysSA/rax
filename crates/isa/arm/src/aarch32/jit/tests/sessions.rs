@@ -52,7 +52,7 @@ impl Session {
     pub(super) fn run(&mut self, budget: u32, label: &dyn Fn() -> String) {
         let before = self.expected.observe();
         let expected_exit = interpret(&mut self.expected, budget);
-        let actual_exit = self.jit.run(&mut self.actual, budget);
+        let actual_exit = self.actual.run(&mut self.jit, budget);
         let (expected, actual) = (self.expected.observe(), self.actual.observe());
         assert!(
             expected == actual && expected_exit == actual_exit,

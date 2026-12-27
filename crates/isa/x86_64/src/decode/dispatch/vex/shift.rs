@@ -23,7 +23,7 @@ impl X86_64Vcpu {
 
         // Get source values
         let (src_lo, src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[xmm_src][0], self.regs.xmm[xmm_src][1])
         };
@@ -121,7 +121,7 @@ impl X86_64Vcpu {
         // Handle YMM (256-bit) if vex_l == 1
         if vex_l == 1 {
             let (src_hi2, src_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[xmm_src][0],
@@ -354,9 +354,9 @@ impl X86_64Vcpu {
         let xmm_dst = reg as usize;
         let xmm_src = vvvv as usize;
 
-        // Get shift count from xmm/m128 (only low 64 bits used)
+        // The count is the low half of a 128-bit operand.
         let count = if is_memory {
-            self.read_mem(addr, 8)?
+            self.load_xmm(addr)?.0
         } else {
             self.regs.xmm[rm as usize][0]
         };
@@ -492,7 +492,7 @@ impl X86_64Vcpu {
 
         // Get shift counts from xmm/m128 or ymm/m256
         let (count_lo, count_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -549,7 +549,7 @@ impl X86_64Vcpu {
         // Handle YMM (256-bit)
         if vex_l == 1 {
             let (count_hi2, count_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],

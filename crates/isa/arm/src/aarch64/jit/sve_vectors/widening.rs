@@ -5,6 +5,7 @@
 //! move the elements there first.
 
 use super::builder::*;
+use super::integer::Rounding;
 use super::*;
 
 /// The bit that makes many instructions unsigned.
@@ -57,7 +58,12 @@ impl Builder {
     /// Major opcode 0x45.
     pub(super) fn widening(&mut self) -> Option<()> {
         if self.field(21, 1) != 0 {
-            return self.narrowing();
+            return match self.field(13, 3) {
+                0b100 => self.character_match(),
+                0b101 => self.segment_histogram(),
+                0b110 => self.histogram(),
+                _ => self.narrowing(),
+            };
         }
         let size = self.size();
         let sized = size << 22;
@@ -365,7 +371,7 @@ impl Builder {
             }
             0b000100..=0b000111 if size >= 2 => self.complex_dot_product(size, zm),
             0b001000..=0b001011 => self.complex_multiply_accumulate(size, zm),
-            0b001100..=0b001111 => return self.complex_rounding_accumulate(size, zm),
+            0b001100..=0b001111 => self.complex_rounding_accumulate(size, zm),
             0b010000..=0b010111 => {
                 let narrow = size.checked_sub(1)?;
                 let (first, second) = self.halves(narrow, [odd, odd]);
@@ -377,7 +383,7 @@ impl Builder {
                 let (first, second) = self.halves(size.checked_sub(1)?, [odd, odd]);
                 self.accumulate_doubled(size, operation & 2 != 0, first, second);
             }
-            0b011100 | 0b011101 => return self.rounding_accumulate(size, odd, zm),
+            0b011100 | 0b011101 => self.rounding_accumulate(size, odd, zm),
             // SCLAMP and UCLAMP.
             0b110000 | 0b110001 => {
                 let result = self.extremum(size, odd, true, zn, zd);
@@ -491,58 +497,98 @@ impl Builder {
     }
 
     /// `SQRDCMLAH`.
-    fn complex_rounding_accumulate(&mut self, size: u32, rm: u32) -> Option<()> {
+    fn complex_rounding_accumulate(&mut self, size: u32, rm: u32) {
         let zd = self.zd();
         let (first, second, subtracts) = self.complex_factors(size, rm);
         if subtracts[0] == subtracts[1] {
-            let result = self.rounded_sum(size, subtracts[0], first, second)?;
+            let [result] = self.rounded_sums(size, [subtracts[0]], first, second);
             self.copy(zd, result);
-            return Some(());
+            return;
         }
-        let sum = self.rounded_sum(size, false, first, second)?;
-        let difference = self.rounded_sum(size, true, first, second)?;
+        let [sum, difference] = self.rounded_sums(size, [false, true], first, second);
         self.insert_alternate(size, subtracts[1], difference);
         self.insert_alternate(size, !subtracts[1], sum);
-        Some(())
     }
 
     /// `SQRDMLAH` and `SQRDMLSH`.
-    fn rounding_accumulate(&mut self, size: u32, subtracts: bool, rm: u32) -> Option<()> {
-        let result = self.rounded_sum(size, subtracts, self.zn(), rm)?;
+    fn rounding_accumulate(&mut self, size: u32, subtracts: bool, rm: u32) {
+        let [result] = self.rounded_sums(size, [subtracts], self.zn(), rm);
         self.copy(self.zd(), result);
-        Some(())
     }
 
-    /// The high halves of Zda and twice the products, rounded and saturated.
-    /// Doublewords have no short sequence.
-    fn rounded_sum(&mut self, size: u32, subtracts: bool, rn: u32, rm: u32) -> Option<u32> {
+    /// The high halves of Zda and twice the products, rounded and saturated: one
+    /// result with the products added or subtracted for each of `subtracts`.
+    ///
+    /// All instructions that can saturate come before FPSR gets its old value.
+    /// An x86-64 host may leave them to the CPU, which it can only do as long as
+    /// nothing has changed.
+    fn rounded_sums<const RESULTS: usize>(
+        &mut self,
+        size: u32,
+        subtracts: [bool; RESULTS],
+        rn: u32,
+        rm: u32,
+    ) -> [u32; RESULTS] {
         const SQRSHRN: u32 = 0x0f00_9c00;
         let zd = self.zd();
         match size {
             // Halfwords hold half of the sums.
             0 => {
-                let opcode = if subtracts { SMLSL } else { SMLAL };
-                let [low, high] = [0, UPPER].map(|part| {
-                    let sum = self.temporary();
-                    self.shift_left(SSHLL | part, 0, sum, zd, 7);
-                    self.accumulate(opcode | part, sum, rn, rm);
-                    sum
+                let halves = subtracts.map(|subtracts| {
+                    let opcode = if subtracts { SMLSL } else { SMLAL };
+                    [0, UPPER].map(|part| {
+                        let sum = self.temporary();
+                        self.shift_left(SSHLL | part, 0, sum, zd, 7);
+                        self.accumulate(opcode | part, sum, rn, rm);
+                        sum
+                    })
                 });
                 self.keeping_status(|builder| {
-                    builder.shift_right(SQRSHRN, 0, low, low, 7);
-                    builder.shift_right(SQRSHRN | UPPER, 0, low, high, 7);
+                    for [low, high] in halves {
+                        builder.shift_right(SQRSHRN, 0, low, low, 7);
+                        builder.shift_right(SQRSHRN | UPPER, 0, low, high, 7);
+                    }
                 });
-                Some(low)
+                halves.map(|[low, _]| low)
             }
             1 | 2 => {
-                let opcode = if subtracts { SQRDMLSH } else { SQRDMLAH };
-                let result = self.copied(zd);
+                let results = subtracts.map(|_| self.copied(zd));
                 self.keeping_status(|builder| {
-                    builder.accumulate(opcode | size << 22, result, rn, rm);
+                    for (result, subtracts) in results.into_iter().zip(subtracts) {
+                        let opcode = if subtracts { SQRDMLSH } else { SQRDMLAH };
+                        builder.accumulate(opcode | size << 22, result, rn, rm);
+                    }
                 });
-                Some(result)
+                results
             }
-            _ => None,
+            _ => {
+                let products = subtracts.map(|subtracts| {
+                    // The difference is rounded, not the product.
+                    let rounding = if subtracts {
+                        Rounding::Down
+                    } else {
+                        Rounding::Up
+                    };
+                    self.high_doublewords(rounding, rn, rm)
+                });
+                let sized = size << 22;
+                self.keeping_status(|builder| {
+                    for ((product, overflows), subtracts) in products.into_iter().zip(subtracts) {
+                        let (opcode, opposite) = if subtracts {
+                            (SQSUB, SQADD)
+                        } else {
+                            (SQADD, SQSUB)
+                        };
+                        // A product of 2^63 takes two steps, the largest number
+                        // and one more. A sum that the first one saturates stays
+                        // so.
+                        builder.three(ADD | sized, product, product, overflows);
+                        builder.three(opcode | sized, product, zd, product);
+                        builder.three(opposite | sized, product, product, overflows);
+                    }
+                });
+                products.map(|(product, _)| product)
+            }
         }
     }
 
@@ -573,7 +619,7 @@ impl Builder {
             }
             0b000100 | 0b000101 => {
                 let (size, element) = self.element();
-                return self.rounding_accumulate(size, odd, element);
+                self.rounding_accumulate(size, odd, element);
             }
             0b111100 | 0b111101 => {
                 let (size, element) = self.element();
@@ -595,7 +641,7 @@ impl Builder {
                 match operation >> 2 {
                     0b0100 => self.complex_dot_product(form, group),
                     0b0110 => self.complex_multiply_accumulate(form - 1, group),
-                    _ => return self.complex_rounding_accumulate(form - 1, group),
+                    _ => self.complex_rounding_accumulate(form - 1, group),
                 }
             }
             _ if form >= 2 => return self.long_product_with_element(form, operation),

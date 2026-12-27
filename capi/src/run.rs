@@ -2,19 +2,23 @@
 //!
 //! The run loop gives a core that supports single steps batches of up to
 //! [`STEP_BATCH`] instructions. The core keeps the count and stops in front of
-//! the `until` address or of the only address with code hooks. It executes one
-//! instruction at a time if hooks observe more than one address. The x86 core
-//! runs to its next exit instead if nothing limits or observes the run.
+//! the `until` address and of every instruction that a code or block hook has
+//! to see, and behind each one whose memory accesses a memory hook has to see.
+//! It executes one instruction at a time inside of the range of a hook. The x86
+//! core runs to its next exit instead if nothing limits or observes the run.
 //! Crucially the loop never holds a Rust borrow of the engine across a C
 //! callback, so hook callbacks may freely re-enter the API.
 
 use std::os::raw::c_int;
+use std::sync::Arc;
 use std::time::Instant;
 
-use rax_engine::vm::vcpu::{MemAccess, MemRecord, VcpuExit};
+use rax_engine::vm::vcpu::{
+    MemAccess, MemRecord, MemWatch, OwnerChanges, StopRanges, VCpu, VcpuExit,
+};
 
 use crate::arch::RaxArch;
-use crate::engine::{Engine, engine_mut};
+use crate::engine::{Engine, engine_mut, engine_to_read};
 use crate::guard;
 use crate::hook::{
     CodeCb, MemHook, RAX_HOOK_MEM_FETCH, RAX_HOOK_MEM_READ, RAX_HOOK_MEM_WRITE, RAX_MEM_FETCH,
@@ -372,28 +376,94 @@ fn really_halted(eptr: *mut Engine) -> bool {
     unsafe { (*eptr).vcpu.get_emulator_state() }.is_none_or(|state| state.halted)
 }
 
+/// The longest distance to the address of the next instruction. A larger one
+/// makes the next instruction the first of a block.
+const MAX_INSN_LEN: u64 = 15;
+
 /// What the run loop has to see between two instructions.
-#[derive(Clone, Copy)]
-enum Observation {
-    /// Every instruction.
-    All,
-    /// The arrival at this address, if there is one.
-    At(Option<u64>),
+struct Observation {
+    /// Instructions in front of which it calls a hook, or could have to.
+    stops: Arc<StopRanges>,
+    /// The part of `stops` where each instruction runs alone, for two reasons.
+    ///
+    /// These are the ranges of block hooks, and the addresses from which an
+    /// instruction can go on into them: the run loop has to know whether the next
+    /// instruction follows this one. One that is reached from elsewhere is the
+    /// first of a block.
+    ///
+    /// These are also the instructions of which a part can be in the range of a
+    /// hook for fetches, which native code does not report.
+    alone: StopRanges,
+    /// The accesses that memory hooks have to see. The core returns behind the
+    /// instruction that makes one.
+    watch: Option<Arc<MemWatch>>,
+    /// Whether every instruction runs alone.
+    all: bool,
 }
 
 impl Observation {
-    /// For a run to `until`. Code hooks for one address are as good as the end
-    /// of a batch in front of it.
-    fn new(until: Option<u64>, code_hooks: &[RangeHook<CodeCb>]) -> Self {
-        let mut address = until;
-        for hook in code_hooks {
-            let is_other = address.is_some_and(|known| known != hook.begin);
-            if hook.begin != hook.end || is_other {
-                return Self::All;
-            }
-            address = Some(hook.begin);
+    fn new(
+        code_hooks: &[RangeHook<CodeCb>],
+        block_hooks: &[RangeHook<CodeCb>],
+        mem_hooks: &[MemHook],
+    ) -> Self {
+        let watched = |types: u32| {
+            let hooks = mem_hooks.iter().filter(move |hook| hook.types & types != 0);
+            StopRanges::new(hooks.map(MemHook::range))
+        };
+        let watch = MemWatch {
+            data: watched(RAX_HOOK_MEM_READ | RAX_HOOK_MEM_WRITE),
+            fetches: watched(RAX_HOOK_MEM_FETCH),
+        };
+        let blocks = block_hooks.iter().map(RangeHook::range);
+        let fetches = watch.fetches.as_slice().iter().copied();
+        let alone = StopRanges::new(
+            blocks
+                .chain(fetches)
+                .map(|(first, last)| (first.saturating_sub(MAX_INSN_LEN), last)),
+        );
+        let code = code_hooks.iter().map(RangeHook::range);
+        let stops = StopRanges::new(code.chain(alone.as_slice().iter().copied()));
+        Self {
+            stops: Arc::new(stops),
+            alone,
+            watch: (!mem_hooks.is_empty()).then(|| Arc::new(watch)),
+            all: false,
         }
-        Self::At(address)
+    }
+
+    /// Tell the core of an engine what it has to stop for.
+    fn install(&mut self, vcpu: &mut dyn VCpu) {
+        // The core keeps the stops of the last run, which cost nothing when they
+        // are the same in the next one.
+        self.all = !vcpu.set_stop_ranges(&self.stops);
+        match &self.watch {
+            Some(watch) if vcpu.set_mem_watch(watch) => {}
+            Some(_) => {
+                // The accesses of an instruction are reported before the next one.
+                vcpu.set_mem_recording(true);
+                self.all = true;
+            }
+            None => vcpu.set_mem_recording(false),
+        }
+    }
+
+    /// Whether any hook has to see an instruction.
+    fn is_empty(&self) -> bool {
+        !self.all && self.stops.is_empty() && self.watch.is_none()
+    }
+
+    /// Instructions that the core may execute from `pc` until it returns. It
+    /// does so earlier in front of one of the `stops`.
+    fn batch(&self, pc: u64) -> u64 {
+        // The next instruction is a stop too if a range goes on behind this
+        // address. A single step is the fastest way to it.
+        let is_in_range = self.stops.contains(pc) && self.stops.contains(pc.wrapping_add(1));
+        if self.all || is_in_range || self.alone.contains(pc) {
+            1
+        } else {
+            STEP_BATCH
+        }
     }
 }
 
@@ -401,6 +471,11 @@ impl Observation {
 /// stops just before executing that address when `has_until`; `count` (if
 /// non-zero) caps instructions; `timeout_us` (if non-zero) caps wall-clock
 /// time. The number of instructions executed is written to `executed_out`.
+///
+/// SAFETY: `eptr` is a live engine pointer whose handle the caller has checked.
+/// Only this thread uses the engine, except for its atomic stop flag, which is
+/// read through a raw pointer. No Rust borrow of the engine is held across a
+/// callback, and the core calls no callback while it executes a batch.
 fn run_emulation(
     eptr: *mut Engine,
     set_begin: Option<u64>,
@@ -423,6 +498,7 @@ fn run_emulation(
     let mem_hooks;
     let syscall_hooks;
     let run_to_exit;
+    let mut observation;
     {
         let e = unsafe { &mut *eptr };
         e.clear_err();
@@ -455,19 +531,17 @@ fn run_emulation(
         // The `run` of the other cores ends with exits that are not guest
         // events, so those engines always execute batches.
         run_to_exit = !supports || e.arch == RaxArch::X86;
-        // Arm per-access recording only while memory hooks are present.
-        e.vcpu.set_mem_recording(!mem_hooks.is_empty());
+        observation = Observation::new(&code_hooks, &block_hooks, &mem_hooks);
+        observation.install(&mut *e.vcpu);
+        if !mem_hooks.is_empty() {
+            // The core did not observe these addresses until now.
+            e.owner_changes = OwnerChanges::Possible;
+        }
     }
 
     let until_address = has_until.then_some(until);
-    let observation = if block_hooks.is_empty() && mem_hooks.is_empty() {
-        Observation::new(until_address, &code_hooks)
-    } else {
-        Observation::All
-    };
-    let is_observed = !code_hooks.is_empty() || matches!(observation, Observation::All);
-    let want_step =
-        supports && (count != 0 || has_until || timeout_us != 0 || is_observed || !run_to_exit);
+    let is_limited = count != 0 || has_until || timeout_us != 0;
+    let want_step = supports && (is_limited || !observation.is_empty() || !run_to_exit);
     let mut mem_records: Vec<MemRecord> = Vec::new();
 
     let start = Instant::now();
@@ -529,10 +603,8 @@ fn run_emulation(
             }
 
             // Per-instruction code hooks.
-            let mut is_hooked = false;
             for h in &code_hooks {
                 if h.matches(pc) {
-                    is_hooked = true;
                     (h.cb)(eptr, pc, 0, h.user);
                 }
             }
@@ -543,25 +615,30 @@ fn run_emulation(
             }
 
             // The core may execute several instructions up to the next one that
-            // somebody observes, and reports the one that produced an exit. It
-            // has to leave the address of a hook that was called.
-            let (batch, stop_before) = match observation {
-                Observation::At(address) if !is_hooked => (STEP_BATCH, address),
-                _ => (1, until_address),
-            };
+            // somebody observes, and reports the one that produced an exit. The
+            // hooks may have changed the PC.
+            let first_pc = unsafe { (*eptr).vcpu.current_pc() };
+            let mut pc = first_pc;
+            let batch = observation.batch(first_pc);
             let budget = if count != 0 {
                 batch.min(count - executed)
             } else {
                 batch
             };
-            let mut pc = pc;
             let before = unsafe { (*eptr).vcpu.instruction_count() };
-            let res = unsafe { (*eptr).vcpu.step_insns(budget, stop_before, &mut pc) };
+            let res = {
+                let e = unsafe { &mut *eptr };
+                // No function of the API has control during the call.
+                match std::mem::replace(&mut e.owner_changes, OwnerChanges::None) {
+                    OwnerChanges::Possible => e.vcpu.step_insns(budget, until_address, &mut pc),
+                    OwnerChanges::None => e.vcpu.continue_insns(budget, until_address, &mut pc),
+                }
+            };
             let after = unsafe { (*eptr).vcpu.instruction_count() };
             executed = executed.saturating_add(after.wrapping_sub(before));
 
-            // Surface the memory accesses this instruction made (re-entrancy is
-            // safe: we hold no Rust borrow of the engine here).
+            // Surface the memory accesses the last instruction made (re-entrancy
+            // is safe: we hold no Rust borrow of the engine here).
             if !mem_hooks.is_empty() {
                 mem_records.clear();
                 unsafe {
@@ -633,9 +710,12 @@ fn run_emulation(
 
             // Block-boundary detection for the next iteration: a non-sequential
             // PC change (backward, or beyond one max-length instruction ahead)
-            // marks the next instruction as a block head.
+            // marks the next instruction as a block head. The last instruction of
+            // a longer batch is too far away from all addresses with a block
+            // hook to go on into one of them.
             let new_pc = unsafe { (*eptr).vcpu.current_pc() };
-            if new_pc < pc || new_pc > pc.wrapping_add(15) {
+            let end_of_block = first_pc.wrapping_add(MAX_INSN_LEN);
+            if batch != 1 || new_pc < first_pc || new_pc > end_of_block {
                 block_pending = true;
             }
         }
@@ -651,6 +731,7 @@ fn run_emulation(
                 break;
             }
             let before = unsafe { (*eptr).vcpu.instruction_count() };
+            unsafe { (*eptr).owner_changes = OwnerChanges::Possible };
             let res = unsafe { (*eptr).vcpu.run() };
             let after = unsafe { (*eptr).vcpu.instruction_count() };
             executed = executed.saturating_add(after.wrapping_sub(before));
@@ -750,6 +831,7 @@ fn run_emulation(
         }
         if !mem_hooks.is_empty() {
             e.vcpu.set_mem_recording(false);
+            e.owner_changes = OwnerChanges::Possible;
         }
         if let Some(out) = executed_out {
             *out = executed;
@@ -780,7 +862,10 @@ pub extern "C" fn rax_emu_start(
     count: u64,
 ) -> RaxStatus {
     guard(|| {
-        let valid = unsafe { engine_mut(engine) }.is_some();
+        // SAFETY: One thread drives a handle at a time. The reference ends in
+        // this statement, so a hook that calls this function again finds the
+        // engine without another borrow.
+        let valid = unsafe { engine_to_read(engine) }.is_some();
         if !valid {
             return RaxStatus::Handle;
         }
@@ -806,7 +891,8 @@ pub extern "C" fn rax_emu_start(
 #[unsafe(no_mangle)]
 pub extern "C" fn rax_emu_step(engine: *mut Engine, count: u64, executed: *mut u64) -> RaxStatus {
     guard(|| {
-        let valid = unsafe { engine_mut(engine) }.is_some();
+        // SAFETY: As in `rax_emu_start`.
+        let valid = unsafe { engine_to_read(engine) }.is_some();
         if !valid {
             return RaxStatus::Handle;
         }
@@ -936,7 +1022,7 @@ mod multithreading_tests {
     use crate::engine::{rax_engine_close, rax_engine_open};
     use crate::mem::rax_mem_write;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
     use std::time::Duration;
 
     #[test]
@@ -953,16 +1039,20 @@ mod multithreading_tests {
             RaxStatus::Ok
         );
         let shared = Arc::new(AtomicPtr::new(engine));
-        let bg = shared.clone();
+        let has_ended = Arc::new(AtomicBool::new(false));
+        let (bg, bg_ended) = (shared.clone(), has_ended.clone());
+        // A run ignores a request from before its start, which a busy host can
+        // delay. The request is therefore repeated until the run has ended.
         let stopper = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(20));
-            assert_eq!(rax_emu_stop(bg.load(Ordering::Acquire)), RaxStatus::Ok);
+            while !bg_ended.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(20));
+                assert_eq!(rax_emu_stop(bg.load(Ordering::Acquire)), RaxStatus::Ok);
+            }
         });
-        assert_eq!(
-            rax_emu_start(engine, 0x1000, RAX_NO_ADDR, 5_000_000, 0),
-            RaxStatus::Ok
-        );
+        let status = rax_emu_start(engine, 0x1000, RAX_NO_ADDR, 5_000_000, 0);
+        has_ended.store(true, Ordering::Release);
         stopper.join().unwrap();
+        assert_eq!(status, RaxStatus::Ok);
         let mut exit = ExitInfo::none();
         assert_eq!(rax_emu_last_exit(engine, &mut exit), RaxStatus::Ok);
         assert_eq!(exit.reason, RAX_STOP_STOPPED);

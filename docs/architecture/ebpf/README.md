@@ -63,7 +63,7 @@ A program runs in the interpreter for its first 1000 instructions. `EbpfLifter` 
 | Stores to shared RAM | Native code stores directly while it holds a permission from the [reservation domain](../../../crates/memory/src/reservations/direct.rs) of the RAM. A thread that registers an exclusive monitor, a write watch or compiled code on that RAM waits until native code gives the permission back, at the latest after 2^16 instructions and before each helper call. While such an observer exists, native code gets no permission and its stores call the runtime. On Windows every access to shared RAM calls the runtime. |
 | Atomics | Host atomics on shared RAM and ordinary loads and stores on private memory, with the byte order of the program. |
 | Helper calls | Registered handlers run through a callback, and native code continues after it. An unregistered helper leaves with `EbpfExit::Syscall` or `EbpfExit::BtfHelper`. |
-| Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. It costs about 0.2 ns per compiled instruction. |
+| Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. For a program with 4,107 instructions, it costs about 0.13 ns per instruction on an Apple Silicon host, and 0.26 ns there with x86-64 code under Rosetta. |
 | Instructions that cannot execute | An unreadable slot, a malformed encoding or an unbound pseudo-load leaves native code before it runs, and the interpreter raises the trap. |
 | Failed compilations | When a function does not compile, for example because the host provides no more executable memory, the interpreter runs the next 2^20 instructions before native code runs or compiles again. |
 
@@ -161,7 +161,10 @@ translation permits an access starting in a mapped frame to extend into the
 next contiguous backing bytes, even across its virtual gap.
 
 SMIR execution carries an observable `EbpfInstruction` boundary for every guest
-instruction, including branches and EXIT. Optimization retains these boundaries;
+instruction, including branches and EXIT. The boundary also tells whether the
+instruction is an unconditional jump. The interpreter checks the target of a taken
+jump at the jump, as the direct CPU does, even when the target is the next slot. A
+branch that is not taken checks nothing. Optimization retains these boundaries;
 instruction limits, fault PCs, and resumed execution use guest instructions rather
 than IR operation counts. `SmirContext::new_ebpf_with_config` selects nondefault
 stack/depth/text policies. `SmirInterpreter::add_function` installs its blocks.

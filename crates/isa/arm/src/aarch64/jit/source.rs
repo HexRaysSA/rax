@@ -152,12 +152,15 @@ impl<'a> SourceReader<'a> {
 
 impl AArch64Cpu {
     /// The physical address of the instruction page at `virtual_page`, and
-    /// whether the page is guarded.
+    /// whether the page is guarded. The caller may rely on both until
+    /// `Aarch64JitState::mapping_generation` changes.
     pub(super) fn jit_code_page(&self, virtual_page: u64) -> Option<(u64, bool)> {
         let privileged = self.current_el > 0;
-        let (mapping, _) = self
+        let (mapping, size) = self
             .translate_address_span(virtual_page, false, true, privileged)
             .ok()?;
+        self.jit.note_mapping(virtual_page, &mapping, size);
+        self.jit.note_code_page(virtual_page);
         Some((mapping.pa, mapping.gp))
     }
 

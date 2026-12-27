@@ -194,7 +194,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        if prefix.lock || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -354,11 +354,7 @@ impl X86_64Lifter {
     ) -> Result<LiftResult, LiftError> {
         let mmx_opcode = matches!(opcode, 0x60 | 0x61 | 0x62 | 0x68 | 0x69 | 0x6A);
         let mmx = !prefix.operand_size_override && mmx_opcode;
-        if (!prefix.operand_size_override && !mmx)
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if (!prefix.operand_size_override && !mmx) || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -487,7 +483,7 @@ impl X86_64Lifter {
                 bytes: bytes.to_vec(),
             });
         };
-        if prefix.lock || prefix.rex2.is_some() {
+        if prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -552,11 +548,7 @@ impl X86_64Lifter {
     ) -> Result<LiftResult, LiftError> {
         let mmx_opcode = matches!(opcode, 0x63 | 0x67 | 0x6B);
         let mmx = !prefix.operand_size_override && mmx_opcode;
-        if (!prefix.operand_size_override && !mmx)
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if (!prefix.operand_size_override && !mmx) || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -657,7 +649,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -777,7 +769,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -891,11 +883,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -938,7 +926,6 @@ impl X86_64Lifter {
         if (!prefix.operand_size_override && !original)
             || prefix.rep_prefix.is_some()
             || prefix.lock
-            || prefix.rex2.is_some()
         {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
@@ -1064,7 +1051,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1170,11 +1157,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1240,11 +1223,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1335,7 +1314,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1453,7 +1432,7 @@ impl X86_64Lifter {
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
         let (elem, shift, _) = Self::packed_shift_count_spec(opcode, false, false).unwrap();
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1568,7 +1547,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),

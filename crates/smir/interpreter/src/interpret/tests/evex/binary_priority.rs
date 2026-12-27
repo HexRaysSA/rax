@@ -152,6 +152,101 @@ fn minmax_nan_precedence_selects_src2_without_denormal_status() {
     }
 }
 
+/// Tables 11.2 to 11.7 of the AVX10.2 specification (361050-001) and figure 5.9.
+#[test]
+fn vminmax_follows_the_tables_of_the_specification() {
+    const INVALID: u32 = 1;
+    const DENORMAL: u32 = 2;
+    const DAZ: u32 = 1 << 6;
+    const ONE: u64 = 0x3F80_0000;
+    const TWO: u64 = 0x4000_0000;
+    const SIGN: u64 = 0x8000_0000;
+    const QUIET: u64 = 0x7FC0_0001;
+    const OTHER_QUIET: u64 = 0xFFC0_0002;
+    const SIGNALING: u64 = 0x7F80_0003;
+    const QUIETED: u64 = 0x7FC0_0003;
+    const TINY: u64 = 5;
+    // Operands, immediate, bits of MXCSR, result, exceptions. The immediate
+    // selects the sign of the comparison result (0x04) unless a case says more.
+    let cases: [(u64, u64, u8, u32, u64, u32); 28] = [
+        (ONE, TWO, 0x04, 0, ONE, 0),
+        (ONE, TWO, 0x05, 0, TWO, 0),
+        (ONE, TWO | SIGN, 0x04, 0, TWO | SIGN, 0),
+        (ONE, TWO | SIGN, 0x06, 0, ONE, 0),
+        (ONE, TWO | SIGN, 0x07, 0, TWO | SIGN, 0),
+        // Zeros and equal magnitudes of different sign.
+        (0, SIGN, 0x04, 0, SIGN, 0),
+        (SIGN, 0, 0x05, 0, 0, 0),
+        (0, SIGN, 0x06, 0, SIGN, 0),
+        (SIGN, 0, 0x07, 0, 0, 0),
+        (ONE, ONE | SIGN, 0x06, 0, ONE | SIGN, 0),
+        (ONE | SIGN, ONE, 0x07, 0, ONE, 0),
+        // The sign of the first source, positive, and negative.
+        (ONE | SIGN, TWO, 0x01, 0, TWO | SIGN, 0),
+        (ONE, TWO | SIGN, 0x00, 0, TWO, 0),
+        (ONE | SIGN, TWO, 0x08, 0, ONE, 0),
+        (ONE, TWO, 0x0D, 0, TWO | SIGN, 0),
+        // NaNs, which no sign control changes.
+        (QUIET, ONE, 0x0C, 0, QUIET, 0),
+        (ONE, OTHER_QUIET, 0x08, 0, OTHER_QUIET, 0),
+        (QUIET, OTHER_QUIET, 0x10, 0, QUIET, 0),
+        (QUIET, SIGNALING, 0x00, 0, QUIETED, INVALID),
+        (QUIET, SIGNALING, 0x10, 0, QUIETED, INVALID),
+        (SIGNALING, ONE, 0x00, 0, QUIETED, INVALID),
+        // The number beside a NaN. The sign of the NaN is ignored.
+        (OTHER_QUIET, ONE, 0x10, 0, ONE, 0),
+        (SIGNALING, ONE, 0x1C, 0, ONE | SIGN, INVALID),
+        (ONE | SIGN, SIGNALING, 0x18, 0, ONE, INVALID),
+        // Denormals.
+        (TINY, ONE, 0x04, 0, TINY, DENORMAL),
+        (TINY | SIGN, ONE, 0x04, DAZ, SIGN, 0),
+        (QUIET, TINY, 0x14, 0, TINY, 0),
+        (ONE, TINY, 0x05, 0, ONE, DENORMAL),
+    ];
+    for (first, second, imm, control, bits, status) in cases {
+        let result =
+            SmirInterpreter::x86_simd_minmax(first, second, X86_SIMD_F32, 0x1F80 | control, imm);
+        assert_eq!(
+            (result.bits, result.status),
+            (bits, status),
+            "{first:#x} {second:#x} imm={imm:#x} control={control:#x}"
+        );
+    }
+    // The FP16 forms ignore DAZ.
+    let half = SmirInterpreter::x86_simd_minmax(5, 0x3C00, X86_SIMD_F16, 0x1F80 | DAZ, 0x04);
+    assert_eq!((half.bits, half.status), (5, DENORMAL));
+}
+
+/// VMINMAXPS writes nothing when it raises an unmasked exception.
+#[test]
+fn vminmax_records_and_raises_exceptions() {
+    // vminmaxps xmm1, xmm2, xmm3, 4
+    let code = [0x62, 0xF3, 0x6D, 0x08, 0x52, 0xCB, 0x04];
+    for (mxcsr, raises) in [(0x1F80, false), (0x1F00, true)] {
+        let mut context = SmirContext::new_x86_64();
+        if let ArchRegState::X86_64(x86) = &mut context.arch_regs {
+            x86.xmm[1] = [7; 16];
+            SmirInterpreter::set_lane(&mut x86.xmm[2], 0, 32, 0x7F80_0001);
+            x86.mxcsr = mxcsr;
+        }
+        let exit = execute_lifted_x86(&code, &mut context, &mut FlatMemory::new(1));
+        let ArchRegState::X86_64(x86) = &context.arch_regs else {
+            unreachable!()
+        };
+        assert_eq!(x86.mxcsr, mxcsr | 1);
+        if raises {
+            assert!(matches!(
+                exit,
+                BlockResult::Exit(ExitReason::SimdFloatingPoint { .. })
+            ));
+            assert_eq!(x86.xmm[1], [7; 16]);
+        } else {
+            assert!(matches!(exit, BlockResult::Exit(ExitReason::Halt)));
+            assert_eq!(SmirInterpreter::get_lane(&x86.xmm[1], 0, 32), 0x7FC0_0001);
+        }
+    }
+}
+
 #[test]
 fn packed_arithmetic_nan_precedence_is_lane_local_when_status_is_aggregated() {
     let mut context = SmirContext::new_x86_64();

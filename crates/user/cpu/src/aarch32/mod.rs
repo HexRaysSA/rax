@@ -35,9 +35,12 @@ mod jit;
 mod tests;
 
 use std::cell::Cell;
+use std::sync::Arc;
 
-use super::{AccessFault, AccessFaultKind, Isa};
+use super::{AccessFault, AccessFaultKind, Isa, is_called};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
+use rax_core::stops::StopRanges;
+use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
 use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
@@ -432,7 +435,8 @@ pub enum A32Exit {
     /// A memory access faulted (including the fetch, and a PC alignment
     /// fault in A32 state); the PC is left at the instruction.
     Fault(AccessFault),
-    /// The instruction budget was spent, or a `WFI`/`WFE` completed.
+    /// The instruction budget was spent, a `WFI`/`WFE` completed, or another
+    /// thread has called the scheduler through the [kick](A32UserCpu::kick).
     Yield,
     /// The core failed in a way no guest program can cause.
     Internal(String),
@@ -459,9 +463,13 @@ impl A32Steps {
     }
 }
 
-/// A shorter run is not worth the comparison of the compiled code with
-/// memory.
-const NATIVE_MINIMUM: u64 = 64;
+/// The interpreter executes a shorter run in less time than native code needs to
+/// start.
+const NATIVE_MINIMUM: u64 = 8;
+
+/// The same if the compiled code has to be compared with the memory before every
+/// run.
+const COMPARED_MINIMUM: u64 = 24;
 
 /// The system counter's frequency an arm64 kernel's AArch32 task reads in
 /// CNTFRQ: the one the AArch64 model advertises in `CNTFRQ_EL0`.
@@ -476,7 +484,9 @@ pub struct A32UserCpu<M: A32AddressSpace = AddressSpace> {
     decoder: Decoder,
     entry: super::execution::Entry,
     code_epoch: u64,
+    kick: Arc<VcpuKick>,
     jit: jit::A32UserJit,
+    stop_ranges: Arc<StopRanges>,
 }
 
 impl<M: A32AddressSpace> A32UserCpu<M> {
@@ -494,15 +504,20 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         cpu.cp15.cntkctl = rax_isa_arm::aarch32::system::cp15::CNTKCTL_PL0VCTEN;
         cpu.cp15.cntfrq = COUNTER_HZ;
         let code_epoch = space.a32_code_epoch();
+        let kick = Arc::new(VcpuKick::new());
+        let space = space.a32_for_cpu(&kick);
+        space.a32_register_kick(&kick);
         A32UserCpu {
             cpu,
             configured_isa: None,
-            mem: UserA32Memory::new(space.clone()),
+            mem: UserA32Memory::new(space),
             monitor: ExclusiveMonitor::new(),
             decoder: Decoder::new(ExecutionState::Arm),
             entry: super::execution::Entry::new(),
             code_epoch,
+            kick,
             jit: jit::A32UserJit::new(),
+            stop_ranges: Arc::default(),
         }
     }
 
@@ -609,6 +624,37 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.jit.flush_translations();
     }
 
+    /// Where other threads request an answer from this CPU, see the
+    /// [crate documentation](crate).
+    pub fn kick(&self) -> &Arc<VcpuKick> {
+        &self.kick
+    }
+
+    /// Tells other threads that this CPU uses no address from before their
+    /// changes of memory. No native code runs, and an interpreted instruction
+    /// keeps nothing.
+    fn answer_memory_changes(&self) {
+        if self.kick.is_pending() {
+            self.kick.take(kick_bits::RUN_NOTIFICATIONS);
+        }
+    }
+
+    /// Interprets at most `budget` instructions, until one ends with an event or
+    /// the CPU [is called](is_called).
+    fn interpret(&mut self, budget: u64) -> Option<A32Exit> {
+        for _ in 0..budget {
+            let exit = self.step();
+            if exit.is_some() {
+                return exit;
+            }
+            self.answer_memory_changes();
+            if is_called(&self.kick) {
+                break;
+            }
+        }
+        None
+    }
+
     /// The underlying core.
     pub fn core(&self) -> &Armv7Cpu {
         &self.cpu
@@ -646,11 +692,41 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.step_instructions(1, None).exit
     }
 
+    /// Lets [`step_instructions`](Self::step_instructions) stop in front of the
+    /// instructions in `stops`, except for the first one that it executes.
+    pub fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) {
+        if self.stop_ranges != *stops {
+            self.stop_ranges = Arc::clone(stops);
+            self.jit.clear_all();
+        }
+    }
+
+    /// Whether a run to `until` ends in front of the next instruction.
+    fn stops_at(&self, until: Option<u32>, is_first: bool) -> bool {
+        let pc = self.cpu.regs[15];
+        until == Some(pc) || !is_first && self.stop_ranges.contains(pc.into())
+    }
+
     /// Executes up to `budget` instructions as that many calls of
     /// [`step_instruction`](Self::step_instruction) do, natively where that
     /// is possible. It returns with the first event, and stops in front of
-    /// the instruction at `until`, which can be the next one.
+    /// the instruction at `until`, which can be the next one, and in front of
+    /// [others](Self::set_stop_ranges).
     pub fn step_instructions(&mut self, budget: u64, until: Option<u64>) -> A32Steps {
+        self.run_steps(budget, until, true)
+    }
+
+    /// [`step_instructions`](Self::step_instructions) for a caller that has
+    /// changed no memory, no mapping and no permission since the last call of
+    /// one of the two functions returned. Native code goes on without a
+    /// comparison with the memory, so a short run costs less.
+    pub fn continue_instructions(&mut self, budget: u64, until: Option<u64>) -> A32Steps {
+        self.run_steps(budget, until, false)
+    }
+
+    /// Both functions above. `is_changed` tells whether the caller can have
+    /// changed the memory since the last call.
+    fn run_steps(&mut self, budget: u64, until: Option<u64>, is_changed: bool) -> A32Steps {
         match self.entry.enter(&self.mem.space) {
             Ok(true) => {
                 self.monitor.clear();
@@ -667,16 +743,26 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.advance_counter();
         // The PC has 32 bits, so a larger address is never reached.
         let until = until.and_then(|address| u32::try_from(address).ok());
-        let mut steps = if budget >= NATIVE_MINIMUM && self.can_run_native() {
+        // Another CPU can have stored to code of a space that reports only the
+        // stores of this one.
+        let is_changed =
+            is_changed || self.has_peers() && !self.mem.space.a32_reports_code_changes();
+        self.jit.has_owner_changes |= is_changed;
+        let minimum = if is_changed {
+            COMPARED_MINIMUM
+        } else {
+            NATIVE_MINIMUM
+        };
+        let mut steps = if budget >= minimum && self.can_run_native() {
             self.run_native(budget, until)
         } else {
             let mut steps = A32Steps::default();
-            for _ in 0..budget {
-                if until == Some(self.cpu.regs[15]) {
+            for step in 0..budget {
+                if self.stops_at(until, step == 0) {
                     break;
                 }
                 let exit = self.step();
-                if !steps.record(exit) {
+                if !steps.record(exit) || is_called(&self.kick) {
                     break;
                 }
             }
@@ -755,7 +841,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         let exit = if budget > 1 && self.can_run_native() {
             self.run_native(budget, None).exit
         } else {
-            (0..budget).find_map(|_| self.step())
+            self.interpret(budget)
         };
         // Leaving the guest is an exception entry, which clears the local
         // exclusive monitor.

@@ -125,9 +125,10 @@ The runtime of AArch64 guests uses the last four fields, and a null pointer turn
 the feature off. `pauth_results_ptr` points to recorded results of pointer
 authentication. Native code uses those that were recorded with the number in
 `pauth_environment`, which stands for the keys, controls and features.
-`exclusive_monitor_ptr` points to the `A64ExclusiveMonitor` of a CPU without
-peers, with the address, the size and the value of the last inline
-load-exclusive. `vectors_live` is not 0 while the host registers hold the V
+`exclusive_monitor_ptr` points to the `A64ExclusiveMonitor` of the CPU, with the
+address and the size of the last inline load-exclusive. It has its value too in a
+CPU without peers. Code for other CPUs uses the monitor of an AArch64 host and
+counts the store-exclusives that failed in a row. `vectors_live` is not 0 while the host registers hold the V
 registers, FPCR and FPSR of the guest, so that callbacks transfer them too.
 
 ### 4.1. AArch32GuestRegs

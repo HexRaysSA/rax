@@ -147,6 +147,10 @@ fn movs_common(
 pub(crate) fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
     let delta = op_size as u64;
     debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
+    if (vcpu.regs.rsi | vcpu.regs.rdi) & (delta - 1) != 0 && vcpu.alignment_checks_enabled() {
+        // The slow path raises #AC.
+        return Ok(());
+    }
 
     // Scratch buffer sized for the largest possible single-page chunk.
     let mut buf = [0u8; PAGE_SIZE as usize];

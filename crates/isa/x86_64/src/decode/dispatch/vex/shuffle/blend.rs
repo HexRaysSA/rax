@@ -39,9 +39,7 @@ impl X86_64Vcpu {
             }
 
             if is_memory {
-                for i in 0..count {
-                    src2[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
-                }
+                src2 = self.load_dwords(addr, vex_l)?;
             } else {
                 let xmm_src2 = rm as usize;
                 let lo2 = self.regs.xmm[xmm_src2][0];
@@ -88,9 +86,7 @@ impl X86_64Vcpu {
             }
 
             if is_memory {
-                for i in 0..count_q {
-                    src2[i] = self.read_mem(addr + (i * 8) as u64, 8)?;
-                }
+                src2 = self.load_ymm(addr, vex_l)?;
             } else {
                 let xmm_src2 = rm as usize;
                 src2[0] = self.regs.xmm[xmm_src2][0];
@@ -177,9 +173,7 @@ impl X86_64Vcpu {
             }
 
             if is_memory {
-                for i in 0..count {
-                    src2[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
-                }
+                src2 = self.load_dwords(addr, vex_l)?;
             } else {
                 let xmm_src2 = rm as usize;
                 let lo2 = self.regs.xmm[xmm_src2][0];
@@ -231,9 +225,7 @@ impl X86_64Vcpu {
             }
 
             if is_memory {
-                for i in 0..count_q {
-                    src2[i] = self.read_mem(addr + (i * 8) as u64, 8)?;
-                }
+                src2 = self.load_ymm(addr, vex_l)?;
             } else {
                 let xmm_src2 = rm as usize;
                 src2[0] = self.regs.xmm[xmm_src2][0];

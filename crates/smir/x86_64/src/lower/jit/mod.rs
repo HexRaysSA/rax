@@ -15,9 +15,14 @@ mod division;
 mod exits;
 mod fast_tlb;
 mod fast_tlb_vector;
+#[cfg(feature = "smir-jit")]
+mod frame;
+mod host_operand;
 mod kernel_control;
+mod masked_store;
 mod memory_address;
 mod memory_value;
+mod mxcsr;
 mod read_modify_write;
 mod scalar_alu_rmw;
 mod scalar_alu_source;
@@ -48,11 +53,14 @@ mod vector_memory_replay;
 pub(super) use access_helper::AccessHelper;
 pub(super) use access_run::{MissedRun, access_runs};
 pub use chained_call::x86_calls_can_end_region;
+pub(super) use compact::blocks_in_cycles;
 pub(super) use fast_tlb::{DeferredMemSlowPath, host_supports_lahf_lm};
 pub(super) use fast_tlb_vector::{DeferredVectorMemSlowPath, VectorMemAccess};
+pub(super) use host_operand::HostOperands;
 pub(crate) use memory_address::{
     make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
 };
+pub(super) use mxcsr::{MXCSR_EXCEPTION_MASKS, MxcsrTransfer};
 pub(super) use scalar_memory::SlowPathAddress;
 pub(super) use shared::{SharedCode, SharedCodeUses};
 pub(super) use status_flags::{FlagUse, ParkedFlags, parking_blocks};

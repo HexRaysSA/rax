@@ -23,7 +23,7 @@ use rax_smir::ir::ops::{OpKind, X86OpHint};
 #[cfg(target_arch = "x86_64")]
 use rax_smir::ir::types::BlockId;
 #[cfg(target_arch = "x86_64")]
-use rax_smir::ir::{SmirFunction, Terminator, X86InstructionBytes};
+use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, X86InstructionBytes};
 #[cfg(target_arch = "x86_64")]
 use rax_smir_x86_64::admission::{
     X86VectorStateMode, analyze_native_clobbers, classify_rejection, uses_x86_native_mmx_excluding,
@@ -59,6 +59,10 @@ pub(in crate::cpu) const JIT_CACHE_CAP: usize = 16_384;
 /// block may run them.
 #[cfg(target_arch = "x86_64")]
 pub(super) const UNDEFINED_ENCODING: &str = "undefined-encoding";
+
+/// Gate for direct transfers that raise #GP because of their target.
+#[cfg(target_arch = "x86_64")]
+pub(super) const REFUSED_TRANSFER: &str = "refused-transfer";
 
 /// Memory-touching hot regions are enabled by default: register Load/Store lower
 /// to MMU helper calls (`rax_jit_mem_load`/`rax_jit_mem_store`) with per-op
@@ -102,6 +106,42 @@ pub(super) struct AdmittedRegion<'a> {
     /// Failed gate of every instruction that is not native, by guest PC.
     #[cfg(test)]
     pub(super) refusals: Vec<(u64, String)>,
+}
+
+/// Blocks that end with a direct transfer to an address above `limit`. The way
+/// to the next instruction is no transfer.
+#[cfg(target_arch = "x86_64")]
+fn transfers_beyond(func: &SmirFunction, limit: u64) -> HashSet<BlockId> {
+    let places: HashMap<BlockId, u64> = func
+        .blocks
+        .iter()
+        .map(|block| (block.id, block.guest_pc))
+        .collect();
+    let leaves = |block: &SmirBlock| {
+        if let Terminator::Call {
+            target: CallTarget::GuestAddr(target),
+            ..
+        } = block.terminator
+        {
+            return target > limit;
+        }
+        let source = (block.id, block.guest_pc);
+        let next = func
+            .x86_instruction_bytes
+            .get(&source)
+            .map(|instruction| block.guest_pc.wrapping_add(instruction.guest_len() as u64));
+        block
+            .terminator
+            .successors()
+            .iter()
+            .filter_map(|successor| places.get(successor))
+            .any(|&target| target > limit && Some(target) != next)
+    };
+    func.blocks
+        .iter()
+        .filter(|block| leaves(block))
+        .map(|block| block.id)
+        .collect()
 }
 
 /// Whether the candidate starts with native work and has a defined way back to
@@ -223,13 +263,8 @@ impl X86_64Vcpu {
         run_immediately: bool,
         allow_call: bool,
     ) {
-        // Defer when interrupts are inhibited, the debugger is active, or the
-        // current CPU mode (16-bit real/protected/VM86 or non-flat segments) is
-        // outside the JIT's Mode64/Mode32 envelope.
-        if self.interrupt_inhibit
-            || self.jit_disabled_for_debugger()
-            || self.jit_execution_mode().is_none()
-        {
+        // Defer when interrupts are inhibited or the debugger is active.
+        if self.interrupt_inhibit || self.jit_disabled_for_debugger() {
             return;
         }
 
@@ -244,14 +279,32 @@ impl X86_64Vcpu {
             }
         }
         let head = self.regs.rip;
+        // The compiler refuses an entry outside of the addresses for this run,
+        // which tells nothing about the code there.
+        if self
+            .jit_pc_bounds
+            .is_some_and(|(low, high)| head < low || head >= high)
+        {
+            return;
+        }
         let key = self.jit_cache_key(head);
         let hot_key = if self.sregs.cs.l {
             head
         } else {
             self.segment_linear(self.sregs.cs.base, head)
         };
-        if self.jit_cache.contains_key(&key) {
-            return; // already promoted (runnable) this session
+        if let Some(known) = self.jit_cache.get(&key) {
+            let limit = self.code_limit();
+            if known
+                .as_ref()
+                .is_none_or(|region| region.has_code_limit(limit))
+            {
+                return; // already promoted (runnable) this session
+            }
+            // Another code segment at the same base has another limit.
+            self.jit_cache.remove(&key);
+            #[cfg(target_arch = "aarch64")]
+            self.jit_host.invalidate_code();
         }
         // Known-ineligible memo (survives SMC). Skip the futile re-lift unless the
         // head's actual code bytes changed — a self-modifying-code write to a
@@ -414,6 +467,23 @@ impl X86_64Vcpu {
     ) -> Option<AdmittedRegion<'a>> {
         let allow_mem = self.jit_mem;
         let cm = policy.lift_through_calls;
+        if !self.jit_strict_host && lowering_failures.is_empty() {
+            let (graph, cfg) = self.jit_unoptimized(func, original, &cfg, policy);
+            let split = self.jit_preferred_splits(graph, &cfg.exits);
+            if !split.is_empty()
+                && !cfg.exits.contains_key(&graph.entry)
+                && let Some(plan) = self.jit_plan_region(
+                    graph,
+                    &cfg,
+                    lowering_failures,
+                    &split,
+                    PlanScope::Interpreter,
+                )
+                && let Some(admitted) = self.jit_admit_plan(graph, cfg, policy, entry, plan)
+            {
+                return Some(admitted);
+            }
+        }
         let reason = if lowering_failures.is_empty() {
             match self.jit_evaluate_native(func, &cfg.exits, allow_mem) {
                 Ok(native) => {
@@ -446,7 +516,7 @@ impl X86_64Vcpu {
             if cfg.exits.contains_key(&graph.entry) {
                 None
             } else {
-                self.jit_plan_region(graph, cfg, lowering_failures, scope)
+                self.jit_plan_region(graph, cfg, lowering_failures, &HashSet::new(), scope)
             }
         };
         if let Some(plan) = plan(func, &cfg, PlanScope::Native)
@@ -459,10 +529,7 @@ impl X86_64Vcpu {
             // register and flag writes that no later operation reads, so the
             // plan uses the unoptimized graph, where all architectural state is
             // current.
-            let graph = original.unwrap_or(func);
-            let cfg = original.map_or(cfg.clone(), |graph| {
-                self.jit_region_cfg(graph, policy, &HashMap::new())
-            });
+            let (graph, cfg) = self.jit_unoptimized(func, original, &cfg, policy);
             if let Some(plan) = plan(graph, &cfg, PlanScope::Interpreter) {
                 return self.jit_admit_plan(graph, cfg, policy, entry, plan);
             }
@@ -479,6 +546,22 @@ impl X86_64Vcpu {
             }
         }
         None
+    }
+
+    /// Unoptimized graph of a candidate with its frontiers. `func` with `cfg` is
+    /// the candidate, `original` the graph before the optimizer changed it.
+    #[cfg(target_arch = "x86_64")]
+    fn jit_unoptimized<'a>(
+        &self,
+        func: &'a SmirFunction,
+        original: Option<&'a SmirFunction>,
+        cfg: &RegionCfg,
+        policy: FrontierPolicy,
+    ) -> (&'a SmirFunction, RegionCfg) {
+        match original {
+            Some(graph) => (graph, self.jit_region_cfg(graph, policy, &HashMap::new())),
+            None => (func, cfg.clone()),
+        }
     }
 
     /// Apply a plan to `graph` and check the blocks that the usual lowerers
@@ -581,8 +664,17 @@ impl X86_64Vcpu {
         });
         // Native code of an instruction with REX2 checks for APX when it runs.
         extensions.apx |= self.sregs.cs.l && first == Some(&REX2);
-        self.jit_execution_mode()
-            .is_none_or(|mode| extensions.refuse(mode, insn.as_slice()))
+        extensions.refuse(self.jit_execution_mode(), insn.as_slice())
+    }
+
+    /// Blocks whose direct transfer raises #GP because of its target. Only the
+    /// interpreter delivers the fault.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn jit_refused_transfers(&self, func: &SmirFunction) -> HashSet<BlockId> {
+        match self.jit_direct_target_limit() {
+            u64::MAX => HashSet::new(),
+            limit => transfers_beyond(func, limit),
+        }
     }
 
     /// Check every block outside `eff` against the extensions of the CPU, the
@@ -600,6 +692,13 @@ impl X86_64Vcpu {
             .any(|((block, _), insn)| !eff.contains_key(block) && self.jit_refuses(insn))
         {
             return Err(UNDEFINED_ENCODING);
+        }
+        if !self
+            .jit_refused_transfers(candidate)
+            .iter()
+            .all(|block| eff.contains_key(block))
+        {
+            return Err(REFUSED_TRANSFER);
         }
         if !self.sregs.cs.l
             && candidate

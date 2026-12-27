@@ -1,10 +1,17 @@
 //! Pass order, rounds and statistics.
 //!
 //! The pipeline simplifies the control-flow graph first, because longer blocks
-//! give every block pass more to work with. It then repeats rounds of
-//! dead-code elimination and simplification until a round changes nothing or
-//! [`MAX_ROUNDS`] is reached. A pass skips the blocks that did not change since
-//! it last left them alone, so the closing rounds cost little.
+//! give every block pass more to work with. It then repeats rounds until one
+//! changes nothing or [`MAX_ROUNDS`] is reached. A round computes the live sets
+//! once and takes each block in turn through dead-code elimination and the
+//! block passes until none of them changes it. A block is left out while its
+//! operations and the live sets after it are what they were when the passes
+//! last had nothing to do, so the closing rounds cost little.
+//!
+//! The live sets stay valid while the blocks of a round change. A block pass
+//! reads only registers whose value the block has read or defined before, so a
+//! block never needs more from the blocks before it than it did at the start of
+//! the round. The next round computes the smaller sets.
 
 use std::collections::HashSet;
 use std::hash::Hasher;
@@ -19,15 +26,17 @@ use super::cfg::{YieldingBlocks, fold_equal_targets, merge_blocks};
 use super::dead_code::eliminate_dead;
 use super::global::values::simplify_values;
 use super::liveness::Liveness;
-use super::registry::{BlockContext, PASSES, Pass, PassBody, Stage};
+use super::local::facts::Facts;
+use super::local::guest::Guest;
+use super::registry::{BlockContext, PASSES, Pass, Stage};
 use super::{OptLevel, OptStats, branch_folding, constant_propagation, copy_propagation};
 
 /// Limit on the rounds of one function. Every pass moves toward a simpler
 /// function, so the limit only bounds the compile time of unusual inputs.
 const MAX_ROUNDS: usize = 8;
 
-/// Limit on the walks over the whole function between the rounds.
-const MAX_WALKS: usize = 2;
+/// Limit on the runs of each pass on one block in one round.
+const MAX_BLOCK_ROUNDS: usize = 8;
 
 /// Passes that the pipeline runs itself, in the order of their first use.
 const BUILTIN: [&str; 6] = [
@@ -70,19 +79,30 @@ impl RegionContract<'_> {
     }
 }
 
-/// State of the block passes for one block.
+/// One pass over a block.
+#[derive(Clone, Copy)]
+enum Step {
+    DeadCode,
+    Constants,
+    Copies,
+    Registered(&'static Pass),
+}
+
+/// State of the passes for one block.
 #[derive(Clone, Copy, Default)]
 struct BlockState {
     /// The operations changed after `liveness` read them.
     changed: bool,
-    /// Fingerprint of the block passes that last ran without a change, and of
-    /// the live sets that they saw. A later change of the operations clears it.
+    /// Fingerprint of the live sets after the block with which every step of a
+    /// round last left it as it was. A later change of the operations clears
+    /// it.
     settled: Option<u64>,
 }
 
 struct Pipeline<'a> {
     function: &'a mut SmirFunction,
     contract: RegionContract<'a>,
+    guest: Guest,
     stats: OptStats,
     graph: Graph,
     yielding: YieldingBlocks,
@@ -90,6 +110,12 @@ struct Pipeline<'a> {
     blocks: Vec<BlockState>,
     /// The graph or the operations changed since the last liveness update.
     stale: bool,
+    /// The graph changed since the last liveness update.
+    graph_changed: bool,
+    /// Memory for the working set of dead-code elimination.
+    live: Vec<u64>,
+    /// Memory for the facts of the registered passes.
+    facts: Facts,
     /// What every pass must keep. `None` turns the checks off.
     shape: Option<FunctionShape>,
 }
@@ -108,17 +134,24 @@ impl<'a> Pipeline<'a> {
     }
 
     fn unchecked(function: &'a mut SmirFunction, contract: RegionContract<'a>) -> Self {
-        let mut yielding = YieldingBlocks::of(function);
+        let mut graph = Graph::new(function);
+        let mut yielding = YieldingBlocks::of(function, &graph);
         yielding.extend(contract.stops_after.into_iter().flatten().copied());
+        add_exits(&mut graph, &contract, &yielding);
+        let guest = Guest::of(function);
         Self {
             blocks: vec![BlockState::default(); function.blocks.len()],
+            guest,
             stats: OptStats::new(),
-            graph: region_graph(function, &contract),
+            graph,
             yielding,
             function,
             contract,
             liveness: Liveness::default(),
             stale: true,
+            graph_changed: true,
+            live: Vec::new(),
+            facts: Facts::default(),
             shape: None,
         }
     }
@@ -140,9 +173,17 @@ impl<'a> Pipeline<'a> {
         self.stale = true;
     }
 
+    /// Account for a pass that may have changed any edge.
+    fn edges_changed(&mut self) {
+        self.graph = Graph::new(self.function);
+        add_exits(&mut self.graph, &self.contract, &self.yielding);
+        self.stale = true;
+        self.graph_changed = true;
+    }
+
     /// Account for a pass that may have changed any block or edge.
     fn function_changed(&mut self) {
-        self.graph = region_graph(self.function, &self.contract);
+        self.edges_changed();
         self.blocks.clear();
         self.blocks.resize(
             self.function.blocks.len(),
@@ -151,7 +192,6 @@ impl<'a> Pipeline<'a> {
                 settled: None,
             },
         );
-        self.stale = true;
     }
 
     fn update_liveness(&mut self) {
@@ -160,11 +200,12 @@ impl<'a> Pipeline<'a> {
         }
         let changed: Vec<bool> = self.blocks.iter().map(|block| block.changed).collect();
         self.liveness
-            .update(self.function, &self.graph, &self.yielding, &changed);
+            .update(self.function, &self.graph, self.graph_changed, &changed);
         for block in &mut self.blocks {
             block.changed = false;
         }
         self.stale = false;
+        self.graph_changed = false;
     }
 
     fn fold_branches(&mut self) -> usize {
@@ -198,98 +239,117 @@ impl<'a> Pipeline<'a> {
         folded + merged
     }
 
-    fn eliminate_dead(&mut self) -> usize {
-        self.update_liveness();
-        let mut total = 0;
-        let mut live = Vec::new();
-        let replayed = !self.function.x86_instruction_bytes.is_empty();
-        for index in 0..self.function.blocks.len() {
-            live.clear();
-            live.extend_from_slice(self.liveness.registers_out(index));
-            let removed = eliminate_dead(
-                &mut self.function.blocks[index],
-                self.liveness.effects(index),
-                self.liveness.table(),
-                &mut live,
-                self.liveness.flags_out(index),
-                self.liveness.architectural(),
-                replayed,
-            );
-            if removed.total() > 0 {
-                self.stats.dead_flags_eliminated += removed.flags;
-                self.stats.dead_ops_eliminated += removed.ops;
-                total += removed.total();
-                self.block_changed(index);
+    /// Remove what nothing observes in the block at `index`. `None` means that
+    /// the live sets do not cover the registers of the block.
+    fn eliminate_dead(&mut self, index: usize) -> Option<usize> {
+        if std::mem::take(&mut self.blocks[index].changed) {
+            let block = &self.function.blocks[index];
+            if !self.liveness.refresh(index, block, &self.function.attrs) {
+                return None;
             }
         }
-        if total > 0 {
-            self.verify("dead-code");
+        self.live.clear();
+        self.live
+            .extend_from_slice(self.liveness.registers_out(index));
+        let replayed = !self.function.x86_instruction_bytes.is_empty();
+        let removed = eliminate_dead(
+            &mut self.function.blocks[index],
+            self.liveness.effects(index),
+            self.liveness.table(),
+            &mut self.live,
+            self.liveness.flags_out(index),
+            self.liveness.architectural(),
+            replayed,
+        );
+        self.stats.dead_flags_eliminated += removed.flags;
+        self.stats.dead_ops_eliminated += removed.ops;
+        Some(removed.total())
+    }
+
+    /// Run `step` on the block at `index`. Returns the number of changes, or
+    /// `None` when the live sets do not cover the registers of the block.
+    fn run_step(&mut self, index: usize, step: Step) -> Option<usize> {
+        let changes = match step {
+            Step::DeadCode => self.eliminate_dead(index)?,
+            Step::Constants => {
+                let constants = constant_propagation(&mut self.function.blocks[index]);
+                self.stats.constants_propagated += constants;
+                constants
+            }
+            Step::Copies => {
+                let copies = copy_propagation(&mut self.function.blocks[index]);
+                self.stats.copies_propagated += copies;
+                copies
+            }
+            Step::Registered(pass) => {
+                let context = BlockContext::new(
+                    &self.function.attrs,
+                    self.guest,
+                    self.liveness.table(),
+                    self.liveness.registers_out(index),
+                );
+                let block = &mut self.function.blocks[index];
+                let changes = (pass.run)(block, &context, &mut self.facts);
+                *(pass.counter)(&mut self.stats) += changes;
+                changes
+            }
+        };
+        if changes > 0 {
+            self.block_changed(index);
+        }
+        Some(changes)
+    }
+
+    /// Repeat `steps` on the block at `index` until none of them changes it.
+    fn simplify_block(&mut self, index: usize, steps: &[Step]) -> usize {
+        let mut fingerprint = FastHasher::default();
+        fingerprint.write_u8(self.liveness.flags_out(index).0);
+        for &word in self.liveness.registers_out(index) {
+            fingerprint.write_u64(word);
+        }
+        let fingerprint = Some(fingerprint.finish());
+        if self.blocks[index].settled == fingerprint {
+            return 0;
+        }
+
+        let mut total = 0;
+        let mut unchanged = 0;
+        for &step in steps.iter().cycle().take(MAX_BLOCK_ROUNDS * steps.len()) {
+            let Some(changes) = self.run_step(index, step) else {
+                break;
+            };
+            total += changes;
+            unchanged = if changes > 0 { 0 } else { unchanged + 1 };
+            if unchanged == steps.len() {
+                self.blocks[index].settled = fingerprint;
+                break;
+            }
         }
         total
     }
 
-    /// Run consecutive block passes, block by block.
-    fn run_block_passes(&mut self, passes: &[&Pass], constants_and_copies: bool) -> usize {
+    /// Take every block through `steps`.
+    fn simplify_blocks(&mut self, steps: &[Step]) -> usize {
         self.update_liveness();
-        // A block that these passes leave alone can still change in others.
-        let mut group = FastHasher::default();
-        group.write_u8(u8::from(constants_and_copies));
-        for pass in passes {
-            group.write(pass.name.as_bytes());
+        let changes = (0..self.function.blocks.len())
+            .map(|index| self.simplify_block(index, steps))
+            .sum();
+        if changes > 0 {
+            self.verify("dead-code and the block passes");
         }
-        let group = group.finish();
-        let mut total = 0;
-        for index in 0..self.function.blocks.len() {
-            let registers_out = self.liveness.registers_out(index);
-            let flags_out = self.liveness.flags_out(index);
-            let mut fingerprint = FastHasher::default();
-            fingerprint.write_u64(group);
-            fingerprint.write_u8(flags_out.0);
-            for &word in registers_out {
-                fingerprint.write_u64(word);
-            }
-            let fingerprint = fingerprint.finish();
-            if self.blocks[index].settled == Some(fingerprint) {
-                continue;
-            }
+        changes
+    }
 
-            let block = &mut self.function.blocks[index];
-            let mut changes = 0;
-            if constants_and_copies {
-                let constants = constant_propagation(block);
-                let copies = copy_propagation(block);
-                self.stats.constants_propagated += constants;
-                self.stats.copies_propagated += copies;
-                changes += constants + copies;
-            }
-            let context = BlockContext::new(
-                &self.function.attrs,
-                flags_out,
-                self.liveness.table(),
-                registers_out,
-            );
-            for pass in passes {
-                if let PassBody::Block(run) = pass.body {
-                    let changed = run(block, &context);
-                    *(pass.counter)(&mut self.stats) += changed;
-                    changes += changed;
-                }
-            }
-            if changes > 0 {
-                total += changes;
-                self.block_changed(index);
-            } else {
-                self.blocks[index].settled = Some(fingerprint);
-            }
+    /// Run `step` once on every block.
+    fn run_on_blocks(&mut self, name: &str, step: Step) -> usize {
+        self.update_liveness();
+        let changes = (0..self.function.blocks.len())
+            .filter_map(|index| self.run_step(index, step))
+            .sum();
+        if changes > 0 {
+            self.verify(name);
         }
-        if total > 0 && self.shape.is_some() {
-            let mut names: Vec<&str> = passes.iter().map(|pass| pass.name).collect();
-            if constants_and_copies {
-                names.insert(0, "constant-propagation, copy-propagation");
-            }
-            self.verify(&names.join(", "));
-        }
-        total
+        changes
     }
 
     /// Number the values of the function and use what that tells.
@@ -307,7 +367,7 @@ impl<'a> Pipeline<'a> {
             return 0;
         }
         // The walk keeps the blocks but may drop edges between them.
-        self.graph = region_graph(self.function, &self.contract);
+        self.edges_changed();
         for index in changed {
             self.block_changed(index);
         }
@@ -315,64 +375,61 @@ impl<'a> Pipeline<'a> {
         self.stats.total() - before
     }
 
-    fn run_function_pass(&mut self, pass: &Pass) -> usize {
-        let PassBody::Function(run) = pass.body else {
-            return 0;
+    /// Run the passes of `level` except those called `without`. Only
+    /// measurements leave out a pass.
+    fn run(&mut self, level: OptLevel, without: &[&str]) {
+        let enabled = |stage: Stage| {
+            PASSES.iter().filter(move |pass| {
+                pass.stage == stage && pass.enabled(level) && !without.contains(&pass.name)
+            })
         };
-        let changes = run(self.function);
-        *(pass.counter)(&mut self.stats) += changes;
-        if changes > 0 {
-            self.function_changed();
-            self.verify(pass.name);
-        }
-        changes
-    }
-
-    /// Run the registered passes of `stage` at `level`: the block passes
-    /// together, then the function passes.
-    fn run_registered(&mut self, stage: Stage, level: OptLevel, propagate: bool) -> usize {
-        let passes: Vec<&Pass> = PASSES
-            .iter()
-            .filter(|pass| pass.stage == stage && pass.enabled(level))
-            .collect();
-        let (block_passes, function_passes): (Vec<&Pass>, Vec<&Pass>) = passes
+        // Two passes cost more than they gain for some guests, as the
+        // measurements in the specification show. Scalar simplification finds
+        // most constants of RISC-V, and only Arm code repeats enough values.
+        let propagates_constants = level == OptLevel::O1 || self.guest != Guest::RiscV;
+        let mut numbers_values = level == OptLevel::O2
+            && self.guest == Guest::Arm
+            && !without.contains(&"value-numbering");
+        let builtin = [
+            ("dead-code", Step::DeadCode, true),
+            (
+                "constant-propagation",
+                Step::Constants,
+                propagates_constants,
+            ),
+            ("copy-propagation", Step::Copies, true),
+        ];
+        let steps: Vec<Step> = builtin
             .into_iter()
-            .partition(|pass| matches!(pass.body, PassBody::Block(_)));
-        let mut changes = 0;
-        if propagate || !block_passes.is_empty() {
-            changes += self.run_block_passes(&block_passes, propagate);
-        }
-        for pass in function_passes {
-            changes += self.run_function_pass(pass);
-        }
-        changes
-    }
+            .filter(|(name, _, runs)| *runs && !without.contains(name))
+            .map(|(_, step, _)| step)
+            .chain(enabled(Stage::Round).map(Step::Registered))
+            .collect();
 
-    fn run(&mut self, level: OptLevel) {
         if level == OptLevel::O2 {
             self.simplify_graph();
         }
-        let mut walks = if level == OptLevel::O2 { MAX_WALKS } else { 0 };
         for _ in 0..MAX_ROUNDS {
-            let mut changes = self.eliminate_dead();
-            changes += self.run_registered(Stage::Round, level, true);
-            if changes == 0 {
-                // The blocks are as simple as their own operations allow.
-                if walks == 0 || self.number_values() == 0 {
+            if self.simplify_blocks(&steps) == 0 {
+                // The blocks are as simple as their own operations allow. One
+                // walk over the function finds what more it can: a second one
+                // changed no region of the measured programs.
+                if !std::mem::take(&mut numbers_values) || self.number_values() == 0 {
                     break;
                 }
-                walks -= 1;
             }
             if level == OptLevel::O2 {
                 self.simplify_graph();
             }
         }
-        self.run_registered(Stage::Final, level, false);
+        for pass in enabled(Stage::Final) {
+            self.run_on_blocks(pass.name, Step::Registered(pass));
+        }
     }
 
     /// Run the pass called `name`. An unknown name returns `None`.
     fn run_named(&mut self, name: &str) -> Option<usize> {
-        let block_pass = match name {
+        let step = match name {
             "branch-folding" => {
                 let folded = self.fold_branches();
                 self.function_changed();
@@ -383,22 +440,13 @@ impl<'a> Pipeline<'a> {
                 self.function_changed();
                 return Some(merged);
             }
-            "dead-code" => return Some(self.eliminate_dead()),
             "value-numbering" => return Some(self.number_values()),
-            "constant-propagation" => constant_propagation,
-            "copy-propagation" => copy_propagation,
-            _ => {
-                let pass = PASSES.iter().find(|pass| pass.name == name)?;
-                return Some(match pass.body {
-                    PassBody::Block(_) => self.run_block_passes(&[pass], false),
-                    PassBody::Function(_) => self.run_function_pass(pass),
-                });
-            }
+            "dead-code" => Step::DeadCode,
+            "constant-propagation" => Step::Constants,
+            "copy-propagation" => Step::Copies,
+            _ => Step::Registered(PASSES.iter().find(|pass| pass.name == name)?),
         };
-        let changes = self.function.blocks.iter_mut().map(block_pass).sum();
-        self.function_changed();
-        self.verify(name);
-        Some(changes)
+        Some(self.run_on_blocks(name, step))
     }
 }
 
@@ -410,11 +458,11 @@ pub fn optimize_function(function: &mut SmirFunction, level: OptLevel) -> OptSta
 /// Run the optimization pipeline on a function, returning statistics.
 ///
 /// Block-level passes are run to a fixpoint (they enable one another and change
-/// liveness); liveness is brought up to date before each use, so dead-flag and
-/// dead-code elimination always see correct, frontier-aware live-out sets. This
-/// is the only entry point that is safe to use on JIT regions / against KVM —
-/// the bare per-block passes assume a caller-supplied live-out and must not be
-/// used directly on architectural regions.
+/// liveness), always with live-out sets that hold everything a successor, an
+/// exit or the interpreter can observe. This is the only entry point that is
+/// safe to use on JIT regions / against KVM — the bare per-block passes assume a
+/// caller-supplied live-out and must not be used directly on architectural
+/// regions.
 pub fn optimize_function_with_stats(function: &mut SmirFunction, level: OptLevel) -> OptStats {
     optimize_region(function, level, &RegionContract::default())
 }
@@ -433,7 +481,7 @@ pub fn optimize_region(
         return OptStats::new();
     }
     let mut pipeline = Pipeline::new(function, *contract);
-    pipeline.run(level);
+    pipeline.run(level, &[]);
     pipeline.stats
 }
 
@@ -444,25 +492,25 @@ fn callouts_are_empty(function: &SmirFunction, contract: &RegionContract<'_>) ->
         .all(|block| block.ops.is_empty() || !contract.is_callout(block.id))
 }
 
-/// Edges of `function`. The interpreter can also take over in a callout.
-fn region_graph(function: &SmirFunction, contract: &RegionContract<'_>) -> Graph {
-    let mut graph = Graph::new(function);
+/// Record in `graph` where the interpreter can take over between two blocks.
+fn add_exits(graph: &mut Graph, contract: &RegionContract<'_>, yielding: &YieldingBlocks) {
     for &block in contract.callouts.into_iter().flatten() {
         graph.add_exit(block);
     }
-    graph
+    yielding.add_exits(graph);
 }
 
-/// [`optimize_region`] without the checks of debug builds, for measurements of
-/// the passes themselves.
+/// [`optimize_region`] without the checks of debug builds and without the
+/// passes called `without`, for measurements of the passes themselves.
 #[cfg(test)]
 pub(super) fn optimize_unchecked(
     function: &mut SmirFunction,
     level: OptLevel,
     contract: &RegionContract<'_>,
+    without: &[&str],
 ) -> OptStats {
     let mut pipeline = Pipeline::unchecked(function, *contract);
-    pipeline.run(level);
+    pipeline.run(level, without);
     pipeline.stats
 }
 

@@ -1,6 +1,8 @@
 //! Paging access checks and four-level translation and access checks (Intel SDM Vol. 3A, chapter 5).
 
-use super::{AccessType, Mmu, PTE_RSVD_MASK, SystemRegisters, TlbEntry, cr0, cr4, efer, flags};
+use super::{
+    AccessType, Mmu, PTE_RSVD_MASK, SystemRegisters, TlbEntry, cr0, cr4, efer, flags, privilege,
+};
 use rax_core::error::{Error, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::bitmap::Bitmap;
@@ -11,7 +13,7 @@ const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 impl Mmu {
     #[inline(always)]
     pub(super) fn paging_fault_bits(access: AccessType, sregs: &SystemRegisters) -> u64 {
-        let user = sregs.cs.selector & 3 == 3;
+        let user = privilege::is_user(sregs);
         let instruction = matches!(access, AccessType::Execute)
             && (sregs.cr4 & cr4::SMEP != 0
                 || (sregs.cr4 & cr4::PAE != 0 && sregs.efer & efer::NXE != 0));
@@ -28,7 +30,7 @@ impl Mmu {
         sregs: &SystemRegisters,
         mapping: &TlbEntry,
     ) -> Result<()> {
-        let user = (sregs.cs.selector & 3) == 3;
+        let user = privilege::is_user(sregs);
         // Fast path: supervisor access with no SMEP/SMAP/PKE enabled (or non-user page),
         // valid NXE state, and permitted read/write/execute rights.
         let nxe_reserved = mapping.no_execute && (sregs.efer & efer::NXE == 0);
@@ -60,7 +62,7 @@ impl Mmu {
                 error_code: bits | 9,
             });
         }
-        let user = sregs.cs.selector & 3 == 3;
+        let user = privilege::is_user(sregs);
         let protection = self.protection_error_flags(access, sregs, mapping);
         let denied = protection != 0
             || (user && !mapping.user)

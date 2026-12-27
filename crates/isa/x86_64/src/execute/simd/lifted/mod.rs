@@ -18,7 +18,7 @@
 use std::cell::Cell;
 
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 use rax_smir::ir::X86LiftMode;
 use rax_smir::ir::flags::MaterializedFlags;
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
@@ -36,6 +36,9 @@ use crate::decode::forms::evex::EvexForm;
 use crate::decode::forms::extensions::Extensions;
 use crate::flags;
 
+use alignment::Operand;
+
+mod alignment;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -264,9 +267,7 @@ fn masks_memory(ctx: &InsnContext, map: u8, opcode: u8) -> bool {
             opcode,
             0x90..=0x93 | 0xA0..=0xA3 | 0xC6 | 0xC7 | 0xE0..=0xFF
         ),
-        // VCVTPS2PH has a handler with exact faults, and so have VEXTRACTF and
-        // VEXTRACTI. Their operations read the elements without a mask bit and
-        // write them back.
+        // VCVTPS2PH, VEXTRACTF and VEXTRACTI have handlers with exact faults.
         3 => !matches!(opcode, 0x19 | 0x1B | 0x1D | 0x39 | 0x3B | 0xF0),
         5 | 6 => true,
         _ => false,
@@ -474,12 +475,18 @@ fn run(
     };
     import_registers(cpu, x86, lifted);
 
+    let is_vector = alignment::is_compressed_vector(ctx);
+    let checks_alignment = cpu.alignment_checks_enabled() && !is_vector;
     let mut memory = CpuMemory {
         cpu: &mut *cpu,
         error: None,
+        operand: is_vector.then_some(Operand::VECTOR),
         stores: Vec::new(),
     };
     for op in &lifted.ops {
+        if checks_alignment {
+            memory.operand = alignment::operand(&lifted.ops, &op.kind);
+        }
         let result = interpreter.execute_op(context, &mut memory, op);
         if let Some(error) = memory.error.take() {
             return Some(Err(error));
@@ -562,7 +569,7 @@ fn import_registers(cpu: &X86_64Vcpu, x86: &mut X86RegState, lifted: &Lifted) {
     x86.xcr0 = cpu.xcr0;
     x86.efer = cpu.sregs.efer;
     x86.cs_l = cpu.sregs.cs.l;
-    x86.cpl = (cpu.sregs.cs.selector & 3) as u8;
+    x86.cpl = cpu.cpl();
     x86.apx_enabled = cpu.apx;
     x86.xeon_phi_avx512 = cpu.xeon_phi_avx512;
 }
@@ -592,6 +599,9 @@ struct CpuMemory<'a> {
     cpu: &'a mut X86_64Vcpu,
     /// The fault that ended the last access.
     error: Option<Error>,
+    /// The operand of the current operation. An access without one is an operand
+    /// itself.
+    operand: Option<Operand>,
     stores: Vec<(GuestAddr, Vec<u8>)>,
 }
 
@@ -615,6 +625,21 @@ impl CpuMemory<'_> {
         }
     }
 
+    /// Raise #AC for an access of `length` bytes at `address`.
+    fn check_alignment(
+        &self,
+        address: GuestAddr,
+        length: usize,
+        access: MemoryAccessKind,
+    ) -> Result<()> {
+        let Operand { bytes, offset } = self.operand.unwrap_or(Operand {
+            bytes: length,
+            offset: 0,
+        });
+        let start = self.linear(address.wrapping_add_signed(-offset));
+        self.cpu.check_operand_alignment(start, bytes, access)
+    }
+
     fn fault(&mut self, addr: GuestAddr, write: bool, error: Error) -> MemoryError {
         self.error = Some(error);
         MemoryError::AccessViolation { addr, write }
@@ -628,7 +653,7 @@ impl CpuMemory<'_> {
             value[..size].copy_from_slice(&bytes[offset..offset + size]);
             let address = self.linear(address.wrapping_add(offset as u64));
             self.cpu
-                .write_mem(address, u64::from_le_bytes(value), size as u8)?;
+                .write_mem_part(address, u64::from_le_bytes(value), size as u8)?;
             offset += size;
         }
         Ok(())
@@ -642,11 +667,14 @@ impl CpuMemory<'_> {
 
 impl SmirMemory for CpuMemory<'_> {
     fn read(&mut self, addr: GuestAddr, buf: &mut [u8]) -> std::result::Result<(), MemoryError> {
+        if let Err(error) = self.check_alignment(addr, buf.len(), MemoryAccessKind::Read) {
+            return Err(self.fault(addr, false, error));
+        }
         let mut offset = 0;
         while offset < buf.len() {
             let size = access_size(buf.len() - offset);
             let address = self.linear(addr.wrapping_add(offset as u64));
-            match self.cpu.read_mem(address, size as u8) {
+            match self.cpu.read_mem_part(address, size as u8) {
                 Ok(value) => {
                     buf[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
                 }
@@ -659,11 +687,10 @@ impl SmirMemory for CpuMemory<'_> {
 
     fn write(&mut self, addr: GuestAddr, data: &[u8]) -> std::result::Result<(), MemoryError> {
         let address = self.linear(addr);
-        let cpu = &mut *self.cpu;
-        if let Err(error) = cpu
-            .mmu
-            .preflight_operand_write(address, data.len(), &cpu.sregs)
-        {
+        let checked = self
+            .check_alignment(addr, data.len(), MemoryAccessKind::Write)
+            .and_then(|()| self.cpu.preflight_vector_store(address, data.len()));
+        if let Err(error) = checked {
             return Err(self.fault(addr, true, error));
         }
         self.stores.push((addr, data.to_vec()));

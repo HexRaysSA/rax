@@ -15,7 +15,7 @@ use crate::ir::ops::OpKind;
 use crate::ir::types::VReg;
 use crate::ir::{FunctionAttrs, SmirBlock, Terminator};
 
-use super::analysis::effects::{BlockEffects, flags_read};
+use super::analysis::effects::{BlockEffects, Effects, flags_read_by};
 use super::analysis::registers::{
     self, RegisterTable, contains, holds_plain_value, insert, remove,
 };
@@ -69,7 +69,7 @@ impl DeadCode {
 /// register then counts as replaced by a later write.
 pub(super) fn eliminate_dead(
     block: &mut SmirBlock,
-    effects: &BlockEffects,
+    effects: BlockEffects<'_>,
     table: &RegisterTable,
     live: &mut [u64],
     mut flags: FlagSet,
@@ -107,7 +107,7 @@ pub(super) fn eliminate_dead(
                 if !written.is_empty() && flags.intersection(written).is_empty() {
                     *update = FlagUpdate::None;
                     removed.flags += 1;
-                    read = flags_read(kind, &kind.source_vregs());
+                    read = flags_read_by(kind);
                     must_write = FlagSet::EMPTY;
                 }
             }
@@ -204,7 +204,7 @@ pub fn dead_flag_elimination_with(block: &mut SmirBlock, live_out: FlagSet) -> u
         }
         live = live
             .difference(op.kind.flags_must_write())
-            .union(flags_read(&op.kind, &op.kind.source_vregs()));
+            .union(flags_read_by(&op.kind));
         // A conditional deoptimization observes the complete status image at
         // this exact boundary. A later definition on the enabled continuation
         // must not make any earlier flag definition dead on the exit edge.
@@ -239,8 +239,10 @@ pub fn dead_code_elimination_with<S: BuildHasher>(
     live_out: &HashSet<VReg, S>,
 ) -> usize {
     let mut table = RegisterTable::default();
-    let mut effects = BlockEffects::default();
-    effects.collect(block, &FunctionAttrs::default(), &mut table);
+    let mut effects = Effects::default();
+    effects.reset(1, block.ops.len());
+    effects.collect(0, block, &FunctionAttrs::default(), &mut table);
+    let effects = effects.block(0);
     let used = terminator_reg_uses(&block.terminator);
     let numbers: Vec<u32> = live_out
         .iter()

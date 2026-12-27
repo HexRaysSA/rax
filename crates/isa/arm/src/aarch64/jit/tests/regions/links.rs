@@ -211,17 +211,52 @@ fn every_number_of_free_registers_keeps_all_guest_registers() {
 #[test]
 fn linked_regions_retire_exactly_what_the_budget_allows() {
     let program = repeated(&[ADD_X0_1, BLR_X6, ADD_X0_X0]);
+    stop_for_every_budget("calls", &program, 80);
+}
+
+/// The branch at the end of a loop can continue it or end it, and the region may
+/// have no register that the program does not name.
+#[test]
+fn every_form_of_a_loop_stops_where_the_budget_ends() {
+    const SUB_X3_1: u32 = 0xd100_0463;
+    let all_registers: Vec<u32> = (0..31)
+        .filter(|&register| register != 3)
+        .map(|register| 0x9100_0400 | register << 5 | register) // add xN, xN, #1
+        .chain([SUB_X3_1, 0xb5ff_fc23]) // cbnz x3, .-124
+        .collect();
+    let loops: [(&str, &[u32]); 7] = [
+        ("b.ne", &[ADD_X0_1, SUBS_X3_1, b_ne(2, 0)]),
+        ("cbnz", &[ADD_X0_1, SUB_X3_1, 0xb5ff_ffc3]), // cbnz x3, .-8
+        // tbz x0, #5, .-4
+        ("tbz", &[ADD_X0_1, 0x362f_ffe0]),
+        // tbnz x3, #63, .+12
+        ("tbnz", &[SUB_X3_1, 0xb7f8_0063, ADD_X0_1, 0x17ff_fffd]),
+        // b.eq .+12 and b .-12
+        ("b.eq", &[SUBS_X3_1, 0x5400_0060, ADD_X0_1, 0x17ff_fffd]),
+        // cbz x3, .+8 and b .-12
+        ("cbz", &[ADD_X0_1, SUB_X3_1, 0xb400_0043, 0x17ff_fffd]),
+        ("all registers", &all_registers),
+    ];
+    for (name, program) in loops {
+        stop_for_every_budget(name, program, 3 * program.len() as u64 + 4);
+    }
+}
+
+/// Run `program` with every budget up to `last` and compare the state at each
+/// return to the dispatcher.
+fn stop_for_every_budget(name: &str, program: &[u32], last: u64) {
     let stop = CODE + 4 * program.len() as u64;
     let new_cpu = |jit| {
-        let mut cpu = Setup::at(1).cpu(&program, jit);
+        let mut cpu = Setup::at(1).cpu(program, jit);
+        cpu.set_x(0, 0);
         cpu.set_x(3, ROUNDS);
         cpu.set_x(6, TARGET);
         cpu
     };
-    for budget in 1..=80 {
+    for budget in 1..=last {
         let [mut native, mut direct] = [true, false].map(new_cpu);
         for step in 0.. {
-            let context = format!("budget {budget}, step {step}");
+            let context = format!("{name}, budget {budget}, step {step}");
             if native.get_pc() == stop {
                 break;
             }

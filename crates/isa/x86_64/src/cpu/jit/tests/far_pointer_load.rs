@@ -432,10 +432,17 @@ fn jit_far_pointer_load_source_and_canonical_faults_deopt_without_commit() {
             Some(13_u8),
         ),
         (
+            "LSS full pointer crosses canonical boundary",
+            &[0x48, 0x0F, 0xB2, 0x0C, 0x24][..],
+            0x0000_7FFF_FFFF_FFF8,
+            Some(12_u8),
+        ),
+        (
+            // Both parts are canonical, and this machine has no memory there.
             "LSS full pointer wraps",
             &[0x48, 0x0F, 0xB2, 0x0C, 0x24][..],
             u64::MAX - 8,
-            Some(12_u8),
+            None,
         ),
     ] {
         let mut code = instruction.to_vec();

@@ -5,7 +5,9 @@
 
 use std::collections::HashSet;
 use std::fmt::Debug;
+use std::sync::Arc;
 
+use rax_core::stops::{RunStops, StopRanges};
 use rax_model_arm::common::cpu::{
     ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, MemoryFaultInfo,
     MemoryFaultType, ProcessorState, WatchpointKind,
@@ -114,9 +116,14 @@ pub struct CortexMCpu {
     /// Set when the executing instruction wrote ITSTATE itself (IT, an
     /// exception return), so it does not advance.
     pub(super) it_rewritten: bool,
-    /// The address of the instruction in front of which [`Self::execute`]
-    /// stops, if there is one. [`Self::begin_run`] sets it.
-    pub(super) stop_before: Option<u32>,
+    /// The addresses of the instructions in front of which [`Self::execute`]
+    /// stops. [`Self::begin_run`] sets them.
+    pub(super) stops: Arc<StopRanges>,
+    /// Those of all runs.
+    pub(super) lasting_stops: RunStops,
+    /// Whether [`Self::execute`] takes the exception of an SVC and goes on in
+    /// its handler. Otherwise the caller decides about it.
+    pub(super) takes_calls: bool,
 
     /// ARM features.
     features: ArmFeatures,
@@ -137,7 +144,7 @@ pub struct CortexMCpu {
     ))]
     pub(super) code: super::jit::CodeMap,
     /// Whether the exclusive monitor may hold a reservation. When it is false,
-    /// native code does not have to clear the monitor.
+    /// native code and exceptions do not have to clear the monitor.
     #[cfg(all(
         feature = "smir-jit",
         any(target_arch = "aarch64", target_arch = "x86_64")
@@ -258,7 +265,9 @@ impl CortexMCpu {
             event_register: false,
             insn_addr: 0,
             it_rewritten: false,
-            stop_before: None,
+            stops: Arc::default(),
+            lasting_stops: RunStops::default(),
+            takes_calls: false,
             features,
             version,
             #[cfg(all(
@@ -484,13 +493,12 @@ impl CortexMCpu {
                 i32::from(self.nvic.get_exception_priority(number::SYS_TICK)),
             );
         }
-        for irq in 0..496u16 {
-            if self.nvic.is_pending(irq) && self.nvic.is_enabled(irq) {
-                consider(
-                    irq + 16,
-                    i32::from(self.nvic.get_exception_priority(irq + 16)),
-                );
-            }
+        for irq in self.nvic.deliverable() {
+            let exception = irq + 16;
+            consider(
+                exception,
+                i32::from(self.nvic.get_exception_priority(exception)),
+            );
         }
         let Some((_, exception)) = best else {
             return Ok(None);

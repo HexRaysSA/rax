@@ -1,6 +1,9 @@
 //! EVEX floating-point classification with precise masked-memory accesses.
 
-use super::{evex_mask, evex_rm_vec, evex_scaled_disp8_addr, read_reg_bytes, vl_bytes_of};
+use super::{
+    evex_mask, evex_rm_vec, evex_scaled_disp8_addr, load_masked_mem_bytes, read_reg_bytes,
+    vl_bytes_of,
+};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
@@ -98,29 +101,19 @@ pub fn evex_fpclass(
     };
 
     let mut result = 0u64;
-    if is_memory {
-        if evex.broadcast {
-            if writemask != 0 {
-                let bits = vcpu.read_mem(addr, elem_size as u8)?;
-                if class_mask(bits, elem_size, daz) & immediate != 0 {
-                    result = writemask;
-                }
-            }
-        } else {
-            for lane in 0..lanes {
-                if writemask >> lane & 1 == 0 {
-                    continue;
-                }
-                let lane_addr = addr.wrapping_add((lane * elem_size) as u64);
-                let bits = vcpu.read_mem(lane_addr, elem_size as u8)?;
-                if class_mask(bits, elem_size, daz) & immediate != 0 {
-                    result |= 1 << lane;
-                }
+    if evex.broadcast {
+        if writemask != 0 {
+            let bits = vcpu.read_mem(addr, elem_size as u8)?;
+            if class_mask(bits, elem_size, daz) & immediate != 0 {
+                result = writemask;
             }
         }
     } else {
-        let source = evex_rm_vec(&evex, rm);
-        let bytes = read_reg_bytes(vcpu, source, vl_bytes);
+        let bytes = if is_memory {
+            load_masked_mem_bytes(vcpu, addr, lanes * elem_size, elem_size, writemask)?
+        } else {
+            read_reg_bytes(vcpu, evex_rm_vec(&evex, rm), vl_bytes)
+        };
         for lane in 0..lanes {
             if writemask >> lane & 1 != 0
                 && class_mask(read_element(&bytes, lane, elem_size), elem_size, daz) & immediate

@@ -84,6 +84,8 @@ impl Mmu {
             pci_ap_lo,
             pci_ap_hi,
             mem_rec_on,
+            mem_watch,
+            has_watched_access: _,
             fetch_active,
             mem_rec,
             flat,
@@ -126,7 +128,8 @@ impl Mmu {
             pci_ap_lo: *pci_ap_lo,
             pci_ap_hi: *pci_ap_hi,
             flat: flat.is_some(),
-            mem_rec_on: *mem_rec_on,
+            // The owner of a watch sets it again.
+            mem_rec_on: *mem_rec_on && mem_watch.is_none(),
             fetch_active: *fetch_active,
             mem_rec: records,
             user_tables: user_tables.as_ref().map(|tables| tables.checkpoint_bytes()),

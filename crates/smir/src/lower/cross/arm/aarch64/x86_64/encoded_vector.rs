@@ -1,6 +1,6 @@
 //! Integer and bitwise vector instructions that keep their A64 encoding.
 
-use crate::ir::types::{OpWidth, VecElementType};
+use crate::ir::types::VecElementType;
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 
@@ -10,7 +10,7 @@ use super::vector::splat;
 use super::vector_integer::{add, subtract};
 use super::vector_shift::VectorShift;
 use super::vector_wide::{Accumulate, wide};
-use super::{ACC, Aarch64X86_64Lowerer, HostFeatures};
+use super::{ACC, Aarch64X86_64Lowerer};
 
 /// How an instruction combines a constant with its destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,14 +275,6 @@ impl VectorInstruction {
             .or_else(|| decode_movement(word))
             .or_else(|| decode_multiplication(word))
     }
-
-    pub(super) fn is_inline(&self, host: &HostFeatures) -> bool {
-        match self {
-            Self::Multiply { elem, .. } => host.sse42 || elem.bytes() == 2,
-            Self::MultiplyLong { .. } | Self::MultiplyDoubling { .. } => host.sse42,
-            _ => true,
-        }
-    }
 }
 
 impl Aarch64X86_64Lowerer {
@@ -460,23 +452,8 @@ impl Aarch64X86_64Lowerer {
             return Ok(());
         }
         self.emit_extract_element(ACC, source, bytes, from);
-        if bytes == 2 || self.host.sse42 {
-            self.load_vector(word.vd(), X2)?;
-            self.emit_insert_element(X2, ACC, bytes, to);
-            return Ok(());
-        }
-        let block = Self::frame_mem(self.call_block());
-        let old = self.read_vector(word.vd(), X2)?;
-        self.store_vector128(block, old);
-        let width = if bytes == 1 {
-            OpWidth::W8
-        } else {
-            OpWidth::W32
-        };
-        let offset = i32::from(to) * bytes as i32;
-        self.asm()
-            .emit_mov_mr(block.base, block.disp + offset, ACC, width);
-        self.load_vector128(X2, block);
+        self.load_vector(word.vd(), X2)?;
+        self.emit_insert_element(X2, ACC, bytes, to);
         Ok(())
     }
 

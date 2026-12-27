@@ -5,6 +5,7 @@ mod translation;
 use super::{Hardware, version::Version};
 use crate::decode::TlbCommand;
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
 const VALID: u64 = 1 << 63;
 const GLOBAL: u64 = 1 << 62;
@@ -22,6 +23,10 @@ pub(super) struct Tlb {
     #[serde(skip, default = "Version::next")]
     pub(super) version: Version,
 }
+
+/// The entries at the time when something was derived from translations.
+#[derive(Clone, Debug, Default)]
+pub struct KnownEntries([[u64; 32]; 4]);
 
 /// No partially executed command can change the TLB or the lock bits.
 /// Only the GPR result is visible to the native continuation.
@@ -85,6 +90,13 @@ impl Entry {
 
     fn matches(self, key: u32) -> bool {
         self.accepts(key) && self.contains(key, self.page_shift())
+    }
+
+    /// First and last address of its page.
+    fn addresses(self) -> RangeInclusive<u32> {
+        let offset = u32::MAX >> (32 - self.page_shift());
+        let first = (self.key() & VPN) << 12 & !offset;
+        first..=first | offset
     }
 
     fn overlaps(self, candidate: Self) -> bool {
@@ -188,11 +200,88 @@ impl Hardware {
         Reply { value, change }
     }
 
+    /// Bring a copy of the entries up to date. `changed` gets the pages whose
+    /// translation in the address space `asid` can differ from the one that
+    /// the old entries gave. All other addresses translate as before, or miss
+    /// as before.
+    pub fn update_known_entries(
+        &self,
+        known: &mut KnownEntries,
+        asid: u8,
+        mut changed: impl FnMut(RangeInclusive<u32>),
+    ) {
+        let entries = self.system.tlb.banks.as_flattened();
+        for (old, &new) in known.0.as_flattened_mut().iter_mut().zip(entries) {
+            if *old == new {
+                continue;
+            }
+            let key = u32::from(asid) << 20;
+            for entry in [std::mem::replace(old, new), new].map(Entry) {
+                if entry.accepts(key) {
+                    changed(entry.addresses());
+                }
+            }
+        }
+    }
+
     pub fn publish_tlb(&mut self, change: Change) {
         match change {
             Change::Write { slot, value } => self.system.tlb.write(slot, value),
             Change::Invalidate { asid } => self.system.tlb.invalidate(asid),
             Change::Lock { mask, acquire } => self.publish_lock(mask, acquire),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware::HexagonCore;
+    use rax_core::guest::HexagonIsa;
+
+    const VALID_ENTRY: u64 = VALID | 0xf7 << 24;
+
+    /// An entry for 4 KiB, or 4 KiB times a power of four.
+    fn entry(page: u64, power: u32, asid: u64) -> u64 {
+        VALID_ENTRY | asid << 52 | page << 32 | 1 << power
+    }
+
+    #[test]
+    fn a_copy_of_the_entries_reports_the_pages_of_every_change() {
+        let core = HexagonCore::new(HexagonIsa::V68, 1).unwrap();
+        let mut hw = core.hardware(0).unwrap();
+        let mut known = KnownEntries::default();
+        let mut write = |slot, value, asid| {
+            hw.publish_tlb(Change::Write { slot, value });
+            let mut pages = Vec::new();
+            hw.update_known_entries(&mut known, asid, |addresses| pages.push(addresses));
+            pages
+        };
+        let page = 0x1234_5000..=0x1234_5fff;
+        assert_eq!(write(7, entry(0x1_2345, 0, 3), 3), [page.clone()]);
+        // The same entry again, and one that keeps the page.
+        assert!(write(7, entry(0x1_2345, 0, 3), 3).is_empty());
+        let read_only = entry(0x1_2345, 0, 3) & !(1 << 30);
+        assert_eq!(write(7, read_only, 3), [page.clone(), page.clone()]);
+        // A larger page in its place. Its address is rounded down.
+        let large = 0x1000_0000..=0x1fff_ffff;
+        assert_eq!(write(7, entry(0x1_2345, 8, 3), 3), [page, large.clone()]);
+        // Entries of other address spaces do not matter, unless they are
+        // global or replace one of this address space.
+        assert!(write(127, entry(0x2_0000, 0, 5), 3).is_empty());
+        let global = GLOBAL | entry(0xf_ffff, 0, 5);
+        assert_eq!(write(127, global, 3), [0xffff_f000..=u32::MAX]);
+        assert_eq!(write(7, entry(0x1_2345, 0, 5), 3), [large]);
+        let largest = 0x4000_0000..=0x7fff_ffff;
+        assert_eq!(write(0, entry(0x4_0000, 9, 3), 3), [largest.clone()]);
+
+        // An invalidated address space only loses its own entries.
+        hw.publish_tlb(Change::Invalidate { asid: 3 });
+        let mut pages = Vec::new();
+        hw.update_known_entries(&mut known, 3, |addresses| pages.push(addresses));
+        assert_eq!(pages, [largest]);
+        for (index, &entry) in (0..).zip(known.0.as_flattened()) {
+            assert_eq!(entry, hw.tlb_entry(index));
         }
     }
 }

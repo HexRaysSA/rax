@@ -13,6 +13,37 @@ pub(super) fn installed_posix_utility(
         .unwrap_or_else(|| panic!("installed utility missing at {preferred} and {alternate}"))
 }
 
+/// Whether the installed Mach-O program at `path` has code for the architecture
+/// of this test. Newer versions of macOS install some programs without x86-64
+/// code. Prints a message when the caller has to skip its comparison.
+#[cfg(target_os = "macos")]
+fn has_code_for_this_host(path: &str) -> bool {
+    /// Bytes of a `fat_arch` record, which starts with the CPU type.
+    const RECORD_BYTES: usize = 20;
+    const UNIVERSAL_MAGIC: u32 = 0xcafe_babe;
+    const CPU_TYPE_X86_64: u32 = 0x0100_0007;
+    const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+    let cpu_type = if cfg!(target_arch = "x86_64") {
+        CPU_TYPE_X86_64
+    } else {
+        CPU_TYPE_ARM64
+    };
+    let program = std::fs::read(path).unwrap();
+    let word = |offset: usize| {
+        let bytes: [u8; 4] = program[offset..offset + 4].try_into().unwrap();
+        u32::from_be_bytes(bytes)
+    };
+    let has_code = if word(0) == UNIVERSAL_MAGIC {
+        (0..word(4) as usize).any(|index| word(8 + RECORD_BYTES * index) == cpu_type)
+    } else {
+        word(4).swap_bytes() == cpu_type
+    };
+    if !has_code {
+        eprintln!("skipped: {path} has no {} code", std::env::consts::ARCH);
+    }
+    has_code
+}
+
 pub(super) fn compare_installed_posix_output(
     personality: &str,
     path: &str,
@@ -38,6 +69,10 @@ pub(super) fn compare_installed_posix_with_input(
     input: &[u8],
     expected_stdout: &[u8],
 ) {
+    #[cfg(target_os = "macos")]
+    if personality == "darwin" && !has_code_for_this_host(path) {
+        return;
+    }
     compare_installed_posix_with_control(
         std::process::Command::new(path),
         personality,

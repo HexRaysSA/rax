@@ -1,8 +1,9 @@
 //! Fault-precise IA-32e execution for indirect far CALL (`FF /3`).
 
 use crate::cpu::X86_64Vcpu;
-use crate::execute::system::{X86SystemDescriptorFault, is_canonical_48};
-use rax_core::error::Error;
+use crate::execute::system::X86SystemDescriptorFault;
+use crate::linear::is_canonical_range;
+use rax_core::error::{Error, MemoryAccessKind};
 use rax_core::width::OpWidth;
 use rax_state::snapshot::{Segment, SystemRegisters};
 
@@ -37,13 +38,6 @@ struct X86FarCallFrame {
     new_ss: Option<Segment>,
 }
 
-#[inline]
-fn stack_write_range_is_canonical(address: u64, width: u8) -> bool {
-    address
-        .checked_add(u64::from(width) - 1)
-        .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
-}
-
 fn build_far_call_frame(
     initial_rsp: u64,
     access_cpl: u8,
@@ -55,7 +49,7 @@ fn build_far_call_frame(
     for &(width, value) in values {
         debug_assert!(matches!(width, 2 | 4 | 8));
         rsp = rsp.wrapping_sub(u64::from(width));
-        if !stack_write_range_is_canonical(rsp, width) {
+        if !is_canonical_range(rsp, width.into()) {
             return Err(X86FarCallLoadFault::StackSegment { error_code: 0 });
         }
         writes.push(X86FarCallStackWrite {
@@ -94,7 +88,7 @@ impl X86_64Vcpu {
     #[inline]
     fn far_call_access_state(&self, cpl: u8) -> SystemRegisters {
         let mut sregs = self.sregs.clone();
-        sregs.cs.selector = (sregs.cs.selector & !3) | u16::from(cpl);
+        crate::privilege::set_cpl(&mut sregs, cpl);
         sregs
     }
 
@@ -177,7 +171,7 @@ impl X86_64Vcpu {
                 error_code: tr_error,
             });
         };
-        if !stack_write_range_is_canonical(address, 8) {
+        if !is_canonical_range(address, 8) {
             return Err(X86FarCallLoadFault::InvalidTss {
                 error_code: tr_error,
             });
@@ -224,6 +218,11 @@ impl X86_64Vcpu {
 
         let access = self.far_call_access_state(frame.access_cpl);
         for write in &frame.writes {
+            // The frame of an inner level has no alignment checks.
+            let alignment = u64::from(write.width);
+            self.mmu
+                .check_alignment(write.address, alignment, MemoryAccessKind::Write, &access)
+                .map_err(X86FarCallLoadFault::Memory)?;
             self.mmu
                 .preflight_write_range(write.address, usize::from(write.width), &access)
                 .map_err(X86FarCallLoadFault::Memory)?;
@@ -354,10 +353,7 @@ impl X86_64Vcpu {
             OpWidth::W64 => 10,
             OpWidth::W8 | OpWidth::W128 => return Err(X86FarCallLoadFault::NativeDeopt),
         };
-        let canonical_pointer = pointer_address
-            .checked_add(pointer_size as u64 - 1)
-            .is_some_and(|last| is_canonical_48(pointer_address) && is_canonical_48(last));
-        if !canonical_pointer {
+        if !is_canonical_range(pointer_address, pointer_size as u64) {
             return Err(if stack_segment {
                 X86FarCallLoadFault::StackSegment { error_code: 0 }
             } else {
@@ -366,7 +362,7 @@ impl X86_64Vcpu {
                 })
             });
         }
-        let cpl = (self.sregs.cs.selector & 3) as u8;
+        let cpl = self.cpl();
         if native_preflight && !self.far_call_plain_read(pointer_address, pointer_size, cpl) {
             return Err(X86FarCallLoadFault::NativeDeopt);
         }
@@ -378,7 +374,27 @@ impl X86_64Vcpu {
         let selector = self
             .read_mem(pointer_address.wrapping_add(u64::from(offset_size)), 2)
             .map_err(X86FarCallLoadFault::Memory)? as u16;
+        self.call_far_ia32e(
+            selector,
+            pointer_offset,
+            offset_width,
+            return_pc,
+            native_preflight,
+        )
+    }
 
+    /// Far CALL in 64-bit mode to `selector`:`pointer_offset`, and in
+    /// compatibility mode through a call gate. The frame is in a flat stack.
+    pub(super) fn call_far_ia32e(
+        &mut self,
+        selector: u16,
+        pointer_offset: u64,
+        offset_width: OpWidth,
+        return_pc: u64,
+        native_preflight: bool,
+    ) -> Result<(), X86FarCallLoadFault> {
+        let cpl = self.cpl();
+        let offset_size = offset_width.bits() as u8 / 8;
         let (mut selected_low, _, mut selected_address) =
             self.read_far_call_descriptor(selector, 8, native_preflight)?;
         let selected_high = if x86_far_jump_is_ia32e_call_gate(selected_low, true) {

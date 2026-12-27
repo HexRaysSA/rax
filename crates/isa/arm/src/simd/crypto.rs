@@ -83,6 +83,21 @@ pub fn sha_set_elem(v: &mut u128, e: u32, x: u32) {
     *v = (*v & !(0xFFFF_FFFFu128 << sh)) | ((x as u128) << sh);
 }
 
+/// The words of a vector, the lowest first.
+#[inline]
+fn sha_words(vector: u128) -> [u32; 4] {
+    [0, 1, 2, 3].map(|e| sha_elem(vector, e))
+}
+
+/// The vector with these words.
+#[inline]
+fn sha_vector(words: [u32; 4]) -> u128 {
+    words
+        .into_iter()
+        .rev()
+        .fold(0, |vector, word| vector << 32 | u128::from(word))
+}
+
 /// SHAchoose: ((y EOR z) AND x) EOR z
 #[inline]
 pub fn sha_choose(x: u32, y: u32, z: u32) -> u32 {
@@ -104,57 +119,39 @@ pub fn sha_parity(x: u32, y: u32, z: u32) -> u32 {
 /// SHA256 compression hash update (4 rounds). `part1` selects which 128-bit
 /// half (X for SHA256H, Y for SHA256H2) is returned, per the ASL SHA256hash.
 pub fn sha256_hash(x_in: u128, y_in: u128, w: u128, part1: bool) -> u128 {
-    let mut x = x_in;
-    let mut y = y_in;
-    for e in 0..4 {
-        let chs = sha_choose(sha_elem(y, 0), sha_elem(y, 1), sha_elem(y, 2));
-        let maj = sha_majority(sha_elem(x, 0), sha_elem(x, 1), sha_elem(x, 2));
-        // SIGMA1(Y<31:0>) = ROR(y0,6) ^ ROR(y0,11) ^ ROR(y0,25)
-        let y0 = sha_elem(y, 0);
-        let sigma1 = y0.rotate_right(6) ^ y0.rotate_right(11) ^ y0.rotate_right(25);
-        let t = sha_elem(y, 3)
-            .wrapping_add(sigma1)
-            .wrapping_add(chs)
-            .wrapping_add(sha_elem(w, e));
-        // X<127:96> = t + X<127:96>
-        let x3 = t.wrapping_add(sha_elem(x, 3));
-        sha_set_elem(&mut x, 3, x3);
-        // SIGMA0(X<31:0>) = ROR(x0,2) ^ ROR(x0,13) ^ ROR(x0,22)
-        let x0 = sha_elem(x, 0);
-        let sigma0 = x0.rotate_right(2) ^ x0.rotate_right(13) ^ x0.rotate_right(22);
-        // Y<127:96> = t + SIGMA0(X<31:0>) + maj
-        sha_set_elem(&mut y, 3, t.wrapping_add(sigma0).wrapping_add(maj));
-        // <Y, X> = ROL(Y : X, 32) over the 256-bit concatenation (Y high, X low).
-        let carry = (y >> 96) as u32; // Y<127:96>
-        let new_y = (y << 32) | (x >> 96);
-        let new_x = (x << 32) | (carry as u128);
-        x = new_x;
-        y = new_y;
+    let [mut a, mut b, mut c, mut d] = sha_words(x_in);
+    let [mut e, mut f, mut g, mut h] = sha_words(y_in);
+    for word in sha_words(w) {
+        let sum1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let first = h
+            .wrapping_add(sum1)
+            .wrapping_add(sha_choose(e, f, g))
+            .wrapping_add(word);
+        let sum0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let second = sum0.wrapping_add(sha_majority(a, b, c));
+        (h, g, f, e) = (g, f, e, d.wrapping_add(first));
+        (d, c, b, a) = (c, b, a, first.wrapping_add(second));
     }
-    if part1 { x } else { y }
+    if part1 {
+        sha_vector([a, b, c, d])
+    } else {
+        sha_vector([e, f, g, h])
+    }
 }
 
 /// SHA1 hash update (4 rounds) for SHA1C/SHA1P/SHA1M. `f` is the round
 /// function (choose / parity / majority). Returns the new X (V[d]).
 pub fn sha1_hash(x_in: u128, y_in: u32, w: u128, f: fn(u32, u32, u32) -> u32) -> u128 {
-    let mut x = x_in;
-    let mut y = y_in;
-    for e in 0..4 {
-        let t = f(sha_elem(x, 1), sha_elem(x, 2), sha_elem(x, 3));
-        y = y
-            .wrapping_add(sha_elem(x, 0).rotate_left(5))
-            .wrapping_add(t)
-            .wrapping_add(sha_elem(w, e));
-        // X<63:32> = ROL(X<63:32>, 30)
-        let x1 = sha_elem(x, 1).rotate_left(30);
-        sha_set_elem(&mut x, 1, x1);
-        // <Y, X> = ROL(Y : X, 32): Y is 32 bits, X is 128 bits (160-bit rotate).
-        let new_y = sha_elem(x, 3); // X<127:96>
-        let new_x = ((x & ((1u128 << 96) - 1)) << 32) | (y as u128); // X<95:0> : Y
-        y = new_y;
-        x = new_x;
+    let [mut a, mut b, mut c, mut d] = sha_words(x_in);
+    let mut e = y_in;
+    for word in sha_words(w) {
+        let next = e
+            .wrapping_add(a.rotate_left(5))
+            .wrapping_add(f(b, c, d))
+            .wrapping_add(word);
+        (e, d, c, b, a) = (d, c, b.rotate_left(30), a, next);
     }
-    x
+    sha_vector([a, b, c, d])
 }
 
 pub fn sha1_schedule_0(x: u128, y: u128, z: u128) -> u128 {
@@ -232,6 +229,16 @@ pub fn sm4_rounds(mut rr: u128, key_or_const: u128, enc: bool) -> u128 {
         rr = (rr >> 32) | ((intval as u128) << 96);
     }
     rr
+}
+
+/// `SM3SS1`, which only uses and writes the last word of its registers.
+pub fn sm3_ss1(vn: u128, vm: u128, va: u128) -> u128 {
+    let last = |v: u128| (v >> 96) as u32;
+    let sum = last(vn)
+        .rotate_left(12)
+        .wrapping_add(last(vm))
+        .wrapping_add(last(va));
+    u128::from(sum.rotate_left(7)) << 96
 }
 
 /// SM3 TT1/TT2 round transforms. `sel`: 0=TT1A, 1=TT1B, 2=TT2A, 3=TT2B.
@@ -400,4 +407,164 @@ pub fn aes_mix_columns(state: u128, inverse: bool) -> u128 {
         out[c * 4..c * 4 + 4].copy_from_slice(&col);
     }
     u128::from_le_bytes(out)
+}
+
+#[cfg(test)]
+mod tests {
+    //! The digests of "abc", of which `shasum` gives those of SHA-1 and SHA-256,
+    //! and GB/T 32905-2016 that of SM3. GB/T 32907-2016 has the block of SM4.
+
+    use super::*;
+
+    /// The only block of the padded message.
+    fn block() -> [u128; 4] {
+        let first = sha_vector([0x6162_6380, 0, 0, 0]);
+        [first, 0, 0, sha_vector([0, 0, 0, 24])]
+    }
+
+    fn add(vector: u128, words: [u32; 4]) -> u128 {
+        let sums = std::array::from_fn(|e| sha_elem(vector, e as u32).wrapping_add(words[e]));
+        sha_vector(sums)
+    }
+
+    /// The first 32 bits of the fraction of the square root or cube root of a
+    /// number, from which SHA-256 has its constants.
+    fn root_fraction(number: u128, power: u32) -> u32 {
+        let scaled = number << (32 * power);
+        let (mut root, mut above) = (0_u128, 1_u128 << 42);
+        while above - root > 1 {
+            let middle = (root + above) / 2;
+            if middle.pow(power) <= scaled {
+                root = middle;
+            } else {
+                above = middle;
+            }
+        }
+        root as u32
+    }
+
+    fn roots(power: u32) -> impl Iterator<Item = [u32; 4]> {
+        let mut primes = (2_u128..).filter(|&n| (2..n).all(|divisor| n % divisor != 0));
+        std::iter::repeat_with(move || {
+            std::array::from_fn(|_| root_fraction(primes.next().unwrap(), power))
+        })
+    }
+
+    #[test]
+    fn sha256_of_a_short_message() {
+        let initial: Vec<[u32; 4]> = roots(2).take(2).collect();
+        let mut abcd = sha_vector(initial[0]);
+        let mut efgh = sha_vector(initial[1]);
+        let mut schedule = block();
+        for (index, constants) in roots(3).take(16).enumerate() {
+            let [now, next, third, last] =
+                std::array::from_fn(|offset| schedule[(index + offset) % 4]);
+            let words = add(now, constants);
+            (abcd, efgh) = (
+                sha256_hash(abcd, efgh, words, true),
+                sha256_hash(abcd, efgh, words, false),
+            );
+            schedule[index % 4] = sha256_schedule_1(sha256_schedule_0(now, next), third, last);
+        }
+        let digest = [add(abcd, initial[0]), add(efgh, initial[1])].map(sha_words);
+        let expected = [
+            [0xba78_16bf, 0x8f01_cfea, 0x4141_40de, 0x5dae_2223],
+            [0xb003_61a3, 0x9617_7a9c, 0xb410_ff61, 0xf200_15ad],
+        ];
+        assert_eq!(digest, expected);
+    }
+
+    #[test]
+    fn sha1_of_a_short_message() {
+        let initial = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+        let initial_e = 0xc3d2_e1f0_u32;
+        let functions = [
+            (sha_choose as fn(u32, u32, u32) -> u32, 0x5a82_7999),
+            (sha_parity, 0x6ed9_eba1),
+            (sha_majority, 0x8f1b_bcdc),
+            (sha_parity, 0xca62_c1d6),
+        ];
+        let mut abcd = sha_vector(initial);
+        let mut e = initial_e;
+        let mut schedule = block();
+        for index in 0..20 {
+            let [now, next, third, last] =
+                std::array::from_fn(|offset| schedule[(index + offset) % 4]);
+            let (function, constant) = functions[index / 5];
+            let next_e = sha_elem(abcd, 0).rotate_left(30);
+            abcd = sha1_hash(abcd, e, add(now, [constant; 4]), function);
+            e = next_e;
+            schedule[index % 4] = sha1_schedule_1(sha1_schedule_0(now, next, third), last);
+        }
+        let expected = [0xa999_3e36, 0x4706_816a, 0xba3e_2571, 0x7850_c26c];
+        assert_eq!(sha_words(add(abcd, initial)), expected);
+        assert_eq!(e.wrapping_add(initial_e), 0x9cd0_d89d);
+    }
+
+    /// The words from number `first` of `low` on, followed by those of `high`.
+    fn words_from(low: u128, high: u128, first: u32) -> u128 {
+        low >> (32 * first) | high << (128 - 32 * first)
+    }
+
+    #[test]
+    fn sm3_of_a_short_message() {
+        // A and E are the last words of their vectors.
+        let initial = [
+            sha_vector([0xda8a_0600, 0x1724_42d7, 0x4914_b2b9, 0x7380_166f]),
+            sha_vector([0xb0fb_0e4e, 0xe38d_ee4d, 0x1631_38aa, 0xa96f_30bc]),
+        ];
+        let mut schedule = block().to_vec();
+        for index in 0..13 {
+            let [first, second, third, last] =
+                std::array::from_fn(|offset| schedule[index + offset]);
+            let sums = sm3_partw1(words_from(second, third, 3), first, last);
+            let next = sm3_partw2(
+                sums,
+                words_from(third, last, 2),
+                words_from(first, second, 3),
+            );
+            schedule.push(next);
+        }
+        let [mut abcd, mut efgh] = initial;
+        for round in 0..64 {
+            let (constant, late) = if round < 16 {
+                (0x79cc_4519_u32, 0)
+            } else {
+                (0x7a87_9d8a_u32, 1)
+            };
+            let constant = u128::from(constant.rotate_left(round % 32)) << 96;
+            let [now, next] = [0, 1].map(|offset| schedule[round as usize / 4 + offset]);
+            let sum = sm3_ss1(abcd, constant, efgh);
+            abcd = sm3_tt(abcd, sum, now ^ next, round % 4, late);
+            efgh = sm3_tt(efgh, sum, now, round % 4, 2 | late);
+        }
+        let digest = [abcd ^ initial[0], efgh ^ initial[1]].map(sha_words);
+        let expected = [
+            [0xdc10_e4e2, 0xd1f2_d46b, 0x62ee_edd9, 0x66c7_f0f4],
+            [0x8f4b_a8e0, 0x297d_a02b, 0x5cf2_f7a2, 0x4167_c487],
+        ];
+        assert_eq!(digest, expected);
+    }
+
+    #[test]
+    fn sm4_of_the_example_in_its_standard() {
+        // The key is the plaintext.
+        let key = sha_vector([0x0123_4567, 0x89ab_cdef, 0xfedc_ba98, 0x7654_3210]);
+        let family_key = sha_vector([0xa3b1_bac6, 0x56aa_3350, 0x677d_9197, 0xb270_22dc]);
+        let mut round_keys = key ^ family_key;
+        let mut state = key;
+        for first in (0..32).step_by(4) {
+            // The bytes of the constants are the multiples of 7.
+            let constants = std::array::from_fn(|index| {
+                let bytes = std::array::from_fn(|byte| (7 * (4 * (first + index) + byte)) as u8);
+                u32::from_be_bytes(bytes)
+            });
+            round_keys = sm4_rounds(round_keys, sha_vector(constants), false);
+            state = sm4_rounds(state, round_keys, true);
+        }
+        let mut ciphertext = sha_words(state);
+        ciphertext.reverse();
+        let expected = [0x681e_df34, 0xd206_965e, 0x86b3_e94f, 0x536e_4246];
+        assert_eq!(ciphertext, expected);
+    }
 }

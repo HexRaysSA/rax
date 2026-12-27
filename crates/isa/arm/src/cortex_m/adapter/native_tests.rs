@@ -313,6 +313,7 @@ fn random_batches_agree_with_single_steps() {
     let mut generator = Generator::new(CortexMVariant::CortexM4, &mut random);
     let mut native_instructions = 0;
     let mut stops = 0;
+    let mut stops_at_ranges = 0;
     for number in 0..PROGRAMS {
         let program = generator.program(&mut random);
         let prepare = || {
@@ -328,6 +329,8 @@ fn random_batches_agree_with_single_steps() {
         compile_after(&mut native.cpu, 1 + random.below(4));
         let mut visited = vec![u64::from(CODE)];
         let mut running = false;
+        // The last half of the rounds has other stops from time to time.
+        let mut ranges = Arc::new(StopRanges::default());
         for round in 0..40 {
             if !running {
                 randomize(&mut native.cpu, &mut random.clone());
@@ -340,12 +343,22 @@ fn random_batches_agree_with_single_steps() {
             let budget = budget_of(&mut random);
             let until = (random.below(3) != 0)
                 .then(|| visited[random.below(visited.len() as u32) as usize]);
+            if round >= 20 && round % 4 == 0 {
+                let count = random.below(3);
+                ranges = Arc::new(StopRanges::new((0..count).map(|_| {
+                    let first = visited[random.below(visited.len() as u32) as usize];
+                    (first, first + u64::from(random.below(6)))
+                })));
+                assert!(native.set_stop_ranges(&ranges));
+            }
             let mut attempted = 0;
             let result = native.step_insns(budget, until, &mut attempted);
             let mut expected = (0, Ok(None));
-            for _ in 0..budget {
+            for step in 0..budget {
                 expected.0 = stepped.current_pc();
-                if until == Some(expected.0) {
+                let is_stop = step != 0 && ranges.contains(expected.0);
+                stops_at_ranges += u32::from(is_stop);
+                if is_stop || until == Some(expected.0) {
                     stops += 1;
                     break;
                 }
@@ -358,7 +371,10 @@ fn random_batches_agree_with_single_steps() {
             running = matches!(expected.1, Ok(None));
             visited.drain(..visited.len().saturating_sub(64));
             let context = || {
-                format!("program {number}, round {round} of {budget} to {until:x?}: {program:x?}")
+                format!(
+                    "program {number}, round {round} of {budget} to {until:x?} and {ranges:x?}: \
+                     {program:x?}"
+                )
             };
             assert_eq!(
                 format!("{result:?}"),
@@ -386,6 +402,7 @@ fn random_batches_agree_with_single_steps() {
     }
     println!("{native_instructions} native instructions, {stops} stops");
     assert!(stops > PROGRAMS);
+    assert!(stops_at_ranges > PROGRAMS / 2, "{stops_at_ranges}");
     if std::env::var_os("RAX_NO_JIT").is_none() {
         assert!(native_instructions > u64::from(PROGRAMS) * 100);
     }
@@ -559,6 +576,33 @@ fn native_stores_clear_the_reservation_of_the_interpreter() {
     }
 }
 
+/// The frame of an exception ends the reservations of other processors in it,
+/// also when earlier frames did not have to be reported.
+#[test]
+fn frames_end_the_reservations_of_other_processors() {
+    let memory = memory();
+    // loop: svc #0; b loop
+    write_code(&memory, CODE, &[0xDF00, 0xE7FD]);
+    // bx lr
+    write_code(&memory, HANDLER, &[0x4770]);
+    let mut first = vcpu(0, &memory, &[]);
+    let second = vcpu(1, &memory, &[]);
+    for reserved in [STACK - 0x20, STACK - 4, STACK] {
+        for _ in 0..3 {
+            first.run_retirement_budget(300).unwrap();
+            let address = u64::from(reserved);
+            let bytes = second.exclusive.read_exclusive(&memory, address, 4);
+            // One round of the loop.
+            first.run_retirement_budget(3).unwrap();
+            let is_kept = second
+                .exclusive
+                .write_exclusive(&memory, address, &bytes.unwrap());
+            assert_eq!(is_kept.unwrap(), reserved == STACK, "{reserved:#x}");
+        }
+    }
+    assert_eq!(registers(&first).pc, CODE);
+}
+
 /// Every processor adds to one counter with exclusives while the others do.
 #[test]
 fn processors_add_atomically() {
@@ -683,20 +727,88 @@ fn a_new_processor_changes_running_code() {
         while !running.load(Ordering::Acquire) || word(&memory, DATA) < 10_000 {
             std::thread::yield_now();
         }
-        // The first instruction of the loop becomes WFI.
+        // The first instruction of the loop becomes WFI. The first processor
+        // knows of the second one when `vcpu` returns, so a single write is
+        // enough.
         let mut second = vcpu(1, &memory, &[(2, 0xBF30), (3, CODE)]);
         second.set_current_pc((CODE + 0x100).into()).unwrap();
-        // The first processor announces its code when it notices the second.
-        // Until then a write is not seen, as on hardware without a barrier.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        while !worker.is_finished() {
-            second.run().unwrap();
-            second.wake();
-            second.set_current_pc((CODE + 0x100).into()).unwrap();
-        }
+        second.run().unwrap();
         assert!(matches!(worker.join().unwrap(), VcpuExit::Hlt));
     });
     assert_eq!(registers(&first).pc, CODE + 2);
+}
+
+/// A processor that stores directly because it is alone does so in announced
+/// sessions, for which a new processor waits.
+#[test]
+fn a_new_processor_waits_for_direct_stores() {
+    let memory = memory();
+    write_code(&memory, CODE, &COUNTING);
+    let mut first = vcpu(0, &memory, &[(1, DATA), (2, DATA + 0x1000)]);
+    first.run_retirement_budget(5_000).unwrap();
+    if stores_directly(&mut first.cpu, DATA).is_none() {
+        // Nothing runs natively.
+        return;
+    }
+    // The processor has given up its pointers since the last session.
+    let has_new_revocation = first.exclusive.begin_direct_stores();
+    assert!(!has_new_revocation);
+    let second = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| vcpu(1, &memory, &[]));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let has_waited = !worker.is_finished();
+        let is_revoked = first.exclusive.take_revocation();
+        first.exclusive.end_direct_stores();
+        assert!(has_waited && is_revoked);
+        worker.join().unwrap()
+    });
+
+    // A store after the reservation of the new processor ends it, whichever
+    // way the first one stores.
+    let bytes = second
+        .exclusive
+        .read_exclusive(&memory, DATA.into(), 4)
+        .unwrap();
+    first.run_retirement_budget(5).unwrap();
+    let is_kept = second
+        .exclusive
+        .write_exclusive(&memory, DATA.into(), &bytes);
+    assert!(!is_kept.unwrap());
+}
+
+/// Reservations of processors that are created while another one stores
+/// directly.
+#[test]
+fn direct_stores_end_the_reservations_of_new_processors() {
+    if is_verifying() {
+        // This thread changes memory between the two runs that are compared.
+        return;
+    }
+    let memory = memory();
+    write_code(&memory, CODE, &COUNTING);
+    let stop = u64::from(DATA) + 0x1000;
+    for round in 0..200 {
+        memory.write_obj(0u32, GuestAddress(stop)).unwrap();
+        let mut storing = vcpu(0, &memory, &[(1, DATA), (2, DATA + 0x1000)]);
+        let start = word(&memory, DATA);
+        let passes = || word(&memory, DATA).wrapping_sub(start);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| storing.run().unwrap());
+            while passes() < 2_000 {
+                std::thread::yield_now();
+            }
+            let reserving = vcpu(1, &memory, &[]).exclusive;
+            let bytes = reserving.read_exclusive(&memory, DATA.into(), 4).unwrap();
+            let reserved = passes();
+            while passes() == reserved {
+                std::hint::spin_loop();
+            }
+            let is_kept = reserving.write_exclusive(&memory, DATA.into(), &bytes);
+            rax_memory::reservations::write(&memory, stop, &1u32.to_le_bytes()).unwrap();
+            assert!(matches!(worker.join().unwrap(), VcpuExit::Hlt));
+            assert!(!is_kept.unwrap(), "round {round}");
+        });
+    }
 }
 
 /// Guest memory with a second region that starts and ends inside pages. Its

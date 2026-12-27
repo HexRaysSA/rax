@@ -17,9 +17,6 @@ impl X86_64Vcpu {
         let opcode3 = ctx.consume_u8()?;
         // Every legacy 0F3A instruction has a trailing imm8.
         ctx.rip_relative_offset = super::super::super::immediate_len(0x3, opcode3);
-        if self.reject_rex2_for_legacy_simd(ctx)? {
-            return Ok(None);
-        }
 
         // Record precise opcode key for profiling
         #[cfg(feature = "profiling")]
@@ -51,7 +48,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -99,7 +96,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -206,7 +203,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -250,7 +247,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -273,7 +270,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -314,7 +311,7 @@ impl X86_64Vcpu {
                     // XMM version: concatenate dst:src (256 bits), shift right by imm8 bytes.
                     let xmm_dst = reg as usize;
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -632,7 +629,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -692,7 +689,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -728,7 +725,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -796,7 +793,7 @@ impl X86_64Vcpu {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -823,7 +820,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm1 = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -859,7 +856,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm1 = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -891,7 +888,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm1 = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -918,7 +915,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm1 = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -968,7 +965,7 @@ impl X86_64Vcpu {
                 let imm8 = ctx.consume_u8()?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };

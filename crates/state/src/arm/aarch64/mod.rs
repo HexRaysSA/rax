@@ -1,10 +1,12 @@
 //! AArch64 registers and serialized execution state.
 
+mod encoding_map;
 pub mod pauth;
 mod pauth_keys;
 mod pauth_serde;
 pub mod sysregs;
 
+pub use encoding_map::EncodingMap;
 use serde::{Deserialize, Serialize};
 
 /// AArch64 general-purpose and system registers.

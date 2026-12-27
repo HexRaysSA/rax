@@ -10,24 +10,6 @@ use crate::execute::crypto::aes;
 use crate::execute::crypto::sha;
 
 #[inline]
-fn is_legacy_0f38_simd_opcode(opcode: u8) -> bool {
-    matches!(
-        opcode,
-        0x00..=0x0B
-            | 0x10
-            | 0x14
-            | 0x15
-            | 0x17
-            | 0x1C..=0x1E
-            | 0x20..=0x2B
-            | 0x30..=0x35
-            | 0x37..=0x41
-            | 0xC8..=0xCF
-            | 0xDB..=0xDF
-    )
-}
-
-#[inline]
 fn is_profile_disabled_key_locker(ctx: &InsnContext, opcode: u8) -> bool {
     ctx.rep_prefix == Some(0xF3) && matches!(opcode, 0xD8 | 0xDC..=0xDF | 0xFA | 0xFB)
 }
@@ -36,9 +18,6 @@ impl X86_64Vcpu {
     #[inline(always)]
     pub(crate) fn execute_0f38(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
         let opcode3 = ctx.consume_u8()?;
-        if is_legacy_0f38_simd_opcode(opcode3) && self.reject_rex2_for_legacy_simd(ctx)? {
-            return Ok(None);
-        }
 
         // Record precise opcode key for profiling
         #[cfg(feature = "profiling")]
@@ -133,7 +112,7 @@ impl X86_64Vcpu {
                 let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                 let xmm_dst = reg as usize;
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -153,7 +132,7 @@ impl X86_64Vcpu {
                 let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                 let xmm_dst = reg as usize;
                 let (key_lo, key_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -175,7 +154,7 @@ impl X86_64Vcpu {
                 let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                 let xmm_dst = reg as usize;
                 let (key_lo, key_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -197,7 +176,7 @@ impl X86_64Vcpu {
                 let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                 let xmm_dst = reg as usize;
                 let (key_lo, key_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -219,7 +198,7 @@ impl X86_64Vcpu {
                 let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
                 let xmm_dst = reg as usize;
                 let (key_lo, key_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };

@@ -386,9 +386,6 @@ impl X86_64Lowerer {
         } else {
             None
         };
-        if fast_done_jmp.is_none() {
-            self.emit_unpark_flags();
-        }
 
         self.emit_jit_mem_slow_path(
             guest_pc,
@@ -482,19 +479,10 @@ impl X86_64Lowerer {
         fast_done_jmp: Option<usize>,
         resume_override: Option<usize>,
     ) -> Result<(), LowerError> {
-        // --- spill: push rax; rax=state ptr; SAVE FLAGS; spill 13 GPRs + RAX ---
-        self.code.emit_u8(0x50); // push rax  ([rsp]=guest RAX)
-        // mov rax, [rbp+state_ptr]
-        self.code.emit_u8(0x48);
-        self.code.emit_u8(0x8B);
-        self.code.emit_u8(0x45);
-        self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8);
-        // pushfq: preserve the guest STATUS flags across the helper call — x86
-        // loads/stores do NOT affect flags, but `call`/`test`/`add rsp` here do,
-        // and a folded `Jcc` later in the block reads the live flags. This also
-        // 16-aligns RSP for the call (push rax + pushfq = 16 bytes). After this,
-        // [rsp]=guest flags, [rsp+8]=guest RAX.
-        self.code.emit_u8(0x9C);
+        // Loads and stores do not affect the status flags, but the call does.
+        // The frame keeps RSP a multiple of 16: [rsp] has the guest flags and
+        // [rsp+8] the guest RAX.
+        self.emit_access_frame();
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
 

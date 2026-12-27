@@ -3,29 +3,23 @@
 use super::semantics::{SemanticState, initial_state, interpret_success, memory_bytes};
 use super::*;
 use crate::admission::{ExecMem, GuestRegs, X86_VECTOR_STATE_K64};
+use rax_smir::abi::x86_64::X86_JIT_VECTOR_CHECKED_SCRATCH_BASE;
 
+/// Arguments of a call of the store helper, and the bytes in the transfer slot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum MemoryCall {
-    Load {
-        address: u64,
-        destination: u32,
-        size: u32,
-        zero_upper: u32,
-    },
-    Store {
-        address: u64,
-        source: u32,
-        size: u32,
-        value: Vec<u8>,
-    },
+struct StoreCall {
+    address: u64,
+    source: u32,
+    size: u32,
+    value: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
 struct MemoryContext {
     base: u64,
     bytes: [u8; 64],
-    fail_call: Option<usize>,
-    calls: Vec<MemoryCall>,
+    fails: bool,
+    calls: Vec<StoreCall>,
 }
 
 fn scratch_bytes(words: [u64; 8]) -> [u8; 64] {
@@ -42,42 +36,6 @@ fn scratch_words(bytes: [u8; 64]) -> [u64; 8] {
     })
 }
 
-extern "C" fn vector_load_helper(
-    state: *mut GuestRegs,
-    address: u64,
-    destination: u32,
-    size: u32,
-    zero_upper: u32,
-) -> u64 {
-    let state = unsafe { &mut *state };
-    let context = unsafe { &mut *(state.ctx as *mut MemoryContext) };
-    let call = context.calls.len();
-    context.calls.push(MemoryCall::Load {
-        address,
-        destination,
-        size,
-        zero_upper,
-    });
-    assert_eq!(destination, crate::X86_JIT_VECTOR_SCRATCH_INDEX);
-    assert!(matches!(size, 16 | 32));
-    assert_eq!(zero_upper, 1);
-    if context.fail_call == Some(call) {
-        return 0;
-    }
-
-    let width = usize::try_from(size).unwrap();
-    let offset = usize::try_from(address.wrapping_sub(context.base)).unwrap();
-    assert!(offset + width <= context.bytes.len());
-    let mut scratch = if zero_upper != 0 {
-        [0u8; 64]
-    } else {
-        scratch_bytes(state.vector_scratch)
-    };
-    scratch[..width].copy_from_slice(&context.bytes[offset..offset + width]);
-    state.vector_scratch = scratch_words(scratch);
-    1
-}
-
 extern "C" fn vector_store_helper(
     state: *mut GuestRegs,
     address: u64,
@@ -86,24 +44,33 @@ extern "C" fn vector_store_helper(
 ) -> u64 {
     let state = unsafe { &mut *state };
     let context = unsafe { &mut *(state.ctx as *mut MemoryContext) };
-    let call = context.calls.len();
-    assert_eq!(source, crate::X86_JIT_VECTOR_SCRATCH_INDEX);
     assert!(matches!(size, 1 | 2 | 4 | 8 | 16 | 32));
     let width = usize::try_from(size).unwrap();
     let value = scratch_bytes(state.vector_scratch)[..width].to_vec();
-    context.calls.push(MemoryCall::Store {
+    context.calls.push(StoreCall {
         address,
         source,
         size,
         value: value.clone(),
     });
-    if context.fail_call == Some(call) {
+    if context.fails {
         return 0;
     }
 
     let offset = usize::try_from(address.wrapping_sub(context.base)).unwrap();
     assert!(offset + width <= context.bytes.len());
-    context.bytes[offset..offset + width].copy_from_slice(&value);
+    let (element, mask) = if source == crate::X86_JIT_VECTOR_SCRATCH_INDEX {
+        (width, 1)
+    } else {
+        let selector = source - X86_JIT_VECTOR_CHECKED_SCRATCH_BASE;
+        (1 << (selector / 8), state.k[(selector % 8) as usize])
+    };
+    let destination = context.bytes[offset..offset + width].chunks_mut(element);
+    for (lane, (old, new)) in destination.zip(value.chunks(element)).enumerate() {
+        if mask >> lane & 1 != 0 {
+            old.copy_from_slice(new);
+        }
+    }
     1
 }
 
@@ -133,7 +100,6 @@ fn guest_regs(initial: &SemanticState) -> GuestRegs {
 
 fn bind_helpers(registers: &mut GuestRegs, context: &mut MemoryContext) {
     registers.ctx = (context as *mut MemoryContext) as u64;
-    registers.vec_load_fn = vector_load_helper as *const () as usize as u64;
     registers.vec_store_fn = vector_store_helper as *const () as usize as u64;
 }
 
@@ -147,47 +113,38 @@ fn host_supports(case: ExtractMemoryCase) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     Success,
-    LoadFault,
     StoreFault,
 }
 
-fn expected_calls(case: ExtractMemoryCase, scenario: Scenario, stored: &[u8]) -> Vec<MemoryCall> {
-    let size = case.memory_size();
-    let load = MemoryCall::Load {
-        address: MEMORY_ADDRESS,
-        destination: crate::X86_JIT_VECTOR_SCRATCH_INDEX,
-        size,
-        zero_upper: 1,
+/// The extracted bytes without the effect of an opmask.
+fn extracted_bytes(case: ExtractMemoryCase, semantic: &SemanticState) -> Vec<u8> {
+    let element = case.elem().bytes() as usize;
+    let source = semantic.vectors[usize::from(case.source())];
+    let bytes: Vec<u8> = source.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let start = case.selected_first_lane() * element;
+    bytes[start..start + case.memory_size() as usize].to_vec()
+}
+
+fn expected_call(case: ExtractMemoryCase, extracted: &[u8]) -> StoreCall {
+    let source = match case.writemask() {
+        Some(mask) => {
+            X86_JIT_VECTOR_CHECKED_SCRATCH_BASE
+                + 8 * case.elem().bytes().trailing_zeros()
+                + u32::from(mask)
+        }
+        None => crate::X86_JIT_VECTOR_SCRATCH_INDEX,
     };
-    let store = MemoryCall::Store {
+    StoreCall {
         address: MEMORY_ADDRESS,
-        source: crate::X86_JIT_VECTOR_SCRATCH_INDEX,
-        size,
-        value: stored.to_vec(),
-    };
-    match (case.writemask().is_some(), scenario) {
-        (true, Scenario::LoadFault) => vec![load],
-        (true, _) => vec![load, store],
-        (false, Scenario::LoadFault) => unreachable!("only masked chunks perform a load"),
-        (false, _) => vec![store],
+        source,
+        size: case.memory_size(),
+        value: extracted.to_vec(),
     }
 }
 
-fn expected_scratch(
-    initial: [u64; 8],
-    case: ExtractMemoryCase,
-    scenario: Scenario,
-    stored: &[u8],
-) -> [u64; 8] {
-    if scenario == Scenario::LoadFault {
-        return initial;
-    }
-    let mut bytes = if case.writemask().is_some() {
-        [0u8; 64]
-    } else {
-        scratch_bytes(initial)
-    };
-    bytes[..stored.len()].copy_from_slice(stored);
+fn expected_scratch(initial: [u64; 8], extracted: &[u8]) -> [u64; 8] {
+    let mut bytes = scratch_bytes(initial);
+    bytes[..extracted.len()].copy_from_slice(extracted);
     scratch_words(bytes)
 }
 
@@ -201,24 +158,17 @@ fn execute_scenario(
     expected_memory: [u8; 64],
     scenario: Scenario,
 ) {
-    let fail_call = match scenario {
-        Scenario::Success => None,
-        Scenario::LoadFault => Some(0),
-        Scenario::StoreFault => Some(usize::from(case.writemask().is_some())),
-    };
     let mut context = MemoryContext {
         base: MEMORY_ADDRESS,
         bytes: initial_memory,
-        fail_call,
+        fails: scenario == Scenario::StoreFault,
         calls: Vec::new(),
     };
     let mut registers = guest_regs(semantic);
     bind_helpers(&mut registers, &mut context);
     let mut expected_registers = registers;
-    let size = case.memory_size() as usize;
-    let stored = &expected_memory[..size];
-    expected_registers.vector_scratch =
-        expected_scratch(registers.vector_scratch, case, scenario, stored);
+    let extracted = extracted_bytes(case, semantic);
+    expected_registers.vector_scratch = expected_scratch(registers.vector_scratch, &extracted);
     if scenario != Scenario::Success {
         expected_registers.exit_pc = PC;
     }
@@ -231,8 +181,8 @@ fn execute_scenario(
     );
     assert_eq!(
         context.calls,
-        expected_calls(case, scenario, stored),
-        "{level:?} {case:?} {scenario:?}: helper order"
+        [expected_call(case, &extracted)],
+        "{level:?} {case:?} {scenario:?}: helper calls"
     );
     assert_eq!(
         context.bytes,
@@ -246,7 +196,7 @@ fn execute_scenario(
 }
 
 #[test]
-fn native_evex_extract_matches_interpreter_and_preserves_e6nf_full_access_order() {
+fn native_evex_extract_matches_interpreter_and_stores_once() {
     let cases: Vec<_> = all_cases()
         .into_iter()
         .filter(|case| host_supports(*case))
@@ -264,7 +214,6 @@ fn native_evex_extract_matches_interpreter_and_preserves_e6nf_full_access_order(
         .filter(|case| case.writemask().is_some())
         .count();
     let mut successes = 0usize;
-    let mut load_faults = 0usize;
     let mut store_faults = 0usize;
     let mut empty_mask_executions = 0usize;
     for (ordinal, case) in cases.into_iter().enumerate() {
@@ -310,22 +259,10 @@ fn native_evex_extract_matches_interpreter_and_preserves_e6nf_full_access_order(
             );
             store_faults += 1;
             if case.writemask().is_some() {
-                execute_scenario(
-                    &executable,
-                    entry,
-                    case,
-                    level,
-                    &semantic,
-                    initial_memory,
-                    outcome.memory,
-                    Scenario::LoadFault,
-                );
-                load_faults += 1;
-
                 let empty = initial_state(case, ordinal ^ 0x55, MEMORY_ADDRESS, 0);
                 let empty_outcome = interpret_success(&function, &empty, &initial_memory);
                 assert_eq!(empty_outcome.state, empty, "{level:?} {case:?}: empty mask");
-                for scenario in [Scenario::Success, Scenario::LoadFault, Scenario::StoreFault] {
+                for scenario in [Scenario::Success, Scenario::StoreFault] {
                     execute_scenario(
                         &executable,
                         entry,
@@ -343,6 +280,5 @@ fn native_evex_extract_matches_interpreter_and_preserves_e6nf_full_access_order(
     }
     assert_eq!(successes, supported * 2);
     assert_eq!(store_faults, supported * 2);
-    assert_eq!(load_faults, masked * 2);
-    assert_eq!(empty_mask_executions, masked * 2 * 3);
+    assert_eq!(empty_mask_executions, masked * 2 * 2);
 }

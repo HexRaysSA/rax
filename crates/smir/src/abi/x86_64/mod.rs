@@ -11,8 +11,8 @@ pub use atomic::{
 };
 pub use chain_site::{
     X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
-    X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP, X86ChainedCall, X86ChainedReturn,
-    x86_chain_slot_offset,
+    X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
+    X86ChainedCall, X86ChainedReturn, x86_chain_slot_offset,
 };
 pub use registers::{
     GuestRegs, X86_CHAIN_ENTRIES, X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT,
@@ -313,6 +313,11 @@ pub const X86_GUEST_INTERRUPT_SHADOW_OFFSET: i32 = offset_of!(GuestRegs, interru
 pub const X86_GUEST_FIXED_RFLAGS_OFFSET: i32 = offset_of!(GuestRegs, fixed_rflags) as i32;
 /// Append-only addresses of the inline TLBs for each value of RFLAGS.AC.
 pub const X86_GUEST_TLBS_BY_AC_OFFSET: i32 = offset_of!(GuestRegs, tlbs_by_ac) as i32;
+/// Append-only highest target of a near transfer outside of 64-bit code.
+pub const X86_GUEST_NEAR_TARGET_LIMIT_OFFSET: i32 = offset_of!(GuestRegs, near_target_limit) as i32;
+/// Append-only CPL of code that can set RFLAGS.IF without a helper.
+pub const X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET: i32 =
+    offset_of!(GuestRegs, interrupt_enable_cpl) as i32;
 /// Internal `vec_load_fn` destination namespace for
 /// `GuestRegs::vector_scratch`. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch
@@ -334,6 +339,10 @@ pub const X86_JIT_VECTOR_MASKED_SCRATCH_BASE: u32 = 64;
 /// many as opmask register `k` selects. The tag has the format of
 /// [`X86_JIT_VECTOR_MASKED_SCRATCH_BASE`].
 pub const X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE: u32 = 96;
+/// Base of the `vec_store_fn` tags for sparse scratch stores that need write
+/// access to the complete operand, also where no lane is selected. The tag has
+/// the format of [`X86_JIT_VECTOR_MASKED_SCRATCH_BASE`].
+pub const X86_JIT_VECTOR_CHECKED_SCRATCH_BASE: u32 = 128;
 /// `vec_load_fn` flag: clear the destination slot above the loaded bytes.
 pub const X86_JIT_VECTOR_LOAD_CLEAR: u32 = 1;
 /// `vec_load_fn` flag: fail without an access unless all bytes are RAM.

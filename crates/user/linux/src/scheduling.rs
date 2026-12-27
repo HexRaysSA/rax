@@ -4,7 +4,8 @@
 //! `sched_getaffinity` reports), in time slices, round-robin in thread-list
 //! order: a thread runs until its slice ends (an instruction budget on
 //! AArch64 and RV64, about 1 ms on x86-64), it sleeps in a system call, it
-//! yields (`sched_yield`), or it exits. Only one guest instruction stream
+//! yields (`sched_yield`), it has made [`TURN_CALLS`] system calls, or it
+//! exits. Only one guest instruction stream
 //! executes at a time, so guest atomic instructions stay atomic and a
 //! program's interleaving depends only on its slice boundaries.
 //!
@@ -26,6 +27,10 @@ use super::signal::SigInfo;
 use super::signal::deliver::retarget_shared_pending;
 use super::syscall::{self, Call, Outcome};
 use super::wait::{self, Blocked, Resume};
+
+/// System calls after which a thread gives up the CPU. Each call ends the run
+/// of the CPU, so that the next one has a new slice.
+const TURN_CALLS: u32 = 64;
 
 /// Where the scheduler continues after a thread's system call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +74,35 @@ pub(super) struct Scheduler {
     // A blocked syscall or ptrace continuation also selects a guest thread.
     // This differs from ProcState::last_user, which governs rseq transitions.
     last_selected: Option<i32>,
+    /// System calls of the selected thread in its turn.
+    calls: u32,
     terminal: Option<ExitStatus>,
+}
+
+impl Scheduler {
+    /// Continue after a system call of the thread at `idx`.
+    fn called(&mut self, idx: usize, after: After) {
+        self.calls += 1;
+        if after == After::Stay && self.calls >= TURN_CALLS {
+            self.end_turn(idx);
+        } else {
+            self.current = after.from(idx);
+        }
+    }
+
+    /// Continue with the thread after the one at `idx`.
+    fn end_turn(&mut self, idx: usize) {
+        self.calls = 0;
+        self.current = idx + 1;
+    }
+
+    /// Note that `tid` executes instructions or continues a system call.
+    fn select(&mut self, tid: i32) {
+        if self.last_selected != Some(tid) {
+            self.last_selected = Some(tid);
+            self.calls = 0;
+        }
+    }
 }
 
 impl LinuxProcess {
@@ -327,7 +360,7 @@ impl LinuxProcess {
                 self.state.last_user = None;
             }
             clear_exclusive_on_switch(&mut self.threads[idx], self.scheduler.last_selected);
-            self.scheduler.last_selected = Some(tid);
+            self.scheduler.select(tid);
             self.scheduler.current = idx;
             // A system call its tracer stopped goes on once resumed.
             if super::ptrace::tracee::resumed_in_call(&self.threads[idx]) {
@@ -371,6 +404,8 @@ impl LinuxProcess {
             let cpu_start = self.state.cpu_stamp();
             let deterministic = self.state.config.threading_mode
                 == rax_user_core::sched::UserThreadingMode::Deterministic;
+            // Signals so far are delivered, and no other thread runs.
+            self.threads[idx].kick().take_all();
             let event = if step {
                 self.threads[idx].cpu.step()
             } else if deterministic {
@@ -392,17 +427,20 @@ impl LinuxProcess {
             super::rseq::left_user(&mut self.threads[idx], irq);
             match event {
                 CpuEvent::Syscall { nr, args } => {
-                    self.scheduler.current = self.enter_syscall(idx, nr, args).from(idx);
+                    let after = self.enter_syscall(idx, nr, args);
+                    self.scheduler.called(idx, after);
                 }
                 CpuEvent::ArmOabiSyscall { nr, args } => {
-                    self.scheduler.current = self.enter_syscall_abi(idx, nr, args, true).from(idx);
+                    let after = self.enter_syscall_abi(idx, nr, args, true);
+                    self.scheduler.called(idx, after);
                 }
                 CpuEvent::CompatSyscall { nr, args } => {
-                    self.scheduler.current = self.enter_compat(idx, nr, args).from(idx);
+                    let after = self.enter_compat(idx, nr, args);
+                    self.scheduler.called(idx, after);
                 }
                 CpuEvent::Signal(info, update) => self.trap_signal(idx, info, update),
                 CpuEvent::Yield if trap => self.step_trap(idx),
-                CpuEvent::Yield => self.scheduler.current = idx + 1,
+                CpuEvent::Yield => self.scheduler.end_turn(idx),
                 CpuEvent::Internal(why) => {
                     let pc = self.threads[idx].cpu.pc();
                     self.state.exit = Some(ExitStatus::Internal(format!("{why} (pc {pc:#x})")));

@@ -335,6 +335,7 @@ define_jit_abi!(jit_settle_reservation, settle_reservation, (ctx: u64) -> ());
 #[cfg(test)]
 mod tests {
     use rax_model_riscv::{FlatMemory, RiscVConfig};
+    use rax_smir::optimize::OptLevel;
 
     use super::super::TimeSource;
     use super::super::helpers::new_guest_registers;
@@ -353,6 +354,7 @@ mod tests {
             state: &raw mut *state,
             data: None,
             fast_tlb: false,
+            level: OptLevel::O2,
             time: TimeSource::Hart,
             continues_in_handlers: false,
             base_cycle: 0,

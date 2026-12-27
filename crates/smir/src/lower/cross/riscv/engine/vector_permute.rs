@@ -69,8 +69,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.lanes(Lane::Or, 64, M::V3, M::V3, M::V2);
             }
             if n + 1 != count {
-                self.m.imm(M::T1, 16);
-                self.m.splat_gpr(8, M::V2, M::T1);
+                self.m.splat_constant(8, M::V2, 16);
                 self.m.lanes(Lane::Sub, 8, M::V0, M::V0, M::V2);
             }
         }
@@ -81,19 +80,17 @@ impl<'a, M: Masm> Engine<'a, M> {
     fn number_bytes(&mut self, work: &Work<'a>, source: Simd) {
         let bits = work.bits();
         // Numbers beyond the group become all ones, which select nothing.
-        self.m.imm(M::T1, u64::from(work.most() - 1));
-        self.m.splat_gpr(bits, M::V2, M::T1);
+        self.m
+            .splat_constant(bits, M::V2, u64::from(work.most() - 1));
         self.m.lanes(Lane::CmpGtU, bits, M::V2, source, M::V2);
         if bits == 8 {
             self.m.lanes(Lane::Or, 64, M::V0, source, M::V2);
             return;
         }
         let (factor, offset) = byte_numbers(bits);
-        self.m.imm(M::T1, factor);
-        self.m.splat_gpr(bits, M::V1, M::T1);
+        self.m.splat_constant(bits, M::V1, factor);
         self.m.lanes(Lane::Mul, bits, M::V0, source, M::V1);
-        self.m.imm(M::T1, offset);
-        self.m.splat_gpr(bits, M::V1, M::T1);
+        self.m.splat_constant(bits, M::V1, offset);
         self.m.lanes(Lane::Add, bits, M::V0, M::V0, M::V1);
         self.m.lanes(Lane::Or, 64, M::V0, M::V0, M::V2);
     }
@@ -160,8 +157,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         match work.bits() {
             8 => {
                 // Larger numbers than 255 stay outside every group.
-                self.m.imm(M::T1, 0xff);
-                self.m.splat_gpr(16, M::V1, M::T1);
+                self.m.splat_constant(16, M::V1, 0xff);
                 let low = self.vector_operand(vs1 + 2 * i as u8, M::V0);
                 self.m.lanes(Lane::MinU, 16, M::V0, low, M::V1);
                 if work.most() > 8 {
@@ -286,8 +282,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if up {
             // Numbers below 0 wrap and select nothing.
             if i != 0 {
-                self.m.imm(M::T1, u64::from(16 * i));
-                self.m.splat_gpr(8, M::V2, M::T1);
+                self.m.splat_constant(8, M::V2, u64::from(16 * i));
                 self.m.lanes(Lane::Add, 8, M::V0, M::V0, M::V2);
             }
             self.m.lanes(Lane::Sub, 8, M::V0, M::V0, M::V1);
@@ -296,8 +291,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.lanes(Lane::Add, 8, M::V0, M::V0, M::V1);
             let group = work.most() * work.bits() / 8;
             if group < 16 {
-                self.m.imm(M::T1, u64::from(group - 1));
-                self.m.splat_gpr(8, M::V2, M::T1);
+                self.m.splat_constant(8, M::V2, u64::from(group - 1));
                 self.m.lanes(Lane::CmpGtU, 8, M::V2, M::V0, M::V2);
                 self.m.lanes(Lane::Or, 64, M::V0, M::V0, M::V2);
             }
@@ -352,10 +346,10 @@ impl<'a, M: Masm> Engine<'a, M> {
         if in_frame {
             let bytes = COUNTED_BITS + (first / 8) as i32;
             self.m.load(M::T1, M::FRAME, bytes, 2, false);
+            self.m.lane_mask_from_gpr(bits, M::V3, M::T1, 0);
         } else {
-            self.m.shift_imm(Shift::Shr, true, M::T1, M::T2, first);
+            self.lanes_of_bits(bits, M::V3, M::T2, first);
         }
-        self.m.lane_mask_from_gpr(bits, M::V3, M::T1);
         // Add the lanes below, each of which holds -1 or 0.
         self.m.vzero(M::V2);
         let size = bits / 8;

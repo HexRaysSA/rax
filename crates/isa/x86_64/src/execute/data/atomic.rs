@@ -5,24 +5,17 @@
 //! rax is a single-vCPU interpreter, so each instruction runs to completion
 //! without interleaving and the RMW is already atomic regardless of LOCK.
 //! The only architectural behaviour LOCK adds here is a decode-time legality
-//! check (`X86_64Vcpu::enforce_lock_prefix`): a LOCK on a register-destination
-//! XADD/CMPXCHG (ModR/M mod == 3) raises #UD before these handlers run, so the
-//! register branches below are never reached with a LOCK prefix present.
+//! check (`X86_64Vcpu::enforce_lock_prefix_cold`): a LOCK on a
+//! register-destination XADD/CMPXCHG (ModR/M mod == 3) raises #UD before these
+//! handlers run, so the register branches below are never reached with a LOCK
+//! prefix present.
 
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::execute::system::is_canonical_48;
 use crate::flags;
-
-#[inline]
-fn alignment_check_enabled(vcpu: &X86_64Vcpu) -> bool {
-    const CR0_AM: u64 = 1 << 18;
-    vcpu.sregs.cr0 & CR0_AM != 0
-        && vcpu.regs.rflags & flags::bits::AC != 0
-        && vcpu.sregs.cs.selector & 3 == 3
-}
+use crate::linear::is_canonical_range;
 
 /// Original-VEX and APX-promoted-EVEX
 /// `CMPccXADD r32/r64, r32/r64, m32/m64`.
@@ -59,10 +52,7 @@ pub(crate) fn cmpccxadd(
 
     let size = ctx.op_size;
     debug_assert!(matches!(size, 4 | 8));
-    let canonical_range = address
-        .checked_add(u64::from(size - 1))
-        .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last));
-    if !canonical_range {
+    if !is_canonical_range(address, size.into()) {
         vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
         return Ok(None);
     }
@@ -71,7 +61,7 @@ pub(crate) fn cmpccxadd(
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        if alignment_check_enabled(vcpu) {
+        if vcpu.alignment_checks_enabled() {
             vcpu.inject_exception(17, Some(0))?;
             return Ok(None);
         }

@@ -14,7 +14,7 @@ pub fn sse_unpcklps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (src_lo, _src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -41,7 +41,7 @@ pub fn sse_unpckhps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let xmm_dst = reg as usize;
     let (_src_lo, src_hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };
@@ -77,7 +77,7 @@ pub fn pshufd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.rep_prefix == Some(0xF3) {
         // PSHUFHW: shuffle high words, preserve low qword
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -91,7 +91,7 @@ pub fn pshufd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     } else if ctx.rep_prefix == Some(0xF2) {
         // PSHUFLW: shuffle low words, preserve high qword
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -105,7 +105,7 @@ pub fn pshufd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     } else if ctx.operand_size_override {
         // PSHUFD: shuffle all 4 dwords
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };

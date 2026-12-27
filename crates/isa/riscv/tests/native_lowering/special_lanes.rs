@@ -43,7 +43,7 @@ pub(super) fn set_element(state: &mut State, first: u32, bits: u32, element: usi
 
 #[test]
 fn one_special_element_is_found_in_every_lane() {
-    let mut random = Random(0x1a4e_0001);
+    let mut random = Random::seeded(0x1a4e_0001);
     let mut harts = Harts::new(Xlen::Rv64);
     let words = vector_words();
     let float = |word: &&u32| matches!(**word >> 12 & 7, 1 | 5);

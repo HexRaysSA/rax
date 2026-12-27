@@ -18,6 +18,19 @@ const STOS: u8 = 0xAA;
 const LODS: u8 = 0xAC;
 const SCAS: u8 = 0xAE;
 
+const REPE: u8 = 0xF3;
+const REPNE: u8 = 0xF2;
+
+/// Offsets of bytes that differ from those 0x100 bytes away.
+const CHANGED: [usize; 3] = [0x0C45, 0x14F3, 0x2801];
+/// Length of the elements at [`equal_elements`].
+const EQUAL_BYTES: usize = 0x40;
+
+/// Offset of consecutive elements that are equal to the accumulator.
+fn equal_elements(size: u64) -> u64 {
+    0x2C00 + 0x80 * u64::from(size.trailing_zeros())
+}
+
 /// One form of a string instruction.
 #[derive(Clone, Copy, Debug)]
 struct Form {
@@ -25,7 +38,8 @@ struct Form {
     kind: u8,
     /// Bytes of an element.
     size: u64,
-    repeated: bool,
+    /// [`REPE`] or [`REPNE`].
+    repeat: Option<u8>,
     /// Segment or address-size prefix.
     prefix: Option<u8>,
 }
@@ -36,9 +50,7 @@ impl Form {
         if self.size == 2 {
             code.push(0x66);
         }
-        if self.repeated {
-            code.push(0xF3);
-        }
+        code.extend(self.repeat);
         if self.size == 8 {
             code.push(0x48);
         }
@@ -48,16 +60,16 @@ impl Form {
 
     /// Whether native code runs the instruction once the TLB has the pages.
     fn runs_inline(self, operands: Operands) -> bool {
-        let len = if self.repeated {
-            operands.count * self.size
+        let len = if self.repeat.is_some() {
+            operands.count.saturating_mul(self.size)
         } else {
             self.size
         };
-        let is_in_page = |offset: u64| offset % 0x1000 + len <= 0x1000;
+        let is_in_page = |offset: u64| (offset % 0x1000).saturating_add(len) <= 0x1000;
         let has_source = !matches!(self.kind, STOS | SCAS);
         let has_destination = self.kind != LODS;
         len == 0
-            || !(self.repeated && operands.downwards)
+            || !(self.repeat.is_some() && operands.downwards)
                 && (!has_source || is_in_page(operands.rsi))
                 && (!has_destination || is_in_page(operands.rdi))
     }
@@ -74,7 +86,22 @@ struct Operands {
 
 fn place(machine: &mut Machine, pc: u64, operands: Operands) {
     let data = machine.mode.data();
-    let bytes: Vec<u8> = (0..DATA as u32).map(|n| (n * 13 + 5) as u8).collect();
+    let mut accumulator = 0x7766_5544;
+    if machine.mode == Mode::Long {
+        accumulator |= 0xBBAA_9988 << 32;
+    }
+    let mut bytes: Vec<u8> = (0..DATA as u32).map(|n| (n * 13 + 5) as u8).collect();
+    for offset in CHANGED {
+        bytes[offset] ^= 0xFF;
+    }
+    let element = u64::to_le_bytes(accumulator);
+    bytes[0x0D80..0x0D88].copy_from_slice(&element);
+    for &size in sizes(machine.mode) {
+        let start = equal_elements(size) as usize;
+        for chunk in bytes[start..start + EQUAL_BYTES].chunks_mut(size as usize) {
+            chunk.copy_from_slice(&element[..size as usize]);
+        }
+    }
     machine
         .memory
         .write_slice(&bytes, GuestAddress(data))
@@ -82,10 +109,8 @@ fn place(machine: &mut Machine, pc: u64, operands: Operands) {
     machine.reset_cpu();
     let cpu = &mut machine.cpu;
     cpu.regs.rip = pc;
-    cpu.regs.rax = 0x7766_5544;
-    if machine.mode == Mode::Long {
-        cpu.regs.rax |= 0xBBAA_9988 << 32;
-    } else {
+    cpu.regs.rax = accumulator;
+    if machine.mode != Mode::Long {
         // Offsets that differ from the linear addresses.
         cpu.sregs.ds.base = 0x1_0000;
         cpu.sregs.es.base = 0x2_0000;
@@ -190,7 +215,7 @@ fn single_elements_match_the_interpreter_in_both_directions() {
         mode,
         kind,
         size,
-        repeated: false,
+        repeat: None,
         prefix,
     };
     for mode in [Mode::Long, Mode::Protected32] {
@@ -242,13 +267,121 @@ fn repeated_moves_and_stores_match_the_interpreter() {
                     mode,
                     kind,
                     size,
-                    repeated: true,
+                    repeat: Some(REPE),
                     prefix: None,
                 };
                 assert_matches(form, &operands);
             }
         }
     }
+}
+
+/// The data repeats after 0x100 bytes, except at [`CHANGED`] and in the
+/// elements that are equal to the accumulator.
+#[test]
+fn repeated_comparisons_match_the_interpreter() {
+    for mode in [Mode::Long, Mode::Protected32] {
+        for &size in sizes(mode) {
+            let page = 0x1000 / size;
+            let equal = equal_elements(size);
+            let all = match mode {
+                Mode::Long => u64::MAX,
+                _ => u64::from(u32::MAX),
+            };
+            let upwards = [
+                (0x100, 0x400, 0),
+                (0x100, 0x400, 1),
+                (0x100, 0x400, 9),
+                (0x103, 0x401, 9),
+                (0x100, 0xC00, 0x100 / size), // ends at the first changed byte
+                (0x100, 0xC00, 0x45 / size + 1), // and with the last element there
+                (0x100, 0xD00, 0x100 / size), // one element of the accumulator
+                (0x1000 - 8 * size, 0x2000 - 8 * size, 8), // up to the last byte
+                (0x1000 - 8 * size, 0x2000 - 8 * size, 9),
+                (0x0F80, 0x1880, page),
+                (0x0F81, 0x1881, page),         // elements that cross a page
+                (0x0F00, 0x0E00, 0x800 / size), // a changed byte in the second page
+                (0x100, equal, 8),
+                (equal, equal, EQUAL_BYTES as u64 / size + 3),
+                (0x100, 0xC00, all),
+                (0x100, 0x100, all & 0x3FF),
+            ];
+            let operands: Vec<Operands> = upwards
+                .iter()
+                .map(|&(rsi, rdi, count)| Operands {
+                    rsi,
+                    rdi,
+                    count,
+                    downwards: false,
+                })
+                .chain(
+                    [
+                        (0x1F0, 0xCF0, 0x100 / size),
+                        (0x1F0, 0xDF0, 0x100 / size),
+                        (0x1080, 0x2080, 0x200 / size),
+                        (0x1081, 0x2081, 0x200 / size),
+                        (0x1580, 0x1680, 0x700 / size),
+                        (0x100, equal + 0x40 - size, 0x40 / size + 1),
+                        (0x7F0, 0xCF0, 3),
+                    ]
+                    .iter()
+                    .map(|&(rsi, rdi, count)| Operands {
+                        rsi,
+                        rdi,
+                        count,
+                        downwards: true,
+                    }),
+                )
+                .collect();
+            for kind in [CMPS, SCAS] {
+                for repeat in [REPE, REPNE] {
+                    let form = Form {
+                        mode,
+                        kind,
+                        size,
+                        repeat: Some(repeat),
+                        prefix: None,
+                    };
+                    assert_matches(form, &operands);
+                }
+            }
+        }
+    }
+}
+
+/// A comparison reads no element behind the one that ends it, and an element
+/// that faults leaves the progress in front of it.
+#[test]
+fn a_repeated_comparison_faults_only_at_the_elements_that_it_reaches() {
+    /// Both operands are the same three frames, at pages 0 and 4.
+    const PAGES: u64 = 4;
+    let mut faults = 0;
+    for (kind, repeat) in [(CMPS, REPE), (CMPS, REPNE), (SCAS, REPE), (SCAS, REPNE)] {
+        for downwards in [false, true] {
+            for first in [0, 0x07C, 0xF80] {
+                let start = if downwards { 0x2FFF - first } else { first };
+                let operands = Operands {
+                    rsi: start,
+                    rdi: PAGES * 0x1000 + start,
+                    count: 0x3000 - first,
+                    downwards,
+                };
+                for refused in 0..2 * PAGES {
+                    let rights = |page| if page == refused { 0 } else { WRITABLE };
+                    let run = |is_native| {
+                        run_with_pages(&[repeat, kind], operands, is_native, 2 * PAGES, |page| {
+                            (page % PAGES, rights(page))
+                        })
+                    };
+                    let (native, direct) = (run(true), run(false));
+                    let what = format!("{repeat:#x} {kind:#x} {operands:x?} page {refused}");
+                    assert_eq!(native, direct, "{what}");
+                    faults += usize::from(native.1.is_some());
+                }
+            }
+        }
+    }
+    assert!(faults > 20, "{faults}");
 }
 
 /// ECX is the count, and bits 63:32 of RCX do not take part.
@@ -271,18 +404,66 @@ fn a_repeated_instruction_with_32_bit_indices_in_64_bit_code_calls_the_helper() 
     assert_eq!(machine.data(0x410)[0x400..0x403], source[0x100..0x103]);
 }
 
-/// An element on a page that refuses it ends the instruction with a fault. Only
-/// the pages of the elements in front of it are dirty then.
-#[test]
-fn a_refused_element_leaves_the_pages_behind_it_clean() {
+/// Rights of a page that is present and accessible to user code.
+const READ_ONLY: u64 = 0x5;
+const WRITABLE: u64 = 0x7;
+
+/// Run `code` in 64-bit code with a page table for the first `pages` pages of
+/// the operands. `map` returns the frame of a page, counted from the operand
+/// data, and its rights. Returns the dirty pages, the fault and the registers.
+fn run_with_pages(
+    code: &[u8],
+    operands: Operands,
+    is_native: bool,
+    pages: u64,
+    map: impl Fn(u64) -> (u64, u64),
+) -> (Vec<u64>, Option<String>, String) {
     const CR0_WP: u64 = 1 << 16;
     /// Unused memory for the page table of the operands.
     const TABLE: u64 = 0x5000;
     const DIRECTORY_ENTRY: u64 = 0x3008;
-    /// Present and accessible to user code.
-    const READ_ONLY: u64 = 0x5;
-    const WRITABLE: u64 = 0x7;
     const DIRTY: u64 = 0x40;
+
+    let mut machine = Machine::new(Mode::Long);
+    let (pc, region) = compile(&mut machine, code);
+    place(&mut machine, pc, operands);
+    let mut write = |value: u64, address| {
+        machine
+            .memory
+            .write_obj(value, GuestAddress(address))
+            .unwrap();
+    };
+    write(TABLE | WRITABLE, DIRECTORY_ENTRY);
+    for page in 0..pages {
+        let (frame, rights) = map(page);
+        let address = Mode::Long.data() + frame * 0x1000;
+        write(address | rights, TABLE + page * 8);
+    }
+    machine.cpu.sregs.cr0 |= CR0_WP;
+    machine.cpu.mmu.flush_tlb();
+    if is_native {
+        machine.cpu.jit_run_region(&region);
+    }
+    let end = pc + code.len() as u64;
+    let mut fault = None;
+    while machine.cpu.regs.rip != end && fault.is_none() {
+        fault = machine.cpu.step().err().map(|error| format!("{error:?}"));
+    }
+    let dirty: Vec<u64> = (0..pages)
+        .filter(|page| {
+            let address = GuestAddress(TABLE + page * 8);
+            let entry: u64 = machine.memory.read_obj(address).unwrap();
+            entry & DIRTY != 0
+        })
+        .collect();
+    let registers = state(&mut machine).0;
+    (dirty, fault, registers)
+}
+
+/// An element on a page that refuses it ends the instruction with a fault. Only
+/// the pages of the elements in front of it are dirty then.
+#[test]
+fn a_refused_element_leaves_the_pages_behind_it_clean() {
     /// Pages of each operand.
     const LEN: u64 = 3;
     /// First page of the destination. The source starts at page 0.
@@ -290,44 +471,14 @@ fn a_refused_element_leaves_the_pages_behind_it_clean() {
     const PAGES: u64 = DESTINATION + LEN;
 
     let run = |code: &[u8], operands: Operands, refused: u64, is_native: bool| {
-        let mut machine = Machine::new(Mode::Long);
-        let (pc, region) = compile(&mut machine, code);
-        place(&mut machine, pc, operands);
-        let mut write = |value: u64, address| {
-            machine
-                .memory
-                .write_obj(value, GuestAddress(address))
-                .unwrap();
-        };
-        write(TABLE | WRITABLE, DIRECTORY_ENTRY);
-        for page in 0..PAGES {
+        run_with_pages(code, operands, is_native, PAGES, |page| {
             let rights = match page {
                 _ if page != refused => WRITABLE,
                 DESTINATION.. => READ_ONLY,
                 _ => 0,
             };
-            let frame = Mode::Long.data() + page * 0x1000;
-            write(frame | rights, TABLE + page * 8);
-        }
-        machine.cpu.sregs.cr0 |= CR0_WP;
-        machine.cpu.mmu.flush_tlb();
-        if is_native {
-            machine.cpu.jit_run_region(&region);
-        }
-        let end = pc + code.len() as u64;
-        let mut fault = None;
-        while machine.cpu.regs.rip != end && fault.is_none() {
-            fault = machine.cpu.step().err().map(|error| format!("{error:?}"));
-        }
-        let dirty: Vec<u64> = (0..PAGES)
-            .filter(|page| {
-                let address = GuestAddress(TABLE + page * 8);
-                let entry: u64 = machine.memory.read_obj(address).unwrap();
-                entry & DIRTY != 0
-            })
-            .collect();
-        let registers = state(&mut machine).0;
-        (dirty, fault, registers)
+            (page, rights)
+        })
     };
     for kind in [MOVS, STOS] {
         for downwards in [false, true] {

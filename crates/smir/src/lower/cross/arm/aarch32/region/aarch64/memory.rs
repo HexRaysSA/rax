@@ -13,10 +13,10 @@ use super::super::emit::Label;
 use super::super::windows::Window;
 use super::asm::{LogicalImmediate, Pair, Reg, Shift, Shifted, Transfer, ZR};
 use super::{
-    AddImmediate, Class, Emitter, READ_TABLE, Stub, T0, T1, T2, T3, T4, WINDOWS, WRITE_TABLE,
-    add_immediate,
+    AddImmediate, Class, Emitter, READ_TABLE, STATE, Stub, T0, T1, T2, T3, T4, WINDOWS,
+    WRITE_TABLE, add_immediate,
 };
-use crate::abi::aarch32::region::{A32_PAGE_SHIFT, A32_TLB_ENTRIES};
+use crate::abi::aarch32::region::{A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32NativeState};
 use crate::lower::cross::arm::aarch32::region::op::{
     Address, Dest, Index, Insn, LoadKind, Multiple, Offset, Op, Operand2, PcWrite, Value,
 };
@@ -54,11 +54,20 @@ enum Writeback {
 /// 64 of them.
 const LIST_OFFSET: u32 = 256 - 64;
 
+/// Hold SP and LR of User mode during their transfer. The data order is
+/// little-endian then, so nothing else needs these registers.
+const USER_STACK: [(u8, Reg); 2] = [(13, T3), (14, T4)];
+
 /// The host registers of a transfer list, lowest first. `pc` stands for R15.
-fn listed(list: u16, pc: Reg) -> Vec<Reg> {
+fn listed(transfer: &Multiple, pc: Reg) -> Vec<Reg> {
+    let host = |register: u8| match register {
+        13 | 14 if transfer.user => USER_STACK[usize::from(register) - 13].1,
+        15 => pc,
+        _ => register,
+    };
     (0..16)
-        .filter(|register| list >> register & 1 != 0)
-        .map(|register| if register == 15 { pc } else { register })
+        .filter(|register| transfer.list >> register & 1 != 0)
+        .map(host)
         .collect()
 }
 
@@ -181,7 +190,8 @@ impl Emitter {
 
     fn load_multiple(&mut self, transfer: &Multiple, pc: Option<PcWrite>, site: u32) {
         let access = self.multiple_access(transfer, READ_TABLE, site);
-        self.load_list(transfer.list, T1, &access);
+        self.load_list(transfer, T1, &access);
+        self.transfer_user_stack(transfer, Transfer::Str);
         // `T1` is free unless it holds the PC, and the base is not in the
         // list if it is written back.
         self.write_back(&access);
@@ -196,9 +206,24 @@ impl Emitter {
         if transfer.list & 0x8000 != 0 {
             self.asm.constant(T0, pc);
         }
-        self.store_list(transfer.list, T0, &access);
+        self.transfer_user_stack(transfer, Transfer::Ldr);
+        self.store_list(transfer, T0, &access);
         self.write_back(&access);
         self.finish_access(&access);
+    }
+
+    /// Copies the listed SP and LR of User mode between the state and
+    /// [`USER_STACK`].
+    fn transfer_user_stack(&mut self, multiple: &Multiple, transfer: Transfer) {
+        if !multiple.user {
+            return;
+        }
+        for (index, (register, host)) in USER_STACK.into_iter().enumerate() {
+            if multiple.list >> register & 1 != 0 {
+                let offset = A32NativeState::USER_STACK_OFFSET + 4 * index as u32;
+                self.asm.transfer(transfer, host, STATE, offset);
+            }
+        }
     }
 
     /// Checks a block transfer. Every core faults on a misaligned address
@@ -222,9 +247,9 @@ impl Emitter {
     }
 
     /// Loads the listed registers, two at a time. `pc` stands for R15.
-    fn load_list(&mut self, list: u16, pc: Reg, access: &Access) {
+    fn load_list(&mut self, transfer: &Multiple, pc: Reg, access: &Access) {
         let (base, start) = self.host_location(access, LIST_OFFSET);
-        for (index, chunk) in listed(list, pc).chunks(2).enumerate() {
+        for (index, chunk) in listed(transfer, pc).chunks(2).enumerate() {
             let offset = start + index as u32 * 8;
             match *chunk {
                 [first, second] => {
@@ -240,9 +265,9 @@ impl Emitter {
     }
 
     /// Stores the listed registers, two at a time. `pc` stands for R15.
-    fn store_list(&mut self, list: u16, pc: Reg, access: &Access) {
+    fn store_list(&mut self, transfer: &Multiple, pc: Reg, access: &Access) {
         let (base, start) = self.host_location(access, LIST_OFFSET);
-        for (index, chunk) in listed(list, pc).chunks(2).enumerate() {
+        for (index, chunk) in listed(transfer, pc).chunks(2).enumerate() {
             let offset = start + index as u32 * 8;
             match *chunk {
                 [first, second] => {

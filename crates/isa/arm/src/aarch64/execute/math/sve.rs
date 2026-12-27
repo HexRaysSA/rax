@@ -259,12 +259,6 @@ pub(crate) fn sve_flogb(esize: usize, bits: u64) -> i64 {
     }
     exp as i64 - bias // normal: 1 <= significand < 2, so floor(log2) == exponent
 }
-/// One f32 lane of SVE BFDOT (FPCR.EBF==0, the qemu-user default): a 2-way bf16
-/// dot product accumulated into the f32 lane. Delegates to the canonical
-/// bfdotadd_ebf0 (round-to-odd-INF / flush-to-zero / default-NaN).
-pub(crate) fn sve_bfdot_lane(acc_bits: u32, n: u32, m: u32) -> u32 {
-    bfdotadd_ebf0(acc_bits, n, m)
-}
 /// SVE FEXPA (exponential accelerator): build a float from a table significand
 /// indexed by the low bits of Zn and an exponent from the next bits.
 pub(crate) fn sve_fexpa(esize: usize, nn: u64) -> u64 {
@@ -274,8 +268,72 @@ pub(crate) fn sve_fexpa(esize: usize, nn: u64) -> u64 {
         _ => FEXPA_D[(nn & 0x3F) as usize] | (((nn >> 6) & 0x7FF) << 52),
     }
 }
-/// SVE FSCALE: multiply `x` by 2^(signed Zm element).
-pub(crate) fn sve_fscale(esize: usize, x: u64, n: i64, fpcr: u32) -> u64 {
+/// The product of two numbers and its FPSR bits. FPRound flushes a result below
+/// the smallest normal number if FPCR says so, and records only UFC for it.
+pub(crate) fn sve_product(esize: usize, x: u64, y: u64, fpcr: u32) -> (u64, u32) {
+    let product = sve_fp_combine_with_fpcr(FpKind::Mul, esize, x, y, fpcr);
+    let status = fp_three_same_status_with_fpcr(esize, FpKind::Mul, x, y, 0, product, fpcr);
+    (product, status)
+}
+
+/// Two numbers with the product `x * 2^n`, neither of them subnormal, so that
+/// one multiplication gives the result and the exceptions of FPScale. The second
+/// number is 1.0 for an operand that the exponent does not change. `x` is
+/// flushed to zero by the multiplication if `fpcr` says so.
+fn scale_factors(esize: usize, x: u64, n: i64, fpcr: u32) -> (u64, u64) {
+    let bits = esize as u32 * 8;
+    let fraction_bits: i64 = match esize {
+        2 => 10,
+        4 => 23,
+        _ => 52,
+    };
+    let largest_exponent = (1 << (i64::from(bits) - 2 - fraction_bits)) - 1;
+    let fraction_mask = (1_u64 << fraction_bits) - 1;
+    let sign = x & 1 << (bits - 1);
+    let one = (largest_exponent as u64) << fraction_bits;
+
+    let mut fraction = x & fraction_mask;
+    let mut exponent = (x ^ sign) as i64 >> fraction_bits;
+    let special = exponent == 2 * largest_exponent + 1;
+    let zero = fp_is_zero_bits(esize, fp_flush_input_bits_with_fpcr(x, bits, fpcr));
+    if special || zero {
+        return (x, one);
+    }
+    if exponent == 0 {
+        let shift = i64::from(fraction.leading_zeros()) - (63 - fraction_bits);
+        fraction = fraction << shift & fraction_mask;
+        exponent = 1 - shift;
+    }
+    // Every result beyond these limits rounds like the one at the limit.
+    let smallest = -largest_exponent - fraction_bits - 2;
+    let scaled = (exponent - largest_exponent)
+        .saturating_add(n)
+        .clamp(smallest, largest_exponent + 1);
+    let half = scaled >> 1;
+    let encode = |exponent: i64| ((exponent + largest_exponent) as u64) << fraction_bits;
+    (sign | encode(half) | fraction, encode(scaled - half))
+}
+
+/// SVE FSCALE: multiply `x` by 2^(signed Zm element). Returns the result and its
+/// FPSR bits.
+pub(crate) fn sve_fscale(esize: usize, x: u64, n: i64, fpcr: u32) -> (u64, u32) {
+    if fpcr & FPCR_AH == 0 {
+        let (significand, power) = scale_factors(esize, x, n, fpcr);
+        return sve_product(esize, significand, power, fpcr);
+    }
+    let input_status = fp_fz_input_status(esize, x, fpcr);
+    let x = fp_flush_input_bits_with_fpcr(x, esize as u32 * 8, fpcr);
+    let result = sve_fscale_alternate(esize, x, n, fpcr);
+    let status = fp_status_fscale(esize, x, n, result);
+    if input_status != 0 && status == (FPSR_UFC | FPSR_IXC) {
+        (result, input_status)
+    } else {
+        (result, status | input_status)
+    }
+}
+
+/// The result of FSCALE with FPCR.AH set.
+fn sve_fscale_alternate(esize: usize, x: u64, n: i64, fpcr: u32) -> u64 {
     match esize {
         2 => fp16_fscale_with_fpcr(x as u16, n, fpcr) as u64,
         4 => {

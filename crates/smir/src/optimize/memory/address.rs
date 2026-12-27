@@ -255,20 +255,20 @@ fn has_temporary_address(kind: &OpKind) -> bool {
 pub(in crate::optimize) fn fold_addresses(
     block: &mut SmirBlock,
     context: &BlockContext<'_>,
+    facts: &mut Facts,
 ) -> usize {
-    let has_candidate = block.ops.iter().any(|op| has_temporary_address(&op.kind));
-    let guest = Guest::of_block(block);
-    if guest != Guest::Arm || !has_candidate {
+    let guest = context.guest;
+    if guest != Guest::Arm || !block.ops.iter().any(|op| has_temporary_address(&op.kind)) {
         return 0;
     }
-    let mut facts = Facts::default();
+    facts.clear();
     let mut changes = 0;
     for index in 0..block.ops.len() {
         let (before, rest) = block.ops.split_at_mut(index);
         let op = &mut rest[0];
         let scope = Scope {
             ops: before,
-            facts: &facts,
+            facts,
             guest,
             pc: op.guest_pc,
         };

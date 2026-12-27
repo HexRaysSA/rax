@@ -71,8 +71,62 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
 ) -> u64 {
     // SAFETY: Caller emitted by `X86_64Lowerer::emit_jit_insn_fallback` passes
     // the live `GuestRegs` pointer whose `ctx` points to the active `X86_64Vcpu`.
-    let gr = unsafe { &mut *gr };
-    let vcpu = unsafe { &mut *(gr.ctx as *mut X86_64Vcpu) };
+    let (vcpu, gr) = unsafe {
+        let gr = &mut *gr;
+        (&mut *(gr.ctx as *mut X86_64Vcpu), gr)
+    };
+    let next_pcs = (expected_next_pc, (has_alt != 0).then_some(alt_next_pc));
+    interpret_instruction(vcpu, gr, guest_pc, next_pcs, false)
+}
+
+/// Like [`rax_jit_exec_fallback_insn`] for a region of the chain, with an
+/// instruction of a block that `can_call_out_of_chain` accepts.
+///
+/// The chain also goes on if the instruction branches elsewhere without another
+/// change. It ends for changed code, whose regions it can be running.
+///
+/// # Safety
+///
+/// As for [`rax_jit_exec_fallback_insn`], and the register file belongs to
+/// `jit_run_fast_chain` and has the system registers.
+pub(super) unsafe extern "C" fn rax_jit_exec_chained_insn(
+    gr: *mut rax_smir::abi::x86_64::GuestRegs,
+    guest_pc: u64,
+    expected_next_pc: u64,
+    alt_next_pc: u64,
+    has_alt: u64,
+) -> u64 {
+    // SAFETY: The contract of the caller.
+    let (vcpu, gr) = unsafe {
+        let gr = &mut *gr;
+        (&mut *(gr.ctx as *mut X86_64Vcpu), gr)
+    };
+    if vcpu.mmu.has_smc_dirty() || vcpu.kick.is_pending() {
+        gr.exit_pc = guest_pc;
+        return 0;
+    }
+    // No region of the chain changes the priority.
+    gr.cr8 = vcpu.sregs.cr8;
+    let next_pcs = (expected_next_pc, (has_alt != 0).then_some(alt_next_pc));
+    let result = interpret_instruction(vcpu, gr, guest_pc, next_pcs, true);
+    if vcpu.jit_callout_exit.is_some() {
+        // The end of the chain stores the register file into the CPU.
+        vcpu.reload_native_state(gr);
+        gr.stack_flags_rflags = vcpu.regs.rflags;
+        gr.stack_flags_rflags_valid = 1;
+    }
+    result
+}
+
+/// Body of both callouts. `next_pcs` are the addresses at which native code goes
+/// on.
+fn interpret_instruction(
+    vcpu: &mut X86_64Vcpu,
+    gr: &mut rax_smir::abi::x86_64::GuestRegs,
+    guest_pc: u64,
+    next_pcs: (u64, Option<u64>),
+    in_chain: bool,
+) -> u64 {
     let allow_fast_tlb = gr.has_read_tlb();
 
     vcpu.publish_native_state(gr);
@@ -87,12 +141,14 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
         vcpu.insn_count = gr.retired_count;
     }
 
-    // Drain SMC before executing: a previous native store may have modified a
-    // source page of this region.
-    vcpu.drain_smc();
-    if vcpu.jit_active_region_stale {
-        gr.exit_pc = guest_pc;
-        return 0;
+    if !in_chain {
+        // Drain SMC before executing: a previous native store may have modified a
+        // source page of this region.
+        vcpu.drain_smc();
+        if vcpu.jit_active_region_stale {
+            gr.exit_pc = guest_pc;
+            return 0;
+        }
     }
 
     let pre_regs = vcpu.regs.clone();
@@ -104,18 +160,22 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     let pre_log_len = vcpu.jit_mem_log.as_ref().map(Vec::len);
     let pre_trace_len = vcpu.jit_mem_trace.as_ref().map(Vec::len);
 
+    vcpu.jit_count_callout(guest_pc);
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
     let step_result = vcpu.step();
     vcpu.jit_step_undo_log = false;
 
     match step_result {
         Ok(None) => {
-            if vcpu.insn_count == pre_insn_count {
+            let retired = vcpu.insn_count != pre_insn_count;
+            if !retired {
                 // The guest has received an exception.
                 vcpu.exception_entries = vcpu.exception_entries.wrapping_add(1);
             }
             vcpu.materialize_flags();
-            vcpu.drain_smc();
+            if !in_chain {
+                vcpu.drain_smc();
+            }
             vcpu.reload_native_state(gr);
             if gr.retirement_active != 0 {
                 gr.retired_count = vcpu.insn_count;
@@ -129,21 +189,28 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
                 && jit_mxcsr_masks_all_exceptions(pre_mxcsr)
                 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
             let x87_error_raised = !pre_fpu.has_pending_error() && vcpu.fpu.has_pending_error();
+            let code_changed = in_chain && vcpu.mmu.has_smc_dirty();
             let invariants_ok = !vcpu.jit_active_region_stale
+                && !code_changed
                 && !extra_rflags_changed
                 && CompiledMode::of(vcpu) == pre_mode
                 && !mxcsr_unsafe
                 && !x87_error_raised
                 && !vcpu.interrupt_inhibit
-                && vcpu.user_trap_pending().is_none()
+                && !vcpu.must_report()
                 && (vcpu.regs.rflags & flags::bits::TF) == 0;
 
-            if invariants_ok && vcpu.regs.rip == expected_next_pc {
+            let rip = vcpu.regs.rip;
+            if invariants_ok && rip == next_pcs.0 {
                 vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 1
-            } else if invariants_ok && has_alt != 0 && vcpu.regs.rip == alt_next_pc {
+            } else if invariants_ok && next_pcs.1 == Some(rip) {
                 vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 2
+            } else if in_chain && invariants_ok && retired {
+                vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
+                gr.exit_pc = rip;
+                0
             } else {
                 gr.stack_flags_rflags = vcpu.regs.rflags;
                 gr.stack_flags_rflags_valid = 1;

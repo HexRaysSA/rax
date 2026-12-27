@@ -21,7 +21,7 @@ impl X86_64Vcpu {
         if vex_pp == 0 {
             // VSHUFPS: shuffle packed singles
             let (src2_lo, src2_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -55,7 +55,7 @@ impl X86_64Vcpu {
             if vex_l == 1 {
                 // YMM: repeat for upper 128 bits
                 let (src2_hi2, src2_hi3) = if is_memory {
-                    (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                    self.load_ymm_high(addr)?
                 } else {
                     (
                         self.regs.ymm_high[rm as usize][0],
@@ -92,7 +92,7 @@ impl X86_64Vcpu {
         } else {
             // VSHUFPD: shuffle packed doubles
             let (src2_lo, src2_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -108,7 +108,7 @@ impl X86_64Vcpu {
 
             if vex_l == 1 {
                 let (src2_hi2, src2_hi3) = if is_memory {
-                    (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                    self.load_ymm_high(addr)?
                 } else {
                     (
                         self.regs.ymm_high[rm as usize][0],
@@ -155,7 +155,7 @@ impl X86_64Vcpu {
             1 => {
                 // VPSHUFD: 66 prefix - shuffle dwords
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -175,7 +175,7 @@ impl X86_64Vcpu {
                 if vex_l == 1 {
                     // YMM: process high 128-bit lane independently
                     let (src2_lo, src2_hi) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],
@@ -202,7 +202,7 @@ impl X86_64Vcpu {
             2 => {
                 // VPSHUFHW: F3 prefix - shuffle high words
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -216,7 +216,7 @@ impl X86_64Vcpu {
 
                 if vex_l == 1 {
                     let (src2_lo, src2_hi) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],
@@ -240,7 +240,7 @@ impl X86_64Vcpu {
             3 => {
                 // VPSHUFLW: F2 prefix - shuffle low words
                 let (src_lo, src_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -254,7 +254,7 @@ impl X86_64Vcpu {
 
                 if vex_l == 1 {
                     let (src2_lo, src2_hi) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],

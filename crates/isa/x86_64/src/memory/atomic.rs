@@ -8,7 +8,7 @@
 //! and [`CodePageDirectory`] (cross-vCPU SMC invalidation).
 
 use super::{AccessType, Mmu};
-use rax_core::error::Result;
+use rax_core::error::{MemoryAccessKind, Result};
 use rax_memory::atomic_ram::{self, RamAtomicOp};
 use rax_memory::reservations;
 use rax_state::snapshot::SystemRegisters;
@@ -45,6 +45,7 @@ impl Mmu {
         sregs: &SystemRegisters,
     ) -> Result<(u64, u64)> {
         debug_assert!(matches!(size, 1 | 2 | 4 | 8));
+        self.check_alignment(vaddr, u64::from(size), MemoryAccessKind::Write, sregs)?;
         self.note_smc(vaddr);
         if size > 1 {
             self.note_smc(vaddr.wrapping_add(u64::from(size - 1)));
@@ -74,13 +75,13 @@ impl Mmu {
 
         // Slow path: page-crossing, MMIO, or WriteWatch-observed RAM.
         // Read before preflighting write permissions so an unmapped backing
-        // fault preserves `MemoryAccessKind::Read`, while `preflight_write_range`
+        // fault preserves `MemoryAccessKind::Read`, while `preflight_operand_write`
         // prevents any partial write on a cross-page permission failure.
         let p0 = self.translate(vaddr, AccessType::Read, sregs)?;
         let _stripe = atomic_ram::lock_split_stripes(p0 as usize, usize::from(size));
         let mut buf = [0u8; 8];
         self.read(vaddr, &mut buf[..usize::from(size)], sregs)?;
-        self.preflight_write_range(vaddr, usize::from(size), sregs)?;
+        self.preflight_operand_write(vaddr, usize::from(size), sregs)?;
         let old = u64::from_le_bytes(buf);
         let new = op.apply(old, operand, usize::from(size));
         let new_bytes = new.to_le_bytes();
@@ -103,6 +104,7 @@ impl Mmu {
         sregs: &SystemRegisters,
     ) -> Result<(u64, bool)> {
         debug_assert!(matches!(size, 1 | 2 | 4 | 8));
+        self.check_alignment(vaddr, u64::from(size), MemoryAccessKind::Write, sregs)?;
         self.note_smc(vaddr);
         if size > 1 {
             self.note_smc(vaddr.wrapping_add(u64::from(size - 1)));
@@ -138,7 +140,7 @@ impl Mmu {
         let _stripe = atomic_ram::lock_split_stripes(p0 as usize, usize::from(size));
         let mut buf = [0u8; 8];
         self.read(vaddr, &mut buf[..usize::from(size)], sregs)?;
-        self.preflight_write_range(vaddr, usize::from(size), sregs)?;
+        self.preflight_operand_write(vaddr, usize::from(size), sregs)?;
         let mask = if size == 8 {
             u64::MAX
         } else {
@@ -164,7 +166,7 @@ impl Mmu {
     ) -> Result<((u64, u64), bool)> {
         debug_assert_eq!(vaddr & 0xF, 0);
         self.note_smc(vaddr);
-        self.preflight_write_range(vaddr, 16, sregs)?;
+        self.preflight_operand_write(vaddr, 16, sregs)?;
 
         let paddr = self.translate(vaddr, AccessType::Write, sregs)?;
         if let Some(ptr) = self.ram_atomic_ptr(paddr, 16) {
@@ -217,6 +219,7 @@ impl Mmu {
         F: FnMut(u64) -> bool,
     {
         debug_assert!(matches!(size, 4 | 8));
+        self.check_alignment(vaddr, u64::from(size), MemoryAccessKind::Write, sregs)?;
         self.note_smc(vaddr);
         if size > 1 {
             self.note_smc(vaddr.wrapping_add(u64::from(size - 1)));
@@ -259,7 +262,7 @@ impl Mmu {
         let _stripe = atomic_ram::lock_split_stripes(p0 as usize, usize::from(size));
         let mut buf = [0u8; 8];
         self.read(vaddr, &mut buf[..usize::from(size)], sregs)?;
-        self.preflight_write_range(vaddr, usize::from(size), sregs)?;
+        self.preflight_operand_write(vaddr, usize::from(size), sregs)?;
         let mask = if size == 8 {
             u64::MAX
         } else {

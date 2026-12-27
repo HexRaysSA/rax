@@ -9,6 +9,7 @@ use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
 use super::flags::{HostCondition, HostNzcv};
+use super::homes::StateWord;
 use super::{A64_PC_OFFSET, ACC, Aarch64X86_64Lowerer, HI, RHS, STATE};
 
 /// x86 ALU digit of ADD.
@@ -196,10 +197,20 @@ impl Aarch64X86_64Lowerer {
             Ok(())
         };
         if self.linked.is_some() {
-            let exits = vec![self.emit_exit_request_check(RHS), self.emit_pass_check(RHS)];
-            self.emit_jump_to_block(target, next);
-            self.emit_cold_path(exits, leave);
-            return Ok(());
+            let requested = self.emit_exit_request_check(RHS);
+            let count = self.homes.word(StateWord::RetiredCount);
+            let covered = self.emit_pass_check(RHS, count);
+            if next == Some(target) {
+                let exceeded = self.emit_jcc_placeholder(covered.invert());
+                self.emit_cold_path(vec![requested, exceeded], leave);
+                return Ok(());
+            }
+            // The jump of a loop is the only branch that it takes, so the way out
+            // follows it.
+            let jump = self.emit_jcc_placeholder(covered);
+            self.pending_jumps.push((jump, target));
+            self.patch_all_to_current(&[requested])?;
+            return leave(self);
         }
         let mut exits = Vec::with_capacity(2);
         if let Some(slot) = self.pointers.exit_request {
@@ -300,7 +311,7 @@ impl Aarch64X86_64Lowerer {
                 let branch_type = self.branch_type();
                 if branch_type != 0 {
                     self.release_host_flags();
-                    self.emit_typed_link(branch_type);
+                    self.emit_typed_link(branch_type, self.homes.word(StateWord::RetiredCount));
                 }
                 let edge = self.edge(block.id, *target, pending);
                 return self.emit_edge(edge, next);

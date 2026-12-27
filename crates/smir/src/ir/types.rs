@@ -559,34 +559,28 @@ impl Address {
 
     /// Get all registers used in this address
     pub fn regs(&self) -> Vec<VReg> {
-        match self {
-            Address::X86Addr16(inner) | Address::X86Addr32(inner) => inner.regs(),
-            Address::Direct(r) => vec![*r],
-            Address::BaseOffset { base, .. } => vec![*base],
-            Address::BaseIndexScale { base, index, .. } => {
-                let mut v = vec![*index];
-                if let Some(b) = base {
-                    v.push(*b);
-                }
-                v
-            }
-            Address::PcRel { .. } | Address::GpRel { .. } | Address::Absolute(_) => vec![],
+        self.registers().collect()
+    }
+
+    /// Registers used in this address, in the order of [`Self::regs`].
+    pub fn registers(&self) -> impl Iterator<Item = VReg> + use<> {
+        let mut address = self;
+        while let Address::X86Addr16(inner) | Address::X86Addr32(inner) = address {
+            address = inner;
+        }
+        let registers = match address {
+            Address::X86Addr16(_) | Address::X86Addr32(_) => unreachable!("peeled above"),
+            Address::Direct(base) | Address::BaseOffset { base, .. } => [Some(*base), None, None],
+            Address::BaseIndexScale { base, index, .. } => [Some(*index), *base, None],
+            Address::PcRel { .. } | Address::GpRel { .. } | Address::Absolute(_) => [None; 3],
             Address::SegmentRel {
                 segment,
                 base,
                 index,
                 ..
-            } => {
-                let mut v = vec![*segment];
-                if let Some(b) = base {
-                    v.push(*b);
-                }
-                if let Some(i) = index {
-                    v.push(*i);
-                }
-                v
-            }
-        }
+            } => [Some(*segment), *base, *index],
+        };
+        registers.into_iter().flatten()
     }
 
     /// Whether this x86 address can be reconstructed exclusively from the
@@ -725,13 +719,17 @@ impl SrcOperand {
 
     /// Get all registers used in this operand
     pub fn regs(&self) -> Vec<VReg> {
+        self.register().into_iter().collect()
+    }
+
+    /// The register whose value this operand uses, also when it shifts or
+    /// extends it.
+    pub fn register(&self) -> Option<VReg> {
         match self {
-            SrcOperand::Reg(r)
-            | SrcOperand::Shifted { reg: r, .. }
-            | SrcOperand::Extended { reg: r, .. } => {
-                vec![*r]
-            }
-            SrcOperand::Imm(_) | SrcOperand::Imm64(_) => vec![],
+            SrcOperand::Reg(register)
+            | SrcOperand::Shifted { reg: register, .. }
+            | SrcOperand::Extended { reg: register, .. } => Some(*register),
+            SrcOperand::Imm(_) | SrcOperand::Imm64(_) => None,
         }
     }
 }

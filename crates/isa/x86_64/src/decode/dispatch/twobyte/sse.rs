@@ -7,6 +7,7 @@ use super::super::{x86_add_f32_bits, x86_add_f64_bits, x86_sub_f32_bits, x86_sub
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 use crate::flags;
+use crate::linear::is_canonical_range;
 use rax_model_x86_64::simd::estimate::{
     rcp_packed_f32, rcp_scalar_f32, rsqrt_packed_f32, rsqrt_scalar_f32,
 };
@@ -62,7 +63,7 @@ impl X86_64Vcpu {
             self.regs.xmm[xmm_dst][0] = (self.regs.xmm[xmm_dst][0] & !0xFFFF_FFFF) | result;
         } else {
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -89,7 +90,7 @@ impl X86_64Vcpu {
             self.regs.xmm[xmm_dst][0] = (self.regs.xmm[xmm_dst][0] & !0xFFFF_FFFF) | result;
         } else {
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -119,7 +120,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
         let (src_lo, _src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -152,7 +153,7 @@ impl X86_64Vcpu {
         let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
         let xmm_dst = reg as usize;
         let (_src_lo, src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -189,7 +190,7 @@ impl X86_64Vcpu {
         if ctx.operand_size_override {
             let xmm_dst = reg as usize;
             let (src2_lo, src2_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -356,7 +357,7 @@ impl X86_64Vcpu {
             // PSHUFHW: shuffle high words, preserve low qword
             // F3 0F 70 /r ib
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -373,7 +374,7 @@ impl X86_64Vcpu {
             // PSHUFLW: shuffle low words, preserve high qword
             // F2 0F 70 /r ib
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -390,7 +391,7 @@ impl X86_64Vcpu {
             // PSHUFD: shuffle all 4 dwords
             // 66 0F 70 /r ib
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -467,7 +468,7 @@ impl X86_64Vcpu {
         } else if ctx.operand_size_override {
             // CMPPD - packed double
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -494,7 +495,7 @@ impl X86_64Vcpu {
         } else {
             // CMPPS - packed single
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -567,8 +568,7 @@ impl X86_64Vcpu {
         }
         let xmm_src = reg as usize;
         // Non-temporal hint is ignored in emulator - just store normally
-        self.write_mem(addr, self.regs.xmm[xmm_src][0], 8)?;
-        self.write_mem(addr + 8, self.regs.xmm[xmm_src][1], 8)?;
+        self.store_words(addr, self.regs.xmm[xmm_src])?;
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
     }
@@ -623,7 +623,7 @@ impl X86_64Vcpu {
             // dst[63:0] = select from dst based on imm8[0]
             // dst[127:64] = select from src based on imm8[1]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -641,7 +641,7 @@ impl X86_64Vcpu {
             // dst[95:64] = src[(imm8[5:4])*32 +31 : (imm8[5:4])*32]
             // dst[127:96] = src[(imm8[7:6])*32 +31 : (imm8[7:6])*32]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -686,7 +686,7 @@ impl X86_64Vcpu {
             // dst[63:0] = dst[63:0] + dst[127:64]
             // dst[127:64] = src[63:0] + src[127:64]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -702,7 +702,7 @@ impl X86_64Vcpu {
             // dst[95:64] = src[31:0] + src[63:32]
             // dst[127:96] = src[95:64] + src[127:96]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -732,7 +732,7 @@ impl X86_64Vcpu {
         if ctx.operand_size_override && ctx.rep_prefix.is_none() {
             // HSUBPD (66 0F 7D) - horizontal subtract packed double
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -744,7 +744,7 @@ impl X86_64Vcpu {
         } else if ctx.rep_prefix == Some(0xF2) {
             // HSUBPS (F2 0F 7D) - horizontal subtract packed single
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -781,9 +781,8 @@ impl X86_64Vcpu {
         let imm8 = ctx.consume_u8()?;
 
         if ctx.operand_size_override {
-            // REX.B extends the XMM register (REX2 is refused for legacy SIMD
-            // before dispatch); MMX forms below ignore it.
-            let xmm = (rm | ctx.rex_b()) as usize;
+            // REX.B extends the XMM register; MMX forms below ignore it.
+            let xmm = (rm | ctx.any_rex_b()) as usize;
             let shift = imm8 as u32;
 
             match reg {
@@ -860,9 +859,8 @@ impl X86_64Vcpu {
         let imm8 = ctx.consume_u8()?;
 
         if ctx.operand_size_override {
-            // REX.B extends the XMM register (REX2 is refused for legacy SIMD
-            // before dispatch); MMX forms below ignore it.
-            let xmm = (rm | ctx.rex_b()) as usize;
+            // REX.B extends the XMM register; MMX forms below ignore it.
+            let xmm = (rm | ctx.any_rex_b()) as usize;
             let shift = imm8 as u32;
 
             match reg {
@@ -939,9 +937,8 @@ impl X86_64Vcpu {
         let imm8 = ctx.consume_u8()?;
 
         if ctx.operand_size_override {
-            // REX.B extends the XMM register (REX2 is refused for legacy SIMD
-            // before dispatch); MMX forms below ignore it.
-            let xmm = (rm | ctx.rex_b()) as usize;
+            // REX.B extends the XMM register; MMX forms below ignore it.
+            let xmm = (rm | ctx.any_rex_b()) as usize;
             let shift = imm8 as u32;
 
             match reg {
@@ -1042,7 +1039,7 @@ impl X86_64Vcpu {
             // dst[63:0] = dst[63:0] - src[63:0]
             // dst[127:64] = dst[127:64] + src[127:64]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -1058,7 +1055,7 @@ impl X86_64Vcpu {
             // dst[95:64] = dst[95:64] - src[95:64]
             // dst[127:96] = dst[127:96] + src[127:96]
             let (src_lo, src_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
             };
@@ -1132,7 +1129,7 @@ impl X86_64Vcpu {
                 if !self.require_cr0_ts_clear_for_nm()? {
                     return Ok(None);
                 }
-                self.execute_xsave_compacted(ctx)
+                self.execute_xsave_compacted(ctx, false)
             }
             5 => {
                 // XSAVES - Save processor extended states supervisor.
@@ -1142,7 +1139,7 @@ impl X86_64Vcpu {
                 if !self.require_cr0_ts_clear_for_nm()? {
                     return Ok(None);
                 }
-                self.execute_xsave_compacted(ctx)
+                self.execute_xsave_compacted(ctx, true)
             }
             _ => self.inject_undefined_instruction(),
         }
@@ -1298,16 +1295,9 @@ impl X86_64Vcpu {
 
         let wide = ctx.any_rex_w();
         let width = if wide { 16 } else { 8 };
-        if self.sregs.cs.l {
-            use execute::system::is_canonical_48;
-
-            let canonical = addr
-                .checked_add(width as u64 - 1)
-                .is_some_and(|end| is_canonical_48(addr) && is_canonical_48(end));
-            if !canonical {
-                self.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-                return Ok(None);
-            }
+        if self.sregs.cs.l && !is_canonical_range(addr, width as u64) {
+            self.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
+            return Ok(None);
         }
         if wide && addr & 15 != 0 {
             self.inject_exception(13, Some(0))?;
@@ -1316,7 +1306,7 @@ impl X86_64Vcpu {
 
         // Both comparison outcomes issue a write cycle. Validate the entire
         // write before the first operand read, including a split CMPXCHG8B.
-        self.mmu.preflight_write_range(addr, width, &self.sregs)?;
+        self.mmu.preflight_operand_write(addr, width, &self.sregs)?;
         let matched = if wide {
             let (old, matched) = if ctx.has_lock {
                 self.mmu.atomic_cas_128_mem(

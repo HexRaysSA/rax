@@ -206,7 +206,8 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
             // copy_process: the child has no io_uring task context, so no
             // registered rings.
             c.t.uring_rings.clear();
-            c.t.kick = std::sync::Arc::new(rax_core::sync::VcpuKick::new());
+            // Requests to the parent's thread do not concern the child.
+            c.t.kick().take_all();
             if let Err(error) = become_child(c, &args) {
                 // Keep the normal Forked handoff: the scheduler must retain
                 // only this thread and install this child's own status pipe,

@@ -88,7 +88,7 @@ impl Jit {
         let (retired, leave) = self.enter(cpu, index, &mut state, limit, true);
         self.skip = Skip::No;
         let native = match leave {
-            Leave::Before(loc, fault) => {
+            Leave::Before { loc, fault, .. } => {
                 registers::store(cpu, &state, mode, loc, true);
                 self.skip = Skip::Refused(loc.pc);
                 Native::before_instruction(cpu, retired, fault)
@@ -99,6 +99,7 @@ impl Jit {
                     steps: retired,
                     stop: None,
                     interpret: false,
+                    call: None,
                 }
             }
         };

@@ -8,6 +8,7 @@ use super::control_regs::{current_cpl, is_cpl0, raise_gp0, umip_blocks_user_inst
 use super::msr::is_canonical_48;
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
+use crate::linear::is_canonical_range;
 use rax_model_x86_64::system::descriptor::selector_error_code;
 
 pub(crate) use rax_model_x86_64::system::descriptor::{
@@ -405,10 +406,7 @@ fn read_fixed_selector_source(
     let (addr, extra, stack_segment) =
         vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
     ctx.cursor = modrm_start + 1 + extra;
-    let canonical = addr.checked_add(1).is_some_and(|last| {
-        vcpu.sregs.efer & (1 << 10) == 0 || is_canonical_48(addr) && is_canonical_48(last)
-    });
-    if !canonical {
+    if vcpu.sregs.cs.l && !is_canonical_range(addr, 2) {
         vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
         return Ok(None);
     }

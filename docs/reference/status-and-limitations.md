@@ -64,6 +64,7 @@ in the linked results. Bare-metal Intel macOS qualification remains open.
 - legacy, REX, VEX, EVEX, and REX2/APX-oriented decode structures are present;
 - broad integer, flag, control-flow, system, x87, SSE/AVX, AVX-512, AVX10, crypto, and state-management implementation exists;
 - x87 instructions execute on exact binary80 registers, with precision and rounding control, exception flags, masked responses, and stack faults, through one implementation shared by the direct engine and SMIR;
+- the software CPU runs real mode, 16-bit and 32-bit protected mode with call gates and task switches, [virtual-8086 mode](../architecture/x86_64/README.md) and 64-bit mode, and raises `#AC`;
 - the software machine has a serial-oriented PC platform and direct Linux loading;
 - KVM provides a hardware-backed x86 execution path on suitable Linux hosts;
 - the real-mode/El Torito/ATAPI route has a registered real-mode machine test (`realmode_boot`). TempleOS V5.03 is an [earlier result](../getting-started/bare-metal-and-iso.md) on this route and currently stops with a triple fault during startup;
@@ -116,6 +117,7 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 - SVE/SVE2 implementation breadth must be stated with the tested vector lengths, operations, predicates, exception behavior, and reference.
 - The A64 decoder distinguishes unpredicated SVE ADD and SUB with three Z operands at all four element widths. This decoding check is independent of the execution vector length.
 - With MTE selected, IRG deterministically selects the lowest tag permitted by the register mask, assuming an empty system exclusion mask. All tags excluded yields zero.
+- ADDG and SUBG with bits [15:14] other than zero are undefined, as in QEMU.
 - The direct interpreter can select VL=256 for lane-local integer SVE, counts, length arithmetic, predicate initialization, increasing WHILE comparisons, FFR, whole-register transfers and immediate contiguous LD1/ST1. This profile excludes mixed fixed-width SIMD writes. Streaming control, ZERO and byte integer outer products use VL=SVL=128. The fixed-width checkpoint refuses extended state it cannot save.
 - Flat replay backends can implement allocation tag storage and scalar tag checks through ArmMemory. Default backends remain tagless. The direct interpreter also accepts indexed and paired LRCPC3 and ordered SIMD transfers with RCPC3 enabled.
 - The optional direct step with vectors routes synchronous SVC, HVC and SMC exits through exception entry. Firmware and interrupt delivery remain responsibilities of the system embedding.

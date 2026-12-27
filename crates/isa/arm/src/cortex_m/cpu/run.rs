@@ -3,6 +3,7 @@
 use rax_model_arm::common::cpu::{ArmCpu, ArmError, CpuExit};
 
 use super::CortexMCpu;
+use crate::cortex_m::exception::number;
 use crate::cortex_m::execute::{Fault, Snapshot};
 
 /// The instruction that ended a run.
@@ -48,9 +49,9 @@ impl CortexMCpu {
 
     /// Prepares for calls of [`Self::execute`], before which the host may have
     /// changed the memory and the registers. They stop in front of the
-    /// instruction at `stop_before`.
+    /// instruction at `stop_before` and of those in `lasting_stops`.
     pub(in crate::cortex_m) fn begin_run(&mut self, stop_before: Option<u32>) {
-        self.stop_before = stop_before;
+        self.stops = self.lasting_stops.with(stop_before.map(u64::from));
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
@@ -58,14 +59,19 @@ impl CortexMCpu {
         self.begin_native_run();
     }
 
+    /// Whether a run that has executed an instruction ends here.
+    pub(in crate::cortex_m) fn is_at_stop(&self) -> bool {
+        self.stops.contains(self.pc.into())
+    }
+
     /// Executes at least one and at most `limit` instructions, until one does
-    /// not continue or the next one is that at [`Self::stop_before`]. With
-    /// `poll` the run also ends where an exception that is pending may have
-    /// become possible.
+    /// not continue or the next one [is a stop](Self::is_at_stop). With `poll`
+    /// the run also ends where an exception that is pending may have become
+    /// possible.
     pub(in crate::cortex_m) fn execute(&mut self, limit: u64, poll: bool) -> Progress {
         let mut steps = 0;
         while steps < limit {
-            if steps != 0 && self.stop_before == Some(self.pc) {
+            if steps != 0 && self.is_at_stop() {
                 break;
             }
             #[cfg(all(
@@ -84,12 +90,14 @@ impl CortexMCpu {
                     continue;
                 }
             }
-            let before = self.snapshot();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
             let pc = self.pc;
-            let result = self.execute_from(before);
+            let stop = self.execute_next();
             steps += 1;
-            if result != Ok(CpuExit::Continue) {
-                let stop = Some(Stop { before, pc, result });
+            if stop.is_some() {
                 return Progress { steps, stop };
             }
             #[cfg(all(
@@ -102,6 +110,25 @@ impl CortexMCpu {
             }
         }
         Progress { steps, stop: None }
+    }
+
+    /// Executes the next instruction in the interpreter. Returns `None` if the
+    /// run goes on, also in the handler of an SVC whose exception the
+    /// processor has taken.
+    pub(in crate::cortex_m) fn execute_next(&mut self) -> Option<Stop> {
+        let before = self.snapshot();
+        let pc = self.pc;
+        let result = self.execute_from(before);
+        let goes_on = match result {
+            Ok(CpuExit::Continue) => true,
+            // The PC is past the SVC, the preferred return address. The caller
+            // reports an exception that cannot be taken.
+            Ok(CpuExit::Svc(_)) => {
+                self.takes_calls && self.take_synchronous(number::SV_CALL, self.pc).is_ok()
+            }
+            _ => false,
+        };
+        (!goes_on).then_some(Stop { before, pc, result })
     }
 
     /// [`ArmCpu::run_for`]: the steps of [`ArmCpu::step`], with the checks

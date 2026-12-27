@@ -3,8 +3,7 @@
 //! This module implements the complete set of AArch64 system registers
 //! organized by exception level and functional group.
 
-use std::collections::HashMap;
-
+use super::EncodingMap;
 use crate::arm::identification::{
     ID_ISAR5_AES, ID_ISAR5_CRYPTO, ID_ISAR5_RDM, ID_ISAR5_SHA1, ID_ISAR5_SHA2, ID_ISAR5_VCMA,
     ID_ISAR6_BF16, ID_ISAR6_I8MM, effective_id_isar5, effective_id_isar6, sanitize_id_isar5_crypto,
@@ -362,7 +361,7 @@ pub struct SystemRegisters {
     // Implementation Defined Registers (generic storage)
     // =========================================================================
     /// Implementation-defined values and reserved private checkpoint slots.
-    pub impl_defined: HashMap<u16, u64>,
+    pub impl_defined: EncodingMap,
 }
 
 impl Default for SystemRegisters {
@@ -524,7 +523,7 @@ impl SystemRegisters {
             ssbs: false,
             dit: false,
 
-            impl_defined: HashMap::new(),
+            impl_defined: EncodingMap::default(),
         }
     }
 

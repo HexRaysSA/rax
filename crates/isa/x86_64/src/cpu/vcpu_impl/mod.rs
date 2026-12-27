@@ -1,8 +1,35 @@
 //! The architecture-neutral [`VCpu`] interface of the x86-64 software vCPU.
 
 use super::*;
+use rax_contracts::OwnerChanges;
 
 impl X86_64Vcpu {
+    /// Replace the registers of [`CpuState`].
+    fn apply_public_state(&mut self, state: &CpuState) -> Result<()> {
+        let CpuState::X86_64(state) = state else {
+            return Err(Error::Emulator(
+                "expected x86_64 state for x86_64 vCPU".to_string(),
+            ));
+        };
+        if state.sregs.cr8 > 15 {
+            return Err(Error::InvalidConfig("invalid CR8 priority class".into()));
+        }
+        self.mmu.import_cr8(state.sregs.cr8)?;
+        self.regs = state.regs.clone();
+        self.sregs = state.sregs.clone();
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        // `state.regs.rflags` is the architectural value (`get_state`
+        // materializes pending flags); flags still derived lazily from an
+        // earlier ALU result would otherwise override it. A snapshot restore
+        // reinstates its saved lazy flags with `set_emulator_state` afterwards.
+        self.lazy_flags = Default::default();
+        self.jit_vsib_resume_pc = None;
+        // External state injection is a serializing boundary and does not carry
+        // the emulator-private STI/MOV-SS interrupt shadow.
+        self.interrupt_inhibit = false;
+        Ok(())
+    }
+
     fn install_port_input(
         &mut self,
         target: &IoInTarget,
@@ -212,39 +239,36 @@ impl VCpu for X86_64Vcpu {
     }
 
     fn set_state(&mut self, state: &CpuState) -> Result<()> {
-        let state = match state {
-            CpuState::X86_64(state) => state,
-            _ => {
-                return Err(Error::Emulator(
-                    "expected x86_64 state for x86_64 vCPU".to_string(),
-                ));
-            }
-        };
-        if state.sregs.cr8 > 15 {
-            return Err(Error::InvalidConfig("invalid CR8 priority class".into()));
-        }
-        self.mmu.import_cr8(state.sregs.cr8)?;
-        self.regs = state.regs.clone();
-        self.sregs = state.sregs.clone();
-        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
-        // `state.regs.rflags` is the architectural value (`get_state`
-        // materializes pending flags); flags still derived lazily from an
-        // earlier ALU result would otherwise override it. A snapshot restore
-        // reinstates its saved lazy flags with `set_emulator_state` afterwards.
-        self.lazy_flags = Default::default();
-        self.jit_vsib_resume_pc = None;
-        // External state injection is a serializing boundary and does not carry
-        // the emulator-private STI/MOV-SS interrupt shadow.
-        self.interrupt_inhibit = false;
+        self.apply_public_state(state)?;
         // Injecting CPU state is a serializing event: drop the decode cache so we
         // re-decode from (possibly externally rewritten) code memory. Not hot -
-        // set_state is only called at init / snapshot restore / GDB, never in run().
+        // set_state is only called at init and snapshot restore, never in run().
         self.invalidate_translation_dependent_caches();
+        Ok(())
+    }
+
+    /// An embedder writes registers in front of each guest function that it
+    /// calls. General registers, RIP, RFLAGS and the bases of FS and GS change
+    /// during a run as well, so that decoded and native code stays valid. The
+    /// embedder can have replaced the code, which is compared then.
+    fn update_state(&mut self, state: &CpuState) -> Result<()> {
+        let mut before = self.sregs.clone();
+        self.apply_public_state(state)?;
+        before.cr8 = self.sregs.cr8;
+        before.fs.base = self.sregs.fs.base;
+        before.gs.base = self.sregs.gs.base;
+        if before == self.sregs {
+            self.owner_may_store();
+            self.serialize_instructions();
+        } else {
+            self.invalidate_translation_dependent_caches();
+        }
         Ok(())
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<rax_contracts::RetirementRun> {
         self.owner_may_store();
+        self.mmu.begin_user_run();
         let run = self.run_retirement_budget_inner(budget);
         self.owner_may_store();
         run
@@ -276,7 +300,21 @@ impl VCpu for X86_64Vcpu {
         until: Option<u64>,
         attempted: &mut u64,
     ) -> Result<Option<VcpuExit>> {
-        self.step_batch(budget, until, attempted)
+        self.step_batch(budget, until, attempted, OwnerChanges::Possible)
+    }
+
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.step_batch(budget, until, attempted, OwnerChanges::None)
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.stop_ranges = Arc::clone(stops);
+        true
     }
 
     fn supports_stepping(&self) -> bool {
@@ -316,6 +354,11 @@ impl VCpu for X86_64Vcpu {
 
     fn set_mem_recording(&mut self, on: bool) {
         self.mmu.set_mem_recording(on);
+    }
+
+    fn set_mem_watch(&mut self, watch: &Arc<rax_contracts::MemWatch>) -> bool {
+        self.mmu.set_mem_watch(watch);
+        true
     }
 
     fn drain_mem_records(&mut self, out: &mut Vec<rax_contracts::MemRecord>) {

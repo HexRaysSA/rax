@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::CpuAddressSpace;
-use super::{AccessFault, AccessFaultKind, Isa, host_nanos};
+use super::{AccessFault, AccessFaultKind, Isa, host_nanos, is_called};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
 use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_riscv::cpu::{Priv, cause};
@@ -276,7 +276,8 @@ pub enum RvExit {
     },
     /// A memory access faulted; the PC is left at the instruction.
     Fault(AccessFault),
-    /// The instruction budget was spent.
+    /// The instruction budget was spent, or another thread has called the
+    /// scheduler through the [kick](CpuWithSpace::kick).
     Yield,
     /// The core failed in a way no guest program can cause.
     Internal(String),
@@ -311,6 +312,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Creates a U-mode hart with zeroed registers over the selected storage.
     pub fn with_space(space: &M, config: RiscVConfig) -> Self {
         let last_fault = Arc::new(Mutex::new(None));
+        let kick = Arc::new(VcpuKick::new());
+        let space = space.for_cpu(&kick);
         let memory = MemoryWithSpace {
             space: space.clone(),
             exclusive: rax_memory::reservations::MemoryDomain::for_memory(space.physical_memory())
@@ -319,7 +322,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             last_fault: last_fault.clone(),
         };
         let mut cpu = RiscVCpu::new(config, Box::new(memory));
-        space.register_kick(cpu.kick());
+        space.register_kick(&kick);
+        cpu.set_kick(kick);
         cpu.csr_write(0x306, SCOUNTEREN_TIME_ONLY)
             .expect("mcounteren is writable from the embedder");
         cpu.csr_write(0x106, SCOUNTEREN_TIME_ONLY)
@@ -327,7 +331,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         cpu.set_privilege(Priv::User);
         CpuWithSpace {
             cpu,
-            space: space.clone(),
+            space,
             last_fault,
             jit: true,
             entry: super::execution::Entry::new(),
@@ -386,6 +390,12 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         self.cpu.invalidate_jit_fast_tlb();
     }
 
+    /// Where other threads request an answer from this hart, see the
+    /// [crate documentation](crate).
+    pub fn kick(&self) -> &Arc<VcpuKick> {
+        self.cpu.kick()
+    }
+
     /// Selects native execution of frequently reached code where the host
     /// supports it. It is on for a new hart.
     pub fn set_jit(&mut self, on: bool) {
@@ -416,8 +426,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// system event.
     pub fn run(&mut self, budget: u64) -> RvExit {
         // The code below accounts for all changes so far. A later one is seen
-        // by native code while it runs.
-        self.cpu.kick().take(kick_bits::TLB | kick_bits::SMC);
+        // while the core runs.
+        self.cpu.kick().take(kick_bits::RUN_NOTIFICATIONS);
         match self.entry.enter(&self.space) {
             Ok(true) => {
                 self.cpu.clear_reservation();
@@ -437,6 +447,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                     let current = self.space.mapping_epoch();
                     if current.is_none() || self.mapping_epoch != current {
                         self.cpu.forget_jit_data_pointers();
+                        self.space.forget_held_pages();
                         self.mapping_epoch = current;
                     }
                     if !self.space.reports_code_changes() {
@@ -483,6 +494,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             match self.cpu.step() {
                 RiscVExit::Continue => {}
                 exit => return exit,
+            }
+            if self.answer_calls() {
+                break;
             }
         }
         RiscVExit::Continue
@@ -539,7 +553,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         {
             self.cpu.run_user_jit(budget)
         } else {
-            self.cpu.run(budget)
+            self.interpret(budget)
         }
     }
 
@@ -548,7 +562,32 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     )))]
     fn step_budget(&mut self, budget: u64) -> RiscVExit {
-        self.cpu.run(budget)
+        self.interpret(budget)
+    }
+
+    fn interpret(&mut self, budget: u64) -> RiscVExit {
+        for _ in 0..budget {
+            match self.cpu.step() {
+                RiscVExit::Continue => {}
+                exit => return exit,
+            }
+            if self.answer_calls() {
+                break;
+            }
+        }
+        RiscVExit::Continue
+    }
+
+    /// Answers other threads between two interpreted instructions, which keep
+    /// nothing of the address space. Returns whether the run has to end.
+    #[inline]
+    fn answer_calls(&self) -> bool {
+        let kick = self.cpu.kick();
+        if !kick.is_pending() {
+            return false;
+        }
+        kick.take(kick_bits::RUN_NOTIFICATIONS);
+        is_called(kick)
     }
 
     /// Undoes M-mode trap delivery and classifies the exception.

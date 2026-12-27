@@ -307,6 +307,8 @@ impl DarwinProcess {
             let t0 = thread_cpu_ns();
             let slice = UserSlice::capture(&self.proc, &thread);
             let continuing = slice.continuing;
+            // The scheduler has obeyed earlier requests.
+            thread.cpu.kick().take_all();
             let trap = slice.run(&mut thread, self.proc.config.slice_insns);
             let t1 = thread_cpu_ns();
             self.finish_slice(&mut thread, slice, trap);

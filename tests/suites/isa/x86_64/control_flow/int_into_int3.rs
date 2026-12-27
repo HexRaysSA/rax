@@ -763,24 +763,32 @@ fn test_idt_delivery_faults_escalate_with_exact_error_codes() {
         ("null selector low", 2, 0, 0x0),
         ("null selector high", 3, 0, 0x0),
     ] {
-        let (mut vcpu, memory) = setup_vm(&[0xF4], None);
-        if name.starts_with("null") {
-            memory
-                .write_obj(0_u16, GuestAddress(IDT_BASE + 3 * 16 + 2))
-                .unwrap();
-        } else {
-            memory
-                .write_obj(value, GuestAddress(IDT_BASE + 3 * 16 + offset))
-                .unwrap();
+        // EXT is set if an exception was delivered, and clear if it was an
+        // instruction such as INT3 (Intel SDM Vol. 3A, 7.13).
+        for (is_instruction, ext) in [(true, 0), (false, 1)] {
+            let (mut vcpu, memory) = setup_vm(&[0xCC], None);
+            if name.starts_with("null") {
+                memory
+                    .write_obj(0_u16, GuestAddress(IDT_BASE + 3 * 16 + 2))
+                    .unwrap();
+            } else {
+                memory
+                    .write_obj(value, GuestAddress(IDT_BASE + 3 * 16 + offset))
+                    .unwrap();
+            }
+            if is_instruction {
+                assert!(vcpu.step().unwrap().is_none(), "{name}");
+            } else {
+                vcpu.inject_exception(3, None).unwrap();
+            }
+            let regs = vcpu.get_regs().unwrap();
+            assert_eq!(regs.rip, INT_HANDLER_ADDR, "{name}");
+            assert_eq!(
+                memory.read_obj::<u64>(GuestAddress(regs.rsp)).unwrap(),
+                expected_error | ext,
+                "{name} nested exception error code"
+            );
         }
-        vcpu.inject_exception(3, None).unwrap();
-        let regs = vcpu.get_regs().unwrap();
-        assert_eq!(regs.rip, INT_HANDLER_ADDR, "{name}");
-        assert_eq!(
-            memory.read_obj::<u64>(GuestAddress(regs.rsp)).unwrap(),
-            expected_error,
-            "{name} nested exception error code"
-        );
     }
 }
 
@@ -907,7 +915,7 @@ fn test_ist_switch_uses_validated_tss_pointer_and_aligned_stack() {
 
 #[test]
 fn test_ist_switch_rejects_tss_limit_before_reading_pointer() {
-    let (mut vcpu, memory) = setup_vm(&[0xF4], None);
+    let (mut vcpu, memory) = setup_vm(&[0xCC], None);
     memory
         .write_obj(1_u8, GuestAddress(IDT_BASE + 3 * 16 + 4))
         .unwrap();
@@ -920,13 +928,13 @@ fn test_ist_switch_rejects_tss_limit_before_reading_pointer() {
     sregs.tr.unusable = false;
     vcpu.set_sregs(&sregs).unwrap();
 
-    vcpu.inject_exception(3, None).unwrap();
+    assert!(vcpu.step().unwrap().is_none());
     let regs = vcpu.get_regs().unwrap();
     assert_eq!(regs.rip, INT_HANDLER_ADDR);
     assert_eq!(
         memory.read_obj::<u64>(GuestAddress(regs.rsp)).unwrap(),
         0x10,
-        "#TS error code names the current TSS without EXT for #BP delivery"
+        "#TS error code names the current TSS without EXT for INT3"
     );
 }
 

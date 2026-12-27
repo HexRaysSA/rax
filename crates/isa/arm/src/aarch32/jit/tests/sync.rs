@@ -2,7 +2,7 @@
 
 use super::differential::{Random, check, randomize};
 use super::env::{CODE, RAM_BASE, READ_ONLY, TestEnv};
-use crate::aarch32::jit::cache::{Translations, WatchedPage};
+use crate::aarch32::jit::views::{Translations, WatchedPage};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 
@@ -95,26 +95,37 @@ fn thumb_exclusives_have_offsets() {
 
 #[test]
 fn a_store_exclusive_without_its_reservation_fails() {
-    let cases: [(&str, Vec<u32>); 5] = [
-        ("no load", vec![0xe188_1f90]), // strex r1, r0, [r8]
+    // Each with whether a reservation of other bytes is open.
+    let cases: [(&str, bool, Vec<u32>); 7] = [
+        ("no load", false, vec![0xe188_1f90]), // strex r1, r0, [r8]
+        // strexd r1, r2, r3, [r8]
+        ("no load of a doubleword", false, vec![0xe1a8_1f92]),
+        // strexb r1, r0, [r11]
+        ("no load of an unmapped byte", false, vec![0xe1cb_1f90]),
         (
             "a second store",
+            false,
             // ldrex r0, [r8]; strex r1, r0, [r8]; strex r2, r0, [r8]
             vec![0xe198_0f9f, 0xe188_1f90, 0xe188_2f90],
         ),
         // ldrex r0, [r8]; strex r1, r0, [r9]
-        ("another address", vec![0xe198_0f9f, 0xe189_1f90]),
+        ("another address", true, vec![0xe198_0f9f, 0xe189_1f90]),
         // ldrex r0, [r8]; strexh r1, r0, [r8]
-        ("another size", vec![0xe198_0f9f, 0xe1e8_1f90]),
+        ("another size", true, vec![0xe198_0f9f, 0xe1e8_1f90]),
         // ldrex r0, [r8]; clrex; strex r1, r0, [r8]
         (
             "a cleared monitor",
+            false,
             vec![0xe198_0f9f, 0xf57f_f01f, 0xe188_1f90],
         ),
     ];
-    for (name, body) in cases {
-        let env = looping(v7(), &body);
-        check(&env, 1000, &|| format!("STREX after {name}"));
+    for (name, is_open, body) in cases {
+        let mut env = looping(v7(), &body);
+        env.cpu.regs[11] = READ_ONLY + 0x1000;
+        let stats = check(&env, 1000, &|| format!("STREX after {name}"));
+        if !is_open {
+            assert_eq!(stats.callouts, 0, "{name}: {stats:?}");
+        }
 
         let mut single = env.clone();
         single.load_words(CODE + 4 * body.len() as u32, &[0xeaff_fffe]);

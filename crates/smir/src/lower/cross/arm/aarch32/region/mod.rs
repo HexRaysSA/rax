@@ -62,6 +62,9 @@ pub struct RegionConfig {
     pub privileged: bool,
     /// The mode is Hyp.
     pub hypervisor: bool,
+    /// The mode has an SP and an LR of its own and shares the other registers
+    /// with User mode. Fast interrupts have more registers, and Hyp has fewer.
+    pub banks_stack: bool,
     /// The SPSR of the mode. User and System mode have none.
     pub saved_status: Option<SavedStatus>,
     /// MSR to the status byte writes only GE: the core has none of SSBS,
@@ -75,6 +78,9 @@ pub struct RegionConfig {
     /// through other CPUs or devices. Synchronization of the instruction
     /// stream then calls the runtime.
     pub foreign_code_changes: bool,
+    /// BXJ can enter the Jazelle state, because JMCR.JE is one. Otherwise it is
+    /// a BX.
+    pub jazelle: bool,
     /// Native code uses no optional instruction of the host. Tests select this
     /// to execute the code for hosts without them.
     pub baseline_host: bool,
@@ -151,13 +157,14 @@ impl Block {
         self.insns.last().map_or(self.pc, Insn::next)
     }
 
-    /// Whether no code follows the last instruction. A callout that ends the
-    /// region can still fall through, if its condition fails.
+    /// Whether no code follows the last instruction. A served instruction that
+    /// ends the region can still fall through, if its condition fails.
     pub fn is_closed(&self) -> bool {
         self.insns.last().is_some_and(|insn| {
             insn.condition.is_none()
                 && insn.op.is_control()
-                && !matches!(insn.op, Op::CompareBranch { .. } | Op::Callout(_))
+                && !insn.op.is_served()
+                && !matches!(insn.op, Op::CompareBranch { .. })
         })
     }
 }
@@ -221,10 +228,16 @@ pub enum ServiceKind {
     /// retry, or do what the inline code does: store if the memory still has
     /// [`A32NativeState::paired_value`]. `rd` receives the result.
     PairedStore { rd: u8, access: op::Exclusive },
-    /// Run an exclusive store that no exclusive load is paired with.
+    /// Run an exclusive store that no exclusive load is paired with. Native
+    /// code runs it only while there is no reservation.
     UnpairedStore,
     /// Run a register-only instruction whose decoding is retained.
     Helper,
+    /// Execute the retained decoding of an [`op::Op::System`], or of a write
+    /// to a status register whose inline code does not cover the value. It can
+    /// change what the PC, the mode and the address translation are, so the
+    /// runtime also finds the code to go on with.
+    System,
     /// Run the instruction.
     Callout,
 }
@@ -280,5 +293,23 @@ impl A32NativeState {
         let address = |offset: usize| base as u64 + offset as u64;
         self.exit = address(runtime.exit);
         self.service_thunk = address(runtime.service);
+    }
+
+    /// Adds the exceptions that native code has raised since the last call to
+    /// [`Self::fp_raised`]. The host still has them when native code calls
+    /// [`Self::service`].
+    ///
+    /// The service function calls this before it does floating-point
+    /// arithmetic, before it hands the state to the interpreter and before it
+    /// replies with an exit.
+    pub fn collect_exceptions(&mut self) {
+        self.fp_raised |= host::take_exceptions();
+    }
+
+    /// Has the host forget the exceptions that arithmetic of the service
+    /// function has raised. They are not those of the guest, so the function
+    /// calls this before native code goes on.
+    pub fn forget_exceptions() {
+        host::take_exceptions();
     }
 }

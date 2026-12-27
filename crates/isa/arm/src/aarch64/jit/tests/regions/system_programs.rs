@@ -6,7 +6,8 @@
 //! changes them. Each program changes them in a loop, with the invalidations and
 //! barriers that the architecture asks for, so that both sides must see every
 //! change at the same instruction. The handler of an exception skips the
-//! instruction that it returns to.
+//! instruction that it returns to. Some programs run at EL0, where only their
+//! handler can make the changes. A timer interrupts most of them.
 
 use super::encodings::{Side, difference};
 use super::*;
@@ -19,13 +20,18 @@ const CALLS: usize = 80;
 
 /// Where EL1 sees the level 3 table.
 const TABLES: u64 = UNMAPPED;
-/// Roots of a second address space, in which `OTHER_DATA` and `USER_READ_ONLY`
-/// map to other pages.
+/// Roots of the tables of two address spaces with the ASIDs 1 and 2. The second
+/// one maps `OTHER_DATA` and `USER_READ_ONLY` to other pages.
+const FIRST_TABLES: u64 = 0x1_0000;
 const SECOND_TABLES: u64 = 0x6_0000;
+const ASID: u32 = 48;
+/// The first tables are also those of the upper half.
+const UPPER_HALF: u64 = 0xffff_0000_0000_0000;
 
 /// Unchanged by the programs: TCR_EL1 without and with TBI0, SCTLR_EL1 without
 /// and with alignment checking, TTBR0_EL1 of both address spaces, the descriptor
-/// of `OTHER_DATA`, four values for it, and its page number for TLBI.
+/// of `OTHER_DATA` in the first one, four values for it, and its ASID and page
+/// number for TLBI.
 const TCR_VALUES: [u32; 2] = [10, 11];
 const SCTLR_VALUES: [u32; 2] = [16, 17];
 const TTBR_VALUES: [u32; 2] = [18, 19];
@@ -34,6 +40,15 @@ const DESCRIPTORS: [u32; 4] = [21, 22, 23, 24];
 const PAGE_NUMBER: u32 = 25;
 const COUNTER: u32 = 26;
 const BASES: std::ops::RangeInclusive<u32> = 27..=30;
+/// The handler of the timer counts interrupts in the first register and adds the
+/// second one to the time for the next deadline.
+const INTERRUPTS: u8 = 12;
+const INTERVAL: u8 = 13;
+
+/// Offsets of the handlers of synchronous exceptions and of interrupts: from EL1
+/// with `SP_EL0`, from EL1 with `SP_EL1` and from EL0.
+const SYNCHRONOUS: [u64; 3] = [0x000, 0x200, 0x400];
+const INTERRUPT: [u64; 3] = [0x080, 0x280, 0x480];
 
 const TCR_TBI0: u64 = 1 << 37;
 
@@ -78,9 +93,10 @@ fn access(random: &mut Random) -> Vec<u32> {
     }]
 }
 
-/// Instructions that change how the CPU translates or checks addresses.
+/// Instructions that change how the CPU translates or checks addresses, whether
+/// interrupts are taken, or which SP is in use.
 fn change(random: &mut Random) -> Vec<u32> {
-    match random.below(6) {
+    match random.below(9) {
         0 | 1 => {
             let value = random.pick(&DESCRIPTORS);
             let invalidate = random.pick(&[
@@ -89,6 +105,7 @@ fn change(random: &mut Random) -> Vec<u32> {
                 0xd508_8720 | PAGE_NUMBER, // tlbi vae1, page
                 0xd508_8360 | PAGE_NUMBER, // tlbi vaae1is, page
                 0xd508_87a0 | PAGE_NUMBER, // tlbi vale1, page
+                0xd508_8740 | PAGE_NUMBER, // tlbi aside1, page
             ]);
             // str value, [descriptor]
             let store = 0xf900_0000 | DESCRIPTOR << 5 | value;
@@ -97,7 +114,10 @@ fn change(random: &mut Random) -> Vec<u32> {
         2 => vec![0xd518_2000 | random.pick(&TTBR_VALUES), ISB], // msr ttbr0_el1, value
         3 => vec![0xd518_1000 | random.pick(&SCTLR_VALUES), ISB], // msr sctlr_el1, value
         4 => vec![0xd518_2040 | random.pick(&TCR_VALUES), ISB],  // msr tcr_el1, value
-        _ => vec![0xd500_409f | (random.below(2) as u32) << 8],  // msr pan, #0 or #1
+        5 => vec![0xd500_409f | (random.below(2) as u32) << 8],  // msr pan, #0 or #1
+        6 => vec![0xd500_40bf | (random.below(2) as u32) << 8],  // msr spsel, #0 or #1
+        7 => vec![random.pick(&[0xd503_42df, 0xd503_42ff])],     // msr daifset or daifclr, #2
+        _ => vec![0xd51b_4220 | random.pick(&[0, 1, 2, 31])],    // msr daif, register
     }
 }
 
@@ -105,11 +125,14 @@ fn change(random: &mut Random) -> Vec<u32> {
 fn observe(random: &mut Random) -> Vec<u32> {
     let register = random.below(8) as u32;
     let base = BASES.start() + random.below(4) as u32;
-    match random.below(6) {
+    match random.below(10) {
         0 | 1 => vec![0xd53b_e040 | register], // mrs register, cntvct_el0
         2 => vec![0xd538_5200 | register],     // mrs register, esr_el1
         3 => vec![0xd538_6000 | register],     // mrs register, far_el1
-        4 => vec![0xd400_0001],                // svc #0
+        4 | 5 => vec![0xd400_0001],            // svc #0
+        6 => vec![0xd53b_4220 | register],     // mrs register, daif
+        7 => vec![0xd538_4000 | register],     // mrs register, spsr_el1
+        8 => vec![0x9100_03e0 | register],     // mov register, sp
         // at s1e1w, base; isb; mrs register, par_el1
         _ => vec![0xd508_7820 | base, ISB, 0xd538_7400 | register],
     }
@@ -146,19 +169,65 @@ fn program(random: &mut Random) -> Vec<u32> {
     words
 }
 
-fn prepare(side: &mut Side, words: &[u32], seed: u64) {
-    side.prepare(NOP, 1, seed);
+/// Write the handlers of all exceptions that the programs cause.
+fn write_handlers(memory: &mut dyn ArmMemory, random: &mut Random) {
+    let skip = [
+        0xd538_4029, // mrs x9, elr_el1
+        0x9100_1129, // add x9, x9, #4
+        0xd518_4029, // msr elr_el1, x9
+        0xd69f_03e0, // eret
+    ];
+    let next_deadline = [
+        0xd53b_e029, // mrs x9, cntpct_el0
+        0x8b0d_0129, // add x9, x9, x13
+        0xd51b_e249, // msr cntp_cval_el0, x9
+        0x9100_058c, // add x12, x12, #1
+        0xd69f_03e0, // eret
+    ];
+    let mut write = |offset: u64, words: &[u32]| {
+        for (index, &word) in words.iter().enumerate() {
+            let address = PHYSICAL + VECTORS + offset + 4 * index as u64;
+            memory.write_u32(address, word).unwrap();
+        }
+    };
+    for offset in SYNCHRONOUS {
+        let mut handler = Vec::new();
+        if random.below(2) == 0 {
+            handler = change(random);
+            // Interrupts would replace the state that the handler returns to.
+            handler.retain(|&word| !changes_interrupts(word));
+        }
+        handler.extend(skip);
+        write(offset, &handler);
+    }
+    for offset in INTERRUPT {
+        write(offset, &next_deadline);
+    }
+}
+
+/// Whether `word` is `MSR DAIF`, `MSR DAIFSet` or `MSR DAIFClr`.
+fn changes_interrupts(word: u32) -> bool {
+    word & !31 == 0xd51b_4220 || word & 0xffff_f0df == 0xd503_40df
+}
+
+/// Prepare the CPU for the program and return its address.
+fn prepare(side: &mut Side, words: &[u32], seed: u64) -> u64 {
     let random = &mut Random(seed ^ 0x7ab1e);
+    let half = random.pick(&[0, UPPER_HALF]);
+    side.prepare(NOP, random.pick(&[0, 1, 1, 1]), seed);
     let cpu = &mut side.cpu;
     let memory = cpu.memory.as_mut();
+    // What differs between the address spaces belongs to their ASIDs.
     let descriptors = [
-        (PHYSICAL + OTHER_DATA) | PAGE | READ_WRITE,
-        (PHYSICAL + USER_DATA) | PAGE | READ_ONLY,
-        (PHYSICAL + STACK) | PAGE | KERNEL_READ_WRITE,
+        (PHYSICAL + OTHER_DATA) | PAGE | READ_WRITE | NOT_GLOBAL,
+        (PHYSICAL + USER_DATA) | PAGE | READ_ONLY | NOT_GLOBAL,
+        (PHYSICAL + STACK) | PAGE | KERNEL_READ_WRITE | NOT_GLOBAL,
         0,
     ];
     map_page(memory, TABLES, LEVEL3_TABLE | PAGE | KERNEL_READ_WRITE);
     map_page(memory, OTHER_DATA, descriptors[0]);
+    let read_only = (PHYSICAL + USER_READ_ONLY) | PAGE | READ_ONLY | NOT_GLOBAL;
+    map_page(memory, USER_READ_ONLY, read_only);
     let [level1, level2, level3] = [1, 2, 3].map(|level| SECOND_TABLES + 0x1000 * level);
     for (address, next) in [(SECOND_TABLES, level1), (level1, level2), (level2, level3)] {
         memory.write_u64(address, next | 0b11).unwrap();
@@ -168,7 +237,7 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) {
         memory.write_u64(level3 + entry, descriptor).unwrap();
     }
     for (page, target) in [(OTHER_DATA, USER_DATA), (USER_READ_ONLY, OTHER_DATA)] {
-        let descriptor = (PHYSICAL + target) | PAGE | READ_WRITE;
+        let descriptor = (PHYSICAL + target) | PAGE | READ_WRITE | NOT_GLOBAL;
         memory
             .write_u64(level3 + (page >> 12) * 8, descriptor)
             .unwrap();
@@ -177,16 +246,7 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) {
         let address = PHYSICAL + CODE + 4 * index as u64;
         memory.write_u32(address, *word).unwrap();
     }
-    let handler = [
-        0xd538_4029, // mrs x9, elr_el1
-        0x9100_1129, // add x9, x9, #4
-        0xd518_4029, // msr elr_el1, x9
-        0xd69f_03e0, // eret
-    ];
-    for (index, word) in handler.into_iter().enumerate() {
-        let address = PHYSICAL + VECTORS + 0x200 + 4 * index as u64;
-        memory.write_u32(address, word).unwrap();
-    }
+    write_handlers(memory, random);
 
     let sctlr = Setup::at(1).sctlr;
     let registers = &mut cpu.sysregs.el1;
@@ -194,9 +254,18 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) {
     registers.sctlr = sctlr;
     registers.tcr &= !TCR_TBI0;
     let tcr = registers.tcr;
-    registers.ttbr0 = 0x1_0000;
+    let tables = [1 << ASID | FIRST_TABLES, 2 << ASID | SECOND_TABLES];
+    registers.ttbr0 = tables[0];
+    registers.ttbr1 = FIRST_TABLES;
+    registers.vbar = half | VECTORS;
     cpu.sysregs.cntpct_el0 = 0;
     cpu.sysregs.cntvct_el0 = 0;
+    // The timer interrupts the CPU without an interrupt controller.
+    cpu.gic = None;
+    cpu.sysregs.cntp_ctl_el0 = random.pick(&[0, 1, 1, 1]);
+    cpu.sysregs.cntp_cval_el0 = random.below(300) * AArch64Cpu::TIMER_TICKS_PER_INSN;
+    cpu.daif = random.pick(&[0, 0, 0xf]);
+    cpu.sp_el = [STACK + 0x400, STACK + 0x800, 0, 0];
     cpu.pan = false;
     cpu.update_mmu_config();
     cpu.fpcr = 0;
@@ -206,21 +275,26 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) {
     for (register, value) in SCTLR_VALUES.into_iter().zip([sctlr, sctlr | 1 << 1]) {
         cpu.set_x(register as u8, value);
     }
-    for (register, value) in TTBR_VALUES.into_iter().zip([0x1_0000, SECOND_TABLES]) {
+    for (register, value) in TTBR_VALUES.into_iter().zip(tables) {
         cpu.set_x(register as u8, value);
     }
     for (register, value) in DESCRIPTORS.into_iter().zip(descriptors) {
         cpu.set_x(register as u8, value);
     }
     cpu.set_x(DESCRIPTOR as u8, TABLES + (OTHER_DATA >> 12) * 8);
-    cpu.set_x(PAGE_NUMBER as u8, OTHER_DATA >> 12);
+    cpu.set_x(PAGE_NUMBER as u8, 1 << ASID | OTHER_DATA >> 12);
     cpu.set_x(COUNTER as u8, 2 + random.below(10));
+    cpu.set_x(INTERRUPTS, 0);
+    // The handler needs five instructions.
+    let interval = 6 + random.below(200);
+    cpu.set_x(INTERVAL, interval * AArch64Cpu::TIMER_TICKS_PER_INSN);
     for base in BASES {
         let page = random.pick(&[
             OTHER_DATA,
             OTHER_DATA,
             USER_DATA,
             KERNEL_DATA,
+            UPPER_HALF | KERNEL_DATA,
             USER_READ_ONLY,
             STACK,
         ]);
@@ -232,17 +306,19 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) {
         let tag = random.pick(&[0, 0, 0, 0x5a << 56]);
         cpu.set_x(base as u8, tag | page + offset);
     }
+    cpu.set_pc(half | CODE);
     cpu.clear_jit_cache();
+    half | CODE
 }
 
 /// Run the program on both sides. Returns the number of attempted instructions
 /// and what differs.
 fn compare_programs(sides: &mut [Side; 2], words: &[u32], seed: u64) -> (u64, Option<String>) {
     let [native, direct] = sides;
-    prepare(native, words, seed);
-    prepare(direct, words, seed);
+    let code = prepare(native, words, seed);
+    assert_eq!(prepare(direct, words, seed), code);
     let random = &mut Random(seed ^ 0xca11);
-    let end = CODE + 4 * words.len() as u64;
+    let end = code + 4 * words.len() as u64;
     let mut executed = 0;
     for call in 0..CALLS {
         let start = native.cpu.get_pc();
@@ -274,10 +350,13 @@ fn compare_programs(sides: &mut [Side; 2], words: &[u32], seed: u64) -> (u64, Op
     (executed, None)
 }
 
-/// Replace the instructions that a failure does not need.
-fn reduce(sides: &mut [Side; 2], words: &[u32], seed: u64) -> (Vec<u32>, String) {
+/// Replace the instructions that `failure` does not need. If the program only
+/// fails after the ones before it, it stays as it is.
+fn reduce(sides: &mut [Side; 2], words: &[u32], seed: u64, failure: String) -> (Vec<u32>, String) {
     let mut words = words.to_vec();
-    let mut failure = compare_programs(sides, &words, seed).1.unwrap();
+    let Some(mut failure) = compare_programs(sides, &words, seed).1 else {
+        return (words, format!("only after other programs, {failure}"));
+    };
     let mut changed = true;
     while changed {
         changed = false;
@@ -315,13 +394,15 @@ fn kernel_programs_match_the_interpreter() {
     };
     let mut sides = new_sides();
     let mut executed = 0;
+    let mut interrupts = 0;
     let mut failures = Vec::new();
     for seed in first..first + programs {
         let words = program(&mut Random(seed));
         let (attempts, failure) = compare_programs(&mut sides, &words, seed);
         executed += attempts;
-        if failure.is_some() {
-            let (words, failure) = reduce(&mut sides, &words, seed);
+        interrupts += sides[1].cpu.get_x(INTERRUPTS);
+        if let Some(failure) = failure {
+            let (words, failure) = reduce(&mut sides, &words, seed, failure);
             failures.push(format!("seed {seed}: {words:#010x?}: {failure}"));
             sides = new_sides();
         }
@@ -330,7 +411,11 @@ fn kernel_programs_match_the_interpreter() {
         }
     }
     let native = native_instructions(&sides[0].cpu);
-    println!("{executed} instructions of {programs} programs, {native} in native code");
+    println!(
+        "{executed} instructions of {programs} programs, {native} in native code, \
+         {interrupts} interrupts"
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(native > 40 * programs, "only {native} native instructions");
+    assert!(interrupts > programs / 2, "only {interrupts} interrupts");
 }

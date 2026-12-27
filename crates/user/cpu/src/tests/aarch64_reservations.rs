@@ -80,6 +80,9 @@ fn stores_of_a_parallel_thread_revoke_the_reservation_of_native_code() {
     let mut cpu = thread(&shared, CODE);
     cpu.core_mut().set_x(6, CHANGES);
     cpu.core_mut().set_x(8, 3);
+    // Every guest thread has a CPU before it starts. Native code of an x86-64 host
+    // compares only the value while there is no second one.
+    let _peer = thread(&shared, CODE);
     let stopped = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {

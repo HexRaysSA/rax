@@ -33,6 +33,7 @@ pub(super) struct Fingerprint {
     unaligned_fixup: bool,
     shared: bool,
     foreign_code_changes: bool,
+    jazelle: bool,
 }
 
 impl Fingerprint {
@@ -57,27 +58,41 @@ impl Fingerprint {
             unaligned_fixup,
             shared,
             foreign_code_changes,
+            jazelle: cpu.jazelle.enabled(),
         }
     }
 }
 
-/// The inputs of address translation. Cached translations are dropped when
-/// one of them changed.
+/// The registers that select a translation of each address. Cached
+/// translations hold in the state for which they were made, and again when it
+/// returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct TranslationKey {
-    writes: u32,
-    sctlr: u32,
-    ttbr: [u64; 2],
-    ttbcr: u32,
-    dacr: u32,
-    fcse: u32,
-    context_id: u32,
+pub(super) struct TranslationState {
+    pub(super) sctlr: u32,
+    pub(super) ttbr: [u64; 2],
+    pub(super) ttbcr: u32,
+    pub(super) dacr: u32,
+    pub(super) fcse: u32,
+    pub(super) context_id: u32,
 }
 
-impl TranslationKey {
+impl TranslationState {
+    /// Whether the translation tables have the long descriptor format
+    /// (TTBCR.EAE).
+    pub(super) fn has_long_descriptors(&self) -> bool {
+        self.ttbcr >> 31 != 0
+    }
+
+    /// Whether the global mappings of the short descriptor format in `other`
+    /// hold here, apart from the access that the DACR gives to domains. A TLB
+    /// keeps them while the tables and the ASID change.
+    pub(super) fn shares_global_mappings(&self, other: &Self) -> bool {
+        (self.sctlr, self.ttbcr, self.fcse) == (other.sctlr, other.ttbcr, other.fcse)
+            && !self.has_long_descriptors()
+    }
+
     pub(super) fn of(cpu: &Armv7Cpu) -> Self {
-        TranslationKey {
-            writes: cpu.translation_writes,
+        TranslationState {
             sctlr: cpu.cp15.sctlr.bits(),
             ttbr: [cpu.cp15.ttbr0, cpu.cp15.ttbr1],
             ttbcr: cpu.cp15.ttbcr,
@@ -143,12 +158,31 @@ pub(super) fn region_config<E: RegionEnv>(env: &mut E) -> RegionConfig {
         user_or_system: cpu.is_user_or_system(),
         privileged: cpu.is_privileged(),
         hypervisor: cpu.cpsr.mode == ProcessorMode::Hyp as u8,
+        banks_stack: banks_stack(cpu.cpsr.mode),
         saved_status,
         plain_status: cpu.pstate_features.is_empty(),
         shared,
         foreign_code_changes,
+        jazelle: cpu.core_profile().has_jazelle_dbx() && cpu.jazelle.enabled(),
         baseline_host: false,
         fp,
+    }
+}
+
+/// [`RegionConfig::banks_stack`] of `mode`.
+fn banks_stack(mode: u8) -> bool {
+    match ProcessorMode::from_bits(mode) {
+        Some(
+            ProcessorMode::Irq
+            | ProcessorMode::Supervisor
+            | ProcessorMode::Monitor
+            | ProcessorMode::Abort
+            | ProcessorMode::Undefined,
+        ) => true,
+        Some(
+            ProcessorMode::User | ProcessorMode::Fiq | ProcessorMode::Hyp | ProcessorMode::System,
+        )
+        | None => false,
     }
 }
 

@@ -157,6 +157,7 @@ impl EbpfLifter {
                             dialect: self.dialect,
                             endian: self.endian,
                             size: marker_size,
+                            jumps: false,
                         },
                     ));
                     return Ok((

@@ -91,11 +91,11 @@ impl AArch64Cpu {
         // reservation from before the run, or ran a fallback instruction directly
         // through the interpreter (which may have written RAM outside the undo
         // log), keep the exact result without replaying.
-        if native_res.retired == 0 || native_res.fallback_exit.is_some() || fallback_dirty {
+        if native_res.attempts == 0 || native_res.fallback_exit.is_some() || fallback_dirty {
             // Note: fallback blocks already ran through the direct interpreter
             // directly, so if a region contains fallbacks and exited cleanly we
             // still keep the exact native result without double-stepping.
-            if native_res.retired == 0 {
+            if native_res.attempts == 0 {
                 for (addr, size, old_bytes) in undo_log.into_iter().rev() {
                     for (i, &b) in old_bytes[..usize::from(size)].iter().enumerate() {
                         let _ = self.mem_write_u8(addr.wrapping_add(i as u64), b);
@@ -109,7 +109,7 @@ impl AArch64Cpu {
         }
 
         let post_native = A64VerifySnapshot::capture(self);
-        let k = native_res.retired;
+        let k = native_res.attempts;
 
         // Undo every guest memory write performed during the native pass.
         for (addr, size, old_bytes) in undo_log.into_iter().rev() {

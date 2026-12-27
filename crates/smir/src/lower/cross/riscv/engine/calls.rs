@@ -87,7 +87,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if self.state.environment {
             self.m.float_suspend(frame::ENVIRONMENT);
         } else {
-            self.m.float_save_flags(frame::ENVIRONMENT);
+            self.with_sticky_flags(|e| e.m.float_save_flags(frame::ENVIRONMENT));
         }
         // Register arguments move first because the other kinds only write
         // argument registers whose old values are then no longer needed.
@@ -124,7 +124,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if self.state.environment {
             self.m.float_resume(frame::ENVIRONMENT);
         } else {
-            self.m.float_restore_flags(frame::ENVIRONMENT);
+            self.with_sticky_flags(|e| e.m.float_restore_flags(frame::ENVIRONMENT));
         }
         self.forget_translations();
         Ok(())

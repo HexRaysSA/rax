@@ -121,6 +121,7 @@ pub(super) unsafe extern "C" fn rax_a64_vec_load(
     // this synchronous native call. No framing callback retains a CPU borrow.
     let st = unsafe { &mut *state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    cpu.jit.lose_host_monitor();
     let length = (size as usize).min(REGISTER_BYTES);
     let mut bytes = [0; REGISTER_BYTES];
     if cpu.jit_load_across_pages(addr, &mut bytes[..length]) {
@@ -154,6 +155,7 @@ pub(super) unsafe extern "C" fn rax_a64_vec_store(
     // SAFETY: as in `rax_a64_vec_load`.
     let st = unsafe { &*state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    cpu.jit.lose_host_monitor();
     let length = (size as usize).min(REGISTER_BYTES);
     let bytes = read_slot(st, src_idx);
     if cpu.jit_store_across_pages(addr, &bytes[..length]) {
@@ -191,6 +193,7 @@ pub(super) unsafe extern "C" fn rax_a64_vec_pair_load(
     // SAFETY: as in `rax_a64_vec_load`.
     let st = unsafe { &mut *state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    cpu.jit.lose_host_monitor();
     let element = match size {
         4 | 8 | 16 => size as usize,
         _ => return 0,
@@ -229,6 +232,7 @@ pub(super) unsafe extern "C" fn rax_a64_vec_pair_store(
     // SAFETY: as in `rax_a64_vec_load`.
     let st = unsafe { &*state };
     let cpu = unsafe { &mut *(st.ctx as *mut AArch64Cpu) };
+    cpu.jit.lose_host_monitor();
     let element = match size {
         4 | 8 | 16 => size as usize,
         _ => return 0,

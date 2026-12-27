@@ -132,6 +132,32 @@ pub(crate) fn bf16_dot_result_with_fpcr(bits: u32, fpcr: u32) -> u32 {
         bits
     }
 }
+/// Four copies of `word`.
+pub(crate) fn same_words(word: u32) -> u128 {
+    u128::from(word) * 0x0000_0001_0000_0001_0000_0001_0000_0001
+}
+/// The low `lanes` words of `BFDOT`: a single-precision number of `sum` plus the
+/// dot product of two pairs of numbers. The other words are zero.
+pub(crate) fn bf16_dot_products(sum: u128, n: u128, m: u128, lanes: u32, fpcr: u32) -> u128 {
+    (0..lanes).map(|lane| lane * 32).fold(0, |result, shift| {
+        let [sum, n, m] = [sum, n, m].map(|vector| (vector >> shift) as u32);
+        let number = bf16_dot_result_with_fpcr(bfdotadd_ebf0(sum, n, m), fpcr);
+        result | u128::from(number) << shift
+    })
+}
+/// `BFMMLA`: the sum of `sum` and the product of two matrices, which have a row
+/// of four numbers in each half of `n` and `m`.
+pub(crate) fn bf16_matrix_product(sum: u128, n: u128, m: u128, fpcr: u32) -> u128 {
+    (0..4_u32).fold(0, |result, lane| {
+        let shift = lane * 32;
+        let row = (n >> (64 * (lane / 2))) as u64;
+        let column = (m >> (64 * (lane % 2))) as u64;
+        // Two steps of `BFDOT`.
+        let first = bfdotadd_ebf0((sum >> shift) as u32, row as u32, column as u32);
+        let second = bfdotadd_ebf0(first, (row >> 32) as u32, (column >> 32) as u32);
+        result | u128::from(bf16_dot_result_with_fpcr(second, fpcr)) << shift
+    })
+}
 #[inline]
 pub(crate) fn bfmlal_f32_input_with_fpcr(bits: u32, fpcr: u32) -> u32 {
     if fpcr & FPCR_AH != 0 && fp32_is_tiny(bits) {

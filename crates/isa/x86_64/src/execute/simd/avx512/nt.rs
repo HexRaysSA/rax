@@ -4,10 +4,7 @@ use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
-use super::{
-    evex_scaled_disp8_addr, load_mem_bytes, read_reg_bytes, store_mem_bytes, vl_bytes_of,
-    write_vec_vl,
-};
+use super::{evex_scaled_disp8_addr, load_mem_bytes, read_reg_bytes, vl_bytes_of, write_vec_vl};
 
 /// EVEX VMOVNTDQA: non-temporal aligned vector load. Cache hints are not
 /// architectural in the emulator, so this is modeled as a memory vector load.
@@ -70,7 +67,7 @@ pub fn evex_nt_store(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
         return Ok(None);
     }
     let data = read_reg_bytes(vcpu, src, vl_bytes);
-    store_mem_bytes(vcpu, addr, 8, vl_bytes / 8, &data)?;
+    vcpu.store_elements(addr, 8, u64::MAX, &data[..vl_bytes])?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

@@ -1,12 +1,22 @@
 //! Batches of instructions that end where single steps would.
 
+use std::sync::Arc;
+
 use super::{Result, VCpu, VcpuExit, X86_64Vcpu};
-use rax_contracts::RetirementStop;
+use rax_contracts::{OwnerChanges, RetirementStop};
 use rax_core::sync::kick_bits;
 
 /// Requests of other threads that end with the start of a batch. The CPU
 /// answers those for changed code and translations itself.
 const WAKEUPS: u32 = kick_bits::RUN_NOTIFICATIONS & !(kick_bits::SMC | kick_bits::TLB);
+
+/// Shortest batch for which native code is faster than single steps, if the
+/// tables for it are still valid from the last batch.
+const NATIVE_MINIMUM: u64 = 8;
+
+/// The same if each region has to compare its source first and the translations
+/// of user memory are gone.
+const COMPARED_MINIMUM: u64 = 40;
 
 impl X86_64Vcpu {
     /// Do what `budget` calls of [`VCpu::step_insn`] do, in native code where
@@ -16,7 +26,15 @@ impl X86_64Vcpu {
         budget: u64,
         until: Option<u64>,
         attempted: &mut u64,
+        changes: OwnerChanges,
     ) -> Result<Option<VcpuExit>> {
+        if changes == OwnerChanges::Possible {
+            // Every region compares its source once. Nobody makes a store that
+            // is not reported before the next call.
+            self.owner_may_store();
+            self.serialize_instructions();
+            self.mmu.begin_user_run();
+        }
         *attempted = self.regs.rip;
         if budget == 0 || until == Some(self.regs.rip) {
             return Ok(None);
@@ -26,10 +44,15 @@ impl X86_64Vcpu {
             return self.step_single();
         }
         self.kick.take(WAKEUPS);
-        self.owner_may_store();
-        let result = self.run_batch(budget, until);
+        let minimum = match changes {
+            OwnerChanges::Possible => COMPARED_MINIMUM,
+            OwnerChanges::None => NATIVE_MINIMUM,
+        };
+        let result = self.run_batch(budget, until, budget >= minimum);
+        // As behind native code, RFLAGS contains the result of the last ALU
+        // instruction.
+        self.materialize_flags();
         self.jit_pc_bounds = None;
-        self.owner_may_store();
         *attempted = self.attempted_rip;
         result
     }
@@ -40,7 +63,7 @@ impl X86_64Vcpu {
         if self.single_step || !self.debug_breakpoints.is_empty() {
             return true;
         }
-        self.jit_pc_bounds.is_some() || self.mmu.mem_rec_on()
+        self.jit_pc_bounds.is_some() || self.mmu.records_everything()
     }
 
     /// [`VCpu::step_insn`] as a step of a batch.
@@ -53,23 +76,38 @@ impl X86_64Vcpu {
         Ok(exit)
     }
 
-    fn run_batch(&mut self, budget: u64, until: Option<u64>) -> Result<Option<VcpuExit>> {
+    fn run_batch(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        is_native: bool,
+    ) -> Result<Option<VcpuExit>> {
+        let stops = Arc::clone(&self.stop_ranges);
         let mut left = budget;
         while left != 0 && until != Some(self.regs.rip) {
             let rip = self.regs.rip;
+            let gap = stops.gap_around_until(rip, until);
+            if gap.is_none() && left != budget {
+                break;
+            }
             self.attempted_rip = rip;
             if self.jit_callout_exit.is_none() {
                 self.io_completion_result()?;
             }
-            // Neither native code nor the interpreter leaves the addresses on
-            // this side of the stop address.
-            self.jit_pc_bounds = until.map(|stop| {
-                if rip < stop {
-                    (0, stop)
-                } else {
-                    (stop + 1, u64::MAX)
+            let Some(gap) = gap.filter(|_| is_native) else {
+                left -= 1;
+                if let Some(exit) = self.step_single()? {
+                    return Ok(Some(exit));
                 }
-            });
+                if self.has_to_return() {
+                    break;
+                }
+                continue;
+            };
+            // Neither native code nor the interpreter leaves the addresses
+            // between two stops.
+            let is_limited = until.is_some() || !stops.is_empty();
+            self.jit_pc_bounds = is_limited.then_some(gap);
             let entries = self.exception_entries;
             let run = self.run_retirement_budget_inner(left)?;
             if matches!(run.stop, RetirementStop::StateChange) {
@@ -90,10 +128,15 @@ impl X86_64Vcpu {
                 RetirementStop::Exit(exit) => return Ok(Some(exit)),
                 RetirementStop::Fault(error) => return Err(error),
             }
-            if self.kick.is_pending() {
+            if self.has_to_return() {
                 break;
             }
         }
         Ok(None)
+    }
+
+    /// Whether the embedder has something to do before the next instruction.
+    fn has_to_return(&self) -> bool {
+        self.kick.is_pending() || self.mmu.has_watched_access()
     }
 }

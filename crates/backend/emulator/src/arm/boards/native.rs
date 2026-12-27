@@ -13,8 +13,11 @@ use rax_contracts::budget as generic;
 use rax_contracts::{RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
-use rax_isa_arm::aarch32::jit::physical::PhysicalPages;
-use rax_isa_arm::aarch32::jit::{CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, Step};
+use rax_isa_arm::aarch32::jit::physical::{Backing, PhysicalPages};
+use rax_isa_arm::aarch32::jit::{
+    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, Step, TranslationScope,
+};
+use rax_isa_arm::aarch32::memory::mmu_v6::V6Translation;
 use rax_model_arm::decoder::DecodedInsn;
 use vm_memory::GuestMemoryMmap;
 
@@ -26,6 +29,33 @@ pub(super) enum PageUse {
     Write,
 }
 
+/// The state of a board's address decoder, and the host addresses of memory
+/// that only the CPU accesses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct MemoryMap {
+    pub(super) decoder: u32,
+    pub(super) private: [usize; 3],
+}
+
+/// The page that a guest page is translated to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PhysicalPage {
+    pub(super) backing: Backing,
+    pub(super) scope: TranslationScope,
+}
+
+impl From<V6Translation> for PhysicalPage {
+    fn from(translation: V6Translation) -> Self {
+        PhysicalPage {
+            backing: Backing::Ram(u64::from(translation.pa)),
+            scope: TranslationScope {
+                is_page: translation.is_small_page,
+                global_domain: translation.global_domain,
+            },
+        }
+    }
+}
+
 /// The native code of a board CPU.
 pub(super) struct NativeExecution {
     /// Absent while it runs the CPU.
@@ -33,7 +63,7 @@ pub(super) struct NativeExecution {
     pages: PhysicalPages,
     is_allowed: bool,
     /// The conditions under which the cached translations were made.
-    memory_map: u32,
+    memory_map: MemoryMap,
     has_private_stores: bool,
 }
 
@@ -43,7 +73,7 @@ impl NativeExecution {
             regions: Some(Box::default()),
             pages: PhysicalPages::new(memory),
             is_allowed: false,
-            memory_map: 0,
+            memory_map: MemoryMap::default(),
             has_private_stores: false,
         }
     }
@@ -81,6 +111,13 @@ impl NativeExecution {
         self.regions
             .as_ref()
             .map_or(0, |regions| regions.stats().native_instructions)
+    }
+
+    #[cfg(all(test, feature = "smir-jit"))]
+    pub(super) fn stats(&self) -> rax_isa_arm::aarch32::jit::RegionStats {
+        self.regions
+            .as_ref()
+            .map_or_else(Default::default, |regions| regions.stats())
     }
 
     /// Enables native code whatever the environment says.
@@ -157,6 +194,10 @@ pub(super) trait NativeBoard: VCpu {
     /// the PC, whose decoding is `insn`.
     fn step_board_decoded(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>>;
 
+    /// Does what [`RegionEnv::execute_system`] describes. The instruction
+    /// touches no device, and [`retire`](Self::retire) counts it.
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool;
+
     /// Moves the board's clocks and counters by completed instructions that
     /// touched only registers and RAM.
     fn retire(&mut self, instructions: u32);
@@ -165,9 +206,15 @@ pub(super) trait NativeBoard: VCpu {
     fn quiet(&mut self) -> Quiet;
 
     /// The physical page behind the guest page at `page`, if the current mode
-    /// may access all of it in this way and it is plain RAM. The query has no
-    /// architectural effect.
-    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<u64>;
+    /// may access all of it in this way and that has no effect outside the
+    /// page. The query has no architectural effect.
+    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage>;
+
+    /// Whether loads at `page` read the page `code`, which is the one that
+    /// instructions there are fetched from.
+    fn reads_code(&mut self, page: u32, code: PhysicalPage) -> bool {
+        self.physical_page(page, PageUse::Read) == Some(code)
+    }
 
     /// The address of the CPU's exclusive reservation, if it has one.
     fn exclusive_address(&self) -> Option<u32>;
@@ -182,8 +229,15 @@ pub(super) trait NativeBoard: VCpu {
     /// Whether data accesses are big-endian in the CPU's current state.
     fn big_endian_data(&self) -> bool;
 
-    /// A value that changes when physical addresses change their meaning.
-    fn memory_map(&self) -> u32 {
+    /// A value that changes when physical addresses change their meaning or
+    /// a [private page](Backing::Private) moves.
+    fn memory_map(&self) -> MemoryMap {
+        MemoryMap::default()
+    }
+
+    /// Counts the writes of [`step_board`](Self::step_board) and
+    /// [`execute_system`](Self::execute_system) to private memory.
+    fn private_writes(&self) -> u64 {
         0
     }
 
@@ -215,6 +269,7 @@ pub(super) fn run<B: NativeBoard>(board: &mut B, budget: u64) -> Result<Retireme
         allowance: 0,
         pending_interrupts: 0,
         stop: None,
+        last_page: None,
     };
     let (retired, stop) = loop {
         let retired = env.board.instruction_count().wrapping_sub(start);
@@ -254,9 +309,17 @@ struct BoardEnv<'a, B> {
     pending_interrupts: u32,
     /// The reason why the whole run ends.
     stop: Option<RetirementStop>,
+    /// The page of the last translation.
+    last_page: Option<PhysicalPage>,
 }
 
 impl<B: NativeBoard> BoardEnv<'_, B> {
+    /// The memory behind `page`.
+    fn translate(&mut self, page: u32, access: PageUse) -> Option<Backing> {
+        self.last_page = self.board.physical_page(page, access);
+        self.last_page.map(|page| page.backing)
+    }
+
     /// Runs `step`, which attempts one instruction, and accounts for it.
     fn attempt(&mut self, step: impl FnOnce(&mut B) -> Result<Option<VcpuExit>>) -> Step {
         let before = self.board.instruction_count();
@@ -305,6 +368,10 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
         self.attempt(|board| board.step_board_decoded(insn))
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        self.board.execute_system(insn)
+    }
+
     fn retire(&mut self, instructions: u32) {
         self.board.retire(instructions);
         rax_core::timing::record_retirement(u64::from(instructions));
@@ -312,29 +379,37 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
     }
 
     fn code_identity(&mut self, page: u32) -> Option<u64> {
-        let physical = self.board.physical_page(page, PageUse::Fetch)?;
-        self.board.native().pages.readable(physical)?;
-        Some(physical)
+        let page = self.translate(page, PageUse::Fetch)?;
+        self.board.native().pages.host(page, false)?;
+        Some(page.identity())
     }
 
     fn code_page(&mut self, page: u32, bytes: &mut [u8; PAGE_SIZE]) -> Option<u64> {
-        let physical = self.board.physical_page(page, PageUse::Fetch)?;
-        let is_read = self.board.native().pages.read(physical, bytes);
-        is_read.then_some(physical)
+        let page = self.translate(page, PageUse::Fetch)?;
+        let is_read = self.board.native().pages.read(page, bytes);
+        is_read.then_some(page.identity())
+    }
+
+    fn loads_code(&mut self, page: u32) -> bool {
+        let code = self.last_page;
+        code.is_some_and(|code| self.board.reads_code(page, code))
     }
 
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        if write {
-            let physical = self.board.physical_page(page, PageUse::Write)?;
-            self.board.native().pages.writable(physical)
-        } else {
-            let physical = self.board.physical_page(page, PageUse::Read)?;
-            self.board.native().pages.readable(physical)
-        }
+        let access = if write { PageUse::Write } else { PageUse::Read };
+        let page = self.translate(page, access)?;
+        self.board.native().pages.host(page, write)
+    }
+
+    fn last_translation(&self) -> TranslationScope {
+        self.last_page.map(|page| page.scope).unwrap_or_default()
     }
 
     fn code_changes(&mut self) -> CodeChanges {
-        self.board.native().pages.changes()
+        let writes = self.board.private_writes();
+        let pages = &mut self.board.native().pages;
+        pages.follow_private_writes(writes);
+        pages.changes()
     }
 
     fn track_code(&mut self, identity: u64) {

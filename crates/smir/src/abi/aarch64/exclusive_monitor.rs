@@ -5,8 +5,13 @@
 /// has that value.
 ///
 /// Architecturally, a store of the same value by another observer clears the
-/// monitor too. A CPU with peers on the same memory therefore uses the monitor
-/// of the memory system. Only one of the two monitors is armed at a time.
+/// monitor too. Code for a CPU with peers on the same memory therefore uses the
+/// exclusive monitor of an AArch64 host processor, which notices every store,
+/// and does not record the value. On other hosts, it uses the monitor of the
+/// memory system. Only one of the monitors is armed at a time.
+///
+/// The monitor of the host does not last while the runtime executes. The runtime
+/// sets `size` to [`Self::LOST`] then, which fails the store.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct A64ExclusiveMonitor {
@@ -19,13 +24,24 @@ pub struct A64ExclusiveMonitor {
     /// Not 0 if the monitor of the memory system may be armed. Native code then
     /// lets the CPU execute exclusive accesses.
     pub in_memory: u64,
+    /// Failures of the monitor of the host since a store-exclusive succeeded with
+    /// it. After [`Self::FAILURE_LIMIT`] of them, the monitor of the memory system
+    /// guarantees that one succeeds.
+    pub failures: u64,
 }
 
 impl A64ExclusiveMonitor {
+    /// A `size` that no store-exclusive has.
+    pub const LOST: u64 = u64::MAX;
+    /// A power of two. Other processors that store to the same location cause
+    /// some failures in a row.
+    pub const FAILURE_LIMIT: u64 = 256;
+
     pub const SIZE_OFFSET: i32 = 0;
     pub const ADDRESS_OFFSET: i32 = 8;
     pub const VALUE_OFFSET: i32 = 16;
     pub const IN_MEMORY_OFFSET: i32 = 32;
+    pub const FAILURES_OFFSET: i32 = 40;
 }
 
 #[cfg(test)]
@@ -51,6 +67,10 @@ mod tests {
             (
                 offset_of!(A64ExclusiveMonitor, in_memory),
                 A64ExclusiveMonitor::IN_MEMORY_OFFSET,
+            ),
+            (
+                offset_of!(A64ExclusiveMonitor, failures),
+                A64ExclusiveMonitor::FAILURES_OFFSET,
             ),
         ] {
             assert_eq!(offset, expected as usize);

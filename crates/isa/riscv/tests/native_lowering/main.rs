@@ -6,7 +6,7 @@
 //! registers, the data memory, the PC, the exit and the retired count.
 //!
 //! `RAX_RISCV_NATIVE_CASES=n` runs `n` times as many cases per instruction and
-//! `RAX_RISCV_NATIVE_SEED=n` chooses other random sequences.
+//! `RAX_RISCV_NATIVE_SEED=n` chooses other random operands and sequences.
 #![cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -21,6 +21,7 @@ use rax_smir::optimize::OptLevel;
 mod baseline;
 mod edges;
 mod flags;
+mod near_ties;
 mod pages;
 mod rounding;
 mod sequences;
@@ -36,6 +37,15 @@ const VLENB: usize = 16;
 struct Random(u64);
 
 impl Random {
+    /// The generator for `seed`, or another one with `RAX_RISCV_NATIVE_SEED`.
+    fn seeded(seed: u64) -> Self {
+        let offset: u64 = std::env::var("RAX_RISCV_NATIVE_SEED")
+            .ok()
+            .and_then(|offset| offset.parse().ok())
+            .unwrap_or(0);
+        Self(seed.wrapping_add(offset << 32))
+    }
+
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
@@ -419,7 +429,7 @@ fn scalar_float_words(xlen: Xlen) -> Vec<u32> {
 
 fn check_scalar_floats(xlen: Xlen, seed: u64, cases: usize) {
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let words = scalar_float_words(xlen);
     assert!(words.len() > 700, "{}", words.len());
     for word in words {
@@ -507,7 +517,7 @@ fn integer_words(xlen: Xlen) -> Vec<u32> {
 
 fn check_integers(xlen: Xlen, seed: u64, cases: usize) {
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let words = integer_words(xlen);
     assert!(words.len() > 1000, "{}", words.len());
     for word in words {
@@ -588,7 +598,7 @@ fn check_atomics(xlen: Xlen, seed: u64, cases: usize) {
     const LOAD_RESERVED: u32 = 0b00010;
     const STORE_CONDITIONAL: u32 = 0b00011;
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let mut checked = 0;
     for funct5 in 0..32 {
         for funct3 in [2, 3] {
@@ -786,7 +796,7 @@ fn vector_types() -> Vec<(u32, u32)> {
 
 fn check_vector_arithmetic(xlen: Xlen, seed: u64, cases: usize) {
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let words = vector_words();
     assert!(words.len() > 250, "{}", words.len());
     for word in words {
@@ -902,7 +912,7 @@ fn vector_memory_words() -> Vec<u32> {
 
 fn check_vector_memory(xlen: Xlen, seed: u64, cases: usize) {
     let mut harts = Harts::new(xlen);
-    let mut random = Random(seed);
+    let mut random = Random::seeded(seed);
     let words = vector_memory_words();
     assert!(words.len() > 200, "{}", words.len());
     for word in words {

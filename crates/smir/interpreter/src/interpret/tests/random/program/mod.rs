@@ -458,7 +458,7 @@ impl Generator<'_> {
             16..=18 => {
                 let src = self.register();
                 let amount = if self.random.percent(70) {
-                    SrcOperand::Imm(self.random.below(if x86 { 32 } else { 64 }) as i64)
+                    SrcOperand::Imm(self.random.below(64) as i64)
                 } else {
                     SrcOperand::Reg(self.register())
                 };
@@ -768,6 +768,24 @@ impl Generator<'_> {
         value
     }
 
+    /// Jump through a table of two blocks, with a small index that often
+    /// selects the default block. Both entries can name the same block.
+    fn switch(&mut self, targets: [BlockId; 2], default: BlockId) -> Terminator {
+        let (index, src1) = (self.fresh(), self.register());
+        self.push(OpKind::And {
+            dst: index,
+            src1,
+            src2: SrcOperand::Imm(3),
+            width: OpWidth::W32,
+            flags: FlagUpdate::None,
+        });
+        Terminator::Switch {
+            index,
+            targets: targets.to_vec(),
+            default,
+        }
+    }
+
     /// Branch back while a counter is not zero.
     fn counted_branch(&mut self, counter: VReg, head: BlockId, exit: BlockId) -> Terminator {
         self.push(OpKind::Sub {
@@ -828,8 +846,13 @@ pub(super) fn program(random: &mut Random, shape: Shape) -> SmirFunction {
         let terminator = if index + 1 == count {
             Terminator::Return { values: Vec::new() }
         } else {
-            match generator.random.below(10) {
+            match generator.random.below(11) {
                 0 => Terminator::Return { values: Vec::new() },
+                10 => {
+                    let targets = [forward(generator.random), forward(generator.random)];
+                    let default = forward(generator.random);
+                    generator.switch(targets, default)
+                }
                 1..=3 => Terminator::Branch {
                     target: forward(generator.random),
                 },

@@ -677,7 +677,7 @@ fn interpret_vmin_vcvtbf16tofp32_and_vminmax_cover_edge_cases() {
     SmirInterpreter::write_vec(&mut ctx, z1, ma);
     SmirInterpreter::write_vec(&mut ctx, z2, mb);
 
-    // MINABS (imm = 0x02): |a| vs |b|, propagate NaN
+    // MINABS with the sign of the first source (imm = 0x02), propagate NaN
     interp
         .execute_op(
             &mut ctx,
@@ -703,7 +703,7 @@ fn interpret_vmin_vcvtbf16tofp32_and_vminmax_cover_edge_cases() {
     let out_minabs = SmirInterpreter::read_vec(&ctx, z0);
     assert_eq!(
         SmirInterpreter::get_lane(&out_minabs, 0, 32) as u32,
-        2.0f32.to_bits()
+        (-2.0f32).to_bits()
     );
     assert_eq!(
         SmirInterpreter::get_lane(&out_minabs, 1, 32) as u32,
@@ -749,7 +749,7 @@ fn interpret_vmin_vcvtbf16tofp32_and_vminmax_cover_edge_cases() {
     );
     assert_eq!(
         SmirInterpreter::get_lane(&out_maxabs, 2, 32) as u32,
-        7.0f32.to_bits()
+        (-7.0f32).to_bits()
     );
     assert_eq!(
         SmirInterpreter::get_lane(&out_maxabs, 3, 32) as u32,

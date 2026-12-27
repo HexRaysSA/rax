@@ -12,10 +12,10 @@ use rax_smir::abi::x86_64::GuestRegs;
 
 const CR0_AM: u64 = 1 << 18;
 
-/// Execute one complete PUSHF/POPF transaction against ordinary guest RAM in
-/// any mode except virtual-8086 mode. Zero requests exact direct replay. Every
-/// zero path leaves the marshalled state, memory log, and access trace without
-/// an architectural stack or flag commit.
+/// Execute one complete PUSHF/POPF transaction against ordinary guest RAM.
+/// Zero requests exact direct replay. Every zero path leaves the marshalled
+/// state, memory log, and access trace without an architectural stack or flag
+/// commit.
 pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
     state: *mut GuestRegs,
     kind: u32,
@@ -60,9 +60,6 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_stack_flags(
         state.ac_flag != 0,
         state.interrupt_flags,
     );
-    if !long_mode && (current_rflags & flags::bits::VM) != 0 {
-        return 0;
-    }
     let architectural = X86StackFlagsState {
         cr0: state.cr0,
         cr4: state.cr4,

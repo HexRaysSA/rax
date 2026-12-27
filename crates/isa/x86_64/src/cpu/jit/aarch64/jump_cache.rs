@@ -12,6 +12,7 @@ use super::super::admission::JIT_CACHE_CAP;
 use super::super::state::JitHashMap;
 use super::super::translations::{CODE_POLICY, SourcePlaces};
 use super::context::{NativeContext, running};
+use super::returns::ReturnTable;
 use crate::cpu::X86_64Vcpu;
 use crate::memory::AccessType;
 
@@ -69,8 +70,9 @@ impl ChainEpoch {
 struct Mode {
     /// Mode, segment and policy bits of the region tables.
     policy: u64,
-    /// Base of the code segment, which the jump cache does not contain.
-    code_base: u64,
+    /// Base of the code segment, which the jump cache does not contain, and its
+    /// limit, which the native code contains.
+    code_segment: (u64, u64),
     /// Privilege and paging controls under which the code pages are executable,
     /// and the last comparison of the code with the memory.
     privilege: u64,
@@ -93,7 +95,7 @@ const _: () = assert!(
     size_of::<Group>() == WAYS * X86A64JumpEntry::SIZE && align_of::<Group>() == size_of::<Group>()
 );
 
-/// Entries for one kind of region that looks up guest PCs.
+/// Entries in which native code looks up guest PCs.
 struct Table(Box<[Group]>);
 
 impl Table {
@@ -129,8 +131,6 @@ enum Scope {
 struct Entry {
     guest_pc: u64,
     region: Arc<JitRegion>,
-    /// Entries for control from regions without and with vector code.
-    host_addresses: [u64; 2],
     scope: Scope,
     /// Where the code of a local region is.
     places: Option<SourcePlaces>,
@@ -245,12 +245,8 @@ impl KnownRegions {
 
 /// Regions that native code can enter from another region in one mode and
 /// address space.
-///
-/// Regions with and without vector code keep different guest state in host
-/// registers. Both tables have the same regions, each with the entry for control
-/// from one of the kinds.
 struct JumpCache {
-    tables: [Table; 2],
+    table: Table,
     slots: Box<[Slot]>,
     /// Slots that have received a region of each scope.
     filled: [Vec<usize>; 2],
@@ -258,6 +254,10 @@ struct JumpCache {
     epoch: Option<ChainEpoch>,
     /// Value of [`JumpCaches::changes`] when this cache became the current one.
     last_use: u64,
+    returns: ReturnTable,
+    /// A region without an entry can have made some of `returns`. Its code exists
+    /// as long as native code is running.
+    returns_expire: bool,
 }
 
 /// Jump caches of the modes and address spaces that ran last.
@@ -269,6 +269,9 @@ pub(super) struct JumpCaches {
     caches: Vec<JumpCache>,
     /// Index of the cache for the current environment.
     current: usize,
+    /// Index of the one before. Between a program and the kernel, the guest goes
+    /// back there most of the time.
+    previous: usize,
     /// Number of changes of the current cache.
     changes: u64,
     /// Regions for new address spaces, at most [`KNOWN_MODES`].
@@ -283,6 +286,7 @@ impl JumpCaches {
         Self {
             caches: vec![JumpCache::new()],
             current: 0,
+            previous: 0,
             changes: 0,
             known: Vec::new(),
             displaced: Vec::new(),
@@ -293,7 +297,24 @@ impl JumpCaches {
     /// an epoch, nothing is valid.
     pub(super) fn select(&mut self, epoch: Option<ChainEpoch>, translate: Translate) {
         self.switch(epoch, translate);
+        for cache in &mut self.caches {
+            if std::mem::take(&mut cache.returns_expire) {
+                cache.returns.clear();
+            }
+        }
         self.displaced.clear();
+    }
+
+    /// Prepare for native code that begins with `region` at `guest_pc`, if the
+    /// caller of the entry has it from the region table.
+    pub(super) fn enter(&mut self, region: Option<(u64, &Arc<JitRegion>)>) {
+        let is_kept = region.is_some_and(|(guest_pc, region)| {
+            self.insert(guest_pc, region);
+            self.caches[self.current].keeps(guest_pc, region)
+        });
+        if !is_kept {
+            self.caches[self.current].returns_expire = true;
+        }
     }
 
     /// Like [`Self::select`] while native code is running, which can come from a
@@ -302,9 +323,14 @@ impl JumpCaches {
         if epoch.is_some() && self.epoch() == epoch {
             return;
         }
-        self.current = self
-            .position_of(epoch)
-            .unwrap_or_else(|| self.replace_oldest());
+        let previous = std::mem::replace(&mut self.previous, self.current);
+        let returns = |cache: &JumpCache| epoch.is_some() && cache.epoch == epoch;
+        self.current = if self.caches.get(previous).is_some_and(returns) {
+            previous
+        } else {
+            self.position_of(epoch)
+                .unwrap_or_else(|| self.replace_oldest())
+        };
         self.changes += 1;
         let cache = &mut self.caches[self.current];
         cache.last_use = self.changes;
@@ -316,6 +342,7 @@ impl JumpCaches {
         if !returns {
             cache.remove(Scope::Local, &mut self.displaced);
         }
+        cache.returns.clear();
         cache.epoch = epoch;
     }
 
@@ -348,25 +375,29 @@ impl JumpCaches {
         oldest
     }
 
-    /// Addresses for `X86A64ExtState::jump_tables`.
-    pub(super) fn tables(&self) -> [u64; 2] {
-        let tables = self.caches[self.current].tables.each_ref();
-        tables.map(|table| table.0.as_ptr() as u64)
+    /// Address for `X86A64ExtState::jump_table`.
+    pub(super) fn jump_table(&self) -> u64 {
+        self.caches[self.current].table.0.as_ptr() as u64
     }
 
-    /// Environment of the regions in the current tables, which is the one for
+    /// Address for `X86A64ExtState::return_table`.
+    pub(super) fn return_table(&self) -> u64 {
+        self.caches[self.current].returns.address()
+    }
+
+    /// Environment of the regions in the current table, which is the one for
     /// which native code was entered or continued.
     pub(super) fn epoch(&self) -> Option<ChainEpoch> {
         self.caches[self.current].epoch
     }
 
     /// See [`JumpCache::entry_of`].
-    fn entry_of(&self, guest_pc: u64, vectors: bool) -> Option<u64> {
-        self.caches[self.current].entry_of(guest_pc, vectors)
+    fn entry_of(&self, guest_pc: u64) -> Option<u64> {
+        self.caches[self.current].entry_of(guest_pc)
     }
 
     /// Add a region that may run in the current environment.
-    pub(super) fn insert(&mut self, guest_pc: u64, region: &Arc<JitRegion>) {
+    fn insert(&mut self, guest_pc: u64, region: &Arc<JitRegion>) {
         let cache = &mut self.caches[self.current];
         let Some(mode) = cache.mode() else {
             return;
@@ -383,7 +414,6 @@ impl JumpCaches {
         let entry = Arc::new(Entry {
             guest_pc,
             region: Arc::clone(region),
-            host_addresses: [false, true].map(|vectors| region.entry_from(vectors)),
             scope,
             places,
         });
@@ -457,12 +487,14 @@ impl JumpCaches {
 impl JumpCache {
     fn new() -> Self {
         Self {
-            tables: [Table::new(), Table::new()],
+            table: Table::new(),
             slots: (0..TABLE_SIZE).map(|_| Slot::default()).collect(),
             filled: Default::default(),
             places: CodePlaces::new(),
             epoch: None,
             last_use: 0,
+            returns: ReturnTable::new(),
+            returns_expire: false,
         }
     }
 
@@ -498,6 +530,7 @@ impl JumpCache {
         for scope in [Scope::Local, Scope::Global] {
             self.remove(scope, displaced);
         }
+        self.returns.clear();
         self.epoch = None;
     }
 
@@ -508,16 +541,22 @@ impl JumpCache {
     }
 
     fn holds(&self, guest_pc: u64) -> bool {
-        self.entry_of(guest_pc, false).is_some()
+        self.entry_of(guest_pc).is_some()
     }
 
-    /// Host address that native code of a region with or without vector code
-    /// finds for `guest_pc`.
-    fn entry_of(&self, guest_pc: u64, vectors: bool) -> Option<u64> {
-        let table = &self.tables[usize::from(vectors)];
+    /// Whether the cache keeps the code of `region` alive for `guest_pc`.
+    fn keeps(&self, guest_pc: u64, region: &Arc<JitRegion>) -> bool {
+        let mut slots = Self::candidates(guest_pc)
+            .into_iter()
+            .filter_map(|index| self.slots[index].entry.as_ref());
+        slots.any(|entry| entry.guest_pc == guest_pc && Arc::ptr_eq(&entry.region, region))
+    }
+
+    /// Host address that native code finds for `guest_pc`.
+    fn entry_of(&self, guest_pc: u64) -> Option<u64> {
         let mut entries = Self::candidates(guest_pc)
             .into_iter()
-            .map(|index| table.entry(index));
+            .map(|index| self.table.entry(index));
         let found = entries.find(|entry| entry.guest_pc == guest_pc)?;
         Some(found.host_address)
     }
@@ -534,20 +573,19 @@ impl JumpCache {
         for index in Self::candidates(moved.guest_pc) {
             moved = self.write(index, Some(moved))?;
         }
+        self.returns_expire = true;
         Some(moved)
     }
 
     /// Replace the contents of a slot.
     fn write(&mut self, index: usize, entry: Option<Arc<Entry>>) -> Option<Arc<Entry>> {
-        for (kind, table) in self.tables.iter_mut().enumerate() {
-            *table.entry_mut(index) = match &entry {
-                Some(entry) => X86A64JumpEntry {
-                    guest_pc: entry.guest_pc,
-                    host_address: entry.host_addresses[kind],
-                },
-                None => empty(index),
-            };
-        }
+        *self.table.entry_mut(index) = match &entry {
+            Some(entry) => X86A64JumpEntry {
+                guest_pc: entry.guest_pc,
+                host_address: entry.region.chain_address(),
+            },
+            None => empty(index),
+        };
         let slot = &mut self.slots[index];
         if let Some(entry) = &entry {
             let scope = entry.scope as usize;
@@ -571,15 +609,9 @@ impl JumpCache {
 }
 
 impl JitRegion {
-    /// Host address at which the region expects control from a region with or
-    /// without vector code.
-    pub(super) fn entry_from(&self, vectors: bool) -> u64 {
-        let offset = if vectors == self.uses_vectors {
-            self.chain_offset
-        } else {
-            self.crossing_offset
-        };
-        self.exec.mapping_bounds().0 as u64 + offset as u64
+    /// Host address at which the region expects control from another one.
+    fn chain_address(&self) -> u64 {
+        self.exec.mapping_bounds().0 as u64 + self.chain_offset as u64
     }
 }
 
@@ -595,7 +627,6 @@ impl JitRegion {
 pub(super) unsafe extern "C" fn rax_x86_a64_find_region(
     state: *mut Aarch64GuestRegs,
     guest_pc: u64,
-    kind: u64,
 ) -> u64 {
     // SAFETY: see the function contract.
     let (cpu, context) = unsafe { running(state) };
@@ -605,7 +636,7 @@ pub(super) unsafe extern "C" fn rax_x86_a64_find_region(
     // A region ends behind an instruction that changes its environment, and
     // `jit_callout` tells the jump caches about the new one.
     debug_assert!(cpu.jit_chain_epoch() == Some(epoch));
-    if let Some(entry) = cpu.jit_search_region(context, epoch, guest_pc, kind != 0) {
+    if let Some(entry) = cpu.jit_search_region(context, epoch, guest_pc) {
         return entry;
     }
     // Regions stop at the limit by themselves, but the caller of this run must
@@ -643,14 +674,12 @@ impl X86_64Vcpu {
     }
 
     /// Find the region at `guest_pc`, which is not in the jump cache of the
-    /// current environment `epoch`, and add it. Returns its entry for control
-    /// from a region with or without vector code.
+    /// current environment `epoch`, and add it. Returns its entry.
     fn jit_search_region(
         &mut self,
         context: &mut NativeContext,
         epoch: ChainEpoch,
         guest_pc: u64,
-        vectors: bool,
     ) -> Option<u64> {
         if self.kick.is_pending() || self.mmu.has_smc_dirty() {
             return None;
@@ -663,7 +692,7 @@ impl X86_64Vcpu {
                 if let Some(stats) = &mut self.jit_host.stats {
                     stats.count_restored_regions(restored);
                 }
-                let entry = context.jumps.entry_of(guest_pc, vectors);
+                let entry = context.jumps.entry_of(guest_pc);
                 if entry.is_some() {
                     return entry;
                 }
@@ -671,12 +700,12 @@ impl X86_64Vcpu {
         }
         let region = self.jit_find_region(epoch, guest_pc)?;
         context.jumps.insert(guest_pc, &region);
-        Some(region.entry_from(vectors))
+        Some(region.chain_address())
     }
 
-    /// Entry of the region at `guest_pc` for control from a region without
-    /// vector code, after an instruction has changed the environment to `epoch`.
-    /// `None` if the dispatcher has something to do first.
+    /// Entry of the region at `guest_pc` after an instruction has changed the
+    /// environment to `epoch`. `None` if the dispatcher has something to do
+    /// first.
     pub(super) fn jit_continue_at(
         &mut self,
         context: &mut NativeContext,
@@ -686,12 +715,13 @@ impl X86_64Vcpu {
         context
             .jumps
             .switch(Some(epoch), &mut |page| self.jit_code_address(page));
-        context.ext.jump_tables = context.jumps.tables();
+        context.ext.jump_table = context.jumps.jump_table();
+        context.ext.return_table = context.jumps.return_table();
         context
             .jumps
-            .entry_of(guest_pc, false)
+            .entry_of(guest_pc)
             .filter(|_| !self.kick.is_pending())
-            .or_else(|| self.jit_search_region(context, epoch, guest_pc, false))
+            .or_else(|| self.jit_search_region(context, epoch, guest_pc))
     }
 
     /// Whether every store since the last comparison of the regions with the
@@ -750,15 +780,39 @@ impl X86_64Vcpu {
     /// Environment for native code that starts now. `None` if every entry needs
     /// the checks of the dispatcher.
     pub(super) fn jit_chain_epoch(&self) -> Option<ChainEpoch> {
+        self.jit_chain_epoch_with(self.jit_mode_tag() & CODE_POLICY)
+    }
+
+    /// [`Self::jit_chain_epoch`] behind an instruction that went from 64-bit mode
+    /// in the environment `old` to another privilege level and changed neither a
+    /// control register nor MXCSR. The policy of its regions remains if it is
+    /// still 64-bit mode, and to find out the policy takes longer than the rest.
+    pub(super) fn jit_chain_epoch_after(&self, old: Option<ChainEpoch>) -> Option<ChainEpoch> {
+        const CODE_SIZE: u64 = 0b11;
+        const LONG: u64 = 0b01;
+        let code_size = u64::from(self.sregs.cs.l) | u64::from(self.sregs.cs.db) << 1;
+        let epoch = match old {
+            Some(old) if code_size == LONG && old.mode.policy & CODE_SIZE == LONG => {
+                self.jit_chain_epoch_with(old.mode.policy)
+            }
+            _ => self.jit_chain_epoch(),
+        };
+        debug_assert!(epoch == self.jit_chain_epoch());
+        epoch
+    }
+
+    /// [`Self::jit_chain_epoch`] for a known policy of the regions.
+    fn jit_chain_epoch_with(&self, policy: u64) -> Option<ChainEpoch> {
         let (generation, cr3, privilege) = self.mmu.jit_exec_validation_key(&self.sregs)?;
+        let code_base = if self.sregs.cs.l {
+            0
+        } else {
+            self.sregs.cs.base
+        };
         Some(ChainEpoch {
             mode: Mode {
-                policy: self.jit_mode_tag() & CODE_POLICY,
-                code_base: if self.sregs.cs.l {
-                    0
-                } else {
-                    self.sregs.cs.base
-                },
+                policy,
+                code_segment: (code_base, self.code_limit()),
                 privilege,
                 global_pages: self.mmu.global_generation(),
                 code: self.jit_host.code_generation,
@@ -810,7 +864,7 @@ mod tests {
         Some(ChainEpoch {
             mode: Mode {
                 policy: 1,
-                code_base: 0,
+                code_segment: (0, 0xFFFF_FFFF),
                 privilege,
                 global_pages: GLOBAL_PAGES,
                 code: 0,
@@ -839,25 +893,8 @@ mod tests {
         caches.select(epoch(privilege, cr3, generation), &mut flat);
     }
 
-    /// Host addresses that native code finds for `guest_pc` in the two tables.
-    fn targets(caches: &JumpCaches, guest_pc: u64) -> [Option<u64>; 2] {
-        [false, true].map(|vectors| caches.entry_of(guest_pc, vectors))
-    }
-
     fn holds(caches: &JumpCaches, guest_pc: u64) -> bool {
-        targets(caches, guest_pc) != [None; 2]
-    }
-
-    #[test]
-    fn each_kind_of_region_has_its_own_entries() {
-        let region = region(false);
-        let mut caches = JumpCaches::new();
-        select(&mut caches, KERNEL, 0, 1);
-        assert_eq!(targets(&caches, PC), [None; 2]);
-        caches.insert(PC, &region);
-        let expected = [false, true].map(|vectors| Some(region.entry_from(vectors)));
-        assert_eq!(targets(&caches, PC), expected);
-        assert_ne!(expected[0], expected[1]);
+        caches.entry_of(guest_pc).is_some()
     }
 
     /// The kernel has one cache for all address spaces.
@@ -964,7 +1001,7 @@ mod tests {
         ] {
             caches.select(epoch(USER, 0x1000, 4), &mut absent);
             assert_ne!(caches.restore_page(PC, &mut { translate }), 0);
-            assert_eq!(targets(&caches, PC)[0], Some(region.entry_from(false)));
+            assert_eq!(caches.entry_of(PC), Some(region.chain_address()));
             caches.select(epoch(USER, 0x1000, 3), &mut absent);
         }
 
@@ -1036,5 +1073,73 @@ mod tests {
         assert!(weak.upgrade().is_some());
         select(&mut caches, KERNEL, 0, 1);
         assert!(weak.upgrade().is_none());
+    }
+
+    /// Whether the current cache still has the return entry that native code has
+    /// left in it.
+    fn has_returns(caches: &JumpCaches) -> bool {
+        !caches.caches[caches.current].returns.are_unused()
+    }
+
+    fn leave_return(caches: &mut JumpCaches) {
+        let current = caches.current;
+        caches.caches[current].returns.set_for_test(3, PC + 5);
+    }
+
+    /// A return entry is usable as long as the region with its call exists.
+    #[test]
+    fn return_entries_go_with_the_regions_that_made_them() {
+        let running = region(true);
+        let mut caches = JumpCaches::new();
+        select(&mut caches, KERNEL, 0, 1);
+        caches.enter(Some((PC, &running)));
+        leave_return(&mut caches);
+        select(&mut caches, KERNEL, 0, 1);
+        assert!(has_returns(&caches), "the jump cache has the region");
+
+        // Nothing keeps the code of these alive.
+        for region in [None, Some((PC, &region(true)))] {
+            caches.enter(region);
+            leave_return(&mut caches);
+            select(&mut caches, KERNEL, 0, 1);
+            assert!(!has_returns(&caches));
+            caches.enter(Some((PC, &running)));
+            leave_return(&mut caches);
+            select(&mut caches, KERNEL, 0, 1);
+            assert!(has_returns(&caches));
+        }
+
+        // The region loses its last entry while native code is running.
+        for number in 1..=WAYS as u64 {
+            let guest_pc = PC + number * TABLE_SIZE as u64;
+            caches.insert(guest_pc, &region(true));
+            assert!(has_returns(&caches), "{number}");
+        }
+        assert!(!holds(&caches, PC));
+        select(&mut caches, KERNEL, 0, 1);
+        assert!(!has_returns(&caches));
+    }
+
+    /// Code behind a call is only right in the environment of the call.
+    #[test]
+    fn another_environment_has_no_return_entries() {
+        let region = region(true);
+        let mut caches = JumpCaches::new();
+        select(&mut caches, KERNEL, 0x1000, 1);
+        caches.enter(Some((PC, &region)));
+        leave_return(&mut caches);
+        // Another address space uses the same cache.
+        caches.switch(epoch(KERNEL, 0x2000, 2), &mut flat);
+        assert!(holds(&caches, PC) && !has_returns(&caches));
+
+        // Modes have separate tables and find them again.
+        leave_return(&mut caches);
+        let kernel = caches.return_table();
+        caches.switch(epoch(USER, 0x2000, 2), &mut flat);
+        assert!(!has_returns(&caches));
+        assert_ne!(caches.return_table(), kernel);
+        caches.switch(epoch(KERNEL, 0x2000, 2), &mut flat);
+        assert!(has_returns(&caches));
+        assert_eq!(caches.return_table(), kernel);
     }
 }

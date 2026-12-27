@@ -1,9 +1,12 @@
 //! How a region treats every encoding of every revision. A packet either has
 //! code in the region, or the region hands it to the vCPU and continues
 //! behind it, or the packet leaves the instruction stream.
+use super::encodings;
 use super::samples::{self, Sample};
 use super::*;
-use crate::opcode::opcode_min_version;
+use crate::decode;
+use crate::opcode::{self, opcode_min_version};
+use rax_core::error::Error;
 use rax_smir::lower::cross::hexagon::region::{Options, Region};
 use std::collections::BTreeSet;
 
@@ -22,7 +25,7 @@ const REVISIONS: [(HexagonIsa, u16); 10] = [
 
 /// Instructions outside of the generated opcode tables, with the first
 /// revision that decodes them.
-const SYSTEM: [(&str, u32, u16); 72] = [
+pub(super) const SYSTEM: [(&str, u32, u16); 72] = [
     ("Y2_swi", 0x6402_c000, 4),
     ("Y2_cswi", 0x6402_c020, 4),
     ("Y2_iassignw", 0x6402_c040, 4),
@@ -97,16 +100,13 @@ const SYSTEM: [(&str, u32, u16); 72] = [
     ("J2_rte", 0x57e0_c000, 4),
 ];
 
-/// Packets that leave the instruction stream. TRAP0, TRAP1 and RTE enter or
-/// leave an event handler, a breakpoint reports to the debugger, and STOP and
-/// WAIT suspend the hardware thread.
-const EXITS: [&str; 6] = [
-    "J2_rte", "J2_trap0", "J2_trap1", "Y2_break", "Y2_stop", "Y2_wait",
-];
+/// Packets that end the run. A breakpoint reports to the debugger, and STOP
+/// and WAIT suspend the hardware thread.
+const EXITS: [&str; 3] = ["Y2_break", "Y2_stop", "Y2_wait"];
 
-/// Entries of [`SYSTEM`] with code in regions. Transfers of G4 and later and
-/// of S32 and later still go to the vCPU, and native writes of supervisor
-/// registers only exist for SGP0, SGP1 and ELR.
+/// Entries of [`SYSTEM`] with code in regions. `HexagonVcpu::execute_alone`
+/// has the others, and transfers of G4 and later, of S32 and later, and to
+/// supervisor registers other than SGP0, SGP1 and ELR.
 const TRANSFERS: [&str; 9] = [
     "Y2_tfrscrr",
     "Y4_tfrscpp",
@@ -119,13 +119,20 @@ const TRANSFERS: [&str; 9] = [
     "G4_tfrgcpp",
 ];
 
-/// Packets of the user instruction set that the vCPU executes between two
-/// parts of a region.
-pub(super) const CALLOUTS: [&str; 2] = [
+/// Packets of the user instruction set that `HexagonVcpu::execute_alone`
+/// executes between two parts of a region.
+pub(super) const WITHOUT_CODE: [&str; 3] = [
+    // The region continues in the event handler.
+    "J2_trap0",
     // New code of other processors becomes visible.
     "Y2_icinva",
     "Y2_isync",
 ];
+
+/// Packets for which `HexagonVcpu::execute_alone` has functions of its own.
+/// It passes the others without code to the interpreter, although not to its
+/// packet transaction, so they are callouts.
+const HELPERS: [&str; 3] = ["J2_rte", "J2_trap0", "J2_trap1"];
 
 /// Vector operations that run as loops over 64-bit cells instead of in the
 /// SIMD registers of the host. Gathers and scatters compute their addresses in
@@ -193,6 +200,9 @@ const PACKETS: [(&[u32], u16); 20] = [
     (&[0x5a00_4020, 0x7061_c000], 4),
 ];
 
+/// What a region does with a packet. The names decide which packets without
+/// code are helpers. `services` shows that `execute_alone` executes all packets
+/// without code that are no exits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Native,
@@ -231,6 +241,15 @@ fn every_encoding_has_a_place_in_regions() {
     let host = std::env::consts::ARCH;
     let mut loops = BTreeSet::new();
     for (isa, version) in REVISIONS {
+        let known = |name: &str| {
+            let system = SYSTEM.iter().find(|entry| entry.0 == name);
+            let since = system.map(|entry| entry.2);
+            since.unwrap_or_else(|| {
+                let sample = samples.iter().find(|sample| sample.name() == name);
+                sample.expect("sample of the name").since()
+            }) <= version
+        };
+        let mut helpers = BTreeSet::new();
         let mut callouts = BTreeSet::new();
         let mut exits = BTreeSet::new();
         let mut rejected = Vec::new();
@@ -259,6 +278,9 @@ fn every_encoding_has_a_place_in_regions() {
                 Class::Callout if EXITS.contains(&name) => {
                     exits.insert(name);
                 }
+                Class::Callout if HELPERS.contains(&name) => {
+                    helpers.insert(name);
+                }
                 Class::Callout => {
                     callouts.insert(name);
                 }
@@ -266,48 +288,63 @@ fn every_encoding_has_a_place_in_regions() {
         }
         println!(
             "[census] guest=hexagon-v{version} host={host} total={total} native={native} \
-             helper=0 callout={} exit={} reject={}",
+             helper={} callout={} exit={} reject={}",
+            helpers.len(),
             callouts.len(),
             exits.len(),
             rejected.len(),
         );
         println!("[census] guest=hexagon-v{version} host={host} not in this revision={later}");
         assert_eq!(rejected, [""; 0], "{isa:?}");
-        assert_eq!(total, native + callouts.len() + exits.len());
-        let known = |name: &str| {
-            let system = SYSTEM.iter().find(|entry| entry.0 == name);
-            let since = system.map(|entry| entry.2);
-            since.unwrap_or_else(|| {
-                let sample = samples.iter().find(|sample| sample.name() == name);
-                sample.expect("sample of the name").since()
-            }) <= version
-        };
-        let expected: BTreeSet<_> = EXITS.into_iter().filter(|name| known(name)).collect();
-        assert_eq!(exits, expected, "{isa:?}");
+        assert_eq!(total, native + helpers.len() + callouts.len() + exits.len());
         let system = SYSTEM.iter().map(|(name, ..)| *name);
-        let expected: BTreeSet<_> = system
-            .filter(|name| !EXITS.contains(name) && !TRANSFERS.contains(name))
-            .chain(CALLOUTS)
-            .filter(|name| known(name))
+        let others = [&EXITS[..], &HELPERS, &TRANSFERS].concat();
+        let expected = system
+            .chain(WITHOUT_CODE)
+            .filter(|name| known(name) && !others.contains(name))
             .collect();
         assert_eq!(callouts, expected, "{isa:?}");
+        for (found, names) in [(helpers, HELPERS), (exits, EXITS)] {
+            let expected = names.into_iter().filter(|name| known(name)).collect();
+            assert_eq!(found, expected, "{isa:?}");
+        }
     }
     assert_eq!(loops, BTreeSet::from(LOOPS));
 }
 
+/// Check that the vCPU refuses a packet itself. The fault of an access would
+/// not explain why the packet has no code.
+fn assert_not_valid(words: &[u32], random: &mut Random) {
+    let ram = memory();
+    load(&ram, CODE, words);
+    let mut cpu = cpu(&ram, HexagonIsa::V69, &registers(random, true));
+    cpu.jit.enabled = false;
+    let result = cpu.step_insn();
+    let refused = match &result {
+        // A user process has no event for an invalid packet.
+        Err(Error::Emulator(_)) => true,
+        Ok(Some(VcpuExit::Exception(cause))) => *cause == decode::MULTIPLE_REGISTER_WRITES,
+        _ => false,
+    };
+    let names: Vec<_> = (words.iter())
+        .filter_map(|word| opcode::decode_word(*word))
+        .map(|decoded| opcode::opcode_name(decoded.opcode))
+        .collect();
+    assert!(refused, "{result:?} of {words:08x?} {names:?}");
+}
+
 /// The census counts every encoding with one choice of its operands. With
 /// other ones, only two kinds of packets need the vCPU: writes of the counters
-/// of cycles and packets and reads of UTIMER, and packets that are not valid.
+/// of cycles and packets, and packets that are not valid.
 #[test]
 fn operands_do_not_send_an_encoding_to_the_vcpu() {
     const COUNTERS: [u32; 6] = [14, 15, 18, 19, 30, 31];
-    const TIMER: [u32; 2] = [30, 31];
     let mut random = Random(0x1f83_d9ab_fb41_bd6b);
     let mut packets = 0;
     let (mut counters, mut invalid) = (0, 0);
     for sample in table_samples() {
         let name = sample.name();
-        if sample.since() > 69 || CALLOUTS.contains(&name) || EXITS.contains(&name) {
+        if sample.since() > 69 || WITHOUT_CODE.contains(&name) {
             continue;
         }
         for _ in 0..64 {
@@ -318,21 +355,12 @@ fn operands_do_not_send_an_encoding_to_the_vcpu() {
                 continue;
             }
             let word = words[words.len() - 1];
-            let counts = match name {
-                "A2_tfrcrr" | "A4_tfrcpp" => TIMER.contains(&(word >> 16 & 31)),
-                "A2_tfrrcr" | "A4_tfrpcp" => COUNTERS.contains(&(word & 31)),
-                _ => false,
-            };
-            if class == Class::Callout && counts {
+            let writes = matches!(name, "A2_tfrrcr" | "A4_tfrpcp");
+            if class == Class::Callout && writes && COUNTERS.contains(&(word & 31)) {
                 counters += 1;
                 continue;
             }
-            let ram = memory();
-            load(&ram, CODE, &words);
-            let mut cpu = cpu(&ram, HexagonIsa::V69, &registers(&mut random, true));
-            cpu.jit.enabled = false;
-            let done = cpu.step_insn();
-            assert!(!matches!(done, Ok(None)), "{name} with {words:08x?}");
+            assert_not_valid(&words, &mut random);
             invalid += 1;
         }
     }
@@ -349,6 +377,31 @@ fn packets_of_several_instructions_are_native() {
             assert!(native, "{words:#x?} on {isa:?}");
         }
     }
+}
+
+/// Packets of several instructions, of which some need many registers and
+/// spill cells at once. Writes of the counters are left out.
+#[test]
+fn random_packets_are_native() {
+    const COUNTERS: [&str; 2] = ["A2_tfrrcr", "A4_tfrpcp"];
+    let mut samples = table_samples();
+    samples.retain(|sample| {
+        let name = sample.name();
+        !WITHOUT_CODE.contains(&name) && !COUNTERS.contains(&name)
+    });
+    let mut random = Random(0x510e_527f_ade6_82d1);
+    let (mut native, mut invalid) = (0, 0);
+    for _ in 0..40_000 {
+        let words = encodings::group(&samples, &mut random);
+        if classify(HexagonIsa::V69, &words).0 == Class::Native {
+            native += 1;
+            continue;
+        }
+        assert_not_valid(&words, &mut random);
+        invalid += 1;
+    }
+    println!("[census] random packets={native} not valid={invalid}");
+    assert!(native > 10_000);
 }
 
 /// Regions read S0 to S31 and write those without an effect on packets.

@@ -38,6 +38,8 @@ pub mod kick_bits {
     /// Host pointers for direct stores became invalid, for example because
     /// another processor reserves a page.
     pub const STORES: u32 = 1 << 9;
+    /// Requests for which another thread can wait.
+    pub const ANSWERED: u32 = TLB | SMC | STORES;
     /// Transient run-loop notifications cleared on vCPU turn/slice entry.
     /// Control bits (`QUIESCE`, `DEBUG`, `SIGNAL`, `STOP`) remain sticky until
     /// their owning protocol consumes them.
@@ -117,15 +119,27 @@ impl VcpuKick {
 
     /// Atomically read and clear the requested `mask` bits, returning the
     /// subset of bits in `mask` that were set.
+    ///
+    /// Taking [`kick_bits::ANSWERED`] is a full memory barrier: the thread that
+    /// has raised one of them can wait for the answer, see
+    /// [`EpochDomain::synchronize`](super::EpochDomain::synchronize).
     #[inline]
     pub fn take(&self, mask: u32) -> u32 {
-        self.bits.fetch_and(!mask, Ordering::AcqRel) & mask
+        Self::answer(self.bits.fetch_and(!mask, Ordering::AcqRel)) & mask
     }
 
     /// Atomically drain and return all pending kick bits.
     #[inline]
     pub fn take_all(&self) -> u32 {
-        self.bits.swap(0, Ordering::AcqRel)
+        Self::answer(self.bits.swap(0, Ordering::AcqRel))
+    }
+
+    #[inline]
+    fn answer(taken: u32) -> u32 {
+        if taken & kick_bits::ANSWERED != 0 {
+            fence(Ordering::SeqCst);
+        }
+        taken
     }
 
     /// Clear specific bits (e.g. clearing `STOP` on resume after `rax_emu_stop`).

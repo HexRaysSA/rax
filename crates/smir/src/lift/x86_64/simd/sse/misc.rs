@@ -40,12 +40,6 @@ impl X86_64Lifter {
         };
 
         if prefix_kind == X86SsePrefix::None && matches!(opcode, 0x6F | 0x7F) {
-            if prefix.rex2.is_some() {
-                return Err(LiftError::InvalidEncoding {
-                    addr: pc,
-                    bytes: bytes.to_vec(),
-                });
-            }
             let reg = self.mm(modrm.reg & 0x07);
             if opcode == 0x6F {
                 if modrm.is_memory {
@@ -401,7 +395,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        if prefix.lock || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -591,7 +585,7 @@ impl X86_64Lifter {
             0xD6 => prefix.rep_prefix.is_none() && prefix.operand_size_override,
             _ => false,
         };
-        if !valid_prefix || prefix.lock || prefix.rex2.is_some() {
+        if !valid_prefix || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -913,7 +907,7 @@ impl X86_64Lifter {
         pc: u64,
         _ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        if prefix.lock || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -980,7 +974,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        if prefix.lock || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1080,7 +1074,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.lock || prefix.rep_prefix.is_some() || prefix.rex2.is_some() {
+        if prefix.lock || prefix.rep_prefix.is_some() {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1187,7 +1181,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -1307,7 +1301,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if prefix.rep_prefix.is_some() || prefix.lock || prefix.rex2.is_some() {
+        if prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),

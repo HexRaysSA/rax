@@ -1102,7 +1102,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.exception_return_branch(new_pc)
     }
 
-    fn return_transfer_indexing(insn: &DecodedInsn) -> (bool, bool, bool) {
+    /// The P, U and W bits of SRS and RFE.
+    pub(crate) fn return_transfer_indexing(insn: &DecodedInsn) -> (bool, bool, bool) {
         let u = insn.raw & (1 << 23) != 0;
         let p = if insn.state.is_thumb() {
             // Thumb has only IA and DB.

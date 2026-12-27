@@ -383,6 +383,8 @@ impl X86_64Vcpu {
                 jit_chained_calls: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_chain: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_stats: _,
             jit_callout_exit,
             jit_strict_host: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -397,12 +399,16 @@ impl X86_64Vcpu {
             user,
             jit_disabled_by_embedder,
             jit_pc_bounds: _,
+            // The embedder of the target selects its stops.
+            stop_ranges: _,
             // Every batch of instructions sets it.
             attempted_rip: _,
             // Its users only compare values from before and after a batch.
             exception_entries: _,
             #[cfg(test)]
                 interpreted: _,
+            #[cfg(test)]
+                ordinary_executions: _,
             kick: _,
             // The embedder of the target selects the checks.
             checks_vector_enables: _,

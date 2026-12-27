@@ -10,7 +10,7 @@
 //!
 //! [`rax_jit_exec_fallback_insn`]: super::fallback::rax_jit_exec_fallback_insn
 
-use super::admission::UNDEFINED_ENCODING;
+use super::admission::{REFUSED_TRANSFER, UNDEFINED_ENCODING};
 use super::diagnostics::jit_bail_log;
 use super::frontier::RegionCfg;
 use super::state::jit_mxcsr_masks_all_exceptions;
@@ -18,6 +18,7 @@ use crate::cpu::X86_64Vcpu;
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{BlockId, VReg, VirtualId};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+use rax_smir_x86_64::admission::x86_native_unmasked_mxcsr_supported;
 use rax_smir_x86_64::lower::{X86_64Lowerer, X86FallbackBlock, X86HostScalarCaps};
 use std::collections::{HashMap, HashSet};
 
@@ -251,6 +252,9 @@ impl X86_64Vcpu {
     /// `lowering_failures` holds blocks that passed the gates but that the
     /// lowerer refused.
     ///
+    /// `split` holds blocks that [run faster as split blocks]
+    /// (Self::jit_preferred_splits).
+    ///
     /// Returns `None` when no reachable block with operations stays native: the
     /// interpreter then runs the code faster than a region that consists of
     /// callouts. In [`PlanScope::Native`] one block without a native form is
@@ -260,6 +264,7 @@ impl X86_64Vcpu {
         func: &SmirFunction,
         cfg: &RegionCfg,
         lowering_failures: &HashSet<BlockId>,
+        split: &HashSet<BlockId>,
         scope: PlanScope,
     ) -> Option<RegionPlan> {
         let shapes = Shapes::new(func)?;
@@ -271,6 +276,7 @@ impl X86_64Vcpu {
             exits: HashMap::new(),
             refusals: Vec::new(),
         };
+        let refused_transfers = self.jit_refused_transfers(func);
         let mut native_blocks = 0usize;
         let mut reached = HashSet::from([func.entry]);
         let mut pending = vec![func.entry];
@@ -279,20 +285,35 @@ impl X86_64Vcpu {
                 continue;
             }
             let block = *blocks.get(&id)?;
-            let undefined = func
-                .x86_instruction_bytes
-                .get(&(id, block.guest_pc))
-                .is_some_and(|insn| self.jit_refuses(insn));
-            let refusal = if undefined {
-                Some(UNDEFINED_ENCODING.to_string())
+            // The interpreter alone delivers the fault of such a block.
+            let faults = if refused_transfers.contains(&id) {
+                Some(REFUSED_TRANSFER)
+            } else {
+                func.x86_instruction_bytes
+                    .get(&(id, block.guest_pc))
+                    .filter(|insn| self.jit_refuses(insn))
+                    .map(|_| UNDEFINED_ENCODING)
+            };
+            if faults.is_none() && split.contains(&id) {
+                plan.split.insert(id);
+                native_blocks += 1;
+                for successor in block.terminator.successors() {
+                    if blocks.contains_key(&successor) && reached.insert(successor) {
+                        pending.push(successor);
+                    }
+                }
+                continue;
+            }
+            let refusal = if let Some(gate) = faults {
+                Some(gate.to_string())
             } else if lowering_failures.contains(&id) {
                 Some("lowering".to_string())
             } else {
                 self.jit_block_refusal(func, block)
             };
             let staged = refusal.as_ref().map(|_| {
-                if undefined {
-                    Err("staged block: undefined encoding".to_string())
+                if let Some(gate) = faults {
+                    Err(format!("staged block: {gate}"))
                 } else if self.jit_mem || !block.ops.iter().any(staged_memory_access) {
                     shapes.staged(func, block)
                 } else {
@@ -303,8 +324,8 @@ impl X86_64Vcpu {
                 if scope == PlanScope::Native {
                     return None;
                 }
-                let split = if undefined {
-                    Err("split block: undefined encoding".to_string())
+                let split = if let Some(gate) = faults {
+                    Err(format!("split block: {gate}"))
                 } else if lowering_failures.contains(&id) || !shapes.is_isolated(block) {
                     Err("not isolated".to_string())
                 } else {
@@ -358,6 +379,37 @@ impl X86_64Vcpu {
         (native_blocks != 0).then_some(plan)
     }
 
+    /// Blocks outside `exits` for which the usual lowerer calls the software
+    /// bridge, and that run without a call as split blocks. `func` is an
+    /// unoptimized graph.
+    pub(super) fn jit_preferred_splits(
+        &self,
+        func: &SmirFunction,
+        exits: &HashMap<BlockId, u64>,
+    ) -> HashSet<BlockId> {
+        if !X86_64Lowerer::host_splits_evex() {
+            return HashSet::new();
+        }
+        let candidates: Vec<_> = func
+            .blocks
+            .iter()
+            .filter(|block| !exits.contains_key(&block.id))
+            .filter(|block| X86_64Lowerer::gains_by_splitting(func, block))
+            .collect();
+        if candidates.is_empty() {
+            return HashSet::new();
+        }
+        let Some(shapes) = Shapes::new(func) else {
+            return HashSet::new();
+        };
+        candidates
+            .into_iter()
+            .filter(|block| shapes.is_isolated(block))
+            .filter(|block| self.jit_check_split(func, block).is_ok())
+            .map(|block| block.id)
+            .collect()
+    }
+
     /// Check that `block` of the unoptimized `func` runs as a split block. The
     /// error names the reason why not.
     fn jit_check_split(&self, func: &SmirFunction, block: &SmirBlock) -> Result<(), String> {
@@ -365,6 +417,10 @@ impl X86_64Vcpu {
             return Err("host does not split".to_string());
         }
         let masked = jit_mxcsr_masks_all_exceptions(self.mxcsr);
+        // The region takes MXCSR back from a host that changes its masks.
+        if !masked && !x86_native_unmasked_mxcsr_supported() {
+            return Err("unmasked-mxcsr".to_string());
+        }
         let accesses_memory = X86_64Lowerer::check_split_block(func, block, masked)
             .map_err(|error| error.to_string())?;
         if accesses_memory && !self.jit_mem {

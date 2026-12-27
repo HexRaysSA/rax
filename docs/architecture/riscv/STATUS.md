@@ -223,10 +223,11 @@ supplies an assembler with integer, FP and SIMD operations. A region is an
 Reads of x0 are hard-wired to zero and writes to it are discarded.
 
 Code for unusual results and lengths, TLB misses and exits is placed after the
-main path. FP arithmetic runs in the rounding mode of the guest and takes the
-inexact flag from the host. A result that needs another flag or a canonical NaN
-is computed again by the helper. A vector instruction that needs the helper in
-the middle continues there from the exact `vstart`.
+main path. FP arithmetic runs in the rounding mode of the guest, and the host
+collects the exception flags. The path for a NaN writes the canonical NaN. A
+result at the smallest normal number is computed again by the helper on AArch64
+hosts, which detect underflow before rounding. A vector instruction that needs
+the helper in the middle continues there from the exact `vstart`.
 
 The [environment](../../../crates/smir/src/lower/cross/riscv/engine/environment.rs)
 of the host follows a write to `frm` only before an operation that depends on the
@@ -248,16 +249,19 @@ Generated code covers these families on both hosts:
   divide-by-zero and signed-overflow paths that cannot raise host `#DE`;
 - f-register bit moves/sign injection/classification and FCSR CSR access;
 - binary32 and binary64 arithmetic, fused multiply-add, square roots,
-  comparisons, rounding to integral values and conversions whose result is an
-  ordinary number. AArch64 hosts with FP16 compute the same for binary16. An
+  comparisons, rounding to integral values and conversions, with NaNs, infinities
+  and all exception flags. AArch64 hosts with FP16 compute the same for binary16. An
   x86-64 host with F16C computes binary16 arithmetic in binary32 and the fused
   multiply-add in binary64, whose precision suffices for the same result as a
   single rounding. A binary64 number first becomes a binary32 number whose lowest
-  bit records dropped bits. Vectors use the same methods. The helper handles the
-  other results of the 91 scalar `RvFp` operations, with exact NaN
-  boxing/canonicalization, five rounding modes and accrued `fflags`. It also runs
-  arithmetic whose static rounding mode is not `rne`. Invalid static or dynamic
-  rounding modes trap before architectural writes;
+  bit records dropped bits. Vectors use the same methods. A helper implements all
+  91 scalar `RvFp` operations, with exact NaN boxing/canonicalization, five
+  rounding modes and accrued `fflags`. Generated code calls it for arithmetic
+  while `frm` is `rmm`, for the instructions with a static rounding mode that the
+  [RISC-V page](README.md) lists, and on AArch64 hosts for results at
+  the smallest normal number. Other instructions with a static rounding mode
+  round to nearest and correct the result by its exact error. Invalid static or
+  dynamic rounding modes trap before architectural writes;
 - AES, carry-less multiply and XPERM with the instructions of the host, and SM4
   with a table;
 - scalar and vector loads and stores that hit the inline TLB, including unmasked
@@ -266,9 +270,9 @@ Generated code covers these families on both hosts:
   destination or, for a scalar store within one page, any byte. A store that
   crosses into a page that faults has written the bytes of the first page, as in
   the interpreter;
-- the trap, status, interrupt-enable and scratch CSRs of machine and supervisor
-  mode, and the change of `SUM` with which kernels surround accesses to user
-  memory;
+- the trap, status, interrupt, delegation, counter-enable and scratch CSRs of
+  machine and supervisor mode, the identification CSRs, and the change of `SUM`
+  with which kernels surround accesses to user memory;
 - 32-bit and 64-bit AMOs and AMOCAS with the atomic instructions of the host.
   They call a helper on a page that a hart reserved recently, because they must
   cancel the reservations they hit. An SC that follows its LR in a region without
@@ -306,7 +310,9 @@ RV32 and RV64, once without and once with translations in the inline TLB.
 operands, the rounding modes, the vector types, lengths and masks of integer, FP,
 atomic and vector instructions, and lets accesses cross pages, wrap at the end of
 the address space and fault. Its random loops use more registers than the host has
-and stop after any number of instructions.
+and stop after any number of instructions. Its module `near_ties` chooses operands
+whose exact FP results lie close to a number of the format, to the middle between
+two of them or to the end of its range.
 
 The memory backend owns the LR/SC reservation and cancels it when another hart or
 a device writes to the reserved bytes. The differential helper of
@@ -314,7 +320,8 @@ a device writes to the reserved bytes. The differential helper of
 missing reservations, width/address mismatch, and clearing after SC. The
 [thread tests](../../../crates/user/cpu/src/tests/riscv64_threads.rs) and the
 [machine tests](../../../crates/backend/emulator/src/riscv/cpu/native_machine_tests.rs)
-run native stores, atomics and reservations of several harts at the same time.
+run native stores, atomics and reservations of several harts at the same time. In
+one of the machine tests, a hart replaces an instruction that another one executes.
 
 ## 4. Commit index (this session, RISC-V-specific)
 

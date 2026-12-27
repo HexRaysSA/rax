@@ -179,12 +179,19 @@ impl X86InstructionBytes {
     /// F3 selects binary32 and F2 selects binary64. The mandatory prefix may
     /// be followed by one final REX prefix. REX.W selects 64-bit integer input
     /// or output for opcodes 2A/2C/2D and is ignored by opcode 5A. REX.R/B
-    /// extend ModR/M.reg and ModR/M.r/m respectively; REX.X is ignored. Other
-    /// prefix orders, duplicate prefixes, REX2/VEX/EVEX, memory, truncated,
-    /// and trailing-byte forms fail closed.
+    /// extend ModR/M.reg and ModR/M.r/m respectively; REX.X is ignored. REX2 is
+    /// accepted for a general register from R16 to R31. Other prefix orders,
+    /// duplicate prefixes, other REX2 forms, VEX/EVEX, memory, truncated, and
+    /// trailing-byte forms fail closed.
     pub fn legacy_register_scalar_fp_convert_replay(
         &self,
     ) -> Option<X86LegacyScalarFpConvertReplay> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            let mut replay = form.rex.legacy_register_scalar_fp_convert_replay()?;
+            replay.destination += form.reg;
+            replay.source += form.rm;
+            return Some(replay);
+        }
         let (elem, rex, tail) = match self.as_slice() {
             [0xF3, rex @ 0x40..=0x4F, tail @ ..] => (VecElementType::F32, Some(*rex), tail),
             [0xF3, tail @ ..] => (VecElementType::F32, None, tail),
@@ -231,8 +238,12 @@ impl X86InstructionBytes {
 
     /// Rewrite a validated legacy scalar FP-to-integer destination to RAX/EAX
     /// while preserving all non-destination source bits, including ignored
-    /// REX.W/X images. This supports the state-backed guest RSP/RBP wrapper.
+    /// REX.W/X images. This supports the state-backed wrapper for guest RSP, RBP
+    /// and R16 to R31.
     pub fn legacy_scalar_fp_to_int_with_destination_rax(&self) -> Option<Self> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            return form.rex.legacy_scalar_fp_to_int_with_destination_rax();
+        }
         let replay = self.legacy_register_scalar_fp_convert_replay()?;
         replay.gpr_destination()?;
         let mut rewritten = *self;
@@ -254,6 +265,9 @@ impl X86InstructionBytes {
     /// while preserving all non-source bits, including ignored REX.X images
     /// and the operand-width-selecting REX.W bit.
     pub fn legacy_scalar_int_to_fp_with_source_rax(&self) -> Option<Self> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            return form.rex.legacy_scalar_int_to_fp_with_source_rax();
+        }
         let replay = self.legacy_register_scalar_fp_convert_replay()?;
         replay.gpr_source()?;
         let mut rewritten = *self;

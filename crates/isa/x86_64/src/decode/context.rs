@@ -1,6 +1,7 @@
 //! Prefix fields, operand bytes and deferred instruction fetch faults.
 
 use rax_core::error::{Error, GuestMemoryFault, Result};
+use rax_model_x86_64::apx::rex2_vector_fields;
 use rax_model_x86_64::simd::alignment::needs_aligned_operand;
 
 /// Maximum instruction length in bytes.
@@ -248,6 +249,24 @@ impl InsnContext {
             let x4 = if r.x4 { 8 } else { 0 };
             x3 | x4
         })
+    }
+
+    /// Clear the REX2 bits that the instruction `opcode` of map 0F ignores,
+    /// because their field of ModR/M addresses one of 16 vector registers. The
+    /// ModR/M byte is the next one.
+    #[inline(always)]
+    pub(crate) fn ignore_rex2_vector_bits(&mut self, opcode: u8) {
+        let Some(rex2) = &mut self.rex2 else {
+            return;
+        };
+        let fields = rex2_vector_fields(opcode, self.rep_prefix);
+        let modrm = self.bytes[..self.bytes_len].get(self.cursor);
+        if fields.reg {
+            rex2.r3 = false;
+        }
+        if fields.rm && modrm.is_some_and(|modrm| modrm >> 6 == 3) {
+            rex2.b3 = false;
+        }
     }
 
     /// Get combined reg extension from REX or REX2

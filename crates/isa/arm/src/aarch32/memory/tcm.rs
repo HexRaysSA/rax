@@ -37,6 +37,18 @@ pub const fn tcm_size_bytes(size_code: u8) -> usize {
     }
 }
 
+/// A count that is no part of the state, so that all counts are equal.
+#[derive(Clone, Copy, Debug, Default)]
+struct WriteCount(u64);
+
+impl PartialEq for WriteCount {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for WriteCount {}
+
 /// Single ARM926EJ-S TCM bank (`DTCM` or `ITCM`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TcmBank {
@@ -48,6 +60,9 @@ pub struct TcmBank {
     enabled: bool,
     /// Backing SRAM bytes; allocated lazily on first enable/write.
     sram: Vec<u8>,
+    /// Calls of [`Self::try_write`] that hit the bank.
+    #[serde(skip)]
+    writes: WriteCount,
 }
 
 impl Default for TcmBank {
@@ -64,6 +79,7 @@ impl TcmBank {
             size_code: size_code & 0xF,
             enabled: false,
             sram: Vec::new(),
+            writes: WriteCount(0),
         }
     }
 
@@ -155,7 +171,30 @@ impl TcmBank {
             self.sram.resize(cap, 0);
         }
         self.sram[offset..offset + data.len()].copy_from_slice(data);
+        self.writes.0 = self.writes.0.wrapping_add(1);
         true
+    }
+
+    /// The host address of the 4 KiB page that contains `mva`, with its
+    /// offset in the bank. It is valid until [`Self::sram_address`] changes.
+    pub(crate) fn host_page(&mut self, mva: u32) -> Option<(u32, *mut u8)> {
+        const PAGE_SIZE: usize = 0x1000;
+
+        let page = mva & !(PAGE_SIZE as u32 - 1);
+        let offset = self.offset_of(page, PAGE_SIZE)?;
+        if self.sram.len() < offset + PAGE_SIZE {
+            return None;
+        }
+        // The pointer of the vector itself stays valid when others borrow
+        // the bytes later.
+        let host = self.sram.as_mut_ptr().wrapping_add(offset);
+        Some((offset as u32, host))
+    }
+
+    /// The host address of the bank, or an address without memory if it has
+    /// none.
+    fn sram_address(&self) -> usize {
+        self.sram.as_ptr() as usize
     }
 }
 
@@ -198,6 +237,19 @@ impl TcmState {
     #[inline]
     pub fn try_write_data(&mut self, mva: u32, data: &[u8]) -> bool {
         self.dtcm.try_write(mva, data) || self.itcm.try_write(mva, data)
+    }
+
+    /// Counts the calls of [`Self::try_write_data`] that hit a bank. The
+    /// count does not belong to the state and starts anew in a copy that was
+    /// serialized.
+    pub fn writes(&self) -> u64 {
+        self.dtcm.writes.0.wrapping_add(self.itcm.writes.0)
+    }
+
+    /// The host addresses of the banks. While they stay the same, the banks
+    /// have the same memory.
+    pub fn sram_addresses(&self) -> [usize; 2] {
+        [&self.dtcm, &self.itcm].map(TcmBank::sram_address)
     }
 }
 

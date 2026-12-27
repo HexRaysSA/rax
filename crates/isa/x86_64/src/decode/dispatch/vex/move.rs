@@ -243,9 +243,7 @@ impl X86_64Vcpu {
         let mut src = [0u32; 8];
 
         if is_memory {
-            for i in 0..count {
-                src[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
-            }
+            src = self.load_dwords(addr, vex_l)?;
         } else {
             let xmm_src = rm as usize;
             let lo = self.regs.xmm[xmm_src][0];
@@ -301,9 +299,7 @@ impl X86_64Vcpu {
         let mut src = [0u32; 8];
 
         if is_memory {
-            for i in 0..count {
-                src[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
-            }
+            src = self.load_dwords(addr, vex_l)?;
         } else {
             let xmm_src = rm as usize;
             let lo = self.regs.xmm[xmm_src][0];
@@ -360,9 +356,10 @@ impl X86_64Vcpu {
 
         if is_memory {
             // The operand of the 128-bit form has 64 bits.
-            let loaded = if vex_l == 1 { 4 } else { 1 };
-            for i in 0..loaded {
-                src[i] = self.read_mem(addr + (i * 8) as u64, 8)?;
+            if vex_l == 1 {
+                src = self.load_words(addr)?;
+            } else {
+                src[0] = self.read_mem(addr, 8)?;
             }
         } else {
             let xmm_src = rm as usize;
@@ -409,18 +406,15 @@ impl X86_64Vcpu {
             return self.inject_undefined_instruction();
         }
         let xmm_src = reg as usize;
-        let qwords = if vex_l == 1 { 4 } else { 2 };
-        if addr & (qwords as u64 * 8 - 1) != 0 {
+        let alignment = if vex_l == 1 { 32 } else { 16 };
+        if addr & (alignment - 1) != 0 {
             self.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        for i in 0..qwords {
-            let val = if i < 2 {
-                self.regs.xmm[xmm_src][i]
-            } else {
-                self.regs.ymm_high[xmm_src][i - 2]
-            };
-            self.write_mem(addr + (i * 8) as u64, val, 8)?;
+        if vex_l == 1 {
+            self.store_words(addr, self.ymm_words(xmm_src))?;
+        } else {
+            self.store_words(addr, self.regs.xmm[xmm_src])?;
         }
         self.regs.rip += ctx.cursor as u64;
         Ok(None)
@@ -445,17 +439,8 @@ impl X86_64Vcpu {
             return Ok(None);
         }
         let xmm_dst = reg as usize;
-        let qwords = if vex_l == 1 { 4 } else { 2 };
-        let mut value = [0u64; 4];
-        for (index, word) in value.iter_mut().take(qwords).enumerate() {
-            *word = self.read_mem(addr + (index * 8) as u64, 8)?;
-        }
-        self.regs.xmm[xmm_dst].copy_from_slice(&value[..2]);
-        if vex_l == 1 {
-            self.regs.ymm_high[xmm_dst].copy_from_slice(&value[2..]);
-        } else {
-            self.regs.ymm_high[xmm_dst] = [0; 2];
-        }
+        let value = self.load_ymm(addr, vex_l)?;
+        self.set_ymm_words(xmm_dst, value);
         // Do not rely on change detection in the VEX dispatch wrapper: a load
         // equal to the existing low value must still clear bits 511:VL.
         self.regs.zmm_high[xmm_dst] = [0; 4];

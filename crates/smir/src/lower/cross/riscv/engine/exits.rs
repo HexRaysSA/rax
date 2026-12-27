@@ -8,7 +8,7 @@ use super::calls::Argument;
 use super::masm::{Alu, Cc, Gpr, LEAST_NORMALS, Masm, Shift};
 use super::values::{float_offset, state_offset, vector_offset};
 use super::vector::decoded;
-use super::{Engine, analysis, frame};
+use super::{Engine, State, analysis, frame};
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::abi::riscv::{
     RV_CALLOUT_CHAIN, RV_CALLOUT_NEXT, RV_CHAIN_MASK, RvChainEntry, RvFastTlbEntry,
@@ -94,12 +94,19 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Load a runtime pointer that may be null, substituting `fallback`.
+    /// Load a runtime pointer, substituting `fallback` when it is null. Runtimes
+    /// that chain regions set the pointers, so that case is out of line.
     fn load_pointer(&mut self, dst: Gpr, offset: i32, fallback: u64) {
+        let ready = self.m.new_label();
+        let absent = self.cold(move |e| {
+            e.m.imm(dst, fallback);
+            e.m.jump(ready);
+            Ok(())
+        });
         self.m.load(dst, M::STATE, offset, 8, false);
-        self.m.imm(M::T0, fallback);
         self.m.cmp_imm(true, dst, 0);
-        self.m.select(Cc::Eq, dst, M::T0, dst);
+        self.m.jump_if(Cc::Eq, absent);
+        self.m.bind(ready);
     }
 
     /// Host register holding the fast TLB table for reads or writes.
@@ -120,12 +127,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         } else {
             Regs::READ_TLB_PTR_OFFSET
         };
-        self.m.load(dst, M::STATE, offset, 8, false);
-        let armed = self.m.new_label();
-        self.m.cmp_imm(true, dst, 0);
-        self.m.jump_if(Cc::Ne, armed);
-        self.m.imm(dst, EMPTY_TLB.as_ptr() as u64);
-        self.m.bind(armed);
+        self.load_pointer(dst, offset, EMPTY_TLB.as_ptr() as u64);
     }
 
     /// Set up everything blocks rely on: pinned registers, retirement counter
@@ -135,9 +137,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         let pc = self.func.blocks[entry].guest_pc;
         self.state.pc = pc;
         self.load_retirement(0);
-        // Callbacks read `x0` from the state.
-        self.m.imm(M::T0, 0);
-        self.m.store(M::T0, M::STATE, state_offset(0), 8);
 
         if self.regions.has_vector {
             let resume = self.cold(move |e| e.resume_vector(entry));
@@ -160,10 +159,31 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.jump_if(Cc::Ne, bail);
             }
         }
+        if self.regions.has_floats {
+            self.prepare_floats();
+        }
         self.load_constants();
         self.load_pins(self.regions.live_in[entry]);
         self.enter_environment(pc, Regs::EXIT_TRAP);
         Ok(())
+    }
+
+    /// Begin to collect floating-point flags. The entry function of the runtime
+    /// ends that, so the first region with floating-point code of each entry
+    /// starts it, and entries without such code save the time for both.
+    fn prepare_floats(&mut self) {
+        let ready = self.m.new_label();
+        let start = self.cold(move |e| {
+            e.m.load(M::T0, M::STATE, Regs::FCSR_OFFSET, 8, false);
+            e.m.float_prepare(M::T0);
+            e.m.imm(M::T0, 1);
+            e.m.store(M::T0, M::STATE, Regs::FLOATS_ACTIVE_OFFSET, 8);
+            e.m.jump(ready);
+            Ok(())
+        });
+        self.m
+            .jump_if_state(Cc::Eq, Regs::FLOATS_ACTIVE_OFFSET, start);
+        self.m.bind(ready);
     }
 
     /// Continue a vector instruction at the region entry from the element in
@@ -479,10 +499,11 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Argument::Immediate(callout.token),
             ],
         )?;
-        if M::EXACT_FLAGS {
-            self.m.load(M::T2, M::STATE, Regs::FCSR_OFFSET, 8, false);
-            self.m.float_drop_flags(M::T2);
-        }
+        // `T0` holds the result of the call.
+        self.with_sticky_flags(|e| {
+            e.m.load(M::T2, M::STATE, Regs::FCSR_OFFSET, 8, false);
+            e.m.float_drop_flags(M::T2);
+        });
         let chained = self.options.exits.chained;
         let other = self.cold(move |e| {
             if chained {
@@ -506,15 +527,19 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Enter the region recorded for the PC in `T0` in the current context, or
-    /// return to the runtime. The entered region builds its own frame, so the
-    /// host stack depth does not grow along a chain.
-    pub(super) fn emit_dispatch(&mut self) {
+    /// the one that the runtime then finds there, or return to the runtime. The
+    /// entered region builds its own frame, so the host stack depth does not
+    /// grow along a chain. The guest state is complete here.
+    pub(super) fn emit_dispatch(&mut self) -> Result<(), LowerError> {
         const ENTRY_SIZE: usize = size_of::<RvChainEntry>();
         const ENTRY_SHIFT: u32 = ENTRY_SIZE.trailing_zeros();
         const PC: i32 = offset_of!(RvChainEntry, pc) as i32;
         let leave = self.leave;
         let found = self.m.new_label();
         let displaced = self.m.new_label();
+        let unknown = self.m.new_label();
+        let enter = self.m.new_label();
+        self.state = State::default();
         self.m.bind(self.dispatch);
         self.m
             .load(M::T1, M::STATE, Regs::CHAIN_TABLE_PTR_OFFSET, 8, false);
@@ -543,7 +568,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m
             .load(M::T0, M::STATE, Regs::CHAIN_CONTEXT_OFFSET, 8, false);
         self.m.cmp(true, M::T2, M::T0);
-        self.m.jump_if(Cc::Ne, leave);
+        self.m.jump_if(Cc::Ne, unknown);
+        self.m.bind(enter);
 
         // A chain of regions can form a loop, so it observes exit requests.
         let no_request = self.m.new_label();
@@ -575,9 +601,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             8,
             false,
         );
-        self.m.save_state_argument();
-        self.m
-            .teardown(self.frame_size, &self.saved_registers, &self.saved_simd);
+        self.m.release_frame(self.frame_size);
         self.m.jump_register(M::T1);
 
         // A region that lost the entry to another one is in the next entry.
@@ -587,6 +611,17 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.load(M::T2, M::T1, PC, 8, false);
         self.m.cmp(true, M::T2, M::T0);
         self.m.jump_if(Cc::Eq, found);
+
+        self.m.bind(unknown);
+        self.m
+            .load(M::T0, M::STATE, Regs::RESOLVE_FN_OFFSET, 8, false);
+        self.m.cmp_imm(true, M::T0, 0);
+        self.m.jump_if(Cc::Eq, leave);
+        self.call_leaf(Regs::RESOLVE_FN_OFFSET, &[Argument::State])?;
+        self.m.mov(M::T1, M::T0);
+        self.m.cmp_imm(true, M::T1, 0);
+        self.m.jump_if(Cc::Ne, enter);
         self.m.jump(leave);
+        Ok(())
     }
 }

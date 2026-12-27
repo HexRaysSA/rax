@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use vm_memory::{GuestAddress, GuestMemory};
 
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
+use rax_memory::reservations::MemoryDomain;
 use rax_user_core::mm::{AddressSpace, PAGE_SIZE};
 use rax_user_cpu::aarch32::A32AddressSpace;
 use rax_user_cpu::{AccessFault, AccessFaultKind, CpuAddressSpace};
@@ -73,9 +74,19 @@ pub trait LinuxAddressSpace: CpuAddressSpace {
         // writable private/shared RAM frame in `physical_memory()`, and the
         // backing `GuestMemoryMmap` outlives `&self`.
         let atomic = unsafe { &*(host_ptr as *const AtomicU32) };
-        Ok(atomic
-            .compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok())
+        let is_stored = MemoryDomain::for_memory(self.physical_memory()).with_coherent_host_write(
+            host_ptr as usize,
+            4,
+            || {
+                atomic
+                    .compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            },
+        );
+        if is_stored {
+            self.a32_note_access(address, &desired.to_le_bytes(), MemoryAccessKind::Write);
+        }
+        Ok(is_stored)
     }
 
     /// Host-atomic 64-bit compare-and-exchange for pre-v6 `__kuser_cmpxchg64`
@@ -126,9 +137,16 @@ pub trait LinuxAddressSpace: CpuAddressSpace {
             // SAFETY: `target_ptr` is 8-byte aligned within one 4 KiB page and
             // `translate(Write)` guaranteed a writable RAM frame.
             let atomic = unsafe { &*(host_ptr as *const AtomicU64) };
-            return Ok(atomic
-                .compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok());
+            let is_stored = MemoryDomain::for_memory(self.physical_memory())
+                .with_coherent_host_write(host_ptr as usize, 8, || {
+                    atomic
+                        .compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                });
+            if is_stored {
+                self.a32_note_access(target_ptr, &new_bytes, MemoryAccessKind::Write);
+            }
+            return Ok(is_stored);
         }
 
         // OABI / packed 4-byte-aligned (but `addr & 7 == 4`) 64-bit target:

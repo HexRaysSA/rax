@@ -102,19 +102,20 @@ impl X86_64Lowerer {
         self.begin_parked_flags(&parks);
         self.retirement_edge_stubs.clear();
         self.helper_blocks.clear();
-        let repeated = self.repeated_blocks(func);
-        let executes_once = |block: &BlockId| {
-            repeated
-                .as_ref()
-                .is_some_and(|repeated| !repeated.contains(block))
-        };
+        let cyclic = jit::blocks_in_cycles(func);
+        let has_compact_blocks = self.has_compact_blocks();
+        let executes_once = |block: &BlockId| has_compact_blocks && !cyclic.contains(block);
+        self.pending_counts.clear();
+        if batch {
+            self.assign_pending_counts(&blocks, &combined, &cyclic);
+        }
         let mut runs = if self.has_access_runs() {
             jit::access_runs(&blocks, &flag_uses, &combined)
         } else {
             Vec::new()
         };
         let mut missed_runs = Vec::new();
-        let mut count = 1i32;
+        let mut host_misses = Vec::new();
         let mut index = 0;
         while index < blocks.len() {
             let block = blocks[index];
@@ -123,73 +124,73 @@ impl X86_64Lowerer {
                 let last = index + run.len() - 1;
                 self.block_offsets.insert(block.id, self.code.position());
                 self.begin_block_flags(flag_uses[last], parks[last]);
-                missed_runs.push(self.emit_access_run(&run, index, count)?);
-                self.end_block_flags(flag_uses[last]);
-                count += run.len() as i32;
+                missed_runs.push(self.emit_access_run(&run, index)?);
+                self.end_block_flags(flag_uses[last])?;
                 index = last + 1;
                 continue;
             }
             let next = blocks.get(index + 1).filter(|_| batch);
             self.next_layout_block = next.map(|b| b.id);
-            let combine = combined[index];
-            self.block_retirement_count = if combine { 0 } else { count };
-            self.fallthrough_retirement_count = if combine { count } else { 0 };
             let helper_calls = self.helper_call_count;
+            let analysis = analyses.remove(&block.id);
             self.begin_block_flags(flag_uses[index], parks[index]);
-            self.lower_counted_block(block, analyses.remove(&block.id), count)?;
-            self.end_block_flags(flag_uses[index]);
+            if let Some(access) = self.host_operands.get(block.id).cloned() {
+                self.block_offsets.insert(block.id, self.code.position());
+                self.unpublished_retirement = self.pending_count(block.id);
+                host_misses.extend(self.emit_host_access(&access)?);
+                self.end_block_flags(flag_uses[index])?;
+                self.finish_block(block)?;
+                index += 1;
+                continue;
+            }
+            self.lower_counted_block(block, analysis, flag_uses[index])?;
             if self.helper_call_count != helper_calls {
                 self.helper_blocks.insert(block.id);
             }
-            count = self.fallthrough_retirement_count + 1;
             index += 1;
         }
-        // Each instruction of a missed run leaves its count to the next one, as
+        // The edges from and to an instruction of a missed run do not count, as
         // in the hot code.
-        self.block_retirement_count = 0;
         for missed in missed_runs {
             let head = blocks[missed.first].id;
             let hot_code = self.block_offsets.get(&head).copied();
             self.begin_missed_run(&missed)?;
             self.compact_block = true;
             for index in missed.first..=missed.last {
-                let count = missed.count + (index - missed.first) as i32;
                 self.next_layout_block = blocks.get(index + 1).map(|next| next.id);
-                self.fallthrough_retirement_count = count;
                 self.begin_block_flags(flag_uses[index], parks[index]);
-                self.lower_counted_block(blocks[index], None, count)?;
-                self.end_block_flags(flag_uses[index]);
+                self.lower_counted_block(blocks[index], None, flag_uses[index])?;
             }
             self.end_missed_run(&missed);
             // Jumps lead to the hot code. No jump leads into the run.
             self.block_offsets
                 .extend(hot_code.map(|position| (head, position)));
         }
+        for miss in &host_misses {
+            self.emit_host_miss(miss)?;
+        }
         self.next_layout_block = None;
-        self.block_retirement_count = 1;
-        self.fallthrough_retirement_count = 0;
-        self.unpublished_retirement = 0;
-        // Checked retirement graphs have no phi nodes. Each side exit
-        // publishes its own completed prefix before budget or exit logic.
+        // Checked retirement graphs have no phi nodes. The edge counts before
+        // budget or exit logic.
         for (patch, source, target, count) in std::mem::take(&mut self.retirement_edge_stubs) {
             self.patch_rel32_to_current(patch)?;
             self.compact_block = executes_once(&source) || executes_once(&target);
             self.emit_x86_retirement_count(count);
             self.emit_branch_edge(source, target)?;
         }
+        self.unpublished_retirement = 0;
         self.compact_block = false;
         Ok(())
     }
 
-    /// Lower the block whose instruction is number `count` since the last one
-    /// that has been counted.
+    /// Lower the block with its pending count.
     fn lower_counted_block(
         &mut self,
         block: &SmirBlock,
         analysis: Option<X86BlockAnalysis>,
-        count: i32,
+        flag_use: jit::FlagUse,
     ) -> Result<(), LowerError> {
-        self.unpublished_retirement = count - 1;
+        self.unpublished_retirement = self.pending_count(block.id);
         self.instruction_end = self.end_of_instruction(block);
         let lowered = if self.staged_blocks.contains(&block.id) {
             self.lower_staged_block(block)
@@ -198,6 +199,7 @@ impl X86_64Lowerer {
         } else {
             self.lower_block(block, analysis)
         };
+        let lowered = lowered.and_then(|()| self.end_block_flags(flag_use));
         let hidden = std::mem::take(&mut self.retirement_hidden_from_helper);
         let error = match lowered {
             Ok(()) if !hidden => return Ok(()),
@@ -210,6 +212,27 @@ impl X86_64Lowerer {
         self.unpublished_retirement = 0;
         self.compact_block = false;
         Err(error)
+    }
+
+    /// Continue behind the block, and count its instruction there.
+    pub(super) fn finish_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
+        let count = match block.terminator {
+            Terminator::Branch { target } => self.edge_count(target, 1),
+            // Each edge has its own count.
+            Terminator::CondBranch { .. } => 0,
+            // CALL retires in its helper only after the return-address push.
+            Terminator::Call { .. } => 0,
+            // JIT near indirect JMPs (`FF /4`) retire only after target load and
+            // canonicality checks succeed inside `lower_terminator`.
+            Terminator::IndirectBranch { .. } | Terminator::IndirectBranchMem { .. }
+                if self.jit_fault_deopt_guards =>
+            {
+                0
+            }
+            _ => std::mem::take(&mut self.unpublished_retirement) + 1,
+        };
+        self.emit_x86_retirement_count(count);
+        self.lower_terminator(block.id, &block.terminator)
     }
 
     /// Guest PC behind the only instruction of the block.
@@ -272,14 +295,21 @@ impl X86_64Lowerer {
     /// What the code of the block does with the status flags. Code that is not
     /// made from the operations of the block counts as a reader.
     fn flag_use(&self, block: &SmirBlock) -> jit::FlagUse {
-        if self.native_exits.contains_key(&block.id)
-            || self.fallback_blocks.contains_key(&block.id)
-            || self.staged_blocks.contains(&block.id)
-            || self.split_blocks.contains(&block.id)
-        {
+        if !self.lowers_operations(block.id) {
             return jit::FlagUse::Reads;
         }
-        jit::FlagUse::of(block)
+        match self.host_operands.get(block.id) {
+            Some(access) => access.flag_use(),
+            None => jit::FlagUse::of(block),
+        }
+    }
+
+    /// Whether the code of a block is made from its operations.
+    pub(super) fn lowers_operations(&self, block: BlockId) -> bool {
+        !self.native_exits.contains_key(&block)
+            && !self.fallback_blocks.contains_key(&block)
+            && !self.staged_blocks.contains(&block)
+            && !self.split_blocks.contains(&block)
     }
 
     pub(super) fn can_keep_retirement_in_frame(&self, func: &SmirFunction) -> bool {
@@ -291,6 +321,14 @@ impl X86_64Lowerer {
                 self.native_exits.contains_key(&block.id)
                     || (block.phis.is_empty() && self.can_batch_retirement(block))
             })
+    }
+
+    /// Whether the block can start with completed instructions that are not
+    /// counted.
+    pub(super) fn accepts_pending_count(&self, block: &SmirBlock) -> bool {
+        self.native_exits.contains_key(&block.id)
+            || self.can_batch_retirement(block)
+            || self.can_end_retirement_batch(block)
     }
 
     /// Whether the block can execute with completed instructions in front of it
@@ -446,65 +484,64 @@ impl X86_64Lowerer {
         e.emit_pop(PhysReg::Rax);
     }
 
+    /// Registers for the transfer between the frame and the state, and whether
+    /// they have a guest value.
+    fn frame_transfer_registers(&self) -> ([PhysReg; 3], bool) {
+        match self.lent_registers() {
+            &[first, second, third, ..] => ([first, second, third], false),
+            _ => ([PhysReg::Rax, PhysReg::Rcx, PhysReg::Rdx], true),
+        }
+    }
+
+    /// Start to count in the frame. No flag changes.
     pub(super) fn initialize_frame_retirement(&mut self) {
         let Some((retired, budget)) = self.local_retirement else {
             return;
         };
+        let ([value, ..], saves) = self.frame_transfer_registers();
+        let (rbp, width) = (PhysReg::Rbp, OpWidth::W64);
         let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_mi_disp(PhysReg::Rbp, retired, DispSize::Auto, 0, OpWidth::W64);
-        e.emit_push(PhysReg::Rax);
-        e.emit_mov_rm(
-            PhysReg::Rax,
-            PhysReg::Rbp,
-            X86_STATE_PTR_AT_RBP,
-            OpWidth::W64,
-        );
-        e.emit_mov_rm(
-            PhysReg::Rax,
-            PhysReg::Rax,
-            crate::X86_GUEST_LOOP_BUDGET_OFFSET,
-            OpWidth::W64,
-        );
-        e.emit_mov_mr(PhysReg::Rbp, budget, PhysReg::Rax, OpWidth::W64);
-        e.emit_pop(PhysReg::Rax);
+        e.emit_mov_mi_disp(rbp, retired, DispSize::Auto, 0, width);
+        if saves {
+            e.emit_push(value);
+        }
+        e.emit_mov_rm(value, rbp, X86_STATE_PTR_AT_RBP, width);
+        e.emit_mov_rm(value, value, crate::X86_GUEST_LOOP_BUDGET_OFFSET, width);
+        e.emit_mov_mr(rbp, budget, value, width);
+        if saves {
+            e.emit_pop(value);
+        }
     }
 
+    /// Add the count of the frame to the state and store the budget. No flag
+    /// changes. The registers that the region has borrowed are not returned yet.
     pub(super) fn publish_frame_retirement(&mut self) {
         let Some((retired, budget)) = self.local_retirement else {
             return;
         };
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_push(PhysReg::Rax);
-        e.emit_push(PhysReg::Rcx);
-        self.code.emit_u8(0x9c); // pushfq
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_rm(
-            PhysReg::Rax,
-            PhysReg::Rbp,
-            X86_STATE_PTR_AT_RBP,
-            OpWidth::W64,
-        );
-        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rbp, retired, OpWidth::W64);
-        e.emit_alu_mem_disp(
-            0x00,
-            PhysReg::Rcx,
-            PhysReg::Rax,
+        let (registers, saves) = self.frame_transfer_registers();
+        let [state, value, total] = registers;
+        let (rbp, width) = (PhysReg::Rbp, OpWidth::W64);
+        let (count_at, budget_at) = (
             crate::X86_GUEST_RETIRED_COUNT_OFFSET,
-            DispSize::Auto,
-            OpWidth::W64,
-            X86AluEncoding::RmReg,
-        );
-        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rbp, budget, OpWidth::W64);
-        e.emit_mov_mr(
-            PhysReg::Rax,
             crate::X86_GUEST_LOOP_BUDGET_OFFSET,
-            PhysReg::Rcx,
-            OpWidth::W64,
         );
-        self.code.emit_u8(0x9d); // popfq
         let mut e = X86Emitter::new(&mut self.code);
-        e.emit_pop(PhysReg::Rcx);
-        e.emit_pop(PhysReg::Rax);
+        if saves {
+            registers.map(|register| e.emit_push(register));
+        }
+        e.emit_mov_rm(state, rbp, X86_STATE_PTR_AT_RBP, width);
+        e.emit_mov_rm(value, rbp, retired, width);
+        e.emit_mov_rm(total, state, count_at, width);
+        e.emit_lea_sib(value, Some(value), total, 1, 0);
+        e.emit_mov_mr(state, count_at, value, width);
+        e.emit_mov_rm(value, rbp, budget, width);
+        e.emit_mov_mr(state, budget_at, value, width);
+        if saves {
+            e.emit_pop(total);
+            e.emit_pop(value);
+            e.emit_pop(state);
+        }
     }
 
     /// Lower a `GuestRegs::loop_budget`-guarded backward edge `(source -> target)`.

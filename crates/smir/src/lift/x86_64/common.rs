@@ -765,6 +765,58 @@ impl X86_64Lifter {
         }
     }
 
+    /// Write the segment offset of an operand with an address size of 16 or 32
+    /// bits to `dst`.
+    pub(crate) fn x86_narrow_offset(
+        &self,
+        dst: VReg,
+        x86_addr: &X86Address,
+        next_rip: u64,
+    ) -> OpKind {
+        let is_16_bit = x86_addr.address_width == OpWidth::W16;
+        let mut offset = x86_addr.clone();
+        offset.segment = None;
+        offset.ignore_segment = true;
+        if is_16_bit {
+            offset.disp = i64::from(offset.disp as u16);
+        }
+        match self.x86_addr32_state_address(&offset, next_rip) {
+            Address::Absolute(offset) => OpKind::Mov {
+                dst,
+                src: SrcOperand::Imm(offset as i64),
+                width: OpWidth::W64,
+            },
+            offset if is_16_bit => OpKind::Lea {
+                dst,
+                addr: Address::X86Addr16(Box::new(offset)),
+            },
+            offset => OpKind::Lea {
+                dst,
+                addr: Address::X86Addr32(Box::new(offset)),
+            },
+        }
+    }
+
+    /// The operand at `offset` in the segment of `x86_addr`, which has an address
+    /// size of 16 or 32 bits. Bits of `offset` above this size have no effect.
+    pub(crate) fn x86_narrow_address(&self, x86_addr: &X86Address, offset: VReg) -> Address {
+        let address = match self.x86_addr_resolved_segment(x86_addr) {
+            Some(segment) => Address::SegmentRel {
+                segment: VReg::Arch(ArchReg::X86(segment)),
+                base: Some(offset),
+                index: None,
+                scale: 1,
+                disp: 0,
+            },
+            None => Address::Direct(offset),
+        };
+        if x86_addr.address_width == OpWidth::W16 {
+            Address::X86Addr16(Box::new(address))
+        } else {
+            Address::X86Addr32(Box::new(address))
+        }
+    }
+
     /// Convert x86 address to SMIR Address, optionally generating pre-ops
     pub(crate) fn x86_addr_to_smir(
         &self,

@@ -1,7 +1,8 @@
 //! Precise EVEX packed FP16 widening conversions.
 
 use super::{
-    evex_mask, evex_reg_vec, evex_rm_vec, evex_scaled_disp8_addr, read_reg_bytes, write_vec_vl,
+    evex_mask, evex_reg_vec, evex_rm_vec, evex_scaled_disp8_addr, load_masked_mem_bytes,
+    read_reg_bytes, write_vec_vl,
 };
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use rax_contracts::VcpuExit;
@@ -11,6 +12,11 @@ const MXCSR_STATUS_MASK: u32 = 0x3F;
 const MXCSR_INVALID: u32 = 1 << 0;
 const MXCSR_DENORMAL: u32 = 1 << 1;
 const CR4_OSXMMEXCPT: u64 = 1 << 10;
+
+/// The FP16 elements in the low 256 bits of a vector.
+fn halves(bytes: &[u8; 64]) -> [u16; 16] {
+    std::array::from_fn(|lane| u16::from_le_bytes([bytes[lane * 2], bytes[lane * 2 + 1]]))
+}
 
 /// Architecturally distinct packed FP16 widening families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,18 +181,10 @@ pub fn evex_fp16_widen(
                 }
             }
         } else {
-            for lane in 0..lanes {
-                if mask & (1u64 << lane) != 0 {
-                    source[lane] = vcpu.read_mem(addr.wrapping_add((lane * 2) as u64), 2)? as u16;
-                }
-            }
+            source = halves(&load_masked_mem_bytes(vcpu, addr, source_bytes, 2, mask)?);
         }
     } else {
-        let source_container_bytes = if source_bytes <= 16 { 16 } else { 32 };
-        let raw = read_reg_bytes(vcpu, source_register, source_container_bytes);
-        for lane in 0..lanes {
-            source[lane] = u16::from_le_bytes([raw[lane * 2], raw[lane * 2 + 1]]);
-        }
+        source = halves(&read_reg_bytes(vcpu, source_register, source_bytes.max(16)));
     }
 
     let old = read_reg_bytes(vcpu, destination, destination_bytes);

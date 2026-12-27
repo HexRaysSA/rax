@@ -7,43 +7,57 @@
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
 
-use super::asm::{Asm, AsmMark, Label, Logic, SP};
-use super::entry::extension;
+use super::asm::{Asm, AsmMark, Label, SP, ZR};
+use super::entry::{VECTORS_LIVE, extension};
 use super::{
-    AF_HOME, PF_HOME, READ_TLB, RETIRED, RegionEmitter, S0, S1, S2, STATE, WRITE_TLB,
-    X86_CALLOUT_VECTORS, frame,
+    AF_HOME, PF_HOME, READ_TLB, REMAINING, RegionEmitter, S0, S1, S2, STATE, WRITE_TLB, frame,
 };
+
+/// Where [`Thunks::transfer`] finds the guest PC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TransferPc {
+    /// In `S0`.
+    Scratch,
+    /// In [`frame::TARGET`].
+    Frame,
+}
 
 /// Labels of the thunks that the region uses.
 pub(super) struct Thunks {
     exit: Label,
+    transfers: Vec<(TransferPc, u64, Label)>,
     chain: Option<Label>,
     callout: Option<Label>,
     load: Option<Label>,
     store: Option<Label>,
     pure: Option<Label>,
+    vectors: Option<Label>,
 }
 
 impl Thunks {
     pub(super) fn new(asm: &mut Asm) -> Self {
         Self {
             exit: asm.label(),
+            transfers: Vec::new(),
             chain: None,
             callout: None,
             load: None,
             store: None,
             pure: None,
+            vectors: None,
         }
     }
 
     /// Drop the labels that a rollback to `mark` has removed.
     pub(super) fn forget_labels_after(&mut self, mark: &AsmMark) {
+        self.transfers.retain(|(.., label)| mark.has_label(*label));
         for label in [
             &mut self.chain,
             &mut self.callout,
             &mut self.load,
             &mut self.store,
             &mut self.pure,
+            &mut self.vectors,
         ] {
             if label.is_some_and(|label| !mark.has_label(label)) {
                 *label = None;
@@ -61,6 +75,17 @@ impl Thunks {
     /// the runtime has for the guest PC.
     pub(super) fn chain(&mut self, asm: &mut Asm) -> Label {
         *self.chain.get_or_insert_with(|| asm.label())
+    }
+
+    /// Like [`Self::chain`] with a fixed exit reason and the guest PC at `pc`.
+    pub(super) fn transfer(&mut self, asm: &mut Asm, pc: TransferPc, reason: u64) -> Label {
+        let mut known = self.transfers.iter();
+        if let Some((.., label)) = known.find(|(place, why, _)| (*place, *why) == (pc, reason)) {
+            return *label;
+        }
+        let label = asm.label();
+        self.transfers.push((pc, reason, label));
+        label
     }
 
     /// Run the instruction at `S0` through the interpreter. `S1` holds the next
@@ -88,6 +113,11 @@ impl Thunks {
     pub(super) fn pure(&mut self, asm: &mut Asm) -> Label {
         *self.pure.get_or_insert_with(|| asm.label())
     }
+
+    /// Let host registers hold the vector state of the guest.
+    pub(super) fn vectors(&mut self, asm: &mut Asm) -> Label {
+        *self.vectors.get_or_insert_with(|| asm.label())
+    }
 }
 
 const fn offset(value: i32) -> usize {
@@ -97,6 +127,8 @@ const fn offset(value: i32) -> usize {
 const NZCV: usize = offset(Aarch64GuestRegs::NZCV_OFFSET);
 const PC: usize = offset(Aarch64GuestRegs::PC_OFFSET);
 const REASON: usize = offset(Aarch64GuestRegs::EXIT_REASON_OFFSET);
+/// Count of retired instructions at which the region has to end.
+pub(super) const BUDGET: usize = offset(Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET);
 
 /// State offset of the slot for a host register.
 const fn slot(reg: u8) -> usize {
@@ -105,6 +137,15 @@ const fn slot(reg: u8) -> usize {
 
 impl RegionEmitter<'_> {
     pub(super) fn emit_thunks(&mut self) {
+        for (pc, reason, label) in std::mem::take(&mut self.thunks.transfers) {
+            let chain = self.thunks.chain(&mut self.asm);
+            self.asm.bind(label);
+            if pc == TransferPc::Frame {
+                self.asm.ldr(3, S0, SP, frame::TARGET);
+            }
+            self.asm.movi(S1, reason);
+            self.asm.b(chain);
+        }
         // The chain thunk falls into the exit thunk.
         if let Some(label) = self.thunks.chain {
             self.asm.bind(label);
@@ -115,7 +156,7 @@ impl RegionEmitter<'_> {
         self.asm.bind(exit);
         self.asm.str(3, S0, STATE, PC);
         self.asm.str(3, S1, STATE, REASON);
-        self.emit_release_vectors();
+        self.emit_release_vectors(S0);
         self.emit_leave();
 
         if let Some(label) = self.thunks.callout {
@@ -134,10 +175,29 @@ impl RegionEmitter<'_> {
             self.asm.bind(label);
             self.emit_pure_thunk();
         }
+        if let Some(label) = self.thunks.vectors {
+            self.asm.bind(label);
+            self.emit_vector_thunk();
+        }
+    }
+
+    /// Exchange the count of retired instructions that the runtime uses and the
+    /// rest of the budget in [`REMAINING`]. Their sum is the budget.
+    pub(super) fn emit_convert_count(&mut self, scratch: u8) {
+        self.asm.ldr(3, scratch, STATE, BUDGET);
+        self.asm.sub(true, REMAINING, scratch, REMAINING);
+    }
+
+    /// Store the count of retired instructions for a runtime function.
+    pub(super) fn emit_store_count(&mut self, scratch: u8) {
+        self.asm.ldr(3, scratch, STATE, BUDGET);
+        self.asm.sub(true, scratch, scratch, REMAINING);
+        self.asm.str(3, scratch, STATE, slot(REMAINING));
     }
 
     /// Release the frame and return to the trampoline.
     fn emit_leave(&mut self) {
+        self.emit_convert_count(S2);
         self.asm.ldr(3, S2, SP, frame::LINK);
         let encoded = self
             .asm
@@ -160,59 +220,57 @@ impl RegionEmitter<'_> {
         }
     }
 
-    /// Store what a C function may overwrite. `S1` is free afterwards.
+    /// Store what a C function may overwrite. If the host registers hold the
+    /// vector state, [`Self::emit_restore_vectors`] can load it again, but regions
+    /// without vector code leave it in memory.
     fn emit_save(&mut self) {
         self.asm.str(3, S2, SP, frame::THUNK_LINK);
         self.emit_save_general();
+        if !self.uses_vectors {
+            self.emit_release_vectors(S2);
+            return;
+        }
+        let saved = self.asm.label();
+        self.asm.ldr(3, S2, STATE, VECTORS_LIVE);
+        self.asm.cbz(true, S2, saved);
         // V16 to V31 can hold values of vector instructions.
-        if self.uses_vectors {
-            for reg in (0..32u8).step_by(2) {
-                let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
-                self.asm.stp_q(reg, reg + 1, STATE, offset);
-            }
+        for reg in (0..32u8).step_by(2) {
+            let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
+            self.asm.stp_q(reg, reg + 1, STATE, offset);
         }
+        self.emit_store_guest_fp(S2);
+        self.asm.bind(saved);
     }
 
-    fn emit_restore_vectors(&mut self) {
-        if self.uses_vectors {
-            for reg in (0..32u8).step_by(2) {
-                let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
-                self.asm.ldp_q(reg, reg + 1, STATE, offset);
-            }
+    /// Reverse of [`Self::emit_save`] for the vector state. Writes `scratch`.
+    fn emit_restore_vectors(&mut self, scratch: u8) {
+        if !self.uses_vectors {
+            return;
         }
-    }
-
-    fn emit_leave_guest_fp(&mut self, scratch: u8) {
-        if self.uses_vectors {
-            self.emit_store_guest_fp(scratch);
+        let restored = self.asm.label();
+        self.asm.ldr(3, scratch, STATE, VECTORS_LIVE);
+        self.asm.cbz(true, scratch, restored);
+        for reg in (0..32u8).step_by(2) {
+            let offset = offset(Aarch64GuestRegs::V_OFFSET) + 16 * reg as usize;
+            self.asm.ldp_q(reg, reg + 1, STATE, offset);
         }
-    }
-
-    fn emit_enter_guest_fp(&mut self, scratch: u8) {
-        if self.uses_vectors {
-            self.emit_load_guest_fp(scratch);
-        }
+        self.emit_load_guest_fp(scratch);
+        self.asm.bind(restored);
     }
 
     fn emit_callout_thunk(&mut self) {
         self.emit_save();
+        self.emit_store_count(0);
         let asm = &mut self.asm;
         asm.stp(AF_HOME, PF_HOME, STATE, slot(AF_HOME));
-        asm.str(3, RETIRED, STATE, slot(RETIRED));
         asm.mrs_nzcv(0);
         asm.str(3, 0, STATE, NZCV);
-        self.emit_leave_guest_fp(0);
-        let asm = &mut self.asm;
         asm.mov(true, 0, STATE);
         asm.mov(true, 1, S0);
         asm.mov(true, 2, S1);
         asm.ldr(3, 3, SP, frame::ARG1);
         asm.ldr(3, 4, SP, frame::ARG2);
         asm.ldr(3, 5, SP, frame::ARG0);
-        if self.uses_vectors {
-            let encoded = asm.try_logic_imm(true, Logic::Orr, 4, 4, X86_CALLOUT_VECTORS);
-            debug_assert!(encoded);
-        }
         asm.ldr(
             3,
             S0,
@@ -224,17 +282,21 @@ impl RegionEmitter<'_> {
         asm.ldr(3, 0, STATE, NZCV);
         asm.msr_nzcv(0);
         asm.ldp(AF_HOME, PF_HOME, STATE, slot(AF_HOME));
-        asm.ldr(3, RETIRED, STATE, slot(RETIRED));
+        // The runtime can change the budget, too.
+        asm.ldr(3, REMAINING, STATE, slot(REMAINING));
+        self.emit_convert_count(0);
         self.emit_load_tables();
         self.emit_restore_general();
         // The runtime has the vector state if the region ends.
         let leave = self.asm.label();
         self.asm.cbz(true, S0, leave);
-        self.emit_enter_guest_fp(S1);
-        self.emit_restore_vectors();
+        self.emit_restore_vectors(S2);
         self.asm.ldr(3, S2, SP, frame::THUNK_LINK);
         self.asm.ret();
         self.asm.bind(leave);
+        if self.uses_vectors {
+            self.asm.str(3, ZR, STATE, VECTORS_LIVE);
+        }
         let end = self.asm.label();
         let continuation = extension(X86A64ExtState::CONTINUATION_OFFSET);
         self.asm.ldr(3, S0, STATE, continuation);
@@ -255,7 +317,6 @@ impl RegionEmitter<'_> {
     fn emit_load_thunk(&mut self) {
         self.emit_save_flags();
         self.emit_save();
-        self.emit_leave_guest_fp(0);
         let asm = &mut self.asm;
         asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
         asm.mov(true, 1, S0);
@@ -271,7 +332,6 @@ impl RegionEmitter<'_> {
     fn emit_store_thunk(&mut self) {
         self.emit_save_flags();
         self.emit_save();
-        self.emit_leave_guest_fp(0);
         let asm = &mut self.asm;
         asm.ldr(3, 0, STATE, offset(Aarch64GuestRegs::CTX_OFFSET));
         asm.mov(true, 1, S0);
@@ -286,7 +346,6 @@ impl RegionEmitter<'_> {
     fn emit_pure_thunk(&mut self) {
         self.emit_save_flags();
         self.emit_save();
-        self.emit_leave_guest_fp(0);
         let asm = &mut self.asm;
         asm.mov(true, 0, S0);
         asm.mov(true, 1, S1);
@@ -308,11 +367,10 @@ impl RegionEmitter<'_> {
     }
 
     fn emit_return_from_helper(&mut self) {
-        self.emit_enter_guest_fp(0);
         self.asm.ldr(3, 0, SP, frame::NZCV);
         self.asm.msr_nzcv(0);
         self.emit_restore_general();
-        self.emit_restore_vectors();
+        self.emit_restore_vectors(S2);
         self.asm.ldr(3, S2, SP, frame::THUNK_LINK);
         self.asm.ret();
     }

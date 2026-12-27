@@ -178,6 +178,15 @@ pub enum RiscVFpOpCode {
     FcvtHS = 88,
     FcvtDH = 89,
     FcvtHD = 90,
+    FsgnjS = 91,
+    FsgnjnS = 92,
+    FsgnjxS = 93,
+    FsgnjD = 94,
+    FsgnjnD = 95,
+    FsgnjxD = 96,
+    FsgnjH = 97,
+    FsgnjnH = 98,
+    FsgnjxH = 99,
 }
 
 impl RiscVFpOpCode {
@@ -276,6 +285,15 @@ impl RiscVFpOpCode {
             Op::FcvtHS => Self::FcvtHS,
             Op::FcvtDH => Self::FcvtDH,
             Op::FcvtHD => Self::FcvtHD,
+            Op::FsgnjS => Self::FsgnjS,
+            Op::FsgnjnS => Self::FsgnjnS,
+            Op::FsgnjxS => Self::FsgnjxS,
+            Op::FsgnjD => Self::FsgnjD,
+            Op::FsgnjnD => Self::FsgnjnD,
+            Op::FsgnjxD => Self::FsgnjxD,
+            Op::FsgnjH => Self::FsgnjH,
+            Op::FsgnjnH => Self::FsgnjnH,
+            Op::FsgnjxH => Self::FsgnjxH,
             _ => return None,
         })
     }
@@ -374,6 +392,15 @@ impl RiscVFpOpCode {
             88 => Self::FcvtHS,
             89 => Self::FcvtDH,
             90 => Self::FcvtHD,
+            91 => Self::FsgnjS,
+            92 => Self::FsgnjnS,
+            93 => Self::FsgnjxS,
+            94 => Self::FsgnjD,
+            95 => Self::FsgnjnD,
+            96 => Self::FsgnjxD,
+            97 => Self::FsgnjH,
+            98 => Self::FsgnjnH,
+            99 => Self::FsgnjxH,
             _ => return None,
         })
     }
@@ -473,6 +500,15 @@ impl RiscVFpOpCode {
             Self::FcvtHS => Op::FcvtHS,
             Self::FcvtDH => Op::FcvtDH,
             Self::FcvtHD => Op::FcvtHD,
+            Self::FsgnjS => Op::FsgnjS,
+            Self::FsgnjnS => Op::FsgnjnS,
+            Self::FsgnjxS => Op::FsgnjxS,
+            Self::FsgnjD => Op::FsgnjD,
+            Self::FsgnjnD => Op::FsgnjnD,
+            Self::FsgnjxD => Op::FsgnjxD,
+            Self::FsgnjH => Op::FsgnjH,
+            Self::FsgnjnH => Op::FsgnjnH,
+            Self::FsgnjxH => Op::FsgnjxH,
         }
     }
 }

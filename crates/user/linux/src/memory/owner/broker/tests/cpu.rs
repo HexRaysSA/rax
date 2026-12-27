@@ -269,8 +269,8 @@ fn native_foreign_mm_shared_file_changes_invalidate_cached_code_and_exclusives()
         spawn(child, lease, NAME, if a64 { "a64" } else { "x86" }).wait();
         client.with(lease, |session| {
             assert!(matches!(session.call(Operation::CodeChanges { epoch })?,
-                Value::Code { epoch: now, all: false, ranges } if now == epoch && ranges.is_empty()),
-                "a write in the foreign MM does not update the parent's code log");
+                Value::Code { epoch: now, all: true, ranges } if now == epoch && ranges.is_empty()),
+                "a write in the foreign MM does not update the parent's code log, so shared code counts as changed");
             if a64 {
                 assert_eq!(arm.run(1), A64Exit::Yield);
                 assert_eq!(arm.core().get_x(2), 1,
@@ -307,6 +307,72 @@ fn native_foreign_mm_shared_file_changes_invalidate_cached_code_and_exclusives()
         let mut worker = spawn(client, &lease, NAME, phase);
         assert_eq!(drive(&mut broker, &mut worker), 0);
     }
+}
+
+/// Compiled code remains usable between the runs of a CPU as long as the owner
+/// reports every change of code, which it cannot do for shared code. The compiler
+/// reads code ahead of the CPU, and pages without memory stay without memory.
+#[test]
+fn native_private_code_changes_are_reported_and_code_ahead_is_not_populated() {
+    const NAME: &str = "memory::owner::broker::tests::cpu::native_private_code_changes_are_reported_and_code_ahead_is_not_populated";
+    const LOOP: u64 = BASE + PAGE_SIZE - 8;
+    fn map_code(
+        session: &mut Session<'_>,
+        start: u64,
+        len: u64,
+        backing: Option<BackingId>,
+    ) -> Result<(), RemoteError> {
+        let Operation::Map { mut mapping } = map(start, len, backing, backing.is_some()) else {
+            unreachable!()
+        };
+        mapping.perms = RW.union(Perms::EXEC).bits();
+        session.call(Operation::Map { mapping })?;
+        Ok(())
+    }
+    rpc_if_requested(NAME, |lease, stream| {
+        let mut client = Client::new(Channel::new(stream).unwrap());
+        client
+            .with(lease, |session| {
+                map_code(session, BASE, 2 * PAGE_SIZE, None)?;
+                let memory = session.cpu_memory()?;
+                // loop: ADDI a0, a0, 1; BNE a0, a1, loop. The next page follows.
+                let code = words(&[0x0015_0513, 0xfeb5_1ee3]);
+                memory.write(LOOP, &code).unwrap();
+                let mut cpu = RvUserCpu::with_space(&memory, rax_isa_riscv::RiscVConfig::default());
+                cpu.core_mut().set_pc(LOOP);
+                cpu.core_mut().set_x(11, u64::MAX);
+                for run in 1..=4 {
+                    assert_eq!(cpu.run(4000), RvExit::Yield);
+                    assert_eq!(cpu.core().x(10), 2000 * run);
+                    assert!(memory.reports_code_changes(), "run {run}");
+                }
+                assert!(!memory.is_resident(BASE + PAGE_SIZE));
+                assert!(memory.is_resident(BASE));
+
+                map_code(session, SHARED, PAGE_SIZE, Some(BackingId(1)))?;
+                assert_eq!(cpu.run(4000), RvExit::Yield);
+                assert_eq!(cpu.core().x(10), 10_000);
+                assert!(!memory.reports_code_changes(), "shared code");
+                assert!(memory.take_error().is_none());
+                Ok(())
+            })
+            .unwrap();
+    });
+    let lease = Arc::new(ProcessLease::new().unwrap());
+    let (mut broker, client, worker_id) = Broker::new(
+        lease.clone(),
+        &space(),
+        Metadata {
+            fail_private: false,
+        },
+    )
+    .unwrap();
+    let object = Arc::new(SharedObject::anonymous(EXTENT).unwrap());
+    broker
+        .register_backing(worker_id, Backing::Shared { object, offset: 0 })
+        .unwrap();
+    let mut worker = spawn(client, &lease, NAME, "root");
+    assert_eq!(drive(&mut broker, &mut worker), 0);
 }
 
 #[test]

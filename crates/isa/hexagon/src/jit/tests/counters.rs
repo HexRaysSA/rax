@@ -165,6 +165,56 @@ fn counters_of_a_program_are_read_in_regions() {
     }
 }
 
+/// Reads of UTIMER, alone and beside other instructions.
+///
+/// ```text
+/// loop:
+/// { r5:4 = c31:30 ; r12 = add(r12,#1) }
+/// { r8 = c30 ; r17:16 = xor(r17:16,r5:4) }
+/// { r18 = add(r18,r8) }
+/// { r9 = c31 }
+/// { r18 = xor(r18,r9) ; jump loop }
+/// ```
+const TICKS: &[u32] = &[
+    0x681e4004, 0xb00cc02c, 0x6a1e4008, 0xd3f0c490, 0xf312c812, 0x6a1fc009, 0xf1724912, 0x59fffff4,
+];
+
+/// The timer advances by less than one tick per packet. Each packet that reads
+/// it starts another run, but none of them needs the vCPU.
+#[test]
+fn ticks_of_the_timer_are_read_in_regions() {
+    for mode in [
+        Mode::User,
+        Mode::Virtual(&[], AddressSpace::Bootstrap),
+        Mode::Monitor(&[]),
+    ] {
+        for (packets, visible) in [(64, true), (2, true), (64, false)] {
+            let program = Program {
+                mode,
+                ..Program::new(HexagonIsa::V68, TICKS)
+            };
+            let (interpreter, regions) = compare_with(&program, 40, |slice, machine| {
+                machine.cpu.jit.region_options.packets = packets;
+                if slice == 0 {
+                    let c = &mut machine.cpu.regs.c;
+                    (c[14], c[15]) = (0xffff_e003, 0x1234);
+                    (c[30], c[31]) = (0xffff_fff0, 7);
+                    let grant = visible.then_some(true);
+                    let grant = grant.or(Some(false));
+                    machine.cpu.set_user_clock_access(None, grant).unwrap();
+                }
+            });
+            assert_eq!(interpreter.events, [""; 0]);
+            let r = interpreter.registers().r;
+            // The guest mode of a virtual processor does not need the grant.
+            let hidden = !visible && !matches!(mode, Mode::Virtual(..));
+            assert_eq!(r[18] == 0, hidden, "{mode:?}, {r:?}");
+            let stats = regions.cpu.jit_stats();
+            assert!(share(&regions) > 98, "{stats:?}");
+        }
+    }
+}
+
 /// A user program without the grants reads zero, and the counters go on.
 #[test]
 fn hidden_counters_read_as_zero_in_regions() {

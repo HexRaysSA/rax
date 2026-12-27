@@ -16,7 +16,7 @@ mod vendor;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub(crate) use csr::sstatus_mask;
+pub(crate) use csr::{misa, sstatus_mask};
 use integer::{
     brev8, clmul, clmulh, clmulr, clz_ctz_w, divw, fls32, grev32, orc_b, rev8, unzip32, zip32,
 };

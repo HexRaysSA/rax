@@ -125,17 +125,18 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.alu(Alu::Or, true, M::T2, M::T2, M::T1);
     }
 
-    /// Lane mask of register `i` from the bits of `v0`.
+    /// Lane mask of register `i` from the bits of `v0`. Changes `T1`.
     pub(super) fn mask_operand(&mut self, bits: u32, i: u32, mask: Simd) {
         let source = self.vector_operand(0, mask);
         let lanes = 128 / bits;
-        if lanes >= 8 {
-            self.m.extract_lane(lanes, M::T1, source, i);
+        let first = i * lanes;
+        if first + lanes <= bits {
+            self.m.lane_mask_from_bits(bits, mask, source, first);
         } else {
-            self.m.fmov_to_gpr(true, M::T1, source);
-            self.m.shift_imm(Shift::Shr, true, M::T1, M::T1, i * lanes);
+            // These registers have 8 or 16 lanes.
+            self.m.extract_lane(lanes, M::T1, source, i);
+            self.m.lane_mask_from_gpr(bits, mask, M::T1, 0);
         }
-        self.m.lane_mask_from_gpr(bits, mask, M::T1);
     }
 
     /// Compute destination register `i` in `out` under the rules of `compute`.
@@ -300,7 +301,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         // Bit 0 of `a ^ b` is the bit shifted out, always half of the lowest
         // bit that is left.
-        self.splat_constant(bits, M::V0, 1);
+        self.m.splat_constant(bits, M::V0, 1);
         self.m.lanes(Lane::And, 64, M::V2, M::V2, M::V0);
         if work.rounding == FixedRounding::Odd {
             self.m.lanes(Lane::Or, 64, out, M::V3, M::V2);
@@ -308,12 +309,6 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.lanes(Lane::And, 64, M::V2, M::V2, M::V3);
             self.m.lanes(Lane::Add, bits, out, M::V3, M::V2);
         }
-    }
-
-    /// Repeat a constant in every lane. Changes `T1`.
-    pub(super) fn splat_constant(&mut self, bits: u32, dst: Simd, value: u64) {
-        self.m.imm(M::T1, value);
-        self.m.splat_gpr(bits, dst, M::T1);
     }
 
     fn shift_lanes(&mut self, op: Shift, bits: u32, dst: Simd, a: Simd, amount: Amount) {
@@ -349,7 +344,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 }
                 self.last_bit_shifted_out(bits, first, a, amount);
                 self.shift_lanes(op, bits, M::V3, a, amount);
-                self.splat_constant(bits, last, 1);
+                self.m.splat_constant(bits, last, 1);
                 self.m.lanes(Lane::And, 64, first, first, last);
                 self.m.lanes(Lane::Add, bits, out, M::V3, first);
             }
@@ -368,14 +363,14 @@ impl<'a, M: Masm> Engine<'a, M> {
                         self.m.lanes_shift(Shift::Shl, bits, first, a, first);
                     }
                 }
-                self.splat_constant(bits, M::V3, 1 << (bits - 1));
+                self.m.splat_constant(bits, M::V3, 1 << (bits - 1));
                 self.m.lanes(Lane::CmpEq, bits, first, first, M::V3);
                 // Round up unless the result of a tie is even already.
                 self.shift_lanes(op, bits, M::V3, a, amount);
                 self.m.lanes(Lane::AndNot, 64, first, first, M::V3);
                 self.last_bit_shifted_out(bits, last, a, amount);
                 self.m.lanes(Lane::AndNot, 64, last, last, first);
-                self.splat_constant(bits, first, 1);
+                self.m.splat_constant(bits, first, 1);
                 self.m.lanes(Lane::And, 64, last, last, first);
                 self.m.lanes(Lane::Add, bits, out, M::V3, last);
             }
@@ -383,7 +378,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.shift_lanes(op, bits, M::V3, a, amount);
                 self.shift_lanes(Shift::Shl, bits, first, M::V3, amount);
                 self.m.lanes(Lane::CmpEq, bits, first, first, a);
-                self.splat_constant(bits, last, 1);
+                self.m.splat_constant(bits, last, 1);
                 self.m.lanes(Lane::AndNot, 64, last, last, first);
                 self.m.lanes(Lane::Or, 64, out, M::V3, last);
             }
@@ -472,12 +467,10 @@ impl<'a, M: Masm> Engine<'a, M> {
         let bits = work.bits();
         let wide = 2 * bits;
         let greatest = u64::MAX >> (64 - bits + u32::from(signed));
-        self.m.imm(M::T1, greatest);
-        self.m.splat_gpr(wide, M::V0, M::T1);
+        self.m.splat_constant(wide, M::V0, greatest);
         if signed {
             self.m.lanes(Lane::MinS, wide, M::V3, M::V2, M::V0);
-            self.m.imm(M::T1, !greatest);
-            self.m.splat_gpr(wide, M::V0, M::T1);
+            self.m.splat_constant(wide, M::V0, !greatest);
             self.m.lanes(Lane::MaxS, wide, M::V3, M::V3, M::V0);
         } else {
             self.m.lanes(Lane::MinU, wide, M::V3, M::V2, M::V0);
@@ -503,8 +496,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.lanes(Lane::CmpGtU, bits, M::V2, b, a);
             b
         } else {
-            self.m.imm(M::T1, u64::MAX);
-            self.m.splat_gpr(64, M::V3, M::T1);
+            self.m.splat_constant(64, M::V3, u64::MAX);
             self.m.lanes(Lane::Xor, 64, M::V3, M::V3, b);
             self.m.lanes(Lane::CmpGtU, bits, M::V2, a, M::V3);
             M::V3

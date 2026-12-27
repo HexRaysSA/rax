@@ -93,7 +93,7 @@ impl Program {
     /// can go into the middle of an instruction.
     fn assemble(&self, target: Target) -> Vec<u8> {
         let counter = target.machine.data() + COUNTER;
-        let word = if target.code == Mode::Real16 { 2 } else { 4 };
+        let word = if target.code.is_16_bit() { 2 } else { 4 };
         let near = |opcode: &[u8], distance: i64| {
             let mut bytes = opcode.to_vec();
             bytes.extend(&distance.to_le_bytes()[..word]);
@@ -104,7 +104,7 @@ impl Program {
             match target.code {
                 Mode::Long => bytes.extend([reg | 0x04, 0x25]),
                 Mode::Protected32 => bytes.push(reg | 0x05),
-                Mode::Real16 => bytes.push(reg | 0x06),
+                Mode::Real16 | Mode::Virtual8086 => bytes.push(reg | 0x06),
             }
             bytes.extend(&counter.to_le_bytes()[..word]);
             bytes
@@ -175,8 +175,8 @@ fn configure(machine: &mut Machine, target: Target, pc: u64, code_len: usize, mu
     let sregs = &mut cpu.sregs;
     // Small offsets from these bases do not reach the page tables.
     let bases: &[u64] = match target.code {
-        Mode::Real16 => &[0, 0x10, 0x100, 0xFF0],
-        _ => &[0, 0, 0x10, 0x801, 0x5000, 0xFFFF_FFF0],
+        Mode::Real16 | Mode::Virtual8086 => &[0, 0x10, 0x100, 0xFF0],
+        Mode::Long | Mode::Protected32 => &[0, 0, 0x10, 0x801, 0x5000, 0xFFFF_FFF0],
     };
     for segment in [&mut sregs.fs, &mut sregs.gs] {
         segment.base = random.pick(bases) & 0xFFFF;
@@ -195,16 +195,18 @@ fn configure(machine: &mut Machine, target: Target, pc: u64, code_len: usize, mu
             // The same segments in real and in protected mode.
             sregs.cr0 |= u64::from(random.one_in(2));
         }
-        sregs.ss.db ^= random.one_in(4);
+        sregs.ss.db ^= target.code != Mode::Virtual8086 && random.one_in(4);
         // Another code segment gives the same code other offsets.
         sregs.cs.base = random.pick(&[0, 0x10, 0x3000]);
     }
     cpu.regs.rip = pc - cpu.sregs.cs.base;
     if target.code != Mode::Real16 && random.one_in(8) {
         cpu.sregs.cr0 |= CR0_AM;
-        cpu.sregs.cs.selector |= 3;
-        cpu.sregs.ss.selector |= 3;
         cpu.regs.rflags |= AC;
+        if target.code != Mode::Virtual8086 {
+            cpu.sregs.cs.selector |= 3;
+            cpu.sregs.ss.selector |= 3;
+        }
     }
     if random.one_in(6) {
         // Stores change the program, also through another mapping of its page.
@@ -409,5 +411,13 @@ fn mode16_loops_match_the_interpreter_in_slices() {
     compare(Target {
         machine: Mode::Real16,
         code: Mode::Real16,
+    });
+}
+
+#[test]
+fn virtual_8086_loops_match_the_interpreter_in_slices() {
+    compare(Target {
+        machine: Mode::Virtual8086,
+        code: Mode::Virtual8086,
     });
 }

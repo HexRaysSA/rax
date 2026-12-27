@@ -465,6 +465,12 @@ fn check_reported_store(chains_calls: bool) {
             cpu.regs.r12 = Peer::REPORTED.0;
             #[cfg(target_arch = "x86_64")]
             cpu.set_jit_chained_calls(chains_calls);
+            #[cfg(target_arch = "aarch64")]
+            {
+                // The author stores once, so the interpreter cannot repeat a run
+                // from the code in front of its store.
+                cpu.jit_host.verify = false;
+            }
             let result = program.run();
             assert_eq!(
                 result, 2.5,

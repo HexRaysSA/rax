@@ -1,125 +1,16 @@
 //! Vector floating-point instructions between formats, conversions and
-//! reductions, and the results of zero operands.
+//! reductions.
 
 use super::analysis::FCSR;
-use super::masm::{Alu, Cc, Farith, Fcmp, Fsz, Label, Lane, Masm, Round, Shift, Simd};
-use super::vector_plan::{Kind, WideFloat, Work, conversion_widths, float_size};
+use super::masm::{Alu, Cc, Farith, Fsz, Label, Lane, Masm, Round, Shift, Simd};
+use super::vector_plan::{WideFloat, Work, conversion_widths, float_size};
 use super::{Engine, frame, unsupported};
 use crate::lower::LowerError;
 
-/// Frame slots for the result and the shared operand while a cold path uses
-/// every scratch register.
-const SAVED_RESULT: i32 = frame::OUTGOING;
-const SAVED_OPERAND: i32 = frame::OUTGOING + 16;
 /// Frame slot for a scratch register that holds the active elements.
 const SAVED_INTEGER: i32 = frame::OUTGOING;
 
 impl<'a, M: Masm> Engine<'a, M> {
-    /// Continue at `accept` when every result of register `i` that is not
-    /// ordinary comes from a zero factor, dividend or only operand. Such a
-    /// result is exact unless it is a NaN. Other small results are accepted
-    /// when the host reports no underflow. The rest continues at `slow`.
-    pub(super) fn accept_zero_operands(
-        &mut self,
-        work: Work<'a>,
-        i: u32,
-        masked: bool,
-        accept: Label,
-        slow: Label,
-    ) -> Label {
-        self.cold(move |e| {
-            let bits = work.bits();
-            let size = float_size(bits);
-            e.m.fstore(M::V3, M::FRAME, SAVED_RESULT, 16);
-            if work.has_scalar() {
-                e.m.fstore(M::V1, M::FRAME, SAVED_OPERAND, 16);
-            }
-            e.zero_operands(&work, i)?;
-            e.m.float_lanes_compare(Fcmp::Eq, size, M::V2, M::V3, M::V3);
-            e.m.lanes(Lane::And, 64, M::V0, M::V0, M::V2);
-            e.m.imm(M::T1, one(size));
-            e.m.splat_gpr(bits, M::V2, M::T1);
-            e.m.vselect(M::V3, M::V0, M::V2, M::V3);
-            let exact = e.m.new_label();
-            if M::EXACT_FLAGS {
-                let small = e.cold(move |e| {
-                    e.m.jump_if_nan_lanes(size, M::V3, M::V3, M::V0, slow);
-                    e.m.jump_unless_underflow(exact);
-                    e.m.jump(slow);
-                    Ok(())
-                });
-                e.m.jump_unless_ordinary_lanes(size, false, M::V3, M::V0, small);
-            } else {
-                e.m.jump_unless_ordinary_lanes(size, false, M::V3, M::V0, slow);
-            }
-            e.m.bind(exact);
-            e.m.fload(M::V3, M::FRAME, SAVED_RESULT, 16);
-            if work.has_scalar() {
-                e.m.fload(M::V1, M::FRAME, SAVED_OPERAND, 16);
-            }
-            if masked {
-                e.active_lanes(bits, M::V2, i);
-            }
-            e.m.jump(accept);
-            Ok(())
-        })
-    }
-
-    /// `V0` = lanes in which an operand that makes the result exact is zero.
-    /// Changes `V1` and `V2`.
-    fn zero_operands(&mut self, work: &Work<'a>, i: u32) -> Result<(), LowerError> {
-        let bits = work.bits();
-        let vs2 = work.insn.rs2 + i as u8;
-        let vd = work.insn.rd + i as u8;
-        self.m.vzero(M::V2);
-        match work.plan.kind {
-            Kind::FloatBinary(Farith::Mul, _) => {
-                self.zero_lanes(bits, vs2, M::V0);
-                self.zero_second_operand(work, i);
-            }
-            Kind::FloatBinary(Farith::Div, false) | Kind::FloatRoot => {
-                self.zero_lanes(bits, vs2, M::V0);
-            }
-            Kind::FloatBinary(Farith::Div, true) => {
-                self.m.vzero(M::V0);
-                self.zero_second_operand(work, i);
-            }
-            Kind::FloatMulAdd(_, _, product_has_vd) => {
-                let factor = if product_has_vd { vd } else { vs2 };
-                self.zero_lanes(bits, factor, M::V0);
-                self.zero_second_operand(work, i);
-            }
-            Kind::FloatNarrow(_) => {
-                let first = work.insn.rs2 + 2 * i as u8;
-                self.zero_lanes(2 * bits, first, M::V0);
-                if work.fills_registers() {
-                    self.zero_lanes(2 * bits, first + 1, M::V1);
-                } else {
-                    self.m.vmov(M::V1, M::V0);
-                }
-                self.m.narrow(bits, M::V0, M::V0, M::V1);
-            }
-            other => return unsupported(format_args!("zero operands of {other:?}")),
-        }
-        Ok(())
-    }
-
-    /// `out` = lanes of register `n` that hold a zero. `V2` is zero.
-    fn zero_lanes(&mut self, bits: u32, n: u8, out: Simd) {
-        let value = self.vector_operand(n, out);
-        self.m.lanes_shift_imm(Shift::Shl, bits, out, value, 1);
-        self.m.lanes(Lane::CmpEq, bits, out, out, M::V2);
-    }
-
-    /// Add the lanes in which the second operand is zero to `V0`.
-    fn zero_second_operand(&mut self, work: &Work<'a>, i: u32) {
-        let bits = work.bits();
-        let value = self.second_operand(work, i);
-        self.m.lanes_shift_imm(Shift::Shl, bits, M::V1, value, 1);
-        self.m.lanes(Lane::CmpEq, bits, M::V1, M::V1, M::V2);
-        self.m.lanes(Lane::Or, 64, M::V0, M::V0, M::V1);
-    }
-
     /// Compute register `i` of a result in the format of twice the element size
     /// under the rules of `compute_floats`. The operands are exact, and so is
     /// every result below the normal range, because it is a multiple of the
@@ -130,7 +21,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         form: WideFloat,
         i: u32,
         masked: bool,
-        slow: Label,
     ) {
         let bits = work.bits();
         let (size, wide_size) = (float_size(bits), float_size(2 * bits));
@@ -167,7 +57,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             }
             WideFloat::Convert => self.m.vmov(M::V3, a),
         }
-        self.check_floats(wide_size, true, masked, slow);
+        let fused = matches!(form, WideFloat::MulAdd(..));
+        self.canonicalize_lanes(wide_size, vec![M::V3], move |e| {
+            if fused {
+                e.m.raise_invalid_products(wide_size, a, M::V1, M::V0);
+            }
+        });
     }
 
     /// Compute register `i` of a result from elements of twice the size, rounded
@@ -184,11 +79,69 @@ impl<'a, M: Masm> Engine<'a, M> {
         let low = sources[0];
         let high = sources.get(1).copied().unwrap_or(low);
         let size = float_size(work.bits());
+        if odd && size == Fsz::H {
+            self.narrow_to_odd_halves(&sources, slow);
+            if masked {
+                self.active_lanes(size.bits(), M::V2, i);
+            }
+            return;
+        }
         self.m.float_narrow(odd, size, M::V3, low, high);
-        let accept = self.m.new_label();
-        let special = self.accept_zero_operands(*work, i, masked, accept, slow);
-        self.check_floats(size, false, masked, special);
-        self.m.bind(accept);
+        self.complete_underflow(size, masked, slow);
+        self.canonicalize_lanes(size, vec![M::V3], |_| ());
+    }
+
+    /// `V3` = the binary32 numbers in one or two registers as binary16 numbers,
+    /// rounded to odd. Continues at `slow` if a number is neither zero nor in the
+    /// normal range of binary16. Changes `T1`, `T2` and `V0` to `V2`.
+    fn narrow_to_odd_halves(&mut self, sources: &[Simd], slow: Label) {
+        /// Bits of a significand that binary16 lacks.
+        const LOST: u64 = (1 << 13) - 1;
+        /// Smallest normal and largest number of binary16.
+        const LEAST: u64 = 0x3880_0000;
+        const LARGEST: u64 = 0x477f_e000;
+        let size = Fsz::S;
+        self.m.imm(M::T2, 0);
+        for &source in sources {
+            // The shift moves the sign out of the lane. One is subtracted for the
+            // second comparison, which makes zero the largest number.
+            self.m
+                .lanes_shift_imm(Shift::Shl, size.bits(), M::V1, source, 1);
+            self.m.splat_constant(size.bits(), M::V2, 2 * LARGEST);
+            self.m.lanes(Lane::CmpGtU, size.bits(), M::V2, M::V1, M::V2);
+            self.collect_lanes(size.bits(), M::V2);
+            self.m.splat_constant(size.bits(), M::V2, 1);
+            self.m.lanes(Lane::Sub, size.bits(), M::V1, M::V1, M::V2);
+            self.m.splat_constant(size.bits(), M::V2, 2 * LEAST - 1);
+            self.m.lanes(Lane::CmpGtU, size.bits(), M::V2, M::V2, M::V1);
+            self.collect_lanes(size.bits(), M::V2);
+        }
+        self.m.cmp_imm(true, M::T2, 0);
+        self.m.jump_if(Cc::Ne, slow);
+
+        // This conversion only raises the inexact flag.
+        let low = sources[0];
+        let high = sources.get(1).copied().unwrap_or(low);
+        self.m.float_narrow(false, Fsz::H, M::V1, low, high);
+        // The last bit that binary16 has becomes 1 if one of the others is. The
+        // results are numbers of binary16.
+        self.m.splat_constant(size.bits(), M::V1, LOST);
+        for (&source, out) in sources.iter().zip([M::V0, M::V3]) {
+            self.m.lanes(Lane::And, 64, M::V2, source, M::V1);
+            self.m.lanes(Lane::Add, size.bits(), M::V2, M::V2, M::V1);
+            self.m.lanes(Lane::Or, 64, M::V2, M::V2, source);
+            self.m.lanes(Lane::AndNot, 64, out, M::V2, M::V1);
+        }
+        let high = if sources.len() > 1 { M::V3 } else { M::V0 };
+        self.m.float_narrow(false, Fsz::H, M::V3, M::V0, high);
+    }
+
+    /// Add the lane masks in `value`, which changes, to the ones in `T2`. Changes
+    /// `T1`.
+    fn collect_lanes(&mut self, bits: u32, value: Simd) {
+        self.m.narrow(bits / 2, value, value, value);
+        self.m.fmov_to_gpr(true, M::T1, value);
+        self.m.alu(Alu::Or, true, M::T2, M::T2, M::T1);
     }
 
     /// Registers holding the elements of twice the result width that belong to
@@ -233,7 +186,6 @@ impl<'a, M: Masm> Engine<'a, M> {
         [signed, truncate]: [bool; 2],
         i: u32,
         masked: bool,
-        slow: Label,
     ) {
         let (source_bits, bits) = conversion_widths(&work.insn, work.bits());
         let round = self.conversion_round(truncate);
@@ -242,8 +194,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             let sources = self.wide_sources(work, i, masked);
             let mut results = [M::V0; 2];
             for (n, (&source, result)) in sources.iter().zip([M::V0, M::V3]).enumerate() {
-                self.m
-                    .float_lanes_to_int(round, signed, bits, size, result, source, M::V1, slow);
+                self.convert_to_integers(round, signed, bits, size, result, source);
                 results[n] = result;
             }
             self.m.narrow(bits, M::V3, results[0], results[1]);
@@ -264,8 +215,32 @@ impl<'a, M: Masm> Engine<'a, M> {
             let source = self.vector_operand(work.insn.rs2 + i as u8, M::V0);
             self.selected_lanes(masked.then_some(M::V2), source, M::V0)
         };
+        self.convert_to_integers(round, signed, bits, size, M::V3, source);
+    }
+
+    /// Convert lanes to integers of `bits` bits. Changes `V1`.
+    fn convert_to_integers(
+        &mut self,
+        round: Round,
+        signed: bool,
+        bits: u32,
+        size: Fsz,
+        result: Simd,
+        source: Simd,
+    ) {
+        let ready = self.m.new_label();
+        let special = if self.m.converts_all_lanes(round, signed, bits, size) {
+            ready
+        } else {
+            self.cold(move |e| {
+                e.m.special_float_lanes_to_int(round, signed, bits, size, result, source, M::V1);
+                e.m.jump(ready);
+                Ok(())
+            })
+        };
         self.m
-            .float_lanes_to_int(round, signed, bits, size, M::V3, source, M::V1, slow);
+            .float_lanes_to_int(round, signed, bits, size, result, source, M::V1, special);
+        self.m.bind(ready);
     }
 
     /// Compute register `i` of a conversion from integers in `V3`. Elements
@@ -276,18 +251,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         signed: bool,
         i: u32,
         masked: bool,
-        slow: Label,
     ) {
-        let (source_bits, bits) = conversion_widths(&work.insn, work.bits());
-        self.convert_from_integers(work, signed, i, masked);
-        if bits == 16 && source_bits >= 16 && !M::EXACT_FLAGS {
-            // An integer can exceed the largest binary16 number.
-            self.m
-                .jump_unless_ordinary_lanes(Fsz::H, true, M::V3, M::V0, slow);
-        }
-    }
-
-    fn convert_from_integers(&mut self, work: &Work<'a>, signed: bool, i: u32, masked: bool) {
         let (source_bits, bits) = conversion_widths(&work.insn, work.bits());
         if source_bits > bits {
             // Only the conversion to the narrow format rounds. Binary32 also
@@ -342,8 +306,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let mut value = lanes;
         let mut accepted = 53;
         if signed {
-            self.m.imm(M::T1, 1 << 53);
-            self.m.splat_gpr(64, M::V1, M::T1);
+            self.m.splat_constant(64, M::V1, 1 << 53);
             self.m.lanes(Lane::Add, 64, M::V1, M::V1, lanes);
             value = M::V1;
             accepted = 54;
@@ -381,21 +344,36 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.bind(exact);
     }
 
-    /// Path for sums that need the runtime. An intermediate NaN or infinity
-    /// persists in a sum rounded to nearest, and a small intermediate sum is
-    /// exact, so checking the final sum covers every step. In the other
-    /// rounding modes an overflow can end at the largest finite number.
-    pub(super) fn require_rounding_to_nearest(
+    /// Prepare the sum of the elements. With `masked` the element in `T2`
+    /// replaces the others in the sum. Changes `T1`.
+    pub(super) fn start_float_sum(
         &mut self,
-        work: Work<'a>,
-    ) -> Result<Label, LowerError> {
-        let slow = self.runtime_path(work, 0);
+        work: &Work<'a>,
+        masked: bool,
+    ) -> Result<(), LowerError> {
+        /// `frm` for rounding down.
+        const DOWN: u8 = 2;
         let Some(fcsr) = self.regions.int_pins[FCSR] else {
             return unsupported("vector sum without a pinned fcsr");
         };
-        self.m.test_imm(fcsr, 0xe0);
-        self.m.jump_if(Cc::Ne, slow);
-        Ok(slow)
+        if !masked {
+            return Ok(());
+        }
+        // Adding -0 changes no number. When the host rounds down it changes +0,
+        // and adding +0 changes no number.
+        let negative_zero = 1 << (work.bits() - 1);
+        match self.state.rounding.known {
+            Some(DOWN) => self.m.imm(M::T2, 0),
+            Some(_) => self.m.imm(M::T2, negative_zero),
+            None => {
+                self.extract_mode(M::T1, fcsr);
+                self.m.cmp_imm(false, M::T1, i64::from(DOWN));
+                self.m.imm(M::T1, 0);
+                self.m.imm(M::T2, negative_zero);
+                self.m.select(Cc::Eq, M::T2, M::T1, M::T2);
+            }
+        }
+        Ok(())
     }
 
     /// Add the elements in order to a sum in the format of twice their size.
@@ -406,16 +384,14 @@ impl<'a, M: Masm> Engine<'a, M> {
     ) -> Result<(), LowerError> {
         let bits = work.bits();
         let (size, wide_size) = (float_size(bits), float_size(2 * bits));
-        let slow = self.require_rounding_to_nearest(work)?;
+        self.start_float_sum(&work, masked)?;
         let seed = self.vector_operand(work.insn.rs1, M::V2);
         self.m.vmov(M::V2, seed);
         for i in 0..work.registers() {
             let mut source = self.vector_operand(work.insn.rs2 + i as u8, M::V0);
             if masked {
-                // Adding -0 changes no number.
                 self.active_lanes(bits, M::V3, i);
-                self.m.imm(M::T1, 1 << (bits - 1));
-                self.m.splat_gpr(bits, M::V1, M::T1);
+                self.m.splat_gpr(bits, M::V1, M::T2);
                 self.m.vselect(M::V0, M::V3, source, M::V1);
                 source = M::V0;
             }
@@ -430,32 +406,20 @@ impl<'a, M: Masm> Engine<'a, M> {
                 }
             }
         }
-        self.check_sum(wide_size, M::V2, slow);
+        self.canonicalize(wide_size, M::V2);
         self.insert_element(2 * bits, work.insn.rd, M::V2);
         self.note_vector_flags();
         Ok(())
     }
 
-    /// Minimum or maximum of the elements and element 0 of `vs1`. The runtime
-    /// handles NaNs.
+    /// Minimum or maximum of the elements and element 0 of `vs1`. The latter
+    /// replaces inactive elements, because it is an operand in any case.
     pub(super) fn reduce_float_extremum(&mut self, work: Work<'a>, op: Farith, masked: bool) {
         let bits = work.bits();
         let size = float_size(bits);
-        let slow = self.runtime_path(work, 0);
         if masked {
-            // The infinity that changes no other number.
-            let infinity = match size {
-                Fsz::D => f64::INFINITY.to_bits(),
-                Fsz::S => u64::from(f32::INFINITY.to_bits()),
-                Fsz::H => 0x7c00,
-            };
-            let sign = if op == Farith::Max {
-                1 << (bits - 1)
-            } else {
-                0
-            };
-            self.m.imm(M::T1, infinity | sign);
-            self.m.splat_gpr(bits, M::V1, M::T1);
+            let seed = self.vector_operand(work.insn.rs1, M::V1);
+            self.m.splat_lane(bits, M::V1, seed);
         }
         for i in 0..work.registers() {
             let mut value = self.vector_operand(work.insn.rs2 + i as u8, M::V3);
@@ -464,23 +428,22 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.vselect(M::V3, M::V2, value, M::V1);
                 value = M::V3;
             }
-            self.m.jump_if_nan_lanes(size, value, value, M::V2, slow);
             if i == 0 {
                 self.m.vmov(M::V0, value);
             } else {
-                self.m.float_lanes(op, size, M::V0, M::V0, value);
+                self.float_extremum(op, size, M::V0, M::V0, value);
             }
         }
         let mut distance = 8;
         while distance * 8 >= bits {
             self.m.extract_bytes(M::V1, M::V0, M::V0, distance);
-            self.m.float_lanes(op, size, M::V0, M::V0, M::V1);
+            self.float_extremum(op, size, M::V0, M::V0, M::V1);
             distance /= 2;
         }
-        let seed = self.vector_operand(work.insn.rs1, M::V1);
-        self.m.jump_if_nan(size, seed, seed, slow);
         // The other elements of `vs1` may be NaNs that raise a flag.
-        self.m.farith(op, size, M::V0, M::V0, seed);
+        let seed = self.vector_operand(work.insn.rs1, M::V1);
+        self.m.splat_lane(bits, M::V1, seed);
+        self.float_extremum(op, size, M::V0, M::V0, M::V1);
         self.insert_element(bits, work.insn.rd, M::V0);
     }
 }

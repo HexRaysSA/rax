@@ -4,7 +4,8 @@
 //! bitwise CRC-32 checksums, a fixed-point matrix product and a heap sort.
 //! The second program is a recursive function, and the third one adds to
 //! counters with exclusive accesses and barriers. [`kernels`], [`fibonacci`]
-//! and [`atomics`] compute the expected results.
+//! and [`atomics`] compute the expected results. The fourth program counts its
+//! supervisor calls in their handler.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use std::time::{Duration, Instant};
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::*;
-use rax_state::snapshot::CortexMRegisters;
+use rax_state::snapshot::{CortexMRegisters, CortexMSystemRegisters};
 
 const FLASH: u32 = 0x0800_0000;
 const RAM: u32 = 0x2000_0000;
@@ -172,6 +173,40 @@ fn atomics(rounds: u32) -> u32 {
     (0..rounds).fold(rounds, u32::wrapping_add)
 }
 
+/// The offset of the vector table in [`SUPERVISOR_CALLS`].
+const VECTORS: u32 = 0x80;
+
+/// Assembled with `llvm-mc -triple=thumbv7em-none-eabi` from:
+///
+/// ```asm
+/// loop:
+///     svc #0
+///     subs r1, #1
+///     bne loop
+///     ldr r0, [r0]
+///     str r0, [r2]
+///     wfi
+///     .balign 64
+/// handler:
+///     ldr r0, [sp]
+///     ldr r3, [r0]
+///     adds r3, #1
+///     str r3, [r0]
+///     bx lr
+///     .balign 128
+///     .word 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x08000041
+/// ```
+const SUPERVISOR_CALLS: [u16; 88] = [
+    0xDF00, 0x3901, 0xD1FC, 0x6800, 0x6010, 0xBF30, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00,
+    0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00,
+    0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0x9800, 0x6803, 0x3301, 0x6003,
+    0x4770, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00,
+    0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00, 0xBF00,
+    0xBF00, 0xBF00, 0xBF00, 0xBF00, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+    0x0000, 0x0000, 0x0041, 0x0800,
+];
+
 /// A program that takes a number in R1 and stores a word at [`RESULT`].
 struct Program {
     name: &'static str,
@@ -179,7 +214,7 @@ struct Program {
     expected: fn(u32) -> u32,
 }
 
-const PROGRAMS: [Program; 3] = [
+const PROGRAMS: [Program; 4] = [
     Program {
         name: "kernels",
         code: &KERNELS,
@@ -194,6 +229,11 @@ const PROGRAMS: [Program; 3] = [
         name: "atomics",
         code: &ATOMICS,
         expected: atomics,
+    },
+    Program {
+        name: "supervisor calls",
+        code: &SUPERVISOR_CALLS,
+        expected: |calls| calls,
     },
 ];
 
@@ -264,8 +304,11 @@ fn run(program: &Program, number: u32, native: bool) -> (u64, Duration) {
     regs.r[..3].copy_from_slice(&[RAM, number, RESULT]);
     regs.msp = STACK;
     regs.pc = FLASH;
-    vcpu.set_state(&CpuState::cortex_m(regs, Default::default()))
-        .unwrap();
+    let sregs = CortexMSystemRegisters {
+        vtor: FLASH + VECTORS,
+        ..Default::default()
+    };
+    vcpu.set_state(&CpuState::cortex_m(regs, sregs)).unwrap();
     let start = Instant::now();
     assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
     let time = start.elapsed();
@@ -287,7 +330,7 @@ fn disable_native_code(_vcpu: &mut CortexMVcpu) {
 
 #[test]
 fn compiled_programs_compute_the_expected_results() {
-    for (program, number) in PROGRAMS.iter().zip([5, 17, 1000]) {
+    for (program, number) in PROGRAMS.iter().zip([5, 17, 1000, 1000]) {
         let (interpreted, _) = run(program, number, false);
         let (native, _) = run(program, number, true);
         assert_eq!(native, interpreted, "{}", program.name);
@@ -299,7 +342,12 @@ fn compiled_programs_compute_the_expected_results() {
 #[test]
 #[ignore = "measures speed"]
 fn speed() {
-    let numbers = [[100, 2_000], [22, 30], [20_000, 200_000]];
+    let numbers = [
+        [100, 2_000],
+        [22, 30],
+        [20_000, 200_000],
+        [100_000, 200_000],
+    ];
     for (program, numbers) in PROGRAMS.iter().zip(numbers) {
         for (native, number) in [false, true].into_iter().zip(numbers) {
             let mut speeds: Vec<f64> = (0..5)

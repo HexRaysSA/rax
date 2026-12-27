@@ -10,6 +10,7 @@ mod execute;
 mod int_hash;
 mod linear;
 mod memory;
+mod privilege;
 mod threaded;
 mod user_gdt;
 mod user_mode;

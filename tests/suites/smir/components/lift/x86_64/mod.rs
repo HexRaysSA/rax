@@ -90,24 +90,36 @@ fn assert_prefix_is_ignored(prefixed: &[u8], plain: &[u8]) {
             .unwrap_or_else(|error| panic!("{bytes:02X?}: {error:?}"))
     };
     let (actual, expected) = (lift(prefixed), lift(plain));
-    let operations = |result: &LiftResult| -> Vec<String> {
-        result
-            .ops
-            .iter()
-            .map(|op| format!("{:?} {:?}", op.kind, op.x86_hint))
-            .collect()
-    };
     assert_eq!(actual.bytes_consumed, prefixed.len(), "{prefixed:02X?}");
     assert_eq!(expected.bytes_consumed, plain.len(), "{plain:02X?}");
     assert_eq!(
-        operations(&actual),
-        operations(&expected),
+        operation_texts(&actual.ops),
+        operation_texts(&expected.ops),
         "{prefixed:02X?}"
     );
     assert_eq!(
         format!("{:?}", actual.control_flow),
         format!("{:?}", expected.control_flow),
         "{prefixed:02X?}"
+    );
+}
+
+fn operation_texts(ops: &[SmirOp]) -> Vec<String> {
+    ops.iter()
+        .map(|op| format!("{:?} {:?}", op.kind, op.x86_hint))
+        .collect()
+}
+
+/// Require that the REX2 form of an instruction checks for APX and then has the
+/// operations of the legacy form with the same registers.
+fn assert_rex2_adds_only_the_apx_check(rex2: &[u8], legacy: &[u8]) {
+    let actual = lift_single(rex2).unwrap_or_else(|error| panic!("{rex2:02X?}: {error:?}"));
+    let expected = lift_single(legacy).unwrap_or_else(|error| panic!("{legacy:02X?}: {error:?}"));
+    assert_eq!(actual.bytes_consumed, rex2.len(), "{rex2:02X?}");
+    assert_eq!(
+        operation_texts(assert_rex2_guarded_ops(&actual, expected.ops.len())),
+        operation_texts(&expected.ops),
+        "{rex2:02X?}"
     );
 }
 

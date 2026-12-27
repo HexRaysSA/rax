@@ -64,6 +64,7 @@ impl X86_64Vcpu {
         );
         // IRETQ reads its frame, and can clear a segment register.
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        self.sregs.fs.base = gr.fs_base;
         self.sregs.gs.base = gr.gs_base;
         let completed = match transfer {
             PrivilegeTransfer::SystemCall if system::has_syscall(self) => {
@@ -89,7 +90,7 @@ impl X86_64Vcpu {
         gr.gpr[11] = self.regs.r11;
         gr.fs_base = self.sregs.fs.base;
         gr.gs_base = self.sregs.gs.base;
-        gr.cpl = u64::from(self.sregs.cs.selector & 3);
+        self.load_privilege_level(gr);
         load_native_rflags(gr, self.regs.rflags);
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.refresh_jit_fast_tlb_ptrs(gr, true);

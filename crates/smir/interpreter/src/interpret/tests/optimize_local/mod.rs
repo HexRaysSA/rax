@@ -9,7 +9,6 @@ mod algebra;
 mod copies;
 mod dense;
 mod fields;
-mod flags;
 mod idioms;
 mod merging;
 mod mixed;

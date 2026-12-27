@@ -5,8 +5,9 @@
 //! [`decode`], into SMIR over an AArch64 register file, which the lowerers
 //! for AArch64 guests compile for both hosts ([`region`]). Where a region ends,
 //! native code continues in the next one ([`link`]). An LDREX and its STREX
-//! usually need no exclusive monitor ([`exclusive`]). The interpreter executes
-//! the instructions that enter an exception or stop the processor.
+//! usually need no exclusive monitor ([`exclusive`]). Between two regions the
+//! processor can enter and leave the handler of an SVC ([`call`]). The
+//! interpreter executes the instructions that fault or stop the processor.
 //!
 //! A region is specialized for the state in [`plan::Mode`] and for the
 //! ITSTATE it starts with. Code, exceptions and time stay precise:
@@ -30,11 +31,13 @@
 //! `RAX_NO_JIT` turns native code off. With `RAX_JIT_VERIFY` the interpreter
 //! repeats every run of a region and the results are compared.
 
+mod call;
 mod code_map;
 mod decode;
 mod emit;
 mod exclusive;
 mod exit;
+mod frame;
 mod helpers;
 mod kind;
 mod link;
@@ -56,6 +59,7 @@ use rax_memory::reservations::{Monitor, write_watches_active};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use vm_memory::{GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
+use call::Call;
 pub(super) use code_map::CodeMap;
 use emit::{SPECIAL, special};
 use exit::{Place, REGION_LIMIT};
@@ -88,6 +92,8 @@ pub(super) struct Native {
     pub stop: Option<Stop>,
     /// Whether the interpreter has to execute the next instruction.
     pub interpret: bool,
+    /// What that instruction does, if it can do without the interpreter.
+    call: Option<Call>,
 }
 
 /// The connection to other processors and to devices that may use the same
@@ -147,7 +153,10 @@ struct Entry {
     refused: u64,
 }
 
-/// Hashes the keys of `Jit::entries`, which are mostly even addresses.
+/// Values by the keys of locations and exits.
+type KeyMap<T> = HashMap<u64, T, BuildHasherDefault<KeyHasher>>;
+
+/// Hashes keys, which are mostly even numbers.
 #[derive(Default)]
 struct KeyHasher(u64);
 
@@ -172,7 +181,7 @@ impl Hasher for KeyHasher {
 pub(super) struct Jit {
     regions: Vec<Region>,
     code_bytes: usize,
-    entries: HashMap<u64, Entry, BuildHasherDefault<KeyHasher>>,
+    entries: KeyMap<Entry>,
     links: Links,
     tlb: Tlb,
     registers: Option<Box<Aarch64GuestRegs>>,
@@ -201,6 +210,8 @@ pub(super) struct Stats {
     pub native: u64,
     /// Entries into native code from outside.
     pub entries: u64,
+    /// Calls of handlers and returns from them without the interpreter.
+    pub calls: u64,
 }
 
 fn is_set(name: &str) -> bool {
@@ -312,7 +323,7 @@ impl Jit {
         if let Some(index) = entry.region {
             let region = &mut self.regions[index];
             if region.verified != generation {
-                if !region.avoids(cpu.stop_before) {
+                if !region.avoids(&cpu.stops) {
                     // The code has not changed, so it is not compiled later.
                     entry.region = None;
                     entry.compilations -= 1;
@@ -351,7 +362,7 @@ impl Jit {
         };
         let index = self.regions.len();
         let memory = cpu.memory.as_ref();
-        let compiled = Region::compile(memory, loc, features, mode, size, index, cpu.stop_before);
+        let compiled = Region::compile(memory, loc, features, mode, size, index, &cpu.stops);
         if matches!(compiled, Err(Refusal::Failed)) {
             self.stats.failed += 1;
         }
@@ -439,6 +450,7 @@ impl Native {
         Native {
             steps: steps + u64::from(fault.is_some()),
             interpret: fault.is_none(),
+            call: None,
             stop: fault.map(|fault| Stop {
                 before: cpu.snapshot(),
                 pc: cpu.pc,
@@ -450,8 +462,14 @@ impl Native {
 
 /// How native code ended.
 enum Leave {
-    /// Before the instruction at the location, whose access may have faulted.
-    Before(Loc, Option<Fault>),
+    /// Before the instruction at `loc`.
+    Before {
+        loc: Loc,
+        /// The fault of its access.
+        fault: Option<Fault>,
+        /// What it does, if it can enter or leave a handler.
+        call: Option<Call>,
+    },
     /// After an instruction. `ended` is set when no other region can follow.
     After { loc: Loc, thumb: bool, ended: bool },
 }
@@ -460,8 +478,45 @@ impl CortexMCpu {
     /// Runs native code from the current instruction for at most `limit`
     /// instructions. `None` when the interpreter has to execute the
     /// instruction. With `poll` the caller takes exceptions that become
-    /// possible.
+    /// possible. Without it, native code goes on after an instruction that no
+    /// region contains, such as an SVC or an exception return.
     pub(super) fn run_native(&mut self, limit: u64, poll: bool) -> Option<Native> {
+        let mut native = self.run_regions(limit, poll)?;
+        while native.interpret && !poll && native.steps < limit {
+            let is_done = native.call.is_some_and(|call| self.execute_call(call));
+            let stop = if is_done { None } else { self.execute_next() };
+            let steps = native.steps + 1;
+            native = Native {
+                steps,
+                interpret: false,
+                call: None,
+                stop,
+            };
+            if native.stop.is_some() || steps == limit || self.is_at_stop() {
+                break;
+            }
+            self.expect_jump(Skip::No);
+            let Some(next) = self.run_regions(limit - steps, poll) else {
+                // The lookup counted this arrival.
+                self.expect_jump(Skip::Sequential(self.pc));
+                break;
+            };
+            native = Native {
+                steps: steps + next.steps,
+                ..next
+            };
+        }
+        Some(native)
+    }
+
+    fn expect_jump(&mut self, skip: Skip) {
+        if let Some(jit) = &mut self.jit {
+            jit.skip = skip;
+        }
+    }
+
+    /// Runs the region at the current instruction and those that follow it.
+    fn run_regions(&mut self, limit: u64, poll: bool) -> Option<Native> {
         let jit = self.jit.as_deref()?;
         if let Skip::Sequential(pc) | Skip::Refused(pc) = jit.skip
             && pc == self.pc
@@ -523,13 +578,18 @@ impl CortexMCpu {
         }
     }
 
-    /// Connects a new processor to the others on its memory.
+    /// Connects a new processor to the others on its memory. Waits until one
+    /// that runs now, perhaps in the belief that it is alone, has given up its
+    /// pointers for stores: it would not report these stores to the monitor of
+    /// this processor.
     pub(super) fn share_memory(&mut self, sharing: Sharing) {
-        // A processor that runs now has to notice this one.
         sharing.directory.register_kick(&sharing.kick);
+        // Announced before the wait, so that a processor which gives up its
+        // pointers looks for others before it gets new ones.
         sharing
             .directory
             .broadcast_maintenance(kick_bits::TLB, Some(&sharing.kick));
+        sharing.monitor.end_translations();
         if let Some(jit) = &mut self.jit {
             jit.sharing = Some(sharing);
         }
@@ -558,20 +618,20 @@ impl CortexMCpu {
 }
 
 /// The time in which native code may use its pointers for stores to memory that
-/// other processors also use. One of them that needs all stores to a page
-/// reported waits for the end of the session or for the next
-/// [`ArmMemory::take_store_revocation`], so the processor must not wait for
-/// another one in the meantime.
+/// other processors also use, or that a new one can start to use. One of them
+/// that needs all stores to a page reported waits for the end of the session or
+/// for the next [`ArmMemory::take_store_revocation`], so the processor must not
+/// wait for another one in the meantime.
 ///
 /// [`ArmMemory::take_store_revocation`]: rax_model_arm::common::memory::ArmMemory::take_store_revocation
 struct Session<'a> {
     cpu: &'a mut CortexMCpu,
-    shared: bool,
+    is_announced: bool,
 }
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        if self.shared {
+        if self.is_announced {
             self.cpu.memory.end_direct_stores();
         }
     }
@@ -579,14 +639,13 @@ impl Drop for Session<'_> {
 
 impl Jit {
     fn begin_session<'a>(&mut self, cpu: &'a mut CortexMCpu) -> Session<'a> {
-        let sharing = self.sharing.as_ref().filter(|_| self.shared);
-        if let Some(sharing) = sharing
+        if let Some(sharing) = &self.sharing
             && cpu.memory.begin_direct_stores(&sharing.kick)
         {
             self.tlb.write.clear();
         }
         Session {
-            shared: sharing.is_some(),
+            is_announced: self.sharing.is_some(),
             cpu,
         }
     }
@@ -611,11 +670,14 @@ impl Jit {
             let (retired, leave) = self.enter(cpu, index, &mut registers, limit - steps, false);
             steps += retired;
             let (loc, thumb, ended) = match leave {
-                Leave::Before(here, fault) => {
-                    registers::store(cpu, &registers, mode, here, true);
+                Leave::Before { loc, fault, call } => {
+                    registers::store(cpu, &registers, mode, loc, true);
                     self.registers = Some(registers);
-                    self.skip = Skip::Refused(here.pc);
-                    return Native::before_instruction(cpu, steps, fault);
+                    self.skip = Skip::Refused(loc.pc);
+                    return Native {
+                        call,
+                        ..Native::before_instruction(cpu, steps, fault)
+                    };
                 }
                 Leave::After { loc, thumb, ended } => (loc, thumb, ended),
             };
@@ -630,6 +692,10 @@ impl Jit {
                 break (loc, thumb);
             };
             index = following;
+            // The session began with this for the first region.
+            if self.sharing.is_some() && cpu.memory.take_store_revocation() {
+                self.tlb.write.clear();
+            }
         };
         registers::store(cpu, &registers, mode, loc, thumb);
         self.registers = Some(registers);
@@ -637,6 +703,7 @@ impl Jit {
             steps,
             stop: None,
             interpret: false,
+            call: None,
         }
     }
 
@@ -652,9 +719,6 @@ impl Jit {
         limit: u64,
         verify: bool,
     ) -> (u64, Leave) {
-        if self.shared && cpu.memory.take_store_revocation() {
-            self.tlb.write.clear();
-        }
         let region = &self.regions[index];
         let direct_writes = self.direct_writes && !verify;
         registers.jump_table_ptr = if verify {
@@ -706,7 +770,13 @@ impl Jit {
                 let info = &self.regions[region].exits[&registers.pc];
                 retired = retired.wrapping_add_signed(info.uncounted);
                 registers.nzcv = u64::from(info.flags(registers));
-                Leave::Before(info.loc, fault)
+                // Native code does not write compiled code, so the instruction
+                // is still what the compiler decoded.
+                Leave::Before {
+                    loc: info.loc,
+                    fault,
+                    call: info.call,
+                }
             }
         };
         cpu.add_retired(retired);

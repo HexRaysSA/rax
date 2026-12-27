@@ -12,6 +12,8 @@
 //! exclusive, race-free access for the coordinator without any mutex on the
 //! execution hot path.
 
+use super::handoff::HandoffSlot;
+use super::idle;
 use super::*;
 use crate::config::ThreadingMode;
 use crate::vcpu::{DEFAULT_HOST_SLICE, RetirementStop};
@@ -37,6 +39,38 @@ enum DebugStopEvent {
     },
 }
 
+#[cfg(feature = "debug")]
+impl DebugStopEvent {
+    /// The vCPU that stopped and the signal that the debugger sees.
+    fn cause(self) -> (usize, u8) {
+        match self {
+            Self::Trap { cpu_id, signal } | Self::Watchpoint { cpu_id, signal, .. } => {
+                (cpu_id, signal)
+            }
+        }
+    }
+
+    fn response(self) -> GdbResponse {
+        match self {
+            Self::Trap { cpu_id, signal } => GdbResponse::ThreadStop {
+                signal,
+                index: cpu_id,
+            },
+            Self::Watchpoint {
+                cpu_id,
+                signal,
+                kind,
+                addr,
+            } => GdbResponse::WatchpointStop {
+                signal,
+                index: cpu_id,
+                kind,
+                addr,
+            },
+        }
+    }
+}
+
 struct ParallelState {
     quiesce: Arc<QuiesceBarrier>,
     shutdown: AtomicBool,
@@ -44,9 +78,9 @@ struct ParallelState {
     retired: Vec<AtomicU64>,
     kicks: Vec<Arc<VcpuKick>>,
     /// When a worker is parked (offline, `HLT`, quiesced, or exiting), its
-    /// `Box<dyn VCpu>` sits here so the coordinator can safely inspect/mutate
-    /// all vCPUs while holding `QuiesceGuard`.
-    parked_vcpus: Vec<Mutex<Option<Box<dyn VCpu>>>>,
+    /// vCPU sits here so the coordinator can safely inspect/mutate all vCPUs
+    /// while holding `QuiesceGuard`.
+    parked_vcpus: Vec<HandoffSlot>,
     /// Signals the coordinator that a power/lifecycle/debug event needs
     /// immediate servicing.
     coord_flag: AtomicBool,
@@ -79,36 +113,56 @@ impl ParallelState {
     }
 
     #[cfg(feature = "debug")]
+    fn debug_stops(&self) -> MutexGuard<'_, VecDeque<DebugStopEvent>> {
+        self.debug_stops.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(feature = "debug")]
     fn record_debug_stop(&self, event: DebugStopEvent) {
-        let cpu_id = match event {
-            DebugStopEvent::Trap { cpu_id, .. } | DebugStopEvent::Watchpoint { cpu_id, .. } => {
-                cpu_id
-            }
-        };
+        let (cpu_id, _) = event.cause();
         if self.gdb_non_stop.load(Ordering::Acquire) {
             // Non-stop: park only this vCPU; sibling vCPUs continue uninterrupted.
             if let Some(flag) = self.gdb_allowed.get(cpu_id) {
                 flag.store(false, Ordering::Release);
             }
-            self.debug_stops
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back(event);
+            self.debug_stops().push_back(event);
             self.notify_coordinator();
         } else {
             // All-stop: only the first stopping vCPU reports the stop while all
             // sibling vCPUs are immediately kicked to their safepoint.
             if !self.gdb_stopped.swap(true, Ordering::AcqRel) {
-                self.debug_stops
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push_back(event);
+                self.debug_stops().push_back(event);
             }
             for kick in &self.kicks {
                 kick.raise(kick_bits::DEBUG);
             }
             self.notify_coordinator();
         }
+    }
+
+    /// Reports the recorded stops to the debugger and returns whether there were
+    /// any. The VM must be quiesced in all-stop mode, where each of them stops
+    /// all vCPUs.
+    #[cfg(feature = "debug")]
+    fn publish_debug_stops(&self, vmm: &mut Vmm) -> Result<bool> {
+        let events = std::mem::take(&mut *self.debug_stops());
+        for event in &events {
+            let (cpu_id, signal) = event.cause();
+            if vmm.debugger.non_stop {
+                vmm.debugger.stop = (cpu_id, signal);
+                vmm.debugger.last_cpu = cpu_id;
+                let plan = vmm.debugger.resume.as_mut();
+                if let Some(action) = plan.and_then(|plan| plan.get_mut(cpu_id)) {
+                    *action = crate::debug::gdb::ResumeAction::Stop;
+                }
+            } else {
+                vmm.stop_debugger(cpu_id, signal)?;
+            }
+            if let Some(channels) = &vmm.gdb_channels {
+                let _ = channels.resp_tx.send(event.response());
+            }
+        }
+        Ok(!events.is_empty())
     }
 
     #[cfg(feature = "debug")]
@@ -148,6 +202,23 @@ impl ParallelState {
         }
         drop(slot);
         self.request_shutdown();
+    }
+}
+
+/// Ends the run when one of its threads panics. The other threads would not
+/// notice it, so the run would never end and the panic would stay unseen.
+struct StopOnPanic<'a> {
+    state: &'a ParallelState,
+    thread: String,
+}
+
+impl Drop for StopOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let thread = &self.thread;
+            self.state
+                .record_error(Error::Emulator(format!("the thread of {thread} panicked")));
+        }
     }
 }
 
@@ -305,6 +376,14 @@ impl SharedDispatch {
         }
         vcpu.request_interrupt_window(pic_blocked || lapic_blocked);
         Ok(false)
+    }
+
+    /// The local APIC of an x86 vCPU, unless the host models it.
+    fn software_apic(&self, cpu_index: usize) -> Option<&Mutex<LocalApic>> {
+        if self.vm.uses_native_x86_irqchip() {
+            return None;
+        }
+        self.local_apics.get(cpu_index).map(|apic| &**apic)
     }
 
     fn has_pending_x86_wake(&self, cpu_index: usize) -> bool {
@@ -732,10 +811,12 @@ impl Vmm {
             .collect();
         let retired: Vec<AtomicU64> = (0..count).map(|_| AtomicU64::new(0)).collect();
         let owned_vcpus = std::mem::take(&mut self.vcpus);
-        let parked_vcpus: Vec<Mutex<Option<Box<dyn VCpu>>>> = owned_vcpus
-            .into_iter()
-            .map(|cpu| Mutex::new(Some(cpu)))
-            .collect();
+        let parked_vcpus: Vec<HandoffSlot> =
+            owned_vcpus.into_iter().map(HandoffSlot::new).collect();
+        for kick in &kicks {
+            // The requests that ended an earlier run.
+            kick.clear(kick_bits::STOP | kick_bits::QUIESCE);
+        }
 
         #[cfg(feature = "debug")]
         let (
@@ -823,6 +904,11 @@ impl Vmm {
 
         let tso_policy = self.tso_policy;
         let result: Result<()> = std::thread::scope(|scope| {
+            let _stop = StopOnPanic {
+                state: &state,
+                thread: "the coordinator".into(),
+            };
+            let run = &state;
             for cpu_id in 0..count {
                 let state = state.clone();
                 let shared = shared.clone();
@@ -835,6 +921,10 @@ impl Vmm {
                         #[cfg(feature = "trace")]
                         let _trace = rax_observability::trace::VcpuTraceGuard::enter(cpu_id as u32);
                         rax_observability::memtrace::set_current_actor_id(cpu_id as u32);
+                        let _stop = StopOnPanic {
+                            state: &state,
+                            thread: format!("vCPU {cpu_id}"),
+                        };
                         let mut participant = state.quiesce.register(kick.clone());
                         // Start inactive while retrieving the vCPU (or waiting offline).
                         participant.enter_inactive();
@@ -848,7 +938,11 @@ impl Vmm {
                         #[cfg(feature = "profiling")]
                         rax_observability::profiling::flush_current_thread();
                     })
-                    .map_err(|e| Error::Emulator(format!("failed to spawn vCPU {cpu_id}: {e}")))?;
+                    .map_err(|e| {
+                        // The scope waits for the threads that did start.
+                        run.request_shutdown();
+                        Error::Emulator(format!("failed to spawn vCPU {cpu_id}: {e}"))
+                    })?;
             }
 
             // Coordinator loop on the calling thread: polls console, SIGUSR1,
@@ -860,16 +954,14 @@ impl Vmm {
         });
         drop(shared);
 
-        // Reclaim all vCPUs from their parked slots back into `self.vcpus`.
+        // Reclaim all vCPUs from their parked slots back into `self.vcpus`. Every
+        // worker has ended, and each one returns its vCPU on all paths.
         self.vcpus = Vec::with_capacity(count);
         for (idx, slot) in state.parked_vcpus.iter().enumerate() {
-            if let Some(cpu) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                self.vcpus.push(cpu);
-            } else {
-                return Err(Error::Emulator(format!(
-                    "vCPU {idx} was not returned on parallel shutdown"
-                )));
-            }
+            let vcpu = slot.take().ok_or_else(|| {
+                Error::Emulator(format!("vCPU {idx} was not returned on parallel shutdown"))
+            })?;
+            self.vcpus.push(vcpu);
         }
         for idx in 0..count {
             self.coordinator.online[idx] = state.online[idx].load(Ordering::Acquire);
@@ -948,14 +1040,10 @@ fn vcpu_worker_loop(
                 // the kernel; check `native_run_eligibility()` cleanly.
                 participant.leave_inactive();
                 let mut vcpu = state.parked_vcpus[cpu_id]
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take()
+                    .check_out()
                     .ok_or_else(|| Error::Emulator(format!("missing vCPU {cpu_id}")))?;
                 let eligible = vcpu.native_run_eligibility()?.unwrap_or(false);
-                *state.parked_vcpus[cpu_id]
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(vcpu);
+                drop(vcpu);
                 participant.enter_inactive();
                 if eligible {
                     state.online[cpu_id].store(true, Ordering::Release);
@@ -971,14 +1059,14 @@ fn vcpu_worker_loop(
         }
 
         // Enter active execution set and take exclusive stack ownership of `vcpu`.
+        // An error below returns the vCPU to the VM before the thread leaves the
+        // active set.
         participant.leave_inactive();
         let mut vcpu = state.parked_vcpus[cpu_id]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+            .check_out()
             .ok_or_else(|| Error::Emulator(format!("missing vCPU {cpu_id}")))?;
 
-        let mut should_park_idle = false;
+        let mut sleep_limit = None;
 
         // Tight inner execution loop: zero mutexes while active & unquiesced!
         while !state.shutdown.load(Ordering::Acquire)
@@ -1004,30 +1092,16 @@ fn vcpu_worker_loop(
             let precise_debug_step = false;
 
             let exit = if precise_debug_step && vcpu.supports_stepping() {
-                match vcpu.step_insn() {
-                    Ok(exit) => {
-                        state.retired[cpu_id].fetch_add(1, Ordering::Relaxed);
-                        exit
-                    }
-                    Err(err) => {
-                        *state.parked_vcpus[cpu_id]
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = Some(vcpu);
-                        return Err(err);
-                    }
-                }
+                let exit = vcpu.step_insn()?;
+                state.retired[cpu_id].fetch_add(1, Ordering::Relaxed);
+                exit
             } else if vcpu.supports_stepping() {
                 let run = vcpu.run_retirement_budget(shared.quantum)?;
                 state.retired[cpu_id].fetch_add(run.retired, Ordering::Relaxed);
                 match run.stop {
                     RetirementStop::BudgetExhausted | RetirementStop::StateChange => None,
                     RetirementStop::Exit(exit) => Some(exit),
-                    RetirementStop::Fault(err) => {
-                        *state.parked_vcpus[cpu_id]
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner()) = Some(vcpu);
-                        return Err(err);
-                    }
+                    RetirementStop::Fault(err) => return Err(err),
                 }
             } else if vcpu.supports_host_slices() {
                 vcpu.run_host_slice(DEFAULT_HOST_SLICE)?
@@ -1100,29 +1174,27 @@ fn vcpu_worker_loop(
             }
             let is_called = kick.peek() & !left_to_vcpu != 0;
             if is_hlt && !shared.has_pending_x86_wake(cpu_id) && !is_called {
-                should_park_idle = true;
+                sleep_limit = Some(idle::sleep_limit(&*vcpu, shared.software_apic(cpu_id))?);
                 break;
             }
         }
 
         // Return `vcpu` to its handoff slot BEFORE stepping out of active set!
-        *state.parked_vcpus[cpu_id]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(vcpu);
+        drop(vcpu);
         participant.enter_inactive();
 
         if state.shutdown.load(Ordering::Acquire) {
             return Ok(());
         }
 
-        if should_park_idle && !state.quiesce.is_stop_requested() {
+        if sleep_limit.is_some() && !state.quiesce.is_stop_requested() {
             kick.wait_until(
                 kick_bits::IRQ
                     | kick_bits::IPI
                     | kick_bits::WAKE
                     | kick_bits::QUIESCE
                     | kick_bits::STOP,
-                Some(Duration::from_millis(2)),
+                sleep_limit,
             );
         }
     }
@@ -1185,90 +1257,16 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
         #[cfg(feature = "debug")]
         {
             // First publish any worker-reported debug stops (breakpoints, single-steps, watchpoints).
-            loop {
-                let next_stop = state
-                    .debug_stops
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                let Some(stop_ev) = next_stop else {
-                    break;
-                };
-                if state.gdb_non_stop.load(Ordering::Acquire) {
-                    // Non-stop: leave sibling vCPUs running; update owner metadata & notify GDB.
-                    match stop_ev {
-                        DebugStopEvent::Trap { cpu_id, signal } => {
-                            vmm.debugger.stop = (cpu_id, signal);
-                            vmm.debugger.last_cpu = cpu_id;
-                            if let Some(ref mut plan) = vmm.debugger.resume {
-                                if let Some(slot) = plan.get_mut(cpu_id) {
-                                    *slot = crate::debug::gdb::ResumeAction::Stop;
-                                }
-                            }
-                            if let Some(ref channels) = vmm.gdb_channels {
-                                let _ = channels.resp_tx.send(GdbResponse::ThreadStop {
-                                    signal,
-                                    index: cpu_id,
-                                });
-                            }
-                        }
-                        DebugStopEvent::Watchpoint {
-                            cpu_id,
-                            signal,
-                            kind,
-                            addr,
-                        } => {
-                            vmm.debugger.stop = (cpu_id, signal);
-                            vmm.debugger.last_cpu = cpu_id;
-                            if let Some(ref mut plan) = vmm.debugger.resume {
-                                if let Some(slot) = plan.get_mut(cpu_id) {
-                                    *slot = crate::debug::gdb::ResumeAction::Stop;
-                                }
-                            }
-                            if let Some(ref channels) = vmm.gdb_channels {
-                                let _ = channels.resp_tx.send(GdbResponse::WatchpointStop {
-                                    signal,
-                                    index: cpu_id,
-                                    kind,
-                                    addr,
-                                });
-                            }
-                        }
-                    }
-                } else {
-                    // All-stop: quiesce all vCPUs before publishing the stop event.
-                    with_quiesced_vmm(vmm, state, count, |vmm| {
-                        match stop_ev {
-                            DebugStopEvent::Trap { cpu_id, signal } => {
-                                vmm.stop_debugger(cpu_id, signal)?;
-                                if let Some(ref channels) = vmm.gdb_channels {
-                                    let _ = channels.resp_tx.send(GdbResponse::ThreadStop {
-                                        signal,
-                                        index: cpu_id,
-                                    });
-                                }
-                            }
-                            DebugStopEvent::Watchpoint {
-                                cpu_id,
-                                signal,
-                                kind,
-                                addr,
-                            } => {
-                                vmm.stop_debugger(cpu_id, signal)?;
-                                if let Some(ref channels) = vmm.gdb_channels {
-                                    let _ = channels.resp_tx.send(GdbResponse::WatchpointStop {
-                                        signal,
-                                        index: cpu_id,
-                                        kind,
-                                        addr,
-                                    });
-                                }
-                            }
-                        }
-                        state.sync_debugger_from_vmm(vmm);
-                        Ok(())
-                    })?;
-                }
+            if state.gdb_non_stop.load(Ordering::Acquire) {
+                // Non-stop: sibling vCPUs keep running.
+                state.publish_debug_stops(vmm)?;
+            } else if !state.debug_stops().is_empty() {
+                // All-stop: quiesce all vCPUs before publishing the stop event.
+                with_quiesced_vmm(vmm, state, count, |vmm| {
+                    state.publish_debug_stops(vmm)?;
+                    state.sync_debugger_from_vmm(vmm);
+                    Ok(())
+                })?;
             }
 
             // Drain any pending GDB commands from the RSP server.
@@ -1286,8 +1284,27 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
                         }
                         let mut should_break = false;
                         with_quiesced_vmm(vmm, state, count, |vmm| {
-                            if let Some(true) = vmm.handle_gdb_command(cmd)? {
-                                should_break = true;
+                            // A vCPU can have stopped since the last look at
+                            // the queue, and no vCPU runs here.
+                            let is_answered = match cmd {
+                                // The stop belongs to the connection that ends.
+                                GdbCommand::Attach
+                                | GdbCommand::Detach
+                                | GdbCommand::ConnectionClosed => {
+                                    state.debug_stops().clear();
+                                    false
+                                }
+                                // The stop is the only answer to this command.
+                                GdbCommand::Interrupt if !vmm.debugger.non_stop => {
+                                    state.publish_debug_stops(vmm)?
+                                }
+                                _ => {
+                                    state.publish_debug_stops(vmm)?;
+                                    false
+                                }
+                            };
+                            if !is_answered {
+                                should_break = vmm.handle_gdb_command(cmd)? == Some(true);
                             }
                             state.sync_debugger_from_vmm(vmm);
                             Ok(())
@@ -1309,6 +1326,7 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         with_quiesced_vmm(vmm, state, count, |vmm| {
+                            state.debug_stops().clear();
                             vmm.disconnect_debugger_transport()?;
                             state.sync_debugger_from_vmm(vmm);
                             Ok(())
@@ -1397,23 +1415,24 @@ fn with_quiesced_vmm(
     vmm.io_pool.flush();
 
     vmm.vcpus.clear();
+    let mut missing = None;
     for idx in 0..count {
-        let cpu = state.parked_vcpus[idx]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .ok_or_else(|| Error::Emulator(format!("quiesced vCPU {idx} missing")))?;
+        let Some(cpu) = state.parked_vcpus[idx].take() else {
+            missing = Some(idx);
+            break;
+        };
         vmm.vcpus.push(cpu);
         vmm.coordinator.online[idx] = state.online[idx].load(Ordering::Acquire);
     }
 
-    let result = op(vmm);
+    let result = match missing {
+        None => op(vmm),
+        Some(idx) => Err(Error::Emulator(format!("quiesced vCPU {idx} missing"))),
+    };
 
     let returned = std::mem::take(&mut vmm.vcpus);
-    for (idx, cpu) in returned.into_iter().enumerate() {
-        *state.parked_vcpus[idx]
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(cpu);
+    for (slot, cpu) in state.parked_vcpus.iter().zip(returned) {
+        slot.put(cpu);
     }
     result
 }

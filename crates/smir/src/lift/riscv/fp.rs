@@ -475,9 +475,8 @@ impl RiscVLifter {
                     },
                 ));
             }
-            // Sign injection. Only .D is lifted: .S/.H must canonicalize an
-            // improperly-NaN-boxed operand to the canonical NaN first, which
-            // needs extra unbox conditionals — gapped for now.
+            // Sign injection. The .S and .H forms below first replace an operand
+            // without its NaN box by the canonical NaN.
             RvOp::FsgnjD | RvOp::FsgnjnD | RvOp::FsgnjxD => {
                 let m = match d.op {
                     RvOp::FsgnjD => 0,
@@ -486,7 +485,35 @@ impl RiscVLifter {
                 };
                 let fs1 = getf(d.rs1, ctx);
                 let fs2 = getf(d.rs2, ctx);
-                sgnj(ctx, &mut ops, fs1, fs2, SB_D, 0, m);
+                if d.rs1 != d.rs2 {
+                    sgnj(ctx, &mut ops, fs1, fs2, SB_D, 0, m);
+                } else {
+                    // fmv.d, fneg.d and fabs.d
+                    let dst = getf(d.rd, ctx);
+                    let (src1, width, flags) = (fs1, w, FlagUpdate::None);
+                    let kind = match m {
+                        0 => OpKind::Mov {
+                            dst,
+                            src: SrcOperand::Reg(fs1),
+                            width,
+                        },
+                        1 => OpKind::Xor {
+                            dst,
+                            src1,
+                            src2: SrcOperand::Imm(SB_D),
+                            width,
+                            flags,
+                        },
+                        _ => OpKind::And {
+                            dst,
+                            src1,
+                            src2: SrcOperand::Imm(!SB_D),
+                            width,
+                            flags,
+                        },
+                    };
+                    ops.push(mk(ctx, kind));
+                }
             }
             RvOp::FsgnjS | RvOp::FsgnjnS | RvOp::FsgnjxS => {
                 let m = match d.op {

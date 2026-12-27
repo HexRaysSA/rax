@@ -241,6 +241,37 @@ fn a_fence_makes_a_changed_data_mapping_visible() {
     }
 }
 
+/// A fence invalidates the context of every chain table entry. The regions behind
+/// it are found again without a return to the run loop.
+#[test]
+fn a_fence_continues_in_native_code() {
+    for fence in [
+        FENCE_I,
+        sfence_vma(0, 0),
+        sfence_vma(12, 0),
+        sfence_vma(0, 17),
+    ] {
+        let program = [
+            fence,
+            addi(6, 6, 1),
+            jalr(1, 12, 0),
+            addi(5, 5, -1),
+            bne(5, 0, -16),
+            ECALL,
+        ];
+        let hart = compare(&program, |hart| {
+            hart.cpu.set_x(5, COUNT);
+            hart.cpu.set_x(17, 1);
+        });
+        assert_eq!(hart.cpu.x(6), COUNT * (1 + 3 + 1));
+        let stats = hart.cpu.jit_stats();
+        assert!(
+            stats.native_executions < COUNT / 10,
+            "{fence:#x}: {stats:?}"
+        );
+    }
+}
+
 #[test]
 fn a_fence_makes_a_changed_code_mapping_visible() {
     for fence in [sfence_vma(0, 0), sfence_vma(12, 0), sfence_vma(0, 17)] {

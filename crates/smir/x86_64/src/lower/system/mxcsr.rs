@@ -6,10 +6,10 @@ use rax_model_x86_64::MXCSR_SUPPORTED_MASK;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint, X86SsePrefix, X86VecMap};
 use rax_smir::ir::types::{ArchReg, DispSize, MemWidth, OpWidth, SignExtend, VReg, VecWidth};
 
+use super::super::jit::{MXCSR_EXCEPTION_MASKS, MxcsrTransfer};
 use super::{X86_64Lowerer, X86Cond, X86Emitter};
 
 const CR0_TS: i64 = 1 << 3;
-const MXCSR_EXCEPTION_MASKS: u32 = 0x3F << 7;
 
 /// Whether the exception masks of the host MXCSR read as ones whatever LDMXCSR
 /// writes. The exit of a vector region would then lose a guest value that
@@ -122,10 +122,12 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    /// Load and validate a prospective MXCSR through the canonical 4-byte MMU
-    /// helper. Faults, disabled APX, and reserved bits leave at the faulting
-    /// guest PC without committing; success commits once and leaves at the
-    /// completed-instruction frontier.
+    /// Load and validate a prospective MXCSR through the inline TLB or the
+    /// canonical 4-byte MMU helper. Faults, disabled APX, and reserved bits leave
+    /// at the faulting guest PC without committing. A value that changes the
+    /// exception masks commits once and leaves at the completed-instruction
+    /// frontier, because the masks select the regions. Any other one continues
+    /// with the next instruction.
     pub(crate) fn emit_x86_load_mxcsr(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -156,6 +158,13 @@ impl X86_64Lowerer {
         if *requires_apx {
             self.emit_x86_require_apx_guard(op.guest_pc)?;
         }
+        let needs_masks = self.preserve_vector_mem_helpers && host_keeps_exceptions_masked();
+        let transfer = if needs_masks {
+            MxcsrTransfer::LoadMasked
+        } else {
+            MxcsrTransfer::Load
+        };
+        let mut done = Vec::from_iter(self.emit_inline_mxcsr_transfer(addr, transfer)?);
         self.emit_x86_mxcsr_ts_guard(op.guest_pc)?;
 
         // The generic load-helper stages a complete u64 into this aligned
@@ -184,23 +193,28 @@ impl X86_64Lowerer {
         self.code.emit_bytes(&[0xF7, 0x44, 0x24, 0x08]); // test dword [rsp+8],imm32
         self.code.emit_u32(!MXCSR_SUPPORTED_MASK);
         let invalid = self.emit_jcc_placeholder(X86Cond::Ne);
-        let unmasking =
-            (self.preserve_vector_mem_helpers && host_keeps_exceptions_masked()).then(|| {
-                self.code.emit_u8(0x51); // push rcx; staged value is [rsp+16]
-                self.code.emit_bytes(&[0x8B, 0x4C, 0x24, 0x10]); // mov ecx,[rsp+16]
-                self.code.emit_bytes(&[0xF7, 0xD1]); // not ecx
-                self.code.emit_bytes(&[0xF7, 0xC1]); // test ecx,imm32
-                self.code.emit_u32(MXCSR_EXCEPTION_MASKS);
-                self.code.emit_u8(0x59); // pop rcx
-                self.emit_jcc_placeholder(X86Cond::Ne)
-            });
+        let unmasking = needs_masks.then(|| {
+            self.code.emit_u8(0x51); // push rcx; staged value is [rsp+16]
+            self.code.emit_bytes(&[0x8B, 0x4C, 0x24, 0x10]); // mov ecx,[rsp+16]
+            self.code.emit_bytes(&[0xF7, 0xD1]); // not ecx
+            self.code.emit_bytes(&[0xF7, 0xC1]); // test ecx,imm32
+            self.code.emit_u32(MXCSR_EXCEPTION_MASKS);
+            self.code.emit_u8(0x59); // pop rcx
+            self.emit_jcc_placeholder(X86Cond::Ne)
+        });
 
         // Commit the validated low 32 bits through GuestRegs. In a native
         // vector region, also update the live host MXCSR: the outer trampoline
         // snapshots it back into GuestRegs before restoring the host value.
+        // ZF tells behind this whether the exception masks are the same.
         self.code.emit_u8(0x50); // push rax; staged value is [rsp+16]
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x51); // push rcx; staged value is [rsp+24]
+        self.code.emit_bytes(&[0x8B, 0x4C, 0x24, 0x18]); // mov ecx,[rsp+24]
+        self.code.emit_bytes(&[0x33, 0x88]); // xor ecx,[rax+disp32]
+        self.code.emit_i32(X86_GUEST_MXCSR_OFFSET);
+        self.code.emit_bytes(&[0xF7, 0xC1]); // test ecx,imm32
+        self.code.emit_u32(MXCSR_EXCEPTION_MASKS);
         self.code.emit_bytes(&[0x8B, 0x4C, 0x24, 0x18]); // mov ecx,[rsp+24]
         {
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -216,11 +230,17 @@ impl X86_64Lowerer {
         }
         self.code.emit_u8(0x59); // pop rcx
         self.code.emit_u8(0x58); // pop rax
+        let changed = self.emit_jcc_placeholder(X86Cond::Ne);
         self.code.emit_u8(0x9D); // popfq
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
-        }
+        X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+        self.code.emit_u8(0xE9); // jmp .done
+        done.push(self.code.position());
+        self.code.emit_u32(0);
+
+        // Other exception masks select other regions.
+        self.patch_rel32_to_current(changed)?;
+        self.code.emit_u8(0x9D); // popfq
+        X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
         self.emit_x86_retirement();
         self.emit_native_exit(*next_pc);
 
@@ -236,11 +256,14 @@ impl X86_64Lowerer {
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
         }
         self.emit_native_exit(op.guest_pc);
+        for jump in done {
+            self.patch_rel32_to_current(jump)?;
+        }
         Ok(())
     }
 
-    /// Store the current architectural MXCSR through the canonical 4-byte MMU
-    /// helper. A helper failure restores every GPR and RFLAGS bit, removes the
+    /// Store the current architectural MXCSR through the inline TLB or the
+    /// canonical 4-byte MMU helper. A helper failure restores every GPR and RFLAGS bit, removes the
     /// caller-owned staging slot, and exits at the faulting guest PC without a
     /// guest-memory commit.
     pub(crate) fn emit_x86_store_mxcsr(&mut self, op: &SmirOp) -> Result<(), LowerError> {
@@ -266,6 +289,7 @@ impl X86_64Lowerer {
         if *requires_apx {
             self.emit_x86_require_apx_guard(op.guest_pc)?;
         }
+        let done = self.emit_inline_mxcsr_transfer(addr, MxcsrTransfer::Store)?;
         self.emit_x86_mxcsr_ts_guard(op.guest_pc)?;
 
         // Reserve one aligned caller slot without modifying flags. In a vector
@@ -318,6 +342,9 @@ impl X86_64Lowerer {
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
+        }
+        if let Some(done) = done {
+            self.patch_rel32_to_current(done)?;
         }
         Ok(())
     }

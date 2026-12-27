@@ -72,6 +72,8 @@ fn run_natively(vcpu: &mut CortexMVcpu, stops: [u32; 2], native: &mut u64) -> Re
         .write_obj(0xBE00u16, GuestAddress(stops[0].into()))
         .unwrap();
     crate::cortex_m::jit::tests::compile_eagerly(&mut vcpu.cpu);
+    // An SVC may go on in the handler.
+    vcpu.cpu.begin_run(Some(stops[1]));
     while !stops.contains(&(vcpu.current_pc() as u32)) {
         let progress = vcpu.cpu.execute(64, false);
         match progress.stop {

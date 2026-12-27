@@ -16,9 +16,12 @@ pub use memory::LinuxAddressSpace;
 pub mod riscv64;
 pub mod x86_64;
 
+use std::sync::Arc;
+
 use super::abi::LinuxAbi;
 use super::signal::SigInfo;
 use super::signal::frame::FaultUpdate;
+use rax_core::sync::VcpuKick;
 use rax_isa_riscv::RiscVConfig;
 use rax_model_arm::common::cpu::ArmCpu;
 use rax_user_core::mm::AddressSpace;
@@ -154,14 +157,15 @@ impl<M: LinuxAddressSpace> CpuWithSpace<M> {
         }
     }
 
-    /// Stops native code that mappings or code changed by another thread made
-    /// stale from running again.
-    pub fn refresh_native_code(&mut self) {
+    /// Where other threads request an answer from this CPU. It answers changes
+    /// of memory itself. A signal or a request of the scheduler ends the run,
+    /// and stays until the scheduler takes it.
+    pub fn kick(&self) -> &Arc<VcpuKick> {
         match self {
-            CpuWithSpace::Riscv64(cpu) => cpu.refresh_native_code(),
-            CpuWithSpace::Arm(cpu) => cpu.refresh_native_code(),
-            CpuWithSpace::Aarch64(cpu) => cpu.refresh_native_code(),
-            CpuWithSpace::X86_64(_) => self.discard_native_code(),
+            CpuWithSpace::X86_64(cpu) => cpu.kick(),
+            CpuWithSpace::Aarch64(cpu) => cpu.kick(),
+            CpuWithSpace::Riscv64(cpu) => cpu.kick(),
+            CpuWithSpace::Arm(cpu) => cpu.kick(),
         }
     }
 

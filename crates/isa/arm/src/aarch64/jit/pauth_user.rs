@@ -57,7 +57,7 @@ impl AArch64Cpu {
         any(target_arch = "aarch64", target_arch = "x86_64")
     ))]
     fn sample_user_pauth_backedge(&mut self, pc_before: u64) {
-        if self.execution.disabled
+        if self.native_code_is_off()
             || self.pc >= pc_before
             || std::env::var_os("RAX_NO_JIT").is_some()
         {

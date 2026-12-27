@@ -128,13 +128,19 @@ fn armv6_turns_retire_a_native_loop_in_every_clock_mode() {
         for _ in 0..count {
             vm.execute_turn().unwrap();
         }
-        assert_eq!(vm.coordinator.retired, u64::from(count) * 1000);
+        // A lone CPU waits for nobody. The profile observes each instruction.
+        let turn = if count == 1 && clock_mode == ClockMode::Wall && !profile {
+            coordinator::LONE_CPU_TURN
+        } else {
+            crate::vcpu::DEFAULT_RETIREMENT_QUANTUM
+        };
+        assert_eq!(vm.coordinator.retired, u64::from(count) * turn);
         let is_native = !profile && std::env::var_os("RAX_NO_JIT").is_none();
         for cpu in &vm.vcpus {
-            assert_eq!(cpu.instruction_count(), 1000);
+            assert_eq!(cpu.instruction_count(), turn);
             let native = cpu.bounded_native_test_count();
             if is_native {
-                assert!(native >= 900, "{native} in {clock_mode:?}");
+                assert!(native >= turn - 100, "{native} in {clock_mode:?}");
             } else {
                 assert_eq!(native, 0);
             }

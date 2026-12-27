@@ -3,7 +3,7 @@
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::simd::vector_memory::widest_elements;
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 
 use super::{evex_mask, evex_scaled_disp8_addr, read_reg_bytes, vl_bytes_of, write_vec_vl};
 
@@ -16,12 +16,13 @@ pub(super) fn load_masked_mem_bytes(
     elem_size: usize,
     mask: u64,
 ) -> Result<[u8; 64]> {
+    vcpu.check_operand_alignment(addr, vl_bytes, MemoryAccessKind::Read)?;
     let mut data = [0u8; 64];
     let (elem_size, mask) = widest_elements(elem_size, mask, vl_bytes);
     for (i, lane) in data[..vl_bytes].chunks_exact_mut(elem_size).enumerate() {
         if mask & (1u64 << i) != 0 {
-            let address = addr.wrapping_add((i * elem_size) as u64);
-            let value = vcpu.read_mem(address, elem_size as u8)?.to_le_bytes();
+            let address = vcpu.segment_linear(addr, (i * elem_size) as u64);
+            let value = vcpu.read_mem_part(address, elem_size as u8)?.to_le_bytes();
             lane.copy_from_slice(&value[..elem_size]);
         }
     }

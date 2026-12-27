@@ -138,15 +138,14 @@ Also check the required cross-compiler or assembler. APX comparison remains spec
 
 First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then consider admission boundaries:
 
-- unsupported SMIR operation (x86 guests on AArch64 hosts call the interpreter for it within the region);
-- virtual-8086 mode of x86 guests on AArch64 hosts;
+- unsupported SMIR operation (x86 guests on AArch64 hosts call its interpreter function within the region);
 - replay-sensitive, fence, memory, or control-flow boundaries on RV64;
 - a frontier-less spin loop;
 - a region previously memoized as ineligible;
 - self-modifying code invalidation;
 - host CPU feature gates for native vector operations.
 
-Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled. For AArch64 guests, [`RAX_JIT_STATS`](reference/environment-variables.md#rax_jit_stats) reports why instructions were interpreted.
+Use profiling or JIT counters in the relevant tests rather than assuming that a hot loop compiled. For AArch64 guests, [`RAX_JIT_STATS`](reference/environment-variables.md#rax_jit_stats) reports why instructions were interpreted, and for x86 guests which ones.
 
 ## JIT and interpreter disagree
 

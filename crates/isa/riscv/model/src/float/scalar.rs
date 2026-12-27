@@ -3,6 +3,12 @@
 use super::*;
 use crate::Op as RvFpInsn;
 
+/// The number `magnitude` with the sign bit of `sign`.
+fn copy_sign(format: Fmt, magnitude: u64, sign: u64) -> u64 {
+    let mask = 1u64 << (format.p + format.exp_bits - 1);
+    (magnitude & !mask) | (sign & mask)
+}
+
 /// Pure evaluation of a scalar OP-FP / FMA RISC-V instruction. `a`/`b`/`c` carry
 /// the raw 64-bit source register values — the raw f-register bits for
 /// FP-source operands (NaN-boxed exactly as stored), or the raw x-register value
@@ -12,9 +18,8 @@ use crate::Op as RvFpInsn;
 /// ([`fp_writes_int_dst`]) — together with the input `fcsr` with this op's
 /// accrued exception flags OR'd in. Returns `None` for an illegal rounding-mode
 /// field (hardware raises an illegal-instruction trap: no state change), and for
-/// any op outside the OP-FP / FMA arithmetic set this function covers
-/// (loads/stores, sign-injection and the moves/classify already lifted to plain
-/// SMIR are intentionally excluded).
+/// any op outside the OP-FP / FMA set this function covers (loads/stores, moves
+/// and classification, which are plain SMIR, are intentionally excluded).
 ///
 /// This calls the same soft-float primitives ([`add`], [`sf_mul`], [`sf_fma`],
 /// …) used by `RiscVCpu::exec_fp`, so a lifted SMIR `RvFp` op is bit-identical to
@@ -66,6 +71,15 @@ pub fn eval_scalar_fp(
             | FliD
             | FliH
             | FcvtmodWD
+            | FsgnjS
+            | FsgnjnS
+            | FsgnjxS
+            | FsgnjD
+            | FsgnjnD
+            | FsgnjxD
+            | FsgnjH
+            | FsgnjnH
+            | FsgnjxH
     );
     let rm = if needs_rm {
         let m = RoundingMode::from_bits(rm_field)?;
@@ -143,6 +157,17 @@ pub fn eval_scalar_fp(
         FmsubH => box_h(sf_fma(F16, h(a), h(b), neg16(h(c)), rm, &mut flags) as u16),
         FnmsubH => box_h(sf_fma(F16, neg16(h(a)), h(b), h(c), rm, &mut flags) as u16),
         FnmaddH => box_h(sf_fma(F16, neg16(h(a)), h(b), neg16(h(c)), rm, &mut flags) as u16),
+
+        // ---- sign injection ----
+        FsgnjS => box_s(copy_sign(F32, s32(a), s32(b)) as u32),
+        FsgnjnS => box_s(copy_sign(F32, s32(a), !s32(b)) as u32),
+        FsgnjxS => box_s(copy_sign(F32, s32(a), s32(a) ^ s32(b)) as u32),
+        FsgnjD => copy_sign(F64, a, b),
+        FsgnjnD => copy_sign(F64, a, !b),
+        FsgnjxD => copy_sign(F64, a, a ^ b),
+        FsgnjH => box_h(copy_sign(F16, h(a), h(b)) as u16),
+        FsgnjnH => box_h(copy_sign(F16, h(a), !h(b)) as u16),
+        FsgnjxH => box_h(copy_sign(F16, h(a), h(a) ^ h(b)) as u16),
 
         // ---- min / max ----
         FminS => box_s(fmin(rf32(a), rf32(b), &mut flags).to_bits()),

@@ -54,8 +54,10 @@ impl X86_64Vcpu {
             // test harness uses HLT as a universal terminator from any CPL (incl.
             // ring 3 after SYSEXIT/SYSRET), so it is intentionally NOT gated here.
             0xF4 => {
-                // User mode enforces the architectural CPL 0 requirement.
-                if self.user_mode_enabled() && self.sregs.cs.selector & 3 != 0 {
+                // User mode and virtual-8086 mode enforce the architectural CPL 0
+                // requirement.
+                let enforced = self.user_mode_enabled() || self.in_virtual_8086_mode();
+                if enforced && self.cpl() != 0 {
                     self.inject_exception(13, Some(0))?;
                     return Ok(None);
                 }

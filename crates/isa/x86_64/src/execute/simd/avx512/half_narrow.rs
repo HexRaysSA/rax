@@ -7,7 +7,7 @@ use super::{
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::f16c;
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 
 /// Round to the nearest binary16 number, ties to even.
 pub(super) fn f64_to_f16(value: f64) -> u16 {
@@ -100,6 +100,7 @@ pub fn evex_vcvtps2ph(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     let mask = evex_mask(vcpu, evex.aaa, lanes);
     let selected = |lane: &usize| (mask >> lane) & 1 != 0;
     if is_memory {
+        vcpu.check_operand_alignment(addr, source_bytes / 2, MemoryAccessKind::Write)?;
         for lane in (0..lanes).filter(selected) {
             vcpu.preflight_vector_store(vcpu.segment_linear(addr, lane as u64 * 2), 2)?;
         }
@@ -120,10 +121,7 @@ pub fn evex_vcvtps2ph(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Op
     }
 
     if is_memory {
-        for lane in (0..lanes).filter(selected) {
-            let half = read_fp_elem(&halves, lane, 2);
-            vcpu.write_mem(vcpu.segment_linear(addr, lane as u64 * 2), half, 2)?;
-        }
+        vcpu.store_elements(addr, 2, mask, &halves[..source_bytes / 2])?;
     } else {
         // Results below 128 bits clear the rest of the register.
         let width = (source_bytes / 2).max(16);

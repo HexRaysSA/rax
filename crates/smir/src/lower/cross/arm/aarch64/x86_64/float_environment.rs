@@ -37,6 +37,12 @@ const MXCSR_FLUSH_TO_ZERO: u32 = 1 << 15;
 /// A denormal operand, a division by zero or an underflow in MXCSR.
 const MXCSR_SUBNORMAL: i64 = 0x16;
 
+/// MXCSR for rounding as the immediate `mode` of ROUNDPS says, with every
+/// exception masked.
+pub(super) fn rounding_mxcsr(mode: u8) -> u32 {
+    DEFAULT_MXCSR | u32::from(mode) << MXCSR_ROUNDING_SHIFT
+}
+
 const FPCR_ROUNDING_SHIFT: u32 = 22;
 const FPCR_FLUSH_TO_ZERO: u32 = 1 << 24;
 const FPCR_DEFAULT_NAN: u32 = 1 << 25;
@@ -106,7 +112,7 @@ impl FloatControls {
         } else {
             0
         };
-        DEFAULT_MXCSR | u32::from(self.rounding()) << MXCSR_ROUNDING_SHIFT | flush
+        rounding_mxcsr(self.rounding()) | flush
     }
 }
 
@@ -189,6 +195,22 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
+    /// [`Self::emit_payload_check`] for the operand of an instruction that rounds to
+    /// integral values. The SSE2 sequence for it returns every NaN as it is and
+    /// does not report signaling ones, so without the instruction all of them jump.
+    pub(super) fn emit_rounded_nan_check(
+        &mut self,
+        shape: FloatShape,
+        operand: PhysReg,
+        slow: &mut Vec<usize>,
+    ) {
+        if self.host.sse42 {
+            self.emit_payload_check(shape, operand, slow);
+        } else {
+            slow.extend(self.emit_unordered_check(shape, operand, operand));
+        }
+    }
+
     /// Jump if an operand of a comparison is a NaN that could hide a subnormal
     /// number from [`Self::end_float`]. The host reports only the NaN then. Uses
     /// `X3` and `ACC`.
@@ -231,11 +253,15 @@ impl Aarch64X86_64Lowerer {
         }
         let old = self.old_mxcsr_slot();
         self.emit_cold_path(slow, move |s| {
-            // LDMXCSR [RBP + old]
-            s.code.emit_bytes(&[0x0F, 0xAE]);
-            s.asm().emit_modrm_mem(PhysReg::Rdx, PhysReg::Rbp, old); // digit 2
+            s.emit_load_mxcsr(old);
             emit(s)
         });
+    }
+
+    /// `LDMXCSR [RBP + slot]`.
+    pub(super) fn emit_load_mxcsr(&mut self, slot: i32) {
+        self.code.emit_bytes(&[0x0F, 0xAE]);
+        self.asm().emit_modrm_mem(PhysReg::Rdx, PhysReg::Rbp, slot); // digit 2
     }
 
     /// The upper half of the slot for reading MXCSR.

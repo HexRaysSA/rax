@@ -1,4 +1,5 @@
 use crate::common::*;
+use rax::error::Error;
 
 // Comprehensive tests for FAR JMP instruction (inter-segment jump)
 // JMP ptr16:16, JMP ptr16:32, JMP m16:16, JMP m16:32, JMP m16:64
@@ -7,6 +8,19 @@ use crate::common::*;
 // compatibility mode (see far_call.rs for the same convention with 0x9A).
 // Compat-mode targets stay in 16-bit code, so target snippets use
 // mode-agnostic encodings (HLT, MOV r8/r16, imm).
+
+/// 16-bit code with a limit of 4 GiB. The one of the fixture ends at 64 KiB.
+const LARGE_CODE: u64 = 0x008F_9A00_0000_FFFF;
+
+fn write_descriptor(mem: &GuestMemoryMmap, selector: u16, descriptor: u64) {
+    mem.write_obj(descriptor, GuestAddress(GDT_BASE + u64::from(selector)))
+        .unwrap();
+}
+
+fn read_descriptor(mem: &GuestMemoryMmap, selector: u16) -> u64 {
+    mem.read_obj(GuestAddress(GDT_BASE + u64::from(selector)))
+        .unwrap()
+}
 
 // ============================================================================
 // FAR JMP - Direct with Immediate Selector:Offset
@@ -187,12 +201,13 @@ fn test_far_jmp_same_privilege_level() {
 
 #[test]
 fn test_far_jmp_conforming_segment() {
-    // Jump using an alternate GDT selector (descriptor checks not modeled).
+    // A conforming code segment of the same privilege level.
     let code = [
         0xea, 0x00, 0x20, 0x10, 0x00, // JMP FAR 0x0010:0x2000
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    write_descriptor(&mem, 0x10, 0x0000_9E00_0000_FFFF);
 
     let target_code = [
         0xb2, 0xbb, // MOV DL, 0xBB
@@ -207,22 +222,41 @@ fn test_far_jmp_conforming_segment() {
 
 #[test]
 fn test_far_jmp_to_higher_privilege() {
-    // Descriptor privilege checks are not modeled in this emulator.
+    // Code at CPL 3 cannot jump to a nonconforming segment with DPL 0. For a
+    // conforming one, CPL stays 3 (Intel SDM Vol. 3A, 6.8.1.1 and 6.8.1.2).
     let code = [
-        0xea, 0x00, 0x20, 0x10, 0x00, // JMP FAR 0x0010:0x2000 (DPL=0, higher privilege)
+        0xea, 0x00, 0x20, 0x10, 0x00, // JMP FAR 0x0010:0x2000
         0xf4,
     ];
-    let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    for (descriptor, is_conforming) in [
+        (0x0000_9A00_0000_FFFF, false),
+        (0x0000_9E00_0000_FFFF, true),
+    ] {
+        let (mut vcpu, mem) = setup_vm_compat(&code, None);
+        write_descriptor(&mem, 0x10, descriptor);
+        let mut sregs = vcpu.get_sregs().unwrap();
+        sregs.cs.selector |= 3;
+        sregs.cs.dpl = 3;
+        sregs.ss.selector |= 3;
+        sregs.ss.dpl = 3;
+        vcpu.set_sregs(&sregs).unwrap();
 
-    let target_code = [
-        0xb0, 0x99, // MOV AL, 0x99
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rax, 0x99);
+        let result = vcpu.step();
+        let (rip, selector) = (
+            vcpu.get_regs().unwrap().rip,
+            vcpu.get_sregs().unwrap().cs.selector,
+        );
+        if is_conforming {
+            assert!(matches!(result, Ok(None)), "{result:?}");
+            assert_eq!((rip, selector), (0x2000, 0x13));
+        } else {
+            assert!(
+                matches!(result, Err(Error::GeneralProtection { error_code: 0x10 })),
+                "{result:?}"
+            );
+            assert_eq!((rip, selector), (CODE_ADDR, sregs.cs.selector));
+        }
+    }
 }
 
 #[test]
@@ -242,23 +276,23 @@ fn test_far_jmp_to_lower_privilege() {
 
 #[test]
 fn test_far_jmp_to_tss_descriptor() {
-    // JMP to a TSS selector (task switches are not modeled; the jump falls
-    // back to flat segmentation and transfers to the target offset).
+    // IA-32e mode has no task switches (Intel SDM Vol. 3A, 9.7), also for an
+    // available TSS.
     let code = [
         0xea, 0x00, 0x20, 0x18, 0x00, // JMP FAR 0x0018:0x2000 (TSS selector)
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let available_tss = 0x0000_8901_5000_0067;
+    write_descriptor(&mem, TSS_SELECTOR, available_tss);
 
-    let target_code = [
-        0xb3, 0xdd, // MOV BL, 0xDD
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rbx, 0xdd);
+    let error = run_until_hlt(&mut vcpu).unwrap_err();
+    assert!(
+        matches!(error, Error::GeneralProtection { error_code: 0x18 }),
+        "{error}"
+    );
+    assert_eq!(vcpu.get_regs().unwrap().rip, CODE_ADDR);
+    assert_eq!(read_descriptor(&mem, TSS_SELECTOR), available_tss);
 }
 
 #[test]
@@ -275,23 +309,24 @@ fn test_far_jmp_through_task_gate() {
 
 #[test]
 fn test_far_jmp_task_switch_clears_busy() {
-    // JMP via a TSS selector transfers control (task state is not modeled)
+    // The jump to the busy TSS of the current task fails, and the TSS stays busy.
     let code = [
         0x66, 0xb8, 0x42, 0x00, 0x00, 0x00, // MOV EAX, 0x42
         0xea, 0x00, 0x20, 0x18, 0x00, // JMP FAR TSS
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let busy_tss = read_descriptor(&mem, TSS_SELECTOR);
+    assert_eq!(busy_tss >> 40 & 0xF, 0xB);
 
-    let target_code = [
-        0xb0, 0x99, // MOV AL, 0x99
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rax, 0x99);
+    let error = run_until_hlt(&mut vcpu).unwrap_err();
+    assert!(
+        matches!(error, Error::GeneralProtection { error_code: 0x18 }),
+        "{error}"
+    );
+    let regs = vcpu.get_regs().unwrap();
+    assert_eq!((regs.rax, regs.rip), (0x42, CODE_ADDR + 6));
+    assert_eq!(read_descriptor(&mem, TSS_SELECTOR), busy_tss);
 }
 
 // ============================================================================
@@ -654,6 +689,7 @@ fn test_far_jmp_max_offset_32bit() {
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    write_descriptor(&mem, 0x08, LARGE_CODE);
 
     let target_code = [0xf4];
     mem.write_slice(&target_code, vm_memory::GuestAddress(0x00FF_FFFF))
@@ -719,17 +755,18 @@ fn test_far_jmp_backwards() {
 fn test_far_jmp_forward_large_offset() {
     // Jump forward with large offset
     let code = [
-        0x66, 0xea, 0x00, 0x00, 0x01, 0x00, 0x08, 0x00, // JMP FAR 0x0008:0x00010000
+        0x66, 0xea, 0x00, 0x80, 0x01, 0x00, 0x08, 0x00, // JMP FAR 0x0008:0x00018000
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    write_descriptor(&mem, 0x08, LARGE_CODE);
 
     let target_code = [0xf4];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x10000))
+    mem.write_slice(&target_code, vm_memory::GuestAddress(0x18000))
         .unwrap();
 
     let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rip, 0x10001);
+    assert_eq!(regs.rip, 0x18001);
 }
 
 #[test]

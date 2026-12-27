@@ -70,12 +70,10 @@ const EXITS: &[(&str, &str)] = &[
 const WFI: u32 = 0xd503_207f;
 
 /// Most encodings that the interpreter may run inside a region, on a host with
-/// [every extension](host_is_complete) that native code uses.
-const MOST_CALLOUTS: usize = if cfg!(target_arch = "x86_64") {
-    309
-} else {
-    285
-};
+/// [every extension](host_is_complete) that native code uses. An encoding counts
+/// if one of its random words does, for example a store that writes back to its
+/// own source, so another [`SEED`] gives a slightly different number.
+const MOST_CALLOUTS: usize = if cfg!(target_arch = "x86_64") { 67 } else { 54 };
 
 /// Whether the host has the extensions whose instructions native code executes
 /// in their original encoding. The interpreter runs those of the others.
@@ -178,8 +176,9 @@ fn classify(side: &mut Side, word: u32) -> Class {
     let fpcr = std::mem::take(&mut cpu.fpcr);
     let planned = Planner::new(cpu).plan(CODE, word);
     cpu.fpcr = fpcr;
+    let features = cpu.config.features;
     let class = match planned.execution {
-        Execution::Native if planned.calls_interpreter() => Class::Callout,
+        Execution::Native if planned.calls_interpreter(features) => Class::Callout,
         Execution::Native if planned.calls_helper() => Class::Helper,
         Execution::Native => Class::Native,
         Execution::Callout => Class::Callout,
@@ -222,12 +221,15 @@ fn no_instruction_needs_the_optimizer() {
 fn every_implemented_instruction_runs_inside_a_region() {
     let mut native = side(true);
     let mut direct = side(false);
-    let mut random = Random(SEED);
+    let mut seeds = Random(SEED);
     let mut classes = BTreeMap::<Class, Vec<(String, u32)>>::new();
     let mut unimplemented = Vec::new();
     let mut encodings = a64_encodings();
     encodings.push(Encoding::exact("wfi", WFI));
     for encoding in encodings {
+        // The words of an encoding do not depend on what the interpreter
+        // implements of the others.
+        let mut random = Random(seeds.next());
         let mut worst = None;
         let mut words = 0;
         for _ in 0..TRIES_PER_ENCODING {

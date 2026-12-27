@@ -177,7 +177,9 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(X86_GUEST_INTERRUPT_SHADOW_OFFSET, 3528);
     assert_eq!(X86_GUEST_FIXED_RFLAGS_OFFSET, 3536);
     assert_eq!(X86_GUEST_TLBS_BY_AC_OFFSET, 3544);
-    assert_eq!(size_of::<GuestRegs>(), 3584);
+    assert_eq!(X86_GUEST_NEAR_TARGET_LIMIT_OFFSET, 3576);
+    assert_eq!(X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET, 3584);
+    assert_eq!(size_of::<GuestRegs>(), 3648);
 
     let regs = GuestRegs::default();
     assert_eq!(regs.xmm_state_active, 0);

@@ -6,6 +6,7 @@
 //! the implementation under test. Instruction bytes were produced with
 //! `llvm-mc -triple=x86_64 -x86-asm-syntax=intel -show-encoding`.
 
+mod alignment;
 mod debug_step;
 mod instruction_debug;
 mod instruction_results;

@@ -10,6 +10,7 @@
 //! them byte for byte under `rax-user`.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -311,7 +312,22 @@ fn private_tmpdir() -> PathBuf {
     dir
 }
 
+/// Keeps other tests, also those of another test process, from running `program`
+/// at the same time if it creates files with fixed names in `/tmp`.
+fn exclusive_names(program: &str) -> Option<File> {
+    const FIXED_NAMES: [&str; 1] = ["uringio"];
+    if !FIXED_NAMES.contains(&program) {
+        return None;
+    }
+    let path = std::env::temp_dir().join(format!("rax-user-fixture-{program}.lock"));
+    let file = File::create(&path).unwrap();
+    // The lock ends when the file is closed.
+    file.lock().unwrap();
+    Some(file)
+}
+
 fn check_case(arch: &str, case: &Case, extra: &[&str], env: &[(&str, &str)]) {
+    let _names = exclusive_names(&case.program);
     let root = fixtures();
     let exe = root.join("bin").join(arch).join(&case.program);
     let exe = exe.to_str().unwrap().to_string();

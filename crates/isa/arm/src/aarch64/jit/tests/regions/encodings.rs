@@ -15,7 +15,9 @@ use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 
 /// Words per encoding, unless `RAX_A64_JIT_SWEEP_WORDS` is set.
-const WORDS_PER_ENCODING: u64 = 8;
+const WORDS_PER_ENCODING: u64 = 10;
+/// Unaligned accesses fault.
+const SCTLR_A: u64 = 1 << 1;
 /// Upper limit of the instructions that one native run retires.
 const BUDGET: u64 = 64;
 
@@ -58,7 +60,7 @@ fn general_register(random: &mut Random) -> u64 {
 }
 
 /// One floating-point value of `bits` bits, mostly a special one.
-fn element(random: &mut Random, bits: u32) -> u64 {
+pub(super) fn element(random: &mut Random, bits: u32) -> u64 {
     let (exponent, fraction) = match bits {
         16 => (5, 10),
         32 => (8, 23),
@@ -285,7 +287,7 @@ fn setting(name: &str, default: u64) -> u64 {
 
 /// Run the region at the PC and deliver the exception that ends it. Returns the
 /// number of instructions that were attempted, or 0 without a region.
-fn run_region(cpu: &mut AArch64Cpu) -> u64 {
+pub(super) fn run_region(cpu: &mut AArch64Cpu) -> u64 {
     let mode = cpu.jit_mode_tag();
     let Some(region) = cpu.jit_promote_head(mode) else {
         return 0;
@@ -294,10 +296,10 @@ fn run_region(cpu: &mut AArch64Cpu) -> u64 {
     let fault = match burst.fallback_exit {
         Some(Err(fault)) => fault,
         Some(Ok(CpuExit::Undefined(word))) => ArmError::UndefinedInstruction(word),
-        _ => return burst.retired,
+        _ => return burst.attempts,
     };
     cpu.deliver_fault(fault).unwrap();
-    burst.retired + 1
+    burst.attempts + 1
 }
 
 #[test]
@@ -321,18 +323,92 @@ fn unoptimized_native_code_matches_the_interpreter_for_every_encoding() {
 #[test]
 fn the_instruction_sized_tier_matches_the_interpreter_for_every_encoding() {
     // This tier compiles no memory access while SP is checked.
-    let covered = sweep(SCTLR_M, |cpu| {
-        cpu.jit.hot.insert(CODE, A64_JIT_HOT_THRESHOLD - 1);
-        let ran = cpu.jit_step_bounded();
-        if let Some(fault) = cpu.execution.native_fault.take() {
-            cpu.deliver_fault(fault).unwrap();
-        }
-        u64::from(ran)
-    });
+    let covered = sweep(SCTLR_M, run_instruction);
     assert!(
         covered >= 400 || parts_of_names().is_some(),
         "only {covered} encodings ran natively"
     );
+}
+
+/// [`run_region`] for the native code of one instruction.
+fn run_instruction(cpu: &mut AArch64Cpu) -> u64 {
+    cpu.jit.hot.insert(CODE, A64_JIT_HOT_THRESHOLD - 1);
+    let ran = cpu.jit_step_bounded();
+    if let Some(fault) = cpu.execution.native_fault.take() {
+        cpu.deliver_fault(fault).unwrap();
+    }
+    u64::from(ran)
+}
+
+#[test]
+fn an_unaligned_ordered_access_faults_before_its_translation() {
+    // DFSC of an alignment fault and of a translation fault at level 3, and WnR.
+    const ALIGNMENT: u64 = 0x21;
+    const TRANSLATION: u64 = 0x07;
+    const WRITE: u64 = 1 << 6;
+    // An atomic access reads first.
+    let accesses = [
+        (0xc8df_fc22, 8, 0, "ldar x2, [x1]"),
+        (0x48df_fc22, 2, 0, "ldarh w2, [x1]"),
+        (0x889f_fc22, 4, WRITE, "stlr w2, [x1]"),
+        (0xf8bf_c022, 8, 0, "ldapr x2, [x1]"),
+        (0xc8e4_fc22, 8, 0, "casal x4, x2, [x1]"),
+        (0x0824_7c22, 8, 0, "casp w4, w5, w2, w3, [x1]"),
+        (0x4824_7c22, 16, 0, "casp x4, x5, x2, x3, [x1]"),
+        (0xf8e4_0022, 8, 0, "ldaddal x4, x2, [x1]"),
+        (0x7824_8022, 2, 0, "swph w4, w2, [x1]"),
+    ];
+    let setup = Setup {
+        features: AArch64Config::v9_0().features,
+        sctlr: SCTLR_M | SCTLR_A,
+        ..Setup::at(1)
+    };
+    let tiers: [(&str, fn(&mut AArch64Cpu) -> u64); 2] =
+        [("region", run_region), ("instruction", run_instruction)];
+    for (tier, run_native) in tiers {
+        let mut sides = [true, false].map(|jit| Side::new(setup, jit));
+        for (word, bytes, write, name) in accesses {
+            for (el, page) in [
+                (0, USER_DATA),
+                (0, UNMAPPED),
+                (1, KERNEL_DATA),
+                (1, UNMAPPED),
+            ] {
+                for misalignment in [0, 1, bytes / 2, bytes - 1] {
+                    let address = page + 0x40 + misalignment;
+                    let context = format!("{tier}, {name} at {address:#x}, EL{el}");
+                    for side in &mut sides {
+                        side.prepare(word, el, address);
+                        side.cpu.set_x(1, address);
+                    }
+                    let [native, direct] = &mut sides;
+                    for _ in 0..run_native(&mut native.cpu) {
+                        direct.cpu.step_system().unwrap();
+                    }
+                    assert_eq!(difference(native, direct), None, "{context}");
+                    // Neither tier has to run the instruction.
+                    if direct.cpu.get_pc() == CODE {
+                        for side in &mut sides {
+                            side.cpu.step_system().unwrap();
+                        }
+                    }
+                    let direct = &sides[1].cpu;
+                    let syndrome = direct.sysregs.el1.esr;
+                    let is_mapped = page != UNMAPPED;
+                    if misalignment != 0 {
+                        assert!(took_exception(direct), "{context}: no fault");
+                        let reported = syndrome & (WRITE | 0x3f);
+                        assert_eq!(reported, ALIGNMENT | write, "{context}: ESR");
+                    } else if took_exception(direct) {
+                        assert_eq!(syndrome & 0x3f, TRANSLATION, "{context}: ESR");
+                        assert!(!is_mapped, "{context}: fault");
+                    } else {
+                        assert!(is_mapped, "{context}: no fault");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A sweep is limited to the encodings that have one of these parts, separated
@@ -368,10 +444,11 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
                 };
                 Side::new(setup, jit)
             }
-            None => Side::with_every_extension(sctlr, jit),
+            None if config == configs.len() => Side::with_every_extension(sctlr, jit),
+            None => Side::with_every_extension(sctlr | SCTLR_A, jit),
         })
     };
-    let mut sides: Vec<_> = (0..=configs.len()).map(both_sides).collect();
+    let mut sides: Vec<_> = (0..configs.len() + 2).map(both_sides).collect();
 
     let mut random = Random(seed);
     let mut compared = 0;
@@ -383,11 +460,15 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
             let word = sweep_word(encoding, &mut random);
             let state_seed = random.next();
             let el = random.pick(&[0, 0, 1, 1, 2, 3]) as u8;
+            // A misaligned SP faults where it is checked.
+            let sp = STACK + 0x800 + random.pick(&[0, 0, 0, 8]);
             let config = index as usize % sides.len();
             let [native, direct] = &mut sides[config];
             native.prepare(word, el, state_seed);
+            native.cpu.set_current_sp(sp);
             let attempts = run_native(&mut native.cpu);
             direct.prepare(word, el, state_seed);
+            direct.cpu.set_current_sp(sp);
             for _ in 0..attempts {
                 direct.cpu.step_system().unwrap();
             }
@@ -403,7 +484,7 @@ fn sweep(sctlr: u64, run_native: impl Fn(&mut AArch64Cpu) -> u64) -> u64 {
                     direct.prepare(word, el, state_seed);
                     let [n, m] = [5, 16].map(|field| direct.cpu.v[(word >> field) as usize & 31]);
                     let first = format!(
-                        "{word:#010x} at EL{el}, configuration {config}, \
+                        "{word:#010x} at EL{el}, configuration {config}, SP {sp:#x}, \
                          {attempts} instructions, FPCR {:#x}, Vn {n:#x}, Vm {m:#x}: {difference}",
                         direct.cpu.fpcr
                     );

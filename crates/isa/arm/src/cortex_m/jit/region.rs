@@ -1,13 +1,15 @@
 //! Compiled regions.
 
-use std::collections::HashMap;
+use std::sync::Arc;
 
+use rax_core::stops::StopRanges;
 use rax_model_arm::common::memory::ArmMemory;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::lower::SmirLowerer;
 use rax_smir::lower::aarch64::A64LinkedRegion;
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 
+use super::KeyMap;
 use super::exit::ExitInfo;
 use super::kind::{Features, Kind};
 use super::plan::{Loc, Mode, Plan, Size, discover};
@@ -27,11 +29,11 @@ pub(super) struct Region {
     /// The most instructions between two checks of the instruction limit.
     pub longest_path: u64,
     /// The state at the exits in the middle of blocks, by the PC they report.
-    pub exits: HashMap<u64, ExitInfo>,
+    pub exits: KeyMap<ExitInfo>,
     /// The guest code the region was compiled from, by address.
     pub source: Vec<(u32, Vec<u8>)>,
-    /// The address that the region does not execute.
-    stop_before: Option<u32>,
+    /// The addresses that the region does not execute.
+    stops: Arc<StopRanges>,
     /// The code generation the source was last compared in.
     pub verified: u64,
     /// The size of the native code in bytes.
@@ -56,7 +58,7 @@ struct Lowered {
 
 impl Region {
     /// Compiles the region at `entry`, which gets the index `index`. It leaves
-    /// in front of the instruction at `stop_before`.
+    /// in front of the instructions at `stops`.
     pub fn compile(
         memory: &dyn ArmMemory,
         entry: Loc,
@@ -64,10 +66,10 @@ impl Region {
         mode: Mode,
         size: Size,
         index: usize,
-        stop_before: Option<u32>,
+        stops: &Arc<StopRanges>,
     ) -> Result<Region, Refusal> {
-        let plan = discover(memory, entry, features, mode, size, stop_before)
-            .ok_or(Refusal::Interpreted)?;
+        let plan =
+            discover(memory, entry, features, mode, size, stops).ok_or(Refusal::Interpreted)?;
         if matches!(plan.insns[&entry].kind, Kind::Exit(_)) {
             return Err(Refusal::Interpreted);
         }
@@ -83,7 +85,7 @@ impl Region {
             longest_path: translation.longest_path,
             exits: translation.exit_state,
             source,
-            stop_before,
+            stops: Arc::clone(stops),
             verified: 0,
             size: lowered.code.len(),
         })
@@ -98,16 +100,13 @@ impl Region {
         })
     }
 
-    /// Whether the region leaves in front of the instruction at `stop_before`.
-    pub fn avoids(&self, stop_before: Option<u32>) -> bool {
-        let Some(address) = stop_before else {
-            return true;
-        };
-        self.stop_before == stop_before
-            || !self
-                .source
-                .iter()
-                .any(|(start, code)| (address.wrapping_sub(*start) as usize) < code.len())
+    /// Whether the region leaves in front of the instructions at `stops`.
+    pub fn avoids(&self, stops: &Arc<StopRanges>) -> bool {
+        self.stops == *stops
+            || !self.source.iter().any(|(start, code)| {
+                let start = u64::from(*start);
+                stops.meets(start, start + code.len() as u64 - 1)
+            })
     }
 
     /// The host address where other regions enter this one.

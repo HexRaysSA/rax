@@ -22,6 +22,7 @@ mod gic_discovery;
 mod gic_forwarding;
 mod gic_interface;
 mod gic_sources;
+mod hot_unplug;
 mod psci_start_admission;
 mod timer_outputs;
 mod undefined;

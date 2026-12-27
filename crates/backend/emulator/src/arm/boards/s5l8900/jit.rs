@@ -8,10 +8,10 @@
 
 use rax_contracts::{RetirementRun, RetirementStop, VcpuExit};
 use rax_core::Result;
-use rax_isa_arm::aarch32::jit::PAGE_SIZE;
+use rax_isa_arm::aarch32::jit::{PAGE_SIZE, system};
 use rax_model_arm::decoder::DecodedInsn;
 
-use super::super::native::{self, NativeBoard, PageUse, Quiet};
+use super::super::native::{self, MemoryMap, NativeBoard, PageUse, PhysicalPage, Quiet};
 use super::*;
 
 /// The addresses that [`S5L8900Vcpu::track_wmr_init`] watches.
@@ -34,21 +34,21 @@ const ROOT_DEVICE_POLL: u64 = 0x1_0000;
 const INPUT_DELAY: u64 = 50_000_000;
 
 impl S5lBridge {
-    /// The physical page behind the page at `page` if it is plain RAM,
-    /// without a trace of the query.
-    fn probe_ram_page(&self, page: u32, access: V6Access) -> Option<u32> {
+    /// The physical page behind the page at `page` if it is plain RAM or, for
+    /// loads, the array of the NOR flash. The query leaves no trace.
+    fn probe_memory_page(&self, page: u32, access: V6Access) -> Option<PhysicalPage> {
         const LAST_BYTE: u32 = PAGE_SIZE as u32 - 1;
-        let mut inner = self.inner.borrow_mut();
-        let last_fault = inner.last_fault;
-        let translated = Self::translate(&self.mem, &mut inner, page, access);
-        inner.last_fault = last_fault;
-        // Reads of the NOR window can return identification data, and
-        // stores there are commands.
-        let is_nor = |physical: u32| (NOR_BASE..NOR_BASE + NOR_SIZE).contains(&physical);
-        translated.ok().filter(|&physical| {
-            let last = physical | LAST_BYTE;
-            is_memory(physical) && is_memory(last) && !is_nor(physical)
-        })
+        let inner = self.inner.borrow();
+        let walk = |address| read_descriptor(&self.mem, u64::from(address));
+        let translation =
+            mmu_v6::translate_v6(&inner.mmu, page, inner.privileged, access, walk).ok()?;
+        let physical = translation.pa;
+        // Stores to the NOR window are commands, after some of which loads
+        // return identification data.
+        let is_nor = (NOR_BASE..NOR_BASE + NOR_SIZE).contains(&physical);
+        let has_effect = is_nor && (access == V6Access::Write || !inner.nor.reads_array());
+        let is_plain = is_memory(physical) && is_memory(physical | LAST_BYTE) && !has_effect;
+        is_plain.then(|| translation.into())
     }
 }
 
@@ -185,6 +185,11 @@ impl NativeBoard for S5L8900Vcpu {
         self.step_platform()
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        self.sync_mmu();
+        system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn)
+    }
+
     fn retire(&mut self, instructions: u32) {
         let instructions = u64::from(instructions);
         self.tick_lcd_refresh(instructions);
@@ -207,14 +212,26 @@ impl NativeBoard for S5L8900Vcpu {
         Quiet::new(instructions, is_irq_pending, is_fiq_pending, &self.cpu)
     }
 
-    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<u64> {
+    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage> {
         self.sync_mmu();
         let access = match access {
             // Instruction fetches take the read permission.
             PageUse::Fetch | PageUse::Read => V6Access::Read,
             PageUse::Write => V6Access::Write,
         };
-        self.bridge.probe_ram_page(page, access).map(u64::from)
+        self.bridge.probe_memory_page(page, access)
+    }
+
+    fn memory_map(&self) -> MemoryMap {
+        MemoryMap {
+            decoder: u32::from(self.bridge.inner.borrow().nor.reads_array()),
+            ..MemoryMap::default()
+        }
+    }
+
+    fn reads_code(&mut self, _page: u32, _code: PhysicalPage) -> bool {
+        // See `physical_page`.
+        true
     }
 
     fn exclusive_address(&self) -> Option<u32> {

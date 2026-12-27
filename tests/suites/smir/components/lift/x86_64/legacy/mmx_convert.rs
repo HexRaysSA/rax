@@ -381,15 +381,14 @@ fn reserved_prefixes_fail_and_scalar_f2_f3_cells_remain_disjoint() {
                 Err(LiftError::InvalidEncoding { .. })
             ));
 
-            let mut rex2 = Vec::new();
+            let mut legacy = Vec::new();
             if operand_size {
-                rex2.push(0x66);
+                legacy.push(0x66);
             }
+            let mut rex2 = legacy.clone();
+            legacy.extend_from_slice(&[0x0F, opcode, 0xC1]);
             rex2.extend_from_slice(&[0xD5, 0x80, opcode, 0xC1]);
-            assert!(matches!(
-                lift_single(&rex2),
-                Err(LiftError::InvalidEncoding { .. })
-            ));
+            assert_rex2_adds_only_the_apx_check(&rex2, &legacy);
         }
     }
 

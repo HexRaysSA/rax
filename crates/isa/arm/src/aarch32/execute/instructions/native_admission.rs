@@ -37,6 +37,16 @@ impl<M: ArmMemory> Executor<'_, M> {
         if self.is_trapped_cp15(insn) {
             return false;
         }
+        // The interpreter takes an HVC with a condition for an undefined
+        // instruction, whether the condition passes or not.
+        let is_conditional = if thumb {
+            it_state & 0xf != 0
+        } else {
+            insn.raw >> 28 != 14
+        };
+        if insn.mnemonic == Mnemonic::HVC && is_conditional {
+            return false;
+        }
         // Compiled code does not depend on the HSCTLR.
         let is_hyp = self.cpu.cpsr.mode == ProcessorMode::Hyp as u8;
         if insn.mnemonic == Mnemonic::SETEND && (is_hyp || !self.has_setend()) {
@@ -50,7 +60,7 @@ impl<M: ArmMemory> Executor<'_, M> {
     }
 
     /// Whether the access rules stop an MCR or MRC of a cache operation, a
-    /// barrier or a thread ID register. Native code has no other CP15
+    /// barrier, a thread ID register or SCTLR. Native code has no other CP15
     /// transfers.
     fn is_trapped_cp15(&self, insn: &DecodedInsn) -> bool {
         let is_read = match insn.mnemonic {
@@ -65,8 +75,9 @@ impl<M: ArmMemory> Executor<'_, M> {
             (raw & 15) as u8,
             (raw >> 5 & 7) as u8,
         );
+        let is_system_control = register == Cp15Encoding::new(1, 0, 0, 0);
         raw >> 8 & 15 == 15
-            && matches!(register.crn, 7 | 13)
+            && (matches!(register.crn, 7 | 13) || is_system_control)
             && self.fp_cp15_fault(insn, register, is_read).is_some()
     }
 }

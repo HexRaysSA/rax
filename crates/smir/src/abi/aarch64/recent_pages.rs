@@ -11,7 +11,11 @@ const PAGE_BYTES: u64 = 4096;
 
 /// The last page of each base register, with SP as number 31.
 ///
-/// Every page is valid as long as the limits are not 0.
+/// Every page is valid as long as the limits are not 0. Otherwise a page is valid
+/// or [`A64FastTlbEntry::INVALID`]: native code gives a register a page from the
+/// table without a look at the limits. Code can therefore compare the distance of
+/// an address from its page with a limit, or the page of an address with its
+/// page: that of an invalid entry is not aligned.
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A64RecentPages {
@@ -55,19 +59,26 @@ impl A64RecentPages {
         }
     }
 
+    /// Forget all pages.
+    fn clear(&mut self) {
+        *self = Self::EMPTY;
+    }
+
     /// Forget the pages for whose address `keep` does not hold.
     fn retain(&mut self, keep: impl Fn(u64) -> bool) {
-        if self.limits == [0; 2] {
-            return;
-        }
         let kept = |page: &A64FastTlbEntry| keep(page.vpage_tag);
-        match self.pages.iter().copied().find(|page| kept(page)) {
-            Some(valid) => {
-                for page in self.pages.iter_mut().filter(|page| !kept(page)) {
-                    *page = valid;
-                }
-            }
-            None => self.limits = [0; 2],
+        // While the limits are 0, a page that is kept does not make them apply:
+        // other registers have none.
+        let valid = match self.limits {
+            [0, 0] => None,
+            _ => self.pages.iter().copied().find(|page| kept(page)),
+        };
+        if valid.is_none() {
+            self.limits = [0; 2];
+        }
+        let replacement = valid.unwrap_or(A64FastTlbEntry::INVALID);
+        for page in self.pages.iter_mut().filter(|page| !kept(page)) {
+            *page = replacement;
         }
     }
 }
@@ -76,21 +87,25 @@ impl A64RecentPages {
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A64FastTlbTable {
-    entries: [A64FastTlbEntry; A64_FAST_TLB_SIZE],
     recent: A64RecentPages,
+    entries: [A64FastTlbEntry; A64_FAST_TLB_SIZE],
 }
 
 impl A64FastTlbTable {
     pub const EMPTY: Self = Self {
-        entries: [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE],
         recent: A64RecentPages::EMPTY,
+        entries: [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE],
     };
 
-    pub const RECENT_OFFSET: i32 = (A64_FAST_TLB_SIZE * A64FastTlbEntry::SIZE) as i32;
+    /// Distance of the recent pages from [`Self::address`]. The pages end there,
+    /// so that `LDP` with an immediate offset reaches all of them.
+    pub const RECENT_OFFSET: i32 = -(size_of::<A64RecentPages>() as i32);
 
-    /// `Aarch64GuestRegs::read_tlb_ptr` or `write_tlb_ptr` for this table.
+    /// `Aarch64GuestRegs::read_tlb_ptr` or `write_tlb_ptr` for this table: the
+    /// address of its first entry.
     pub fn address(&self) -> u64 {
-        std::ptr::from_ref(self) as u64
+        let entries = std::mem::offset_of!(Self, entries);
+        std::ptr::from_ref(self) as u64 + entries as u64
     }
 
     /// Number of the entry for the page of `va`. Native code on x86-64 finds
@@ -124,7 +139,7 @@ impl A64FastTlbTable {
 
     pub fn clear(&mut self) {
         self.entries.fill(A64FastTlbEntry::INVALID);
-        self.recent.limits = [0; 2];
+        self.recent.clear();
     }
 
     /// Remove the entries for whose page address `keep` does not hold.
@@ -166,9 +181,9 @@ mod tests {
     #[test]
     fn offsets_match_the_layout() {
         use std::mem::offset_of;
-        let recent = offset_of!(A64FastTlbTable, recent);
-        assert_eq!(recent, A64FastTlbTable::RECENT_OFFSET as usize);
-        assert_eq!(offset_of!(A64FastTlbTable, entries), 0);
+        assert_eq!(offset_of!(A64FastTlbTable, recent), 0);
+        let entries = offset_of!(A64FastTlbTable, entries) as i32;
+        assert_eq!(A64FastTlbTable::RECENT_OFFSET, -entries);
         assert_eq!(offset_of!(A64RecentPages, limits), 0);
         for (bytes, offset) in [(1, 0), (16, 0), (17, 8), (256, 8)] {
             assert_eq!(A64RecentPages::limit_offset(bytes), offset);
@@ -177,6 +192,9 @@ mod tests {
         for register in [0, 1, 31] {
             let offset = pages + 16 * i32::from(register);
             assert_eq!(A64RecentPages::page_offset(register), offset);
+            // The offsets of LDP are multiples of 8 bytes in 7 bits.
+            let distance = A64FastTlbTable::RECENT_OFFSET + offset;
+            assert!((-512..=504).contains(&distance) && distance % 8 == 0);
         }
     }
 
@@ -219,17 +237,45 @@ mod tests {
 
         table.insert(entry(0x9000));
         table.retain(|page| page >= 0x9000);
-        assert_eq!(pages(&table), None);
+        assert_eq!(table.recent, A64RecentPages::EMPTY);
         assert_eq!(table.entry(0x2fff), A64FastTlbEntry::INVALID);
         assert_eq!(table.entry(0x9000), entry(0x9000));
 
         table.insert(entry(0x9000));
+        assert_eq!(pages(&table), Some(&[entry(0x9000); 32]));
         table.clear();
-        assert_eq!(table, {
-            let mut empty = A64FastTlbTable::EMPTY;
-            empty.recent.pages = [entry(0x9000); 32];
-            empty
-        });
+        assert_eq!(table, A64FastTlbTable::EMPTY);
+    }
+
+    #[test]
+    fn pages_that_native_code_added_without_limits_are_forgotten() {
+        // Every recent page is gone, but the table has others, which native code
+        // gives to registers.
+        let after_native_code = || {
+            let mut table = A64FastTlbTable::EMPTY;
+            table.insert(entry(0x1000));
+            table.remove(0x1000);
+            table.recent.pages[3] = entry(0x2000);
+            table.recent.pages[4] = entry(0x9000);
+            assert_eq!(pages(&table), None);
+            table
+        };
+
+        let mut table = after_native_code();
+        table.remove(0x2000);
+        assert_eq!(table.recent.pages[3], A64FastTlbEntry::INVALID);
+        assert_eq!(table.recent.pages[4], entry(0x9000));
+        assert_eq!(pages(&table), None);
+
+        let mut table = after_native_code();
+        table.retain(|page| page < 0x9000);
+        assert_eq!(table.recent.pages[3], entry(0x2000));
+        assert_eq!(table.recent.pages[4], A64FastTlbEntry::INVALID);
+        assert_eq!(pages(&table), None);
+
+        let mut table = after_native_code();
+        table.clear();
+        assert_eq!(table, A64FastTlbTable::EMPTY);
     }
 
     #[test]

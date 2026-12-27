@@ -73,14 +73,14 @@ fn test_opt_stats() {
 
     let mut stats2 = OptStats::new();
     stats2.dead_ops_eliminated = 2;
-    stats2.expressions_folded = 1;
+    stats2.copies_propagated = 1;
 
     stats1.merge(&stats2);
 
     assert_eq!(stats1.dead_flags_eliminated, 5);
     assert_eq!(stats1.constants_propagated, 3);
     assert_eq!(stats1.dead_ops_eliminated, 2);
-    assert_eq!(stats1.expressions_folded, 1);
+    assert_eq!(stats1.copies_propagated, 1);
     assert_eq!(stats1.total(), 11);
 }
 #[test]

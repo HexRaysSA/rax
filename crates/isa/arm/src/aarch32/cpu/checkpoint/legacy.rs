@@ -295,7 +295,7 @@ impl LegacyArmv7Cpu {
             tcm: Default::default(),
             dcc: Default::default(),
             tlb_lockdown: 0,
-            translation_writes: 0,
+            ended_translations: Default::default(),
             jazelle: Default::default(),
             xscale: Default::default(),
             instruction_size: self.instruction_size,

@@ -8,19 +8,30 @@ use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
 
+/// The eBPF instruction at `state.pc`, which runs until control reaches the next one.
+#[derive(Clone, Copy)]
+struct EbpfStep {
+    /// Address behind the instruction.
+    next_pc: u64,
+    /// Whether the instruction is a jump that is taken.
+    jumps: bool,
+}
+
 /// Checks the target of an eBPF jump, which traps at the jump and not at its target.
 ///
-/// `next_pc` is the address behind the instruction at `state.pc`. Reaching it is no jump, and
-/// running off the end of the text traps at the fetch of the next instruction.
+/// Reaching the next instruction without a jump checks nothing here, because running off the
+/// end of the text traps at the fetch of that instruction.
 fn check_ebpf_jump(
     state: &EbpfRegState,
-    next_pc: Option<u64>,
+    step: Option<EbpfStep>,
     target: u64,
 ) -> Result<(), rax_model_ebpf::EbpfTrap> {
-    if next_pc.is_none_or(|next| next == target) {
-        return Ok(());
+    match step {
+        Some(step) if step.jumps || step.next_pc != target => {
+            state.config.validate_target_pc(state.pc, target)
+        }
+        _ => Ok(()),
     }
-    state.config.validate_target_pc(state.pc, target)
 }
 
 impl SmirInterpreter {
@@ -230,13 +241,13 @@ impl SmirInterpreter {
                 .ops
                 .iter()
                 .any(|op| matches!(op.kind, OpKind::EbpfInstruction { .. }));
-        // Guest address behind the last eBPF instruction that ran.
-        let mut ebpf_next_pc = None;
+        let mut ebpf_step = None;
         for op in &block.ops {
             if let OpKind::EbpfInstruction {
                 dialect,
                 endian,
                 size,
+                jumps,
             } = op.kind
             {
                 let ArchRegState::Ebpf(state) = &mut ctx.arch_regs else {
@@ -246,10 +257,13 @@ impl SmirInterpreter {
                     });
                 };
                 // Optimization can join the target of a jump to its block.
-                if let Err(trap) = check_ebpf_jump(state, ebpf_next_pc, op.guest_pc) {
+                if let Err(trap) = check_ebpf_jump(state, ebpf_step, op.guest_pc) {
                     return BlockResult::Exit(ExitReason::EbpfTrap(trap));
                 }
-                ebpf_next_pc = Some(op.guest_pc.wrapping_add(u64::from(size)));
+                ebpf_step = Some(EbpfStep {
+                    next_pc: op.guest_pc.wrapping_add(u64::from(size)),
+                    jumps,
+                });
                 if ctx.debug.has_breakpoint(op.guest_pc) {
                     ctx.pc = op.guest_pc;
                     state.pc = op.guest_pc;
@@ -356,11 +370,16 @@ impl SmirInterpreter {
         }
 
         // Execute terminator
+        if let Some(step) = &mut ebpf_step
+            && let Terminator::CondBranch { cond, .. } = block.terminator
+        {
+            step.jumps = ctx.read_vreg(cond) != 0;
+        }
         let result = self.execute_terminator(ctx, memory, &block.terminator);
         if let BlockResult::Continue(target) = result
             && let Terminator::Branch { .. } | Terminator::CondBranch { .. } = block.terminator
             && let ArchRegState::Ebpf(state) = &ctx.arch_regs
-            && let Err(trap) = check_ebpf_jump(state, ebpf_next_pc, target)
+            && let Err(trap) = check_ebpf_jump(state, ebpf_step, target)
         {
             return BlockResult::Exit(ExitReason::EbpfTrap(trap));
         }

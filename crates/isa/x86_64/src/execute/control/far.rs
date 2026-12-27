@@ -3,6 +3,7 @@
 use crate::cpu::X86_64Vcpu;
 use crate::execute::system::X86SystemDescriptorFault;
 use crate::execute::system::is_canonical_48;
+use crate::linear::is_canonical_range;
 use rax_core::error::Error;
 use rax_core::width::OpWidth;
 
@@ -75,7 +76,7 @@ impl X86_64Vcpu {
         {
             let mut sregs = self.sregs.clone();
             if supervisor {
-                sregs.cs.selector &= !3;
+                crate::privilege::set_cpl(&mut sregs, 0);
             }
             return self.mmu.read_range_is_plain_ram(address, size, &sregs);
         }
@@ -96,7 +97,7 @@ impl X86_64Vcpu {
         {
             let mut sregs = self.sregs.clone();
             if supervisor {
-                sregs.cs.selector &= !3;
+                crate::privilege::set_cpl(&mut sregs, 0);
             }
             return self.mmu.write_range_is_plain_ram(address, size, &sregs);
         }
@@ -211,10 +212,7 @@ impl X86_64Vcpu {
             OpWidth::W64 => 10,
             OpWidth::W8 | OpWidth::W128 => return Err(X86FarJumpLoadFault::NativeDeopt),
         };
-        let canonical_range = pointer_address
-            .checked_add(pointer_size as u64 - 1)
-            .is_some_and(|last| is_canonical_48(pointer_address) && is_canonical_48(last));
-        if !canonical_range {
+        if !is_canonical_range(pointer_address, pointer_size as u64) {
             return Err(if stack_segment {
                 X86FarJumpLoadFault::StackSegment
             } else {
@@ -233,13 +231,24 @@ impl X86_64Vcpu {
         let selector = self
             .read_mem(pointer_address.wrapping_add(u64::from(offset_size)), 2)
             .map_err(X86FarJumpLoadFault::Memory)? as u16;
+        self.jump_far_ia32e(selector, pointer_offset, offset_width, native_preflight)
+    }
+
+    /// Far JMP in 64-bit and compatibility mode to `selector`:`pointer_offset`.
+    pub(super) fn jump_far_ia32e(
+        &mut self,
+        selector: u16,
+        pointer_offset: u64,
+        offset_width: OpWidth,
+        native_preflight: bool,
+    ) -> Result<(), X86FarJumpLoadFault> {
         if selector & 0xFFFC == 0 {
             return Err(X86FarJumpLoadFault::Architectural(
                 X86SystemDescriptorFault::GeneralProtection { error_code: 0 },
             ));
         }
 
-        let cpl = (self.sregs.cs.selector & 3) as u8;
+        let cpl = self.cpl();
         let (mut low, _, mut descriptor_address) =
             self.read_far_jump_descriptor(selector, 8, native_preflight)?;
         let high = if x86_far_jump_is_ia32e_call_gate(low, true) {

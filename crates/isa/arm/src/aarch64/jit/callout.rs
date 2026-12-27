@@ -26,8 +26,8 @@ pub(super) const LEAVE: u64 = 0;
 pub(crate) struct BurstClock {
     /// Instructions of the burst that the timers already include.
     pub(super) ticked: u64,
-    /// Instructions that the completed regions of the burst retired.
-    pub(super) retired: u64,
+    /// Instructions of the burst before the current region.
+    pub(super) attempts: u64,
 }
 
 impl BurstClock {
@@ -36,7 +36,7 @@ impl BurstClock {
     pub(super) fn start() -> Self {
         Self {
             ticked: 1,
-            retired: 0,
+            attempts: 0,
         }
     }
 }
@@ -57,43 +57,48 @@ pub(super) struct RegionConditions {
 
 impl AArch64Cpu {
     pub(super) fn region_conditions(&self, pc: u64) -> RegionConditions {
-        let timers = &self.sysregs;
         RegionConditions {
             mode: self.jit_mode_tag(),
             exception_level: self.current_el,
             aarch32: self.aarch32.is_some(),
             user_access_override: self.uao,
             mapping_generation: self.jit.mapping_generation(pc),
-            timers: [
-                timers.cntp_ctl_el0,
-                timers.cntp_cval_el0,
-                timers.cntv_ctl_el0,
-                timers.cntv_cval_el0,
-                timers.cntvoff_el2,
-            ],
+            timers: self.timer_controls(),
         }
+    }
+
+    /// Deadlines and enables of the timers.
+    pub(super) fn timer_controls(&self) -> [u64; 5] {
+        let timers = &self.sysregs;
+        [
+            timers.cntp_ctl_el0,
+            timers.cntp_cval_el0,
+            timers.cntv_ctl_el0,
+            timers.cntv_cval_el0,
+            timers.cntvoff_el2,
+        ]
     }
 
     /// Whether native code may go on after an interpreted instruction, apart
     /// from the conditions it was entered with.
-    pub(super) fn region_may_continue(&self, user_mode: bool) -> bool {
-        // The dispatcher reports a controller that cannot be asked.
-        let interrupted = || {
-            self.pending_interrupts(true)
-                .map_or(true, |pending| pending.deliverable(self).is_some())
-        };
+    pub(super) fn region_may_continue(&mut self, user_mode: bool) -> bool {
         !self.jit.stale_code.is_pending()
             && !self.kick.is_pending()
             && !self.il
             && !self.fp_traps_enabled()
             && !self.instruction_debug_armed()
-            && self.stack_pointer_is_usable()
-            && (user_mode || !interrupted())
+            && (user_mode || !self.jit_poll_interrupts())
     }
 
-    /// Whether native code may access memory through SP without checking it.
-    pub(super) fn stack_pointer_is_usable(&self) -> bool {
-        self.current_sp() & 0xf == 0 || !self.sp_alignment_enabled()
+    /// Find out for native code which interrupts are pending. Returns whether the
+    /// burst has to end because of one.
+    pub(super) fn jit_poll_interrupts(&mut self) -> bool {
+        const ALL: u8 = 0b111;
+
+        let pending = self.pending_interrupts(true).ok();
+        self.jit.pending_interrupts = pending.as_ref().map_or(ALL, |pending| pending.masks());
+        // The dispatcher reports a controller that cannot be asked.
+        pending.is_none_or(|pending| pending.deliverable(self).is_some())
     }
 
     /// Advance the timers to the instruction after the `retired` ones of the
@@ -102,7 +107,7 @@ impl AArch64Cpu {
         let Some(clock) = &mut self.jit.burst_clock else {
             return Ok(());
         };
-        let attempts = clock.retired.saturating_add(retired).saturating_add(1);
+        let attempts = clock.attempts.saturating_add(retired).saturating_add(1);
         let behind = attempts.saturating_sub(clock.ticked);
         if behind == 0 {
             return Ok(());
@@ -113,7 +118,7 @@ impl AArch64Cpu {
 
     /// Interpret the instruction at the PC in a region that has retired
     /// `retired` instructions since it was entered.
-    fn interpret_callout(&mut self, retired: u64) -> Result<CpuExit, ArmError> {
+    pub(super) fn interpret_callout(&mut self, retired: u64) -> Result<CpuExit, ArmError> {
         self.synchronize_burst_clock(retired)?;
         self.jit_count(|stats| stats.fallback_instructions += 1);
         if self.jit.verify_mem_undo.is_some() {
@@ -186,6 +191,7 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     // SAFETY: `ctx` is the CPU that entered the region. The entry gave up its
     // own access to the CPU until native code returns.
     let cpu = unsafe { &mut *(registers.ctx as *mut AArch64Cpu) };
+    cpu.jit.lose_host_monitor();
 
     let with_fp = cpu.jit.native_fp;
     cpu.jit_publish_with_fp(registers, with_fp);
@@ -193,6 +199,8 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     cpu.jit.exit_pc = guest_pc;
     let before = cpu.region_conditions(guest_pc);
     let result = cpu.interpret_callout(registers.retired_count);
+    // The instruction may have selected another address space.
+    cpu.jit_provide_user_tables(registers);
     cpu.load_native_registers(registers, with_fp);
     cpu.jit_select_pauth_results(registers);
 
@@ -225,7 +233,8 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
 /// code leaves.
 ///
 /// Later accesses to the pages of the `bytes` bytes at `addr` can be inline.
-/// `access` has the `Aarch64GuestRegs::ACCESS_*` bits.
+/// `access` has the `Aarch64GuestRegs::ACCESS_*` bits. The result can also be
+/// `Aarch64GuestRegs::ACCESS_REPEATS` if they permit that.
 ///
 /// # Safety
 ///
@@ -243,10 +252,15 @@ pub(crate) unsafe extern "C" fn rax_a64_access_callout(
     // the region, which gave up its own access until native code returns.
     let counted = unsafe {
         let registers = &mut *state;
-        if let Some(cpu) = (registers.ctx as *mut AArch64Cpu).as_mut()
-            && cpu.jit_move_structures_across_pages(registers, guest_pc, addr, bytes)
-        {
-            return CONTINUE;
+        if let Some(cpu) = (registers.ctx as *mut AArch64Cpu).as_mut() {
+            cpu.jit.lose_host_monitor();
+            if access & Aarch64GuestRegs::ACCESS_REPEATABLE != 0 {
+                if cpu.jit_prepare_host_monitor(registers, addr, bytes) {
+                    return Aarch64GuestRegs::ACCESS_REPEATS;
+                }
+            } else if cpu.jit_move_structures_across_pages(registers, guest_pc, addr, bytes) {
+                return CONTINUE;
+            }
         }
         let counted = registers.retired_count;
         registers.retired_count = counted.saturating_add(completed);

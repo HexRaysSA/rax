@@ -69,12 +69,13 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             name: "real-mode-if-zero",
             instruction: &[0xFB],
             configure: |vcpu| {
+                // The low bits of a paragraph number are no privilege level.
                 vcpu.sregs.cr0 = 0;
                 vcpu.sregs.cs.selector = 3;
             },
             set: flags::bits::IF,
             inhibit: true,
-            continues: false,
+            continues: true,
         },
         Case {
             name: "real-mode-if-one",
@@ -86,7 +87,7 @@ fn jit_sti_matches_direct_for_if_vif_real_pvi_vme_apx_and_shadow_paths() {
             },
             set: flags::bits::IF,
             inhibit: false,
-            continues: false,
+            continues: true,
         },
         Case {
             name: "protected-cpl0-iopl0",

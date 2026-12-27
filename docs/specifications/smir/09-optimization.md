@@ -12,20 +12,21 @@ O2: every pass of the pipeline, including the ones that change the control-flow 
 
 ## 2. Pipeline
 
-O2 first folds branches and merges blocks, because longer blocks give every block pass more to work with. It then repeats rounds of
+O2 first folds branches and merges blocks, because longer blocks give every block pass more to work with. It then repeats rounds. A round
 
-1. dead-code elimination (section 7),
-2. constant and copy propagation and the registered block passes, block by block,
-3. the registered function passes,
-4. branch folding and block merging (section 9).
+1. computes the live sets of all blocks (sections 4 and 5),
+2. takes each block in turn through dead-code elimination (section 7), constant and copy propagation and the registered passes, again and again until none of them changes the block,
+3. folds branches and merges blocks (section 9).
 
-A round without a change means that the blocks are as simple as their own operations allow. The pipeline then numbers the values of the whole function (section 8) and continues with another round if that changed something. It ends after two such walks, after a round and a walk without a change, or after `MAX_ROUNDS` (8) rounds. The passes of the last stage follow, once. O1 has the same rounds without the function passes, the graph passes and the walks.
+The live sets of the other blocks stay valid while a block changes: a pass reads only registers whose value the block has read or defined before, so no block needs more from its predecessors than at the start of the round.
 
-A group of block passes skips a block whose operations and live-out sets are the ones with which the same group last changed nothing, so the closing rounds are cheap.
+A round without a change means that the blocks are as simple as their own operations allow. For Arm guests the pipeline then numbers the values of the whole function once (section 8) and continues with another round if that changed something. It ends after a round without a change or after `MAX_ROUNDS` (8) rounds. The passes of the last stage follow, once. O1 has the same rounds without the graph passes and value numbering.
 
-`registry.rs` lists the local, flag, memory and vector passes with their stage (`Round` or `Final`), their lowest level and the counter in `OptStats` that receives their changes. A pass with the level `None` is not part of any level; the tests run it all the same. `pass_names` returns the names of all passes, and `run_passes` runs a list of them.
+A round skips a block whose operations and live-out sets are the ones with which its passes last changed nothing, so the closing rounds are cheap.
 
-`OptStats` counts dead flag updates, propagated constants, folded expressions, dead operations, strength reductions, merged blocks, redundant loads, inferred vector alignments, propagated copies, folded branches, redundant operations, and the rewrites of the local, flag, memory and vector passes.
+`registry.rs` lists the local and memory passes with their stage (`Round` or `Final`), their lowest level and the counter in `OptStats` that receives their changes. A pass with the level `None` is not part of any level; the tests run it all the same. `pass_names` returns the names of all passes, and `run_passes` runs a list of them, for every guest.
+
+`OptStats` counts dead flag updates, propagated constants, dead operations, merged blocks, propagated copies, folded branches, redundant operations, and the rewrites of the local and memory passes.
 
 ## 3. Region contract
 
@@ -39,7 +40,6 @@ SMIR optimization works on regions, not on whole programs. The interpreter can t
 | `yield_backward_edges` | Native code may stop on an edge to a lower guest address. |
 | `preserve_interpreter_frontiers` | Empty blocks that return stay blocks of their own. |
 | `x86_instruction_retirement` | Every block is one x86 instruction that native code counts. No blocks are merged. |
-| `allow_redundant_load_elimination`, `concurrent_memory` | See section 10. |
 
 `RegionContract` describes how the caller will run the native code of the function:
 
@@ -87,16 +87,16 @@ Flag liveness mirrors register liveness and ends up in the same exits. The `flag
 
 Flags can be live across an operation with `FlagUpdate::None`. This happens when value numbering removes the second of two equal comparisons after dead-code elimination has cleared the update of an operation between them. A lowerer must therefore either preserve the host flags for such an operation or prove that nothing observes them. `flags_observed_after` and `flags_observed_before` give the lowerers and their admission gates the answer of the optimizer, with the same exits, yielding edges and metadata. A gate must not use a definition of its own.
 
-## 6. Constant propagation, copy propagation and folding
+## 6. Constant propagation, copy propagation and simplification
 
-Constant and copy propagation work within a block. Between blocks, value numbering (section 8) takes over.
+Constant and copy propagation work within a block. Between the blocks of an Arm region, value numbering (section 8) takes over. O2 leaves constant propagation out for RISC-V, because scalar simplification finds the same constants there.
 
 - A fact holds only for a register with plain storage. `XZR`, `x0`, `NZCV`, the program counter and registers with a view of their own never take part, because reading them back does not return the value that was written. One exception serves native replay: a temporary that holds an x86 opmask is replaced by the opmask.
 - x86 8-bit and 16-bit writes invalidate a constant, because the upper bits stay. 32-bit and 64-bit writes define the whole register.
 - An operation that can change state that its metadata does not list, such as a syscall or an exception, ends every fact.
 - No fact reaches from one operation of a Hexagon packet to the next. The operations of a packet read the registers from before the packet.
-- Constant folding that changes flag behavior is legal only when the flags are dead or the replacement is equivalent for them. Shift counts are masked with 6 bits for 64-bit x86 shifts and with 5 bits for the narrower ones.
-- An operation that becomes another one loses its x86 encoding hint, except for the move that remains of the shift alias `/6` with a count of zero.
+- An operation that becomes another one loses its x86 encoding hint.
+- A temporary does not take the place of an architectural register that holds a copy of it, except for RISC-V. The write of the register stays in any case, while the temporary could end there: `mov x29, sp` behind `stp x29, x30, [sp, #-32]!` reads SP and not the temporary with the written-back address.
 - A copy also replaces its register in shifted and extended operands, multiply-accumulate operands, bit-field sources, addresses and stored values. There it leaves x86 registers and SP alone, because the lowerers match the operands of x86 accesses against the instruction and an access through SP has an alignment check of its own.
 
 ### 6.1 Scalar simplification
@@ -137,10 +137,9 @@ The rule asks for the reader. The complement in `EON` with a shifted zero regist
 
 The pass `folded-addresses` (`memory/`) then moves a sum that the instruction computed in virtual registers into the address of its access. Loads and stores accept `base + (index << n) + displacement` with `n` up to 3, register pairs only `base + displacement`. The access keeps its place, width and registers. A sum in an architectural register stays an operand of its own, because every exit observes the register and folding would compute the sum twice.
 
-### 6.3 Comparisons and conditions
+### 6.3 Comparisons
 
-- `redundant-compares` serves x86 and Arm. It removes a comparison of a result with zero if the operation that computed the result sets all live flags to the same values, or can be made to do so. Behind an addition or subtraction these are ZF, SF and PF. Behind a logical operation they are all flags on x86; on Arm C is not among them, because a comparison with zero sets C and a logical operation clears it.
-- `forwarded-conditions` serves RISC-V and eBPF, which have no status flags. Their lifters use the SMIR flags within one guest instruction only. The pass forwards the condition of a comparison through `SLT` or `XOR` results and their tests against zero to the branch that uses it, and removes comparisons whose flags nothing reads.
+No block pass changes comparisons. Compilers for x86 and Arm already use the flags of the operation that computed a value, and every exit observes all flags, so a comparison of that value with zero is not redundant in their code. RISC-V has compare-and-branch instructions, so a branch seldom tests the truth value of an earlier `SLT`.
 
 A `FlagUpdate` is never narrowed to the live flags. Each lowerer accepts an operation with exact flag sets, mostly none or all, so a smaller set would keep the region out of native code.
 
@@ -178,6 +177,8 @@ Dead-code elimination preserves:
 
 ## 8. Value numbering
 
+The pipeline numbers values for Arm guests only, once per function. Section 12 has the measurements behind this. The pass accepts every guest, and the tests run it for all of them.
+
 Value numbering walks the blocks in reverse post-order without rewriting the function into SSA form. Before each block it knows a number for the value of every architectural register with plain storage and for the status flags. Equal numbers mean equal values.
 
 - A block with one predecessor starts with the state after that predecessor. A join keeps the numbers on which all predecessors agree and gives every other register a new one.
@@ -192,7 +193,7 @@ Conditional branches of a function with x86 instruction bytes stay too, because 
 
 ## 9. Branch folding and block merging
 
-Branch folding makes a conditional branch with two equal targets unconditional and removes blocks that no path from the entry reaches. The continuation of an eBPF syscall counts as reachable, although a trap has no successor in the graph.
+Branch folding makes a conditional branch with two equal targets unconditional and removes blocks that no path from the entry reaches. An eBPF branch with equal targets stays conditional, and value numbering leaves it alone as well: a jump with the offset 0 checks its target only when it is taken, so a taken one at the end of the text traps and one that is not taken does not. The continuation of an eBPF syscall counts as reachable, although a trap has no successor in the graph.
 
 Block merging joins a block that ends with an unconditional branch to a block without another predecessor. It keeps an edge when
 
@@ -211,15 +212,13 @@ The bytes of x86 instructions move along with their operations. Two different in
 - Behind a conditional branch, the closest successor with a higher address comes next.
 - A block that only leaves the region goes to the end, or behind a block that has no other successor left.
 
-## 10. Redundant-load elimination
+## 10. Repeated loads
 
-Ordinary guest-memory reads are observable: they can fault, access MMIO, or return a changing device value even when their effective address is unchanged. O2 therefore preserves repeated loads by default. Load forwarding is enabled only when `FunctionAttrs::allow_redundant_load_elimination` explicitly establishes that all ordinary loads in the function are non-faulting, non-volatile, and stable until an intervening SMIR memory write, and when `concurrent_memory` is not set. Address, width, and signed/zero-extension mode are all part of the forwarding key.
-
-No runtime sets the attribute. A runtime that wants to set it has to establish the following:
+Ordinary guest-memory reads are observable: they can fault, access MMIO, or return a changing device value even when their effective address is unchanged. The optimizer therefore preserves every load. There is no pass that forwards the value of an earlier access, and section 12 shows that one would hardly ever apply. It would also need a runtime that establishes the following:
 
 - The accesses reach plain memory only. The user-mode runtimes can promise this. A machine cannot, because a page of a region can become a device page.
 - The second load cannot fault when the first one did not. Page permissions must therefore change only where a region ends, at a system call or at a signal that is delivered between regions.
-- Other threads do not matter for the order of the memory model alone: every supported guest architecture allows both loads to return the value of one read when no fence and no acquire operation lies between them. A runtime with shared memory still has to end regions often enough for a loop that waits for another thread, and must exclude forwarding across blocks of such a loop. The pass works within one block.
+- Other threads do not matter for the order of the memory model alone: every supported guest architecture allows both loads to return the value of one read when no fence and no acquire operation lies between them. A runtime with shared memory still has to end regions often enough for a loop that waits for another thread, and must exclude forwarding across blocks of such a loop.
 
 ## 11. Validation
 
@@ -228,11 +227,11 @@ No runtime sets the attribute. A runtime that wants to set it has to establish t
 - keep its entry and introduce no block and no guest address;
 - repeat no store and no operation with other side effects;
 - read no virtual register before its definition, unless the original function did;
-- drop the encoding hint of an operation that became another one, with the exception of section 6;
+- drop the encoding hint of an operation that became another one, and neither change nor add a hint;
 - keep the bytes of the x86 instructions that it still names;
 - keep Hexagon packet boundaries in pairs.
 
-These checks find broken structure, not wrong values. For values, `rax-smir-interpreter` generates random functions with several blocks, loops, partial writes, flags, memory accesses and divisions for all five guests. A quarter of their instructions are bit fields, rotations, products with a high half, bit tests, register pairs and other operations that few instructions lift to (`random/program/rare.rs`). It compares the unoptimized interpretation with that after each pass alone, after a random sequence of passes, after O1 and O2, and after O2 for a region in which some blocks are callouts and native code may stop after others. The comparison covers the exit, registers, status flags and memory at the end, the state at memory faults when the function has `precise_memory_exits`, and the state on every edge where native code may stop.
+These checks find broken structure, not wrong values. For values, `rax-smir-interpreter` generates random functions with several blocks, loops, partial writes, flags, memory accesses and divisions for all five guests. A quarter of their instructions are bit fields, rotations, products with a high half, bit tests, register pairs and other operations that few instructions lift to (`random/program/rare.rs`). It compares the unoptimized interpretation with that after each pass alone, after a random sequence of passes, after O1 and O2, and after O2 for a region in which some blocks are callouts and native code may stop after others. Without a contract control can enter at every block, so O2 also runs from each block that it leaves. The comparison covers the exit, registers, status flags and memory at the end, the address, size and order of all memory accesses (`random/accesses.rs`), the state at memory faults when the function has `precise_memory_exits`, and the state on every edge where native code may stop.
 
 ```bash
 cargo test -p rax-smir --features jit --lib -- optimize:: ir::validate
@@ -289,14 +288,64 @@ Let `B` be blocks, `E` edges, `N` operations, `R` registers, and `W = R / 64` th
 The ignored tests whose names start with `measure_` lift regions from the x86-64, AArch64 and RISC-V programs in `tests/fixtures/user/linux/bin/` and print sizes, counts and times. `print_region` prints the optimized region number `RAX_OPT_INDEX` of the guest `RAX_OPT_GUEST`, or the one of the A64 instruction words in `RAX_OPT_WORDS`:
 
 ```bash
-cargo test -p rax-smir --features jit --lib -- measure --ignored --nocapture
+cargo test --release -p rax-smir --features jit --lib -- measure --ignored --nocapture
 ```
 
-They are also the reason for transformations that the pipeline does not have. In regions with exact exits, every register that a loop writes is observable on its closing edge, so most of the usual loop optimizations have nothing left to do:
+`measure_pipeline_on_real_regions` prints the time of the pipeline and the operations it leaves, `measure_each_pass_on_real_regions` the same without each pass. `RAX_OPT_GUEST` selects a guest, `RAX_OPT_LEVEL` one of `O1`, `O2` and `region`, and `RAX_OPT_ROUNDS` the number of runs of which the fastest counts (5 by default). With the contract of the region compilers, a release build on an Apple M4 Max gives:
 
-- 0.4% of the operations in the loops of AArch64 and RISC-V regions compute a temporary that does not change in the loop. In x86-64 regions it is 4.3%, but those temporaries form operand shapes that the lowerers must find next to their use. Loop-invariant code motion and hoisting of addresses are therefore absent.
+| | x86-64 | AArch64 | RV64 |
+|---|---|---|---|
+| Regions | 711 | 938 | 941 |
+| Operations before | 60,478 | 46,297 | 79,793 |
+| Operations after | 59,833 | 43,519 | 72,874 |
+| Time of the pipeline | 31.7 ms | 22.5 ms | 26.8 ms |
+
+`optimized_regions_stay_native` (section 11) prints the native code of the same regions without their slow paths:
+
+| Guest | Host | Before | After | |
+|---|---|---|---|---|
+| AArch64 | AArch64 | 693 kB | 683 kB | -1.4% |
+| AArch64 | x86-64 | 1,361 kB | 1,338 kB | -1.7% |
+| RV64 | AArch64 | 919 kB | 872 kB | -5.2% |
+| RV64 | x86-64 | 1,341 kB | 1,295 kB | -3.4% |
+
+The sizes change with the lowerers; the test prints the current ones. On an x86-64 host about 40 AArch64 and 50 RV64 regions become longer, by at most 45 bytes, because the lowerers assign other registers or load a 64-bit mask twice.
+
+Without a pass, this many more operations remain and this much time is saved:
+
+| Pass | x86-64 | AArch64 | RV64 |
+|---|---|---|---|
+| `dead-code` | 645, 6.6 ms | 2,777, 1.6 ms | 2,219, 2.1 ms |
+| `constant-propagation` | 0, 1.5 ms | 65, 1.2 ms | does not run |
+| `copy-propagation` | 628, 2.7 ms | 150, 1.0 ms | 64, 1.5 ms |
+| `value-numbering` | does not run | 213, 7.9 ms | does not run |
+| `scalar-simplification` | 354, 9.2 ms | 959, 7.0 ms | 1,664, 15.9 ms |
+| `folded-addresses` | 0 | 434, 0.1 ms | 0 |
+| `absorbed-definitions` | 0 | 0 | 4,650, 2.2 ms |
+
+Merging joins 37,588 of the 49,974 blocks of the x86-64 regions, and branch folding makes 85 branches of the AArch64 regions unconditional. Neither makes the other passes remove more operations. The contracts for AArch64 and RISC-V keep all blocks.
+
+What a pass gains at run time decides whether it stays. The static benchmark programs that this was measured with spend their time in a CRC, floating-point functions, sorting, string functions, a binary tree and an n-body simulation. `rax-user` runs them on the same host. The table shows how many more host instructions a unit of work takes without the optimizer (`RAX_JIT_NO_OPT`):
+
+| Guest | CRC | Floating point | Sorting | Strings | Tree | n-body |
+|---|---|---|---|---|---|---|
+| AArch64 | 9.1% | 5.8% | 1.6% | 1.4% | 0.0% | -0.5% |
+| RV64 | 9.3% | 3.9% | -0.4% | 0.5% | 4.7% | 0.1% |
+
+- Without value numbering, the floating-point functions take 7.9% more host instructions for AArch64. For x86-64 and RISC-V it would remove 120 and 479 more operations of the fixtures and take 9 and 10 ms, but no benchmark became faster. A second walk changes no region.
+- Constant propagation removes nothing for RISC-V that scalar simplification leaves, and takes 2 ms.
+- Rules that drop a comparison of a result with zero, or that branch on the operands of an earlier comparison, changed at most 50 operations of the RISC-V fixtures, none of the other guests, and no benchmark.
+- Marking accesses as aligned when their address proves it changed no native code. The x86 instructions with vector accesses are replayed from their bytes, and the other guests have no such hint.
+
+A short program can lose more time to the optimizer than its code gains. The time per operation is between 0.3 and 0.5 µs.
+
+The measurements are also the reason for transformations that the pipeline does not have. In regions with exact exits, every register that a loop writes is observable on its closing edge, so most of the usual loop optimizations have nothing left to do:
+
+- 0.4% of the operations in the loops of AArch64 regions compute a temporary that does not change in the loop, and none in RISC-V regions. In x86-64 regions it is 4.3%, but those temporaries form operand shapes that the lowerers must find next to their use. Loop-invariant code motion and hoisting of addresses are therefore absent.
 - Induction variables are architectural registers whose value every exit observes. Strength reduction could only add operations.
 - Blocks that only test flags and then branch on the result are the candidates for jump threading. 5% of the AArch64 blocks with a conditional branch are of this kind, and none of the x86-64 and RISC-V ones. Threading would also skip blocks that native code counts.
+- Branches that only skip up to four operations without side effects are the candidates for if-conversion. They are 7.5% of the conditional branches of RV64 regions, 1.5% of the AArch64 and 1.0% of the x86-64 ones. In traces of the benchmarks for RV64 they are at most 0.03% of the executed instructions, and a simulated branch predictor misses at most 0.1 of them per 1,000 instructions. The conversion would also need a count of retired instructions that depends on the condition.
+- Partial redundancy elimination saves work only if the repeated operation is more expensive than the move that keeps its register up to date. Products and quotients are 1.0% to 1.4% of the operations.
 
 The regions that the Linux fixtures compile in `rax-user` on an AArch64 host show the same for local transformations:
 
@@ -309,7 +358,7 @@ The regions that the Linux fixtures compile in `rax-user` on an AArch64 host sho
 
 Not every compiler for native code uses this optimizer:
 
-- The one for x86-64 on x86-64 hosts first lowers the regions of hot plain RAM without optimization, and optimizes only what the lowerer refused. For the 711 regions of the fixtures, O2 increased the compile time from 13.4 s to 16.5 s in an unoptimized build and the code from 4,776,669 to 4,791,904 bytes. `measure_regions_of_the_fixtures` in `crates/isa/x86_64/src/cpu/jit/tests/optimized_programs/fixtures.rs` (ignored) repeats this measurement; `RAX_FIXTURE_HOT` selects the hot regions and `RAX_JIT_NO_OPT` turns the optimizer off.
+- The one for x86-64 on x86-64 hosts first lowers the regions of hot plain RAM without optimization, and optimizes only what the lowerer refused. This lowerer turns the load, the operation and the store of one unoptimized instruction into [one host instruction](../../../crates/smir/x86_64/src/lower/jit/host_operand/mod.rs). For the 711 regions of the fixtures, O2 increases the compile time from 10.2 s to 22.0 s in an unoptimized build under Rosetta and the code from 45.6 to 46.0 bytes for each guest instruction. `measure_regions_of_the_fixtures` in `crates/isa/x86_64/src/cpu/jit/tests/optimized_programs/fixtures.rs` (ignored) repeats this measurement; `RAX_FIXTURE_HOT` selects the hot regions and `RAX_JIT_NO_OPT` turns the optimizer off.
 - The one for x86 on AArch64 hosts has a block for every instruction. With `keep_blocks`, O2 removes 0.3% of the operations.
 - The one for eBPF selects instructions for a whole program with rules of its own (`lower/cross/ebpf/plan/select.rs`). The markers of the instructions are exits for the SMIR optimizer.
 - The one for Cortex-M builds operations in architectural registers, which are observable at every exit. On an AArch64 host, O2 removes 7.3% of the operations from the 637 regions of the Thumb-2 fixtures, but only 0.14% of the native code.

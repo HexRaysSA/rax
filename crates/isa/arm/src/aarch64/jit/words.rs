@@ -84,13 +84,76 @@ pub(super) fn is_inert_hint(raw: u32, features: ArmFeatures) -> bool {
     }
 }
 
-/// The word to lift in place of `raw`: `NOP` for a hint without effect.
+/// The word to lift in place of `raw`, with the same effect on a CPU with
+/// `features`: `NOP` for a hint without effect, for example.
 pub(super) fn lifted_word(raw: u32, features: ArmFeatures) -> u32 {
-    if is_inert_hint(raw, features) {
-        NOP
-    } else {
-        raw
+    // XPACI and XPACD of XZR.
+    let strips_zero = raw & !(1 << 10) == 0xdac1_43ff && features.contains(ArmFeatures::PACA);
+    if is_inert_hint(raw, features) || strips_zero {
+        return NOP;
     }
+    // CFINV, XAFLAG and AXFLAG do not use CRm.
+    if raw & 0xffff_f01f == 0xd500_401f && raw >> 5 & 7 <= 2 {
+        return raw & !(15 << 8);
+    }
+    load_of_own_base(raw).unwrap_or(raw)
+}
+
+/// `raw` with ones in the register fields that an ordered or exclusive access
+/// does not use. They should be ones, and this CPU ignores them.
+pub(super) fn without_unused_registers(raw: u32) -> u32 {
+    const STATUS: u32 = 31 << 16;
+    const SECOND: u32 = 31 << 10;
+    if raw & 0x3f00_0000 != 0x0800_0000 {
+        return raw;
+    }
+    let bit = |position: u32| raw >> position & 1 != 0;
+    let (is_ordered, is_load, is_pair) = (bit(23), bit(22), bit(21));
+    let unused = match (is_ordered, is_pair) {
+        // LDAR, STLR, LDLAR and STLLR
+        (true, false) => STATUS | SECOND,
+        (false, false) if is_load => STATUS | SECOND,
+        (false, false) => SECOND,
+        (false, true) if is_load && bit(31) => STATUS,
+        // STXP, CAS and CASP use all fields or define their values.
+        _ => 0,
+    };
+    raw | unused
+}
+
+/// The load without writeback that has the effect of `raw`, a load with
+/// writeback to a register that it loads. This is CONSTRAINED UNPREDICTABLE, and
+/// the register keeps the loaded value on this CPU.
+fn load_of_own_base(raw: u32) -> Option<u32> {
+    const PRE_INDEX_PAIR: u32 = 1 << 24;
+    const PRE_INDEX: u32 = 1 << 11;
+    let (rt, rn, rt2) = (raw & 31, raw >> 5 & 31, raw >> 10 & 31);
+    let (size, opc) = (raw >> 30, raw >> 22 & 3);
+    if rn == 31 {
+        return None;
+    }
+    // LDP and LDPSW become the form with a signed offset.
+    if raw & 0x3ec0_0000 == 0x28c0_0000 && size != 3 {
+        let offset = if raw & PRE_INDEX_PAIR != 0 {
+            raw & 0x7f << 15
+        } else {
+            0
+        };
+        let word = raw & !(1 << 23 | 0x7f << 15) | PRE_INDEX_PAIR | offset;
+        return [rt, rt2].contains(&rn).then_some(word);
+    }
+    // LDR* with a signed offset of 9 bits becomes LDUR*. Doublewords have no sign
+    // to extend, and that LDUR* would be a prefetch.
+    let is_load = raw & 0x3f20_0400 == 0x3800_0400 && opc != 0 && (size != 3 || opc == 1);
+    if !is_load || rt != rn {
+        return None;
+    }
+    let offset = if raw & PRE_INDEX != 0 {
+        raw & 0x1ff << 12
+    } else {
+        0
+    };
+    Some(raw & !(3 << 10 | 0x1ff << 12) | offset)
 }
 
 /// Whether `raw` may only run in the interpreter at `current_el` because it
@@ -147,7 +210,7 @@ pub(super) fn sets_branch_type(raw: u32) -> bool {
 }
 
 /// Whether `raw` is a load or store with SP as its base register, which makes
-/// it subject to the SP alignment check. Prefetches count too, although they
+/// it subject to the SP alignment check. SVE prefetches count too, although they
 /// are not checked: refusing native code for them is always safe.
 pub(super) fn is_sp_based_access(raw: u32) -> bool {
     // The load and store class has op0 = x1x0. A literal load has no base
@@ -155,14 +218,18 @@ pub(super) fn is_sp_based_access(raw: u32) -> bool {
     // op0 = 0010, and Z31 instead of SP in some forms.
     let load_or_store = (raw >> 25) & 0b0101 == 0b0100;
     let literal = raw & 0x3b00_0000 == 0x1800_0000;
+    // PRFM with an unsigned offset, PRFUM, and PRFM with a register offset.
+    let prefetch = raw & 0xffc0_0000 == 0xf980_0000
+        || raw & 0xffe0_0c00 == 0xf880_0000
+        || raw & 0xffe0_0c00 == 0xf8a0_0800;
     let scalable = (raw >> 25) & 0b1111 == 0b0010 && raw >> 31 != 0;
-    (load_or_store && !literal || scalable) && (raw >> 5) & 0x1f == SP
+    (load_or_store && !literal && !prefetch || scalable) && (raw >> 5) & 0x1f == SP
 }
 
 /// Whether `raw`, which writes SP, leaves a 16-byte aligned SP aligned.
 ///
-/// `false` is always a safe answer: the region then ends before `raw`, and the
-/// check on entering the next one sees the new SP.
+/// `false` is always a safe answer: native code then checks SP before the next
+/// access through it.
 pub(super) fn keeps_sp_aligned(raw: u32) -> bool {
     let rn = (raw >> 5) & 0x1f;
     // ADD and SUB (immediate), 64-bit, without flags. Bit 22 shifts by 12.
@@ -252,6 +319,60 @@ mod tests {
         ] {
             assert!(!leaves_stream(raw), "{name}");
         }
+    }
+
+    #[test]
+    fn unused_registers_become_ones() {
+        for (raw, expected, name) in [
+            (0x0801_cb6e, 0x0801_ff6e, "stlxrb w1, w14, [x27]"),
+            (0x085b_2368, 0x085f_7f68, "ldxrb w8, [x27]"),
+            (0xc89f_5ee5, 0xc89f_7ee5, "stllr x5, [x23]"),
+            (0x08df_3608, 0x08df_7e08, "ldlarb w8, [x16]"),
+            (0xc861_0440, 0xc87f_0440, "ldxp x0, x1, [x2]"),
+            (0xc821_0440, 0xc821_0440, "stxp w1, x0, x1, [x2]"),
+            (0x4822_7cc4, 0x4822_7cc4, "casp x2, x3, x4, x5, [x6]"),
+            (0xc8a1_7c40, 0xc8a1_7c40, "cas x1, x0, [x2]"),
+            (0xf940_0000, 0xf940_0000, "ldr x0, [x0]"),
+        ] {
+            assert_eq!(without_unused_registers(raw), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn words_without_unused_parts_replace_others() {
+        let features = ArmFeatures::PACA;
+        for (raw, word) in [
+            (0xdac1_43ff, NOP),         // xpaci xzr
+            (0xdac1_47ff, NOP),         // xpacd xzr
+            (0xdac1_43fe, 0xdac1_43fe), // xpaci x30
+            (0xd500_4c1f, 0xd500_401f), // cfinv with CRm = 12
+            (0xd500_4b3f, 0xd500_403f), // xaflag with CRm = 11
+            (0xd500_455f, 0xd500_405f), // axflag with CRm = 5
+            (0xd500_419f, 0xd500_419f), // msr pan, #1
+            // A load that replaces its base has no writeback.
+            (0xf840_8421, 0xf840_0021), // ldr x1, [x1], #8
+            (0xf85f_8c21, 0xf85f_8021), // ldr x1, [x1, #-8]!
+            (0x3840_1421, 0x3840_0021), // ldrb w1, [x1], #1
+            (0xb880_4c21, 0xb880_4021), // ldrsw x1, [x1, #4]!
+            (0xa8c1_0821, 0xa940_0821), // ldp x1, x2, [x1], #16
+            (0xa9c1_0422, 0xa941_0422), // ldp x2, x1, [x1, #16]!
+            (0x68c1_0821, 0x6940_0821), // ldpsw x1, x2, [x1], #8
+            // These have one or no overlap.
+            (0xf840_87ff, 0xf840_87ff), // ldr xzr, [sp], #8
+            (0xf840_8422, 0xf840_8422), // ldr x2, [x1], #8
+            (0xf800_8421, 0xf800_8421), // str x1, [x1], #8
+            (0xf881_8421, 0xf881_8421), // unallocated, prfum with bit 10 clear
+            (0xfc40_8421, 0xfc40_8421), // ldr d1, [x1], #8
+            (0xacc1_0821, 0xacc1_0821), // ldp q1, q2, [x1], #32
+            (0xa8c1_0c22, 0xa8c1_0c22), // ldp x2, x3, [x1], #16
+            (0xa881_0821, 0xa881_0821), // stp x1, x2, [x1], #16
+            (0xf840_0421, 0xf840_0021), // ldr x1, [x1], #0
+            (0xf840_0021, 0xf840_0021), // ldur x1, [x1]
+        ] {
+            let actual = lifted_word(raw, features);
+            assert_eq!(actual, word, "{raw:#010x}: {actual:#010x}");
+        }
+        assert_eq!(lifted_word(0xdac1_43ff, ArmFeatures::empty()), 0xdac1_43ff);
     }
 
     #[test]
@@ -415,6 +536,8 @@ mod tests {
             (0x8580_43e1, "ldr z1, [sp]"),
             (0xa540_a3e0, "ld1w {z0.s}, p0/z, [sp]"),
             (0xe5e0_e3e0, "st1d {z0.d}, p0, [sp]"),
+            (0xf8a0_03e0, "ldadda x0, x0, [sp]"),
+            (0xf8a0_07e0, "ldrab x0, [sp]"),
         ] {
             assert!(is_sp_based_access(raw), "{name}");
         }
@@ -424,6 +547,9 @@ mod tests {
             (0x5800_03e0, "ldr x0, .+124"),
             (0x9800_03e0, "ldrsw x0, .+124"),
             (0x9c00_03e0, "ldr q0, .+124"),
+            (0xf980_03e0, "prfm pldl1keep, [sp]"),
+            (0xf880_03e0, "prfum pldl1keep, [sp]"),
+            (0xf8a0_6be0, "prfm pldl1keep, [sp, x0]"),
             (0xd100_43ff, "sub sp, sp, #16"),
             (0xa540_a000, "ld1w {z0.s}, p0/z, [x0]"),
             (0x04a0_03e0, "add z0.s, z31.s, z0.s"),

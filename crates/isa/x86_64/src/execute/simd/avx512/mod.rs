@@ -17,6 +17,7 @@ mod chunk_insert;
 mod chunk_shuffle;
 mod comi;
 mod compare;
+mod compress;
 mod fp16_widen;
 mod fp_class;
 mod fp_compare;
@@ -42,6 +43,7 @@ pub use chunk_insert::*;
 pub use chunk_shuffle::*;
 pub use comi::*;
 pub use compare::*;
+pub use compress::*;
 pub use fp_class::*;
 pub use fp_compare::*;
 pub use fp_special::{evex_fixupimm, evex_fp_unary_math};
@@ -55,9 +57,8 @@ pub use masked_mov::*;
 pub use nt::*;
 pub(crate) use operands::evex_scaled_disp8_addr;
 use operands::{
-    evex_mask, evex_three_op, evex_vl_bytes, get_zmm, load_mem_bytes, load_quadwords,
-    read_reg_bytes, set_xmm_zero_upper, set_ymm_zero_upper, set_zmm, store_mem_bytes, vl_bytes_of,
-    write_reg_bytes, write_vec_vl,
+    evex_mask, evex_three_op, get_zmm, load_mem_bytes, load_quadwords, read_reg_bytes,
+    set_xmm_zero_upper, set_ymm_zero_upper, set_zmm, vl_bytes_of, write_reg_bytes, write_vec_vl,
 };
 pub use pair_intersect::*;
 pub use sat_convert::*;
@@ -267,134 +268,6 @@ pub fn vpmulld_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opti
         512 => set_zmm(vcpu, dest, result),
         _ => {}
     }
-
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-pub fn vcompress_evex(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    elem_size: usize,
-    name: &str,
-) -> Result<Option<VcpuExit>> {
-    let evex = ctx
-        .evex
-        .ok_or_else(|| Error::Emulator(format!("{} requires EVEX prefix", name)))?;
-
-    if evex.vvvv != 0xF {
-        return vcpu.inject_undefined_instruction();
-    }
-
-    let modrm_start = ctx.cursor;
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let addr = if is_memory {
-        evex_scaled_disp8_addr(ctx, modrm_start, addr, elem_size)
-    } else {
-        addr
-    };
-
-    let src = (reg & 0x07) | if evex.r { 0 } else { 8 } | if evex.r_prime { 0 } else { 16 };
-    let dest = (rm & 0x07) | if evex.b { 0 } else { 8 } | if evex.x { 0 } else { 16 };
-
-    let vl_bytes = evex_vl_bytes(evex.ll);
-    if elem_size == 0 || vl_bytes % elem_size != 0 {
-        return Err(Error::Emulator(format!("{} invalid element size", name)));
-    }
-    let num_elems = vl_bytes / elem_size;
-    let mask = evex_mask(vcpu, evex.aaa, num_elems);
-
-    let src_bytes = read_reg_bytes(vcpu, src, vl_bytes);
-    let mut out_bytes = [0u8; 64];
-    let mut out_count = 0usize;
-
-    for j in 0..num_elems {
-        if (mask >> j) & 1 != 0 {
-            let src_start = j * elem_size;
-            let dst_start = out_count * elem_size;
-            out_bytes[dst_start..dst_start + elem_size]
-                .copy_from_slice(&src_bytes[src_start..src_start + elem_size]);
-            out_count += 1;
-        }
-    }
-
-    if is_memory {
-        if evex.z {
-            return vcpu.inject_undefined_instruction();
-        }
-        store_mem_bytes(vcpu, addr, elem_size, out_count, &out_bytes)?;
-    } else {
-        let compressed_len = out_count * elem_size;
-        if !evex.z && compressed_len < vl_bytes {
-            let dest_bytes = read_reg_bytes(vcpu, dest, vl_bytes);
-            out_bytes[compressed_len..vl_bytes]
-                .copy_from_slice(&dest_bytes[compressed_len..vl_bytes]);
-        }
-        write_reg_bytes(vcpu, dest, vl_bytes, &out_bytes);
-    }
-
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-pub fn vexpand_evex(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    elem_size: usize,
-    name: &str,
-) -> Result<Option<VcpuExit>> {
-    let evex = ctx
-        .evex
-        .ok_or_else(|| Error::Emulator(format!("{} requires EVEX prefix", name)))?;
-
-    if evex.vvvv != 0xF {
-        return vcpu.inject_undefined_instruction();
-    }
-
-    let modrm_start = ctx.cursor;
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let addr = if is_memory {
-        evex_scaled_disp8_addr(ctx, modrm_start, addr, elem_size)
-    } else {
-        addr
-    };
-
-    let dest = (reg & 0x07) | if evex.r { 0 } else { 8 } | if evex.r_prime { 0 } else { 16 };
-    let src = (rm & 0x07) | if evex.b { 0 } else { 8 } | if evex.x { 0 } else { 16 };
-
-    let vl_bytes = evex_vl_bytes(evex.ll);
-    if elem_size == 0 || vl_bytes % elem_size != 0 {
-        return Err(Error::Emulator(format!("{} invalid element size", name)));
-    }
-    let num_elems = vl_bytes / elem_size;
-    let mask = evex_mask(vcpu, evex.aaa, num_elems);
-
-    let src_bytes = if is_memory {
-        load_mem_bytes(vcpu, addr, elem_size, num_elems)?
-    } else {
-        read_reg_bytes(vcpu, src, vl_bytes)
-    };
-
-    let mut out_bytes = if evex.z {
-        [0u8; 64]
-    } else {
-        read_reg_bytes(vcpu, dest, vl_bytes)
-    };
-
-    let mut src_index = 0usize;
-    for j in 0..num_elems {
-        let dst_start = j * elem_size;
-        if (mask >> j) & 1 != 0 {
-            let src_start = src_index * elem_size;
-            out_bytes[dst_start..dst_start + elem_size]
-                .copy_from_slice(&src_bytes[src_start..src_start + elem_size]);
-            src_index += 1;
-        } else if evex.z {
-            out_bytes[dst_start..dst_start + elem_size].fill(0);
-        }
-    }
-
-    write_reg_bytes(vcpu, dest, vl_bytes, &out_bytes);
 
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
@@ -5447,9 +5320,9 @@ pub fn evex_shift_var(
 
     let src1_bytes = read_reg_bytes(vcpu, src1, vl_bytes);
 
-    // Count is the full low 64-bit value of the xmm/m128 source.
+    // The count is the low half of a 128-bit operand.
     let count = if is_memory {
-        vcpu.read_mem(addr, 8)?
+        vcpu.load_xmm(addr)?.0
     } else {
         let c = read_reg_bytes(vcpu, src2_reg, 16);
         u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])

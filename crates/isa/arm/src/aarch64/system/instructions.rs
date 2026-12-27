@@ -148,8 +148,11 @@ impl AArch64Cpu {
         // CRm == 1 | 5) may synchronize self-modified instructions. In SMP clusters
         // broadcast the epoch bump and kick peer PEs out of any active JIT loop.
         if crn == 8 {
-            self.invalidate_cached_translations();
-            self.broadcast_tlbi();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "aarch64", target_arch = "x86_64")
+            ))]
+            self.exec_tlbi(op1, crm, op2, self.get_x(rt));
         } else if crn == 7 && matches!(crm, 1 | 5) {
             // Only `IC IVAU` (op1=3, CRn=7, CRm=5, op2=1) has an address operand.
             #[cfg(all(
@@ -356,6 +359,13 @@ impl AArch64Cpu {
         }
         if honor_wait_controls {
             self.check_wait_trap(event)?;
+        }
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        if event && honor_wait_controls && self.jit_skips_event_wait() {
+            return Ok(CpuExit::Continue);
         }
         if event {
             self.wfe = true;

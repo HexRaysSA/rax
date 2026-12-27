@@ -9,6 +9,7 @@ mod alu;
 mod asm;
 mod byte_order;
 mod copies;
+mod exceptions;
 mod media;
 mod memory;
 mod multiply;
@@ -25,13 +26,18 @@ use super::op::{CalloutFlow, Exclusive, Insn, Op};
 use super::simd::SimdOp;
 use super::windows::Window;
 use super::{Class, RegionConfig, RuntimeCode};
-use crate::abi::aarch32::region::{A32_WINDOWS, A32JumpTable, A32NativeState};
+use crate::abi::aarch32::region::{
+    A32_FAR_JUMP_ENTRIES, A32_FAR_JUMP_FOLD, A32_JUMP_ENTRIES, A32_JUMP_FOLD, A32_JUMP_SHIFT,
+    A32_SERVICE_JUMP, A32_SITE_FIND, A32_WINDOWS, A32JumpTable, A32NativeState,
+};
 use asm::{
     AddImmediate, Assembler, Pair, Reg, SP, Shift, Shifted, System, Transfer, ZR, add_immediate,
     logical_immediate,
 };
 use copies::Copies;
 use rax_model_arm::decoder::Condition;
+
+pub(super) use exceptions::take_exceptions;
 
 /// Scratch registers, free between instructions.
 const T0: Reg = 15;
@@ -123,6 +129,8 @@ pub(super) struct Emitter {
     /// Position of the first instruction that refers to a pending stub.
     stubs_from: usize,
     exit: Label,
+    /// Asks the runtime for the block at the address in [`T1`].
+    miss: Label,
     features: HostFeatures,
     /// FPCR holds the control bits of Advanced SIMD arithmetic at this
     /// point of the code, and not those of the FPSCR.
@@ -147,12 +155,14 @@ impl HostEmitter for Emitter {
     fn new(config: &RegionConfig) -> Self {
         let mut asm = Assembler::default();
         let exit = asm.new_label();
+        let miss = asm.new_label();
         Emitter {
             asm,
             config: *config,
             stubs: Vec::new(),
             stubs_from: 0,
             exit,
+            miss,
             features: HostFeatures::of(config),
             standard_fp: false,
             label_controls: Vec::new(),
@@ -250,7 +260,7 @@ impl HostEmitter for Emitter {
         self.asm.constant(T1, address);
         self.asm.transfer(Transfer::LdrX, T0, JUMP_TABLE, slot);
         self.asm.transfer(Transfer::LdrX, T2, JUMP_TABLE, slot + 8);
-        self.jump_to_match();
+        self.jump_to_match(self.miss);
     }
 
     fn set_route(&mut self, route: Route) {
@@ -288,6 +298,10 @@ impl HostEmitter for Emitter {
 
     fn paired_store(&mut self, rd: u8, access: &Exclusive, site: u32) {
         self.store_of_pair(rd, access, site);
+    }
+
+    fn unpaired_store(&mut self, rd: u8, access: &Exclusive, site: u32) {
+        self.store_without_pair(rd, access, site);
     }
 
     fn runtime_use(&self, op: &SimdOp) -> RuntimeUse {
@@ -342,6 +356,7 @@ impl HostEmitter for Emitter {
 
     fn finish(mut self) -> Vec<u8> {
         self.flush_stubs();
+        self.find_target();
         self.asm.bind(self.exit);
         self.asm
             .transfer(Transfer::LdrX, T2, STATE, A32NativeState::EXIT_OFFSET);
@@ -373,6 +388,14 @@ impl Emitter {
                 self.asm
                     .transfer(Transfer::Ldr, *rd, STATE, which.state_offset());
             }
+            Op::WriteThreadId { rt, which } => {
+                self.asm
+                    .transfer(Transfer::Str, *rt, STATE, which.state_offset());
+            }
+            Op::ReadSystemControl { rd } => {
+                let offset = A32NativeState::SYSTEM_CONTROL_OFFSET;
+                self.asm.transfer(Transfer::Ldr, *rd, STATE, offset);
+            }
             Op::BranchRegister {
                 target,
                 link,
@@ -396,6 +419,10 @@ impl Emitter {
                 } else {
                     super::op::PcWrite::Thumb
                 });
+            }
+            Op::System(_) => {
+                self.serve(site);
+                return Class::Helper;
             }
             Op::Callout(flow) => {
                 self.serve(site);
@@ -545,21 +572,45 @@ impl Emitter {
     }
 
     /// Jumps to the code in [`T2`] if the jump cache entry in [`T0`] is for
-    /// the address in [`T1`], and leaves otherwise.
-    fn jump_to_match(&mut self) {
+    /// the address in [`T1`], and to `miss` otherwise.
+    fn jump_to_match(&mut self, miss: Label) {
         self.asm.shifted_x(Shifted::Sub, T0, T0, T1, Shift::Lsl, 0);
-        self.asm.cbnz_x(T0, self.exit);
+        self.asm.cbnz_x(T0, miss);
         self.asm.br(T2);
         self.falls_through = false;
     }
 
     /// Goes on at the guest address in [`T1`], with the T bit in bit 0.
     fn leave_to_register(&mut self) {
-        self.asm.ubfx(T2, T1, 1, 11);
+        self.load_jump_entry(A32_JUMP_FOLD, A32_JUMP_ENTRIES, 0);
+        self.jump_to_match(self.miss);
+    }
+
+    /// Loads the entry for the guest address in [`T1`] from the part of the
+    /// jump cache that starts at the entry `first`. The address goes to
+    /// [`T0`] and the code to [`T2`].
+    fn load_jump_entry(&mut self, fold: u32, entries: usize, first: usize) {
+        self.asm
+            .shifted(Shifted::Eor, T2, T1, T1, Shift::Lsr, fold as u8);
+        self.asm.ubfx(T2, T2, A32_JUMP_SHIFT, entries.ilog2());
+        if first != 0 {
+            self.asm
+                .add_immediate(AddImmediate::Add, T2, T2, first as u32);
+        }
         self.asm
             .shifted_x(Shifted::Add, T2, JUMP_TABLE, T2, Shift::Lsl, 4);
         self.asm.pair(Pair::LdpX, T0, T2, T2, 0);
-        self.jump_to_match();
+    }
+
+    /// The code at [`Self::miss`], for a target that another one has replaced
+    /// in the first part of the jump cache.
+    fn find_target(&mut self) {
+        let unknown = self.asm.new_label();
+        self.asm.bind(self.miss);
+        self.load_jump_entry(A32_FAR_JUMP_FOLD, A32_FAR_JUMP_ENTRIES, A32_JUMP_ENTRIES);
+        self.jump_to_match(unknown);
+        self.asm.bind(unknown);
+        self.call_service(A32_SITE_FIND);
     }
 
     /// Goes on at the value in [`T1`], which `write` turns into an address.
@@ -651,21 +702,12 @@ fn load_guest_registers(asm: &mut Assembler) {
     asm.transfer(Transfer::Ldr, 14, STATE, 14 * 4);
 }
 
-/// Stores the flags and budget, adds the raised floating-point bits to the
-/// state and restores the host control register. `a` and `b` are free.
+/// Stores the flags and budget and restores the host control register. `a` and
+/// `b` are free.
 fn store_guest_status(asm: &mut Assembler, a: Reg, b: Reg) {
     asm.mrs(a, System::Nzcv);
     asm.transfer(Transfer::Str, a, STATE, A32NativeState::NZCV_OFFSET);
     asm.transfer(Transfer::Str, BUDGET, STATE, A32NativeState::BUDGET_OFFSET);
-
-    let clean = asm.new_label();
-    asm.mrs(a, System::Fpsr);
-    asm.cbz(a, clean);
-    asm.transfer(Transfer::Ldr, b, STATE, A32NativeState::FP_RAISED_OFFSET);
-    asm.rrr(Shifted::Orr, b, b, a);
-    asm.transfer(Transfer::Str, b, STATE, A32NativeState::FP_RAISED_OFFSET);
-    asm.msr(System::Fpsr, ZR);
-    asm.bind(clean);
     switch_fp_control(asm, a, b, A32NativeState::HOST_FP_CONTROL_OFFSET);
 }
 
@@ -703,18 +745,18 @@ fn switch_fp_control(asm: &mut Assembler, a: Reg, b: Reg, offset: u32) {
     asm.bind(same);
 }
 
-/// Clears FPSR of the exceptions that arithmetic of the runtime has raised.
-/// They are not those of the guest.
-fn forget_exceptions(asm: &mut Assembler, scratch: Reg) {
-    let clean = asm.new_label();
-    asm.mrs(scratch, System::Fpsr);
-    asm.cbz(scratch, clean);
-    asm.msr(System::Fpsr, ZR);
-    asm.bind(clean);
+/// Adds the raised floating-point exceptions to the state. `a` and `b` are
+/// free.
+fn collect_exceptions(asm: &mut Assembler, a: Reg, b: Reg) {
+    asm.mrs(a, System::Fpsr);
+    asm.transfer(Transfer::Ldr, b, STATE, A32NativeState::FP_RAISED_OFFSET);
+    asm.rrr(Shifted::Orr, b, b, a);
+    asm.transfer(Transfer::Str, b, STATE, A32NativeState::FP_RAISED_OFFSET);
 }
 
 /// Emits the entry, exit and service code. Host X19-X30 are saved in the
-/// frame of the entry; region code uses no other callee-saved register.
+/// frame of the entry; region code uses no other callee-saved register. The
+/// service code leaves the raised exceptions in FPSR.
 pub(super) fn compile_runtime() -> RuntimeCode {
     const FRAME: i32 = 96;
     let mut asm = Assembler::default();
@@ -743,6 +785,7 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     let exit = asm.position();
     asm.transfer(Transfer::Str, T1, STATE, A32NativeState::EXIT_PC_OFFSET);
     store_guest_registers(&mut asm);
+    collect_exceptions(&mut asm, T0, T2);
     store_guest_status(&mut asm, T0, T2);
     asm.bind(restore_host);
     for (index, register) in (19..30).step_by(2).enumerate() {
@@ -764,7 +807,11 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.blr(T0);
     asm.cbz(0, restore_host);
     asm.mov(T2, 0);
-    forget_exceptions(&mut asm, 0);
+    let returns = asm.new_label();
+    asm.add_immediate(AddImmediate::Sub, 0, 0, A32_SERVICE_JUMP);
+    asm.cbnz(0, returns);
+    asm.transfer(Transfer::LdrX, T3, STATE, A32NativeState::JUMP_CODE_OFFSET);
+    asm.bind(returns);
     load_guest_status(&mut asm, 0, 1);
     load_guest_registers(&mut asm);
     asm.br(T3);

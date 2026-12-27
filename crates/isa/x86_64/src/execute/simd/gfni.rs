@@ -59,7 +59,7 @@ pub(crate) fn affine_byte(matrix: &[u8], input: u8, imm8: u8) -> u8 {
 #[inline]
 fn read_src128(vcpu: &mut X86_64Vcpu, rm: u8, is_memory: bool, addr: u64) -> Result<[u8; 16]> {
     let (lo, hi) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
     };

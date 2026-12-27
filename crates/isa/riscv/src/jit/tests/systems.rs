@@ -55,6 +55,9 @@ const A: u64 = 1 << 6;
 const D: u64 = 1 << 7;
 const KERNEL: u64 = V | R | W | X | A | D;
 
+const FFLAGS: u32 = 0x001;
+const FRM: u32 = 0x002;
+const FCSR: u32 = 0x003;
 const SSTATUS: u32 = 0x100;
 const SIE: u32 = 0x104;
 const STVEC: u32 = 0x105;
@@ -77,6 +80,13 @@ const MIP: u32 = 0x344;
 
 /// Turns CSRRS into CSRRC.
 const CLEARS: u32 = 1 << 12;
+/// The number of the source register becomes the operand of a CSR instruction.
+const IMMEDIATE: u32 = 1 << 14;
+/// Turns loads and stores of 2, 4 or 8 bytes into those of the floating-point
+/// registers.
+const FLOAT_ACCESS: u32 = 1 << 2;
+/// Causes that a table of a vectored handler covers.
+const VECTORS: i32 = 16;
 /// Software, timer and external interrupts of both privileged modes.
 const INTERRUPTS: u64 = 0xaaa;
 const MPP: u64 = 3 << 11;
@@ -142,6 +152,16 @@ fn sll(rd: u32, rs1: u32, rs2: u32) -> u32 {
 /// `amoadd` (`0`), `amoswap` (`1`), `lr` (`2`) or `sc` (`3`).
 fn atomic(funct5: u32, width: u32, rd: u32, rs1: u32, rs2: u32) -> u32 {
     (funct5 << 27) | (rs2 << 20) | (rs1 << 15) | (width << 12) | (rd << 7) | 0x2f
+}
+
+/// `handler` behind a table that leads to it, so that programs can select
+/// vectored interrupts.
+fn vectored(handler: Vec<u32>) -> Vec<u32> {
+    let mut code: Vec<u32> = (0..VECTORS)
+        .map(|cause| jal(0, 4 * (VECTORS - cause)))
+        .collect();
+    code.extend(handler);
+    code
 }
 
 /// Handler of a program that starts in `initial` mode, and again after a failed
@@ -294,6 +314,108 @@ fn vector_access(random: &mut Random) -> Vec<u32> {
     vec![vsetvli(5, 0, 0), vadd_vi(8, 8, 1), access]
 }
 
+/// Scalar or vector operations that raise flags, in every rounding mode.
+fn float_operation(random: &mut Random) -> Vec<u32> {
+    // The dynamic mode, the static ones and a reserved one.
+    let mode = pick(random, &[7, 7, 7, 7, 0, 1, 2, 3, 4, 5]);
+    // Binary32, binary64 or binary16.
+    let format = pick(random, &[0, 1, 1, 2]);
+    let [rd, rs1, rs2, rs3] = [0; 4].map(|_| random.below(8) as u32);
+    let integer = scratch(random);
+    let scalar = |funct5: u32, rs2: u32, rs1: u32, funct3: u32, rd: u32| {
+        (funct5 << 27)
+            | (format << 25)
+            | (rs2 << 20)
+            | (rs1 << 15)
+            | (funct3 << 12)
+            | (rd << 7)
+            | 0x53
+    };
+    let integer_format = random.below(4) as u32;
+    let word = match random.below(12) {
+        // Sum, difference, product and quotient.
+        0..=3 => scalar(random.below(4) as u32, rs2, rs1, mode, rd),
+        4 => scalar(0b01011, 0, rs1, mode, rd),
+        5 => {
+            let opcode = pick(random, &[0x43, 0x47, 0x4b, 0x4f]);
+            (rs3 << 27)
+                | (format << 25)
+                | (rs2 << 20)
+                | (rs1 << 15)
+                | (mode << 12)
+                | (rd << 7)
+                | opcode
+        }
+        // Conversion from the next format.
+        6 => scalar(0b01000, (format + 1) % 3, rs1, mode, rd),
+        7 => scalar(0b11000, integer_format, rs1, mode, integer),
+        8 => scalar(0b11010, integer_format, integer, mode, rd),
+        9 => scalar(0b10100, rs2, rs1, random.below(3) as u32, integer),
+        10 => scalar(0b11110, 0, integer, 0, rd),
+        _ => {
+            // Sum, quotient, square root or fused operation of 16 bytes.
+            let [low, high] = [0, 1].map(|_| 8 + random.below(3) as u32);
+            let (funct6, vs1) = pick(random, &[(0x00, low), (0x20, low), (0x13, 0), (0x2c, low)]);
+            let vtype = pick(random, &[1 << 3, 2 << 3, 3 << 3]);
+            let operation = (funct6 << 26)
+                | (1 << 25)
+                | (high << 20)
+                | (vs1 << 15)
+                | (1 << 12)
+                | (8 << 7)
+                | 0x57;
+            return vec![vsetvli(5, 0, vtype), operation];
+        }
+    };
+    vec![word]
+}
+
+/// An access to the flags or the rounding mode, or a transfer between memory and
+/// a floating-point register.
+fn float_state(random: &mut Random) -> u32 {
+    let value = scratch(random);
+    let csr = pick(random, &[FFLAGS, FFLAGS, FRM, FCSR]);
+    let number = random.below(8) as u32;
+    let pointer = pick(random, &POINTERS);
+    let offset = 8 * (random.below(5) as i32 - 2);
+    match random.below(8) {
+        0 | 1 => csrr(value, csr),
+        2 => csrrw(value, csr, 5),
+        3 => csrrs(value, csr, 6) | CLEARS,
+        // A valid rounding mode.
+        4 => csrrw(0, FRM, random.below(5) as u32) | IMMEDIATE,
+        5 => csrrw(value, FFLAGS, random.below(32) as u32) | IMMEDIATE,
+        6 => ld(number, pointer, offset) | FLOAT_ACCESS,
+        _ => sd(number, pointer, offset) | FLOAT_ACCESS,
+    }
+}
+
+/// Changes who handles traps and interrupts and how, and who reads counters.
+fn trap_control(random: &mut Random) -> u32 {
+    let value = scratch(random);
+    let clears = pick(random, &[0, CLEARS]);
+    match random.below(8) {
+        0 | 1 => csrrs(value, MIDELEG, ENABLES) | clears,
+        2 => csrrs(value, MIP, ENABLES) | clears,
+        3 => csrrw(value, MIP, ENABLES),
+        // The lowest bit selects vectored interrupts.
+        4 => csrrs(0, pick(random, &[MTVEC, STVEC]), 1) | clears | IMMEDIATE,
+        5 => {
+            let counters = pick(random, &[MCOUNTEREN, SCOUNTEREN]);
+            csrrs(value, counters, random.below(8) as u32) | clears | IMMEDIATE
+        }
+        6 => csrrs(value, MEDELEG, 1 << cause::LOAD_MISALIGNED) | clears | IMMEDIATE,
+        // misa, mvendorid, mtinst, mtval2 or the pending interrupts
+        _ => csrr(
+            value,
+            pick(
+                random,
+                &[0x301, 0xf11, 0x34a, 0x34b, MIP, SIP, MTVEC, STVEC],
+            ),
+        ),
+    }
+}
+
 fn status_change(random: &mut Random) -> u32 {
     let csr = pick(random, &[SSTATUS, SSTATUS, MSTATUS]);
     let rd = if random.one_in(2) { scratch(random) } else { 0 };
@@ -323,10 +445,10 @@ fn entry_change(random: &mut Random, change: Change) -> Vec<u32> {
 }
 
 /// One item of a kind that has its bit set in `kinds`.
-fn item(random: &mut Random, change: Change, kinds: u32) -> Item {
+fn item(random: &mut Random, change: Change, kinds: u64) -> Item {
     let value = scratch(random);
     let kind = loop {
-        let kind = random.below(32);
+        let kind = random.below(38);
         if kinds >> kind & 1 != 0 {
             break kind;
         }
@@ -382,7 +504,10 @@ fn item(random: &mut Random, change: Change, kinds: u32) -> Item {
                 csrr(value, MSTATUS),
             ],
         )],
-        _ => vector_access(random),
+        31 => vector_access(random),
+        32..=34 => float_operation(random),
+        35 | 36 => vec![float_state(random)],
+        _ => vec![trap_control(random)],
     })
 }
 
@@ -395,13 +520,13 @@ struct Program {
 impl Program {
     fn new(random: &mut Random, change: Change) -> Self {
         /// Data accesses, branches and changes of the entry.
-        const FREQUENT: u32 = 0b1111 | 0b11 << 12 | 1 << 18;
+        const FREQUENT: u64 = 0b1111 | 0b11 << 12 | 1 << 18;
         let mut items = vec![Item::Code(vec![addi(9, 0, 12)])];
         let length = 12 + random.below(36);
         // A program without most kinds stays longer in one mode and in regions.
-        let mut kinds = FREQUENT | random.next() as u32;
+        let mut kinds = FREQUENT | random.next();
         if random.one_in(2) {
-            kinds &= FREQUENT | random.next() as u32;
+            kinds &= FREQUENT | random.next();
         }
         items.extend((0..length).map(|_| item(random, change, kinds)));
         let mut starts = Vec::new();
@@ -459,8 +584,13 @@ impl System {
                 system.double(DATA_PAGES + page * 0x1000 + lane * 8, random.next());
             }
         }
-        system.words(MACHINE_HANDLER, &machine_handler(system.initial));
-        system.words(SUPERVISOR_HANDLER, &supervisor_handler());
+        let handlers = [
+            (MACHINE_HANDLER, machine_handler(system.initial)),
+            (SUPERVISOR_HANDLER, supervisor_handler()),
+        ];
+        for (address, handler) in handlers {
+            system.words(address, &vectored(handler));
+        }
         for index in 0..4 {
             let pointer = pick(random, &POINTERS);
             let body = [
@@ -821,6 +951,10 @@ fn note(coverage: &mut Coverage, cpu: &RiscVCpu, exit: RiscVExit) {
         exit => format!("{exit:?}"),
     };
     *coverage.entry(name).or_default() += 1;
+    let mode = cpu.fcsr() >> 5;
+    if cpu.fcsr() & 0x1f != 0 {
+        *coverage.entry(format!("flags in mode {mode}")).or_default() += 1;
+    }
 }
 
 fn compare(system: &System, driver: Driver, seed: u64, coverage: &mut Coverage) {
@@ -906,6 +1040,11 @@ fn programs_that_change_the_system_match_direct_execution() {
         "cause 15",
         "Ecall",
         "Wfi",
+        "flags in mode 0",
+        "flags in mode 1",
+        "flags in mode 2",
+        "flags in mode 3",
+        "flags in mode 4",
     ] {
         assert!(coverage.contains_key(name), "{name} in {coverage:?}");
     }

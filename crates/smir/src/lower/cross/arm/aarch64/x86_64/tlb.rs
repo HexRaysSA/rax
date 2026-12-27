@@ -21,6 +21,7 @@ use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
 use super::asm::{Mem, X5};
+use super::homes::StateWord;
 use super::{ACC, Aarch64X86_64Lowerer, RHS, STATE};
 
 /// Opcode of the 8-bit form of ADD.
@@ -71,10 +72,9 @@ impl TlbTable {
     pub(super) fn used_by(self, kind: &OpKind) -> bool {
         match kind {
             OpKind::ArmHostAccess(access) => Self::of(access) == self,
-            OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => sequence
-                .access
-                .as_ref()
-                .is_some_and(|access| Self::new(access.stores, false) == self),
+            OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => [false, true]
+                .into_iter()
+                .any(|stores| sequence.accesses_memory(stores) && Self::new(stores, false) == self),
             // The runtime makes every access of these instructions.
             OpKind::ArmRuntime(_) => false,
             kind => match self {
@@ -99,7 +99,27 @@ pub(super) struct RecentMiss {
 }
 
 impl Aarch64X86_64Lowerer {
-    /// Where the pointer to `table` is.
+    /// The register that points to `table`, if one does.
+    fn table_register(&self, table: TlbTable) -> Option<PhysReg> {
+        match table {
+            TlbTable::Read => self.homes.word(StateWord::ReadTable),
+            TlbTable::Write => self.homes.word(StateWord::WriteTable),
+            TlbTable::UserRead | TlbTable::UserWrite => None,
+        }
+    }
+
+    /// A register that points to `table`, which is `scratch` if none does yet.
+    fn table_base(&mut self, table: TlbTable, scratch: PhysReg) -> PhysReg {
+        if let Some(host) = self.table_register(table) {
+            return host;
+        }
+        let pointer = self.table_pointer(table);
+        self.asm()
+            .emit_mov_rm(scratch, pointer.base, pointer.disp, OpWidth::W64);
+        scratch
+    }
+
+    /// Where the pointer to `table` is in memory.
     fn table_pointer(&self, table: TlbTable) -> Mem {
         if self.linked.is_some() {
             Mem::at(STATE, table.pointer())
@@ -180,9 +200,13 @@ impl Aarch64X86_64Lowerer {
         size: i64,
         table: TlbTable,
     ) -> (Mem, usize) {
-        let pointer = self.table_pointer(table);
         self.emit_entry_offset(address);
-        self.emit_alu_operand(ADD_OPCODE, ACC, pointer);
+        if let Some(host) = self.table_register(table) {
+            self.asm().emit_add_rr(ACC, host, OpWidth::W64);
+        } else {
+            let pointer = self.table_pointer(table);
+            self.emit_alu_operand(ADD_OPCODE, ACC, pointer);
+        }
         self.emit_last_page(RHS, address, size);
         self.emit_alu_operand(CMP_OPCODE, RHS, Mem::at(ACC, 0));
         let miss = self.emit_jcc_placeholder(X86Cond::Ne);
@@ -218,15 +242,13 @@ impl Aarch64X86_64Lowerer {
         let recent = A64FastTlbTable::RECENT_OFFSET;
         let page = recent + A64RecentPages::page_offset(register);
         let limit = recent + A64RecentPages::limit_offset(size as u32);
-        let pointer = self.table_pointer(table);
-        let mut e = self.asm();
-        e.emit_mov_rm(RHS, pointer.base, pointer.disp, OpWidth::W64);
-        e.emit_mov_rr(ACC, address, OpWidth::W64);
-        self.emit_alu_operand(SUB_OPCODE, ACC, Mem::at(RHS, page));
-        self.emit_alu_operand(CMP_OPCODE, ACC, Mem::at(RHS, limit));
+        let base = self.table_base(table, RHS);
+        self.asm().emit_mov_rr(ACC, address, OpWidth::W64);
+        self.emit_alu_operand(SUB_OPCODE, ACC, Mem::at(base, page));
+        self.emit_alu_operand(CMP_OPCODE, ACC, Mem::at(base, limit));
         let miss = self.emit_jcc_placeholder(X86Cond::Ae);
         let addend = page + A64FastTlbEntry::HOST_ADDEND_OFFSET;
-        self.asm().emit_mov_rm(ACC, RHS, addend, OpWidth::W64);
+        self.asm().emit_mov_rm(ACC, base, addend, OpWidth::W64);
         let entry = RecentMiss {
             address,
             size,
@@ -238,8 +260,8 @@ impl Aarch64X86_64Lowerer {
         (Self::host_operand(address), miss)
     }
 
-    /// Look up an access in the whole table. `RHS` still points to it. Returns
-    /// the jump of a miss.
+    /// Look up an access in the whole table. Its register or `RHS` still points
+    /// to it. Returns the jump of a miss.
     pub(super) fn emit_recent_miss(&mut self, miss: RecentMiss) -> Result<usize, LowerError> {
         let RecentMiss {
             address,
@@ -249,17 +271,16 @@ impl Aarch64X86_64Lowerer {
             resume,
         } = miss;
         self.emit_entry_offset(address);
-        self.asm().emit_add_rr(RHS, ACC, OpWidth::W64);
+        let base = self.table_register(table).unwrap_or(RHS);
+        self.asm().emit_lea_sib(RHS, Some(base), ACC, 1, 0);
         self.emit_last_page(ACC, address, size);
         self.emit_alu_operand(CMP_OPCODE, ACC, Mem::at(RHS, 0));
         let absent = self.emit_jcc_placeholder(X86Cond::Ne);
-        let pointer = self.table_pointer(table);
         let addend = A64FastTlbEntry::HOST_ADDEND_OFFSET;
         self.load_vector128(X5, Mem::at(RHS, 0));
-        let mut e = self.asm();
-        e.emit_mov_rm(ACC, RHS, addend, OpWidth::W64);
-        e.emit_mov_rm(RHS, pointer.base, pointer.disp, OpWidth::W64);
-        self.store_vector128(Mem::at(RHS, page), X5);
+        self.asm().emit_mov_rm(ACC, RHS, addend, OpWidth::W64);
+        let base = self.table_base(table, RHS);
+        self.store_vector128(Mem::at(base, page), X5);
         self.emit_jump_to(resume)?;
         Ok(absent)
     }

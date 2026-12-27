@@ -245,7 +245,8 @@ fn admits(kind: &OpKind, allow_mem: bool, allow_pairs: bool) -> bool {
         OpKind::ArmSimdLong(l) => l.shape_valid(),
         OpKind::ArmSimdNarrow(n) => n.shape_valid(),
         OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => {
-            (allow_mem || sequence.access.is_none()) && lowers_sequence(sequence)
+            (allow_mem || !kind.reads_memory() && !kind.writes_memory())
+                && lowers_sequence(sequence)
         }
         OpKind::ArmRuntime(operation) => operation.valid() && (allow_mem || !kind.reads_memory()),
         OpKind::ArmHost(operation) => lowers_encoded_instruction(operation),

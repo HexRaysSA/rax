@@ -4,14 +4,17 @@
 //! Every program runs unoptimized, after each optimizer pass alone, after a
 //! random sequence of passes, after the pipelines of both levels, and after the
 //! pipeline for a region in which some blocks are callouts and native code may
-//! stop after others. The runs must end with the same exit, registers, status
-//! flags and memory. They must also agree at the exits inside a program: at a
-//! memory fault when the function promises precise memory exits, and on every
-//! edge where native code may stop.
+//! stop after others. The runs must make the same memory accesses in the same
+//! order and end with the same exit, registers, status flags and memory. They
+//! must also agree at the exits inside a program: at a memory fault when the
+//! function promises precise memory exits, and on every edge where native code
+//! may stop. The default contract also lets control enter at any block, so
+//! that O2 without a contract runs from every block that it leaves.
 //!
 //! `RAX_OPT_PROGRAMS` sets the number of programs per guest and `RAX_OPT_SEED`
 //! the first seed.
 
+mod accesses;
 mod lifted;
 mod metadata;
 mod program;
@@ -19,8 +22,14 @@ mod program;
 use std::collections::{HashMap, HashSet};
 
 use rax_model_ebpf::EbpfTrap;
+use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::memory::{FlatMemory, SmirMemory};
-use rax_smir::ir::types::{BlockId, GuestAddr, VReg};
+use rax_smir::ir::ops::{OpKind, SmirOp};
+use rax_smir::ir::types::{
+    Address, ArchReg, ArmReg, BlockId, DispSize, FunctionId, GuestAddr, MemWidth, OpId, OpWidth,
+    SignExtend, SrcOperand, VReg,
+};
+use rax_smir::ir::validate::FunctionShape;
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use rax_smir::optimize::{
     OptLevel, RegionContract, optimize_function, optimize_region, pass_names, run_passes,
@@ -29,6 +38,7 @@ use rax_smir::optimize::{
 
 use crate::context::{ExitReason, SmirContext};
 use crate::interpret::{BlockResult, SmirInterpreter};
+use accesses::{Access, RecordedMemory, different_accesses};
 use program::{DATA, DATA_SIZE, Guest, Random, Shape, observed_flags, program, registers};
 
 /// Programs per guest in an ordinary test run.
@@ -57,6 +67,7 @@ struct Outcome {
     exit: ExitReason,
     state: State,
     memory: Vec<u8>,
+    accesses: Vec<Access>,
     arrivals: Vec<Arrival>,
 }
 
@@ -135,12 +146,13 @@ impl Watch {
     }
 }
 
-/// Interpret `function` from its entry. `None` when it exceeds the block limit.
+/// Interpret `function` from the block at `entry`. `None` when it exceeds the
+/// block limit.
 fn execute(
     function: &SmirFunction,
     guest: Guest,
-    initial: &[(VReg, u64)],
-    data: &[u8],
+    entry: GuestAddr,
+    input: &Input,
     watch: &Watch,
 ) -> Option<Outcome> {
     let mut interpreter = SmirInterpreter::new();
@@ -151,14 +163,16 @@ fn execute(
         .map(|block| (block.guest_pc, block))
         .collect();
     let mut context = context(guest);
-    for &(register, value) in initial {
+    for &(register, value) in &input.registers {
         context.write_vreg(register, value);
     }
     let mut memory = FlatMemory::with_base(DATA, DATA_SIZE);
-    memory.write(DATA, data).expect("the data fits the memory");
+    memory
+        .write(DATA, &input.data)
+        .expect("the data fits the memory");
+    let mut memory = RecordedMemory::new(memory);
 
-    let entry = function.entry_block().expect("the entry block exists");
-    let mut pc = entry.guest_pc;
+    let mut pc = entry;
     let mut arrivals = Vec::new();
     for _ in 0..BLOCK_LIMIT {
         context.pc = pc;
@@ -177,12 +191,14 @@ fn execute(
             BlockResult::Exit(exit) => {
                 let mut memory_out = vec![0; DATA_SIZE];
                 memory
+                    .memory
                     .read(DATA, &mut memory_out)
                     .expect("the data stays readable");
                 return Some(Outcome {
                     exit,
                     state: state(guest, &mut context),
                     memory: memory_out,
+                    accesses: memory.accesses,
                     arrivals,
                 });
             }
@@ -210,6 +226,9 @@ fn difference(
             "exit {:?} instead of {:?}",
             actual.exit, expected.exit
         ));
+    }
+    if let Some(text) = different_accesses(&expected.accesses, &actual.accesses) {
+        return Some(text);
     }
     if expected.memory != actual.memory {
         return Some("memory differs".into());
@@ -254,6 +273,9 @@ fn difference(
 struct Comparison<'a> {
     shape: Shape,
     inputs: &'a [Input],
+    /// Blocks that the runs start with. One that the optimizer merged or
+    /// removed no longer exists for its callers and is left out.
+    entries: &'a [GuestAddr],
     /// Blocks after which native code may stop.
     stops: &'a HashSet<BlockId>,
 }
@@ -266,6 +288,9 @@ fn check(
 ) -> Option<String> {
     let mut optimized = original.clone();
     transform(&mut optimized);
+    if let Err(message) = FunctionShape::of(original).check(&optimized) {
+        return Some(message);
+    }
     let shape = comparison.shape;
     let watch = Watch::new(
         original,
@@ -277,15 +302,19 @@ fn check(
         .iter()
         .map(|block| block.guest_pc)
         .collect();
-    comparison.inputs.iter().find_map(|input| {
-        let run = |function: &SmirFunction| {
-            execute(function, shape.guest, &input.registers, &input.data, &watch)
-        };
+    let entries = comparison
+        .entries
+        .iter()
+        .filter(|&entry| blocks.contains(entry));
+    let mut runs = entries.flat_map(|&entry| comparison.inputs.iter().map(move |i| (entry, i)));
+    runs.find_map(|(entry, input)| {
+        let run = |function: &SmirFunction| execute(function, shape.guest, entry, input, &watch);
         let expected = run(original)?;
-        match run(&optimized) {
-            Some(actual) => difference(shape, &blocks, &expected, &actual),
-            None => Some("endless execution".into()),
-        }
+        let text = match run(&optimized) {
+            Some(actual) => difference(shape, &blocks, &expected, &actual)?,
+            None => "endless execution".into(),
+        };
+        Some(format!("from {entry:#x}: {text}"))
     })
 }
 
@@ -449,16 +478,18 @@ fn compare_programs(guest: Guest) {
                 data: (0..DATA_SIZE).map(|_| random.next() as u8).collect(),
             })
             .collect();
-        let ends = |input: &Input| {
-            let watch = Watch::default();
-            execute(&original, guest, &input.registers, &input.data, &watch).is_some()
-        };
+        let addresses: Vec<GuestAddr> =
+            original.blocks.iter().map(|block| block.guest_pc).collect();
+        let (entry, inner) = addresses.split_at(1);
+        let ends =
+            |input: &Input| execute(&original, guest, entry[0], input, &Watch::default()).is_some();
         finished += usize::from(inputs.iter().any(ends));
 
         let nowhere = HashSet::new();
         let whole = Comparison {
             shape,
             inputs: &inputs,
+            entries: entry,
             stops: &nowhere,
         };
         let compare = |name: &str, transform: &dyn Fn(&mut SmirFunction)| {
@@ -482,6 +513,14 @@ fn compare_programs(guest: Guest) {
                 optimize_function(function, level);
             });
         }
+        let inside = Comparison {
+            inputs: &inputs[..1],
+            entries: inner,
+            ..whole
+        };
+        assert_equivalent(&original, inside, seed, "O2, entered inside", &|function| {
+            optimize_function(function, OptLevel::O2);
+        });
         compare("O2 of a region", &|function| {
             optimize_region(function, OptLevel::O2, &closed);
         });
@@ -515,6 +554,82 @@ fn compare_programs(guest: Guest) {
         finished as u64 * 10 >= programs * 8,
         "only {finished} of {programs} programs end"
     );
+}
+
+/// Changes that keep the final registers and memory, or the result from the
+/// entry, but that a device or a caller of an inner block would notice.
+#[test]
+fn the_comparison_finds_changes_that_the_final_state_hides() {
+    let x = |n| VReg::Arch(ArchReg::Arm(ArmReg::X(n)));
+    let load = |dst, offset| OpKind::Load {
+        dst,
+        addr: Address::BaseOffset {
+            base: Guest::Aarch64.base(),
+            offset,
+            disp_size: DispSize::Auto,
+        },
+        width: MemWidth::B8,
+        sign: SignExtend::Zero,
+    };
+    let mov = |dst, value| OpKind::Mov {
+        dst,
+        src: SrcOperand::Imm(value),
+        width: OpWidth::W64,
+    };
+    let mut original = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
+    let mut first = SmirBlock::new(BlockId(0), 0x1000);
+    first.ops = vec![
+        SmirOp::new(OpId(0), 0x1000, load(VReg::virt(1), 0)),
+        SmirOp::new(OpId(1), 0x1004, load(x(1), 8)),
+        SmirOp::new(OpId(2), 0x1008, mov(x(0), 5)),
+    ];
+    first.terminator = Terminator::Branch { target: BlockId(1) };
+    original.add_block(first);
+    let mut second = SmirBlock::new(BlockId(1), 0x1400);
+    let sum = OpKind::Add {
+        dst: x(2),
+        src1: x(0),
+        src2: SrcOperand::Imm(1),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    };
+    second.ops = vec![SmirOp::new(OpId(0), 0x1400, sum)];
+    second.terminator = Terminator::Return { values: Vec::new() };
+    original.add_block(second);
+
+    let shape = Shape {
+        guest: Guest::Aarch64,
+        precise_memory_exits: true,
+        yield_backward_edges: false,
+    };
+    let inputs = [Input {
+        registers: registers(&mut Random::new(1), Guest::Aarch64),
+        data: vec![0; DATA_SIZE],
+    }];
+    let nowhere = HashSet::new();
+    let from = |entry: &GuestAddr, transform: &dyn Fn(&mut SmirFunction)| {
+        let comparison = Comparison {
+            shape,
+            inputs: &inputs,
+            entries: std::slice::from_ref(entry),
+            stops: &nowhere,
+        };
+        check(&original, comparison, transform)
+    };
+    assert_eq!(from(&0x1000, &|_| {}), None);
+    assert_eq!(from(&0x1400, &|_| {}), None);
+
+    let lost = from(&0x1000, &|function| {
+        function.blocks[0].ops.remove(0);
+    });
+    assert!(lost.is_some_and(|text| text.contains("access 0 is")));
+    let swapped = from(&0x1000, &|function| function.blocks[0].ops.swap(0, 1));
+    assert!(swapped.is_some_and(|text| text.contains("access 0 is")));
+
+    // X0 is 5 only for control that comes from the first block.
+    let constant = |function: &mut SmirFunction| function.blocks[1].ops[0].kind = mov(x(2), 6);
+    assert_eq!(from(&0x1000, &constant), None);
+    assert!(from(&0x1400, &constant).is_some_and(|text| text.contains("exit state")));
 }
 
 #[test]

@@ -2,11 +2,12 @@
 //!
 //! Instructions in a row often access one stack frame or one object, through the
 //! same base register or a copy of it. The first of these accesses looks up the
-//! page of the whole range that they cover and keeps the distance between guest
-//! and host addresses in a temporary, the window. The later ones only have to
-//! test whether that has worked. If not, because the range is in two pages or
-//! its page is not in the fast TLB, each access has a lookup of its own in cold
-//! code. So every access faults where it would without a window.
+//! page of the whole range that they cover and keeps the host address of the
+//! range in a temporary, the window. The later ones only have to test whether
+//! that has worked, and they use neither the base register nor an address
+//! computation. If it has not worked, because the range is in two pages or its
+//! page is not in the fast TLB, each access has a lookup of its own in cold code.
+//! So every access faults where it would without a window.
 //!
 //! A translation that the guest invalidates must not be used any more. Only the
 //! interpreter and changes of EFLAGS.AC invalidate translations or access
@@ -15,9 +16,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::SmirFunction;
 use crate::ir::ops::OpKind;
 use crate::ir::types::BlockId;
+use crate::ir::{SmirFunction, Terminator};
 use crate::lower::LowerError;
 use crate::optimize::{AccessRun, access_runs_of};
 
@@ -35,12 +36,14 @@ const MAX_WINDOWS: usize = 2;
 /// more often.
 const MAX_SPAN: i64 = 256;
 
-/// The temporary that holds the distance from guest to host addresses for the
-/// accesses of a run, or 0 if each of them needs a lookup of its own.
+/// The temporary that holds the host address of the accesses of a run, or 0 if
+/// each of them needs a lookup of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Window {
     run: u32,
-    pub distance: u8,
+    pub pointer: u8,
+    /// Place in the run to which the pointer leads.
+    origin: i64,
 }
 
 /// The windows at one point of the emitted code.
@@ -61,7 +64,7 @@ impl Windows {
     /// Bit set of the temporaries.
     pub fn temps(&self) -> u32 {
         self.iter()
-            .fold(0, |temps, window| temps | 1 << window.distance)
+            .fold(0, |temps, window| temps | 1 << window.pointer)
     }
 
     /// Forget the windows for which `ends` holds.
@@ -88,6 +91,8 @@ pub(super) struct Range {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Member {
     run: u32,
+    /// Place of the access in the run.
+    offset: i64,
     range: Range,
     /// Another access of the run follows.
     continues: bool,
@@ -112,16 +117,18 @@ pub(super) enum Lookup {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WindowLookup {
     pub window: Window,
-    /// The range whose lookup sets the distance, unless an earlier access has
+    /// The range whose lookup sets the pointer, unless an earlier access has
     /// done so.
     pub opens: Option<Range>,
+    /// Distance of the access from the pointer, less than [`MAX_SPAN`].
+    pub displacement: i64,
     is_last: bool,
 }
 
 impl WindowLookup {
-    /// Register of the distance if this access sets it.
+    /// Register of the pointer if this access sets it.
     pub fn opened(&self) -> Option<u8> {
-        self.opens.map(|_| self.window.distance)
+        self.opens.map(|_| self.window.pointer)
     }
 }
 
@@ -137,16 +144,18 @@ impl Runs {
     ) -> Self {
         let mut result = Self::default();
         // Linear addresses outside 64-bit mode wrap at 32 bits, so that the
-        // distance is not the same for all addresses of a range.
+        // distance of two addresses is not always the one of their operands.
         if options.mode32 || options.no_memory {
             return result;
         }
         let is_emitted = |id: &BlockId| !options.exits.contains_key(id) && !callouts.contains(id);
         let mut chain: Vec<BlockId> = Vec::new();
         for id in order {
+            // A callee can use every register.
             let follows = chain
                 .last()
                 .and_then(|previous| function.get_block(*previous))
+                .filter(|block| !matches!(block.terminator, Terminator::Call { .. }))
                 .is_some_and(|block| region_successors(&block.terminator).contains(id))
                 && predecessors.get(id) == Some(&1);
             if !follows || !is_emitted(id) {
@@ -207,6 +216,7 @@ impl Runs {
             };
             let member = Member {
                 run: self.count,
+                offset: access.offset,
                 range: Range {
                     offset: access.offset - low,
                     bytes: (high - low) as u32,
@@ -262,6 +272,7 @@ impl RegionEmitter<'_> {
             return Ok(Lookup::Window(WindowLookup {
                 window,
                 opens: None,
+                displacement: member.offset - window.origin,
                 is_last: !member.continues,
             }));
         }
@@ -269,16 +280,18 @@ impl RegionEmitter<'_> {
         let Some(slot) = slot.filter(|_| member.continues && self.has_spare_temps()) else {
             return Ok(Lookup::Separate);
         };
-        let distance = self.alloc_temp()?;
-        self.free_temp(distance);
+        let pointer = self.alloc_temp()?;
+        self.free_temp(pointer);
         let window = Window {
             run: member.run,
-            distance,
+            pointer,
+            origin: member.offset - member.range.offset,
         };
         self.state.windows.0[slot] = Some(window);
         Ok(Lookup::Window(WindowLookup {
             window,
             opens: Some(member.range),
+            displacement: member.range.offset,
             is_last: false,
         }))
     }
@@ -294,8 +307,8 @@ impl RegionEmitter<'_> {
 }
 
 impl StaticState {
-    /// End the window whose distance is in `temp`.
+    /// End the window whose pointer is in `temp`.
     pub(super) fn end_window_in(&mut self, temp: u8) {
-        self.windows.end(|window| window.distance == temp);
+        self.windows.end(|window| window.pointer == temp);
     }
 }

@@ -32,10 +32,16 @@ fn independently_decoded_register_maps_preserve_cpu0_coherence() {
     let original = state();
     let raw = encode(&original).unwrap();
     let base: CpuState = decode(&raw).unwrap();
-    let entry: CpuState = decode(&raw).unwrap();
+    let mut entry: CpuState = decode(&raw).unwrap();
+    // The order in a map depends on its capacity, and so on its history.
+    let CpuState::Aarch64(saved) = &mut entry else {
+        unreachable!()
+    };
+    let execution = saved.sregs.execution.as_mut().unwrap();
+    execution.sysregs.impl_defined.reserve(1 << 10);
     assert_eq!(base.as_aarch64().unwrap(), entry.as_aarch64().unwrap());
-    // Make the actual counterexample observable rather than assuming that two
-    // randomized maps necessarily serialize in the same order.
+    // Make the actual counterexample observable rather than assuming that the
+    // two maps serialize in different orders.
     assert_ne!(encode(&base).unwrap(), encode(&entry).unwrap());
     let emulator = EmulatorState::default();
     CpuSnapshots::validate_entries(

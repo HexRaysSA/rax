@@ -45,10 +45,7 @@ pub(super) fn execute(
     } else if scalar {
         [cpu.read_mem(address, element_bits / 8)?, 0]
     } else {
-        [
-            cpu.read_mem(address, 8)?,
-            cpu.read_mem(address.wrapping_add(8), 8)?,
-        ]
+        cpu.load_words(address)?
     };
     let original = cpu.regs.xmm[destination as usize];
     let first = u128::from(original[0]) | (u128::from(original[1]) << 64);

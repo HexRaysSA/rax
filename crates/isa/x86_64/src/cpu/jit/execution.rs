@@ -75,7 +75,9 @@ impl X86_64Vcpu {
                 self.jit_run_region_verified(region);
                 return;
             }
+            let (entry, before) = (self.regs.rip, self.insn_count);
             self.jit_run_region_native_with_budget(region, loop_budget);
+            self.jit_count_run(entry, self.regs.rip, self.insn_count.wrapping_sub(before));
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -117,7 +119,6 @@ impl X86_64Vcpu {
         gr.cmpxchg8b16b_fn = rax_jit_cmpxchg8b16b as usize as u64;
         gr.xsave_fn = rax_jit_xsave as usize as u64;
         gr.cache_control_fn = rax_jit_cache_control as usize as u64;
-        gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
         gr.string_op_fn = rax_jit_string_op as usize as u64;
         gr.msr_fn = rax_jit_msr as usize as u64;
         gr.pmc_fn = rax_jit_pmc as usize as u64;
@@ -148,7 +149,7 @@ impl X86_64Vcpu {
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         gr.tlbs_by_ac = self.prepare_jit_fast_tlbs(self.regs.rflags, self.pkru);
         let enable_read = allow_fast_tlb
-            && !self.mmu.mem_rec_on()
+            && !self.mmu.records_everything()
             && (self.mmu.has_flat_translation() || self.mmu.user_tables.is_none())
             && self.jit_mem_trace.is_none();
         let enable_write = enable_read
@@ -161,6 +162,10 @@ impl X86_64Vcpu {
             if !enable_write {
                 *write = rax_smir::abi::x86_64::x86_disabled_tlb();
             }
+        }
+        if crate::privilege::checks_alignment(&self.sregs) {
+            // The inline lookup does not look at the alignment.
+            gr.tlbs_by_ac[1] = [rax_smir::abi::x86_64::x86_disabled_tlb(); 2];
         }
         let current = usize::from(self.regs.rflags & flags::bits::AC != 0);
         [gr.jit_read_tlb, gr.jit_write_tlb] = gr.tlbs_by_ac[current];
@@ -268,6 +273,8 @@ impl X86_64Vcpu {
         gr.x86_vsib_frontier_lane_plus_one = 0;
         gr.x86_vsib_instruction_ordinal = 0;
         gr.io_request = 0;
+        // A chain leaves its own callout in the register file.
+        gr.insn_fallback_fn = rax_jit_exec_fallback_insn as usize as u64;
         gr.vector_active = 0;
         gr.mmx_active = 0;
         gr.x87_state_active = 0;
@@ -279,49 +286,19 @@ impl X86_64Vcpu {
             gr.ds_base = self.sregs.ds.base;
             gr.es_base = self.sregs.es.base;
             gr.ss_base = self.sregs.ss.base;
+            gr.near_target_limit = u64::from(self.jit_near_target_limit());
         }
         gr.pkru = self.pkru;
         gr.cr0 = self.sregs.cr0;
         gr.cr4 = self.sregs.cr4;
         gr.efer = self.sregs.efer;
         gr.cs_l = u64::from(self.sregs.cs.l);
-        gr.cpl = if self.regs.rflags & flags::bits::VM != 0 {
-            3
-        } else {
-            u64::from(self.sregs.cs.selector & 3)
-        };
+        self.load_privilege_level(&mut gr);
         let apx_on = self.apx_enabled();
         gr.apx_enabled = u64::from(apx_on);
         gr.kernel_gs_base = self.kernel_gs_base;
         if region.uses_system_state {
-            gr.tsc_adjust = self.tsc_adjust;
-            gr.tsc_aux = self.tsc_aux;
-            gr.misc_enable = self.misc_enable;
-            gr.pat = self.pat;
-            gr.umwait_control = self.umwait_control;
-            gr.star = self.sregs.star;
-            gr.lstar = self.sregs.lstar;
-            gr.cstar = self.sregs.cstar;
-            gr.fmask = self.sregs.fmask;
-            gr.sysenter_cs = self.sregs.sysenter_cs;
-            gr.sysenter_esp = self.sregs.sysenter_esp;
-            gr.sysenter_eip = self.sregs.sysenter_eip;
-            gr.xcr0 = self.xcr0;
-            gr.xgetbv1 = self.xgetbv1_value;
-            gr.cr2 = self.sregs.cr2;
-            gr.cr3 = self.sregs.cr3;
-            gr.dr0 = self.sregs.dr0;
-            gr.dr1 = self.sregs.dr1;
-            gr.dr2 = self.sregs.dr2;
-            gr.dr3 = self.sregs.dr3;
-            gr.dr6 = self.sregs.dr6;
-            gr.dr7 = self.sregs.dr7;
-            gr.tr_type = u64::from(self.sregs.tr.type_ & 0x0F);
-            gr.cpuid_xeon_phi_avx512 = u64::from(self.xeon_phi_avx512_enabled());
-            gr.cpuid_vp2intersect = u64::from(self.vp2intersect_enabled());
-            gr.cpuid_sse4a = u64::from(self.sse4a_enabled());
-            gr.cpuid_tbm = u64::from(self.tbm_enabled());
-            gr.cpuid_xop = u64::from(self.xop_enabled());
+            self.load_system_registers(&mut gr);
         }
         if region.uses_cr8 {
             gr.cr8 = match self.mmu.task_priority() {
@@ -440,38 +417,13 @@ impl X86_64Vcpu {
         // Stateful control instructions and interpreter callouts commit through
         // the marshalled ABI before returning at a precise next-instruction PC.
         if region.uses_system_state {
-            self.xcr0 = gr.xcr0;
-            self.pkru = gr.pkru;
-            self.tsc_adjust = gr.tsc_adjust;
-            self.tsc_aux = gr.tsc_aux;
-            self.misc_enable = gr.misc_enable;
-            self.pat = gr.pat;
-            self.umwait_control = gr.umwait_control;
-            self.sregs.cr0 = gr.cr0;
-            self.sregs.cr2 = gr.cr2;
-            self.sregs.cr3 = gr.cr3;
-            self.sregs.cr4 = gr.cr4;
+            self.store_system_registers(&gr);
             if region.uses_cr8 {
                 self.sregs.cr8 = gr.cr8;
                 if let Ok(tpr) = self.mmu.task_priority() {
                     self.sregs.cr8 = u64::from(tpr >> 4);
                 }
             }
-            self.sregs.dr0 = gr.dr0;
-            self.sregs.dr1 = gr.dr1;
-            self.sregs.dr2 = gr.dr2;
-            self.sregs.dr3 = gr.dr3;
-            self.sregs.dr6 = gr.dr6;
-            self.sregs.dr7 = gr.dr7;
-            self.sregs.efer = gr.efer;
-            self.sregs.star = gr.star;
-            self.sregs.lstar = gr.lstar;
-            self.sregs.cstar = gr.cstar;
-            self.sregs.fmask = gr.fmask;
-            self.sregs.sysenter_cs = gr.sysenter_cs;
-            self.sregs.sysenter_esp = gr.sysenter_esp;
-            self.sregs.sysenter_eip = gr.sysenter_eip;
-            self.sregs.fs.base = gr.fs_base;
         }
         self.sregs.gs.base = gr.gs_base;
         self.kernel_gs_base = gr.kernel_gs_base;

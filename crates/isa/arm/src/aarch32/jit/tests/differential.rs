@@ -183,7 +183,7 @@ fn check_with(
     let mut actual = env.clone();
     jit.set_threshold(1);
     jit.set_verify(false);
-    let actual_exit = jit.run(&mut actual, budget);
+    let actual_exit = actual.run(&mut jit, budget);
 
     let (expected_state, actual_state) = (expected.observe(), actual.observe());
     assert!(
@@ -209,7 +209,20 @@ fn check_with(
             env.observe().state,
         );
     }
-    jit.stats()
+    let stats = jit.stats();
+    if stats.system != 0 {
+        // These instructions can write every register of the CPU.
+        let [expected, actual] = [&mut expected, &mut actual].map(|env| {
+            env.cpu.instruction_size = 4;
+            serde_json::to_string(&env.cpu).unwrap()
+        });
+        assert!(
+            expected == actual,
+            "{}\n  interpreter: {expected}\n  native:      {actual}",
+            label()
+        );
+    }
+    stats
 }
 
 /// A random A32 word, weighted towards the classes with small encoding

@@ -31,9 +31,9 @@ macro_rules! word_field {
 
 /// The 1-byte field `$field` of the CPU.
 macro_rules! byte_field {
-    ($field:ident) => {
+    ($($field:tt)+) => {
         ArmCpuField {
-            offset: offset_of!(AArch64Cpu, $field) as u32,
+            offset: offset_of!(AArch64Cpu, $($field)+) as u32,
             bytes: 1,
         }
     };
@@ -260,6 +260,66 @@ fn host_zero_block_bytes() -> u32 {
     if prohibited { 0 } else { 4 << (dczid & 15) }
 }
 
+/// `MSR DAIF, XZR`.
+const WRITE_MASKS: u32 = 0xd51b_423f;
+/// `MSR DAIFClr, #0`.
+const CLEAR_MASKS: u32 = 0xd503_40ff;
+/// Position of PSTATE.DAIF in the register that `MRS` and `MSR` use.
+const MASKS_SHIFT: i64 = 6;
+
+/// `dst = src op operand` for a logical operation with 64 bits.
+macro_rules! logic {
+    ($operation:ident, $dst:expr, $src:expr, $operand:expr) => {
+        OpKind::$operation {
+            dst: $dst,
+            src1: $src,
+            src2: $operand,
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        }
+    };
+}
+
+/// `dst = src >> 6`, which moves the masks from a register to their position in
+/// the CPU.
+fn masks_of(dst: VReg, src: VReg) -> OpKind {
+    OpKind::Shr {
+        dst,
+        src,
+        amount: SrcOperand::Imm(MASKS_SHIFT),
+        width: OpWidth::W64,
+        flags: FlagUpdate::None,
+    }
+}
+
+/// The condition under which the CPU has to execute the instruction `raw`,
+/// although [`system_operations`] has native code for it: it unmasks a pending
+/// interrupt. Not zero in the result means that it does. The burst ends at the
+/// next deadline of a timer, and every device access of native code looks for
+/// interrupts, so none becomes pending without the CPU.
+pub(super) fn unmasked_interrupts(
+    raw: u32,
+    mut temporary: impl FnMut() -> VReg,
+) -> Option<(Vec<OpKind>, VReg)> {
+    let register = general(raw);
+    let writes = raw & !31 == WRITE_MASKS & !31;
+    let clears = raw & !(15 << 8) == CLEAR_MASKS;
+    if !writes && !clears {
+        return None;
+    }
+    let pending = temporary();
+    let mut operations = vec![load(pending, byte_field!(jit.pending_interrupts))];
+    if clears {
+        let cleared = SrcOperand::Imm(i64::from(raw >> 8 & 15));
+        operations.push(logic!(And, pending, pending, cleared));
+    } else if let VReg::Arch(_) = register {
+        let masks = temporary();
+        operations.push(masks_of(masks, register));
+        operations.push(logic!(AndNot, pending, pending, SrcOperand::Reg(masks)));
+    }
+    Some((operations, pending))
+}
+
 /// The operations of the system instruction `raw`, or `None` if native code has
 /// to call the CPU for it. They are precise: no register or field changes before
 /// an access that can fault. `temporary` names a new virtual register.
@@ -295,17 +355,17 @@ pub(super) fn system_operations(
             (0, 4, 4) if privileged && cpu.has_pan_ext() => {
                 Some(vec![store(VReg::Imm(i64::from(crm & 1)), byte_field!(pan))])
             }
-            // DAIFSet. More masks cannot make an interrupt deliverable.
-            (3, 4, 6) if privileged => {
+            // DAIFSet and DAIFClr.
+            (3, 4, 6 | 7) if privileged => {
                 let masks = temporary();
+                let named = SrcOperand::Imm(i64::from(crm));
+                let kept = SrcOperand::Imm(i64::from(!crm & 15));
                 Some(vec![
                     load(masks, byte_field!(daif)),
-                    OpKind::Or {
-                        dst: masks,
-                        src1: masks,
-                        src2: SrcOperand::Imm(i64::from(crm)),
-                        width: OpWidth::W64,
-                        flags: FlagUpdate::None,
+                    if op2 == 6 {
+                        logic!(Or, masks, masks, named)
+                    } else {
+                        logic!(And, masks, masks, kept)
                     },
                     store(masks, byte_field!(daif)),
                 ])
@@ -334,6 +394,17 @@ pub(super) fn system_operations(
             maintenance.then(|| vec![OpKind::Nop])
         }
         // MSR.
+        0b010 | 0b011 if privileged && raw & !31 == WRITE_MASKS & !31 => {
+            let masks = temporary();
+            Some(match general(rt) {
+                VReg::Imm(_) => vec![store(VReg::Imm(0), byte_field!(daif))],
+                register => vec![
+                    masks_of(masks, register),
+                    logic!(And, masks, masks, SrcOperand::Imm(15)),
+                    store(masks, byte_field!(daif)),
+                ],
+            })
+        }
         0b010 | 0b011 => {
             let encoding = system_register(raw);
             let register = field_register(encoding, own_sp(cpu))?;

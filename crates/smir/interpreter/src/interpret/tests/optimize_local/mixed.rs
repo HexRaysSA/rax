@@ -801,17 +801,18 @@ fn compare_programs(guest: Guest) {
         });
     }
     println!("{guest:?} {fired:#?}");
-    let expected: &[&str] = match guest {
-        Guest::X86 | Guest::Arm => &["redundant-compares"],
-        Guest::RiscV => &["forwarded-conditions", "absorbed-definitions"],
-        Guest::Ebpf => &["forwarded-conditions"],
-    };
+    let mut expected = vec!["scalar-simplification", "value-numbering"];
+    if guest == Guest::RiscV {
+        expected.push("absorbed-definitions");
+    }
     for pass in expected {
         assert_ne!(fired[pass], 0, "{pass} changed no program");
     }
     let rules = fired.len() - passes.len();
-    // The x86 lowerers accept two-address operations only.
-    let expected = if guest == Guest::X86 { 15 } else { 30 };
+    // The x86 lowerers accept two-address operations only. 1,500 programs apply
+    // about 21 different rules for x86 and, depending on the seed, 29 to 41 for
+    // the other guests.
+    let expected = if guest == Guest::X86 { 15 } else { 20 };
     assert!(rules > expected, "{rules} rules fired");
 }
 

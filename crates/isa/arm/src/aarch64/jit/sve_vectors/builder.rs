@@ -7,7 +7,7 @@ use std::mem::offset_of;
 
 use super::super::host::host_instruction;
 use super::*;
-use rax_smir::ir::ops::{ArmCpuField, ArmSequence, ArmSequenceAccess, ArmStep};
+use rax_smir::ir::ops::{ArmCpuField, ArmElementAccess, ArmSequence, ArmSequenceAccess, ArmStep};
 use rax_smir::ir::types::{ArchReg, ArmReg, VReg};
 
 pub(super) const G0: u32 = 0;
@@ -115,6 +115,7 @@ impl Builder {
                 requires_zero: None,
                 steps: Vec::new(),
                 access: None,
+                elements: None,
                 vector_sources: 0,
                 vector_destinations: 0,
                 vector_temporaries: 0,
@@ -162,6 +163,18 @@ impl Builder {
         register
     }
 
+    /// The first of `count` temporaries with consecutive numbers, as lists of
+    /// registers need them.
+    pub(super) fn consecutive_temporaries(&mut self, count: u32) -> Option<u32> {
+        let used = self.named | self.sequence.vector_temporaries;
+        let list = (1 << count) - 1;
+        let first = (0..=32 - count)
+            .rev()
+            .find(|first| used >> first & list == 0)?;
+        self.sequence.vector_temporaries |= list << first;
+        Some(first)
+    }
+
     /// Record that an instruction reads `register`, which its fields do not say.
     pub(super) fn reads(&mut self, register: u32) {
         if self.sequence.vector_temporaries >> register & 1 == 0 {
@@ -176,8 +189,21 @@ impl Builder {
         }
     }
 
-    fn step(&mut self, step: ArmStep) {
+    pub(super) fn step(&mut self, step: ArmStep) {
         self.sequence.steps.push(step);
+    }
+
+    /// Emit steps that only run if element `index` is active in the predicate in
+    /// [`G0`]. They compute temporaries or access memory.
+    pub(super) fn if_active(&mut self, size: u32, index: u32, emit: impl FnOnce(&mut Self)) {
+        const TBZ: u32 = 0x3600_0000;
+        let branch = self.sequence.steps.len();
+        self.general(TBZ | (index << size) << 19 | G0, RD);
+        emit(self);
+        let distance = (self.sequence.steps.len() - branch) as u32;
+        if let ArmStep::Instruction { word, .. } = &mut self.sequence.steps[branch] {
+            *word |= distance << 5;
+        }
     }
 
     /// An instruction of the vector unit. `general` has its general-purpose
@@ -424,6 +450,10 @@ impl Builder {
 
     pub(super) fn set_access(&mut self, access: ArmSequenceAccess) {
         self.sequence.access = Some(access);
+    }
+
+    pub(super) fn set_elements(&mut self, elements: ArmElementAccess) {
+        self.sequence.elements = Some(elements);
     }
 
     /// All ones in the active elements of P`number`, and zeros elsewhere. Uses

@@ -4,7 +4,7 @@ use crate::backend_context::BackendContext;
 use crate::board::Command;
 use crate::{
     CheckpointBoundary, CheckpointIoReply, CheckpointIoState, ClockIdle, MemAccess, MemRecord,
-    RetirementRun, RetirementStop, VcpuExit, Vm, budget,
+    MemWatch, RetirementRun, RetirementStop, StopRanges, VcpuExit, Vm, budget,
 };
 #[cfg(feature = "debug")]
 use crate::{DebugAddressSpace, DebuggerControls};
@@ -31,6 +31,15 @@ use rax_state::snapshot::{CpuState, Registers, SystemRegisters};
 use rax_state::x86_64::X86_64Config;
 use rax_state::x86_64::emulator::EmulatorState;
 use std::sync::{Arc, Mutex};
+
+/// What the owner of a CPU can have changed since its last instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerChanges {
+    /// Everything: [`VCpu::step_insns`].
+    Possible,
+    /// Only what [`VCpu::continue_insns`] allows.
+    None,
+}
 
 /// Abstract vCPU interface.
 ///
@@ -182,6 +191,32 @@ pub trait VCpu: Send {
         self.step_insn()
     }
 
+    /// [`VCpu::step_insns`] for an owner that has changed nothing since the last
+    /// call of one of the two functions returned: no memory, no mapping or
+    /// permission of it, no observed address, and no register except for the PC
+    /// and the results of I/O. Other CPUs and devices may have stored to the
+    /// memory if `rax_memory::code_pages` counts their stores.
+    ///
+    /// The CPU goes on with its native code and its translations without
+    /// comparing them with the memory, so a short run costs less. The default
+    /// compares them.
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.step_insns(budget, until, attempted)
+    }
+
+    /// Let [`VCpu::step_insns`] also stop in front of each instruction in
+    /// `stops`, except for the first one that a call executes. This lasts until
+    /// the next call of this function. Returns `false`, and changes nothing, if
+    /// the backend cannot do it. The caller then has to use a budget of one.
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        stops.is_empty()
+    }
+
     /// Whether [`VCpu::step_insn`] is implemented by this backend.
     fn supports_stepping(&self) -> bool {
         false
@@ -267,9 +302,10 @@ pub trait VCpu: Send {
     fn wake(&mut self) {}
 
     /// Set only the program counter, preserving all other architectural and
-    /// backend execution state. Backends should override this when loading a
-    /// full [`CpuState`] has reset semantics or omits implementation-private
-    /// state such as vector registers or monotonic counters.
+    /// backend execution state. Backends should override this when
+    /// [`VCpu::update_state`] has reset semantics or omits
+    /// implementation-private state such as vector registers or monotonic
+    /// counters.
     fn set_current_pc(&mut self, pc: u64) -> Result<()> {
         let mut state = self.get_state()?;
         match &mut state {
@@ -281,7 +317,7 @@ pub trait VCpu: Send {
             CpuState::Hexagon(s) => s.regs.set_pc(pc as u32),
             CpuState::Ebpf(s) => s.regs.pc = pc,
         }
-        self.set_state(&state)
+        self.update_state(&state)
     }
 
     /// Whether this backend records per-access memory events (load/store/fetch)
@@ -297,6 +333,17 @@ pub trait VCpu: Send {
     /// treat this as a no-op.
     fn set_mem_recording(&mut self, _on: bool) {
         let _ = _on;
+    }
+
+    /// Record only the accesses in `watch` until the next call of
+    /// [`Self::set_mem_recording`]. [`Self::step_insns`] then returns behind each
+    /// instruction that has made one, so that the owner sees the access in front
+    /// of the next instruction. The other instructions can run natively.
+    ///
+    /// Returns `false` if the CPU cannot do this. The owner then has to record
+    /// all accesses and to execute single instructions.
+    fn set_mem_watch(&mut self, _watch: &Arc<MemWatch>) -> bool {
+        false
     }
 
     /// Append all buffered memory-access records to `out` and clear the buffer.

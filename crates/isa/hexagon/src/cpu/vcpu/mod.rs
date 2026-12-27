@@ -15,7 +15,7 @@ const THREAD_BATCH_PACKETS: u64 = 4096;
 
 /// Smaller budgets step single packets. The preparation of a run with native
 /// regions costs more than it saves them.
-const REGION_BUDGET: u64 = 64;
+const REGION_BUDGET: u64 = 4;
 
 /// Packets of `step_insns` before the vCPU looks for requests of other
 /// threads.
@@ -64,8 +64,9 @@ impl HexagonVcpu {
         Ok(exit)
     }
 
-    /// Prepare for `advance`, which stops in front of the packet at `until`.
-    /// Memory and state may have changed since the last call.
+    /// Prepare for `advance`, which stops in front of the packets in the stop
+    /// ranges and of the one at `until`. Memory and state may have changed
+    /// since the last call.
     fn begin_run(&mut self, until: Option<u64>) {
         #[cfg(all(
             feature = "smir-jit",
@@ -73,7 +74,9 @@ impl HexagonVcpu {
         ))]
         {
             self.begin_regions();
-            self.stop_regions_at(until.and_then(|pc| u32::try_from(pc).ok()));
+            let until = until.and_then(|pc| u32::try_from(pc).ok());
+            let ranges = Arc::clone(&self.stop_ranges);
+            self.stop_regions_at(&ranges, until);
         }
         #[cfg(not(all(
             feature = "smir-jit",
@@ -111,7 +114,8 @@ impl HexagonVcpu {
         let mut left = budget;
         while left != 0 {
             *attempted = self.current_pc();
-            if until == Some(*attempted) {
+            let is_stop = left != budget && self.stop_ranges.contains(*attempted);
+            if is_stop || until == Some(*attempted) {
                 break;
             }
             // The regions look for changed code and translations themselves.
@@ -383,9 +387,10 @@ impl VCpu for HexagonVcpu {
             return Ok(Some(VcpuExit::Hlt));
         }
         if budget < REGION_BUDGET {
-            for _ in 0..budget {
+            for step in 0..budget {
                 *attempted = self.current_pc();
-                if until == Some(*attempted) {
+                let is_stop = step != 0 && self.stop_ranges.contains(*attempted);
+                if is_stop || until == Some(*attempted) {
                     break;
                 }
                 if let Some(exit) = self.step_counted()? {
@@ -396,6 +401,11 @@ impl VCpu for HexagonVcpu {
         }
         self.begin_run(until);
         self.step_batch(budget, until, attempted)
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.stop_ranges = Arc::clone(stops);
+        true
     }
 
     /// One step is one VLIW packet.

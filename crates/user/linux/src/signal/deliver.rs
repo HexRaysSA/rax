@@ -185,7 +185,7 @@ fn signalfd_notify(p: &ProcState, th: &mut Threads<'_>, sig: i32) {
             && b.wait.signals & sigmask(sig) != 0
         {
             b.woken = true;
-            t.kick.raise(rax_core::sync::kick_bits::SIGNAL);
+            t.kick().raise(rax_core::sync::kick_bits::SIGNAL);
             if let Some(inboxes) = &p.parallel_inboxes {
                 inboxes.kick_tid(t.tid, rax_core::sync::kick_bits::SIGNAL);
             }
@@ -197,7 +197,7 @@ fn signalfd_notify(p: &ProcState, th: &mut Threads<'_>, sig: i32) {
 /// sleeps in ends.
 pub fn signal_wake_up(t: &mut Thread) {
     t.sigpending = true;
-    t.kick.raise(rax_core::sync::kick_bits::SIGNAL);
+    t.kick().raise(rax_core::sync::kick_bits::SIGNAL);
     if let Some(b) = &t.blocked
         && let crate::wait::Resume::Futex(fw) = &b.resume
     {

@@ -1,5 +1,7 @@
 //! opcode_maps.rs
 
+use rax_model_x86_64::apx::rex2_vector_fields;
+
 use crate::lift::x86_64::*;
 
 use crate::ir::flags::FlagUpdate;
@@ -380,6 +382,10 @@ impl X86_64Lifter {
         let prefix2 = X86Prefix {
             cursor: prefix.cursor + map_len,
             operand_size_override: prefix.operand_size_override && !selected_by_repeat_prefix,
+            rex2: prefix.rex2.map(|rex2| {
+                let fields = rex2_vector_fields(opcode2, prefix.rep_prefix);
+                rex2.without_vector_bits(fields, after_opcode.first().copied())
+            }),
             ..prefix.clone()
         };
 

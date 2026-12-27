@@ -12,7 +12,8 @@ pub use x86_64::{X86ApicState, X86RegState, X86SystemSegmentCache, X86X87State};
 
 use super::types::{GuestAddr, MemWidth, OpWidth, VirtualId};
 use super::{X86Segment, X86StringIoKind};
-use std::collections::{HashMap, HashSet};
+use crate::hash::FastHashMap;
+use std::collections::HashSet;
 
 /// Reason for execution exit
 #[derive(Clone, Debug)]
@@ -182,9 +183,9 @@ pub type VecValue = [u64; 16]; // 1024-bit: fits x86 ZMM (512) AND Hexagon HVX (
 #[derive(Clone, Debug, Default)]
 pub struct VRegFile {
     /// Scalar register values
-    values: HashMap<VirtualId, u64>,
+    values: FastHashMap<VirtualId, u64>,
     /// Vector register values (up to 512-bit)
-    vec_values: HashMap<VirtualId, VecValue>,
+    vec_values: FastHashMap<VirtualId, VecValue>,
 }
 
 impl VRegFile {

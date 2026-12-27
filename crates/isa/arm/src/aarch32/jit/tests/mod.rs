@@ -7,6 +7,7 @@ mod differential;
 mod env;
 mod float_control;
 mod half;
+mod kernel;
 mod mixed;
 mod pairs;
 mod runtime;

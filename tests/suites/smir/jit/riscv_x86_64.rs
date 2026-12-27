@@ -1391,14 +1391,14 @@ fn lifted_rv64_scalar_fp_executes_through_helper_abi() {
 
 #[test]
 fn scalar_fp_helper_abi_covers_every_operation_code() {
-    for code in 0..=90u64 {
+    for code in 0..=99u64 {
         let abi_op = RiscVFpOpCode::from_code(code).expect("dense FP ABI code");
         let op = abi_op.into_op();
         assert_eq!(RiscVFpOpCode::from_op(op), Some(abi_op));
         assert_eq!(abi_op as u64, code);
         run_opaque_fp_case(op);
     }
-    assert_eq!(RiscVFpOpCode::from_code(91), None);
+    assert_eq!(RiscVFpOpCode::from_code(100), None);
     assert_eq!(RiscVFpOpCode::from_code(u64::MAX), None);
     assert_eq!(RiscVFpOpCode::from_op(RvOp::Add), None);
 }
@@ -2742,7 +2742,7 @@ fn runtime_layout_matches_codegen_offsets() {
         RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET
     );
     assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 174 * 8);
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 175 * 8);
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 177 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

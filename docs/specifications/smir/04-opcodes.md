@@ -53,6 +53,8 @@ Logical operations are width-masked. `Test` is an AND-for-flags operation. Bit-m
 
 Memory operations carry `Address`, `MemWidth`, and sign-extension information. Predicated Hexagon load/store variants MUST suppress the memory access entirely when the predicate is false, including suppressing faults.
 
+`X86CheckStore` raises the fault of a store without storing. The x86 lifter puts it in front of the predicated stores of an EVEX instruction of exception class E6NF, such as `VEXTRACTF32X4` with an opmask. Such an instruction writes only the selected elements, but its complete operand can fault.
+
 REP/string, pair load/store, vector load/store, and helper-backed memory all remain memory effects and must participate in alias/fault/SMC handling.
 
 ## 8. Atomics and exclusive monitor

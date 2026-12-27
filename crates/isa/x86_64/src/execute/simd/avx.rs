@@ -11,7 +11,8 @@ use crate::cpu::{InsnContext, X86_64Vcpu};
 // VEX-encoded Move Operations
 // =============================================================================
 
-/// VMOVDQA load - VEX.66.0F 6F /r (aligned)
+/// VMOVDQA, VMOVAPS and VMOVAPD load - VEX.66.0F 6F /r, VEX.0F 28 /r and
+/// VEX.66.0F 28 /r (aligned)
 pub fn vmovdqa_load(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
@@ -19,84 +20,72 @@ pub fn vmovdqa_load(
 ) -> Result<Option<VcpuExit>> {
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
 
-    let xmm_dst = reg as usize;
-
-    if vex_l == 0 {
-        // 128-bit XMM
-        if is_memory {
-            if addr & 0xF != 0 {
-                vcpu.inject_exception(13, Some(0))?;
-                return Ok(None);
-            }
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
-        } else {
-            let xmm_src = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-        }
-        // VEX clears upper bits
-        vcpu.regs.ymm_high[xmm_dst][0] = 0;
-        vcpu.regs.ymm_high[xmm_dst][1] = 0;
-    } else {
-        // 256-bit YMM
-        if is_memory {
-            if addr & 0x1F != 0 {
-                vcpu.inject_exception(13, Some(0))?;
-                return Ok(None);
-            }
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.read_mem(addr + 16, 8)?;
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.read_mem(addr + 24, 8)?;
-        } else {
-            let xmm_src = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.regs.ymm_high[xmm_src][0];
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.regs.ymm_high[xmm_src][1];
-        }
+    let alignment = if vex_l == 0 { 16 } else { 32 };
+    if is_memory && addr & (alignment - 1) != 0 {
+        vcpu.inject_exception(13, Some(0))?;
+        return Ok(None);
     }
+    load_ymm(vcpu, vex_l, reg, rm, is_memory, addr)?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
 
-/// VMOVDQU load - VEX.F3.0F 6F /r (unaligned)
+/// Copy the 128 or 256 bits at `addr` or of register `rm` to register `reg` and
+/// clear the bits above. A fault leaves the register as it was.
+fn load_ymm(
+    vcpu: &mut X86_64Vcpu,
+    vex_l: u8,
+    reg: u8,
+    rm: u8,
+    is_memory: bool,
+    addr: u64,
+) -> Result<()> {
+    let mut words = if is_memory {
+        vcpu.load_ymm(addr, vex_l)?
+    } else {
+        vcpu.ymm_words(rm as usize)
+    };
+    if vex_l == 0 {
+        words[2..].fill(0);
+    }
+    vcpu.set_ymm_words(reg as usize, words);
+    Ok(())
+}
+
+/// Copy the low 128 or 256 bits of register `reg` to `addr`, or to register
+/// `rm`, whose bits above become 0. A fault leaves the memory as it was.
+fn store_ymm(
+    vcpu: &mut X86_64Vcpu,
+    vex_l: u8,
+    reg: u8,
+    rm: u8,
+    is_memory: bool,
+    addr: u64,
+) -> Result<()> {
+    let mut words = vcpu.ymm_words(reg as usize);
+    if !is_memory {
+        if vex_l == 0 {
+            words[2..].fill(0);
+        }
+        vcpu.set_ymm_words(rm as usize, words);
+        return Ok(());
+    }
+    if vex_l == 0 {
+        vcpu.store_words(addr, [words[0], words[1]])
+    } else {
+        vcpu.store_words(addr, words)
+    }
+}
+
+/// VMOVDQU, VMOVUPS and VMOVUPD load - VEX.F3.0F 6F /r, VEX.0F 10 /r and
+/// VEX.66.0F 10 /r (unaligned)
 pub fn vmovdqu_load(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
     vex_l: u8,
 ) -> Result<Option<VcpuExit>> {
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let xmm_dst = reg as usize;
-
-    if vex_l == 0 {
-        // 128-bit XMM
-        if is_memory {
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
-        } else {
-            let xmm_src = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-        }
-        vcpu.regs.ymm_high[xmm_dst][0] = 0;
-        vcpu.regs.ymm_high[xmm_dst][1] = 0;
-    } else {
-        // 256-bit YMM
-        if is_memory {
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.read_mem(addr + 16, 8)?;
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.read_mem(addr + 24, 8)?;
-        } else {
-            let xmm_src = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.regs.ymm_high[xmm_src][0];
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.regs.ymm_high[xmm_src][1];
-        }
-    }
+    load_ymm(vcpu, vex_l, reg, rm, is_memory, addr)?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
@@ -117,66 +106,26 @@ pub fn vlddqu_load(
         return vcpu.inject_undefined_instruction();
     }
 
-    let xmm_dst = reg as usize;
-    vcpu.regs.xmm[xmm_dst][0] = vcpu.read_mem(addr, 8)?;
-    vcpu.regs.xmm[xmm_dst][1] = vcpu.read_mem(addr + 8, 8)?;
-
-    if vex_l == 1 {
-        vcpu.regs.ymm_high[xmm_dst][0] = vcpu.read_mem(addr + 16, 8)?;
-        vcpu.regs.ymm_high[xmm_dst][1] = vcpu.read_mem(addr + 24, 8)?;
-    } else {
-        vcpu.regs.ymm_high[xmm_dst][0] = 0;
-        vcpu.regs.ymm_high[xmm_dst][1] = 0;
-    }
-
+    let words = vcpu.load_ymm(addr, vex_l)?;
+    vcpu.set_ymm_words(reg as usize, words);
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
 
-/// VMOVDQA store - VEX.66.0F 7F /r (aligned)
+/// VMOVDQA, VMOVAPS and VMOVAPD store - VEX.66.0F 7F /r, VEX.0F 29 /r and
+/// VEX.66.0F 29 /r (aligned)
 pub fn vmovdqa_store(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
     vex_l: u8,
 ) -> Result<Option<VcpuExit>> {
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let xmm_src = reg as usize;
-
-    if vex_l == 0 {
-        // 128-bit XMM
-        if is_memory {
-            if addr & 0xF != 0 {
-                vcpu.inject_exception(13, Some(0))?;
-                return Ok(None);
-            }
-            vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
-        } else {
-            let xmm_dst = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = 0;
-            vcpu.regs.ymm_high[xmm_dst][1] = 0;
-        }
-    } else {
-        // 256-bit YMM
-        if is_memory {
-            if addr & 0x1F != 0 {
-                vcpu.inject_exception(13, Some(0))?;
-                return Ok(None);
-            }
-            vcpu.write_mem(addr, vcpu.regs.xmm[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 8, vcpu.regs.xmm[xmm_src][1], 8)?;
-            vcpu.write_mem(addr + 16, vcpu.regs.ymm_high[xmm_src][0], 8)?;
-            vcpu.write_mem(addr + 24, vcpu.regs.ymm_high[xmm_src][1], 8)?;
-        } else {
-            let xmm_dst = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.regs.ymm_high[xmm_src][0];
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.regs.ymm_high[xmm_src][1];
-        }
+    let alignment = if vex_l == 0 { 16 } else { 32 };
+    if is_memory && addr & (alignment - 1) != 0 {
+        vcpu.inject_exception(13, Some(0))?;
+        return Ok(None);
     }
+    store_ymm(vcpu, vex_l, reg, rm, is_memory, addr)?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }
@@ -267,38 +216,15 @@ pub fn vmovq_store(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     Ok(None)
 }
 
-/// VMOVDQU store - VEX.F3.0F 7F /r (unaligned)
+/// VMOVDQU, VMOVUPS and VMOVUPD store - VEX.F3.0F 7F /r, VEX.0F 11 /r and
+/// VEX.66.0F 11 /r (unaligned)
 pub fn vmovdqu_store(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
     vex_l: u8,
 ) -> Result<Option<VcpuExit>> {
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let xmm_src = reg as usize;
-
-    if vex_l == 0 {
-        // 128-bit XMM
-        if is_memory {
-            vcpu.store_words(addr, vcpu.regs.xmm[xmm_src])?;
-        } else {
-            let xmm_dst = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = 0;
-            vcpu.regs.ymm_high[xmm_dst][1] = 0;
-        }
-    } else {
-        // 256-bit YMM
-        if is_memory {
-            vcpu.store_words(addr, vcpu.ymm_words(xmm_src))?;
-        } else {
-            let xmm_dst = rm as usize;
-            vcpu.regs.xmm[xmm_dst][0] = vcpu.regs.xmm[xmm_src][0];
-            vcpu.regs.xmm[xmm_dst][1] = vcpu.regs.xmm[xmm_src][1];
-            vcpu.regs.ymm_high[xmm_dst][0] = vcpu.regs.ymm_high[xmm_src][0];
-            vcpu.regs.ymm_high[xmm_dst][1] = vcpu.regs.ymm_high[xmm_src][1];
-        }
-    }
+    store_ymm(vcpu, vex_l, reg, rm, is_memory, addr)?;
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
 }

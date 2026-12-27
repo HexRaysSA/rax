@@ -710,38 +710,17 @@ impl X86_64Lifter {
                         },
                     ));
                 } else {
-                    // Type E6NF does not suppress memory faults. Materialize the
-                    // complete destination, merge active elements, and write the
-                    // complete chunk even when every writemask bit is clear.
-                    let merged = ctx.alloc_vreg();
-                    ops.push(SmirOp::new(
-                        OpId(ops.len() as u16),
-                        pc,
-                        OpKind::VLoad {
-                            dst: merged,
-                            addr: addr.clone(),
-                            width: chunk_width,
-                        },
-                    ));
-                    self.append_evex_vector_mask_result_width(
-                        prefix,
-                        merged,
+                    let mask = VReg::Arch(ArchReg::X86(X86Reg::K(prefix.aaa)));
+                    self.append_evex_checked_vector_store(
+                        addr,
                         raw,
                         elem,
                         chunk_width,
+                        mask,
                         pc,
                         ctx,
                         &mut ops,
                     );
-                    ops.push(SmirOp::new(
-                        OpId(ops.len() as u16),
-                        pc,
-                        OpKind::VStore {
-                            src: merged,
-                            addr,
-                            width: chunk_width,
-                        },
-                    ));
                 }
             } else {
                 self.append_evex_vector_mask_result_width(

@@ -211,8 +211,7 @@ impl Aarch64X86_64Lowerer {
     /// The instruction `raw` if this host has inline code for it.
     fn inline_instruction(&self, raw: u32) -> Option<Instruction> {
         Instruction::decode(Word(raw)).filter(|instruction| match instruction {
-            Instruction::Vector(instruction) => instruction.is_inline(&self.host),
-            Instruction::Arithmetic(instruction) => instruction.is_inline(&self.host),
+            Instruction::Vector(_) | Instruction::Arithmetic(_) => true,
             Instruction::Float(instruction) => instruction.is_inline(&self.host, self.controls),
             Instruction::Half(instruction) => instruction.is_inline(&self.host, self.controls),
             Instruction::Crypto(instruction) => instruction.is_inline(&self.host),

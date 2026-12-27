@@ -1,6 +1,7 @@
 //! Instruction selection interface of a region. The allocator assigns the
 //! physical registers, and each host emits its own instructions for them.
 use super::super::*;
+use super::float::FloatCode;
 use super::values::Micro;
 use super::{Need, PageAccess};
 
@@ -11,14 +12,40 @@ pub(super) type Phys = u8;
 pub(super) enum Operand {
     Register(Phys),
     Constant(u64),
+    /// Register shifted to the left, for a machine that has SHIFTED_OPERANDS.
+    Shifted(Phys, u8),
 }
 
 /// Condition of a branch, a selection or an exit.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Test {
     NotZero(Phys),
+    Zero(Phys),
     Bit(Phys, u8),
+    ClearBit(Phys, u8),
     Compare(Condition, OpWidth, Phys, Operand),
+}
+
+impl Test {
+    /// Condition that the flags of `set_flags` have if the test holds.
+    pub(super) fn condition(self) -> Condition {
+        match self {
+            Test::NotZero(_) | Test::Bit(..) => Condition::Ne,
+            Test::Zero(_) | Test::ClearBit(..) => Condition::Eq,
+            Test::Compare(condition, ..) => condition,
+        }
+    }
+
+    /// The opposite of a test for zero or for a bit.
+    pub(super) fn negated(self) -> Option<Self> {
+        Some(match self {
+            Test::NotZero(register) => Test::Zero(register),
+            Test::Zero(register) => Test::NotZero(register),
+            Test::Bit(register, bit) => Test::ClearBit(register, bit),
+            Test::ClearBit(register, bit) => Test::Bit(register, bit),
+            Test::Compare(..) => return None,
+        })
+    }
 }
 
 /// Position in the code that is bound once and may be used before that.
@@ -69,6 +96,12 @@ pub(super) trait Machine {
     const ZERO: Option<Phys>;
     /// Register that `scratch` operations of the commit may use.
     const SCRATCH: Phys;
+    /// `binary` takes a shifted operand for sums, differences and bitwise
+    /// operations.
+    const SHIFTED_OPERANDS: bool;
+    /// Operations with values, tests for zero or for a bit, and conditional
+    /// accesses do not change the condition flags.
+    const KEEPS_FLAGS: bool;
 
     fn position(&self) -> usize;
     fn label(&mut self) -> Label;
@@ -103,8 +136,12 @@ pub(super) trait Machine {
     /// The destination of a value may be one of its operands.
     fn encodable(op: Binary, width: OpWidth, value: u64) -> bool;
     fn binary(&mut self, op: Binary, width: OpWidth, dst: Phys, a: Phys, b: Operand);
-    fn truth(&mut self, dst: Phys, test: Test);
-    fn select(&mut self, dst: Phys, test: Test, a: Phys, b: Phys);
+    /// Set the condition flags for `truth`, `select` and `jump_flags`, which
+    /// keep them. They hold the condition of the test, and all others for the
+    /// operands of a comparison.
+    fn set_flags(&mut self, test: Test);
+    fn truth(&mut self, dst: Phys, condition: Condition);
+    fn select(&mut self, dst: Phys, condition: Condition, a: Phys, b: Phys);
     fn count_zeros(&mut self, dst: Phys, leading: bool, width: OpWidth, src: Phys);
     fn byte_reverse(&mut self, dst: Phys, width: OpWidth, src: Phys);
     fn bit_reverse(&mut self, dst: Phys, width: OpWidth, src: Phys);
@@ -115,8 +152,6 @@ pub(super) trait Machine {
 
     fn jump(&mut self, label: Label);
     fn jump_if(&mut self, test: Test, sense: bool, label: Label);
-    /// Set the flags for `jump_flags`. Commit code in between keeps them.
-    fn compare(&mut self, condition: Condition, width: OpWidth, a: Phys, b: Operand);
     fn jump_flags(&mut self, condition: Condition, sense: bool, label: Label);
 
     fn replay(&mut self, body: &[Micro], count: usize) -> Option<()>;
@@ -125,6 +160,13 @@ pub(super) trait Machine {
     fn vectors(&mut self, kernel: &simd::Kernel) -> Option<()>;
     fn copy_line(&mut self, to: usize, from: usize);
     fn fence(&mut self);
+
+    /// Compute in the floating point registers of the host. The destination
+    /// can be one of the operands. `float_slow` is the rest of this code for
+    /// special numbers and calls `function`, which `float_function` emits.
+    fn float(&mut self, dst: Phys, code: &FloatCode);
+    fn float_slow(&mut self, code: &FloatCode, function: Label);
+    fn float_function(&mut self);
 
     /// Translate through the table of plain RAM pages. `dst` differs from
     /// `address` and is undefined after a miss.
@@ -135,6 +177,17 @@ pub(super) trait Machine {
     /// These four accesses take their place in the order of all accesses if
     /// other processors use the memory (`Options::ordered`).
     fn fetch(&mut self, dst: Phys, host: Phys, bytes: u32, optional: bool);
+    /// `translate` with a load of the scalar at the address. The destination
+    /// can be the register of the address and does not change before a miss.
+    /// `host` is undefined afterwards.
+    fn translate_and_fetch(
+        &mut self,
+        dst: Phys,
+        host: Phys,
+        address: Phys,
+        probe: Probe,
+        miss: Label,
+    );
     fn fetch_line(&mut self, host: Phys, to: usize, optional: bool);
     fn store(&mut self, host: Phys, src: Phys, bytes: u32, optional: bool);
     /// Only bytes selected by the mask span are written.

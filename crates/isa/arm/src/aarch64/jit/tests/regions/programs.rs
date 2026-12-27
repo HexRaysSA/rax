@@ -119,9 +119,11 @@ pub(super) fn instruction(
                 }
             }
         }
-        if !is_exclusive(word)
-            && let Some(word) = admit(cpu, word)
-        {
+        // Elements at random addresses fault, which ends the program.
+        if is_exclusive(word) || cpu.accessed_elements(word).is_some() && random.below(32) != 0 {
+            continue;
+        }
+        if let Some(word) = admit(cpu, word) {
             return word;
         }
     }
@@ -301,7 +303,7 @@ fn advance(native: &mut Side, direct: &mut Side, budget: u64) -> u64 {
         Some(Ok(CpuExit::Undefined(word))) => Some(ArmError::UndefinedInstruction(word)),
         _ => None,
     };
-    let attempts = burst.retired + u64::from(fault.is_some());
+    let attempts = burst.attempts + u64::from(fault.is_some());
     if let Some(fault) = fault {
         native.cpu.deliver_fault(fault).unwrap();
     }

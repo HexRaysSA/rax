@@ -73,6 +73,7 @@ fn in_order_of_significance<T, const LANES: usize>(mut lanes: [T; LANES]) -> [T;
 
 element!(f32, 16, 1.0);
 element!(f64, 8, 1.0);
+element!(i16, 32, 1);
 element!(u16, 32, 1);
 element!(i32, 16, 1);
 element!(u32, 16, 1);
@@ -435,6 +436,13 @@ pub fn round<T: Real, const LANES: usize>(
     }
 }
 
+/// Whether all numbers are ordinary.
+pub fn are_ordinary<T: Real>(numbers: &[T]) -> bool {
+    numbers
+        .iter()
+        .fold(true, |accepted, &number| accepted & is_ordinary(number))
+}
+
 /// Convert binary32 to binary64. The result is always exact.
 pub fn widen<const LANES: usize>(source: &[f32; LANES], output: &mut [f64; LANES]) -> bool {
     let mut accepted = true;
@@ -519,12 +527,18 @@ macro_rules! unsigned_abs {
 }
 
 unsigned_abs! {
+    i16 => u16, |value| value.unsigned_abs();
     i32 => u32, |value| value.unsigned_abs();
     i64 => u64, |value| value.unsigned_abs();
+    u16 => u16, |value| value;
     u32 => u32, |value| value;
     u64 => u64, |value| value;
 }
 
+integer!(i16, f32, 32_768.0);
+integer!(i16, f64, 32_768.0);
+integer!(u16, f32, 65_536.0);
+integer!(u16, f64, 65_536.0);
 integer!(i32, f32, 2_147_483_648.0);
 integer!(i32, f64, 2_147_483_648.0);
 integer!(u32, f32, 4_294_967_296.0);

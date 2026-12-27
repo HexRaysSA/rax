@@ -30,6 +30,8 @@ use rax_smir::ir::types::{
 };
 use rax_smir::ir::{SmirBlock, Terminator};
 
+use super::KeyMap;
+use super::call::Call;
 use super::exclusive::Reserved;
 use super::exit::{Carry, ExitInfo, InstructionKey, Place, Result32};
 use super::kind::Features;
@@ -127,7 +129,7 @@ pub(super) struct Emitter<'a> {
     /// Blocks that leave the region, by the guest PC they report.
     exit_blocks: BTreeMap<u64, BlockId>,
     /// The state at the exits in the middle of blocks, by the PC they report.
-    pub exits: HashMap<u64, ExitInfo>,
+    pub exits: KeyMap<ExitInfo>,
     /// The edges where native code checks the instruction limit, with the PC
     /// it reports when it leaves the region there.
     pub limit_checks: HashMap<(BlockId, BlockId), u64>,
@@ -175,7 +177,7 @@ impl<'a> Emitter<'a> {
             blocks: Vec::new(),
             block_ids,
             exit_blocks: BTreeMap::new(),
-            exits: HashMap::new(),
+            exits: KeyMap::default(),
             limit_checks: HashMap::new(),
             counts: HashMap::new(),
             reserving_edges: Vec::new(),
@@ -321,7 +323,8 @@ impl<'a> Emitter<'a> {
 
     fn replay_block(&mut self) -> BlockId {
         let pc = self.key().replay();
-        self.note_exit(pc, self.uncounted);
+        let call = Call::of(&self.plan.insns[&self.loc].kind);
+        self.note_exit(pc, self.uncounted, call);
         self.exit_block(pc)
     }
 
@@ -329,15 +332,17 @@ impl<'a> Emitter<'a> {
     /// Native code then counts the instructions of the block before this one.
     pub fn record_exit(&mut self) {
         let key = self.key();
-        self.note_exit(key.refused(), self.uncounted - key.since(self.block_start));
+        let uncounted = self.uncounted - key.since(self.block_start);
+        self.note_exit(key.refused(), uncounted, None);
     }
 
-    fn note_exit(&mut self, pc: u64, uncounted: i64) {
+    fn note_exit(&mut self, pc: u64, uncounted: i64, call: Option<Call>) {
         let info = ExitInfo {
             loc: self.loc,
             uncounted,
             nz: self.nz,
             carry: self.carry,
+            call,
         };
         let previous = self.exits.insert(pc, info);
         debug_assert!(

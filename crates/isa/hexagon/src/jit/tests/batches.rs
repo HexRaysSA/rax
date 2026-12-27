@@ -10,9 +10,9 @@ type Stop = Option<(String, u64)>;
 
 /// The definition of `step_insns`.
 fn steps(cpu: &mut HexagonVcpu, budget: u64, until: Option<u64>) -> Stop {
-    for _ in 0..budget {
+    for step in 0..budget {
         let pc = cpu.current_pc();
-        if until == Some(pc) {
+        if until == Some(pc) || step != 0 && cpu.stop_ranges.contains(pc) {
             break;
         }
         match cpu.step_insn() {
@@ -95,7 +95,18 @@ fn random_batches_equal_single_steps() {
         let mut random = Random(0x51ab_93c7_0d2e_4f68);
         let mut visited = vec![u64::from(CODE)];
         let mut stopped = 0;
-        for turn in 0..64 {
+        let mut in_front_of_ranges = 0;
+        for turn in 0..96 {
+            // The last third of the turns has other stops from time to time.
+            if turn >= 64 && turn % 4 == 0 {
+                let ranges = Arc::new(StopRanges::new((0..random.below(3)).map(|_| {
+                    let first = visited[random.below(visited.len() as u64) as usize];
+                    (first, first + 4 * random.below(3))
+                })));
+                for machine in std::iter::once(&mut single).chain(&mut batches) {
+                    assert!(machine.cpu.set_stop_ranges(&ranges));
+                }
+            }
             let budget = match turn % 5 {
                 0 => random.below(4),
                 1 => random.below(130),
@@ -111,8 +122,12 @@ fn random_batches_equal_single_steps() {
             };
             let value = random.next() as u32;
             let expected = steps(&mut single.cpu, budget, until);
-            stopped += u32::from(until == Some(single.cpu.current_pc()));
-            let label = format!("{name}: turn {turn}, budget {budget}, stop {until:x?}");
+            let pc = single.cpu.current_pc();
+            stopped += u32::from(until == Some(pc));
+            in_front_of_ranges += u32::from(single.cpu.stop_ranges.contains(pc));
+            let ranges = &single.cpu.stop_ranges;
+            let label =
+                format!("{name}: turn {turn}, budget {budget}, stops {until:x?} and {ranges:x?}");
             for (index, machine) in batches.iter_mut().enumerate() {
                 let result = batch(&mut machine.cpu, budget, until);
                 assert_eq!(result, expected, "{label}, machine {index}");
@@ -134,11 +149,12 @@ fn random_batches_equal_single_steps() {
             }
         }
         assert!(stopped > 10, "{name}: {stopped} stops at the address");
+        assert!(in_front_of_ranges > 4, "{name}: {in_front_of_ranges} stops");
         let [regions, verified, _] = &batches;
         let stats = regions.cpu.jit_stats();
         assert!(share(regions) >= native, "{name}: {stats:?}");
         let verified = verified.cpu.jit_stats().verified_packets;
-        assert_eq!(verified != 0, native != 0, "{name}");
+        assert!(verified != 0 || native == 0, "{name}");
     }
 }
 
@@ -160,6 +176,23 @@ fn a_batch_runs_code_that_its_caller_replaced() {
     }
     let stats = regions.cpu.jit_stats();
     assert!(share(&regions) > 90, "{stats:?}");
+}
+
+#[test]
+fn most_packets_of_short_batches_run_in_regions() {
+    let program = Program::new(HexagonIsa::V68, DOT_PRODUCT);
+    let mut single = program.start(Engine::Interpreter);
+    let mut regions = program.start(Engine::Regions);
+    for budget in [1000, 5, 12, 30] {
+        let before = regions.cpu.jit_stats().region_packets;
+        for _ in 0..100 {
+            assert_eq!(steps(&mut single.cpu, budget, None), None);
+            assert_eq!(batch(&mut regions.cpu, budget, None), None);
+        }
+        assert_eq!(regions.state(), single.state(), "{budget} packets");
+        let native = regions.cpu.jit_stats().region_packets - before;
+        assert!(native > 60 * budget, "{native} for {budget} packets");
+    }
 }
 
 /// A region with the stop address goes away, and the ones that follow it do

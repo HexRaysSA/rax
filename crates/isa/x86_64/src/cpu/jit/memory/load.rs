@@ -9,7 +9,7 @@ use crate::cpu::X86_64Vcpu;
 #[repr(C)]
 pub(in crate::cpu::jit) struct JitLoadRet {
     value: u64,
-    ok: u64,
+    pub(super) ok: u64,
 }
 
 /// Translate and read one ordinary-RAM scalar operand, sign- or zero-extending

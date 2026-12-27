@@ -350,12 +350,24 @@ instruction. The run loop checks the timeout every 262,144 instructions at the
 latest, and `rax_emu_stop` ends native code earlier. These runs use only the
 interpreter:
 
-- those of an engine with a block hook, with a memory hook, or with code hooks for
-  more than one address. The `until` of the run counts as one, too. Native code
-  stops in front of a single address with a code hook;
-- `rax_emu_step`, `rax_emu_start` and `rax_vm_run` with an instruction count
-  below 64 for AArch32, AArch64, RISC-V and Hexagon, and of 1 for x86;
+- the instructions in the address range of a code hook, of a block hook or of a
+  memory hook for fetches, and those up to 15 bytes in front of the last two.
+  Native code stops there and goes on behind them, so narrow ranges keep the
+  speed of the rest of the program;
+- the instructions that load from or store to the address range of a memory
+  hook. Native code leaves in front of such an access;
+- very short runs of `rax_emu_step`, `rax_emu_start` and `rax_vm_run`, for which
+  the way into native code takes longer than the instructions. The limit is a
+  count of 8, and of 2 to 4 for Cortex-M and Hexagon. If you have called a
+  function that can change memory, registers or mappings since the last run, the
+  engine first compares its native code with the memory. The limit is then 40 for
+  x86, 24 for AArch32 and AArch64 and 16 for RISC-V;
 - those with `RAX_NO_JIT` in the environment.
+
+Native code stays valid when you write general registers or the PC, so that a
+program can call many short guest functions. A write of a system register makes
+an x86 or AArch64 engine look for its native code again, or compile it again.
+`rax_context_restore` creates a new CPU, which has no native code yet.
 
 A user-mode program reads and writes the regions of its engine directly. A page
 that `rax_mem_protect` makes write-only is slower, because each access goes

@@ -1,6 +1,7 @@
 //! Region code for AArch64 hosts. X0 holds the frame, X28 the budget and X30
 //! the translation table. X16 and X17 are scratch in single operations.
 use super::super::*;
+use super::float::FloatCode;
 use super::machine::{Label, Labels, Machine, Operand, Phys, Probe, Test, replay};
 use super::values::Micro;
 use super::{
@@ -9,12 +10,12 @@ use super::{
 };
 use OpWidth::W64;
 
-const FRAME: u32 = 0;
+pub(super) const FRAME: u32 = 0;
 const BUDGET_REGISTER: u32 = 28;
-const TABLE_REGISTER: u32 = 30;
-const ZERO_REGISTER: u32 = 31;
-const X16: u32 = 16;
-const X17: u32 = 17;
+pub(super) const TABLE_REGISTER: u32 = 30;
+pub(super) const ZERO_REGISTER: u32 = 31;
+pub(super) const X16: u32 = 16;
+pub(super) const X17: u32 = 17;
 
 /// Barriers for all accesses, for stores, and for loads with what follows.
 const DMB_ISH: u32 = 0xd503_3bbf;
@@ -34,6 +35,14 @@ pub(super) struct Emitter<'a> {
 
 fn wide(width: OpWidth) -> u32 {
     u32::from(width == W64) << 31
+}
+
+fn all_ones(width: OpWidth) -> u64 {
+    if width == W64 {
+        u64::MAX
+    } else {
+        u32::MAX.into()
+    }
 }
 
 fn condition_code(condition: Condition) -> u32 {
@@ -97,11 +106,11 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn word(&mut self, word: u32) {
+    pub(super) fn word(&mut self, word: u32) {
         self.code.emit_u32(word);
     }
 
-    fn immediate(&mut self, dst: u32, value: u64) {
+    pub(super) fn immediate(&mut self, dst: u32, value: u64) {
         let parts: [u32; 4] = std::array::from_fn(|i| (value >> (16 * i)) as u16 as u32);
         let zeros = parts.iter().filter(|&&part| part == 0).count();
         let ones = parts.iter().filter(|&&part| part == 0xffff).count();
@@ -133,12 +142,12 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn bitfield(&mut self, dst: u32, src: u32, immr: u32, imms: u32, signed: bool) {
+    pub(super) fn bitfield(&mut self, dst: u32, src: u32, immr: u32, imms: u32, signed: bool) {
         let base = if signed { 0x9340_0000 } else { 0xd340_0000 };
         self.word(base | immr << 16 | imms << 10 | src << 5 | dst);
     }
 
-    fn branch(&mut self, word: u32, label: Label) {
+    pub(super) fn branch(&mut self, word: u32, label: Label) {
         self.labels.branch(self.code.position(), label);
         self.word(word);
     }
@@ -169,27 +178,9 @@ impl<'a> Emitter<'a> {
                 self.immediate(X17, value);
                 X17
             }
+            Operand::Shifted(..) => unreachable!("comparisons have no shifted operands"),
         };
         self.word(wide(width) | 0x6b00_001f | register << 16 | a << 5);
-    }
-
-    /// Set the flags and return the condition that holds if the test does.
-    fn test(&mut self, test: Test) -> u32 {
-        match test {
-            Test::NotZero(reg) => {
-                self.word(0xf100_001f | u32::from(reg) << 5); // CMP Xn,#0
-                condition_code(Condition::Ne)
-            }
-            Test::Bit(reg, bit) => {
-                let fields = logical(1 << bit, W64).expect("one bit is a logical immediate");
-                self.word(0xf200_001f | fields | u32::from(reg) << 5); // TST
-                condition_code(Condition::Ne)
-            }
-            Test::Compare(condition, width, a, b) => {
-                self.compare_operands(width, a.into(), b);
-                condition_code(condition)
-            }
-        }
     }
 
     fn cell(&mut self, base: u32, register: u32, cell: usize) {
@@ -220,6 +211,29 @@ impl<'a> Emitter<'a> {
     fn plain_scalar(bytes: u32, load: bool) -> u32 {
         let size = bytes.trailing_zeros();
         0x3900_0000 | size << 30 | u32::from(load) << 22
+    }
+
+    /// Find the page of an address in the table. X17 gets the difference
+    /// between host and guest addresses, and `scratch` is undefined.
+    fn probe(&mut self, scratch: u32, address: u32, probe: Probe, miss: Label) {
+        let index_bits = TABLE_ENTRIES.trailing_zeros();
+        if !probe.aligned {
+            self.word(0x1200_2c00 | address << 5 | scratch); // AND Ws,Wa,#0xfff
+            self.word(0x7100_001f | (PAGE - probe.bytes) << 10 | scratch << 5); // CMP Ws,#imm
+            self.branch(0x5400_0008, miss); // B.HI
+        }
+        self.bitfield(X17, address, 12, 12 + index_bits - 1, false);
+        // ADD X17,X30,X17,LSL #5
+        self.word(0x8b00_1400 | X17 << 16 | TABLE_REGISTER << 5 | X17);
+        let tag = probe.access.tag();
+        self.word(0xf940_0000 | (tag as u32) << 10 | X17 << 5 | X16);
+        // A misaligned scalar keeps low bits that no page address has.
+        let fields = logical(u64::from(0xffff_f000 | probe.low_bits()), OpWidth::W32)
+            .expect("page mask with alignment bits");
+        self.word(0x1200_0000 | fields | address << 5 | scratch);
+        self.word(0xeb00_001f | scratch << 16 | X16 << 5); // CMP X16,Xs
+        self.branch(0x5400_0001, miss);
+        self.word(0xf940_0000 | (TABLE_HOST as u32) << 10 | X17 << 5 | X17);
     }
 
     /// Access to an aligned scalar at the address in a register.
@@ -262,6 +276,8 @@ impl Machine for Emitter<'_> {
     const LOOP_REGISTERS: &'static [Phys] = &[1, 2, 3, 4, 5];
     const ZERO: Option<Phys> = Some(ZERO_REGISTER as Phys);
     const SCRATCH: Phys = X16 as Phys;
+    const SHIFTED_OPERANDS: bool = true;
+    const KEEPS_FLAGS: bool = true;
 
     fn position(&self) -> usize {
         self.code.position()
@@ -282,7 +298,7 @@ impl Machine for Emitter<'_> {
             let words = (target as i64 - at as i64) / 4;
             let word = u32::from_le_bytes(self.code.as_slice().get(at..at + 4)?.try_into().ok()?);
             let (bits, shift) = match word >> 24 {
-                0x14 => (26, 0),        // B
+                0x14 | 0x94 => (26, 0), // B, BL
                 0x36 | 0x37 => (14, 5), // TBZ, TBNZ of a low bit
                 0xb6 | 0xb7 => (14, 5), // TBZ, TBNZ of a high bit
                 _ => (19, 5),           // B.cond, CBZ, CBNZ
@@ -430,6 +446,7 @@ impl Machine for Emitter<'_> {
                     .into_iter()
                     .any(|v| v < 1 << 12 || (v < 1 << 24 && v & 0xfff == 0))
             }
+            Xor if value == all_ones(width) => true,
             And | Or | Xor => logical(value, width).is_some(),
             Shl | Shr | Sar | Rol | Ror => true,
             Mul => false,
@@ -439,8 +456,9 @@ impl Machine for Emitter<'_> {
     fn binary(&mut self, op: Binary, width: OpWidth, dst: Phys, a: Phys, b: Operand) {
         let (dst, a) = (u32::from(dst), u32::from(a));
         let sf = wide(width);
-        let register = match b {
-            Operand::Register(b) => u32::from(b),
+        let (register, shift) = match b {
+            Operand::Register(b) => (u32::from(b), 0),
+            Operand::Shifted(b, count) => (u32::from(b), u32::from(count)),
             Operand::Constant(value) => {
                 let value = if width == W64 {
                     value
@@ -467,6 +485,9 @@ impl Machine for Emitter<'_> {
                         };
                         let base = if subtract { 0x5100_0000 } else { 0x1100_0000 };
                         self.word(sf | base | shift | field << 10 | a << 5 | dst);
+                    }
+                    Xor if value == all_ones(width) => {
+                        self.word(sf | 0x2a20_03e0 | a << 16 | dst); // MVN
                     }
                     And | Or | Xor => {
                         let base = match op {
@@ -522,16 +543,30 @@ impl Machine for Emitter<'_> {
                 return;
             }
         };
-        self.word(sf | base | register << 16 | a << 5 | dst);
+        debug_assert!(shift == 0 || matches!(op, Add | Sub | And | Or | Xor));
+        self.word(sf | base | register << 16 | shift << 10 | a << 5 | dst);
     }
 
-    fn truth(&mut self, dst: Phys, test: Test) {
-        let condition = self.test(test);
+    fn set_flags(&mut self, test: Test) {
+        match test {
+            Test::NotZero(reg) | Test::Zero(reg) => {
+                self.word(0xf100_001f | u32::from(reg) << 5); // CMP Xn,#0
+            }
+            Test::Bit(reg, bit) | Test::ClearBit(reg, bit) => {
+                let fields = logical(1 << bit, W64).expect("one bit is a logical immediate");
+                self.word(0xf200_001f | fields | u32::from(reg) << 5); // TST
+            }
+            Test::Compare(_, width, a, b) => self.compare_operands(width, a.into(), b),
+        }
+    }
+
+    fn truth(&mut self, dst: Phys, condition: Condition) {
+        let condition = condition_code(condition);
         self.word(0x1a9f_07e0 | (condition ^ 1) << 12 | u32::from(dst)); // CSET
     }
 
-    fn select(&mut self, dst: Phys, test: Test, a: Phys, b: Phys) {
-        let condition = self.test(test);
+    fn select(&mut self, dst: Phys, condition: Condition, a: Phys, b: Phys) {
+        let condition = condition_code(condition);
         self.word(
             0x9a80_0000 | u32::from(b) << 16 | condition << 12 | u32::from(a) << 5 | u32::from(dst),
         );
@@ -583,28 +618,26 @@ impl Machine for Emitter<'_> {
     }
 
     fn jump_if(&mut self, test: Test, sense: bool, label: Label) {
+        // CBZ and TBZ branch if the bits are clear, CBNZ and TBNZ otherwise.
+        let set = sense == (test.condition() == Condition::Ne);
         match test {
-            Test::NotZero(reg) => {
-                let base = if sense { 0xb500_0000 } else { 0xb400_0000 };
+            Test::NotZero(reg) | Test::Zero(reg) => {
+                let base = if set { 0xb500_0000 } else { 0xb400_0000 };
                 self.branch(base | u32::from(reg), label);
             }
-            Test::Bit(reg, bit) => {
-                let base = if sense { 0x3700_0000 } else { 0x3600_0000 };
+            Test::Bit(reg, bit) | Test::ClearBit(reg, bit) => {
+                let base = if set { 0x3700_0000 } else { 0x3600_0000 };
                 let bit = u32::from(bit);
                 self.branch(
                     base | (bit >> 5) << 31 | (bit & 31) << 19 | u32::from(reg),
                     label,
                 );
             }
-            Test::Compare(..) => {
-                let condition = self.test(test);
-                self.branch(0x5400_0000 | condition ^ u32::from(!sense), label);
+            Test::Compare(condition, ..) => {
+                self.set_flags(test);
+                self.jump_flags(condition, sense, label);
             }
         }
-    }
-
-    fn compare(&mut self, _condition: Condition, width: OpWidth, a: Phys, b: Operand) {
-        self.compare_operands(width, a.into(), b);
     }
 
     fn jump_flags(&mut self, condition: Condition, sense: bool, label: Label) {
@@ -639,27 +672,42 @@ impl Machine for Emitter<'_> {
         self.word(DMB_ISH);
     }
 
+    fn float(&mut self, dst: Phys, code: &FloatCode) {
+        self.emit_float(dst, code);
+    }
+
+    fn float_slow(&mut self, code: &FloatCode, function: Label) {
+        self.emit_float_slow(code, function);
+    }
+
+    fn float_function(&mut self) {
+        self.emit_float_function();
+    }
+
     fn translate(&mut self, dst: Phys, address: Phys, probe: Probe, miss: Label) {
-        let (dst, address) = (u32::from(dst), u32::from(address));
-        let index_bits = TABLE_ENTRIES.trailing_zeros();
-        if !probe.aligned {
-            self.word(0x1200_2c00 | address << 5 | dst); // AND Wd,Wa,#0xfff
-            self.word(0x7100_001f | (PAGE - probe.bytes) << 10 | dst << 5); // CMP Wd,#imm
-            self.branch(0x5400_0008, miss); // B.HI
+        self.probe(dst.into(), address.into(), probe, miss);
+        // ADD Xd,X17,Xa
+        self.word(0x8b00_0000 | u32::from(address) << 16 | X17 << 5 | u32::from(dst));
+    }
+
+    fn translate_and_fetch(
+        &mut self,
+        dst: Phys,
+        host: Phys,
+        address: Phys,
+        probe: Probe,
+        miss: Label,
+    ) {
+        if self.ordered {
+            self.translate(host, address, probe, miss);
+            self.fetch(dst, host, probe.bytes, false);
+            return;
         }
-        self.bitfield(X17, address, 12, 12 + index_bits - 1, false);
-        // ADD X17,X30,X17,LSL #5
-        self.word(0x8b00_1400 | X17 << 16 | TABLE_REGISTER << 5 | X17);
-        let tag = probe.access.tag();
-        self.word(0xf940_0000 | (tag as u32) << 10 | X17 << 5 | X16);
-        // A misaligned scalar keeps low bits that no page address has.
-        let fields = logical(u64::from(0xffff_f000 | probe.low_bits()), OpWidth::W32)
-            .expect("page mask with alignment bits");
-        self.word(0x1200_0000 | fields | address << 5 | dst);
-        self.word(0xeb00_001f | dst << 16 | X16 << 5); // CMP X16,Xd
-        self.branch(0x5400_0001, miss);
-        self.word(0xf940_0000 | (TABLE_HOST as u32) << 10 | X17 << 5 | X17);
-        self.word(0x8b00_0000 | address << 16 | X17 << 5 | dst); // ADD
+        self.probe(host.into(), address.into(), probe, miss);
+        // LDR Rd,[X17,Xa], or the form for a smaller size.
+        let size = probe.bytes.trailing_zeros();
+        let load = 0x3860_6800 | size << 30;
+        self.word(load | u32::from(address) << 16 | X17 << 5 | u32::from(dst));
     }
 
     fn fetch(&mut self, dst: Phys, host: Phys, bytes: u32, optional: bool) {

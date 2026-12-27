@@ -19,9 +19,10 @@ fn read_vex_vec(vcpu: &X86_64Vcpu, reg: usize, vl_bytes: usize) -> [u8; 32] {
 }
 
 fn read_vex_mem(vcpu: &mut X86_64Vcpu, addr: u64, vl_bytes: usize) -> Result<[u8; 32]> {
+    let words = vcpu.load_ymm(addr, u8::from(vl_bytes == 32))?;
     let mut data = [0u8; 32];
-    for off in (0..vl_bytes).step_by(8) {
-        data[off..off + 8].copy_from_slice(&vcpu.read_mem(addr + off as u64, 8)?.to_le_bytes());
+    for (bytes, word) in data.chunks_exact_mut(8).zip(words) {
+        bytes.copy_from_slice(&word.to_le_bytes());
     }
     Ok(data)
 }

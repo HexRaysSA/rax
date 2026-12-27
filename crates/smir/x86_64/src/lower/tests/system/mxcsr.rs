@@ -8,6 +8,9 @@ use rax_smir::ir::ops::{SmirOp, X86OpHint, X86SsePrefix, X86VecMap};
 use rax_smir::ir::types::{ArchReg, MemWidth, OpId, VReg, VecWidth, X86Reg};
 
 const PC: u64 = 0x2345;
+/// `GuestRegs::exit_pc` in front of a run, which the end of the function keeps.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+const UNCHANGED_PC: u64 = 0xAAAA_BBBB_CCCC_DDDD;
 
 fn x86(reg: X86Reg) -> VReg {
     VReg::Arch(ArchReg::X86(reg))
@@ -317,7 +320,7 @@ fn initialized_regs(context: &mut MemoryContext, mxcsr: u32) -> GuestRegs {
     regs.gpr[3] = 0x4000;
     regs.rflags = 0x2 | 0x08D5 | (1 << 10);
     regs.ac_flag = 1;
-    regs.exit_pc = 0xAAAA_BBBB_CCCC_DDDD;
+    regs.exit_pc = UNCHANGED_PC;
     regs.ctx = (context as *mut MemoryContext) as u64;
     regs.load_fn = load_helper as usize as u64;
     regs.store_fn = store_helper as usize as u64;
@@ -333,6 +336,7 @@ fn native_mxcsr_load_commits_only_after_a_valid_helper_result() {
 
     const INITIAL_MXCSR: u32 = 0x1F80;
     const VALID_MXCSR: u32 = 0x3F80;
+    const UNMASKED_MXCSR: u32 = 0x3F00;
     const RESERVED_MXCSR: u32 = 0x0001_1F80;
     const NEXT_PC: u64 = PC + 4;
     let addr = Address::BaseOffset {
@@ -345,7 +349,9 @@ fn native_mxcsr_load_commits_only_after_a_valid_helper_result() {
     let exec = ExecMem::new(&code).expect("map helper-backed LDMXCSR");
 
     for (value, ok, expected_mxcsr, expected_pc) in [
-        (VALID_MXCSR, 1, VALID_MXCSR, NEXT_PC),
+        (VALID_MXCSR, 1, VALID_MXCSR, UNCHANGED_PC),
+        // Other exception masks end the region behind the load.
+        (UNMASKED_MXCSR, 1, UNMASKED_MXCSR, NEXT_PC),
         (RESERVED_MXCSR, 1, INITIAL_MXCSR, PC),
         (VALID_MXCSR, 0, INITIAL_MXCSR, PC),
     ] {
@@ -448,7 +454,7 @@ fn native_rex2_mxcsr_load_guards_apx_before_memory() {
         assert_eq!(
             (regs.mxcsr, regs.exit_pc),
             if enabled {
-                (LOADED_MXCSR, NEXT_PC)
+                (LOADED_MXCSR, UNCHANGED_PC)
             } else {
                 (INITIAL_MXCSR, PC)
             }

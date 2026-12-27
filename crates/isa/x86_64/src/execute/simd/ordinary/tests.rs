@@ -1,7 +1,6 @@
 //! Comparison of the arithmetic of the host with the exact evaluation, which
 //! rounds and collects exceptions in integer arithmetic.
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use rax_model_x86_64::simd::ordinary::Arithmetic;
@@ -24,20 +23,6 @@ const END: u64 = 0x1_0000;
 const OPERAND: usize = 0x200;
 /// Register and MXCSR states for every encoding.
 const STATES: u64 = 24;
-
-thread_local! {
-    static EXECUTIONS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Record that [`super::execute`] has completed an instruction.
-pub(super) fn count_execution() {
-    EXECUTIONS.set(EXECUTIONS.get() + 1);
-}
-
-/// Instructions that this thread has completed with [`super::execute`].
-pub(crate) fn executions() -> u64 {
-    EXECUTIONS.get()
-}
 
 struct Random(u64);
 
@@ -116,14 +101,14 @@ enum Format {
         signs: u64,
     },
     Integer {
-        wide: bool,
+        bytes: usize,
     },
 }
 
 impl Format {
     fn of(operation: Operation) -> Self {
         match operation.kind {
-            Kind::FromIntegers(Integers { wide, .. }) => Self::Integer { wide },
+            Kind::FromIntegers(Integers { bytes, .. }) => Self::Integer { bytes },
             // The root of a negative number is invalid.
             Kind::Arithmetic(Arithmetic::SquareRoot) => Self::Real {
                 precision: operation.precision,
@@ -140,7 +125,7 @@ impl Format {
     fn bits(self) -> u32 {
         match self {
             Self::Real { precision, .. } => precision.bytes() as u32 * 8,
-            Self::Integer { wide } => 32 << u32::from(wide),
+            Self::Integer { bytes } => bytes as u32 * 8,
         }
     }
 }
@@ -172,7 +157,17 @@ impl Case {
             Encoding::Legacy | Encoding::Vex => 16,
             Encoding::Evex => 32,
         };
-        let register = random.below(registers) as u8;
+        let writes_mask = self.encoding == Encoding::Evex
+            && self
+                .operation()
+                .is_some_and(|operation| operation.kind == Kind::Compare);
+        // A mask register above k7 is reserved.
+        let destinations = if writes_mask && !random.one_of(8) {
+            8
+        } else {
+            registers
+        };
+        let register = random.below(destinations) as u8;
         let first = random.below(registers) as u8;
         let rm = if self.is_memory {
             3
@@ -235,7 +230,7 @@ impl Case {
         };
         let is_used = match operation.kind {
             Kind::CompareFlags => false,
-            Kind::Round | Kind::Widen | Kind::Narrow => operation.scalar,
+            Kind::Round | Kind::Convert { .. } => operation.scalar,
             Kind::Arithmetic(Arithmetic::SquareRoot) => operation.scalar,
             Kind::FromIntegers(integers) => integers.general,
             Kind::ToIntegers { .. } => false,
@@ -304,7 +299,7 @@ fn fill(cpu: &mut X86_64Vcpu, random: &mut Random, format: Format) {
         cpu.regs.zmm_high[register] = std::array::from_fn(|_| random.word(format));
         cpu.regs.zmm_ext[register] = std::array::from_fn(|_| random.word(format));
         if ![3, 4].contains(&register) {
-            let value = random.element(Format::Integer { wide: true });
+            let value = random.element(Format::Integer { bytes: 8 });
             cpu.set_reg(register as u8, value, 8);
         }
     }
@@ -384,7 +379,7 @@ fn ordinary_operands_give_the_exact_result_and_status() {
                 state(cpu, result)
             };
             let expected = with_operations(|| run(&mut cpu));
-            let count = executions();
+            let count = cpu.ordinary_executions;
             let actual = run(&mut cpu);
             let name = (
                 case.encoding as u8,
@@ -396,7 +391,7 @@ fn ordinary_operands_give_the_exact_result_and_status() {
             if expected.starts_with("Ok") {
                 existing.insert(name);
             }
-            if executions() != count {
+            if cpu.ordinary_executions != count {
                 completed.insert(name);
             }
             if actual != expected && failures.len() < 8 {

@@ -171,10 +171,16 @@ impl X86InstructionBytes {
     /// The XMM forms require mandatory 66H; the MMX map-0F `PEXTRW` form has
     /// no mandatory prefix. One optional final REX prefix extends the encoded
     /// GPR/XMM fields. REX.W selects `PEXTRQ` at opcode 0F3A 16H and is ignored
-    /// for the other forms; MMX indices remain three bits. Memory destinations,
-    /// other or repeated prefixes, non-final or duplicate REX, REX2, VEX/EVEX,
+    /// for the other forms; MMX indices remain three bits. REX2 is accepted for a
+    /// destination from R16 to R31. Memory destinations, other or repeated
+    /// prefixes, non-final or duplicate REX, other REX2 forms, VEX/EVEX,
     /// truncated instructions, and trailing bytes fail closed.
     pub fn legacy_register_scalar_extract_replay(&self) -> Option<X86LegacyScalarExtractReplay> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            let mut replay = form.rex.legacy_register_scalar_extract_replay()?;
+            replay.destination += form.reg;
+            return Some(replay);
+        }
         let (operand_size, rex, tail) = match self.as_slice() {
             [0x66, rex @ 0x40..=0x4F, tail @ ..] => (true, Some(*rex), tail),
             [0x66, tail @ ..] => (true, None, tail),
@@ -232,8 +238,12 @@ impl X86InstructionBytes {
     /// Rewrite a validated scalar-extract destination to RAX/EAX while
     /// retaining the exact source, operation, width selector, and immediate.
     /// The x86-64 lowerer uses this for guest RSP/RBP destinations, which must
-    /// commit through state rather than execute against the host stack/frame.
+    /// commit through state rather than execute against the host stack/frame,
+    /// and for R16 to R31, which exist only in the state.
     pub fn legacy_scalar_extract_with_destination_rax(&self) -> Option<Self> {
+        if let Some(form) = self.rex2_form_with_new_register() {
+            return form.rex.legacy_scalar_extract_with_destination_rax();
+        }
         let replay = self.legacy_register_scalar_extract_replay()?;
         let mut rewritten = *self;
         let modrm_index = self.as_slice().len().checked_sub(2)?;

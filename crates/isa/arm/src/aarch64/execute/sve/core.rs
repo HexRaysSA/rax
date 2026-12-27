@@ -1709,61 +1709,10 @@ impl AArch64Cpu {
                     && (insn >> 12) & 0xF == 0b1011 =>
             {
                 let opc = (insn >> 10) & 0x3;
-                let bits = (esize * 8) as u32;
-                let mask = elem_mask(bits);
-                let elements = 16 / esize;
-                let a = self.v[zn].to_le_bytes();
-                let b = self.v[zm].to_le_bytes();
-                let mut dst = [0u8; 16];
-                for e in 0..elements {
-                    let off = e * esize;
-                    let zn_e = read_elem(&a, off, esize);
-                    let zm_e = read_elem(&b, off, esize);
-                    let r = match opc {
-                        0b00 => {
-                            let mut r = 0u64;
-                            let mut k = 0;
-                            for i in 0..bits {
-                                if (zm_e >> i) & 1 == 1 {
-                                    r |= ((zn_e >> i) & 1) << k;
-                                    k += 1;
-                                }
-                            }
-                            r
-                        }
-                        0b01 => {
-                            let mut r = 0u64;
-                            let mut k = 0;
-                            for i in 0..bits {
-                                if (zm_e >> i) & 1 == 1 {
-                                    r |= ((zn_e >> k) & 1) << i;
-                                    k += 1;
-                                }
-                            }
-                            r
-                        }
-                        0b10 => {
-                            let (mut low, mut lk, mut high, mut hk) = (0u64, 0u32, 0u64, 0u32);
-                            for i in 0..bits {
-                                let bit = (zn_e >> i) & 1;
-                                if (zm_e >> i) & 1 == 1 {
-                                    low |= bit << lk;
-                                    lk += 1;
-                                } else {
-                                    high |= bit << hk;
-                                    hk += 1;
-                                }
-                            }
-                            // When every mask bit is set, `lk` reaches `bits`
-                            // (up to 64) and `high` stays 0; guard the shift so
-                            // an all-ones 64-bit mask element cannot overflow.
-                            low | high.checked_shl(lk).unwrap_or(0)
-                        }
-                        _ => return Ok(CpuExit::Undefined(insn)),
-                    };
-                    write_elem(&mut dst, off, esize, r & mask);
-                }
-                self.v[zd] = u128::from_le_bytes(dst);
+                let Some(result) = permute_bits(opc, esize, self.v[zn], self.v[zm]) else {
+                    return Ok(CpuExit::Undefined(insn));
+                };
+                self.v[zd] = result;
                 Ok(CpuExit::Continue)
             }
 

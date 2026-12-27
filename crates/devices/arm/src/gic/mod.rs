@@ -475,6 +475,9 @@ pub struct Gic {
     irq_lines: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Per-PE asynchronous wakeup handles signaled when an IRQ becomes pending.
     kicks: Vec<Option<std::sync::Arc<rax_core::sync::VcpuKick>>>,
+    /// Whether nothing has changed since the last [`Self::update_all_cpus`]. An
+    /// input that keeps its level then changes nothing either.
+    is_up_to_date: bool,
 }
 
 impl Gic {
@@ -505,6 +508,7 @@ impl Gic {
             irq_lines,
             kicks: vec![None; num_cpus],
             sources: sources::SourceBank::new(num_cpus, num_spis),
+            is_up_to_date: false,
         }
     }
 
@@ -549,6 +553,7 @@ impl Gic {
 
     /// Get mutable CPU interface.
     pub fn cpu_mut(&mut self, cpu_id: usize) -> Option<&mut CpuInterface> {
+        self.is_up_to_date = false;
         self.cpu_interfaces.get_mut(cpu_id)
     }
 
@@ -685,6 +690,7 @@ impl Gic {
                 }
             }
         }
+        self.is_up_to_date = true;
     }
 
     // =========================================================================
@@ -953,6 +959,7 @@ impl Gic {
                             };
                     }
                 }
+                self.is_up_to_date = false;
             }
             _ => {}
         }

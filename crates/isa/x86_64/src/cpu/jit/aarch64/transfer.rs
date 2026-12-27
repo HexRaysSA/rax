@@ -82,7 +82,7 @@ impl X86_64Vcpu {
 
         // The instruction may have set TF.
         let epoch = self
-            .jit_chain_epoch()
+            .jit_chain_epoch_after(context.jumps.epoch())
             .filter(|_| !self.jit_disabled_for_debugger());
         context.ext.continuation = epoch
             .and_then(|epoch| self.jit_continue_natively(context, epoch))

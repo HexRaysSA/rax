@@ -248,12 +248,63 @@ fn guest_and_embedder_changes_of_code_take_effect() {
     assert_eq!(state(&vcpu).regs.r[0], sum + 100);
 }
 
+/// Short batches are native if there is nothing to compare first.
+#[test]
+fn a_short_batch_goes_on_with_the_native_code_of_the_last_one() {
+    if !RegionJit::supported() {
+        return;
+    }
+    let mem = memory(&[
+        0xe280_0001, // add r0, r0, #1
+        0xe280_1001, // add r1, r0, #1
+        0xe280_2001, // add r2, r0, #1
+        0xeaff_fffb, // b to the start
+    ]);
+    let mut vcpu = Aarch32Vcpu::new(0, mem.clone());
+    vcpu.set_jit_enabled(true);
+    let mut st = state(&vcpu);
+    st.regs.pc = CODE as u32;
+    st.regs.r[0] = 0;
+    vcpu.set_state(&CpuState::Aarch32(st)).unwrap();
+    let mut expected = 0;
+    // Returns how many instructions were native. Each pass adds `increment`.
+    let mut run = |continues: bool, budget: u64, increment: u32| {
+        let before = vcpu.native.stats().native_instructions;
+        let mut attempted = 0;
+        let result = if continues {
+            vcpu.continue_insns(budget, None, &mut attempted)
+        } else {
+            vcpu.step_insns(budget, None, &mut attempted)
+        };
+        assert!(matches!(result, Ok(None)));
+        expected += budget as u32 / 4 * increment;
+        assert_eq!(state(&vcpu).regs.r[0], expected, "{continues} {budget}");
+        assert_eq!(vcpu.current_pc(), CODE);
+        vcpu.native.stats().native_instructions - before
+    };
+    run(false, 4000, 1);
+    for (continues, budget, is_native) in [(false, 12, false), (true, 12, true), (false, 24, true)]
+    {
+        let native: u64 = (0..50).map(|_| run(continues, budget, 1)).sum();
+        assert_eq!(native != 0, is_native, "{continues} {budget}: {native}");
+    }
+    // The change before a batch without native code is not forgotten.
+    write_words(&mem, CODE as u32, &[0xe280_0007]); // add r0, r0, #7
+    run(false, 4, 7);
+    run(true, 1000, 7);
+}
+
 /// Executes up to `budget` instructions with single steps, as
-/// [`VCpu::step_insns`] describes.
-fn single_steps(vcpu: &mut Aarch32Vcpu, budget: u64, until: Option<u64>) -> (String, Option<u64>) {
-    for _ in 0..budget {
+/// [`VCpu::step_insns`] and [`VCpu::set_stop_ranges`] describe.
+fn single_steps(
+    vcpu: &mut Aarch32Vcpu,
+    budget: u64,
+    until: Option<u64>,
+    stops: &StopRanges,
+) -> (String, Option<u64>) {
+    for step in 0..budget {
         let pc = vcpu.current_pc();
-        if until == Some(pc) {
+        if until == Some(pc) || step != 0 && stops.contains(pc) {
             break;
         }
         let result = vcpu.step_insn();
@@ -295,25 +346,43 @@ fn batches_stop_where_single_steps_do() {
     let skipped = CODE + 7 * 4;
     let plans: [&[(u64, Option<u64>)]; 5] = [
         &[(100_000, None)],
-        &[(777, None), (64, None), (1, None), (4099, None), (0, None)],
+        &[(777, None), (12, None), (1, None), (4099, None), (0, None)],
         &[(5000, Some(CODE + 9 * 4)), (3000, None), (3, Some(next))],
         &[(9000, Some(skipped)), (9000, Some(next)), (900, None)],
         &[(20_000, Some(CODE + 11 * 4)), (900, Some(1 << 40))],
     ];
+    let stops: [&[(u64, u64)]; 4] = [
+        &[],
+        &[(CODE + 4 * 4, CODE + 4 * 4)],
+        &[(CODE + 4, CODE + 2 * 4), (next, CODE + 10 * 4)],
+        &[(skipped, skipped), (0, CODE - 1)],
+    ];
+    let cases = stops
+        .into_iter()
+        .flat_map(|ranges| plans.into_iter().map(move |plan| (ranges, plan)));
     // The program ends with a wait, or with the first load above RAM.
     for end in [0x1_0000, RAM_SIZE as u32 + 0x800] {
-        for plan in plans {
+        for (ranges, plan) in cases.clone() {
+            let ranges = Arc::new(StopRanges::new(ranges.iter().copied()));
             let (mut batched, batched_mem) = new_vcpu(true, end);
             let (mut stepped, stepped_mem) = new_vcpu(false, end);
-            for &(budget, until) in plan.iter().cycle().take(60) {
+            assert!(batched.set_stop_ranges(&ranges));
+            // Stops within the loop make the batches short.
+            let batches = if ranges.is_empty() { 60 } else { 3000 };
+            for (batch, &(budget, until)) in plan.iter().cycle().take(batches).enumerate() {
                 if until.is_some_and(|until| until == stepped.current_pc()) {
                     assert!(matches!(batched.step_insn(), Ok(None)));
                     assert!(matches!(stepped.step_insn(), Ok(None)));
                 }
                 let mut attempted = 0;
-                let actual = batched.step_insns(budget, until, &mut attempted);
-                let (expected, failed) = single_steps(&mut stepped, budget, until);
-                let step = format!("end {end:#x} budget {budget} until {until:x?}");
+                // Nothing changes between these batches, but it may stay unsaid.
+                let actual = if batch % 3 != 0 {
+                    batched.continue_insns(budget, until, &mut attempted)
+                } else {
+                    batched.step_insns(budget, until, &mut attempted)
+                };
+                let (expected, failed) = single_steps(&mut stepped, budget, until, &ranges);
+                let step = format!("end {end:#x} budget {budget} until {until:x?} {ranges:x?}");
                 assert_eq!(format!("{actual:?}"), expected, "{step}");
                 assert_eq!(batched.current_pc(), stepped.current_pc(), "{step}");
                 assert_eq!(
@@ -335,7 +404,12 @@ fn batches_stop_where_single_steps_do() {
             };
             assert!(bytes(&batched_mem) == bytes(&stepped_mem));
             if RegionJit::supported() {
-                assert!(batched.jit_hits() > 1000);
+                // Each new address to stop at removes the code there, which
+                // has to become hot again.
+                let least = if ranges.is_empty() { 1000 } else { 20 };
+                let stats = batched.native.stats();
+                let is_native = stats.native_instructions > least;
+                assert!(is_native, "{ranges:x?} {plan:x?}: {stats:?}");
             }
         }
     }

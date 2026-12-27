@@ -19,7 +19,7 @@ pub(crate) fn read_xmm_m128(
             vcpu.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-        Ok(Some((vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)))
+        Ok(Some(vcpu.load_xmm(addr)?))
     } else {
         Ok(Some((
             vcpu.regs.xmm[rm as usize][0],

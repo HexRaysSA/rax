@@ -329,7 +329,8 @@ impl ExtractMemoryCase {
                 0x62,
                 p0,
                 p1,
-                bytes[3],
+                // The store to guest memory applies the opmask.
+                bytes[3] & !7,
                 bytes[4],
                 (bytes[5] & 0x38) | 4,
                 0x24,
@@ -567,10 +568,11 @@ fn all_32_evex_extract_memory_cells_optimize_admit_and_lower_exactly() {
                 }
                 (ExtractMemoryCase::Chunk { .. }, X86JitEvexExtractMemorySequence::Chunk(s)) => {
                     assert_eq!(s.address_offset, 2 + 2 * case.lanes());
+                    // Address and check of the operand in front of the stores,
+                    // and four operations for each stored element.
                     let expected_ops = 3
                         + 2 * case.lanes()
-                        + usize::from(case.writemask().is_some())
-                            * (4 + 6 * case.lanes() - usize::from(level == OptLevel::O2));
+                        + usize::from(case.writemask().is_some()) * (1 + 4 * case.lanes());
                     assert_eq!(s.consumed, expected_ops, "{level:?} {case:?}");
                 }
                 _ => panic!("sequence kind mismatch: {level:?} {case:?}"),
@@ -605,25 +607,26 @@ fn evex_extract_matcher_rejects_graph_provenance_address_and_escape_mutations() 
     let store = wrong_store.blocks[0]
         .ops
         .iter_mut()
-        .rfind(|op| matches!(op.kind, OpKind::VStore { .. }))
+        .rfind(|op| matches!(op.kind, OpKind::PredStore { .. }))
         .unwrap();
-    let OpKind::VStore { width, .. } = &mut store.kind else {
+    let OpKind::PredStore { addr, .. } = &mut store.kind else {
         unreachable!()
     };
-    *width = VecWidth::V128;
+    *addr = Address::Absolute(MEMORY_ADDRESS + 24);
     assert!(sequence(&wrong_store, true).is_none());
 
-    let mut wrong_load_address = valid.clone();
-    let load = wrong_load_address.blocks[0]
-        .ops
-        .iter_mut()
-        .find(|op| matches!(op.kind, OpKind::VLoad { .. }))
-        .unwrap();
-    let OpKind::VLoad { addr, .. } = &mut load.kind else {
+    let is_check = |op: &SmirOp| matches!(op.kind, OpKind::X86CheckStore { .. });
+    let mut short_check = valid.clone();
+    let check = short_check.blocks[0].ops.iter_mut().find(|op| is_check(op));
+    let OpKind::X86CheckStore { bytes, .. } = &mut check.unwrap().kind else {
         unreachable!()
     };
-    *addr = Address::Absolute(MEMORY_ADDRESS + 1);
-    assert!(sequence(&wrong_load_address, true).is_none());
+    *bytes = 16;
+    assert!(sequence(&short_check, true).is_none());
+
+    let mut unchecked = valid.clone();
+    unchecked.blocks[0].ops.retain(|op| !is_check(op));
+    assert!(sequence(&unchecked, true).is_none());
 
     let mut wrong_provenance = valid.clone();
     let scalar = ExtractMemoryCase::Scalar {

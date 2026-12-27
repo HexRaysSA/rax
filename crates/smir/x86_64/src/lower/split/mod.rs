@@ -14,38 +14,58 @@
 //! SMIR operations, see [`evaluate`]. VEX and legacy instructions that the
 //! other lowerers refuse on these hosts use the same code, see [`narrow`].
 
+mod bf16;
+mod bytes;
 mod compare;
+mod complex;
+mod compress;
 mod convert;
+mod elements;
 mod emit;
 mod encoding;
+mod estimate;
 mod evaluate;
+mod fp16;
 mod integer;
 mod lanes;
 mod narrow;
+mod number;
+mod ordering;
 mod permute;
+mod products;
 mod scalar;
+mod special;
 
 use super::X86_64Lowerer;
 use super::jit::VectorMemAccess;
 use crate::{LowerError, X86_JIT_VECTOR_SCRATCH_INDEX};
+use bf16::BrainFloat;
+use bytes::Bytes;
 use compare::Comparison;
+use complex::Complex;
+use compress::Compression;
 use convert::Conversion;
 pub(super) use emit::PoolConstant;
 use emit::{Split, VMOVDQU_LOAD, memory_operand};
 use encoding::Evex;
 use evaluate::Evaluation;
+use fp16::Half;
 use integer::Integer;
 use lanes::Lane;
 use narrow::{Direct, Narrow};
+use number::NumberConversion;
 use permute::{Permutation, Permute};
+use products::Product;
 use rax_model_x86_64::simd::operand_size::w_sizes_general_operand;
 use rax_smir::abi::x86_64::{
-    X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE, X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
+    X86_JIT_VECTOR_CHECKED_SCRATCH_BASE, X86_JIT_VECTOR_COMPRESSED_SCRATCH_BASE,
+    X86_JIT_VECTOR_MASKED_SCRATCH_BASE,
 };
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Address, BlockId};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use scalar::Scalar;
+use special::Special;
 use std::collections::HashSet;
 
 fn unsupported(what: &str) -> LowerError {
@@ -66,8 +86,20 @@ enum Plan {
     MaskToVector(u32),
     BroadcastMask(u32),
     Permutation(Permutation),
+    Compression(Compression),
     Conversion(Conversion),
     Scalar(Scalar),
+    Product(Product),
+    Bytes(Bytes),
+    BrainFloat(BrainFloat),
+    /// FP16 arithmetic and comparisons.
+    Half(Half),
+    Complex(Complex),
+    /// Conversion without a VEX instruction for it.
+    Number(NumberConversion),
+    /// Function of the exponent and the significand, or a comparison that
+    /// selects a number.
+    Special(Special),
     /// Store of a complete register with elements of this many bytes.
     Store(u32),
     /// Load or store of a word, `VMOVW` and `VMOVSH`.
@@ -101,10 +133,16 @@ impl Plan {
             }
             insn.opcode = load;
             std::mem::swap(&mut insn.reg, &mut insn.rm);
-        } else if (insn.map, insn.opcode) == (1, 0x11) && !insn.memory {
-            // VMOVSS and VMOVSD between registers.
+        } else if matches!((insn.map, insn.opcode), (1 | 5, 0x11)) && !insn.memory {
+            // VMOVSS, VMOVSD and VMOVSH between registers.
             insn.opcode = 0x10;
             std::mem::swap(&mut insn.reg, &mut insn.rm);
+        } else if (insn.map, insn.pp, insn.w, insn.opcode) == (1, 2, false, 0xE6)
+            && insn.overrides_mxcsr()
+        {
+            // VCVTDQ2PD is exact and ignores embedded rounding.
+            insn.b = false;
+            insn.length = 2;
         }
 
         let plan = match (insn.map, insn.pp, insn.opcode) {
@@ -126,8 +164,16 @@ impl Plan {
                 .or_else(|| integer::integer(&insn).map(Self::Integer))
                 .or_else(|| compare::comparison(&insn).map(Self::Comparison))
                 .or_else(|| permute::permutation(&insn).map(Self::Permutation))
+                .or_else(|| compress::compression(&insn).map(Self::Compression))
                 .or_else(|| convert::conversion(&insn).map(Self::Conversion))
-                .or_else(|| scalar::scalar(&insn).map(Self::Scalar))?,
+                .or_else(|| scalar::scalar(&insn).map(Self::Scalar))
+                .or_else(|| products::product(&insn).map(Self::Product))
+                .or_else(|| bytes::bytes(&insn).map(Self::Bytes))
+                .or_else(|| bf16::brain_float(&insn).map(Self::BrainFloat))
+                .or_else(|| fp16::half(&insn).map(Self::Half))
+                .or_else(|| complex::complex(&insn).map(Self::Complex))
+                .or_else(|| number::number_conversion(&insn).map(Self::Number))
+                .or_else(|| special::special(&insn).map(Self::Special))?,
         };
         if insn.overrides_mxcsr() && !plan.raises_exceptions() {
             return None;
@@ -144,6 +190,10 @@ impl Plan {
             Self::Scalar(scalar) => scalar.raises_exceptions(),
             Self::Evaluate(evaluation) => evaluation.raises_exceptions(),
             Self::Direct(direct) => direct.raises_exceptions,
+            Self::Half(half) => half.raises_exceptions(),
+            Self::Complex(_) => true,
+            Self::Number(conversion) => conversion.raises_exceptions(),
+            Self::Special(special) => special.raises_exceptions(),
             _ => false,
         }
     }
@@ -152,6 +202,7 @@ impl Plan {
     fn writes_operand(&self) -> bool {
         match self {
             Self::Permutation(permutation) => matches!(permutation.permute, Permute::Extract(_)),
+            Self::Compression(compression) => compression.writes_operand(),
             Self::Conversion(conversion) => conversion.writes_operand(),
             Self::Scalar(scalar) => scalar.writes_operand(),
             Self::Store(_) => true,
@@ -170,6 +221,13 @@ impl Plan {
             Self::Permutation(permutation) => permutation.memory_bytes(insn),
             Self::Conversion(conversion) => conversion.memory_bytes(insn),
             Self::Scalar(scalar) => scalar.memory_bytes(),
+            Self::Product(product) => product.memory_bytes(insn),
+            Self::Bytes(bytes) => bytes.memory_bytes(insn),
+            Self::BrainFloat(operation) => operation.memory_bytes(insn),
+            Self::Half(half) => half.memory_bytes(insn),
+            Self::Complex(complex) => complex.memory_bytes(insn),
+            Self::Number(conversion) => conversion.memory_bytes(insn),
+            Self::Special(special) => special.memory_bytes(insn),
             Self::Evaluate(evaluation) => evaluation.memory_bytes(),
             Self::Direct(direct) => direct.memory_bytes(),
             Self::Word { .. } => 2,
@@ -202,8 +260,16 @@ impl Split<'_> {
             Plan::MaskToVector(element) => self.mask_to_vector(element),
             Plan::BroadcastMask(element) => self.broadcast_mask(element),
             Plan::Permutation(permutation) => self.permute_elements(permutation),
+            Plan::Compression(compression) => self.compress(compression),
             Plan::Conversion(conversion) => self.convert(conversion),
             Plan::Scalar(scalar) => self.scalar_operation(scalar),
+            Plan::Product(product) => self.sum_products(product),
+            Plan::Bytes(bytes) => self.byte_operation(bytes),
+            Plan::BrainFloat(operation) => self.brain_float(operation),
+            Plan::Half(half) => self.half_arithmetic(half),
+            Plan::Complex(complex) => self.complex_product(complex),
+            Plan::Number(conversion) => self.convert_number(conversion),
+            Plan::Special(special) => self.special_function(special),
             Plan::Store(_) | Plan::Word { store: true } => self.stage_register(),
             // The rest of the transfer slot is zero.
             Plan::Word { store: false } => self.each_half(16, |split, half| {
@@ -270,6 +336,26 @@ impl X86_64Lowerer {
         {
             false
         }
+    }
+
+    /// Whether the usual lowerer calls the software bridge for `block` of the
+    /// unoptimized `func`, while the split form needs no call.
+    pub fn gains_by_splitting(func: &SmirFunction, block: &SmirBlock) -> bool {
+        if !block
+            .ops
+            .iter()
+            .any(super::avx10::x86_avx10_sw_bridge_active_on_host)
+        {
+            return false;
+        }
+        let mut lowerer = Self::new();
+        lowerer.x86_mode32 = func.attrs.x86_mode32;
+        lowerer.x86_mode16 = func.attrs.x86_mode16;
+        let key = (block.id, block.guest_pc);
+        if let Some(&insn) = func.x86_instruction_bytes.get(&key) {
+            lowerer.x86_instruction_bytes.insert(key, insn);
+        }
+        matches!(lowerer.split_plan(block), Ok((plan, _)) if !matches!(plan, Plan::Evaluate(_)))
     }
 
     /// Whether AVX-512 code is the better code for the unoptimized `func` on a
@@ -395,8 +481,7 @@ impl X86_64Lowerer {
             }
         }
         self.split_instruction(block, plan, insn)?;
-        self.emit_x86_retirement_count(self.block_retirement_count);
-        self.lower_terminator(block.id, &block.terminator)
+        self.finish_block(block)
     }
 
     fn split_instruction(
@@ -448,17 +533,7 @@ impl X86_64Lowerer {
             }
         }
 
-        // VEXTRACT* has no fault suppression (exception class E6NF): it accesses
-        // the complete operand and keeps the elements outside the writemask.
-        let extracts = matches!(
-            plan,
-            Plan::Permutation(Permutation {
-                permute: Permute::Extract(_),
-                ..
-            })
-        );
-        let merges_with_memory = stores && extracts && insn.mask != 0;
-        if insn.memory && (!stores || merges_with_memory) {
+        if insn.memory && !stores {
             self.emit_vector_mem_access(transfer, address)?;
         }
         if let Plan::Evaluate(evaluation) = plan {
@@ -484,17 +559,27 @@ impl X86_64Lowerer {
         if !stores {
             return Ok(());
         }
+        // VEXTRACT* has no fault suppression (exception class E6NF): the complete
+        // operand must be writable, although only selected elements change.
+        let extracts = matches!(
+            plan,
+            Plan::Permutation(Permutation {
+                permute: Permute::Extract(_),
+                ..
+            })
+        );
+        let masked_base = if extracts {
+            X86_JIT_VECTOR_CHECKED_SCRATCH_BASE
+        } else {
+            X86_JIT_VECTOR_MASKED_SCRATCH_BASE
+        };
         let index = match u32::from(insn.mask) {
-            0 => X86_JIT_VECTOR_SCRATCH_INDEX,
-            _ if merges_with_memory => X86_JIT_VECTOR_SCRATCH_INDEX,
-            mask => {
-                X86_JIT_VECTOR_MASKED_SCRATCH_BASE
-                    + 8 * plan.stored_element().trailing_zeros()
-                    + mask
-            }
+            _ if matches!(plan, Plan::Compression(_)) => compressed_store_index(&insn),
+            0 => X86_JIT_VECTOR_SCRATCH_INDEX as u8,
+            mask => (masked_base + 8 * plan.stored_element().trailing_zeros() + mask) as u8,
         };
         let access = VectorMemAccess {
-            index: index as u8,
+            index,
             is_load: false,
             ..transfer
         };

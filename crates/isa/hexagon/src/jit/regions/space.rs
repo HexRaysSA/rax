@@ -10,7 +10,10 @@
 //! them. Only a changed word drops the translations made from it.
 use super::code::Page;
 use super::*;
+use crate::HexagonHardware;
+use crate::hardware::tlb::KnownEntries;
 use rax_smir::lower::cross::hexagon::region::PageSet;
+use std::ops::RangeInclusive;
 
 /// Spaces of one vCPU. User and Guest mode of a process are two of them.
 pub(super) const SPACES: usize = 8;
@@ -49,14 +52,28 @@ impl Mapping {
         })
     }
 
-    /// Whether this mapping cannot return after `other` was in effect. The
-    /// translation buffer never has an earlier version again.
-    fn superseded(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Monitor { entries, .. }, Self::Monitor { entries: new, .. }) => entries != new,
-            _ => false,
-        }
+    /// Whether both only differ in the contents of the translation buffer. A
+    /// space follows its changes.
+    fn shares_space(&self, other: &Self) -> bool {
+        let without_entries = |mapping: &Self| match *mapping {
+            Self::Monitor { status, config, .. } => Self::Monitor {
+                status,
+                config,
+                entries: 0,
+            },
+            mapping => mapping,
+        };
+        without_entries(self) == without_entries(other)
     }
+}
+
+/// What the lines of the instruction cache for a region depend on: the
+/// translations of its pages and the version of the cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Lines {
+    space: usize,
+    translations: u64,
+    pub(super) contents: u64,
 }
 
 /// What a space was last compared with. Every number changes with the state
@@ -100,12 +117,19 @@ fn descriptor_at(host: usize) -> u32 {
 pub(in crate::jit) struct Space {
     /// Number of the space, below `SPACES`.
     pub(super) index: usize,
-    pub(super) mapping: Mapping,
+    mapping: Mapping,
+    /// The translation buffer of a Monitor processor in the version that
+    /// `mapping` has.
+    entries: Box<KnownEntries>,
     pub(in crate::jit) frame: RegionFrame,
     tables: Vec<Table>,
     words: usize,
     /// Host pages of the instructions at a guest page.
     code: HashMap<u32, usize>,
+    /// Changes when `code` loses pages.
+    translations: u64,
+    /// Compiled code has to be compared with the pages of the new `code`.
+    moved: bool,
     recent: Box<[Option<(u32, Position)>; RECENT]>,
     /// Addresses with a link in the frame.
     links: Vec<u32>,
@@ -131,14 +155,17 @@ pub(in crate::jit) struct Space {
 }
 
 impl Space {
-    pub(super) fn new(index: usize, mapping: Mapping) -> Self {
+    pub(super) fn new(index: usize) -> Self {
         Self {
             index,
-            mapping,
+            mapping: Mapping::Flat,
+            entries: Box::default(),
             frame: RegionFrame::default(),
             tables: Vec::new(),
             words: 0,
             code: HashMap::new(),
+            translations: 0,
+            moved: false,
             recent: Box::new([None; RECENT]),
             links: Vec::new(),
             returns: 0,
@@ -153,13 +180,39 @@ impl Space {
         }
     }
 
-    /// Whether another mapping can take over this space without a loss.
-    pub(super) fn superseded(&self, mapping: &Mapping) -> bool {
-        self.mapping.superseded(mapping)
+    /// Whether this space can follow to `mapping`.
+    pub(super) fn has(&self, mapping: &Mapping) -> bool {
+        self.mapping.shares_space(mapping)
     }
 
-    /// Forget everything and stand for another mapping.
-    pub(super) fn reset(&mut self, mapping: Mapping, directory: &CodePageDirectory) {
+    /// Stand for `mapping` from now on. A space without this mapping has to
+    /// be empty. An operating system replaces one entry of the translation
+    /// buffer at a time, so only what depends on changed entries is dropped.
+    pub(super) fn follow(&mut self, mapping: Mapping, hardware: Option<&HexagonHardware>) {
+        if self.mapping == mapping {
+            return;
+        }
+        self.mapping = mapping;
+        let (Mapping::Monitor { status, .. }, Some(hardware)) = (mapping, hardware) else {
+            return;
+        };
+        let asid = (status >> 8) as u8 & 0x7f;
+        let mut pages = PageSet::default();
+        let mut code = false;
+        hardware.update_known_entries(&mut self.entries, asid, |addresses| {
+            code |= self.code.keys().any(|page| addresses.contains(page));
+            pages.insert_range(addresses);
+        });
+        self.frame.remove_pages(&pages);
+        if code {
+            self.drop_links();
+            self.forget_code();
+            self.moved = true;
+        }
+    }
+
+    /// Forget everything that was found out about the mapping.
+    pub(super) fn reset(&mut self, directory: &CodePageDirectory) {
         self.drop_links();
         self.frame.clear_pages();
         self.forget_code();
@@ -167,7 +220,6 @@ impl Space {
             directory.unmark_code_page(table.host);
         }
         self.words = 0;
-        self.mapping = mapping;
         self.view = View::default();
     }
 
@@ -176,7 +228,8 @@ impl Space {
     pub(super) fn update(&mut self, view: View, directory: &CodePageDirectory) -> bool {
         let last = std::mem::replace(&mut self.view, view);
         let sliced = view.slice != last.slice;
-        let mut unknown = sliced || view.code != last.code || view.cache != last.cache;
+        let moved = std::mem::take(&mut self.moved);
+        let mut unknown = moved || sliced || view.code != last.code || view.cache != last.cache;
         if sliced || view.stores != last.stores {
             let mut pages = PageSet::default();
             let mut code = false;
@@ -205,7 +258,7 @@ impl Space {
                 unknown = true;
             }
             if words > DESCRIPTORS {
-                self.reset(self.mapping, directory);
+                self.reset(directory);
                 self.view = view;
                 unknown = true;
             }
@@ -287,6 +340,16 @@ impl Space {
         true
     }
 
+    /// Whether a translation was made from one of these words of the page at
+    /// `host`.
+    pub(super) fn has_descriptors(&self, host: usize, words: RangeInclusive<usize>) -> bool {
+        let table = self.tables.iter().find(|table| table.host == host);
+        table.is_some_and(|table| {
+            let mut known = table.words.iter().map(|word| word.descriptor.0);
+            known.any(|at| words.contains(&((at - host) / 4)))
+        })
+    }
+
     pub(in crate::jit) fn code_page(&self, page: u32) -> Option<usize> {
         self.code.get(&page).copied()
     }
@@ -295,7 +358,18 @@ impl Space {
         self.code.insert(page, host);
     }
 
+    /// What `Compiled::cached` stands for, with this version of the
+    /// instruction cache. The pages of the region have to be in `code`.
+    pub(super) fn lines(&self, contents: u64) -> Lines {
+        Lines {
+            space: self.index,
+            translations: self.translations,
+            contents,
+        }
+    }
+
     fn forget_code(&mut self) {
+        self.translations += 1;
         self.code.clear();
         self.recent.fill(None);
     }
@@ -306,10 +380,10 @@ impl Space {
 
     /// Remember a link to a packet that was inserted into the frame.
     pub(super) fn note_link(&mut self, compiled: &Compiled, packet: usize) {
-        let lines = match compiled.cached {
-            Some((mapping, version)) if mapping == self.mapping => Some(version),
-            _ => None,
-        };
+        let lines = compiled
+            .cached
+            .filter(|&lines| lines == self.lines(lines.contents))
+            .map(|lines| lines.contents);
         if self.links.is_empty() {
             self.linked_lines = lines;
         } else if self.linked_lines != lines {

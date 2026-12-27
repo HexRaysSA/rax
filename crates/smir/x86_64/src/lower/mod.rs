@@ -55,6 +55,7 @@ mod native_replay;
 mod native_stack_safety;
 mod near_control;
 mod ops;
+mod pending_count;
 mod retirement;
 mod scalar;
 mod split;
@@ -1051,10 +1052,10 @@ pub struct X86_64Lowerer {
     x86_instruction_retirement: bool,
     local_retirement: Option<(i32, i32)>,
     next_layout_block: Option<BlockId>,
-    block_retirement_count: i32,
-    fallthrough_retirement_count: i32,
+    /// Value of `unpublished_retirement` at the start of each block.
+    pending_counts: std::collections::HashMap<BlockId, i32>,
     /// Completed instructions that the state does not count yet. An exit adds
-    /// them, and so does the end of the last block of a run.
+    /// them.
     unpublished_retirement: i32,
     /// Guest PC behind the instruction whose block is being lowered.
     instruction_end: Option<u64>,
@@ -1182,6 +1183,9 @@ pub struct X86_64Lowerer {
     /// Vector registers that the region loads and stores itself, see
     /// [`Self::set_vector_frame`].
     vector_frame: Option<X86VectorFrame>,
+
+    /// Instructions that execute on the host address of their operand.
+    host_operands: jit::HostOperands,
 
     /// Where the status flags of the guest are between two accesses.
     parked_flags: jit::ParkedFlags,
@@ -1336,8 +1340,8 @@ impl X86_64Lowerer {
         emitter.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
         emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
         let frame_size = self.code.position() - 4;
+        self.emit_region_registers(false);
         self.initialize_frame_retirement();
-        self.emit_vector_frame(false);
         frame_size
     }
 
@@ -1374,13 +1378,10 @@ impl X86_64Lowerer {
         }
         self.regalloc.reset();
         self.x86_instruction_bytes = func.x86_instruction_bytes.clone();
-        self.local_retirement = None;
-        if self.can_keep_retirement_in_frame(func) {
-            self.local_retirement = Some((
-                self.regalloc.alloc_stack_slot(),
-                self.regalloc.alloc_stack_slot(),
-            ));
-        }
+        self.local_retirement = self.can_keep_retirement_in_frame(func).then(|| {
+            let slots = [(); 2].map(|()| self.regalloc.alloc_stack_slot());
+            (slots[0], slots[1])
+        });
         self.regalloc.reserve_locals(&func.locals)?;
         if self.fallback_blocks.is_empty()
             && self.staged_blocks.is_empty()
@@ -1401,6 +1402,7 @@ impl X86_64Lowerer {
             }
             self.regalloc.prepare_function(func, &regalloc_exits)?;
         }
+        self.find_host_accesses(func);
         self.block_offsets.clear();
         self.relocations.clear();
         self.pending_jumps.clear();

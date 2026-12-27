@@ -29,7 +29,7 @@ use crate::aarch32::memory::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Tra
 use crate::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use crate::aarch32::memory::tcm::TcmState;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
-use rax_contracts::{MemAccess, VCpu, VcpuExit};
+use rax_contracts::{MemAccess, OwnerChanges, StopRanges, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_memory::reservations::MappingReservation;
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
@@ -141,7 +141,7 @@ impl EmbedBridge {
         };
         if mmu_model == Aarch32MmuModel::VmsaV4V5 {
             self.translate_with_v5(v5_mmu, privileged, va, access)
-                .map(|V5Translation { mva, pa }| (mva, pa))
+                .map(|V5Translation { mva, pa, .. }| (mva, pa))
                 .map_err(|(v5_fault, fault)| {
                     self.state.borrow_mut().v5_fault = Some((v5_fault, access));
                     self.fail(fault)
@@ -1030,7 +1030,21 @@ impl VCpu for Aarch32Vcpu {
         until: Option<u64>,
         attempted: &mut u64,
     ) -> Result<Option<VcpuExit>> {
-        self.advance(budget, until, attempted)
+        self.advance(budget, until, attempted, OwnerChanges::Possible)
+    }
+
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.advance(budget, until, attempted, OwnerChanges::None)
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.native.set_stop_ranges(stops);
+        true
     }
 
     fn supports_stepping(&self) -> bool {

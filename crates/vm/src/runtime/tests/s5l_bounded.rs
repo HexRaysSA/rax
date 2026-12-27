@@ -73,6 +73,14 @@ impl Fixture {
         Self { path, vm }
     }
 }
+/// Instructions in a turn of one of `count` CPUs with a wall clock.
+fn turn_length(count: u8) -> u64 {
+    if count == 1 {
+        coordinator::LONE_CPU_TURN
+    } else {
+        crate::vcpu::DEFAULT_RETIREMENT_QUANTUM
+    }
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
@@ -114,15 +122,16 @@ fn s5l_tight_loop_yields_after_the_exact_coordinator_quantum() {
                 f.vm.execute_turn().unwrap().is_none(),
                 "a host batch boundary was fabricated as a guest HLT"
             );
-            assert_eq!(f.vm.coordinator.retired, 1000 * (index as u64 + 1));
-            assert_eq!(f.vm.vcpus[index].instruction_count(), 1000);
+            let turn = turn_length(count);
+            assert_eq!(f.vm.coordinator.retired, turn * (index as u64 + 1));
+            assert_eq!(f.vm.vcpus[index].instruction_count(), turn);
             let has_native_code = cfg!(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             )) && std::env::var_os("RAX_NO_JIT").is_none();
             let native = f.vm.vcpus[index].bounded_native_test_count();
             if has_native_code {
-                assert!(native > 900, "{native} of 1000 ran natively");
+                assert!(native > turn - 100, "{native} of {turn} ran natively");
             } else {
                 assert_eq!(native, 0);
             }
@@ -142,8 +151,9 @@ fn cold_s5l_keeps_secondary_contexts_offline_without_a_start_request() {
             (0..count).map(|id| id == 0).collect::<Vec<_>>()
         );
         assert!(f.vm.execute_turn().unwrap().is_none());
-        assert_eq!(f.vm.coordinator.retired, 1000);
-        assert_eq!(f.vm.vcpus[0].instruction_count(), 1000);
+        let turn = turn_length(count);
+        assert_eq!(f.vm.coordinator.retired, turn);
+        assert_eq!(f.vm.vcpus[0].instruction_count(), turn);
         for cpu in &f.vm.vcpus[1..] {
             assert_eq!(cpu.instruction_count(), 0);
         }

@@ -22,6 +22,7 @@ use vm_memory::{Bytes, GuestAddress};
 
 use super::census::differential::{
     HANDED_OVER, Random, Reference, check_behind, fill_x87_stack, handler_ignores_fields,
+    host_deviates, unreliable_exceptions,
 };
 use super::census::encodings::{Map, generate, has_relative_target, locked_modrm};
 use super::census::group;
@@ -202,7 +203,7 @@ fn randomize_segments(machine: &mut Machine, seed: u64) {
     let bases: &[u64] = match machine.mode {
         Mode::Long => return,
         Mode::Protected32 => &[0, 0x10, 0x100, 0x801],
-        Mode::Real16 => &[0, 0x10, 0x100, 0xFF0],
+        Mode::Real16 | Mode::Virtual8086 => &[0, 0x10, 0x100, 0xFF0],
     };
     let mut random = Random(seed.rotate_left(23));
     let choice = random.next() >> 40;
@@ -218,12 +219,22 @@ fn randomize_segments(machine: &mut Machine, seed: u64) {
             segment.base = choose(&mut random, bases);
         }
     }
-    if machine.mode == Mode::Real16 && choice & 6 == 0 {
+    if machine.mode.is_16_bit() && choice & 6 == 0 {
         for register in [3, 4, 5, 6, 7] {
             let value = machine.cpu.get_reg(register, 8) & 0xFFFF;
             let above = random.next() & 0xFFFF_0000;
             machine.cpu.set_reg(register, value | above, 8);
         }
+    }
+}
+
+/// Permit some of the SIMD floating-point exceptions in an eighth of the states.
+fn unmask_exceptions(machine: &mut Machine, seed: u64) {
+    const EXCEPTION_MASKS: u32 = 0x1F80;
+
+    let choice = Random(seed.rotate_left(41)).next() >> 32;
+    if choice & 7 == 0 {
+        machine.cpu.mxcsr &= !(choice as u32 >> 3 & EXCEPTION_MASKS);
     }
 }
 
@@ -280,6 +291,28 @@ pub(super) fn with_random_registers(
     Some(insn)
 }
 
+/// One to three prefixes in front of an instruction. The census has only the
+/// mandatory ones. These here override the segment or the address size, repeat
+/// another prefix, or have no effect, like REX in front of a further prefix.
+fn random_prefixes(mode: Mode, map: Map, random: &mut Random) -> Vec<u8> {
+    const SEGMENTS: [u8; 6] = [0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65];
+    const ADDRESS_SIZE: u8 = 0x67;
+    const SIZES: [u8; 4] = [0x66, ADDRESS_SIZE, 0xF2, 0xF3];
+    const REX: u8 = 0x40;
+    // These encodings contain the other prefixes.
+    let has_payload = matches!(map, Map::Vex | Map::Xop | Map::Evex | Map::ApxMap4);
+    let count = 1 + random.next() % 3;
+    (0..count)
+        .map(|_| match random.next() % 4 {
+            0 | 1 => choose(random, &SEGMENTS),
+            2 if has_payload => ADDRESS_SIZE,
+            2 => choose(random, &SIZES),
+            _ if mode != Mode::Long || has_payload => choose(random, &SEGMENTS),
+            _ => REX | random.next() as u8 & 0xF,
+        })
+        .collect()
+}
+
 /// The environment variable `name` as a decimal number, or `default`.
 pub(super) fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |text| {
@@ -313,14 +346,14 @@ fn leads(mode: Mode) -> Vec<&'static [u8]> {
     leads.push(match mode {
         Mode::Long => &[0x48, 0x8D, 0x5B, 0x40],
         Mode::Protected32 => &[0x8D, 0x5B, 0x40],
-        Mode::Real16 => &[0x67, 0x66, 0x8D, 0x5B, 0x40],
+        Mode::Real16 | Mode::Virtual8086 => &[0x67, 0x66, 0x8D, 0x5B, 0x40],
     });
     // MOV AL, [RBX], in 16-bit code MOV AL, [BX].
     leads.push(match mode {
         Mode::Long | Mode::Protected32 => &[0x8A, 0x03],
-        Mode::Real16 => &[0x8A, 0x07],
+        Mode::Real16 | Mode::Virtual8086 => &[0x8A, 0x07],
     });
-    if mode != Mode::Real16 {
+    if !mode.is_16_bit() {
         // VPADDD YMM6, YMM6, YMM7; VPADDD ZMM6{K1}, ZMM6, ZMM7.
         leads.push(&[0xC5, 0xCD, 0xFE, 0xF7]);
         leads.push(&[0x62, 0xF1, 0x4D, 0x49, 0xFE, 0xF7]);
@@ -346,7 +379,19 @@ fn may_leave(map: Map, lead: &[u8], insn: &[u8]) -> bool {
 /// Examples of differing encodings per opcode.
 pub(super) type Failures = BTreeMap<String, Vec<String>>;
 
-fn sweep_chunk(mode: Mode, seed: u64, work: &[(Map, Vec<u8>)]) -> (Failures, usize) {
+/// What a sweep changes in the encodings of the census.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Registers,
+    RegistersAndPrefixes,
+}
+
+fn sweep_chunk(
+    mode: Mode,
+    change: Change,
+    seed: u64,
+    work: &[(Map, Vec<u8>)],
+) -> (Failures, usize) {
     let leads = leads(mode);
     let mut scout = Machine::new(mode);
     let mut native = Machine::new(mode);
@@ -355,16 +400,33 @@ fn sweep_chunk(mode: Mode, seed: u64, work: &[(Map, Vec<u8>)]) -> (Failures, usi
     let mut compared = 0;
     for (index, (map, encoding)) in work.iter().enumerate() {
         let mut random = Random(seed ^ (index as u64) << 20 ^ u64::from(encoding[0]));
-        let Some(insn) = with_random_registers(*map, encoding, &mut random) else {
+        let Some(unprefixed) = with_random_registers(*map, encoding, &mut random) else {
             continue;
         };
-        let Some(length) = retires(&mut scout, &insn) else {
+        let prefixes = match change {
+            Change::Registers => Vec::new(),
+            Change::RegistersAndPrefixes => random_prefixes(mode, *map, &mut random),
+        };
+        let has_prefixes = !prefixes.is_empty();
+        // The comparison looks for these properties behind known prefixes only.
+        if has_prefixes
+            && (is_string(&unprefixed)
+                || host_deviates(&unprefixed)
+                || unreliable_exceptions(&unprefixed) != 0)
+        {
+            continue;
+        }
+        let start = prefixes.len();
+        let insn = [prefixes, unprefixed].concat();
+        let Some(length) = retires(&mut scout, &insn).filter(|&length| length > start) else {
             continue;
         };
         let insn = &insn[..length];
+        let operation = &insn[start..];
         let adjust = |machine: &mut Machine, state| {
             randomize(machine, state ^ seed);
             randomize_segments(machine, state ^ seed);
+            unmask_exceptions(machine, state ^ seed);
         };
         let lead = choose(&mut random, &leads);
         let evaluated = lifted::evaluations();
@@ -376,7 +438,7 @@ fn sweep_chunk(mode: Mode, seed: u64, work: &[(Map, Vec<u8>)]) -> (Failures, usi
         };
         compared += 1;
         let ran_operations = lifted::evaluations() != evaluated;
-        if found.is_empty() && ran_operations && !handler_ignores_fields(insn) {
+        if found.is_empty() && ran_operations && !handler_ignores_fields(operation) {
             // The interpreter ran the operations that native code comes from.
             // The handlers do not, but ignore the control bits of MXCSR.
             let adjust = |machine: &mut Machine, state| {
@@ -387,7 +449,7 @@ fn sweep_chunk(mode: Mode, seed: u64, work: &[(Map, Vec<u8>)]) -> (Failures, usi
             found = check_behind(&mut native, &mut direct, lead, insn, &adjust, handlers)
                 .unwrap_or_default();
         }
-        if may_leave(*map, lead, insn) {
+        if may_leave(*map, lead, operation) {
             found.retain(|text| !text.ends_with(HANDED_OVER));
         }
         if !found.is_empty() && found.iter().all(|text| text.ends_with(HANDED_OVER)) {
@@ -398,7 +460,7 @@ fn sweep_chunk(mode: Mode, seed: u64, work: &[(Map, Vec<u8>)]) -> (Failures, usi
                 check_behind(native, direct, lead, insn, &adjust, interpreter).unwrap_or_default();
         }
         if !found.is_empty() {
-            let examples = failures.entry(group(*map, insn)).or_default();
+            let examples = failures.entry(group(*map, operation)).or_default();
             if examples.len() < EXAMPLES {
                 found.truncate(4);
                 let found = found.join("; ");
@@ -422,7 +484,14 @@ pub(super) fn host_name(level: Option<HostLevel>) -> String {
     level.map_or("this".into(), |level| format!("{level:?}"))
 }
 
-fn sweep(mode: Mode, level: Option<HostLevel>) {
+/// Whether `insn` of the census is a string instruction.
+fn is_string(insn: &[u8]) -> bool {
+    insn.iter()
+        .find(|byte| !matches!(byte, 0x66 | 0x48 | 0xF2 | 0xF3))
+        .is_some_and(|opcode| matches!(opcode, 0xA4..=0xA7 | 0xAA..=0xAF))
+}
+
+fn sweep(mode: Mode, change: Change, level: Option<HostLevel>) {
     let seed = setting("RAX_OPERAND_SEED", SEED);
     let stride = setting("RAX_OPERAND_STRIDE", STRIDE).max(1);
     let mut selection = Random(seed);
@@ -440,7 +509,9 @@ fn sweep(mode: Mode, level: Option<HostLevel>) {
     std::thread::scope(|scope| {
         let workers: Vec<_> = work
             .chunks(work.len().div_ceil(THREADS))
-            .map(|chunk| scope.spawn(move || on_level(level, || sweep_chunk(mode, seed, chunk))))
+            .map(|chunk| {
+                scope.spawn(move || on_level(level, || sweep_chunk(mode, change, seed, chunk)))
+            })
             .collect();
         for worker in workers {
             let (found, count) = worker.join().unwrap();
@@ -450,8 +521,12 @@ fn sweep(mode: Mode, level: Option<HostLevel>) {
             }
         }
     });
+    let name = match change {
+        Change::Registers => "random-operands",
+        Change::RegistersAndPrefixes => "random-prefixes",
+    };
     println!(
-        "[random-operands] {} host={} seed={seed} stride={stride} compared={compared} failing groups={}",
+        "[{name}] {} host={} seed={seed} stride={stride} compared={compared} failing groups={}",
         mode.name(),
         host_name(level),
         failures.len()
@@ -494,7 +569,7 @@ fn write_state_image(machine: &mut Machine, seed: u64) {
 fn restore_state(mode: Mode) {
     const SEEDS: u64 = 24;
     // The operand is [RBX], in 16-bit code [BX].
-    let base = if mode == Mode::Real16 { 7 } else { 3 };
+    let base = if mode.is_16_bit() { 7 } else { 3 };
     let mut insns = vec![
         vec![0x0F, 0xAE, 0x08 | base], // FXRSTOR
         vec![0x0F, 0xAE, 0x10 | base], // LDMXCSR
@@ -548,17 +623,32 @@ fn restored_state_images_match_the_interpreter() {
 
 #[test]
 fn mode64_random_operands_match_the_interpreter() {
-    sweep(Mode::Long, None);
+    sweep(Mode::Long, Change::Registers, None);
 }
 
 #[test]
 fn mode32_random_operands_match_the_interpreter() {
-    sweep(Mode::Protected32, None);
+    sweep(Mode::Protected32, Change::Registers, None);
 }
 
 #[test]
 fn mode16_random_operands_match_the_interpreter() {
-    sweep(Mode::Real16, None);
+    sweep(Mode::Real16, Change::Registers, None);
+}
+
+#[test]
+fn mode64_instructions_behind_random_prefixes_match_the_interpreter() {
+    sweep(Mode::Long, Change::RegistersAndPrefixes, None);
+}
+
+#[test]
+fn mode32_instructions_behind_random_prefixes_match_the_interpreter() {
+    sweep(Mode::Protected32, Change::RegistersAndPrefixes, None);
+}
+
+#[test]
+fn mode16_instructions_behind_random_prefixes_match_the_interpreter() {
+    sweep(Mode::Real16, Change::RegistersAndPrefixes, None);
 }
 
 /// An access that hits the inline TLB stores no general register to the state.
@@ -684,5 +774,5 @@ fn a_register_pair_on_the_stack_keeps_the_flags_behind_an_access() {
 /// interpreter, and have other code for some of the SSE instructions.
 #[test]
 fn mode64_random_operands_match_the_interpreter_without_avx() {
-    sweep(Mode::Long, Some(HostLevel::Sse42));
+    sweep(Mode::Long, Change::Registers, Some(HostLevel::Sse42));
 }

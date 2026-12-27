@@ -251,8 +251,8 @@ const TINT_CSTAT: u32 = 0x44;
 
 /// PWM timer block. Timers count DOWN from TCNTB at a rate derived from
 /// pclk/prescaler/divider; we advance them from the vCPU's instruction
-/// clock via [`Self::tick`]. Timer 4 raises its TINT_CSTAT status (the
-/// clockevent); the others mostly serve as the free-running clocksource.
+/// clock via [`Self::tick`]. An expired timer sets its status in TINT_CSTAT.
+/// Linux takes timer 4 as its clock and another one for its events.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct S3cPwmTimer {
     tcfg0: u32,
@@ -289,6 +289,13 @@ impl S3cPwmTimer {
         }
     }
 
+    /// The TCON bit that starts the timer again after it has expired. Timer 4
+    /// has no output that could be inverted, so its bit is one lower.
+    #[inline]
+    fn reload_bit(timer: usize) -> u32 {
+        Self::start_bit(timer) + if timer == 4 { 2 } else { 3 }
+    }
+
     /// Advance all running timers by `ticks` timer-input cycles (we use a
     /// fixed ratio from the instruction clock; precise PLL math is not
     /// needed for a functional clocksource).
@@ -298,8 +305,7 @@ impl S3cPwmTimer {
             if (self.tcon >> start) & 1 == 0 {
                 continue; // not started
             }
-            let reload =
-                (self.tcon >> (start + 3)) & 1 == 1 || (t == 0 && (self.tcon >> 3) & 1 == 1);
+            let reload = (self.tcon >> Self::reload_bit(t)) & 1 == 1;
             let mut remaining = self.tcnt[t] >> 16;
             let mut budget = ticks;
             loop {
@@ -517,5 +523,24 @@ mod tests {
         // ack
         t.write(TINT_CSTAT, (1 << 4) | (1 << 9));
         assert!(!t.irq_pending(4));
+    }
+
+    /// Linux uses timer 4 as its clock, which must not end after 2^32 ticks.
+    #[test]
+    fn pwm_timers_reload_with_their_own_bit() {
+        for (timer, start, reload) in [(0, 0, 3), (1, 8, 11), (2, 12, 15), (3, 16, 19), (4, 20, 22)]
+        {
+            for is_periodic in [false, true] {
+                let mut t = S3cPwmTimer::new();
+                let count = 0x0c * timer + 0x0c;
+                t.write(count, u32::MAX);
+                t.write(TCON, 1 << (start + 1));
+                t.write(TCON, 1 << start | u32::from(is_periodic) << reload);
+                t.tick(u64::from(u32::MAX) + 100);
+                let expected = if is_periodic { u32::MAX - 100 } else { 0 };
+                let observed = t.read(count + if timer == 4 { 4 } else { 8 });
+                assert_eq!(observed, expected, "timer {timer}, periodic {is_periodic}");
+            }
+        }
     }
 }

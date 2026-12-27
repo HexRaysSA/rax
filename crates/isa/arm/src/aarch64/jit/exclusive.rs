@@ -7,6 +7,12 @@
 //! the other, and the interpreter passes an armed record on to the memory system
 //! before it executes a store-exclusive.
 //!
+//! With other CPUs, native code of an AArch64 host uses the exclusive monitor of
+//! the host. It is lost whenever the runtime executes, and the store-exclusive
+//! then fails. A guest that repeats the sequence would never succeed if that
+//! happened each time, so after a number of failures the monitor of the memory
+//! system takes over until a store-exclusive has succeeded.
+//!
 //! A checkpoint does not contain the record. The store-exclusive of a restored
 //! CPU then fails, as it may for any reason.
 
@@ -20,24 +26,63 @@ pub(super) const MONITOR_IN_MEMORY: A64ExclusiveMonitor = A64ExclusiveMonitor {
     address: 0,
     value: [0; 2],
     in_memory: 1,
+    failures: 0,
 };
 
 impl Aarch64JitState {
     /// The monitor of the memory system may be armed. That of native code is
     /// not.
     pub(in crate::aarch64) fn note_memory_monitor(&mut self) {
-        self.monitor = MONITOR_IN_MEMORY;
+        self.monitor = A64ExclusiveMonitor {
+            failures: self.monitor.failures,
+            ..MONITOR_IN_MEMORY
+        };
     }
 
     /// Neither monitor is armed.
     pub(in crate::aarch64) fn note_clear_monitor(&mut self) {
-        self.monitor = Default::default();
+        self.set_clear_monitor(self.monitor.failures);
+    }
+
+    /// Neither monitor is armed, after a store-exclusive that the memory system
+    /// has decided.
+    pub(in crate::aarch64) fn note_store_exclusive(&mut self, succeeded: bool) {
+        self.set_clear_monitor(if succeeded { 0 } else { self.monitor.failures });
+    }
+
+    /// The next load-exclusive arms the monitor of the memory system if there
+    /// were too many `failures` of the one of the host.
+    fn set_clear_monitor(&mut self, failures: u64) {
+        self.monitor = A64ExclusiveMonitor {
+            in_memory: u64::from(failures >= A64ExclusiveMonitor::FAILURE_LIMIT),
+            failures,
+            ..Default::default()
+        };
     }
 
     /// The recorded address may belong to other memory now. A store-exclusive
     /// may fail for any reason.
     pub(super) fn forget_monitored_address(&mut self) {
         self.monitor.size = 0;
+    }
+
+    /// The runtime executes, which can clear the exclusive monitor of the host or
+    /// arm it for another address.
+    #[inline]
+    pub(super) fn lose_host_monitor(&mut self) {
+        if self.uses_host_monitor && self.monitor.size != 0 {
+            self.monitor.size = A64ExclusiveMonitor::LOST;
+        }
+    }
+
+    /// Count something that native code cannot do with the monitor of the host,
+    /// and that would be too much if it happened `limit` times in a row.
+    fn note_monitor_failure(&mut self, limit: u64) {
+        let monitor = &mut self.monitor;
+        monitor.failures += A64ExclusiveMonitor::FAILURE_LIMIT / limit;
+        if monitor.failures >= A64ExclusiveMonitor::FAILURE_LIMIT {
+            monitor.in_memory = 1;
+        }
     }
 }
 
@@ -56,20 +101,88 @@ fn exclusive_load(word: u32) -> Option<(u32, Option<u32>, u64)> {
 }
 
 impl AArch64Cpu {
-    /// Whether other CPUs or threads store to the memory of this one.
+    /// Whether compiled code has to expect stores of other CPUs or threads.
     pub(super) fn jit_has_peers(&self) -> bool {
-        self.is_smp() || self.memory.has_unknown_writers()
+        // The monitor of an AArch64 host suits both cases, and a process keeps its
+        // code when it starts a second thread. An x86-64 host has no such monitor,
+        // and calls the memory system in the second case.
+        let has_other_writers = if cfg!(target_arch = "aarch64") {
+            self.memory.has_unknown_writers()
+        } else {
+            self.memory.has_concurrent_writers()
+        };
+        self.is_smp() || has_other_writers
     }
 
-    /// Give native code its own monitor if it may use one. The code for x86-64
-    /// hosts calls the monitor of the memory system.
+    /// Give native code its own monitor. The code for x86-64 hosts calls the
+    /// monitor of the memory system.
     pub(super) fn jit_provide_monitor(&mut self, registers: &mut Aarch64GuestRegs) {
-        registers.exclusive_monitor_ptr = if cfg!(target_arch = "aarch64") && !self.jit_has_peers()
-        {
+        let is_native = cfg!(target_arch = "aarch64");
+        self.jit.uses_host_monitor = is_native && self.jit_has_peers();
+        registers.exclusive_monitor_ptr = if is_native {
             &raw mut self.jit.monitor as u64
         } else {
             0
         };
+    }
+
+    /// Prepare for native code to repeat a load-exclusive from the `bytes` bytes
+    /// at `address` with the monitor of the host. Returns whether it can, which
+    /// needs a translation for stores to the page.
+    pub(super) fn jit_prepare_host_monitor(
+        &mut self,
+        registers: &Aarch64GuestRegs,
+        address: u64,
+        bytes: u64,
+    ) -> bool {
+        /// Repetitions before a store-exclusive has to succeed.
+        const MOST_REPETITIONS: u64 = 16;
+
+        let has_failed = self.jit.monitor.failures >= A64ExclusiveMonitor::FAILURE_LIMIT;
+        if !self.jit.uses_host_monitor
+            || registers.exclusive_monitor_ptr == 0
+            || has_failed
+            || address % bytes != 0
+        {
+            return false;
+        }
+        if self.jit.monitor.in_memory != 0 {
+            // The new load takes the place of the one that armed this monitor.
+            self.memory.clear_exclusive();
+            self.jit.note_clear_monitor();
+        }
+        self.jit.note_monitor_failure(MOST_REPETITIONS);
+        let el = self.current_el;
+        self.jit_cache_page(address, true, false);
+        if self
+            .jit
+            .fast_tlb
+            .native_address(el, address, true)
+            .is_none()
+        {
+            self.jit_readmit_stores(address);
+            self.jit_cache_page(address, true, false);
+        }
+        self.jit
+            .fast_tlb
+            .native_address(el, address, true)
+            .is_some()
+    }
+
+    /// Whether `WFE` completes at once because native code has executed a
+    /// load-exclusive: no event tells the CPU that another one has stored there.
+    /// After a number of these, the monitor of the memory system wakes the CPU.
+    pub(in crate::aarch64) fn jit_skips_event_wait(&mut self) -> bool {
+        const MOST_SKIPS: u64 = 32;
+
+        let skips = self.jit.uses_host_monitor && self.jit.monitor.size != 0;
+        if skips {
+            self.jit.note_monitor_failure(MOST_SKIPS);
+            if self.jit.monitor.in_memory != 0 {
+                self.jit.monitor.size = 0;
+            }
+        }
+        skips
     }
 
     /// Arm the monitor of native code in place of the one in the memory system,
@@ -81,7 +194,10 @@ impl AArch64Cpu {
         pc: u64,
         address: u64,
     ) {
-        if registers.exclusive_monitor_ptr == 0 || self.jit.monitor.in_memory == 0 {
+        if registers.exclusive_monitor_ptr == 0
+            || self.jit.uses_host_monitor
+            || self.jit.monitor.in_memory == 0
+        {
             return;
         }
         let Some((rt, rt2, size)) = self.jit_peek_word(pc).and_then(exclusive_load) else {
@@ -95,7 +211,7 @@ impl AArch64Cpu {
                 self.x[rt as usize],
                 rt2.map_or(0, |rt2| self.x[rt2 as usize]),
             ],
-            in_memory: 0,
+            ..Default::default()
         };
     }
 
@@ -104,11 +220,21 @@ impl AArch64Cpu {
     /// physical memory. The memory system then decides whether the store
     /// succeeds.
     pub(in crate::aarch64) fn jit_hand_off_monitor(&mut self, address: u64, pa: u64, bytes: usize) {
+        /// Losses after which a store-exclusive has to succeed.
+        const MOST_LOSSES: u64 = 2;
+
         let monitor = self.jit.monitor;
         if monitor.size == 0 {
             return;
         }
+        if self.jit.uses_host_monitor {
+            // Nothing knows about the stores since the load.
+            self.jit.note_monitor_failure(MOST_LOSSES);
+        }
         self.jit.note_clear_monitor();
+        if self.jit.uses_host_monitor {
+            return;
+        }
         // Two addresses with different tags or mappings may name one location.
         let is_monitored = monitor.size == bytes as u64
             && (monitor.address == address
@@ -121,8 +247,9 @@ impl AArch64Cpu {
     /// Pass the monitor of native code on to the memory system, because others
     /// can store there from now on.
     pub(super) fn jit_publish_monitor(&mut self) {
+        self.jit.lose_host_monitor();
         let monitor = self.jit.monitor;
-        if monitor.size == 0 {
+        if monitor.size == 0 || self.jit.uses_host_monitor {
             return;
         }
         self.jit.note_clear_monitor();

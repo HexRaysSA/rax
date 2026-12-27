@@ -70,34 +70,13 @@ impl AArch64Cpu {
             && matches!((insn >> 10) & 0x3F, 0b100000 | 0b010000)
         {
             let indexed = (insn >> 10) & 0x3F == 0b010000;
-            let (m, a) = (
-                if indexed {
-                    self.v[((insn >> 16) & 0x7) as usize]
-                } else {
-                    self.v[zm]
-                },
-                self.v[zd],
-            );
-            let n = self.v[zn];
-            let m_idx = if indexed {
-                (m >> (((insn >> 19) & 0x3) * 32)) as u32
+            let m = if indexed {
+                let index = (insn >> 19) & 0x3;
+                same_words((self.v[((insn >> 16) & 0x7) as usize] >> (32 * index)) as u32)
             } else {
-                0
+                self.v[zm]
             };
-            let mut r = 0u128;
-            for e in 0..4 {
-                let m_pair = if indexed {
-                    m_idx
-                } else {
-                    (m >> (e * 32)) as u32
-                };
-                let res = bf16_dot_result_with_fpcr(
-                    sve_bfdot_lane((a >> (e * 32)) as u32, (n >> (e * 32)) as u32, m_pair),
-                    self.fpcr,
-                );
-                r |= (res as u128) << (e * 32);
-            }
-            self.v[zd] = r;
+            self.v[zd] = bf16_dot_products(self.v[zd], self.v[zn], m, 4, self.fpcr);
             return Ok(CpuExit::Continue);
         }
 
@@ -943,8 +922,19 @@ impl AArch64Cpu {
             for e in 0..(16 / esz) {
                 let off = e * esz;
                 let raw_x = read_elem(&n, off, esz);
-                let x = fp_flush_input_bits_with_fpcr(raw_x, (esz * 8) as u32, self.fpcr);
                 let sgn = read_elem(&m, off, esz) & 1;
+                if self.fpcr & FPCR_AH == 0 {
+                    let (square, status) = sve_product(esz, raw_x, raw_x, self.fpcr);
+                    self.fpsr |= status;
+                    let r = if fp_is_nan_bits(esz, square) {
+                        square
+                    } else {
+                        square | sgn << (esz * 8 - 1)
+                    };
+                    write_elem(&mut dst, off, esz, r);
+                    continue;
+                }
+                let x = fp_flush_input_bits_with_fpcr(raw_x, (esz * 8) as u32, self.fpcr);
                 let r = sve_ftsmul(esz, x, sgn, self.fpcr);
                 let status = if fp_is_snan_bits(esz, x) {
                     FPSR_IOC
@@ -1176,20 +1166,10 @@ impl AArch64Cpu {
                 if (pred >> off) & 1 == 0 {
                     continue;
                 }
-                let raw_x = read_elem(&a, off, esize);
-                let x = fp_flush_input_bits_with_fpcr(raw_x, ibits, self.fpcr);
+                let x = read_elem(&a, off, esize);
                 let n = sext_elem(read_elem(&b, off, esize), ibits) as i64;
-                let r = sve_fscale(esize, x, n, self.fpcr);
-                let status = fp_status_fscale(esize, x, n, r);
-                let input_status = fp_fz_input_status(esize, raw_x, self.fpcr);
-                self.fpsr |= if self.fpcr & FPCR_AH != 0
-                    && input_status != 0
-                    && status == (FPSR_UFC | FPSR_IXC)
-                {
-                    input_status
-                } else {
-                    status | input_status
-                };
+                let (r, status) = sve_fscale(esize, x, n, self.fpcr);
+                self.fpsr |= status;
                 write_elem(&mut dst, off, esize, r);
             }
             self.v[zd] = u128::from_le_bytes(dst);

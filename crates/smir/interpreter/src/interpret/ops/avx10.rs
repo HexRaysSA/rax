@@ -1361,7 +1361,7 @@ impl SmirInterpreter {
                 imm,
                 zeroing,
                 scalar,
-                suppress_exceptions: _,
+                suppress_exceptions,
             } => {
                 if *width == VecWidth::V64
                     || (*scalar && *width != VecWidth::V128)
@@ -1383,100 +1383,17 @@ impl SmirInterpreter {
                 let mask_bits = mask.map(|mask| ctx.read_vreg(mask));
                 let lanes = width.lanes(*elem) as u8;
                 let bits = elem.bytes() * 8;
-                let op_sel = imm & 0x03;
-                let sign_ctrl = (imm >> 2) & 0x03;
-                let non_propagate_nan = (imm & 0x10) != 0;
-                let mut result = [0u64; 16];
-
-                // Shared AVX10.2 VMINMAX lane evaluator over raw IEEE bits + exact f64 value.
-                let eval_lane = |a_raw: u64,
-                                 b_raw: u64,
-                                 a_val: f64,
-                                 b_val: f64,
-                                 sign_mask: u64,
-                                 quiet_bit: u64|
-                 -> u64 {
-                    let a_nan = a_val.is_nan();
-                    let b_nan = b_val.is_nan();
-                    if a_nan || b_nan {
-                        if non_propagate_nan {
-                            if a_nan && !b_nan {
-                                return b_raw;
-                            }
-                            if b_nan && !a_nan {
-                                return a_raw;
-                            }
-                        }
-                        let nan_bits = if a_nan { a_raw } else { b_raw };
-                        return nan_bits | quiet_bit;
-                    }
-                    let a_neg = (a_raw & sign_mask) != 0;
-                    let b_neg = (b_raw & sign_mask) != 0;
-                    let selected = match op_sel {
-                        // MIN
-                        0 => {
-                            if a_val < b_val {
-                                a_raw
-                            } else if b_val < a_val {
-                                b_raw
-                            } else if a_neg {
-                                a_raw
-                            } else {
-                                b_raw
-                            }
-                        }
-                        // MAX
-                        1 => {
-                            if a_val > b_val {
-                                a_raw
-                            } else if b_val > a_val {
-                                b_raw
-                            } else if !a_neg {
-                                a_raw
-                            } else {
-                                b_raw
-                            }
-                        }
-                        // MINABS
-                        2 => {
-                            let aa = a_val.abs();
-                            let ba = b_val.abs();
-                            if aa < ba {
-                                a_raw
-                            } else if ba < aa {
-                                b_raw
-                            } else if a_neg {
-                                a_raw
-                            } else if b_neg {
-                                b_raw
-                            } else {
-                                a_raw
-                            }
-                        }
-                        // MAXABS
-                        _ => {
-                            let aa = a_val.abs();
-                            let ba = b_val.abs();
-                            if aa > ba {
-                                a_raw
-                            } else if ba > aa {
-                                b_raw
-                            } else if !a_neg {
-                                a_raw
-                            } else if !b_neg {
-                                b_raw
-                            } else {
-                                a_raw
-                            }
-                        }
-                    };
-                    match sign_ctrl {
-                        0 => selected,
-                        1 => (selected & !sign_mask) | (a_raw & sign_mask),
-                        2 => selected & !sign_mask,
-                        _ => selected | sign_mask,
-                    }
+                let format = match elem {
+                    VecElementType::F16 => X86_SIMD_F16,
+                    VecElementType::F32 => X86_SIMD_F32,
+                    _ => X86_SIMD_F64,
                 };
+                let mxcsr = match &ctx.arch_regs {
+                    ArchRegState::X86_64(x86) => x86.mxcsr,
+                    _ => 0x1F80,
+                };
+                let mut status = 0;
+                let mut result = [0u64; 16];
 
                 for lane in 0..lanes {
                     if *scalar && lane > 0 {
@@ -1495,36 +1412,24 @@ impl SmirInterpreter {
                         }
                         continue;
                     }
-                    let a_raw = Self::get_lane(&lhs, lane, bits);
-                    let b_raw = Self::get_lane(&rhs, lane, bits);
-                    let out_bits = match elem {
-                        VecElementType::F16 => eval_lane(
-                            a_raw,
-                            b_raw,
-                            f64::from(Self::x86_fp16_to_f32(a_raw as u16)),
-                            f64::from(Self::x86_fp16_to_f32(b_raw as u16)),
-                            0x8000,
-                            0x0200,
-                        ),
-                        VecElementType::F32 => eval_lane(
-                            a_raw,
-                            b_raw,
-                            f64::from(f32::from_bits(a_raw as u32)),
-                            f64::from(f32::from_bits(b_raw as u32)),
-                            0x8000_0000,
-                            0x0040_0000,
-                        ),
-                        VecElementType::F64 => eval_lane(
-                            a_raw,
-                            b_raw,
-                            f64::from_bits(a_raw),
-                            f64::from_bits(b_raw),
-                            0x8000_0000_0000_0000,
-                            0x0008_0000_0000_0000,
-                        ),
-                        _ => unreachable!(),
-                    };
-                    Self::set_lane(&mut result, lane, bits, out_bits);
+                    let selected = Self::x86_simd_minmax(
+                        Self::get_lane(&lhs, lane, bits),
+                        Self::get_lane(&rhs, lane, bits),
+                        format,
+                        mxcsr,
+                        *imm,
+                    );
+                    status |= selected.status;
+                    Self::set_lane(&mut result, lane, bits, selected.bits);
+                }
+                if !*suppress_exceptions {
+                    if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+                        x86.mxcsr |= status;
+                    }
+                    if Self::x86_simd_fp_unmasked(status, mxcsr) {
+                        ctx.request_exit(ExitReason::SimdFloatingPoint { addr: ctx.pc });
+                        return Ok(());
+                    }
                 }
                 Self::write_vec(ctx, *dst, result);
             }

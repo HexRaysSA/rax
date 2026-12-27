@@ -297,7 +297,7 @@ fn lift_mode(mode: Mode) -> X86LiftMode {
     match mode {
         Mode::Long => X86LiftMode::Mode64,
         Mode::Protected32 => X86LiftMode::Mode32,
-        Mode::Real16 => X86LiftMode::Mode16,
+        Mode::Real16 | Mode::Virtual8086 => X86LiftMode::Mode16,
     }
 }
 

@@ -151,8 +151,7 @@ impl X86_64Vcpu {
         // path) can dispatch directly. Unmapped opcodes fall back to the match.
         let handler = Self::resolve_handler(opcode).unwrap_or(X86_64Vcpu::execute_via_match);
 
-        // Cache the LOCK-present verdict so a later `step()` hit can skip the scan.
-        let has_lock = ctx.bytes[..opcode_cursor.min(ctx.bytes_len)].contains(&0xF0);
+        let has_lock = ctx.has_lock;
 
         // Update cache. Never cache a boundary-truncated fetch (its short byte
         // window would lose the boundary_gp flag on a later hit and turn the
@@ -595,5 +594,15 @@ mod tests {
         );
         assert_eq!(vcpu.regs.rip, 3);
         assert_eq!(vcpu.fpu.tag_word, 0xFFFF);
+
+        // IMUL r16d, r16d: the payload of REX2 is the byte of the LOCK prefix.
+        let mut vcpu = vcpu_with_code(&[0xD5, 0xF0, 0xAF, 0xC0]);
+        vcpu.set_apx_enabled(true);
+        for pass in 0..2 {
+            vcpu.regs.rip = 0;
+            vcpu.regs.r16 = 0x0200;
+            assert!(vcpu.threaded_step().expect("REX2 IMUL").is_none());
+            assert_eq!(vcpu.regs.r16, 0x4_0000, "pass {pass}");
+        }
     }
 }

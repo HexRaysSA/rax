@@ -4,7 +4,13 @@ A LAPIC constructed inside a retired `TimingContext` retains that VM's clock.
 Host delay and unrelated thread-local clock scopes do not advance its timer.
 Wall-mode controllers retain the existing explicit `Instant` behavior.
 
-The modeled source is 1 GHz. For relative age `A` ns and DCR divisor `D`,
+The modeled source is 1 GHz (`rax_core::timing::LAPIC_TIMER_FREQ_HZ`). The
+software CPU announces it in `CPUID` leaf 0x15 as the crystal clock, because a
+processor with this leaf counts the APIC timer with that clock (Intel SDM
+Vol. 3A, section 12.5.4). A guest such as Linux then programs the timer without
+a calibration, so a different value there makes every tick too short or too
+long. A guest that was restored from a checkpoint keeps the period that it has
+computed at its boot. For relative age `A` ns and DCR divisor `D`,
 elapsed ticks are `floor(A / D)`. A periodic interval of `I` ticks has duration
 `I * D` ns. Consuming expired periods retains `A mod (I * D)` ns and rebases
 against the same sampled timestamp. This is O(1) arithmetic and storage per

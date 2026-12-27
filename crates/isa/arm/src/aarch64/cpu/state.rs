@@ -108,6 +108,25 @@ impl AArch64Cpu {
         Ok(())
     }
 
+    /// Replace PSTATE and the system registers from outside the CPU if they
+    /// differ from the current ones. Compiled code stays otherwise: an embedder
+    /// overlays all registers for each guest function that it calls, and most
+    /// of the time only general registers and the PC are other ones.
+    pub fn overlay_system_state(
+        &mut self,
+        pstate: u64,
+        sregs: &Aarch64SystemRegisters,
+    ) -> Result<(), ArmError> {
+        if *sregs != self.export_sregs() {
+            self.import_sregs(sregs)?;
+        }
+        if pstate != self.pstate_bits() {
+            self.set_pstate_bits(pstate)?;
+        }
+        self.execution.native_fault = None;
+        Ok(())
+    }
+
     /// Replace PSTATE as an instruction does. Exception returns and the native
     /// PAuth bridge change it without changing what compiled code assumes about
     /// keys, features and controls. The lookup by mode and the checks on entry

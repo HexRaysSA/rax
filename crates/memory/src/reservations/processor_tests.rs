@@ -80,6 +80,32 @@ fn a_reservation_invalidates_pointers_until_enough_stores_were_reported() {
 }
 
 #[test]
+fn a_page_is_readmitted_once_no_monitor_has_a_reservation_in_it() {
+    let memory = memory();
+    let domain = MemoryDomain::for_memory(&memory);
+    let (first, second) = (domain.register(), domain.register());
+    let page = host(&memory, PAGE);
+    first.begin_direct_stores();
+    assert!(admits(&first, page));
+    first.end_direct_stores();
+
+    second.read_exclusive(&memory, PAGE + 64, 8).unwrap();
+    first.begin_direct_stores();
+    first.readmit_direct_stores(page);
+    assert!(!admits(&first, page), "reserved");
+    assert!(second.write_exclusive(&memory, PAGE + 64, &[2; 8]).unwrap());
+    assert!(!admits(&first, page), "reported");
+    first.readmit_direct_stores(page);
+    assert!(admits(&first, page), "readmitted");
+    first.end_direct_stores();
+
+    // The next reservation takes the pointers away again.
+    second.read_exclusive(&memory, PAGE, 8).unwrap();
+    assert!(first.begin_direct_stores(), "revoked");
+    assert!(!admits(&first, page), "reserved again");
+}
+
+#[test]
 fn a_reservation_waits_for_an_active_processor() {
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);

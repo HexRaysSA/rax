@@ -2,6 +2,7 @@
 //! holds the frame. RAX and RCX are scratch in single operations. The budget
 //! and the translation table are addressed through the frame.
 use super::super::*;
+use super::float::FloatCode;
 use super::machine::{Label, Labels, Machine, Operand, Phys, Probe, Test, replay};
 use super::values::Micro;
 use super::{
@@ -17,7 +18,7 @@ const REGISTERS: [PhysReg; 16] = [
 ];
 const SAVED: [PhysReg; 6] = [Rbx, Rbp, R12, R13, R14, R15];
 
-fn reg(number: Phys) -> PhysReg {
+pub(super) fn reg(number: Phys) -> PhysReg {
     REGISTERS[usize::from(number)]
 }
 
@@ -39,8 +40,8 @@ fn immediate(width: OpWidth, value: u64) -> Option<i64> {
 /// With `ordered`, every store therefore completes before the next access,
 /// either as a locked exchange or with a fence behind it.
 pub(super) struct Emitter<'a> {
-    x: X86Emitter<'a>,
-    labels: Labels,
+    pub(super) x: X86Emitter<'a>,
+    pub(super) labels: Labels,
     ordered: bool,
 }
 
@@ -71,7 +72,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn jcc(&mut self, condition: X86Cond, label: Label) {
+    pub(super) fn jcc(&mut self, condition: X86Cond, label: Label) {
         self.x.emit_jcc_rel32(condition, 0);
         self.labels.branch(self.x.code.position() - 4, label);
     }
@@ -87,31 +88,35 @@ impl<'a> Emitter<'a> {
                     self.x.emit_cmp_rr(a, Rcx, width);
                 }
             },
+            Operand::Shifted(..) => unreachable!("SHIFTED_OPERANDS is false"),
         }
     }
 
-    /// Set the flags and return the condition that holds if the test does.
-    fn test(&mut self, test: Test) -> X86Cond {
-        match test {
-            Test::NotZero(a) => {
-                self.x.emit_test_rr(reg(a), reg(a), W64);
-                X86Cond::Ne
-            }
-            Test::Bit(a, bit) => {
-                if bit < 31 {
-                    self.x.emit_test_ri(reg(a), 1 << bit, W32);
-                } else {
-                    self.x.emit_mov_rr(Rcx, reg(a), W64);
-                    self.x.emit_shr_ri(Rcx, bit, W64);
-                    self.x.emit_test_ri(Rcx, 1, W32);
-                }
-                X86Cond::Ne
-            }
-            Test::Compare(condition, width, a, b) => {
-                self.compare_operands(width, reg(a), b);
-                X86Cond::from_condition(condition)
-            }
+    /// Find the page of an address in the table. `dst` gets the difference
+    /// between host and guest addresses.
+    fn probe(&mut self, dst: PhysReg, address: PhysReg, probe: Probe, miss: Label) {
+        if !probe.aligned {
+            self.x.emit_mov_rr(Rcx, address, W32);
+            self.x.emit_and_ri(Rcx, 0xfff, W32);
+            self.x.emit_cmp_ri(Rcx, i64::from(PAGE - probe.bytes), W32);
+            self.jcc(X86Cond::A, miss);
         }
+        // Index times 32: address bits 12 and up, moved to bit 5.
+        self.x.emit_mov_rr(Rax, address, W32);
+        self.x.emit_shr_ri(Rax, 7, W32);
+        self.x
+            .emit_and_ri(Rax, ((TABLE_ENTRIES as i64) - 1) << 5, W32);
+        // A misaligned scalar keeps low bits that no page address has.
+        let kept = 0xffff_f000 | probe.low_bits();
+        self.x.emit_mov_rr(Rcx, address, W32);
+        self.x.emit_and_ri(Rcx, i64::from(kept as i32), W32);
+        let tag = probe.access.tag();
+        self.x
+            .emit_mov_rm_sib(dst, Some(Rdi), Rax, 1, at(TABLE + tag), W64);
+        self.x.emit_cmp_rr(dst, Rcx, W64);
+        self.jcc(X86Cond::Ne, miss);
+        self.x
+            .emit_mov_rm_sib(dst, Some(Rdi), Rax, 1, at(TABLE + TABLE_HOST), W64);
     }
 
     fn line(&mut self, load: bool, host: PhysReg, cell: usize) {
@@ -176,6 +181,8 @@ impl Machine for Emitter<'_> {
     const LOOP_REGISTERS: &'static [Phys] = &[2, 8];
     const ZERO: Option<Phys> = None;
     const SCRATCH: Phys = 0;
+    const SHIFTED_OPERANDS: bool = false;
+    const KEEPS_FLAGS: bool = false;
 
     fn position(&self) -> usize {
         self.x.code.position()
@@ -407,14 +414,29 @@ impl Machine for Emitter<'_> {
         }
     }
 
-    fn truth(&mut self, dst: Phys, test: Test) {
-        let condition = self.test(test);
-        self.x.emit_setcc(condition, Rax);
+    fn set_flags(&mut self, test: Test) {
+        match test {
+            Test::NotZero(a) | Test::Zero(a) => self.x.emit_test_rr(reg(a), reg(a), W64),
+            Test::Bit(a, bit) | Test::ClearBit(a, bit) => {
+                if bit < 31 {
+                    self.x.emit_test_ri(reg(a), 1 << bit, W32);
+                } else {
+                    self.x.emit_mov_rr(Rcx, reg(a), W64);
+                    self.x.emit_shr_ri(Rcx, bit, W64);
+                    self.x.emit_test_ri(Rcx, 1, W32);
+                }
+            }
+            Test::Compare(_, width, a, b) => self.compare_operands(width, reg(a), b),
+        }
+    }
+
+    fn truth(&mut self, dst: Phys, condition: Condition) {
+        self.x.emit_setcc(X86Cond::from_condition(condition), Rax);
         self.x.emit_movzx(reg(dst), Rax, W8, W32);
     }
 
-    fn select(&mut self, dst: Phys, test: Test, a: Phys, b: Phys) {
-        let condition = self.test(test);
+    fn select(&mut self, dst: Phys, condition: Condition, a: Phys, b: Phys) {
+        let condition = X86Cond::from_condition(condition);
         let (dst, a, b) = (reg(dst), reg(a), reg(b));
         if dst == a {
             self.x.emit_cmovcc(inverted(condition), dst, b, W64);
@@ -521,19 +543,8 @@ impl Machine for Emitter<'_> {
     }
 
     fn jump_if(&mut self, test: Test, sense: bool, label: Label) {
-        let condition = self.test(test);
-        self.jcc(
-            if sense {
-                condition
-            } else {
-                inverted(condition)
-            },
-            label,
-        );
-    }
-
-    fn compare(&mut self, _condition: Condition, width: OpWidth, a: Phys, b: Operand) {
-        self.compare_operands(width, reg(a), b);
+        self.set_flags(test);
+        self.jump_flags(test.condition(), sense, label);
     }
 
     fn jump_flags(&mut self, condition: Condition, sense: bool, label: Label) {
@@ -569,31 +580,42 @@ impl Machine for Emitter<'_> {
         self.x.emit_mfence();
     }
 
+    fn float(&mut self, dst: Phys, code: &FloatCode) {
+        self.emit_float(dst, code);
+    }
+
+    fn float_slow(&mut self, code: &FloatCode, function: Label) {
+        self.emit_float_slow(code, function);
+    }
+
+    fn float_function(&mut self) {
+        self.emit_float_function();
+    }
+
     fn translate(&mut self, dst: Phys, address: Phys, probe: Probe, miss: Label) {
-        let (dst, address) = (reg(dst), reg(address));
-        if !probe.aligned {
-            self.x.emit_mov_rr(Rcx, address, W32);
-            self.x.emit_and_ri(Rcx, 0xfff, W32);
-            self.x.emit_cmp_ri(Rcx, i64::from(PAGE - probe.bytes), W32);
-            self.jcc(X86Cond::A, miss);
+        self.probe(reg(dst), reg(address), probe, miss);
+        self.x.emit_add_rr(reg(dst), reg(address), W64);
+    }
+
+    fn translate_and_fetch(
+        &mut self,
+        dst: Phys,
+        host: Phys,
+        address: Phys,
+        probe: Probe,
+        miss: Label,
+    ) {
+        let (dst, host, address) = (reg(dst), reg(host), reg(address));
+        self.probe(host, address, probe, miss);
+        let width = Self::scalar_width(probe.bytes);
+        if probe.bytes < 4 {
+            let disp = crate::ir::types::DispSize::Auto;
+            self.x
+                .emit_movzx_rm_sib_disp(dst, Some(host), address, 1, 0, disp, width, W32);
+        } else {
+            self.x
+                .emit_mov_rm_sib(dst, Some(host), address, 1, 0, width);
         }
-        // Index times 32: address bits 12 and up, moved to bit 5.
-        self.x.emit_mov_rr(Rax, address, W32);
-        self.x.emit_shr_ri(Rax, 7, W32);
-        self.x
-            .emit_and_ri(Rax, ((TABLE_ENTRIES as i64) - 1) << 5, W32);
-        // A misaligned scalar keeps low bits that no page address has.
-        let kept = 0xffff_f000 | probe.low_bits();
-        self.x.emit_mov_rr(Rcx, address, W32);
-        self.x.emit_and_ri(Rcx, i64::from(kept as i32), W32);
-        let tag = probe.access.tag();
-        self.x
-            .emit_mov_rm_sib(dst, Some(Rdi), Rax, 1, at(TABLE + tag), W64);
-        self.x.emit_cmp_rr(dst, Rcx, W64);
-        self.jcc(X86Cond::Ne, miss);
-        self.x
-            .emit_mov_rm_sib(dst, Some(Rdi), Rax, 1, at(TABLE + TABLE_HOST), W64);
-        self.x.emit_add_rr(dst, address, W64);
     }
 
     fn fetch(&mut self, dst: Phys, host: Phys, bytes: u32, optional: bool) {

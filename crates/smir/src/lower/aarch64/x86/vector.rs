@@ -240,7 +240,6 @@ impl RegionEmitter<'_> {
             self.connect_vector_exits(&exits)?;
         }
         self.insn.uses_helper = code.uses_helper;
-        self.uses_vectors = true;
         Ok(())
     }
 
@@ -261,7 +260,9 @@ impl RegionEmitter<'_> {
         let vectors = &mut self.vectors;
         let (edges, registers) = vectors.edges.remove(&id).unwrap_or_default();
         vectors.entered.insert(id, registers.zero);
-        let Some(planned) = vectors.plan.0.remove(&id) else {
+        // A check in the loop would overwrite the kept values.
+        let is_checked = self.vector_checks.is_on_entry_to(id);
+        let Some(planned) = vectors.plan.0.remove(&id).filter(|_| is_checked) else {
             vectors.registers = if edges == predecessors {
                 registers
             } else {
@@ -306,7 +307,7 @@ impl RegionEmitter<'_> {
         if !self.is_vector_loop(head) {
             return false;
         }
-        self.settle(self.live_in.get(&head).copied().unwrap_or(ALL));
+        self.settle_for(head);
         let vectors = &mut self.vectors;
         let Some(state) = vectors.loops.get_mut(&head) else {
             return false;
@@ -341,6 +342,8 @@ impl RegionEmitter<'_> {
             }
         }
         let position = |(id, _): &(BlockId, KeptUse)| positions[id];
+        // See `enter_vector_block`.
+        ends.retain(|start, _| self.vector_checks.is_on_entry_to(order[*start]));
         let loops = ends.into_iter().filter_map(|(start, end)| {
             let first = uses.partition_point(|usage| position(usage) < start);
             let instructions = uses[first..]

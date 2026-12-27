@@ -21,7 +21,7 @@ pub struct X86EvexScalarExtractMemoryEncoding {
 }
 
 /// One complete Type-E6NF EVEX vector-chunk extraction to memory, rewritten
-/// to use private unextended `[rsp]` while retaining its architectural mask.
+/// to store the complete chunk at private unextended `[rsp]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X86EvexChunkExtractMemoryEncoding {
     pub source_width: VecWidth,
@@ -62,7 +62,8 @@ impl EvexMemoryImm8Fields {
             // APX B4/X4 address state.
             (self.p0 & 0x97) | 0x60,
             self.p1 | 0x04,
-            self.p2,
+            // The store to guest memory applies the opmask.
+            self.p2 & !7,
             self.opcode,
             (self.modrm & 0x38) | 0x04,
             0x24,
@@ -160,9 +161,9 @@ impl X86InstructionBytes {
     /// Opcodes 19H/39H select a 128-bit F/I chunk from a 256- or 512-bit
     /// source; 1BH/3BH select a 256-bit F/I chunk from a 512-bit source. W
     /// selects 32- or 64-bit mask granularity. EVEX.vvvv/V', EVEX.b, and
-    /// EVEX.z are reserved. The rewritten private-stack instruction retains
-    /// the architectural writemask because E6NF requires a complete
-    /// destination read/merge/write rather than per-lane fault suppression.
+    /// EVEX.z are reserved. The rewritten private-stack instruction has no
+    /// writemask. The store to guest memory applies it, and with E6NF it needs
+    /// write access to the complete destination.
     pub fn evex_chunk_extract_memory_encoding(&self) -> Option<X86EvexChunkExtractMemoryEncoding> {
         let fields = self.evex_memory_imm8_fields()?;
         let ll = (fields.p2 >> 5) & 3;

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
+fn o2_preserves_repeated_observable_loads() {
     use crate::ir::FunctionBuilder;
 
     let base = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
@@ -24,8 +24,7 @@ fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
     });
     let mut func = builder.finish();
 
-    let stats = optimize_function(&mut func, OptLevel::O2);
-    assert_eq!(stats.redundant_loads_eliminated, 0);
+    optimize_function(&mut func, OptLevel::O2);
     assert_eq!(
         func.blocks[0]
             .ops
@@ -35,64 +34,6 @@ fn o2_preserves_repeated_observable_loads_without_explicit_proof() {
         2,
         "each faulting/MMIO-capable read remains observable",
     );
-}
-#[test]
-fn proven_load_forwarding_keys_signedness_and_width() {
-    use crate::ir::FunctionBuilder;
-
-    let base = VReg::Arch(ArchReg::Arm(ArmReg::X(0)));
-    let zero1 = VReg::Arch(ArchReg::Arm(ArmReg::X(1)));
-    let signed = VReg::Arch(ArchReg::Arm(ArmReg::X(2)));
-    let zero2 = VReg::Arch(ArchReg::Arm(ArmReg::X(3)));
-    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
-    for (pc, dst, sign) in [
-        (0x1000, zero1, SignExtend::Zero),
-        (0x1004, signed, SignExtend::Sign),
-        (0x1008, zero2, SignExtend::Zero),
-    ] {
-        builder.push_op(
-            pc,
-            OpKind::Load {
-                dst,
-                addr: Address::BaseOffset {
-                    base,
-                    offset: 4,
-                    disp_size: crate::ir::types::DispSize::Auto,
-                },
-                width: MemWidth::B4,
-                sign,
-            },
-        );
-    }
-    builder.set_terminator(Terminator::Trap {
-        kind: crate::ir::TrapKind::Halt,
-    });
-    let mut func = builder.finish();
-    func.attrs.allow_redundant_load_elimination = true;
-
-    assert_eq!(redundant_load_elimination(&mut func), 1);
-    assert!(matches!(
-        func.blocks[0].ops[0].kind,
-        OpKind::Load {
-            sign: SignExtend::Zero,
-            ..
-        }
-    ));
-    assert!(matches!(
-        func.blocks[0].ops[1].kind,
-        OpKind::Load {
-            sign: SignExtend::Sign,
-            ..
-        }
-    ));
-    assert!(matches!(
-        func.blocks[0].ops[2].kind,
-        OpKind::Mov {
-            dst,
-            src: SrcOperand::Reg(src),
-            width: OpWidth::W32,
-        } if dst == zero2 && src == zero1
-    ));
 }
 #[test]
 fn block_merging_migrates_x86_instruction_provenance() {

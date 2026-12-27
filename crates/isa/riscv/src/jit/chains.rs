@@ -30,6 +30,12 @@ impl ChainTable {
         self.position(pc).map(|index| &self.0[index])
     }
 
+    /// Address of the entry for `pc`, which generated code reads.
+    pub fn entry_address(&self, pc: u64) -> Option<u64> {
+        let entry: *const RvChainEntry = self.get(pc)?;
+        Some(entry as usize as u64)
+    }
+
     pub fn insert(&mut self, entry: RvChainEntry) {
         if let Some(index) = self.position(entry.pc) {
             self.0[index] = entry;

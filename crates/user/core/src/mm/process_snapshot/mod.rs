@@ -67,8 +67,9 @@ impl AddressSpace {
                 shared_code: std::sync::atomic::AtomicBool::new(self.has_shared_code()),
                 extents: Mutex::new(extents),
                 residency: std::sync::OnceLock::new(),
-                kicks: Mutex::new(Vec::new()),
+                cpus: Mutex::new(Vec::new()),
             }),
+            held: None,
         };
         for vma in vmas.iter() {
             if let Backing::Shared { object, .. } = &vma.backing {

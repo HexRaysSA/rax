@@ -24,7 +24,7 @@ const LIMIT: u64 = 1000;
 /// Distance between two programs. No program reaches this size.
 const SPACING: u64 = 0x100;
 
-pub(super) fn setting(name: &str, default: u64) -> u64 {
+pub(in super::super) fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |text| {
         text.parse().expect("the setting is a decimal number")
     })
@@ -36,7 +36,7 @@ pub(super) fn setting(name: &str, default: u64) -> u64 {
 pub(super) fn code_window(mode: Mode) -> (u64, u64) {
     match mode {
         Mode::Long | Mode::Protected32 => (0x10_0000, 0x1F_F000),
-        Mode::Real16 => (0x4000, 0x8000),
+        Mode::Real16 | Mode::Virtual8086 => (0x4000, 0x8000),
     }
 }
 
@@ -69,7 +69,7 @@ impl Scalar {
             return vec![0xC0 | reg | self.random.below(8) as u8];
         }
         let displacement = (self.random.next() as u8) & 0x7F;
-        if self.mode == Mode::Real16 {
+        if self.mode.is_16_bit() {
             // [bx+si], [bp+di], [si], [di], [bx], each with a displacement.
             let rm = self.random.pick(&[4, 5, 7]);
             return vec![0x40 | reg | rm, displacement];
@@ -143,7 +143,7 @@ impl Scalar {
         let memory = self.random.one_in(3) && rex.is_none_or(|rex| rex & 1 == 0);
         let wide = rex.is_some_and(|rex| rex & 8 != 0);
         // The prefix selects the size that is not the default of the mode.
-        let immediate = if wide || (self.mode == Mode::Real16) == word {
+        let immediate = if wide || self.mode.is_16_bit() == word {
             4
         } else {
             2
@@ -152,7 +152,7 @@ impl Scalar {
         let reg = self.random.next() as u8;
         let lock = memory && self.random.one_in(6);
         let mut lockable = false;
-        if self.mode != Mode::Real16 && self.random.one_in(24) {
+        if !self.mode.is_16_bit() && self.random.one_in(24) {
             return self.extension(memory);
         }
         match self.random.below(24) {
@@ -234,7 +234,7 @@ impl Scalar {
                 );
                 // The repeat prefix precedes REX.
                 let count = (self.random.next() as u32 & 0xF).to_le_bytes();
-                let size = if self.mode == Mode::Real16 { 2 } else { 4 };
+                let size = if self.mode.is_16_bit() { 2 } else { 4 };
                 let mut all = vec![0xB9];
                 all.extend(&count[..size]);
                 all.append(&mut code);
@@ -381,6 +381,11 @@ impl Mixed {
             maps,
             random: Random(seed),
         }
+    }
+
+    /// Continue with the instructions for `seed`.
+    pub(super) fn restart(&mut self, seed: u64) {
+        self.random = Random(seed);
     }
 
     pub(super) fn instruction(&mut self) -> Vec<u8> {

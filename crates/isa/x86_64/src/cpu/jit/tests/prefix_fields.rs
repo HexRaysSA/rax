@@ -33,7 +33,7 @@ fn is_lifted(mode: Mode, insn: &[u8]) -> bool {
     lifter.set_mode(match mode {
         Mode::Long => X86LiftMode::Mode64,
         Mode::Protected32 => X86LiftMode::Mode32,
-        Mode::Real16 => X86LiftMode::Mode16,
+        Mode::Real16 | Mode::Virtual8086 => X86LiftMode::Mode16,
     });
     let mut context = LiftContext::new(SourceArch::X86_64);
     lifter

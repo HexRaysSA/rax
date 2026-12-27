@@ -15,8 +15,8 @@ use super::shared::SharedCode;
 use crate::regalloc::PhysReg;
 use rax_smir::abi::x86_64::{
     X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
-    X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP, X86ChainedCall, X86ChainedReturn,
-    x86_chain_slot_offset,
+    X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
+    X86ChainedCall, X86ChainedReturn, x86_chain_slot_offset,
 };
 use rax_smir::ir::types::{BlockId, DispSize, MemWidth, OpWidth};
 use rax_smir::ir::{SmirFunction, X86LiftMode};
@@ -73,8 +73,8 @@ impl X86_64Lowerer {
     /// Leave the region through the routine whose address is `routine` bytes
     /// from the frame pointer. Its operands have to follow.
     fn emit_chain_transfer(&mut self, routine: i32) {
-        self.emit_vector_frame(true);
         self.publish_frame_retirement();
+        self.emit_region_registers(true);
         self.code.emit_bytes(&[0xFF, 0x55, routine as u8]); // call [rbp + disp8]
     }
 
@@ -103,6 +103,23 @@ impl X86_64Lowerer {
         };
         self.code.emit_u64(guest_pc);
         self.code.emit_u32(self.unpublished_retirement as u32 + 1);
+    }
+
+    /// Complete a transfer to the valid target in RDX through the routine for
+    /// computed targets, which counts `retired` instructions. RAX holds the state
+    /// pointer, and the near control scratch is on the stack. Returns false
+    /// without any code if the region contains its transfers.
+    pub(in super::super) fn emit_jump_transfer(&mut self, retired: i32) -> bool {
+        if !self.has_chain_transfers() {
+            return false;
+        }
+        self.publish_frame_retirement();
+        self.emit_region_registers(true);
+        self.code.emit_u8(0xB9); // mov ecx, imm32
+        self.code.emit_u32(retired as u32);
+        let routine = X86_CHAINED_JUMP_AT_RBP as u8;
+        self.code.emit_bytes(&[0xFF, 0x65, routine]); // jmp [rbp + disp8]
+        true
     }
 
     /// First fields of [`X86ChainedCall`].
@@ -143,8 +160,8 @@ impl X86_64Lowerer {
             self.emit_epilogue_with_ret(None);
             return;
         }
-        self.emit_vector_frame(true);
         self.publish_frame_retirement();
+        self.emit_region_registers(true);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
         self.epilogue_stack_patches.push(self.code.position() - 4);

@@ -48,6 +48,9 @@ mod tlb;
 mod transfer;
 mod verify;
 
+use std::sync::Arc;
+
+use rax_core::stops::StopRanges;
 use rax_model_riscv::RiscVExit;
 use rax_smir::optimize::OptLevel;
 
@@ -177,11 +180,17 @@ impl RiscVCpu {
     /// Leave the instructions at `pcs` out of native code. A native slice that
     /// reaches one of them returns before it, so the embedder can act there.
     pub fn set_native_stops(&mut self, pcs: &[u64]) {
-        self.jit.set_stops(pcs);
+        let stops = StopRanges::of_addresses(pcs.iter().copied());
+        self.set_native_stop_ranges(&Arc::new(stops));
     }
 
-    /// [`set_native_stops`](Self::set_native_stops) for an embedder that changes
-    /// its only stop often. Code that does not contain `pc` is kept.
+    /// [`set_native_stops`](Self::set_native_stops) for ranges of addresses.
+    pub fn set_native_stop_ranges(&mut self, stops: &Arc<StopRanges>) {
+        self.jit.set_stops(stops);
+    }
+
+    /// Leave also the instruction at `pc` out of native code, for an embedder
+    /// that changes this stop often. Code that does not contain it is kept.
     pub fn set_native_stop(&mut self, pc: Option<u64>) {
         self.jit.set_stop(pc);
     }

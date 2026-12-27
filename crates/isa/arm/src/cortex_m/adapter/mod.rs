@@ -25,7 +25,7 @@ use crate::cortex_m::cpu::run::Stop;
 use crate::cortex_m::exception::number;
 use crate::cortex_m::execute::Snapshot;
 use crate::cortex_m::{CortexMCpu, CortexMVariant, EntryError, Fault};
-use rax_contracts::{RetirementRun, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_core::sync::kick::VcpuKick;
 use rax_memory::code_pages::CodePageDirectory;
@@ -226,21 +226,18 @@ impl CortexMVcpu {
             kick: kick.clone(),
             directory: directory.clone(),
         };
-        let cpu = CortexMCpu::new(variant, Box::new(bridge));
+        let mut cpu = CortexMCpu::new(variant, Box::new(bridge));
+        cpu.takes_calls = true;
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
-        let cpu = {
-            let mut cpu = cpu;
-            cpu.share_memory(crate::cortex_m::jit::Sharing {
-                memory: mem.clone(),
-                monitor: exclusive.clone(),
-                directory,
-                kick,
-            });
-            cpu
-        };
+        cpu.share_memory(crate::cortex_m::jit::Sharing {
+            memory: mem.clone(),
+            monitor: exclusive.clone(),
+            directory,
+            kick,
+        });
         CortexMVcpu {
             id,
             cpu,
@@ -511,7 +508,8 @@ impl VCpu for CortexMVcpu {
         let mut left = budget;
         loop {
             *attempted = u64::from(self.cpu.pc);
-            if left == 0 || until == Some(*attempted) {
+            let is_stop = left != budget && self.cpu.is_at_stop();
+            if left == 0 || is_stop || until == Some(*attempted) {
                 return Ok(None);
             }
             let before = self.cpu.insn_count;
@@ -524,6 +522,11 @@ impl VCpu for CortexMVcpu {
             self.exception_entries += execution.steps - completed;
             left -= execution.steps;
         }
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.cpu.lasting_stops.set(stops);
+        true
     }
 
     fn supports_stepping(&self) -> bool {

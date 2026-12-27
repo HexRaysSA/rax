@@ -14,7 +14,7 @@ of the same files under their pre-reorganization names.
 | Core IR | Implemented in `crates/smir/src/ir/` and re-exported by `src/smir/ir.rs`. |
 | Source lifters | Implemented for x86-64, AArch64, Hexagon, RISC-V, and AVX10-visible operation families. |
 | Interpreter | Implemented in `crates/smir/interpreter/src/interpret/`; executes blocks from cache over `SmirContext` and `SmirMemory`. |
-| Optimizer | Implemented in `crates/smir/src/optimize/`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms, scalar simplification, comparison removal, address folding and value numbering over the blocks of a region. |
+| Optimizer | Implemented in `crates/smir/src/optimize/`; includes O0/O1/O2, frontier-aware liveness, dead-flag elimination, constant/copy/branch transforms, scalar simplification, address folding and value numbering over the blocks of an Arm region. |
 | Lowering framework | Implemented in `crates/smir/src/lower/common.rs`; lowerers emit machine-code bytes/words and return `LowerResult`. |
 | x86-64 native backend | Implemented in `crates/smir/x86_64/src/lower/`; used by the hot-block JIT path. |
 | AArch64 native backend | Implemented in `crates/smir/src/lower/aarch64/` and runtime trampoline support exists in `crates/smir/src/runtime/aarch64/`. Exact coverage is source-defined. |

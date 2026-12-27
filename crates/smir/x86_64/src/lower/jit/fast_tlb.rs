@@ -96,6 +96,58 @@ pub(super) enum FastTlbAddr {
     },
 }
 
+/// `segment base + (base + (index << shift) + displacement)`, in which `bits` is
+/// the size of the offset if it is below 64 bits.
+pub(super) struct AddressParts {
+    /// Offset of the segment base in the state.
+    pub(super) segment: Option<i32>,
+    pub(super) base: Option<u8>,
+    /// Register and shift.
+    pub(super) index: Option<(u8, u8)>,
+    pub(super) displacement: i64,
+    pub(super) bits: Option<NarrowOffset>,
+}
+
+impl FastTlbAddr {
+    pub(super) fn parts(&self) -> AddressParts {
+        let (segment, base, index, displacement, bits) = match *self {
+            Self::Direct(base) => (None, Some(base), None, 0, None),
+            Self::BaseOffset(base, offset) => (None, Some(base), None, offset, None),
+            Self::BaseIndexScale {
+                base,
+                index,
+                shift,
+                disp,
+            } => (None, base, Some((index, shift)), disp, None),
+            Self::Absolute(address) => (None, None, None, address as i64, None),
+            Self::SegmentRel {
+                seg_off,
+                base,
+                index,
+                shift,
+                disp,
+            } => {
+                let index = index.map(|index| (index, shift));
+                (Some(seg_off), base, index, disp, None)
+            }
+            Self::Narrow {
+                seg_off,
+                base,
+                index,
+                disp,
+                bits,
+            } => (seg_off, base, index, i64::from(disp as i32), Some(bits)),
+        };
+        AddressParts {
+            segment,
+            base,
+            index,
+            displacement,
+            bits,
+        }
+    }
+}
+
 /// Address size of an offset below 64 bits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NarrowOffset {
@@ -392,8 +444,8 @@ impl X86_64Lowerer {
     }
 
     /// Save RAX, RSI, RDI and the status flags, and translate `fast_addr` plus
-    /// `linear_offset` for an access of 1 to 64 bytes. An `alignment` above 1
-    /// is at least `size`, and any other address takes the slow path.
+    /// `linear_offset` for an access of 1 byte to one page. An `alignment` above
+    /// 1 is at least `size`, and any other address takes the slow path.
     ///
     /// On a hit, RSI holds the host pointer, RAX and RDI are free, and
     /// [`Self::emit_fast_tlb_slow_restore`] releases the frame. The jump at the
@@ -407,7 +459,7 @@ impl X86_64Lowerer {
         linear_offset: i32,
         use_lahf: bool,
     ) -> usize {
-        debug_assert!((1..=64).contains(&size));
+        debug_assert!((1..=0x1000).contains(&size));
         debug_assert!(alignment == 1 || alignment.count_ones() == 1 && size <= alignment);
         let tlb_off: i32 = if is_load {
             X86_GUEST_READ_TLB_OFFSET
@@ -535,8 +587,7 @@ impl X86_64Lowerer {
         // bits differ from those of every tag.
         self.emit_tlb_entry(tlb_off);
         if size > 1 && alignment == 1 {
-            // lea rax, [rsi + (size - 1)]
-            self.code.emit_bytes(&[0x48, 0x8D, 0x46, (size - 1) as u8]);
+            X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rax, PhysReg::Rsi, size - 1);
         } else {
             self.code.emit_bytes(&[0x48, 0x89, 0xF0]); // mov rax, rsi
         }

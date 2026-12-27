@@ -205,9 +205,9 @@ pub(super) fn exact_lane_address(address: &Address, base: VReg, offset: i64) -> 
     )
 }
 
-/// Match the flag-neutral `(mask >> lane) & 1` predicate emitted at O0/O1,
-/// plus the O2 lane-zero form where the redundant shift is removed. Advances
-/// `offset` past the complete one- or two-op graph.
+/// Match the flag-neutral `(mask >> lane) & 1` predicate of the lifter, also
+/// without the shift in lane zero. Advances `offset` past the complete one- or
+/// two-op graph.
 pub(super) fn exact_lane_predicate(
     block: &rax_smir::ir::SmirBlock,
     index: usize,

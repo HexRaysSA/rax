@@ -27,7 +27,7 @@ fn has_forbidden_vex_legacy_prefix(ctx: &InsnContext) -> bool {
 impl X86_64Vcpu {
     /// Execute 2-byte VEX-encoded instructions (0xC5 prefix)
     pub(crate) fn execute_vex2(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        if has_forbidden_vex_legacy_prefix(ctx) {
+        if !self.has_vector_prefixes() || has_forbidden_vex_legacy_prefix(ctx) {
             return self.inject_undefined_instruction();
         }
 
@@ -57,7 +57,7 @@ impl X86_64Vcpu {
 
     /// Execute 3-byte VEX-encoded instructions (0xC4 prefix)
     pub(crate) fn execute_vex3(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        if has_forbidden_vex_legacy_prefix(ctx) {
+        if !self.has_vector_prefixes() || has_forbidden_vex_legacy_prefix(ctx) {
             return self.inject_undefined_instruction();
         }
 
@@ -531,129 +531,11 @@ impl X86_64Vcpu {
                     return self.execute_vex_hsubp(ctx, vex_pp, vex_l, vvvv);
                 }
 
-                // VEX move: VMOVAPS/VMOVUPS (0x28/0x29/0x10/0x11)
-                (0, 0x10) | (0, 0x28) => {
-                    // VMOVUPS (0x10) or VMOVAPS (0x28) load
-                    let aligned = opcode == 0x28;
-                    let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-                    let xmm_dst = reg as usize;
-
-                    if vex_l == 0 {
-                        if is_memory {
-                            if aligned && addr & 0xF != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.regs.xmm[xmm_dst][0] = self.read_mem(addr, 8)?;
-                            self.regs.xmm[xmm_dst][1] = self.read_mem(addr + 8, 8)?;
-                        } else {
-                            let xmm_src = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                        }
-                        self.regs.ymm_high[xmm_dst][0] = 0;
-                        self.regs.ymm_high[xmm_dst][1] = 0;
-                    } else {
-                        if is_memory {
-                            if aligned && addr & 0x1F != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.regs.xmm[xmm_dst][0] = self.read_mem(addr, 8)?;
-                            self.regs.xmm[xmm_dst][1] = self.read_mem(addr + 8, 8)?;
-                            self.regs.ymm_high[xmm_dst][0] = self.read_mem(addr + 16, 8)?;
-                            self.regs.ymm_high[xmm_dst][1] = self.read_mem(addr + 24, 8)?;
-                        } else {
-                            let xmm_src = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = self.regs.ymm_high[xmm_src][0];
-                            self.regs.ymm_high[xmm_dst][1] = self.regs.ymm_high[xmm_src][1];
-                        }
-                    }
-                    self.regs.rip += ctx.cursor as u64;
-                    return Ok(None);
-                }
-                (0, 0x11) | (0, 0x29) | (1, 0x11) | (1, 0x29) => {
-                    // VMOVUPS/VMOVUPD (0x11) or VMOVAPS/VMOVAPD (0x29) store
-                    let aligned = opcode == 0x29;
-                    let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-                    let xmm_src = reg as usize;
-
-                    if vex_l == 0 {
-                        if is_memory {
-                            if aligned && addr & 0xF != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.store_words(addr, self.regs.xmm[xmm_src])?;
-                        } else {
-                            let xmm_dst = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = 0;
-                            self.regs.ymm_high[xmm_dst][1] = 0;
-                        }
-                    } else {
-                        if is_memory {
-                            if aligned && addr & 0x1F != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.store_words(addr, self.ymm_words(xmm_src))?;
-                        } else {
-                            let xmm_dst = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = self.regs.ymm_high[xmm_src][0];
-                            self.regs.ymm_high[xmm_dst][1] = self.regs.ymm_high[xmm_src][1];
-                        }
-                    }
-                    self.regs.rip += ctx.cursor as u64;
-                    return Ok(None);
-                }
-                // VMOVAPD/VMOVUPD (pp=1, 66 prefix)
-                (1, 0x10) | (1, 0x28) => {
-                    let aligned = opcode == 0x28;
-                    let (reg, rm, is_memory, addr, _) = self.decode_modrm(ctx)?;
-                    let xmm_dst = reg as usize;
-
-                    if vex_l == 0 {
-                        if is_memory {
-                            if aligned && addr & 0xF != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.regs.xmm[xmm_dst][0] = self.read_mem(addr, 8)?;
-                            self.regs.xmm[xmm_dst][1] = self.read_mem(addr + 8, 8)?;
-                        } else {
-                            let xmm_src = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                        }
-                        self.regs.ymm_high[xmm_dst][0] = 0;
-                        self.regs.ymm_high[xmm_dst][1] = 0;
-                    } else {
-                        if is_memory {
-                            if aligned && addr & 0x1F != 0 {
-                                self.inject_exception(13, Some(0))?;
-                                return Ok(None);
-                            }
-                            self.regs.xmm[xmm_dst][0] = self.read_mem(addr, 8)?;
-                            self.regs.xmm[xmm_dst][1] = self.read_mem(addr + 8, 8)?;
-                            self.regs.ymm_high[xmm_dst][0] = self.read_mem(addr + 16, 8)?;
-                            self.regs.ymm_high[xmm_dst][1] = self.read_mem(addr + 24, 8)?;
-                        } else {
-                            let xmm_src = rm as usize;
-                            self.regs.xmm[xmm_dst][0] = self.regs.xmm[xmm_src][0];
-                            self.regs.xmm[xmm_dst][1] = self.regs.xmm[xmm_src][1];
-                            self.regs.ymm_high[xmm_dst][0] = self.regs.ymm_high[xmm_src][0];
-                            self.regs.ymm_high[xmm_dst][1] = self.regs.ymm_high[xmm_src][1];
-                        }
-                    }
-                    self.regs.rip += ctx.cursor as u64;
-                    return Ok(None);
-                }
+                // VMOVUPS and VMOVUPD, VMOVAPS and VMOVAPD
+                (0 | 1, 0x10) => return execute::simd::vmovdqu_load(self, ctx, vex_l),
+                (0 | 1, 0x11) => return execute::simd::vmovdqu_store(self, ctx, vex_l),
+                (0 | 1, 0x28) => return execute::simd::vmovdqa_load(self, ctx, vex_l),
+                (0 | 1, 0x29) => return execute::simd::vmovdqa_store(self, ctx, vex_l),
 
                 // VPSHUFD/VPSHUFHW/VPSHUFLW (0x70)
                 (_, 0x70) => {

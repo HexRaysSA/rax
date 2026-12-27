@@ -15,7 +15,7 @@ pub(crate) use rax_model_x86_64::system::sysenter::{
 fn build_cs(selector: u16, dpl: u8, l: bool, db: bool) -> Segment {
     Segment {
         base: 0,
-        limit: 0xFFFFF,
+        limit: 0xFFFF_FFFF, // 0xFFFFF pages
         selector,
         type_: 0x0B, // Execute/Read, accessed
         present: true,
@@ -32,7 +32,7 @@ fn build_cs(selector: u16, dpl: u8, l: bool, db: bool) -> Segment {
 fn build_ss(selector: u16, dpl: u8) -> Segment {
     Segment {
         base: 0,
-        limit: 0xFFFFF,
+        limit: 0xFFFF_FFFF, // 0xFFFFF pages
         selector,
         type_: 0x03, // Read/Write, accessed
         present: true,

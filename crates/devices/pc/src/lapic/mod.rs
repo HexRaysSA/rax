@@ -9,6 +9,7 @@
 //! MMIO region: 0xFEE00000 - 0xFEE00FFF (4KB)
 
 use rax_core::time::Instant;
+use rax_core::timing::LAPIC_TIMER_FREQ_HZ;
 use rax_devices_core::bus::{MmioDevice, MmioRmwOp};
 
 mod timer_clock;
@@ -86,10 +87,6 @@ const DEST_SHORTHAND_NONE: u64 = 0;
 const DEST_SHORTHAND_SELF: u64 = 1;
 const DEST_SHORTHAND_ALL_INCLUDING_SELF: u64 = 2;
 const DEST_SHORTHAND_ALL_EXCLUDING_SELF: u64 = 3;
-
-/// Modeled LAPIC timer source frequency before DCR division (1 GHz).
-/// Elapsed time comes from the selected VM clock, independently of host frequency.
-const LAPIC_TIMER_FREQ_HZ: u64 = 1_000_000_000; // 1 GHz base frequency
 
 /// Represents an IPI request that needs to be delivered
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,6 +357,28 @@ impl LocalApic {
             self.set_irr(self.timer_vector());
             self.clear_timer_pending();
         }
+    }
+
+    /// Time in nanoseconds until the countdown of the timer raises its next
+    /// interrupt. `None` if it raises none, or if the CPU owns the deadline.
+    pub fn nanos_to_timer_interrupt(&self) -> Option<u64> {
+        self.nanos_to_timer_interrupt_at(Instant::now())
+    }
+
+    fn nanos_to_timer_interrupt_at(&self, now: Instant) -> Option<u64> {
+        let counts_down = matches!(self.timer_mode(), TIMER_MODE_ONESHOT | TIMER_MODE_PERIODIC)
+            && self.timer_initial_count != 0;
+        if !counts_down || !self.is_enabled() || self.timer_masked() {
+            return None;
+        }
+        let sample = self.timer_clock.sample(self.timer_start?, now);
+        let elapsed = self
+            .timer_elapsed_base_nanos
+            .saturating_add(sample.elapsed_nanos);
+        // `elapsed_timer_ticks` reaches the initial count after this time.
+        let frequency = u128::from(LAPIC_TIMER_FREQ_HZ / u64::from(self.timer_divisor()));
+        let period = (u128::from(self.timer_initial_count) * 1_000_000_000).div_ceil(frequency);
+        u64::try_from(period.saturating_sub(elapsed)).ok()
     }
 
     fn tick_at(&mut self, now: Instant) -> Option<u8> {

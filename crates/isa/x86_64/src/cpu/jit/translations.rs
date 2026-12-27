@@ -276,7 +276,7 @@ impl X86_64Vcpu {
         // The x86-64 host compiles code with a known source differently, which
         // is only established for 64-bit mode.
         let flat = cfg!(target_arch = "aarch64")
-            && self.jit_execution_mode() == Some(rax_smir::lift::x86_64::X86LiftMode::Mode32)
+            && self.jit_execution_mode() == rax_smir::lift::x86_64::X86LiftMode::Mode32
             && self.sregs.cs.base == 0;
         (flat && pc <= (1 << 32) - JIT_LIFT_WINDOW as u64).then_some(pc)
     }
@@ -291,9 +291,11 @@ impl X86_64Vcpu {
     ) -> Option<Arc<JitRegion>> {
         let key = (pc, tag & CODE_POLICY, allow_call);
         let bounds = self.jit_pc_bounds;
+        let limit = self.code_limit();
         let mut versions = self.jit_translations.get(&key).iter();
         let translation = versions.find(|translation| {
             translation.region.is_within(bounds)
+                && translation.region.has_code_limit(limit)
                 && translation
                     .region
                     .source_is_unwritten(&mut self.mmu, &self.sregs)
@@ -314,12 +316,15 @@ impl X86_64Vcpu {
             return None;
         }
         let (linear, bytes) = self.jit_translation_source(pc)?;
+        let limit = self.code_limit();
         let region = self
             .jit_translations
             .get(&key)
             .iter()
             .find(|translation| {
-                translation.region.is_within(self.jit_pc_bounds) && *translation.source == bytes[..]
+                translation.region.is_within(self.jit_pc_bounds)
+                    && translation.region.has_code_limit(limit)
+                    && *translation.source == bytes[..]
             })
             .map(|translation| Arc::clone(&translation.region))?;
         self.jit_observe_source(&region, linear, &bytes)

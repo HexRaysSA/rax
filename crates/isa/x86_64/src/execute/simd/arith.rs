@@ -40,7 +40,7 @@ pub fn pmullw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
         // SSE2: PMULLW xmm1, xmm2/m128
         let xmm_dst = reg as usize;
         let src: simd_native::Xmm = if is_memory {
-            [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+            vcpu.load_words(addr)?
         } else {
             vcpu.regs.xmm[rm as usize]
         };
@@ -75,7 +75,7 @@ pub fn pmulhw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -127,7 +127,7 @@ pub fn pmulhuw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -179,7 +179,7 @@ pub fn pmuludq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -215,7 +215,7 @@ pub fn pxor(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
         // SSE2: PXOR xmm1, xmm2/m128
         let xmm_dst = reg as usize;
         let src: simd_native::Xmm = if is_memory {
-            [vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?]
+            vcpu.load_words(addr)?
         } else {
             vcpu.regs.xmm[rm as usize]
         };

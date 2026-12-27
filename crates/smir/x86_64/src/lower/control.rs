@@ -47,8 +47,8 @@ impl X86_64Lowerer {
     }
 
     pub(crate) fn emit_epilogue_with_ret(&mut self, ret_imm: Option<u16>) {
-        self.emit_vector_frame(true);
         self.publish_frame_retirement();
+        self.emit_region_registers(true);
         // Deallocate the frame with `lea rsp, [rsp + frame]` rather than
         // `mov rsp, rbp`. The block body is guest-controlled and owns all GPRs,
         // so it can overwrite RBP (`mov rbp, imm`, `lea rbp, ...`); restoring
@@ -605,12 +605,7 @@ impl X86_64Lowerer {
         source: BlockId,
         target: BlockId,
     ) -> Result<(), LowerError> {
-        if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
-            if self.budgeted_native_exit_edges {
-                self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
-            } else {
-                self.emit_native_exit(resume_pc);
-            }
+        if self.emit_exit_edge(source, target)? {
             return Ok(());
         }
         self.emit_phi_edge_copies(source, target)?;
@@ -622,20 +617,41 @@ impl X86_64Lowerer {
         Ok(())
     }
 
+    /// Lower an edge of `native_exit_edges`. Returns false without code for
+    /// another edge. The edge has counted already.
+    fn emit_exit_edge(&mut self, source: BlockId, target: BlockId) -> Result<bool, LowerError> {
+        let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) else {
+            return Ok(false);
+        };
+        self.unpublished_retirement = self.pending_count(target);
+        if self.budgeted_native_exit_edges {
+            self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
+        } else {
+            self.emit_native_exit(resume_pc);
+        }
+        Ok(true)
+    }
+
+    /// Continue at `target` under the condition, and add `count` instructions on
+    /// the way.
     fn emit_cond_branch_edge(
         &mut self,
         source: BlockId,
         cond: X86Cond,
         target: BlockId,
+        count: i32,
     ) -> Result<(), LowerError> {
-        if let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) {
+        if self.native_exit_edges.contains_key(&(source, target)) {
             let skip_exit = self.emit_jcc_placeholder(cond.invert());
-            if self.budgeted_native_exit_edges {
-                self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
-            } else {
-                self.emit_native_exit(resume_pc);
-            }
+            self.emit_x86_retirement_count(count);
+            self.emit_exit_edge(source, target)?;
             return self.patch_rel32_to_current(skip_exit);
+        }
+        if count != 0 && self.x86_instruction_retirement {
+            let patch = self.emit_jcc_placeholder(cond);
+            self.retirement_edge_stubs
+                .push((patch, source, target, count));
+            return Ok(());
         }
         if self.target_has_phis(target) {
             // Split the critical edge inline so phi copies run only when taken.
@@ -694,13 +710,12 @@ impl X86_64Lowerer {
                 false_target,
             } => {
                 // If `true_target` is a same-PC fault/trap exit (e.g. `BOUND` or `INTO`),
-                // `lower_block` deferred retirement so the trapping path exits without
-                // over-retiring, and only the non-trapping `false_target` retires.
-                let retire_false_only = self
-                    .block_guest_pcs
-                    .get(&source)
-                    .copied()
-                    .is_some_and(|pc| self.native_exits.get(true_target) == Some(&pc));
+                // only the edge to `false_target` completes the instruction.
+                let mut counts = self.branch_counts(source, *true_target, *false_target);
+                if counts.0 == counts.1 {
+                    self.emit_x86_retirement_count(counts.0);
+                    counts = (0, 0);
+                }
 
                 // Determine the native condition for the taken branch. If
                 // `lower_block` folded a trailing `TestCondition` (the common
@@ -710,34 +725,18 @@ impl X86_64Lowerer {
                 // `LOOP`/`JCXZ`/`BOUND`).
                 if let Some(c) = self.pending_cond.take() {
                     let taken = X86Cond::from_condition(c);
-                    if self.fallthrough_retirement_count != 0 {
-                        let (cond, side) = if self.next_layout_block == Some(*true_target) {
-                            (taken.invert(), *false_target)
-                        } else {
-                            (taken, *true_target)
-                        };
-                        let patch = self.emit_jcc_placeholder(cond);
-                        self.retirement_edge_stubs.push((
-                            patch,
-                            source,
-                            side,
-                            self.fallthrough_retirement_count,
-                        ));
-                    } else if self.next_layout_block == Some(*true_target) && !retire_false_only {
-                        self.emit_cond_branch_edge(source, taken.invert(), *false_target)?;
-                        self.emit_final_branch_edge(source, *true_target)?;
+                    // The edge to the next block of the layout comes last.
+                    let (cond, side, last) = if self.next_layout_block == Some(*true_target) {
+                        let last = (*true_target, counts.0);
+                        (taken.invert(), (*false_target, counts.1), last)
                     } else {
-                        self.emit_cond_branch_edge(source, taken, *true_target)?;
-                        if retire_false_only {
-                            self.emit_x86_retirement();
-                        }
-                        self.emit_final_branch_edge(source, *false_target)?;
-                    }
+                        (taken, (*true_target, counts.0), (*false_target, counts.1))
+                    };
+                    self.emit_cond_branch_edge(source, cond, side.0, side.1)?;
+                    self.emit_x86_retirement_count(last.1);
+                    self.emit_final_branch_edge(source, last.0)?;
                 } else {
                     // A materialized condition needs two separate restore paths.
-                    // Publish here and start the successor with a fresh count.
-                    self.emit_x86_retirement_count(self.fallthrough_retirement_count);
-                    self.fallthrough_retirement_count = 0;
                     let cond_reg = self.get_reg(*cond)?;
                     self.code.emit_u8(0x9C); // pushfq
                     {
@@ -746,12 +745,11 @@ impl X86_64Lowerer {
                     }
                     let taken_stub = self.emit_jcc_placeholder(X86Cond::Ne);
                     self.code.emit_u8(0x9D); // popfq (false path)
-                    if retire_false_only {
-                        self.emit_x86_retirement();
-                    }
+                    self.emit_x86_retirement_count(counts.1);
                     self.emit_branch_edge(source, *false_target)?;
                     self.patch_rel32_to_current(taken_stub)?;
                     self.code.emit_u8(0x9D); // popfq (true path)
+                    self.emit_x86_retirement_count(counts.0);
                     self.emit_branch_edge(source, *true_target)?;
                 }
             }
@@ -1714,13 +1712,6 @@ impl X86_64Lowerer {
                 // guest op.
                 return Ok(());
             }
-            if matches!(block.ops[idx].kind, OpKind::X86LoadMxcsr { .. }) {
-                self.emit_x86_load_mxcsr(&block.ops[idx])?;
-                // A valid load commits MXCSR and leaves at next_pc; every
-                // fault or feature rejection leaves at the original guest PC.
-                // No later operation or terminator in this block is reachable.
-                return Ok(());
-            }
             if matches!(block.ops[idx].kind, OpKind::X86FarJump(..)) {
                 if idx + 1 != block.ops.len() || !x86_far_jump_terminal_shape_valid(block) {
                     return Err(LowerError::InvalidOperand {
@@ -2505,28 +2496,6 @@ impl X86_64Lowerer {
             idx += 1;
         }
 
-        // CALL retires in its helper only after the return-address push.
-        // Same-PC conditional traps (`BOUND`/`INTO`) retire only on the
-        // non-trapping `false_target` edge inside `lower_terminator`.
-        // JIT near indirect JMPs (`FF /4`) retire only after target load and
-        // canonicality checks succeed inside `lower_terminator`.
-        let defer_cond_trap_retirement = matches!(
-            &block.terminator,
-            Terminator::CondBranch { true_target, .. }
-                if self.native_exits.get(true_target) == Some(&block.guest_pc)
-        );
-        let defer_indirect_jmp_retirement = self.jit_fault_deopt_guards
-            && matches!(
-                block.terminator,
-                Terminator::IndirectBranch { .. } | Terminator::IndirectBranchMem { .. }
-            );
-        if !matches!(block.terminator, Terminator::Call { .. })
-            && !defer_cond_trap_retirement
-            && !defer_indirect_jmp_retirement
-        {
-            self.emit_x86_retirement_count(self.block_retirement_count);
-            self.unpublished_retirement = 0;
-        }
-        self.lower_terminator(block.id, &block.terminator)
+        self.finish_block(block)
     }
 }

@@ -42,3 +42,8 @@ fn mode32_instructions_repeat_from_the_decode_cache() {
 fn mode16_instructions_repeat_from_the_decode_cache() {
     assert_repeatable(Mode::Real16);
 }
+
+#[test]
+fn virtual_8086_instructions_repeat_from_the_decode_cache() {
+    assert_repeatable(Mode::Virtual8086);
+}

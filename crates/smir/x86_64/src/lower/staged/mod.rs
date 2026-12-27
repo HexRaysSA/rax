@@ -129,8 +129,8 @@ impl StagedBlock<'_> {
     /// Commit the block and continue at its successors.
     fn finish(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         match block.terminator {
-            Terminator::Branch { .. } => {
-                self.retire();
+            Terminator::Branch { target } => {
+                self.retire(self.lowerer.edge_count(target, 1));
                 self.lowerer.lower_terminator(block.id, &block.terminator)
             }
             Terminator::CondBranch {
@@ -169,16 +169,15 @@ impl StagedBlock<'_> {
             PhysReg::Rcx,
             OpWidth::W64,
         );
-        self.retire();
+        self.retire(self.lowerer.unpublished_retirement + 1);
         self.lowerer.emit_epilogue_with_ret(None);
         Ok(())
     }
 
-    /// Commit the guest state and count the instruction.
-    fn retire(&mut self) {
+    /// Commit the guest state and add `count` instructions.
+    fn retire(&mut self, count: i32) {
         self.require_flags();
         self.commit();
-        let count = self.lowerer.block_retirement_count;
         self.lowerer.emit_x86_retirement_count(count);
     }
 
@@ -194,7 +193,10 @@ impl StagedBlock<'_> {
         self.bytes(&[0xE3, 0x05, 0xE9]); // jrcxz +5; jmp rel32
         let taken = self.lowerer.code.position();
         self.lowerer.code.emit_i32(0);
-        self.retire();
+        let (true_count, false_count) =
+            self.lowerer
+                .branch_counts(source, true_target, false_target);
+        self.retire(false_count);
         self.lowerer.emit_branch_edge(source, false_target)?;
 
         self.lowerer.patch_rel32_to_current(taken)?;
@@ -202,8 +204,9 @@ impl StagedBlock<'_> {
             // The instruction traps. It has no effect and does not retire.
             self.lowerer.emit_staged_entry_state();
             self.release_frame();
+            self.lowerer.emit_x86_retirement_count(true_count);
         } else {
-            self.retire();
+            self.retire(true_count);
         }
         self.lowerer.emit_branch_edge(source, true_target)
     }

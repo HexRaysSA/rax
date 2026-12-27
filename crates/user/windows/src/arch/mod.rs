@@ -14,6 +14,9 @@
 //! software interrupt, a system-call instruction, or the end of the time
 //! slice.
 
+use std::sync::Arc;
+
+use rax_core::sync::VcpuKick;
 use rax_isa_x86_64::{X86SyscallInsn, X86UserEvent, X86UserSegment};
 use rax_model_arm::common::cpu::ArmCpu;
 use rax_user_core::mm::AddressSpace;
@@ -437,73 +440,14 @@ impl WinCpu {
         }
     }
 
-    /// Runs at most `budget` instructions while polling `kick` between
-    /// `KUSER_SHARED_DATA` refresh chunks (`REFRESH_INSNS`), discarding native
-    /// JIT code on [`rax_core::sync::kick_bits::SMC_INVALIDATE`] and returning
-    /// [`CpuStop::Yield`] promptly on pause/stop kicks.
-    pub fn run_interruptible(&mut self, budget: u64, kick: &rax_core::sync::VcpuKick) -> CpuStop {
-        use rax_core::sync::kick_bits;
-        if budget == 0 {
-            return CpuStop::Yield;
-        }
+    /// Where other threads request an answer from this CPU. It answers changes
+    /// of memory itself. A request of the scheduler ends [`Self::run`] with
+    /// [`CpuStop::Yield`], and stays until the scheduler takes it.
+    pub fn kick(&self) -> &Arc<VcpuKick> {
         match self {
-            WinCpu::X86(cpu, _) => {
-                let mut remaining = budget;
-                while remaining > 0 {
-                    if kick.is_pending() {
-                        let bits = kick.take_all();
-                        if bits & (kick_bits::SMC | kick_bits::TLB) != 0 {
-                            cpu.discard_native_code();
-                        }
-                        if bits & (kick_bits::STOP | kick_bits::QUIESCE | kick_bits::DEBUG) != 0 {
-                            return CpuStop::Yield;
-                        }
-                    }
-                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
-                        return CpuStop::Internal(error);
-                    }
-                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
-                    let (exit, retired) = cpu.run_budget_retired(chunk);
-                    let stop = map_x86_exit(exit);
-                    if !matches!(stop, CpuStop::Yield) {
-                        return stop;
-                    }
-                    if retired < chunk {
-                        return CpuStop::Yield;
-                    }
-                    remaining -= retired;
-                }
-                CpuStop::Yield
-            }
-            WinCpu::Arm64(cpu) => {
-                let mut remaining = budget;
-                while remaining > 0 {
-                    if kick.is_pending() {
-                        let bits = kick.take_all();
-                        if bits & (kick_bits::SMC | kick_bits::TLB) != 0 {
-                            cpu.refresh_native_code();
-                        }
-                        if bits & (kick_bits::STOP | kick_bits::QUIESCE | kick_bits::DEBUG) != 0 {
-                            return CpuStop::Yield;
-                        }
-                    }
-                    if let Err(error) = crate::time::system::observe(0, cpu.space()) {
-                        return CpuStop::Internal(error);
-                    }
-                    let chunk = remaining.min(crate::time::system::REFRESH_INSNS);
-                    let (exit, retired) = cpu.run_retired(chunk);
-                    let stop = map_a64_exit(exit);
-                    if !matches!(stop, CpuStop::Yield) {
-                        return stop;
-                    }
-                    if retired < chunk {
-                        return CpuStop::Yield;
-                    }
-                    remaining -= retired;
-                }
-                CpuStop::Yield
-            }
-            WinCpu::Arm64Ec(_) => self.run_guarded(budget, |_| Ok(())),
+            WinCpu::X86(cpu, _) => cpu.kick(),
+            WinCpu::Arm64(cpu) => cpu.kick(),
+            WinCpu::Arm64Ec(cpu) => cpu.x64.kick(),
         }
     }
 
@@ -516,14 +460,6 @@ impl WinCpu {
                 cpu.x64.discard_native_code();
                 cpu.arm64.discard_native_code();
             }
-        }
-    }
-
-    /// Stops native code that another thread made stale from running again.
-    pub(crate) fn refresh_native_code(&mut self) {
-        match self {
-            WinCpu::Arm64(cpu) => cpu.refresh_native_code(),
-            WinCpu::X86(..) | WinCpu::Arm64Ec(_) => self.discard_native_code(),
         }
     }
 

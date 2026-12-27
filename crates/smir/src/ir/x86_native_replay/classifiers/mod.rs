@@ -6,6 +6,7 @@ mod evex_memory;
 mod legacy;
 mod multi_encoding;
 mod non_memory_prefix;
+mod rex2;
 mod vex;
 
 pub(crate) use canonical::x86_repeat_prefix_selects_sse;

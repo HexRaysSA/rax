@@ -43,6 +43,7 @@ use crate::ir::types::{ArchReg, ArmReg, BlockId, OpWidth, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::LowerError;
 
+use super::loop_edges::{BUDGET, LoopLeave};
 use super::operand_table::{OperandTable, operands};
 use super::shared_probes::{MAX_HOST_ADDRESSES, SharedProbes};
 use super::state_regs::A64OperandBacking;
@@ -146,6 +147,8 @@ pub(super) struct LinkedState {
     entry_offset: usize,
     /// Branches to the exit routines, which follow the blocks.
     exits: Vec<(usize, ExitRoutine)>,
+    /// The parts of the loop edges that follow the blocks.
+    loop_leaves: Vec<LoopLeave>,
     /// The PSTATE.BTYPE that the current block ends with.
     branch_type: u8,
     /// The current block is one of `returning_exits`.
@@ -356,6 +359,7 @@ impl Aarch64Lowerer {
         linked.busy.clear();
         linked.current.clear();
         linked.exits.clear();
+        linked.loop_leaves.clear();
     }
 
     /// The accesses of `func` that can share a TLB probe.
@@ -374,7 +378,6 @@ impl Aarch64Lowerer {
         probes: &SharedProbes,
     ) -> Uses {
         const RETIRED: u32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32;
-        const BUDGET: u32 = Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET as u32;
         const EXIT_REQUEST: u32 = Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as u32;
 
         let mut uses = Uses::default();
@@ -643,15 +646,21 @@ impl Aarch64Lowerer {
         self.emit_ldst_unsigned(register, A64_STATE_REG, 3, u32::from(load), slot / 8);
     }
 
-    /// Load the homes from their slots, or store those that the region writes.
+    /// Load the homes from their slots, or store those that the region writes. The
+    /// home of the budget gets what the longest pass leaves of it.
     fn emit_homes(&mut self, load: bool) {
-        let homes = match &self.linked {
-            Some(linked) => linked.homes.clone(),
+        let (homes, pass) = match &self.linked {
+            Some(linked) => (linked.homes.clone(), linked.region.longest_pass),
             None => return,
         };
         for home in homes {
             if load || home.written {
                 self.emit_state_access(home.register, home.slot, load);
+            }
+            if load && home.slot == BUDGET {
+                // sub home, home, #pass, which `emit_linked_entry` has checked
+                let register = u32::from(home.register);
+                self.emit(0xd100_0000 | (pass as u32) << 10 | register << 5 | register);
             }
         }
     }
@@ -922,42 +931,25 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
-    /// Branch back to `target`, or leave the region at `resume_pc` if the
-    /// runtime asked for it or the budget does not cover another pass. Returns
-    /// `false` in an ordinary region.
-    pub(super) fn emit_linked_loop_edge(
-        &mut self,
-        target: BlockId,
-        resume_pc: u64,
-    ) -> Result<bool, LowerError> {
-        const RETIRED: u32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32;
-        const BUDGET: u32 = Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET as u32;
-        const EXIT_REQUEST: u32 = Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as u32;
+    /// The most instructions between a loop edge and the next one or an exit, if
+    /// this is a linked region.
+    pub(super) fn longest_pass(&self) -> Option<u64> {
+        self.linked
+            .as_ref()
+            .map(|linked| linked.region.longest_pass)
+    }
 
-        let Some(linked) = &self.linked else {
-            return Ok(false);
-        };
-        let pass = linked.region.longest_pass;
-        let scratches = self.take_scratches(&[], 2, true)?;
-        let [value, other] = [scratches.registers[0], scratches.registers[1]];
+    /// Queue the part of a loop edge that leaves the region.
+    pub(super) fn defer_loop_leave(&mut self, leave: LoopLeave) {
+        if let Some(linked) = &mut self.linked {
+            linked.loop_leaves.push(leave);
+        }
+    }
 
-        let request = self.emit_slot_value(EXIT_REQUEST, value);
-        self.emit_ldst_unsigned(value, request, 2, 0b01, 0); // ldr w<value>, [request]
-        let requested = self.code.position();
-        self.emit(0xb500_0000 | u32::from(value)); // cbnz value, <leave>
-
-        let budget = self.emit_slot_value(BUDGET, value);
-        let retired = self.emit_slot_value(RETIRED, other);
-        self.emit_remaining_budget(value, budget, retired, pass)?;
-        let exhausted = self.code.position();
-        self.emit(0); // tbnz value, #63, <leave>
-        self.emit_saved_scratches(&scratches);
-        self.emit_branch_placeholder(target);
-
-        self.patch_compare_branch_to_current(requested, value, true)?;
-        self.patch_test_branch_to_current(exhausted, value, 63, true)?;
-        self.release_scratches(&scratches);
-        self.emit_linked_exit(resume_pc, Aarch64GuestRegs::EXIT_REASON_BUDGET)
+    pub(super) fn take_loop_leaves(&mut self) -> Vec<LoopLeave> {
+        self.linked
+            .as_mut()
+            .map_or_else(Vec::new, |linked| std::mem::take(&mut linked.loop_leaves))
     }
 
     /// Branch on the value in `condition`, which operands cannot name.
@@ -1003,6 +995,7 @@ impl Aarch64Lowerer {
 
     /// Emit the exit routines that the region uses.
     pub(super) fn emit_exit_routines(&mut self) -> Result<(), LowerError> {
+        self.emit_loop_leaves()?;
         let exits = match &mut self.linked {
             Some(linked) => std::mem::take(&mut linked.exits),
             None => return Ok(()),

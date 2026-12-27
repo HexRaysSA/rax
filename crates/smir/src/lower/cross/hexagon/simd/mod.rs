@@ -7,6 +7,7 @@
 //! sequence. An operation without a mapping keeps its loop over 64-bit cells.
 use super::*;
 use std::collections::HashMap;
+use std::ops::Range;
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -209,7 +210,7 @@ pub(super) struct Kernel {
 }
 
 /// Frame cells of a line.
-const LINE: usize = crate::abi::hexagon::vectors::VECTOR_CELLS;
+pub(super) const LINE: usize = crate::abi::hexagon::vectors::VECTOR_CELLS;
 
 impl Kernel {
     /// `vertical` states that every result block only depends on the same
@@ -282,6 +283,78 @@ impl Kernel {
             Op::Load(cell) | Op::Window { cell, .. } | Op::Repeat { cell, .. } => Some(cell),
             _ => None,
         })
+    }
+
+    /// Frame cells that a leaf loads.
+    fn loaded(&self, op: Op) -> Option<Range<usize>> {
+        match op {
+            Op::Load(cell) => Some(cell..cell + self.cells()),
+            // The offset is less than a line.
+            Op::Window { cell, .. } => Some(cell..cell + LINE + self.cells()),
+            Op::Splat(_, cell) | Op::Repeat { cell, .. } => Some(cell..cell + 1),
+            _ => None,
+        }
+    }
+
+    /// Frame cells that the code reads, lines and scalars.
+    pub(super) fn reads(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        let starts = self.nodes.iter().filter_map(|node| match node.op {
+            Op::Window { start, .. } => Some(start..start + 1),
+            _ => None,
+        });
+        let loads = self.nodes.iter().filter_map(|node| self.loaded(node.op));
+        loads.chain(starts)
+    }
+
+    /// Frame cells that the code writes.
+    pub(super) fn writes(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.nodes.iter().filter_map(|node| match node.op {
+            Op::Store(cell) => Some(cell..cell + self.cells()),
+            _ => None,
+        })
+    }
+
+    /// Whether the result in the line at `from` can go to the line at `to`,
+    /// which the code may read. A leaf is loaded in front of any of its uses,
+    /// so none may follow a store to its cells.
+    pub(super) fn can_store_to(&self, from: usize, to: usize) -> bool {
+        self.nodes.iter().enumerate().all(|(at, node)| {
+            let Op::Store(cell) = node.op else {
+                return true;
+            };
+            if !(from..from + LINE).contains(&cell) {
+                return true;
+            }
+            let start = cell - from + to;
+            let end = start + self.cells();
+            let operands = self.nodes[at + 1..].iter().flat_map(|later| later.from);
+            let mut leaves = operands
+                .filter(|&id| id != NONE)
+                .filter_map(|id| self.loaded(self.nodes[id as usize].op));
+            leaves.all(|cells| cells.end <= start || end <= cells.start)
+        })
+    }
+
+    /// Whether `rename` finds all accesses to the line.
+    pub(super) fn can_rename(&self, from: usize) -> bool {
+        self.nodes.iter().all(|node| match node.op {
+            Op::Window { cell, .. } => {
+                let cells = self.loaded(node.op).expect("cells of a leaf");
+                cells.end <= from || from + LINE <= cell
+            }
+            _ => true,
+        })
+    }
+
+    /// Access the line at `to` instead of the one at `from`.
+    pub(super) fn rename(&mut self, from: usize, to: usize) {
+        for node in &mut self.nodes {
+            if let Op::Load(cell) | Op::Store(cell) | Op::Repeat { cell, .. } = &mut node.op
+                && (from..from + LINE).contains(cell)
+            {
+                *cell = *cell - from + to;
+            }
+        }
     }
 
     /// Whether the host has enough registers for the code.

@@ -16,12 +16,13 @@ use std::collections::HashSet;
 
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu};
 use rax_isa_arm::aarch32::jit::{
-    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RunExit, StaleAddresses, Step,
+    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RunExit, StaleAddresses, Step, system,
 };
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 use rax_user_core::mm;
 
 use super::{A32AddressSpace, A32Exit, A32Steps, A32UserCpu, UserA32Memory};
+use crate::is_called;
 
 /// The native code of one user-mode CPU.
 pub(super) struct A32UserJit {
@@ -35,6 +36,9 @@ pub(super) struct A32UserJit {
     /// The [`A32AddressSpace::a32_mapping_epoch`] of the host addresses that
     /// native code has.
     mapping_epoch: Option<u64>,
+    /// Whether the owner of a space that does not report changes can have made
+    /// some since native code was compared with it.
+    pub(super) has_owner_changes: bool,
 }
 
 impl A32UserJit {
@@ -46,6 +50,7 @@ impl A32UserJit {
             regions: Some(Box::new(regions)),
             excluded: None,
             mapping_epoch: None,
+            has_owner_changes: true,
         }
     }
 
@@ -132,6 +137,12 @@ impl WatchedCode {
 }
 
 impl<M: A32AddressSpace> A32UserCpu<M> {
+    /// Whether other CPUs have monitors for the same memory.
+    pub(super) fn has_peers(&self) -> bool {
+        let monitor = self.mem.exclusive.as_ref();
+        monitor.is_some_and(|monitor| !monitor.domain().has_single_monitor())
+    }
+
     /// Runs at most `budget` instructions, natively where that is possible,
     /// and stops in front of the one at `until`.
     pub(super) fn run_native(&mut self, budget: u64, until: Option<u32>) -> A32Steps {
@@ -142,15 +153,12 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 exit: Some(A32Exit::Internal(error)),
             };
         };
-        // `begin_access` compares the number that such a space reports.
-        if self.mem.space.a32_mapping_epoch().is_none() {
+        let has_owner_changes = std::mem::take(&mut self.jit.has_owner_changes);
+        // `begin_access` compares the number that other spaces report.
+        if has_owner_changes && self.mem.space.a32_mapping_epoch().is_none() {
             regions.flush_data();
         }
-        self.mem.is_shared = self
-            .mem
-            .exclusive
-            .as_ref()
-            .is_some_and(|monitor| !monitor.domain().has_single_monitor());
+        self.mem.is_shared = self.has_peers();
         if self.jit.excluded != until {
             if let Some(address) = until {
                 regions.exclude(address);
@@ -159,7 +167,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         }
         // Stores of others to a space that does not report them are found
         // by comparing all code with memory.
-        let recheck = !self.mem.space.a32_reports_code_changes();
+        let recheck = has_owner_changes && !self.mem.space.a32_reports_code_changes();
         let mut env = UserEnv {
             user: self,
             until,
@@ -193,7 +201,7 @@ struct UserEnv<'a, M: A32AddressSpace> {
 
 impl<M: A32AddressSpace> UserEnv<'_, M> {
     fn finish(&mut self, exit: Option<A32Exit>) -> Step {
-        if self.steps.record(exit) {
+        if self.steps.record(exit) && !is_called(&self.user.kick) {
             Step::Continue
         } else {
             Step::Stop
@@ -211,7 +219,8 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
     }
 
     fn step(&mut self) -> Step {
-        if self.until == Some(self.user.cpu.regs[15]) {
+        let is_first = self.steps.completed == 0;
+        if self.user.stops_at(self.until, is_first) {
             return Step::Stop;
         }
         let exit = self.user.step();
@@ -221,6 +230,24 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
     fn step_decoded(&mut self, insn: &DecodedInsn) -> Step {
         let exit = self.user.execute(insn);
         self.finish(exit)
+    }
+
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        // These calls and breakpoints end the run.
+        if matches!(
+            insn.mnemonic,
+            Mnemonic::SVC | Mnemonic::HVC | Mnemonic::BKPT
+        ) {
+            return false;
+        }
+        let user = &mut *self.user;
+        let is_done = system::execute(&mut user.cpu, &mut user.mem, &mut user.monitor, insn);
+        // CPSR.E is RES0 without big-endian data.
+        user.cpu.cpsr.e = false;
+        if is_done {
+            user.mem.watched.note_instruction(insn);
+        }
+        is_done
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -240,6 +267,16 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
         Some(page)
     }
 
+    fn loads_code(&mut self, page: u32) -> bool {
+        // Nothing reports the stores that the owner of another kind of space
+        // makes during a run.
+        let space = &self.memory().space;
+        space.a32_reports_code_changes()
+            && space
+                .a32_jit_ram_page_host_ptr(u64::from(page), false)
+                .is_some()
+    }
+
     fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
         let memory = self.memory();
         let page = u64::from(page);
@@ -252,7 +289,13 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
         }
     }
 
+    fn is_interrupted(&mut self) -> bool {
+        is_called(&self.user.kick)
+    }
+
     fn code_changes(&mut self) -> CodeChanges {
+        // No native code runs. The next one starts after `begin_access`.
+        self.user.answer_memory_changes();
         let memory = self.memory();
         let has_unreported_changes = std::mem::take(&mut memory.watched.is_synchronizing)
             && !memory.space.a32_reports_code_changes();
@@ -357,6 +400,10 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
         let epoch = memory.space.a32_mapping_epoch();
         let is_same = epoch == self.user.jit.mapping_epoch;
         self.user.jit.mapping_epoch = epoch;
+        if !is_same {
+            // The caller uses no address of an earlier access again.
+            memory.space.a32_forget_held_pages();
+        }
         match (is_same, is_revoked) {
             (false, _) => StaleAddresses::All,
             (true, true) => StaleAddresses::Writes,
@@ -375,6 +422,6 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
     }
 
     fn is_hooked(&self, address: u32) -> bool {
-        self.until == Some(address)
+        self.until == Some(address) || self.user.stop_ranges.contains(address.into())
     }
 }

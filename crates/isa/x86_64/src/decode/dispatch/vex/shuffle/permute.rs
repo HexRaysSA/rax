@@ -17,7 +17,7 @@ impl X86_64Vcpu {
         let xmm_src = vvvv as usize;
 
         let (ctrl_lo, ctrl_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -30,7 +30,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (ctrl_hi2, ctrl_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -82,7 +82,7 @@ impl X86_64Vcpu {
         let xmm_dst = reg as usize;
 
         let (src_lo, src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -92,7 +92,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src_hi2, src_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -139,7 +139,7 @@ impl X86_64Vcpu {
         let xmm_src = vvvv as usize;
 
         let (ctrl_lo, ctrl_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -162,7 +162,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (ctrl_hi2, ctrl_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -206,7 +206,7 @@ impl X86_64Vcpu {
         let xmm_dst = reg as usize;
 
         let (src_lo, src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -219,7 +219,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src_hi2, src_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],
@@ -255,7 +255,7 @@ impl X86_64Vcpu {
         let xmm_idx = vvvv as usize;
 
         let src2_dwords = if is_memory {
-            self.read_dwords_256(addr)?
+            self.load_dwords(addr, 1)?
         } else {
             self.read_dwords_ymm(rm as usize)
         };
@@ -286,7 +286,7 @@ impl X86_64Vcpu {
         let xmm_idx = vvvv as usize;
 
         let src2_dwords = if is_memory {
-            self.read_dwords_256(addr)?
+            self.load_dwords(addr, 1)?
         } else {
             self.read_dwords_ymm(rm as usize)
         };
@@ -320,7 +320,7 @@ impl X86_64Vcpu {
         let xmm_dst = reg as usize;
 
         let src_qwords = if is_memory {
-            self.read_qwords_256(addr)?
+            self.load_words(addr)?
         } else {
             self.read_qwords_ymm(rm as usize)
         };
@@ -360,14 +360,6 @@ impl X86_64Vcpu {
         self.regs.ymm_high[reg][1] = (values[6] as u64) | ((values[7] as u64) << 32);
     }
 
-    fn read_dwords_256(&mut self, addr: u64) -> Result<[u32; 8]> {
-        let mut out = [0u32; 8];
-        for i in 0..8 {
-            out[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
-        }
-        Ok(out)
-    }
-
     fn read_qwords_ymm(&self, reg: usize) -> [u64; 4] {
         [
             self.regs.xmm[reg][0],
@@ -382,13 +374,5 @@ impl X86_64Vcpu {
         self.regs.xmm[reg][1] = values[1];
         self.regs.ymm_high[reg][0] = values[2];
         self.regs.ymm_high[reg][1] = values[3];
-    }
-
-    fn read_qwords_256(&mut self, addr: u64) -> Result<[u64; 4]> {
-        let mut out = [0u64; 4];
-        for i in 0..4 {
-            out[i] = self.read_mem(addr + (i * 8) as u64, 8)?;
-        }
-        Ok(out)
     }
 }

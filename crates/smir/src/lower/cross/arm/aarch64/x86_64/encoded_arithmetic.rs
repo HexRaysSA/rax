@@ -6,12 +6,12 @@
 use crate::ir::types::VecElementType;
 use crate::lower::LowerError;
 
+use super::Aarch64X86_64Lowerer;
 use super::asm::*;
 use super::encoded_instruction::Word;
 use super::encoded_vector::element;
 use super::vector::splat;
 use super::vector_integer::{add, sign_bits, subtract};
-use super::{Aarch64X86_64Lowerer, HostFeatures};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
@@ -78,13 +78,6 @@ impl ArithmeticInstruction {
                 word.vector_bytes()
             },
         })
-    }
-
-    pub(super) fn is_inline(&self, host: &HostFeatures) -> bool {
-        match self.operation {
-            Operation::DoublingHigh { elem, .. } => host.sse42 || elem.bytes() == 2,
-            Operation::Polynomial { .. } | Operation::MatrixMultiply { .. } => true,
-        }
     }
 }
 

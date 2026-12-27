@@ -46,7 +46,7 @@ impl AArch64Cpu {
     /// survive.
     pub(super) fn jit_register_code_page(&mut self, page: u64) {
         if self.jit.code_pages.insert(page) {
-            self.jit.fast_tlb.invalidate_writes();
+            self.jit.forget_stores();
         }
     }
 
@@ -56,7 +56,7 @@ impl AArch64Cpu {
             return;
         }
         // Native code then returns at its next exit.
-        self.jit.links.invalidate(true);
+        self.jit.unlink_regions();
         match &mut self.jit.stale_code {
             StaleCode::None => self.jit.stale_code = StaleCode::Pages(vec![page]),
             StaleCode::Pages(pages) if !pages.contains(&page) => pages.push(page),
@@ -66,7 +66,7 @@ impl AArch64Cpu {
 
     /// Discard all compiled code.
     pub(crate) fn jit_invalidate_all_code(&mut self) {
-        self.jit.links.invalidate(true);
+        self.jit.unlink_regions();
         self.jit.stale_code = StaleCode::All;
     }
 
@@ -86,7 +86,7 @@ impl AArch64Cpu {
     /// Compare all compiled code with memory before it runs again, because the
     /// code can have changed without a report.
     pub fn recheck_native_code(&mut self) {
-        self.jit.mapping_changed(true);
+        self.jit.forget_code_checks();
     }
 
     /// Whether a region has instructions of the physical page `page`.
@@ -175,8 +175,7 @@ impl AArch64Cpu {
                 self.jit.multi_cache.clear();
                 self.jit.arrivals.clear();
                 self.jit.code_pages.clear();
-                self.jit.fast_tlb.invalidate_all();
-                self.jit.mapping_changed(true);
+                self.jit.forget_translations();
             }
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -6,7 +6,7 @@
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::access_helper::AccessHelper;
-use super::fast_tlb::{FastTlbAddr, NarrowOffset, host_supports_lahf_lm};
+use super::fast_tlb::{AddressParts, FastTlbAddr, NarrowOffset, host_supports_lahf_lm};
 use super::shared::SharedCode;
 use super::status_flags::AccessFlags;
 use crate::regalloc::PhysReg;
@@ -65,13 +65,9 @@ impl X86_64Lowerer {
         self.compact_code = on;
     }
 
-    /// Blocks of `func` that can execute more than once per entry. Everything
-    /// without the compact forms.
-    pub(in super::super) fn repeated_blocks(
-        &self,
-        func: &SmirFunction,
-    ) -> Option<HashSet<BlockId>> {
-        (self.compact_code && self.shared_code.is_some()).then(|| blocks_in_cycles(func))
+    /// Whether blocks that execute at most once per entry have the compact forms.
+    pub(in super::super) fn has_compact_blocks(&self) -> bool {
+        self.compact_code && self.shared_code.is_some()
     }
 
     /// Perform a scalar access through the called probe. Returns false without
@@ -135,6 +131,13 @@ impl X86_64Lowerer {
     pub(super) fn emit_called_probe(&mut self, helper: AccessHelper, guest_pc: u64) {
         let flags = self.shared_access_flags();
         self.emit_shared_call(SharedCode::CalledAccess { helper, flags });
+        self.record_access_site(guest_pc);
+    }
+
+    /// Enter the current position, which is a return address, into the table of
+    /// the accesses, for the instruction at `guest_pc`. Requires
+    /// [`Self::can_call_probe`].
+    pub(super) fn record_access_site(&mut self, guest_pc: u64) {
         let site = CalledAccess {
             return_pos: self.code.position(),
             guest_pc,
@@ -148,42 +151,22 @@ impl X86_64Lowerer {
     /// Compute the linear address to RSI. Every guest register that lives in a
     /// host register is live, and no flag changes. Outside 64-bit mode the
     /// probe discards the upper half. Returns whether RDI has changed.
-    fn emit_called_access_address(&mut self, address: &FastTlbAddr, linear_offset: i32) -> bool {
+    pub(super) fn emit_called_access_address(
+        &mut self,
+        address: &FastTlbAddr,
+        linear_offset: i32,
+    ) -> bool {
         let (rsi, rdi) = (PhysReg::Rsi, PhysReg::Rdi);
-        let (segment, base, index, displacement, narrow) = match *address {
-            FastTlbAddr::Direct(base) => (None, Some(base), None, 0, None),
-            FastTlbAddr::BaseOffset(base, offset) => (None, Some(base), None, offset, None),
-            FastTlbAddr::BaseIndexScale {
-                base,
-                index,
-                shift,
-                disp,
-            } => (None, base, Some((index, shift)), disp, None),
-            FastTlbAddr::Absolute(address) => (None, None, None, address as i64, None),
-            FastTlbAddr::SegmentRel {
-                seg_off,
-                base,
-                index,
-                shift,
-                disp,
-            } => (
-                Some(seg_off),
-                base,
-                index.map(|index| (index, shift)),
-                disp,
-                None,
-            ),
-            FastTlbAddr::Narrow {
-                seg_off,
-                base,
-                index,
-                disp,
-                bits,
-            } => (seg_off, base, index, i64::from(disp as i32), Some(bits)),
-        };
+        let AddressParts {
+            segment,
+            base,
+            index,
+            displacement,
+            bits,
+        } = address.parts();
 
         let mut rdi_changed = self.emit_called_access_offset(base, index, displacement);
-        match narrow {
+        match bits {
             Some(NarrowOffset::Bits32) => self.code.emit_bytes(&[0x89, 0xF6]), // mov esi, esi
             Some(NarrowOffset::Bits16) => self.code.emit_bytes(&[0x0F, 0xB7, 0xF6]), // movzx esi, si
             None => {}
@@ -531,7 +514,7 @@ fn has_short_displacement(address: &FastTlbAddr) -> bool {
 
 /// Blocks on a cycle of the control flow graph, by Tarjan's algorithm in time
 /// linear in blocks and edges.
-fn blocks_in_cycles(func: &SmirFunction) -> HashSet<BlockId> {
+pub(in super::super) fn blocks_in_cycles(func: &SmirFunction) -> HashSet<BlockId> {
     const UNSEEN: usize = usize::MAX;
 
     let blocks = &func.blocks;

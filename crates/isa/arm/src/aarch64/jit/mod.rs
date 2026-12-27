@@ -39,6 +39,11 @@ use rax_model_arm::common::features::ArmFeatures;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod address_spaces;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod admission;
 #[cfg(all(
     feature = "smir-jit",
@@ -75,6 +80,11 @@ mod embedder;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod entry;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod exceptions;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -174,6 +184,11 @@ mod source;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod stack;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod state;
 #[cfg(all(
     feature = "smir-jit",
@@ -201,6 +216,11 @@ mod sve_vectors;
 ))]
 mod system;
 #[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod tags;
+#[cfg(all(
     test,
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
@@ -216,6 +236,11 @@ mod tlb;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod translations;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod vector_functions;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")

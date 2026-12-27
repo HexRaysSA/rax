@@ -19,10 +19,12 @@ pub(super) fn config(profile: Aarch32CoreProfile) -> RegionConfig {
         user_or_system: true,
         privileged: false,
         hypervisor: false,
+        banks_stack: false,
         saved_status: None,
         plain_status: true,
         shared: false,
         foreign_code_changes: false,
+        jazelle: false,
         baseline_host: false,
         fp: super::FpConfig::default(),
     }
@@ -56,8 +58,8 @@ fn pc_operands_become_constants() {
             flags: false,
         }
     );
-    // movs pc, lr is an exception return, which the interpreter runs.
-    assert_eq!(a32(0xe1b0_f00e, 0x8000).op, Op::Callout(CalloutFlow::Ends));
+    // movs pc, lr is an exception return, which the runtime executes.
+    assert_eq!(a32(0xe1b0_f00e, 0x8000).op, Op::System(CalloutFlow::Ends));
     // mov pc, lr interworks from ARMv7.
     let insn = a32(0xe1a0_f00e, 0x8000);
     assert!(matches!(
@@ -70,6 +72,85 @@ fn pc_operands_become_constants() {
     assert!(insn.op.is_control());
 }
 
+/// An effect outside the CPU and its RAM has a time, so the interpreter has to
+/// run the instruction in a step of its own.
+#[test]
+fn only_effects_with_a_time_need_the_interpreter() {
+    use CalloutFlow::{Ends, Falls};
+    let v5 = Aarch32CoreProfile::arm926ejs(false);
+    let v7 = Aarch32CoreProfile::cortex_a32_v8a32();
+    let privileged = |profile| RegionConfig {
+        privileged: true,
+        user_or_system: false,
+        ..config(profile)
+    };
+    let cases = [
+        (0xef00_0000, Op::System(Ends)),  // svc #0
+        (0xe120_0070, Op::System(Ends)),  // bkpt #0
+        (0xf8b0_0a00, Op::System(Ends)),  // rfeia r0!
+        (0xf8ed_0513, Op::System(Falls)), // srsia sp!, #19
+        (0xe8dd_8001, Op::System(Ends)),  // ldm sp, {r0, pc}^
+        (0xe8d0_6000, Op::System(Falls)), // ldm r0, {sp, lr}^
+        (0xe8c0_6000, Op::System(Falls)), // stm r0, {sp, lr}^
+        (0xee03_0f10, Op::System(Falls)), // mcr p15, 0, r0, c3, c0, 0
+        (0xee15_0f10, Op::System(Falls)), // mrc p15, 0, r0, c5, c0, 0
+        (0xeef8_0a10, Op::System(Falls)), // vmrs r0, fpexc
+        (0xeef2_0e10, Op::System(Falls)), // mrc p14, 7, r0, c2, c0, 0
+        (0xec51_0f1e, Op::System(Falls)), // mrrc p15, 1, r0, r1, c14
+        // UNPREDICTABLE operands: mul pc, r1, r2; add r0, r1, r2, lsl pc
+        (0xe00f_0291, Op::System(Falls)),
+        (0xe081_0f12, Op::System(Falls)),
+        // An access to memory: ldr r0, [r1, pc]
+        (0xe791_000f, Op::Callout(Falls)),
+        (0xee07_0f90, Op::Callout(Ends)), // mcr p15, 0, r0, c7, c0, 4: wfi
+    ];
+    for profile in [v5, v7] {
+        for (word, op) in &cases {
+            let insn = a32_under(&privileged(profile), *word, 0x8000);
+            assert_eq!(insn.op, *op, "{word:#010x}");
+            // The condition is part of what is served.
+            let conditional = word & 0x0fff_ffff;
+            if word >> 28 == 0xe && conditional >> 20 != 0x012 {
+                let insn = a32_under(&privileged(profile), conditional, 0x8000);
+                assert_eq!(insn.op, *op, "{conditional:#010x}");
+                assert_eq!(insn.condition, Some(Condition::EQ));
+            }
+        }
+    }
+    for word in [0xe320_f002, 0xe320_f003, 0xe160_0070] {
+        // wfe; wfi; smc #0
+        let insn = a32_under(&privileged(v7), word, 0x8000);
+        assert_eq!(insn.op, Op::Callout(Ends), "{word:#010x}");
+    }
+    // The debug communications channel, which only the ARM926 has here:
+    // mrc p14, 0, r0, c0, c0, 0; mcr p14, 0, r0, c1, c0, 0
+    for word in [0xee10_0e10, 0xee01_0e10] {
+        let of = |profile| a32_under(&privileged(profile), word, 0x8000).op;
+        assert_eq!(of(v5), Op::Callout(Falls), "{word:#010x}");
+        assert_eq!(of(v7), Op::System(Falls), "{word:#010x}");
+    }
+}
+
+/// BXJ enters the Jazelle state only while JMCR.JE is one.
+#[test]
+fn bxj_is_a_branch_while_jazelle_is_disabled() {
+    let bxj = 0xe12f_ff20;
+    for jazelle in [false, true] {
+        let config = RegionConfig {
+            jazelle,
+            ..config(Aarch32CoreProfile::arm926ejs(false))
+        };
+        let op = a32_under(&config, bxj, 0x8000).op;
+        let is_branch = op
+            == Op::BranchRegister {
+                target: Value::Reg(0),
+                link: None,
+                write: PcWrite::Interwork,
+            };
+        assert_eq!(is_branch, !jazelle);
+    }
+}
+
 /// New code of a device or another CPU runs after an ISB, or after the
 /// invalidation of the instruction cache on cores that have none.
 #[test]
@@ -79,7 +160,7 @@ fn foreign_code_changes_reach_the_runtime_at_synchronization() {
             foreign_code_changes,
             ..config(profile)
         };
-        !matches!(a32_under(&config, word, 0x8000).op, Op::Callout(_))
+        !a32_under(&config, word, 0x8000).op.is_served()
     };
     let v7 = Aarch32CoreProfile::cortex_a32_v8a32();
     let v5 = Aarch32CoreProfile::arm926ejs(false);
@@ -394,7 +475,7 @@ fn every_instruction_has_a_class_and_a_service_site_if_it_needs_one() {
             Class::Native,
             Class::Native,
             Class::Native,
-            Class::Exit,
+            Class::Helper,
             Class::Native
         ]
     );
@@ -408,7 +489,7 @@ fn every_instruction_has_a_class_and_a_service_site_if_it_needs_one() {
     assert_eq!(
         kinds,
         [
-            (0x800c, 2, ServiceKind::Callout),
+            (0x800c, 2, ServiceKind::System),
             (
                 0x8000,
                 5,

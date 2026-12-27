@@ -352,7 +352,7 @@ impl CortexMCpu {
     }
 
     /// `ITAdvance()`.
-    fn it_advance(&mut self) {
+    pub(super) fn it_advance(&mut self) {
         let it = self.it_state();
         let next = if it & 7 == 0 {
             0

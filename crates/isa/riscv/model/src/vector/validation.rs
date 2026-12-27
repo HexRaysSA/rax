@@ -637,6 +637,15 @@ pub(super) fn validate(cpu: &VectorUnit<'_>, insn: &Insn, vm: bool) -> Result<()
         Op::Vaaddu | Op::Vaadd | Op::Vasubu | Op::Vasub => {
             validate_same_width_integer_alu(cpu, insn, 0b010)?;
         }
+        // The four 8-bit elements of a product sum lie in the 32-bit element
+        // that receives it, so every operand has the group of the destination.
+        // Bit 26 selects a scalar first operand.
+        Op::ThVmaqa | Op::ThVmaqau | Op::ThVmaqasu | Op::ThVmaqaus => {
+            validate_same_width_unary(cpu, insn)?;
+            if insn.raw & (1 << 26) == 0 {
+                same_width_group(cpu, insn, insn.rs1)?;
+            }
+        }
         Op::Vmseq
         | Op::Vmsne
         | Op::Vmsltu

@@ -2,13 +2,18 @@
 //! cells or pinned registers until the commit. Every exit before the commit
 //! therefore leaves the state of the packet entry.
 use super::super::*;
+use super::float::FloatCode;
 use super::machine::{Label, Machine, Operand, Phys, Probe, Test};
-use super::values::{Id, Lock, Step, Store, Value, effect, inputs};
+use super::values::{Id, Lock, Step, Store, Value, effect, inputs, inverted};
 use super::{MISS, Need, RESERVED_BYTES, RESERVED_HOST, SPILL, SPILL_CELLS};
 use OpWidth::{W32, W64};
 use std::collections::HashMap;
 
 mod elements;
+mod loads;
+mod plan;
+
+use plan::Shifted;
 
 /// Where a packet continues.
 #[derive(Clone, Debug)]
@@ -25,10 +30,17 @@ pub(super) struct Packet {
     pub(super) stores: Vec<Store>,
     /// New value of each changed register cell.
     pub(super) registers: Vec<(usize, Id)>,
-    /// Vector and vector predicate results, as (register, source) cells.
+    /// Vector operations behind all steps.
+    pub(super) kernels: Vec<simd::Kernel>,
+    /// Vector and vector predicate results that the commit copies, as
+    /// (register, source) cells.
     pub(super) lines: Vec<(usize, usize)>,
+    /// Registers with a vector result that is computed in their lines.
+    pub(super) placed: Vec<usize>,
     pub(super) flow: Flow,
     pub(super) lock: Option<Lock>,
+    /// All accesses are plain loads and stores of scalars.
+    pub(super) plain: bool,
 }
 
 impl Packet {
@@ -77,9 +89,33 @@ impl Packet {
         let is_loop = |step: &&Step| matches!(step, Step::Loop { .. });
         self.steps.iter().filter(is_loop).count()
     }
+
+    pub(super) fn stores_once(&self) -> bool {
+        let one = matches!(self.stores[..], [Store::Scalar { .. } | Store::Line { .. }]);
+        one && self.lock.is_none()
+    }
+
+    /// Whether nothing but its scalar loads and stores can stop the packet.
+    pub(super) fn only_translates(&self) -> bool {
+        let mut exits = self.steps.iter().filter(|step| can_exit(step));
+        self.plain && exits.all(|step| matches!(step, Step::Translate { .. }))
+    }
 }
 
-/// Code that a packet only reaches when it leaves the region early.
+/// Whether the step can leave the packet.
+pub(super) fn can_exit(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Guard(_)
+            | Step::Translate { .. }
+            | Step::Confine { .. }
+            | Step::Gather { .. }
+            | Step::Locate(_)
+    )
+}
+
+/// Code that a packet only reaches when it leaves the region early, or for a
+/// special number.
 pub(super) enum Cold {
     /// The address is in a register that the stub saves for the vCPU.
     Miss {
@@ -90,6 +126,8 @@ pub(super) enum Cold {
     Bail {
         label: Label,
     },
+    /// Rest of an operation, which returns to its packet.
+    Float(FloatCode),
 }
 
 /// Destinations outside of the packet.
@@ -101,17 +139,28 @@ pub(super) trait Links {
     fn leave<M: Machine>(&mut self, machine: &mut M);
 }
 
+/// Condition of a branch.
 enum Decision {
-    /// The host flags hold the comparison until the branch.
     Flags(Condition),
     Test(Test),
+    /// The host flags hold the condition from the last step to the branch.
+    Held,
 }
 
-/// Use of the host flags for a comparison. Only the first branch of a packet
-/// can use them, because the tests of the others change them.
-struct Flags {
+/// What the condition flags of the host describe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flags {
+    /// The value compared with zero.
+    Zero(Id),
+    Bit(Id, u8),
+    Compare(OpWidth, Id, Id),
+}
+
+/// Use of the host flags for the branch of the packet. Only the first one can
+/// use them, because the tests of the others change them.
+struct Hold {
     free: bool,
-    set: Option<(Condition, OpWidth, Phys, Operand)>,
+    condition: Option<Id>,
 }
 
 enum Prepared {
@@ -130,8 +179,12 @@ pub(super) struct Emission<'a, M: Machine> {
     /// Remaining positions that use each value.
     uses: Vec<Vec<u32>>,
     live: Vec<bool>,
-    /// Comparisons that only feed branches or selections.
-    tests: Vec<bool>,
+    /// Values that are part of the instructions that use them.
+    folded: Vec<bool>,
+    /// Steps with code of their own in the order of this code, and the place
+    /// of each one in it.
+    order: Vec<usize>,
+    rank: Vec<u32>,
     /// Pinned register that receives the value at its definition.
     direct: Vec<Option<Phys>>,
     register: Vec<Option<Phys>>,
@@ -139,7 +192,11 @@ pub(super) struct Emission<'a, M: Machine> {
     holder: [Option<Id>; 32],
     locked: u32,
     position: u32,
-    slots: usize,
+    /// The last value of each spill cell in use.
+    spilled: Vec<Id>,
+    flags: Option<Flags>,
+    /// The condition of `Decision::Held`.
+    held: Condition,
     pub(super) cold: Vec<Cold>,
 }
 
@@ -208,17 +265,24 @@ impl<'a, M: Machine> Emission<'a, M> {
             pins,
             uses: vec![Vec::new(); count],
             live: vec![false; count],
-            tests: vec![false; count],
+            folded: vec![false; count],
+            order: Vec::new(),
+            rank: vec![0; count],
             direct: vec![None; count],
             register: vec![None; count],
             slot: vec![None; count],
             holder: [None; 32],
             locked: 0,
             position: 0,
-            slots: 0,
+            spilled: Vec::new(),
+            flags: None,
+            held: Condition::Ne,
             cold: Vec::new(),
         };
-        this.analyze();
+        this.find_live();
+        this.fold();
+        this.schedule();
+        this.note_uses();
         this.choose_direct();
         this
     }
@@ -227,7 +291,7 @@ impl<'a, M: Machine> Emission<'a, M> {
         (self.packet.steps.len() + self.packet.stores.len()) as u32
     }
 
-    fn analyze(&mut self) {
+    fn find_live(&mut self) {
         let packet = self.packet;
         let mut pending: Vec<Id> = Vec::new();
         for (index, step) in packet.steps.iter().enumerate() {
@@ -250,47 +314,13 @@ impl<'a, M: Machine> Emission<'a, M> {
                 operands(&packet.steps[id as usize], |id, _| pending.push(id));
             }
         }
+    }
 
-        // A condition stays a condition only if nothing needs its value.
-        let foldable = |id: Id| {
-            matches!(
-                packet.steps[id as usize],
-                Step::Value(
-                    Value::Compare(..)
-                        | Value::Field {
-                            bits: 1,
-                            signed: false,
-                            ..
-                        }
-                )
-            )
-        };
-        let mut as_value = vec![false; packet.steps.len()];
-        for (index, step) in packet.steps.iter().enumerate() {
-            if self.live[index] {
-                operands(step, |id, test| as_value[id as usize] |= !test);
-            }
-        }
-        for store in &packet.stores {
-            if let Store::Scalar { host, value, .. } = *store {
-                as_value[host as usize] = true;
-                as_value[value as usize] = true;
-            }
-        }
-        for &(_, id) in &packet.registers {
-            as_value[id as usize] = true;
-        }
-        packet
-            .flow
-            .visit(&mut |id, test| as_value[id as usize] |= !test);
-        for id in 0..packet.steps.len() {
-            self.tests[id] = self.live[id] && !as_value[id] && foldable(id as Id);
-        }
-
-        for (index, step) in packet.steps.iter().enumerate() {
-            if self.live[index] && !self.tests[index] {
-                operands(step, |id, _| self.note(id, index as u32));
-            }
+    fn note_uses(&mut self) {
+        let packet = self.packet;
+        for rank in 0..self.order.len() {
+            let step = &packet.steps[self.order[rank]];
+            operands(step, |id, _| self.note(id, rank as u32));
         }
         for (index, store) in packet.stores.iter().enumerate() {
             let position = (packet.steps.len() + index) as u32;
@@ -310,9 +340,9 @@ impl<'a, M: Machine> Emission<'a, M> {
         packet.flow.visit(&mut |id, _| self.note(id, commit + 1));
     }
 
-    /// Record a use, or the uses of the operands of a folded condition.
+    /// Record a use, or the uses of the operands of a folded value.
     fn note(&mut self, id: Id, position: u32) {
-        if self.tests[id as usize] {
+        if self.folded[id as usize] {
             let step = &self.packet.steps[id as usize];
             operands(step, |operand, _| self.note(operand, position));
         } else {
@@ -327,20 +357,9 @@ impl<'a, M: Machine> Emission<'a, M> {
     /// value is not needed any more and no early exit follows.
     fn choose_direct(&mut self) {
         let packet = self.packet;
-        let last_exit = packet
-            .steps
-            .iter()
-            .rposition(|step| {
-                matches!(
-                    step,
-                    Step::Guard(_)
-                        | Step::Translate { .. }
-                        | Step::Confine { .. }
-                        | Step::Gather { .. }
-                        | Step::Locate(_)
-                )
-            })
-            .map_or(-1, |index| index as i64);
+        let exits = |&index: &usize| can_exit(&packet.steps[index]);
+        let last = self.order.iter().rposition(exits);
+        let first = last.map_or(0, |last| last + 1);
         for &(cell, id) in &packet.registers {
             let index = id as usize;
             let Some(&pin) = self.pins.get(&cell) else {
@@ -349,14 +368,16 @@ impl<'a, M: Machine> Emission<'a, M> {
             let computed = match &packet.steps[index] {
                 Step::Value(Value::Constant(_) | Value::Home(_)) => false,
                 Step::Value(_) | Step::Fetch { .. } | Step::Row { .. } | Step::Cell(_) => true,
+                Step::Float { .. } => true,
                 _ => false,
             };
-            if !computed || i64::from(id) <= last_exit || self.direct[index].is_some() {
+            let rank = self.rank[index];
+            if !computed || (rank as usize) < first || self.direct[index].is_some() {
                 continue;
             }
             let old_needed = packet.steps.iter().enumerate().any(|(old, step)| {
                 matches!(step, Step::Value(Value::Home(home)) if *home == cell)
-                    && self.uses[old].last().is_some_and(|&last| last > id)
+                    && self.uses[old].last().is_some_and(|&last| last > rank)
             });
             if !old_needed {
                 self.direct[index] = Some(pin);
@@ -378,12 +399,24 @@ impl<'a, M: Machine> Emission<'a, M> {
         )
     }
 
-    fn spill_slot(&mut self) -> Option<usize> {
-        if self.slots == SPILL_CELLS {
-            return None;
-        }
-        self.slots += 1;
-        Some(SPILL + self.slots - 1)
+    /// Give the value a spill cell, which can be the one of a value without
+    /// further uses.
+    fn spill_slot(&mut self, id: Id) -> Option<usize> {
+        let dead = |&owner: &Id| self.next_use(owner, self.position).is_none();
+        let index = match self.spilled.iter().position(dead) {
+            Some(index) => {
+                let owner = std::mem::replace(&mut self.spilled[index], id);
+                self.slot[owner as usize] = None;
+                index
+            }
+            None if self.spilled.len() == SPILL_CELLS => return None,
+            None => {
+                self.spilled.push(id);
+                self.spilled.len() - 1
+            }
+        };
+        self.slot[id as usize] = Some(SPILL + index);
+        Some(SPILL + index)
     }
 
     /// Empty a temporary register and keep a copy of a value that is live.
@@ -396,9 +429,8 @@ impl<'a, M: Machine> Emission<'a, M> {
             && !self.rematerializable(id)
             && self.slot[id as usize].is_none()
         {
-            let slot = self.spill_slot()?;
+            let slot = self.spill_slot(id)?;
             self.machine.store_cell(slot, register);
-            self.slot[id as usize] = Some(slot);
         }
         Some(())
     }
@@ -480,22 +512,104 @@ impl<'a, M: Machine> Emission<'a, M> {
         }
     }
 
+    /// The value in a register that nothing changes, which is the zero
+    /// register of the machine for zero.
+    fn source(&mut self, id: Id) -> Option<Phys> {
+        match (self.constant(id), M::ZERO) {
+            (Some(0), Some(zero)) => Some(zero),
+            _ => self.get(id),
+        }
+    }
+
+    fn compare(&mut self, condition: Condition, width: OpWidth, a: Id, b: Id) -> Option<Test> {
+        let a = self.get(a)?;
+        let b = match self.constant(b) {
+            Some(value) => Operand::Constant(value),
+            None => Operand::Register(self.get(b)?),
+        };
+        Some(Test::Compare(condition, width, a, b))
+    }
+
+    /// Bring the operands of a condition into registers.
     fn test(&mut self, id: Id) -> Option<Test> {
-        if !self.tests[id as usize] {
+        if !self.folded[id as usize] {
             return Some(Test::NotZero(self.get(id)?));
         }
         match value_of(&self.packet.steps[id as usize])? {
-            Value::Compare(condition, width, a, b) => {
-                let a = self.get(a)?;
-                let b = match self.constant(b) {
-                    Some(value) => Operand::Constant(value),
-                    None => Operand::Register(self.get(b)?),
-                };
-                Some(Test::Compare(condition, width, a, b))
-            }
+            Value::Compare(condition, width, a, b) => self.compare(condition, width, a, b),
             Value::Field { source, lsb, .. } => Some(Test::Bit(self.get(source)?, lsb)),
+            Value::Binary(Xor, _, bit, _) => self.test(bit)?.negated(),
             _ => None,
         }
+    }
+
+    /// Flags for a condition, and the condition that they have if it holds.
+    /// A value with a register can be tested for zero, but the flags that it
+    /// was computed from are as good.
+    fn flags_of(&self, id: Id) -> (Flags, Condition) {
+        let (flags, condition) = self.packet.condition(id);
+        if self.folded[id as usize] || self.flags == Some(flags) {
+            (flags, condition)
+        } else {
+            (Flags::Zero(id), Condition::Ne)
+        }
+    }
+
+    /// Set the host flags for a condition, unless they are already.
+    fn set_flags(&mut self, id: Id) -> Option<Condition> {
+        let (flags, condition) = self.flags_of(id);
+        if self.flags != Some(flags) {
+            let test = self.test(id)?;
+            self.machine.set_flags(test);
+            self.flags = Some(flags);
+        }
+        Some(condition)
+    }
+
+    /// Prepare a branch that follows without a change of the flags.
+    fn decide(&mut self, id: Id) -> Option<Decision> {
+        let (flags, _) = self.flags_of(id);
+        let compare = matches!(flags, Flags::Compare(..));
+        Some(if compare || self.flags == Some(flags) {
+            Decision::Flags(self.set_flags(id)?)
+        } else {
+            Decision::Test(self.test(id)?)
+        })
+    }
+
+    /// Whether the flags stay behind the code of a step.
+    fn keeps_flags(step: &Step) -> bool {
+        match step {
+            Step::Value(
+                Value::Constant(_) | Value::Home(_) | Value::Compare(..) | Value::Select(..),
+            ) => true,
+            Step::Value(_) | Step::Row { .. } => M::KEEPS_FLAGS,
+            Step::Cell(_) | Step::Put(..) | Step::Fetch { enabled: None, .. } => true,
+            // `jump_if` notes the change.
+            Step::Guard(_) | Step::Confine { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn binary(&mut self, id: Id, value: Value) -> Option<()> {
+        let Value::Binary(op, width, a, b) = value else {
+            return None;
+        };
+        let shifted = self.packet.shifted::<M>(value);
+        let (a, b) = match (shifted, self.constant(b)) {
+            (Some(shifted), _) if self.folded[shifted.shift as usize] => {
+                let a = self.source(shifted.other)?;
+                let b = self.get(shifted.source)?;
+                (a, Operand::Shifted(b, shifted.count))
+            }
+            (_, Some(value)) if M::encodable(op, width, value) => {
+                (self.get(a)?, Operand::Constant(value))
+            }
+            _ => (self.source(a)?, Operand::Register(self.source(b)?)),
+        };
+        let dst = self.define(id, true)?;
+        self.machine.binary(op, width, dst, a, b);
+        Some(())
     }
 
     fn value(&mut self, id: Id, value: Value) -> Option<()> {
@@ -505,30 +619,22 @@ impl<'a, M: Machine> Emission<'a, M> {
                 let dst = self.define(id, false)?;
                 self.machine.budget(dst, self.charged);
             }
-            Value::Binary(op, width, a, b) => {
-                let a = self.get(a)?;
-                let b = match self.constant(b) {
-                    Some(value) if M::encodable(op, width, value) => Operand::Constant(value),
-                    _ => Operand::Register(self.get(b)?),
-                };
-                let dst = self.define(id, true)?;
-                self.machine.binary(op, width, dst, a, b);
-            }
+            Value::Binary(..) => self.binary(id, value)?,
             Value::Compare(condition, width, a, b) => {
-                let a = self.get(a)?;
-                let b = match self.constant(b) {
-                    Some(value) => Operand::Constant(value),
-                    None => Operand::Register(self.get(b)?),
-                };
+                let flags = Flags::Compare(width, a, b);
+                if self.flags != Some(flags) {
+                    let test = self.compare(condition, width, a, b)?;
+                    self.machine.set_flags(test);
+                    self.flags = Some(flags);
+                }
                 let dst = self.define(id, true)?;
-                self.machine
-                    .truth(dst, Test::Compare(condition, width, a, b));
+                self.machine.truth(dst, condition);
             }
             Value::Select(condition, a, b) => {
-                let test = self.test(condition)?;
-                let (a, b) = (self.get(a)?, self.get(b)?);
+                let condition = self.set_flags(condition)?;
+                let (a, b) = (self.source(a)?, self.source(b)?);
                 let dst = self.define(id, true)?;
-                self.machine.select(dst, test, a, b);
+                self.machine.select(dst, condition, a, b);
             }
             Value::CountZeros(leading, width, a) => {
                 let a = self.get(a)?;
@@ -572,7 +678,7 @@ impl<'a, M: Machine> Emission<'a, M> {
                 self.machine.row(dst, base, mask, index);
             }
             Step::Put(cell, value) => {
-                let value = self.get(value)?;
+                let value = self.source(value)?;
                 self.machine.store_cell(cell, value);
             }
             Step::Loop { ref body, count } => {
@@ -584,10 +690,32 @@ impl<'a, M: Machine> Emission<'a, M> {
             Step::Vectors(ref kernel) => self.machine.vectors(kernel)?,
             Step::CopyLine { to, from } => self.machine.copy_line(to, from),
             Step::Fence => self.machine.fence(),
+            Step::Float {
+                op,
+                operands: [a, b, c],
+                status,
+            } => {
+                let operands = [self.get(a)?, self.get(b)?, self.get(c)?];
+                let status = match status {
+                    Some(status) => Some(self.get(status)?),
+                    None => None,
+                };
+                let dst = self.define(id, true)?;
+                let code = FloatCode {
+                    op,
+                    operands,
+                    status,
+                    special: self.machine.label(),
+                    slow: self.machine.label(),
+                    done: self.machine.label(),
+                };
+                self.machine.float(dst, &code);
+                self.cold.push(Cold::Float(code));
+            }
             Step::Guard(condition) => {
-                let test = self.test(condition)?;
+                let decision = self.decide(condition)?;
                 let label = self.machine.label();
-                self.machine.jump_if(test, true, label);
+                self.jump_if(&decision, true, label);
                 self.cold.push(Cold::Bail { label });
             }
             Step::Translate {
@@ -597,16 +725,16 @@ impl<'a, M: Machine> Emission<'a, M> {
                 bytes,
                 aligned,
             } => {
-                let test = match enabled {
-                    Some(enabled) => Some(self.test(enabled)?),
+                let decision = match enabled {
+                    Some(enabled) => Some(self.decide(enabled)?),
                     None => None,
                 };
                 let address = self.get(address)?;
                 let dst = self.define(id, false)?;
                 let skip = self.machine.label();
-                if let Some(test) = test {
+                if let Some(decision) = decision {
                     self.machine.constant(dst, 0);
-                    self.machine.jump_if(test, false, skip);
+                    self.jump_if(&decision, false, skip);
                 }
                 let probe = Probe {
                     access,
@@ -640,10 +768,10 @@ impl<'a, M: Machine> Emission<'a, M> {
                 address,
                 scatter,
             } => {
-                let test = self.test(outside)?;
+                let decision = self.decide(outside)?;
                 let address = self.get(address)?;
                 let label = self.machine.label();
-                self.machine.jump_if(test, true, label);
+                self.jump_if(&decision, true, label);
                 self.cold.push(Cold::Miss {
                     label,
                     address,
@@ -661,12 +789,11 @@ impl<'a, M: Machine> Emission<'a, M> {
         if M::TEMPORARIES.contains(&register) {
             return Some(register);
         }
-        let committed = self
-            .packet
-            .registers
-            .iter()
-            .any(|(cell, _)| self.pins.get(cell) == Some(&register));
-        if !committed {
+        // A value that was computed in the pinned register stays there.
+        let changed = self.packet.registers.iter().any(|&(cell, id)| {
+            self.pins.get(&cell) == Some(&register) && self.location(id) != Some(register)
+        });
+        if !changed {
             return Some(register);
         }
         let copy = self.take(false)?;
@@ -675,8 +802,8 @@ impl<'a, M: Machine> Emission<'a, M> {
         Some(copy)
     }
 
-    fn prepare(&mut self, flow: &Flow, flags: &mut Flags, links: &impl Links) -> Option<Prepared> {
-        let first = std::mem::take(&mut flags.free);
+    fn prepare(&mut self, flow: &Flow, hold: &mut Hold, links: &impl Links) -> Option<Prepared> {
+        let first = std::mem::take(&mut hold.free);
         Some(match flow {
             Flow::Constant(pc) => Prepared::Constant(*pc),
             Flow::Value(id) => {
@@ -686,31 +813,36 @@ impl<'a, M: Machine> Emission<'a, M> {
             }
             Flow::Select(condition, a, b) => {
                 let before = self.locked;
-                let prepared = match self.test(*condition)? {
-                    Test::NotZero(register) => {
-                        Decision::Test(Test::NotZero(self.stable(register)?))
+                let (flags, _) = self.flags_of(*condition);
+                let current = self.flags == Some(flags);
+                let decision = if first && (current || matches!(flags, Flags::Compare(..))) {
+                    if !current {
+                        self.test(*condition)?;
                     }
-                    Test::Bit(register, bit) => {
-                        Decision::Test(Test::Bit(self.stable(register)?, bit))
-                    }
-                    Test::Compare(condition, width, x, y) => {
-                        if first {
-                            flags.set = Some((condition, width, x, y));
-                            Decision::Flags(condition)
-                        } else {
+                    hold.condition = Some(*condition);
+                    Decision::Held
+                } else {
+                    Decision::Test(match self.test(*condition)? {
+                        Test::NotZero(register) => Test::NotZero(self.stable(register)?),
+                        Test::Zero(register) => Test::Zero(self.stable(register)?),
+                        Test::Bit(register, bit) => Test::Bit(self.stable(register)?, bit),
+                        Test::ClearBit(register, bit) => {
+                            Test::ClearBit(self.stable(register)?, bit)
+                        }
+                        Test::Compare(..) => {
                             let dst = self.take(false)?;
-                            self.machine
-                                .truth(dst, Test::Compare(condition, width, x, y));
+                            let condition = self.set_flags(*condition)?;
+                            self.machine.truth(dst, condition);
                             // The operands are not needed any more. A store
                             // at the end of two loops needs their registers.
                             self.locked = before | 1 << dst;
-                            Decision::Test(Test::NotZero(dst))
+                            Test::NotZero(dst)
                         }
-                    }
+                    })
                 };
-                let a = self.prepare(a, flags, links)?;
-                let b = self.prepare(b, flags, links)?;
-                Prepared::Select(prepared, Box::new(a), Box::new(b))
+                let a = self.prepare(a, hold, links)?;
+                let b = self.prepare(b, hold, links)?;
+                Prepared::Select(decision, Box::new(a), Box::new(b))
             }
         })
     }
@@ -719,37 +851,46 @@ impl<'a, M: Machine> Emission<'a, M> {
     /// follows directly. None if the packet exceeds a limit of the region.
     pub(super) fn emit(&mut self, links: &mut impl Links, next: Option<u32>) -> Option<()> {
         let packet = self.packet;
-        for (index, step) in packet.steps.iter().enumerate() {
-            if !self.live[index] || self.tests[index] {
+        let order = std::mem::take(&mut self.order);
+        let mut rank = 0;
+        while let Some(&index) = order.get(rank) {
+            let step = &packet.steps[index];
+            self.position = rank as u32;
+            self.locked = 0;
+            if let Some(load) = self.find_load(&order[rank..]) {
+                self.load(&load)?;
+                rank += load.steps;
                 continue;
             }
-            self.position = index as u32;
-            self.locked = 0;
             self.step(index as Id, step)?;
+            if !Self::keeps_flags(step) {
+                self.flags = None;
+            }
+            rank += 1;
+        }
+        for kernel in &packet.kernels {
+            self.machine.vectors(kernel)?;
+            self.flags = None;
         }
 
         // Evaluate the branch from entry values. Its registers stay locked
         // until the branch itself.
         self.position = packet.steps.len() as u32;
         self.locked = 0;
-        let simple = packet.stores.iter().all(|store| {
-            matches!(
-                store,
-                Store::Scalar { enabled: None, .. }
-                    | Store::Line {
-                        enabled: None,
-                        mask: None,
-                        ..
-                    }
-            )
+        let keep_flags = packet.stores.iter().all(|store| match store {
+            Store::Scalar { enabled, .. } => enabled.is_none() || M::KEEPS_FLAGS,
+            Store::Line { enabled, mask, .. } => {
+                mask.is_none() && (enabled.is_none() || M::KEEPS_FLAGS)
+            }
+            Store::Elements { .. } => false,
         });
-        let mut flags = Flags {
-            free: simple,
-            set: None,
+        let mut hold = Hold {
+            free: keep_flags,
+            condition: None,
         };
-        let prepared = self.prepare(&packet.flow, &mut flags, links)?;
-        if let Some((condition, width, a, b)) = flags.set {
-            self.machine.compare(condition, width, a, b);
+        let prepared = self.prepare(&packet.flow, &mut hold, links)?;
+        if let Some(condition) = hold.condition {
+            self.held = self.set_flags(condition)?;
         }
         let branch = self.locked;
 
@@ -765,10 +906,7 @@ impl<'a, M: Machine> Emission<'a, M> {
                     release,
                 } => {
                     let host = self.get(host)?;
-                    let value = match (self.constant(value), M::ZERO) {
-                        (Some(0), Some(zero)) => zero,
-                        _ => self.get(value)?,
-                    };
+                    let value = self.source(value)?;
                     if release {
                         self.machine.fence();
                     }
@@ -806,10 +944,9 @@ impl<'a, M: Machine> Emission<'a, M> {
                 && self.slot[id as usize].is_none()
                 && written(cell)
             {
-                let slot = self.spill_slot()?;
+                let slot = self.spill_slot(id)?;
                 self.machine.load_cell(M::SCRATCH, cell);
                 self.machine.store_cell(slot, M::SCRATCH);
-                self.slot[id as usize] = Some(slot);
             }
         }
         for &(cell, id) in &packet.registers {
@@ -887,7 +1024,13 @@ impl<'a, M: Machine> Emission<'a, M> {
     fn jump_if(&mut self, condition: &Decision, sense: bool, label: Label) {
         match *condition {
             Decision::Flags(condition) => self.machine.jump_flags(condition, sense, label),
-            Decision::Test(test) => self.machine.jump_if(test, sense, label),
+            Decision::Held => self.machine.jump_flags(self.held, sense, label),
+            Decision::Test(test) => {
+                self.machine.jump_if(test, sense, label);
+                if !M::KEEPS_FLAGS {
+                    self.flags = None;
+                }
+            }
         }
     }
 
@@ -920,6 +1063,13 @@ impl<'a, M: Machine> Emission<'a, M> {
                     self.jump_if(condition, false, label);
                     self.transfer(other, links, next);
                 }
+                // The code of the next packet follows the other way out.
+                (Prepared::Constant(_), other) => {
+                    let label = self.machine.label();
+                    self.jump_if(condition, true, label);
+                    self.transfer(other, links, None);
+                    self.machine.bind(label);
+                }
                 (first, second) => {
                     let label = self.machine.label();
                     self.jump_if(condition, false, label);
@@ -932,11 +1082,14 @@ impl<'a, M: Machine> Emission<'a, M> {
     }
 }
 
-/// Emit the exits of the packets, which continue at `bail` with the cause.
+/// Emit code that is not part of the usual path. An exit continues at
+/// `epilogue` with the number of its cause. `function` is the one that all
+/// floating point operations of the region call.
 pub(super) fn cold<M: Machine>(
     machine: &mut M,
     stub: Cold,
     epilogue: Label,
+    function: &mut Option<Label>,
     mut number: impl FnMut(Option<Need>) -> u32,
 ) {
     match stub {
@@ -952,6 +1105,10 @@ pub(super) fn cold<M: Machine>(
         Cold::Bail { label } => {
             machine.bind(label);
             machine.exit(number(None), epilogue);
+        }
+        Cold::Float(code) => {
+            let function = *function.get_or_insert_with(|| machine.label());
+            machine.float_slow(&code, function);
         }
     }
 }

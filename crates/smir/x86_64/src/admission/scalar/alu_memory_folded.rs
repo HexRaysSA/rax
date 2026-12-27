@@ -13,7 +13,7 @@ fn hint_valid(hint: Option<X86OpHint>) -> bool {
     matches!(hint, None | Some(X86OpHint::AluEncoding(_)))
 }
 
-/// After constant folding, the load may feed an architectural copy, or be
+/// After scalar simplification, the load may feed an architectural copy, or be
 /// deliberately unused before an architectural constant write. The load must
 /// still run first because it can fault or touch MMIO.
 pub(crate) fn x86_jit_mem_alu_folded_source_valid(

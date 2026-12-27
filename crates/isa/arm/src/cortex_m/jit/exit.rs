@@ -12,6 +12,7 @@
 
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
+use super::call::Call;
 use super::plan::Loc;
 
 /// The run ends here: the caller may have to take an exception, or the state
@@ -54,6 +55,8 @@ pub(super) struct ExitInfo {
     pub uncounted: i64,
     pub nz: Result32,
     pub carry: Carry,
+    /// What the instruction does if the exit replaces it.
+    pub call: Option<Call>,
 }
 
 impl ExitInfo {

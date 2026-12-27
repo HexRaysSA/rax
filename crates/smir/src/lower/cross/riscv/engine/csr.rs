@@ -18,6 +18,10 @@ use crate::lower::cross::riscv::region::{
 
 /// SIE and MIE in `mstatus`.
 const INTERRUPT_ENABLES: u64 = 1 << 1 | 1 << 3;
+/// The supervisor software interrupt in `mip` and `mie`.
+const SOFTWARE_INTERRUPT: u64 = 1 << 1;
+/// Position of the external supervisor interrupt in them.
+const EXTERNAL_INTERRUPT_POSITION: u32 = 9;
 /// Permission for supervisor accesses to user pages in `mstatus`.
 const SUM: u64 = 1 << 18;
 /// The low bits of VS, FS and XS in `mstatus`.
@@ -72,7 +76,21 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         match access.register {
             RiscVHartRegister::Value { offset, mask } => {
-                self.access_value(offset, mask, &access)?
+                self.access_value(offset, mask, false, &access)?
+            }
+            RiscVHartRegister::TrapVector { offset, mask } => {
+                self.access_value(offset, mask, true, &access)?
+            }
+            RiscVHartRegister::Delegation { mask } => {
+                if access.change.is_some() {
+                    self.load_hart(M::T1);
+                    self.require_no_interrupt(other);
+                }
+                self.access_value(self.options.exits.hart.mideleg, mask, false, &access)?
+            }
+            RiscVHartRegister::Constant { value } => self.m.imm(M::T0, value),
+            RiscVHartRegister::PendingInterrupts { delegated } => {
+                self.access_pending(delegated, access.change, other)?;
             }
             RiscVHartRegister::Status {
                 readable,
@@ -197,11 +215,13 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Access a register whose value only an instruction or a trap reads.
+    /// Access a register whose value only an instruction or a trap reads. A
+    /// `vector` has a mode in its low two bits.
     fn access_value(
         &mut self,
         offset: i32,
         mask: u64,
+        vector: bool,
         access: &RiscVCsrAccess,
     ) -> Result<(), LowerError> {
         self.load_hart(M::T1);
@@ -216,10 +236,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         };
         let operand = self.csr_operand(change.operand, M::T2)?;
+        // A trap vector still needs its bit 1.
+        let kept = if vector { mask | 0b10 } else { mask };
         match change.operation {
             RiscVCsrOperation::Swap => match operand {
-                Operand::Register(value) => self.mask(M::T2, value, mask),
-                Operand::Immediate(value) => self.m.imm(M::T2, value as u64 & mask),
+                Operand::Register(value) => self.mask(M::T2, value, kept),
+                Operand::Immediate(value) => self.m.imm(M::T2, value as u64 & kept),
             },
             operation => {
                 let op = if operation == RiscVCsrOperation::Set {
@@ -228,11 +250,32 @@ impl<'a, M: Masm> Engine<'a, M> {
                     Alu::AndNot
                 };
                 self.combine(op, M::T2, M::T0, operand);
-                self.mask(M::T2, M::T2, mask);
+                self.mask(M::T2, M::T2, kept);
             }
+        }
+        if vector {
+            // Bit 0 survives only without bit 1.
+            self.m.shift_imm(Shift::Shr, true, M::SPARE, M::T2, 1);
+            self.m.alu_imm(Alu::And, true, M::SPARE, M::SPARE, 1);
+            self.m.alu(Alu::AndNot, true, M::T2, M::T2, M::SPARE);
+            self.mask(M::T2, M::T2, mask);
         }
         self.m.store(M::T2, M::T1, offset, 8);
         Ok(())
+    }
+
+    /// Branch to `other` if an enabled interrupt is pending, whether or not the
+    /// hart can take it now. The address of the hart is in `T1`. Changes `T0`
+    /// and `T2`.
+    fn require_no_interrupt(&mut self, other: Label) {
+        let layout = self.options.exits.hart;
+        self.m.load(M::T0, M::T1, layout.mip, 8, false);
+        self.m.load(M::T2, M::T1, layout.mie, 8, false);
+        self.m.alu(Alu::And, true, M::T0, M::T0, M::T2);
+        self.m.load(M::T2, M::T1, layout.external_seip, 1, false);
+        self.m.alu(Alu::Or, true, M::T0, M::T0, M::T2);
+        self.m.cmp_imm(true, M::T0, 0);
+        self.m.jump_if(Cc::Ne, other);
     }
 
     /// Leave the bits that `change` inverts in the old value `T0` in `T2`.
@@ -277,13 +320,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             (_, RiscVCsrOperand::Immediate(value)) => writable & u64::from(value),
         };
         if possible & INTERRUPT_ENABLES != 0 && change.operation != RiscVCsrOperation::Clear {
-            self.m.load(M::T0, M::T1, layout.mip, 8, false);
-            self.m.load(M::T2, M::T1, layout.mie, 8, false);
-            self.m.alu(Alu::And, true, M::T0, M::T0, M::T2);
-            self.m.load(M::T2, M::T1, layout.external_seip, 1, false);
-            self.m.alu(Alu::Or, true, M::T0, M::T0, M::T2);
-            self.m.cmp_imm(true, M::T0, 0);
-            self.m.jump_if(Cc::Ne, other);
+            self.require_no_interrupt(other);
         }
         self.m.load(M::T0, M::T1, layout.mstatus, 8, false);
         self.inverted_bits(change)?;
@@ -374,6 +411,48 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.alu(Alu::Xor, true, M::T2, M::T2, M::T0);
             self.m.store(M::T2, M::T1, layout.mie, 8);
         }
+        if delegated {
+            self.load_delegated(M::T2);
+            self.m.alu(Alu::And, true, M::T0, M::T0, M::T2);
+        }
+        Ok(())
+    }
+
+    /// Access `mip`, or its delegated bits as `sip`, and leave the old value in
+    /// `T0`. Branches to `other` when an enabled interrupt becomes pending. The
+    /// external supervisor interrupt is pending because of its bit in `mip` or
+    /// because of the input of the hart, which no access changes.
+    fn access_pending(
+        &mut self,
+        delegated: bool,
+        change: Option<RiscVCsrChange>,
+        other: Label,
+    ) -> Result<(), LowerError> {
+        let layout = self.options.exits.hart;
+        self.load_hart(M::T1);
+        self.m.load(M::T0, M::T1, layout.mip, 8, false);
+        if let Some(change) = change {
+            self.inverted_bits(change)?;
+            if delegated {
+                self.load_delegated(M::SPARE);
+                self.m.alu(Alu::And, true, M::T2, M::T2, M::SPARE);
+                self.mask(M::T2, M::T2, SOFTWARE_INTERRUPT);
+            } else {
+                self.mask(M::T2, M::T2, layout.supervisor_interrupts);
+            }
+            if change.operation != RiscVCsrOperation::Clear {
+                self.m.load(M::SPARE, M::T1, layout.mie, 8, false);
+                self.m.alu(Alu::And, true, M::SPARE, M::SPARE, M::T2);
+                self.m.cmp_imm(true, M::SPARE, 0);
+                self.m.jump_if(Cc::Ne, other);
+            }
+            self.m.alu(Alu::Xor, true, M::T2, M::T2, M::T0);
+            self.m.store(M::T2, M::T1, layout.mip, 8);
+        }
+        self.m.load(M::T2, M::T1, layout.external_seip, 1, false);
+        self.m
+            .shift_imm(Shift::Shl, true, M::T2, M::T2, EXTERNAL_INTERRUPT_POSITION);
+        self.m.alu(Alu::Or, true, M::T0, M::T0, M::T2);
         if delegated {
             self.load_delegated(M::T2);
             self.m.alu(Alu::And, true, M::T0, M::T0, M::T2);

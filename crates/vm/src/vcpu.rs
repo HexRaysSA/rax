@@ -5,8 +5,8 @@
 pub use rax_checkpoint::capture::PreparedCheckpointCapture;
 pub use rax_contracts::{
     CheckpointIoReply, CheckpointIoState, ClockIdle, CpuPowerRequest, DEFAULT_HOST_SLICE,
-    DEFAULT_RETIREMENT_QUANTUM, MemAccess, MemRecord, RetirementRun, RetirementStop, VCpu,
-    VcpuExit, exit,
+    DEFAULT_RETIREMENT_QUANTUM, MemAccess, MemRecord, MemWatch, OwnerChanges, RetirementRun,
+    RetirementStop, StopRanges, VCpu, VcpuExit, exit,
 };
 #[cfg(feature = "debug")]
 pub use rax_contracts::{DebugAddressSpace, DebuggerControls, X86DebugPaging};

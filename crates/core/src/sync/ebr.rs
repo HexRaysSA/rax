@@ -14,11 +14,17 @@
 //! - Reclaiming bag `(global_epoch - 2) % 3` is sound as soon as every live
 //!   participant slot is either `UNPINNED` or `>= global_epoch - 1` (standard
 //!   3-epoch Fraser/Crossbeam EBR invariant).
+//! - [`EpochDomain::synchronize`] waits for the readers that are pinned at the
+//!   time, as a TLB shootdown waits for the processors that it has interrupted.
 //! - Space complexity: $O(P)$ slots + deferred closures; pin/unpin is $O(1)$
 //!   lock-free.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::kick::VcpuKick;
 
 const UNPINNED: u64 = u64::MAX;
 
@@ -26,6 +32,12 @@ const UNPINNED: u64 = u64::MAX;
 struct ParticipantSlot {
     epoch: AtomicU64,
     active: AtomicUsize,
+    /// Pinned sections so far.
+    pins: AtomicU64,
+    /// [`thread_mark`] of the thread that has pinned last.
+    thread: AtomicUsize,
+    /// See [`EpochParticipant::set_kick`].
+    kick: Mutex<Option<Arc<VcpuKick>>>,
 }
 
 impl ParticipantSlot {
@@ -33,7 +45,54 @@ impl ParticipantSlot {
         Self {
             epoch: AtomicU64::new(UNPINNED),
             active: AtomicUsize::new(1),
+            pins: AtomicU64::new(0),
+            thread: AtomicUsize::new(0),
+            kick: Mutex::new(None),
         }
+    }
+}
+
+/// A number that no other living thread has.
+fn thread_mark() -> usize {
+    thread_local!(static MARK: Cell<u8> = const { Cell::new(0) });
+    MARK.with(|mark| std::ptr::from_ref(mark).addr())
+}
+
+/// A pinned section for which [`EpochDomain::synchronize`] waits.
+struct PinnedReader {
+    slot: Arc<ParticipantSlot>,
+    pins: u64,
+    kick: Option<Arc<VcpuKick>>,
+}
+
+impl PinnedReader {
+    fn wait(&self, request: u32) {
+        /// Iterations without a call of the host. A guest that runs answers
+        /// after its next branch.
+        const SPINS: u32 = 2000;
+        const YIELDS: u32 = SPINS + 100;
+        let mut tries = 0u32;
+        while self.is_pinned() && !self.has_answered(request) {
+            tries = tries.saturating_add(1);
+            match tries {
+                ..=SPINS => std::hint::spin_loop(),
+                ..=YIELDS => std::thread::yield_now(),
+                _ => std::thread::sleep(Duration::from_micros(20)),
+            }
+        }
+    }
+
+    fn is_pinned(&self) -> bool {
+        self.slot.epoch.load(Ordering::Acquire) != UNPINNED
+            && self.slot.pins.load(Ordering::Acquire) == self.pins
+    }
+
+    fn has_answered(&self, request: u32) -> bool {
+        request != 0
+            && self
+                .kick
+                .as_ref()
+                .is_some_and(|kick| kick.peek() & request == 0)
     }
 }
 
@@ -100,6 +159,49 @@ impl EpochDomain {
             domain: self.clone(),
             slot,
         }
+    }
+
+    /// Wait until no reader depends on what the calling thread has removed or
+    /// changed before this call. Each reader that is pinned now has to leave its
+    /// pinned section, or to take the bits `request` from its kick, which the
+    /// caller has raised before. A reader takes them before it looks at the
+    /// shared state again.
+    ///
+    /// The section of the calling thread itself does not count. The caller must
+    /// not hold a lock that a pinned reader waits for.
+    pub fn synchronize(&self, request: u32) {
+        // Pairs with the fence of `EpochParticipant::pin`: a reader that is not
+        // seen as pinned here sees the change.
+        fence(Ordering::SeqCst);
+        if !self.has_participants() {
+            return;
+        }
+        let own = thread_mark();
+        let readers: Vec<PinnedReader> = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|slot| {
+                slot.active.load(Ordering::Acquire) != 0
+                    && slot.epoch.load(Ordering::Acquire) != UNPINNED
+                    && slot.thread.load(Ordering::Relaxed) != own
+            })
+            .map(|slot| PinnedReader {
+                slot: slot.clone(),
+                pins: slot.pins.load(Ordering::Acquire),
+                kick: slot
+                    .kick
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            })
+            .collect();
+        for reader in readers {
+            reader.wait(request);
+        }
+        // What the readers did before their answers happened before this.
+        fence(Ordering::SeqCst);
     }
 
     /// Schedule `f` to run only after all currently pinned readers have
@@ -223,13 +325,33 @@ pub struct EpochParticipant {
 }
 
 impl EpochParticipant {
+    /// Name the kick of the CPU that runs in the pinned sections. It lets
+    /// [`EpochDomain::synchronize`] continue when the CPU has taken a request,
+    /// without waiting for the end of the section.
+    pub fn set_kick(&self, kick: &Arc<VcpuKick>) {
+        let mut current = self
+            .slot
+            .kick
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !current.as_ref().is_some_and(|old| Arc::ptr_eq(old, kick)) {
+            *current = Some(kick.clone());
+        }
+    }
+
     /// Pin the calling thread into the current epoch. While [`EpochGuard`] is
     /// alive, no object deferred via [`EpochDomain::defer`] during or after
     /// this pin can be reclaimed.
     #[inline]
     pub fn pin(&self) -> EpochGuard<'_> {
+        let slot = &*self.slot;
+        slot.thread.store(thread_mark(), Ordering::Relaxed);
+        // A thread that waits for the last section takes a new count for its end,
+        // and has to see everything that the section did.
+        slot.pins.fetch_add(1, Ordering::Release);
         let e = self.domain.global_epoch.load(Ordering::Relaxed);
-        self.slot.epoch.store(e, Ordering::Relaxed);
+        // A thread that sees the epoch also sees the count and the mark.
+        slot.epoch.store(e, Ordering::Release);
         // Full fence ensures the pinned epoch is visible before any subsequent
         // lock-free loads of shared pointers (Dekker pair with advance_locked).
         fence(Ordering::SeqCst);
@@ -292,6 +414,114 @@ mod tests {
         drop(guard);
         domain.collect_all();
         assert_eq!(freed.load(Ordering::SeqCst), 1);
+    }
+
+    /// Runs `synchronize` on another thread and tells whether it has returned.
+    fn synchronizing(domain: &Arc<EpochDomain>, request: u32) -> std::thread::JoinHandle<()> {
+        let domain = domain.clone();
+        let waiter = std::thread::spawn(move || domain.synchronize(request));
+        std::thread::sleep(Duration::from_millis(20));
+        waiter
+    }
+
+    #[test]
+    fn synchronization_waits_for_the_sections_of_the_time_of_the_call() {
+        let domain = Arc::new(EpochDomain::new());
+        domain.synchronize(0);
+        let reader = domain.register();
+        let idle = domain.register();
+        synchronizing(&domain, 0).join().unwrap();
+
+        let guard = reader.pin();
+        // The caller does not wait for itself.
+        domain.synchronize(0);
+        let waiter = synchronizing(&domain, 0);
+        assert!(!waiter.is_finished());
+        drop(guard);
+        waiter.join().unwrap();
+
+        // A new section of the same reader sees the change.
+        let guard = reader.pin();
+        let waiter = synchronizing(&domain, 0);
+        assert!(!waiter.is_finished());
+        drop(guard);
+        let _guard = reader.pin();
+        waiter.join().unwrap();
+        drop(idle);
+    }
+
+    /// A reader that leaves one section and enters the next one at once must not
+    /// hide the last stores of the first one from the thread that waits.
+    #[test]
+    fn a_synchronized_change_ends_the_stores_of_earlier_sections() {
+        const ROUNDS: u64 = 20_000;
+        /// Alone in its cache line, so that a store to it can take longer than
+        /// one to the slot of the reader.
+        #[repr(align(128))]
+        struct Cell(AtomicU64);
+
+        let domain = Arc::new(EpochDomain::new());
+        let is_open = Arc::new(Cell(AtomicU64::new(0)));
+        let value = Arc::new(Cell(AtomicU64::new(0)));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let reader = domain.register();
+                let (is_open, value, done) = (is_open.clone(), value.clone(), done.clone());
+                std::thread::spawn(move || {
+                    let mut stored = 0;
+                    while !done.load(Ordering::Relaxed) {
+                        let _guard = reader.pin();
+                        if is_open.0.load(Ordering::Relaxed) != 0 {
+                            stored += 1;
+                            value.0.store(stored, Ordering::Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for round in 0..ROUNDS {
+            is_open.0.store(1, Ordering::Relaxed);
+            for _ in 0..round % 64 {
+                std::hint::spin_loop();
+            }
+            is_open.0.store(0, Ordering::Relaxed);
+            domain.synchronize(0);
+            let last = value.0.load(Ordering::Relaxed);
+            for _ in 0..32 {
+                std::hint::spin_loop();
+                assert_eq!(value.0.load(Ordering::Relaxed), last, "round {round}");
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        for reader in readers {
+            reader.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reader_can_answer_without_leaving_its_section() {
+        use crate::sync::kick_bits::{SMC, TLB};
+        let domain = Arc::new(EpochDomain::new());
+        let reader = domain.register();
+        let kick = Arc::new(VcpuKick::new());
+        reader.set_kick(&kick);
+        let guard = reader.pin();
+
+        kick.raise(TLB | SMC);
+        let waiter = synchronizing(&domain, TLB | SMC);
+        assert!(!waiter.is_finished());
+        kick.take(SMC);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!waiter.is_finished(), "one of the requests is open");
+        kick.take(TLB);
+        waiter.join().unwrap();
+
+        // Without a request, nothing but the end of the section counts.
+        let waiter = synchronizing(&domain, 0);
+        assert!(!waiter.is_finished());
+        drop(guard);
+        waiter.join().unwrap();
     }
 
     #[test]

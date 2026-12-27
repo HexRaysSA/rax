@@ -335,7 +335,7 @@ impl X86_64Vcpu {
 
         // Read 128-bit source from xmm or memory
         let (insert_lo, insert_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -392,11 +392,7 @@ impl X86_64Vcpu {
         };
 
         if is_memory {
-            // Preflight the complete 16-byte destination before preserving the
-            // existing pair of qword writes (and their MMIO/trace semantics).
-            self.mmu.preflight_write_range(addr, 16, &self.sregs)?;
-            self.write_mem(addr, extract_lo, 8)?;
-            self.write_mem(addr + 8, extract_hi, 8)?;
+            self.store_words(addr, [extract_lo, extract_hi])?;
         } else {
             let xmm_dst = rm as usize;
             self.regs.xmm[xmm_dst][0] = extract_lo;
@@ -429,10 +425,7 @@ impl X86_64Vcpu {
             self.regs.ymm_high[xmm_src1][1],
         );
         let (src2_lo, src2_hi) = if is_memory {
-            (
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?),
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?),
-            )
+            (self.load_xmm(addr)?, self.load_ymm_high(addr)?)
         } else {
             (
                 (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1]),

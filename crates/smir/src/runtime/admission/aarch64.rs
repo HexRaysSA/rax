@@ -298,6 +298,7 @@ fn aarch64_block_is_clobber_safe(block: &crate::ir::SmirBlock, allow_mem: bool) 
                 | OpKind::X86RequireTbm
                 | OpKind::X86RequireXop
                 | OpKind::X86CheckAlignmentAc { .. }
+                | OpKind::X86CheckStore { .. }
                 | OpKind::X86XopPackedBit { .. }
                 | OpKind::X86Sse4aBitfield { .. }
                 | OpKind::X86Cli { .. }

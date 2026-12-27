@@ -14,7 +14,7 @@ use crate::ir::types::{ArchReg, ArmReg, ExtendOp, OpWidth, ShiftOp, SrcOperand, 
 use super::build::{Rewrite, constant};
 use super::facts::{Definition, Scope};
 use super::guest::Guest;
-use super::operands::set_scalar_result;
+use super::operands::{for_each_scalar_source, set_scalar_result};
 use super::transfer::{known_result, scalar_result};
 use super::{MERGED, updates_flags};
 
@@ -24,10 +24,18 @@ const MAX_EXTENDED_SHIFT: u32 = 4;
 /// Whether the rules of this module apply to `kind`, in place of the rules for
 /// architectural registers.
 pub(super) fn passes_temporary(guest: Guest, kind: &OpKind) -> bool {
+    if guest != Guest::Arm {
+        return false;
+    }
     let is_temporary =
         |register: &VReg| matches!(register, VReg::Virtual(_)) && *register != MERGED;
-    guest == Guest::Arm
-        && (kind.dests().iter().any(is_temporary) || kind.source_vregs().iter().any(is_temporary))
+    if let Some((result, _)) = scalar_result(kind) {
+        let mut found = is_temporary(&result);
+        if for_each_scalar_source(kind, |register| found |= is_temporary(register)) {
+            return found;
+        }
+    }
+    kind.dests().iter().any(is_temporary) || kind.source_vregs().iter().any(is_temporary)
 }
 
 /// Whether the first of `ops` computes an operand that the AArch64 lowerer
@@ -35,7 +43,7 @@ pub(super) fn passes_temporary(guest: Guest, kind: &OpKind) -> bool {
 ///
 /// No rule may replace such an operand by a constant, even if its value is
 /// known, because the constant needs instructions of its own.
-pub(in crate::optimize) fn is_part_of_instruction(ops: &[SmirOp]) -> bool {
+pub(super) fn is_part_of_instruction(ops: &[SmirOp]) -> bool {
     is_select_operand(ops) || is_extended_factor(ops)
 }
 

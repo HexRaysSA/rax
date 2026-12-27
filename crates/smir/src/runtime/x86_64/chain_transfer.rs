@@ -8,6 +8,10 @@
 //! either continue in the next one or return to the trampoline. The region has
 //! no vector register of the guest in a host register.
 //!
+//! The routine for a computed target has no operands. The region jumps to it
+//! with the target and the count in registers, and has saved the other values
+//! that the routine changes.
+//!
 //! CALL and RET access the guest stack through the inline TLB, and call the
 //! memory helper of the region without an entry there. A refused access leaves
 //! the region at the instruction, with nothing changed.
@@ -45,32 +49,80 @@ macro_rules! enter {
     };
 }
 
-/// Restore the registers and flags and release the frame of the region.
+/// Restore the registers and flags and release the frame of the region. `$last`
+/// is the register that was saved last.
 macro_rules! leave {
     () => {
-        "
-        pop rsi
-        pop rcx
-        pop rax
-        add al, 127
-        sahf
-        pop rax
-        mov rsp, rbp
-        pop rbp
-        "
+        leave!("rsi")
+    };
+    ($last:literal) => {
+        concat!(
+            concat!("pop ", $last, "\n"),
+            "
+            pop rcx
+            pop rax
+            add al, 127
+            sahf
+            pop rax
+            mov rsp, rbp
+            pop rbp
+            "
+        )
     };
 }
 
 /// Continue in the region of the entry at `$entry`. `$free` is a free register.
 macro_rules! continue_at {
     ($entry:literal, $free:literal) => {
+        continue_at!($entry, $free, "rsi")
+    };
+    ($entry:literal, $free:literal, $last:literal) => {
         concat!(
             concat!("mov ", $free, ", [", $entry, " + {host_address}]\n"),
             concat!("mov [rbp + 16], ", $free, "\n"),
             concat!("mov ", $free, ", [", $entry, " + {region_address}]\n"),
             concat!("mov [rbp + 40], ", $free, "\n"),
-            leave!(),
+            leave!($last),
             "jmp [rsp + 8]\n",
+        )
+    };
+}
+
+/// Continue at the valid target in RDX, with the guest RDX and RCX, the status
+/// flags and the guest RAX on the stack. RAX is the state pointer and RCX the
+/// number of completed instructions.
+macro_rules! chained_jump {
+    () => {
+        concat!(
+            "
+            add rcx, [rax + {retired_count}]
+            mov [rax + {retired_count}], rcx
+            cmp rcx, [rax + {chain_limit}]
+            jae 3f
+            mov rcx, [rax + {chain_stop}]
+            cmp qword ptr [rcx], 0
+            jne 3f
+            imul ecx, edx, {slot_factor}
+            shr ecx, {slot_shift}
+            lea rcx, [rcx + 2*rcx]
+            mov rax, [rax + {chain_table}]
+            lea rcx, [rax + 8*rcx]
+            cmp rdx, [rcx]
+            jne 4f
+            2:
+            ",
+            continue_at!("rcx", "rdx", "rdx"),
+            "
+            4:
+            add rcx, {entry_size}
+            cmp rdx, [rcx]
+            je 2b
+            mov rax, [rbp + 24]
+            3:
+            mov [rax + {exit_pc}], rdx
+            ",
+            leave!("rdx"),
+            "ret\n",
         )
     };
 }
@@ -254,8 +306,9 @@ macro_rules! chained_call {
 }
 
 /// RET with operands of `$size` bytes. `$address` is RSI in this width.
-/// `$check` jumps to `9` if the target in RSI is not canonical. It can use RAX
-/// and the state in RCX.
+/// `$check` jumps to `9` if the target in RSI is not canonical or not within the
+/// limit of CS. It can use RAX and the state in RCX. No region of the table
+/// starts at such an address.
 macro_rules! chained_return {
     ($size:literal, $pointer:literal, $address:literal, $check:expr) => {
         concat!(
@@ -345,7 +398,7 @@ macro_rules! canonical {
 }
 
 macro_rules! x86_chained_transfers {
-    ($exit:literal, $call:literal, $ret:literal, $call32:literal, $ret32:literal) => {
+    ($exit:literal, $call:literal, $ret:literal, $call32:literal, $ret32:literal, $jump:literal) => {
         core::arch::global_asm!(
             ".text",
             ".p2align 4",
@@ -364,7 +417,15 @@ macro_rules! x86_chained_transfers {
             chained_call!("4", "dword", "esi", "ecx"),
             ".p2align 4",
             $ret32,
-            chained_return!("4", "dword", "esi", ""),
+            chained_return!(
+                "4",
+                "dword",
+                "esi",
+                "cmp rsi, [rcx + {near_target_limit}]\nja 9f\n"
+            ),
+            ".p2align 4",
+            $jump,
+            chained_jump!(),
             guest_rsp = const 4 * 8,
             exit_pc = const offset_of!(GuestRegs, exit_pc),
             retired_count = const offset_of!(GuestRegs, retired_count),
@@ -377,6 +438,7 @@ macro_rules! x86_chained_transfers {
             load_fn = const offset_of!(GuestRegs, load_fn),
             store_fn = const offset_of!(GuestRegs, store_fn),
             cr4 = const offset_of!(GuestRegs, cr4),
+            near_target_limit = const offset_of!(GuestRegs, near_target_limit),
             retired = const offset_of!(X86ChainedCall, retired),
             slot_offset = const offset_of!(X86ChainedCall, slot_offset),
             call_pc = const offset_of!(X86ChainedCall, guest_pc),
@@ -396,7 +458,8 @@ x86_chained_transfers!(
     ".globl _rax_smir_chained_call\n_rax_smir_chained_call:",
     ".globl _rax_smir_chained_return\n_rax_smir_chained_return:",
     ".globl _rax_smir_chained_call32\n_rax_smir_chained_call32:",
-    ".globl _rax_smir_chained_return32\n_rax_smir_chained_return32:"
+    ".globl _rax_smir_chained_return32\n_rax_smir_chained_return32:",
+    ".globl _rax_smir_chained_jump\n_rax_smir_chained_jump:"
 );
 
 #[cfg(not(target_vendor = "apple"))]
@@ -405,7 +468,8 @@ x86_chained_transfers!(
     ".globl rax_smir_chained_call\nrax_smir_chained_call:",
     ".globl rax_smir_chained_return\nrax_smir_chained_return:",
     ".globl rax_smir_chained_call32\nrax_smir_chained_call32:",
-    ".globl rax_smir_chained_return32\nrax_smir_chained_return32:"
+    ".globl rax_smir_chained_return32\nrax_smir_chained_return32:",
+    ".globl rax_smir_chained_jump\nrax_smir_chained_jump:"
 );
 
 #[cfg(test)]
@@ -413,8 +477,8 @@ mod tests {
     use super::*;
     use crate::abi::x86_64::{
         X86_CHAIN_ENTRIES, X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP,
-        X86_CHAINED_EXIT_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
-        x86_chain_slot, x86_chain_slot_offset,
+        X86_CHAINED_EXIT_AT_RBP, X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP,
+        X86_CHAINED_RETURN32_AT_RBP, x86_chain_slot, x86_chain_slot_offset,
     };
     use crate::runtime::executable_memory::ExecutableMemory;
 
@@ -632,6 +696,33 @@ mod tests {
             return_pc: 0,
         });
         let region = region(X86_CHAINED_EXIT_AT_RBP, &operands[..16]);
+        for table in TABLES {
+            let mut machine = Machine::new();
+            let before = state(0x1234);
+            let mut regs = before;
+            run(&region, &mut machine, &mut regs, table);
+            assert_transferred(&regs, &before, 0x1234, table);
+            assert_eq!(machine.accesses, 0);
+        }
+    }
+
+    #[test]
+    fn a_jump_continues_at_a_computed_target() {
+        let mut code = vec![
+            0x55, // push rbp
+            0x48, 0x89, 0xE5, // mov rbp, rsp
+            0x48, 0x8D, 0x64, 0x24, 0xD8, // lea rsp, [rsp - 40]
+            0x50, // push rax
+            0x9F, // lahf
+            0x0F, 0x90, 0xC0, // seto al
+            0x50, 0x51, 0x52, // push rax; push rcx; push rdx
+            0x48, 0x8B, 0x45, 0x18, // mov rax, [rbp + 24]
+            0xB9, 3, 0, 0, 0,    // mov ecx, 3
+            0xBA, // mov edx, imm32
+        ];
+        code.extend((TARGET as u32).to_le_bytes());
+        code.extend([0xFF, 0x65, X86_CHAINED_JUMP_AT_RBP as u8]); // jmp [rbp + disp8]
+        let region = ExecutableMemory::new(&code).unwrap();
         for table in TABLES {
             let mut machine = Machine::new();
             let before = state(0x1234);

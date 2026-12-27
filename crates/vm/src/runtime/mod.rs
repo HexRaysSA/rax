@@ -42,6 +42,8 @@ mod coordinator;
 mod debugger;
 pub(crate) mod devices;
 mod execution;
+mod handoff;
+mod idle;
 mod interrupts;
 mod parallel;
 mod power;

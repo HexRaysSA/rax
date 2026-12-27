@@ -65,21 +65,10 @@ impl<'a> Aarch32Memory<'a> {
         if let Some(value) = self.read_cache.get() {
             return Ok(Some(value));
         }
-        let result = (|| {
-            let mut cpu = self.cpu.borrow_mut();
-            let pa = cpu.translate_observed(u64::from(access.address))?;
-            // Later stores to the page have to reach the monitor.
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            cpu.jit
-                .fast_tlb
-                .invalidate_write_page(u64::from(access.address));
-            cpu.memory
-                .read_exclusive(pa, usize::from(access.size))
-                .map_err(ArmError::from)
-        })();
+        let result = self
+            .cpu
+            .borrow_mut()
+            .read_exclusive(u64::from(access.address), usize::from(access.size));
         let data = self.result(access.address, result)?;
         let mut bytes = [0; 8];
         let value = if self.big_endian() {

@@ -765,8 +765,10 @@ fn push_fs_rex2_requires_apx_without_committing() {
     assert_eq!(bytes, [0xA5; 8]);
 }
 
+/// A range that continues at address 0 behind 2^64 is canonical. The wrapping
+/// tests of the JIT census in `rax-isa-x86_64` contain it.
 #[test]
-fn push_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
+fn push_fs_noncanonical_stack_range_raises_ss_without_commit() {
     for (name, instruction, rsp) in [
         (
             "B8 lower canonical boundary",
@@ -778,7 +780,6 @@ fn push_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
             &[0x0F, 0xA0][..],
             0xFFFF_8000_0000_0004,
         ),
-        ("B8 64-bit wrap", &[0x0F, 0xA0][..], 4),
         (
             "B2 lower canonical boundary",
             &[0x66, 0x0F, 0xA0][..],
@@ -789,7 +790,6 @@ fn push_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
             &[0x66, 0x0F, 0xA0][..],
             0xFFFF_8000_0000_0001,
         ),
-        ("B2 64-bit wrap", &[0x66, 0x0F, 0xA0][..], 1),
     ] {
         let mut initial = Registers::default();
         initial.rsp = rsp;
@@ -885,7 +885,7 @@ fn pop_fs_rex2_requires_apx_without_reading_or_committing() {
 }
 
 #[test]
-fn pop_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
+fn pop_fs_noncanonical_stack_range_raises_ss_without_commit() {
     for (name, instruction, rsp) in [
         (
             "B8 crosses lower canonical boundary",
@@ -897,7 +897,6 @@ fn pop_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
             &[0x0F, 0xA1][..],
             0xFFFF_7FFF_FFFF_FFFF,
         ),
-        ("B8 64-bit wrap", &[0x0F, 0xA1][..], u64::MAX - 3),
         (
             "B2 crosses lower canonical boundary",
             &[0x66, 0x0F, 0xA1][..],
@@ -908,7 +907,6 @@ fn pop_fs_noncanonical_or_wrapping_stack_range_raises_ss_without_commit() {
             &[0x66, 0x0F, 0xA1][..],
             0xFFFF_7FFF_FFFF_FFFF,
         ),
-        ("B2 64-bit wrap", &[0x66, 0x0F, 0xA1][..], u64::MAX),
     ] {
         let mut initial = Registers::default();
         initial.rsp = rsp;

@@ -26,6 +26,51 @@ impl X86_64Lifter {
             pc,
             OpKind::Lea { dst: base, addr },
         ));
+        self.append_active_element_stores(base, src, elem, width, mask, pc, ctx, ops);
+    }
+
+    /// Like [`Self::append_evex_masked_vector_store`] for exception class E6NF:
+    /// the complete operand must be writable, also where the mask is clear.
+    pub(crate) fn append_evex_checked_vector_store(
+        &self,
+        addr: Address,
+        src: VReg,
+        elem: VecElementType,
+        width: VecWidth,
+        mask: VReg,
+        pc: u64,
+        ctx: &mut LiftContext,
+        ops: &mut Vec<SmirOp>,
+    ) {
+        let base = ctx.alloc_vreg();
+        ops.push(SmirOp::new(
+            OpId(ops.len() as u16),
+            pc,
+            OpKind::Lea { dst: base, addr },
+        ));
+        ops.push(SmirOp::new(
+            OpId(ops.len() as u16),
+            pc,
+            OpKind::X86CheckStore {
+                addr: Address::Direct(base),
+                bytes: width.bytes() as u8,
+            },
+        ));
+        self.append_active_element_stores(base, src, elem, width, mask, pc, ctx, ops);
+    }
+
+    /// Store the elements of `src` that `mask` selects at `base`.
+    fn append_active_element_stores(
+        &self,
+        base: VReg,
+        src: VReg,
+        elem: VecElementType,
+        width: VecWidth,
+        mask: VReg,
+        pc: u64,
+        ctx: &mut LiftContext,
+        ops: &mut Vec<SmirOp>,
+    ) {
         let mem_width = match elem {
             VecElementType::I8 => MemWidth::B1,
             VecElementType::I16 | VecElementType::F16 => MemWidth::B2,

@@ -239,7 +239,7 @@ fn classify(cpu: &mut CortexMCpu, encoding: Encoding, kind: &Kind) -> Class {
     let entry = Loc::new(CODE, 0);
     for mode in MODES {
         for size in [Size::Full, Size::Steps] {
-            if Region::compile(cpu.memory(), entry, features, mode, size, 0, None).is_err() {
+            if Region::compile(cpu.memory(), entry, features, mode, size, 0, &cpu.stops).is_err() {
                 return Class::Reject;
             }
         }

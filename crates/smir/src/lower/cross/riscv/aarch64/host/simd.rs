@@ -4,15 +4,54 @@
 use super::encoding::*;
 use super::{A, Assembler, B};
 use crate::lower::cross::riscv::engine::masm::{
-    Alu, Cc, Fsz, Gpr, Label, Lane, Masm, Round, Shift, Simd, conversion_limit,
+    Alu, Cc, Fsz, Gpr, Label, Lane, Masm, Round, Simd, conversion_limit,
 };
 
-/// Bit `i` in byte `i`.
-const BYTE_WEIGHTS: u64 = 0x8040_2010_0804_0201;
-/// Bit `i` in halfword `i`.
-const HALF_WEIGHTS: u64 = 0x0008_0004_0002_0001;
-/// Bit `i` in word `i`.
-const WORD_WEIGHTS: u64 = 0x0000_0002_0000_0001;
+/// Round in the mode of FPCR and report a changed value.
+const FRINTX: u32 = 0x1e27_4000;
+/// Round in the mode of FPCR without a report.
+const FRINTI: u32 = 0x1e27_c000;
+
+/// Sticky invalid flag of FPSR.
+const IOC: i64 = 1;
+
+/// Encoding of the smallest normal number.
+fn least_normal(size: Fsz) -> u64 {
+    match size {
+        Fsz::D => 1 << 52,
+        Fsz::S => 1 << 23,
+        Fsz::H => 1 << 10,
+    }
+}
+
+/// Whether a number with a fraction can be too large or small for the integers.
+fn fraction_can_be_out_of_range(signed: bool, wide: bool, size: Fsz) -> bool {
+    !signed || (size == Fsz::D && !wide)
+}
+
+/// `FCVT*` from a scalar to a general register in a mode that has an instruction.
+fn scalar_to_integer(
+    round: Round,
+    signed: bool,
+    wide: bool,
+    size: Fsz,
+    dst: Gpr,
+    src: Simd,
+) -> u32 {
+    let rounding = match round {
+        Round::Nearest => 0,
+        Round::Up => 1 << 19,
+        Round::Down => 2 << 19,
+        Round::Zero | Round::Current => 3 << 19,
+        Round::Away => 4 << 16,
+    };
+    0x1e20_0000
+        | (u32::from(wide) << 31)
+        | float_type(size)
+        | rounding
+        | (u32::from(!signed) << 16)
+        | registers(dst, src, 0)
+}
 
 impl Assembler {
     pub(super) fn count_ones(&mut self, wide: bool, dst: Gpr, src: Gpr) {
@@ -36,9 +75,17 @@ impl Assembler {
         self.emit(0x1e20_2000 | float_type(size) | registers(0, a, b));
     }
 
-    /// Convert with the instruction for `round`. The host saturates and
-    /// reports invalid conversions only in FPSR, so the operand and the result
-    /// are checked instead.
+    /// [`Self::compare_floats`] that raises invalid for every NaN.
+    pub(super) fn compare_signaling(&mut self, size: Fsz, a: Simd, b: Simd) {
+        self.emit(0x1e20_2010 | float_type(size) | registers(0, a, b));
+    }
+
+    fn compare_with_zero(&mut self, size: Fsz, value: Simd) {
+        self.emit(0x1e20_2008 | float_type(size) | registers(0, value, 0));
+    }
+
+    /// Convert with the instruction for `round`, which saturates and raises the
+    /// flags of RISC-V. Only the integer for a NaN differs.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn convert_to_integer(
         &mut self,
@@ -50,36 +97,34 @@ impl Assembler {
         src: Simd,
         invalid: Label,
     ) {
+        if round != Round::Current {
+            self.emit(scalar_to_integer(round, signed, wide, size, dst, src));
+            self.compare_floats(size, src, src);
+            self.branch_if(OVERFLOW, invalid);
+            return;
+        }
+        let truncate = |source| scalar_to_integer(Round::Zero, signed, wide, size, dst, source);
+        if !fraction_can_be_out_of_range(signed, wide, size) {
+            self.emit(FRINTX | float_type(size) | registers(4, src, 0));
+            self.emit(truncate(4));
+            self.compare_floats(size, src, src);
+            self.branch_if(OVERFLOW, invalid);
+            return;
+        }
+        // A number out of range must not raise inexact as well, so only the
+        // check of the result permits FRINTX.
         if signed {
             self.compare_floats(size, src, src);
             self.branch_if(OVERFLOW, invalid);
         } else {
-            // Negative operands and NaNs compare less than or unordered.
-            self.emit(0x1e20_2008 | float_type(size) | registers(0, src, 0));
+            self.compare_with_zero(size, src);
+            // Less than or unordered.
             self.jump_if(Cc::Slt, invalid);
         }
-        let (rounding, operand) = match round {
-            Round::Nearest => (0, src),
-            Round::Up => (1 << 19, src),
-            Round::Down => (2 << 19, src),
-            Round::Zero => (3 << 19, src),
-            Round::Away => (4 << 16, src),
-            Round::Current => {
-                // FRINTI uses FPCR.RMode and does not report inexact.
-                self.emit(0x1e27_c000 | float_type(size) | registers(4, src, 0));
-                (3 << 19, 4)
-            }
-        };
-        self.emit(
-            0x1e20_0000
-                | (u32::from(wide) << 31)
-                | float_type(size)
-                | rounding
-                | (u32::from(!signed) << 16)
-                | registers(dst, operand, 0),
-        );
-        // A saturated result may belong to an operand that is out of range.
+        self.emit(FRINTI | float_type(size) | registers(4, src, 0));
+        self.emit(truncate(4));
         if signed {
+            // Equal to the largest or smallest integer.
             let sign = if wide { 63 } else { 31 };
             const ARITHMETIC: u32 = 2 << 22;
             self.emit(three_registers(EOR, wide, A, dst, dst, sign) | ARITHMETIC);
@@ -89,14 +134,91 @@ impl Assembler {
             self.cmp_imm(wide, dst, -1);
             self.jump_if(Cc::Eq, invalid);
         }
-        if round == Round::Current {
-            // FRINTX raises inexact for an operand known to be in range.
-            self.emit(0x1e27_4000 | float_type(size) | registers(4, src, 0));
-        }
+        self.emit(FRINTX | float_type(size) | registers(4, src, 0));
     }
 
-    /// Convert lanes with the instruction for `round` after a check that every
-    /// lane is in range.
+    /// Complete a conversion for which [`Self::convert_to_integer`] branched to
+    /// `invalid`.
+    pub(super) fn convert_special_to_integer(
+        &mut self,
+        round: Round,
+        signed: bool,
+        wide: bool,
+        dst: Gpr,
+        size: Fsz,
+        src: Simd,
+    ) {
+        let bits = if wide { 64 } else { 32 };
+        let largest = u64::MAX >> (64 - bits + u32::from(signed));
+        if round != Round::Current || !fraction_can_be_out_of_range(signed, wide, size) {
+            // The operand is a NaN, for which the flag is set already.
+            self.imm(dst, largest);
+            return;
+        }
+        let number = self.new_label();
+        let done = self.new_label();
+        self.emit(FRINTI | float_type(size) | registers(4, src, 0));
+        self.emit(scalar_to_integer(Round::Zero, signed, wide, size, dst, 4));
+        self.compare_floats(size, src, src);
+        self.branch_if(NO_OVERFLOW, number);
+        self.imm(dst, largest);
+        self.jump(done);
+
+        self.bind(number);
+        if signed {
+            self.imm(A, (-2f64.powi(31)).to_bits());
+            self.emit(move_general(true, true, 5, A));
+            self.compare_floats(size, 4, 5);
+        } else {
+            self.compare_with_zero(size, 4);
+        }
+        self.jump_if(Cc::Slt, done);
+        if size == Fsz::D && !wide {
+            // The other formats have no fractions near the largest integer.
+            self.imm(A, 2f64.powi(32 - i32::from(signed)).to_bits());
+            self.emit(move_general(true, true, 5, A));
+            self.compare_floats(size, 4, 5);
+            self.jump_if(Cc::Sge, done);
+        }
+        self.emit(FRINTX | float_type(size) | registers(4, src, 0));
+        self.bind(done);
+    }
+
+    /// `dst` = `value` in every lane. The value has few significant bits. A power
+    /// of two above the numbers of binary16 becomes infinity.
+    fn splat_number(&mut self, size: Fsz, dst: Simd, value: f64) {
+        let number = match size {
+            Fsz::D => value.to_bits(),
+            Fsz::S => u64::from((value as f32).to_bits()),
+            Fsz::H if value == 0.0 => 0,
+            Fsz::H => {
+                // The exponents have a different bias.
+                let bits = (value as f32).to_bits();
+                let magnitude = ((bits & 0x7fff_ffff) >> (23 - 10)) - ((127 - 15) << 10);
+                u64::from(bits >> 31 << 15 | magnitude)
+            }
+        };
+        self.splat_constant(size.bits(), dst, number);
+    }
+
+    /// `FCVT*` for lanes. The current mode needs an integral operand.
+    fn lanes_to_integers(round: Round, signed: bool, size: Fsz, dst: Simd, src: Simd) -> u32 {
+        let opcode = match round {
+            Round::Nearest => V_FCVTNS,
+            Round::Zero | Round::Current => V_FCVTZS,
+            Round::Down => V_FCVTMS,
+            Round::Up => V_FCVTPS,
+            Round::Away => V_FCVTAS,
+        };
+        let opcode = if signed { opcode } else { opcode | UNSIGNED };
+        float_lanes(opcode, size, dst, src, 0)
+    }
+
+    /// Convert lanes with the instruction for `round`. It saturates and raises
+    /// the flags of RISC-V if the integers have the size of the lanes, so only
+    /// NaNs need the largest integer. Other conversions first check that every
+    /// lane is in range, and those that round in the mode of FPCR do that if a
+    /// number with a fraction can be out of range.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn convert_lanes_to_integers(
         &mut self,
@@ -109,18 +231,25 @@ impl Assembler {
         scratch: Simd,
         invalid: Label,
     ) {
-        let limit = conversion_limit(signed, bits, size);
-        let limit = match size {
-            Fsz::D => limit.to_bits(),
-            Fsz::S => u64::from((limit as f32).to_bits()),
-            Fsz::H => {
-                // The exponents have a different bias. 2^16 becomes infinity.
-                let bits = (limit as f32).to_bits() >> (23 - 10);
-                u64::from(bits - ((127 - 15) << 10))
+        if self.converts_all_lanes(round, signed, bits, size) {
+            self.emit(float_lanes(V_FCMEQ, size, 5, src, src));
+            let mut operand = src;
+            if round == Round::Current {
+                self.emit(float_lanes(V_FRINTX, size, 4, src, 0));
+                operand = 4;
             }
-        };
-        self.imm(A, limit);
-        self.emit(duplicate_general(size.bits(), 4, A));
+            self.emit(Self::lanes_to_integers(round, signed, size, dst, operand));
+            // A NaN has become 0.
+            if signed {
+                self.emit(V_MVN | registers(5, 5, 0));
+                self.emit(lanes_immediate(V_USHR, 2 * bits - 1, 5, 5));
+                self.emit(V_ORR | registers(dst, dst, 5));
+            } else {
+                self.emit(V_ORN | registers(dst, dst, 5));
+            }
+            return;
+        }
+        self.splat_number(size, 4, conversion_limit(signed, bits, size));
         if signed {
             self.emit(float_lanes(V_FACGT, size, scratch, 4, src));
         } else {
@@ -133,19 +262,152 @@ impl Assembler {
         self.cmp_imm(true, A, -1);
         self.jump_if(Cc::Ne, invalid);
 
-        let (opcode, operand) = match round {
-            Round::Nearest => (V_FCVTNS, src),
-            Round::Zero => (V_FCVTZS, src),
-            Round::Down => (V_FCVTMS, src),
-            Round::Up => (V_FCVTPS, src),
-            Round::Away => (V_FCVTAS, src),
-            Round::Current => {
-                self.emit(float_lanes(V_FRINTX, size, 4, src, 0));
-                (V_FCVTZS, 4)
-            }
+        let mut operand = src;
+        if round == Round::Current {
+            self.emit(float_lanes(V_FRINTX, size, 4, src, 0));
+            operand = 4;
+        }
+        self.emit(Self::lanes_to_integers(round, signed, size, dst, operand));
+    }
+
+    /// Convert lanes for which [`Self::convert_lanes_to_integers`] branched to
+    /// `invalid`: Numbers out of range become the nearest integer of `bits` bits
+    /// and NaNs the largest one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn convert_special_lanes_to_integers(
+        &mut self,
+        round: Round,
+        signed: bool,
+        bits: u32,
+        size: Fsz,
+        dst: Simd,
+        src: Simd,
+        scratch: Simd,
+    ) {
+        let (least, bound) = if signed {
+            let bound = 2f64.powi(bits as i32 - 1);
+            (-bound, bound)
+        } else {
+            (0.0, 2f64.powi(bits as i32))
         };
-        let opcode = if signed { opcode } else { opcode | UNSIGNED };
-        self.emit(float_lanes(opcode, size, dst, operand, 0));
+        let round_quietly = match round {
+            Round::Nearest => V_FRINTN,
+            Round::Zero => V_FRINTZ,
+            Round::Down => V_FRINTM,
+            Round::Up => V_FRINTP,
+            Round::Away => V_FRINTA,
+            Round::Current => V_FRINTI,
+        };
+        self.emit(float_lanes(round_quietly, size, 4, src, 0));
+        // v6 = lanes below the range, v5 = lanes in the range.
+        self.splat_number(size, 5, least);
+        self.emit(float_lanes(V_FCMGT, size, 6, 5, 4));
+        self.splat_number(size, 7, bound);
+        self.emit(float_lanes(V_FCMGT, size, 7, 7, 4));
+        self.emit(V_BIC | registers(5, 7, 6));
+
+        // The other lanes convert 0, which raises no flag.
+        self.emit(V_AND | registers(scratch, src, 5));
+        if round == Round::Current {
+            self.emit(float_lanes(V_FRINTX, size, scratch, scratch, 0));
+        }
+        self.emit(Self::lanes_to_integers(round, signed, size, 4, scratch));
+
+        let largest = u64::MAX >> (64 - bits + u32::from(signed));
+        self.splat_constant(bits, scratch, if signed { !largest } else { 0 });
+        self.splat_constant(bits, 7, largest);
+        self.emit(V_BSL | registers(6, scratch, 7));
+
+        let all_in_range = self.new_label();
+        // Two binary16 lanes share a word, so the minimum has to be all ones.
+        self.emit(lanes(V_UMINV, 32, 7, 5, 0));
+        self.emit(move_general(false, false, A, 7));
+        self.cmp_imm(false, A, -1);
+        self.jump_if(Cc::Eq, all_in_range);
+        self.emit(read_system(FPSR, A));
+        self.alu_imm(Alu::Or, false, A, A, IOC);
+        self.emit(write_system(FPSR, A));
+        self.bind(all_in_range);
+        self.emit(V_BSL | registers(5, 4, 6));
+        self.vmov(dst, 5);
+    }
+
+    /// Lanewise minimum or maximum as RISC-V defines it. A signaling NaN raises
+    /// invalid and then counts as a quiet one.
+    pub(super) fn lanes_extremum(&mut self, maximum: bool, size: Fsz, dst: Simd, a: Simd, b: Simd) {
+        let opcode = if maximum { V_FMAXNM } else { V_FMINNM };
+        self.emit(float_lanes(opcode, size, 4, a, a));
+        self.emit(float_lanes(opcode, size, 5, b, b));
+        self.emit(float_lanes(opcode, size, dst, 4, 5));
+    }
+
+    /// Branch when the magnitude of a lane is at most the smallest normal
+    /// number. The magnitudes are shifted left once. Binary64 lanes use their
+    /// upper halves only, which also sends the numbers just above it.
+    pub(super) fn check_tiny_lanes(
+        &mut self,
+        size: Fsz,
+        values: &[Simd],
+        scratch: Simd,
+        target: Label,
+    ) {
+        let bits = size.bits().min(32);
+        match *values {
+            [value] => {
+                self.emit(lanes_immediate(V_SHL, size.bits() + 1, scratch, value));
+                if size == Fsz::D {
+                    self.emit(lanes_immediate(V_SHRN, 64 - 32, scratch, scratch));
+                    self.emit(V_UMINP_2S | registers(scratch, scratch, scratch));
+                } else {
+                    self.emit(lanes(V_UMINV, bits, scratch, scratch, 0));
+                }
+            }
+            [first, second] => {
+                if size == Fsz::D {
+                    self.emit(lanes(V_UZP2, 32, scratch, first, second));
+                    self.emit(lanes_immediate(V_SHL, 32 + 1, scratch, scratch));
+                } else {
+                    self.emit(lanes_immediate(V_SHL, bits + 1, scratch, first));
+                    self.emit(lanes_immediate(V_SHL, bits + 1, 5, second));
+                    self.emit(lanes(V_UMIN, bits, scratch, scratch, 5));
+                }
+                self.emit(lanes(V_UMINV, bits, scratch, scratch, 0));
+            }
+            _ => debug_assert!(false, "one or two registers"),
+        }
+        self.emit(move_general(false, false, A, scratch));
+        self.imm(
+            B,
+            match size {
+                Fsz::D => 0x0020_0000,
+                Fsz::S => 0x0100_0000,
+                Fsz::H => 0x0800,
+            },
+        );
+        self.cmp(false, A, B);
+        self.jump_if(Cc::Ule, target);
+    }
+
+    /// Branch when the magnitude of a lane is the smallest normal number.
+    pub(super) fn check_least_lanes(
+        &mut self,
+        size: Fsz,
+        values: &[Simd],
+        scratch: Simd,
+        target: Label,
+    ) {
+        let bits = size.bits();
+        self.splat_constant(bits, 4, 2 * least_normal(size));
+        self.emit(splat_byte(5, 0));
+        for &value in values {
+            self.emit(lanes_immediate(V_SHL, bits + 1, scratch, value));
+            self.emit(lanes(V_CMEQ, bits, scratch, scratch, 4));
+            self.emit(V_ORR | registers(5, 5, scratch));
+        }
+        self.emit(lanes(V_UMAXV, 32, 5, 5, 0));
+        self.emit(move_general(false, false, A, 5));
+        self.cmp_imm(false, A, 0);
+        self.jump_if(Cc::Ne, target);
     }
 
     pub(super) fn combine_signs(
@@ -167,24 +429,25 @@ impl Assembler {
             }
             return;
         }
-        match size {
-            Fsz::S => self.emit(splat_word(4, 0x80, 24)),
-            Fsz::H => self.emit(splat_upper_byte(4, 0x80)),
-            Fsz::D => {
-                // -0.0 has only the sign bit set.
-                self.emit(splat_byte(4, 0));
-                self.emit(0x1e61_4000 | registers(4, 4, 0));
-            }
-        }
+        let bits = size.bits();
+        // A shift between bit 0 and the sign of a lane.
+        let (to_sign, from_sign) = (2 * bits - 1, bits + 1);
         if xor {
-            self.emit(V_AND | registers(5, b, 4));
-        } else {
-            // Bits of `a` that differ from the selected sign.
-            self.emit(V_EOR | registers(5, a, b));
-            let select = if invert { V_BIC } else { V_AND };
-            self.emit(select | registers(5, 4, 5));
+            self.emit(lanes_immediate(V_USHR, from_sign, 4, b));
+            self.emit(lanes_immediate(V_SHL, to_sign, 4, 4));
+            self.emit(V_EOR | registers(dst, a, 4));
+            return;
         }
-        self.emit(V_EOR | registers(dst, a, 5));
+        // Bit 0 becomes the new sign.
+        if invert {
+            self.emit(lanes(V_CMGE_ZERO, bits, 4, b, 0));
+        } else {
+            self.emit(lanes_immediate(V_USHR, from_sign, 4, b));
+        }
+        if dst != a {
+            self.fmov(dst, a);
+        }
+        self.emit(lanes_immediate(V_SLI, to_sign, dst, 4));
     }
 
     pub(super) fn lane_operation(&mut self, op: Lane, bits: u32, dst: Simd, a: Simd, b: Simd) {
@@ -292,191 +555,31 @@ impl Assembler {
     }
 
     pub(super) fn gather_mask(&mut self, bits: u32, dst: Gpr, src: Simd) {
-        if bits == 64 {
-            self.emit(lanes(V_XTN, 32, 4, src, 0));
-            self.emit(move_general(false, true, A, 4));
-            self.alu_imm(Alu::And, true, dst, A, 1);
-            self.shift_imm(Shift::Shr, true, A, A, 62);
-            self.alu_imm(Alu::And, true, A, A, 2);
-            self.alu(Alu::Or, true, dst, dst, A);
-            return;
-        }
         // Keep a distinct bit of every lane and add the lanes.
-        if bits == 8 {
-            self.imm(A, BYTE_WEIGHTS);
-            self.emit(duplicate_general(64, 4, A));
-            self.emit(V_AND | registers(4, 4, src));
-            self.emit(extract_vector(5, 4, 4, 8));
-            self.emit(V_ZIP1 | registers(4, 4, 5));
-            self.emit(lanes(V_ADDV, 16, 4, 4, 0));
-            self.emit(read_lane(16, dst, 4, 0));
-            return;
-        }
-        let narrow = bits / 2;
-        let weights = if narrow == 8 {
-            BYTE_WEIGHTS
-        } else {
-            HALF_WEIGHTS
+        self.load_lane_weights(bits, 4, 0);
+        self.emit(V_AND | registers(4, 4, src));
+        let sum = match bits {
+            8 => {
+                // The bits of the upper eight lanes belong above the others.
+                self.emit(extract_vector(5, 4, 4, 8));
+                self.emit(V_ZIP1 | registers(4, 4, 5));
+                16
+            }
+            _ => bits,
         };
-        self.emit(lanes(V_XTN, narrow, 4, src, 0));
-        self.imm(A, weights);
-        self.emit(move_general(true, true, 5, A));
-        self.emit(V_AND | registers(4, 4, 5));
-        self.emit(lanes(V_ADDV & !HALF, narrow, 4, 4, 0));
-        self.emit(read_lane(narrow, dst, 4, 0));
+        self.reduce_add(sum, 4, 4);
+        self.emit(read_lane(sum, dst, 4, 0));
     }
 
-    pub(super) fn spread_mask(&mut self, bits: u32, dst: Simd, src: Gpr) {
+    pub(super) fn spread_mask(&mut self, bits: u32, dst: Simd, src: Gpr, first: u32) {
         self.emit(duplicate_general(bits, 4, src));
         if bits == 8 {
             // Mask bits 15:8 belong to the upper eight lanes.
             self.emit(bitfield(false, true, A, src, 8, 15));
             self.emit(duplicate_general(8, 5, A));
             self.emit(copy_lane(64, 4, 1, 5));
-            self.imm(A, BYTE_WEIGHTS);
-            self.emit(duplicate_general(64, 5, A));
-        } else {
-            let weights = match bits {
-                16 => BYTE_WEIGHTS,
-                32 => HALF_WEIGHTS,
-                _ => WORD_WEIGHTS,
-            };
-            self.imm(A, weights);
-            self.emit(move_general(true, true, 5, A));
-            self.emit(lanes_immediate(V_USHLL, bits / 2, 5, 5));
         }
+        self.load_lane_weights(bits, 5, first);
         self.emit(lanes(V_CMTST, bits, dst, 4, 5));
-    }
-
-    /// Compare the magnitudes, shifted left once, with twice infinity. A
-    /// floating-point comparison would report the signaling NaNs of inactive
-    /// elements.
-    pub(super) fn check_nan_lanes(&mut self, size: Fsz, a: Simd, b: Simd, target: Label) {
-        let infinity = match size {
-            Fsz::D => 0xffe0_0000_0000_0000,
-            Fsz::S => 0xff00_0000,
-            Fsz::H => 0xf800,
-        };
-        let bits = size.bits();
-        let compared = bits.min(32);
-        self.emit(lanes_immediate(V_SHL, bits + 1, 4, a));
-        if a != b {
-            self.emit(lanes_immediate(V_SHL, bits + 1, 5, b));
-        }
-        if size == Fsz::D {
-            self.imm(A, infinity);
-            self.emit(duplicate_general(64, 6, A));
-            self.emit(lanes(V_CMHI, 64, 4, 4, 6));
-            if a != b {
-                self.emit(lanes(V_CMHI, 64, 5, 5, 6));
-                self.emit(V_ORR | registers(4, 4, 5));
-            }
-        } else if a != b {
-            self.emit(lanes(V_UMAX, compared, 4, 4, 5));
-        }
-        self.emit(lanes(V_UMAXV, compared, 4, 4, 0));
-        self.emit(move_general(false, false, A, 4));
-        if size == Fsz::D {
-            self.cmp_imm(false, A, 0);
-            self.jump_if(Cc::Ne, target);
-        } else {
-            self.imm(B, infinity);
-            self.cmp(false, A, B);
-            self.jump_if(Cc::Ugt, target);
-        }
-    }
-
-    /// Compare the magnitudes, shifted left once, with twice the smallest
-    /// normal number and twice the smallest quiet NaN. No operation results in
-    /// a signaling NaN. Binary64 lanes use their upper halves only.
-    pub(super) fn check_ordinary_lanes(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        value: Simd,
-        scratch: Simd,
-        target: Label,
-    ) {
-        self.emit(lanes_immediate(V_SHL, size.bits() + 1, scratch, value));
-        if size == Fsz::D {
-            self.emit(lanes_immediate(V_SHRN, 64 - 32, scratch, scratch));
-        }
-        let excluded = self.exclude_small_lanes(size, exact_small, &[scratch]);
-        if size == Fsz::D {
-            self.emit(V_UMAXP_2S | registers(scratch, scratch, scratch));
-        } else {
-            self.emit(lanes(V_UMAXV, size.bits(), scratch, scratch, 0));
-        }
-        self.jump_if_large(size, excluded, scratch, target);
-    }
-
-    /// [`Self::check_ordinary_lanes`] for two registers.
-    pub(super) fn check_ordinary_pair(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        [first, second]: [Simd; 2],
-        scratch: Simd,
-        target: Label,
-    ) {
-        let bits = size.bits().min(32);
-        let excluded = if size == Fsz::D {
-            // The upper halves of all four lanes.
-            self.emit(lanes(V_UZP2, 32, scratch, first, second));
-            self.emit(lanes_immediate(V_SHL, 32 + 1, scratch, scratch));
-            self.exclude_small_lanes(size, exact_small, &[scratch])
-        } else {
-            self.emit(lanes_immediate(V_SHL, bits + 1, scratch, first));
-            self.emit(lanes_immediate(V_SHL, bits + 1, 5, second));
-            let excluded = self.exclude_small_lanes(size, exact_small, &[scratch, 5]);
-            self.emit(lanes(V_UMAX, bits, scratch, scratch, 5));
-            excluded
-        };
-        self.emit(lanes(V_UMAXV, bits, scratch, scratch, 0));
-        self.jump_if_large(size, excluded, scratch, target);
-    }
-
-    /// Subtract twice the second smallest exponent from the 32-bit lanes, or
-    /// the 16-bit lanes of binary16, so that small magnitudes become the largest
-    /// ones. Returns the subtracted number. Small magnitudes stay small when
-    /// they are exact.
-    fn exclude_small_lanes(&mut self, size: Fsz, exact_small: bool, values: &[Simd]) -> u32 {
-        if exact_small {
-            return 0;
-        }
-        let (least, shift) = match size {
-            Fsz::D => (0x40, 16),
-            Fsz::S => (0x02, 24),
-            Fsz::H => (0x10, 8),
-        };
-        if size == Fsz::H {
-            self.emit(splat_upper_byte(4, least));
-        } else {
-            self.emit(splat_word(4, least, shift));
-        }
-        for &value in values {
-            self.emit(lanes(V_SUB, size.bits().min(32), value, value, 4));
-        }
-        u32::from(least) << shift
-    }
-
-    /// Branch when the lowest lane of `value` is at least the upper bound,
-    /// from which `excluded` has been subtracted. The other bits of the lowest
-    /// word are 0.
-    fn jump_if_large(&mut self, size: Fsz, excluded: u32, value: Simd, target: Label) {
-        self.emit(move_general(false, false, A, value));
-        let limit = match size {
-            Fsz::D => 0xfff0_0000,
-            Fsz::S => 0xff80_0000,
-            Fsz::H => 0xfc00,
-        } - excluded;
-        if size == Fsz::D {
-            // The bound fits an immediate operand.
-            self.cmp_imm(false, A, i64::from(limit as i32));
-        } else {
-            self.imm(B, u64::from(limit));
-            self.cmp(false, A, B);
-        }
-        self.jump_if(Cc::Uge, target);
     }
 }

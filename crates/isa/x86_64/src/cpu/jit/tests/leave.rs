@@ -379,43 +379,16 @@ fn native_rex2_leave_guard_precedes_rsp_commit_and_compatibility_is_rejected() {
     assert_eq!(compatibility.regs.rbp, 0x89AB_CDEF);
     assert_eq!(compatibility.regs.rip, 1);
 
+    // The region of another mode contains no check, because its key differs.
     let mut dynamic = test_vcpu(compatibility_memory);
-    let region = dynamic
-        .jit_compile_region()
-        .expect("compile long-mode LEAVE before mode change")
-        .expect("long-mode LEAVE must be native eligible");
+    let long_mode = dynamic.jit_cache_key(0);
     dynamic.sregs.cs.l = false;
     dynamic.sregs.cs.db = true;
     dynamic.sregs.ss.db = true;
-    let before = dynamic.regs.clone();
-    dynamic.jit_run_region_native(&region);
-    assert_eq!(gprs(&dynamic.regs), gprs(&before));
-    assert_eq!(dynamic.regs.rip, 0);
-    assert!(
-        dynamic
-            .step()
-            .expect("direct compatibility LEAVE")
-            .is_none()
-    );
-    assert_eq!(dynamic.regs.rsp, 0x7004);
-    assert_eq!(dynamic.regs.rbp, 0x89AB_CDEF);
-    assert_eq!(dynamic.regs.rip, 1);
-
-    let lma_memory = memory_with_code(&[0xC9, 0xF4]);
-    lma_memory
-        .write_obj(0xCAFE_BABE_0123_4567_u64, GuestAddress(0x7000))
-        .unwrap();
-    let mut lma_disabled = test_vcpu(lma_memory);
-    let region = lma_disabled
-        .jit_compile_region()
-        .expect("compile LEAVE before clearing EFER.LMA")
-        .expect("long-mode LEAVE must be native eligible");
-    lma_disabled.sregs.efer &= !EFER_LMA;
-    let before = lma_disabled.regs.clone();
-    lma_disabled.jit_run_region_native(&region);
-    assert_eq!(gprs(&lma_disabled.regs), gprs(&before));
-    assert_eq!(lma_disabled.regs.rflags, before.rflags);
-    assert_eq!(lma_disabled.regs.rip, 0);
+    assert_ne!(dynamic.jit_cache_key(0), long_mode);
+    let compatibility_mode = dynamic.jit_cache_key(0);
+    dynamic.sregs.efer &= !EFER_LMA;
+    assert_ne!(dynamic.jit_cache_key(0), compatibility_mode);
 }
 
 #[test]

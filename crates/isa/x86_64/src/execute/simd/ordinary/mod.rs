@@ -27,7 +27,7 @@ use operation::{Integers, Kind, Operation, Order, Precision};
 
 mod operation;
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 /// The precision exception in the flags of MXCSR and in its masks.
 const PRECISION: u32 = 1 << 5 | 1 << 12;
@@ -73,7 +73,7 @@ impl Fields {
                 None => u8::from(ctx.operand_size_override),
             },
             opcode,
-            wide: ctx.rex_w(),
+            wide: ctx.any_rex_w(),
             length: 16,
             vvvv: 0,
         }
@@ -93,6 +93,18 @@ impl Fields {
     }
 }
 
+/// The last source operand.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    /// A vector register.
+    Register(u8),
+    /// At most eight bytes from memory or from a general register.
+    Word(u64),
+    /// A longer operand from memory. It is borrowed because a copy would load
+    /// parts that were stored just before, which a host cannot forward.
+    Memory(&'a Vector),
+}
+
 /// An instruction whose operands are known.
 struct Instruction<'a> {
     encoding: Encoding,
@@ -107,9 +119,7 @@ struct Instruction<'a> {
     register: u8,
     /// Register of the first source operand.
     first: u8,
-    /// The last source operand. It is borrowed because a copy would load parts
-    /// that were stored just before, which a host cannot forward.
-    second: &'a Vector,
+    second: Source<'a>,
     /// The immediate operand, or zero.
     immediate: u8,
     /// Whether the result has to be exact, because an inexact one would change
@@ -165,8 +175,8 @@ pub(crate) fn execute(
         return None;
     }
     let start = ctx.cursor;
-    let mut second = [0; 8];
-    let is_complete = Instruction::decode(cpu, ctx, fields, &mut second)
+    let mut loaded = [0; 8];
+    let is_complete = Instruction::decode(cpu, ctx, fields, &mut loaded)
         .and_then(|instruction| keep_host_flags(|| instruction.perform(cpu)))
         .is_some();
     if !is_complete {
@@ -174,19 +184,22 @@ pub(crate) fn execute(
         return None;
     }
     #[cfg(test)]
-    tests::count_execution();
+    {
+        cpu.ordinary_executions += 1;
+    }
     cpu.regs.rip = cpu.regs.rip.wrapping_add(ctx.cursor as u64);
     Some(Ok(None))
 }
 
 impl<'a> Instruction<'a> {
-    /// Decode and read the operands, the last one into `second`.
+    /// Decode the operands. An operand of more than eight bytes in memory is
+    /// loaded into `loaded`.
     #[inline(always)]
     fn decode(
         cpu: &mut X86_64Vcpu,
         ctx: &mut InsnContext,
         fields: Fields,
-        second: &'a mut Vector,
+        loaded: &'a mut Vector,
     ) -> Option<Self> {
         let Fields {
             encoding,
@@ -224,6 +237,12 @@ impl<'a> Instruction<'a> {
             Some(prefix) => evex_three_op(prefix, register, rm),
             None => (register, 0, rm),
         };
+        if matches!(operation.kind, Kind::ComplexProduct { .. })
+            && (register == vvvv || (!is_memory && register == rm_vector))
+        {
+            // The destination has to differ from the factors.
+            return None;
+        }
 
         let source_bytes = operation.source_bytes();
         let lanes = if operation.scalar {
@@ -231,22 +250,39 @@ impl<'a> Instruction<'a> {
         } else {
             length / source_bytes.max(operation.destination_bytes())
         };
-        *second = if is_memory && is_broadcast {
-            let address = evex_scaled_disp8_addr(ctx, modrm_start, address, source_bytes);
-            splat(load(cpu, address, source_bytes)?, source_bytes)
-        } else if is_memory {
-            let bytes = lanes * source_bytes;
+        let second = if is_memory {
+            let bytes = if is_broadcast {
+                source_bytes
+            } else {
+                lanes * source_bytes
+            };
             let address = if evex.is_some() {
                 evex_scaled_disp8_addr(ctx, modrm_start, address, bytes)
             } else {
                 address
             };
-            load(cpu, address, bytes)?
+            if !is_plain_ram(cpu, address, bytes) {
+                return None;
+            }
+            if bytes > 8 {
+                for (index, word) in loaded[..bytes / 8].iter_mut().enumerate() {
+                    *word = cpu.read_mem_part(address + index as u64 * 8, 8).ok()?;
+                }
+                Source::Memory(loaded)
+            } else {
+                let word = cpu.read_mem(address, bytes as u8).ok()?;
+                if is_broadcast {
+                    *loaded = splat(word, bytes);
+                    Source::Memory(loaded)
+                } else {
+                    Source::Word(word)
+                }
+            }
         } else if operation.has_general_source() {
             let rm = evex.map_or(rm, |prefix| evex_rm_gpr(&prefix, rm));
-            [cpu.get_reg(rm, source_bytes as u8), 0, 0, 0, 0, 0, 0, 0]
+            Source::Word(cpu.get_reg(rm, source_bytes as u8))
         } else {
-            get_zmm(cpu, rm_vector)
+            Source::Register(rm_vector)
         };
 
         let all_lanes = u32::MAX >> (32 - lanes);
@@ -285,6 +321,8 @@ impl<'a> Instruction<'a> {
 
         match (self.operation.precision, self.lanes) {
             (Binary16, 1) => self.perform_with::<Half, 1>(cpu),
+            (Binary16, 2) => self.perform_with::<Half, 2>(cpu),
+            (Binary16, 4) => self.perform_with::<Half, 4>(cpu),
             (Binary16, 8) => self.perform_with::<Half, 8>(cpu),
             (Binary16, 16) => self.perform_with::<Half, 16>(cpu),
             (Binary16, 32) => self.perform_with::<Half, 32>(cpu),
@@ -301,23 +339,27 @@ impl<'a> Instruction<'a> {
         }
     }
 
+    /// Each number of lanes has its own function. In one function for all of them,
+    /// a scalar instruction would save the registers and reserve the stack that
+    /// the longest vectors need.
+    #[inline(never)]
     fn perform_with<F: Format, const LANES: usize>(&self, cpu: &mut X86_64Vcpu) -> Option<()>
     where
+        i16: Integer<F::Number>,
         i32: Integer<F::Number>,
         i64: Integer<F::Number>,
+        u16: Integer<F::Number>,
         u32: Integer<F::Number>,
         u64: Integer<F::Number>,
     {
         let result = match self.operation.kind {
             Kind::Arithmetic(arithmetic) => {
-                let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-                let second = self.operand::<F, LANES>(self.second);
+                let (first, second) = self.operands::<F, LANES>(cpu);
                 let output = self.arithmetic(arithmetic, &first, &second)?;
                 F::store(&output, self.narrowing())?
             }
             Kind::Horizontal { subtract } => {
-                let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-                let second = self.operand::<F, LANES>(self.second);
+                let (first, second) = self.operands::<F, LANES>(cpu);
                 let (lower, upper) = adjacent(&first, &second);
                 let arithmetic = if subtract {
                     Arithmetic::Subtract
@@ -328,8 +370,7 @@ impl<'a> Instruction<'a> {
                 F::store(&output, self.narrowing())?
             }
             Kind::AddSubtract => {
-                let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-                let mut second = self.operand::<F, LANES>(self.second);
+                let (first, mut second) = self.operands::<F, LANES>(cpu);
                 negate(&mut second, [true, false]);
                 let output = self.arithmetic(Arithmetic::Add, &first, &second)?;
                 F::store(&output, self.narrowing())?
@@ -340,8 +381,7 @@ impl<'a> Instruction<'a> {
                 negate_addend,
             } => self.multiply_add::<F, LANES>(cpu, order, negate_product, negate_addend)?,
             Kind::Compare => {
-                let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-                let second = self.operand::<F, LANES>(self.second);
+                let (first, second) = self.operands::<F, LANES>(cpu);
                 let predicate = match self.encoding {
                     Encoding::Legacy => self.immediate & 7,
                     Encoding::Vex => self.immediate & 0x1F,
@@ -357,44 +397,46 @@ impl<'a> Instruction<'a> {
                 self.lane_masks(holds)
             }
             Kind::CompareFlags => {
-                let [first] = F::load(&get_zmm(cpu, self.register));
-                let [second] = F::load(self.second);
+                let [first] = self.register_operand::<F, 1>(cpu, self.register);
+                let [second] = self.last_operand::<F, 1>(cpu);
                 write_flags(cpu, ordinary::relation(first, second)?);
                 return Some(());
             }
-            Kind::Round => self.round::<F, LANES>(cpu.mxcsr)?,
+            Kind::Round => self.round::<F, LANES>(cpu)?,
             Kind::DotProduct => {
-                let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-                let second = self.operand::<F, LANES>(self.second);
+                let (first, second) = self.operands::<F, LANES>(cpu);
                 F::store(&self.dot_product(&first, &second)?, self.narrowing())?
             }
-            Kind::Widen => {
-                let source = self.operand::<f32, LANES>(self.second);
-                let mut output = [0f64; LANES];
-                ordinary::widen(&source, &mut output).then(|| from_elements(&output))?
-            }
-            Kind::Narrow => {
-                let source = self.operand::<f64, LANES>(self.second);
-                let mut output = [0f32; LANES];
-                ordinary::narrow(&source, self.exact, &mut output)
-                    .then(|| from_elements(&output))?
-            }
-            Kind::FromIntegers(integers) => match (integers.signed, integers.wide) {
-                (true, false) => self.from_integers::<F, i32, LANES>()?,
-                (true, true) => self.from_integers::<F, i64, LANES>()?,
-                (false, false) => self.from_integers::<F, u32, LANES>()?,
-                (false, true) => self.from_integers::<F, u64, LANES>()?,
+            Kind::ComplexProduct {
+                conjugate,
+                accumulate,
+            } => match self.lanes {
+                1 => self.complex_product::<2>(cpu, conjugate, accumulate)?,
+                4 => self.complex_product::<8>(cpu, conjugate, accumulate)?,
+                8 => self.complex_product::<16>(cpu, conjugate, accumulate)?,
+                _ => self.complex_product::<32>(cpu, conjugate, accumulate)?,
+            },
+            Kind::Convert { to } => self.convert::<LANES>(cpu, to)?,
+            Kind::FromIntegers(integers) => match (integers.signed, integers.bytes) {
+                (true, 2) => self.from_integers::<F, i16, LANES>(cpu)?,
+                (true, 4) => self.from_integers::<F, i32, LANES>(cpu)?,
+                (true, _) => self.from_integers::<F, i64, LANES>(cpu)?,
+                (false, 2) => self.from_integers::<F, u16, LANES>(cpu)?,
+                (false, 4) => self.from_integers::<F, u32, LANES>(cpu)?,
+                (false, _) => self.from_integers::<F, u64, LANES>(cpu)?,
             },
             Kind::ToIntegers { integers, truncate } => {
-                let result = match (integers.signed, integers.wide) {
-                    (true, false) => self.to_integers::<F, i32, LANES>(truncate)?,
-                    (true, true) => self.to_integers::<F, i64, LANES>(truncate)?,
-                    (false, false) => self.to_integers::<F, u32, LANES>(truncate)?,
-                    (false, true) => self.to_integers::<F, u64, LANES>(truncate)?,
+                let source = self.last_operand::<F, LANES>(cpu);
+                let result = match (integers.signed, integers.bytes) {
+                    (true, 2) => self.to_integers::<_, i16, LANES>(&source, truncate)?,
+                    (true, 4) => self.to_integers::<_, i32, LANES>(&source, truncate)?,
+                    (true, _) => self.to_integers::<_, i64, LANES>(&source, truncate)?,
+                    (false, 2) => self.to_integers::<_, u16, LANES>(&source, truncate)?,
+                    (false, 4) => self.to_integers::<_, u32, LANES>(&source, truncate)?,
+                    (false, _) => self.to_integers::<_, u64, LANES>(&source, truncate)?,
                 };
                 if integers.general {
-                    let size = if integers.wide { 8 } else { 4 };
-                    cpu.set_reg(self.register, result[0], size);
+                    cpu.set_reg(self.register, result[0], integers.bytes as u8);
                     return Some(());
                 }
                 result
@@ -404,10 +446,43 @@ impl<'a> Instruction<'a> {
         Some(())
     }
 
-    /// The numbers of an operand for all active lanes.
+    /// The numbers of the first and of the last source operand.
     #[inline(always)]
-    fn operand<F: Format, const LANES: usize>(&self, vector: &Vector) -> [F::Number; LANES] {
-        self.fill_inactive(F::load(vector))
+    fn operands<F: Format, const LANES: usize>(
+        &self,
+        cpu: &X86_64Vcpu,
+    ) -> ([F::Number; LANES], [F::Number; LANES]) {
+        (
+            self.register_operand::<F, LANES>(cpu, self.first),
+            self.last_operand::<F, LANES>(cpu),
+        )
+    }
+
+    /// The numbers in a vector register for all active lanes.
+    #[inline(always)]
+    fn register_operand<F: Format, const LANES: usize>(
+        &self,
+        cpu: &X86_64Vcpu,
+        register: u8,
+    ) -> [F::Number; LANES] {
+        self.fill_inactive(F::load(&vector_register(cpu, register, LANES * F::BYTES)))
+    }
+
+    /// The numbers of the last source operand for all active lanes.
+    #[inline(always)]
+    fn last_operand<F: Format, const LANES: usize>(&self, cpu: &X86_64Vcpu) -> [F::Number; LANES] {
+        self.fill_inactive(self.read_last(cpu, LANES * F::BYTES, |vector| F::load(vector)))
+    }
+
+    /// Apply `read`, which uses the first `bytes` bytes, to the last source
+    /// operand.
+    #[inline(always)]
+    fn read_last<T>(&self, cpu: &X86_64Vcpu, bytes: usize, read: impl Fn(&Vector) -> T) -> T {
+        match self.second {
+            Source::Register(register) => read(&vector_register(cpu, register, bytes)),
+            Source::Word(word) => read(&[word, 0, 0, 0, 0, 0, 0, 0]),
+            Source::Memory(vector) => read(vector),
+        }
     }
 
     /// Put 1 into the lanes that the opmask leaves out, so that these do not
@@ -442,9 +517,8 @@ impl<'a> Instruction<'a> {
         negate_product: bool,
         negate_addend: [bool; 2],
     ) -> Option<Vector> {
-        let destination = self.operand::<F, LANES>(&get_zmm(cpu, self.register));
-        let first = self.operand::<F, LANES>(&get_zmm(cpu, self.first));
-        let second = self.operand::<F, LANES>(self.second);
+        let destination = self.register_operand::<F, LANES>(cpu, self.register);
+        let (first, second) = self.operands::<F, LANES>(cpu);
         let (mut multiplicand, multiplier, mut addend) = match order {
             Order::Order132 => (destination, second, first),
             Order::Order213 => (first, destination, second),
@@ -452,9 +526,19 @@ impl<'a> Instruction<'a> {
         };
         negate(&mut multiplicand, [negate_product; 2]);
         negate(&mut addend, negate_addend);
+        self.fused::<F, LANES>(&multiplicand, &multiplier, &addend)
+    }
+
+    /// `multiplicand * multiplier + addend` with one rounding.
+    fn fused<F: Format, const LANES: usize>(
+        &self,
+        multiplicand: &[F::Number; LANES],
+        multiplier: &[F::Number; LANES],
+        addend: &[F::Number; LANES],
+    ) -> Option<Vector> {
         let mut output = [F::Number::ZERO; LANES];
         let mut evaluate = |exact, narrowing| {
-            ordinary::multiply_add(&multiplicand, &multiplier, &addend, exact, &mut output)
+            ordinary::multiply_add(multiplicand, multiplier, addend, exact, &mut output)
                 .then(|| F::store(&output, narrowing))?
         };
         if self.exact {
@@ -462,6 +546,78 @@ impl<'a> Instruction<'a> {
         }
         // Only an exact result may be in the middle between two elements.
         evaluate(false, Narrowing::Unambiguous).or_else(|| evaluate(true, Narrowing::Nearest))
+    }
+
+    /// VFMULCPH, VFMADDCPH and the forms with the conjugate of the second
+    /// factor. `PARTS` is the number of real and imaginary parts. The products
+    /// with the real parts of the second factor are rounded before the products
+    /// with its imaginary parts are added (Intel SDM Vol. 2C, VFMULCPH).
+    fn complex_product<const PARTS: usize>(
+        &self,
+        cpu: &X86_64Vcpu,
+        conjugate: bool,
+        accumulate: bool,
+    ) -> Option<Vector> {
+        let load = |vector: &Vector| {
+            let mut parts = Half::load::<PARTS>(vector);
+            for (part, number) in parts.iter_mut().enumerate() {
+                if self.active >> (part / 2) & 1 == 0 {
+                    *number = f32::ONE;
+                }
+            }
+            parts
+        };
+        let bytes = PARTS * Half::BYTES;
+        let first = load(&vector_register(cpu, self.first, bytes));
+        let second = self.read_last(cpu, bytes, load);
+        let real_parts = std::array::from_fn(|part| second[part & !1]);
+        let imaginary_parts = std::array::from_fn(|part| second[part | 1]);
+
+        let product = if accumulate {
+            let destination = load(&vector_register(cpu, self.register, bytes));
+            self.fused::<Half, PARTS>(&first, &real_parts, &destination)?
+        } else {
+            let product = self.arithmetic(Arithmetic::Multiply, &first, &real_parts)?;
+            Half::store(&product, self.narrowing())?
+        };
+        let mut exchanged = std::array::from_fn(|part| first[part ^ 1]);
+        negate(&mut exchanged, [!conjugate, conjugate]);
+        self.fused::<Half, PARTS>(&exchanged, &imaginary_parts, &load(&product))
+    }
+
+    fn convert<const LANES: usize>(&self, cpu: &X86_64Vcpu, to: Precision) -> Option<Vector> {
+        use Precision::{Double, Half as Binary16, Single};
+
+        match (self.operation.precision, to) {
+            (Binary16, Single) => {
+                let source = self.last_operand::<Half, LANES>(cpu);
+                ordinary::are_ordinary(&source).then(|| from_elements(&source))
+            }
+            (Binary16, _) => self.widen(&self.last_operand::<Half, LANES>(cpu)),
+            (Single, Binary16) => {
+                let source = self.last_operand::<f32, LANES>(cpu);
+                Half::store(&source, self.narrowing())
+            }
+            (Single, _) => self.widen(&self.last_operand::<f32, LANES>(cpu)),
+            (Double, to) => {
+                let source = self.last_operand::<f64, LANES>(cpu);
+                let mut output = [0f32; LANES];
+                if !ordinary::narrow(&source, self.exact, &mut output) {
+                    return None;
+                }
+                match to {
+                    Binary16 if self.exact => Half::store(&output, Narrowing::Exact),
+                    // Binary32 is a rounded value as well.
+                    Binary16 => Half::store(&output, Narrowing::Unambiguous),
+                    _ => Some(from_elements(&output)),
+                }
+            }
+        }
+    }
+
+    fn widen<const LANES: usize>(&self, source: &[f32; LANES]) -> Option<Vector> {
+        let mut output = [0f64; LANES];
+        ordinary::widen(source, &mut output).then(|| from_elements(&output))
     }
 
     /// Rounding of a result that is correct in the number format of the host.
@@ -475,30 +631,32 @@ impl<'a> Instruction<'a> {
 
     fn from_integers<F: Format, I: Integer<F::Number>, const LANES: usize>(
         &self,
+        cpu: &X86_64Vcpu,
     ) -> Option<Vector> {
-        let source = self.fill_inactive(first_elements::<I, LANES>(self.second));
+        let source = self.read_last(cpu, LANES * size_of::<I>(), first_elements::<I, LANES>);
+        let source = self.fill_inactive(source);
         let mut output = [F::Number::ZERO; LANES];
         ordinary::from_integers(&source, self.exact, &mut output)
             .then(|| F::store(&output, self.narrowing()))?
     }
 
-    fn to_integers<F: Format, I: Integer<F::Number>, const LANES: usize>(
+    fn to_integers<T: Real, I: Integer<T>, const LANES: usize>(
         &self,
+        source: &[T; LANES],
         truncate: bool,
     ) -> Option<Vector> {
-        let source = self.operand::<F, LANES>(self.second);
         let mut output = [I::ONE; LANES];
-        ordinary::to_integers(&source, truncate, self.exact, &mut output)
+        ordinary::to_integers(source, truncate, self.exact, &mut output)
             .then(|| from_elements(&output))
     }
 
-    fn round<F: Format, const LANES: usize>(&self, mxcsr: u32) -> Option<Vector> {
+    fn round<F: Format, const LANES: usize>(&self, cpu: &X86_64Vcpu) -> Option<Vector> {
         if self.encoding == Encoding::Evex && self.immediate >> 4 != 0 {
             // VRNDSCALE keeps fraction bits.
             return None;
         }
         let control = if self.immediate & ROUND_BY_MXCSR != 0 {
-            mxcsr >> 13
+            cpu.mxcsr >> 13
         } else {
             self.immediate.into()
         };
@@ -509,7 +667,7 @@ impl<'a> Instruction<'a> {
             _ => Rounding::Truncate,
         };
         let exact = self.exact && self.immediate & ROUND_WITHOUT_PRECISION == 0;
-        let source = self.operand::<F, LANES>(self.second);
+        let source = self.last_operand::<F, LANES>(cpu);
         let mut output = [F::Number::ZERO; LANES];
         ordinary::round(&source, rounding, exact, &mut output)
             .then(|| F::store(&output, Narrowing::Exact))?
@@ -572,13 +730,13 @@ impl<'a> Instruction<'a> {
             }
         }
         if self.operation.scalar {
-            let upper = match self.operation.kind {
-                Kind::MultiplyAdd { .. } => get_zmm(cpu, self.register),
-                _ => get_zmm(cpu, self.first),
+            let register = match self.operation.kind {
+                Kind::MultiplyAdd { .. } => self.register,
+                _ => self.first,
             };
-            for lane in 1..8 / bytes {
-                copy_element(&mut result, &upper, lane, bytes);
-            }
+            let upper = vector_register(cpu, register, 16);
+            let element = u64::MAX >> (64 - bytes * 8);
+            result[0] = result[0] & element | upper[0] & !element;
             result[1] = upper[1];
         }
         if self.encoding == Encoding::Legacy {
@@ -589,33 +747,34 @@ impl<'a> Instruction<'a> {
     }
 }
 
-/// Read `length` bytes of plain RAM.
-fn load(cpu: &mut X86_64Vcpu, address: u64, length: usize) -> Option<Vector> {
-    let end = address.checked_add(length as u64)?;
+/// Whether an operand of `length` bytes is readable, belongs to no device and
+/// does not wrap at the end of the address space.
+fn is_plain_ram(cpu: &mut X86_64Vcpu, address: u64, length: usize) -> bool {
+    let Some(end) = address.checked_add(length as u64) else {
+        return false;
+    };
     let wraps = !cpu.sregs.cs.l && end > 1 << 32;
-    if wraps || !cpu.mmu.read_range_is_plain_ram(address, length, &cpu.sregs) {
-        return None;
-    }
-    let mut vector = [0; 8];
-    if length < 8 {
-        vector[0] = cpu.read_mem(address, length as u8).ok()?;
-        return Some(vector);
-    }
-    for (index, word) in vector[..length / 8].iter_mut().enumerate() {
-        *word = cpu.read_mem(address + index as u64 * 8, 8).ok()?;
-    }
-    Some(vector)
+    !wraps && cpu.mmu.read_range_is_plain_ram(address, length, &cpu.sregs)
 }
 
-/// Repeat the first element in all others.
-fn splat(vector: Vector, element_bytes: usize) -> Vector {
+/// A vector register of which the caller uses the first `bytes` bytes.
+#[inline(always)]
+fn vector_register(cpu: &X86_64Vcpu, register: u8, bytes: usize) -> Vector {
+    match cpu.regs.xmm.get(usize::from(register)) {
+        Some(&[lower, upper]) if bytes <= 16 => [lower, upper, 0, 0, 0, 0, 0, 0],
+        _ => get_zmm(cpu, register),
+    }
+}
+
+/// Repeat `element`, which has `element_bytes` bytes, in all elements.
+fn splat(element: u64, element_bytes: usize) -> Vector {
     // One in every element of a word.
     let ones = match element_bytes {
         2 => 0x0001_0001_0001_0001,
         4 => 0x0000_0001_0000_0001,
         _ => 1,
     };
-    [vector[0] * ones; 8]
+    [element * ones; 8]
 }
 
 /// Copy the element in one lane.

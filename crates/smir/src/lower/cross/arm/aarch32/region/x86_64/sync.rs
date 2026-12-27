@@ -8,7 +8,8 @@
 //! the reservation to the interpreter's monitor first.
 //!
 //! In shared memory there is no native reservation, and only the pairs of
-//! [`pairs`](super::super::pairs) run natively.
+//! [`pairs`](super::super::pairs) run natively, as well as stores that find
+//! no reservation.
 //!
 //! Loads and stores of the host already acquire and release. A guest load
 //! that acquires must also not pass an earlier store that releases, so that
@@ -43,7 +44,9 @@ impl Emitter {
         self.bind(retry);
         match insn.op {
             Op::LoadExclusive(access) => self.load_exclusive(&access, slow),
-            Op::StoreExclusive { rd, access } => self.store_exclusive(rd, &access, slow),
+            Op::StoreExclusive { rd, access } => {
+                self.store_exclusive(rd, &access, slow, resume);
+            }
             Op::ClearExclusive => self.clear_exclusive(slow, resume),
             Op::LoadAcquire { rt, rn, size } => {
                 let size = u32::from(size);
@@ -124,11 +127,13 @@ impl Emitter {
         }
     }
 
-    /// Without a reservation of the same bytes the runtime decides, because
-    /// the interpreter's monitor can be open.
-    fn store_exclusive(&mut self, rd: u8, access: &Exclusive, slow: Label) {
+    /// The runtime ends a reservation of other bytes.
+    fn store_exclusive(&mut self, rd: u8, access: &Exclusive, slow: Label, resume: Label) {
         let size = u32::from(access.size);
+        let unreserved = self.asm.new_label();
         self.exclusive_address(RAX, access);
+        self.asm.arith_imm(Arith::Cmp, RESERVED_SIZE, 0);
+        self.asm.jcc(Cond::Equal, unreserved);
         self.asm.arith(Arith::Cmp, RAX, RESERVED_ADDRESS);
         self.asm.jcc(Cond::NotEqual, slow);
         self.asm.arith_imm(Arith::Cmp, RESERVED_SIZE, size);
@@ -156,6 +161,41 @@ impl Emitter {
         }
         self.end_reservation();
         self.asm.mov_imm(guest(rd), 0);
+        self.asm.jmp(resume);
+
+        self.asm.bind(unreserved);
+        self.fail_store(rd, size, slow);
+    }
+
+    /// The store of `size` bytes at EAX without a native reservation. It
+    /// fails without an access to the memory if its address is aligned and
+    /// the interpreter's monitor is closed as well. Systems execute such a
+    /// store to clear the monitor when they return from an exception.
+    fn fail_store(&mut self, rd: u8, size: u32, slow: Label) {
+        if size > 1 {
+            self.asm.test_imm(Rm::Reg(RAX), size - 1);
+            self.asm.jcc(Cond::NotEqual, slow);
+        }
+        self.asm.arith_imm(Arith::Cmp, MONITOR_OPEN, 0);
+        self.asm.jcc(Cond::NotEqual, slow);
+        // The load of a pair has made no reservation. Its store can be here
+        // instead of in the pair.
+        self.asm.arith_imm(Arith::Cmp, PAIRED_LOAD, 0);
+        self.asm.jcc(Cond::NotEqual, slow);
+        self.asm.mov_imm(guest(rd), 1);
+    }
+
+    /// An exclusive store in shared memory whose load is not known.
+    pub(super) fn store_without_pair(&mut self, rd: u8, access: &Exclusive, site: u32) {
+        let Service {
+            slow,
+            retry,
+            resume,
+        } = self.service_stub(site);
+        self.bind(retry);
+        self.exclusive_address(RAX, access);
+        self.fail_store(rd, u32::from(access.size), slow);
+        self.bind(resume);
     }
 
     /// Ends the native reservation. The runtime clears an open monitor of the

@@ -5,6 +5,7 @@ pub mod codec;
 pub mod error;
 pub mod guest;
 pub mod scheduling;
+pub mod stops;
 pub mod sync;
 pub mod time;
 pub mod timing;

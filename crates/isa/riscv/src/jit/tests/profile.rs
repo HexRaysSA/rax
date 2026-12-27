@@ -1,12 +1,14 @@
 //! What the runtime compiles for code that it has observed.
 
+use std::collections::BTreeSet;
+
 use rax_model_riscv::{FlatMemory, RiscVConfig, RiscVExit};
 use rax_smir::abi::riscv::RV_CHAIN_SIZE;
 
 use super::asm::*;
 use super::{CODE, DATA, MEMORY_LEN, cpu_with_code};
 use crate::cpu::RiscVCpu;
-use crate::jit::region::Region;
+use crate::jit::region::{Limits, Region};
 use crate::jit::runtime::CHAINED_BURST;
 
 const RA: u32 = 1;
@@ -422,7 +424,7 @@ fn a_hot_region_is_compiled_again_with_its_procedures() {
             let region = native.jit.chained(CODE + start, context).unwrap();
             for _ in 0..Region::HOT_SAMPLES {
                 // SAFETY: The cache owns the region, and a sample keeps it.
-                native.sample_region(unsafe { &*region }, u64::MAX / 2);
+                native.sample_region(unsafe { &*region }, u64::MAX / 2, false);
             }
             assert!(region_at(&mut native, start).is_none());
         }
@@ -437,5 +439,59 @@ fn a_hot_region_is_compiled_again_with_its_procedures() {
             region.is_some_and(|region| contains(region, PROCEDURE))
         });
         assert!(replaced, "budget {budget}, entries {starts:?}");
+    }
+}
+
+/// Calls of [`wait_and_call`].
+const CALLS: usize = 4;
+
+/// Repeats a loop with `passes` passes, and then parts of `PART` instructions
+/// that each end with a call. All of it is larger than [`Limits::REGION`] but
+/// not than a joined region.
+fn wait_and_call(passes: i32) -> Vec<u32> {
+    const PART: usize = 100;
+    const PROCEDURE: usize = 36;
+    let calls = 3 + CALLS * PART;
+    let mut program = vec![addi(28, 0, passes), addi(28, 28, -1), bne(28, 0, -4)];
+    for n in 0..CALLS {
+        program.extend((1..PART).map(|step| addi(7, 7, step as i32)));
+        let procedure = calls + 3 + n * PROCEDURE;
+        program.push(jal(RA, 4 * (procedure - program.len()) as i32));
+    }
+    program.extend([addi(5, 5, -1), bne(5, 0, -4 * (calls as i32 + 1)), ECALL]);
+    for n in 0..CALLS {
+        program.extend((1..PROCEDURE).map(|step| addi(6, 6, (n + step) as i32)));
+        program.push(jalr(0, RA, 0));
+    }
+    assert!((Limits::REGION.instructions..Limits::JOINED_INSTRUCTIONS).contains(&program.len()));
+    program
+}
+
+#[test]
+fn only_a_hot_region_that_is_left_often_becomes_larger() {
+    for (passes, joined) in [(1, true), (2000, false)] {
+        let program = wait_and_call(passes);
+        let mut native = hart(&program, prepare_loop(&program, u64::MAX));
+        // Every burst is one observation. The code after each call is a region
+        // of its own at first.
+        let budget = 2 * CALLS as u64 * u64::from(Region::HOT_SAMPLES) * CHAINED_BURST;
+        native.run_user_jit(budget);
+        let mut largest = None;
+        for offset in (0..4 * program.len() as u64).step_by(4) {
+            let region = region_at(&mut native, offset);
+            if let Some(region) = region.filter(|region| region.is_complete()) {
+                let distinct: BTreeSet<_> = region.code.instructions().collect();
+                largest = largest.max(Some(distinct.len()));
+            }
+        }
+        assert_eq!(
+            largest.is_some_and(|size| size > Limits::REGION.instructions),
+            joined,
+            "{passes} passes: {largest:?}"
+        );
+        assert!(largest.is_some(), "{passes} passes");
+        let mut direct = hart(&program, prepare_loop(&program, u64::MAX));
+        direct.run(budget);
+        assert_same(&native, &direct, budget);
     }
 }

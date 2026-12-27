@@ -4,20 +4,6 @@ use crate::ir::flags::{FlagSet, FlagState, FlagUpdate};
 use crate::ir::ops::{OpKind, X86AdxKind, X86RepMode, X86StringKind, X86WaitPkgOp, X86X87DataKind};
 use crate::ir::types::{ArchReg, ArmReg, SrcOperand, VReg};
 
-/// Include the register read by a shifted or extended operand before native
-/// clobber checks and liveness analysis consume the scalar source list.
-pub(super) fn scalar_alu_sources(src1: VReg, src2: &SrcOperand) -> Vec<VReg> {
-    let mut sources = Vec::with_capacity(2);
-    sources.push(src1);
-    match src2 {
-        SrcOperand::Reg(reg)
-        | SrcOperand::Shifted { reg, .. }
-        | SrcOperand::Extended { reg, .. } => sources.push(*reg),
-        SrcOperand::Imm(_) | SrcOperand::Imm64(_) => {}
-    }
-    sources
-}
-
 impl OpKind {
     /// Get mutable reference to flag update field
     pub fn flags_written_mut(&mut self) -> Option<&mut FlagUpdate> {

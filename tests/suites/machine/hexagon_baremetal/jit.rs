@@ -234,7 +234,8 @@ fn count_to_14(endian: Endianness, iterations: u32, body: &[u32]) -> HexagonVcpu
     assert!(matches!(cpu.run().unwrap(), VcpuExit::Shutdown));
     assert_eq!(regs(&cpu).r[0], 14);
     let retired = cpu.instruction_count() - before;
-    let packets = 2 + body.len() as u32;
+    let is_last = |word: &&u32| matches!(**word >> 14 & 3, 0 | 3);
+    let packets = 2 + body.iter().filter(is_last).count() as u32;
     assert_eq!(retired, u64::from(packets * iterations + 1));
     cpu
 }
@@ -257,12 +258,15 @@ fn run_promotes_hot_loops_to_a_region_and_retires_each_packet_once() {
     }
 }
 
-/// Only the vCPU can execute ICINVA, which stays between the packets of the
-/// region. Its own code computes the operands.
+/// Only the vCPU can write PKTCOUNT, and an instruction beside the write needs
+/// the packet transaction. The packet stays between those of the region. Its
+/// own code computes the operands.
 #[test]
 fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
-    const ICINVA: u32 = 0x56c5_c000; // { icinva(r5) }
-    let cpu = count_to_14(Endianness::Little, 60, &[ICINVA]);
+    // { pktcountlo = r5 ; r6 = add(r6,#1) }
+    const WRITE: [u32; 2] = [0x6225_4012, 0xb006_c026];
+    let cpu = count_to_14(Endianness::Little, 60, &WRITE);
+    assert_eq!(regs(&cpu).r[6], 60);
     if std::env::var_os("RAX_NO_JIT").is_some() {
         native(&cpu, 0);
         return;
@@ -274,7 +278,26 @@ fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
     assert_eq!(stats.region_callouts, 50);
     assert_eq!(stats.native_packets - stats.region_packets, 13);
     assert_eq!((stats.compilations, stats.cache_hits), (1, 12));
-    assert_eq!(stats.fallbacks, 0);
+    assert_eq!((stats.fallbacks, stats.short_callouts), (0, 0));
+}
+
+/// ICINVA alone in its packet needs neither the transaction nor native code.
+#[test]
+fn run_executes_a_cache_instruction_between_the_packets_of_a_region() {
+    const ICINVA: u32 = 0x56c5_c000; // { icinva(r5) }
+    let cpu = count_to_14(Endianness::Little, 60, &[ICINVA]);
+    if std::env::var_os("RAX_NO_JIT").is_some() {
+        native(&cpu, 0);
+        return;
+    }
+    let stats = cpu.jit_stats();
+    let packets = stats.region_packets + stats.verified_packets;
+    assert_eq!((stats.regions, packets), (1, 98), "{stats:?}");
+    assert_eq!(stats.region_callouts, 50);
+    if std::env::var_os("RAX_JIT_VERIFY").is_none() {
+        // The last one is the TRAP0 that ends the machine.
+        assert_eq!((stats.short_callouts, stats.compilations), (49, 0));
+    }
 }
 
 #[test]

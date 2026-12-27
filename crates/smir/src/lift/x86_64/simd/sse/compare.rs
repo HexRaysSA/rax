@@ -23,11 +23,7 @@ impl X86_64Lifter {
             0x63 => X86PackedStringKind::ImplicitIndex,
             _ => unreachable!(),
         };
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -200,11 +196,7 @@ impl X86_64Lifter {
     ) -> Result<LiftResult, LiftError> {
         let mmx_opcode = matches!(opcode, 0x64 | 0x65 | 0x66 | 0x74 | 0x75 | 0x76);
         let mmx = !prefix.operand_size_override && mmx_opcode;
-        if (!prefix.operand_size_override && !mmx)
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if (!prefix.operand_size_override && !mmx) || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -303,11 +295,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),

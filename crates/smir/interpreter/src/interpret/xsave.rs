@@ -2,7 +2,7 @@
 
 use crate::interpret::*;
 
-use crate::context::{ArchRegState, SmirContext, VecValue};
+use crate::context::{ArchRegState, SmirContext, VecValue, X86RegState};
 use rax_smir::ir::memory::{MemoryError, SmirMemory};
 use rax_smir::ir::ops::{X86OpHint, X86XSaveKind};
 
@@ -38,7 +38,25 @@ impl SmirInterpreter {
         }
     }
 
-    pub fn x86_fxsave_image(ctx: &SmirContext, rex_w: bool) -> [u8; 464] {
+    /// Number of XMM, YMM and ZMM registers that FXSAVE, XSAVE and their
+    /// relatives transfer. Outside 64-bit mode they neither use the upper eight
+    /// and ZMM16 to ZMM31 nor the locations of these in memory (Intel SDM Vol. 1,
+    /// 10.5.1.2 and 13.13). R16 to R31 have no such rule (Intel APX
+    /// specification 7.0, 3.1.4.1.2).
+    fn x86_transferred_vector_registers(x86: &X86RegState) -> usize {
+        if x86.cs_l { 16 } else { 8 }
+    }
+
+    /// The bytes that FXSAVE writes. Outside 64-bit mode they end with XMM7.
+    pub fn x86_fxsave_image(ctx: &SmirContext, rex_w: bool) -> Vec<u8> {
+        let mut image = Self::x86_legacy_region(ctx, rex_w).to_vec();
+        if matches!(&ctx.arch_regs, ArchRegState::X86_64(x86) if !x86.cs_l) {
+            image.truncate(288);
+        }
+        image
+    }
+
+    fn x86_legacy_region(ctx: &SmirContext, rex_w: bool) -> [u8; 464] {
         let mut image = [0u8; 464];
         let ArchRegState::X86_64(x86) = &ctx.arch_regs else {
             return image;
@@ -94,7 +112,7 @@ impl SmirInterpreter {
         }
         x86.x87.restore_abridged_tag_word(abridged_tag);
         x86.mxcsr = u32::from_le_bytes(image[24..28].try_into().unwrap());
-        for register in 0..16 {
+        for register in 0..Self::x86_transferred_vector_registers(x86) {
             let offset = 160 + register * 16;
             x86.xmm[register][0] =
                 u64::from_le_bytes(image[offset..offset + 8].try_into().unwrap());
@@ -105,7 +123,8 @@ impl SmirInterpreter {
 
     const X86_XSAVE_SUPPORTED: u64 = 0x7 | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 9) | (1 << 19);
 
-    pub(crate) fn x86_xstate_in_use(x86: &crate::context::X86RegState) -> u64 {
+    pub(crate) fn x86_xstate_in_use(x86: &X86RegState) -> u64 {
+        let registers = &x86.xmm[..Self::x86_transferred_vector_registers(x86)];
         let mut result = 0;
         if x86.x87.control_word != 0x037F
             || x86.x87.status_word != 0
@@ -116,13 +135,13 @@ impl SmirInterpreter {
         {
             result |= 1;
         }
-        if x86.xmm[..16]
+        if registers
             .iter()
             .any(|register| register[..2].iter().any(|lane| *lane != 0))
         {
             result |= 1 << 1;
         }
-        if x86.xmm[..16]
+        if registers
             .iter()
             .any(|register| register[2..4].iter().any(|lane| *lane != 0))
         {
@@ -131,15 +150,16 @@ impl SmirInterpreter {
         if x86.k.iter().any(|register| *register != 0) {
             result |= 1 << 5;
         }
-        if x86.xmm[..16]
+        if registers
             .iter()
             .any(|register| register[4..8].iter().any(|lane| *lane != 0))
         {
             result |= 1 << 6;
         }
-        if x86.xmm[16..32]
-            .iter()
-            .any(|register| register[..8].iter().any(|lane| *lane != 0))
+        if x86.cs_l
+            && x86.xmm[16..32]
+                .iter()
+                .any(|register| register[..8].iter().any(|lane| *lane != 0))
         {
             result |= 1 << 7;
         }
@@ -170,25 +190,29 @@ impl SmirInterpreter {
         } else {
             rfbm
         };
-        let legacy = Self::x86_fxsave_image(ctx, rex_w);
+        let registers = Self::x86_transferred_vector_registers(x86);
+        let legacy = Self::x86_legacy_region(ctx, rex_w);
         // XSAVE and XSAVEOPT read OLD_BV before any component store.
         let mut old_xstate = [0u8; 8];
-        memory.read(addr + 512, &mut old_xstate)?;
+        memory.read(addr.wrapping_add(512), &mut old_xstate)?;
         let old_xstate = u64::from_le_bytes(old_xstate);
 
         if save_mask & 1 != 0 {
             memory.write(addr, &legacy[0..5])?;
-            memory.write(addr + 6, &legacy[6..24])?;
+            memory.write(addr.wrapping_add(6), &legacy[6..24])?;
             for register in 0..8 {
                 let offset = 32 + register * 16;
-                memory.write(addr + offset as u64, &legacy[offset..offset + 10])?;
+                memory.write(
+                    addr.wrapping_add(offset as u64),
+                    &legacy[offset..offset + 10],
+                )?;
             }
         }
         if rfbm & 0x6 != 0 {
-            memory.write(addr + 24, &legacy[24..32])?;
+            memory.write(addr.wrapping_add(24), &legacy[24..32])?;
         }
         if save_mask & (1 << 1) != 0 {
-            memory.write(addr + 160, &legacy[160..416])?;
+            memory.write(addr.wrapping_add(160), &legacy[160..][..registers * 16])?;
         }
 
         let mut write_lanes =
@@ -199,15 +223,15 @@ impl SmirInterpreter {
                         image.extend_from_slice(&x86.xmm[register][lane].to_le_bytes());
                     }
                 }
-                memory.write(addr + offset, &image)
+                memory.write(addr.wrapping_add(offset), &image)
             };
         if save_mask & (1 << 2) != 0 {
-            write_lanes(576, 0..16, 2..4)?;
+            write_lanes(576, 0..registers, 2..4)?;
         }
         if save_mask & (1 << 6) != 0 {
-            write_lanes(1152, 0..16, 4..8)?;
+            write_lanes(1152, 0..registers, 4..8)?;
         }
-        if save_mask & (1 << 7) != 0 {
+        if save_mask & (1 << 7) != 0 && x86.cs_l {
             write_lanes(1664, 16..32, 0..8)?;
         }
         if save_mask & (1 << 19) != 0 {
@@ -215,21 +239,22 @@ impl SmirInterpreter {
             for register in &x86.gpr[16..32] {
                 image.extend_from_slice(&register.to_le_bytes());
             }
-            memory.write(addr + 960, &image)?;
+            memory.write(addr.wrapping_add(960), &image)?;
         }
         if save_mask & (1 << 5) != 0 {
             let mut image = Vec::with_capacity(64);
             for register in &x86.k {
                 image.extend_from_slice(&register.to_le_bytes());
             }
-            memory.write(addr + 1088, &image)?;
+            memory.write(addr.wrapping_add(1088), &image)?;
         }
         if save_mask & (1 << 9) != 0 {
-            memory.write(addr + 2688, &u64::from(x86.pkru).to_le_bytes())?;
+            let image = u64::from(x86.pkru).to_le_bytes();
+            memory.write(addr.wrapping_add(2688), &image)?;
         }
 
         let new_xstate = (old_xstate & !rfbm) | (in_use & rfbm);
-        memory.write(addr + 512, &new_xstate.to_le_bytes())?;
+        memory.write(addr.wrapping_add(512), &new_xstate.to_le_bytes())?;
         Ok(())
     }
 
@@ -248,13 +273,14 @@ impl SmirInterpreter {
     pub(crate) fn write_x86_xsave_extended_component(
         memory: &mut dyn SmirMemory,
         addr: u64,
-        x86: &crate::context::X86RegState,
+        x86: &X86RegState,
         component: u8,
     ) -> Result<(), MemoryError> {
+        let registers = &x86.xmm[..Self::x86_transferred_vector_registers(x86)];
         let mut image = Vec::with_capacity(Self::x86_xsave_component_size(component) as usize);
         match component {
             2 => {
-                for register in &x86.xmm[..16] {
+                for register in registers {
                     for lane in &register[2..4] {
                         image.extend_from_slice(&lane.to_le_bytes());
                     }
@@ -266,12 +292,13 @@ impl SmirInterpreter {
                 }
             }
             6 => {
-                for register in &x86.xmm[..16] {
+                for register in registers {
                     for lane in &register[4..8] {
                         image.extend_from_slice(&lane.to_le_bytes());
                     }
                 }
             }
+            7 if !x86.cs_l => return Ok(()),
             7 => {
                 for register in &x86.xmm[16..32] {
                     for lane in &register[..8] {
@@ -287,10 +314,7 @@ impl SmirInterpreter {
             }
             _ => unreachable!("unsupported XSAVE component {component}"),
         }
-        debug_assert_eq!(
-            image.len(),
-            Self::x86_xsave_component_size(component) as usize
-        );
+        debug_assert!(image.len() <= Self::x86_xsave_component_size(component) as usize);
         memory.write(addr, &image)
     }
 
@@ -312,18 +336,22 @@ impl SmirInterpreter {
         if rfbm & (1 << 1) != 0 && x86.mxcsr != 0x1F80 {
             save_mask |= 1 << 1;
         }
-        let legacy = Self::x86_fxsave_image(ctx, rex_w);
+        let registers = Self::x86_transferred_vector_registers(x86);
+        let legacy = Self::x86_legacy_region(ctx, rex_w);
         if save_mask & 1 != 0 {
             memory.write(addr, &legacy[0..5])?;
-            memory.write(addr + 6, &legacy[6..24])?;
+            memory.write(addr.wrapping_add(6), &legacy[6..24])?;
             for register in 0..8 {
                 let offset = 32 + register * 16;
-                memory.write(addr + offset as u64, &legacy[offset..offset + 10])?;
+                memory.write(
+                    addr.wrapping_add(offset as u64),
+                    &legacy[offset..offset + 10],
+                )?;
             }
         }
         if save_mask & (1 << 1) != 0 {
-            memory.write(addr + 24, &legacy[24..32])?;
-            memory.write(addr + 160, &legacy[160..416])?;
+            memory.write(addr.wrapping_add(24), &legacy[24..32])?;
+            memory.write(addr.wrapping_add(160), &legacy[160..][..registers * 16])?;
         }
 
         let mut next_offset = 576;
@@ -333,7 +361,7 @@ impl SmirInterpreter {
                 if save_mask & bit != 0 {
                     Self::write_x86_xsave_extended_component(
                         memory,
-                        addr + next_offset,
+                        addr.wrapping_add(next_offset),
                         x86,
                         component,
                     )?;
@@ -341,8 +369,9 @@ impl SmirInterpreter {
                 next_offset += Self::x86_xsave_component_size(component);
             }
         }
-        memory.write(addr + 512, &save_mask.to_le_bytes())?;
-        memory.write(addr + 520, &((1u64 << 63) | rfbm).to_le_bytes())?;
+        memory.write(addr.wrapping_add(512), &save_mask.to_le_bytes())?;
+        let format = (1u64 << 63) | rfbm;
+        memory.write(addr.wrapping_add(520), &format.to_le_bytes())?;
         Ok(())
     }
 
@@ -358,9 +387,10 @@ impl SmirInterpreter {
             return Ok(true);
         };
         let mut restored = current.clone();
+        let registers = Self::x86_transferred_vector_registers(&restored);
         let rfbm = requested & restored.xcr0 & Self::X86_XSAVE_SUPPORTED;
         let mut header = [0u8; 64];
-        memory.read(addr + 512, &mut header)?;
+        memory.read(addr.wrapping_add(512), &mut header)?;
         let xstate_bv = u64::from_le_bytes(header[0..8].try_into().unwrap());
         let xcomp_bv = u64::from_le_bytes(header[8..16].try_into().unwrap());
         let compacted = xcomp_bv & (1 << 63) != 0;
@@ -392,7 +422,10 @@ impl SmirInterpreter {
             memory.read(addr, &mut image[0..24])?;
             for register in 0..8 {
                 let offset = 32 + register * 16;
-                memory.read(addr + offset as u64, &mut image[offset..offset + 10])?;
+                memory.read(
+                    addr.wrapping_add(offset as u64),
+                    &mut image[offset..offset + 10],
+                )?;
             }
             restored.x87.control_word = u16::from_le_bytes(image[0..2].try_into().unwrap());
             restored.x87.status_word = u16::from_le_bytes(image[2..4].try_into().unwrap());
@@ -420,31 +453,29 @@ impl SmirInterpreter {
         if compacted {
             if to_restore & (1 << 1) != 0 {
                 let mut mxcsr = [0u8; 4];
-                memory.read(addr + 24, &mut mxcsr)?;
+                memory.read(addr.wrapping_add(24), &mut mxcsr)?;
                 let mxcsr = u32::from_le_bytes(mxcsr);
                 if mxcsr & !0x0000_FFFF != 0 {
                     return Ok(false);
                 }
                 restored.mxcsr = mxcsr;
-                let mut image = [0u8; 256];
-                memory.read(addr + 160, &mut image)?;
-                for register in 0..16 {
-                    let offset = register * 16;
-                    restored.xmm[register][0] =
-                        u64::from_le_bytes(image[offset..offset + 8].try_into().unwrap());
-                    restored.xmm[register][1] =
-                        u64::from_le_bytes(image[offset + 8..offset + 16].try_into().unwrap());
-                }
+                Self::restore_x86_xsave_lanes(
+                    memory,
+                    addr.wrapping_add(160),
+                    &mut restored.xmm,
+                    0..registers,
+                    0..2,
+                )?;
             } else if to_initialize & (1 << 1) != 0 {
                 restored.mxcsr = 0x1F80;
-                for register in &mut restored.xmm[..16] {
+                for register in &mut restored.xmm[..registers] {
                     register[0..2].fill(0);
                 }
             }
         } else {
             if rfbm & 0x6 != 0 {
                 let mut mxcsr = [0u8; 4];
-                memory.read(addr + 24, &mut mxcsr)?;
+                memory.read(addr.wrapping_add(24), &mut mxcsr)?;
                 let mxcsr = u32::from_le_bytes(mxcsr);
                 if mxcsr & !0x0000_FFFF != 0 {
                     return Ok(false);
@@ -452,17 +483,15 @@ impl SmirInterpreter {
                 restored.mxcsr = mxcsr;
             }
             if to_restore & (1 << 1) != 0 {
-                let mut image = [0u8; 256];
-                memory.read(addr + 160, &mut image)?;
-                for register in 0..16 {
-                    let offset = register * 16;
-                    restored.xmm[register][0] =
-                        u64::from_le_bytes(image[offset..offset + 8].try_into().unwrap());
-                    restored.xmm[register][1] =
-                        u64::from_le_bytes(image[offset + 8..offset + 16].try_into().unwrap());
-                }
+                Self::restore_x86_xsave_lanes(
+                    memory,
+                    addr.wrapping_add(160),
+                    &mut restored.xmm,
+                    0..registers,
+                    0..2,
+                )?;
             } else if to_initialize & (1 << 1) != 0 {
-                for register in &mut restored.xmm[..16] {
+                for register in &mut restored.xmm[..registers] {
                     register[0..2].fill(0);
                 }
             }
@@ -491,25 +520,27 @@ impl SmirInterpreter {
         for (index, component) in components.iter().copied().enumerate() {
             let bit = 1u64 << component;
             if to_restore & bit != 0 {
+                let offset = offsets[index].expect("restored component must be present in format");
                 Self::restore_x86_xsave_extended_component(
                     memory,
-                    addr + offsets[index].expect("restored component must be present in format"),
+                    addr.wrapping_add(offset),
                     &mut restored,
                     component,
                 )?;
             } else if to_initialize & bit != 0 {
                 match component {
                     2 => {
-                        for register in &mut restored.xmm[..16] {
+                        for register in &mut restored.xmm[..registers] {
                             register[2..4].fill(0);
                         }
                     }
                     5 => restored.k.fill(0),
                     6 => {
-                        for register in &mut restored.xmm[..16] {
+                        for register in &mut restored.xmm[..registers] {
                             register[4..8].fill(0);
                         }
                     }
+                    7 if !restored.cs_l => {}
                     7 => {
                         for register in &mut restored.xmm[16..32] {
                             register[0..8].fill(0);
@@ -532,11 +563,12 @@ impl SmirInterpreter {
     pub(crate) fn restore_x86_xsave_extended_component(
         memory: &mut dyn SmirMemory,
         addr: u64,
-        x86: &mut crate::context::X86RegState,
+        x86: &mut X86RegState,
         component: u8,
     ) -> Result<(), MemoryError> {
+        let registers = Self::x86_transferred_vector_registers(x86);
         match component {
-            2 => Self::restore_x86_xsave_lanes(memory, addr, &mut x86.xmm, 0..16, 2..4),
+            2 => Self::restore_x86_xsave_lanes(memory, addr, &mut x86.xmm, 0..registers, 2..4),
             5 => {
                 let mut image = [0u8; 64];
                 memory.read(addr, &mut image)?;
@@ -547,7 +579,8 @@ impl SmirInterpreter {
                 }
                 Ok(())
             }
-            6 => Self::restore_x86_xsave_lanes(memory, addr, &mut x86.xmm, 0..16, 4..8),
+            6 => Self::restore_x86_xsave_lanes(memory, addr, &mut x86.xmm, 0..registers, 4..8),
+            7 if !x86.cs_l => Ok(()),
             7 => Self::restore_x86_xsave_lanes(memory, addr, &mut x86.xmm, 16..32, 0..8),
             9 => {
                 let mut image = [0u8; 8];

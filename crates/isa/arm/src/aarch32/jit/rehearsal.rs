@@ -7,10 +7,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::config::TranslationKey;
+use super::config::TranslationState;
 use super::{PAGE_SIZE, RegionEnv};
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
 use crate::aarch32::execute::instructions::{ExclusiveMonitor, ExecResult, Executor};
+use crate::aarch32::memory::tlb::EndedTranslations;
 use rax_model_arm::ExecutionState;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
 
@@ -23,6 +24,10 @@ pub(super) struct RehearsedState {
     pub(super) cpsr: u32,
     pub(super) fpscr: u32,
     pub(super) dregs: [u64; 32],
+    /// TPIDRURW, TPIDRURO and TPIDRPRW.
+    pub(super) thread_ids: [u32; 3],
+    /// SP and LR of User mode, unless the mode uses them itself.
+    pub(super) user_stack: [u32; 2],
     /// Bytes this instruction stored.
     pub(super) stores: Vec<(u32, u8)>,
 }
@@ -35,6 +40,8 @@ impl RehearsedState {
             cpsr: cpu.cpsr.to_u32(),
             fpscr: cpu.vfp.read_fpscr(),
             dregs: cpu.vfp.dregs,
+            thread_ids: [cpu.cp15.tpidrurw, cpu.cp15.tpidruro, cpu.cp15.tpidrprw],
+            user_stack: cpu.regs_usr,
             stores,
         }
     }
@@ -278,7 +285,8 @@ pub(super) fn rehearse<E: RegionEnv>(
     let mut cpu = env.cpu().clone();
     let data_order = cpu.has_big_endian_data();
     // The environment translates addresses for the state that it has now.
-    let translation = TranslationKey::of(&cpu);
+    let translation = TranslationState::of(&cpu);
+    cpu.ended_translations = EndedTranslations::None;
     let mode = cpu.cpsr.mode;
     let unaligned_fixup = env.unaligned_fixup();
     let mut memory = TrialMemory {
@@ -325,7 +333,8 @@ pub(super) fn rehearse<E: RegionEnv>(
         }
         let is_same_context = cpu.cpsr.mode == mode
             && cpu.has_big_endian_data() == data_order
-            && TranslationKey::of(&cpu) == translation;
+            && TranslationState::of(&cpu) == translation
+            && cpu.ended_translations == EndedTranslations::None;
         if !is_same_context {
             break;
         }

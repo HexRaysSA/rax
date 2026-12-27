@@ -733,7 +733,7 @@ fn scalar_unary_sequence_rejects_graph_provenance_frontier_and_apx_mutations() {
 }
 
 #[test]
-fn scalar_unary_o2_direct_mask_predicate_is_exact_and_fail_closed() {
+fn scalar_unary_direct_mask_predicate_is_exact_and_fail_closed() {
     let case = ScalarUnaryMemoryCase {
         operation: UnaryOperation::GetExponent,
         format: ScalarFormat::F16,
@@ -743,13 +743,30 @@ fn scalar_unary_o2_direct_mask_predicate_is_exact_and_fail_closed() {
         control: MaskControl::Merge,
         immediate: 0,
     };
-    let base = optimize(lift_case(case), OptLevel::O2);
-    assert!(matches!(base.blocks[0].ops[1].kind, OpKind::And { .. }));
+    // The lifter shifts the opmask by the number of the lane. The sequence
+    // without the shift by zero has the same meaning.
+    let mut base = optimize(lift_case(case), OptLevel::O2);
+    let ops = &mut base.blocks[0].ops;
+    let OpKind::Shr {
+        dst: shifted,
+        src: mask,
+        amount: SrcOperand::Imm(0),
+        ..
+    } = ops.remove(1).kind
+    else {
+        panic!("the predicate of lane 0 starts with a shift");
+    };
+    let OpKind::And { src1, .. } = &mut ops[1].kind else {
+        panic!("the predicate of lane 0 ends with a bit test");
+    };
+    assert_eq!(std::mem::replace(src1, mask), shifted);
+    assert!(sequence(&base).is_some());
+
     let mut wrong_mask = base.clone();
     if let OpKind::And { src1, .. } = &mut wrong_mask.blocks[0].ops[1].kind {
         *src1 = VReg::Arch(ArchReg::X86(X86Reg::K(2)));
     }
-    rejected(&wrong_mask, "O2 wrong mask source");
+    rejected(&wrong_mask, "wrong mask source");
 
     let mut extra_use = base.clone();
     let loaded = match extra_use.blocks[0].ops[0].kind {

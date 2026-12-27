@@ -11,6 +11,7 @@ use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_core::sync::kick::VcpuKick;
 use rax_core::timing;
 use rax_memory::FlatTranslation;
+use rax_memory::access::MemWatch;
 use rax_memory::atomic_ram;
 use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::ordering::{self, HostOrdering};
@@ -18,11 +19,14 @@ use rax_memory::reservations::MemoryDomain;
 use rax_state::snapshot::SystemRegisters;
 
 use super::linear::crossing_next;
+use super::privilege;
 
 mod access;
 mod atomic;
 pub(super) mod checkpoint;
 mod code;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(crate) mod elements;
 #[cfg(feature = "smir-jit")]
 mod fast_tlb;
 mod ram;
@@ -538,8 +542,14 @@ pub struct Mmu {
     /// Per-access memory recording for embedder memory hooks. `false` (the
     /// default) makes every record helper a single predicted-not-taken branch,
     /// so normal execution (and Linux boot) is unaffected. When `true`, each
-    /// data load/store and instruction fetch is appended to `mem_rec`.
+    /// data load/store and instruction fetch is appended to `mem_rec`, or those
+    /// in `mem_watch` if there is one.
     mem_rec_on: bool,
+    /// The accesses that somebody observes. Native code leaves an access that
+    /// can be one of them to the interpreter.
+    mem_watch: Option<Arc<MemWatch>>,
+    /// Whether `mem_rec` has got an access in `mem_watch`.
+    has_watched_access: bool,
     /// True while servicing an instruction fetch: data-access recording is
     /// suppressed so the fetch is reported once (as a single `Exec` record with
     /// the decoded length) instead of as one or more `Read`s of the fetch
@@ -622,6 +632,8 @@ impl Mmu {
             pci_ap_lo: u64::MAX,
             pci_ap_hi: 0,
             mem_rec_on: false,
+            mem_watch: None,
+            has_watched_access: false,
             fetch_active: false,
             mem_rec: Vec::new(),
             flat: None,
@@ -641,6 +653,11 @@ impl Mmu {
     pub(crate) fn set_owner_reports_mappings(&mut self, reports: bool) {
         self.owner_reports_mappings = reports;
         self.flush_tlb();
+    }
+
+    #[inline(always)]
+    pub(crate) fn owner_reports_mappings(&self) -> bool {
+        self.owner_reports_mappings
     }
 
     /// Forget the translations of user code before it runs, unless its owner
@@ -677,6 +694,8 @@ impl Mmu {
     #[inline]
     pub fn set_mem_recording(&mut self, on: bool) {
         self.mem_rec_on = on;
+        self.mem_watch = None;
+        self.has_watched_access = false;
         if on {
             #[cfg(feature = "smir-jit")]
             self.flush_jit_fast_tlb();
@@ -686,8 +705,63 @@ impl Mmu {
         }
     }
 
+    /// Record only the accesses in `watch`.
+    pub(crate) fn set_mem_watch(&mut self, watch: &Arc<MemWatch>) {
+        if self.mem_rec_on && self.mem_watch.as_ref() == Some(watch) {
+            return;
+        }
+        self.set_mem_recording(true);
+        self.mem_watch = Some(Arc::clone(watch));
+    }
+
+    /// Whether an access in the current watch has happened since the last call
+    /// of [`Self::drain_mem_records`].
+    #[inline(always)]
+    pub(super) fn has_watched_access(&self) -> bool {
+        self.has_watched_access
+    }
+
+    /// Whether every access has to be recorded.
+    #[inline(always)]
+    pub(super) fn records_everything(&self) -> bool {
+        self.mem_rec_on && self.mem_watch.is_none()
+    }
+
+    /// Whether a load or store of some of the `len` bytes at `vaddr` has to be
+    /// recorded.
+    #[cfg(feature = "smir-jit")]
+    #[inline(always)]
+    fn observes_data(&self, vaddr: u64, len: u64) -> bool {
+        self.mem_rec_on
+            && self.mem_watch.as_ref().is_none_or(|watch| {
+                watch.has_data_in(vaddr, vaddr.saturating_add(len.saturating_sub(1)))
+            })
+    }
+
+    /// Whether the watch has some of the `len` bytes at `vaddr`. Native code
+    /// leaves the access to the interpreter, which records it, and the run ends
+    /// behind the instruction.
+    #[cfg(feature = "smir-jit")]
+    #[inline(always)]
+    pub(super) fn is_watched(&self, vaddr: u64, len: u64) -> bool {
+        self.mem_watch.is_some() && self.observes_data(vaddr, len)
+    }
+
+    /// Whether an instruction fetch in the page of `vaddr` can have to be
+    /// recorded.
+    #[cfg(feature = "smir-jit")]
+    #[inline(always)]
+    fn observes_fetches(&self, vaddr: u64) -> bool {
+        self.mem_rec_on
+            && self
+                .mem_watch
+                .as_ref()
+                .is_none_or(|watch| watch.has_fetches_in_page(vaddr & !0xfff))
+    }
+
     /// Move all buffered access records into `out`.
     pub fn drain_mem_records(&mut self, out: &mut Vec<rax_contracts::MemRecord>) {
+        self.has_watched_access = false;
         out.append(&mut self.mem_rec);
     }
 
@@ -733,11 +807,25 @@ impl Mmu {
         self.current_rip = rip;
     }
 
+    /// Whether an access has to be recorded, which ends the run if it is in the
+    /// watch.
+    fn admits_record(&mut self, access: rax_contracts::MemAccess, addr: u64) -> bool {
+        let Some(watch) = &self.mem_watch else {
+            return true;
+        };
+        let is_watched = watch.records(access, addr);
+        self.has_watched_access |= is_watched;
+        is_watched
+    }
+
     /// Records a data read/write. Gated on `mem_rec_on`; suppressed during a
     /// fetch (the fetch is recorded separately via [`Mmu::record_fetch`]).
     #[inline]
     fn record(&mut self, access: rax_contracts::MemAccess, addr: u64, size: u8, value: u64) {
         if self.mem_rec_on && !self.fetch_active {
+            if !self.admits_record(access, addr) {
+                return;
+            }
             self.mem_rec.push(rax_contracts::MemRecord {
                 access,
                 addr,
@@ -752,7 +840,7 @@ impl Mmu {
     /// instruction by the fetch path, regardless of `fetch_active`.
     #[inline]
     pub(super) fn record_fetch(&mut self, addr: u64, size: u8) {
-        if self.mem_rec_on {
+        if self.mem_rec_on && self.admits_record(rax_contracts::MemAccess::Exec, addr) {
             self.mem_rec.push(rax_contracts::MemRecord {
                 access: rax_contracts::MemAccess::Exec,
                 addr,
@@ -846,8 +934,8 @@ impl Mmu {
     /// cached JIT region source-page verification. Returns `None` when memory
     /// recording, implicit supervisor accesses, or standalone `user_tables`
     /// require per-entry checks. Under flat translation (`self.flat`),
-    /// `run_loop` and `run_retirement_budget_inner` bump `tlb_generation` via
-    /// `flush_tlb()` on every slice entry, so execute permissions remain
+    /// `run_loop`, `run_retirement_budget` and `step_insns` bump `tlb_generation`
+    /// via `flush_tlb()` on every slice entry, so execute permissions remain
     /// invariant within one synchronous user-mode slice.
     #[cfg(feature = "smir-jit")]
     #[inline(always)]
@@ -855,7 +943,7 @@ impl Mmu {
         &self,
         sregs: &SystemRegisters,
     ) -> Option<(u64, u64, u64)> {
-        if self.mem_rec_on
+        if self.records_everything()
             || self.protection.is_implicit()
             || (self.flat.is_none() && self.user_tables.is_some())
         {
@@ -868,7 +956,7 @@ impl Mmu {
             | (sregs.cr0 & (cr0::PE | cr0::WP | cr0::PG))
             | (sregs.cr4 & ((1 << 4) | cr4::PAE | (1 << 20) | (1 << 21)))
             | (sregs.efer & (efer::LME | efer::LMA | (1 << 11)))
-            | (u64::from(sregs.cs.selector & 3) << 1)
+            | (u64::from(privilege::cpl(sregs)) << 1)
             | (u64::from(self.flat.is_some()) << 3);
         Some((self.tlb_generation, sregs.cr3, ctx))
     }
@@ -1061,6 +1149,9 @@ impl Mmu {
     /// repeating a device access during direct replay. Handlers that can leave
     /// an instruction to the evaluation of its lifted operations use it for the
     /// same reason.
+    ///
+    /// An access that might raise #AC is refused too. The size does not tell the
+    /// alignment of every operand, so the strictest one with that size decides.
     fn range_is_plain_ram(
         &mut self,
         vaddr: u64,
@@ -1072,6 +1163,15 @@ impl Mmu {
             return true;
         }
         if vaddr.checked_add(len as u64 - 1).is_none() {
+            return false;
+        }
+        #[cfg(feature = "smir-jit")]
+        if self.is_watched(vaddr, len as u64) {
+            return false;
+        }
+        let alignment = len.min(8).next_power_of_two() as u64;
+        let kind = MemoryAccessKind::Read;
+        if self.check_alignment(vaddr, alignment, kind, sregs).is_err() {
             return false;
         }
 
@@ -1138,7 +1238,7 @@ impl Mmu {
         sregs: &SystemRegisters,
         populate_fast_tlb: bool,
     ) -> Option<u64> {
-        if self.mem_rec_on
+        if self.observes_data(vaddr, u64::from(size))
             || self.protection.is_implicit()
             || (self.flat.is_none() && self.user_tables.is_some())
         {
@@ -1147,6 +1247,8 @@ impl Mmu {
         if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {
             return None;
         }
+        self.check_alignment(vaddr, size.into(), MemoryAccessKind::Read, sregs)
+            .ok()?;
         let paddr = self.translate(vaddr, AccessType::Read, sregs).ok()?;
         let val = match size {
             1 => {
@@ -1198,7 +1300,7 @@ impl Mmu {
         sregs: &SystemRegisters,
         populate_fast_tlb: bool,
     ) -> Option<()> {
-        if self.mem_rec_on
+        if self.observes_data(vaddr, u64::from(size))
             || self.protection.is_implicit()
             || (self.flat.is_none() && self.user_tables.is_some())
         {
@@ -1207,6 +1309,8 @@ impl Mmu {
         if (vaddr & 0xFFF) + u64::from(size) > 0x1000 {
             return None;
         }
+        self.check_alignment(vaddr, size.into(), MemoryAccessKind::Write, sregs)
+            .ok()?;
         let paddr = self.translate(vaddr, AccessType::Write, sregs).ok()?;
         let host = match size {
             1 => self.ram_write_ptr::<1>(paddr),
@@ -1245,8 +1349,7 @@ impl Mmu {
         len: usize,
         sregs: &SystemRegisters,
     ) -> bool {
-        let mut supervisor_sregs = sregs.clone();
-        supervisor_sregs.cs.selector &= !3;
+        let supervisor_sregs = privilege::supervisor(sregs);
         self.implicit_system_access(|mmu| {
             mmu.range_is_plain_ram(vaddr, len, AccessType::Read, &supervisor_sregs)
         })

@@ -17,10 +17,11 @@
 //!   (`SCTLR.A == 0`), no MTE tag checking, and no TBI tag stripping mismatch
 //!   (TBI-enabled ranges only cache untagged `top_byte == 0` pages where VA
 //!   bits `[63:56] == 0` match `vpage_tag` directly).
-//! - SP alignment is not checked per access. A region that accesses memory
-//!   through SP is only entered with an aligned SP while `SCTLR.SA` or `SA0`
-//!   applies, and it ends before an instruction that could misalign it. The
-//!   interpreter checks SP before the access.
+//! - An access does not check the alignment of SP. While `SCTLR.SA` or `SA0`
+//!   applies, a region is only entered with an aligned SP if it accesses memory
+//!   through that SP, and it checks SP itself after instructions that could
+//!   misalign it. See [`super::stack`]. The interpreter runs the access that
+//!   faults.
 //! - Pages with a Device memory type are never populated, even when RAM backs
 //!   them: a misaligned access to them faults, which the inline path does not
 //!   check.
@@ -44,13 +45,16 @@
 //!   access. A user address space changes without telling the CPU, which drops
 //!   the entries only when it next enters native code.
 //! - `SCTLR`, `TCR` and `MAIR` writes, changes of the translation regime, `TLBI`
-//!   and `clear_jit_cache` drop every entry. A `TTBR0` write drops the entries
-//!   of the lower half of the address space, which are all that depend on it.
+//!   operations for everything and `clear_jit_cache` drop every entry. The other
+//!   `TLBI` operations drop what they name. A write of `TTBR0` or the ASID
+//!   exchanges the TLBs of EL0, and the other exception levels lose their entries
+//!   for the lower half of the address space. See [`super::address_spaces`].
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::address_spaces::Half;
 use super::*;
-use crate::aarch64::memory::mmu::{MemoryType, MmuConfig};
+use crate::aarch64::memory::mmu::MemoryType;
 use rax_core::sync::kick_bits;
 use rax_memory::atomic_ram::{atomic_load_le_ptr, atomic_store_le_ptr};
 use rax_model_arm::aarch64::control::sctlr;
@@ -64,36 +68,54 @@ static EMPTY_TABLE: A64FastTlbTable = A64FastTlbTable::EMPTY;
 /// through a mapping, because the byte after it has no address.
 const NO_MISS: u64 = u64::MAX;
 
-/// The upper half of the address space, which `TTBR1` translates.
-pub(super) fn is_upper_half(va: u64) -> bool {
-    va & (1 << 55) != 0
-}
+/// Removing this many pages from a table takes less time than writing all of its
+/// entries. An embedder can require that for every few instructions.
+const FEW_PAGES: usize = 16;
 
 /// One direct-mapped table.
-struct Table(Box<A64FastTlbTable>);
+struct Table {
+    native: Box<A64FastTlbTable>,
+    /// The pages that were inserted since the table was empty, up to one more
+    /// than [`FEW_PAGES`].
+    inserted: Vec<u64>,
+}
 
 impl Table {
     fn new() -> Self {
-        Self(Box::new(A64FastTlbTable::EMPTY))
+        Self {
+            native: Box::new(A64FastTlbTable::EMPTY),
+            inserted: Vec::new(),
+        }
     }
 
     fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    fn clear_lower_half(&mut self) {
-        self.0.retain(is_upper_half);
+        if self.inserted.len() > FEW_PAGES {
+            self.native.clear();
+        } else {
+            for &page in &self.inserted {
+                self.native.remove(page);
+            }
+        }
+        self.inserted.clear();
     }
 
     fn remove(&mut self, va: u64) {
-        self.0.remove(va & !0xfff);
+        self.native.remove(va & !0xfff);
+    }
+
+    /// Drop the pages for whose address `keep` does not hold.
+    fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        self.native.retain(keep);
     }
 
     /// Map `va_page` to the page at `target`, a host address or, in the table of
     /// observed pages, a physical one.
     fn insert(&mut self, va_page: u64, target: u64) {
         debug_assert_eq!(va_page & 0xfff, 0);
-        self.0.insert(A64FastTlbEntry {
+        if self.inserted.len() <= FEW_PAGES && !self.inserted.contains(&va_page) {
+            self.inserted.push(va_page);
+        }
+        self.native.insert(A64FastTlbEntry {
             vpage_tag: va_page,
             host_addend: target.wrapping_sub(va_page),
         });
@@ -103,25 +125,91 @@ impl Table {
     /// them.
     #[inline]
     fn address(&self, va: u64, width: usize) -> Option<u64> {
-        let entry = self.0.entry(va);
+        let entry = self.native.entry(va);
         (entry.vpage_tag == va & !0xfff && (va & 0xfff) + width as u64 <= 4096)
             .then(|| va.wrapping_add(entry.host_addend))
     }
 }
 
 /// The TLBs of one exception level.
-struct LevelTlb {
+pub(super) struct LevelTlb {
     read: Table,
     write: Table,
     /// Physical addresses of pages whose stores have to reach the memory system.
     /// Native code does not use this table, but its callbacks do.
     observed: Table,
     fetch: Table,
-    /// Whether an entry was inserted since the last complete flush.
-    used: bool,
+    /// Whether an entry of the [`Half`] was inserted since all were dropped.
+    used: [bool; 2],
 }
 
-/// Fast TLBs of every exception level, owned by [`Aarch64JitState`].
+impl LevelTlb {
+    pub(super) fn new() -> Self {
+        Self {
+            read: Table::new(),
+            write: Table::new(),
+            observed: Table::new(),
+            fetch: Table::new(),
+            used: [false; 2],
+        }
+    }
+
+    fn tables(&mut self) -> [&mut Table; 4] {
+        [
+            &mut self.read,
+            &mut self.write,
+            &mut self.observed,
+            &mut self.fetch,
+        ]
+    }
+
+    pub(super) fn clear(&mut self) {
+        if self.used == [false; 2] {
+            return;
+        }
+        for table in self.tables() {
+            table.clear();
+        }
+        self.used = [false; 2];
+    }
+
+    /// Drop the entries for `half` of the address space.
+    pub(super) fn clear_half(&mut self, half: Half) {
+        if !self.used[half as usize] {
+            return;
+        }
+        for table in self.tables() {
+            table.retain(|page| Half::of(page) != half);
+        }
+        self.used[half as usize] = false;
+    }
+
+    /// Drop the entries that let stores bypass the slow path.
+    pub(super) fn clear_writes(&mut self) {
+        if self.used != [false; 2] {
+            self.write.clear();
+            self.observed.clear();
+        }
+    }
+
+    /// Drop the entries for the pages from `first` to `last`, which are in the
+    /// same half of the address space.
+    pub(super) fn remove_pages(&mut self, first: u64, last: u64) {
+        if !self.used[Half::of(first) as usize] {
+            return;
+        }
+        for table in self.tables() {
+            if first == last {
+                table.remove(first);
+            } else {
+                table.retain(|page| !(first..=last).contains(&page));
+            }
+        }
+    }
+}
+
+/// Fast TLBs of every exception level, owned by [`Aarch64JitState`]. Those of
+/// EL0 belong to the current address space.
 pub(crate) struct A64FastTlb {
     levels: [LevelTlb; 4],
     /// Whether the last native code that was entered may access memory through
@@ -132,13 +220,7 @@ pub(crate) struct A64FastTlb {
 impl Default for A64FastTlb {
     fn default() -> Self {
         Self {
-            levels: std::array::from_fn(|_| LevelTlb {
-                read: Table::new(),
-                write: Table::new(),
-                observed: Table::new(),
-                fetch: Table::new(),
-                used: false,
-            }),
+            levels: std::array::from_fn(|_| LevelTlb::new()),
             armed: false,
         }
     }
@@ -149,9 +231,10 @@ impl A64FastTlb {
         &self.levels[usize::from(el & 3)]
     }
 
-    fn level_mut(&mut self, el: u8) -> &mut LevelTlb {
+    /// The TLBs of `el`, which get an entry for `va`.
+    fn level_mut(&mut self, el: u8, va: u64) -> &mut LevelTlb {
         let level = &mut self.levels[usize::from(el & 3)];
-        level.used = true;
+        level.used[Half::of(va) as usize] = true;
         level
     }
 
@@ -163,45 +246,60 @@ impl A64FastTlb {
         table.address(va, 1)
     }
 
-    fn used_levels(&mut self) -> impl Iterator<Item = &mut LevelTlb> {
-        self.levels.iter_mut().filter(|level| level.used)
-    }
-
-    pub(crate) fn invalidate_all(&mut self) {
-        for level in self.used_levels() {
-            level.read.clear();
-            level.write.clear();
-            level.observed.clear();
-            level.fetch.clear();
-            level.used = false;
+    /// Drop the entries of the current address space. This and the following
+    /// functions are parts of those of [`Aarch64JitState`], which include the
+    /// other address spaces.
+    pub(super) fn invalidate_all(&mut self) {
+        for level in &mut self.levels {
+            level.clear();
         }
     }
 
-    /// Drop the entries that `TTBR0` translated.
-    fn invalidate_lower_half(&mut self) {
-        for level in self.used_levels() {
-            level.read.clear_lower_half();
-            level.write.clear_lower_half();
-            level.observed.clear_lower_half();
-            level.fetch.clear_lower_half();
+    pub(super) fn invalidate_half(&mut self, half: Half) {
+        for level in &mut self.levels {
+            level.clear_half(half);
         }
     }
 
-    /// Drop every entry that lets stores bypass the slow path, which finds the
-    /// stores to compiled code.
-    pub(crate) fn invalidate_writes(&mut self) {
-        for level in self.used_levels() {
-            level.write.clear();
-            level.observed.clear();
+    /// Drop the entries that `TTBR0` translated for the levels above EL0.
+    pub(super) fn invalidate_kernel_lower_half(&mut self) {
+        for level in &mut self.levels[1..] {
+            level.clear_half(Half::Lower);
         }
+    }
+
+    pub(super) fn invalidate_writes(&mut self) {
+        for level in &mut self.levels {
+            level.clear_writes();
+        }
+    }
+
+    pub(super) fn remove_pages(&mut self, first: u64, last: u64) {
+        for level in &mut self.levels {
+            level.remove_pages(first, last);
+        }
+    }
+
+    /// Exchange the TLBs of EL0, whose addresses native code knows. See
+    /// [`AArch64Cpu::jit_provide_user_tables`].
+    pub(super) fn swap_user(&mut self, other: &mut LevelTlb) {
+        std::mem::swap(&mut self.levels[0], other);
     }
 
     /// Send the next store to the page of `va` through the slow path.
     #[inline]
     pub(crate) fn invalidate_write_page(&mut self, va: u64) {
-        for level in self.used_levels() {
-            level.write.remove(va);
+        for level in &mut self.levels {
+            if level.used[Half::of(va) as usize] {
+                level.write.remove(va);
+            }
         }
+    }
+
+    /// Translate the next store to the page of `va` at `el` again, which was an
+    /// observed one.
+    pub(super) fn forget_observed_page(&mut self, el: u8, va: u64) {
+        self.level_mut(el, va).observed.remove(va);
     }
 
     /// Host address of the byte at `va` for reads at `el`.
@@ -241,25 +339,6 @@ impl Default for MissedPages {
     }
 }
 
-impl Aarch64JitState {
-    /// Changes whenever the mapping of `va` may have changed. Never zero.
-    #[inline]
-    pub(super) fn mapping_generation(&self, va: u64) -> u64 {
-        self.mapping_generations[usize::from(is_upper_half(va))]
-    }
-
-    /// Record that mappings may have changed, in the lower half of the address
-    /// space and, with `upper_half`, also in the upper half.
-    pub(in crate::aarch64) fn mapping_changed(&mut self, upper_half: bool) {
-        self.links.invalidate(upper_half);
-        self.forget_monitored_address();
-        let halves = if upper_half { 2 } else { 1 };
-        for generation in &mut self.mapping_generations[..halves] {
-            *generation = generation.wrapping_add(1).max(1);
-        }
-    }
-}
-
 impl AArch64Cpu {
     /// Whether data accesses at the current exception level may use the TLBs.
     fn tlb_covers_data(&self) -> bool {
@@ -281,17 +360,28 @@ impl AArch64Cpu {
     pub(super) fn jit_arm_fast_tlb(&mut self, registers: &mut Aarch64GuestRegs, requested: bool) {
         let armed = requested && self.may_use_caches() && self.jit_fast_tlb_allowed();
         self.jit.fast_tlb.armed = armed;
-        let tables = |level: Option<u8>| match level.filter(|_| armed) {
+        (registers.read_tlb_ptr, registers.write_tlb_ptr) =
+            self.native_tables(Some(self.current_el));
+        self.jit_provide_user_tables(registers);
+    }
+
+    /// Tell native code which TLBs serve unprivileged accesses. They are other
+    /// ones after a switch to another address space.
+    pub(super) fn jit_provide_user_tables(&self, registers: &mut Aarch64GuestRegs) {
+        (registers.user_read_tlb_ptr, registers.user_write_tlb_ptr) =
+            self.native_tables(self.unprivileged_tlb_level());
+    }
+
+    /// The tables of `level` for loads and stores of native code.
+    fn native_tables(&self, level: Option<u8>) -> (u64, u64) {
+        match level.filter(|_| self.jit.fast_tlb.armed) {
             Some(el) => {
                 let level = self.jit.fast_tlb.level(el);
-                (level.read.0.address(), level.write.0.address())
+                (level.read.native.address(), level.write.native.address())
             }
             // Linked regions do not compare the pointers with zero.
             None => (EMPTY_TABLE.address(), EMPTY_TABLE.address()),
-        };
-        (registers.read_tlb_ptr, registers.write_tlb_ptr) = tables(Some(self.current_el));
-        (registers.user_read_tlb_ptr, registers.user_write_tlb_ptr) =
-            tables(self.unprivileged_tlb_level());
+        }
     }
 
     /// The exception level whose TLB has the permissions of unprivileged loads
@@ -324,41 +414,12 @@ impl AArch64Cpu {
         controls.sctlr[controls.regime_el()] & sctlr::A != 0
     }
 
-    /// Drop every cached translation. Must be called whenever translations,
-    /// permissions, or endian/alignment controls change.
-    pub fn invalidate_jit_fast_tlb(&mut self) {
-        self.jit_count(|stats| stats.tlb_flushes += 1);
-        self.jit.fast_tlb.invalidate_all();
-        self.jit.mapping_changed(true);
-    }
-
-    /// Drop the cached translations that the change of the configuration from
-    /// `before` to the current one made stale.
-    pub(in crate::aarch64) fn jit_translation_changed(&mut self, before: &MmuConfig) {
-        let after = self.mmu.config();
-        if after == before {
-            return;
-        }
-        let lower_half_only = *before
-            == MmuConfig {
-                ttbr0: before.ttbr0,
-                ..after.clone()
-            };
-        if lower_half_only {
-            self.jit_count(|stats| stats.tlb_flushes += 1);
-            self.jit.fast_tlb.invalidate_lower_half();
-            self.jit.mapping_changed(false);
-        } else {
-            self.invalidate_jit_fast_tlb();
-        }
-    }
-
     /// Drop the cached pointers to pages for data accesses, but no compiled code.
     /// The owner of an address space without translation tables calls this after
     /// it changed the mappings of data.
     pub fn forget_jit_data_pointers(&mut self) {
         self.jit_count(|stats| stats.tlb_flushes += 1);
-        self.jit.fast_tlb.invalidate_all();
+        self.jit.forget_tlb_entries();
     }
 
     /// Run `session` while native code may use the write TLB of a memory that
@@ -377,7 +438,7 @@ impl AArch64Cpu {
         // The start obeys every request so far.
         self.kick.take(kick_bits::STORES);
         if self.memory.begin_direct_stores(&self.kick) {
-            self.jit.fast_tlb.invalidate_writes();
+            self.jit.forget_stores();
         }
         let guard = Session(self);
         session(&mut *guard.0)
@@ -387,7 +448,7 @@ impl AArch64Cpu {
     /// of this CPU cause that while native code runs.
     pub(super) fn jit_drop_revoked_stores(&mut self) {
         if self.memory.take_store_revocation() {
-            self.jit.fast_tlb.invalidate_writes();
+            self.jit.forget_stores();
         }
     }
 
@@ -399,11 +460,14 @@ impl AArch64Cpu {
 
     /// As [`Self::jit_translate_normal_page`], with the permissions of `el`.
     fn translate_normal_page_at(&self, el: u8, va_page: u64, write: bool) -> Option<u64> {
-        let (mapping, _) = self
+        let (mapping, size) = self
             .translate_address_span(va_page, write, false, el > 0)
             .ok()?;
-        let device = matches!(mapping.attributes.mem_type, MemoryType::Device(_));
-        (!device).then_some(mapping.pa)
+        if matches!(mapping.attributes.mem_type, MemoryType::Device(_)) {
+            return None;
+        }
+        self.jit.note_mapping(va_page, &mapping, size);
+        Some(mapping.pa)
     }
 
     /// Populate one 4 KiB page into the fast read or write TLB after a verified
@@ -480,7 +544,7 @@ impl AArch64Cpu {
         else {
             return;
         };
-        let level = self.jit.fast_tlb.level_mut(el);
+        let level = self.jit.fast_tlb.level_mut(el, va_page);
         let (table, target) = if observed {
             (&mut level.observed, pa_page)
         } else if write {
@@ -501,14 +565,16 @@ impl AArch64Cpu {
         }
         let va_page = pc & !0xfff;
         let privileged = self.current_el > 0;
-        let Ok((mapping, _)) = self.translate_address_span(va_page, false, true, privileged) else {
+        let translation = self.translate_address_span(va_page, false, true, privileged);
+        let Ok((mapping, size)) = translation else {
             return;
         };
         if mapping.gp || mapping.pa & 0xfff != 0 {
             return;
         }
         if let Some(host_page) = self.memory.jit_ram_page_host_ptr(mapping.pa, false) {
-            let level = self.jit.fast_tlb.level_mut(self.current_el);
+            self.jit.note_mapping(va_page, &mapping, size);
+            let level = self.jit.fast_tlb.level_mut(self.current_el, va_page);
             level.fetch.insert(va_page, host_page as u64);
             self.jit_count(|stats| stats.tlb_fills += 1);
         }
@@ -535,6 +601,9 @@ impl AArch64Cpu {
         {
             return;
         }
+        // A translation here can fail as well. The level belongs to the fault of
+        // the instruction, which may still have to be reported.
+        let fault_level = self.last_fault_level.load(Ordering::Relaxed);
         if fetch != NO_MISS {
             self.tlb_insert_fetch(fetch);
         }
@@ -546,6 +615,7 @@ impl AArch64Cpu {
                 self.tlb_insert_data(self.current_el, write, true);
             }
         }
+        self.last_fault_level.store(fault_level, Ordering::Relaxed);
     }
 
     /// The instruction word at `pc` if its page is in the fetch TLB. Such a page
@@ -707,42 +777,81 @@ mod tests {
     }
 
     #[test]
-    fn a_ttbr0_change_keeps_the_upper_half() {
-        const LOWER: u64 = 0x0000_0000_0040_2000;
-        const UPPER: u64 = 0xffff_8000_0040_2000;
-        let mut tlb = A64FastTlb::default();
-        for (el, va) in [(0, LOWER), (1, UPPER), (1, LOWER + 0x1000)] {
-            let level = tlb.level_mut(el);
-            for table in [
-                &mut level.read,
-                &mut level.write,
-                &mut level.observed,
-                &mut level.fetch,
-            ] {
-                table.insert(va, 0x5000);
+    fn every_way_to_drop_entries_reaches_all_tables() {
+        const USER: (u8, u64) = (0, 0x0000_0000_0040_2000);
+        const KERNEL: (u8, u64) = (1, 0xffff_8000_0040_2000);
+        const IDENTITY: (u8, u64) = (1, 0x0000_0000_0040_3000);
+        let last_page = !0xfff;
+        type Drop = fn(&mut A64FastTlb);
+        let cases: [(&str, Drop, [bool; 3]); 9] = [
+            ("nothing", |_| {}, [true, true, true]),
+            ("all", |tlb| tlb.invalidate_all(), [false, false, false]),
+            (
+                "lower half",
+                |tlb| tlb.invalidate_half(Half::Lower),
+                [false, true, false],
+            ),
+            (
+                "upper half",
+                |tlb| tlb.invalidate_half(Half::Upper),
+                [true, false, true],
+            ),
+            (
+                "lower half of the kernel",
+                |tlb| tlb.invalidate_kernel_lower_half(),
+                [true, true, false],
+            ),
+            (
+                "other user",
+                |tlb| tlb.swap_user(&mut LevelTlb::new()),
+                [false, true, true],
+            ),
+            (
+                "one page",
+                |tlb| tlb.remove_pages(USER.1, USER.1),
+                [false, true, true],
+            ),
+            (
+                "a block",
+                |tlb| tlb.remove_pages(0x40_0000, 0x40_3000),
+                [false, true, false],
+            ),
+            (
+                "other pages",
+                |tlb| tlb.remove_pages(0x40_4000, 0x40_7000),
+                [true, true, true],
+            ),
+        ];
+        for (name, drop, kept) in cases {
+            let mut tlb = A64FastTlb::default();
+            for (el, va) in [USER, KERNEL, IDENTITY] {
+                for table in tlb.level_mut(el, va).tables() {
+                    table.insert(va, 0x5000);
+                }
+            }
+            drop(&mut tlb);
+            for ((el, va), kept) in [USER, KERNEL, IDENTITY].into_iter().zip(kept) {
+                for (index, table) in tlb.levels[usize::from(el)].tables().iter().enumerate() {
+                    let hit = table.address(va, 8).is_some();
+                    assert_eq!(hit, kept, "{name}: EL{el} table {index} {va:#x}");
+                    assert_eq!(table.address(last_page, 8), None, "{name}");
+                }
             }
         }
-        tlb.invalidate_lower_half();
-        for (el, va, kept) in [
-            (0, LOWER, false),
-            (1, UPPER, true),
-            (1, LOWER + 0x1000, false),
-        ] {
-            let level = tlb.level(el);
-            for (name, table) in [
-                ("read", &level.read),
-                ("write", &level.write),
-                ("observed", &level.observed),
-                ("fetch", &level.fetch),
-            ] {
-                let hit = table.address(va, 8).is_some();
-                assert_eq!(hit, kept, "EL{el} {name} {va:#x}");
+    }
+
+    #[test]
+    fn a_table_is_empty_after_any_number_of_pages() {
+        let mut table = Table::new();
+        for count in [1, 3, FEW_PAGES, FEW_PAGES + 1, 3 * FEW_PAGES, 0, 2] {
+            for number in 0..count as u64 {
+                // Every third page takes the entry of an earlier one.
+                let conflict = number % 3 / 2 * A64_FAST_TLB_SIZE as u64;
+                table.insert((number / 3 + conflict) << 12, number << 12);
             }
+            table.clear();
+            assert!(*table.native == A64FastTlbTable::EMPTY, "{count} pages");
         }
-        tlb.invalidate_all();
-        assert_eq!(tlb.lookup_read(1, UPPER), None);
-        assert_eq!(tlb.lookup_write(1, UPPER), None);
-        assert_eq!(tlb.lookup_observed(1, UPPER), None);
     }
 
     #[test]

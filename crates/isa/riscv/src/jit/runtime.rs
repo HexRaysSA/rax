@@ -37,6 +37,9 @@ const SAMPLE_INTERVAL: u64 = 1 << 13;
 /// Instructions after which a jump out of a region ends a native burst, so that
 /// samples are taken. The next burst starts at the target.
 pub(super) const CHAINED_BURST: u64 = 1 << 16;
+/// Instructions up to the next jump to another region after which the time for
+/// these jumps justifies a larger region.
+const SHORT_STAY: u64 = 1 << 9;
 /// Longest native burst. It can end at any block of a region.
 const MAX_BURST: u64 = 1 << 20;
 /// Sequential instructions that the interpreter executes before the next one is
@@ -286,6 +289,9 @@ impl RiscVCpu {
         match compiles {
             Compiles::Reachable => limits.executed = None,
             Compiles::Nothing | Compiles::Executed => limits.procedure = SMALL_PROCEDURE,
+            Compiles::Hot if replaced.as_deref().is_some_and(Region::is_left_often) => {
+                limits.instructions = Limits::JOINED_INSTRUCTIONS;
+            }
             Compiles::Hot => {}
         }
 
@@ -324,6 +330,38 @@ impl RiscVCpu {
         let physical = code.source.locate(&mut reader)?;
         let region = Region::new(code, physical, specializations);
         self.publish_region(key, region, space, context)
+    }
+
+    /// Find the region at `pc` for native code that is leaving another one, and
+    /// record it in the chain table for `context`, the current one. Returns the
+    /// address of the entry. Regions stay as they are while native code runs, so
+    /// one that must be compiled or replaced returns to the runtime.
+    pub(super) fn resolve_chain(
+        &mut self,
+        pc: u64,
+        vtype: u64,
+        context: u64,
+        level: OptLevel,
+    ) -> Option<u64> {
+        let changed = self.kick.peek() != 0 || self.mem.code_epoch() != self.jit.code_epoch;
+        if changed || !self.jit.has_region(pc) {
+            return None;
+        }
+        let space = self.fetch_space();
+        let mut reader = CodeReader::new(self.mem.as_ref(), space);
+        let physical = reader.physical(pc)?;
+        let key = RegionKey::new(pc, physical, level);
+        let region = self.jit.region(&key)?;
+        let generation = self.jit.code_generation;
+        let compare = region.compared.get() != generation;
+        if region.is_unsuitable(vtype) || !region.is_current(&mut reader, compare) {
+            return None;
+        }
+        region.compared.set(generation);
+        self.jit.stats.cache_hits += 1;
+        let pages: Vec<_> = reader.translated_pages().collect();
+        self.jit.chain(&key, context, &pages)?;
+        self.jit.chain_entry(pc)
     }
 
     /// Watch the pages of a new region and make it available.
@@ -421,14 +459,15 @@ impl RiscVCpu {
         self.enter_native(&entry, policy, None).0
     }
 
-    /// Note which region native code ended in after `retired` instructions.
-    pub(super) fn sample_region(&mut self, region: &Region, retired: u64) {
+    /// Note which region native code ended in after `retired` instructions, and
+    /// whether it `departs` for another one after a short stay.
+    pub(super) fn sample_region(&mut self, region: &Region, retired: u64, departs: bool) {
         self.jit.unsampled = self.jit.unsampled.saturating_add(retired);
         if self.jit.unsampled < SAMPLE_INTERVAL {
             return;
         }
         self.jit.unsampled = 0;
-        region.sample();
+        region.sample(departs);
         if region.is_unsuitable(self.vtype) {
             self.jit.unchain(region.code.entry_pc);
         }
@@ -515,6 +554,7 @@ impl RiscVCpu {
             state: &raw mut *state,
             data: None,
             fast_tlb: entry.fast_tlb,
+            level: policy.level,
             time: policy.time,
             continues_in_handlers: policy.continues_in_handlers,
             base_cycle,
@@ -550,7 +590,13 @@ impl RiscVCpu {
         // SAFETY: Native code stores only tokens of regions in the cache, which
         // still owns them.
         let last = unsafe { &*(state.region_token as usize as *const Region) };
-        self.sample_region(last, state.retired_count);
+        // The burst can end at a jump to another region from `chain_budget` on,
+        // a count that does not depend on the code. The distance to the jump
+        // then shows how long the hart stays in a region.
+        let departs = state.exit_reason == RiscVGuestRegs::EXIT_RETURN
+            && (state.retired_count.checked_sub(state.chain_budget))
+                .is_some_and(|since| since < SHORT_STAY);
+        self.sample_region(last, state.retired_count, departs);
         self.jit.resumes = state.exit_reason == RiscVGuestRegs::EXIT_BUDGET;
         if state.jump_pc != RiscVGuestRegs::NO_JUMP {
             self.jit

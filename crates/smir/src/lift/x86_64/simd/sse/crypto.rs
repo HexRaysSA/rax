@@ -32,7 +32,7 @@ impl X86_64Lifter {
                 });
             }
         };
-        if prefix.lock || prefix.rex2.is_some() {
+        if prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -107,7 +107,6 @@ impl X86_64Lifter {
         if !prefix.operand_size_override
             || prefix.rep_prefix.is_some()
             || prefix.lock
-            || prefix.rex2.is_some()
             || (affine && !matches!(opcode, 0xCE | 0xCF))
             || (!affine && opcode != 0xCF)
         {
@@ -180,11 +179,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),
@@ -254,11 +249,7 @@ impl X86_64Lifter {
         pc: u64,
         ctx: &mut LiftContext,
     ) -> Result<LiftResult, LiftError> {
-        if !prefix.operand_size_override
-            || prefix.rep_prefix.is_some()
-            || prefix.lock
-            || prefix.rex2.is_some()
-        {
+        if !prefix.operand_size_override || prefix.rep_prefix.is_some() || prefix.lock {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),

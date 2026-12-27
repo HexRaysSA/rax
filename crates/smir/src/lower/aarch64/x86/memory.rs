@@ -89,6 +89,14 @@ impl EffectiveAddress {
         }
     }
 
+    /// The linear address `displacement` bytes behind the one in a host register.
+    pub(super) fn displaced(base: u8, displacement: i64) -> Self {
+        Self {
+            displacement,
+            ..Self::register(base)
+        }
+    }
+
     /// The offset `register`, modulo `2^bits`, in a segment. Linear addresses
     /// have 32 bits outside 64-bit mode.
     pub(super) fn segmented(
@@ -385,9 +393,17 @@ impl RegionEmitter<'_> {
     /// is `out` or an unchanged base register. Writes `S2`, which `out` must
     /// not be.
     pub(super) fn emit_address(&mut self, address: &EffectiveAddress, out: u8) -> u8 {
-        let asm = &mut self.asm;
         let x = address.offset_bits == 64;
         let displacement = address.displacement;
+        if let (None, None, Some(segment)) = (address.base, address.index, address.segment)
+            && x
+            && !address.linear32
+        {
+            self.emit_segment_base(segment, out);
+            self.asm.add_imm(true, out, out, displacement, S2);
+            return out;
+        }
+        let asm = &mut self.asm;
         let mut reg = out;
         match (address.base, address.index) {
             (Some(base), None) if displacement == 0 => {
@@ -420,22 +436,27 @@ impl RegionEmitter<'_> {
             reg = out;
         }
         if let Some(segment) = address.segment {
-            match segment {
-                SegmentBase::State(offset) => asm.ldr(3, S2, STATE, offset),
-                SegmentBase::Extension(offset) => {
-                    asm.ldr(3, S2, STATE, EXT_POINTER);
-                    asm.ldr(3, S2, S2, offset);
-                }
-            }
-            asm.add(true, out, reg, S2);
+            self.emit_segment_base(segment, S2);
+            self.asm.add(true, out, reg, S2);
             reg = out;
         }
         // 32-bit operations have already truncated an address without a base.
         if address.linear32 && (x || address.segment.is_some()) {
-            asm.mov(false, out, reg);
+            self.asm.mov(false, out, reg);
             reg = out;
         }
         reg
+    }
+
+    fn emit_segment_base(&mut self, segment: SegmentBase, out: u8) {
+        let asm = &mut self.asm;
+        match segment {
+            SegmentBase::State(offset) => asm.ldr(3, out, STATE, offset),
+            SegmentBase::Extension(offset) => {
+                asm.ldr(3, out, STATE, EXT_POINTER);
+                asm.ldr(3, out, out, offset);
+            }
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -538,16 +559,15 @@ impl RegionEmitter<'_> {
     }
 
     /// Translate an operand with a window, or branch to `separate`. The result
-    /// uses the registers of the address, the one of the window and `S2`. `S0`
-    /// and `S1` are free afterwards.
+    /// uses the register of the window. The scratch registers are free
+    /// afterwards.
     fn emit_window_translation(
         &mut self,
         address: &EffectiveAddress,
-        base: u8,
         lookup: WindowLookup,
         separate: Label,
     ) -> HostAddress {
-        let distance = lookup.window.distance;
+        let pointer = lookup.window.pointer;
         match lookup.opens {
             Some(range) => {
                 let lowest = EffectiveAddress {
@@ -555,19 +575,13 @@ impl RegionEmitter<'_> {
                     ..*address
                 };
                 let linear = self.emit_address(&lowest, S0);
-                self.emit_entry(linear, range.writes, distance);
+                self.emit_entry(linear, range.writes, pointer);
+                self.asm.add(true, pointer, pointer, linear);
                 self.emit_page_test(linear, range.bytes, separate);
             }
-            None => self.asm.cbz(true, distance, separate),
+            None => self.asm.cbz(true, pointer, separate),
         }
-        if address.displacement == 0 {
-            return HostAddress::sum(distance, base);
-        }
-        self.asm.add(true, S2, base, distance);
-        HostAddress {
-            displacement: address.displacement,
-            ..HostAddress::register(S2)
-        }
+        HostAddress::displaced(pointer, lookup.displacement)
     }
 
     /// Compute a host address. Returns the register that holds it, which is
@@ -585,9 +599,9 @@ impl RegionEmitter<'_> {
     }
 
     /// Give later accesses of a run a lookup of their own.
-    pub(super) fn close_window(&mut self, distance: Option<u8>) {
-        if let Some(distance) = distance {
-            self.asm.movi(distance, 0);
+    pub(super) fn close_window(&mut self, pointer: Option<u8>) {
+        if let Some(pointer) = pointer {
+            self.asm.movi(pointer, 0);
         }
     }
 
@@ -621,16 +635,15 @@ impl RegionEmitter<'_> {
             out,
             resume: self.asm.label(),
         };
-        match (lookup, address.base) {
-            (Lookup::Window(lookup), Some(base)) => {
+        match lookup {
+            Lookup::Window(lookup) => {
                 let separate = self.cold_stub(ColdKind::SeparateAddress {
                     record,
                     access,
                     opened: lookup.opened(),
                 });
-                let host = self.emit_window_translation(address, base, lookup, separate);
-                let reg = self.emit_host_address(host, out);
-                debug_assert_eq!(reg, out, "the address is a sum");
+                let host = self.emit_window_translation(address, lookup, separate);
+                self.emit_address_result(host, out);
             }
             _ if self.tests_alignment_first(size) => {
                 let other = self.cold_stub(ColdKind::SeparateAddress {
@@ -736,14 +749,14 @@ impl RegionEmitter<'_> {
             target,
             resume: self.asm.label(),
         };
-        match (lookup, address.base) {
-            (Lookup::Window(lookup), Some(base)) => {
+        match lookup {
+            Lookup::Window(lookup) => {
                 let separate = self.cold_stub(ColdKind::SeparateLoad {
                     record,
                     access,
                     opened: lookup.opened(),
                 });
-                let host = self.emit_window_translation(address, base, lookup, separate);
+                let host = self.emit_window_translation(address, lookup, separate);
                 self.emit_host_load(host, access);
             }
             _ if self.tests_alignment_first(size) => {
@@ -858,14 +871,14 @@ impl RegionEmitter<'_> {
             source,
             resume: self.asm.label(),
         };
-        match (lookup, address.base) {
-            (Lookup::Window(lookup), Some(base)) => {
+        match lookup {
+            Lookup::Window(lookup) => {
                 let separate = self.cold_stub(ColdKind::SeparateStore {
                     record,
                     access,
                     opened: lookup.opened(),
                 });
-                let host = self.emit_window_translation(address, base, lookup, separate);
+                let host = self.emit_window_translation(address, lookup, separate);
                 self.emit_host_store(host, size, source, Some(access));
             }
             _ if self.tests_alignment_first(size) => {
@@ -911,9 +924,13 @@ impl RegionEmitter<'_> {
                 }
             }
             strategy => {
-                // Every address that cold code may need is in S2 afterwards.
-                let base = self.emit_host_address(host, S2);
-                debug_assert!(base == S2 || unaligned.is_none());
+                // Cold code expects the address of the operand in S2.
+                let base = if unaligned.is_some() {
+                    self.emit_host_operand(host);
+                    S2
+                } else {
+                    self.emit_host_address(host, S2)
+                };
                 if strategy == ResolvedTsoStrategy::SoftwareLrcpc
                     && let Some(access) = unaligned
                 {

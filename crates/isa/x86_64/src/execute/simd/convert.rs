@@ -47,7 +47,7 @@ pub fn cvtpd2ps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
     // Read 128 bits (two f64 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -134,7 +134,7 @@ pub fn cvtdq2ps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
     // Read 128 bits (four i32 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -168,7 +168,7 @@ pub fn cvtps2dq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
     // Read 128 bits (four f32 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -202,7 +202,7 @@ pub fn cvttps2dq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 
     // Read 128 bits (four f32 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -266,7 +266,7 @@ pub fn cvtpd2dq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
     // Read 128 bits (two f64 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -296,7 +296,7 @@ pub fn cvttpd2dq(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 
     // Read 128 bits (two f64 values) from source
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -639,7 +639,7 @@ pub fn cvtpd2pi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
     // Read 128 bits (two f64 values) from XMM or memory
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])
@@ -666,7 +666,7 @@ pub fn cvttpd2pi(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
 
     // Read 128 bits (two f64 values) from XMM or memory
     let (src_low, src_high) = if is_memory {
-        (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+        vcpu.load_xmm(addr)?
     } else {
         let xmm_src = rm as usize;
         (vcpu.regs.xmm[xmm_src][0], vcpu.regs.xmm[xmm_src][1])

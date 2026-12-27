@@ -27,6 +27,7 @@ fn vcpu() -> X86_64Vcpu {
 /// A CPU in 32-bit mode.
 fn vcpu32() -> X86_64Vcpu {
     let mut vcpu = vcpu();
+    vcpu.sregs.cr0 |= 1;
     vcpu.sregs.efer = 0;
     vcpu.sregs.cs.l = false;
     vcpu.sregs.cs.db = true;
@@ -37,15 +38,38 @@ fn step(vcpu: &mut X86_64Vcpu, code: &[u8]) {
     step_at(vcpu, CODE, code);
 }
 
-fn step_at(vcpu: &mut X86_64Vcpu, start: u64, code: &[u8]) {
+fn write_code(vcpu: &mut X86_64Vcpu, start: u64, code: &[u8]) {
     for (address, &byte) in (start..).zip(code) {
-        vcpu.write_mem(address, byte.into(), 1).unwrap();
+        vcpu.write_mem(address, u64::from(byte), 1).unwrap();
     }
+}
+
+fn step_at(vcpu: &mut X86_64Vcpu, start: u64, code: &[u8]) {
+    write_code(vcpu, start, code);
     vcpu.regs.rip = start;
     let exit = vcpu
         .step()
         .unwrap_or_else(|error| panic!("{code:02X?}: {error}"));
     assert!(exit.is_none(), "{code:02X?}: {exit:?}");
+}
+
+/// The processor reads 128 bits, although only the low half is the count (Intel
+/// SDM Vol. 2B, PSRLW/PSRLD/PSRLQ).
+#[test]
+fn the_shift_count_in_memory_has_128_bits() {
+    const END_OF_MEMORY: u64 = 0x20000;
+    for code in [
+        &[0xC5, 0xF1, 0xD2, 0x03][..],         // VPSRLD XMM0, XMM1, [RBX]
+        &[0x62, 0xF1, 0x75, 0x08, 0xD2, 0x03], // the same with an EVEX prefix
+    ] {
+        for (distance, is_readable) in [(16, true), (8, false)] {
+            let mut vcpu = vcpu();
+            write_code(&mut vcpu, CODE, code);
+            vcpu.regs.rip = CODE;
+            vcpu.regs.rbx = END_OF_MEMORY - distance;
+            assert_eq!(vcpu.step().is_ok(), is_readable, "{code:02X?}");
+        }
+    }
 }
 
 /// Fill registers 0 to 3 up to bit 511, with different values in each.

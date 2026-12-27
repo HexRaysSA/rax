@@ -1,4 +1,5 @@
 use crate::common::*;
+use rax::error::Error;
 use rax::isa::x86_64::X86_64Vcpu;
 use std::sync::Arc;
 
@@ -236,12 +237,14 @@ fn test_far_call_same_privilege_level() {
 
 #[test]
 fn test_far_call_conforming_segment() {
-    // Call using an alternate GDT selector (descriptor checks not modeled).
+    // A conforming code segment of the same privilege level.
     let code = [
         0x9a, 0x00, 0x20, 0x10, 0x00, // CALL 0x0010:0x2000
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let conforming_code = encode_descriptor(0, 0xFFFF, 0x9E, 0);
+    install_gdt_descriptor(&mut vcpu, &mem, 0x10, conforming_code);
 
     let target_code = [
         0x48, 0xc7, 0xc2, 0xbb, 0x00, 0x00, 0x00, // MOV RDX, 0xBB
@@ -260,12 +263,18 @@ fn test_far_call_conforming_segment() {
 
 #[test]
 fn test_far_call_through_call_gate_basic() {
-    // Call through a call gate descriptor
+    // A call gate of IA-32e mode has 16 bytes and leads to 64-bit code. The
+    // offset in the instruction has no meaning (Intel SDM Vol. 3A, 6.8.3.1).
+    const HANDLER_CS: u16 = 0x28;
     let code = [
-        0x9a, 0x00, 0x20, 0x10, 0x00, // CALL 0x0010:0x2000 (call gate selector)
+        0x9a, 0xff, 0xff, 0x30, 0x00, // CALL 0x0030:0xFFFF
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    // Offset 0x2000, present, DPL 0, type 0xC.
+    let gate = [0x00, 0x20, HANDLER_CS as u8, 0x00, 0x00, 0x8C, 0x00, 0x00];
+    install_gdt_descriptor(&mut vcpu, &mem, 0x30, gate);
+    install_gdt_descriptor(&mut vcpu, &mem, 0x38, [0; 8]);
 
     let target_code = [
         0x48, 0xc7, 0xc3, 0xcc, 0x00, 0x00, 0x00, // MOV RBX, 0xCC
@@ -276,6 +285,13 @@ fn test_far_call_through_call_gate_basic() {
 
     let regs = run_until_hlt(&mut vcpu).unwrap();
     assert_eq!(regs.rbx, 0xcc);
+    let sregs = vcpu.get_sregs().unwrap();
+    assert_eq!(sregs.cs.selector, HANDLER_CS);
+    assert!(sregs.cs.l);
+    // The return address has 64-bit elements.
+    assert_eq!(regs.rsp, STACK_ADDR - 16);
+    let frame = [regs.rsp, regs.rsp + 8].map(|at| mem.read_obj::<u64>(GuestAddress(at)).unwrap());
+    assert_eq!(frame, [CODE_ADDR + 5, 0x08]);
 }
 
 #[test]
@@ -316,46 +332,50 @@ fn test_far_call_call_gate_parameter_copy() {
 
 #[test]
 fn test_far_call_through_task_gate() {
-    // NOTE: Task gates are not supported in IA-32e mode; this verifies the
-    // emulator's simplified far-call transfer only.
+    // IA-32e mode has no task gates (Intel SDM Vol. 2A, CALL).
     let code = [
-        0x9a, 0x00, 0x20, 0x18, 0x00, // CALL 0x0018:0x2000 (task gate)
+        0x9a, 0x00, 0x20, 0x30, 0x00, // CALL 0x0030:0x2000
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let task_gate = [0x00, 0x00, TSS_SELECTOR as u8, 0x00, 0x00, 0x85, 0x00, 0x00];
+    install_gdt_descriptor(&mut vcpu, &mem, 0x30, task_gate);
 
-    let target_code = [
-        0x48, 0xc7, 0xc4, 0xdd, 0x00, 0x00, 0x00, // MOV RSP, 0xDD
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    assert_eq!(regs.rsp, 0xdd);
+    let error = run_until_hlt(&mut vcpu).unwrap_err();
+    assert!(
+        matches!(error, Error::GeneralProtection { error_code: 0x30 }),
+        "{error}"
+    );
+    let regs = vcpu.get_regs().unwrap();
+    assert_eq!((regs.rip, regs.rsp), (CODE_ADDR, STACK_ADDR));
 }
 
 #[test]
 fn test_far_call_task_gate_saves_state() {
-    // NOTE: Task gates are not supported in IA-32e mode; this verifies the
-    // emulator's simplified far-call transfer only.
+    // IA-32e mode has no task switches (Intel SDM Vol. 3A, 9.7). A selector of
+    // a TSS changes neither the registers nor the TSS.
     let code = [
-        0x48, 0xc7, 0xc0, 0x42, 0x00, 0x00, 0x00, // MOV RAX, 0x42
-        0x9a, 0x00, 0x20, 0x18, 0x00, // CALL task gate
+        0xb8, 0x42, 0x00, // MOV AX, 0x42
+        0x9a, 0x00, 0x20, 0x18, 0x00, // CALL 0x0018:0x2000
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let read_tss = || {
+        let mut tss = [0_u8; 0x68];
+        mem.read_slice(&mut tss, GuestAddress(TSS_BASE)).unwrap();
+        tss
+    };
+    let before = read_tss();
 
-    let target_code = [
-        0x48, 0xc7, 0xc0, 0x99, 0x00, 0x00, 0x00, // MOV RAX, 0x99
-        0xf4,
-    ];
-    mem.write_slice(&target_code, vm_memory::GuestAddress(0x2000))
-        .unwrap();
-
-    let regs = run_until_hlt(&mut vcpu).unwrap();
-    // New task should have different RAX
-    assert_eq!(regs.rax, 0x99);
+    let error = run_until_hlt(&mut vcpu).unwrap_err();
+    assert!(
+        matches!(error, Error::GeneralProtection { error_code: 0x18 }),
+        "{error}"
+    );
+    let regs = vcpu.get_regs().unwrap();
+    assert_eq!((regs.rax, regs.rip), (0x42, CODE_ADDR + 3));
+    assert_eq!(vcpu.get_sregs().unwrap().tr.selector, TSS_SELECTOR);
+    assert_eq!(read_tss(), before);
 }
 
 // ============================================================================
@@ -500,6 +520,8 @@ fn test_far_call_nested_different_segments() {
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    let second_code = encode_descriptor(0, 0xFFFF, 0x9A, 0);
+    install_gdt_descriptor(&mut vcpu, &mem, 0x10, second_code);
 
     let level1_code = [
         0x9a, 0x00, 0x30, 0x10, 0x00, // CALL 0x0010:0x3000 (different segment)
@@ -717,6 +739,9 @@ fn test_far_call_max_offset_32bit() {
         0xf4,
     ];
     let (mut vcpu, mem) = setup_vm_compat(&code, None);
+    // The limit of 16-bit code would not contain the offset.
+    let large_code = encode_descriptor(0, 0xF_FFFF, 0x9A, 0b1000);
+    install_gdt_descriptor(&mut vcpu, &mem, 0x08, large_code);
 
     let target_code = [0xf4];
     mem.write_slice(&target_code, vm_memory::GuestAddress(0x00FF_FFFF))

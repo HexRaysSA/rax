@@ -15,24 +15,11 @@ const DR7_GD: u64 = 1 << 13;
 
 /// Current Privilege Level of the executing code.
 ///
-/// The CPL is the low two bits of the CS selector in protected mode, except
-/// that virtual-8086 mode always executes with effective CPL 3. In real mode
-/// (CR0.PE=0) there is no privilege concept and the processor effectively runs
-/// as ring 0; many rax test fixtures also leave CS unset (selector 0) while
-/// exercising privileged instructions, so a non-protected-mode vCPU must be
-/// treated as CPL 0 to avoid spurious faults.
+/// Real mode has no privilege levels and executes as level 0. Virtual-8086 mode
+/// is always level 3.
 #[inline]
 pub(super) fn current_cpl(vcpu: &X86_64Vcpu) -> u8 {
-    // CR0.PE (bit 0) distinguishes protected mode from real mode.
-    if vcpu.sregs.cr0 & 1 == 0 {
-        return 0;
-    }
-    // RFLAGS.VM (bit 17) identifies virtual-8086 mode. CS.RPL is not an
-    // authoritative privilege indicator there.
-    if vcpu.regs.rflags & (1 << 17) != 0 {
-        return 3;
-    }
-    (vcpu.sregs.cs.selector & 0x3) as u8
+    vcpu.cpl()
 }
 
 /// Returns true if the current code is privileged (CPL == 0).

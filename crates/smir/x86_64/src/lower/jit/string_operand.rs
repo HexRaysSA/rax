@@ -3,7 +3,8 @@
 //! If the elements of an operand lie in one page of the TLB, the host runs the
 //! same instruction with host addresses in RSI and RDI. DF of the host is the
 //! one of the guest. This holds for single elements of every instruction, and
-//! for `REP MOVS` and `REP STOS` with DF = 0. The helper runs all others.
+//! for the repeated ones except `LODS` with DF = 0. The helper runs all others.
+//! A comparison needs its complete count in the page, although it can end early.
 
 use super::super::{X86_64Lowerer, X86Cond, X86Emitter};
 use super::fast_tlb::{FastTlbAddr, host_supports_lahf_lm};
@@ -113,7 +114,7 @@ impl X86_64Lowerer {
             width,
             narrow: address_width == OpWidth::W32,
         };
-        if string.is_repeated() && !string.writes_memory() {
+        if string.is_repeated() && kind == X86StringKind::Lods {
             return None;
         }
         // In 64-bit mode, RCX can have bits above a 32-bit count, and an index

@@ -35,7 +35,7 @@ impl Mmu {
         if offset > 4096 - LEN {
             return None;
         }
-        if self.flat.is_some() {
+        if self.flat.is_some() || self.observes_fetches(rip) {
             return None;
         }
         let key = self.jit_exec_validation_key(sregs)?;
@@ -348,6 +348,37 @@ impl Mmu {
         self.code_pages
             .notify_write_memory(&self.memory, paddr, buf.len(), self.kick.as_ref());
         Ok(())
+    }
+
+    /// Copy `len` bytes from `source` to `destination` in one pass, if they do
+    /// not overlap and are RAM. Returns false without an effect otherwise, or if
+    /// something needs the loads in front of the stores: the watch of a device,
+    /// or another CPU, for which the host has to order them.
+    ///
+    /// The caller has established that no device answers at the two ranges.
+    #[cfg(feature = "smir-jit")]
+    pub(crate) fn copy_ram(&mut self, source: u64, destination: u64, len: usize) -> bool {
+        if source.abs_diff(destination) < len as u64
+            || !self.in_ram(source, len)
+            || !self.in_ram(destination, len)
+            || self.host_ordering.is_software()
+            || rax_memory::reservations::write_watches_active()
+        {
+            return false;
+        }
+        let host = self.ram_host_base + destination as usize;
+        // SAFETY: Both ranges are in the RAM that `ram_host_base` maps, which
+        // `memory` keeps alive, and they do not overlap.
+        unsafe {
+            rax_memory::atomic_ram::copy_bytes_relaxed_ptr(
+                (self.ram_host_base + source as usize) as *const u8,
+                host as *mut u8,
+                len,
+            );
+        }
+        self.memory_domain.notify_host_write(host, len);
+        self.notify_code_write(host, len);
+        true
     }
 
     fn write_observed_ram(&self, paddr: u64, buf: &[u8]) -> Result<()> {

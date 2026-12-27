@@ -15,6 +15,29 @@ use super::watchpoints::WatchpointKind;
 use super::{GdbChannels, GdbCommand, GdbResponse};
 use crate::config::ArchKind;
 
+/// Interrupts the running target and returns the stop that ends its run.
+///
+/// The target can have stopped by itself a moment before. The interrupt is then
+/// answered by a second stop, which no later request may take for its own reply.
+/// A query behind the interrupt shows where the stops end.
+fn interrupt(channels: &GdbChannels) -> GdbResponse {
+    for command in [GdbCommand::Interrupt, GdbCommand::CurrentThread] {
+        if channels.cmd_tx.send(command).is_err() {
+            return GdbResponse::Error(1);
+        }
+    }
+    let mut stop = None;
+    loop {
+        match channels.resp_rx.recv() {
+            Ok(GdbResponse::Text(_)) | Err(_) => return stop.unwrap_or(GdbResponse::Error(1)),
+            Ok(GdbResponse::Exited(code)) => return GdbResponse::Exited(code),
+            Ok(response) => {
+                stop.get_or_insert(response);
+            }
+        }
+    }
+}
+
 /// Wait for a stop response from VMM while also checking for interrupt (`0x03`)
 /// from the debugger. Preserves any non-`0x03` bytes read from the TCP stream
 /// in `pending` so pipelined client packets are never lost.
@@ -27,11 +50,7 @@ pub(super) fn wait_for_stop_or_interrupt(
     if let Some(pos) = pending.iter().position(|&b| b == 0x03) {
         pending.remove(pos);
         debug!("Received buffered interrupt (0x03) during execution");
-        channels.cmd_tx.send(GdbCommand::Interrupt).ok();
-        return match channels.resp_rx.recv() {
-            Ok(resp) => Ok(resp),
-            Err(_) => Ok(GdbResponse::Error(1)),
-        };
+        return Ok(interrupt(channels));
     }
 
     // Set stream to non-blocking so we can poll for interrupts
@@ -64,12 +83,8 @@ pub(super) fn wait_for_stop_or_interrupt(
                     pending.extend_from_slice(&buf[..pos]);
                     pending.extend_from_slice(&buf[pos + 1..n]);
                     debug!("Received interrupt (0x03) during execution");
-                    channels.cmd_tx.send(GdbCommand::Interrupt).ok();
                     stream.set_nonblocking(false)?;
-                    match channels.resp_rx.recv() {
-                        Ok(resp) => return Ok(resp),
-                        Err(_) => return Ok(GdbResponse::Error(1)),
-                    }
+                    return Ok(interrupt(channels));
                 }
                 // Preserve non-ACK bytes (e.g., pipelined packets) for the main loop.
                 for &b in &buf[..n] {

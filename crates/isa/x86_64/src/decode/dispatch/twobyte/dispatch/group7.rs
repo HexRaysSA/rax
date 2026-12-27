@@ -3,7 +3,7 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use crate::cpu::{FpuState, InsnContext, X86_64Vcpu};
+use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 use crate::flags;
 use crate::memory::AccessType;
@@ -23,14 +23,12 @@ fn is_canonical_48(addr: u64) -> bool {
 impl X86_64Vcpu {
     #[inline(always)]
     fn monitor_mwait_cpl0(&self) -> bool {
-        self.regs.rflags & (1 << 17) == 0
-            && (self.sregs.cr0 & 1 == 0 || self.sregs.cs.selector & 3 == 0)
+        self.cpl() == 0
     }
 
     #[inline(always)]
     fn clac_stac_allowed(&self) -> bool {
-        self.regs.rflags & flags::bits::VM == 0
-            && (self.sregs.cr0 & 1 == 0 || self.sregs.cs.selector & 3 == 0)
+        self.cpl() == 0
     }
 
     #[inline(always)]
@@ -184,7 +182,7 @@ impl X86_64Vcpu {
                         return Ok(None);
                     }
                     // #GP(0) if CPL != 0.
-                    if self.sregs.cr0 & 1 != 0 && (self.sregs.cs.selector & 3) != 0 {
+                    if self.cpl() != 0 {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
@@ -367,7 +365,7 @@ impl X86_64Vcpu {
                     if !self.sregs.cs.l {
                         return self.inject_undefined_instruction();
                     }
-                    if (self.sregs.cs.selector & 3) != 0 {
+                    if self.cpl() != 0 {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
@@ -436,12 +434,7 @@ impl X86_64Vcpu {
                     // implementation-dependent wake event. Validate every
                     // architecturally faulting input before changing flags.
                     let control = self.get_reg(rm, 4) as u32;
-                    if control & !1 != 0
-                        || (self.sregs.cr0 & 1 != 0
-                            && self.sregs.cr4 & CR4_TSD != 0
-                            && (self.regs.rflags & flags::bits::VM != 0
-                                || self.sregs.cs.selector & 3 != 0))
-                    {
+                    if control & !1 != 0 || (self.sregs.cr4 & CR4_TSD != 0 && self.cpl() != 0) {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
@@ -564,42 +557,17 @@ impl X86_64Vcpu {
                     }
                     // FXSAVE - save FPU/SSE state (512 bytes)
                     // Zero the reserved fields first. Bytes 464:511 are
-                    // available to software and are not written.
-                    for i in 0..58 {
-                        self.write_mem(addr + i * 8, 0u64, 8)?;
+                    // available to software and are not written, and neither
+                    // are XMM8 to XMM15 and what follows outside 64-bit mode.
+                    // A page fault leaves the area unchanged.
+                    self.check_area_is_writable(addr, 0, 464)?;
+                    let written = if self.sregs.cs.l { 464 } else { 288 };
+                    for offset in (0..written).step_by(8) {
+                        self.write_area(addr, offset, 0)?;
                     }
-                    // FCW at offset 0
-                    self.write_mem16(addr, self.fpu.control_word)?;
-                    // FSW at offset 2
-                    self.write_mem16(addr + 2, self.fpu.status_word)?;
-                    // Abridged FTW at offset 4 (1 byte, 1 bit per register)
-                    let mut abtw = 0u8;
-                    for i in 0..8 {
-                        let tag = (self.fpu.tag_word >> (i * 2)) & 3;
-                        if tag != 3 {
-                            abtw |= 1 << i;
-                        }
-                    }
-                    self.mmu.write_u8(addr + 4, abtw, &self.sregs)?;
-                    // FOP at offset 6
-                    self.write_mem16(addr + 6, self.fpu.last_opcode)?;
-                    // FIP at offset 8 and FDP at offset 16
-                    self.save_x87_pointers(addr, ctx.any_rex_w())?;
-                    // MXCSR at offset 24
-                    self.write_mem32(addr + 24, self.mxcsr)?;
-                    // MXCSR_MASK at offset 28
-                    self.write_mem32(addr + 28, 0xFFFF)?;
-                    // ST0-ST7 at offset 32 (16 bytes each)
-                    for i in 0..8 {
-                        let bytes = self.fpu.get_st_raw(i as u8);
-                        self.write_bytes(addr + 32 + (i as u64) * 16, &bytes)?;
-                    }
-                    // XMM0-XMM15 at offset 160 (16 bytes each)
-                    for i in 0..16 {
-                        let xmm = self.regs.xmm[i];
-                        self.write_mem64(addr + 160 + (i as u64) * 16, xmm[0])?;
-                        self.write_mem64(addr + 160 + (i as u64) * 16 + 8, xmm[1])?;
-                    }
+                    self.save_x87_area(addr, ctx.any_rex_w())?;
+                    self.save_mxcsr_area(addr)?;
+                    self.save_xmm_area(addr)?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }
@@ -610,38 +578,16 @@ impl X86_64Vcpu {
                     // FXRSTOR - restore FPU/SSE state (512 bytes)
                     // SDM 086 Vol. 1 §10.5.3: reject an illegal MXCSR before
                     // loading x87/SSE state. MXCSR_MASK in the image is ignored.
-                    let mxcsr = self.read_mem32(addr + 24)?;
+                    let mxcsr = self.read_mem32(self.segment_linear(addr, 24))?;
                     if !mxcsr_value_is_valid(mxcsr) {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
-                    // FCW at offset 0
-                    self.fpu.control_word = self.read_mem16(addr)?;
-                    // FSW at offset 2
-                    self.fpu.status_word = self.read_mem16(addr + 2)?;
-                    self.fpu.top = ((self.fpu.status_word >> 11) & 7) as u8;
-                    // Abridged FTW at offset 4
-                    let abtw = self.mmu.read_u8(addr + 4, &self.sregs)?;
-                    // FOP at offset 6
-                    self.fpu.last_opcode = self.read_mem16(addr + 6)? & FpuState::OPCODE_BITS;
-                    // FIP at offset 8 and FDP at offset 16
-                    self.restore_x87_pointers(addr, ctx.any_rex_w())?;
-                    // MXCSR at offset 24
+                    // A page fault leaves the state unchanged.
+                    self.check_area_is_readable(addr, 0, 416)?;
+                    self.restore_x87_area(addr, ctx.any_rex_w())?;
                     self.mxcsr = mxcsr;
-                    // ST0-ST7 at offset 32
-                    for i in 0..8 {
-                        let bytes = self.read_bytes(addr + 32 + (i as u64) * 16, 10)?;
-                        // Stack order.
-                        let idx = self.fpu.st_index(i as u8);
-                        self.fpu.st[idx].copy_from_slice(&bytes);
-                    }
-                    // Full tags from the abridged word and the loaded registers.
-                    self.fpu.restore_abridged_tag_word(abtw);
-                    // XMM0-XMM15 at offset 160
-                    for i in 0..16 {
-                        self.regs.xmm[i][0] = self.read_mem64(addr + 160 + (i as u64) * 16)?;
-                        self.regs.xmm[i][1] = self.read_mem64(addr + 160 + (i as u64) * 16 + 8)?;
-                    }
+                    self.restore_xmm_area(addr)?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }
@@ -677,6 +623,9 @@ impl X86_64Vcpu {
                     if !self.require_cr0_ts_clear_for_nm()? {
                         return Ok(None);
                     }
+                    if !self.check_xsave_area(addr)? {
+                        return Ok(None);
+                    }
                     self.save_xsave_standard(addr, reg_op == 6, ctx.any_rex_w())?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
@@ -694,11 +643,7 @@ impl X86_64Vcpu {
                     else {
                         return Ok(None);
                     };
-                    if restore.compacted {
-                        self.restore_xsave_compacted_area(addr, restore)?;
-                    } else {
-                        self.restore_xsave_standard_area(addr, restore)?;
-                    }
+                    self.restore_xsave_area(addr, restore)?;
                     self.regs.rip += ctx.cursor as u64;
                     Ok(None)
                 }

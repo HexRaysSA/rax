@@ -11,10 +11,11 @@
 //! FCMOVcc and the FCOMI family.
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::linear::is_canonical_range;
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::{Error, MemoryAccessKind, Result};
 use rax_smir::ir::memory::MemoryError;
-use rax_smir::ir::ops::{X86X87ControlKind, X86X87DataKind};
+use rax_smir::ir::ops::{X86X87ControlKind, X86X87DataKind, X86X87EnvWidth};
 use rax_smir::ir::types::Condition;
 use rax_smir::lift::x86_64::{X87Form, x87_form};
 use rax_smir_interpreter::interpret::{SmirInterpreter, X87Memory};
@@ -117,11 +118,6 @@ fn is_non_waiting(kind: X86X87ControlKind) -> bool {
     )
 }
 
-#[inline]
-fn is_canonical_48(addr: u64) -> bool {
-    ((addr as i64) << 16 >> 16) as u64 == addr
-}
-
 /// The MMU checks individual translated pages, but its noncanonical error is
 /// always #GP. Classify the entire x87 operand before translation so an SS
 /// reference raises #SS even when only a later byte is noncanonical.
@@ -130,13 +126,7 @@ fn noncanonical_operand(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
     if vcpu.sregs.efer & (EFER_LME | EFER_LMA) != (EFER_LME | EFER_LMA) || len == 0 {
         return false;
     }
-    let Some(last) = u64::try_from(len - 1)
-        .ok()
-        .and_then(|offset| addr.checked_add(offset))
-    else {
-        return true;
-    };
-    !is_canonical_48(addr) || !is_canonical_48(last)
+    !is_canonical_range(addr, len as u64)
 }
 
 /// Guest memory for the shared x87 core. A fault is kept as the engine's own
@@ -153,7 +143,11 @@ impl X87Memory for DirectMemory<'_> {
             self.noncanonical = true;
             return Err(MemoryError::AccessViolation { addr, write: false });
         }
-        match self.vcpu.read_bytes(addr, buf.len()) {
+        let checked = self
+            .vcpu
+            .check_alignment(addr, data_alignment(buf.len()), MemoryAccessKind::Read)
+            .and_then(|()| self.vcpu.read_bytes(addr, buf.len()));
+        match checked {
             Ok(bytes) => {
                 buf.copy_from_slice(&bytes);
                 Ok(())
@@ -170,10 +164,28 @@ impl X87Memory for DirectMemory<'_> {
             self.noncanonical = true;
             return Err(MemoryError::AccessViolation { addr, write: true });
         }
-        self.vcpu.write_bytes(addr, data).map_err(|error| {
-            self.fault = Some(error);
-            MemoryError::AccessViolation { addr, write: true }
-        })
+        self.vcpu
+            .check_alignment(addr, data_alignment(data.len()), MemoryAccessKind::Write)
+            .and_then(|()| self.vcpu.write_bytes(addr, data))
+            .map_err(|error| {
+                self.fault = Some(error);
+                MemoryError::AccessViolation { addr, write: true }
+            })
+    }
+}
+
+/// Alignment of an x87 operand with `length` bytes. An operand of 80 bits needs
+/// 8 bytes (Intel SDM 086 Vol. 3A, Table 7-7).
+fn data_alignment(length: usize) -> u8 {
+    length.min(8) as u8
+}
+
+/// Bytes of a field of the environment image, which is also its alignment (Intel
+/// SDM 086 Vol. 3A, Table 7-7).
+fn field_bytes(width: X86X87EnvWidth) -> u8 {
+    match width {
+        X86X87EnvWidth::W16 => 2,
+        X86X87EnvWidth::W32 => 4,
     }
 }
 
@@ -324,25 +336,41 @@ fn control(
         addr.map(|(linear, _)| linear)
             .ok_or_else(|| Error::Emulator(format!("x87 {kind:?} requires a memory operand")))
     };
-    let len = match kind {
-        X86X87ControlKind::StoreStatusWord
-        | X86X87ControlKind::StoreControlWord
-        | X86X87ControlKind::LoadControlWord => Some(2),
-        X86X87ControlKind::LoadEnvironment(width) | X86X87ControlKind::StoreEnvironment(width) => {
-            Some(SmirInterpreter::x86_x87_environment_len(width))
+    let operand = match kind {
+        X86X87ControlKind::StoreStatusWord | X86X87ControlKind::StoreControlWord => {
+            Some((2, 2, MemoryAccessKind::Write))
         }
-        X86X87ControlKind::RestoreState(width) | X86X87ControlKind::SaveState(width) => {
-            Some(SmirInterpreter::x86_x87_environment_len(width) + 80)
+        X86X87ControlKind::LoadControlWord => Some((2, 2, MemoryAccessKind::Read)),
+        X86X87ControlKind::LoadEnvironment(width) => {
+            let environment = SmirInterpreter::x86_x87_environment_len(width);
+            Some((environment, field_bytes(width), MemoryAccessKind::Read))
+        }
+        X86X87ControlKind::StoreEnvironment(width) => {
+            let environment = SmirInterpreter::x86_x87_environment_len(width);
+            Some((environment, field_bytes(width), MemoryAccessKind::Write))
+        }
+        X86X87ControlKind::RestoreState(width) => {
+            let environment = SmirInterpreter::x86_x87_environment_len(width);
+            Some((environment + 80, field_bytes(width), MemoryAccessKind::Read))
+        }
+        X86X87ControlKind::SaveState(width) => {
+            let environment = SmirInterpreter::x86_x87_environment_len(width);
+            Some((
+                environment + 80,
+                field_bytes(width),
+                MemoryAccessKind::Write,
+            ))
         }
         _ => None,
     };
-    if let Some(len) = len {
+    if let Some((len, alignment, access)) = operand {
         let (linear, stack_segment) =
             addr.ok_or_else(|| Error::Emulator(format!("x87 {kind:?} requires a memory operand")))?;
         if noncanonical_operand(vcpu, linear, len) {
             vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
             return Ok(false);
         }
+        vcpu.check_alignment(linear, alignment, access)?;
     }
     let mut state = vcpu.fpu.to_x87();
     match kind {

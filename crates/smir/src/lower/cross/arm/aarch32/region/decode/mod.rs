@@ -1,9 +1,10 @@
 //! From decoded A32 and T32 instructions to region operations.
 //!
 //! The operand rules are those of the direct interpreter, which stays the
-//! reference for encodings the architecture leaves UNPREDICTABLE. Every form
-//! this module does not recognise becomes a callout, so a missing case costs
-//! speed and not correctness.
+//! reference for encodings the architecture leaves UNPREDICTABLE. The runtime
+//! executes the system instructions and the arithmetic that have no inline
+//! form. Every other form that this module does not recognise becomes a
+//! callout, so a missing case costs speed and not correctness.
 
 mod alu;
 mod control;
@@ -50,7 +51,10 @@ pub fn decode(insn: &DecodedInsn, pc: u32, it: ItState, config: &RegionConfig) -
         in_it,
         config,
     };
-    let op = decoder.op().unwrap_or(Op::Callout(decoder.callout_flow()));
+    let op = decoder
+        .op()
+        .or_else(|| decoder.system())
+        .unwrap_or(Op::Callout(decoder.callout_flow()));
     let mut result = Insn {
         pc,
         size: insn.size,
@@ -90,6 +94,110 @@ impl Decoder<'_> {
             .or_else(|| self.simd())
     }
 
+    /// An instruction for the runtime, whose effects are all in the CPU and in
+    /// RAM.
+    fn system(&self) -> Option<Op> {
+        let is_system = match self.insn.mnemonic {
+            Mnemonic::SVC
+            | Mnemonic::HVC
+            | Mnemonic::BKPT
+            | Mnemonic::ERET
+            | Mnemonic::RFE
+            | Mnemonic::SRS
+            | Mnemonic::SEV
+            | Mnemonic::SEVL
+            | Mnemonic::ISB
+            | Mnemonic::CPS
+            | Mnemonic::MRS
+            | Mnemonic::MSR
+            | Mnemonic::VMRS
+            | Mnemonic::VMSR
+            | Mnemonic::MRRC
+            | Mnemonic::MCRR => true,
+            Mnemonic::MRC | Mnemonic::MCR => {
+                !self.uses_debug_channel() && !self.waits_for_interrupt()
+            }
+            _ => {
+                self.returns_from_exception()
+                    || self.transfers_user_registers()
+                    || self.uses_registers_only()
+            }
+        };
+        is_system.then(|| Op::System(self.callout_flow()))
+    }
+
+    /// Whether an MCR or MRC transfers a word of the debug communications
+    /// channel, whose other end has to see it at its time. Only the cores
+    /// with Jazelle have the channel here.
+    fn uses_debug_channel(&self) -> bool {
+        let selects_debug = self.field(8, 4) == 14 && self.field(21, 3) == 0;
+        selects_debug && self.config.profile.has_jazelle_dbx()
+    }
+
+    /// Whether the instruction is MCR p15, 0, Rt, c7, c0, 4, the WFI of the
+    /// cores before ARMv7.
+    fn waits_for_interrupt(&self) -> bool {
+        self.insn.mnemonic == Mnemonic::MCR
+            && self.field(8, 4) == 15
+            && self.raw & 0x00ef_00ef == 0x0007_0080
+    }
+
+    /// Whether the instruction has the form of an A32 LDM or STM with the S
+    /// bit.
+    fn transfers_user_registers(&self) -> bool {
+        !self.thumb && self.field(28, 4) != 15 && self.field(25, 3) == 0b100 && self.bit(22)
+    }
+
+    /// Whether the instruction is data processing, a multiplication, a media
+    /// instruction or a branch, which access no memory. Without a native form
+    /// it has UNPREDICTABLE operands, or it rotates the PC through the carry.
+    fn uses_registers_only(&self) -> bool {
+        // BXJ can start Java bytecode.
+        let has_other_effects = matches!(
+            self.insn.mnemonic,
+            Mnemonic::BXJ
+                | Mnemonic::SMC
+                | Mnemonic::HLT
+                | Mnemonic::UDF
+                | Mnemonic::UNDEFINED
+                | Mnemonic::UNKNOWN
+                | Mnemonic::WFE
+                | Mnemonic::WFI
+        );
+        if has_other_effects {
+            return false;
+        }
+        match (self.thumb, self.insn.size) {
+            (false, _) => {
+                // Multiplies share the class of extra loads and stores.
+                let is_multiply = self.field(4, 4) == 0b1001 && !self.bit(24);
+                self.field(28, 4) != 15
+                    && match self.field(25, 3) {
+                        0b000 => !(self.bit(4) && self.bit(7)) || is_multiply,
+                        0b001 | 0b101 => true,
+                        0b011 => self.bit(4),
+                        _ => false,
+                    }
+            }
+            // Shifts and immediates, data processing, additions to the PC or
+            // the SP, IT, and branches.
+            (true, 2) => {
+                matches!(
+                    self.field(12, 4),
+                    0b0000..=0b0011 | 0b1010 | 0b1101 | 0b1110
+                ) || self.field(11, 5) == 0b01000
+                    || matches!(self.field(8, 8), 0b1011_0000 | 0b1011_1111)
+            }
+            // Data processing with a shifted register, with an immediate or
+            // a branch, and with registers or a multiplication.
+            (true, _) => {
+                self.field(25, 7) == 0b111_0101
+                    || self.field(27, 5) == 0b11110
+                    || self.field(25, 7) == 0b111_1101
+            }
+        }
+    }
+
     /// Whether an instruction without a native form goes on with the next
     /// one. The runtime checks the CPU after each callout, so a wrong answer
     /// costs speed only.
@@ -117,7 +225,7 @@ impl Decoder<'_> {
             | Mnemonic::CBNZ
             | Mnemonic::TBB
             | Mnemonic::TBH => true,
-            _ => self.returns_from_exception(),
+            _ => self.returns_from_exception() || self.waits_for_interrupt(),
         };
         if ends {
             CalloutFlow::Ends

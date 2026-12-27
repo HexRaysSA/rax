@@ -39,7 +39,6 @@ mod temporaries;
 pub(super) mod transfer;
 
 pub(super) use absorb::absorb_definitions;
-pub(super) use temporaries::is_part_of_instruction;
 
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{Condition, GuestAddr, OpId, OpWidth, SrcOperand, VReg, VirtualId};
@@ -51,7 +50,7 @@ use self::facts::{Facts, Scope};
 use self::fields::{Field, rewrite_field};
 use self::guest::{Guest, has_plain_operands};
 use self::operands::{set_scalar_result, visit_scalar_sources};
-use self::temporaries::{passes_temporary, rewrite_temporary};
+use self::temporaries::{is_part_of_instruction, passes_temporary, rewrite_temporary};
 use self::transfer::{known_result, scalar_result};
 use super::liveness::op_exit_observes_state;
 use super::registry::BlockContext;
@@ -82,17 +81,22 @@ pub fn simplify_scalars_with(
         observe,
         changes: 0,
     };
+    let mut facts = Facts::default();
     for block in &mut func.blocks {
-        pass.block(block);
+        pass.block(block, &mut facts);
     }
     pass.changes
 }
 
 /// [`simplify_scalars`] for one block of a function with the attributes of
-/// `context`. A block without an architectural register is left alone, because
-/// it does not show which guest's lowerers will read it.
-pub(super) fn simplify_scalars_in(block: &mut SmirBlock, context: &BlockContext<'_>) -> usize {
-    let guest = Guest::of_block(block);
+/// `context`. A function without an architectural register is left alone,
+/// because it does not show which guest's lowerers will read it.
+pub(super) fn simplify_scalars_in(
+    block: &mut SmirBlock,
+    context: &BlockContext<'_>,
+    facts: &mut Facts,
+) -> usize {
+    let guest = context.guest;
     if guest == Guest::Unknown {
         return 0;
     }
@@ -102,7 +106,7 @@ pub(super) fn simplify_scalars_in(block: &mut SmirBlock, context: &BlockContext<
         observe: &mut |_| {},
         changes: 0,
     };
-    pass.block(block);
+    pass.block(block, facts);
     pass.changes
 }
 
@@ -121,12 +125,12 @@ struct Outcome {
 }
 
 impl Simplifier<'_> {
-    fn block(&mut self, block: &mut SmirBlock) {
-        let mut facts = Facts::default();
+    fn block(&mut self, block: &mut SmirBlock, facts: &mut Facts) {
+        facts.clear();
         let mut dropped = Vec::new();
         let mut index = 0;
         while index < block.ops.len() {
-            let added = self.operation(block, index, &mut facts, &mut dropped);
+            let added = self.operation(block, index, facts, &mut dropped);
             for op in &block.ops[index..=index + added] {
                 let exits = op_exit_observes_state(&op.kind, &self.attrs);
                 facts.record(op, self.guest, exits);
@@ -134,10 +138,11 @@ impl Simplifier<'_> {
             index += added + 1;
         }
         if !dropped.is_empty() {
+            dropped.sort_unstable();
             let mut position = 0;
             block.ops.retain(|_| {
                 position += 1;
-                !dropped.contains(&(position - 1))
+                dropped.binary_search(&(position - 1)).is_err()
             });
         }
     }
@@ -217,20 +222,21 @@ impl Simplifier<'_> {
             pc,
         };
         let mut accepted = Outcome::default();
-        let mut current = kind.clone();
+        let mut rewritten: Option<OpKind> = None;
         let mut rules = Vec::new();
         for _ in 0..MAX_REWRITES {
-            let Some(rewrite) = rewrite(&scope, &current) else {
+            let current = rewritten.as_ref().unwrap_or(kind);
+            let Some(rewrite) = rewrite(&scope, current) else {
                 break;
             };
             rules.push(rewrite.rule);
-            let accept = passes_temporary(self.guest, &current)
+            let accept = passes_temporary(self.guest, current)
                 || rewrite
                     .ops
                     .iter()
                     .all(|kind| self.guest.accepts_result(kind));
             if let [next] = rewrite.ops.as_slice() {
-                current = next.clone();
+                rewritten = Some(next.clone());
             } else if accept {
                 accepted = Outcome {
                     ops: rewrite.ops,

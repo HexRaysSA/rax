@@ -290,7 +290,9 @@ impl HexagonVcpu {
     /// Whether other CPUs or devices can access the memory at the same time.
     /// Without any, this CPU and its monitor have the only references.
     pub(crate) fn shares_memory(&self) -> bool {
-        Arc::strong_count(&self.domain) > 2
+        // Devices only hold the domain, and CPUs with another map of the same
+        // RAM have another one.
+        Arc::strong_count(&self.domain) > 2 || self.domain.has_several_monitors()
     }
 
     fn publish_increment(&self, write: &MemoryWrite) -> Result<()> {

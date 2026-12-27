@@ -118,6 +118,7 @@ pub(crate) unsafe extern "C" fn rax_a64_pair_load(
     // SAFETY: the native entry gave up its own access to the CPU until native
     // code returns, and native code waits for this call.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let sz = match size {
         4 | 8 => size as usize,
         _ => return 0,
@@ -190,6 +191,7 @@ pub(crate) unsafe extern "C" fn rax_a64_pair_store(
 ) -> u64 {
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let sz = match size {
         4 | 8 => size as usize,
         _ => return 0,
@@ -233,6 +235,7 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
 ) -> A64LoadRet {
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let sz = match size {
         1 | 2 | 4 | 8 => size as usize,
         _ => return A64LoadRet { value: 0, ok: 0 },
@@ -250,10 +253,7 @@ pub(crate) unsafe extern "C" fn rax_a64_load_excl(
     };
     // The interpreter waits for the other CPUs, after which this region may be
     // stale.
-    if !cpu.stores_are_observed(pa) {
-        return A64LoadRet { value: 0, ok: 0 };
-    }
-    let Ok(bytes) = cpu.memory.read_exclusive(pa, sz) else {
+    let Ok(Some(bytes)) = cpu.read_observed_exclusive(pa, sz) else {
         return A64LoadRet { value: 0, ok: 0 };
     };
     if bytes.len() != sz {
@@ -291,6 +291,7 @@ pub(crate) unsafe extern "C" fn rax_a64_store_excl(
 ) -> A64LoadRet {
     // SAFETY: as in `rax_a64_pair_load`.
     let cpu = unsafe { &mut *ctx };
+    cpu.jit.lose_host_monitor();
     let sz = match size {
         1 | 2 | 4 | 8 => size as usize,
         _ => return A64LoadRet { value: 1, ok: 0 },
@@ -315,8 +316,8 @@ pub(crate) unsafe extern "C" fn rax_a64_store_excl(
     let raw = value.to_le_bytes();
     cpu.jit_hand_off_monitor(addr, pa, sz);
     let written = cpu.memory.write_exclusive(pa, &raw[..sz]);
-    if written.is_ok() {
-        cpu.jit.note_clear_monitor();
+    if let Ok(succeeded) = written {
+        cpu.jit.note_store_exclusive(succeeded);
     }
     match written {
         Ok(true) => {

@@ -33,6 +33,21 @@ pub enum ArmStep {
     Fetch { general: u8, register: VReg },
     /// Copy a temporary to a guest register.
     Deliver { general: u8, register: VReg },
+    /// Replace the guest address in the temporary [`ARM_SEQUENCE_ADDRESS`] by the
+    /// host address of the element there, see [`ArmElementAccess`].
+    Locate,
+}
+
+/// Elements in memory that each have an address of their own.
+///
+/// If native code cannot reach one of them, the runtime executes the whole guest
+/// instruction. A sequence therefore only changes its temporaries before the last
+/// [`ArmStep::Locate`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmElementAccess {
+    /// Size of an element, a power of two up to 8.
+    pub bytes: u32,
+    pub stores: bool,
 }
 
 /// The guest memory that a sequence uses.
@@ -52,6 +67,9 @@ pub struct ArmSequenceAccess {
 /// native code saves the ones in `vector_temporaries`, which the instruction
 /// does not name, and restores them after the last step.
 ///
+/// `B`, `CBNZ` of a W register and `TBZ` continue at another step. Their offset
+/// counts steps instead of instructions, from the branch itself.
+///
 /// The host has to implement the instructions, and the CPU with the fields that
 /// the sequence uses has to be in `Aarch64GuestRegs::ctx`. The lowerer for
 /// x86-64 hosts translates the steps that it knows and rejects the other
@@ -70,6 +88,8 @@ pub struct ArmSequence {
     /// The runtime also executes the whole guest instruction if native code
     /// cannot reach this memory.
     pub access: Option<ArmSequenceAccess>,
+    /// The memory of all [`ArmStep::Locate`]. There is no `access` then.
+    pub elements: Option<ArmElementAccess>,
     /// One bit for each vector register that the steps read.
     pub vector_sources: u32,
     /// One bit for each vector register of the guest that the steps write.
@@ -122,7 +142,19 @@ impl ArmSequence {
             ArmStep::Deliver { general, register } => {
                 general < ARM_SEQUENCE_TEMPORARIES && !matches!(register, VReg::Imm(_))
             }
+            ArmStep::Locate => self.elements.is_some(),
         };
+        // The runtime has to find the state before the instruction.
+        let last_lookup = self
+            .steps
+            .iter()
+            .rposition(|step| matches!(step, ArmStep::Locate));
+        let keeps_state = !self.steps[..last_lookup.unwrap_or(0)]
+            .iter()
+            .any(|step| matches!(step, ArmStep::Store { .. } | ArmStep::Deliver { .. }));
+        let elements_valid = self.elements.is_none_or(|elements| {
+            matches!(elements.bytes, 1 | 2 | 4 | 8) && self.access.is_none()
+        });
         let checks_change_nothing = self.checks.iter().all(|step| {
             matches!(
                 step,
@@ -132,6 +164,8 @@ impl ArmSequence {
         let access_valid = |access: &ArmSequenceAccess| (1..=64).contains(&access.bytes);
         self.all_steps().all(step_valid)
             && checks_change_nothing
+            && keeps_state
+            && elements_valid
             && self.requires_zero.is_none_or(writable)
             && (self.access.is_some() || self.requires_zero.is_none())
             && self.access.as_ref().is_none_or(access_valid)
@@ -177,6 +211,16 @@ impl ArmSequence {
             .chain(vectors(self.vector_destinations))
             .chain([arm(ArmReg::Fpsr)])
             .collect()
+    }
+
+    /// Whether the steps load from guest memory, or store to it.
+    pub(crate) fn accesses_memory(&self, stores: bool) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.stores == stores)
+            || self
+                .elements
+                .is_some_and(|elements| elements.stores == stores)
     }
 
     /// Whether the steps change a field of the CPU.
@@ -231,6 +275,7 @@ mod tests {
                 },
             ],
             access: None,
+            elements: None,
             vector_sources: 1 << 1,
             vector_destinations: 1,
             vector_temporaries: 1 << 31,
@@ -281,6 +326,22 @@ mod tests {
         assert!(with(&|sequence| {
             access(sequence);
             sequence.requires_zero = Some(0);
+        }));
+        // Every element has to be found before anything changes.
+        let elements = |sequence: &mut ArmSequence, bytes: u32, position: usize| {
+            sequence.elements = Some(ArmElementAccess {
+                bytes,
+                stores: true,
+            });
+            sequence.steps.insert(position, ArmStep::Locate);
+        };
+        assert!(with(&|sequence| elements(sequence, 8, 3)));
+        assert!(!with(&|sequence| elements(sequence, 8, 4)));
+        assert!(!with(&|sequence| elements(sequence, 16, 3)));
+        assert!(!with(&|sequence| sequence.steps.insert(0, ArmStep::Locate)));
+        assert!(!with(&|sequence| {
+            access(sequence);
+            elements(sequence, 8, 0);
         }));
         // Checks do not change the CPU.
         assert!(!with(&|sequence| sequence.checks.push(ArmStep::Store {

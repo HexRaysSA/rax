@@ -6,6 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use rax_engine::vm::memory::vm::GuestMemoryMmap;
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
+use rax_engine::vm::vcpu::OwnerChanges;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_riscv::RiscVConfig;
 
@@ -73,6 +74,9 @@ pub struct Engine {
     pub(crate) kick: RwLock<Option<Arc<VcpuKick>>>,
     /// True while inside the run loop (re-entrancy guard for control calls).
     pub(crate) running: AtomicBool,
+    /// Whether a function of the API can have changed the guest since its last
+    /// instruction. Only those that use [`engine_mut`] can.
+    pub(crate) owner_changes: OwnerChanges,
     /// Detailed message for the most recent failure on this engine.
     pub(crate) err_msg: String,
 }
@@ -170,8 +174,26 @@ impl Engine {
     }
 }
 
-/// Converts a raw handle to a mutable reference, validating the magic.
+/// Converts a raw handle to a mutable reference, validating the magic. The
+/// caller may change the guest in every way.
+///
+/// # Safety
+///
+/// `p` is null or points to an engine that is not freed, and no other reference
+/// to the engine is in use while the result is.
 pub(crate) unsafe fn engine_mut<'a>(p: *mut Engine) -> Option<&'a mut Engine> {
+    // SAFETY: The caller guarantees the same.
+    let engine = unsafe { engine_to_read(p) }?;
+    engine.owner_changes = OwnerChanges::Possible;
+    Some(engine)
+}
+
+/// [`engine_mut`] for a function that changes nothing that the guest can see.
+///
+/// # Safety
+///
+/// As for [`engine_mut`].
+pub(crate) unsafe fn engine_to_read<'a>(p: *mut Engine) -> Option<&'a mut Engine> {
     if p.is_null() {
         return None;
     }
@@ -290,6 +312,7 @@ fn open_internal(
         stop_flag: Arc::new(AtomicBool::new(false)),
         kick: RwLock::new(kick),
         running: AtomicBool::new(false),
+        owner_changes: OwnerChanges::Possible,
         err_msg: String::new(),
     }))
 }

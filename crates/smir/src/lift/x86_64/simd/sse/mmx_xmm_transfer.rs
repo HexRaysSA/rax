@@ -7,7 +7,7 @@ use crate::lift::x86_64::*;
 impl X86_64Lifter {
     /// Lift `MOVQ2DQ xmm, mm` (`F3 0F D6 /r`) and `MOVDQ2Q mm, xmm`
     /// (`F2 0F D6 /r`). Both encodings are register-only and enter MMX state.
-    /// Ordinary REX extends only the encoded XMM operand; MMX indices remain
+    /// REX and REX2 extend only the encoded XMM operand; MMX indices remain
     /// three bits.
     pub(crate) fn lift_sse_mmx_xmm_transfer(
         &self,
@@ -22,11 +22,7 @@ impl X86_64Lifter {
                 bytes: bytes.to_vec(),
             });
         };
-        if prefix.lock
-            || prefix.operand_size_override
-            || prefix.rex2.is_some()
-            || !matches!(rep, 0xF2 | 0xF3)
-        {
+        if prefix.lock || prefix.operand_size_override || !matches!(rep, 0xF2 | 0xF3) {
             return Err(LiftError::InvalidEncoding {
                 addr: pc,
                 bytes: bytes.to_vec(),

@@ -27,7 +27,7 @@ impl X86_64Vcpu {
     /// transfer. The bitmap has one bit per byte port; a 1-, 2-, or 4-byte
     /// transfer tests that many consecutive bits. Runtime is O(1), space O(1).
     pub(super) fn check_io_permission(&mut self, port: u16, size: u8) -> Result<()> {
-        let cpl = (self.sregs.cs.selector & 3) as u8;
+        let cpl = self.cpl();
         self.check_io_permission_with_state(
             port,
             size,

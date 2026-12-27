@@ -94,13 +94,17 @@ pub struct X86A64ExtState {
     /// Continuation of the spill area [`Self::scratch`].
     pub more_scratch: [[u64; 2]; 16],
 
-    /// Tables of [`X86A64JumpEntry`] for code outside vector regions and for
-    /// vector regions.
-    pub jump_tables: [u64; 2],
-    /// Not zero while this state and `Aarch64GuestRegs::v` hold the vector, x87
-    /// and MMX registers of the guest. Otherwise the runtime has them.
+    /// Table of [`X86A64JumpEntry`], through which regions continue in each other.
+    pub jump_table: u64,
+    /// Not zero while V0 to V15, FPCR and FPSR hold the vector state of the
+    /// guest. Code without vector instructions leaves it there, until it calls
+    /// the runtime or returns to it.
+    pub vectors_live: u64,
+    /// Not zero while this state and `Aarch64GuestRegs::v`, or host registers,
+    /// hold the vector, x87 and MMX registers of the guest. Otherwise the runtime
+    /// has them.
     pub vectors_active: u64,
-    /// [`X86A64EnterVectors`] for a vector region that finds
+    /// [`X86A64EnterVectors`] for a vector instruction that finds
     /// [`Self::vectors_active`] clear.
     pub enter_vectors_fn: u64,
 
@@ -120,19 +124,18 @@ pub struct X86A64ExtState {
     more_reserved: [u16; 6],
 
     /// [`X86A64FindRegion`] for a guest PC without an entry in
-    /// [`Self::jump_tables`].
+    /// [`Self::jump_table`].
     pub find_region_fn: u64,
     /// [`X86A64SetAlignmentCheck`] for CLAC and STAC.
     pub set_alignment_check_fn: u64,
     /// Where native code goes on after an interpreter call that has ended its
-    /// region: the entry of another region for control from a region without
-    /// vector code, or 0 to return to the trampoline.
+    /// region: the entry of another region, or 0 to return to the trampoline.
     pub continuation: u64,
-    final_padding: u64,
+    /// Table of [`X86A64ReturnEntry`] for calls and returns.
+    pub return_table: u64,
 }
 
-/// Entry of the tables at [`X86A64ExtState::jump_tables`], through which regions
-/// continue in each other.
+/// Entry of the table at [`X86A64ExtState::jump_table`].
 ///
 /// The low bits of a guest PC select an entry. Its host address is there or in
 /// one of the [`Self::WAYS`] entries whose index differs only in bits 0 and 1.
@@ -142,7 +145,7 @@ pub struct X86A64ExtState {
 #[derive(Clone, Copy, Debug)]
 pub struct X86A64JumpEntry {
     pub guest_pc: u64,
-    /// Where the region expects control from a region of the table's kind.
+    /// Where the region expects control from another one.
     pub host_address: u64,
 }
 
@@ -160,20 +163,46 @@ impl X86A64JumpEntry {
 
 const _: () = assert!(size_of::<X86A64JumpEntry>() == X86A64JumpEntry::SIZE);
 
+/// Entry of the table at [`X86A64ExtState::return_table`]. A call writes one, and
+/// the near return from the callee reads it.
+///
+/// The address of the stack slot with the return address selects an entry. It
+/// counts only if its guest PC is the return address, so another call can replace
+/// it. The host return instruction then goes to the code behind the host call, as
+/// the branch prediction of the host expects.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X86A64ReturnEntry {
+    pub guest_pc: u64,
+    /// Code behind the call, for control from any region.
+    pub host_address: u64,
+}
+
+impl X86A64ReturnEntry {
+    pub const SIZE: usize = 16;
+    /// Lowest bit of the stack address that belongs to the index.
+    pub const INDEX_SHIFT: u32 = 3;
+    /// Number of index bits. The entries of the current calls stay different if
+    /// their frames have 8 KiB together.
+    pub const INDEX_BITS: u32 = 10;
+    pub const TABLE_SIZE: usize = 1 << Self::INDEX_BITS;
+}
+
+const _: () = assert!(size_of::<X86A64ReturnEntry>() == X86A64ReturnEntry::SIZE);
+
 /// Moves the vector state of the guest into `state` and its extension and sets
 /// [`X86A64ExtState::vectors_active`].
 pub type X86A64EnterVectors = unsafe extern "C" fn(state: *mut Aarch64GuestRegs);
 
 /// Returns the host address at which the region at `guest_pc` expects control
-/// from a region whose kind selects the table `kind` of
-/// [`X86A64ExtState::jump_tables`], or zero if the dispatcher has to continue.
+/// from another region, or zero if the dispatcher has to continue.
 /// [`X86A64ExtState::REGION_UNREADABLE`] means that the CPU cannot fetch the
 /// instruction at `guest_pc`, so that the interpreter has to report the fault.
 ///
 /// Of what belongs to the guest, `state` has only the count of retired
 /// instructions in `x[27]`.
 pub type X86A64FindRegion =
-    unsafe extern "C" fn(state: *mut Aarch64GuestRegs, guest_pc: u64, kind: u64) -> u64;
+    unsafe extern "C" fn(state: *mut Aarch64GuestRegs, guest_pc: u64) -> u64;
 
 /// Changes RFLAGS.AC, which decides with CR4.SMAP what supervisor code can
 /// access. `Aarch64GuestRegs` has other translation tables for native accesses
@@ -291,7 +320,8 @@ impl Default for X86A64ExtState {
             estimate_table: 0,
             padding: 0,
             more_scratch: [[0; 2]; 16],
-            jump_tables: [0; 2],
+            jump_table: 0,
+            vectors_live: 0,
             vectors_active: 0,
             enter_vectors_fn: 0,
             rights: 0,
@@ -304,7 +334,7 @@ impl Default for X86A64ExtState {
             find_region_fn: 0,
             set_alignment_check_fn: 0,
             continuation: 0,
-            final_padding: 0,
+            return_table: 0,
         };
         state.set_x87(&X86X87State::default());
         state
@@ -347,7 +377,8 @@ impl X86A64ExtState {
     pub const SEGMENT_BASES_OFFSET: i32 = 2624;
     pub const ESTIMATE_TABLE_OFFSET: i32 = 2656;
     pub const MORE_SCRATCH_OFFSET: i32 = 2672;
-    pub const JUMP_TABLES_OFFSET: i32 = 2928;
+    pub const JUMP_TABLE_OFFSET: i32 = 2928;
+    pub const VECTORS_LIVE_OFFSET: i32 = 2936;
     pub const VECTORS_ACTIVE_OFFSET: i32 = 2944;
     pub const ENTER_VECTORS_FN_OFFSET: i32 = 2952;
     pub const RIGHTS_OFFSET: i32 = 2960;
@@ -359,6 +390,7 @@ impl X86A64ExtState {
     pub const FIND_REGION_FN_OFFSET: i32 = 3024;
     pub const SET_ALIGNMENT_CHECK_FN_OFFSET: i32 = 3032;
     pub const CONTINUATION_OFFSET: i32 = 3040;
+    pub const RETURN_TABLE_OFFSET: i32 = 3048;
     pub const SIZE: usize = 3056;
 
     /// CLI, STI and POPF change IF.
@@ -371,6 +403,9 @@ impl X86A64ExtState {
     pub const RIGHT_FSGSBASE: u64 = 1 << 3;
     /// CLAC and STAC change AC.
     pub const RIGHT_ALIGNMENT_CHECK: u64 = 1 << 4;
+    /// PUSHF and POPF of 16-bit code transfer the flags themselves. In
+    /// virtual-8086 mode they need an IOPL of 3 for that.
+    pub const RIGHT_STACK_FLAGS: u64 = 1 << 5;
 
     /// Result of [`X86A64FindRegion`] for a guest PC without readable code. It
     /// is not the address of an A64 instruction.
@@ -616,7 +651,8 @@ mod tests {
             segment_bases => SEGMENT_BASES_OFFSET,
             estimate_table => ESTIMATE_TABLE_OFFSET,
             more_scratch => MORE_SCRATCH_OFFSET,
-            jump_tables => JUMP_TABLES_OFFSET,
+            jump_table => JUMP_TABLE_OFFSET,
+            vectors_live => VECTORS_LIVE_OFFSET,
             vectors_active => VECTORS_ACTIVE_OFFSET,
             enter_vectors_fn => ENTER_VECTORS_FN_OFFSET,
             rights => RIGHTS_OFFSET,
@@ -628,6 +664,7 @@ mod tests {
             find_region_fn => FIND_REGION_FN_OFFSET,
             set_alignment_check_fn => SET_ALIGNMENT_CHECK_FN_OFFSET,
             continuation => CONTINUATION_OFFSET,
+            return_table => RETURN_TABLE_OFFSET,
         );
         assert_eq!(size_of::<X86A64ExtState>(), X86A64ExtState::SIZE);
         assert_eq!(align_of::<X86A64ExtState>(), 16);

@@ -1,5 +1,7 @@
 //! Dynamic x86 data-access state and protection predicates (SDM Vol.3A 5.6/5.7).
-use super::{AccessType, Mmu, SystemRegisters, TlbEntry, cr0};
+use super::{
+    AccessType, Error, MemoryAccessKind, Mmu, Result, SystemRegisters, TlbEntry, cr0, privilege,
+};
 
 #[derive(Default)]
 pub(super) struct ProtectionState {
@@ -34,6 +36,48 @@ impl Mmu {
         result
     }
 
+    /// Raise #AC for a data access whose `address` is no multiple of `alignment`,
+    /// a power of two, if alignment checks are enabled (Intel SDM 086 Vol. 3A,
+    /// Table 7-7). The caller of an operand with more than 8 bytes does not ask:
+    /// no such operand raises #AC.
+    ///
+    /// The SDM leaves the order of #AC and #PF open (Vol. 3A, 7.9). Here #AC is
+    /// first, so that nothing has to be translated for it.
+    #[inline(always)]
+    pub(crate) fn check_alignment(
+        &self,
+        address: u64,
+        alignment: u64,
+        access: MemoryAccessKind,
+        sregs: &SystemRegisters,
+    ) -> Result<()> {
+        if address & (alignment - 1) == 0 || !self.protection.alignment_check {
+            return Ok(());
+        }
+        self.check_unaligned(address, alignment, access, sregs)
+    }
+
+    /// [`Self::check_alignment`] for an address without the alignment, with
+    /// EFLAGS.AC set. Kernels with SMAP set the flag at CPL 0 as well.
+    #[cold]
+    fn check_unaligned(
+        &self,
+        address: u64,
+        alignment: u64,
+        access: MemoryAccessKind,
+        sregs: &SystemRegisters,
+    ) -> Result<()> {
+        if self.protection.implicit || !privilege::checks_alignment(sregs) {
+            return Ok(());
+        }
+        Err(Error::AlignmentFault {
+            pc: self.current_rip,
+            address,
+            alignment: alignment as u32,
+            access,
+        })
+    }
+
     #[inline(always)]
     pub(super) fn protection_error_flags(
         &self,
@@ -41,7 +85,7 @@ impl Mmu {
         sregs: &SystemRegisters,
         mapping: &TlbEntry,
     ) -> u64 {
-        let user = sregs.cs.selector & 3 == 3;
+        let user = privilege::is_user(sregs);
         let execute = matches!(access, AccessType::Execute);
         let smep = execute && !user && mapping.user && sregs.cr4 & (1 << 20) != 0;
         let smap = !execute

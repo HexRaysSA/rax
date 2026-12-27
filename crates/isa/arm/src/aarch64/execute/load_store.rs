@@ -314,6 +314,8 @@ impl AArch64Cpu {
             } else {
                 self.get_x(rn)
             };
+            // An atomic access reads first, so this is the fault of a read.
+            self.check_data_alignment(addr, width, false, false)?;
             let order = match (l != 0, o0 != 0) {
                 (true, true) => std::sync::atomic::Ordering::SeqCst,
                 (true, false) => std::sync::atomic::Ordering::Acquire,
@@ -373,11 +375,12 @@ impl AArch64Cpu {
             if sz == 1 && (addr & 0xF) != 0 {
                 return Err(ArmError::MemoryError(MemoryFaultInfo {
                     address: addr,
-                    access: rax_model_arm::common::cpu::AccessType::Write,
+                    access: rax_model_arm::common::cpu::AccessType::Read,
                     fault_type: MemoryFaultType::Alignment,
                     stage2: false,
                 }));
             }
+            self.check_data_alignment(addr, total, false, false)?;
             let order = match (l != 0, o0 != 0) {
                 (true, true) => std::sync::atomic::Ordering::SeqCst,
                 (true, false) => std::sync::atomic::Ordering::Acquire,
@@ -447,6 +450,7 @@ impl AArch64Cpu {
             } else {
                 self.get_x(rn)
             };
+            self.check_data_alignment(address, width, false, l == 0)?;
             let pa = self.translate_address(address, l == 0, false)?;
             if l == 1 {
                 let val = if !self.memory.is_big_endian() {
@@ -528,11 +532,6 @@ impl AArch64Cpu {
         if is_load && is_pair && rt == rt2 {
             return Err(ArmError::UndefinedInstruction(insn));
         }
-        let pa = if is_load {
-            self.translate_observed(address)?
-        } else {
-            self.translate_address(address, true, false)?
-        };
         // Arm ASL MemOp_LOAD/STORE and ExclusiveMonitorsPass require the
         // monitor decision and associated memory transaction to agree. The
         // bridge owns their shared physical-memory exclusion boundary.
@@ -541,17 +540,7 @@ impl AArch64Cpu {
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         }
         if is_load {
-            let data = self.memory.read_exclusive(pa, datasize)?;
-            // Later stores to the page have to reach the monitor.
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            {
-                let va = self.effective_data_address(address, self.current_el);
-                self.jit.fast_tlb.invalidate_write_page(va);
-                self.jit.note_memory_monitor();
-            }
+            let data = self.read_exclusive(address, datasize)?;
             for (index, bytes) in data.chunks_exact(elsize).enumerate() {
                 let mut word = [0; 8];
                 let value = if big_endian {
@@ -569,6 +558,7 @@ impl AArch64Cpu {
                 }
             }
         } else {
+            let pa = self.translate_address(address, true, false)?;
             let mut data = Vec::with_capacity(datasize);
             for register in [rt, rt2].into_iter().take(if is_pair { 2 } else { 1 }) {
                 let value = self.get_x(register);
@@ -588,7 +578,7 @@ impl AArch64Cpu {
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
-            self.jit.note_clear_monitor();
+            self.jit.note_store_exclusive(written);
             if written {
                 self.note_physical_write(pa, datasize);
             }
@@ -695,7 +685,7 @@ impl AArch64Cpu {
         }
         // opc=01, V=0 splits by the L bit: L=1 is LDPSW, L=0 is STGP
         // (FEAT_MTE store-allocation-tag pair). STGP stores two 64-bit
-        // registers and the logical tag of the address. Its
+        // registers and the logical tag of the address, and
         // its immediate is scaled by the 16-byte tag granule (LSL #4).
         // STGP has no no-allocate (STNP-style) form.
         let stgp = v == 0 && opc == 0b01 && l == 0 && mode != 0b00;
@@ -1058,6 +1048,7 @@ impl AArch64Cpu {
 
         // LDAPR/LDAPRB/LDAPRH (FEAT_LRCPC): load-acquire RCpc (no store!).
         if o3 == 1 && opc == 0b100 && rs == 31 && acq && !rel {
+            self.check_data_alignment(addr, width, false, false)?;
             let val = if !self.memory.is_big_endian() && (addr & 0xFFF) + (width as u64) <= 4096 {
                 let pa = self.translate_address(addr, false, false)?;
                 self.memory
@@ -1100,6 +1091,8 @@ impl AArch64Cpu {
                 _ => return Err(ArmError::UndefinedInstruction(insn)),
             }
         };
+        // An atomic access reads first, so this is the fault of a read.
+        self.check_data_alignment(addr, width, false, false)?;
 
         let order = match (acq && rt != 31, rel) {
             (true, true) => std::sync::atomic::Ordering::SeqCst,

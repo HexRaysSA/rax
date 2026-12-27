@@ -5,10 +5,7 @@ use rax_core::error::Result;
 use rax_model_x86_64::simd::register_fields::{evex_rm_is_general, evex_vvvv_is_unused};
 
 use crate::cpu::{EvexPrefix, InsnContext, X86_64Vcpu};
-use crate::execute::system::is_canonical_48;
-use crate::flags;
-
-const CR0_AM: u64 = 1 << 18;
+use crate::linear::is_canonical_range;
 
 fn frame_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
@@ -45,10 +42,7 @@ fn stack_linear_address(vcpu: &X86_64Vcpu, offset: u64) -> u64 {
 }
 
 fn long_mode_stack_range_is_canonical(vcpu: &X86_64Vcpu, address: u64, size: u8) -> bool {
-    !vcpu.sregs.cs.l
-        || address
-            .checked_add(u64::from(size) - 1)
-            .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
+    !vcpu.sregs.cs.l || is_canonical_range(address, size.into())
 }
 
 /// ENTER imm16, imm8 (0xC8) - Create stack frame
@@ -142,11 +136,7 @@ pub fn leave(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         vcpu.inject_exception(12, Some(0))?;
         return Ok(None);
     }
-    if vcpu.sregs.cs.l
-        && address & (u64::from(op_size) - 1) != 0
-        && vcpu.sregs.cr0 & CR0_AM != 0
-        && vcpu.regs.rflags & flags::bits::AC != 0
-        && vcpu.sregs.cs.selector & 3 == 3
+    if vcpu.sregs.cs.l && address & (u64::from(op_size) - 1) != 0 && vcpu.alignment_checks_enabled()
     {
         vcpu.regs.rsp = old_rsp;
         vcpu.inject_exception(17, Some(0))?;
@@ -232,12 +222,12 @@ fn looks_like_evex_prefix(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> bool {
 pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     // Check if we're in 64-bit mode by looking at EFER.LMA AND CS.L.
     // In 64-bit mode BOUND is invalid and 0x62 is always an EVEX/APX prefix.
-    // In compatibility/legacy modes, valid EVEX payloads still decode as EVEX;
-    // otherwise 0x62 remains the legacy BOUND opcode.
+    // In protected and compatibility mode, valid EVEX payloads still decode as
+    // EVEX; otherwise 0x62 remains the legacy BOUND opcode.
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0; // EFER.LMA = bit 10
     let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
 
-    if in_64bit_mode || looks_like_evex_prefix(vcpu, ctx) {
+    if in_64bit_mode || (vcpu.has_vector_prefixes() && looks_like_evex_prefix(vcpu, ctx)) {
         // Address-size and segment overrides are the only legacy prefixes that
         // may precede VEX/EVEX (including APX extended EVEX). Inspect the raw
         // prefix bytes: the generic scanner intentionally applies x86's
@@ -389,7 +379,7 @@ pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
         if is_16bit {
             let index = vcpu.get_reg(reg, 2) as i16;
             let lower = vcpu.read_mem16(addr)? as i16;
-            let upper = vcpu.read_mem16(addr + 2)? as i16;
+            let upper = vcpu.read_mem16(vcpu.segment_linear(addr, 2))? as i16;
 
             // Check: lower <= index <= upper
             if index < lower || index > upper {
@@ -399,7 +389,7 @@ pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Opt
         } else {
             let index = vcpu.get_reg(reg, 4) as i32;
             let lower = vcpu.read_mem32(addr)? as i32;
-            let upper = vcpu.read_mem32(addr + 4)? as i32;
+            let upper = vcpu.read_mem32(vcpu.segment_linear(addr, 4))? as i32;
 
             // Check: lower <= index <= upper
             if index < lower || index > upper {

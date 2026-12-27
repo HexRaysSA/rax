@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::callout::BurstClock;
 use super::compile::MultiBlockRegion;
+use super::exceptions::Refusal;
 use super::run::a64_jit_globally_enabled;
 use super::stats::JitActivity;
 use super::*;
@@ -128,9 +129,16 @@ impl AArch64Cpu {
             .then(|| u32::from_le_bytes(word))
     }
 
-    /// Whether state other than the code itself keeps native code from running.
+    /// Whether this CPU never runs native code in its present configuration. The
+    /// code is for vectors of 128 bits only.
+    #[inline]
+    pub(super) fn native_code_is_off(&self) -> bool {
+        self.execution.disabled || self.sve_vl != 128
+    }
+
+    /// Whether state other than the code itself permits native code to run.
     pub(super) fn jit_state_allows_entry(&self) -> bool {
-        !self.execution.disabled
+        !self.native_code_is_off()
             && self.breakpoints.is_empty()
             && self.aarch32.is_none()
             && !self.il
@@ -177,6 +185,7 @@ impl AArch64Cpu {
             self.jit.ineligible.remove(&(head, mode));
             return false;
         }
+        self.jit.note_code_page(head);
         if let Some(memo) = self.jit.ineligible.get_mut(&(head, mode)) {
             memo.validated_generation = generation;
         }
@@ -207,6 +216,7 @@ impl AArch64Cpu {
                 word,
                 validated_generation: self.jit.mapping_generation(head),
             };
+            self.jit.note_code_page(head);
             self.jit.ineligible.insert((head, mode), memo);
         }
         self.jit_count(|stats| stats.rejected_regions += 1);
@@ -359,9 +369,14 @@ impl AArch64Cpu {
             return None;
         }
         self.jit.burst_clock = Some(BurstClock::start());
-        let burst = self.jit_run_fast_chain(region, budget, false);
+        let refusal = if fault_exit {
+            Refusal::IsExecutedExceptFaults
+        } else {
+            Refusal::IsExecuted
+        };
+        let burst = self.jit_run_burst(region, budget, false, refusal);
         let ticked = self.jit.burst_clock.take().map_or(1, |clock| clock.ticked);
-        if burst.retired == 0 && burst.fallback_exit.is_none() {
+        if burst.attempts == 0 && burst.fallback_exit.is_none() {
             return None;
         }
         self.jit.next_entry = if burst.gave_up {
@@ -373,7 +388,7 @@ impl AArch64Cpu {
             burst.fallback_exit,
             Some(Err(_) | Ok(CpuExit::Undefined(_)))
         );
-        let attempts = burst.retired + u64::from(faulted);
+        let attempts = burst.attempts + u64::from(faulted);
         // The preparation advanced the timers for the first attempt, and a
         // callout for all up to its own.
         if attempts > ticked

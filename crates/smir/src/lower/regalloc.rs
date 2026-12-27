@@ -683,6 +683,16 @@ impl RegAlloc {
         self.pinned_arch.contains(&phys)
     }
 
+    /// Keep a register that no value of the function uses out of the allocation.
+    /// Returns false if it is not free.
+    pub fn reserve_register(&mut self, phys: PhysReg) -> bool {
+        let Some(position) = self.free_regs.iter().position(|&free| free == phys) else {
+            return false;
+        };
+        self.free_regs.remove(position);
+        self.pinned_arch.insert(phys)
+    }
+
     /// Allocate (or reuse) an 8-byte stack slot for cycle-breaking phi copies.
     pub fn alloc_phi_scratch_slot(&mut self) -> i32 {
         if let Some(slot) = self.phi_scratch_slot {

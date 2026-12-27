@@ -32,7 +32,8 @@ native vector execution and saves it on exit. The JIT cache key includes the
 all-exceptions-masked state, so a region compiled under one mask state cannot
 be reused under the other. Interpreter callouts that change MXCSR to an
 unmasked value still deopt at the completed call frontier; this conservative
-path is independent of the entry policy.
+path is independent of the entry policy. A native `LDMXCSR` that changes
+whether all exceptions are masked ends its region behind itself.
 
 The local x86-64 execution environment is Rosetta. A native `PTEST` region
 entered with MXCSR `0x0041` returned `0x1FC1`, changing all six exception-mask

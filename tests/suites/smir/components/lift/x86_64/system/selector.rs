@@ -11,7 +11,7 @@ use crate::smir::ir::ops::{
     X86SystemSelector, X86SystemSelectorLoadOp, X86SystemSelectorSource, X86SystemSelectorStoreOp,
     X86SystemSelectorTarget,
 };
-use crate::smir::optimize::{OptLevel, optimize_function, redundant_load_elimination};
+use crate::smir::optimize::{OptLevel, optimize_function};
 
 fn exact_selector(result: &LiftResult) -> &X86SystemSelectorStoreOp {
     assert_eq!(result.ops.len(), 1);
@@ -535,75 +535,27 @@ fn selector_loads_ignore_operand_size_prefixes_reject_lock_and_expose_effects() 
     assert!(ltr.kind.has_side_effects());
 }
 
+/// LTR sets the busy bit of the TSS descriptor and a segment load the accessed
+/// bit of its descriptor. LLDT changes no descriptor.
 #[test]
-fn ltr_implicit_busy_write_invalidates_proven_load_forwarding() {
-    let build = |selector| {
-        let first = VReg::virt(0);
-        let second = VReg::virt(1);
-        let addr = Address::Direct(x86_gpr(3));
-        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
-        builder.push_op(
-            0x1000,
-            OpKind::Load {
-                dst: first,
-                addr: addr.clone(),
-                width: MemWidth::B8,
-                sign: SignExtend::Zero,
-            },
-        );
-        builder.push_op(
-            0x1003,
-            OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
-                selector,
-                source: X86SystemSelectorSource::Register { src: x86_gpr(0) },
-                requires_apx: false,
-                next_pc: 0x1006,
-            }),
-        );
-        builder.push_op(
-            0x1006,
-            OpKind::Load {
-                dst: second,
-                addr,
-                width: MemWidth::B8,
-                sign: SignExtend::Zero,
-            },
-        );
-        builder.set_terminator(Terminator::Return {
-            values: vec![first, second],
-        });
-        let mut function = builder.finish();
-        function.attrs.allow_redundant_load_elimination = true;
-        function
-    };
-
-    let mut lldt = build(X86SystemSelector::Ldtr);
-    assert_eq!(redundant_load_elimination(&mut lldt), 1);
-    assert!(matches!(
-        lldt.entry_block().unwrap().ops[2].kind,
-        OpKind::Mov { .. }
-    ));
-
-    let mut ltr = build(X86SystemSelector::Tr);
-    assert_eq!(redundant_load_elimination(&mut ltr), 0);
-    assert!(matches!(
-        ltr.entry_block().unwrap().ops[2].kind,
-        OpKind::Load { .. }
-    ));
-
-    for selector in [
-        X86SystemSelector::Es,
-        X86SystemSelector::Ss,
-        X86SystemSelector::Ds,
-        X86SystemSelector::Fs,
-        X86SystemSelector::Gs,
+fn selector_loads_report_their_descriptor_writes() {
+    for (selector, writes) in [
+        (X86SystemSelector::Ldtr, false),
+        (X86SystemSelector::Tr, true),
+        (X86SystemSelector::Es, true),
+        (X86SystemSelector::Ss, true),
+        (X86SystemSelector::Ds, true),
+        (X86SystemSelector::Fs, true),
+        (X86SystemSelector::Gs, true),
     ] {
-        let mut ordinary = build(selector);
-        assert_eq!(redundant_load_elimination(&mut ordinary), 0, "{selector:?}");
-        assert!(matches!(
-            ordinary.entry_block().unwrap().ops[2].kind,
-            OpKind::Load { .. }
-        ));
+        let load = OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
+            selector,
+            source: X86SystemSelectorSource::Register { src: x86_gpr(0) },
+            requires_apx: false,
+            next_pc: 0x1006,
+        });
+        assert!(load.reads_memory(), "{selector:?}");
+        assert_eq!(load.writes_memory(), writes, "{selector:?}");
     }
 }
 

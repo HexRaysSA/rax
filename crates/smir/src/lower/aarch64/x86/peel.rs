@@ -161,6 +161,7 @@ fn redirect(terminator: &mut Terminator, map: impl Fn(BlockId) -> BlockId) {
             *true_target = map(*true_target);
             *false_target = map(*false_target);
         }
+        Terminator::Call { continuation, .. } => *continuation = map(*continuation),
         _ => {}
     }
 }

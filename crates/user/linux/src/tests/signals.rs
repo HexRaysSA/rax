@@ -739,6 +739,34 @@ fn a_fault_records_the_arch_fault_state() {
     });
 }
 
+/// Linux runs programs with `CR0.AM` (`CR0_STATE` in `asm/processor-flags.h`),
+/// so that EFLAGS.AC makes an unaligned access raise #AC. Its handler sends
+/// SIGBUS with `BUS_ADRALN` (`exc_alignment_check`).
+#[test]
+fn an_unaligned_access_with_eflags_ac_raises_sigbus() {
+    use crate::ExitStatus;
+
+    // The bytes mean the same in both modes, apart from the width of the stack.
+    let program = [
+        0x9C, // pushf
+        0x81, 0x0C, 0x24, 0x00, 0x00, 0x04, 0x00, // or dword ptr [rsp], 0x40000
+        0x9D, // popf
+        0x8B, 0x04, 0x24, // mov eax, [rsp]
+        0x8B, 0x44, 0x24, 0x01, // mov eax, [rsp + 1]
+        0x0F, 0x0B, // ud2
+    ];
+    let start = CODE + 0x1000;
+    for abi in [LinuxAbi::X86_64, LinuxAbi::I386] {
+        let mut h = Harness::embedded(abi);
+        h.proc.state.space.write_raw(start, &program).unwrap();
+        let ExitStatus::Signaled { info, pc, .. } = h.proc.run() else {
+            panic!("{abi:?} must end with a signal");
+        };
+        assert_eq!((info.signo, info.code), (SIGBUS, code::BUS_ADRALN));
+        assert_eq!(pc, start + 12, "{abi:?}");
+    }
+}
+
 // ----------------------------------------------------- nesting, stacks
 
 #[test]

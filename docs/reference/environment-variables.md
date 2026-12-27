@@ -144,7 +144,7 @@ Limits the x86-64 instructions in native code of AArch64, Cortex-M and RISC-V gu
 RAX_JIT_HOST_BASELINE=sse4.2 ./target/release/rax --arch aarch64 --backend emulator ...
 ```
 
-The results are the same, but more instructions call the interpreter. Use it to test code for older processors or to find a defect in one of the extensions.
+The results are the same, but more instructions need longer sequences or call the interpreter. Use it to test code for older processors or to find a defect in one of the extensions.
 
 ### `RAX_JIT_LOG`
 
@@ -156,13 +156,15 @@ RAX_JIT_LOG=1 ./target/release/rax --arch x86-64 --backend emulator ...
 
 ### `RAX_JIT_STATS`
 
-Counts what each AArch64 guest CPU did, and each x86 guest CPU on an AArch64 host. The report goes to stderr when the CPU is destroyed, so the VM has to exit cleanly:
+Counts what each AArch64 guest CPU and each x86 guest CPU did. The report goes to stderr when the CPU is destroyed, so the VM has to exit cleanly:
 
 ```sh
 RAX_JIT_STATS=1 ./target/release/rax --arch aarch64 ...
 ```
 
-Every line starts with `jit-stats:`. For x86 guests, the report gives the instructions that ran in native code, how many of them native code handed to the interpreter or to a function of the runtime, and those that were interpreted, by opcode. It also gives the compiled regions, those that returned without a new translation, how often native code asked the runtime for the next region, how many regions came back with their address space, the writes to pages with code, the reasons for which native code was entered and left, and the host time spent in native code, in these calls and compiling. `Runtime` calls are instructions that the runtime completed without the interpreter, such as `SYSCALL`. `Planned` calls are instructions without a native form, and `Operand` calls those whose operand native code cannot handle, for example one in device memory. `helper` lines name the vector and x87 instructions whose operations a helper executed.
+Every line starts with `jit-stats:`. For x86 guests on an x86-64 host, the report gives the instructions that ran in native code, the runs of native code that the runtime started, the instructions that native code handed to the interpreter, and those that were interpreted, by opcode and by address. It also gives the number and the size of the compiled regions, the time to compile them, the instructions at which native code returned to the runtime, and the addresses at which it completed no instruction. With `RAX_JIT_STATS=transfers`, each region returns to the runtime instead of continuing in the next one. The report then contains the most frequent transfers between regions, with the first address of each region, the address behind it and the instructions that ran in it.
+
+For x86 guests on an AArch64 host, the report gives the instructions that ran in native code, how many of them native code handed to the interpreter or to a function of the runtime, and those that were interpreted, by opcode. It also gives the compiled regions, those that returned without a new translation, how often native code asked the runtime for the next region, how many regions came back with their address space, the writes to pages with code, the reasons for which native code was entered and left, and the host time spent in native code, in these calls and compiling. `Runtime` calls are instructions that the runtime completed without fetching and decoding them, such as `SYSCALL`, `CPUID` and `INVLPG`. The interpreter fetched and decoded those of the other calls: `Planned` for an instruction without a native form at the end of the readable code, and `Operand` for one whose operand native code cannot handle, for example in device memory. The report names the most frequent instructions of each kind with the number of calls, how many of them ended the region, and the mean host time of a call. `helper` lines name the vector and x87 instructions whose operations a helper executed.
 
 For AArch64 guests, the report gives the instructions that ran in native code, how many of them called the interpreter's implementation, and those that were interpreted, by cause; the instruction words that most often kept code from being compiled or called the interpreter's implementation; the addresses where native code most often returned, with the exit reason; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A run with counters is slower than one without, so do not time it.
 

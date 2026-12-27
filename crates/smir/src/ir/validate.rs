@@ -181,15 +181,8 @@ fn acts(kind: &OpKind) -> bool {
     kind.writes_memory() || kind.has_side_effects()
 }
 
-/// Whether `hint` describes the operation that it is attached to. Alignment
-/// hints are an exception, because the optimizer infers them. The hint of the
-/// SAL alias /6 also describes the move that a count of zero leaves.
-fn describes_encoding(hint: &X86OpHint) -> bool {
-    !matches!(hint, X86OpHint::VecAlign(_) | X86OpHint::ShiftGroup6)
-}
-
-/// Address, kind of encoding hint and kind of an operation.
-type HintedOperation = (GuestAddr, Discriminant<X86OpHint>, Discriminant<OpKind>);
+/// Address and kind of an operation with an encoding hint.
+type HintedOperation = (GuestAddr, Discriminant<OpKind>);
 
 /// Properties of a function that a transformation keeps.
 pub struct FunctionShape {
@@ -198,7 +191,7 @@ pub struct FunctionShape {
     addresses: HashSet<GuestAddr>,
     /// Operations of each guest instruction that a copy would repeat.
     acts: HashMap<GuestAddr, usize>,
-    hints: HashSet<HintedOperation>,
+    hints: HashMap<HintedOperation, Vec<X86OpHint>>,
     undefined: HashSet<VReg>,
     instructions: HashMap<GuestAddr, X86InstructionBytes>,
 }
@@ -206,6 +199,10 @@ pub struct FunctionShape {
 impl FunctionShape {
     /// Record the shape of `function`.
     pub fn of(function: &SmirFunction) -> Self {
+        let mut original_hints: HashMap<HintedOperation, Vec<X86OpHint>> = HashMap::new();
+        for (operation, hint) in hints(function) {
+            original_hints.entry(operation).or_default().push(hint);
+        }
         Self {
             entry: function.entry,
             blocks: function
@@ -215,7 +212,7 @@ impl FunctionShape {
                 .collect(),
             addresses: operations(function).map(|(pc, _, _)| pc).collect(),
             acts: count_acts(function),
-            hints: hints(function).map(|(operation, _)| operation).collect(),
+            hints: original_hints,
             undefined: undefined_reads(function),
             instructions: function
                 .x86_instruction_bytes
@@ -232,7 +229,8 @@ impl FunctionShape {
     /// - repeat no store and no operation with other side effects,
     /// - read no virtual register before its definition, unless the original
     ///   function did,
-    /// - drop the encoding hint of an operation that became another one,
+    /// - drop the encoding hint of an operation that became another one, and
+    ///   neither change nor add a hint,
     /// - keep the bytes of the x86 instructions that it still names.
     pub fn check(&self, function: &SmirFunction) -> Result<(), String> {
         validate(function)?;
@@ -264,9 +262,10 @@ impl FunctionShape {
             }
         }
         for (operation, hint) in hints(function) {
-            if !self.hints.contains(&operation) {
+            let original = self.hints.get(&operation);
+            if !original.is_some_and(|hints| hints.contains(&hint)) {
                 return Err(format!(
-                    "the operation at {:#x} changed but kept the hint {hint:?}",
+                    "no such operation at {:#x} had the hint {hint:?}",
                     operation.0
                 ));
             }
@@ -302,10 +301,7 @@ fn count_acts(function: &SmirFunction) -> HashMap<GuestAddr, usize> {
 }
 
 fn hints(function: &SmirFunction) -> impl Iterator<Item = (HintedOperation, X86OpHint)> {
-    operations(function).filter_map(|(pc, kind, hint)| {
-        let hint = hint.filter(describes_encoding)?;
-        Some(((pc, discriminant(&hint), discriminant(kind)), hint))
-    })
+    operations(function).filter_map(|(pc, kind, hint)| Some(((pc, discriminant(kind)), hint?)))
 }
 
 #[cfg(test)]
@@ -313,7 +309,10 @@ mod tests {
     use super::*;
     use crate::ir::FunctionBuilder;
     use crate::ir::flags::FlagUpdate;
-    use crate::ir::types::{Address, ArchReg, FunctionId, MemWidth, OpWidth, SrcOperand, X86Reg};
+    use crate::ir::ops::X86VecAlign;
+    use crate::ir::types::{
+        Address, ArchReg, FunctionId, MemWidth, OpWidth, SrcOperand, VecWidth, X86Reg,
+    };
 
     const RAX: VReg = VReg::Arch(ArchReg::X86(X86Reg::Rax));
 
@@ -417,9 +416,30 @@ mod tests {
         let shape = FunctionShape::of(&original);
         let mut replaced = original.clone();
         replaced.blocks[0].ops[0].kind = mov(RAX, RAX);
-        assert_rejected(shape.check(&replaced), "kept the hint");
+        assert_rejected(shape.check(&replaced), "had the hint");
         replaced.blocks[0].ops[0].x86_hint = None;
         assert_eq!(shape.check(&replaced), Ok(()));
+    }
+
+    /// An aligned move faults on other addresses than an unaligned one.
+    #[test]
+    fn alignment_hints_neither_appear_nor_change() {
+        const ALIGNED: Option<X86OpHint> = Some(X86OpHint::VecAlign(X86VecAlign::Aligned));
+        const UNALIGNED: Option<X86OpHint> = Some(X86OpHint::VecAlign(X86VecAlign::Unaligned));
+        let load = OpKind::VLoad {
+            dst: VReg::Arch(ArchReg::X86(X86Reg::Xmm(0))),
+            addr: Address::Direct(RAX),
+            width: VecWidth::V128,
+        };
+        for (before, after) in [(None, ALIGNED), (UNALIGNED, ALIGNED), (ALIGNED, UNALIGNED)] {
+            let mut original = function(vec![load.clone()]);
+            original.blocks[0].ops[0].x86_hint = before;
+            let shape = FunctionShape::of(&original);
+            assert_eq!(shape.check(&original), Ok(()));
+            let mut hinted = original.clone();
+            hinted.blocks[0].ops[0].x86_hint = after;
+            assert_rejected(shape.check(&hinted), "had the hint");
+        }
     }
 
     #[test]

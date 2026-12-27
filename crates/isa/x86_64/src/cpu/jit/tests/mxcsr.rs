@@ -1,5 +1,6 @@
 //! CPU-level native x86-64 JIT differentials for MXCSR memory operations.
 
+use super::census::machine::{Machine, Mode};
 use super::*;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -140,12 +141,11 @@ fn jit_mxcsr_loads_match_direct_at_the_exact_completed_instruction_frontier() {
                 .unwrap();
         }
         let mut direct = test_vcpu(direct_memory);
-        let mut native = test_vcpu(native_memory);
+        let mut native = test_vcpu(native_memory.clone());
 
-        assert!(
-            direct.step().expect("direct MXCSR load").is_none(),
-            "{name}: direct exit"
-        );
+        // The JMP follows the load.
+        let halt = instruction.len() as u64 + 2;
+        run_direct_to(&mut direct, halt);
         let region = native
             .jit_compile_region()
             .unwrap_or_else(|error| panic!("{name}: compile error: {error:?}"))
@@ -160,12 +160,19 @@ fn jit_mxcsr_loads_match_direct_at_the_exact_completed_instruction_frontier() {
         assert_eq!(native.regs.rax, direct.regs.rax, "{name}: RAX");
         assert_eq!(native.regs.rbx, direct.regs.rbx, "{name}: RBX");
         assert_eq!(native.regs.rflags, direct.regs.rflags, "{name}: RFLAGS");
+        assert_eq!(native.regs.rip, halt, "{name}: end of the region");
+
+        // A load of other exception masks is the last instruction.
+        let mut native = test_vcpu(native_memory);
+        native.mxcsr = 0x1F00;
+        native.jit_run_region_native(&region);
+        assert_eq!(native.mxcsr, LOADED_MXCSR, "{name}: loaded value");
+        assert_eq!(native.regs.rflags, direct.regs.rflags, "{name}: RFLAGS");
         assert_eq!(
             native.regs.rip,
             instruction.len() as u64,
             "{name}: completed-instruction frontier"
         );
-        assert_eq!(native.regs.rip, direct.regs.rip, "{name}: direct frontier");
     }
 }
 
@@ -222,10 +229,9 @@ fn jit_mxcsr_load_address_forms_match_direct_with_exact_width_arithmetic() {
             }
         }
 
-        assert!(
-            direct.step().expect("direct addressed LDMXCSR").is_none(),
-            "{name}: direct exit"
-        );
+        // The JMP follows the load.
+        let halt = instruction.len() as u64 + 2;
+        run_direct_to(&mut direct, halt);
         let region = native
             .jit_compile_region()
             .unwrap_or_else(|error| panic!("{name}: compile error: {error:?}"))
@@ -234,8 +240,7 @@ fn jit_mxcsr_load_address_forms_match_direct_with_exact_width_arithmetic() {
 
         assert_eq!(native.mxcsr, LOADED_MXCSR, "{name}: loaded value");
         assert_eq!(native.mxcsr, direct.mxcsr, "{name}: MXCSR");
-        assert_eq!(native.regs.rip, instruction.len() as u64, "{name}: PC");
-        assert_eq!(native.regs.rip, direct.regs.rip, "{name}: direct PC");
+        assert_eq!(native.regs.rip, halt, "{name}: PC");
         assert_eq!(native.regs.rsp, direct.regs.rsp, "{name}: RSP");
         assert_eq!(native.regs.rbp, direct.regs.rbp, "{name}: RBP");
         assert_eq!(native.regs.rflags, direct.regs.rflags, "{name}: RFLAGS");
@@ -400,13 +405,12 @@ fn jit_rex2_mxcsr_load_admission_is_dynamic_and_apx_precedes_memory() {
         vcpu.regs.r31 = DEST;
         vcpu.set_apx_enabled(true);
     }
-    assert!(direct.step().expect("direct REX2 LDMXCSR").is_none());
+    run_direct_to(&mut direct, 6);
     let region = native
         .jit_compile_region()
         .expect("compile enabled REX2 MXCSR-load region")
         .expect("enabled REX2 LDMXCSR must be native eligible");
     native.jit_run_region_native(&region);
-    assert_eq!(native.regs.rip, 4);
     assert_eq!(native.regs.rip, direct.regs.rip);
     assert_eq!(native.mxcsr, LOADED_MXCSR);
     assert_eq!(native.mxcsr, direct.mxcsr);
@@ -477,6 +481,83 @@ fn jit_mxcsr_ts_guard_deopts_before_loads_and_stores_for_legacy_and_vex() {
     }
 }
 
+/// The second access finds its page in the inline TLB. It has to notice there
+/// that the task switch flag is set, or that the value has reserved bits.
+#[test]
+fn a_transfer_on_a_known_page_still_checks_cr0_and_its_value() {
+    const VALUE: u32 = 0x5F80;
+    // LDMXCSR or STMXCSR [RBX]; JMP HLT; HLT
+    for (modrm, stores) in [(0x13, false), (0x1B, true)] {
+        let memory = memory_with_code(&[0x0F, 0xAE, modrm, 0xEB, 0x00, 0xF4]);
+        memory.write_obj(VALUE, GuestAddress(DEST)).unwrap();
+        let mut native = test_vcpu(memory.clone());
+        let region = native.jit_compile_region().unwrap().expect("a region");
+        let mut run = |native: &mut X86_64Vcpu, mxcsr| {
+            native.regs.rip = 0;
+            native.mxcsr = mxcsr;
+            let flags = native.regs.rflags;
+            native.jit_run_region_native(&region);
+            assert_eq!(native.regs.rax, 0xA5A5_5A5A_DEAD_BEEF);
+            assert_eq!(native.regs.rflags, flags);
+            native.regs.rip
+        };
+        for mxcsr in [0x1F80, 0x3FA0] {
+            assert_eq!(run(&mut native, mxcsr), 5);
+            assert_eq!(native.mxcsr, if stores { mxcsr } else { VALUE });
+            let stored = if stores { mxcsr } else { VALUE };
+            assert_eq!(read_u32(&memory, DEST), stored);
+        }
+
+        native.sregs.cr0 |= 1 << 3;
+        assert_eq!(run(&mut native, 0x7F80), 0, "CR0.TS");
+        assert_eq!(native.mxcsr, 0x7F80);
+        assert_ne!(read_u32(&memory, DEST), 0x7F80);
+        native.sregs.cr0 &= !(1 << 3);
+        if !stores {
+            memory
+                .write_obj(0x8000_1F80u32, GuestAddress(DEST))
+                .unwrap();
+            assert_eq!(run(&mut native, 0x7F80), 0, "reserved bit");
+            assert_eq!(native.mxcsr, 0x7F80);
+        }
+    }
+}
+
+/// Loops that move or classify vectors run with exceptions that MXCSR permits.
+/// A host that reads the masks as ones must not change them.
+#[test]
+fn unmasked_exceptions_stay_unmasked_behind_vector_instructions() {
+    const PASSES: u8 = 100;
+    let instructions: [&[u8]; 8] = [
+        &[0x90],                                  // NOP
+        &[0xF3, 0x0F, 0x70, 0xD1, 0x01],          // PSHUFHW XMM2, XMM1, 1
+        &[0xF2, 0x0F, 0x12, 0xD1],                // MOVDDUP XMM2, XMM1
+        &[0xF2, 0x0F, 0x11, 0x0B],                // MOVSD [EBX], XMM1
+        &[0x0F, 0x38, 0xCA, 0xE8],                // SHA1MSG2 XMM5, XMM0
+        &[0xC5, 0xFD, 0x6F, 0xD1],                // VMOVDQA YMM2, YMM1
+        &[0x62, 0xF3, 0x7C, 0x28, 0x66, 0xFD, 1], // VFPCLASSPH K7, YMM5, 1
+        &[0x62, 0xF1, 0x7D, 0x48, 0x6F, 0xD1],    // VMOVDQA32 ZMM2, ZMM1
+    ];
+    for mode in [Mode::Long, Mode::Protected32] {
+        for instruction in instructions {
+            for mxcsr in [0x7F00, 0x3D80, 0x0000, 0x1F80] {
+                let mut code = vec![0xB1, PASSES]; // MOV CL, PASSES
+                code.extend_from_slice(instruction);
+                let distance = -(instruction.len() as i8 + 4);
+                code.extend([0xFE, 0xC9, 0x75, distance as u8, 0xF4]); // DEC CL; JNZ; HLT
+                let mut machine = Machine::new(mode);
+                machine.load(&code);
+                machine.cpu.mxcsr = mxcsr;
+                while !machine.cpu.halted {
+                    machine.cpu.run().unwrap();
+                }
+                let case = (mode, instruction, mxcsr);
+                assert_eq!(machine.cpu.mxcsr, mxcsr, "{case:x?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn mxcsr_memory_operations_match_direct_in_compatibility_mode() {
     const SMALL_DATA: u64 = 0x5000;
@@ -506,7 +587,6 @@ fn mxcsr_memory_operations_match_direct_in_compatibility_mode() {
                     .unwrap_or_else(|| panic!("{instruction:02X?} runs natively"));
                 vcpu.jit_run_region_native(&region);
             }
-            // A load of MXCSR ends the region in front of the jump.
             assert!(!native || vcpu.regs.rip != 0, "{instruction:02X?}");
             run_direct_to(&mut vcpu, instruction.len() as u64 - 1);
             (vcpu.mxcsr, read_u32(&memory, SMALL_DATA))

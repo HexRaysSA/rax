@@ -3,6 +3,8 @@
 use crate::hash::FastHashMap;
 use crate::ir::types::{ArchReg, ArmReg, EbpfReg, HexagonReg, RiscVReg, VReg, X86Reg};
 
+use super::register_map::RegisterMap;
+
 /// Storage that several register names share, or `None` for a register with a
 /// single name.
 ///
@@ -109,11 +111,10 @@ pub(in crate::optimize) fn has_implicit_readers(register: VReg) -> bool {
 /// read never depends on program state.
 #[derive(Default)]
 pub(in crate::optimize) struct RegisterTable {
-    numbers: FastHashMap<VReg, u32>,
-    registers: Vec<VReg>,
-    /// Ring of the names with shared storage: the next name of the group, or
-    /// the register itself when it has no other name.
-    next_name: Vec<u32>,
+    /// The number of a register is its position. The values form rings of the
+    /// names with shared storage: each is the number of the next name of the
+    /// group, or of the register itself when it has no other name.
+    next_names: RegisterMap<u32>,
     /// One member of each group, by the name that stands for the group.
     groups: FastHashMap<VReg, u32>,
     /// Registers that are other names of the status flags.
@@ -126,21 +127,20 @@ impl RegisterTable {
         if matches!(register, VReg::Imm(_)) {
             return None;
         }
-        if let Some(&number) = self.numbers.get(&register) {
+        if let Some(number) = self.number(register) {
             return Some(number);
         }
-        let number = self.registers.len() as u32;
-        self.numbers.insert(register, number);
-        self.registers.push(register);
-        self.next_name.push(number);
+        let number = self.len() as u32;
+        self.next_names.push(register, number);
         if holds_status_flags(register) {
             self.flag_names.push(number);
         }
         if let Some(group) = shared_storage(register) {
             match self.groups.get(&group) {
                 Some(&member) => {
-                    self.next_name[number as usize] = self.next_name[member as usize];
-                    self.next_name[member as usize] = number;
+                    let next = self.next_name(member);
+                    *self.next_names.value_mut(number as usize) = next;
+                    *self.next_names.value_mut(member as usize) = number;
                 }
                 None => {
                     self.groups.insert(group, number);
@@ -152,15 +152,21 @@ impl RegisterTable {
 
     /// Number of `register`, or `None` when the function does not name it.
     pub(in crate::optimize) fn number(&self, register: VReg) -> Option<u32> {
-        self.numbers.get(&register).copied()
+        self.next_names
+            .position(register)
+            .map(|position| position as u32)
     }
 
     pub(in crate::optimize) fn register(&self, number: u32) -> VReg {
-        self.registers[number as usize]
+        self.next_names.entry(number as usize).0
+    }
+
+    fn next_name(&self, number: u32) -> u32 {
+        *self.next_names.entry(number as usize).1
     }
 
     pub(in crate::optimize) fn len(&self) -> usize {
-        self.registers.len()
+        self.next_names.len()
     }
 
     /// Registers that are other names of the status flags.
@@ -170,11 +176,11 @@ impl RegisterTable {
 
     /// The other registers that share storage with `number`.
     pub(in crate::optimize) fn other_names(&self, number: u32) -> impl Iterator<Item = u32> + '_ {
-        let mut next = self.next_name[number as usize];
+        let mut next = self.next_name(number);
         std::iter::from_fn(move || {
             (next != number).then(|| {
                 let current = next;
-                next = self.next_name[next as usize];
+                next = self.next_name(next);
                 current
             })
         })

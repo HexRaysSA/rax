@@ -82,6 +82,10 @@ impl Context {
             checkpoint_activation,
             // Its users only compare values from before and after a batch.
             exception_entries: _,
+            // The embedder of the target selects its stops.
+            stop_ranges: _,
+            // A restored CPU compares its native code with the memory.
+            has_owner_changes: _,
         } = cpu;
         if checkpoint_activation
             .as_ref()
@@ -125,7 +129,8 @@ impl Context {
             powered_off: *powered_off,
             clustered: cluster.is_some(),
             uart_bound: late.uart.get().is_some(),
-            recording: recorder.enabled.load(Ordering::Relaxed),
+            // The owner of a watch sets it again.
+            recording: recorder.records_everything(),
             observations: observations.clone(),
             user: user.as_ref().map(|state| UserCheckpoint {
                 trap: state.trap,
@@ -188,6 +193,7 @@ impl Context {
         let recorder = Arc::new(MemRecorder {
             enabled: AtomicBool::new(self.recording),
             records: Mutex::new(self.observations),
+            ..MemRecorder::default()
         });
         let exclusive =
             rax_memory::reservations::MemoryDomain::for_memory(&target.physical_memory).register();
@@ -221,6 +227,8 @@ impl Context {
             cpu.set_kick(target.cpu.kick().clone());
             exclusive.bind_wfe(target.cpu.event_register_handle(), cpu.kick().clone());
         }
+        // The recorder is new, so it has no other kick.
+        let _ = recorder.kick.set(cpu.kick().clone());
         cpu.restore_system_counter_binding(self.counter_clock, &target.cpu)
             .map_err(invalid)?;
         self.core.install_in_prepared(&mut cpu).map_err(invalid)?;
@@ -248,6 +256,8 @@ impl Context {
             recorder,
             insn_count: Arc::new(AtomicU64::new(self.observed_instructions)),
             exception_entries: 0,
+            stop_ranges: target.stop_ranges.clone(),
+            has_owner_changes: true,
             last_heartbeat: rax_core::time::Instant::now(),
             heartbeat_offset: self.heartbeat_age,
             trace_reg_last: self.trace_reg_last,

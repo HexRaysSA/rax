@@ -358,7 +358,7 @@ fn decode_inner(bits: u32, pc: u64, bytes: &[u8], unsupported: &mut bool) -> Opt
     buffer[..len].copy_from_slice(&bytes[..len]);
     let mut ctx = Decoder::decode_prefixes(buffer, len, false, bits == 64).ok()?;
     let prefix_len = ctx.cursor;
-    let lock = bytes[..prefix_len].contains(&0xf0);
+    let lock = ctx.has_lock;
     let width = if bits == 64 && ctx.any_rex_w() {
         8
     } else if ctx.operand_size_override {

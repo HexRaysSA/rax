@@ -29,6 +29,13 @@ pub struct V5Translation {
     pub mva: u32,
     /// Translated 32-bit physical address.
     pub pa: u32,
+    /// Whether the descriptor is that of a small or tiny page, which
+    /// translates nothing outside the 4 KiB around the address. A disabled MMU
+    /// has no descriptor, which counts as one for each page.
+    pub is_small_page: bool,
+    /// Whether the whole 4 KiB page around the address has the same
+    /// translation and permissions.
+    pub is_uniform_page: bool,
 }
 
 /// VMSAv4/VMSAv5 MMU fault status (`DFSR` layout: `(domain << 4) | fsr`).
@@ -133,7 +140,12 @@ where
 {
     let mva = fcse_mva(va, cfg.fcseidr);
     if !cfg.enabled {
-        return Ok(V5Translation { mva, pa: mva });
+        return Ok(V5Translation {
+            mva,
+            pa: mva,
+            is_small_page: true,
+            is_uniform_page: true,
+        });
     }
 
     let table_base = cfg.ttbr0 & 0xFFFF_C000;
@@ -176,7 +188,12 @@ where
                 }
             }
             let pa = (l1 & 0xFFF0_0000) | (mva & 0x000F_FFFF);
-            Ok(V5Translation { mva, pa })
+            Ok(V5Translation {
+                mva,
+                pa,
+                is_small_page: false,
+                is_uniform_page: true,
+            })
         }
         l1_type => {
             // 0b01 = Coarse Page Table (256 entries, 1 KiB);
@@ -256,7 +273,19 @@ where
                 }
             }
 
-            Ok(V5Translation { mva, pa })
+            // The four access permissions of a small page.
+            let permissions = (l2 >> 4) & 0xFF;
+            let is_uniform_page = match l2 & 0b11 {
+                0b01 => true,
+                0b10 => permissions == (permissions & 0b11) * 0b0101_0101,
+                _ => false,
+            };
+            Ok(V5Translation {
+                mva,
+                pa,
+                is_small_page: l2 & 0b10 != 0,
+                is_uniform_page,
+            })
         }
     }
 }
@@ -458,5 +487,43 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!((valid_dom2.fsr, valid_dom2.domain), (FS_DOMAIN_PAGE, 2));
+    }
+
+    #[test]
+    fn a_translation_tells_what_its_descriptor_covers() {
+        let cfg = V5MmuConfig {
+            enabled: true,
+            ttbr0: 0x1000_0000,
+            dacr: 0b01,
+            ..Default::default()
+        };
+        let user_access = |subpages: u32| subpages * 0b11 << 4;
+        let entries = table(&[
+            (0x1000_0000, 0x1000_8000 | 0b01), // a coarse table
+            (0x1000_0004, 0x1000_9000 | 0b11), // a fine table
+            (0x1000_0008, 0x5000_0000 | 0b11 << 10 | 0b10),
+            (0x1000_8000, 0x4000_0000 | user_access(0x55) | 0b10),
+            (0x1000_8004, 0x4000_1000 | user_access(0x15) | 0b10),
+            (0x1000_8008, 0x4001_0000 | user_access(0x55) | 0b01),
+            (0x1000_9000, 0x4002_0000 | user_access(1) | 0b11),
+        ]);
+        let cases = [
+            ("a small page", 0x0000_0000, true, true),
+            ("subpages that differ", 0x0000_1000, true, false),
+            ("a large page", 0x0000_2000, false, true),
+            ("a tiny page", 0x0010_0000, true, false),
+            ("a section", 0x0020_0000, false, true),
+        ];
+        for (what, address, is_small_page, is_uniform_page) in cases {
+            let translation = translate_v5(&cfg, address, false, V5Access::Read, |pa| {
+                entries.get(&pa).copied()
+            })
+            .unwrap();
+            assert_eq!(translation.is_small_page, is_small_page, "{what}");
+            assert_eq!(translation.is_uniform_page, is_uniform_page, "{what}");
+        }
+        let disabled = V5MmuConfig::default();
+        let translation = translate_v5(&disabled, 0x5000, false, V5Access::Read, |_| None).unwrap();
+        assert!(translation.is_small_page && translation.is_uniform_page);
     }
 }

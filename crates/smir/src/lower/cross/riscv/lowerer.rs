@@ -27,7 +27,10 @@ pub struct RegionOptions {
 pub trait RegionHost: Send {
     const NAME: &'static str;
 
-    /// Compile `func` to position-independent code. The entry is at offset 0.
+    /// Compile `func` to position-independent code. The function that the
+    /// runtime calls is at `entry_offset` of the result. A chained exit of
+    /// another region continues at offset 0 instead, which expects the state
+    /// pointer in its register and the registers of the host saved.
     fn compile(
         func: &SmirFunction,
         options: &RegionOptions,
@@ -113,8 +116,9 @@ impl<H> RiscVLowerer<H> {
     }
 
     /// Do not rely on NaN-boxed binary32 values in the registers that the
-    /// region reads as such. Otherwise the entry may check them once for the
-    /// whole region and leave like for another `vtype`.
+    /// region reads as such, or on a rounding mode in `frm` that the host has.
+    /// Otherwise the entry may check them once for the whole region and leave
+    /// like for another `vtype`.
     pub fn set_unknown_floats(&mut self, on: bool) {
         self.options.unknown_floats = on;
     }

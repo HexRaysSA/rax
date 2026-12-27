@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use rax_core::stops::{RunStops, StopRanges};
 use rax_model_riscv::Insn;
 use rax_smir::abi::riscv::RvChainEntry;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
@@ -184,8 +185,10 @@ pub(crate) struct RiscVJitCache {
     pub(super) interpret_next: Option<u64>,
     /// Instructions that native code executed since the last sample.
     pub(super) unsampled: u64,
+    /// The part of `stops` that does not change from run to run.
+    lasting_stops: RunStops,
     /// PCs of instructions that are never part of a region.
-    stops: Arc<[u64]>,
+    stops: Arc<StopRanges>,
     pub(super) stats: RiscVJitStats,
 }
 
@@ -215,6 +218,7 @@ impl Default for RiscVJitCache {
             resumes: false,
             interpret_next: None,
             unsampled: 0,
+            lasting_stops: RunStops::default(),
             stops: Arc::default(),
             stats: RiscVJitStats::default(),
         }
@@ -234,26 +238,31 @@ impl RiscVJitCache {
             generation: self.generation + 1,
             code_generation: self.code_generation + 1,
             code_epoch: self.code_epoch,
+            lasting_stops: std::mem::take(&mut self.lasting_stops),
             stops: self.stops.clone(),
             ..Self::default()
         };
     }
 
-    /// Keep the instructions at `stops` out of every region.
-    pub(super) fn set_stops(&mut self, stops: &[u64]) {
-        if *self.stops != *stops {
-            self.stops = stops.into();
+    /// Keep the instructions at `stops` out of every region. Another set than the
+    /// current one drops all native code and the stop of
+    /// [`set_stop`](Self::set_stop). Must not be called while native code runs.
+    pub(super) fn set_stops(&mut self, stops: &Arc<StopRanges>) {
+        if self.lasting_stops.ranges() != &**stops {
+            self.lasting_stops.set(stops);
+            self.stops = Arc::clone(stops);
             self.clear();
         }
     }
 
-    /// Keep only the instruction at `stop` out of every region. Regions without
+    /// Keep also the instruction at `stop` out of every region. Regions without
     /// it stay. Must not be called while native code runs.
     pub(super) fn set_stop(&mut self, stop: Option<u64>) {
-        if *self.stops == *stop.as_slice() {
+        let stops = self.lasting_stops.with(stop);
+        if self.stops == stops {
             return;
         }
-        self.stops = stop.as_slice().into();
+        self.stops = stops;
         let Some(stop) = stop else {
             return;
         };
@@ -268,7 +277,7 @@ impl RiscVJitCache {
         }
     }
 
-    pub(super) fn stops(&self) -> Arc<[u64]> {
+    pub(super) fn stops(&self) -> Arc<StopRanges> {
         self.stops.clone()
     }
 
@@ -331,6 +340,11 @@ impl RiscVJitCache {
 
     pub(super) fn chain_table(&self) -> u64 {
         self.chains.address()
+    }
+
+    /// Address of the chain table entry for `pc`.
+    pub(super) fn chain_entry(&self, pc: u64) -> Option<u64> {
+        self.chains.entry_address(pc)
     }
 
     /// The region that a chained exit to `pc` would enter.

@@ -379,6 +379,27 @@ impl Monitor {
             && !trackers.has_page_reservation(host_page)
     }
 
+    /// Let processors store to the page at `host_page` directly again at once, if
+    /// no monitor has a reservation in it.
+    pub fn readmit_direct_stores(&self, host_page: usize) {
+        for allocation in self.domain.allocations_of(host_page) {
+            let trackers = &allocation.trackers;
+            let Some(mode) = trackers.pages.mode(allocation.key, host_page) else {
+                continue;
+            };
+            if mode.load(Ordering::Relaxed) < REPORTED {
+                continue;
+            }
+            // Reservations are made under this lock.
+            let _state = MemoryDomain::allocation_lock(allocation);
+            if !trackers.has_page_reservation(host_page) {
+                // A revocation in progress sets the mode when it is complete.
+                let readmit = |mode: u8| (mode >= REPORTED).then_some(DIRECT);
+                let _ = mode.fetch_update(Ordering::SeqCst, Ordering::Relaxed, readmit);
+            }
+        }
+    }
+
     /// Take the pointers to the page at `address` from all other processors,
     /// and wait until none of them can use one. Those of the owner become
     /// invalid as well.

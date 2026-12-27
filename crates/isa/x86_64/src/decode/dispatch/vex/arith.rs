@@ -49,7 +49,7 @@ impl X86_64Vcpu {
             0 => {
                 // VEX.0F (NP) - packed single (PS)
                 let (src2_lo, src2_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -79,7 +79,7 @@ impl X86_64Vcpu {
                 if vex_l == 1 {
                     // YMM - process high 128 bits too
                     let (src2_hi2, src2_hi3) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],
@@ -117,7 +117,7 @@ impl X86_64Vcpu {
             1 => {
                 // VEX.66.0F - packed double (PD)
                 let (src2_lo, src2_hi) = if is_memory {
-                    (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                    self.load_xmm(addr)?
                 } else {
                     (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                 };
@@ -131,7 +131,7 @@ impl X86_64Vcpu {
 
                 if vex_l == 1 {
                     let (src2_hi2, src2_hi3) = if is_memory {
-                        (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                        self.load_ymm_high(addr)?
                     } else {
                         (
                             self.regs.ymm_high[rm as usize][0],
@@ -206,7 +206,8 @@ impl X86_64Vcpu {
             let mut src = [0f32; 8];
             if is_memory {
                 for i in 0..count {
-                    src[i] = f32::from_bits(self.read_mem(addr + (i * 4) as u64, 4)? as u32);
+                    let address = self.segment_linear(addr, (i * 4) as u64);
+                    src[i] = f32::from_bits(self.read_mem(address, 4)? as u32);
                 }
             } else {
                 let xmm_src = rm as usize;
@@ -245,7 +246,8 @@ impl X86_64Vcpu {
             let mut src = [0f64; 4];
             if is_memory {
                 for i in 0..count {
-                    src[i] = f64::from_bits(self.read_mem(addr + (i * 8) as u64, 8)?);
+                    let address = self.segment_linear(addr, (i * 8) as u64);
+                    src[i] = f64::from_bits(self.read_mem(address, 8)?);
                 }
             } else {
                 let xmm_src = rm as usize;
@@ -351,7 +353,8 @@ impl X86_64Vcpu {
             if is_memory {
                 let count = lanes * 4;
                 for i in 0..count {
-                    src2[i] = self.read_mem(addr + (i * 4) as u64, 4)? as u32;
+                    let address = self.segment_linear(addr, (i * 4) as u64);
+                    src2[i] = self.read_mem(address, 4)? as u32;
                 }
             } else {
                 let xmm_src2 = rm as usize;
@@ -402,7 +405,7 @@ impl X86_64Vcpu {
             let src1_lo = self.regs.xmm[xmm_src1][0];
             let src1_hi = self.regs.xmm[xmm_src1][1];
             let (src2_lo, src2_hi) = if is_memory {
-                (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                self.load_xmm(addr)?
             } else {
                 let xmm_src2 = rm as usize;
                 (self.regs.xmm[xmm_src2][0], self.regs.xmm[xmm_src2][1])

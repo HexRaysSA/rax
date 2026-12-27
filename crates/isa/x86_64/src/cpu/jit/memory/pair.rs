@@ -30,6 +30,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_pair_load(
         return 0;
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
+    if vcpu.mmu.is_watched(rsp, 16) {
+        return 0;
+    }
     let Ok((low, high)) = vcpu.read_mem_pair(rsp) else {
         return 0;
     };
@@ -63,7 +66,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_pair_store(
     };
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     let new_rsp = old_rsp.wrapping_sub(16);
-    if vcpu.mmu.is_code_page(new_rsp) || vcpu.mmu.is_code_page(new_rsp.wrapping_add(15)) {
+    let last = new_rsp.wrapping_add(15);
+    if vcpu.mmu.store_hits_own_code(new_rsp, last, &vcpu.sregs) || vcpu.mmu.is_watched(new_rsp, 16)
+    {
         return 0;
     }
 

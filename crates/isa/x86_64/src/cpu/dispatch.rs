@@ -1,3 +1,4 @@
+use super::fetch::Window;
 use super::*;
 
 impl X86_64Vcpu {
@@ -43,27 +44,11 @@ impl X86_64Vcpu {
 
     #[inline]
     pub(super) fn step_inner(&mut self) -> Result<Option<VcpuExit>> {
-        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
-        // Retired-instruction counter. Plain add - no atomics on the hot path
-        // (published to the global counter at run() yield boundaries).
-        self.insn_count = self.insn_count.wrapping_add(1);
+        self.begin_instruction();
 
         // Start profiling timer
         #[cfg(feature = "profiling")]
         let prof_start = profiling::begin_instruction();
-
-        // Crash-diagnostic RIP telemetry (debug builds only - these are atomics).
-        #[cfg(feature = "debug")]
-        {
-            CURRENT_RIP.store(self.regs.rip, Ordering::Relaxed);
-            let idx = RIP_IDX.fetch_add(1, Ordering::Relaxed) % 16;
-            RIP_HISTORY[idx].store(self.regs.rip, Ordering::Relaxed);
-        }
-        // Memory-access recording attributes each access to the instruction
-        // that made it on this vCPU without racing on process-global statics.
-        if self.mmu.mem_rec_on() {
-            self.mmu.set_current_rip(self.regs.rip);
-        }
 
         let rip = self.regs.rip;
 
@@ -96,61 +81,10 @@ impl X86_64Vcpu {
                 #[cfg(feature = "profiling")]
                 profiling::record_cache_hit();
 
-                let mut ctx = InsnContext {
-                    bytes,
-                    bytes_len,
-                    cursor: if cached.rex2.map_or(false, |r| r.m) {
-                        cached.cursor
-                    } else {
-                        cached.cursor + 1 // Skip past opcode byte
-                    },
-                    rex: cached.rex,
-                    rex2: cached.rex2,
-                    operand_size_override: cached.operand_size_override,
-                    address_size_override: cached.address_size_override,
-                    rep_prefix: cached.rep_prefix,
-                    op_size: cached.op_size,
-                    rip_relative_offset: 0,
-                    segment_override: cached.segment_override,
-                    evex: None,
-                    opcode: cached.opcode,
-                    has_lock: cached.has_lock,
-                    aligned_operand: false,
-                    narrow_address: None,
-                    // Boundary-truncated instructions are never cached (see the fill
-                    // path below), so a cache hit always has the full instruction.
-                    boundary_gp: false,
-                    boundary_fault: None,
-                };
-
-                if self.reject_invalid_rex2_prefix_order(&ctx)? {
-                    return Ok(None);
-                }
-
-                if self.reject_reserved_rex2_opcode(&ctx, cached.opcode)? {
-                    return Ok(None);
-                }
-
-                if self.reject_disabled_apx(&ctx)? {
-                    return Ok(None);
-                }
-
-                // Enforce LOCK-prefix legality (#UD on illegal use) before dispatch.
-                // The LOCK-present verdict was computed once on the fill path, so the
-                // hit path skips the prefix-byte scan and only takes the (cold)
-                // legality check when a 0xF0 prefix is actually present.
-                if cached.has_lock {
-                    if self.enforce_lock_prefix_cold(&ctx, cached.opcode)? {
-                        return Ok(None);
-                    }
-                }
-
-                // Function-pointer dispatch: call the handler resolved on the fill
-                // path directly, skipping the `execute` opcode match and the
-                // two-byte / escape call chain. Equivalent to `trace_and_execute`
-                // when tracing is off (the common build); the `trace` build keeps
-                // the instrumented path so traces stay complete.
-                let result = self.trace_and_execute_cached(cached.handler, &mut ctx, rip);
+                // The entry has the same bytes. Boundary-truncated instructions are
+                // never cached (see the fill path below), so a cache hit always has
+                // the full instruction.
+                let result = self.execute_decoded(&cached);
 
                 // End profiling for this instruction
                 #[cfg(feature = "profiling")]
@@ -175,11 +109,84 @@ impl X86_64Vcpu {
         #[cfg(feature = "profiling")]
         profiling::record_cache_miss();
 
-        let (bytes, bytes_len, boundary_gp, boundary_fault) = match fetched_miss {
+        let window = match fetched_miss {
             Some(fetched) => fetched,
             None => self.fetch()?,
         };
+        let is_complete = !window.2 && window.3.is_none();
+        let (mut ctx, decoded) = self.decode_window(rip, window)?;
+        let (opcode, has_lock) = (decoded.opcode, decoded.has_lock);
 
+        // Cache the decoded instruction and the byte window it was decoded from.
+        // Never cache a boundary-truncated fetch: its byte window is short, so a
+        // later cache hit would re-run the handler and hit "instruction too short"
+        // without the boundary_gp flag, turning the architectural #GP back into a
+        // fatal error. A fresh decode re-derives boundary_gp every time instead.
+        if is_complete {
+            self.decode_cache[cache_idx] = decoded;
+        }
+
+        if self.reject_invalid_rex2_prefix_order(&ctx)? {
+            return Ok(None);
+        }
+
+        if self.reject_reserved_rex2_opcode(&ctx, opcode)? {
+            return Ok(None);
+        }
+
+        if self.reject_disabled_apx(&ctx)? {
+            return Ok(None);
+        }
+
+        // Enforce LOCK-prefix legality (#UD on illegal use) before dispatch.
+        // Only pay the legality check when a LOCK prefix is actually present.
+        if has_lock {
+            if self.enforce_lock_prefix_cold(&ctx, opcode)? {
+                return Ok(None);
+            }
+        }
+
+        // Execute instruction
+        let result = self.trace_and_execute(opcode, &mut ctx, rip);
+
+        // End profiling for this instruction
+        #[cfg(feature = "profiling")]
+        {
+            // Use precise opcode key if set by dispatch, otherwise fall back to simple key
+            let key = profiling::take_current_opcode_key()
+                .unwrap_or_else(|| profiling::build_simple_opcode_key(opcode));
+            profiling::end_instruction(key, prof_start);
+        }
+
+        result
+    }
+
+    /// Count the instruction at RIP and attribute its memory accesses to it.
+    #[inline(always)]
+    fn begin_instruction(&mut self) {
+        self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
+        // Retired-instruction counter. Plain add - no atomics on the hot path
+        // (published to the global counter at run() yield boundaries).
+        self.insn_count = self.insn_count.wrapping_add(1);
+
+        // Crash-diagnostic RIP telemetry (debug builds only - these are atomics).
+        #[cfg(feature = "debug")]
+        {
+            CURRENT_RIP.store(self.regs.rip, Ordering::Relaxed);
+            let idx = RIP_IDX.fetch_add(1, Ordering::Relaxed) % 16;
+            RIP_HISTORY[idx].store(self.regs.rip, Ordering::Relaxed);
+        }
+        // Memory-access recording attributes each access to the instruction
+        // that made it on this vCPU without racing on process-global statics.
+        if self.mmu.mem_rec_on() {
+            self.mmu.set_current_rip(self.regs.rip);
+        }
+    }
+
+    /// Decode the instruction at `rip` up to its opcode, resolve its handler and
+    /// describe the result for the decode cache.
+    fn decode_window(&self, rip: u64, window: Window) -> Result<(InsnContext, DecodeCacheEntry)> {
+        let (bytes, bytes_len, boundary_gp, boundary_fault) = window;
         // Decode prefixes (mode-aware: 0xD5 is REX2 in long mode, AAD otherwise)
         let mut ctx = Decoder::decode_prefixes_with_fault(
             bytes,
@@ -223,41 +230,63 @@ impl X86_64Vcpu {
         // same error the match would (keeps the slow path byte-for-byte correct).
         let handler = Self::resolve_handler(opcode).unwrap_or(Self::execute_via_match);
 
-        // Detect a LOCK (0xF0) prefix once, here on the fill path, and cache the
-        // verdict so hits skip the prefix-byte scan entirely.
-        let has_lock = ctx.bytes[..opcode_cursor.min(ctx.bytes_len)].contains(&0xF0);
-        ctx.has_lock = has_lock;
+        let has_lock = ctx.has_lock;
+        let entry = DecodeCacheEntry {
+            rip,
+            mode_tag: self.decode_mode_tag(),
+            opcode,
+            op_size: ctx.op_size,
+            cursor: opcode_cursor,
+            rex: ctx.rex,
+            rex2: ctx.rex2,
+            operand_size_override: ctx.operand_size_override,
+            address_size_override: ctx.address_size_override,
+            rep_prefix: ctx.rep_prefix,
+            segment_override: ctx.segment_override,
+            bytes: ctx.bytes,
+            bytes_len: ctx.bytes_len,
+            has_lock,
+            handler,
+        };
+        Ok((ctx, entry))
+    }
 
-        // Cache the decoded instruction and the byte window it was decoded from.
-        // Never cache a boundary-truncated fetch: its byte window is short, so a
-        // later cache hit would re-run the handler and hit "instruction too short"
-        // without the boundary_gp flag, turning the architectural #GP back into a
-        // fatal error. A fresh decode re-derives boundary_gp every time instead.
-        if !boundary_gp && boundary_fault.is_none() {
-            self.decode_cache[cache_idx] = DecodeCacheEntry {
-                rip,
-                mode_tag,
-                opcode,
-                op_size: ctx.op_size,
-                cursor: opcode_cursor,
-                rex: ctx.rex,
-                rex2: ctx.rex2,
-                operand_size_override: ctx.operand_size_override,
-                address_size_override: ctx.address_size_override,
-                rep_prefix: ctx.rep_prefix,
-                segment_override: ctx.segment_override,
-                bytes: ctx.bytes,
-                bytes_len: ctx.bytes_len,
-                has_lock,
-                handler,
-            };
-        }
+    /// Execute the instruction at RIP, which `decoded` describes.
+    ///
+    /// The window of the entry is never truncated, so the instruction is
+    /// complete.
+    #[inline(always)]
+    fn execute_decoded(&mut self, decoded: &DecodeCacheEntry) -> Result<Option<VcpuExit>> {
+        let mut ctx = InsnContext {
+            bytes: decoded.bytes,
+            bytes_len: decoded.bytes_len,
+            cursor: if decoded.rex2.map_or(false, |r| r.m) {
+                decoded.cursor
+            } else {
+                decoded.cursor + 1 // Skip past opcode byte
+            },
+            rex: decoded.rex,
+            rex2: decoded.rex2,
+            operand_size_override: decoded.operand_size_override,
+            address_size_override: decoded.address_size_override,
+            rep_prefix: decoded.rep_prefix,
+            op_size: decoded.op_size,
+            rip_relative_offset: 0,
+            segment_override: decoded.segment_override,
+            evex: None,
+            opcode: decoded.opcode,
+            has_lock: decoded.has_lock,
+            aligned_operand: false,
+            narrow_address: None,
+            boundary_gp: false,
+            boundary_fault: None,
+        };
 
         if self.reject_invalid_rex2_prefix_order(&ctx)? {
             return Ok(None);
         }
 
-        if self.reject_reserved_rex2_opcode(&ctx, opcode)? {
+        if self.reject_reserved_rex2_opcode(&ctx, decoded.opcode)? {
             return Ok(None);
         }
 
@@ -266,27 +295,72 @@ impl X86_64Vcpu {
         }
 
         // Enforce LOCK-prefix legality (#UD on illegal use) before dispatch.
-        // `opcode_cursor` is the primary-opcode offset; prefixes precede it. Only
-        // pay the legality check when a LOCK prefix is actually present.
-        if has_lock {
-            if self.enforce_lock_prefix_cold(&ctx, opcode)? {
+        // The LOCK-present verdict was computed once on the fill path, so the
+        // hit path skips the prefix-byte scan and only takes the (cold)
+        // legality check when a 0xF0 prefix is actually present.
+        if decoded.has_lock {
+            if self.enforce_lock_prefix_cold(&ctx, decoded.opcode)? {
                 return Ok(None);
             }
         }
 
-        // Execute instruction
-        let result = self.trace_and_execute(opcode, &mut ctx, rip);
+        // Function-pointer dispatch: call the handler resolved on the fill
+        // path directly, skipping the `execute` opcode match and the
+        // two-byte / escape call chain. Equivalent to `trace_and_execute`
+        // when tracing is off (the common build); the `trace` build keeps
+        // the instrumented path so traces stay complete.
+        self.trace_and_execute_cached(decoded.handler, &mut ctx, decoded.rip)
+    }
 
-        // End profiling for this instruction
-        #[cfg(feature = "profiling")]
-        {
-            // Use precise opcode key if set by dispatch, otherwise fall back to simple key
-            let key = profiling::take_current_opcode_key()
-                .unwrap_or_else(|| profiling::build_simple_opcode_key(opcode));
-            profiling::end_instruction(key, prof_start);
+    /// Decode the instruction at `rip` for [`Self::step_decoded`]. `bytes` begins
+    /// there. Returns `None` if the decoder needs more bytes or refuses them.
+    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    pub(super) fn decode_ahead(&self, rip: u64, bytes: &[u8]) -> Option<DecodeCacheEntry> {
+        let length = bytes.len().min(MAX_INSN_LEN);
+        let mut window = [0; MAX_INSN_LEN];
+        window[..length].copy_from_slice(&bytes[..length]);
+        let decoded = self.decode_window(rip, (window, length, false, None));
+        decoded.ok().map(|(_, entry)| entry)
+    }
+
+    /// The instruction at RIP for [`Self::step_decoded`], from the decode cache if
+    /// that has it. Returns `None` if the CPU cannot fetch a complete window or
+    /// refuses the instruction.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    pub(super) fn decode_cached(&mut self) -> Option<DecodeCacheEntry> {
+        let (bytes, length, boundary_gp, boundary_fault) = self.fetch().ok()?;
+        if boundary_gp || boundary_fault.is_some() {
+            return None;
         }
+        let rip = self.regs.rip;
+        let index = Self::decode_cache_index(rip);
+        let cached = self.decode_cache[index];
+        if cached.rip == rip
+            && cached.mode_tag == self.decode_mode_tag()
+            && Self::decode_cache_bytes_current(&cached, &bytes, length, false)
+        {
+            return Some(cached);
+        }
+        let window = (bytes, length, false, None);
+        let (_, decoded) = self.decode_window(rip, window).ok()?;
+        self.decode_cache[index] = decoded;
+        Some(decoded)
+    }
 
-        result
+    /// Like [`Self::step_inner`] for the instruction at RIP, which `decoded`
+    /// describes. The caller knows that its bytes and the mode have not changed.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(super) fn step_decoded_inner(
+        &mut self,
+        decoded: &DecodeCacheEntry,
+    ) -> Result<Option<VcpuExit>> {
+        debug_assert_eq!(self.regs.rip, decoded.rip);
+        debug_assert_eq!(self.decode_mode_tag(), decoded.mode_tag);
+        self.begin_instruction();
+        self.execute_decoded(decoded)
     }
 
     /// Execute instruction with optional tracing (when trace feature is enabled)
@@ -416,16 +490,6 @@ impl X86_64Vcpu {
     pub(crate) fn inject_undefined_instruction(&mut self) -> Result<Option<VcpuExit>> {
         self.inject_exception(6, None)?;
         Ok(None)
-    }
-
-    #[inline(always)]
-    pub(crate) fn reject_rex2_for_legacy_simd(&mut self, ctx: &InsnContext) -> Result<bool> {
-        if ctx.rex2.is_none() {
-            return Ok(false);
-        }
-
-        self.inject_exception(6, None)?;
-        Ok(true)
     }
 
     /// Intel APX requires REX2 to be the final prefix and defines an immediately

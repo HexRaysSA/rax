@@ -16,7 +16,7 @@ impl X86_64Vcpu {
         let xmm_dst = reg as usize;
 
         let (src_lo, src_hi) = if is_memory {
-            (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+            self.load_xmm(addr)?
         } else {
             (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
         };
@@ -33,7 +33,7 @@ impl X86_64Vcpu {
 
         if vex_l == 1 {
             let (src_hi2, src_hi3) = if is_memory {
-                (self.read_mem(addr + 16, 8)?, self.read_mem(addr + 24, 8)?)
+                self.load_ymm_high(addr)?
             } else {
                 (
                     self.regs.ymm_high[rm as usize][0],

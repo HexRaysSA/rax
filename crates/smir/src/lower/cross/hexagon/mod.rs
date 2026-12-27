@@ -26,6 +26,7 @@ use rax_state::hexagon::HexagonRegisters;
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
+mod float;
 mod flow;
 mod memory;
 pub use memory::{Access, Action, IndexOp, IndexedIo, Transfer, TransferKind, VectorIo};
@@ -108,6 +109,16 @@ trait Host {
     fn store_chunk(&mut self, base: usize, reg: Reg);
     fn end_chunks(&mut self, start: usize, count: usize) -> Option<()>;
     fn fence(&mut self);
+    /// Whether `float` takes the operation.
+    fn computes(&self, _op: float::FloatOp) -> bool {
+        false
+    }
+    /// Compute in the floating point registers of the host. The operands are
+    /// in three cells from `first` on, with USR behind them. A receives the
+    /// result and B the raised flags.
+    fn float(&mut self, _op: float::FloatOp, _first: usize) -> Option<()> {
+        None
+    }
     /// Instruction set for kernels, if this host takes any.
     fn vector_machine(&self) -> Option<simd::Machine> {
         None

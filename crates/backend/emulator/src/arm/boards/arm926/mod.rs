@@ -62,8 +62,15 @@ mod jit;
 ))]
 mod native_tests;
 pub mod platform;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod translation_tests;
 
 use super::native::NativeExecution;
+use super::read_descriptor;
 use platform::{Instance, Lines, PlatformFactory};
 
 /// Versatile/PB primary console PL011 UART0 base (`0x101F_1000`).
@@ -454,6 +461,8 @@ struct BoardBridgeState {
     last_v5_fault: Option<(V5Fault, V5Access)>,
     tcm: TcmState,
     devices: BoardPeripherals,
+    /// Counts the writes of the CPU to the boot ROM.
+    rom_writes: u64,
 }
 
 struct Arm926BoardBridge {
@@ -501,14 +510,9 @@ impl Arm926BoardBridge {
         if !use_v5 {
             return Ok((va, va));
         }
-        let walk = |pa: u32| -> Option<u32> {
-            let gpa = self.ram_address(pa);
-            let mut b = [0u8; 4];
-            self.mem.read_slice(&mut b, GuestAddress(gpa)).ok()?;
-            Some(u32::from_le_bytes(b))
-        };
+        let walk = |pa: u32| read_descriptor(&self.mem, self.ram_address(pa));
         match mmu_v5::translate_v5(&mmu_cfg, va, privileged, access, walk) {
-            Ok(V5Translation { mva, pa }) => Ok((mva, pa)),
+            Ok(V5Translation { mva, pa, .. }) => Ok((mva, pa)),
             Err(fault) => {
                 self.inner.borrow_mut().last_v5_fault = Some((fault, access));
                 Err(MemoryError::PermissionDenied(va))
@@ -631,6 +635,7 @@ impl Arm926BoardBridge {
             {
                 let off = (pa - 0x2400_0000) as usize;
                 icp.boot_rom_write(off, data);
+                st.rom_writes += 1;
                 return Ok(());
             }
 
@@ -848,6 +853,7 @@ impl Arm926BoardVcpu {
                     last_v5_fault: None,
                     tcm: TcmState::default(),
                     devices,
+                    rom_writes: 0,
                 }),
             },
             decoder: Decoder::new_aarch32(),
@@ -898,6 +904,7 @@ impl Arm926BoardVcpu {
     /// Preload Integrator/CP's 256 KiB boot ROM (`0x2400_0000`, aliased at `0x0000_0000`
     /// when `CM_CTRL.REMAP == 0`) and optionally clear `CM_CTRL.REMAP` for cold boot-ROM execution.
     pub fn load_integrator_boot_rom(&mut self, rom: &[u8], start_unremapped: bool) {
+        self.native.forget_memory();
         let mut st = self.bridge.inner.borrow_mut();
         if let BoardPeripherals::IntegratorCp(ref mut icp) = st.devices {
             icp.boot_rom.clear();

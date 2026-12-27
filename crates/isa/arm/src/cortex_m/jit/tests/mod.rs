@@ -5,10 +5,12 @@
 //! Both run the same number of steps, and everything is compared.
 
 mod board;
+mod calls;
 mod census;
 mod control;
 mod encodings;
 mod exclusive;
+mod frames;
 mod links;
 mod memory;
 mod runtime;

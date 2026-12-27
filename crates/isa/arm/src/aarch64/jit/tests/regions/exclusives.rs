@@ -1,5 +1,7 @@
-//! Exclusive accesses in native code, where a CPU without peers has a monitor of
-//! its own on AArch64 hosts.
+//! Exclusive accesses in native code. On AArch64 hosts, a CPU without peers has a
+//! monitor of its own there, and one with peers uses that of the host.
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::aarch64::jit::host::general_access;
@@ -52,12 +54,27 @@ fn slow_instructions(cpu: &AArch64Cpu) -> u64 {
 }
 
 /// Compares `program`, a loop, with the interpreter at both exception levels
-/// and checks that it hardly ever leaves native code.
+/// and checks that it hardly ever leaves native code. The memory may have other
+/// writers, for which native code has other instructions.
 #[track_caller]
 fn compare_loop(name: &str, program: &[u32]) -> AArch64Cpu {
+    let shared = |cpu: &mut AArch64Cpu| {
+        configure(cpu);
+        install_reserving_memory(cpu);
+    };
+    compare_loop_after(&format!("{name}, other writers"), program, shared);
+    compare_loop_after(name, program, configure)
+}
+
+#[track_caller]
+fn compare_loop_after(
+    name: &str,
+    program: &[u32],
+    configure: impl Fn(&mut AArch64Cpu),
+) -> AArch64Cpu {
     let [_, cpu] = [1, 0].map(|el| {
         let context = format!("{name}, EL{el}");
-        let cpu = compare(&context, Setup::at(el), program, configure);
+        let cpu = compare(&context, Setup::at(el), program, &configure);
         assert!(!took_exception(&cpu), "{context}: exception");
         let slow = slow_instructions(&cpu);
         assert!(slow <= FEW, "{context}: {slow} slow instructions");
@@ -337,6 +354,8 @@ fn native_code_uses_a_reservation_of_the_interpreter() {
 struct ReservingMemory {
     ram: Box<dyn ArmMemory>,
     reserved: Option<u64>,
+    /// Another thread may store at this moment.
+    is_shared: bool,
 }
 
 impl ArmMemory for ReservingMemory {
@@ -365,6 +384,10 @@ impl ArmMemory for ReservingMemory {
 
     fn has_unknown_writers(&self) -> bool {
         true
+    }
+
+    fn has_concurrent_writers(&self) -> bool {
+        self.is_shared
     }
 
     fn requires_alignment(&self) -> bool {
@@ -410,11 +433,180 @@ fn reserved_pages_accept_the_store_exclusive_of_native_code() {
 }
 
 fn install_reserving_memory(cpu: &mut AArch64Cpu) {
+    set_reserving_memory(cpu, true);
+}
+
+fn set_reserving_memory(cpu: &mut AArch64Cpu, is_shared: bool) {
     let ram = std::mem::replace(&mut cpu.memory, Box::new(FlatMemory::new(0, 0)));
     cpu.memory = Box::new(ReservingMemory {
         ram,
         reserved: None,
+        is_shared,
     });
+}
+
+#[test]
+fn a_process_has_other_code_for_its_second_thread() {
+    // An AArch64 host uses its own monitor from the start.
+    let program = repeated(&[LDXR_X9, ADD_X12_X9, STXR_X12]);
+    let stop = CODE + 4 * program.len() as u64;
+    let mut cpu = Setup::at(0).cpu(&program, true);
+    configure(&mut cpu);
+    set_reserving_memory(&mut cpu, false);
+    run_until(&mut cpu, stop, "one thread");
+    assert_eq!(cpu.get_x(13), 0, "failed stores");
+    let regions = cpu.jit.multi_cache.len();
+    let slow = cpu.jit.stats.as_ref().unwrap().exclusives;
+    assert!(slow <= FEW, "{slow} calls for exclusive accesses");
+
+    // The memory now has two layers, of which only the outer one is asked.
+    set_reserving_memory(&mut cpu, true);
+    configure(&mut cpu);
+    cpu.set_pc(CODE);
+    run_until(&mut cpu, stop, "two threads");
+    assert_eq!(cpu.get_x(13), 0, "failed stores");
+    let added = cpu.jit.multi_cache.len() - regions;
+    let calls = cpu.jit.stats.as_ref().unwrap().exclusives - slow;
+    assert_eq!(added > 0, !has_native_monitor(), "{added} regions");
+    assert_eq!(calls >= ROUNDS, !has_native_monitor(), "{calls} calls");
+}
+
+/// A CPU at EL1 for `program` whose memory has other writers.
+fn shared_cpu(program: &[u32]) -> AArch64Cpu {
+    let mut cpu = Setup::at(1).cpu(program, true);
+    configure(&mut cpu);
+    install_reserving_memory(&mut cpu);
+    cpu
+}
+
+/// The guest tells another thread that it has loaded exclusively, and waits
+/// until that thread has stored the same value or nothing.
+#[test]
+fn a_store_exclusive_fails_after_another_thread_has_stored_the_same_value() {
+    const TURN: u64 = ADDRESS + 0x400;
+    const ATTEMPTS: u64 = 200;
+    let program = [
+        LDXR_X9,
+        0xf900_0044, // str x4, [x2]
+        0xf940_0045, // ldr x5, [x2]
+        0xb5ff_ffe5, // cbnz x5, <the load of x5>
+        STXR_X12,
+    ];
+    for stores in [true, false] {
+        let mut cpu = shared_cpu(&program);
+        cpu.set_x(2, TURN);
+        cpu.set_x(4, 1);
+        let page = cpu
+            .memory
+            .jit_ram_page_host_ptr(PHYSICAL + USER_DATA, true)
+            .unwrap();
+        cpu.memory.write_u64(PHYSICAL + TURN, 0).unwrap();
+        // SAFETY: The page belongs to the memory of `cpu`, which the scope keeps,
+        // and both threads use aligned atomic or guest accesses for these words.
+        let [data, turn] = [ADDRESS, TURN].map(|address| unsafe {
+            &*page.add((address - USER_DATA) as usize).cast::<AtomicU64>()
+        });
+        let mut successes = 0;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ATTEMPTS {
+                    while turn.load(Ordering::Acquire) == 0 {
+                        std::hint::spin_loop();
+                    }
+                    if stores {
+                        data.store(data.load(Ordering::Relaxed), Ordering::Release);
+                    }
+                    turn.store(0, Ordering::Release);
+                }
+            });
+            for _ in 0..ATTEMPTS {
+                cpu.set_pc(CODE);
+                // `ReservingMemory` never takes over, as it would after a number
+                // of failures.
+                cpu.jit.monitor.failures = 0;
+                // The guest waits longer than one run of `run_until`.
+                while cpu.get_pc() != CODE + 4 * program.len() as u64 {
+                    compile_here(&mut cpu);
+                    cpu.jit.next_entry = NextEntry::At(cpu.get_pc());
+                    cpu.step_system_accelerated(1 << 24).0.unwrap();
+                }
+                successes += u64::from(cpu.get_x(11) == 0);
+            }
+        });
+        // The monitor of `ReservingMemory` does not see the other thread.
+        if stores && has_native_monitor() {
+            assert_eq!(successes, 0, "an equal value was stored");
+        } else {
+            assert!(successes > ATTEMPTS / 2, "{successes} successes");
+        }
+    }
+}
+
+#[test]
+fn a_loop_with_a_callback_between_exclusive_accesses_ends() {
+    // The host loses its reservation in the callback, and a store-exclusive
+    // that never succeeds would repeat the loop forever.
+    for (name, word) in [
+        ("MRS that the CPU executes", 0xd53b_e020), // mrs x0, cntpct_el0
+        ("system register", 0xd538_c000),           // mrs x0, vbar_el1
+        ("cache maintenance", 0xd50b_7b21),         // dc cvau, x1
+    ] {
+        let program = repeated(&[
+            LDXR_X9,
+            word,
+            ADD_X12_X9,
+            STXR_X12,
+            back(0x3500_000b, 4), // cbnz w11, ldxr
+        ]);
+        let mut cpu = shared_cpu(&program);
+        let before = cpu.mem_read_u64(ADDRESS).unwrap();
+        run_until(&mut cpu, CODE + 4 * program.len() as u64, name);
+        let after = cpu.mem_read_u64(ADDRESS).unwrap();
+        assert_eq!(after, before.wrapping_add(ROUNDS), "{name}");
+    }
+}
+
+#[test]
+fn an_event_wait_after_a_native_load_exclusive_ends_at_once() {
+    const WFE: u32 = 0xd503_205f;
+    // No event tells the CPU that another one has stored to the address.
+    let program = [LDXR_X9, WFE, ADD_X0_1];
+    let mut cpu = shared_cpu(&program);
+    let mut completed = 0;
+    loop {
+        cpu.set_pc(CODE);
+        compile_here(&mut cpu);
+        cpu.jit.next_entry = NextEntry::At(CODE);
+        cpu.step_system_accelerated(256).0.unwrap();
+        if cpu.wfe {
+            break;
+        }
+        completed += 1;
+        assert!(completed < 100, "the CPU never waits");
+    }
+    // The monitor of the memory system would wake it up now.
+    assert_eq!(completed > 0, has_native_monitor(), "{completed} waits");
+    assert_eq!(cpu.jit.monitor.in_memory, 1);
+}
+
+#[test]
+fn a_reservation_in_the_memory_system_does_not_stop_native_code() {
+    let program = [LDXR_X9, ADD_X12_X9, STXR_X12, ADD_X0_1];
+    let mut cpu = shared_cpu(&program);
+    let mut native = 0;
+    for round in 0..8 {
+        // The interpreter loads and native code stores, or loads again.
+        cpu.set_pc(CODE);
+        cpu.step_system().unwrap();
+        assert_eq!(cpu.jit.monitor.in_memory, 1, "round {round}");
+        if round % 2 == 0 {
+            cpu.set_pc(CODE);
+        }
+        native = native_instructions(&cpu);
+        run_until(&mut cpu, CODE + 16, "store");
+        assert_eq!(cpu.get_x(11), 0, "round {round}: status");
+    }
+    assert!(native_instructions(&cpu) > native, "native code");
 }
 
 /// `RAX_JIT_VERIFY` runs a region a second time in the interpreter. The store of
@@ -437,7 +629,7 @@ fn verification_accepts_a_region_between_exclusive_accesses() {
             compile_here(&mut cpu);
             let mode = cpu.jit_mode_tag();
             let region = cpu.jit_lookup_multi(cpu.get_pc(), mode, false).unwrap();
-            let retired = cpu.jit_run_region_verified(&region, false).retired;
+            let retired = cpu.jit_run_region_verified(&region, false).attempts;
             assert_eq!(start + retired, 4, "{context}: instructions");
             assert_eq!(cpu.get_x(11), 0, "{context}: status");
             let after = cpu.mem_read_u64(ADDRESS).unwrap();

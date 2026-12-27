@@ -6,6 +6,7 @@ use crate::cpu::HexagonVcpu;
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::Result;
 use rax_core::guest::HexagonIsa;
+use rax_core::stops::{RunStops, StopRanges};
 use rax_memory::code_pages::CodePageDirectory;
 use rax_smir::abi::hexagon::PacketState;
 use rax_smir::lower::cross::hexagon::region::Options;
@@ -55,6 +56,12 @@ pub struct HexagonJitStats {
     /// Transfers between regions that were linked, so later ones do not
     /// return to the vCPU.
     pub region_links: u64,
+    /// Compiled blocks that can stop behind each packet, for limits that end
+    /// inside of a block. `regions` does not include them.
+    pub tails: u64,
+    /// Packets of `region_packets` that stored to a page with code or page
+    /// tables. Each of them ran alone.
+    pub marked_stores: u64,
 }
 
 enum State {
@@ -78,8 +85,11 @@ pub(crate) struct Cache {
     regions: Option<Box<regions::Regions>>,
     region_threshold: u8,
     region_options: Options,
-    /// Regions neither contain nor pass this address. See `stop_regions_at`.
-    stop: Option<u32>,
+    /// The part of `stops` that does not change from run to run.
+    lasting_stops: RunStops,
+    /// Regions neither contain nor pass these addresses. See
+    /// `stop_regions_at`.
+    stops: Arc<StopRanges>,
     /// Address of the last packet that `step_hot` attempted.
     attempted: u32,
     verify: bool,
@@ -100,7 +110,8 @@ impl Default for Cache {
             regions: None,
             region_threshold: regions::HOT_REGION,
             region_options: Options::default(),
-            stop: None,
+            lasting_stops: RunStops::default(),
+            stops: Arc::default(),
             attempted: 0,
             verify: std::env::var_os("RAX_JIT_VERIFY").is_some(),
             directory: None,

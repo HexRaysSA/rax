@@ -185,8 +185,8 @@ impl X86_64Lowerer {
     /// Leave the region from any stack depth. RBP is the frame pointer of every
     /// region that holds the state pointer.
     pub(super) fn emit_epilogue_from_frame_pointer(&mut self) {
-        self.emit_vector_frame(true);
         self.publish_frame_retirement();
+        self.emit_region_registers(true);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_lea(PhysReg::Rsp, PhysReg::Rbp, 0);
         emitter.emit_pop(PhysReg::Rbp);

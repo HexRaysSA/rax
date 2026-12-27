@@ -74,7 +74,7 @@ pub fn pshufb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
         // 66 0F 38 00: PSHUFB xmm1, xmm2/m128
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -143,7 +143,7 @@ pub fn phaddw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -197,7 +197,7 @@ pub fn phaddd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -238,7 +238,7 @@ pub fn phaddsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -290,7 +290,7 @@ pub fn pmaddubsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -355,7 +355,7 @@ pub fn phsubw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -407,7 +407,7 @@ pub fn phsubd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -448,7 +448,7 @@ pub fn phsubsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -500,7 +500,7 @@ pub fn psignb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -551,7 +551,7 @@ pub fn psignw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -602,7 +602,7 @@ pub fn psignd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -653,7 +653,7 @@ pub fn pmulhrsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -704,7 +704,7 @@ pub fn pabsb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -748,7 +748,7 @@ pub fn pabsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -792,7 +792,7 @@ pub fn pabsd(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     if ctx.operand_size_override {
         let xmm_dst = reg as usize;
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };

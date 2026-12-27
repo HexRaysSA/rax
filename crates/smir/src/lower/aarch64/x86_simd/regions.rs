@@ -9,7 +9,7 @@ use crate::lift::x86_64::X86_64Lifter;
 use crate::lift::{LiftContext, SmirLifter};
 use crate::lower::aarch64::{ResolvedTsoStrategy, X86A64RegionOptions, lower_x86_region};
 
-use super::host_has_afp;
+use super::{host_has_afp, without_afp_for_test};
 
 const VADDSD_XMM0_XMM0_XMM1: &[u8] = &[0xC5, 0xFB, 0x58, 0xC1];
 const VADDPS_YMM0_YMM0_YMM1: &[u8] = &[0xC5, 0xFC, 0x58, 0xC1];
@@ -74,13 +74,14 @@ fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
         no_memory: false,
         no_control_transfer: false,
         mode32: false,
+        code_limit: None,
         apx: false,
         tbm: false,
         tso: ResolvedTsoStrategy::default(),
         jump_cache: true,
         exact_fp: false,
     };
-    let region = lower_x86_region(&function, &options).expect("the region has code");
+    let region = lower_x86_region(&function, &options, &|_| None).expect("the region has code");
     assert!(region.refusals.is_empty(), "{:?}", region.refusals);
     let words = region.code.chunks_exact(4);
     words
@@ -90,8 +91,13 @@ fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
 
 /// Number of host instructions that `next` adds to a region.
 fn added(first: &[&[u8]], next: &[u8]) -> usize {
-    let extended = [first, &[next]].concat();
-    region(&extended, false).len() - region(first, false).len()
+    // They align the constants behind the code.
+    const NOP: u32 = 0xD503_201F;
+    let count = |instructions: &[&[u8]]| {
+        let code = region(instructions, false);
+        code.iter().filter(|word| **word != NOP).count()
+    };
+    count(&[first, &[next]].concat()) - count(first)
 }
 
 /// The host instructions from the target of the branch that ends an iteration
@@ -120,15 +126,25 @@ fn vector_loads(code: &[u32]) -> usize {
 
 #[test]
 fn a_register_is_cleared_once() {
+    assert_register_is_cleared_once();
+    without_afp_for_test(assert_register_is_cleared_once);
+}
+
+fn assert_register_is_cleared_once() {
     // VADDSD clears three parts, and VMOVAPS reads one of them.
     let again = added(&[VADDSD_XMM0_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1);
     if host_has_afp() {
         // On other hosts, ADDSD takes more instructions than VADDSD.
         assert_eq!(again, added(&[ADDSD_XMM0_XMM1], ADDSD_XMM0_XMM1));
     }
-    assert!(added(&[ADDSD_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1) > again);
-    let copy = added(&[VADDSD_XMM0_XMM0_XMM1], VMOVAPS_YMM2_YMM0);
-    assert!(added(&[ADDSD_XMM0_XMM1], VMOVAPS_YMM2_YMM0) > copy);
+    let first = added(&[ADDSD_XMM0_XMM1], VADDSD_XMM0_XMM0_XMM1);
+    assert!(first > again, "VADDSD adds {first} and then {again}");
+    let copy = added(&[ADDSD_XMM0_XMM1], VMOVAPS_YMM2_YMM0);
+    let copy_of_zero = added(&[VADDSD_XMM0_XMM0_XMM1], VMOVAPS_YMM2_YMM0);
+    assert!(
+        copy > copy_of_zero,
+        "VMOVAPS adds {copy} instructions, with zeros {copy_of_zero}"
+    );
 }
 
 #[test]

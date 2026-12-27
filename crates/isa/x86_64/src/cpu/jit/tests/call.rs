@@ -1,6 +1,7 @@
 //! Native and helper-level tests for x86-64 lift-through-call JIT regions.
 
 use super::*;
+use crate::execute::system::x86_real_mode_segment;
 use rax_core::time::{Duration, Instant};
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -281,11 +282,16 @@ fn jit_callout_resynchronizes_virtual_8086_as_effective_cpl3() {
     use rax_smir::abi::x86_64::GuestRegs;
 
     let (mut vcpu, _) = test_vcpu_with_mem();
+    // VM has no meaning without CR0.PE. Native code never changes it, so that the
+    // register file has it, too.
+    vcpu.sregs.cr0 |= 1;
+    vcpu.regs.rflags |= flags::bits::VM;
     vcpu.sregs.cs.selector = 0;
     vcpu.sregs.ss.base = 0x20000;
 
     let mut gr = GuestRegs::default();
     gr.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
+    gr.cr0 = vcpu.sregs.cr0;
     gr.gpr[4] = 0x10008;
     gr.rflags = 0x2 | flags::bits::VM | flags::bits::AC;
     gr.ac_flag = 1;
@@ -587,22 +593,31 @@ fn jit_memory_indirect_call_stack_fault_restarts_at_call_without_target_executio
 }
 
 #[test]
-fn jit_callouts_support_mode32_and_stay_disabled_in_vm86() {
-    // VM86 mode (RFLAGS.VM = 1) remains strictly fail-closed on the direct path.
+fn jit_callouts_support_mode32_and_virtual_8086_mode() {
+    // Virtual-8086 mode: call +1 (target 4); hlt; ret.
     let (mut vm86, vm86_mem) = test_vcpu_with_mem();
     vm86_mem
-        .write_slice(&[0xE8, 0x01, 0x00, 0xF4, 0xC3], GuestAddress(0))
+        .write_slice(&[0xE8, 0x01, 0x00, 0xF4, 0xC3], GuestAddress(0x1000))
         .unwrap();
-    vm86.sregs.cs.db = false;
-    vm86.sregs.cs.l = false;
+    vm86.sregs.cr0 |= 1;
+    vm86.sregs.cs = x86_real_mode_segment(0x100, true);
+    vm86.sregs.ss = x86_real_mode_segment(0x200, true);
     vm86.regs.rip = 0;
-    vm86.regs.rsp = 0x8000;
+    vm86.regs.rsp = 0x4000;
     vm86.regs.rflags = 0x2 | crate::flags::bits::VM;
     vm86.set_jit_call(true);
-    assert!(
-        vm86.jit_compile_region().expect("VM86 JIT query").is_none(),
-        "VM86 near CALL must remain an interpreter frontier"
-    );
+    let region = vm86
+        .jit_compile_region()
+        .expect("virtual-8086 region query")
+        .expect("near CALL in virtual-8086 mode");
+    vm86.jit_run_region_native(&region);
+    assert_ne!(vm86.regs.rip, 0, "native code executes the call");
+    let return_address: u16 = vm86_mem.read_obj(GuestAddress(0x5FFE)).unwrap();
+    assert_eq!(return_address, 3);
+    while vm86.regs.rip != 3 {
+        assert!(vm86.step().expect("RET in virtual-8086 mode").is_none());
+    }
+    assert_eq!(vm86.regs.rsp, 0x4000);
 
     // 32-bit compatibility/protected mode (both flat SS.DB=1 and 16-bit stack
     // SS.DB=0) executes near CALL/RET natively and matches direct execution.

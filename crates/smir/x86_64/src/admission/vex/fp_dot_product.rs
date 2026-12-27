@@ -33,9 +33,8 @@ fn low_vex_vector_index(reg: VReg, width: VecWidth) -> Option<u8> {
 /// Validate the complete two-op `VLoad`/`X86DotProduct` decomposition for one
 /// AVX `VDPPS` or `VDPPD` memory source. Source-byte provenance binds the
 /// architectural operands, element type, vector width, imm8, and ignored W
-/// bit. The load may retain its original unaligned hint or an aligned hint
-/// proven by vector-alignment inference. The loaded virtual must have exactly
-/// one definition and one use.
+/// bit. The load may carry the unaligned or the aligned hint. The loaded
+/// virtual must have exactly one definition and one use.
 ///
 /// Classification is O(1). Callers build definition/use maps once in O(N)
 /// time and O(V) space for N operations and V virtual registers.

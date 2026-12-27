@@ -490,13 +490,10 @@ fn initial_state(random: &mut Random, xlen: Xlen) -> State {
 }
 
 fn check_sequences(mix: Mix, xlen: Xlen, seed: u64, programs: usize) {
-    let seed = std::env::var("RAX_RISCV_NATIVE_SEED")
-        .ok()
-        .and_then(|offset| offset.parse().ok())
-        .map_or(seed, |offset: u64| seed.wrapping_add(offset << 32));
+    let mut random = Random::seeded(seed);
+    let seed = random.0;
     let mut harts = Harts::new(xlen);
     let mut probe = Harts::new(xlen).direct;
-    let mut random = Random(seed);
     let words = vector_words();
     let memory_words = vector_memory_words();
     let integer_words = integer_words(xlen);

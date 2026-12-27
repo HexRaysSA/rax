@@ -1,16 +1,17 @@
 //! Scalar floating-point operations.
 //!
-//! The host computes the result. A NaN may have to be replaced by the canonical
-//! one and a result at or below the smallest normal number may be an underflow,
-//! so those results are computed again by the runtime, which returns the exact
-//! value and flags. The other flags come from the sticky flags of the host if
-//! they are exact. Otherwise only the inexact flag does, and infinities need
-//! the runtime too.
+//! The host computes the result, and its sticky flags are the ones of the guest.
+//! A host with [`Masm::EARLY_UNDERFLOW`] reports an underflow for a result that
+//! rounding raises to the smallest normal number. The runtime computes such a
+//! result again and returns the exact flags. A NaN is replaced by the canonical
+//! one on a host without [`Masm::CANONICAL_NANS`]. The module `directed` computes
+//! results in a rounding mode that an instruction names.
 
 use rax_model_riscv::Op as RvOp;
 
 use super::analysis::{FCSR, Guest, guest_register};
 use super::calls::Argument;
+use super::directed::Rounded;
 use super::integer::boxed_destination;
 use super::masm::{Alu, Cc, Farith, Fcmp, Fsz, Gpr, Label, Masm, Round, Shift, Simd};
 use super::values::{float_offset, state_offset};
@@ -21,6 +22,9 @@ use crate::ir::ops::OpKind;
 use crate::ir::types::{OpWidth, SrcOperand, VReg};
 use crate::lower::LowerError;
 
+/// Underflow in `fflags`.
+const UNDERFLOW: i64 = 1 << 1;
+
 /// Optional host capabilities that decide which operations are compiled
 /// inline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,9 +33,6 @@ pub(in crate::lower::cross::riscv) struct Inline {
     pub float: bool,
     /// Scalar binary16 arithmetic.
     pub half: bool,
-    /// The host converts integers to binary16 directly. Otherwise they are
-    /// converted to binary32 first, which must represent them exactly.
-    pub half_from_integers: bool,
     pub fma: bool,
 }
 
@@ -42,8 +43,10 @@ enum Plan {
     SquareRoot(Fsz),
     /// Size, negated product and negated addend.
     Fused(Fsz, bool, bool),
-    Extremum(Farith, Fsz),
-    Compare(Fcmp, Fsz),
+    /// Operation, size and whether a NaN makes the result a NaN.
+    Extremum(Farith, Fsz, bool),
+    /// Comparison, size and whether a quiet NaN raises invalid.
+    Compare(Fcmp, Fsz, bool),
     /// Size, inverted sign and combined signs.
     Sign(Fsz, bool, bool),
     /// Size and whether a changed value raises the inexact flag.
@@ -54,6 +57,8 @@ enum Plan {
     FromInteger(bool, bool, Fsz),
     /// Signed, 64-bit destination and source size.
     ToInteger(bool, bool, Fsz),
+    /// Binary64 to an integer modulo 2^32.
+    ToWord,
 }
 
 impl Plan {
@@ -87,28 +92,33 @@ impl Plan {
             RvOp::FnmaddH => Self::Fused(H, true, true),
             RvOp::FnmaddS => Self::Fused(S, true, true),
             RvOp::FnmaddD => Self::Fused(D, true, true),
-            RvOp::FminH => Self::Extremum(Farith::Min, H),
-            RvOp::FminS => Self::Extremum(Farith::Min, S),
-            RvOp::FminD => Self::Extremum(Farith::Min, D),
-            RvOp::FmaxH => Self::Extremum(Farith::Max, H),
-            RvOp::FmaxS => Self::Extremum(Farith::Max, S),
-            RvOp::FmaxD => Self::Extremum(Farith::Max, D),
-            // The forms differ only when an operand is a NaN.
-            RvOp::FminmH => Self::Extremum(Farith::Min, H),
-            RvOp::FminmS => Self::Extremum(Farith::Min, S),
-            RvOp::FminmD => Self::Extremum(Farith::Min, D),
-            RvOp::FmaxmH => Self::Extremum(Farith::Max, H),
-            RvOp::FmaxmS => Self::Extremum(Farith::Max, S),
-            RvOp::FmaxmD => Self::Extremum(Farith::Max, D),
-            RvOp::FeqH => Self::Compare(Fcmp::Eq, H),
-            RvOp::FeqS => Self::Compare(Fcmp::Eq, S),
-            RvOp::FeqD => Self::Compare(Fcmp::Eq, D),
-            RvOp::FltH | RvOp::FltqH => Self::Compare(Fcmp::Lt, H),
-            RvOp::FltS | RvOp::FltqS => Self::Compare(Fcmp::Lt, S),
-            RvOp::FltD | RvOp::FltqD => Self::Compare(Fcmp::Lt, D),
-            RvOp::FleH | RvOp::FleqH => Self::Compare(Fcmp::Le, H),
-            RvOp::FleS | RvOp::FleqS => Self::Compare(Fcmp::Le, S),
-            RvOp::FleD | RvOp::FleqD => Self::Compare(Fcmp::Le, D),
+            RvOp::FminH => Self::Extremum(Farith::Min, H, false),
+            RvOp::FminS => Self::Extremum(Farith::Min, S, false),
+            RvOp::FminD => Self::Extremum(Farith::Min, D, false),
+            RvOp::FmaxH => Self::Extremum(Farith::Max, H, false),
+            RvOp::FmaxS => Self::Extremum(Farith::Max, S, false),
+            RvOp::FmaxD => Self::Extremum(Farith::Max, D, false),
+            RvOp::FminmH => Self::Extremum(Farith::Min, H, true),
+            RvOp::FminmS => Self::Extremum(Farith::Min, S, true),
+            RvOp::FminmD => Self::Extremum(Farith::Min, D, true),
+            RvOp::FmaxmH => Self::Extremum(Farith::Max, H, true),
+            RvOp::FmaxmS => Self::Extremum(Farith::Max, S, true),
+            RvOp::FmaxmD => Self::Extremum(Farith::Max, D, true),
+            RvOp::FeqH => Self::Compare(Fcmp::Eq, H, false),
+            RvOp::FeqS => Self::Compare(Fcmp::Eq, S, false),
+            RvOp::FeqD => Self::Compare(Fcmp::Eq, D, false),
+            RvOp::FltH => Self::Compare(Fcmp::Lt, H, true),
+            RvOp::FltS => Self::Compare(Fcmp::Lt, S, true),
+            RvOp::FltD => Self::Compare(Fcmp::Lt, D, true),
+            RvOp::FltqH => Self::Compare(Fcmp::Lt, H, false),
+            RvOp::FltqS => Self::Compare(Fcmp::Lt, S, false),
+            RvOp::FltqD => Self::Compare(Fcmp::Lt, D, false),
+            RvOp::FleH => Self::Compare(Fcmp::Le, H, true),
+            RvOp::FleS => Self::Compare(Fcmp::Le, S, true),
+            RvOp::FleD => Self::Compare(Fcmp::Le, D, true),
+            RvOp::FleqH => Self::Compare(Fcmp::Le, H, false),
+            RvOp::FleqS => Self::Compare(Fcmp::Le, S, false),
+            RvOp::FleqD => Self::Compare(Fcmp::Le, D, false),
             RvOp::FsgnjH => Self::Sign(H, false, false),
             RvOp::FsgnjS => Self::Sign(S, false, false),
             RvOp::FsgnjD => Self::Sign(D, false, false),
@@ -150,8 +160,8 @@ impl Plan {
             RvOp::FcvtWuS => Self::ToInteger(false, false, S),
             RvOp::FcvtLS => Self::ToInteger(true, true, S),
             RvOp::FcvtLuS => Self::ToInteger(false, true, S),
-            // The results of FCVTMOD differ only for values out of range.
-            RvOp::FcvtWD | RvOp::FcvtmodWD => Self::ToInteger(true, false, D),
+            RvOp::FcvtmodWD => Self::ToWord,
+            RvOp::FcvtWD => Self::ToInteger(true, false, D),
             RvOp::FcvtWuD => Self::ToInteger(false, false, D),
             RvOp::FcvtLD => Self::ToInteger(true, true, D),
             RvOp::FcvtLuD => Self::ToInteger(false, true, D),
@@ -164,12 +174,13 @@ impl Plan {
             Self::Arithmetic(_, size)
             | Self::SquareRoot(size)
             | Self::Fused(size, ..)
-            | Self::Extremum(_, size)
-            | Self::Compare(_, size)
+            | Self::Extremum(_, size, _)
+            | Self::Compare(_, size, _)
             | Self::Sign(size, ..)
             | Self::Integral(size, _)
             | Self::Convert(_, size)
             | Self::ToInteger(_, _, size) => Some(size),
+            Self::ToWord => Some(Fsz::D),
             Self::FromInteger(..) => None,
         }
     }
@@ -179,12 +190,12 @@ impl Plan {
             Self::Arithmetic(_, size)
             | Self::SquareRoot(size)
             | Self::Fused(size, ..)
-            | Self::Extremum(_, size)
+            | Self::Extremum(_, size, _)
             | Self::Sign(size, ..)
             | Self::Integral(size, _)
             | Self::Convert(size, _)
             | Self::FromInteger(_, _, size) => Some(size),
-            Self::Compare(..) | Self::ToInteger(..) => None,
+            Self::Compare(..) | Self::ToInteger(..) | Self::ToWord => None,
         }
     }
 
@@ -192,7 +203,11 @@ impl Plan {
         match self {
             Self::Fused(..) => 3,
             Self::Arithmetic(..) | Self::Extremum(..) | Self::Compare(..) | Self::Sign(..) => 2,
-            Self::SquareRoot(_) | Self::Integral(..) | Self::Convert(..) | Self::ToInteger(..) => 1,
+            Self::SquareRoot(_)
+            | Self::Integral(..)
+            | Self::Convert(..)
+            | Self::ToInteger(..)
+            | Self::ToWord => 1,
             Self::FromInteger(..) => 0,
         }
     }
@@ -200,7 +215,28 @@ impl Plan {
     /// The host has an instruction for every rounding mode, so only a dynamic
     /// mode comes from the environment.
     fn names_rounding_mode(self) -> bool {
-        matches!(self, Self::Integral(..) | Self::ToInteger(..))
+        matches!(
+            self,
+            Self::Integral(..) | Self::ToInteger(..) | Self::ToWord
+        )
+    }
+
+    /// The operation and the sizes of its result and operands if generated code
+    /// can compute it in the rounding mode `rm` while the host uses another one.
+    fn rounded(self, rm: u8, inline: Inline) -> Option<(Rounded, [Fsz; 2])> {
+        let form = match self {
+            Self::Arithmetic(Farith::Add, _) => Rounded::Sum,
+            Self::Arithmetic(Farith::Sub, _) => Rounded::Difference,
+            Self::Arithmetic(Farith::Mul, _) => Rounded::Product,
+            Self::Arithmetic(Farith::Div, _) => Rounded::Quotient,
+            Self::SquareRoot(_) => Rounded::SquareRoot,
+            Self::Fused(_, product, addend) => Rounded::Fused(product, addend),
+            Self::Convert(..) => Rounded::Convert,
+            _ => return None,
+        };
+        let sizes = [self.result_size()?, self.source_size()?];
+        form.is_supported(sizes, rm, inline.fma)
+            .then_some((form, sizes))
     }
 
     /// The instruction uses its rounding-mode field.
@@ -233,11 +269,15 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Operation {
     plan: Plan,
     dst: VReg,
     sources: [VReg; 3],
     rm: u8,
+    /// The host rounds to nearest, and generated code derives the result in the
+    /// mode that the instruction names.
+    rounded: Option<(Rounded, [Fsz; 2])>,
     xlen: u8,
 }
 
@@ -285,8 +325,11 @@ fn inline_operation(kind: &OpKind, inline: Inline) -> Option<Operation> {
     if (half && !inline.half) || (matches!(plan, Plan::Fused(..)) && !inline.fma) {
         return None;
     }
-    let any_mode =
-        plan.names_rounding_mode() || matches!(plan, Plan::FromInteger(..)) || !plan.rounds();
+    let rounded = plan.rounded(*rm_field, inline);
+    let any_mode = plan.names_rounding_mode()
+        || matches!(plan, Plan::FromInteger(..))
+        || !plan.rounds()
+        || rounded.is_some();
     let supported_mode = match rm_field {
         _ if !plan.has_rounding_mode() => true,
         0 | 7 => true,
@@ -301,6 +344,7 @@ fn inline_operation(kind: &OpKind, inline: Inline) -> Option<Operation> {
         dst: *dst,
         sources,
         rm: *rm_field,
+        rounded,
         xlen: *xlen,
     })
 }
@@ -343,6 +387,11 @@ impl Operation {
     }
 }
 
+/// Whether host instructions compute an operation.
+pub(super) fn is_inline(kind: &OpKind, inline: Inline) -> bool {
+    inline_operation(kind, inline).is_some()
+}
+
 /// Whether an operation needs the guest's rounding mode and inexact flag in
 /// the host environment.
 pub(super) fn needs_environment(kind: &OpKind, inline: Inline) -> bool {
@@ -352,7 +401,8 @@ pub(super) fn needs_environment(kind: &OpKind, inline: Inline) -> bool {
 /// Whether the result of an operation is compared with the smallest normal
 /// number.
 pub(super) fn may_underflow(kind: &OpKind, inline: Inline) -> bool {
-    inline_operation(kind, inline).is_some_and(|operation| operation.plan.may_underflow())
+    inline_operation(kind, inline)
+        .is_some_and(|operation| operation.plan.may_underflow() && operation.rounded.is_none())
 }
 
 /// Track which floating-point registers hold a NaN-boxed binary32 value.
@@ -448,13 +498,20 @@ impl<'a, M: Masm> Engine<'a, M> {
             let used = sources.iter().fold(0, |set, n| set | (1 << n));
             self.box_singles(self.state.unboxed & used);
         }
+        self.check_rounding_mode(kind, &operation, done)?;
         let mut unknown = sources.clone();
         unknown.retain(|&n| !self.holds_float(n, size));
         unknown.sort_unstable();
         unknown.dedup();
         if !unknown.is_empty() {
             // An operand that is not NaN-boxed stands for the canonical NaN.
-            let slow = self.cold(move |e| e.finish_fp_call(kind, true, done));
+            let (all, unboxed) = (sources.clone(), unknown.clone());
+            let slow = self.cold(move |e| {
+                let operands = e.unbox_operands(&all, &unboxed, size);
+                e.compute_scalar(kind, &operation, operands, done)?;
+                e.m.jump(done);
+                Ok(())
+            });
             for n in unknown {
                 self.require_boxed(n, size, slow);
             }
@@ -463,11 +520,77 @@ impl<'a, M: Masm> Engine<'a, M> {
         for (operand, &n) in operands.iter_mut().zip(&sources) {
             *operand = self.float_operand(n, size, *operand);
         }
-        self.check_rounding_mode(kind, &operation, done)?;
-        match operation.plan.result_size() {
-            Some(size) => self.lower_float_result(kind, &operation, operands, size, done),
-            None => self.lower_integer_result(kind, &operation, operands, done),
+        self.compute_scalar(kind, &operation, operands, done)?;
+        self.m.bind(done);
+        self.define_scalar(&operation)
+    }
+
+    /// Copy the operands to scratch registers. Of the registers in `unknown`,
+    /// the ones that hold no value of `size` count as the canonical NaN.
+    fn unbox_operands(&mut self, sources: &[usize], unknown: &[usize], size: Fsz) -> [Simd; 3] {
+        let operands = [M::V0, M::V1, M::V2];
+        for (operand, &n) in operands.into_iter().zip(sources) {
+            self.raw_float(n, M::T0);
+            if unknown.contains(&n) {
+                self.unbox_value(size);
+            }
+            self.m.fmov_from_gpr(true, operand, M::T0);
         }
+        operands
+    }
+
+    /// Replace the raw register value in `T0` by the canonical NaN unless it is
+    /// a NaN-boxed number of `size`. Changes `T1`.
+    pub(super) fn unbox_value(&mut self, size: Fsz) {
+        let boxed = self.m.new_label();
+        self.m
+            .shift_imm(Shift::Sar, true, M::T1, M::T0, size.bits());
+        self.m.cmp_imm(true, M::T1, -1);
+        self.m.jump_if(Cc::Eq, boxed);
+        self.m.imm(M::T0, size.canonical_nan());
+        self.m.bind(boxed);
+    }
+
+    /// Compute the result and its flags. A number is then in the register that
+    /// [`Self::result_register`] returns, an integer in `T0`. The runtime does
+    /// it when the host has no form for the operands, and continues at `done`.
+    fn compute_scalar(
+        &mut self,
+        kind: &'a OpKind,
+        operation: &Operation,
+        operands: [Simd; 3],
+        done: Label,
+    ) -> Result<(), LowerError> {
+        match operation.plan.result_size() {
+            Some(size) => self.compute_float(kind, operation, operands, size, done),
+            None => self.compute_integer(kind, operation, operands, done),
+        }
+    }
+
+    /// Host register for a floating-point result, which can be a scratch
+    /// register.
+    fn result_register(&self, operation: &Operation) -> Simd {
+        let n = float_index(operation.dst).unwrap_or(0);
+        self.regions.float_pins[n].unwrap_or(M::V3)
+    }
+
+    /// Give the destination the result of [`Self::compute_scalar`].
+    fn define_scalar(&mut self, operation: &Operation) -> Result<(), LowerError> {
+        if let Some(size) = operation.plan.result_size() {
+            let home = self.result_register(operation);
+            let n = float_index(operation.dst).unwrap_or(0);
+            self.finish_float(n, home, size == Fsz::S);
+            if !matches!(operation.plan, Plan::Sign(..)) {
+                self.note_fcsr();
+            }
+            return Ok(());
+        }
+        let target = self.target(operation.dst, M::T0);
+        if target != M::T0 {
+            self.m.mov(target, M::T0);
+        }
+        self.note_fcsr();
+        self.define(operation.dst, target)
     }
 
     /// Send an instruction whose rounding mode the environment does not
@@ -482,8 +605,9 @@ impl<'a, M: Masm> Engine<'a, M> {
         let Some(fcsr) = self.regions.int_pins[FCSR] else {
             return Ok(());
         };
-        let nearest = operation.rm == 0 && plan.rounds() && !plan.names_rounding_mode();
-        let dynamic = operation.rm == 7 && plan.has_rounding_mode() && !self.rounding_is_usable();
+        let names_mode = operation.rm == 0 || operation.rounded.is_some();
+        let nearest = names_mode && plan.rounds() && !plan.names_rounding_mode();
+        let dynamic = operation.rm == 7 && plan.has_rounding_mode() && !self.rounding_is_usable(3);
         if (!nearest && !dynamic) || (nearest && self.state.rounding.known == Some(0)) {
             return Ok(());
         }
@@ -492,9 +616,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.test_imm(fcsr, 0xe0);
             self.m.jump_if(Cc::Ne, slow);
         } else {
-            self.extract_mode(M::T0, fcsr);
-            self.m.cmp_imm(false, M::T0, 3);
-            self.m.jump_if(Cc::Ugt, slow);
+            self.require_mode(fcsr, false, slow);
         }
         Ok(())
     }
@@ -530,7 +652,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    fn lower_float_result(
+    /// [`Self::compute_scalar`] for a floating-point result of `size`.
+    fn compute_float(
         &mut self,
         kind: &'a OpKind,
         operation: &Operation,
@@ -540,78 +663,104 @@ impl<'a, M: Masm> Engine<'a, M> {
     ) -> Result<(), LowerError> {
         let [a, b, c] = operands;
         let plan = operation.plan;
-        let n = float_index(operation.dst).unwrap_or(0);
-        let home = self.regions.float_pins[n].unwrap_or(M::V3);
+        let home = self.result_register(operation);
+        if let Some((form, sizes)) = operation.rounded {
+            let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
+            return self.round_in_mode(form, sizes, operation.rm, home, operands, slow);
+        }
         let used = &operands[..plan.operands()];
-        // The runtime still needs the operands when it repeats the operation.
-        let result = if used.contains(&home) { M::V3 } else { home };
-
-        let always_exact = match plan {
-            Plan::Sign(..) => true,
-            // Every integer is within the range of binary32.
-            Plan::FromInteger(..) => size != Fsz::H && !operation.requires_exact(),
-            _ => false,
-        };
-        let slow = if always_exact {
-            done
+        // The runtime repeats an operation that may be an underflow and needs
+        // its operands then. So do the sequences for the NaNs of a fused
+        // operation and of an extremum.
+        let may_repeat = M::EARLY_UNDERFLOW && plan.may_underflow();
+        let replaces_operand = !may_repeat
+            && matches!(
+                plan,
+                Plan::Arithmetic(..) | Plan::SquareRoot(_) | Plan::Convert(..) | Plan::Sign(..)
+            );
+        let result = if used.contains(&home) && !replaces_operand {
+            M::V3
         } else {
+            home
+        };
+
+        let slow = if may_repeat || operation.requires_exact() {
             self.cold(move |e| e.finish_fp_call(kind, false, done))
+        } else {
+            done
         };
         match plan {
             Plan::Arithmetic(op, _) => {
                 self.m.farith(op, size, result, a, b);
-                match op {
-                    Farith::Add | Farith::Sub => self.check_sum(size, result, slow),
-                    Farith::Div => self.check_product(size, result, size, [a, a], slow),
-                    _ => self.check_product(size, result, size, [a, b], slow),
+                if may_repeat {
+                    let factors = if op == Farith::Div { [a, a] } else { [a, b] };
+                    self.check_product(size, result, size, factors, slow);
                 }
+                self.canonicalize(size, result);
             }
             Plan::SquareRoot(_) => {
                 self.m.fsqrt(size, result, a);
-                if M::EXACT_FLAGS {
-                    self.m.jump_if_nan(size, result, result, slow);
-                } else {
-                    self.check_product(size, result, size, [a, a], slow);
-                }
+                self.canonicalize(size, result);
             }
             Plan::Fused(_, product, addend) => {
                 self.m.fma(size, product, addend, result, a, b, c);
-                self.check_product(size, result, size, [a, b], slow);
+                if may_repeat {
+                    self.check_product(size, result, size, [a, b], slow);
+                }
+                self.canonicalize_fused(size, result, a, b);
             }
-            Plan::Extremum(op, _) => {
-                self.m.jump_if_nan(size, a, b, slow);
+            // The host returns a NaN for a NaN.
+            Plan::Extremum(op, _, true) if M::CANONICAL_NANS => {
                 self.m.farith(op, size, result, a, b);
+            }
+            Plan::Extremum(op, ..) if M::CANONICAL_NANS => {
+                let ready = self.m.new_label();
+                let signaling = self.cold(move |e| {
+                    e.choose_number(size, result, a, b);
+                    e.m.jump(ready);
+                    Ok(())
+                });
+                self.m.fextremum(op, size, result, a, b);
+                self.m.jump_if_nan(size, result, result, signaling);
+                self.m.bind(ready);
+            }
+            Plan::Extremum(op, _, keeps_nan) => {
+                let ready = self.m.new_label();
+                let special = self.cold(move |e| {
+                    e.load_canonical_nan(size, result);
+                    if !keeps_nan {
+                        e.choose_number(size, result, a, b);
+                    }
+                    e.m.jump(ready);
+                    Ok(())
+                });
+                self.m.jump_if_nan(size, a, b, special);
+                self.m.farith(op, size, result, a, b);
+                self.m.bind(ready);
             }
             Plan::Sign(_, invert, xor) => {
                 self.m.fsign(size, invert, xor, result, a, b);
             }
             Plan::Convert(_, from) => {
-                if plan.rounds() {
-                    self.m.fconvert(size, result, from, a);
+                self.m.fconvert(size, result, from, a);
+                if may_repeat {
                     self.check_product(size, result, from, [a, a], slow);
-                } else {
-                    self.m.jump_if_nan(from, a, a, slow);
-                    self.m.fconvert(size, result, from, a);
                 }
+                self.canonicalize(size, result);
             }
             Plan::Integral(_, inexact) => {
-                self.m.jump_if_nan(size, a, a, slow);
                 self.m
                     .round_to_integral(operation.round(), inexact, size, result, a);
+                self.canonicalize(size, result);
             }
             Plan::FromInteger(signed, wide, _) => {
                 let value = self.value(operation.sources[0], M::T0)?;
                 if operation.requires_exact() {
                     self.require_exact_integer(signed, wide, size, value, slow);
-                } else if size == Fsz::H && !self.inline.half_from_integers {
-                    self.require_exact_integer(signed, wide, Fsz::S, value, slow);
                 }
                 self.m.int_to_float(signed, wide, size, result, value);
-                if size == Fsz::H && !operation.requires_exact() && !M::EXACT_FLAGS {
-                    self.jump_unless_ordinary(size, result, slow);
-                }
             }
-            Plan::Compare(..) | Plan::ToInteger(..) => {
+            Plan::Compare(..) | Plan::ToInteger(..) | Plan::ToWord => {
                 return unsupported("floating-point result of an integer operation");
             }
         }
@@ -624,11 +773,56 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.alu_imm(Alu::Or, true, M::T0, M::T0, !0xffff);
             self.m.fmov_from_gpr(true, home, M::T0);
         }
-        self.m.bind(done);
-        let single = size == Fsz::S;
-        self.finish_float(n, home, single);
-        self.note_fcsr();
         Ok(())
+    }
+
+    /// Replace a NaN by the canonical one. Changes `T0`.
+    pub(super) fn canonicalize(&mut self, size: Fsz, result: Simd) {
+        if M::CANONICAL_NANS {
+            return;
+        }
+        let ready = self.m.new_label();
+        let nan = self.cold(move |e| {
+            e.load_canonical_nan(size, result);
+            e.m.jump(ready);
+            Ok(())
+        });
+        self.m.jump_if_nan_result(size, result, nan);
+        self.m.bind(ready);
+    }
+
+    /// [`Self::canonicalize`] for a fused operation with the factors `a` and
+    /// `b`, which may lack the invalid flag. Changes `V0`.
+    fn canonicalize_fused(&mut self, size: Fsz, result: Simd, a: Simd, b: Simd) {
+        if M::CANONICAL_NANS {
+            return;
+        }
+        let ready = self.m.new_label();
+        let nan = self.cold(move |e| {
+            e.m.raise_invalid_product(size, a, b, M::V0);
+            e.load_canonical_nan(size, result);
+            e.m.jump(ready);
+            Ok(())
+        });
+        self.m.jump_if_nan_result(size, result, nan);
+        self.m.bind(ready);
+    }
+
+    fn load_canonical_nan(&mut self, size: Fsz, out: Simd) {
+        self.m.imm(M::T0, size.canonical_nan());
+        self.m.fmov_from_gpr(true, out, M::T0);
+    }
+
+    /// Correct the canonical NaN in `result`, the minimum or maximum of `a` and
+    /// `b`, if one of them is a number.
+    fn choose_number(&mut self, size: Fsz, result: Simd, a: Simd, b: Simd) {
+        debug_assert!(result != a && result != b);
+        for number in [a, b] {
+            let is_nan = self.m.new_label();
+            self.m.jump_if_nan(size, number, number, is_nan);
+            self.m.fmov(result, number);
+            self.m.bind(is_nan);
+        }
     }
 
     /// Record the result in `home`, which may be a scratch register.
@@ -650,42 +844,9 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    fn jump_unless_ordinary(&mut self, size: Fsz, value: Simd, target: Label) {
-        let least = self.regions.least_pin;
-        self.m.jump_unless_ordinary(size, value, least, target);
-    }
-
-    /// Sums and differences at or below twice the smallest normal number are
-    /// exact, so only the other special results need the runtime.
-    pub(super) fn check_sum(&mut self, size: Fsz, result: Simd, slow: Label) {
-        if M::EXACT_FLAGS {
-            self.m.jump_if_nan(size, result, result, slow);
-            return;
-        }
-        if size == Fsz::H {
-            self.jump_unless_ordinary(size, result, slow);
-            return;
-        }
-        let accept = self.m.new_label();
-        let special = self.cold(move |e| {
-            let wide = size == Fsz::D;
-            // Twice the smallest normal number, shifted left once.
-            let limit = if wide { 2 << 53 } else { 2 << 24 };
-            e.m.fmov_to_gpr(wide, M::T0, result);
-            e.m.shift_imm(Shift::Shl, wide, M::T0, M::T0, 1);
-            e.m.imm(M::T2, limit);
-            e.m.cmp(wide, M::T0, M::T2);
-            e.m.jump_if(Cc::Ule, accept);
-            e.m.jump(slow);
-            Ok(())
-        });
-        self.jump_unless_ordinary(size, result, special);
-        self.m.bind(accept);
-    }
-
-    /// A finite result is exact when a factor of the product, the dividend or
-    /// the only operand is zero, so only the other special results need the
-    /// runtime.
+    /// Add an underflow of the host with [`Masm::EARLY_UNDERFLOW`] to `fflags`.
+    /// A result is exact when a factor of the product, the dividend or the only
+    /// operand is zero.
     fn check_product(
         &mut self,
         size: Fsz,
@@ -695,37 +856,53 @@ impl<'a, M: Masm> Engine<'a, M> {
         slow: Label,
     ) {
         let accept = self.m.new_label();
-        if M::EXACT_FLAGS {
-            let special = self.cold(move |e| {
-                e.m.jump_if_nan(size, result, result, slow);
-                // Reading the flags takes longer than these comparisons.
-                e.accept_zero_factor(factor_size, factors, accept);
-                e.m.jump_unless_underflow(accept);
-                e.m.jump(slow);
-                Ok(())
-            });
-            self.jump_unless_ordinary(size, result, special);
-            self.m.bind(accept);
-            return;
-        }
         let special = self.cold(move |e| {
-            let infinity = match size {
-                Fsz::H => 0xf800u64 << 48,
-                Fsz::S => 0xff00 << 48,
-                Fsz::D => 0xffe0 << 48,
-            };
-            // The shift moves the sign bit out of the register.
-            e.m.fmov_to_gpr(true, M::T0, result);
-            e.m.shift_imm(Shift::Shl, true, M::T0, M::T0, 65 - size.bits());
-            e.m.imm(M::T1, infinity);
-            e.m.cmp(true, M::T0, M::T1);
-            e.m.jump_if(Cc::Uge, slow);
+            // Reading the flags takes longer than these comparisons.
             e.accept_zero_factor(factor_size, factors, accept);
-            e.m.jump(slow);
+            e.accept_known_underflow(accept);
+            // The host reports an underflow for a result that rounding has
+            // raised to a normal number. Only the runtime can tell whether it
+            // is one.
+            e.m.fmov_to_gpr(true, M::T0, result);
+            e.m.test_imm(M::T0, size.infinity());
+            e.m.jump_if(Cc::Ne, slow);
+            e.record_underflow();
+            e.m.jump(accept);
             Ok(())
         });
-        self.jump_unless_ordinary(size, result, special);
+        let least = self.regions.least_pin;
+        self.m.jump_if_tiny(size, result, least, special);
         self.m.bind(accept);
+    }
+
+    /// Continue at `accept` unless the host reports an underflow that `fflags`
+    /// does not contain. Every operation that can cause one records it, so the
+    /// last one did. Changes `T2`.
+    pub(super) fn accept_known_underflow(&mut self, accept: Label) {
+        self.m.jump_unless_underflow(accept);
+        let fcsr = match self.regions.int_pins[FCSR] {
+            Some(host) => host,
+            None => {
+                self.m.load(M::T2, M::STATE, state_offset(FCSR), 8, false);
+                M::T2
+            }
+        };
+        self.m.test_imm(fcsr, UNDERFLOW as u64);
+        self.m.jump_if(Cc::Ne, accept);
+    }
+
+    /// Add the underflow flag to `fflags`. Changes `T2`.
+    pub(super) fn record_underflow(&mut self) {
+        match self.regions.int_pins[FCSR] {
+            // The operation marks the register as changed.
+            Some(host) => self.m.alu_imm(Alu::Or, true, host, host, UNDERFLOW),
+            None => {
+                let offset = state_offset(FCSR);
+                self.m.load(M::T2, M::STATE, offset, 8, false);
+                self.m.alu_imm(Alu::Or, true, M::T2, M::T2, UNDERFLOW);
+                self.m.store(M::T2, M::STATE, offset, 8);
+            }
+        }
     }
 
     /// Branch to `accept` when one of the operands is a zero. Changes `T0`.
@@ -769,7 +946,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.jump_if(Cc::Ugt, slow);
     }
 
-    fn lower_integer_result(
+    /// [`Self::compute_scalar`] for an integer result.
+    fn compute_integer(
         &mut self,
         kind: &'a OpKind,
         operation: &Operation,
@@ -777,29 +955,41 @@ impl<'a, M: Masm> Engine<'a, M> {
         done: Label,
     ) -> Result<(), LowerError> {
         let [a, b, _] = operands;
-        let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
-        let target = self.target(operation.dst, M::T0);
+        let round = operation.round();
         match operation.plan {
-            Plan::Compare(op, size) => {
-                self.m.jump_if_nan(size, a, b, slow);
-                self.m.fcmp_set(op, size, M::T0, a, b);
+            Plan::Compare(op, size, signaling) => {
+                self.m.fcmp_set(op, signaling, size, M::T0, a, b);
             }
             Plan::ToInteger(signed, wide, size) => {
+                let ready = self.m.new_label();
+                let special = self.cold(move |e| {
+                    e.m.special_float_to_int(round, signed, wide, M::T0, size, a);
+                    e.m.jump(ready);
+                    Ok(())
+                });
                 self.m
-                    .float_to_int(operation.round(), signed, wide, M::T0, size, a, slow);
+                    .float_to_int(round, signed, wide, M::T0, size, a, special);
+                self.m.bind(ready);
                 if !wide && operation.xlen == 64 {
                     // FCVT.WU also sign-extends its 32-bit result.
                     self.m.extend(M::T0, M::T0, 32, true);
                 }
             }
+            Plan::ToWord => {
+                if self.m.has_modular_conversion() {
+                    self.m.double_to_word(M::T0, a);
+                } else {
+                    let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
+                    self.m
+                        .float_to_int(round, true, false, M::T0, Fsz::D, a, slow);
+                }
+                if operation.xlen == 64 {
+                    self.m.extend(M::T0, M::T0, 32, true);
+                }
+            }
             _ => return unsupported("integer result of a floating-point operation"),
         }
-        self.m.bind(done);
-        if target != M::T0 {
-            self.m.mov(target, M::T0);
-        }
-        self.note_fcsr();
-        self.define(operation.dst, target)
+        Ok(())
     }
 
     /// Run an inline operation in the runtime. Leaves an integer result in

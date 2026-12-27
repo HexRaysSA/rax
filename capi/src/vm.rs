@@ -26,7 +26,7 @@ use rax_engine::error::Error;
 use rax_engine::vm::memory::ordering;
 use rax_engine::vm::memory::vm::{Bytes, GuestAddress, GuestMemoryMmap};
 use rax_engine::vm::sync::{VcpuKick, kick_bits};
-use rax_engine::vm::vcpu::VcpuExit;
+use rax_engine::vm::vcpu::{OwnerChanges, VcpuExit};
 use rax_model_riscv::RiscVConfig;
 
 use crate::arch::{self, RaxArch};
@@ -241,12 +241,19 @@ fn exit_from_user_trap(trap: UserTrap) -> ExitInfo {
 /// exception of the guest instead of completing counts, too. A loop of such
 /// instructions reaches the end of the budget, and the count does not depend on
 /// the length of the batches.
-fn step_batch(vcpu: &mut Vcpu, budget: u64) -> (u64, u64, Result<Option<VcpuExit>, Error>) {
+fn step_batch(
+    vcpu: &mut Vcpu,
+    budget: u64,
+    changes: OwnerChanges,
+) -> (u64, u64, Result<Option<VcpuExit>, Error>) {
     let start = vcpu.current_pc();
     let mut attempted = start;
     let before = vcpu.instruction_count();
     let entries_before = vcpu.exception_entries();
-    let result = vcpu.step_insns(budget, None, &mut attempted);
+    let result = match changes {
+        OwnerChanges::Possible => vcpu.step_insns(budget, None, &mut attempted),
+        OwnerChanges::None => vcpu.continue_insns(budget, None, &mut attempted),
+    };
     let completed = vcpu.instruction_count().wrapping_sub(before);
     let entries = vcpu.exception_entries().wrapping_sub(entries_before);
     // An instruction that ends the batch without completing, such as a
@@ -274,6 +281,8 @@ fn run_single_vcpu_worker(
     let timed_out = || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
 
     if supports_step {
+        // The owner of the VM has no control until the run ends.
+        let mut changes = OwnerChanges::Possible;
         loop {
             let pc = vcpu.current_pc();
             if stop_flag.load(Ordering::Acquire) {
@@ -302,7 +311,8 @@ fn run_single_vcpu_worker(
             } else {
                 STEP_BATCH
             };
-            let (steps, pc, res) = step_batch(vcpu, budget);
+            let (steps, pc, res) = step_batch(vcpu, budget, changes);
+            changes = OwnerChanges::None;
             executed = executed.saturating_add(steps);
 
             if let Some(trap) = vcpu.take_user_trap() {
@@ -411,6 +421,8 @@ fn run_deterministic_rr(
     let n = vcpus.len();
     let mut executed = vec![0u64; n];
     let mut done = vec![false; n];
+    // The owner of the VM has no control until the run ends.
+    let mut changes = vec![OwnerChanges::Possible; n];
     let mut first_err = RaxStatus::Ok;
 
     let timed_out = || timeout_us != 0 && (start.elapsed().as_micros() as u64) >= timeout_us;
@@ -472,7 +484,8 @@ fn run_deterministic_rr(
                     done[i] = true;
                     break;
                 }
-                let (steps, pc, res) = step_batch(vcpu, left);
+                let (steps, pc, res) = step_batch(vcpu, left, changes[i]);
+                changes[i] = OwnerChanges::None;
                 left = left.saturating_sub(steps);
                 executed[i] = executed[i].saturating_add(steps);
 

@@ -10,49 +10,39 @@ use super::super::census::encodings::{Map, generate};
 use super::super::census::machine::{Direct, Machine, Mode};
 use super::super::census::{Census, Class, group, length};
 use super::programs::setting;
+use crate::flags;
 
-/// Largest number of encodings that native code may hand to the interpreter.
-/// They are system instructions, port I/O, far transfers, ENTER with nested
-/// frames, BOUND, INTO and ARPL.
-fn callout_limit(mode: Mode) -> usize {
-    match mode {
-        Mode::Long => 2786,
-        Mode::Protected32 => 1404,
-        Mode::Real16 => 1223,
-    }
-}
-
-/// Whether `insn` leaves the instruction stream by itself. HLT stops the CPU
-/// until an interrupt arrives.
-fn must_exit(insn: &[u8]) -> bool {
-    let rest = insn
+/// Whether the code in `bytes` starts with HLT, which stops the CPU until an
+/// interrupt arrives.
+fn is_halt(bytes: &[u8]) -> bool {
+    let rest = bytes
         .iter()
         .position(|byte| !matches!(byte, 0x66 | 0xF2 | 0xF3 | 0x48));
-    match rest.map(|index| &insn[index..]) {
-        Some([0xF4]) => true,
+    match rest.map(|index| &bytes[index..]) {
+        Some([0xF4, ..]) => true,
         // REX2 with map 0.
-        Some([0xD5, payload, 0xF4]) => payload & 0x80 == 0,
+        Some([0xD5, payload, 0xF4, ..]) => payload & 0x80 == 0,
         _ => false,
     }
 }
 
-/// Every encoding that the interpreter executes has to be part of a region, and
-/// only HLT may end one.
+/// Every encoding that the interpreter executes has to run in native code or in
+/// a function of the runtime, and only HLT may end a region.
 pub(in crate::cpu::jit) fn assert_limits(census: &Census) {
     let mode = census.mode;
-    let rejected = census.list(Class::Reject);
-    assert!(rejected.is_empty(), "{} rejects {rejected:?}", mode.name());
-    let exits: Vec<_> = census
-        .instructions(Class::Exit)
-        .filter(|insn| !must_exit(insn))
-        .collect();
-    assert!(exits.is_empty(), "{} exits at {exits:02x?}", mode.name());
-    let callouts = census.instructions(Class::Callout).count();
-    assert!(
-        callouts <= callout_limit(mode),
-        "{} hands {callouts} encodings to the interpreter",
-        mode.name()
-    );
+    for class in [Class::Reject, Class::Exit, Class::Callout] {
+        let encodings: Vec<_> = census
+            .instructions(class)
+            .filter(|insn| class != Class::Exit || !is_halt(insn))
+            .collect();
+        let examples = &encodings[..encodings.len().min(40)];
+        assert!(
+            encodings.is_empty(),
+            "{} {} {class:?}: {examples:02x?}",
+            mode.name(),
+            encodings.len()
+        );
+    }
 }
 
 /// State number of [`prepare`] with valid pointers.
@@ -88,10 +78,13 @@ fn runs_natively(machine: &mut Machine, insn: &[u8]) -> Option<bool> {
         let cpu = &mut machine.cpu;
         cpu.jit_host.verify = false;
         let before = cpu.jit_host.interpreter_calls;
-        cpu.jit_run_region_native(&region);
+        cpu.jit_enter_native(&region, None, region.max_slice_insns.unwrap());
         cpu.drain_smc();
-        // Native code can also stop in front of the instruction.
-        native = cpu.jit_host.interpreter_calls == before && cpu.regs.rip != pc + 1;
+        // Native code can also stop in front of the instruction. A function of
+        // the runtime can find a fault, for example with a selector from the
+        // stack.
+        let has_run = cpu.regs.rip != pc + 1 || cpu.jit_host.take_fault().is_some();
+        native = cpu.jit_host.interpreter_calls == before && has_run;
     }
     Some(native)
 }
@@ -111,9 +104,11 @@ fn set_up(machine: &mut Machine, pc: u64) {
     // DIV and IDIV need the interpreter for dividends of more than 64 bits.
     cpu.regs.rdx = 0;
     cpu.regs.rax &= i64::MAX as u64;
-    // POPF only needs the interpreter for a change of system flags.
+    // POPF only needs the interpreter for a change of system flags. It ignores
+    // VM, without which the image is also a return offset within 64 KiB.
+    let image = cpu.regs.rflags & !flags::bits::VM;
     let top = GuestAddress(cpu.regs.rsp);
-    machine.memory.write_obj(cpu.regs.rflags, top).unwrap();
+    machine.memory.write_obj(image, top).unwrap();
 }
 
 /// A condition that native code never fulfills looks like native code to the
@@ -164,7 +159,12 @@ fn assert_native_encodings_stay_native(mode: Mode) {
 /// They have to be part of regions, too.
 #[test]
 fn faulting_encodings_are_part_of_regions() {
-    for mode in [Mode::Long, Mode::Protected32, Mode::Real16] {
+    for mode in [
+        Mode::Long,
+        Mode::Protected32,
+        Mode::Real16,
+        Mode::Virtual8086,
+    ] {
         let mut scout = Machine::new(mode);
         let mut machine = Machine::new(mode);
         let mut checked = 0;
@@ -183,11 +183,8 @@ fn faulting_encodings_are_part_of_regions() {
                     .jit_compile_region_with_options(true, true, None)
                     .expect("compilation reads only mapped code");
                 let class = region.and_then(|region| region.profile.class_at(pc + 1));
-                let admitted = matches!(
-                    class,
-                    Some(InsnClass::Native | InsnClass::Helper | InsnClass::Callout)
-                );
-                if !admitted {
+                let admitted = matches!(class, Some(InsnClass::Native | InsnClass::Helper));
+                if !admitted && !is_halt(&bytes) {
                     let example = (bytes.clone(), class, reason);
                     rejected.entry(group(map, &bytes)).or_insert(example);
                 }
@@ -203,7 +200,12 @@ fn faulting_encodings_are_part_of_regions() {
 /// miss, even if no other instruction writes there.
 #[test]
 fn enter_only_misses_once() {
-    for mode in [Mode::Long, Mode::Protected32, Mode::Real16] {
+    for mode in [
+        Mode::Long,
+        Mode::Protected32,
+        Mode::Real16,
+        Mode::Virtual8086,
+    ] {
         for insn in [[0xC8, 0x20, 0x00, 0x00], [0xC8, 0x07, 0x01, 0x00]] {
             let native = runs_natively_from_another_state(mode, &insn);
             assert!(native, "{} {insn:02x?}", mode.name());
@@ -224,4 +226,9 @@ fn mode32_native_encodings_run_without_the_interpreter() {
 #[test]
 fn mode16_native_encodings_run_without_the_interpreter() {
     assert_native_encodings_stay_native(Mode::Real16);
+}
+
+#[test]
+fn virtual_8086_native_encodings_run_without_the_interpreter() {
+    assert_native_encodings_stay_native(Mode::Virtual8086);
 }

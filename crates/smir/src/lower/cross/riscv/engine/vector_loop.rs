@@ -9,9 +9,7 @@ use rax_model_riscv::{Insn, Op};
 use super::analysis::RegSet;
 use super::masm::{Alu, Cc, DivResults, Gpr, Label, Masm, Shift, Unary};
 use super::values::{csr, vector_offset};
-use super::vector::{
-    Facts, effects, element_bits, group_registers, is_fault_only_first, is_legal, maximum_length,
-};
+use super::vector::{Facts, effects, element_bits, group_registers, is_legal, maximum_length};
 use super::{Engine, frame};
 use crate::ir::ops::RvVectorState;
 use crate::lower::LowerError;
@@ -61,7 +59,10 @@ impl ElementLoop {
         let vtype = facts.vtype.filter(|_| facts.vstart_zero)?;
         let most = maximum_length(vtype);
         let work = match insn.op {
+            // The runtime ends a fault-only-first load in the element without a
+            // translation at which it takes over.
             Op::Vle
+            | Op::Vleff
             | Op::Vse
             | Op::Vlse
             | Op::Vsse
@@ -69,7 +70,7 @@ impl ElementLoop {
             | Op::Vsxei
             | Op::Vlseg
             | Op::Vsseg
-                if fast_tlb && !is_fault_only_first(insn) =>
+                if fast_tlb =>
             {
                 Work::Access(Access::new(insn)?)
             }
@@ -101,6 +102,12 @@ impl ElementLoop {
 
     fn bytes(&self) -> u32 {
         self.bits / 8
+    }
+
+    /// Offset in the state of the registers of `field` when `first` is the
+    /// first register of a segment access.
+    fn field_offset(&self, first: u8, field: u32) -> i32 {
+        vector_offset(usize::from(first) + (field * self.registers) as usize)
     }
 }
 
@@ -255,13 +262,23 @@ impl<'a, M: Masm> Engine<'a, M> {
         let base = self.vector_source_in(source, insn.rs1, M::T1)?;
         self.m.alu(Alu::Add, xlen == 64, M::T2, M::T2, base);
 
+        let moved = self.m.new_label();
+        let miss = if access.fields == 1 {
+            resume
+        } else {
+            let first = insn.rd;
+            self.cold(move |e| {
+                e.move_fields(elements, access, first, xlen, resume);
+                e.m.jump(moved);
+                Ok(())
+            })
+        };
         let table = self.tlb_table(!access.load, M::T1);
-        let addend = self.m.probe_tlb(table, M::T2, bytes, resume);
+        let addend = self.m.probe_tlb(table, M::T2, bytes, miss);
         self.m.alu(Alu::Add, true, M::T2, M::T2, addend);
         self.element_base(M::SPARE, M::T0, size);
         for field in 0..access.fields {
-            let register = u32::from(insn.rd) + field * elements.registers;
-            let offset = vector_offset(register as usize);
+            let offset = elements.field_offset(insn.rd, field);
             let displacement = (field * size) as i32;
             if access.load {
                 self.m.load(M::T1, M::T2, displacement, size, false);
@@ -271,7 +288,38 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.store(M::T1, M::T2, displacement, size);
             }
         }
+        self.m.bind(moved);
         Ok(())
+    }
+
+    /// Move the segment `T0` at the guest address `T2` with a lookup for every
+    /// field, because its fields may lie in two pages. Without a translation the
+    /// runtime repeats the segment in `resume`.
+    fn move_fields(
+        &mut self,
+        elements: ElementLoop,
+        access: Access,
+        first: u8,
+        xlen: u8,
+        resume: Label,
+    ) {
+        let size = elements.bytes();
+        for field in 0..access.fields {
+            let table = self.tlb_table(!access.load, M::T1);
+            let addend = self.m.probe_tlb(table, M::T2, size, resume);
+            self.m.alu(Alu::Add, true, M::T1, M::T2, addend);
+            self.element_base(M::SPARE, M::T0, size);
+            let offset = elements.field_offset(first, field);
+            if access.load {
+                self.m.load(M::T1, M::T1, 0, size, false);
+                self.m.store(M::T1, M::SPARE, offset, size);
+            } else {
+                self.m.load(M::SPARE, M::SPARE, offset, size, false);
+                self.m.store(M::SPARE, M::T1, 0, size);
+            }
+            self.m
+                .alu_imm(Alu::Add, xlen == 64, M::T2, M::T2, size.into());
+        }
     }
 
     /// Divide element `T0` of `vs2` by `vs1` or `rs1`.

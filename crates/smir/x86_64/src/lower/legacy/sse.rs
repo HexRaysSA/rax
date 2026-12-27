@@ -198,9 +198,9 @@ impl X86_64Lowerer {
         self.emit_copy_vector_scratch_to_rsp_16();
 
         if let Some(dst_gpr) = encoding.state_gpr_dst {
-            // `CVT[T]SS2SI` / `CVT[T]SD2SI` targeting guest RSP (4) or RBP (5):
-            // rewritten instruction targets host RAX and reads `[rsp+8]` while
-            // guest RAX is pushed at `[rsp]`.
+            // `CVT[T]SS2SI` / `CVT[T]SD2SI` targeting guest RSP (4), RBP (5) or
+            // R16 to R31: rewritten instruction targets host RAX and reads
+            // `[rsp+8]` while guest RAX is pushed at `[rsp]`.
             self.code.emit_u8(0x50); // push guest RAX
             self.code.emit_bytes(encoding.stack_instruction.as_slice());
             self.code.emit_u8(0x52); // push guest RDX

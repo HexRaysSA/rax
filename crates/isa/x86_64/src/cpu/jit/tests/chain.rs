@@ -3,15 +3,17 @@
 use std::sync::Arc;
 
 use rax_contracts::{VCpu, VcpuExit};
+use rax_core::sync::kick::kick_bits;
+use rax_core::timing::{ClockMode, TimingContext};
 use vm_memory::{Bytes, GuestAddress};
 
 use super::census::machine::{Machine, Mode};
 use super::*;
 
 /// The loop and, behind it, the operand of its memory-indirect CALL.
-const CODE: u64 = 0x10_0000;
+pub(super) const CODE: u64 = 0x10_0000;
 const TARGET: u64 = 0x20_0000;
-const FUNCTIONS: [u64; 3] = [CODE + 0x1000, CODE + 0x2000, CODE + 0x3000];
+pub(super) const FUNCTIONS: [u64; 3] = [CODE + 0x1000, CODE + 0x2000, CODE + 0x3000];
 const HLT: u8 = 0xF4;
 /// Guest PCs behind the three CALLs of [`calls`].
 const RETURNS: [u64; 3] = [CODE + 5, CODE + 7, CODE + 9];
@@ -51,7 +53,7 @@ fn calls(mode: Mode, passes: u64) -> Machine {
 }
 
 /// Compile the regions at `entries` and continue at the old RIP.
-fn install(cpu: &mut X86_64Vcpu, entries: &[u64]) {
+pub(super) fn install(cpu: &mut X86_64Vcpu, entries: &[u64]) {
     let start = cpu.regs.rip;
     for &entry in entries {
         cpu.regs.rip = entry;
@@ -68,14 +70,15 @@ fn install(cpu: &mut X86_64Vcpu, entries: &[u64]) {
 
 /// Run native code from RIP. `max_hops` counts the regions that Rust enters.
 /// Returns the retired instructions.
-fn run_chain(cpu: &mut X86_64Vcpu, max_hops: usize, stride: u64) -> u64 {
+pub(super) fn run_chain(cpu: &mut X86_64Vcpu, max_hops: usize, stride: u64) -> u64 {
     let (rip, before) = (cpu.regs.rip, cpu.insn_count);
     let key = cpu.jit_cache_key(rip);
     let region = cpu.jit_cache.get(&key).cloned().flatten();
     let region = region.unwrap_or_else(|| panic!("no region at {rip:#x}"));
     assert!(cpu.jit_source_pages_accessible(&region));
     let mut batch = 0;
-    cpu.jit_run_fast_chain(&region, rip, key.1, &mut batch, max_hops, stride)
+    let limit = ChainLimit::Poll(stride);
+    cpu.jit_run_fast_chain(&region, rip, key.1, &mut batch, max_hops, limit)
         .expect("nothing records this CPU");
     let retired = cpu.insn_count - before;
     assert_eq!(batch, retired);
@@ -83,15 +86,24 @@ fn run_chain(cpu: &mut X86_64Vcpu, max_hops: usize, stride: u64) -> u64 {
 }
 
 /// Run until the guest halts.
-fn run(machine: &mut Machine) {
+pub(super) fn run(machine: &mut Machine) {
     while !machine.cpu.halted {
         // The run loop also returns `Hlt` at the end of a time slice.
         let exit = machine.cpu.run().unwrap();
         assert!(matches!(exit, VcpuExit::Hlt), "{exit:?}");
     }
+    machine.cpu.materialize_flags();
 }
 
-fn state(cpu: &X86_64Vcpu) -> [u64; 6] {
+/// Like [`run`] in the interpreter.
+fn run_direct(machine: &mut Machine) {
+    while !machine.cpu.halted {
+        machine.cpu.step().unwrap();
+    }
+    machine.cpu.materialize_flags();
+}
+
+pub(super) fn state(cpu: &X86_64Vcpu) -> [u64; 6] {
     let regs = &cpu.regs;
     let flags = regs.rflags & 0x8D5;
     [
@@ -149,6 +161,169 @@ fn a_chain_ends_at_its_stride() {
     }
 }
 
+/// Run a batch of the C API and compare it with single steps of `direct`.
+pub(super) fn run_batch(
+    cpu: &mut X86_64Vcpu,
+    direct: &mut X86_64Vcpu,
+    count: u64,
+    until: Option<u64>,
+) {
+    let (start, before) = (cpu.regs.rip, cpu.insn_count);
+    let exit = cpu.step_insns(count, until, &mut 0).unwrap();
+    assert!(exit.is_none(), "{exit:?}");
+    let retired = cpu.insn_count - before;
+    assert!(retired == count || until == Some(cpu.regs.rip));
+    for _ in 0..retired {
+        direct.step().unwrap();
+        assert!(until != Some(direct.regs.rip) || direct.insn_count == cpu.insn_count);
+    }
+    direct.materialize_flags();
+    let context = format!("{count} from {start:#x} until {until:x?}");
+    assert_eq!(state(cpu), state(direct), "{context}");
+}
+
+/// A batch of [`VCpu::step_insns`] stays in native code and ends behind the
+/// instruction with its number.
+#[test]
+fn a_batch_chains_its_regions_up_to_its_last_instruction() {
+    const PASSES: u64 = 1_000_000;
+    for mode in [Mode::Long, Mode::Protected32] {
+        let mut machine = calls(mode, PASSES);
+        let mut direct = calls(mode, PASSES);
+        let (cpu, direct) = (&mut machine.cpu, &mut direct.cpu);
+        run_batch(cpu, direct, 20_000, None);
+        for count in (2..120).chain([1000, 1001, 4099, 65_537]) {
+            cpu.jit_start_counting();
+            run_batch(cpu, direct, count, None);
+            // No region has more than three instructions.
+            let interpreted = cpu.jit_interpreted();
+            assert!(interpreted < 6, "{mode:?} {count}: {interpreted}");
+            // Rust enters a region for each change of the limits.
+            let runs = cpu.jit_native_runs();
+            assert!(runs <= 12, "{mode:?} {count}: {runs} runs");
+        }
+    }
+}
+
+/// Time of an instruction in batches of different sizes, with and without the
+/// chain.
+#[test]
+#[ignore = "measurement"]
+fn measure_batches() {
+    const INSTRUCTIONS: u64 = 10_000_000;
+    for count in [100, 1000, 50_000] {
+        for chained in [false, true] {
+            let mut machine = calls(Mode::Long, 10_000_000);
+            let cpu = &mut machine.cpu;
+            cpu.set_jit_chained_calls(chained);
+            cpu.step_insns(200_000, None, &mut 0).unwrap();
+            let start = std::time::Instant::now();
+            for _ in 0..INSTRUCTIONS / count {
+                cpu.step_insns(count, None, &mut 0).unwrap();
+            }
+            let picoseconds = start.elapsed().as_nanos() * 1000 / u128::from(INSTRUCTIONS);
+            println!("batches of {count}, chained={chained}: {picoseconds} ps per instruction");
+        }
+    }
+}
+
+/// The address at which a batch ends can be the start of a region that the
+/// table for other batches has, or an instruction within one.
+#[test]
+fn a_batch_ends_in_front_of_an_address() {
+    let mut machine = calls(Mode::Long, 1_000_000);
+    let mut direct = calls(Mode::Long, 1_000_000);
+    let (cpu, direct) = (&mut machine.cpu, &mut direct.cpu);
+    run_batch(cpu, direct, 20_000, None);
+    let addresses = [
+        FUNCTIONS[1],
+        RETURNS[2],
+        FUNCTIONS[2] + 6, // RET
+        CODE,
+        RETURNS[2] + 2, // JNZ
+    ];
+    for until in addresses {
+        for _ in 0..3 {
+            run_batch(cpu, direct, 1000, Some(until));
+            assert_eq!(cpu.regs.rip, until);
+            run_batch(cpu, direct, 5000, None);
+        }
+    }
+
+    // The program never reaches this address.
+    run_batch(cpu, direct, 20_000, Some(TARGET));
+    cpu.jit_start_counting();
+    run_batch(cpu, direct, 50_000, Some(TARGET));
+    assert!(cpu.jit_interpreted() < 6, "{}", cpu.jit_interpreted());
+    assert!(cpu.jit_native_runs() <= 12, "{}", cpu.jit_native_runs());
+}
+
+/// Loops of the regions behind a transfer take part in the limit.
+#[test]
+fn a_batch_counts_the_loops_of_every_region() {
+    let looping_calls = || {
+        let mut machine = calls(Mode::Long, 1_000_000);
+        // MOV EAX, imm32; DEC EAX; JNZ to the DEC; INC EDX; RET
+        for (function, passes) in FUNCTIONS.into_iter().zip([3u8, 9, 40]) {
+            let code = [
+                0xB8, passes, 0, 0, 0, 0xFF, 0xC8, 0x75, 0xFC, 0xFF, 0xC2, 0xC3,
+            ];
+            let address = GuestAddress(function);
+            machine.memory.write_slice(&code, address).unwrap();
+        }
+        machine
+    };
+    let (mut machine, mut direct) = (looping_calls(), looping_calls());
+    let (cpu, direct) = (&mut machine.cpu, &mut direct.cpu);
+    run_batch(cpu, direct, 100_000, None);
+    for count in (2..200).chain([1000, 1001, 4099, 65_537]) {
+        cpu.jit_start_counting();
+        run_batch(cpu, direct, count, None);
+        // A batch can start in the middle of a region and end in front of one
+        // that has five instructions.
+        let interpreted = cpu.jit_interpreted();
+        assert!(interpreted < 8, "{count}: {interpreted}");
+    }
+}
+
+/// Native code leaves a locked operation on a page with code to the interpreter.
+/// A pending kick, which ends every chain, does not keep the batch in front of
+/// that instruction.
+#[test]
+fn a_batch_with_a_pending_kick_gets_past_an_interpreted_access() {
+    let new_machine = || {
+        let mut machine = Machine::new(Mode::Long);
+        // LOCK INC DWORD [RBX]; DEC EDI; JNZ to the start
+        let code = [0xF0, 0xFF, 0x03, 0xFF, 0xCF, 0x75, 0xF9];
+        machine
+            .memory
+            .write_slice(&code, GuestAddress(CODE))
+            .unwrap();
+        machine.reset_cpu();
+        machine.cpu.set_apx_enabled(false);
+        machine.cpu.set_jit_chained_calls(true);
+        let regs = &mut machine.cpu.regs;
+        (regs.rip, regs.rbx, regs.rdi) = (CODE, TARGET, 1_000_000);
+        machine
+    };
+    let (mut machine, mut direct) = (new_machine(), new_machine());
+    let (cpu, direct) = (&mut machine.cpu, &mut direct.cpu);
+    run_batch(cpu, direct, 20_001, None);
+
+    let own_page = CODE + 0x800;
+    (cpu.regs.rbx, direct.regs.rbx) = (own_page, own_page);
+    cpu.kick.raise(kick_bits::IRQ);
+    // `step_insns` would take the kick.
+    let run = cpu.run_retirement_budget_inner(3000).unwrap();
+    assert_eq!(run.retired, 3000);
+    assert!(cpu.kick.is_pending());
+    for _ in 0..3000 {
+        direct.step().unwrap();
+    }
+    direct.materialize_flags();
+    assert_eq!(state(cpu), state(direct));
+}
+
 /// A linear address that the machine does not use.
 const ALIAS: u64 = 0x40_0000;
 
@@ -177,13 +352,13 @@ fn a_flush_keeps_the_table_unless_the_code_moves() {
 
     let tag = machine.cpu.jit_mode_tag();
     machine.cpu.mmu.flush_tlb();
-    assert!(machine.cpu.jit_select_chain(tag));
+    assert!(machine.cpu.jit_select_chain(tag, false));
     assert_eq!(machine.cpu.jit_chain.len(), filled);
 
     // The code is not in the other page.
     map_alias(&machine, 0x20_0000);
     machine.cpu.mmu.flush_tlb();
-    assert!(machine.cpu.jit_select_chain(tag));
+    assert!(machine.cpu.jit_select_chain(tag, false));
     assert_eq!(machine.cpu.jit_chain.len(), 0);
 }
 
@@ -241,7 +416,7 @@ fn each_state_of_the_cpu_keeps_its_table() {
     let entries = |cpu: &mut X86_64Vcpu, selector: u16, cr3: u64| {
         (cpu.sregs.cs.selector, cpu.sregs.cr3) = (selector, cr3);
         let tag = cpu.jit_mode_tag();
-        assert!(cpu.jit_select_chain(tag));
+        assert!(cpu.jit_select_chain(tag, false));
         cpu.jit_chain.len()
     };
     let others = [
@@ -337,14 +512,374 @@ fn kernel_controls_are_part_of_the_chain() {
     assert_eq!(cpu.kernel_gs_base, TARGET + 0x200);
 }
 
+/// Kernels save and restore IF around each critical section. In 32-bit code the
+/// operands have 4 bytes.
+#[test]
+fn saved_flags_are_part_of_the_chain() {
+    const FLAGS_PASS: u64 = PASS + 3;
+
+    for mode in [Mode::Long, Mode::Protected32] {
+        for interrupts in [0, flags::bits::IF] {
+            let flag_calls = || {
+                let mut machine = calls(mode, 1000);
+                // PUSHF; CLI; ADD EDX, 1; POPF; RET
+                let code = [0x9C, 0xFA, 0x83, 0xC2, 1, 0x9D, 0xC3];
+                machine
+                    .memory
+                    .write_slice(&code, GuestAddress(FUNCTIONS[0]))
+                    .unwrap();
+                machine.cpu.regs.rflags |= interrupts;
+                machine
+            };
+            let case = (mode, interrupts);
+            let mut machine = flag_calls();
+            let cpu = &mut machine.cpu;
+            install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+            run_chain(cpu, 128, 2 * FLAGS_PASS);
+            assert_eq!(cpu.jit_chain.len(), 7, "{case:?}");
+            let retired = run_chain(cpu, 1, 100 * FLAGS_PASS);
+            assert!(
+                (100 * FLAGS_PASS..101 * FLAGS_PASS).contains(&retired),
+                "{case:?}: {retired}"
+            );
+            run_chain(cpu, 1, u64::MAX);
+            assert_eq!(cpu.regs.rip, CODE + 13, "{case:?}");
+
+            let mut direct = flag_calls();
+            while direct.cpu.regs.rip != CODE + 13 {
+                direct.cpu.step().unwrap();
+            }
+            direct.cpu.materialize_flags();
+            assert_eq!(state(cpu), state(&direct.cpu), "{case:?}");
+            assert_eq!(cpu.regs.rflags, direct.cpu.regs.rflags, "{case:?}");
+            let address = GuestAddress(cpu.regs.rsp - 16);
+            let slot = machine.memory.read_obj::<u64>(address);
+            let expected = direct.memory.read_obj::<u64>(address);
+            assert_eq!(slot.unwrap(), expected.unwrap(), "{case:?}");
+        }
+    }
+}
+
+/// Native code reads the registers of the system, and writes the base of FS, in
+/// the register file. The callee has 3 more instructions than an ADD.
+#[test]
+fn system_queries_are_part_of_the_chain() {
+    const QUERY_PASS: u64 = PASS + 3;
+    const PASSES: u64 = 1000;
+
+    // The first function without its RET.
+    let functions: [(&str, &[Mode], &[u8]); 9] = [
+        (
+            "MOV EAX, DS; ADD EDX, EAX; NOP; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x8C, 0xD8, 0x01, 0xC2, 0x90, 0x90],
+        ),
+        (
+            "SMSW EAX; ADD EDX, EAX; NOP; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x0F, 0x01, 0xE0, 0x01, 0xC2, 0x90, 0x90],
+        ),
+        (
+            "VERR DI; SETZ AL; ADD EDX, EAX; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x0F, 0x00, 0xE7, 0x0F, 0x94, 0xC0, 0x01, 0xC2, 0x90],
+        ),
+        (
+            "LAR EAX, EDI; SETZ AL; ADD EDX, EAX; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x0F, 0x02, 0xC7, 0x0F, 0x94, 0xC0, 0x01, 0xC2, 0x90],
+        ),
+        (
+            "ENTER 16, 0; ADD EDX, EDI; LEAVE; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0xC8, 0x10, 0x00, 0x00, 0x01, 0xFA, 0xC9, 0x90],
+        ),
+        (
+            "SGDT [ESI]; ADD EDX, [ESI]; NOP; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x0F, 0x01, 0x06, 0x03, 0x16, 0x90, 0x90],
+        ),
+        (
+            "CLFLUSH [ESI]; ADD EDX, [ESI]; NOP; NOP",
+            &[Mode::Long, Mode::Protected32],
+            &[0x0F, 0xAE, 0x3E, 0x03, 0x16, 0x90, 0x90],
+        ),
+        (
+            "RDPID RAX; ADD EDX, EAX; NOP; NOP",
+            &[Mode::Long],
+            &[0xF3, 0x0F, 0xC7, 0xF8, 0x01, 0xC2, 0x90, 0x90],
+        ),
+        (
+            "WRFSBASE RDI; ADD EDX, FS:[200000h]; RDFSBASE RAX; ADD EDX, EAX",
+            &[Mode::Long],
+            &[
+                0xF3, 0x48, 0x0F, 0xAE, 0xD7, 0x64, 0x03, 0x14, 0x25, 0, 0, 0x20, 0, 0xF3, 0x48,
+                0x0F, 0xAE, 0xC0, 0x01, 0xC2,
+            ],
+        ),
+    ];
+    for (name, modes, body) in functions {
+        for &mode in modes {
+            let query_calls = || {
+                let mut machine = calls(mode, PASSES);
+                let code = [body, &[0xC3]].concat();
+                machine
+                    .memory
+                    .write_slice(&code, GuestAddress(FUNCTIONS[0]))
+                    .unwrap();
+                let cpu = &mut machine.cpu;
+                // On another page than the target of the memory-indirect CALL.
+                cpu.regs.rsi = TARGET + 0x1000;
+                cpu.regs.rax = 0;
+                cpu.tsc_aux = 0x1234;
+                cpu.sregs.gdt.base = 0x5000;
+                cpu.sregs.gdt.limit = 0x37;
+                machine
+            };
+            let mut machine = query_calls();
+            let cpu = &mut machine.cpu;
+            install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+            run_chain(cpu, 128, 2 * QUERY_PASS);
+            assert_eq!(cpu.jit_chain.len(), 7, "{name} {mode:?}");
+            // The first region of the next chain has no such instruction.
+            while cpu.regs.rip != FUNCTIONS[1] {
+                run_chain(cpu, 1, 1);
+            }
+            let retired = run_chain(cpu, 1, 100 * QUERY_PASS);
+            assert!(
+                (100 * QUERY_PASS..102 * QUERY_PASS).contains(&retired),
+                "{name} {mode:?}: {retired}"
+            );
+            run_chain(cpu, 1, u64::MAX);
+
+            let mut direct = query_calls();
+            while direct.cpu.regs.rip != CODE + 13 {
+                direct.cpu.step().unwrap();
+            }
+            direct.cpu.materialize_flags();
+            assert_eq!(state(cpu), state(&direct.cpu), "{name} {mode:?}");
+            assert_eq!(cpu.regs.rax, direct.cpu.regs.rax, "{name} {mode:?}");
+            let bases = |cpu: &X86_64Vcpu| (cpu.sregs.fs.base, cpu.sregs.gs.base);
+            assert_eq!(bases(cpu), bases(&direct.cpu), "{name} {mode:?}");
+        }
+    }
+}
+
+/// Selector of the first segment of [`segment_calls`] with a base.
+const FIRST_SEGMENT: u64 = 0x18;
+/// Its bases, for the selectors 18h and 20h.
+const SEGMENT_BASES: [u64; 2] = [TARGET + 0x2000, TARGET + 0x3000];
+
+/// `calls` with `body` in front of the RET of the first function. EAX is a
+/// selector, and ESI an offset in both segments. `table` is the address of the
+/// descriptors, which nothing has loaded yet.
+fn segment_calls(mode: Mode, passes: u64, table: u64, body: &[u8]) -> Machine {
+    let mut machine = calls(mode, passes);
+    let code = [body, &[0xC3]].concat();
+    let memory = &machine.memory;
+    memory
+        .write_slice(&code, GuestAddress(FUNCTIONS[0]))
+        .unwrap();
+    let bases = [0, SEGMENT_BASES[0], SEGMENT_BASES[1]];
+    for (index, base) in bases.into_iter().enumerate() {
+        // Data of 4 GiB, writable, not accessed.
+        let descriptor = 0x00CF_9200_0000_FFFF | base << 16;
+        let address = GuestAddress(table + 0x10 + 8 * index as u64);
+        memory.write_obj(descriptor, address).unwrap();
+        let value = 100u32 << (4 * index);
+        memory.write_obj(value, GuestAddress(base + 0x120)).unwrap();
+    }
+    let cpu = &mut machine.cpu;
+    cpu.sregs.gdt.base = table;
+    cpu.sregs.gdt.limit = 0x27;
+    cpu.regs.rax = FIRST_SEGMENT;
+    cpu.regs.rsi = 0x120;
+    machine
+}
+
+/// What a load of a segment register changes, behind [`state`].
+fn segment_state(cpu: &X86_64Vcpu) -> [(u16, u64); 5] {
+    let sregs = &cpu.sregs;
+    [&sregs.es, &sregs.ss, &sregs.ds, &sregs.fs, &sregs.gs]
+        .map(|segment| (segment.selector, segment.base))
+}
+
+/// The next region uses the new base. Outside 64-bit mode the interpreter loads
+/// the register without leaving the chain.
+#[test]
+fn segment_loads_are_part_of_the_chain() {
+    const PASSES: u64 = 1000;
+
+    // The names are those in 32-bit code.
+    let functions: [(&str, u64, &[u8]); 3] = [
+        (
+            "XOR EAX, 38h; MOV FS, EAX; ADD EDX, FS:[ESI]",
+            3,
+            &[0x83, 0xF0, 0x38, 0x8E, 0xE0, 0x64, 0x03, 0x16],
+        ),
+        (
+            "XOR EAX, 38h; MOV GS, EAX; ADD EDX, GS:[ESI]",
+            3,
+            &[0x83, 0xF0, 0x38, 0x8E, 0xE8, 0x65, 0x03, 0x16],
+        ),
+        (
+            "XOR EAX, 38h; PUSH EAX; POP FS; ADD EDX, FS:[ESI]",
+            4,
+            &[0x83, 0xF0, 0x38, 0x50, 0x0F, 0xA1, 0x64, 0x03, 0x16],
+        ),
+    ];
+    for mode in [Mode::Long, Mode::Protected32] {
+        for (name, instructions, body) in functions {
+            // They replace one ADD.
+            let pass = PASS + instructions - 1;
+            let mut machine = segment_calls(mode, PASSES, 0x5000, body);
+            let behind_load = FUNCTIONS[0] + body.len() as u64 - 3;
+            let entries = [CODE, FUNCTIONS[0], behind_load, FUNCTIONS[1], FUNCTIONS[2]];
+            let cpu = &mut machine.cpu;
+            install(cpu, &entries);
+            // The first loads also mark the descriptors as accessed.
+            run_chain(cpu, 128, 4 * pass);
+            let interpreted = cpu.interpreted;
+            let retired = run_chain(cpu, 128, 100 * pass);
+            assert!(retired >= 100 * pass, "{name} {mode:?}: {retired}");
+            let callouts = cpu.interpreted - interpreted;
+            if mode == Mode::Long {
+                assert_eq!(callouts, 0, "{name}");
+            } else {
+                let passes = retired / pass;
+                assert!(
+                    (passes..passes + 2).contains(&callouts),
+                    "{name}: {callouts} in {retired} instructions"
+                );
+            }
+            if mode != Mode::Long {
+                // Rust enters no region in between.
+                let retired = run_chain(cpu, 1, 100 * pass);
+                assert!(retired >= 100 * pass, "{name}: {retired}");
+            }
+            run(&mut machine);
+
+            let mut direct = segment_calls(mode, PASSES, 0x5000, body);
+            run_direct(&mut direct);
+            let (cpu, direct) = (&machine.cpu, &direct.cpu);
+            assert_eq!(state(cpu), state(direct), "{name} {mode:?}");
+            assert_eq!(segment_state(cpu), segment_state(direct), "{name} {mode:?}");
+            let sum = PASSES / 2 * (1600 + 25_600) + PASSES * 10_100;
+            assert_eq!(cpu.regs.rdx, sum, "{name} {mode:?}");
+        }
+    }
+}
+
+/// The chain ends behind a load of SS, which delays interrupts, and behind one
+/// that changes whether the segments of 32-bit code are flat.
+#[test]
+fn a_segment_load_can_end_the_chain() {
+    let ends = [
+        // MOV SS, EAX; NOP; NOP; NOP
+        (Mode::Long, 0xD0, 0x10),
+        (Mode::Protected32, 0xD0, 0x10),
+        // MOV ES, EAX; NOP; NOP; NOP
+        (Mode::Protected32, 0xC0, FIRST_SEGMENT),
+    ];
+    for (mode, modrm, selector) in ends {
+        let machine = || {
+            let mut machine = segment_calls(mode, 3, 0x5000, &[0x8E, modrm, 0x90, 0x90, 0x90]);
+            machine.cpu.regs.rax = selector;
+            machine
+        };
+        let case = (mode, modrm);
+        let (mut machine, mut direct) = (machine(), machine());
+        let cpu = &mut machine.cpu;
+        install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+        assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{case:?}");
+        assert_eq!(cpu.regs.rip, FUNCTIONS[0] + 2, "{case:?}");
+        direct.cpu.step().unwrap();
+        direct.cpu.step().unwrap();
+        direct.cpu.materialize_flags();
+        assert_eq!(state(cpu), state(&direct.cpu), "{case:?}");
+        assert_eq!(segment_state(cpu), segment_state(&direct.cpu), "{case:?}");
+        assert_eq!(cpu.interrupt_inhibit, modrm == 0xD0, "{case:?}");
+
+        run(&mut machine);
+        run_direct(&mut direct);
+        assert_eq!(state(&machine.cpu), state(&direct.cpu), "{case:?}");
+    }
+}
+
+/// The first load of a segment sets a bit of its descriptor. If that is on a page
+/// with code, the chain ends and the run loop drops the regions of the page. The
+/// native form of 64-bit code leaves such a load to the interpreter.
+#[test]
+fn a_segment_load_that_writes_to_a_page_with_code_ends_the_chain() {
+    const TABLE: u64 = FUNCTIONS[0] + 0x800;
+    // MOV FS, EAX; ADD EDX, FS:[ESI]; NOP
+    const BODY: [u8; 6] = [0x8E, 0xE0, 0x64, 0x03, 0x16, 0x90];
+
+    for (mode, retired) in [(Mode::Long, 1), (Mode::Protected32, 2)] {
+        let mut machine = segment_calls(mode, 3, TABLE, &BODY);
+        let cpu = &mut machine.cpu;
+        install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+        assert_eq!(run_chain(cpu, 128, u64::MAX), retired, "{mode:?}");
+        let end = FUNCTIONS[0] + 2 * (retired - 1);
+        assert_eq!(cpu.regs.rip, end, "{mode:?}");
+        assert_eq!(cpu.mmu.has_smc_dirty(), retired == 2, "{mode:?}");
+        if mode == Mode::Protected32 {
+            // A callout waits for the run loop as well then.
+            cpu.regs.rip = FUNCTIONS[0];
+            let interpreted = cpu.interpreted;
+            assert_eq!(run_chain(cpu, 128, u64::MAX), 0);
+            assert_eq!(cpu.interpreted, interpreted);
+            cpu.regs.rip = end;
+        }
+        run(&mut machine);
+
+        let mut direct = segment_calls(mode, 3, TABLE, &BODY);
+        run_direct(&mut direct);
+        assert_eq!(state(&machine.cpu), state(&direct.cpu), "{mode:?}");
+        let states = [&machine.cpu, &direct.cpu].map(segment_state);
+        assert_eq!(states[0], states[1], "{mode:?}");
+    }
+}
+
+/// The run loop advances a clock that counts instructions behind native code, so
+/// a region that reads it does not follow another one.
+#[test]
+fn a_region_with_the_time_waits_for_the_retired_clock() {
+    let mut machine = calls(Mode::Long, 1000);
+    // RDTSC; ADD EDX, 1; RET
+    let code = [0x0F, 0x31, 0x83, 0xC2, 0x01, 0xC3];
+    machine
+        .memory
+        .write_slice(&code, GuestAddress(FUNCTIONS[0]))
+        .unwrap();
+    let cpu = &mut machine.cpu;
+    install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+    assert!(run_chain(cpu, 128, 100 * PASS) >= 100 * PASS);
+    while cpu.regs.rip != CODE {
+        cpu.step().unwrap();
+    }
+    cpu.materialize_flags();
+
+    let clock = Arc::new(TimingContext::with_mode(ClockMode::Retired));
+    let _binding = clock.enter();
+    // The CALL, and nothing behind it.
+    assert_eq!(run_chain(cpu, 128, u64::MAX), 1);
+    assert_eq!(cpu.regs.rip, FUNCTIONS[0]);
+    let key = cpu.jit_cache_key(FUNCTIONS[0]);
+    let region = cpu.jit_cache.get(&key).cloned().flatten().unwrap();
+    let limit = ChainLimit::Poll(u64::MAX);
+    let result = cpu.jit_run_fast_chain(&region, FUNCTIONS[0], key.1, &mut 0, 128, limit);
+    assert_eq!(result, None);
+}
+
 /// Instructions of the user program of [`system_calls`] in one pass.
 const USER_PASS: u64 = 4;
 /// Its instruction behind SYSCALL.
-const SYSTEM_RETURN: u64 = CODE + 4;
+pub(super) const SYSTEM_RETURN: u64 = CODE + 4;
 
 /// A program at CPL 3 that makes `passes` system calls. `handler` is the code of
 /// the kernel.
-fn system_calls(passes: u64, handler: &[u8]) -> Machine {
+pub(super) fn system_calls(passes: u64, handler: &[u8]) -> Machine {
     const GDT: u64 = 0x5000;
     // The descriptors from 10h on: code and data of the kernel, code of a 32-bit
     // program, data and code of a 64-bit one.
@@ -384,7 +919,7 @@ fn system_calls(passes: u64, handler: &[u8]) -> Machine {
 }
 
 /// What a system call and its return change, and the results of the program.
-fn privileged_state(cpu: &X86_64Vcpu) -> [u64; 13] {
+pub(super) fn privileged_state(cpu: &X86_64Vcpu) -> [u64; 14] {
     let (regs, sregs) = (&cpu.regs, &cpu.sregs);
     [
         regs.rip,
@@ -397,6 +932,7 @@ fn privileged_state(cpu: &X86_64Vcpu) -> [u64; 13] {
         u64::from(sregs.cs.selector),
         u64::from(sregs.ss.selector),
         u64::from(sregs.cs.dpl),
+        sregs.fs.base,
         sregs.gs.base,
         cpu.kernel_gs_base,
         cpu.insn_count,
@@ -404,15 +940,17 @@ fn privileged_state(cpu: &X86_64Vcpu) -> [u64; 13] {
 }
 
 /// SWAPGS; ADD EDX, 1; STI; CLI; SWAPGS; SYSRETQ
-const SYSTEM_RETURN_HANDLER: [u8; 14] = [
+pub(super) const SYSTEM_RETURN_HANDLER: [u8; 14] = [
     0x0F, 0x01, 0xF8, 0x83, 0xC2, 0x01, 0xFB, 0xFA, 0x0F, 0x01, 0xF8, 0x48, 0x0F, 0x07,
 ];
 /// SWAPGS; MOV RAX, RSP; PUSH 2Bh; PUSH RAX; PUSH R11; PUSH 33h; PUSH RCX;
 /// ADD EDX, 1; SWAPGS; IRETQ
-const INTERRUPT_RETURN_HANDLER: [u8; 22] = [
+pub(super) const INTERRUPT_RETURN_HANDLER: [u8; 22] = [
     0x0F, 0x01, 0xF8, 0x48, 0x89, 0xE0, 0x6A, 0x2B, 0x50, 0x41, 0x53, 0x6A, 0x33, 0x51, 0x83, 0xC2,
     0x01, 0x0F, 0x01, 0xF8, 0x48, 0xCF,
 ];
+/// WRFSBASE RDI; SYSRETQ
+pub(super) const THREAD_BASE_HANDLER: [u8; 8] = [0xF3, 0x48, 0x0F, 0xAE, 0xD7, 0x48, 0x0F, 0x07];
 
 /// The CPU changes its privilege level twice in each pass, without the run loop
 /// and the interpreter.
@@ -421,6 +959,7 @@ fn system_calls_and_their_returns_are_part_of_the_chain() {
     let handlers = [
         (&SYSTEM_RETURN_HANDLER[..], 6),
         (&INTERRUPT_RETURN_HANDLER[..], 10),
+        (&THREAD_BASE_HANDLER[..], 2),
     ];
     for (handler, instructions) in handlers {
         let pass = USER_PASS + instructions;
@@ -491,8 +1030,9 @@ fn a_system_return_that_sets_tf_ends_the_chain() {
     assert_ne!(cpu.regs.rflags & flags::bits::TF, 0);
 }
 
-/// The table has an entry for the function that a store changes. Native code
-/// executes the store, because its address is in another mapping of the page.
+/// The table has an entry for the function that a store changes through another
+/// mapping of its page. The chain ends in front of the store, and the entries go
+/// behind it.
 #[test]
 fn a_store_to_code_ends_the_chain() {
     let mut machine = calls(Mode::Long, 1000);
@@ -513,9 +1053,11 @@ fn a_store_to_code_ends_the_chain() {
     }
     cpu.regs.rsi = ALIAS + FUNCTIONS[1];
     let retired = run_chain(cpu, 128, 100 * PASS);
-    // MOVDQU and RET
-    assert_eq!((retired, cpu.regs.rip), (2, RETURNS[0]));
-    assert!(cpu.mmu.has_smc_dirty());
+    assert_eq!((retired, cpu.regs.rip), (0, FUNCTIONS[0]));
+    assert_eq!(cpu.jit_chain.len(), filled);
+    assert!(matches!(cpu.step(), Ok(None)));
+    cpu.drain_smc();
+    assert_eq!(cpu.jit_chain.len(), 0);
 }
 
 /// Every pass changes a function that has run before.
@@ -590,6 +1132,106 @@ fn x87_regions_are_part_of_the_chain() {
         // 1000.25
         let sum = [0, 0, 0, 0, 0, 0, 0x10, 0xFA, 0x08, 0x40];
         assert_eq!(cpu.fpu.st[5], sum, "{mode:?}");
+    }
+}
+
+/// The first function loads MXCSR, changes the operand for its next call and
+/// stores MXCSR. `conversion` is one instruction of 4 bytes that sets EAX.
+fn mxcsr_calls(mode: Mode, passes: u64, conversion: [u8; 4]) -> Machine {
+    let mut machine = calls(mode, passes);
+    let mut code = vec![0x0F, 0xAE, 0x16]; // LDMXCSR [ESI]
+    code.extend_from_slice(&conversion);
+    code.extend_from_slice(&[0x01, 0xC2]); // ADD EDX, EAX
+    code.extend_from_slice(&[0x81, 0x36, 0, 0x20, 0, 0]); // XOR dword [ESI], RC bit 0
+    code.extend_from_slice(&[0x0F, 0xAE, 0x5E, 0x08]); // STMXCSR [ESI + 8]
+    code.push(0xC3); // RET
+    let memory = &machine.memory;
+    memory
+        .write_slice(&code, GuestAddress(FUNCTIONS[0]))
+        .unwrap();
+    memory
+        .write_obj(0x1F80u32, GuestAddress(MXCSR_OPERAND))
+        .unwrap();
+    machine.cpu.regs.rsi = MXCSR_OPERAND;
+    machine.cpu.regs.rax = 0;
+    machine.cpu.regs.xmm[1] = [f64::to_bits(3.5), 0];
+    machine
+}
+
+/// On another page than the target of the memory-indirect CALL.
+const MXCSR_OPERAND: u64 = TARGET + 0x1000;
+/// CVTSD2SI EAX, XMM1
+const CONVERT: [u8; 4] = [0xF2, 0x0F, 0x2D, 0xC1];
+/// MOV EAX, [ESI + 8]
+const RELOAD: [u8; 4] = [0x8B, 0x44, 0x26, 0x08];
+
+/// A region goes on behind LDMXCSR, with the new rounding mode, if the masks of
+/// the exceptions stay as they are.
+#[test]
+fn mxcsr_transfers_are_part_of_the_chain() {
+    /// Instructions of a pass with four more ones in the first function.
+    const MXCSR_PASS: u64 = PASS + 4;
+
+    for mode in [Mode::Long, Mode::Protected32] {
+        for conversion in [CONVERT, RELOAD] {
+            let case = (mode, conversion);
+            let mut machine = mxcsr_calls(mode, 1000, conversion);
+            let cpu = &mut machine.cpu;
+            install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+            run_chain(cpu, 128, 2 * MXCSR_PASS);
+            if cpu.jit_chain.len() < 7 {
+                // Regions with ZMM registers have no entry.
+                assert!(std::is_x86_feature_detected!("avx512f") && conversion == CONVERT);
+                continue;
+            }
+            let retired = run_chain(cpu, 1, 100 * MXCSR_PASS);
+            assert!(
+                (100 * MXCSR_PASS..102 * MXCSR_PASS).contains(&retired),
+                "{case:?}: {retired}"
+            );
+            run_chain(cpu, 1, u64::MAX);
+
+            let mut direct = mxcsr_calls(mode, 1000, conversion);
+            while direct.cpu.regs.rip != CODE + 13 {
+                direct.cpu.step().unwrap();
+            }
+            direct.cpu.materialize_flags();
+            assert_eq!(state(cpu), state(&direct.cpu), "{case:?}");
+            assert_eq!(cpu.mxcsr, direct.cpu.mxcsr, "{case:?}");
+            if conversion == CONVERT {
+                // 4 with the nearest integer, and 3 below it.
+                assert_eq!(cpu.regs.rdx, 1000 * 10_100 + 500 * 7, "{case:?}");
+                assert_eq!(cpu.mxcsr & 0x3F, 1 << 5, "{case:?}");
+            }
+        }
+    }
+}
+
+/// Other exception masks select other regions, so the chain ends behind the
+/// instruction. A region with vector registers can end in front of it.
+#[test]
+fn a_load_of_other_exception_masks_ends_the_chain() {
+    for mode in [Mode::Long, Mode::Protected32] {
+        let mut machine = mxcsr_calls(mode, 1000, RELOAD);
+        let cpu = &mut machine.cpu;
+        install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+        run_chain(cpu, 128, 100 * PASS);
+        while cpu.regs.rip != CODE {
+            cpu.step().unwrap();
+        }
+        cpu.materialize_flags();
+        let memory = machine.memory.clone();
+        let unmasked = 0x1F00u32;
+        memory
+            .write_obj(unmasked, GuestAddress(MXCSR_OPERAND))
+            .unwrap();
+        assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{mode:?}");
+        assert_eq!(cpu.regs.rip, FUNCTIONS[0] + 3, "{mode:?}");
+        assert_eq!(cpu.mxcsr, unmasked, "{mode:?}");
+        // The run loop finds or compiles the regions for the new masks.
+        run(&mut machine);
+        assert_eq!(machine.cpu.regs.rdi as u32, 0, "{mode:?}");
+        assert_eq!(machine.cpu.mxcsr & 0x1F80, unmasked, "{mode:?}");
     }
 }
 

@@ -8,7 +8,6 @@ use super::context::{NativeContext, running};
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
 
-const CR0_PE: u64 = 1 << 0;
 const CR4_FSGSBASE: u64 = 1 << 16;
 
 const _: X86A64SetAlignmentCheck = rax_x86_a64_set_alignment_check;
@@ -39,15 +38,11 @@ pub(super) unsafe extern "C" fn rax_x86_a64_set_alignment_check(
 }
 
 impl X86_64Vcpu {
-    /// `RIGHT_*` bits for the current mode. Native code does not run in
-    /// virtual-8086 mode.
+    /// `RIGHT_*` bits for the current mode.
     fn jit_rights(&self) -> u64 {
+        const IOPL_MASK: u64 = flags::bits::IOPL_MASK;
         let sregs = &self.sregs;
-        let cpl = if sregs.cr0 & CR0_PE == 0 {
-            0
-        } else {
-            (sregs.cs.selector & 3) as u8
-        };
+        let cpl = self.cpl();
         let cli = evaluate_x86_cli(X86CliState {
             cr0: sregs.cr0,
             cr4: sregs.cr4,
@@ -60,15 +55,16 @@ impl X86_64Vcpu {
                 X86A64ExtState::RIGHT_INTERRUPT_FLAG,
             ),
             (cpl == 0, X86A64ExtState::RIGHT_READ_CONTROL),
-            (
-                sregs.cs.l && sregs.cs.selector & 3 == 0,
-                X86A64ExtState::RIGHT_SWAPGS,
-            ),
+            (sregs.cs.l && cpl == 0, X86A64ExtState::RIGHT_SWAPGS),
             (
                 sregs.cr4 & CR4_FSGSBASE != 0,
                 X86A64ExtState::RIGHT_FSGSBASE,
             ),
             (cpl == 0, X86A64ExtState::RIGHT_ALIGNMENT_CHECK),
+            (
+                !self.in_virtual_8086_mode() || self.regs.rflags & IOPL_MASK == IOPL_MASK,
+                X86A64ExtState::RIGHT_STACK_FLAGS,
+            ),
         ]
         .into_iter()
         .filter_map(|(granted, right)| granted.then_some(right))
@@ -87,10 +83,16 @@ impl X86_64Vcpu {
         ext.cr2 = sregs.cr2;
         ext.cr3 = sregs.cr3;
         ext.cr4 = sregs.cr4;
-        let segments = [
-            &sregs.es, &sregs.cs, &sregs.ss, &sregs.ds, &sregs.fs, &sregs.gs,
+        // Every system call comes here, and `map` would call a function for each
+        // element.
+        ext.selectors = [
+            sregs.es.selector,
+            sregs.cs.selector,
+            sregs.ss.selector,
+            sregs.ds.selector,
+            sregs.fs.selector,
+            sregs.gs.selector,
         ];
-        ext.selectors = segments.map(|segment| segment.selector);
         // The count increases, so it does not reach a past value again.
         ext.interrupt_shadow = if self.interrupt_inhibit {
             self.insn_count

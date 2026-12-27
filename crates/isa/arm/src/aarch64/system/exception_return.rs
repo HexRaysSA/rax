@@ -9,7 +9,7 @@ use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 
 impl AArch64Cpu {
-    pub(super) fn check_exception_return_trap(
+    pub(in crate::aarch64) fn check_exception_return_trap(
         &self,
         pac: bool,
         key_b: bool,

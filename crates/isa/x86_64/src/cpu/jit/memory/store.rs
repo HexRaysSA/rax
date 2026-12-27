@@ -38,6 +38,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_mem_store(
     {
         return 1;
     }
+    if vcpu.mmu.is_watched(addr, u64::from(size)) {
+        return 0;
+    }
     // The guest can write to its code through another mapping, too.
     if [addr, last]
         .into_iter()

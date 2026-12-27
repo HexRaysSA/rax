@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use rax_core::stops::StopRanges;
 use rax_model_arm::common::memory::ArmMemory;
 
 use super::decode::{decode, is_wide};
@@ -336,16 +337,16 @@ fn fetch(
     Some(decode(insn, wide, loc.pc, u32::from(loc.it), features))
 }
 
-/// Discovers the region at `entry`, which ends in front of the instruction at
-/// `stop_before`. `None` when its first instruction is that one or is not in
-/// plain memory.
+/// Discovers the region at `entry`, which ends in front of the instructions at
+/// `stops`. `None` when its first instruction is one of them or is not in plain
+/// memory.
 pub(super) fn discover(
     memory: &dyn ArmMemory,
     entry: Loc,
     features: Features,
     mode: Mode,
     size: Size,
-    stop_before: Option<u32>,
+    stops: &StopRanges,
 ) -> Option<Plan> {
     let mut plan = Plan {
         size,
@@ -362,7 +363,7 @@ pub(super) fn discover(
         let mut loc = first;
         while plan.insns.len() < size.max_insns()
             && !plan.insns.contains_key(&loc)
-            && stop_before != Some(loc.pc)
+            && !stops.contains(loc.pc.into())
         {
             let Some(mut decoded) = fetch(memory, loc, features, &mut plan.code) else {
                 break;

@@ -11,6 +11,11 @@ use rax_model_arm::common::cpu::ArmError;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 use crate::aarch64::jit::peers::ClusterCaches;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+use crate::aarch64::system::TlbInvalidation;
 
 /// Lock-free cross-PE broadcast state for AArch64 SMP `TLBI *IS` and `IC *IS`
 /// maintenance instructions so peer PEs flush cached JIT fast-TLB entries and
@@ -101,12 +106,18 @@ impl Aarch64ClusterCoherency {
     }
 
     /// Broadcast a `TLBI`. Returns its epoch.
-    pub(crate) fn broadcast_tlbi(&self, origin: &std::sync::Arc<VcpuKick>) -> u64 {
-        let before = self
-            .tlbi_epoch
-            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(in crate::aarch64) fn broadcast_tlbi(
+        &self,
+        origin: &std::sync::Arc<VcpuKick>,
+        operation: TlbInvalidation,
+    ) -> u64 {
+        let epoch = self.caches.log_tlbi(operation, &self.tlbi_epoch);
         self.notify_peers(origin, rax_core::sync::kick_bits::TLB);
-        before.wrapping_add(1)
+        epoch
     }
 
     /// Broadcast an instruction-cache invalidation (`IC IALLU*` when `page` is
@@ -163,9 +174,13 @@ impl AArch64Cpu {
 
     /// Tell the other PEs to apply a `TLBI`, which the next `DSB` completes. This
     /// PE has applied it.
-    pub(in crate::aarch64) fn broadcast_tlbi(&mut self) {
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(in crate::aarch64) fn broadcast_tlbi(&mut self, operation: TlbInvalidation) {
         if let Some(coherency) = self.cluster_coherency.as_ref().filter(|c| c.is_smp()) {
-            let epoch = coherency.broadcast_tlbi(&self.kick);
+            let epoch = coherency.broadcast_tlbi(&self.kick, operation);
             note_own_epoch(&mut self.seen_tlbi_epoch, epoch);
             self.note_broadcast();
         }
@@ -182,21 +197,28 @@ impl AArch64Cpu {
         }
     }
 
-    /// Physical address that a load-exclusive from `address` reads. The later
-    /// stores of all CPUs to its page reach the exclusive monitors.
-    pub(in crate::aarch64) fn translate_observed(&mut self, address: u64) -> Result<u64, ArmError> {
-        loop {
+    /// Read `bytes` bytes at `address` and arm the exclusive monitor of the memory
+    /// system. All later stores to them reach it.
+    pub(in crate::aarch64) fn read_exclusive(
+        &mut self,
+        address: u64,
+        bytes: usize,
+    ) -> Result<Vec<u8>, ArmError> {
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        let data = self.jit_read_exclusive(address, bytes)?;
+        // Without native code, all stores reach the monitors.
+        #[cfg(not(all(
+            feature = "smir-jit",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        )))]
+        let data = {
             let pa = self.translate_address(address, false, false)?;
-            // Without native code, all stores reach the monitors.
-            #[cfg(all(
-                feature = "smir-jit",
-                any(target_arch = "aarch64", target_arch = "x86_64")
-            ))]
-            if !self.observe_stores(pa) {
-                continue;
-            }
-            return Ok(pa);
-        }
+            self.memory.read_exclusive(pa, bytes)?
+        };
+        Ok(data)
     }
 
     /// Complete the `TLBI` and `IC` operations of this CPU, as a `DSB` does.

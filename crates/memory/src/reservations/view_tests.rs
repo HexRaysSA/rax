@@ -34,6 +34,37 @@ fn overlapping_views_share_allocation_locks_and_invalidation() {
 }
 
 #[test]
+fn a_domain_counts_the_monitors_of_all_views_of_its_memory() {
+    let (first, second) = views();
+    let [a, b] = [&first, &second].map(|memory| MemoryDomain::for_memory(memory));
+    let state = |domain: &MemoryDomain| {
+        let several = domain.has_several_monitors();
+        assert_eq!(several, !domain.has_single_monitor());
+        (several, domain.has_monitors_of_other_views())
+    };
+    assert_eq!((a.registrations(), b.registrations()), (0, 0));
+    let own = a.register();
+    assert_eq!((a.registrations(), b.registrations()), (1, 1));
+    assert_eq!((state(&a), state(&b)), ((false, false), (false, true)));
+
+    // A second processor with the same view, and one with another view.
+    let peer = a.register();
+    assert_eq!((a.registrations(), state(&a)), (2, (true, false)));
+    let clone = peer.clone();
+    drop(peer);
+    assert_eq!((a.registrations(), state(&a)), (2, (true, false)));
+    drop(clone);
+    assert_eq!((a.registrations(), state(&a)), (1, (false, false)));
+    let other = b.register();
+    assert_eq!((a.registrations(), b.registrations()), (2, 3));
+    assert_eq!((state(&a), state(&b)), ((true, true), (true, true)));
+    drop(own);
+    assert_eq!((state(&a), state(&b)), ((false, true), (false, false)));
+    drop(other);
+    assert_eq!((a.registrations(), b.registrations()), (0, 0));
+}
+
+#[test]
 fn source_witness_rejects_a_write_before_target_reconstruction() {
     for intervening_write in [false, true] {
         let (first, second) = views();

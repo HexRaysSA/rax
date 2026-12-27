@@ -506,15 +506,52 @@ fn a_poll_of_the_console_reads_each_byte_once() {
 }
 
 #[test]
-fn the_nor_window_belongs_to_the_interpreter() {
+fn the_nor_array_is_native_except_for_commands() {
     let words = [
-        0xe280_0001, // loop: add r0, r0, #1
-        0xeaff_fffd, // b loop
+        0xe1d1_30b0, // loop: ldrh r3, [r1]
+        0xe082_2003, // add r2, r2, r3
+        0xe1a0_e00f, // mov lr, pc
+        0xe1a0_f009, // mov pc, r9
+        0xe310_000f, // tst r0, #15
+        0x1a00_0008, // bne next
+        0xe1c6_50b0, // strh r5, [r6]
+        0xe1c8_70b0, // strh r7, [r8]
+        0xe1c6_a0b0, // strh r10, [r6] (identification)
+        0xe1d1_30b0, // ldrh r3, [r1]
+        0xe08b_b003, // add r11, r11, r3
+        0xe1c1_c0b0, // strh r12, [r1] (array)
+        0xe1d1_30b0, // ldrh r3, [r1]
+        0xe082_2003, // add r2, r2, r3
+        0xe1a0_0000, // nop
+        0xe250_0001, // next: subs r0, r0, #1
+        0x1aff_ffee, // bne loop
+        0xeaff_fffe, // stop: b stop
     ];
-    let mut pair = boards_at(NOR_BASE, RAM_SIZE, &words);
-    pair.run_total(1000, 1000);
-    assert_eq!(pair.native.cpu.regs[0], 500);
-    assert_eq!(pair.native_instructions(), 0);
+    let leaf = [
+        0xe284_4001, // add r4, r4, #1
+        0xe1a0_f00e, // mov pc, lr
+    ];
+    let ram = NOR_BASE + NOR_SIZE;
+    let mut pair = boards_at(NOR_BASE, NOR_SIZE as usize + RAM_SIZE, &[0x1234]);
+    pair.store_words(NOR_BASE + 0x1000, &leaf);
+    pair.store_words(ram, &words);
+    pair.each(|board| {
+        let regs = &mut board.cpu.regs;
+        regs[0] = 160;
+        regs[1] = NOR_BASE;
+        (regs[5], regs[6]) = (0xaa, NOR_BASE + 0xaaa);
+        (regs[7], regs[8]) = (0x55, NOR_BASE + 0x554);
+        regs[9] = NOR_BASE + 0x1000;
+        (regs[10], regs[12]) = (0x90, 0xf0);
+        regs[15] = ram;
+    });
+    pair.run_total(2000, 1000);
+    let regs = &pair.native.cpu.regs;
+    assert_eq!(regs[2], 170 * 0x1234);
+    assert_eq!(regs[4], 160);
+    // The manufacturer of the flash.
+    assert_eq!(regs[11], 10 * 0xbf);
+    pair.assert_native_share(80);
 }
 
 #[test]

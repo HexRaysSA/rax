@@ -8,10 +8,9 @@ use super::A;
 use super::Assembler;
 use super::encoding::{Op, RSP, Rm, op};
 use super::simd::{
-    DOWN, MXCSR_MODE, NO_PRECISION_FLAG, TO_NEAREST, TRUNCATED, UP, compare_equal, packed,
-    packed_sub, repeat,
+    MOVMSKPD, MOVMSKPS, NO_PRECISION_FLAG, PAND, PANDN, PBLENDW, POR, PXOR, TRUNCATED,
+    compare_equal, direction, packed, packed_sub, repeat,
 };
-use super::simd::{MOVMSKPD, MOVMSKPS, PAND, PANDN, PBLENDW, POR, PXOR};
 use crate::lower::cross::riscv::engine::masm::{
     Cc, Fsz, Label, Masm, Round, Shift, Simd, conversion_limit,
 };
@@ -20,7 +19,7 @@ const CVTTPS2DQ: Op = op(0xf3, 1, 0x5b);
 const CVTDQ2PS: Op = op(0, 1, 0x5b);
 
 // Predicates of CMPPS and CMPPD that are false for NaNs.
-const LESS: u8 = 0x11;
+pub(super) const LESS: u8 = 0x11;
 const GREATER_OR_EQUAL: u8 = 0x1d;
 
 /// 2^52, whose lowest significand bit is worth 1.
@@ -31,33 +30,27 @@ const SIGNED_UNITS: f64 = 1.5 * UNITS;
 const UPPER_UNITS: f64 = UNITS * 4_294_967_296.0;
 
 impl Assembler {
-    /// Round lanes to integral values in `xmm4`. The precision flag reports
-    /// changed values. Changes `xmm5`.
-    fn round_lanes(&mut self, round: Round, size: Fsz, src: Simd) {
+    /// Round lanes, which are not infinite for `Round::Away`, to integral values
+    /// in `xmm4`. The precision flag reports changed values unless `flag` is
+    /// `NO_PRECISION_FLAG` instead of 0. Changes `xmm5`.
+    pub(super) fn round_lanes(&mut self, round: Round, flag: u8, size: Fsz, src: Simd) {
         let opcode = if size == Fsz::D { 0x09 } else { 0x08 };
         let code = op(0x66, 3, opcode);
         let arithmetic = |opcode| op(packed(size), 1, opcode);
         const ADD: u8 = 0x58;
         const SUB: u8 = 0x5c;
-        let direction = match round {
-            Round::Current => MXCSR_MODE,
-            Round::Nearest => TO_NEAREST,
-            Round::Down => DOWN,
-            Round::Up => UP,
-            Round::Zero => TRUNCATED,
-            Round::Away => {
-                // Twice the exact fraction truncates to the difference from the
-                // truncated value.
-                self.code.vex(code, 5, 0, Rm::Reg(src), &[TRUNCATED]);
-                self.three(arithmetic(SUB), 4, src, Rm::Reg(5));
-                self.three(arithmetic(ADD), 4, 4, Rm::Reg(4));
-                let quiet = TRUNCATED | NO_PRECISION_FLAG;
-                self.code.vex(code, 4, 0, Rm::Reg(4), &[quiet]);
-                self.three(arithmetic(ADD), 4, 4, Rm::Reg(5));
-                return;
-            }
-        };
-        self.code.vex(code, 4, 0, Rm::Reg(src), &[direction]);
+        if let Some(direction) = direction(round) {
+            self.code.vex(code, 4, 0, Rm::Reg(src), &[direction | flag]);
+            return;
+        }
+        // Twice the exact fraction truncates to the difference from the
+        // truncated value.
+        self.code.vex(code, 5, 0, Rm::Reg(src), &[TRUNCATED | flag]);
+        self.three(arithmetic(SUB), 4, src, Rm::Reg(5));
+        self.three(arithmetic(ADD), 4, 4, Rm::Reg(4));
+        let quiet = TRUNCATED | NO_PRECISION_FLAG;
+        self.code.vex(code, 4, 0, Rm::Reg(4), &[quiet]);
+        self.three(arithmetic(ADD), 4, 4, Rm::Reg(5));
     }
 
     /// Branch unless every lane is a number that converts to an integer of
@@ -112,7 +105,20 @@ impl Assembler {
         invalid: Label,
     ) {
         self.check_convertible(signed, bits, size, src, scratch, invalid);
-        self.round_lanes(round, size, src);
+        self.lanes_in_range_to_integers(round, signed, bits, size, dst, src);
+    }
+
+    /// Convert lanes that [`Self::check_convertible`] accepts.
+    pub(super) fn lanes_in_range_to_integers(
+        &mut self,
+        round: Round,
+        signed: bool,
+        bits: u32,
+        size: Fsz,
+        dst: Simd,
+        src: Simd,
+    ) {
+        self.round_lanes(round, 0, size, src);
         if size == Fsz::D {
             let units = self.repeated(SIGNED_UNITS.to_bits());
             self.three(op(0x66, 1, 0x58), 4, 4, units);

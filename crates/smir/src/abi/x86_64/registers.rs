@@ -429,6 +429,13 @@ pub struct GuestRegs {
     /// Values of `jit_read_tlb` and `jit_write_tlb` with RFLAGS.AC clear and
     /// set, from which CLAC and STAC select. Append-only.
     pub tlbs_by_ac: [[u64; 2]; 2],
+    /// Highest target of a near transfer outside of 64-bit code: the limit of
+    /// CS. Append-only.
+    pub near_target_limit: u64,
+    /// The CPL if native code can set RFLAGS.IF itself. `u64::MAX` while the run
+    /// loop has to see that interrupts are possible again, so that a helper sets
+    /// IF and the region ends. Append-only.
+    pub interrupt_enable_cpl: u64,
 }
 
 /// For [`GuestRegs::source_checks`] in a frame without a CPU.
@@ -624,6 +631,8 @@ impl Default for GuestRegs {
             interrupt_shadow: u64::MAX,
             fixed_rflags: 0x2,
             tlbs_by_ac: [[x86_disabled_tlb(); 2]; 2],
+            near_target_limit: u64::MAX,
+            interrupt_enable_cpl: u64::MAX,
         }
     }
 }

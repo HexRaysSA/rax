@@ -441,6 +441,28 @@ pub fn decode_x86_far_jump_call_gate_target(
     )
 }
 
+/// Validate the code segment selected by a call gate outside IA-32e mode. Only a
+/// far CALL can go to an inner level. It checks `offset` after its stack.
+pub fn decode_x86_legacy_call_gate_target(
+    selector: u16,
+    raw: u64,
+    offset: u32,
+    cpl: u8,
+    is_call: bool,
+) -> Result<X86FarJumpTarget, X86SystemDescriptorFault> {
+    decode_x86_far_jump_code(
+        selector,
+        raw,
+        u64::from(offset),
+        OpWidth::W32,
+        cpl,
+        false,
+        true,
+        is_call,
+        !is_call,
+    )
+}
+
 /// Validate the code segment selected by an IA-32e far-CALL gate. A
 /// nonconforming target may lower CPL to its DPL; a conforming target retains
 /// the caller's CPL. The returned segment selector already carries that final

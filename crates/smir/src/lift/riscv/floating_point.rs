@@ -26,7 +26,7 @@ impl RiscVLifter {
         ctx: &mut LiftContext,
         ops: &mut Vec<SmirOp>,
     ) -> Result<(), LiftError> {
-        use rax_model_riscv::float::{fp_uses_int_src1, fp_writes_int_dst};
+        use rax_model_riscv::float::{fp_operand_count, fp_uses_int_src1, fp_writes_int_dst};
         let op = d.op;
         if RiscVFpOpCode::from_op(op).is_none() {
             return Err(LiftError::Unsupported {
@@ -39,8 +39,17 @@ impl RiscVLifter {
         } else {
             VReg::Arch(ArchReg::RiscV(RiscVReg::F(d.rs1)))
         };
-        let src2 = VReg::Arch(ArchReg::RiscV(RiscVReg::F(d.rs2)));
-        let src3 = VReg::Arch(ArchReg::RiscV(RiscVReg::F(d.rs3)));
+        // Other instructions encode the operation in these fields.
+        let operands = fp_operand_count(op);
+        let source = |register, position: usize| {
+            if position <= operands {
+                VReg::Arch(ArchReg::RiscV(RiscVReg::F(register)))
+            } else {
+                VReg::Imm(0)
+            }
+        };
+        let src2 = source(d.rs2, 2);
+        let src3 = source(d.rs3, 3);
         let fcsr_src = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(0x003)));
         let fcsr_dst = VReg::Arch(ArchReg::RiscV(RiscVReg::Csr(0x003)));
         let dst = if fp_writes_int_dst(op) {

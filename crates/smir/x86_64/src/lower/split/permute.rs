@@ -1,8 +1,8 @@
 //! Instructions that move elements between 128-bit lanes.
 
 use super::emit::{
-    HALF, Operand, Split, VMOVDQU_LOAD, VMOVDQU_STORE, VPAND, VPBLENDVB, VPOR, VPSHUFB, VPXOR,
-    broadcast, constant, memory_operand, slot, vex, vex_w1,
+    HALF, Operand, Split, VMOVDQU_LOAD, VMOVDQU_STORE, VPAND, VPOR, VPSHUFB, VPXOR, broadcast,
+    constant, memory_operand, slot, vex, vex_w1,
 };
 use super::encoding::Evex;
 use super::integer::VBLENDVPS;
@@ -125,16 +125,9 @@ impl Split<'_> {
             }
             Permute::Insert(unit) => self.insert(unit, element),
             Permute::Extract(unit) => {
-                let mut value = self.extract(unit)?;
+                let value = self.extract(unit)?;
                 if self.insn.memory {
-                    if let Some(mask) = self.writemask(0, element)? {
-                        let long = unit == 32;
-                        let merged = self.temporary()?;
-                        self.op(VMOVDQU_LOAD, long, merged, 0, memory_operand(0), None);
-                        let extracted = Operand::Register(value);
-                        self.op(VPBLENDVB, long, merged, merged, extracted, Some(mask << 4));
-                        value = merged;
-                    }
+                    // The store applies the writemask.
                     self.stage_memory(value, unit);
                     return Ok(());
                 }
@@ -289,13 +282,26 @@ impl Split<'_> {
             let value = split.temporary()?;
             split.scoped(|split| {
                 let indices = split.load(indices)?;
-                if element >= 4 {
-                    split.look_up_dwords(element, indices, &tables, value)
-                } else {
-                    split.look_up_bytes(element, indices, &tables, value)
-                }
+                split.look_up_elements(element, indices, &tables, value)
             })?;
             Ok(value)
+        })
+    }
+
+    /// Select one half of elements from up to four tables of a half each.
+    pub(super) fn look_up_elements(
+        &mut self,
+        element: u32,
+        indices: u8,
+        tables: &[Operand],
+        value: u8,
+    ) -> Result<(), LowerError> {
+        self.scoped(|split| {
+            if element >= 4 {
+                split.look_up_dwords(element, indices, tables, value)
+            } else {
+                split.look_up_bytes(element, indices, tables, value)
+            }
         })
     }
 

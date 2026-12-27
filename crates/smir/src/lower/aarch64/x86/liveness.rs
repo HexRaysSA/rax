@@ -6,7 +6,7 @@ use std::mem::discriminant;
 
 use crate::ir::flags::{FlagState, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp, X86AdxKind};
-use crate::ir::types::{BlockId, OpWidth, SrcOperand, VReg, VirtualId};
+use crate::ir::types::{Address, BlockId, DispSize, OpWidth, SrcOperand, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 
 use super::memory::{ReadModifyWrite, find_read_modify_write};
@@ -351,6 +351,7 @@ pub(super) fn plan(block: &SmirBlock) -> Plan<'_> {
         ops.truncate(start);
         ops.push(insertion);
     }
+    store_before_decrement(&mut ops);
     let mut index = 0;
     while index < ops.len() {
         match forward_copy(block, &ops, index) {
@@ -372,6 +373,51 @@ pub(super) fn plan(block: &SmirBlock) -> Plan<'_> {
         read_modify_write,
         last_exit,
     }
+}
+
+/// PUSH decrements RSP in front of its store, which can fault. Let the store use
+/// the old value, so that the new one does not wait for it in a temporary.
+fn store_before_decrement(ops: &mut Cow<'_, [SmirOp]>) {
+    let [.., decrement, store] = &ops[..] else {
+        return;
+    };
+    let (
+        &OpKind::Sub {
+            dst: pointer,
+            src1: old,
+            src2: SrcOperand::Imm(distance),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        },
+        &OpKind::Store {
+            src,
+            ref addr,
+            width,
+        },
+    ) = (&decrement.kind, &store.kind)
+    else {
+        return;
+    };
+    let offset = match addr {
+        Address::Direct(base) if *base == pointer => 0,
+        Address::BaseOffset { base, offset, .. } if *base == pointer => *offset,
+        _ => return,
+    };
+    if old != pointer || src == pointer {
+        return;
+    }
+    let addr = Address::BaseOffset {
+        base: pointer,
+        offset: offset.wrapping_sub(distance),
+        disp_size: DispSize::Auto,
+    };
+    let mut store = store.clone();
+    store.kind = OpKind::Store { src, addr, width };
+    let decrement = decrement.clone();
+    let first = ops.len() - 2;
+    let ops = ops.to_mut();
+    ops.truncate(first);
+    ops.extend([store, decrement]);
 }
 
 /// Let the readers of the copy that the operation at `index` makes read its

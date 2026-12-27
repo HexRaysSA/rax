@@ -43,7 +43,8 @@ pub use arm_pauth::ArmPauthOp;
 pub(crate) use arm_pauth::architectural_state as arm_boundary_state;
 pub use arm_runtime::{ArmCpuField, ArmRuntimeOp};
 pub use arm_sequence::{
-    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmSequence, ArmSequenceAccess, ArmStep,
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmElementAccess, ArmSequence,
+    ArmSequenceAccess, ArmStep,
 };
 pub use arm_simd_resize::ARM_FPSR_QC;
 pub use arm_simd_resize::{

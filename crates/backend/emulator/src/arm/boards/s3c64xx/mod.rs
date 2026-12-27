@@ -46,6 +46,7 @@ use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::native::NativeExecution;
+use super::read_descriptor;
 
 mod context;
 mod jit;
@@ -55,6 +56,12 @@ mod jit;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod native;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod translation_tests;
 
 /// Physical RAM window (SMDK6410: 128MB at 0x50000000).
 pub const S3C_RAM_BASE: u32 = 0x5000_0000;
@@ -130,11 +137,7 @@ impl S3cBridge {
         va: u32,
         access: V6Access,
     ) -> std::result::Result<u32, MemoryError> {
-        let walk = |pa: u32| -> Option<u32> {
-            let mut buf = [0u8; 4];
-            mem.read_slice(&mut buf, GuestAddress(pa as u64)).ok()?;
-            Some(u32::from_le_bytes(buf))
-        };
+        let walk = |pa: u32| read_descriptor(mem, u64::from(pa));
         match mmu_v6::translate_v6(&inner.mmu, va, inner.privileged, access, walk) {
             Ok(t) => Ok(t.pa),
             Err(V6Fault { fsr, domain }) => {

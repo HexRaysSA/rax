@@ -290,10 +290,9 @@ fn element_count(word: u32) -> Option<OpKind> {
         _ => 0,
     };
     if unit != 0 {
-        // SP stays aligned if a multiple of 16 is added to it.
-        let aligned = rd != 31 || base == 31 && unit == VECTOR_BYTES;
+        // The region checks SP before the next access if this can misalign it.
         let (dst, src) = (general_or_sp(rd), general_or_sp(base));
-        return aligned.then(|| sum(dst, src, lengths * unit));
+        return Some(sum(dst, src, lengths * unit));
     }
 
     let elements = VECTOR_BYTES as usize >> (word >> 22 & 3);
@@ -415,14 +414,12 @@ mod tests {
             (0x0430_e7e3, sum(x(3), x(3), -16)), // decb x3
             (0x043f_57df, sum(sp, sp, -32)),     // addvl sp, sp, #-2
             (0x0463_5025, sum(x(5), x(3), 2)),   // addpl x5, x3, #1
+            (0x047f_503f, sum(sp, sp, 2)),       // addpl sp, sp, #1
+            (0x0423_503f, sum(sp, x(3), 16)),    // addvl sp, x3, #1
             (0x04a0_e3ff, OpKind::Nop),          // cntw xzr
             (0x04b0_e3ff, OpKind::Nop),          // incw xzr
         ] {
             assert_equivalent(word, features(), Some(Equivalent::Operation(expected)));
-        }
-        // addpl sp, sp, #1 and addvl sp, x3, #1 can leave SP misaligned.
-        for word in [0x047f_503f, 0x0423_503f] {
-            assert_equivalent(word, features(), None);
         }
     }
 

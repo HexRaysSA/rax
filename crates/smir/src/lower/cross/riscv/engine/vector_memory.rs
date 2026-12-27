@@ -265,41 +265,64 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.imm(M::T1, PAGE as u64);
         self.m.alu(Alu::Sub, true, M::T2, M::T1, M::T2);
         self.m.alu(Alu::Add, true, M::T0, address, M::T2);
-        let table = self.tlb_table(!plan.load, M::T1);
-        let addend = self.m.probe_tlb(table, M::T0, 1, runtime);
-        self.m.alu(Alu::Add, true, M::T0, M::T0, addend);
-        // Both parts use offsets from the start of the access.
-        self.m.alu(Alu::Sub, true, M::T0, M::T0, M::T2);
         self.m.store(M::T0, M::FRAME, frame::NEXT_PAGE, 8);
-
-        let size = plan.bits / 8;
-        if size > 1 {
-            // Every element lies in one page unless it is misaligned.
-            self.m.test_imm(M::T2, u64::from(size - 1));
-            self.m.jump_if(Cc::Ne, runtime);
-        }
         match self.state.facts.vl {
             _ if plan.kind == Kind::Whole => self.m.imm(M::T0, u64::from(plan.bytes(plan.most))),
             Some(length) => self.m.imm(M::T0, u64::from(plan.bytes(length.into()))),
             None => self.active_bytes(plan)?,
         }
         self.m.store(M::T0, M::FRAME, frame::BYTES, 8);
+        // A short vector can end in the first page, and the second one may not
+        // be accessible.
+        let found = self.m.new_label();
+        self.m.cmp(true, M::T2, M::T0);
+        self.m.jump_if(Cc::Uge, found);
+        self.m.load(M::T0, M::FRAME, frame::NEXT_PAGE, 8, false);
+        let table = self.tlb_table(!plan.load, M::T1);
+        let addend = self.m.probe_tlb(table, M::T0, 1, runtime);
+        self.m.alu(Alu::Add, true, M::T0, M::T0, addend);
+        // Both parts use offsets from the start of the access.
+        self.m.alu(Alu::Sub, true, M::T0, M::T0, M::T2);
+        self.m.store(M::T0, M::FRAME, frame::NEXT_PAGE, 8);
+        self.m.bind(found);
+
+        self.m.load(M::T0, M::FRAME, frame::BYTES, 8, false);
         self.m.cmp(true, M::T2, M::T0);
         self.m.select(Cc::Ult, M::T2, M::T2, M::T0);
 
         let effects = effects(insn.raw, xlen, self.state.facts);
         self.publish(vectors(effects.uses));
         self.state.dirty = self.state.dirty.minus(vectors(effects.uses));
+        let size = plan.bits / 8;
+        let copied = self.m.new_label();
+        if size > 1 {
+            // One of the misaligned elements lies in both pages. Such elements
+            // need not be single accesses.
+            let bytewise = self.cold(move |e| {
+                e.copy_both_parts(plan.load, insn.rd, 1);
+                e.m.jump(copied);
+                Ok(())
+            });
+            self.m.test_imm(M::T2, u64::from(size - 1));
+            self.m.jump_if(Cc::Ne, bytewise);
+        }
+        self.copy_both_parts(plan.load, insn.rd, size);
+        self.m.bind(copied);
+        self.reload(vectors(effects.defs));
+        Ok(())
+    }
+
+    /// Copy the bytes that [`Self::cross_page`] has looked up, in units of
+    /// `size` bytes. `T2` is the number of bytes in the first page.
+    fn copy_both_parts(&mut self, load: bool, first: u8, size: u32) {
         self.m.mov(M::T0, M::STATE);
         self.m.alu(Alu::Add, true, M::T2, M::T2, M::STATE);
         self.m.load(M::T1, M::FRAME, frame::HOST_ADDRESS, 8, false);
-        self.copy_registers(plan.load, insn.rd, size);
+        self.copy_registers(load, first, size);
         self.m.load(M::T2, M::FRAME, frame::BYTES, 8, false);
         self.m.alu(Alu::Add, true, M::T2, M::T2, M::STATE);
         self.m.load(M::T1, M::FRAME, frame::NEXT_PAGE, 8, false);
-        self.copy_registers(plan.load, insn.rd, size);
-        self.reload(vectors(effects.defs));
-        Ok(())
+        self.copy_registers(load, first, size);
     }
 
     /// Copy bytes between memory and the state copy of the registers from
@@ -391,7 +414,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let bytes = plan.bytes(plan.most);
         self.translate_vector(insn, state, bytes, slow)?;
         self.m.store(M::T1, M::FRAME, frame::HOST_ADDRESS, 8);
-        self.active_elements(plan.most, plan.masked)?;
+        self.active_element_lanes(plan.bits, plan.most, plan.masked)?;
         for i in 0..bytes.div_ceil(16) {
             let register = insn.rd + i as u8;
             self.active_lanes(plan.bits, M::V2, i);
@@ -437,7 +460,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.imm(M::T1, 1);
         self.m.shift(Shift::Shl, true, M::T0, M::T1, M::T0);
         self.m.alu_imm(Alu::Sub, true, M::T0, M::T0, 1);
-        self.m.lane_mask_from_gpr(8, M::V2, M::T0);
+        self.m.lane_mask_from_gpr(8, M::V2, M::T0, 0);
         let old = self.vector_operand(insn.rd, M::V0);
         self.m.vselect(M::V3, M::V2, M::V3, old);
         self.define_vector(insn.rd, M::V3);
@@ -496,7 +519,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let bytes = plan.bytes(plan.most);
         self.translate_vector(insn, state, bytes, slow)?;
         self.m.store(M::T1, M::FRAME, frame::HOST_ADDRESS, 8);
-        self.active_elements(plan.most, true)?;
+        self.active_element_lanes(plan.bits, plan.most, true)?;
         self.m.load(M::T1, M::FRAME, frame::HOST_ADDRESS, 8, false);
         let size = plan.bits / 8;
         let lanes = 128 / plan.bits;

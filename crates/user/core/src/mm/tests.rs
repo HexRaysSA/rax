@@ -539,7 +539,13 @@ fn discarding_executable_pages_logs_a_code_change() {
     s.map(0x20000, P, Mapping::anonymous(RW)).unwrap();
     let e0 = s.code_epoch();
     s.discard(0x20000, P).unwrap();
-    assert_eq!(s.code_changes_since(e0).0, CodeChanges::None);
+    s.discard(0x10000, P).unwrap();
+    assert_eq!(
+        s.code_changes_since(e0).0,
+        CodeChanges::None,
+        "nobody has used the page"
+    );
+    s.fetch(0x10000, &mut [0; 4]).unwrap();
     s.discard(0x10000, P).unwrap();
     assert_eq!(
         s.code_changes_since(e0).0,
@@ -671,7 +677,11 @@ fn code_log_tracks_changes_that_invalidate_translations() {
     s.translate(0x10004, MemoryAccessKind::Write).unwrap();
     let (changes, e1) = s.code_changes_since(e0);
     assert_eq!(changes, CodeChanges::Ranges(vec![(0x10000, P)]));
-    // Dropping execute permission logs the range.
+    // Dropping execute permission logs the range, if a page of it was used.
+    s.protect(0x11000, P, Perms::READ).unwrap();
+    s.protect(0x11000, P, RX).unwrap();
+    assert_eq!(s.code_changes_since(e1).0, CodeChanges::None);
+    s.fetch(0x11000, &mut [0; 4]).unwrap();
     s.protect(0x11000, P, Perms::READ).unwrap();
     let (changes, e2) = s.code_changes_since(e1);
     assert_eq!(changes, CodeChanges::Ranges(vec![(0x11000, P)]));
@@ -752,12 +762,143 @@ fn the_mapping_epoch_follows_changes_of_populated_pages() {
         assert_eq!(kick.take(TLB), TLB, "{name}");
     }
 
+    // New pages and additional rights take nothing away.
+    let s = space();
+    let kick = Arc::new(rax_core::sync::VcpuKick::new());
+    s.register_kick(&kick);
+    s.map(0x10000, P, Mapping::anonymous(Perms::READ)).unwrap();
+    s.read(0x10000, &mut [0]).unwrap();
+    let before = s.mapping_epoch();
+    s.protect(0x10000, P, RW).unwrap();
+    s.map(0x20000, P, Mapping::anonymous(RW)).unwrap();
+    assert_eq!((s.mapping_epoch(), kick.peek()), (before, 0));
+
     // A second thread observes stores that the first one made on its own.
     let s = space();
     let before = s.mapping_epoch();
     let participant = s.ebr_domain().register();
     assert_ne!(s.mapping_epoch(), before);
     drop(participant);
+}
+
+/// A thread works with its own memory most of the time, which interrupts none of
+/// the others.
+#[test]
+fn a_change_calls_the_cpus_that_use_the_page() {
+    use rax_core::sync::VcpuKick;
+    use rax_core::sync::kick_bits::{SMC, STORES, TLB};
+
+    const OWN: [u64; 2] = [0x10_0000, 0x20_0000];
+    const BOTH: u64 = 0x30_0000;
+    const CODE: u64 = 0x40_0000;
+    let s = space();
+    let kicks = [(); 2].map(|()| Arc::new(VcpuKick::new()));
+    let cpus = [0, 1].map(|cpu| s.for_cpu(&kicks[cpu]));
+    let epochs = || [0, 1].map(|cpu| cpus[cpu].mapping_epoch());
+    let requests = || [0, 1].map(|cpu: usize| kicks[cpu].take_all());
+    s.map(CODE, P, Mapping::anonymous(Perms::READ | Perms::EXEC))
+        .unwrap();
+    for page in [OWN[0], OWN[1], BOTH] {
+        s.map(page, P, Mapping::anonymous(RW)).unwrap();
+        s.write(page, &[1]).unwrap();
+    }
+
+    // Nobody calls a CPU before it can run, but it finds the change.
+    assert!(cpus[1].jit_ram_page_host_ptr(OWN[1], true).is_some());
+    let before = epochs();
+    s.protect(OWN[1], P, Perms::READ).unwrap();
+    assert_eq!(epochs()[0], before[0]);
+    assert_ne!(epochs()[1], before[1]);
+    s.protect(OWN[1], P, RW).unwrap();
+    assert_eq!(requests(), [0, 0]);
+
+    for (cpu, kick) in cpus.iter().zip(&kicks) {
+        s.register_kick(kick);
+        cpu.forget_held_pages();
+        cpu.translate(BOTH, MemoryAccessKind::Read).unwrap();
+    }
+    cpus[0].translate(OWN[0], MemoryAccessKind::Write).unwrap();
+    assert!(cpus[1].jit_ram_page_host_ptr(OWN[1], false).is_some());
+
+    let before = epochs();
+    s.discard(OWN[0], P).unwrap();
+    assert_eq!(epochs()[1], before[1]);
+    assert_ne!(epochs()[0], before[0]);
+    assert_eq!(requests(), [TLB, 0]);
+    // The page has no frame any more, and the next one is noted again.
+    s.unmap(OWN[0], P).unwrap();
+    assert_eq!(requests(), [0, 0]);
+    s.map(OWN[0], P, Mapping::anonymous(RW)).unwrap();
+    s.write(OWN[0], &[1]).unwrap();
+    cpus[0].forget_held_pages();
+    s.discard(OWN[0], P).unwrap();
+    assert_eq!(requests(), [0, 0], "the CPU has dropped its addresses");
+
+    s.unmap(OWN[1], P).unwrap();
+    assert_eq!(requests(), [0, TLB]);
+    cpus[0].translate(BOTH, MemoryAccessKind::Read).unwrap();
+    s.protect(BOTH, P, Perms::READ).unwrap();
+    assert_eq!(requests(), [TLB, TLB]);
+
+    // Compiled code can run without a look at its page.
+    s.read(CODE, &mut [0]).unwrap();
+    s.protect(CODE, P, Perms::READ).unwrap();
+    assert_eq!(requests(), [TLB | SMC; 2]);
+
+    // The requests of system calls that change no page keep the addresses.
+    s.synchronize_cpus(false);
+    assert_eq!(requests(), [STORES; 2]);
+    s.synchronize_cpus(true);
+    s.synchronize_code(CODE, 4);
+    assert_eq!(requests(), [SMC; 2]);
+}
+
+/// A CPU asks for the address of each store to code or to a page with a tracked
+/// copy. It can be between the answer and the store when the page loses the
+/// right to be written, so the change has to wait for it.
+#[test]
+fn a_lost_write_access_calls_the_cpus_that_ask_for_each_store() {
+    use rax_core::sync::VcpuKick;
+    use rax_core::sync::kick_bits::{SMC, TLB};
+
+    const PAGE: u64 = 0x10_0000;
+    let s = space();
+    let kicks = [(); 2].map(|()| Arc::new(VcpuKick::new()));
+    let cpus = [0, 1].map(|cpu| s.for_cpu(&kicks[cpu]));
+    let requests = || [0, 1].map(|cpu: usize| kicks[cpu].take_all());
+    for (cpu, kick) in cpus.iter().zip(&kicks) {
+        s.register_kick(kick);
+        cpu.forget_held_pages();
+    }
+
+    for (perms, is_tracked) in [(Perms::all(), false), (RW, true), (Perms::all(), true)] {
+        s.map(PAGE, P, Mapping::anonymous(perms)).unwrap();
+        s.write(PAGE, &[1]).unwrap();
+        if is_tracked {
+            s.track_private_copies(PAGE, P).unwrap();
+        }
+        requests();
+        cpus[1].translate(PAGE, MemoryAccessKind::Read).unwrap();
+        // The access stays, and so does the address of a CPU.
+        s.protect(PAGE, P, perms).unwrap();
+        assert_eq!(requests(), [0, 0], "{perms:?} {is_tracked}");
+        s.protect(PAGE, P, perms - Perms::WRITE).unwrap();
+        assert_eq!(requests(), [0, TLB], "{perms:?} {is_tracked}");
+        // Nobody can store to the page now.
+        cpus[1].translate(PAGE, MemoryAccessKind::Read).unwrap();
+        s.protect(PAGE, P, perms).unwrap();
+        assert_eq!(requests(), [0, 0], "{perms:?} {is_tracked}");
+        s.unmap(PAGE, P).unwrap();
+        requests();
+    }
+
+    // The copies of earlier stores are not charged.
+    s.map(PAGE, P, Mapping::anonymous(Perms::all())).unwrap();
+    s.write(PAGE, &[1]).unwrap();
+    cpus[1].translate(PAGE, MemoryAccessKind::Write).unwrap();
+    assert_eq!(requests(), [SMC; 2], "a store to code");
+    s.track_private_copies(PAGE, P).unwrap();
+    assert_eq!(requests(), [0, TLB]);
 }
 
 #[test]

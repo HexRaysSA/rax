@@ -32,6 +32,7 @@ fn lowerer(form: Form) -> X86_64Lowerer {
     let mut lowerer = X86_64Lowerer::new();
     lowerer.set_inline_shared_code(form == Form::Inline);
     lowerer.set_compact_code(form == Form::Compact);
+    lowerer.set_host_operands(false);
     lowerer.set_mem_helpers(true);
     lowerer.set_jit_fault_deopt_guards(true);
     lowerer
@@ -708,13 +709,11 @@ pub(super) mod native {
 
     #[test]
     fn a_run_of_instructions_is_counted_once() {
-        // `lea rcx, [rcx + n]` between a load and a store of the count.
-        let updates = |form, function: &SmirFunction| {
-            let (code, _) = lower(form, function);
-            count(&code, &[0x48, 0x8D, 0x49, 0x04]) + count(&code, &[0x48, 0x8D, 0x49, 0x01])
-        };
-        let function = counted(&loads(4), None);
-        assert_eq!(updates(Form::Shared, &function), 1);
+        // `lea rcx, [rcx + disp8]` between a load and a store of the count, and
+        // the same with RDX in the code of an exit.
+        let (code, _) = lower(Form::Shared, &counted(&loads(4), None));
+        assert_eq!(count(&code, &[0x48, 0x8D, 0x49]), 0);
+        assert_eq!(count(&code, &[0x48, 0x8D, 0x52, 0x04]), 1);
     }
 
     /// `lahf; seto al`

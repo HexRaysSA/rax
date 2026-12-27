@@ -1,9 +1,10 @@
 //! x86-64 floating-point and SIMD sequences.
 
+use super::conversions::LESS;
 use super::encoding::*;
 use super::{A, Assembler};
 use crate::lower::cross::riscv::engine::masm::{
-    Cc, Farith, Fsz, Gpr, Label, Lane, Masm, Round, Shift, Simd,
+    Cc, Farith, Fsz, Gpr, Label, Lane, Masm, Round, Shift, Simd, lane_weights,
 };
 
 pub(super) const PADDUSB: Op = op(0x66, 1, 0xdc);
@@ -38,7 +39,9 @@ const PMULLW: Op = op(0x66, 1, 0xd5);
 const PMULLD: Op = op(0x66, 2, 0x40);
 const PMULUDQ: Op = op(0x66, 1, 0xf4);
 const PMULDQ: Op = op(0x66, 2, 0x28);
-const PBLENDVB: Op = op(0x66, 3, 0x4c);
+pub(super) const PBLENDVB: Op = op(0x66, 3, 0x4c);
+pub(super) const PUNPCKLQDQ: Op = op(0x66, 1, 0x6c);
+pub(super) const PACKSSDW: Op = op(0x66, 1, 0x6b);
 const ANDPS: Op = op(0, 1, 0x54);
 const ORPS: Op = op(0, 1, 0x56);
 
@@ -52,6 +55,19 @@ pub(super) const UP: u8 = 2;
 pub(super) const TRUNCATED: u8 = 3;
 pub(super) const MXCSR_MODE: u8 = 4;
 pub(super) const NO_PRECISION_FLAG: u8 = 8;
+
+/// Direction in the control byte. The instructions cannot round ties away from
+/// zero.
+pub(super) fn direction(round: Round) -> Option<u8> {
+    Some(match round {
+        Round::Current => MXCSR_MODE,
+        Round::Nearest => TO_NEAREST,
+        Round::Down => DOWN,
+        Round::Up => UP,
+        Round::Zero => TRUNCATED,
+        Round::Away => return None,
+    })
+}
 
 /// Opcode of the scalar and packed instructions for `operation`.
 pub(super) fn float_opcode(operation: Farith) -> u8 {
@@ -124,7 +140,7 @@ pub(super) fn compare_equal(bits: u32) -> Op {
 }
 
 /// Signed comparison.
-fn compare_greater(bits: u32) -> Op {
+pub(super) fn compare_greater(bits: u32) -> Op {
     match bits {
         8 => op(0x66, 1, 0x64),
         16 => op(0x66, 1, 0x65),
@@ -173,7 +189,7 @@ impl Assembler {
         self.code.vex(op, dst, 0, source, &[]);
     }
 
-    fn shuffle_words(&mut self, dst: Simd, src: Simd, order: u8) {
+    pub(super) fn shuffle_words(&mut self, dst: Simd, src: Simd, order: u8) {
         self.code.vex(PSHUFD, dst, 0, Rm::Reg(src), &[order]);
     }
 
@@ -290,37 +306,6 @@ impl Assembler {
         self.two(op(packed(size), 1, 0x2e), a, Rm::Reg(b));
     }
 
-    /// Accept magnitudes above the smallest normal and below the largest finite
-    /// number. Binary64 uses the upper half only, which narrows the range
-    /// slightly.
-    pub(super) fn check_ordinary(&mut self, size: Fsz, value: Simd, target: Label) {
-        // Twice the magnitude, minus twice the smallest accepted magnitude.
-        let (least, limit) = match size {
-            Fsz::D => {
-                self.fmov_to_gpr(true, A, value);
-                self.shift_by_immediate(Shift::Shr, true, A, A, 32);
-                (0x0020_0002u32, 0xffdf_fffeu32)
-            }
-            Fsz::S => {
-                self.fmov_to_gpr(false, A, value);
-                (0x0100_0002, 0xfeff_fffe)
-            }
-            Fsz::H => {
-                self.fmov_to_gpr(false, A, value);
-                self.shift_by_immediate(Shift::Shl, false, A, A, 16);
-                (0x0802_0000, 0xf7fe_0000)
-            }
-        };
-        self.code.legacy(
-            LEA_32,
-            A,
-            Rm::Indexed(A, A, 0, least.wrapping_neg() as i32),
-            &[],
-        );
-        self.group_one(7, false, Rm::Reg(A), (limit - least) as i32);
-        self.jump_if(Cc::Uge, target);
-    }
-
     pub(super) fn convert_from_integer(
         &mut self,
         signed: bool,
@@ -386,63 +371,42 @@ impl Assembler {
             self.compare_floats(size, src, 4);
             self.code.jump_if(PARITY, invalid);
             self.jump_if(Cc::Ult, invalid);
-            if !wide {
-                // Largest value that no rounding mode moves out of range.
-                let bits = if size == Fsz::D {
-                    4_294_967_295f64.to_bits()
-                } else {
-                    u64::from(4_294_967_040f32.to_bits())
-                };
-                let limit = self.repeated(bits);
-                self.two(op(packed(size), 1, 0x2e), src, limit);
-                self.jump_if(Cc::Ugt, invalid);
-            }
+            // The largest value that no rounding mode moves out of the range of
+            // the signed 64-bit conversion or of an unsigned 32-bit integer.
+            let (double, single) = if wide {
+                (9_223_372_036_854_774_784f64, 9_223_371_487_098_961_920f32)
+            } else {
+                (4_294_967_295f64, 4_294_967_040f32)
+            };
+            let limit = if size == Fsz::D {
+                double.to_bits()
+            } else {
+                u64::from(single.to_bits())
+            };
+            let limit = self.repeated(limit);
+            self.two(op(packed(size), 1, 0x2e), src, limit);
+            self.jump_if(Cc::Ugt, invalid);
         }
         // Unsigned 32-bit results are converted as signed 64-bit integers.
         let wide_form = wide || !signed;
         let convert = |opcode| op(scalar(size), 1, opcode).wide(wide_form);
         const TRUNCATE: u8 = 0x2c;
         const ROUND: u8 = 0x2d;
-        // The precision flag waits until the result is known to be in range.
-        let quiet = |direction| direction | NO_PRECISION_FLAG;
-        let rounded = match round {
-            Round::Current => {
-                self.two(convert(ROUND), dst, Rm::Reg(src));
-                false
-            }
-            Round::Zero => {
-                self.two(convert(TRUNCATE), dst, Rm::Reg(src));
-                false
-            }
-            Round::Nearest => {
-                self.round_scalar(size, 4, src, quiet(TO_NEAREST));
-                true
-            }
-            Round::Down => {
-                self.round_scalar(size, 4, src, quiet(DOWN));
-                true
-            }
-            Round::Up => {
-                self.round_scalar(size, 4, src, quiet(UP));
-                true
-            }
-            Round::Away => {
-                // Twice the exact fraction truncates to the difference from
-                // the truncated value. An infinity becomes a NaN, which the
-                // conversion reports like a value out of range.
-                let scalar = |opcode| op(scalar(size), 1, opcode);
-                self.round_scalar(size, 5, src, quiet(TRUNCATED));
-                self.three(scalar(0x5c), 4, src, Rm::Reg(5));
-                self.three(scalar(0x58), 4, 4, Rm::Reg(4));
-                self.round_scalar(size, 4, 4, quiet(TRUNCATED));
-                self.three(scalar(0x58), 4, 4, Rm::Reg(5));
-                true
-            }
-        };
+        let rounded = !matches!(round, Round::Current | Round::Zero);
+        match direction(round) {
+            Some(MXCSR_MODE) => self.two(convert(ROUND), dst, Rm::Reg(src)),
+            Some(TRUNCATED) => self.two(convert(TRUNCATE), dst, Rm::Reg(src)),
+            // The precision flag waits until the result is known to be in
+            // range.
+            Some(direction) => self.round_scalar(size, 4, src, direction | NO_PRECISION_FLAG),
+            // An infinity becomes a NaN, which the conversion reports like a
+            // value out of range.
+            None => self.round_scalar_away(size, src),
+        }
         if rounded {
             self.two(convert(TRUNCATE), dst, Rm::Reg(4));
         }
-        if signed || wide {
+        if signed {
             // Only the smallest integer overflows when 1 is subtracted.
             self.group_one(7, wide_form, Rm::Reg(dst), 1);
             self.code.jump_if(OVERFLOW, invalid);
@@ -453,10 +417,24 @@ impl Assembler {
     }
 
     /// ROUNDSS or ROUNDSD with an explicit control byte.
-    fn round_scalar(&mut self, size: Fsz, dst: Simd, src: Simd, control: u8) {
+    pub(super) fn round_scalar(&mut self, size: Fsz, dst: Simd, src: Simd, control: u8) {
         let opcode = if size == Fsz::D { 0x0b } else { 0x0a };
         self.code
             .vex(op(0x66, 3, opcode), dst, src, Rm::Reg(src), &[control]);
+    }
+
+    /// `xmm4` = a finite number rounded to an integral value with ties away from
+    /// zero, without an inexact flag. Changes `xmm5`.
+    pub(super) fn round_scalar_away(&mut self, size: Fsz, src: Simd) {
+        // Twice the exact fraction truncates to the difference from the
+        // truncated value.
+        const QUIET: u8 = TRUNCATED | NO_PRECISION_FLAG;
+        let scalar = |opcode| op(scalar(size), 1, opcode);
+        self.round_scalar(size, 5, src, QUIET);
+        self.three(scalar(0x5c), 4, src, Rm::Reg(5));
+        self.three(scalar(0x58), 4, 4, Rm::Reg(4));
+        self.round_scalar(size, 4, 4, QUIET);
+        self.three(scalar(0x58), 4, 4, Rm::Reg(5));
     }
 
     pub(super) fn round_to_integral_scalar(
@@ -468,46 +446,37 @@ impl Assembler {
         src: Simd,
     ) {
         let flag = if inexact { 0 } else { NO_PRECISION_FLAG };
-        let direction = match round {
-            Round::Nearest => TO_NEAREST,
-            Round::Down => DOWN,
-            Round::Up => UP,
-            Round::Zero => TRUNCATED,
-            Round::Current => MXCSR_MODE,
-            Round::Away => {
-                // Add one with the sign of the operand to the truncated value
-                // when the exact fraction is at least one half. The comparison
-                // is false for the NaN that an infinity produces, and the sum
-                // of two zeros of the same sign keeps that sign.
-                const GREATER_OR_EQUAL_QUIET: u8 = 0x1d;
-                let bits = size.bits();
-                let (half, one) = if size == Fsz::D {
-                    (0.5f64.to_bits(), 1f64.to_bits())
-                } else {
-                    (0.5f32.to_bits().into(), 1f32.to_bits().into())
-                };
-                let sign = repeat(bits, 1 << (bits - 1));
-                let [sign, magnitude, half, one] =
-                    [sign, !sign, repeat(bits, half), repeat(bits, one)]
-                        .map(|value| self.repeated(value));
-                self.round_scalar(size, dst, src, TRUNCATED | flag);
-                self.three(op(scalar(size), 1, 0x5c), 4, src, Rm::Reg(dst));
-                self.three(PAND, 4, 4, magnitude);
-                self.code.vex(
-                    op(scalar(size), 1, 0xc2),
-                    4,
-                    4,
-                    half,
-                    &[GREATER_OR_EQUAL_QUIET],
-                );
-                self.three(PAND, 4, 4, one);
-                self.three(PAND, 5, src, sign);
-                self.three(POR, 4, 4, Rm::Reg(5));
-                self.three(op(scalar(size), 1, 0x58), dst, dst, Rm::Reg(4));
-                return;
-            }
+        if let Some(direction) = direction(round) {
+            self.round_scalar(size, dst, src, direction | flag);
+            return;
+        }
+        let bits = size.bits();
+        let sign = repeat(bits, 1 << (bits - 1));
+        // Numbers above this bound are integers.
+        let bound = if size == Fsz::D {
+            2f64.powi(52).to_bits()
+        } else {
+            repeat(bits, 2f32.powi(23).to_bits().into())
         };
-        self.round_scalar(size, dst, src, direction | flag);
+        let [sign, magnitude, bound] = [sign, !sign, bound].map(|value| self.repeated(value));
+        self.round_scalar(size, dst, src, TRUNCATED | flag);
+        // The distance from the truncated value is 0 for such a number, for an
+        // infinity and for a NaN. The operand is not needed after it has become
+        // the number whose fraction counts.
+        self.three(PAND, 4, src, magnitude);
+        self.code
+            .vex(op(scalar(size), 1, 0xc2), 4, 4, bound, &[LESS]);
+        self.three(PAND, 4, 4, Rm::Reg(src));
+        self.round_scalar(size, 5, 4, TRUNCATED | NO_PRECISION_FLAG);
+        self.three(op(scalar(size), 1, 0x5c), 4, 4, Rm::Reg(5));
+        self.three(op(scalar(size), 1, 0x58), 4, 4, Rm::Reg(4));
+        self.round_scalar(size, 4, 4, TRUNCATED | NO_PRECISION_FLAG);
+        // The sign of a zero depends on the rounding mode, so the result gets
+        // the one of the truncated value.
+        self.three(PAND, 5, dst, sign);
+        self.three(op(scalar(size), 1, 0x58), dst, dst, Rm::Reg(4));
+        self.three(PAND, dst, dst, magnitude);
+        self.three(POR, dst, dst, Rm::Reg(5));
     }
 
     pub(super) fn combine_signs(
@@ -705,16 +674,10 @@ impl Assembler {
         self.two(op(0, 1, 0x5a), dst, Rm::Reg(source));
     }
 
-    pub(super) fn narrow_floats(&mut self, odd: bool, dst: Simd, low: Simd, high: Simd) {
+    pub(super) fn narrow_floats(&mut self, dst: Simd, low: Simd, high: Simd) {
         let convert = op(0x66, 1, 0x5a);
         for (half, source) in [(4, low), (5, high)] {
             self.two(convert, half, Rm::Reg(source));
-            if odd {
-                // The first conversion has reported whether the result is
-                // inexact, and the second one is exact.
-                self.odd_significand(half, source);
-                self.two(convert, half, Rm::Reg(half));
-            }
         }
         // MOVLHPS combines the lower halves.
         self.three(op(0, 1, 0x16), dst, 4, Rm::Reg(5));
@@ -1018,15 +981,7 @@ impl Assembler {
         }
     }
 
-    pub(super) fn spread_mask(&mut self, bits: u32, dst: Simd, src: Gpr) {
-        // Test a distinct bit in every lane.
-        let mut weights = [0u8; 16];
-        let bytes = bits as usize / 8;
-        for lane in 0..16 / bytes {
-            let bit = if bits == 8 { lane % 8 } else { lane };
-            weights[lane * bytes] = 1 << bit;
-        }
-        let weights = self.code.constant(&weights);
+    pub(super) fn spread_mask(&mut self, bits: u32, dst: Simd, src: Gpr, first: u32) {
         self.fmov_from_gpr(false, 4, src);
         if bits == 8 {
             let bytes = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
@@ -1035,8 +990,20 @@ impl Assembler {
         } else {
             self.splat_lane(bits, 4, 4);
         }
+        self.test_lane_bits(bits, dst, first);
+    }
+
+    /// Set lane `i` of `dst` to all ones when bit `first + i` of the same lane
+    /// of `xmm4` is set.
+    pub(super) fn test_lane_bits(&mut self, bits: u32, dst: Simd, first: u32) {
+        let weights = self.weights(bits, first);
         self.three(PAND, 4, 4, weights);
         self.three(compare_equal(bits), dst, 4, weights);
+    }
+
+    /// Operand with the constant of `load_lane_weights`.
+    pub(super) fn weights(&mut self, bits: u32, first: u32) -> Rm {
+        self.code.constant(&lane_weights(bits, first).to_le_bytes())
     }
 
     /// `CMPPS` or `CMPPD`
@@ -1044,84 +1011,4 @@ impl Assembler {
         self.code
             .vex(op(packed(size), 1, 0xc2), dst, a, Rm::Reg(b), &[predicate]);
     }
-
-    /// Accept the magnitudes of [`Self::check_ordinary`].
-    pub(super) fn check_ordinary_lanes(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        value: Simd,
-        scratch: Simd,
-        target: Label,
-    ) {
-        let words = if size == Fsz::D {
-            self.shuffle_words(scratch, value, 0b11_11_01_01);
-            scratch
-        } else {
-            value
-        };
-        self.check_ordinary_words(size, exact_small, words, scratch, target);
-    }
-
-    /// [`Self::check_ordinary_lanes`] for two registers.
-    pub(super) fn check_ordinary_pair(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        [first, second]: [Simd; 2],
-        scratch: Simd,
-        target: Label,
-    ) {
-        if size == Fsz::D {
-            // The upper halves of all four lanes.
-            self.code
-                .vex(SHUFPS, scratch, first, Rm::Reg(second), &[0b11_01_11_01]);
-            self.check_ordinary_words(size, exact_small, scratch, scratch, target);
-        } else {
-            self.check_ordinary_words(size, exact_small, first, scratch, target);
-            self.check_ordinary_words(size, exact_small, second, scratch, target);
-        }
-    }
-
-    /// Compare binary16 or binary32 values or the upper halves of binary64
-    /// values in the 16-bit or 32-bit lanes of `words`.
-    fn check_ordinary_words(
-        &mut self,
-        size: Fsz,
-        exact_small: bool,
-        words: Simd,
-        scratch: Simd,
-        target: Label,
-    ) {
-        // The largest accepted and the largest rejected small magnitude.
-        let (most, least) = match size {
-            Fsz::D => (0x7fef_fffe, 0x0010_0000),
-            Fsz::S => (0x7f7f_fffe, 0x0080_0000),
-            Fsz::H => (0x7bfe, 0x0400),
-        };
-        let bits = size.bits().min(32);
-        let (gather, all) = if size == Fsz::H {
-            (PMOVMSKB, 0xffff)
-        } else {
-            (MOVMSKPS, 0xf)
-        };
-        let sign = 1 << (bits - 1);
-        let magnitude = self.repeated(repeat(bits, sign - 1));
-        self.three(PAND, scratch, words, magnitude);
-        let most = self.repeated(repeat(bits, most));
-        self.three(compare_greater(bits), 4, scratch, most);
-        if exact_small {
-            self.two(gather, A, Rm::Reg(4));
-            self.cmp_imm(false, A, 0);
-        } else {
-            let least = self.repeated(repeat(bits, least));
-            self.three(compare_greater(bits), 5, scratch, least);
-            self.three(PANDN, 4, 4, Rm::Reg(5));
-            self.two(gather, A, Rm::Reg(4));
-            self.cmp_imm(false, A, all);
-        }
-        self.jump_if(Cc::Ne, target);
-    }
 }
-
-const LEA_32: Op = basic(0x8d);

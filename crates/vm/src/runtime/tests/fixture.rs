@@ -134,6 +134,31 @@ impl Fixture {
             .unwrap();
     }
 
+    /// Puts every CPU online in 64-bit mode, CPU `n` in front of the instruction
+    /// at `BSP + 256 * n`. The first 2 MiB are mapped at their physical address.
+    #[cfg(feature = "debug")]
+    pub(super) fn enter_long_mode(&mut self) {
+        self.write(0x1000, &0x2003u64.to_le_bytes());
+        self.write(0x2000, &0x3003u64.to_le_bytes());
+        self.write(0x3000, &0x83u64.to_le_bytes());
+        let original = self.vm.vcpus[0].get_state().unwrap();
+        for (index, vcpu) in self.vm.vcpus.iter_mut().enumerate() {
+            let mut state = original.clone();
+            let CpuState::X86_64(cpu) = &mut state else {
+                unreachable!()
+            };
+            cpu.regs.rip = BSP + 256 * index as u64;
+            cpu.sregs.cr0 |= 1 << 31;
+            cpu.sregs.cr3 = 0x1000;
+            cpu.sregs.cr4 |= 1 << 5;
+            cpu.sregs.efer = (1 << 8) | (1 << 10);
+            cpu.sregs.cs.l = true;
+            cpu.sregs.cs.db = false;
+            vcpu.set_state(&state).unwrap();
+        }
+        self.vm.coordinator.online.fill(true);
+    }
+
     pub(super) fn flag(&self, index: usize) -> u32 {
         let mut value = [0; 4];
         self.vm

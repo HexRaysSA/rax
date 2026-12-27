@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rax_contracts::VCpu;
+use rax_contracts::{StopRanges, VCpu};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
 use rax_isa_riscv::RiscVConfig;
 use rax_memory::FlatTranslation;
@@ -83,9 +83,9 @@ fn hart(is_process: bool, is_native: bool) -> (RiscVVcpu, Arc<GuestMemoryMmap>) 
 /// What `step_insns` is defined to do. The second result is the address of the
 /// instruction that caused the exit or error.
 fn single_steps(hart: &mut RiscVVcpu, budget: u64, until: Option<u64>) -> (String, Option<u64>) {
-    for _ in 0..budget {
+    for index in 0..budget {
         let pc = hart.current_pc();
-        if until == Some(pc) {
+        if until == Some(pc) || index != 0 && hart.stop_ranges.contains(pc) {
             break;
         }
         let result = hart.step_insn();
@@ -110,18 +110,32 @@ fn assert_same(actual: &RiscVVcpu, expected: &RiscVVcpu, step: &str) {
 fn batches_stop_where_single_steps_do() {
     let plans: [&[(u64, Option<u64>)]; 5] = [
         &[(100_000, None)],
-        &[(777, None), (64, None), (1, None), (4099, None), (0, None)],
+        &[(777, None), (12, None), (1, None), (4099, None), (0, None)],
         &[(5000, Some(at(9))), (3000, None), (3, Some(at(8)))],
         &[(9000, Some(at(8))), (9000, Some(at(12))), (900, None)],
         &[(20_000, Some(at(11))), (900, Some(1 << 40))],
     ];
+    let stops: [&[(u64, u64)]; 4] = [
+        &[],
+        &[(at(4), at(4))],
+        &[(at(1), at(2)), (at(9), at(12))],
+        &[(at(8), at(8)), (0, PROGRAM - 1)],
+    ];
+    let cases = stops
+        .into_iter()
+        .flat_map(|ranges| plans.into_iter().map(move |plan| (ranges, plan)));
     for is_process in [false, true] {
-        for plan in plans {
+        for (number, (ranges, plan)) in cases.clone().enumerate() {
             let (mut batched, batched_memory) = hart(is_process, true);
             let (mut stepped, stepped_memory) = hart(is_process, false);
+            let stop_ranges = Arc::new(StopRanges::new(ranges.iter().copied()));
+            assert!(batched.set_stop_ranges(&stop_ranges));
+            assert!(stepped.set_stop_ranges(&stop_ranges));
             let mut errors = 0;
-            for &(budget, until) in plan.iter().cycle().take(200) {
-                let step = format!("process {is_process} budget {budget} until {until:x?}");
+            for (batch, &(budget, until)) in plan.iter().cycle().take(200).enumerate() {
+                let step = format!(
+                    "process {is_process} budget {budget} until {until:x?} stops {ranges:x?}"
+                );
                 if until == Some(stepped.current_pc()) {
                     assert_eq!(
                         format!("{:?}", batched.step_insn()),
@@ -130,7 +144,12 @@ fn batches_stop_where_single_steps_do() {
                     );
                 }
                 let mut attempted = 0;
-                let actual = batched.step_insns(budget, until, &mut attempted);
+                // Nothing changes between these batches, but it may stay unsaid.
+                let actual = if (batch + number) % 3 != 0 {
+                    batched.continue_insns(budget, until, &mut attempted)
+                } else {
+                    batched.step_insns(budget, until, &mut attempted)
+                };
                 let (expected, last) = single_steps(&mut stepped, budget, until);
                 assert_eq!(format!("{actual:?}"), expected, "{step}");
                 assert_eq!(
@@ -157,6 +176,49 @@ fn batches_stop_where_single_steps_do() {
             assert!(bytes(&batched_memory) == bytes(&stepped_memory));
             assert!(batched.jit_stats().native_executions != 0);
         }
+    }
+}
+
+const TIGHT_LOOP: [u32; 4] = [addi(9, 9, 1), lw(7, 5, 0), sw(9, 10), jump(-12)];
+
+/// Short batches are native if there is nothing to compare first.
+#[test]
+fn a_short_batch_goes_on_with_the_native_code_of_the_last_one() {
+    for is_process in [false, true] {
+        let (mut batched, batched_memory) = hart(is_process, true);
+        let (mut stepped, stepped_memory) = hart(is_process, false);
+        for memory in [&batched_memory, &stepped_memory] {
+            write_words(memory, PROGRAM, &TIGHT_LOOP);
+        }
+        let mut compare = |continues: bool, budget: u64, first_word: Option<u32>| {
+            for memory in [&batched_memory, &stepped_memory] {
+                if let Some(word) = first_word {
+                    write_words(memory, PROGRAM, &[word]);
+                }
+            }
+            let before = batched.jit_stats().native_executions;
+            let mut attempted = 0;
+            let actual = if continues {
+                batched.continue_insns(budget, None, &mut attempted)
+            } else {
+                batched.step_insns(budget, None, &mut attempted)
+            };
+            let (expected, _) = single_steps(&mut stepped, budget, None);
+            let step = format!("process {is_process} budget {budget} continues {continues}");
+            assert_eq!(format!("{actual:?}"), expected, "{step}");
+            assert_same(&batched, &stepped, &step);
+            batched.jit_stats().native_executions - before
+        };
+        compare(false, 1000, None);
+        for (continues, budget, is_native) in
+            [(false, 12, false), (true, 12, true), (false, 16, true)]
+        {
+            let runs: u64 = (0..30).map(|_| compare(continues, budget, None)).sum();
+            assert_eq!(runs != 0, is_native, "{continues} {budget}: {runs}");
+        }
+        // The change before a batch without native code is not forgotten.
+        compare(false, 4, Some(addi(9, 9, 5)));
+        compare(true, 1000, None);
     }
 }
 

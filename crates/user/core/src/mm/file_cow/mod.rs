@@ -77,30 +77,33 @@ impl AddressSpace {
             vmas.disable_shared_cow(start, end);
         }
         vmas.update(start, end, |vma| vma.shared = !copy);
+        let mut change = Shootdown::default();
         self.inner
             .table
             .for_each_populated(start >> 12, end >> 12, |vpn, slot| {
-                let current = slot.load(Ordering::Acquire);
-                if current & PTE_PRIVATE != 0 {
-                    return;
-                }
                 let perms = vmas.find(vpn << 12).expect("validated file view").perms;
-                let next = if copy {
-                    make_pte(current & PTE_FRAME, perms & !Perms::WRITE)
-                        | PTE_COW
-                        | PTE_TRACK_PRIVATE
-                } else {
-                    make_pte(current & PTE_FRAME, perms)
-                };
-                slot.store(next, Ordering::Release);
+                change.note_update(slot, |current| {
+                    let is_private = current & PTE_PRIVATE != 0;
+                    let next = if copy {
+                        make_pte(current & PTE_FRAME, perms & !Perms::WRITE)
+                            | PTE_COW
+                            | PTE_TRACK_PRIVATE
+                    } else {
+                        make_pte(current & PTE_FRAME, perms)
+                    };
+                    (!is_private).then_some(next)
+                });
             });
-        self.advance_mapping_epoch();
+        self.publish(&mut change, start, len);
         vmas.coalesce(start, end);
+        drop(vmas);
+        self.complete(change);
         Ok(())
     }
 
     /// The first-write slow path serializes with page population and mapping
-    /// changes. Guest threads of this address space run on one host thread.
+    /// changes. No CPU keeps a pointer to a page before its first write, so
+    /// other threads that run at the time need no notice.
     pub(super) fn copy_shared_page(
         &self,
         address: u64,

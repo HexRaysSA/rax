@@ -1,4 +1,4 @@
-//! x86 memory-alignment validation.
+//! x86 checks of a memory operand in front of its access.
 
 use crate::context::{ArchRegState, ExitReason, SmirContext};
 use crate::interpret::*;
@@ -93,6 +93,11 @@ impl SmirInterpreter {
                         ctx.request_exit(ExitReason::AlignmentCheck { addr: op.guest_pc });
                     }
                 }
+            }
+
+            OpKind::X86CheckStore { addr, bytes } => {
+                let effective_addr = self.compute_address(ctx, addr);
+                memory.probe_write(effective_addr, usize::from(*bytes))?;
             }
 
             _ => return self.execute_op_fp(ctx, memory, op),

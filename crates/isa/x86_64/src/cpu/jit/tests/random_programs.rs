@@ -29,7 +29,7 @@ use super::census::encodings::{Map, generate, has_relative_target};
 use super::census::length;
 use super::census::machine::{Direct, Machine, Mode};
 use super::random_operands::{host_name, on_level, randomize, with_random_registers};
-use crate::cpu::X86_64Vcpu;
+use crate::cpu::{ChainLimit, X86_64Vcpu};
 use crate::flags;
 
 const SEED: u64 = 0x3171_2026;
@@ -70,16 +70,16 @@ impl Target {
     }
 }
 
-fn below(random: &mut Random, count: usize) -> usize {
+pub(super) fn below(random: &mut Random, count: usize) -> usize {
     ((random.next() >> 8) % count as u64) as usize
 }
 
-fn pick<T: Copy>(random: &mut Random, choices: &[T]) -> T {
+pub(super) fn pick<T: Copy>(random: &mut Random, choices: &[T]) -> T {
     choices[below(random, choices.len())]
 }
 
 #[derive(Clone, Debug)]
-enum Item {
+pub(super) enum Item {
     /// An instruction and whether it leaves flags undefined.
     Instruction(Vec<u8>, bool),
     /// A call of the second list of items.
@@ -91,7 +91,7 @@ enum Item {
 }
 
 /// Generator of instructions that continue behind themselves.
-struct Pool {
+pub(super) struct Pool {
     target: Target,
     scout: Machine,
     maps: Vec<(Map, Vec<Vec<u8>>)>,
@@ -100,7 +100,7 @@ struct Pool {
     apx: bool,
     /// Whether to use the one-byte and two-byte opcodes only. Regions of these
     /// instructions follow one another most often.
-    common: bool,
+    pub(super) common: bool,
     controls: Controls,
 }
 
@@ -170,16 +170,51 @@ impl Pool {
         }
     }
 
+    /// Generator for a CPU of `mode` without APX.
+    pub(super) fn of_mode(mode: Mode, seed: u64) -> Self {
+        let target = Target {
+            machine: mode,
+            code: mode,
+        };
+        Self {
+            apx: false,
+            ..Self::new(target, seed)
+        }
+    }
+
+    /// Generate the same instructions as another generator with this `seed`.
+    pub(super) fn restart(&mut self, seed: u64) {
+        self.random = Random(seed);
+    }
+
     /// Instructions of a kernel that change flags of the system or exchange the
     /// bases of GS, with an access that depends on them.
     fn control(&mut self) -> Item {
         let random = &mut self.random;
         let is_long = self.target.code == Mode::Long;
         let choice = match self.controls {
+            Controls::StackFlags if self.target.code == Mode::Virtual8086 => below(random, 8),
             Controls::StackFlags => 0,
-            _ => below(random, 8),
+            Controls::Off | Controls::Supervisor => below(random, 8),
         };
         let code = match choice {
+            // Every selector is valid in virtual-8086 mode and gives a base in the RAM.
+            5..=7 if self.target.code == Mode::Virtual8086 => pick(
+                random,
+                &[
+                    &[0x8E, 0xC1][..],               // MOV ES, CX
+                    &[0x8E, 0xE2],                   // MOV FS, DX
+                    &[0x8E, 0xE8],                   // MOV GS, AX
+                    &[0x06, 0x0F, 0xA1],             // PUSH ES; POP FS
+                    &[0x66, 0x0F, 0xA0, 0x66, 0x07], // PUSH FS; POP ES with 32 bits
+                    &[0xC4, 0x4F, 0x11],             // LES CX, [BX + 11h]
+                    &[0x66, 0x0F, 0xB4, 0x57, 0x20], // LFS EDX, [BX + 20h]
+                    &[0x26, 0x01, 0x0F],             // ADD ES:[BX], CX
+                    &[0x64, 0x66, 0x13, 0x17],       // ADC EDX, FS:[BX]
+                    &[0x65, 0x28, 0x57, 0xFF],       // SUB GS:[BX - 1], DL
+                ],
+            )
+            .to_vec(),
             0..=2 => {
                 // PUSHF; XOR [ESP], flags; POPF. TF would start a trace.
                 let flags = pick(
@@ -200,12 +235,9 @@ impl Pool {
                 match self.target.code {
                     Mode::Long => code.extend([0x48, 0x81, 0x34, 0x24]),
                     Mode::Protected32 => code.extend([0x81, 0x34, 0x24]),
-                    Mode::Real16 => code.extend([0x67, 0x81, 0x34, 0x24]),
+                    Mode::Real16 | Mode::Virtual8086 => code.extend([0x67, 0x81, 0x34, 0x24]),
                 }
-                let size = match self.target.code {
-                    Mode::Real16 => 2,
-                    Mode::Protected32 | Mode::Long => 4,
-                };
+                let size = if self.target.code.is_16_bit() { 2 } else { 4 };
                 code.extend(&flags.to_le_bytes()[..size]);
                 code.push(0x9D);
                 code
@@ -264,7 +296,7 @@ impl Pool {
                 .all(|(after, before)| after.abs_diff(before) <= 0x100)
     }
 
-    fn instruction(&mut self) -> Item {
+    pub(super) fn instruction(&mut self) -> Item {
         loop {
             let maps = if self.common { 2 } else { self.maps.len() };
             let (map, encodings) = &self.maps[below(&mut self.random, maps)];
@@ -297,7 +329,7 @@ impl Pool {
             if is_string {
                 // MOV ECX, count.
                 code.extend([0xB9, below(&mut self.random, 12) as u8, 0]);
-                if self.target.code != Mode::Real16 {
+                if !self.target.code.is_16_bit() {
                     code.extend([0, 0]);
                 }
             }
@@ -358,8 +390,8 @@ struct Environment {
 impl Environment {
     fn new(target: Target, random: &mut Random) -> Self {
         let bases: &[u64] = match target.code {
-            Mode::Real16 => &[0, 0x10, 0x100, 0xFF0],
-            _ => &[0, 0, 0x10, 0x801, 0x5000, 0xFFFF_FFF0],
+            Mode::Real16 | Mode::Virtual8086 => &[0, 0x10, 0x100, 0xFF0],
+            Mode::Long | Mode::Protected32 => &[0, 0, 0x10, 0x801, 0x5000, 0xFFFF_FFF0],
         };
         let mut base = [0; 6];
         base[4] = pick(random, bases) & 0xFFFF;
@@ -373,13 +405,15 @@ impl Environment {
         let alignment_checks = target.code != Mode::Real16 && below(random, 8) == 0;
         let controls = match below(random, 3) {
             0 => Controls::Off,
-            _ if alignment_checks => Controls::StackFlags,
+            _ if alignment_checks || target.code == Mode::Virtual8086 => Controls::StackFlags,
             _ => Controls::Supervisor,
         };
         Self {
             bases: base,
             protected: below(random, 2) == 0,
-            other_stack_size: is_segmented && below(random, 4) == 0,
+            other_stack_size: is_segmented
+                && target.code != Mode::Virtual8086
+                && below(random, 4) == 0,
             alignment_checks,
             apx: target.machine == Mode::Long && below(random, 2) == 0,
             controls,
@@ -428,9 +462,25 @@ impl Environment {
         cpu.regs.rip = pc - self.bases[0];
         if self.alignment_checks {
             cpu.sregs.cr0 |= CR0_AM;
+            cpu.regs.rflags |= AC;
+        }
+        if self.alignment_checks && target.code != Mode::Virtual8086 {
             cpu.sregs.cs.selector |= 3;
             cpu.sregs.ss.selector |= 3;
-            cpu.regs.rflags |= AC;
+        }
+        if target.code == Mode::Virtual8086 {
+            // IOPL and CR4.VME decide whether the program can change IF, or VIF
+            // instead of it. Most programs have an IOPL of 3, because the first
+            // exception ends a program.
+            const CR4_VME: u64 = 1 << 0;
+            let choice = self.state >> 44;
+            if choice & 3 == 0 {
+                let iopl = choice >> 2 & 3;
+                cpu.regs.rflags = cpu.regs.rflags & !flags::bits::IOPL_MASK | iopl << 12;
+            }
+            if choice >> 4 & 1 != 0 {
+                cpu.sregs.cr4 |= CR4_VME;
+            }
         }
     }
 
@@ -471,13 +521,13 @@ impl Program {
     /// callee; RET released; HLT`.
     fn assemble(&self, target: Target, pc: u64) -> Code {
         let mode = target.code;
-        let word = if mode == Mode::Real16 { 2 } else { 4 };
+        let word = if mode.is_16_bit() { 2 } else { 4 };
         let memory = |opcode: u8, reg: u8, address: u64| {
             let mut bytes = vec![opcode];
             match mode {
                 Mode::Long => bytes.extend([reg | 0x04, 0x25]),
                 Mode::Protected32 => bytes.push(reg | 0x05),
-                Mode::Real16 => bytes.push(reg | 0x06),
+                Mode::Real16 | Mode::Virtual8086 => bytes.push(reg | 0x06),
             }
             bytes.extend(&address.to_le_bytes()[..word]);
             bytes
@@ -562,7 +612,7 @@ impl Program {
     fn stack(target: Target) -> u64 {
         match target.machine {
             Mode::Long | Mode::Protected32 => 0x30_0000,
-            Mode::Real16 => 0xF000,
+            Mode::Real16 | Mode::Virtual8086 => 0xF000,
         }
     }
 }
@@ -635,6 +685,10 @@ unsafe fn image(machine: &Machine) -> [&[u8]; 2] {
 
 fn compare_machines(pair: &Pair, undefined: u64) -> Vec<String> {
     let mut found = differences(&pair.native, &pair.direct, undefined, &[]);
+    let [native, direct] = [&pair.native, &pair.direct].map(|machine| &machine.cpu.sregs);
+    if native != direct {
+        found.push(format!("native {native:x?}\ninterpreter {direct:x?}"));
+    }
     // SAFETY: no vCPU runs while the slices exist.
     let (native, direct) = unsafe { (image(&pair.native), image(&pair.direct)) };
     for (part, start) in [(0, 0), (1, 0x4000)] {
@@ -690,9 +744,9 @@ fn run_slice(
         (6..=9, Some(region)) if region.fast_chainable => {
             let (rip, tag) = (cpu.regs.rip, cpu.jit_mode_tag());
             let hops = pick(random, &[1, 3, 128]);
-            let stride = pick(random, &[1, 7, 64, 1000]);
+            let limit = ChainLimit::Poll(pick(random, &[1, 7, 64, 1000]));
             let mut batch = 0;
-            cpu.jit_run_fast_chain(&region, rip, tag, &mut batch, hops, stride);
+            cpu.jit_run_fast_chain(&region, rip, tag, &mut batch, hops, limit);
             *chained += batch;
         }
         _ => {
@@ -841,7 +895,7 @@ fn compare_programs(target: Target, host: &str) {
     let mut random = Random(seed ^ 0xC0DE);
     let (first, last) = match target.machine {
         Mode::Long | Mode::Protected32 => (0x10_0000, 0x1F_F000),
-        Mode::Real16 => (0x4000, 0x8000),
+        Mode::Real16 | Mode::Virtual8086 => (0x4000, 0x8000),
     };
     let mut pair = Pair::new(target);
     let mut pc = first;
@@ -1011,5 +1065,15 @@ fn mode16_mixed_loops_match_the_interpreter() {
     compare(Target {
         machine: Mode::Real16,
         code: Mode::Real16,
+    });
+}
+
+/// These programs also load segment registers, and at some IOPL the first
+/// instruction that depends on it ends them.
+#[test]
+fn virtual_8086_mixed_loops_match_the_interpreter() {
+    compare(Target {
+        machine: Mode::Virtual8086,
+        code: Mode::Virtual8086,
     });
 }

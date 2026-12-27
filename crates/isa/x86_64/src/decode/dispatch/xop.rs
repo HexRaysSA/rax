@@ -3,7 +3,6 @@
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute;
 use crate::execute::bmi::TbmKind;
-use crate::flags;
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
@@ -92,8 +91,7 @@ impl X86_64Vcpu {
             const CR0_TS: u64 = 1 << 3;
             const CR4_OSXSAVE: u64 = 1 << 18;
             if !self.xop_enabled()
-                || self.sregs.cr0 & 1 == 0
-                || self.regs.rflags & flags::bits::VM != 0
+                || self.has_real_mode_segments()
                 || self.sregs.cr4 & CR4_OSXSAVE == 0
                 || self.xcr0 & 0b110 != 0b110
             {
@@ -120,8 +118,7 @@ impl X86_64Vcpu {
             );
         }
 
-        if !self.tbm_enabled() || self.sregs.cr0 & 1 == 0 || self.regs.rflags & flags::bits::VM != 0
-        {
+        if !self.tbm_enabled() || self.has_real_mode_segments() {
             return self.inject_undefined_instruction();
         }
 

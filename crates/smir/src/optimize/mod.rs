@@ -4,24 +4,19 @@
 //! The most impactful optimization for x86 is dead flag elimination, which removes
 //! flag updates that are never read.
 
-use crate::hash::FastHashMap;
 use crate::ir::SmirBlock;
-use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp, X86OpHint};
 use crate::ir::types::{ArchReg, OpWidth, ShiftOp, SrcOperand, VReg, X86Reg};
 
 mod analysis;
 mod cfg;
 mod dead_code;
-mod flags;
 mod global;
 mod liveness;
 mod local;
 mod memory;
 mod pipeline;
-mod redundant_loads;
 mod registry;
-mod vector_alignment;
 
 #[cfg(test)]
 mod tests;
@@ -40,12 +35,10 @@ pub use pipeline::{
     RegionContract, optimize_function, optimize_function_with_stats, optimize_region, pass_names,
     run_passes,
 };
-pub use redundant_loads::redundant_load_elimination;
-pub use vector_alignment::vector_alignment_inference;
 
+use analysis::register_map::RegisterMap;
 use analysis::registers::holds_plain_value;
 use local::guest::Guest;
-use local::is_part_of_instruction;
 
 // ============================================================================
 // Optimization Level
@@ -78,23 +71,11 @@ pub struct OptStats {
     /// Constants propagated
     pub constants_propagated: usize,
 
-    /// Expressions folded
-    pub expressions_folded: usize,
-
     /// Dead ops eliminated
     pub dead_ops_eliminated: usize,
 
-    /// Strength reductions applied
-    pub strength_reductions: usize,
-
     /// Blocks merged
     pub blocks_merged: usize,
-
-    /// Redundant loads eliminated
-    pub redundant_loads_eliminated: usize,
-
-    /// Vector alignment hints inferred
-    pub vector_alignments_inferred: usize,
 
     /// Copy-propagation operand rewrites
     pub copies_propagated: usize,
@@ -109,14 +90,8 @@ pub struct OptStats {
     /// Rewrites of the algebraic and idiom passes in `local/`
     pub local_rewrites: usize,
 
-    /// Rewrites of the status-flag passes in `flags/`
-    pub flag_rewrites: usize,
-
     /// Rewrites of the memory passes in `memory/`
     pub memory_rewrites: usize,
-
-    /// Rewrites of the vector passes in `vector/`
-    pub vector_rewrites: usize,
 }
 
 impl OptStats {
@@ -129,38 +104,26 @@ impl OptStats {
     pub fn merge(&mut self, other: &OptStats) {
         self.dead_flags_eliminated += other.dead_flags_eliminated;
         self.constants_propagated += other.constants_propagated;
-        self.expressions_folded += other.expressions_folded;
         self.dead_ops_eliminated += other.dead_ops_eliminated;
-        self.strength_reductions += other.strength_reductions;
         self.blocks_merged += other.blocks_merged;
-        self.redundant_loads_eliminated += other.redundant_loads_eliminated;
-        self.vector_alignments_inferred += other.vector_alignments_inferred;
         self.copies_propagated += other.copies_propagated;
         self.branches_folded += other.branches_folded;
         self.redundant_ops_eliminated += other.redundant_ops_eliminated;
         self.local_rewrites += other.local_rewrites;
-        self.flag_rewrites += other.flag_rewrites;
         self.memory_rewrites += other.memory_rewrites;
-        self.vector_rewrites += other.vector_rewrites;
     }
 
     /// Total optimizations applied
     pub fn total(&self) -> usize {
         self.dead_flags_eliminated
             + self.constants_propagated
-            + self.expressions_folded
             + self.dead_ops_eliminated
-            + self.strength_reductions
             + self.blocks_merged
-            + self.redundant_loads_eliminated
-            + self.vector_alignments_inferred
             + self.copies_propagated
             + self.branches_folded
             + self.redundant_ops_eliminated
             + self.local_rewrites
-            + self.flag_rewrites
             + self.memory_rewrites
-            + self.vector_rewrites
     }
 }
 
@@ -171,11 +134,11 @@ impl OptStats {
 /// Registers with a known value. Registers that change without a write to
 /// their name are never recorded.
 #[derive(Default)]
-struct KnownConstants(FastHashMap<VReg, i64>);
+struct KnownConstants(RegisterMap<i64>);
 
 impl KnownConstants {
     fn get(&self, register: &VReg) -> Option<&i64> {
-        self.0.get(register)
+        self.0.get(*register)
     }
 
     fn insert(&mut self, register: VReg, value: i64) {
@@ -185,8 +148,20 @@ impl KnownConstants {
     }
 
     fn remove(&mut self, register: &VReg) {
-        self.0.remove(register);
+        self.0.remove(*register);
     }
+}
+
+/// Whether `kind` gives a register a known value without another known one.
+fn loads_constant(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Mov {
+            src: SrcOperand::Imm(_),
+            width: OpWidth::W32 | OpWidth::W64,
+            ..
+        }
+    )
 }
 
 /// Constant propagation within a block.
@@ -228,9 +203,13 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
         Some(crc)
     }
 
-    let masks_narrow_counts = matches!(Guest::of_block(block), Guest::X86 | Guest::Ebpf);
+    let Some(first) = block.ops.iter().position(|op| loads_constant(&op.kind)) else {
+        return 0;
+    };
+    let guest = Guest::of_block(block);
+    let mut dests = Vec::new();
 
-    for op in &mut block.ops {
+    for op in &mut block.ops[first..] {
         // CRC32 has no flag effects. When both explicit input registers are
         // known, evaluate the Castagnoli recurrence at compile time and expose
         // the zero-extended result to subsequent propagation.
@@ -385,16 +364,14 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
                         propagated += 1;
                     }
                 }
-                // SMIR shifts retain a six-bit count. Counts at or above the
-                // operand width saturate the result, which is observable for
-                // AArch32 LSR/ASR #32. Only x86 and eBPF shifts below 64 bits
-                // mask the count to five bits, so a longer one stays.
+                // The guest decides how many bits of the count a shift reads.
+                // Counts at or above the operand width saturate the result,
+                // which is observable for AArch32 LSR/ASR #32.
                 let folded = if let (Some(&v), SrcOperand::Imm(a)) = (constants.get(src), &*amount)
-                    && (*width == OpWidth::W64 || *a & 0x20 == 0 || !masks_narrow_counts)
+                    && let Some(cnt) = guest.shift_count(*a as u64, *width)
                 {
-                    let cnt = (*a as u64) & 0x3f;
                     let base = (v as u64) & width.mask();
-                    let r = if cnt >= u64::from(width.bits()) {
+                    let r = if cnt >= width.bits() {
                         if is_sar && (base & width.sign_bit()) != 0 {
                             width.mask()
                         } else {
@@ -477,8 +454,10 @@ pub fn constant_propagation(block: &mut SmirBlock) -> usize {
 
             _ => {
                 // For other ops, invalidate destinations.
-                for dst in op.kind.dests() {
-                    constants.remove(&dst);
+                dests.clear();
+                op.kind.append_dests(&mut dests);
+                for dst in &dests {
+                    constants.remove(dst);
                 }
             }
         }
@@ -506,393 +485,6 @@ fn alu_tag(kind: &OpKind) -> AluTag {
         // Add and anything else (the tag is only consulted in the ALU arm).
         _ => AluTag::Add,
     }
-}
-
-// ============================================================================
-// Constant Folding
-// ============================================================================
-
-/// Fold constant expressions at compile time.
-///
-/// Evaluates operations where all operands are constants and replaces them
-/// with simple moves.
-///
-/// Returns the number of expressions folded.
-pub fn constant_folding(block: &mut SmirBlock) -> usize {
-    let mut folded = 0;
-
-    for i in 0..block.ops.len() {
-        // Rewrites that turn a flag-setting op into a flag-less `Mov` are only
-        // legal when the op's flags are dead (`FlagUpdate::None`, established by
-        // `dead_flag_elimination`). Shift-by-0 is exempt: x86 leaves flags
-        // untouched on a zero count, so the `Mov` is flag-equivalent regardless.
-        let new_kind = match &block.ops[i].kind {
-            // The operand of an Arm conditional select keeps its form.
-            OpKind::Add {
-                dst: VReg::Virtual(_),
-                src2: SrcOperand::Imm(1),
-                ..
-            } if is_part_of_instruction(&block.ops[i..])
-                && Guest::of_block(block) == Guest::Arm =>
-            {
-                None
-            }
-
-            // Add with two immediates
-            OpKind::Add {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(v2),
-                width,
-                flags,
-            } if matches!(src1, VReg::Imm(..)) && matches!(flags, FlagUpdate::None) => {
-                if let VReg::Imm(v1) = src1 {
-                    let result = ((*v1 as u64).wrapping_add(*v2 as u64)) & width.mask();
-                    Some(OpKind::Mov {
-                        dst: *dst,
-                        src: SrcOperand::Imm(result as i64),
-                        width: *width,
-                    })
-                } else {
-                    None
-                }
-            }
-
-            // Sub with two immediates
-            OpKind::Sub {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(v2),
-                width,
-                flags,
-            } if matches!(src1, VReg::Imm(..)) && matches!(flags, FlagUpdate::None) => {
-                if let VReg::Imm(v1) = src1 {
-                    let result = ((*v1 as u64).wrapping_sub(*v2 as u64)) & width.mask();
-                    Some(OpKind::Mov {
-                        dst: *dst,
-                        src: SrcOperand::Imm(result as i64),
-                        width: *width,
-                    })
-                } else {
-                    None
-                }
-            }
-
-            // And with zero -> 0
-            OpKind::And {
-                dst,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags,
-                ..
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Imm(0),
-                width: *width,
-            }),
-
-            // And with -1 (all bits) -> mov src1
-            OpKind::And {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(-1),
-                width,
-                flags,
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Or with zero -> mov src1
-            OpKind::Or {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags,
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Xor with zero -> mov src1
-            OpKind::Xor {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags,
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Xor of same register -> 0
-            OpKind::Xor {
-                dst,
-                src1,
-                src2: SrcOperand::Reg(src2),
-                width,
-                flags,
-            } if src1 == src2 && matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Imm(0),
-                width: *width,
-            }),
-
-            // Sub of same register -> 0
-            OpKind::Sub {
-                dst,
-                src1,
-                src2: SrcOperand::Reg(src2),
-                width,
-                flags,
-            } if src1 == src2 && matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Imm(0),
-                width: *width,
-            }),
-
-            // And/Or of a register with itself -> mov src1 (idempotent).
-            OpKind::And {
-                dst,
-                src1,
-                src2: SrcOperand::Reg(src2),
-                width,
-                flags,
-            }
-            | OpKind::Or {
-                dst,
-                src1,
-                src2: SrcOperand::Reg(src2),
-                width,
-                flags,
-            } if src1 == src2 && matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Byte multiplies write a 16-bit product, so they stay.
-            OpKind::MulU {
-                width: OpWidth::W8, ..
-            }
-            | OpKind::MulS {
-                width: OpWidth::W8, ..
-            } => None,
-
-            // Multiply by 1 -> mov src1 (no high half, flags dead).
-            OpKind::MulU {
-                dst_lo,
-                dst_hi: None,
-                src1,
-                src2: SrcOperand::Imm(1),
-                width,
-                flags: FlagUpdate::None,
-            }
-            | OpKind::MulS {
-                dst_lo,
-                dst_hi: None,
-                src1,
-                src2: SrcOperand::Imm(1),
-                width,
-                flags: FlagUpdate::None,
-            } => Some(OpKind::Mov {
-                dst: *dst_lo,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Multiply by 0 -> mov 0 (no high half, flags dead).
-            OpKind::MulU {
-                dst_lo,
-                dst_hi: None,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags: FlagUpdate::None,
-                ..
-            }
-            | OpKind::MulS {
-                dst_lo,
-                dst_hi: None,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags: FlagUpdate::None,
-                ..
-            } => Some(OpKind::Mov {
-                dst: *dst_lo,
-                src: SrcOperand::Imm(0),
-                width: *width,
-            }),
-
-            // Shift by zero -> mov src (flags untouched on x86 zero count).
-            OpKind::Shl {
-                dst,
-                src,
-                amount: SrcOperand::Imm(0),
-                width,
-                ..
-            }
-            | OpKind::Shr {
-                dst,
-                src,
-                amount: SrcOperand::Imm(0),
-                width,
-                ..
-            }
-            | OpKind::Sar {
-                dst,
-                src,
-                amount: SrcOperand::Imm(0),
-                width,
-                ..
-            } => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src),
-                width: *width,
-            }),
-
-            // Add zero -> mov src1
-            OpKind::Add {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags,
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            // Sub zero -> mov src1
-            OpKind::Sub {
-                dst,
-                src1,
-                src2: SrcOperand::Imm(0),
-                width,
-                flags,
-            } if matches!(flags, FlagUpdate::None) => Some(OpKind::Mov {
-                dst: *dst,
-                src: SrcOperand::Reg(*src1),
-                width: *width,
-            }),
-
-            _ => None,
-        };
-
-        if let Some(new_kind) = new_kind {
-            let op = &mut block.ops[i];
-            // The hint of the SAL alias /6 also covers the move that a count of
-            // zero leaves. No other hint describes the replacement.
-            let is_alias_without_shift = matches!(op.x86_hint, Some(X86OpHint::ShiftGroup6))
-                && matches!(
-                    new_kind,
-                    OpKind::Mov { dst, src: SrcOperand::Reg(src), .. } if dst == src
-                );
-            op.kind = new_kind;
-            if !is_alias_without_shift {
-                op.x86_hint = None;
-            }
-            folded += 1;
-        }
-    }
-
-    folded
-}
-
-// ============================================================================
-// Strength Reduction
-// ============================================================================
-
-/// Shift count that multiplies by `value`, when the operand bits of `width` in
-/// `value` are a power of two.
-fn power_of_two(value: i64, width: OpWidth) -> Option<i64> {
-    let operand = value as u64 & width.mask();
-    operand
-        .is_power_of_two()
-        .then(|| i64::from(operand.trailing_zeros()))
-}
-
-/// Strength reduction transformations.
-///
-/// Replaces expensive operations with cheaper equivalents:
-/// - Multiply by power of 2 -> shift left
-/// - Unsigned divide by power of 2 -> shift right
-///
-/// Returns the number of reductions applied.
-pub fn strength_reduction(block: &mut SmirBlock) -> usize {
-    let mut reductions = 0;
-
-    for op in &mut block.ops {
-        let new_kind = match &op.kind {
-            // Byte multiplies write a 16-bit product, so they stay.
-            OpKind::MulU {
-                width: OpWidth::W8, ..
-            }
-            | OpKind::MulS {
-                width: OpWidth::W8, ..
-            } => None,
-
-            // Multiply by power of 2 -> shift. Only legal when there is no
-            // high-half result to produce (`dst_hi == None`) and the multiply's
-            // flags are dead (a shift's CF/OF differ from MUL/IMUL's), which
-            // `dead_flag_elimination` establishes as `FlagUpdate::None`.
-            OpKind::MulU {
-                dst_lo,
-                dst_hi: None,
-                src1,
-                src2: SrcOperand::Imm(imm),
-                width,
-                flags: FlagUpdate::None,
-            }
-            | OpKind::MulS {
-                dst_lo,
-                dst_hi: None,
-                src1,
-                src2: SrcOperand::Imm(imm),
-                width,
-                flags: FlagUpdate::None,
-            } => power_of_two(*imm, *width).map(|shift| OpKind::Shl {
-                dst: *dst_lo,
-                src: *src1,
-                amount: SrcOperand::Imm(shift),
-                width: *width,
-                flags: FlagUpdate::None,
-            }),
-
-            // Unsigned divide by power of 2 -> shift right. Only legal when the
-            // remainder is not needed (`rem == None`); the quotient of an
-            // unsigned divide by 2^k is exactly `src >> k`.
-            OpKind::DivU {
-                quot,
-                rem: None,
-                src1,
-                src2: SrcOperand::Imm(imm),
-                width,
-                flags: FlagUpdate::None,
-            } => power_of_two(*imm, *width).map(|shift| OpKind::Shr {
-                dst: *quot,
-                src: *src1,
-                amount: SrcOperand::Imm(shift),
-                width: *width,
-                flags: FlagUpdate::None,
-            }),
-
-            _ => None,
-        };
-
-        if let Some(new_kind) = new_kind {
-            op.kind = new_kind;
-            op.x86_hint = None;
-            reductions += 1;
-        }
-    }
-
-    reductions
 }
 
 // ============================================================================
@@ -1081,23 +673,23 @@ fn rewrite_pure_src_vregs(op: &mut SmirOp, f: &dyn Fn(VReg) -> VReg) -> usize {
 /// Returns the number of operand rewrites performed.
 pub fn copy_propagation(block: &mut SmirBlock) -> usize {
     // `copies[d] = s` means "register d currently holds the same value as s".
-    let mut copies: FastHashMap<VReg, VReg> = FastHashMap::default();
+    let mut copies: RegisterMap<VReg> = RegisterMap::default();
     let mut count = 0;
+    let mut dests = Vec::new();
 
     for op in &mut block.ops {
-        // 1) Rewrite pure-source uses through the copy map.
         if !copies.is_empty() {
+            // 1) Rewrite pure-source uses through the copy map.
             let map = &copies;
-            count += rewrite_pure_src_vregs(op, &|v| map.get(&v).copied().unwrap_or(v));
-        }
+            count += rewrite_pure_src_vregs(op, &|v| map.get(v).copied().unwrap_or(v));
 
-        // 2) Invalidate copies killed by this op's destinations.
-        let dests = op.kind.dests();
-        if !dests.is_empty() {
-            for d in &dests {
-                copies.remove(d);
+            // 2) Invalidate copies killed by this op's destinations.
+            dests.clear();
+            op.kind.append_dests(&mut dests);
+            for &dest in &dests {
+                copies.remove(dest);
             }
-            copies.retain(|_, val| !dests.contains(val));
+            copies.retain(|source| !dests.contains(source));
         }
 
         // 3) Record a new register copy. ONLY W64 moves give full-register
@@ -1119,7 +711,14 @@ pub fn copy_propagation(block: &mut SmirBlock) -> usize {
                 (VReg::Virtual(_), VReg::Arch(ArchReg::X86(X86Reg::K(_))))
             );
             let is_plain_copy = holds_plain_value(*dst) && holds_plain_value(*s);
-            if dst != s && (is_plain_copy || is_opmask_copy) {
+            // Every exit observes an architectural register, so its write
+            // stays. A temporary that takes its place in later operations would
+            // have to stay as well, for example the written-back address in
+            // `stp x29, x30, [sp, #-32]!` and `mov x29, sp`. Temporaries of
+            // RISC-V instructions may outlive them.
+            let prolongs_temporary = matches!(s, VReg::Virtual(_))
+                && matches!(dst, VReg::Arch(register) if !matches!(register, ArchReg::RiscV(_)));
+            if dst != s && (is_plain_copy || is_opmask_copy) && !prolongs_temporary {
                 copies.insert(*dst, *s);
             }
         }

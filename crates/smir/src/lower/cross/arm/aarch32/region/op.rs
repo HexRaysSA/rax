@@ -7,7 +7,8 @@
 //! emitters read the same operations, so an operand is decoded in one place.
 //!
 //! The reference semantics are those of the direct interpreter in
-//! `rax-isa-arm`. An instruction that has no operation here is a
+//! `rax-isa-arm`. An instruction that has no operation here is an
+//! [`Op::System`], which the runtime executes from its decoding, or an
 //! [`Op::Callout`], which runs in the interpreter.
 
 use super::simd::SimdOp;
@@ -277,6 +278,9 @@ pub struct Multiple {
     pub first: i32,
     /// From the base to the written-back base, or `None` without writeback.
     pub writeback: Option<i32>,
+    /// SP and LR in the list are those of User mode (LDM and STM with `^`).
+    /// There is no writeback.
+    pub user: bool,
 }
 
 impl Multiple {
@@ -301,7 +305,7 @@ pub struct Exclusive {
     pub ordered: bool,
 }
 
-/// Where an instruction that has no native form continues.
+/// Where the code goes on after an instruction that has no native form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalloutFlow {
     /// The instruction falls through, so the block goes on after it.
@@ -511,7 +515,7 @@ pub enum Op {
     },
     /// CPS and MSR of the control fields of the CPSR. The CPSR bits in
     /// `masks`, which are among A, I and F, take their value from the source,
-    /// and NZCVQ and GE do if they are selected. The interpreter runs the
+    /// and NZCVQ and GE do if they are selected. The runtime executes the
     /// instruction if the source differs from the CPSR in a bit of `fixed`,
     /// or if it unmasks a pending interrupt.
     WriteStatus {
@@ -535,6 +539,15 @@ pub enum Op {
     ReadThreadId {
         rd: u8,
         which: ThreadId,
+    },
+    /// MCR of such a register.
+    WriteThreadId {
+        rt: u8,
+        which: ThreadId,
+    },
+    /// MRC of SCTLR.
+    ReadSystemControl {
+        rd: u8,
     },
     Load {
         dest: Dest,
@@ -635,6 +648,10 @@ pub enum Op {
         /// The PC the scaled table entry is added to.
         origin: u32,
     },
+    /// An instruction of the system level: a transfer of a coprocessor
+    /// register, a change of the mode, or an entry to or a return from an
+    /// exception. The runtime executes its decoding.
+    System(CalloutFlow),
     /// The interpreter runs the instruction.
     Callout(CalloutFlow),
 }
@@ -673,9 +690,16 @@ impl Op {
             | Op::BranchRegister { .. }
             | Op::BranchLinkSuffix { .. }
             | Op::TableBranch { .. }
+            | Op::System(CalloutFlow::Ends)
             | Op::Callout(CalloutFlow::Ends) => true,
             _ => false,
         }
+    }
+
+    /// Whether the runtime or the interpreter always runs the instruction. It
+    /// can change any flag.
+    pub fn is_served(&self) -> bool {
+        matches!(self, Op::System(_) | Op::Callout(_))
     }
 
     /// Whether the operation is an exclusive, acquiring or releasing access,
@@ -720,7 +744,7 @@ impl Op {
                 Offset::Reg { rrx: true, .. } => flags::C,
                 _ => 0,
             },
-            Op::ReadStatus { .. } | Op::Callout(_) => flags::ALL,
+            Op::ReadStatus { .. } | Op::System(_) | Op::Callout(_) => flags::ALL,
             Op::Simd(op) => op.condition().map_or(0, flags::read_by),
             _ => 0,
         }

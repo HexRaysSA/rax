@@ -76,6 +76,11 @@ fn fatal_latch_preserves_first_typed_error_after_drain() {
                             operation: ViewOperation::Translate { .. },
                             ..
                         } if during_callback => break,
+                        // The compiler asks before it reads code.
+                        Request::Memory {
+                            operation: Operation::ResidentAccessible { .. },
+                            ..
+                        } if during_callback => break,
                         other => panic!("unexpected failure-control request: {other:?}"),
                     }
                 }

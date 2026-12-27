@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{
-    ArchReg, BlockId, GuestAddr, OpWidth, SignExtend, SrcOperand, VReg, VecWidth, X86Reg,
+    Address, ArchReg, BlockId, GuestAddr, MemWidth, OpWidth, SignExtend, SrcOperand, VReg,
+    VecElementType, VecWidth, X86Reg,
 };
 use rax_smir::ir::{
     SmirBlock, X86EvexChunkExtractMemoryEncoding, X86EvexScalarExtractMemoryEncoding,
@@ -288,12 +289,11 @@ pub(crate) fn x86_jit_evex_chunk_extract_memory_sequence(
             return None;
         }
     } else {
-        let load = block.ops.get(index + offset)?;
-        let (merged, address) = match &load.kind {
-            OpKind::VLoad { dst, addr, width }
-                if load.x86_hint.is_none()
-                    && load.guest_pc == guest_pc
-                    && *width == encoding.chunk_width
+        let lea = block.ops.get(index + offset)?;
+        let (base, address) = match &lea.kind {
+            OpKind::Lea { dst, addr }
+                if lea.x86_hint.is_none()
+                    && lea.guest_pc == guest_pc
                     && x86_jit_mem_address_shape_valid(addr)
                     && insert_fresh(&mut owned, *dst) =>
             {
@@ -306,68 +306,28 @@ pub(crate) fn x86_jit_evex_chunk_extract_memory_sequence(
         }
         offset += 1;
 
-        let snapshot = block.ops.get(index + offset)?;
-        let old = match snapshot.kind {
-            OpKind::VMov { dst, src, width }
-                if snapshot.x86_hint.is_none()
-                    && snapshot.guest_pc == guest_pc
-                    && src == merged
-                    && width == encoding.chunk_width
-                    && insert_fresh(&mut owned, dst) =>
-            {
-                dst
-            }
-            _ => return None,
-        };
-        offset += 1;
-
-        let zero_op = block.ops.get(index + offset)?;
-        let mask_zero = match zero_op.kind {
-            OpKind::Mov {
-                dst,
-                src: SrcOperand::Imm(0),
-                width: OpWidth::W64,
-            } if zero_op.x86_hint.is_none()
-                && zero_op.guest_pc == guest_pc
-                && insert_fresh(&mut owned, dst) =>
-            {
-                dst
-            }
-            _ => return None,
-        };
-        offset += 1;
-
-        let result_seed = block.ops.get(index + offset)?;
-        let result_base = match result_seed.kind {
-            OpKind::VBroadcast {
-                dst,
-                scalar,
-                elem,
-                lanes: actual_lanes,
-            } if result_seed.x86_hint.is_none()
-                && result_seed.guest_pc == guest_pc
-                && scalar == mask_zero
-                && elem == encoding.elem
-                && actual_lanes == lanes
-                && insert_fresh(&mut owned, dst) =>
-            {
-                dst
-            }
-            _ => return None,
-        };
+        let check = block.ops.get(index + offset)?;
+        if check.x86_hint.is_some()
+            || check.guest_pc != guest_pc
+            || !matches!(
+                &check.kind,
+                OpKind::X86CheckStore { addr, bytes }
+                    if *addr == Address::Direct(base)
+                        && u32::from(*bytes) == encoding.chunk_width.bytes()
+            )
+        {
+            return None;
+        }
         offset += 1;
 
         let mask = VReg::Arch(ArchReg::X86(X86Reg::K(
             encoding.writemask.expect("masked extraction"),
         )));
-        let select_width =
-            match encoding.elem {
-                rax_smir::ir::types::VecElementType::F32
-                | rax_smir::ir::types::VecElementType::I32 => OpWidth::W32,
-                rax_smir::ir::types::VecElementType::F64
-                | rax_smir::ir::types::VecElementType::I64 => OpWidth::W64,
-                _ => unreachable!("validated EVEX extraction element"),
-            };
+        let (elem_bytes, store_width) = match encoding.elem {
+            VecElementType::F32 | VecElementType::I32 => (4, MemWidth::B4),
+            VecElementType::F64 | VecElementType::I64 => (8, MemWidth::B8),
+            _ => unreachable!("validated EVEX extraction element"),
+        };
         for lane in 0..lanes {
             let condition = exact_mask_condition(
                 block,
@@ -398,84 +358,27 @@ pub(crate) fn x86_jit_evex_chunk_extract_memory_sequence(
                 _ => return None,
             };
             offset += 1;
-            let inactive_op = block.ops.get(index + offset)?;
-            let inactive = match inactive_op.kind {
-                OpKind::VExtractLane {
-                    dst,
-                    vec,
-                    lane: actual_lane,
-                    elem,
-                    sign: SignExtend::Zero,
-                } if inactive_op.x86_hint.is_none()
-                    && inactive_op.guest_pc == guest_pc
-                    && vec == old
-                    && actual_lane == lane
-                    && elem == encoding.elem
-                    && insert_fresh(&mut owned, dst) =>
-                {
-                    dst
-                }
-                _ => return None,
-            };
-            offset += 1;
-            let select = block.ops.get(index + offset)?;
-            let selected = match select.kind {
-                OpKind::Select {
-                    dst,
-                    cond,
-                    src_true,
-                    src_false,
-                    width,
-                } if select.x86_hint.is_none()
-                    && select.guest_pc == guest_pc
-                    && cond == condition
-                    && src_true == active
-                    && src_false == inactive
-                    && width == select_width
-                    && insert_fresh(&mut owned, dst) =>
-                {
-                    dst
-                }
-                _ => return None,
-            };
-            offset += 1;
-            let insert = block.ops.get(index + offset)?;
-            if insert.x86_hint.is_some()
-                || insert.guest_pc != guest_pc
+            let store = block.ops.get(index + offset)?;
+            let lane_address = Address::base_off(base, i64::from(lane) * elem_bytes);
+            if store.x86_hint.is_some()
+                || store.guest_pc != guest_pc
                 || !matches!(
-                    insert.kind,
-                    OpKind::VInsertLane {
-                        dst,
-                        vec,
-                        scalar,
-                        lane: actual_lane,
-                        elem,
-                    } if dst == merged
-                        && vec == if lane == 0 { result_base } else { merged }
-                        && scalar == selected
-                        && actual_lane == lane
-                        && elem == encoding.elem
+                    &store.kind,
+                    OpKind::PredStore {
+                        src: SrcOperand::Reg(src),
+                        cond,
+                        addr,
+                        width,
+                    } if *src == active
+                        && *cond == condition
+                        && *addr == lane_address
+                        && *width == store_width
                 )
             {
                 return None;
             }
             offset += 1;
         }
-
-        let store = block.ops.get(index + offset)?;
-        if store.x86_hint.is_some()
-            || store.guest_pc != guest_pc
-            || !matches!(
-                &store.kind,
-                OpKind::VStore { src, addr, width }
-                    if *src == merged
-                        && addr == address
-                        && *width == encoding.chunk_width
-            )
-        {
-            return None;
-        }
-        offset += 1;
     }
 
     if !no_following_same_pc(block, index, offset, guest_pc) {

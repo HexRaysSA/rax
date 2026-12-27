@@ -25,7 +25,7 @@ pub(super) const DOWN: u8 = 1;
 pub(super) const UP: u8 = 2;
 pub(super) const TRUNCATE: u8 = 3;
 /// Keeps ROUNDPS from recording an inexact result.
-const SUPPRESS_INEXACT: u8 = 8;
+pub(super) const SUPPRESS_INEXACT: u8 = 8;
 
 /// Opcodes of CVTSD2SI, which rounds as MXCSR says, and CVTTSD2SI.
 const CONVERT_ROUND: u8 = 0x2D;
@@ -74,7 +74,7 @@ pub(super) struct ToInteger {
 
 impl ToInteger {
     /// The opcode of the instruction that rounds as required, and so reports what
-    /// it has to. Other conversions round first, which needs SSE4.2.
+    /// it has to. Other conversions round first.
     pub(super) fn direct(self, controls: FloatControls) -> Option<u8> {
         let mode = self.rounding.immediate(controls)?;
         if mode == TRUNCATE {
@@ -279,8 +279,8 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
-    /// `ROUNDPS result, source, mode` or one of its other forms, which need
-    /// SSE4.2.
+    /// `ROUNDPS result, source, mode` or one of its other forms. The elements are
+    /// numbers, and `result` is not `source`.
     pub(super) fn emit_host_round(
         &mut self,
         shape: FloatShape,
@@ -288,6 +288,9 @@ impl Aarch64X86_64Lowerer {
         result: PhysReg,
         source: PhysReg,
     ) {
+        if !self.host.sse42 {
+            return self.emit_sse2_round(shape, mode, result, source);
+        }
         match (shape.extent, shape.double) {
             (Extent::Scalar, false) => self.vector_op_imm(ROUNDSS, result, source, source, mode),
             (Extent::Scalar, true) => self.vector_op_imm(ROUNDSD, result, source, source, mode),
@@ -297,8 +300,8 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Set `result` to `source`, whose elements are numbers, rounded to integral
-    /// values. No inexact result is recorded. The host has SSE4.2. Uses `X1`,
-    /// `X3` and `X4` for [`Rounding::TiesAway`], for which `source` is finite.
+    /// values. No inexact result is recorded. Uses `X1`, `X3` and `X4` for
+    /// [`Rounding::TiesAway`], for which `source` is finite.
     pub(super) fn emit_round(
         &mut self,
         shape: FloatShape,
@@ -364,8 +367,7 @@ impl Aarch64X86_64Lowerer {
             sources: [Some(src), None, None],
             width,
         };
-        let shape = FloatShape::scalar(precision).filter(|_| self.host.sse42);
-        let Some(shape) = shape else {
+        let Some(shape) = FloatShape::scalar(precision) else {
             return self.emit_float_call(guest_pc, dst, call);
         };
         let rounding = Rounding::new(mode);
@@ -376,7 +378,7 @@ impl Aarch64X86_64Lowerer {
             if rounding == Rounding::TiesAway {
                 slow.push(s.emit_finite_check(shape.double, source));
             } else {
-                s.emit_payload_check(shape, source, &mut slow);
+                s.emit_rounded_nan_check(shape, source, &mut slow);
             }
             s.emit_round(shape, rounding, X2, source);
             Ok(slow)
@@ -421,10 +423,8 @@ impl Aarch64X86_64Lowerer {
             signed,
             rounding: Rounding::new(round),
         };
-        let shape = FloatShape::scalar(precision).filter(|_| {
-            matches!(int_width, OpWidth::W32 | OpWidth::W64)
-                && (conversion.direct(self.controls).is_some() || self.host.sse42)
-        });
+        let shape = FloatShape::scalar(precision)
+            .filter(|_| matches!(int_width, OpWidth::W32 | OpWidth::W64));
         let Some(shape) = shape else {
             return self.emit_float_call(guest_pc, dst, call);
         };
@@ -439,8 +439,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Set `ACC` to the scalar `source` as an integer, zero-extended, and return
-    /// the jumps for which that does not hold. The host has SSE4.2 unless
-    /// `conversion` is direct. Uses `RHS` and `X1` to `X4`.
+    /// the jumps for which that does not hold. Uses `RHS` and `X1` to `X4`.
     pub(super) fn emit_scalar_to_integer(
         &mut self,
         shape: FloatShape,

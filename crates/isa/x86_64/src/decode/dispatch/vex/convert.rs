@@ -43,13 +43,13 @@ impl X86_64Vcpu {
         let mut out = [0u32; 8];
         let mut status = 0u32;
 
+        let source = if is_memory {
+            self.load_part_of_xmm(addr, lanes * 2)?
+        } else {
+            self.regs.xmm[rm as usize]
+        };
         for lane in 0..lanes {
-            let half = if is_memory {
-                self.read_mem(addr + (lane as u64 * 2), 2)? as u16
-            } else {
-                read_half_from_xmm(self.regs.xmm[rm as usize], lane)
-            };
-            let (bits, faults) = f16c::widen(half);
+            let (bits, faults) = f16c::widen(read_half_from_xmm(source, lane));
             out[lane] = bits;
             status |= faults;
         }
@@ -99,8 +99,7 @@ impl X86_64Vcpu {
             // Type 11 memory-fault conditions take precedence over SIMD
             // floating-point exceptions. Preflight the complete destination
             // so a late page fault also cannot expose a partial packed store.
-            self.mmu
-                .preflight_write_range(addr, lanes * 2, &self.sregs)?;
+            self.preflight_vector_store(addr, lanes * 2)?;
         }
 
         let mxcsr_before = self.mxcsr;
@@ -130,24 +129,21 @@ impl X86_64Vcpu {
             return Ok(None);
         }
 
-        if is_memory {
-            for (lane, half) in halves.iter().copied().enumerate().take(lanes) {
-                self.write_mem(addr + (lane as u64 * 2), half as u64, 2)?;
-            }
+        let word = |first: usize| {
+            halves[first..first + 4]
+                .iter()
+                .rev()
+                .fold(0, |word, &half| word << 16 | u64::from(half))
+        };
+        let (low, high) = (word(0), word(4));
+        if is_memory && vex_l == 0 {
+            self.store_words(addr, [low])?;
+        } else if is_memory {
+            self.store_words(addr, [low, high])?;
         } else {
             let xmm_dst = rm as usize;
-            self.regs.xmm[xmm_dst][0] = halves[0] as u64
-                | ((halves[1] as u64) << 16)
-                | ((halves[2] as u64) << 32)
-                | ((halves[3] as u64) << 48);
-            self.regs.xmm[xmm_dst][1] = if vex_l == 0 {
-                0
-            } else {
-                halves[4] as u64
-                    | ((halves[5] as u64) << 16)
-                    | ((halves[6] as u64) << 32)
-                    | ((halves[7] as u64) << 48)
-            };
+            // The upper four elements of the 128-bit form are 0.
+            self.regs.xmm[xmm_dst] = [low, high];
             self.regs.ymm_high[xmm_dst] = [0; 2];
             // VEX.128 and VEX.256 zero every destination bit above the
             // 64-bit/128-bit packed result, even when the low result already
@@ -189,7 +185,7 @@ impl X86_64Vcpu {
                 } else {
                     // 256-bit: read 128 bits (4 singles), produce 256 bits (4 doubles)
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -209,7 +205,7 @@ impl X86_64Vcpu {
                 if vex_l == 0 {
                     // 128-bit: read 128 bits (2 doubles), produce 64 bits (2 singles)
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -223,20 +219,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
                     // 256-bit: read 256 bits (4 doubles), produce 128 bits (4 singles)
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let d0 = f64::from_bits(src0);
                     let d1 = f64::from_bits(src1);
@@ -305,7 +291,7 @@ impl X86_64Vcpu {
                 // VCVTDQ2PS: convert packed dword integers to packed singles
                 if vex_l == 0 {
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -322,20 +308,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][0] = 0;
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let convert = |v: u64| -> u64 {
                         let i0 = v as i32;
@@ -354,7 +330,7 @@ impl X86_64Vcpu {
                 // VCVTPS2DQ: convert packed singles to packed dword integers (rounding)
                 if vex_l == 0 {
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -372,20 +348,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][0] = 0;
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let convert = |v: u64| -> u64 {
                         let f0 = f32::from_bits(v as u32);
@@ -404,7 +370,7 @@ impl X86_64Vcpu {
                 // VCVTTPS2DQ: convert packed singles to packed dword integers (truncate)
                 if vex_l == 0 {
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -421,20 +387,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][0] = 0;
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let convert = |v: u64| -> u64 {
                         let f0 = f32::from_bits(v as u32);
@@ -472,7 +428,7 @@ impl X86_64Vcpu {
                 if vex_l == 0 {
                     // 128-bit: 2 doubles -> 2 dwords in low 64 bits
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -486,20 +442,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
                     // 256-bit: 4 doubles -> 4 dwords in low 128 bits
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let d0 = f64::from_bits(src0);
                     let d1 = f64::from_bits(src1);
@@ -533,7 +479,7 @@ impl X86_64Vcpu {
                 } else {
                     // 256-bit: 4 dwords (128 bits) -> 4 doubles
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -552,7 +498,7 @@ impl X86_64Vcpu {
                 if vex_l == 0 {
                     // 128-bit: 2 doubles -> 2 dwords in low 64 bits
                     let (src_lo, src_hi) = if is_memory {
-                        (self.read_mem(addr, 8)?, self.read_mem(addr + 8, 8)?)
+                        self.load_xmm(addr)?
                     } else {
                         (self.regs.xmm[rm as usize][0], self.regs.xmm[rm as usize][1])
                     };
@@ -566,20 +512,10 @@ impl X86_64Vcpu {
                     self.regs.ymm_high[xmm_dst][1] = 0;
                 } else {
                     // 256-bit: 4 doubles -> 4 dwords in low 128 bits
-                    let (src0, src1, src2, src3) = if is_memory {
-                        (
-                            self.read_mem(addr, 8)?,
-                            self.read_mem(addr + 8, 8)?,
-                            self.read_mem(addr + 16, 8)?,
-                            self.read_mem(addr + 24, 8)?,
-                        )
+                    let [src0, src1, src2, src3] = if is_memory {
+                        self.load_words(addr)?
                     } else {
-                        (
-                            self.regs.xmm[rm as usize][0],
-                            self.regs.xmm[rm as usize][1],
-                            self.regs.ymm_high[rm as usize][0],
-                            self.regs.ymm_high[rm as usize][1],
-                        )
+                        self.ymm_words(rm as usize)
                     };
                     let d0 = f64::from_bits(src0);
                     let d1 = f64::from_bits(src1);

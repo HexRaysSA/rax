@@ -73,7 +73,7 @@ pub struct Registers {
 }
 
 /// Segment descriptor.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
     pub base: u64,
     pub limit: u32,
@@ -90,14 +90,14 @@ pub struct Segment {
 }
 
 /// Descriptor table register (GDTR/IDTR).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DescriptorTable {
     pub base: u64,
     pub limit: u16,
 }
 
 /// System registers (control registers, segment registers, etc.).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemRegisters {
     pub cs: Segment,
     pub ds: Segment,

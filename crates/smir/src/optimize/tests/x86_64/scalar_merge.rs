@@ -458,33 +458,28 @@ fn optimizer_preserves_vex_scalar_merge_zeroing_and_load_fault_boundary() {
 
     let extract_memory = optimized(&[0x62, 0xF3, 0x7D, 0x2A, 0x39, 0x18, 0x01]);
     let ops = &extract_memory.blocks[0].ops;
-    let load = ops
+    let check = ops
         .iter()
-        .position(|op| {
+        .position(|op| matches!(op.kind, OpKind::X86CheckStore { bytes: 16, .. }))
+        .expect("masked E6NF VEXTRACTI32X4 check of the whole operand must survive optimization");
+    let stores: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| {
             matches!(
                 op.kind,
-                OpKind::VLoad {
-                    width: VecWidth::V128,
+                OpKind::PredStore {
+                    width: MemWidth::B4,
                     ..
                 }
             )
         })
-        .expect("masked E6NF VEXTRACTI32X4 destination read must survive optimization");
-    let store = ops
-        .iter()
-        .position(|op| {
-            matches!(
-                op.kind,
-                OpKind::VStore {
-                    width: VecWidth::V128,
-                    ..
-                }
-            )
-        })
-        .expect("masked E6NF VEXTRACTI32X4 destination write must survive optimization");
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(stores.len(), 4, "one masked store for each element");
     assert!(
-        load < store,
-        "VEXTRACTI32X4 must retain the E6NF read/merge/write sequence"
+        stores.iter().all(|&store| check < store),
+        "VEXTRACTI32X4 must check the E6NF operand before it stores an element"
     );
 
     let chunk_shuffle = optimized(&[0x62, 0xF3, 0x6D, 0x5A, 0x23, 0x08, 0x1B]);

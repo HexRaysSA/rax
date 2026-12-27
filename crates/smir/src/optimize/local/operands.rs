@@ -3,12 +3,14 @@
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, ArchReg, ArmReg, SrcOperand, VReg};
 
+use super::transfer::scalar_result;
+
 /// Define a visitor of the scalar operands of an operation, for shared or for
 /// mutable access.
 macro_rules! scalar_source_visitor {
     ($(#[$documentation:meta])* $name:ident $(, $mutable:ident)?) => {
         $(#[$documentation])*
-        pub(super) fn $name(
+        pub(in crate::optimize) fn $name(
             kind: &$($mutable)? OpKind,
             mut visit: impl FnMut(&$($mutable)? VReg),
         ) -> bool {
@@ -199,7 +201,21 @@ fn visit_address(address: &mut Address, visit: &mut impl FnMut(&mut VReg)) {
 
 /// Whether `kind` reads `register`.
 pub(super) fn reads_register(kind: &OpKind, register: VReg) -> bool {
-    kind.source_vregs().contains(&register)
+    let mut reads = false;
+    let is_scalar = for_each_scalar_source(kind, |&source| reads |= source == register);
+    if is_scalar {
+        reads
+    } else {
+        kind.source_vregs().contains(&register)
+    }
+}
+
+/// Whether `kind` writes `register`.
+pub(super) fn writes_register(kind: &OpKind, register: VReg) -> bool {
+    match scalar_result(kind) {
+        Some((dest, _)) => dest == register,
+        None => kind.dests().contains(&register),
+    }
 }
 
 /// Redirect the result of an operation of the scalar subset to `result`.

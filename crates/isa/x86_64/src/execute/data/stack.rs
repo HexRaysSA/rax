@@ -5,19 +5,16 @@ use rax_core::error::{Error, Result};
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::system::{
-    X86SegmentLoadTarget, X86SegmentSelectorLoadFault, X86SystemDescriptorFault, is_canonical_48,
+    X86SegmentLoadTarget, X86SegmentSelectorLoadFault, X86SystemDescriptorFault,
 };
+use crate::linear::is_canonical_range;
 
 fn long_mode_stack_write_is_canonical(rsp: u64, width: u8) -> bool {
-    let address = rsp.wrapping_sub(u64::from(width));
-    address
-        .checked_add(u64::from(width - 1))
-        .is_some_and(|last| is_canonical_48(address) && is_canonical_48(last))
+    is_canonical_range(rsp.wrapping_sub(width.into()), width.into())
 }
 
 fn long_mode_stack_read_is_canonical(rsp: u64, width: u8) -> bool {
-    rsp.checked_add(u64::from(width - 1))
-        .is_some_and(|last| is_canonical_48(rsp) && is_canonical_48(last))
+    is_canonical_range(rsp, width.into())
 }
 
 /// PUSH r64 (0x50-0x57)
@@ -320,6 +317,7 @@ pub fn pop_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
         0
     };
 
+    let rsp = vcpu.regs.rsp;
     // Pop value based on operand size
     let value = match op_size {
         2 => vcpu.pop16()? as u64,
@@ -336,7 +334,11 @@ pub fn pop_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
     if is_memory {
         let (addr, _) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
         ctx.cursor = modrm_start + 1 + extra;
-        vcpu.write_mem(addr, value, op_size)?;
+        if let Err(error) = vcpu.write_mem(addr, value, op_size) {
+            // The instruction pops again after the fault.
+            vcpu.regs.rsp = rsp;
+            return Err(error);
+        }
     } else {
         vcpu.set_reg(rm, value, op_size);
     }

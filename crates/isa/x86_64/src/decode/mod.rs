@@ -187,10 +187,11 @@ impl Decoder {
                     // REX2 is always the last prefix
                     break;
                 }
+                // LOCK prefix. Dispatch rejects it where it is not legal.
                 0xF0 => {
                     ctx.rex = None;
                     ctx.has_lock = true;
-                } // LOCK prefix (legality enforced at dispatch via enforce_lock_prefix)
+                }
                 0xF2 | 0xF3 => {
                     ctx.rex = None;
                     ctx.rep_prefix = Some(b);

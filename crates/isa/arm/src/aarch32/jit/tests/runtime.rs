@@ -6,6 +6,7 @@ use super::differential::{
 use super::env::{CODE, RAM_BASE, READ_ONLY, TestEnv};
 use crate::aarch32::jit::{RegionJit, RunExit};
 use rax_core::guest::Aarch32Isa;
+use rax_smir::abi::aarch32::region::A32JumpTable;
 
 const SELF: u32 = 0xeaff_fffe; // b .
 
@@ -40,6 +41,42 @@ fn call_loop() -> TestEnv {
     env.load_words(CODE + 40, &[0xe12f_ff1e, RAM_BASE + 0x1000]);
     env.load_words(CODE, &[0xe59f_1024]);
     env
+}
+
+/// Functions that share a slot of the first part of the jump table call for
+/// the runtime once each.
+#[test]
+fn calls_of_functions_with_the_same_slot_do_not_ask_the_runtime() {
+    // Both have the same slot as `CODE + 0x100`, and other slots in the
+    // second part.
+    const FIRST: u32 = CODE + 0x100;
+    const SECOND: u32 = CODE + 0x2104;
+    const THIRD: u32 = CODE + 0x4108;
+    let slots = [FIRST, SECOND, THIRD].map(A32JumpTable::index);
+    assert!(slots.iter().all(|slot| *slot == slots[0]), "{slots:?}");
+
+    let mut env = TestEnv::new(Aarch32Isa::V7A);
+    let call = |from: u32, to: u32| 0xeb00_0000 | (to - from - 8) >> 2;
+    env.load_words(
+        CODE,
+        &[
+            call(CODE, FIRST),
+            call(CODE + 4, SECOND),
+            call(CODE + 8, THIRD),
+            0xe252_2001, // subs r2, r2, #1
+            0x1aff_fffa, // bne CODE
+            SELF,
+        ],
+    );
+    for (number, function) in (1..).zip([FIRST, SECOND, THIRD]) {
+        // add r0, r0, #number; bx lr
+        env.load_words(function, &[0xe280_0000 | number, 0xe12f_ff1e]);
+    }
+    env.cpu.regs[0] = 0;
+    env.cpu.regs[2] = 100;
+    let stats = check(&env, 1000, &|| "calls with one slot".into());
+    assert!(stats.native_instructions > 900, "{stats:?}");
+    assert!(stats.finds < 12, "{stats:?}");
 }
 
 #[test]
@@ -132,6 +169,67 @@ fn data_on_a_code_page_does_not_remove_the_code() {
     assert_eq!(stats.invalidated, 0);
     assert!(stats.callouts >= 50);
     assert_eq!(stats.compiled, 1);
+}
+
+/// A load next to the PC is a constant if only this CPU can change it, and
+/// follows a store to it.
+#[test]
+fn loads_of_literals_need_no_translation() {
+    const LITERALS: u32 = CODE + 0x40;
+    let program = |store: u32| {
+        [
+            0xe59f_0038, // loop: ldr r0, [pc, #0x38]
+            0xe1df_13b8, // ldrh r1, [pc, #0x38]
+            0xe1df_23d7, // ldrsb r2, [pc, #0x37]
+            0xe084_4000, // add r4, r4, r0
+            0xe024_4261, // eor r4, r4, r1, ror #4
+            0xe084_4002, // add r4, r4, r2
+            0xe59f_f028, // ldr pc, [pc, #0x28]
+            0xe284_4001, // add r4, r4, #1 (skipped)
+            store,
+            0xe256_6001, // subs r6, r6, #1
+            0x1aff_fff4, // bne loop
+            SELF,
+        ]
+    };
+    let nop = 0xe320_f000;
+    type Change = fn(&mut TestEnv);
+    let environments: [(&str, bool, Change); 4] = [
+        ("RAM of this CPU", true, |_| {}),
+        ("loads that read other memory", false, |env| {
+            env.loads_code = false;
+        }),
+        ("RAM of several CPUs", false, |env| env.shared = true),
+        ("big-endian data", false, |env| env.cpu.cpsr.e = true),
+    ];
+    for (name, is_constant, change) in environments {
+        let mut env = TestEnv::new(Aarch32Isa::V7A);
+        env.cpu.cpsr.e = false;
+        change(&mut env);
+        let target = CODE + 0x20;
+        let target = if env.cpu.cpsr.e {
+            target.swap_bytes()
+        } else {
+            target
+        };
+        env.load_words(LITERALS, &[0x1234_5678, 0x80ff_9abc, target]);
+        env.cpu.regs[6] = 100;
+        env.cpu.regs[8] = LITERALS;
+        env.load_words(CODE, &program(nop));
+        for budget in 1..24 {
+            check(&env, budget, &|| format!("{name}, budget {budget}"));
+        }
+        let stats = check(&env, 1000, &|| name.into());
+        assert_eq!(stats.callouts, 0, "{name}: {stats:?}");
+        assert_eq!(stats.fills == 0, is_constant, "{name}: {stats:?}");
+        // str r4, [r8] and strh r4, [r8, #4]
+        for store in [0xe588_4000, 0xe1c8_40b4] {
+            env.load_words(CODE, &program(store));
+            for budget in (1..40).chain([500]) {
+                check(&env, budget, &|| format!("{name}, {store:#x}, {budget}"));
+            }
+        }
+    }
 }
 
 #[test]

@@ -117,6 +117,29 @@ fn bounded_round_robin_survives_separate_calls() {
     }
 }
 
+/// The requests of a parallel run can remain in a CPU when that run is over.
+#[test]
+fn bounded_slices_ignore_requests_of_an_ended_parallel_run() {
+    use rax_core::sync::kick_bits;
+    for abi in [
+        LinuxAbi::X86_64,
+        LinuxAbi::I386,
+        LinuxAbi::Aarch64,
+        LinuxAbi::Arm,
+        LinuxAbi::Riscv64,
+    ] {
+        let mut h = exit_image(abi);
+        h.proc.state.config.slice_insns = 100;
+        let kick = h.proc.threads[0].kick();
+        kick.raise(kick_bits::STOP | kick_bits::QUIESCE);
+        assert_eq!(
+            h.proc.run_slice(10, &AtomicBool::new(false)),
+            RunStatus::Complete(ExitStatus::Exited(37)),
+            "{abi:?}"
+        );
+    }
+}
+
 #[test]
 fn bounded_reservation_survives_same_thread_yield_but_not_switch() {
     use rax_model_arm::common::cpu::ArmCpu;

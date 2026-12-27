@@ -1,5 +1,6 @@
 //! Exact source-instruction native-replay lowering.
 
+use super::state_backed::is_state_backed_gpr;
 use super::*;
 use rax_smir::ir::X86NativeReplaySpan;
 
@@ -66,13 +67,14 @@ impl X86_64Lowerer {
             return Ok(());
         }
         if let Some(replay) = span.instruction.legacy_register_scalar_fp_convert_replay() {
-            if let Some(destination @ (4 | 5)) = replay.gpr_destination() {
+            let in_state = |index: &u8| is_state_backed_gpr(*index);
+            if let Some(destination) = replay.gpr_destination().filter(in_state) {
                 let rewritten = span
                     .instruction
                     .legacy_scalar_fp_to_int_with_destination_rax()
                     .expect("validated legacy scalar FP-to-integer must rewrite to RAX");
                 self.emit_state_backed_gpr_replay(&rewritten, destination);
-            } else if let Some(source @ (4 | 5)) = replay.gpr_source() {
+            } else if let Some(source) = replay.gpr_source().filter(in_state) {
                 let rewritten = span
                     .instruction
                     .legacy_scalar_int_to_fp_with_source_rax()
@@ -84,7 +86,7 @@ impl X86_64Lowerer {
             return Ok(());
         }
         if let Some(replay) = span.instruction.legacy_register_scalar_extract_replay() {
-            if matches!(replay.destination, 4 | 5) {
+            if is_state_backed_gpr(replay.destination) {
                 let rewritten = span
                     .instruction
                     .legacy_scalar_extract_with_destination_rax()
@@ -96,7 +98,7 @@ impl X86_64Lowerer {
             return Ok(());
         }
         if let Some(replay) = span.instruction.legacy_register_scalar_insert_replay() {
-            if matches!(replay.source, 4 | 5) {
+            if is_state_backed_gpr(replay.source) {
                 let rewritten = span
                     .instruction
                     .legacy_scalar_insert_with_source_rax()

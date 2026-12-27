@@ -23,6 +23,22 @@ impl RvFastTlbEntry {
     };
 }
 
+/// Sticky exception flags in MXCSR.
+pub const MXCSR_FLAGS: u32 = 0x3f;
+
+/// `fflags` for the sticky exception flags of an x86-64 host. MXCSR has invalid
+/// in bit 0, then denormal operand, divide by zero, overflow, underflow and
+/// inexact. RISC-V has no flag for denormal operands and orders the others from
+/// inexact in bit 0 to invalid in bit 4.
+pub const fn fflags_of_mxcsr(mxcsr: u32) -> u8 {
+    let invalid = (mxcsr & 1) << 4;
+    let divide_by_zero = (mxcsr >> 2 & 1) << 3;
+    let overflow = (mxcsr >> 3 & 1) << 2;
+    let underflow = (mxcsr >> 4 & 1) << 1;
+    let inexact = mxcsr >> 5 & 1;
+    (invalid | divide_by_zero | overflow | underflow | inexact) as u8
+}
+
 /// The callout ended native execution: the callback published `pc` and
 /// `exit_reason`, and `retired_count` excludes the instruction unless the
 /// callback added it.
@@ -52,7 +68,8 @@ pub struct RvChainEntry {
     pub pc: u64,
     /// [`registers::RiscVGuestRegs::chain_context`] the entry is valid for.
     pub context: u64,
-    /// Host address of the region's native entry.
+    /// Host address of the first byte of the region's code. A chained exit
+    /// continues there; the function for the runtime is at the entry offset.
     pub code: u64,
     /// Value stored in [`registers::RiscVGuestRegs::region_token`].
     pub region: u64,
@@ -90,6 +107,24 @@ mod tests {
         assert_eq!(RvChainEntry::index(0x8000_1fff), 0xfff);
         assert_eq!(RvChainEntry::index(0x8000_2002), 1);
         assert_eq!(RV_CHAIN_ENTRIES, 4097);
+    }
+
+    #[test]
+    fn mxcsr_flags_become_fflags() {
+        // Intel SDM volume 1, figure 10-3, and the RISC-V floating-point
+        // chapter, table of accrued exception flags.
+        for (mxcsr, fflags) in [
+            (1, 0x10),
+            (2, 0),
+            (4, 0x08),
+            (8, 0x04),
+            (0x10, 0x02),
+            (0x20, 0x01),
+            (0x1f80, 0),
+            (0x7fbf, 0x1f),
+        ] {
+            assert_eq!(fflags_of_mxcsr(mxcsr), fflags, "{mxcsr:#x}");
+        }
     }
 
     #[test]

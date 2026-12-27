@@ -4,13 +4,15 @@
 //! Each instruction validates its target (and performs any guest MMU load)
 //! BEFORE mutating architectural `RSP`, writing `GuestRegs.exit_pc`, or
 //! incrementing `GuestRegs.retired_count`. Any memory fault, MMIO/non-RAM hit,
-//! or non-canonical 64-bit target deoptimizes cleanly at the exact instruction
-//! PC with zero committed state change.
+//! non-canonical 64-bit target, or other target beyond the limit of CS
+//! deoptimizes cleanly at the exact instruction PC with zero committed state
+//! change.
 
 use std::collections::HashMap;
 
 use crate::regalloc::PhysReg;
 use crate::{LowerError, X86_GUEST_CR4_OFFSET, X86_GUEST_EXIT_PC_OFFSET};
+use rax_smir::abi::x86_64::X86_GUEST_NEAR_TARGET_LIMIT_OFFSET;
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{
@@ -326,14 +328,17 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Check whether the target in RDX is canonical, which only 64-bit code
-    /// requires. RAX holds the state pointer, whose CR4.LA57 selects between 48
-    /// and 57 bits. Changes RCX and the flags. Returns the `rel32` position of
-    /// the jump for a target that is not canonical.
-    fn emit_near_target_check(&mut self) -> Option<usize> {
+    /// Check the target in RDX. It has to be canonical in 64-bit code and within
+    /// the limit of CS elsewhere, or the transfer itself raises #GP. RAX holds
+    /// the state pointer, whose CR4.LA57 selects between 48 and 57 bits. Changes
+    /// RCX and the flags. Returns the `rel32` position of the jump for a target
+    /// that is refused.
+    fn emit_near_target_check(&mut self) -> usize {
         const LA57: i64 = 1 << 12;
         if self.x86_lift_mode() != X86LiftMode::Mode64 {
-            return None;
+            self.code.emit_bytes(&[0x48, 0x3B, 0x90]); // cmp rdx, [rax + disp32]
+            self.code.emit_i32(X86_GUEST_NEAR_TARGET_LIMIT_OFFSET);
+            return self.emit_jcc_placeholder(X86Cond::A);
         }
         // Bits 63:47 or 63:56 are equal exactly if they are 0 or -1.
         let rcx = PhysReg::Rcx;
@@ -347,7 +352,7 @@ impl X86_64Lowerer {
         emitter.emit_sar_ri(rcx, 56 - 47, OpWidth::W64);
         emitter.emit_inc(rcx, OpWidth::W64);
         emitter.emit_cmp_ri(rcx, 1, OpWidth::W64);
-        Some(self.emit_jcc_placeholder(X86Cond::A))
+        self.emit_jcc_placeholder(X86Cond::A)
     }
 
     /// Lower a validated near `RET` (`C3`) or `RET imm16` (`C2 iw`) block
@@ -453,6 +458,9 @@ impl X86_64Lowerer {
     /// holds the state pointer. The near control scratch is on the stack, with
     /// `popped` bytes of the transfer above it.
     pub(super) fn emit_leave_at_near_target(&mut self, popped: i32) {
+        if self.emit_jump_transfer(self.unpublished_retirement + 1) {
+            return;
+        }
         X86Emitter::new(&mut self.code).emit_mov_mr(
             PhysReg::Rax,
             X86_GUEST_EXIT_PC_OFFSET,
@@ -467,18 +475,14 @@ impl X86_64Lowerer {
         self.emit_chained_epilogue();
     }
 
-    /// Target of the canonicality check at `jump`: leave the region at
-    /// `guest_pc`, before the transfer. The stack is that of
-    /// [`Self::emit_leave_at_near_target`].
+    /// Target of the check at `jump`: leave the region at `guest_pc`, before the
+    /// transfer. The stack is that of [`Self::emit_leave_at_near_target`].
     fn emit_refuse_near_target(
         &mut self,
-        jump: Option<usize>,
+        jump: usize,
         guest_pc: GuestAddr,
         popped: i32,
     ) -> Result<(), LowerError> {
-        let Some(jump) = jump else {
-            return Ok(());
-        };
         self.patch_rel32_to_current(jump)?;
         self.restore_near_control_scratch();
         if popped != 0 {
@@ -488,8 +492,8 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    /// Leave the region at `guest_pc` if the target in RDX is not canonical, and
-    /// continue otherwise. The registers and the stack are those of
+    /// Leave the region at `guest_pc` if the transfer to the target in RDX raises
+    /// #GP, and continue otherwise. The registers and the stack are those of
     /// [`Self::emit_leave_at_near_target`]. Both ways restore the scratch
     /// registers.
     pub(super) fn emit_check_near_target(

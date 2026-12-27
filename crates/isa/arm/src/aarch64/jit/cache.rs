@@ -21,7 +21,7 @@ impl AArch64Cpu {
 
     /// Fast-path lookup: a runnable compiled region at `pc` in the current mode.
     pub(crate) fn jit_lookup(&self, pc: u64) -> Option<std::sync::Arc<JitRegion>> {
-        if self.execution.disabled || self.aarch32.is_some() {
+        if self.native_code_is_off() || self.aarch32.is_some() {
             return None;
         }
         let mt = self.jit_mode_tag();
@@ -67,7 +67,9 @@ impl AArch64Cpu {
                 fp.fault(rax_model_arm::common::fp_access::FpAccessClass::Sve)
                     .is_some(),
             ) << 8)
-            | (u64::from(self.sp_sel) << 9);
+            | (u64::from(self.sp_sel) << 9)
+            // A process can start its second thread at any time.
+            | (u64::from(self.jit_has_peers()) << 10);
         JitModeTag {
             translation_and_controls,
             features: self.fp_profile_key(),

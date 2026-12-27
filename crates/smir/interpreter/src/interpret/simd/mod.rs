@@ -6,6 +6,7 @@ use crate::context::{ArchRegState, SmirContext, VecValue};
 
 mod floating_point;
 mod lane;
+mod minmax;
 mod pair;
 mod resize;
 mod saturating;

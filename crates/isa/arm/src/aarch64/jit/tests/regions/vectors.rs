@@ -101,7 +101,7 @@ fn prepare(side: &mut Side, word: u32, seed: u64) {
 
 /// Whether native code computes the data-processing instruction `word` of
 /// Advanced SIMD, floating point or SVE.
-fn is_native_vector(cpu: &AArch64Cpu, word: u32) -> bool {
+pub(super) fn is_native_vector(cpu: &AArch64Cpu, word: u32) -> bool {
     let is_vector = word >> 25 & 7 == 7 || word >> 25 & 15 == 0b0010;
     let planned = is_vector.then(|| Planner::new(cpu).plan(CODE, word));
     planned.is_some_and(|planned| {
@@ -141,7 +141,7 @@ fn ordinary_vector_operands_have_the_results_of_the_interpreter() {
             };
             let helped = |side: &Side| side.cpu.jit.stats.as_ref().unwrap().helped_instructions;
             let before = helped(native);
-            let retired = native.cpu.jit_run_fast_chain(region, 64, false).retired;
+            let retired = native.cpu.jit_run_fast_chain(region, 64, false).attempts;
             for _ in 0..retired {
                 direct.cpu.step_system().unwrap();
             }

@@ -244,7 +244,7 @@ and callers before changing an interface.
 | `crates/checkpoint/src/` | Source-bound media capture, checkpoint resources, bounded compression and stopped VM publication scopes for RAM, reservations, controllers, clocks and shared Hexagon cores |
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
 | `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, power requests and retirement accounting |
-| `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, host time and guest clocks |
+| `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, stop addresses of runs, host time and guest clocks |
 | `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities, with x86 SHA, AVX2, AArch64 and portable compression functions, and hashing on a second thread beside compression, decoding or reading |
 | `crates/elf/src/` | ELF headers, program headers, sections and symbols without an admission policy |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
@@ -519,13 +519,15 @@ Native code is an optional optimization, never the semantic fallback.
 - Cross-ISA tests must distinguish guest ISA from host ISA explicitly.
 - Run host-native JIT tests serially when the existing CI lane does so.
 - Use `RAX_NO_JIT=1` to isolate interpreter behavior and `RAX_JIT_VERIFY=1` to
-  compare native regions with the interpreter. Verification covers x86-64 guests
-  on x86-64 hosts, AArch64, Cortex-M, RISC-V and Hexagon guests and eBPF programs
-  on both hosts, and AArch32 programs in `rax-user`. It skips Cortex-M and RISC-V
-  memory shared by several processors, AArch32 programs with several threads, and
-  HVM clusters. Use `RAX_JIT_TRACE=1` for native-region crash attribution of
-  x86-64 guests on x86-64 hosts. These variables are presence switches; inspect
-  source before assuming value parsing.
+  compare native regions with the interpreter. Verification covers x86, AArch64,
+  AArch32, Cortex-M, RISC-V and Hexagon guests and eBPF programs on both hosts.
+  Except for x86 guests on x86-64 hosts, it skips memory shared by several
+  processors, harts or threads. The [reference][jit-verify] lists what else it
+  leaves out. Use `RAX_JIT_TRACE=1` for native-region crash attribution of x86
+  guests on x86-64 hosts. These variables are presence switches; inspect source
+  before assuming value parsing.
+
+[jit-verify]: docs/reference/environment-variables.md#rax_jit_verify
 
 ### 8.6 Floating point and vectors
 

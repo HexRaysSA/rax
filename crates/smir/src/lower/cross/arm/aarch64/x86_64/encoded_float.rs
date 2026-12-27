@@ -547,10 +547,6 @@ impl FloatInstruction {
             | Operation::ReciprocalStep { .. } => host.fma,
             Operation::FusedBfloat { .. } => host.fma && controls.is_default(),
             Operation::FusedLong { .. } => halves,
-            Operation::Round { .. } | Operation::RoundToWidth { .. } => host.sse42,
-            Operation::ToInteger { conversion, .. } => {
-                host.sse42 || conversion.direct(controls).is_some()
-            }
             Operation::Widen { .. } | Operation::Narrow { .. } => self.shape.double || halves,
             _ => true,
         }
@@ -615,7 +611,7 @@ impl Aarch64X86_64Lowerer {
             Operation::Round { rounding, exact } => {
                 let source = self.read_float(word.vn(), shape, X0)?;
                 self.emit_report_subnormal(shape, source);
-                self.emit_payload_check(shape, source, &mut slow);
+                self.emit_rounded_nan_check(shape, source, &mut slow);
                 if exact {
                     self.emit_exact_round(shape, rounding, X2, source);
                 } else {

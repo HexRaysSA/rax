@@ -38,6 +38,17 @@ impl PendingInterrupts {
         self.physical.is_some() || self.virtual_irq || self.virtual_fiq || self.virtual_serror
     }
 
+    /// The bits of PSTATE.DAIF that may mask a pending interrupt.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(in crate::aarch64) fn masks(&self) -> u8 {
+        let irq = self.virtual_irq || self.physical == Some(ExceptionType::Irq);
+        let fiq = self.virtual_fiq || self.physical == Some(ExceptionType::Fiq);
+        u8::from(self.virtual_serror) << 2 | u8::from(irq) << 1 | u8::from(fiq)
+    }
+
     pub(in crate::aarch64) fn deliverable(&self, cpu: &AArch64Cpu) -> Option<InterruptDelivery> {
         if let Some(kind) = self.physical.filter(|kind| cpu.interrupt_unmasked(*kind)) {
             return Some(InterruptDelivery::IrqOrFiq {

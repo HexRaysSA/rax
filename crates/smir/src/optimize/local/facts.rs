@@ -5,9 +5,9 @@
 //! register, whether a register still holds the value that an earlier operation
 //! read, and which bits of a register are known.
 
-use crate::hash::FastHashMap;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{GuestAddr, OpWidth, SrcOperand, VReg};
+use crate::optimize::analysis::register_map::RegisterMap;
 use crate::optimize::analysis::registers::holds_plain_value;
 
 use super::guest::{Guest, has_plain_operands};
@@ -48,7 +48,7 @@ impl Default for RegisterFacts {
 /// Register facts at one position of a block.
 #[derive(Default)]
 pub(in crate::optimize) struct Facts {
-    registers: FastHashMap<VReg, RegisterFacts>,
+    registers: RegisterMap<RegisterFacts>,
     /// For each recorded operation with one scalar result, the facts about its
     /// destination that the write replaced.
     prior: Vec<Option<Prior>>,
@@ -56,10 +56,13 @@ pub(in crate::optimize) struct Facts {
     last_exit: Option<usize>,
     /// Definitions before this index are not usable.
     floor: usize,
+    /// Memory for the registers of one operation.
+    operands: Vec<VReg>,
 }
 
-/// Whether `kind` can change registers that its metadata does not list.
-pub(super) fn is_barrier(kind: &OpKind) -> bool {
+/// Whether `kind` can change registers or flags that its metadata does not
+/// list.
+pub(in crate::optimize) fn is_barrier(kind: &OpKind) -> bool {
     matches!(
         kind,
         OpKind::ArmPauth(..)
@@ -72,13 +75,22 @@ pub(super) fn is_barrier(kind: &OpKind) -> bool {
 }
 
 impl Facts {
+    /// Go to the start of a block, where nothing is known. The memory stays
+    /// for the facts of that block.
+    pub(in crate::optimize) fn clear(&mut self) {
+        self.registers.clear();
+        self.prior.clear();
+        self.last_exit = None;
+        self.floor = 0;
+    }
+
     /// Known bits of `register`.
     pub(in crate::optimize) fn known(&self, register: VReg) -> KnownBits {
         match register {
             VReg::Imm(value) => KnownBits::constant(value as u64),
             _ => self
                 .registers
-                .get(&register)
+                .get(register)
                 .map_or(KnownBits::UNKNOWN, |facts| facts.known),
         }
     }
@@ -111,12 +123,12 @@ impl Facts {
             .filter(|(dest, _)| guest.tracks(*dest))
             .map_or(KnownBits::UNKNOWN, |(_, known)| known);
         // The operations of the scalar subset need no list of their operands.
-        let is_scalar = for_each_scalar_source(&op.kind, |source| {
-            self.registers.entry(*source).or_default().read = Some(index);
+        let is_scalar = for_each_scalar_source(&op.kind, |&source| {
+            self.registers.get_or_default(source).read = Some(index);
         });
         if is_scalar {
             debug_assert!(
-                op.kind.source_vregs().iter().all(|source| {
+                op.kind.source_vregs().iter().all(|&source| {
                     let facts = self.registers.get(source);
                     matches!(source, VReg::Imm(_))
                         || facts.is_some_and(|facts| facts.read == Some(index))
@@ -125,14 +137,16 @@ impl Facts {
                 op.kind
             );
         } else {
-            for source in op.kind.source_vregs() {
-                self.registers.entry(source).or_default().read = Some(index);
+            self.operands.clear();
+            op.kind.append_source_vregs(&mut self.operands);
+            for &source in &self.operands {
+                self.registers.get_or_default(source).read = Some(index);
             }
         }
         if let Some((register, _)) = scalar_result(&op.kind) {
             debug_assert_eq!(op.kind.dests(), [register]);
             let floor = self.floor;
-            let facts = self.registers.entry(register).or_default();
+            let facts = self.registers.get_or_default(register);
             self.prior.push(Some(Prior {
                 register,
                 write: facts.write.filter(|write| *write >= floor),
@@ -143,15 +157,16 @@ impl Facts {
             return;
         }
         self.prior.push(None);
-        let dests = op.kind.dests();
-        for &dest in &dests {
-            let facts = self.registers.entry(dest).or_default();
+        self.operands.clear();
+        op.kind.append_dests(&mut self.operands);
+        for &dest in &self.operands {
+            let facts = self.registers.get_or_default(dest);
             facts.write = Some(index);
             facts.known = KnownBits::UNKNOWN;
         }
         // Loads are the only other operations with known bits.
-        if let [dest] = dests.as_slice() {
-            self.registers.entry(*dest).or_default().known = known;
+        if let [dest] = *self.operands {
+            self.registers.get_or_default(dest).known = known;
         }
     }
 
@@ -162,7 +177,7 @@ impl Facts {
     }
 
     fn last_write(&self, register: VReg) -> Option<usize> {
-        self.registers.get(&register)?.write
+        self.registers.get(register)?.write
     }
 
     /// Index of the operation whose value of `register` the operation at
@@ -200,7 +215,7 @@ impl Facts {
     /// register, and the interpreter cannot take over between the two.
     pub(in crate::optimize) fn is_private_since(&self, register: VReg, index: usize) -> bool {
         self.registers
-            .get(&register)
+            .get(register)
             .and_then(|facts| facts.read)
             .is_none_or(|read| read <= index)
             && self.last_exit.is_none_or(|exit| exit < index)
@@ -211,7 +226,7 @@ impl Facts {
     /// Returns the facts that [`Self::restore_result`] needs.
     pub(super) fn withdraw_result(&mut self, index: usize, stand_in: VReg) -> Option<Prior> {
         let prior = self.prior.get(index).copied().flatten()?;
-        let facts = self.registers.entry(prior.register).or_default();
+        let facts = self.registers.get_or_default(prior.register);
         let result = Prior {
             register: prior.register,
             write: Some(index),
@@ -231,14 +246,14 @@ impl Facts {
     /// Undo [`Self::withdraw_result`].
     pub(super) fn restore_result(&mut self, result: Prior, stand_in: VReg) {
         self.forget(stand_in);
-        let facts = self.registers.entry(result.register).or_default();
+        let facts = self.registers.get_or_default(result.register);
         facts.write = result.write;
         facts.known = result.known;
     }
 
     /// Drop every fact about `register`.
     pub(super) fn forget(&mut self, register: VReg) {
-        self.registers.remove(&register);
+        self.registers.remove(register);
     }
 }
 

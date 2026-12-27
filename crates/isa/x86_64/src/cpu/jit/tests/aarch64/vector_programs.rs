@@ -55,7 +55,7 @@ pub(super) const SCALAR: &[&[u8]] = &[
 pub(super) fn code_window(mode: Mode) -> (u64, u64) {
     match mode {
         Mode::Long | Mode::Protected32 => (0x10_0000, 0x1F_F000),
-        Mode::Real16 => (0x4000, 0x8000),
+        Mode::Real16 | Mode::Virtual8086 => (0x4000, 0x8000),
     }
 }
 
@@ -233,7 +233,7 @@ pub(super) fn machines(mode: Mode) -> Pair {
     match mode {
         Mode::Long => machines_with_data_page(WRITABLE_DATA),
         // These modes run without paging.
-        Mode::Protected32 | Mode::Real16 => Pair::new(mode),
+        Mode::Protected32 | Mode::Real16 | Mode::Virtual8086 => Pair::new(mode),
     }
 }
 

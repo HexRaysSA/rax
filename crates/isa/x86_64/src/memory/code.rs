@@ -353,6 +353,20 @@ impl Mmu {
             .is_some_and(|host| self.has_own_code(host))
     }
 
+    /// Whether a store to the bytes from `first` to `last`, which reach at most
+    /// two pages, changes code of this CPU, also through another mapping.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    pub(crate) fn store_hits_own_code(
+        &mut self,
+        first: u64,
+        last: u64,
+        sregs: &SystemRegisters,
+    ) -> bool {
+        [first, last]
+            .into_iter()
+            .any(|address| self.is_code_page(address) || self.aliases_own_code(address, sregs))
+    }
+
     /// Report a store of `len` bytes at the host address `host` to every CPU
     /// with native code there.
     #[inline(always)]

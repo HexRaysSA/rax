@@ -1,8 +1,8 @@
 //! Integer arithmetic, comparisons and reductions of vector elements.
 //!
 //! SSE4 supplies what SSE2 lacks: signed bytes, unsigned halfwords and words in
-//! minimum and maximum, and shuffles by a register. A host without it uses the
-//! callback for those operations.
+//! minimum and maximum, and shuffles by a register. On a host without it, the
+//! emitter replaces those instructions by sequences.
 
 use crate::ir::ops::OpKind;
 use crate::ir::types::{VLaneOp, VReg, VecCmpCond, VecElementType, VecReduceOp, VecUnaryOp};
@@ -12,25 +12,6 @@ use crate::lower::regalloc::PhysReg;
 use super::Aarch64X86_64Lowerer;
 use super::asm::*;
 use super::vector::{splat, vector_extent};
-
-/// One instruction for each element size. The host may lack some of them.
-struct Sizes {
-    byte: Option<Sse>,
-    half: Option<Sse>,
-    word: Option<Sse>,
-    double: Option<Sse>,
-}
-
-impl Sizes {
-    fn get(&self, elem: VecElementType) -> Option<Sse> {
-        match elem.bytes() {
-            1 => self.byte,
-            2 => self.half,
-            4 => self.word,
-            _ => self.double,
-        }
-    }
-}
 
 pub(super) fn add(elem: VecElementType) -> Sse {
     match elem.bytes() {
@@ -56,62 +37,43 @@ pub(super) fn sign_bits(elem: VecElementType) -> u128 {
     splat(1 << (8 * bytes - 1), bytes)
 }
 
+/// The instruction for the lower or the higher of two integers, which
+/// doublewords lack.
+fn min_max(elem: VecElementType, signed: bool, maximum: bool) -> Option<Sse> {
+    let [byte, half, word] = match (signed, maximum) {
+        (true, true) => [PMAXSB, PMAXSW, PMAXSD],
+        (true, false) => [PMINSB, PMINSW, PMINSD],
+        (false, true) => [PMAXUB, PMAXUW, PMAXUD],
+        (false, false) => [PMINUB, PMINUW, PMINUD],
+    };
+    match elem.bytes() {
+        1 => Some(byte),
+        2 => Some(half),
+        4 => Some(word),
+        _ => None,
+    }
+}
+
+fn compare_equal(elem: VecElementType) -> Sse {
+    match elem.bytes() {
+        1 => PCMPEQB,
+        2 => PCMPEQW,
+        4 => PCMPEQD,
+        _ => PCMPEQQ,
+    }
+}
+
+/// The comparison of signed integers.
+fn compare_greater(elem: VecElementType) -> Sse {
+    match elem.bytes() {
+        1 => PCMPGTB,
+        2 => PCMPGTW,
+        4 => PCMPGTD,
+        _ => PCMPGTQ,
+    }
+}
+
 impl Aarch64X86_64Lowerer {
-    /// SSE4 instructions, or `None` if the host lacks them.
-    fn sse4(&self, op: Sse) -> Option<Sse> {
-        self.host.sse42.then_some(op)
-    }
-
-    pub(super) fn min_max(&self, elem: VecElementType, signed: bool, maximum: bool) -> Option<Sse> {
-        let sizes = match (signed, maximum) {
-            (true, true) => Sizes {
-                byte: self.sse4(PMAXSB),
-                half: Some(PMAXSW),
-                word: self.sse4(PMAXSD),
-                double: None,
-            },
-            (true, false) => Sizes {
-                byte: self.sse4(PMINSB),
-                half: Some(PMINSW),
-                word: self.sse4(PMINSD),
-                double: None,
-            },
-            (false, true) => Sizes {
-                byte: Some(PMAXUB),
-                half: self.sse4(PMAXUW),
-                word: self.sse4(PMAXUD),
-                double: None,
-            },
-            (false, false) => Sizes {
-                byte: Some(PMINUB),
-                half: self.sse4(PMINUW),
-                word: self.sse4(PMINUD),
-                double: None,
-            },
-        };
-        sizes.get(elem)
-    }
-
-    pub(super) fn compare_equal(&self, elem: VecElementType) -> Option<Sse> {
-        Sizes {
-            byte: Some(PCMPEQB),
-            half: Some(PCMPEQW),
-            word: Some(PCMPEQD),
-            double: self.sse4(PCMPEQQ),
-        }
-        .get(elem)
-    }
-
-    pub(super) fn compare_greater(&self, elem: VecElementType) -> Option<Sse> {
-        Sizes {
-            byte: Some(PCMPGTB),
-            half: Some(PCMPGTW),
-            word: Some(PCMPGTD),
-            double: self.sse4(PCMPGTQ),
-        }
-        .get(elem)
-    }
-
     pub(super) fn lower_vector_integer(&mut self, kind: &OpKind) -> Result<bool, LowerError> {
         match *kind {
             OpKind::VAdd {
@@ -227,12 +189,12 @@ impl Aarch64X86_64Lowerer {
             VLaneOp::Sub => Some(subtract(elem)),
             VLaneOp::Mul => match elem {
                 VecElementType::I16 => Some(PMULLW),
-                VecElementType::I32 => self.sse4(PMULLD),
+                VecElementType::I32 => Some(PMULLD),
                 VecElementType::I8 => return self.lower_byte_multiply(dst, src1, src2, bytes),
                 _ => None,
             },
-            VLaneOp::Min => self.min_max(elem, signed, false),
-            VLaneOp::Max => self.min_max(elem, signed, true),
+            VLaneOp::Min => min_max(elem, signed, false),
+            VLaneOp::Max => min_max(elem, signed, true),
             VLaneOp::And => Some(PAND),
             VLaneOp::Or => Some(POR),
             VLaneOp::Xor => Some(PXOR),
@@ -425,8 +387,8 @@ impl Aarch64X86_64Lowerer {
             self.sse(POR, X2, X3);
             return true;
         }
-        let maximum = self.min_max(elem, signed, true);
-        let minimum = self.min_max(elem, signed, false);
+        let maximum = min_max(elem, signed, true);
+        let minimum = min_max(elem, signed, false);
         let (Some(maximum), Some(minimum)) = (maximum, minimum) else {
             return false;
         };
@@ -444,8 +406,7 @@ impl Aarch64X86_64Lowerer {
         bytes: usize,
         signed: bool,
     ) -> Result<bool, LowerError> {
-        if self.min_max(elem, signed, true).is_none() || self.min_max(elem, signed, false).is_none()
-        {
+        if min_max(elem, signed, true).is_none() {
             return Ok(false);
         }
         let first = self.read_vector(src1, X0)?;
@@ -466,10 +427,7 @@ impl Aarch64X86_64Lowerer {
         let Some(bytes) = vector_extent(elem, lanes).filter(|_| !elem.is_float()) else {
             return Ok(false);
         };
-        let (Some(equal), Some(greater)) = (self.compare_equal(elem), self.compare_greater(elem))
-        else {
-            return Ok(false);
-        };
+        let (equal, greater) = (compare_equal(elem), compare_greater(elem));
         // Reduce every condition to "equal", "greater" or the opposite of one.
         let (operands, compare, signed, inverted) = match cond {
             VecCmpCond::Eq => ([src1, src2], equal, true, false),
@@ -491,7 +449,7 @@ impl Aarch64X86_64Lowerer {
         let second = self.read_vector(operands[1], X1)?;
         if signed {
             self.vector_op(compare, X2, first, second);
-        } else if let Some(maximum) = self.min_max(elem, false, true) {
+        } else if let Some(maximum) = min_max(elem, false, true) {
             // first <= second if the maximum of the two is second.
             self.vector_op(maximum, X2, first, second);
             self.sse(equal, X2, second);
@@ -527,20 +485,10 @@ impl Aarch64X86_64Lowerer {
             return Ok(false);
         };
         let element = elem.bytes();
-        let table = self.host.sse42;
         match op {
             VecUnaryOp::Not => return self.lower_vector_not(dst, src, bytes),
             VecUnaryOp::Rbit | VecUnaryOp::Cnt if element != 1 => return Ok(false),
             VecUnaryOp::Clz | VecUnaryOp::Cls if element > 4 => return Ok(false),
-            VecUnaryOp::Rbit
-            | VecUnaryOp::Cnt
-            | VecUnaryOp::Clz
-            | VecUnaryOp::Cls
-            | VecUnaryOp::Abs
-                if !table =>
-            {
-                return Ok(false);
-            }
             VecUnaryOp::Rev16 | VecUnaryOp::Rev32 | VecUnaryOp::Rev64 => {
                 return self.lower_reverse(dst, src, elem, bytes, op);
             }
@@ -591,21 +539,14 @@ impl Aarch64X86_64Lowerer {
         Ok(true)
     }
 
-    /// Set each element of `dst` to all copies of the sign of `src`. For
-    /// doublewords this needs SSE4.2.
+    /// Set each element of `dst` to all copies of the sign of `src`.
     pub(super) fn emit_sign_masks(&mut self, dst: PhysReg, src: PhysReg, elem: VecElementType) {
-        let greater = match elem.bytes() {
-            1 => PCMPGTB,
-            2 => PCMPGTW,
-            4 => PCMPGTD,
-            _ => PCMPGTQ,
-        };
         self.zero_vector(dst);
-        self.sse(greater, dst, src);
+        self.sse(compare_greater(elem), dst, src);
     }
 
     /// Set `dst` to the absolute values of `src`. The smallest integer stays as
-    /// it is. The host has SSE4.2. Uses `X3` for doublewords.
+    /// it is. Uses `X3` for doublewords.
     pub(super) fn emit_absolute(&mut self, dst: PhysReg, src: PhysReg, elem: VecElementType) {
         match elem.bytes() {
             1 => self.sse(PABSB, dst, src),
@@ -680,7 +621,7 @@ impl Aarch64X86_64Lowerer {
             _ => 8,
         };
         let element = elem.bytes();
-        if !self.host.sse42 || element >= container {
+        if element >= container {
             return Ok(false);
         }
         // Element `i` of a container of `n` elements comes from `n - 1 - i`.
@@ -713,10 +654,10 @@ impl Aarch64X86_64Lowerer {
         let element = elem.bytes() as usize;
         let combine = match op {
             VecReduceOp::Add => Some(add(elem)),
-            VecReduceOp::SMax => self.min_max(elem, true, true),
-            VecReduceOp::SMin => self.min_max(elem, true, false),
-            VecReduceOp::UMax => self.min_max(elem, false, true),
-            VecReduceOp::UMin => self.min_max(elem, false, false),
+            VecReduceOp::SMax => min_max(elem, true, true),
+            VecReduceOp::SMin => min_max(elem, true, false),
+            VecReduceOp::UMax => min_max(elem, false, true),
+            VecReduceOp::UMin => min_max(elem, false, false),
             VecReduceOp::SAddLong | VecReduceOp::UAddLong => {
                 let signed = op == VecReduceOp::SAddLong;
                 return self.lower_long_sum(dst, src, elem, bytes, signed);

@@ -579,35 +579,15 @@ impl AArch64Cpu {
         let rn = ((insn >> 5) & 0x1F) as usize;
         let rd = (insn & 0x1F) as usize;
         let lanes = if q == 1 { 4 } else { 2 };
-        let op1 = self.v[rn];
-        let op3 = self.v[rd];
-        let bf16 = |v: u128, lane: usize| -> u16 { (v >> (lane * 16)) as u16 };
-        let (op2, idx): (u128, Option<usize>) = if is_indexed {
-            let l = (insn >> 21) & 1;
-            let m = (insn >> 20) & 1;
-            let h = (insn >> 11) & 1;
-            let rm = (((insn >> 16) & 0xF) | (m << 4)) as usize; // Vm = M:Rm
-            (self.v[rm], Some(((h << 1) | l) as usize)) // index H:L selects a bf16 pair
-        } else {
-            let rm = ((insn >> 16) & 0x1F) as usize;
-            (self.v[rm], None)
-        };
-        let _ = &bf16;
-        let mut result = self.v[rd];
-        for e in 0..lanes {
-            let acc_bits = (op3 >> (e * 32)) as u32;
-            let n_pair = (op1 >> (e * 32)) as u32;
-            let m_pair = match idx {
-                Some(ix) => (op2 >> (ix * 32)) as u32,
-                None => (op2 >> (e * 32)) as u32,
-            };
-            let r = bf16_dot_result_with_fpcr(bfdotadd_ebf0(acc_bits, n_pair, m_pair), self.fpcr);
-            result = (result & !(0xFFFF_FFFFu128 << (e * 32))) | ((r as u128) << (e * 32));
+        // Vm is M:Rm in both forms.
+        let rm = ((insn >> 16) & 0x1F) as usize;
+        let mut second = self.v[rm];
+        if is_indexed {
+            // H:L selects a pair of numbers.
+            let index = (insn >> 11 & 1) << 1 | (insn >> 21 & 1);
+            second = same_words((second >> (32 * index)) as u32);
         }
-        if q == 0 {
-            result &= 0xFFFF_FFFF_FFFF_FFFF;
-        }
-        self.v[rd] = result;
+        self.v[rd] = bf16_dot_products(self.v[rd], self.v[rn], second, lanes, self.fpcr);
         Ok(CpuExit::Continue)
     }
 
@@ -646,26 +626,7 @@ impl AArch64Cpu {
         let rn = ((insn >> 5) & 0x1F) as usize;
         let rm = ((insn >> 16) & 0x1F) as usize;
         let rd = (insn & 0x1F) as usize;
-        let op1 = self.v[rn];
-        let op2 = self.v[rm];
-        let acc = self.v[rd];
-        let mut result = 0u128;
-        for i in 0..2 {
-            for j in 0..2 {
-                let lane = 2 * i + j;
-                let acc_bits = (acc >> (lane * 32)) as u32;
-                // Two bfdotadd steps over the k=0,1 and k=2,3 bf16 pairs, exactly
-                // as qemu gvec_bfmmla processes each output lane.
-                let n01 = (op1 >> ((4 * i) * 16)) as u32; // bf16 lanes 4i, 4i+1
-                let m01 = (op2 >> ((4 * j) * 16)) as u32; // bf16 lanes 4j, 4j+1
-                let n23 = (op1 >> ((4 * i + 2) * 16)) as u32; // lanes 4i+2, 4i+3
-                let m23 = (op2 >> ((4 * j + 2) * 16)) as u32; // lanes 4j+2, 4j+3
-                let s = bfdotadd_ebf0(acc_bits, n01, m01);
-                let r = bf16_dot_result_with_fpcr(bfdotadd_ebf0(s, n23, m23), self.fpcr);
-                result |= (r as u128) << (lane * 32);
-            }
-        }
-        self.v[rd] = result;
+        self.v[rd] = bf16_matrix_product(self.v[rd], self.v[rn], self.v[rm], self.fpcr);
         Ok(CpuExit::Continue)
     }
 

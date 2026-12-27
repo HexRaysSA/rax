@@ -1,17 +1,23 @@
 //! The ARM926 boards as native A32 and T32 regions need them.
 //!
 //! Regions run between two events of the board's timers, or up to the next
-//! deadline of an external platform on a retirement clock. RAM behind a TCM,
-//! the boot ROM and the devices belong to the interpreter.
+//! deadline of an external platform on a retirement clock. They access RAM
+//! and the TCMs, and load from the boot ROM. The devices and stores to the
+//! boot ROM belong to the interpreter.
 
 use rax_contracts::{RetirementRun, VcpuExit};
 use rax_core::Result;
 use rax_core::timing::{ClockMode, TimingContext};
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
-use rax_isa_arm::aarch32::memory::mmu_v5::V5Access;
-use rax_model_arm::decoder::DecodedInsn;
+use rax_isa_arm::aarch32::jit::physical::{Backing, PrivatePage};
+use rax_isa_arm::aarch32::jit::{TranslationScope, system};
+use rax_isa_arm::aarch32::memory::mmu_v5::{self, V5Access, V5MmuConfig, V5Translation};
+use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
-use super::super::native::{self, NativeBoard, NativeExecution, PageUse, Quiet};
+use super::super::native::{
+    self, MemoryMap, NativeBoard, NativeExecution, PageUse, PhysicalPage, Quiet,
+};
+use super::super::read_descriptor;
 use super::platform::{Instance, Lines};
 use super::{Arm926BoardBridge, Arm926BoardVcpu, BOOT_ROM_SIZE, BoardPeripherals, StepStart};
 
@@ -70,27 +76,40 @@ fn instructions_before_deadline(platform: &Instance, clock: &TimingContext, samp
 }
 
 impl Arm926BoardBridge {
-    /// The guest RAM page behind the physical page at `physical`, if it is
-    /// not covered by the boot ROM or by devices.
-    fn ram_page(&self, physical: u32) -> Option<u64> {
-        if self.platform.is_some() {
-            return Some(u64::from(physical));
-        }
-        let is_device = (0x1000_0000..0x2000_0000).contains(&physical);
-        let is_integrator_window = match &self.inner.borrow().devices {
-            BoardPeripherals::IntegratorCp(devices) => {
-                let is_rom_alias =
-                    !devices.cm.remap_enabled() && (physical as usize) < BOOT_ROM_SIZE;
-                is_rom_alias
-                    || (0x2400_0000..0x2404_0000).contains(&physical)
-                    || (0xc000_0000..0xd000_0000).contains(&physical)
-            }
-            BoardPeripherals::VersatilePb(_) | BoardPeripherals::Platform { .. } => false,
+    /// The translation of `address`, without a trace of the query.
+    fn probe(&self, address: u32, access: V5Access) -> Option<V5Translation> {
+        let state = self.inner.borrow();
+        // Without the MMU of this core, addresses are physical.
+        let config = if state.use_v5_mmu {
+            state.v5_mmu
+        } else {
+            V5MmuConfig::default()
         };
-        if is_device || is_integrator_window {
+        let walk = |physical| read_descriptor(&self.mem, self.ram_address(physical));
+        mmu_v5::translate_v5(&config, address, state.privileged, access, walk).ok()
+    }
+
+    /// The page of RAM or ROM at `physical`, if it is not covered by devices.
+    fn memory_page(&self, physical: u32) -> Option<Backing> {
+        const ROM_WINDOW: std::ops::Range<u32> = 0x2400_0000..0x2404_0000;
+
+        if self.platform.is_some() {
+            return Some(Backing::Ram(u64::from(physical)));
+        }
+        if (0x1000_0000..0x2000_0000).contains(&physical) {
             return None;
         }
-        Some(self.ram_address(physical))
+        if let BoardPeripherals::IntegratorCp(devices) = &self.inner.borrow().devices {
+            let is_rom_alias = !devices.cm.remap_enabled() && (physical as usize) < BOOT_ROM_SIZE;
+            if is_rom_alias || ROM_WINDOW.contains(&physical) {
+                let offset = physical as usize % BOOT_ROM_SIZE;
+                return PrivatePage::of_rom(&devices.boot_rom, offset).map(Backing::Private);
+            }
+            if (0xc000_0000..0xd000_0000).contains(&physical) {
+                return None;
+            }
+        }
+        Some(Backing::Ram(self.ram_address(physical)))
     }
 }
 
@@ -123,6 +142,21 @@ impl NativeBoard for Arm926BoardVcpu {
         }
     }
 
+    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+        self.sync_bridge_from_cpu();
+        // The bridge serves the TCMs. Transfers of coprocessor registers are
+        // those of the CPU, which has them for that.
+        let is_transfer = matches!(insn.mnemonic, Mnemonic::MCR | Mnemonic::MRC);
+        if !is_transfer {
+            self.swap_tcm();
+        }
+        let is_done = system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn);
+        if !is_transfer {
+            self.swap_tcm();
+        }
+        is_done
+    }
+
     fn retire(&mut self, instructions: u32) {
         self.bridge.inner.borrow_mut().devices.tick(instructions);
         self.insn_count = self.insn_count.wrapping_add(u64::from(instructions));
@@ -152,33 +186,37 @@ impl NativeBoard for Arm926BoardVcpu {
         Quiet::new(instructions, lines.irq, lines.fiq, &self.cpu)
     }
 
-    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<u64> {
+    fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage> {
         self.sync_bridge_from_cpu();
         let access = match access {
             PageUse::Fetch => V5Access::Execute,
             PageUse::Read => V5Access::Read,
             PageUse::Write => V5Access::Write,
         };
-        let mut first = None;
-        for offset in (0..PAGE_SIZE as u32).step_by(SUBPAGE_SIZE) {
-            let translated = self.bridge.translate(page.wrapping_add(offset), access);
-            let Ok((modified, physical)) = translated else {
-                // The query is not an access: it leaves no fault behind.
-                self.bridge.inner.borrow_mut().last_v5_fault = None;
-                return None;
-            };
-            let tcm = &self.cpu.tcm;
-            let is_tightly_coupled = match access {
-                V5Access::Execute => tcm.itcm.offset_of(modified, 1).is_some(),
-                V5Access::Read | V5Access::Write => tcm.contains_data(modified, 1),
-            };
-            let base = *first.get_or_insert(physical);
-            if is_tightly_coupled || physical != base.wrapping_add(offset) {
-                return None;
+        let first = self.bridge.probe(page, access)?;
+        let mut is_contiguous = first.pa % PAGE_SIZE as u32 == 0;
+        if !first.is_uniform_page {
+            for offset in (SUBPAGE_SIZE as u32..PAGE_SIZE as u32).step_by(SUBPAGE_SIZE) {
+                let subpage = self.bridge.probe(page.wrapping_add(offset), access)?;
+                is_contiguous &= subpage.pa == first.pa.wrapping_add(offset);
             }
         }
-        let physical = first.filter(|physical| physical % PAGE_SIZE as u32 == 0)?;
-        self.bridge.ram_page(physical)
+        // A TCM covers whole pages, whatever their translation is.
+        let is_fetch = access == V5Access::Execute;
+        let backing = match PrivatePage::of_tcm(&mut self.cpu.tcm, first.mva, is_fetch) {
+            Some(page) => Backing::Private(page),
+            None if is_contiguous => self.bridge.memory_page(first.pa)?,
+            None => return None,
+        };
+        Some(PhysicalPage {
+            backing,
+            // These cores have no ASID, and a system ends all translations
+            // when it changes the address space.
+            scope: TranslationScope {
+                is_page: first.is_small_page,
+                global_domain: None,
+            },
+        })
     }
 
     fn exclusive_address(&self) -> Option<u32> {
@@ -198,10 +236,23 @@ impl NativeBoard for Arm926BoardVcpu {
         self.cpu.has_big_endian_data()
     }
 
-    fn memory_map(&self) -> u32 {
-        match &self.bridge.inner.borrow().devices {
-            BoardPeripherals::IntegratorCp(devices) => u32::from(devices.cm.remap_enabled()),
-            BoardPeripherals::VersatilePb(_) | BoardPeripherals::Platform { .. } => 0,
+    fn memory_map(&self) -> MemoryMap {
+        let (decoder, rom) = match &self.bridge.inner.borrow().devices {
+            BoardPeripherals::IntegratorCp(devices) => (
+                u32::from(devices.cm.remap_enabled()),
+                devices.boot_rom.as_ptr() as usize,
+            ),
+            BoardPeripherals::VersatilePb(_) | BoardPeripherals::Platform { .. } => (0, 0),
+        };
+        let [data, instructions] = self.cpu.tcm.sram_addresses();
+        MemoryMap {
+            decoder,
+            private: [data, instructions, rom],
         }
+    }
+
+    fn private_writes(&self) -> u64 {
+        let rom_writes = self.bridge.inner.borrow().rom_writes;
+        self.cpu.tcm.writes().wrapping_add(rom_writes)
     }
 }

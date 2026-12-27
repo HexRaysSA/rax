@@ -40,6 +40,8 @@ pub(super) struct CodePage {
     pub(super) version: u64,
     /// The count of stores to the page and the slice at that time.
     read: Option<(u64, u64)>,
+    /// One bit for each word that was an instruction of a region.
+    code: [u64; PAGE as usize / 4 / 64],
 }
 
 impl CodePage {
@@ -50,7 +52,23 @@ impl CodePage {
             contents: Box::new([0; PAGE as usize / 8]),
             version: 1,
             read: None,
+            code: [0; PAGE as usize / 4 / 64],
         }
+    }
+
+    /// Whether the word with this index in the page was compiled.
+    pub(super) fn has_code(&self, index: usize) -> bool {
+        self.code[index / 64] & 1 << (index % 64) != 0
+    }
+
+    pub(super) fn add_code(&mut self, index: usize) {
+        self.code[index / 64] |= 1 << (index % 64);
+    }
+
+    /// Read the page again before its contents are compared, although no
+    /// store to it was counted.
+    pub(super) fn forget_contents(&mut self) {
+        self.read = None;
     }
 
     /// Read the page at `host` unless this was done at the same time.
@@ -88,12 +106,14 @@ pub(super) struct Compiled {
     pub(super) region: Region,
     /// The region has HVX packets.
     pub(super) vector: bool,
+    /// The region is one of `Regions::tails`.
+    pub(super) tail: bool,
     pub(super) pages: Vec<Page>,
     runs: Vec<Run>,
     /// The generation of each space for which the code is known to be current.
     generations: [u64; SPACES],
-    /// The Monitor's instruction cache had all lines in this version of it.
-    pub(super) cached: Option<(Mapping, u64)>,
+    /// The Monitor's instruction cache had all lines in this state of it.
+    pub(super) cached: Option<Lines>,
     absent: u8,
 }
 
@@ -113,6 +133,7 @@ impl Compiled {
         let mut compiled = Self {
             vector: (0..region.packets().count()).any(|index| region.vector(index)),
             region,
+            tail: false,
             pages,
             runs: Vec::new(),
             generations: [0; SPACES],
@@ -133,7 +154,7 @@ impl Compiled {
     }
 
     /// Addresses and values of all instruction words.
-    fn words(&self) -> impl Iterator<Item = (u32, u32)> {
+    pub(super) fn words(&self) -> impl Iterator<Item = (u32, u32)> {
         self.region.packets().flat_map(|(pc, words)| {
             let words = words.iter().flatten().enumerate();
             words.map(move |(index, &word)| (pc.wrapping_add(4 * index as u32), word))
@@ -201,20 +222,31 @@ impl HexagonVcpu {
         self.hardware().map_or(0, |hw| hw.table_versions()[1])
     }
 
-    pub(super) fn compile_region(&mut self, regions: &mut Regions, pc: u32) -> Option<Compiled> {
+    /// Compile the region at `pc`, or a tail with this number of packets.
+    pub(super) fn compile_region(
+        &mut self,
+        regions: &mut Regions,
+        pc: u32,
+        tail: Option<usize>,
+    ) -> Option<Compiled> {
+        let known = self.jit.region_options;
         let options = Options {
-            single: self.jit.verify && !regions.shared,
+            packets: tail.unwrap_or(known.packets),
+            single: tail.is_some() || self.jit.verify && !regions.shared,
             ordered: regions.shared,
             big_endian: self.endian == Endianness::Big,
-            ..self.jit.region_options
+            ..known
         };
         let registers = self.regs.clone();
         let isa = self._isa;
         // `insert` gives the region this index.
         const { assert!(CAPACITY <= 1 << u16::BITS) };
         let identity = regions.compiled.len() as u16;
-        let stop = self.jit.stop;
-        let fetch = &mut |pc| (stop != Some(pc)).then(|| self.packet_at(pc)).flatten();
+        let stops = Arc::clone(&self.jit.stops);
+        let fetch = &mut |pc: u32| {
+            let is_stop = stops.contains(pc.into());
+            (!is_stop).then(|| self.packet_at(pc)).flatten()
+        };
         let region = Region::compile(isa, pc, &registers, options, identity, fetch)?;
         let mut pages: Vec<Page> = Vec::new();
         for (pc, words) in region.packets() {
@@ -225,7 +257,11 @@ impl HexagonVcpu {
                 }
             }
         }
-        Some(Compiled::new(region, pages, self.endian))
+        let compiled = Compiled::new(region, pages, self.endian);
+        Some(Compiled {
+            tail: tail.is_some(),
+            ..compiled
+        })
     }
 
     /// Words of the packet at `pc`, or None if they cannot be fetched.
@@ -317,7 +353,8 @@ impl HexagonVcpu {
             }
         }
         if self.hardware().is_some() {
-            return self.compare_lines(regions.space.mapping, compiled);
+            let state = regions.space.lines(self.instruction_cache_version());
+            return self.compare_lines(state, compiled);
         }
         for index in 0..compiled.pages.len() {
             let page = compiled.pages[index];
@@ -333,8 +370,7 @@ impl HexagonVcpu {
     }
 
     /// Compare a region with what the Monitor processor fetches.
-    fn compare_lines(&self, mapping: Mapping, compiled: &mut Compiled) -> Check {
-        let state = (mapping, self.instruction_cache_version());
+    fn compare_lines(&self, state: Lines, compiled: &mut Compiled) -> Check {
         if compiled.cached == Some(state) {
             return Check::Current;
         }

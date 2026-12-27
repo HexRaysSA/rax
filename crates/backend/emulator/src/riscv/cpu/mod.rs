@@ -27,7 +27,9 @@ mod reservations;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use rax_contracts::{ClockIdle, MemAccess, RetirementRun, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{
+    ClockIdle, MemAccess, OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit,
+};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_isa_riscv::cpu::{Priv, cause};
 use rax_isa_riscv::{RiscVConfig, RiscVCpu};
@@ -108,6 +110,11 @@ pub struct RiscVVcpu {
     last_remote_icache_epoch: u64,
     /// Address of the last instruction of the last step.
     attempted: u64,
+    /// Addresses in front of which [`VCpu::step_insns`] stops.
+    stop_ranges: Arc<StopRanges>,
+    /// Whether the owner can have changed the memory since [`VCpu::step_insns`]
+    /// compared native code with it.
+    has_owner_changes: bool,
 }
 
 impl RiscVVcpu {
@@ -226,6 +233,8 @@ impl RiscVVcpu {
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
             attempted: 0,
+            stop_ranges: Arc::default(),
+            has_owner_changes: true,
         }
     }
 
@@ -277,6 +286,8 @@ impl RiscVVcpu {
             last_remote_tlb_epoch: 0,
             last_remote_icache_epoch: 0,
             attempted: 0,
+            stop_ranges: Arc::default(),
+            has_owner_changes: true,
             user: Some(RvUser {
                 translation,
                 last_fault,
@@ -531,6 +542,7 @@ impl VCpu for RiscVVcpu {
                 {
                     candidate.jit_enabled = self.jit_enabled;
                 }
+                candidate.stop_ranges = self.stop_ranges.clone();
                 candidate.set_state(state)?;
                 candidate.set_emulator_state(emulator)?;
                 candidate.stage_without_reservation();
@@ -771,7 +783,21 @@ impl VCpu for RiscVVcpu {
         until: Option<u64>,
         attempted: &mut u64,
     ) -> Result<Option<VcpuExit>> {
-        self.step_until(budget, until, attempted)
+        self.step_until(budget, until, attempted, OwnerChanges::Possible)
+    }
+
+    fn continue_insns(
+        &mut self,
+        budget: u64,
+        until: Option<u64>,
+        attempted: &mut u64,
+    ) -> Result<Option<VcpuExit>> {
+        self.step_until(budget, until, attempted, OwnerChanges::None)
+    }
+
+    fn set_stop_ranges(&mut self, stops: &Arc<StopRanges>) -> bool {
+        self.stop_ranges = Arc::clone(stops);
+        true
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {

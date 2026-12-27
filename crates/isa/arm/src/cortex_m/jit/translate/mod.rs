@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rax_smir::ir::types::{BlockId, FunctionId, VReg};
 use rax_smir::ir::{SmirFunction, Terminator};
 
+use super::KeyMap;
 use super::emit::{Emitter, W32, imm, src, x};
 use super::exclusive::Reserved;
 use super::exit::ExitInfo;
@@ -31,7 +32,7 @@ pub(super) struct Translation {
     /// Instructions each block retires at its end.
     pub counts: HashMap<BlockId, u64>,
     /// The state at the exits in the middle of blocks, by the PC they report.
-    pub exit_state: HashMap<u64, ExitInfo>,
+    pub exit_state: KeyMap<ExitInfo>,
     /// The most instructions between two checks of the limit.
     pub longest_path: u64,
 }

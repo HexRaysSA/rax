@@ -30,7 +30,7 @@ impl Decoder<'_> {
                 link: None,
                 write: PcWrite::Interwork,
             }),
-            Mnemonic::BXJ if !self.config.profile.has_jazelle_dbx() => {
+            Mnemonic::BXJ if !self.config.jazelle => {
                 let target = self.branch_register()?;
                 matches!(target, Value::Reg(_)).then_some(Op::BranchRegister {
                     target,
@@ -63,8 +63,10 @@ impl Decoder<'_> {
             Mnemonic::MSR => self.write_status(),
             Mnemonic::CPS => self.change_masks(),
             Mnemonic::SETEND => Some(self.select_data_order()),
-            Mnemonic::MRC => self.read_thread_id(),
-            Mnemonic::MCR => self.maintain_cache(),
+            Mnemonic::MRC => self
+                .transfer_thread_id()
+                .or_else(|| self.read_system_control()),
+            Mnemonic::MCR => self.transfer_thread_id().or_else(|| self.maintain_cache()),
             _ => None,
         }
     }
@@ -212,8 +214,9 @@ impl Decoder<'_> {
         })
     }
 
-    /// SETEND. The runtime runs it if it changes CPSR.E, because the region
-    /// is compiled for one byte order.
+    /// SETEND. The runtime executes it if it changes CPSR.E, because the
+    /// region is compiled for one byte order, and goes on in a region for the
+    /// other one.
     fn select_data_order(&self) -> Op {
         let is_big_endian = self.bit(if self.thumb { 3 } else { 9 });
         Op::WriteStatus {
@@ -258,21 +261,37 @@ impl Decoder<'_> {
         })
     }
 
-    /// MRC p15, 0, Rt, c13, c0 with opcode 2, 3 or 4.
-    fn read_thread_id(&self) -> Option<Op> {
+    /// MRC or MCR p15, 0, Rt, c13, c0 with opcode 2, 3 or 4. The access rules
+    /// are part of the admission.
+    fn transfer_thread_id(&self) -> Option<Op> {
+        const READS: u32 = 1 << 20;
+
         if self.config.profile.is_pre_v6() {
             return None;
         }
-        let which = match self.raw & 0x0fff_0fff {
-            0x0e1d_0f50 => ThreadId::ReadWrite,
-            0x0e1d_0f70 => ThreadId::ReadOnly,
-            0x0e1d_0f90 => ThreadId::Privileged,
+        let which = match self.raw & 0x0fff_0fff & !READS {
+            0x0e0d_0f50 => ThreadId::ReadWrite,
+            0x0e0d_0f70 => ThreadId::ReadOnly,
+            0x0e0d_0f90 => ThreadId::Privileged,
             _ => return None,
         };
-        Some(Op::ReadThreadId {
-            rd: core_register(self.field(12, 4))?,
-            which,
+        let rt = core_register(self.field(12, 4))?;
+        Some(if self.raw & READS != 0 {
+            Op::ReadThreadId { rd: rt, which }
+        } else {
+            Op::WriteThreadId { rt, which }
         })
+    }
+
+    /// MRC p15, 0, Rt, c1, c0, 0. Linux compares the register with the value
+    /// that it wants for each system call. Cores before ARMv6 have read-only
+    /// bits that differ between them.
+    fn read_system_control(&self) -> Option<Op> {
+        let is_read = self.raw & 0x0fff_0fff == 0x0e11_0f10;
+        if !is_read || self.config.profile.is_pre_v6() {
+            return None;
+        }
+        core_register(self.field(12, 4)).map(|rd| Op::ReadSystemControl { rd })
     }
 
     /// ISB. The instructions after it are those that other CPUs and devices

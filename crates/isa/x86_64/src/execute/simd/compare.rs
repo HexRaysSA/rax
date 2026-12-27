@@ -83,7 +83,7 @@ pub fn cmpps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     } else if ctx.operand_size_override {
         // CMPPD - packed double
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };
@@ -110,7 +110,7 @@ pub fn cmpps(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     } else {
         // CMPPS - packed single
         let (src_lo, src_hi) = if is_memory {
-            (vcpu.read_mem(addr, 8)?, vcpu.read_mem(addr + 8, 8)?)
+            vcpu.load_xmm(addr)?
         } else {
             (vcpu.regs.xmm[rm as usize][0], vcpu.regs.xmm[rm as usize][1])
         };

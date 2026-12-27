@@ -1,4 +1,5 @@
 use super::*;
+use crate::execute::system::x86_real_mode_segment;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -120,8 +121,8 @@ fn far_returns_in_real_mode_go_to_every_segment() {
         for (from, to) in [(0x100_u16, 0x203_u16), (0x103, 0x200), (0x102, 0x301)] {
             let mut vcpu = test_vcpu();
             vcpu.sregs.cr0 = 0;
-            vcpu.set_sreg(1, from);
-            vcpu.set_sreg(2, 0x400);
+            vcpu.sregs.cs = x86_real_mode_segment(from, false);
+            vcpu.sregs.ss = x86_real_mode_segment(0x400, false);
             vcpu.regs.rip = 0x10;
             vcpu.regs.rsp = 0x80;
             let code = u64::from(from) * 16 + 0x10;

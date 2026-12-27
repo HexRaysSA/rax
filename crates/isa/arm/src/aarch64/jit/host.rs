@@ -405,21 +405,6 @@ pub(super) fn host_access(
     Some(operations)
 }
 
-/// Whether the writeback of `operations` keeps a 16-byte aligned SP aligned.
-pub(super) fn writeback_keeps_sp_aligned(operations: &[OpKind]) -> bool {
-    operations.iter().all(|operation| {
-        let OpKind::ArmHostAccess(ArmHostAccess {
-            writeback: Some(writeback),
-            ..
-        }) = operation
-        else {
-            return true;
-        };
-        writeback.register != VReg::Arch(ArchReg::Arm(ArmReg::Sp))
-            || matches!(writeback.amount, SrcOperand::Imm(amount) if amount % 16 == 0)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,23 +556,6 @@ mod tests {
             0xec40_0400, // pair of size 3
         ] {
             assert_eq!(access(word), None, "{word:#010x}");
-        }
-    }
-
-    #[test]
-    fn only_multiples_of_sixteen_keep_sp_aligned() {
-        for (word, aligned) in [
-            (0x4c9f_7be2, true),  // st1 {v2.4s}, [sp], #16
-            (0x0c9f_7be2, false), // st1 {v2.2s}, [sp], #8
-            (0x4c81_7be2, false), // st1 {v2.4s}, [sp], x1
-            (0x0c9f_7822, true),  // st1 {v2.2s}, [x1], #8
-        ] {
-            let operations = host_access(word, 0, || VReg::virt(0)).unwrap();
-            assert_eq!(
-                writeback_keeps_sp_aligned(&operations),
-                aligned,
-                "{word:#010x}"
-            );
         }
     }
 }

@@ -4,8 +4,6 @@
 //! x86-64 saturates like AArch64 for bytes and halfwords. The code compares the
 //! result with the exact one and sets QC out of line. For wider elements the
 //! callback computes a result that saturates.
-//!
-//! All of this needs SSE4. A host without it uses the callback.
 
 use crate::ir::ops::{
     ArmSimdLongKind, ArmSimdLongOp, ArmSimdNarrowKind, ArmSimdNarrowMode, ArmSimdNarrowOp,
@@ -48,9 +46,6 @@ impl Aarch64X86_64Lowerer {
         guest_pc: u64,
         kind: &OpKind,
     ) -> Result<bool, LowerError> {
-        if !self.host.sse42 {
-            return Ok(false);
-        }
         let slow = match kind {
             OpKind::ArmSimdSaturating(op) if op.shape_valid() => self.lower_saturating(op)?,
             OpKind::ArmSimdLong(op) if op.shape_valid() => Some(self.lower_long(op)?),
@@ -185,7 +180,7 @@ impl Aarch64X86_64Lowerer {
                 let saturated = self.emit_jump_if_sign(X4, elem, bytes);
                 self.emit_saturation_path(saturated);
             }
-            (Kind::ShiftRegister { rounding }, Some(src2)) if self.host.avx2 => {
+            (Kind::ShiftRegister { rounding }, Some(src2)) => {
                 let shift = RegisterShift {
                     signed: op.signed,
                     rounding,

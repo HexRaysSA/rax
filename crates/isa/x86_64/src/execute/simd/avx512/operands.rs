@@ -1,6 +1,6 @@
 //! EVEX vector register, opmask and memory operand access.
 
-use rax_core::error::Result;
+use rax_core::error::{MemoryAccessKind, Result};
 
 use crate::cpu::{EvexPrefix, InsnContext, X86_64Vcpu};
 
@@ -213,9 +213,10 @@ pub(super) fn write_reg_bytes(vcpu: &mut X86_64Vcpu, reg: u8, vl_bytes: usize, d
 
 /// Read the first `count` quadwords of a vector.
 pub(super) fn load_quadwords(vcpu: &mut X86_64Vcpu, addr: u64, count: usize) -> Result<[u64; 8]> {
+    vcpu.check_operand_alignment(addr, count * 8, MemoryAccessKind::Read)?;
     let mut quadwords = [0; 8];
     for (index, quadword) in quadwords[..count].iter_mut().enumerate() {
-        *quadword = vcpu.read_mem(vcpu.segment_linear(addr, index as u64 * 8), 8)?;
+        *quadword = vcpu.read_mem_part(vcpu.segment_linear(addr, index as u64 * 8), 8)?;
     }
     Ok(quadwords)
 }
@@ -226,10 +227,11 @@ pub(super) fn load_mem_bytes(
     elem_size: usize,
     num_elems: usize,
 ) -> Result<[u8; 64]> {
+    vcpu.check_operand_alignment(addr, num_elems * elem_size, MemoryAccessKind::Read)?;
     let mut data = [0u8; 64];
     for i in 0..num_elems {
         let start = i * elem_size;
-        let value = vcpu.read_mem(vcpu.segment_linear(addr, start as u64), elem_size as u8)?;
+        let value = vcpu.read_mem_part(vcpu.segment_linear(addr, start as u64), elem_size as u8)?;
         let bytes = value.to_le_bytes();
         data[start..start + elem_size].copy_from_slice(&bytes[..elem_size]);
     }
@@ -272,16 +274,6 @@ pub(crate) fn evex_scaled_disp8_addr(
         Some(narrow) => narrow.displace(addr, delta),
         None => addr.wrapping_add_signed(delta),
     }
-}
-
-pub(super) fn store_mem_bytes(
-    vcpu: &mut X86_64Vcpu,
-    addr: u64,
-    elem_size: usize,
-    num_elems: usize,
-    data: &[u8; 64],
-) -> Result<()> {
-    vcpu.store_elements(addr, elem_size, u64::MAX, &data[..num_elems * elem_size])
 }
 
 /// Resolve VL in bytes (16/32/64) from EVEX.L'L.

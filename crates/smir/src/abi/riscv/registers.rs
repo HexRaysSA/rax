@@ -199,6 +199,15 @@ pub struct RiscVGuestRegs {
     /// `extern "sysv64" fn(ctx, retired) -> {time, success}`; the value of
     /// `time` that an instruction reads after `retired` others in this run.
     pub time_fn: u64,
+    /// `extern "sysv64" fn(state) -> entry`; the address of a chain table entry
+    /// for `pc` that a chained exit may enter now, or 0 to return to the
+    /// runtime. Native code calls it when the table has no entry for `pc` and
+    /// `chain_context`. It is 0 when only the runtime looks regions up.
+    pub resolve_fn: u64,
+    /// Generated code sets this to 1 before its first floating-point operation
+    /// of a run. From then on the sticky flags of the host are flags of the
+    /// guest. The entry function adds them to `fcsr` and clears this field.
+    pub floats_active: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -254,6 +263,8 @@ impl Default for RiscVGuestRegs {
             cycle_base: 0,
             instret_base: 0,
             time_fn: 0,
+            resolve_fn: 0,
+            floats_active: 0,
         }
     }
 }
@@ -309,6 +320,8 @@ impl RiscVGuestRegs {
     pub const CYCLE_BASE_OFFSET: i32 = offset_of!(Self, cycle_base) as i32;
     pub const INSTRET_BASE_OFFSET: i32 = offset_of!(Self, instret_base) as i32;
     pub const TIME_FN_OFFSET: i32 = offset_of!(Self, time_fn) as i32;
+    pub const RESOLVE_FN_OFFSET: i32 = offset_of!(Self, resolve_fn) as i32;
+    pub const FLOATS_ACTIVE_OFFSET: i32 = offset_of!(Self, floats_active) as i32;
 
     /// Value of [`Self::jump_pc`] that is no address of an instruction.
     pub const NO_JUMP: u64 = u64::MAX;
@@ -343,7 +356,7 @@ mod tests {
 
     #[test]
     fn native_register_layout_preserves_the_original_offsets() {
-        assert_eq!(size_of::<RiscVGuestRegs>(), 1400);
+        assert_eq!(size_of::<RiscVGuestRegs>(), 1416);
         assert_eq!(RiscVGuestRegs::X_OFFSET, 0);
         assert_eq!(RiscVGuestRegs::F_OFFSET, 256);
         assert_eq!(RiscVGuestRegs::PC_OFFSET, 512);
@@ -369,5 +382,7 @@ mod tests {
         assert_eq!(RiscVGuestRegs::CYCLE_BASE_OFFSET, 1376);
         assert_eq!(RiscVGuestRegs::INSTRET_BASE_OFFSET, 1384);
         assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 1392);
+        assert_eq!(RiscVGuestRegs::RESOLVE_FN_OFFSET, 1400);
+        assert_eq!(RiscVGuestRegs::FLOATS_ACTIVE_OFFSET, 1408);
     }
 }

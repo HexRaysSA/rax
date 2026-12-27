@@ -345,9 +345,12 @@ fn jit_rejects_far_return_outside_long_code_mode_while_direct_retains_legacy_pat
     let memory = memory_with_code(&[0xCB, 0xF4]);
     write_slot(&memory, STACK, 4, 0x1234);
     write_slot(&memory, STACK + 4, 4, 0x08);
+    install_descriptor(&memory, 0x08, &code_descriptor(0, true, false, true, true));
     let mut compatibility = test_vcpu(memory);
     compatibility.sregs.cs.l = false;
     compatibility.sregs.cs.db = true;
+    compatibility.sregs.cs.limit = 0xFFFF;
+    compatibility.sregs.ss.limit = 0xFFFF;
     assert!(compatibility.jit_compile_region().unwrap().is_none());
     assert!(compatibility.step().unwrap().is_none());
     assert_eq!(compatibility.regs.rip, 0x1234);

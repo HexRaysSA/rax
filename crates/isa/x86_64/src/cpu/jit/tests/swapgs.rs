@@ -146,6 +146,7 @@ fn jit_swapgs_cpl_fault_handoff_is_precise_noncommitting_and_becomes_gp() {
         .write_slice(&[0x0F, 0x01, 0xF8, 0xEB, 0x00, 0xF4], GuestAddress(0))
         .unwrap();
     let mut vcpu = test_vcpu(memory);
+    vcpu.sregs.cr0 |= 1;
     vcpu.sregs.cs.selector = 3;
     vcpu.sregs.gs.base = 0x1234;
     vcpu.kernel_gs_base = 0xFFFF_8000_0000_5678;

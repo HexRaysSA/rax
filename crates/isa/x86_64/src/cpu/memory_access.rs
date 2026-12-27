@@ -2,14 +2,40 @@
 
 use super::*;
 
+/// Quadwords of the largest component in an XSAVE area, which are ZMM16 to ZMM31.
+const MAX_QUADWORDS: usize = 128;
+
 impl X86_64Vcpu {
+    /// Read an operand of 1, 2, 4 or 8 bytes. It must be aligned if alignment
+    /// checks are enabled.
     #[inline(always)]
     pub(crate) fn read_mem(&mut self, addr: u64, size: u8) -> Result<u64> {
+        self.check_alignment(addr, size, MemoryAccessKind::Read)?;
+        self.read_mem_part(addr, size)
+    }
+
+    /// Raise #AC for an operand whose address is no multiple of `alignment`, if
+    /// alignment checks are enabled.
+    #[inline(always)]
+    pub(crate) fn check_alignment(
+        &self,
+        addr: u64,
+        alignment: u8,
+        access: MemoryAccessKind,
+    ) -> Result<()> {
+        self.mmu
+            .check_alignment(addr, u64::from(alignment), access, &self.sregs)
+    }
+
+    /// Read 1, 2, 4 or 8 bytes of an operand with more than 8 bytes, which needs
+    /// no alignment, or of an operand that [`Self::check_alignment`] has checked.
+    #[inline(always)]
+    pub(crate) fn read_mem_part(&mut self, addr: u64, size: u8) -> Result<u64> {
         let val = match size {
             1 => self.mmu.read_u8(addr, &self.sregs)? as u64,
-            2 => self.mmu.read_u16(addr, &self.sregs)? as u64,
-            4 => self.mmu.read_u32(addr, &self.sregs)? as u64,
-            8 => self.mmu.read_u64(addr, &self.sregs)?,
+            2 => self.mmu.read_part_u16(addr, &self.sregs)? as u64,
+            4 => self.mmu.read_part_u32(addr, &self.sregs)? as u64,
+            8 => self.mmu.read_part_u64(addr, &self.sregs)?,
             _ => {
                 return Err(Error::Emulator(format!(
                     "invalid memory access size: {}",
@@ -36,8 +62,17 @@ impl X86_64Vcpu {
         Ok((low, high))
     }
 
+    /// Write an operand of 1, 2, 4 or 8 bytes. It must be aligned if alignment
+    /// checks are enabled.
     #[inline(always)]
     pub(crate) fn write_mem(&mut self, addr: u64, value: u64, size: u8) -> Result<()> {
+        self.check_alignment(addr, size, MemoryAccessKind::Write)?;
+        self.write_mem_part(addr, value, size)
+    }
+
+    /// Write 1, 2, 4 or 8 bytes, as [`Self::read_mem_part`] describes.
+    #[inline(always)]
+    pub(crate) fn write_mem_part(&mut self, addr: u64, value: u64, size: u8) -> Result<()> {
         // Self-modifying-code is handled by the MMU's write journal (`note_smc`
         // in every `write_u*`) drained once per instruction in `run()` BEFORE the
         // next fetch — so no per-store invalidation is needed here. (An immediate
@@ -48,9 +83,9 @@ impl X86_64Vcpu {
         let undo_entry = self.record_jit_step_undo_scalar(addr, size);
         let r = match size {
             1 => self.mmu.write_u8(addr, value as u8, &self.sregs),
-            2 => self.mmu.write_u16(addr, value as u16, &self.sregs),
-            4 => self.mmu.write_u32(addr, value as u32, &self.sregs),
-            8 => self.mmu.write_u64(addr, value, &self.sregs),
+            2 => self.mmu.write_part_u16(addr, value as u16, &self.sregs),
+            4 => self.mmu.write_part_u32(addr, value as u32, &self.sregs),
+            8 => self.mmu.write_part_u64(addr, value, &self.sregs),
             _ => Err(Error::Emulator(format!(
                 "invalid memory access size: {}",
                 size
@@ -187,6 +222,50 @@ impl X86_64Vcpu {
             }
         }
         r
+    }
+
+    /// Read consecutive quadwords, at most [`MAX_QUADWORDS`]. RAM is accessed as
+    /// one block. A device, a watch or a recording gets each quadword.
+    pub(crate) fn read_quadwords(&mut self, addr: u64, words: &mut [u64]) -> Result<()> {
+        let mut block = [0; MAX_QUADWORDS * 8];
+        let block = &mut block[..words.len() * 8];
+        if self.mmu.mem_rec_on()
+            || !self
+                .mmu
+                .read_range_is_plain_ram(addr, block.len(), &self.sregs)
+        {
+            for (index, word) in words.iter_mut().enumerate() {
+                *word = self.read_mem64(self.segment_linear(addr, index as u64 * 8))?;
+            }
+            return Ok(());
+        }
+        self.mmu.read(addr, block, &self.sregs)?;
+        for (word, bytes) in words.iter_mut().zip(block.as_chunks().0) {
+            *word = u64::from_le_bytes(*bytes);
+        }
+        Ok(())
+    }
+
+    /// Write consecutive quadwords as [`Self::read_quadwords`] reads them, so
+    /// that the other CPUs get one report of the store and not one for each
+    /// quadword.
+    pub(crate) fn write_quadwords(&mut self, addr: u64, words: &[u64]) -> Result<()> {
+        let mut block = [0; MAX_QUADWORDS * 8];
+        let block = &mut block[..words.len() * 8];
+        if self.mmu.mem_rec_on()
+            || !self
+                .mmu
+                .write_range_is_plain_ram(addr, block.len(), &self.sregs)
+        {
+            for (index, &word) in words.iter().enumerate() {
+                self.write_mem64(self.segment_linear(addr, index as u64 * 8), word)?;
+            }
+            return Ok(());
+        }
+        for (bytes, word) in block.as_chunks_mut().0.iter_mut().zip(words) {
+            *bytes = word.to_le_bytes();
+        }
+        self.write_bytes(addr, block)
     }
 
     #[inline]

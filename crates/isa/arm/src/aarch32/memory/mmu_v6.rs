@@ -13,6 +13,13 @@
 #[derive(Clone, Copy, Debug)]
 pub struct V6Translation {
     pub pa: u32,
+    /// Whether the descriptor is that of a small page. It translates the page
+    /// of the address and no other. A disabled MMU has no descriptor, which
+    /// counts as one for each page.
+    pub is_small_page: bool,
+    /// The domain of a global mapping, whose descriptor has a clear nG bit. A
+    /// TLB can use it in all address spaces.
+    pub global_domain: Option<u8>,
 }
 
 /// Fault status (DFSR/IFSR FS encoding, short-descriptor format) + level.
@@ -81,7 +88,11 @@ where
     F: FnMut(u32) -> Option<u32>,
 {
     if !cfg.enabled {
-        return Ok(V6Translation { pa: va });
+        return Ok(V6Translation {
+            pa: va,
+            is_small_page: true,
+            global_domain: None,
+        });
     }
 
     // TTBR select: with TTBCR.N > 0, VAs with any of the top N bits set use
@@ -138,7 +149,12 @@ where
             } else {
                 (l1 & 0xFFF0_0000) | (va & 0x000F_FFFF)
             };
-            Ok(V6Translation { pa })
+            let is_global = l1 >> 17 & 1 == 0;
+            Ok(V6Translation {
+                pa,
+                is_small_page: false,
+                global_domain: is_global.then_some(domain as u8),
+            })
         }
         _ => {
             // Coarse page table descriptor (01); 11 is reserved and treated
@@ -199,7 +215,12 @@ where
                     });
                 }
             }
-            Ok(V6Translation { pa })
+            let is_global = l2 >> 11 & 1 == 0;
+            Ok(V6Translation {
+                pa,
+                is_small_page: l2 & 0b10 != 0,
+                global_domain: is_global.then_some(domain as u8),
+            })
         }
     }
 }
@@ -237,12 +258,52 @@ mod tests {
         })
         .unwrap();
         assert_eq!(t.pa, 0x5002_3456);
+        assert!(!t.is_small_page);
+        assert_eq!(t.global_domain, Some(0));
         // User access must fault (AP=01).
         let e = translate_v6(&cfg, 0xC002_3456, false, V6Access::Read, |a| {
             m.get(&a).copied()
         })
         .unwrap_err();
         assert_eq!(e.fsr, FS_PERMISSION_SECTION);
+    }
+
+    #[test]
+    fn global_mappings_have_a_clear_ng_bit() {
+        const TABLE: u32 = 0x5000_8000;
+        let cfg = V6MmuConfig {
+            enabled: true,
+            ttbr0: 0x5000_4000,
+            dacr: 0xffff_ffff,
+            ..Default::default()
+        };
+        // A section, a supersection, a small page and a large page, the domain
+        // of the first-level descriptor, and the nG bit of the last one.
+        let section = |domain: u32| 0x5000_0000 | domain << 5 | 0b10;
+        let coarse = |domain: u32| TABLE | domain << 5 | 0b01;
+        let cases = [
+            (section(3), 0, 3, 17),
+            (section(0) | 1 << 18, 0, 0, 17),
+            (coarse(5), 0x5010_0002, 5, 11),
+            (coarse(15), 0x5020_0001, 15, 11),
+        ];
+        for (l1, l2, domain, ng) in cases {
+            for is_global in [false, true] {
+                let ng = u32::from(!is_global) << ng;
+                let is_section = l2 == 0;
+                let l1 = if is_section { l1 | ng } else { l1 };
+                let m = mem(&[(0x5000_4000, l1), (TABLE, l2 | ng)]);
+                let t = translate_v6(&cfg, 0x0000_0234, true, V6Access::Read, |a| {
+                    m.get(&a).copied()
+                })
+                .unwrap();
+                assert_eq!(
+                    t.global_domain,
+                    is_global.then_some(domain),
+                    "{l1:#x} {l2:#x}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -257,12 +318,25 @@ mod tests {
         // L2 index 0x10 -> small page at 0x50100000, AP=11 (full).
         let l1e = 0x5000_8000u32 | 0b01;
         let l2e = 0x5010_0000u32 | (0b11 << 4) | 0b10;
-        let m = mem(&[(0x5000_4000, l1e), (0x5000_8000 + 0x10 * 4, l2e)]);
+        // L2 index 0x30 -> large page at 0x50200000.
+        let large = 0x5020_0000u32 | (0b11 << 4) | 0b01;
+        let m = mem(&[
+            (0x5000_4000, l1e),
+            (0x5000_8000 + 0x10 * 4, l2e),
+            (0x5000_8000 + 0x30 * 4, large),
+        ]);
         let t = translate_v6(&cfg, 0x0001_0234, false, V6Access::Write, |a| {
             m.get(&a).copied()
         })
         .unwrap();
         assert_eq!(t.pa, 0x5010_0234);
+        assert!(t.is_small_page);
+        let t = translate_v6(&cfg, 0x0003_0234, false, V6Access::Write, |a| {
+            m.get(&a).copied()
+        })
+        .unwrap();
+        assert_eq!(t.pa, 0x5020_0234);
+        assert!(!t.is_small_page);
         // Unmapped L2 entry -> page translation fault.
         let e = translate_v6(&cfg, 0x0002_0000, false, V6Access::Read, |a| {
             m.get(&a).copied()

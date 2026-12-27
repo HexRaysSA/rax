@@ -27,12 +27,27 @@ fn bit_string_operand(base: u64, bit_offset: i64, op_size: u8) -> (u64, u64) {
     (base.wrapping_add(byte_offset as u64), bit_position)
 }
 
-/// [`bit_string_operand`] of a bit string at linear address `linear`. The
-/// address of the word has 32 bits outside 64-bit mode.
+/// [`bit_string_operand`] of the bit string at the linear address `linear`, whose
+/// ModR/M byte is at `modrm_start`.
+///
+/// The word is at "Effective Address + (4 * (BitOffset DIV 32))" (Intel SDM 086
+/// Vol. 2A, BT). Segment offsets have the size of the address-size attribute
+/// (Vol. 1, 3.6), so that the sum wraps at 16 or 32 bits before the segment base
+/// is added.
 #[inline]
-fn addressed_word(vcpu: &X86_64Vcpu, linear: u64, bit_offset: i64, op_size: u8) -> (u64, u64) {
-    let (address, bit_position) = bit_string_operand(linear, bit_offset, op_size);
-    (vcpu.segment_linear(0, address), bit_position)
+fn addressed_word(
+    vcpu: &X86_64Vcpu,
+    ctx: &InsnContext,
+    modrm_start: usize,
+    linear: u64,
+    bit_offset: i64,
+) -> Result<(u64, u64)> {
+    if let Some(narrow) = vcpu.modrm_narrow_address(ctx, modrm_start)? {
+        let (displacement, bit_position) = bit_string_operand(0, bit_offset, ctx.op_size);
+        let address = narrow.displace(linear, displacement as i64);
+        return Ok((address, bit_position));
+    }
+    Ok(bit_string_operand(linear, bit_offset, ctx.op_size))
 }
 
 #[cfg(test)]
@@ -73,11 +88,12 @@ pub fn bt_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     // write so the preserved ZF/SF/OF/PF/AF are not lost.
     vcpu.materialize_flags();
     let op_size = ctx.op_size;
+    let modrm_start = ctx.cursor;
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     let (value, bit_pos) = if is_memory {
-        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
+        let (effective_addr, bit_pos) = addressed_word(vcpu, ctx, modrm_start, addr, bit_offset)?;
         (vcpu.read_mem(effective_addr, op_size)?, bit_pos)
     } else {
         let bit_pos = (bit_offset as u64) & ((op_size * 8 - 1) as u64);
@@ -105,11 +121,12 @@ pub fn bts_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     // write so the preserved ZF/SF/OF/PF/AF are not lost.
     vcpu.materialize_flags();
     let op_size = ctx.op_size;
+    let modrm_start = ctx.cursor;
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
+        let (effective_addr, bit_pos) = addressed_word(vcpu, ctx, modrm_start, addr, bit_offset)?;
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
@@ -158,11 +175,12 @@ pub fn btr_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     // write so the preserved ZF/SF/OF/PF/AF are not lost.
     vcpu.materialize_flags();
     let op_size = ctx.op_size;
+    let modrm_start = ctx.cursor;
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
+        let (effective_addr, bit_pos) = addressed_word(vcpu, ctx, modrm_start, addr, bit_offset)?;
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
@@ -211,11 +229,12 @@ pub fn btc_rm_r(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
     // write so the preserved ZF/SF/OF/PF/AF are not lost.
     vcpu.materialize_flags();
     let op_size = ctx.op_size;
+    let modrm_start = ctx.cursor;
     let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
     let bit_offset = signed_bit_offset(vcpu, reg, op_size);
 
     if is_memory {
-        let (effective_addr, bit_pos) = addressed_word(vcpu, addr, bit_offset, op_size);
+        let (effective_addr, bit_pos) = addressed_word(vcpu, ctx, modrm_start, addr, bit_offset)?;
         let v = if ctx.has_lock {
             let (old, _) = vcpu.mmu.atomic_rmw_mem(
                 effective_addr,
