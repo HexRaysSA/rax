@@ -9,6 +9,8 @@ pub(super) fn raw_interp_run(
     setup(&mut seed);
 
     let mut cpu = fresh_cpu();
+    // The callers that set FIZ, AH or NEP check the host for FEAT_AFP.
+    cpu.enable_alternate_fp();
     cpu.set_jit_enabled(false);
     cpu.write_memory(PROG_BASE, &code_bytes_with_ret(insns))
         .unwrap();
@@ -22,6 +24,11 @@ pub(super) fn raw_interp_run(
         cpu.set_simd(i, lo | (hi << 64));
     }
     cpu.set_fpcr(seed.fpcr as u32).unwrap();
+    assert_eq!(
+        cpu.get_fpcr().unwrap() as u64,
+        seed.fpcr,
+        "the CPU lacks a feature that the host has"
+    );
     cpu.set_fpsr(seed.fpsr as u32).unwrap();
     let nzcv = (seed.nzcv >> 28) & 0xf;
     cpu.set_nzcv(

@@ -197,7 +197,7 @@ The checked-in generated corpus and differential harnesses cover broad NEON/Adva
 - on the reference version that ran;
 - excluding memory/system interactions not represented by a register-only case.
 
-The `FPCR` controls `FIZ`, `AH` and `NEP` belong to `FEAT_AFP`. No feature set of `rax` or `rax-user` has it, so these bits read as zero and writes to them have no effect.
+The `FPCR` controls `FIZ`, `AH` and `NEP` belong to `FEAT_AFP`. No feature set of `rax` or `rax-user` has it, so these bits read as zero and writes to them have no effect. Code that builds an `AArch64Cpu` itself can add the feature with `enable_alternate_fp`. The tests in `tests/suites/smir/lower/aarch64_native.rs` do so to compare these modes with the host CPU, on Linux hosts that have the feature.
 
 ## SVE, SVE2, and SVE2.1
 

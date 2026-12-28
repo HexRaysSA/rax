@@ -124,7 +124,9 @@ runner tests address spaces and supplied filesystems in `rax-user-core`, guest a
   use the `qemu-hexagon` of that build through `RAX_HEXAGON_UPSTREAM_QEMU`. The
   remaining user-mode fixtures use the distribution’s `qemu-hexagon`.
 - **Shared setup** lives in [`../actions/setup-rust`](../actions/setup-rust):
-  toolchain install + `Swatinem/rust-cache` + CI build defaults.
+  toolchain install + `Swatinem/rust-cache` + CI build defaults. It first prints
+  the processor with its features. Runners with the same label differ in them, and
+  tests of an instruction set extension skip themselves on a CPU without it.
 
 ## macOS library validation
 

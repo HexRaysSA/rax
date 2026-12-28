@@ -24,6 +24,13 @@ impl AArch64Cpu {
         ((self.sysregs.id_aa64mmfr1_el1 >> 44) & 0xF) != 0
     }
 
+    /// Give the CPU FEAT_AFP, which none of the feature sets has:
+    /// `ID_AA64MMFR1_EL1.AFP` reads as 1, and `FPCR` holds `FIZ`, `AH` and `NEP`.
+    /// Call it before the CPU runs, because compiled code depends on the feature.
+    pub fn enable_alternate_fp(&mut self) {
+        self.sysregs.id_aa64mmfr1_el1 = self.sysregs.id_aa64mmfr1_el1 & !(0xF << 44) | (1 << 44);
+    }
+
     // =========================================================================
     // System Register Access
     // =========================================================================

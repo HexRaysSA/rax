@@ -33,6 +33,17 @@ inputs:
 runs:
   using: composite
   steps:
+    # Runners with the same label have different CPUs, and many tests skip what
+    # the CPU lacks. The log has to say what a green job could cover.
+    - name: Show the processor
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in
+          Linux) lscpu || cat /proc/cpuinfo ;;
+          macOS) sysctl machdep.cpu hw.optional || true ;;
+          *) echo "${PROCESSOR_IDENTIFIER:-unknown}" ;;
+        esac
+
     - name: Install Rust toolchain (${{ inputs.toolchain }})
       uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master
       with:

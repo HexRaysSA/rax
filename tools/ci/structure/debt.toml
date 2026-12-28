@@ -129,7 +129,7 @@ files = [
     ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99723],
     ["tests/suites/smir/jit/x86_64.rs", 15037, 532095],
     ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
-    ["tests/suites/smir/lower/aarch64_native.rs", 20207, 696859],
+    ["tests/suites/smir/lower/aarch64_native.rs", 20158, 695132],
 ]
 
 [[oversized]]

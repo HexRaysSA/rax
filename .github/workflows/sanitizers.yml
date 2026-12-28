@@ -55,7 +55,8 @@ jobs:
         env:
           RUSTFLAGS: "-Zsanitizer=address"
           RUSTDOCFLAGS: "-Zsanitizer=address"
-          ASAN_OPTIONS: "detect_leaks=0"
+          # Some tests request more memory than exists and expect an error.
+          ASAN_OPTIONS: "detect_leaks=0:allocator_may_return_null=1"
           PARTITION: ${{ matrix.san }}
         run: |
           # Windows process replay alone took over three hours under ASan.

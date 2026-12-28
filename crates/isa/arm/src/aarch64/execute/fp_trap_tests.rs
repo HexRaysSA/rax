@@ -119,10 +119,12 @@ fn a64_combined_flags_preserve_unenabled_sticky_status_and_transfer_controls() {
         }
     }
     // NEP, AH and FIZ exist only with FEAT_AFP.
-    for (afp, controls) in [(0, 0x07c89f00), (1, 0x07c89f07)] {
+    for (afp, controls) in [(false, 0x07c89f00), (true, 0x07c89f07)] {
         let mut cpu = configured(0xd51b4400, 1); // MSR FPCR,X0
-        cpu.sysregs.id_aa64mmfr1_el1 &= !(0xf << 44);
-        cpu.sysregs.id_aa64mmfr1_el1 |= afp << 44;
+        if afp {
+            cpu.enable_alternate_fp();
+        }
+        assert_eq!(cpu.sysregs.id_aa64mmfr1_el1 >> 44 & 0xf, u64::from(afp));
         cpu.x[0] = u64::MAX;
         assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
         assert_eq!(cpu.fpcr_value(), controls);
