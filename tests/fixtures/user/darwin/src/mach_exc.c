@@ -86,6 +86,10 @@ struct level {
     int n;
     enum reply replies[2];
     pthread_t thread;
+    // The result of destroying a reply right. The faulting thread may print
+    // before the handler does, so `unhandle` prints it.
+    int destroyed;
+    kern_return_t deallocated;
 };
 
 static mach_port_t faulter, guard_target;
@@ -279,7 +283,8 @@ static void *handler(void *arg) {
         case BADCNT: send_reply(h, KERN_SUCCESS, 1, flavor, 0, s, id + 100); break;
         case WRONGID: send_reply(h, KERN_SUCCESS, stateful, flavor, n, s, id + 101); break;
         case DESTROY:
-            out("    deallocate: %d\n", mach_port_deallocate(mach_task_self(), h->msgh_remote_port));
+            lv->destroyed = 1;
+            lv->deallocated = mach_port_deallocate(mach_task_self(), h->msgh_remote_port);
             break;
         case SETSTATE: {
 #if defined(__arm64__)
@@ -337,6 +342,7 @@ static void handle(int thread_level, exception_mask_t mask, int behavior, int fl
     lv->n = n;
     lv->replies[0] = r0;
     lv->replies[1] = r1;
+    lv->destroyed = 0;
     kern_return_t kr = thread_level
                            ? thread_set_exception_ports(mach_thread_self(), mask, lv->port, behavior, flavor)
                            : task_set_exception_ports(mach_task_self(), mask, lv->port, behavior, flavor);
@@ -356,6 +362,7 @@ static void unhandle(void) {
         h.msgh_id = STOP_ID;
         mach_msg(&h, MACH_SEND_MSG, sizeof h, 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
         pthread_join(levels[i].thread, NULL);
+        if (levels[i].destroyed) out("%s: deallocate: %d\n", levels[i].tag, levels[i].deallocated);
         mach_port_mod_refs(mach_task_self(), levels[i].port, MACH_PORT_RIGHT_RECEIVE, -1);
         mach_port_deallocate(mach_task_self(), levels[i].port);
     }
