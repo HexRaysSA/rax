@@ -181,6 +181,27 @@ fn independent(target: &Path, tracer: &Path, arch: &str, mode: &str, emulated_ru
     result
 }
 
+/// The native run that the test compares with.
+///
+/// macOS can lose the resumption of `PT_CONTINUE`. The target then stays
+/// suspended, and the alarm of the tracer ends the run. Without `rax-user`, this
+/// happened in 7 of 11,000 runs on an Apple M4 Max with macOS 27.3 under load.
+/// Such a run gives nothing to compare with, so another one takes its place. A
+/// run of `rax-user` is never repeated.
+fn native_reference(target: &Path, tracer: &Path, arch: &str, mode: &str) -> Run {
+    const ALARM: i32 = 128 + libc::SIGALRM;
+    const REPETITIONS: usize = 2;
+
+    for _ in 0..REPETITIONS {
+        let run = independent(target, tracer, arch, mode, false);
+        if run.status != Some(ALARM) {
+            return run;
+        }
+        eprintln!("{mode} ({arch}): macOS did not resume the target of the native run");
+    }
+    independent(target, tracer, arch, mode, false)
+}
+
 fn registry(arch: &str, mode: &str) {
     if !comparable("ptrace_registry", arch) {
         return;
@@ -219,7 +240,7 @@ fn registry(arch: &str, mode: &str) {
     } else {
         mode
     };
-    let native = independent(&target, &tracer, arch, native_mode, false);
+    let native = native_reference(&target, &tracer, arch, native_mode);
     assert_eq!(
         native.status,
         Some(0),
@@ -597,7 +618,7 @@ fn process_exit_notifications(arch: &str) {
             .success()
     );
     for mode in ["event", "event-reap"] {
-        let native = independent(&target, &tracer, arch, mode, false);
+        let native = native_reference(&target, &tracer, arch, mode);
         assert_eq!(native.status, Some(0));
         assert_eq!(
             String::from_utf8_lossy(&native.stdout),
