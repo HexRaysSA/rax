@@ -209,6 +209,7 @@ fn block(operations: Vec<OpKind>) -> SmirBlock {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     }
 }

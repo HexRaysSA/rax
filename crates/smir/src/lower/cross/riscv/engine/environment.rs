@@ -683,6 +683,7 @@ mod tests {
             phis: Vec::new(),
             ops,
             terminator: Terminator::Unreachable,
+            extent: None,
             exec_count: 0,
         };
         RoundingAccess::new(&block, 0, |reg, _| Some(reg) == survivor)

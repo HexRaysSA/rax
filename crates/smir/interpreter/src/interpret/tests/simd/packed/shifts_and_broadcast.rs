@@ -490,6 +490,7 @@ fn test_vwidenaddsub_byte_layout() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);
@@ -530,6 +531,7 @@ fn test_vreducemul_byte4_to_word() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(
@@ -637,6 +639,7 @@ fn vshuffle_uses_explicit_lanes_two_source_indices_and_zeroes_inactive_state() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     SmirInterpreter::new().execute_block(&mut ctx, &mut memory, &block);
@@ -786,6 +789,7 @@ fn test_vbroadcast_gpr_to_words() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);

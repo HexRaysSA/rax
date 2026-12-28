@@ -228,6 +228,7 @@ fn block_lifting_executes_the_packet_tail_before_an_early_branch_retires() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         },
     );

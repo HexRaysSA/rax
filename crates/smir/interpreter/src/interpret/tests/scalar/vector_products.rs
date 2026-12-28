@@ -31,6 +31,7 @@ fn test_vsatdw_clamp() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -73,6 +74,7 @@ fn test_vshiftacc() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -120,6 +122,7 @@ fn test_vpairpairreducemul() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -167,6 +170,7 @@ fn test_vpairreducemul() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -200,6 +204,7 @@ fn test_vslidereducemul() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);
@@ -318,6 +323,7 @@ fn test_vrotreducemulpair() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);
@@ -597,6 +603,7 @@ fn test_vmulword64pair() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);

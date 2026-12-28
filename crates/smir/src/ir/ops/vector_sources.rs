@@ -4,8 +4,7 @@ use crate::ir::ops::{OpKind, X86RepMode, X86StringKind};
 use crate::ir::types::{SrcOperand, VReg};
 
 impl OpKind {
-    pub(super) fn vector_source_vregs(&self) -> Vec<VReg> {
-        let mut result = Vec::new();
+    pub(super) fn append_vector_source_vregs(&self, result: &mut Vec<VReg>) {
         match self {
             // AVX10 operations - extract source registers
             OpKind::VMin { src1, src2, .. } => {
@@ -364,9 +363,7 @@ impl OpKind {
 
             OpKind::X86XopPackedBit { src, count, .. } => {
                 result.push(*src);
-                if let SrcOperand::Reg(register) = count {
-                    result.push(*register);
-                }
+                result.extend(count.register());
             }
 
             OpKind::X86TernaryLogic {
@@ -458,12 +455,8 @@ impl OpKind {
                 acc,
                 ..
             } => {
-                if let SrcOperand::Reg(r) = src1 {
-                    result.push(*r);
-                }
-                if let SrcOperand::Reg(r) = src2 {
-                    result.push(*r);
-                }
+                result.extend(src1.register());
+                result.extend(src2.register());
                 if *acc {
                     result.push(*dst);
                     if let Some(hi) = dst_hi {
@@ -493,12 +486,8 @@ impl OpKind {
 
             // Register-amount saturating shift: src and amount are SrcOperands.
             OpKind::SatOrigShl { src, amount, .. } => {
-                if let SrcOperand::Reg(r) = src {
-                    result.push(*r);
-                }
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(src.register());
+                result.extend(amount.register());
             }
 
             OpKind::X86String {
@@ -527,6 +516,5 @@ impl OpKind {
             }
             _ => {} // The exhaustive sources dispatcher owns all other variants.
         }
-        result
     }
 }

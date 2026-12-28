@@ -16,7 +16,7 @@ mod x86_native_replay;
 mod x86_retirement;
 
 pub use arm_instruction::validate_aarch64_instructions;
-pub use block::{PhiNode, SmirBlock, Terminator};
+pub use block::{GuestExtent, PhiNode, SmirBlock, Terminator};
 pub use call::{CallTarget, RuntimeFunc};
 pub use function::{
     CallingConv, ExternalRef, FunctionAttrs, FunctionBuilder, LocalSlot, ModuleMetadata,

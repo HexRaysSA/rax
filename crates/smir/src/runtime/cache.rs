@@ -3,7 +3,8 @@
 //! epoch validation and single-flight compilation deduplication.
 
 use std::collections::HashMap;
-use std::hash::{BuildHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use rax_core::sync::lock_order::{LockRank, RankedRwLock};
@@ -24,18 +25,58 @@ pub struct PageEpoch {
     pub write_epoch: u64,
 }
 
-struct SharedEntry<V> {
-    value: Arc<V>,
-    pages: Box<[PageEpoch]>,
+/// Page marks held continuously from before the first read until eviction.
+/// Dropping an unsuccessful compilation releases all marks, even on unwind.
+pub struct CompilationPages {
+    directory: Arc<CodePageDirectory>,
+    pages: Vec<PageEpoch>,
 }
 
-impl<V> SharedEntry<V> {
-    #[inline]
-    fn is_fresh(&self, code_pages: &CodePageDirectory) -> bool {
+impl CompilationPages {
+    /// Call before reading bytes from each source page.
+    pub fn mark(&mut self, host_page_addr: usize) {
+        let write_epoch = self.directory.mark_code_page(host_page_addr, None);
+        self.pages.push(PageEpoch {
+            host_page_addr,
+            write_epoch,
+        });
+    }
+
+    fn is_fresh(&self) -> bool {
         self.pages
             .iter()
-            .all(|pe| code_pages.page_write_epoch(pe.host_page_addr) == pe.write_epoch)
+            .all(|pe| self.directory.page_write_epoch(pe.host_page_addr) == pe.write_epoch)
     }
+}
+
+impl Drop for CompilationPages {
+    fn drop(&mut self) {
+        for page in &self.pages {
+            self.directory.unmark_code_page(page.host_page_addr);
+        }
+    }
+}
+
+struct SharedEntry<V> {
+    live: Arc<AtomicBool>,
+    pages: CompilationPages,
+    value: Arc<V>,
+}
+
+impl<V> Drop for SharedEntry<V> {
+    fn drop(&mut self) {
+        // Invalidate all L1 copies before the field destructors unmark pages.
+        self.live.store(false, Ordering::Release);
+    }
+}
+
+/// A checked publication. The key and cache identity cannot be substituted.
+pub struct CacheHit<K, V> {
+    owner: Arc<()>,
+    key: K,
+    value: Arc<V>,
+    live: Arc<AtomicBool>,
+    epoch: u64,
 }
 
 struct Shard<K, V> {
@@ -52,6 +93,7 @@ struct InFlightEntry {
 /// guest code page it covers and registers those pages in [`CodePageDirectory`]
 /// so any peer write to a compiled page triggers immediate SMC invalidation.
 pub struct SharedCodeCache<K, V> {
+    owner: Arc<()>,
     shards: Box<[Shard<K, V>]>,
     code_pages: Arc<CodePageDirectory>,
     per_shard_cap: usize,
@@ -78,6 +120,7 @@ where
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
+            owner: Arc::new(()),
             shards,
             code_pages,
             per_shard_cap,
@@ -93,9 +136,6 @@ where
 
     #[inline]
     fn shard_index(&self, key: &K) -> usize {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        // Use a deterministic mixing hash so identical keys always hit the same shard.
-        let _ = &mut h;
         let mut hasher = FnvHasher::default();
         key.hash(&mut hasher);
         (hasher.finish() as usize) & (NUM_SHARDS - 1)
@@ -106,64 +146,77 @@ where
         let shard = &self.shards[self.shard_index(key)];
         let guard = shard.entries.read().unwrap_or_else(|e| e.into_inner());
         let entry = guard.get(key)?;
-        if entry.is_fresh(&self.code_pages) {
-            Some(Arc::clone(&entry.value))
-        } else {
-            None
-        }
+        entry.pages.is_fresh().then(|| Arc::clone(&entry.value))
     }
 
-    /// Insert a freshly compiled region along with the `(host_page_addr, write_epoch)`
-    /// witnesses captured BEFORE lifting its guest bytes.
-    ///
-    /// Automatically marks each covered page in `CodePageDirectory` and unmarks
-    /// pages of any evicted entry.
-    pub fn insert(&self, key: K, value: Arc<V>, pages: Vec<PageEpoch>) -> Arc<V> {
-        for pe in &pages {
-            self.code_pages.mark_code_page(pe.host_page_addr, None);
-        }
+    /// Capture the epoch before checking witnesses. A concurrent write cannot
+    /// be hidden by stamping an old value with the newer epoch at L1 insertion.
+    pub fn lookup(&self, key: &K) -> Option<CacheHit<K, V>> {
+        let shard = &self.shards[self.shard_index(key)];
+        let guard = shard.entries.read().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get(key)?;
+        let epoch = self.code_pages.smc_epoch();
+        entry.pages.is_fresh().then(|| CacheHit {
+            owner: self.owner.clone(),
+            key: key.clone(),
+            value: entry.value.clone(),
+            live: entry.live.clone(),
+            epoch,
+        })
+    }
+
+    /// Publish only if the compiler held every source page continuously.
+    fn publish(&self, key: K, value: V, pages: CompilationPages) -> Option<Arc<V>> {
         let shard = &self.shards[self.shard_index(&key)];
+        let value = Arc::new(value);
         let mut guard = shard.entries.write().unwrap_or_else(|e| e.into_inner());
+        if !Arc::ptr_eq(&pages.directory, &self.code_pages)
+            || pages.pages.is_empty()
+            || !pages.is_fresh()
+        {
+            return None;
+        }
+        let mut retired = Vec::new();
         if guard.len() >= self.per_shard_cap && !guard.contains_key(&key) {
-            // Evict stale entries first; if still full, drop the shard cleanly.
-            let mut evicted_pages = Vec::new();
-            guard.retain(|_, e| {
-                if e.is_fresh(&self.code_pages) {
-                    true
-                } else {
-                    for pe in e.pages.iter() {
-                        evicted_pages.push(pe.host_page_addr);
-                    }
-                    false
-                }
-            });
+            retired.extend(
+                guard
+                    .extract_if(|_, entry| !entry.pages.is_fresh())
+                    .map(|(_, entry)| entry),
+            );
             if guard.len() >= self.per_shard_cap {
-                for (_, e) in guard.drain() {
-                    for pe in e.pages.iter() {
-                        evicted_pages.push(pe.host_page_addr);
-                    }
-                }
+                retired.extend(guard.drain().map(|(_, entry)| entry));
             }
-            drop(guard);
-            for page in evicted_pages {
-                self.code_pages.unmark_code_page(page);
-            }
-            guard = shard.entries.write().unwrap_or_else(|e| e.into_inner());
         }
         let old = guard.insert(
             key,
             SharedEntry {
-                value: Arc::clone(&value),
-                pages: pages.into_boxed_slice(),
+                value: value.clone(),
+                live: Arc::new(AtomicBool::new(true)),
+                pages,
             },
         );
-        drop(guard);
-        if let Some(prev) = old {
-            for pe in prev.pages.iter() {
-                self.code_pages.unmark_code_page(pe.host_page_addr);
-            }
+        retired.extend(old);
+        for entry in &retired {
+            entry.live.store(false, Ordering::Release);
         }
-        value
+        drop(guard);
+        // User values may have reentrant destructors.
+        drop(retired);
+        Some(value)
+    }
+
+    /// Compile a replacement even if the key already exists. The callback
+    /// must mark every source page before reading it.
+    pub fn insert<F>(&self, key: K, compile: F) -> Option<Arc<V>>
+    where
+        F: FnOnce(&mut CompilationPages) -> Option<V>,
+    {
+        let mut pages = CompilationPages {
+            directory: self.code_pages.clone(),
+            pages: Vec::new(),
+        };
+        let value = compile(&mut pages)?;
+        self.publish(key, value, pages)
     }
 
     /// Look up `key`, or compile it with single-flight deduplication so when
@@ -171,7 +224,7 @@ where
     /// core compiles while peers wait and reuse the resulting `Arc<V>`.
     pub fn get_or_compile<F>(&self, key: K, compile: F) -> Option<Arc<V>>
     where
-        F: FnOnce() -> Option<(V, Vec<PageEpoch>)>,
+        F: FnOnce(&mut CompilationPages) -> Option<V>,
     {
         if let Some(hit) = self.get(&key) {
             return Some(hit);
@@ -234,33 +287,19 @@ where
             return Some(hit);
         }
 
-        let (compiled, pages) = compile()?;
-        // Verify none of the source pages were modified mid-compile.
-        let still_fresh = pages
-            .iter()
-            .all(|pe| self.code_pages.page_write_epoch(pe.host_page_addr) == pe.write_epoch);
-        let arc = Arc::new(compiled);
-        if still_fresh {
-            Some(self.insert(key, arc, pages))
-        } else {
-            // Do not publish stale bytes to the shared cache; let caller retry.
-            None
-        }
+        self.insert(key, compile)
     }
 
-    /// Clear all cached regions and release their `CodePageDirectory` refs.
+    /// Clear all cached regions and release their code page references.
     pub fn clear(&self) {
-        let mut pages = Vec::new();
         for shard in self.shards.iter() {
             let mut guard = shard.entries.write().unwrap_or_else(|e| e.into_inner());
-            for (_, entry) in guard.drain() {
-                for pe in entry.pages.iter() {
-                    pages.push(pe.host_page_addr);
-                }
+            let retired = std::mem::take(&mut *guard);
+            for entry in retired.values() {
+                entry.live.store(false, Ordering::Release);
             }
-        }
-        for page in pages {
-            self.code_pages.unmark_code_page(page);
+            drop(guard);
+            drop(retired);
         }
     }
 
@@ -277,12 +316,10 @@ where
     }
 }
 
-/// Lock-free 256-entry direct-mapped per-vCPU L1 cache sitting in front of
-/// [`SharedCodeCache`]. Validated in 1 relaxed/acquire atomic load against
-/// `CodePageDirectory::smc_epoch()`.
+/// Direct-mapped per-vCPU cache. A hit checks ownership, publication lifetime
+/// and the directory SMC epoch without taking a shard lock.
 pub struct L1CodeCache<K, V> {
-    entries: Box<[Option<(K, Arc<V>)>]>,
-    observed_smc_epoch: u64,
+    entries: Box<[Option<CacheHit<K, V>>]>,
 }
 
 impl<K, V> L1CodeCache<K, V>
@@ -295,7 +332,6 @@ where
                 .map(|_| None)
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            observed_smc_epoch: 0,
         }
     }
 
@@ -306,32 +342,28 @@ where
         (h.finish() as usize) & L1_MASK
     }
 
-    /// Look up `key` in L1; flushes L1 lazily if `code_pages.smc_epoch()` advanced.
     #[inline]
-    pub fn get(&mut self, key: &K, code_pages: &CodePageDirectory) -> Option<&Arc<V>> {
-        let epoch = code_pages.smc_epoch();
-        if epoch != self.observed_smc_epoch {
-            self.clear();
-            self.observed_smc_epoch = epoch;
-            return None;
-        }
-        let slot = Self::slot(key);
-        match &self.entries[slot] {
-            Some((k, v)) if k == key => Some(v),
-            _ => None,
-        }
+    fn current(hit: &CacheHit<K, V>, cache: &SharedCodeCache<K, V>) -> bool {
+        Arc::ptr_eq(&hit.owner, &cache.owner)
+            && hit.epoch == cache.code_pages.smc_epoch()
+            && hit.live.load(Ordering::Acquire)
     }
 
-    /// Insert into L1 at `smc_epoch`.
     #[inline]
-    pub fn insert(&mut self, key: K, value: Arc<V>, code_pages: &CodePageDirectory) {
-        let epoch = code_pages.smc_epoch();
-        if epoch != self.observed_smc_epoch {
-            self.clear();
-            self.observed_smc_epoch = epoch;
+    pub fn get(&self, key: &K, cache: &SharedCodeCache<K, V>) -> Option<&Arc<V>> {
+        let hit = self.entries[Self::slot(key)].as_ref()?;
+        (hit.key == *key && Self::current(hit, cache)).then_some(&hit.value)
+    }
+
+    /// Reject a delayed fill from a replaced entry or a different cache.
+    #[inline]
+    pub fn insert(&mut self, hit: CacheHit<K, V>, cache: &SharedCodeCache<K, V>) -> bool {
+        if !Self::current(&hit, cache) {
+            return false;
         }
-        let slot = Self::slot(&key);
-        self.entries[slot] = Some((key, value));
+        let slot = Self::slot(&hit.key);
+        self.entries[slot] = Some(hit);
+        true
     }
 
     /// Drop all L1 entries (e.g. on CR3 switch / TLB flush / SMC).
@@ -389,23 +421,16 @@ mod tests {
         std::thread::scope(|s| {
             for _ in 0..8 {
                 let c = cache.clone();
-                let d = dir.clone();
                 let calls = compile_calls.clone();
                 let b = barrier.clone();
                 s.spawn(move || {
                     b.wait();
                     let val = c
-                        .get_or_compile(0x1000, || {
-                            let epoch = d.page_write_epoch(TEST_PAGE);
+                        .get_or_compile(0x1000, |pages| {
+                            pages.mark(TEST_PAGE);
                             calls.fetch_add(1, Ordering::Relaxed);
                             std::thread::sleep(std::time::Duration::from_millis(5));
-                            Some((
-                                42u32,
-                                vec![PageEpoch {
-                                    host_page_addr: TEST_PAGE,
-                                    write_epoch: epoch,
-                                }],
-                            ))
+                            Some(42u32)
                         })
                         .expect("compiled value");
                     assert_eq!(*val, 42);
@@ -418,12 +443,95 @@ mod tests {
 
         // L1 hit before SMC, miss after SMC write to TEST_PAGE.
         let mut l1 = L1CodeCache::new();
-        let entry = cache.get(&0x1000).unwrap();
-        l1.insert(0x1000, entry, &dir);
-        assert_eq!(**l1.get(&0x1000, &dir).unwrap(), 42);
+        let entry = cache.lookup(&0x1000).unwrap();
+        assert!(l1.insert(entry, &cache));
+        assert_eq!(**l1.get(&0x1000, &cache).unwrap(), 42);
 
         dir.notify_write_host(TEST_PAGE, 4, None);
-        assert!(l1.get(&0x1000, &dir).is_none());
+        assert!(l1.get(&0x1000, &cache).is_none());
         assert!(cache.get(&0x1000).is_none());
+    }
+
+    #[test]
+    fn retired_publications_cannot_survive_or_refill_l1() {
+        let dir = CodePageDirectory::new_standalone();
+        let cache = SharedCodeCache::new(dir.clone(), 1);
+        let other = SharedCodeCache::new(dir.clone(), 1);
+        let mut l1 = L1CodeCache::new();
+        let page = 0x1000;
+        let fill = |key: u64, addr| {
+            cache
+                .insert(key, |pages| {
+                    pages.mark(addr);
+                    Some(key)
+                })
+                .unwrap()
+        };
+        fill(0, page);
+        assert!(l1.insert(cache.lookup(&0).unwrap(), &cache));
+        assert!(l1.get(&0, &other).is_none());
+        assert!(!l1.insert(cache.lookup(&0).unwrap(), &other));
+        let delayed = cache.lookup(&0).unwrap();
+        let epoch = dir.smc_epoch();
+        for key in (1..)
+            .filter(|key| cache.shard_index(key) == cache.shard_index(&0))
+            .take(cache.per_shard_cap)
+        {
+            fill(key, 0x2000);
+        }
+        assert!(!dir.is_code_page(page));
+        dir.notify_write_host(page, 4, None);
+        assert_eq!(dir.smc_epoch(), epoch);
+        assert!(l1.get(&0, &cache).is_none());
+        assert!(!l1.insert(delayed, &cache));
+        fill(0, page);
+        fill(1, page);
+        assert!(l1.insert(cache.lookup(&0).unwrap(), &cache));
+        fill(0, 0x3000);
+        assert!(dir.is_code_page(page));
+        assert!(l1.get(&0, &cache).is_none());
+        assert!(l1.insert(cache.lookup(&0).unwrap(), &cache));
+        cache.clear();
+        assert!(l1.get(&0, &cache).is_none());
+        assert!(!dir.has_compiled_pages());
+        fill(0, page);
+        let old = cache.lookup(&0).unwrap();
+        drop(cache);
+        assert!(!old.live.load(Ordering::Acquire));
+        assert!(!dir.has_compiled_pages());
+    }
+
+    #[test]
+    fn failed_or_racing_compilations_release_marks() {
+        let dir = CodePageDirectory::new_standalone();
+        let cache = SharedCodeCache::<u64, u64>::new(dir.clone(), 1);
+        assert!(
+            cache
+                .get_or_compile(0, |pages| {
+                    pages.mark(0x1000);
+                    pages.mark(0x2000);
+                    dir.notify_write_host(0x1000, 1, None);
+                    Some(1)
+                })
+                .is_none()
+        );
+        assert!(!dir.has_compiled_pages());
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cache.get_or_compile(0, |pages| {
+                pages.mark(0x1000);
+                panic!("failed translation");
+            })
+        }));
+        assert!(failed.is_err());
+        assert!(!dir.has_compiled_pages());
+        cache
+            .get_or_compile(0, |pages| {
+                pages.mark(0x1000);
+                Some(2)
+            })
+            .unwrap();
+        let delayed = cache.lookup(&0).unwrap();
+        dir.notify_write_host(0x1000, 1, None);
+        assert!(!L1CodeCache::new().insert(delayed, &cache));
     }
 }

@@ -136,9 +136,9 @@ pub fn x86_near_return_terminal_shape_valid(
     let Terminator::Return { values } = &block.terminator else {
         return None;
     };
-    if !values.is_empty() {
+    let [target] = values.as_slice() else {
         return None;
-    }
+    };
     let instruction = x86_instruction_bytes.get(&(block.id, block.guest_pc))?;
     let source = near_control_source(instruction, lift_mode)?;
     let imm = match source.opcode {
@@ -161,7 +161,7 @@ pub fn x86_near_return_terminal_shape_valid(
     }
 
     let OpKind::Load {
-        dst: VReg::Virtual(_),
+        dst: loaded @ VReg::Virtual(_),
         addr,
         width,
         sign: SignExtend::Zero,
@@ -169,7 +169,7 @@ pub fn x86_near_return_terminal_shape_valid(
     else {
         return None;
     };
-    if *width != source.width {
+    if loaded != target || *width != source.width {
         return None;
     }
     let (stack_width, _) = match_x86_stack_address(addr)?;
@@ -604,5 +604,26 @@ impl X86_64Lowerer {
         let noncanonical = self.emit_near_target_check();
         self.emit_leave_at_near_target(16);
         self.emit_refuse_near_target(noncanonical, guest_pc, 16)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn near_return_admission_requires_the_loaded_target() {
+    use rax_smir::ir::types::SourceArch;
+    use rax_smir::lift::{LiftContext, x86_64::X86_64Lifter};
+    let mut lift = LiftContext::new(SourceArch::X86_64);
+    let f = X86_64Lifter::strict()
+        .lift_function_from_slice(0x1000, &[0xc3], &mut lift)
+        .unwrap();
+    let mut block = f.entry_block().unwrap().clone();
+    let accepts = |block: &SmirBlock| {
+        x86_near_return_terminal_shape_valid(block, &f.x86_instruction_bytes, X86LiftMode::Mode64)
+            .is_some()
+    };
+    assert!(accepts(&block));
+    for values in [vec![], vec![VReg::virt(999)], vec![VReg::Imm(0)]] {
+        block.terminator = Terminator::Return { values };
+        assert!(!accepts(&block));
     }
 }

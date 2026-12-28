@@ -117,6 +117,14 @@ impl LiftResult {
         }
     }
 
+    /// Return through the target computed by these operations.
+    pub fn return_to(ops: Vec<SmirOp>, bytes: usize, target: VReg) -> Self {
+        Self {
+            control_flow: ControlFlow::ReturnTo(target),
+            ..Self::ret(ops, bytes)
+        }
+    }
+
     /// Create a new result for a return instruction
     pub fn ret(ops: Vec<SmirOp>, bytes: usize) -> Self {
         LiftResult {
@@ -161,6 +169,8 @@ pub enum ControlFlow {
     IndirectBranchMem { addr: Address },
     /// Function call
     Call { target: CallTarget },
+    /// Return to an explicit address computed by the instruction.
+    ReturnTo(VReg),
     /// Return from function
     Return,
     /// Trap (exception, undefined)
@@ -186,7 +196,10 @@ impl ControlFlow {
     pub fn ends_function(&self) -> bool {
         matches!(
             self,
-            ControlFlow::Return | ControlFlow::Trap { .. } | ControlFlow::Syscall
+            ControlFlow::Return
+                | ControlFlow::ReturnTo(_)
+                | ControlFlow::Trap { .. }
+                | ControlFlow::Syscall
         )
     }
 
@@ -256,6 +269,24 @@ impl LiftContext {
             extended_imm: None,
             next_op_id: 0,
         }
+    }
+
+    /// IDs are local to this context. Re-lifting a guest entry preserves its ID.
+    pub fn function_id(&mut self, entry: GuestAddr) -> Result<FunctionId, LiftError> {
+        if let Some(&id) = self.known_functions.get(&entry) {
+            return Ok(id);
+        }
+        let mut candidate = u32::try_from(self.known_functions.len())
+            .map_err(|_| LiftError::Internal("function ID space exhausted".into()))?;
+        // Imported symbols may have sparse, preassigned IDs.
+        while self.known_functions.values().any(|id| id.0 == candidate) {
+            candidate = candidate
+                .checked_add(1)
+                .ok_or_else(|| LiftError::Internal("function ID space exhausted".into()))?;
+        }
+        let id = FunctionId(candidate);
+        self.known_functions.insert(entry, id);
+        Ok(id)
     }
 
     /// Allocate a new virtual register
@@ -421,6 +452,55 @@ mod tests {
 
         // Extension consumed
         assert_eq!(ctx.extend_imm(0x20), 0x20);
+    }
+
+    struct Code(&'static [u8]);
+
+    impl MemoryReader for Code {
+        fn read(&self, addr: GuestAddr, size: usize) -> Result<Vec<u8>, MemoryError> {
+            self.0
+                .get(addr as usize..)
+                .and_then(|bytes| bytes.get(..size))
+                .map(<[u8]>::to_vec)
+                .ok_or(MemoryError::OutOfBounds { addr })
+        }
+    }
+
+    #[cfg(feature = "guest-arm")]
+    #[test]
+    fn exact_arm_extents_include_branch_only_instructions() {
+        let cases: &mut [(&mut dyn SmirLifter, Code)] = &mut [
+            // SMNEGL then RET, A32 BX LR, T32 ADD then T16 BX LR.
+            (
+                &mut arm::aarch64::Aarch64Lifter::new(),
+                Code(&[0x20, 0xfc, 0x22, 0x9b, 0xc0, 0x03, 0x5f, 0xd6]),
+            ),
+            (
+                &mut arm::aarch32::Aarch32Lifter::new(),
+                Code(&[0x1e, 0xff, 0x2f, 0xe1]),
+            ),
+            (
+                &mut arm::thumb::ThumbLifter::new(),
+                Code(&[0x01, 0xeb, 0xc2, 0x00, 0x70, 0x47]),
+            ),
+        ];
+        for (lifter, code) in cases {
+            let mut ctx = LiftContext::new(lifter.source_arch());
+            let function = lifter.lift_function(0, code, &mut ctx).unwrap();
+            assert_eq!(function.guest_range, (0, code.0.len() as u64));
+            crate::ir::validate::validate_for_arch(&function, ctx.arch).unwrap();
+        }
+    }
+
+    #[cfg(feature = "guest-riscv")]
+    #[test]
+    fn compressed_riscv_extent_excludes_fetch_padding() {
+        // C.JR ra followed by unused fetch bytes.
+        let mut ctx = LiftContext::new(SourceArch::RiscV64);
+        let f = riscv::RiscVLifter::rv64gc()
+            .lift_function(0, &Code(&[0x82, 0x80, 0, 0]), &mut ctx)
+            .unwrap();
+        assert_eq!(f.guest_range, (0, 2));
     }
 
     #[test]

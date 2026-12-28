@@ -255,6 +255,11 @@ pub(super) fn merge_blocks(
                 yielding.0.insert(from_id);
             }
 
+            let mut extent = func.blocks[from_idx].guest_extent().ok();
+            if let (Some(first), Ok(second)) = (&mut extent, func.blocks[to_idx].guest_extent()) {
+                first.append(second);
+                func.blocks[from_idx].extent = extent;
+            }
             let to_ops = std::mem::take(&mut func.blocks[to_idx].ops);
             let to_term =
                 std::mem::replace(&mut func.blocks[to_idx].terminator, Terminator::Unreachable);

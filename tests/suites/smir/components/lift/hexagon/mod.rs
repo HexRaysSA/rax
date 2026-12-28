@@ -36,6 +36,7 @@ fn faulting_postinc_imm_load_does_not_commit_base_update() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
 

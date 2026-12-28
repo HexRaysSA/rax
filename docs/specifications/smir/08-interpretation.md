@@ -2,7 +2,7 @@
 
 ## 1. Interpreter state
 
-`SmirInterpreter` owns a block cache, a function cache, a per-run instruction limit, and a block-ID to guest-address map.
+`SmirInterpreter` owns a block cache, a map from context-local function IDs to entry-block guest PCs, a per-run instruction limit, and a block-ID to guest-address map.
 
 ## 2. Run loop
 
@@ -21,7 +21,9 @@ If a block is not present, the interpreter returns `ExitReason::BlockNotFound` s
 
 ## 3. Block execution
 
-A block executes its operations sequentially. Memory errors are converted to `ExitReason::MemoryFault` with a best-effort fault address and write flag. After all ops execute, the interpreter executes the terminator.
+A block executes its operations sequentially. Memory errors are converted to `ExitReason::MemoryFault` with a best-effort fault address and write flag. The same conversion applies to indirect branch and call target reads. A failing read exits at the instruction PC without transferring control. A successful read of zero is a valid target. An unresolved direct call or tail call exits as unsupported.
+
+For x86 near returns (Intel SDM Vol. 2, RET, C3 and C2 iw), the lifted load reads the old stack top before the pointer adjustment. The terminator reads its single explicit target without touching memory again. An empty x86 return retains the legacy stack lookup. Other architectures retain their own return conventions.
 
 ## 4. Register access
 

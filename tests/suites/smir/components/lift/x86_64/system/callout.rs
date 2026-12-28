@@ -22,7 +22,7 @@ fn test_lift_call_ret() {
     // RET
     let result = lifter.lift_insn(0x1000, &[0xC3], &mut ctx).unwrap();
     assert_eq!(result.bytes_consumed, 1);
-    assert!(matches!(result.control_flow, ControlFlow::Return));
+    assert!(matches!(result.control_flow, ControlFlow::ReturnTo(_)));
 }
 
 #[test]

@@ -6,7 +6,9 @@ SMIR native execution must fail closed. A region is native-executable only if ev
 
 ## 2. JIT-safe opcode whitelist
 
-`OpKind::is_jit_safe` is a conservative whitelist for the x86 hot-block JIT. It allows validated register/immediate integer-core operations and excludes memory, stack/string/atomic, division gaps, FP/SIMD, system, flag-plumbing, and unvalidated operations unless a separate mode explicitly handles them.
+`OpKind::is_jit_safe` reports the generic opcode class. Candidates include integer operations and selected system and state operations. `SmirOp::is_jit_safe` additionally checks operand shapes, register indices, writable destinations and encoding hints. A target may support additional operations through a dedicated lowering path with its own checks.
+
+The exhaustive operand match in `ir/ops/contract/mod.rs` selects the generic admission class. The effect table in `ir/ops/effects.rs` classifies memory accesses, observable operations and flag dependencies, delegating operand-dependent behavior to the payload rules. Both participate in validation with the exhaustive source and destination visitors. Host admission still checks the exact instruction, helper availability and ABI. In particular a generic eligibility result alone cannot authorize native execution.
 
 ## 3. Clobber safety
 

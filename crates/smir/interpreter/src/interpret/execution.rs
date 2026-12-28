@@ -56,14 +56,24 @@ impl SmirInterpreter {
         self.block_cache.insert(addr, block);
     }
 
-    /// Add a function to the cache
-    pub fn add_function(&mut self, func: SmirFunction) {
-        let addr = func.guest_range.0;
-        for block in &func.blocks {
-            self.block_addrs.insert(block.id, block.guest_pc);
-            self.block_cache.insert(block.guest_pc, block.clone());
+    /// Register a function from the same lifting context. Reject missing
+    /// entries and conflicting IDs before publishing any blocks.
+    pub fn add_function(&mut self, func: SmirFunction) -> bool {
+        let Some(entry) = func.entry_block().map(|block| block.guest_pc) else {
+            return false;
+        };
+        if self
+            .func_cache
+            .get(&func.id)
+            .is_some_and(|&old| old != entry)
+        {
+            return false;
         }
-        self.func_cache.insert(addr, func);
+        self.func_cache.insert(func.id, entry);
+        for block in func.blocks {
+            self.add_block(block.guest_pc, block);
+        }
+        true
     }
 
     /// Run until exit condition
@@ -324,24 +334,8 @@ impl SmirInterpreter {
                 if ebpf && let Some(trap) = self.ebpf_memory_trap(ctx, op) {
                     return BlockResult::Exit(ExitReason::EbpfTrap(trap));
                 }
-                return BlockResult::Exit(ExitReason::MemoryFault {
-                    addr: match e {
-                        MemoryError::PageFault { addr, .. } => addr,
-                        MemoryError::AccessViolation { addr, .. } => addr,
-                        MemoryError::Alignment { addr, .. } => addr,
-                        MemoryError::Mmio { addr, .. } => addr,
-                        MemoryError::OutOfBounds { addr } => addr,
-                        MemoryError::ExclusiveFailed => ctx.pc,
-                    },
-                    write: match e {
-                        MemoryError::PageFault { write, .. }
-                        | MemoryError::AccessViolation { write, .. } => write,
-                        // These error variants do not carry an access direction;
-                        // recover it from the faulting operation's memory-effect
-                        // metadata rather than misreporting every store as a read.
-                        _ => op.kind.writes_memory(),
-                    },
-                });
+                ctx.pc = op.guest_pc;
+                return memory_fault(e, ctx.pc, op.kind.writes_memory());
             }
             if !guest_boundaries {
                 ctx.insn_count = ctx.insn_count.saturating_add(1);
@@ -376,6 +370,18 @@ impl SmirInterpreter {
             step.jumps = ctx.read_vreg(cond) != 0;
         }
         let result = self.execute_terminator(ctx, memory, &block.terminator);
+        if matches!(
+            result,
+            BlockResult::Exit(ExitReason::MemoryFault { .. } | ExitReason::Unsupported { .. })
+        ) {
+            ctx.pc = block.terminal_pc();
+            if let BlockResult::Exit(ExitReason::Unsupported { operation, .. }) = result {
+                return BlockResult::Exit(ExitReason::Unsupported {
+                    addr: ctx.pc,
+                    operation,
+                });
+            }
+        }
         if let BlockResult::Continue(target) = result
             && let Terminator::Branch { .. } | Terminator::CondBranch { .. } = block.terminator
             && let ArchRegState::Ebpf(state) = &ctx.arch_regs
@@ -503,18 +509,14 @@ impl SmirInterpreter {
             }
 
             Terminator::IndirectBranchMem { addr, .. } => {
-                let mem_w = match &ctx.arch_regs {
-                    ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
-                    _ => MemWidth::B8,
-                };
-                let target_addr = self.compute_address(ctx, addr);
-                let val = self
-                    .load_memory(memory, target_addr, mem_w, SignExtend::Zero)
-                    .unwrap_or(0);
-                BlockResult::Continue(val)
+                let address = self.compute_address(ctx, addr);
+                match self.read_target(ctx, memory, address) {
+                    Ok(target) => BlockResult::Continue(target),
+                    Err(fault) => fault,
+                }
             }
 
-            Terminator::Return { values: _ } => {
+            Terminator::Return { values } => {
                 if let ArchRegState::Ebpf(state) = &mut ctx.arch_regs {
                     if let Some(frame) = state.call_frames.pop() {
                         state.r[6..10].copy_from_slice(&frame.caller_saved_regs);
@@ -527,16 +529,19 @@ impl SmirInterpreter {
                 }
                 // Get return address from arch-specific location
                 let ret_addr = match &ctx.arch_regs {
-                    ArchRegState::X86_64(x86) => {
-                        // Pop from stack
-                        let rsp = x86.gpr[4];
-                        let mut buf = [0u8; 8];
-                        if memory.read(rsp, &mut buf).is_ok() {
-                            u64::from_le_bytes(buf)
-                        } else {
-                            0
+                    ArchRegState::X86_64(x86) => match values.as_slice() {
+                        [target] => ctx.read_vreg(*target),
+                        [] => match self.read_target(ctx, memory, x86.gpr[4]) {
+                            Ok(addr) => addr,
+                            Err(fault) => return fault,
+                        },
+                        _ => {
+                            return BlockResult::Exit(ExitReason::Unsupported {
+                                addr: ctx.pc,
+                                operation: "multiple x86 return targets",
+                            });
                         }
-                    }
+                    },
                     ArchRegState::Aarch64(arm) => arm.x[30], // LR
                     ArchRegState::Hexagon(hex) => hex.lr as u64,
                     ArchRegState::RiscV(rv) => rv.x[1], // ra
@@ -550,45 +555,17 @@ impl SmirInterpreter {
                 args: _,
                 continuation,
             } => {
-                let target_addr = match target {
-                    CallTarget::GuestAddr(addr) => *addr,
-                    CallTarget::GuestAddrInterworking { addr, .. } => *addr,
-                    CallTarget::Direct(fid) => self
-                        .func_cache
-                        .get(&(fid.0 as u64))
-                        .map(|f| f.guest_range.0)
-                        .unwrap_or(0),
-                    CallTarget::Indirect(reg) => ctx.read_vreg(*reg),
-                    CallTarget::IndirectInterworking(reg) => {
-                        u64::from(ctx.read_vreg(*reg) as u32) & !1
-                    }
-                    CallTarget::IndirectMem(addr) => {
-                        let mem_w = match &ctx.arch_regs {
-                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
-                            _ => MemWidth::B8,
-                        };
-                        let target_addr = self.compute_address(ctx, addr);
-                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
-                            .unwrap_or(0)
-                    }
-                    CallTarget::X86IndirectMemAddr32(addr) => {
-                        let mem_w = match &ctx.arch_regs {
-                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
-                            _ => MemWidth::B8,
-                        };
-                        let target_addr = self.compute_x86_addr32(ctx, addr);
-                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
-                            .unwrap_or(0)
-                    }
-                    CallTarget::Runtime(_) => {
-                        // Return to continuation for runtime calls
-                        let addr = self
-                            .block_addrs
+                if matches!(target, CallTarget::Runtime(_)) {
+                    return BlockResult::Continue(
+                        self.block_addrs
                             .get(continuation)
                             .copied()
-                            .unwrap_or(continuation.0 as u64);
-                        return BlockResult::Continue(addr);
-                    }
+                            .unwrap_or(continuation.0 as u64),
+                    );
+                }
+                let target_addr = match self.call_target(ctx, memory, target) {
+                    Ok(addr) => addr,
+                    Err(fault) => return fault,
                 };
                 if let ArchRegState::Ebpf(state) = &mut ctx.arch_regs {
                     let target_addr = if state.config.dialect.is_solana()
@@ -632,39 +609,10 @@ impl SmirInterpreter {
             }
 
             Terminator::TailCall { target, args: _ } => {
-                let target_addr = match target {
-                    CallTarget::GuestAddr(addr) => *addr,
-                    CallTarget::GuestAddrInterworking { addr, .. } => *addr,
-                    CallTarget::Direct(fid) => self
-                        .func_cache
-                        .get(&(fid.0 as u64))
-                        .map(|f| f.guest_range.0)
-                        .unwrap_or(0),
-                    CallTarget::Indirect(reg) => ctx.read_vreg(*reg),
-                    CallTarget::IndirectInterworking(reg) => {
-                        u64::from(ctx.read_vreg(*reg) as u32) & !1
-                    }
-                    CallTarget::IndirectMem(addr) => {
-                        let mem_w = match &ctx.arch_regs {
-                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
-                            _ => MemWidth::B8,
-                        };
-                        let target_addr = self.compute_address(ctx, addr);
-                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
-                            .unwrap_or(0)
-                    }
-                    CallTarget::X86IndirectMemAddr32(addr) => {
-                        let mem_w = match &ctx.arch_regs {
-                            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
-                            _ => MemWidth::B8,
-                        };
-                        let target_addr = self.compute_x86_addr32(ctx, addr);
-                        self.load_memory(memory, target_addr, mem_w, SignExtend::Zero)
-                            .unwrap_or(0)
-                    }
-                    CallTarget::Runtime(_) => 0,
-                };
-                BlockResult::Continue(target_addr)
+                match self.call_target(ctx, memory, target) {
+                    Ok(addr) => BlockResult::Continue(addr),
+                    Err(fault) => fault,
+                }
             }
 
             Terminator::Trap { kind } => {
@@ -838,6 +786,67 @@ impl SmirInterpreter {
                 addr: ctx.pc,
                 opcode: 0,
             }),
+        }
+    }
+}
+
+fn memory_fault(error: MemoryError, fallback: GuestAddr, write: bool) -> BlockResult {
+    let (addr, write) = match error {
+        MemoryError::PageFault { addr, write, .. }
+        | MemoryError::AccessViolation { addr, write, .. } => (addr, write),
+        MemoryError::Alignment { addr, .. }
+        | MemoryError::Mmio { addr, .. }
+        | MemoryError::OutOfBounds { addr } => (addr, write),
+        MemoryError::ExclusiveFailed => (fallback, write),
+    };
+    BlockResult::Exit(ExitReason::MemoryFault { addr, write })
+}
+
+impl SmirInterpreter {
+    fn read_target(
+        &self,
+        ctx: &SmirContext,
+        memory: &mut dyn SmirMemory,
+        addr: GuestAddr,
+    ) -> Result<GuestAddr, BlockResult> {
+        let width = match &ctx.arch_regs {
+            ArchRegState::X86_64(x86) if !x86.cs_l => MemWidth::B4,
+            _ => MemWidth::B8,
+        };
+        self.load_memory(memory, addr, width, SignExtend::Zero)
+            .map_err(|error| memory_fault(error, addr, false))
+    }
+
+    fn call_target(
+        &self,
+        ctx: &SmirContext,
+        memory: &mut dyn SmirMemory,
+        target: &CallTarget,
+    ) -> Result<GuestAddr, BlockResult> {
+        let unsupported = |operation| {
+            BlockResult::Exit(ExitReason::Unsupported {
+                addr: ctx.pc,
+                operation,
+            })
+        };
+        match target {
+            CallTarget::GuestAddr(addr) | CallTarget::GuestAddrInterworking { addr, .. } => {
+                Ok(*addr)
+            }
+            CallTarget::Direct(id) => self
+                .func_cache
+                .get(id)
+                .copied()
+                .ok_or_else(|| unsupported("unresolved direct call")),
+            CallTarget::Indirect(reg) => Ok(ctx.read_vreg(*reg)),
+            CallTarget::IndirectInterworking(reg) => Ok(u64::from(ctx.read_vreg(*reg) as u32) & !1),
+            CallTarget::IndirectMem(addr) => {
+                self.read_target(ctx, memory, self.compute_address(ctx, addr))
+            }
+            CallTarget::X86IndirectMemAddr32(addr) => {
+                self.read_target(ctx, memory, self.compute_x86_addr32(ctx, addr))
+            }
+            CallTarget::Runtime(_) => Err(unsupported("runtime tail call")),
         }
     }
 }

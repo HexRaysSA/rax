@@ -37,7 +37,7 @@ files = [
 [[oversized]]
 owner = "rax-oracle"
 reason = "Moved unchanged with the static oracle. Split by guest when next modified."
-files = [["crates/oracle/src/lib.rs", 4638, 128084]]
+files = [["crates/oracle/src/lib.rs", 4580, 126017]]
 
 [[oversized]]
 owner = "rax-smir"
@@ -126,9 +126,9 @@ files = [
 owner = "rax-smir"
 reason = "Lifting and native execution cases share one harness. Split by operation class when next modified."
 files = [
-    ["tests/suites/smir/jit/riscv_x86_64.rs", 2750, 99723],
+    ["tests/suites/smir/jit/riscv_x86_64.rs", 2739, 99455],
     ["tests/suites/smir/jit/x86_64.rs", 15037, 532095],
-    ["tests/suites/smir/lift/hexagon.rs", 7084, 235000],
+    ["tests/suites/smir/lift/hexagon.rs", 7078, 234900],
     ["tests/suites/smir/lower/aarch64_native.rs", 20158, 695132],
 ]
 

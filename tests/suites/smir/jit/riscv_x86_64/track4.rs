@@ -464,6 +464,7 @@ fn single_block_func(ops: Vec<SmirOp>, terminator: Terminator) -> SmirFunction {
         phis: vec![],
         ops,
         terminator,
+        extent: None,
         exec_count: 0,
     }];
     func.calling_convention = CallingConv::RiscVStd;
@@ -752,6 +753,7 @@ fn cross_lowerers_parity_switch_call_tailcall_atomics_and_fail_closed_guards() {
                 targets: vec![BlockId(1), BlockId(2), BlockId(3)],
                 default: BlockId(4),
             },
+            extent: None,
             exec_count: 0,
         },
         SmirBlock {
@@ -767,6 +769,7 @@ fn cross_lowerers_parity_switch_call_tailcall_atomics_and_fail_closed_guards() {
                 },
             )],
             terminator: Terminator::Return { values: vec![] },
+            extent: None,
             exec_count: 0,
         },
         SmirBlock {
@@ -782,6 +785,7 @@ fn cross_lowerers_parity_switch_call_tailcall_atomics_and_fail_closed_guards() {
                 },
             )],
             terminator: Terminator::Return { values: vec![] },
+            extent: None,
             exec_count: 0,
         },
         SmirBlock {
@@ -797,6 +801,7 @@ fn cross_lowerers_parity_switch_call_tailcall_atomics_and_fail_closed_guards() {
                 },
             )],
             terminator: Terminator::Return { values: vec![] },
+            extent: None,
             exec_count: 0,
         },
         SmirBlock {
@@ -812,6 +817,7 @@ fn cross_lowerers_parity_switch_call_tailcall_atomics_and_fail_closed_guards() {
                 },
             )],
             terminator: Terminator::Return { values: vec![] },
+            extent: None,
             exec_count: 0,
         },
     ];

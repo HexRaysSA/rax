@@ -12,6 +12,8 @@ mod arm_runtime;
 mod arm_sequence;
 mod arm_simd_resize;
 mod arm_simd_saturating;
+pub(crate) mod contract;
+mod effects;
 mod fp_side_effects;
 mod hexagon_claims;
 mod hexagon_packets;
@@ -111,9 +113,12 @@ impl SmirOp {
     /// Fail-safe native-JIT eligibility for an operation, including encoding
     /// hints that affect lowering semantics.
     pub fn is_jit_safe(&self) -> bool {
-        !matches!(self.x86_hint, Some(X86OpHint::ShiftGroup6))
+        let admission = self.kind.admission();
+        admission.candidate
+            && admission.valid
+            && !matches!(self.x86_hint, Some(X86OpHint::ShiftGroup6))
             && !(self.x86_hint.is_some() && self.kind.x86_x87_state_jit_shape_valid())
-            && self.kind.is_jit_safe()
+            && crate::ir::validate::check_registers(&self.kind, None, &mut Vec::new()).is_ok()
     }
 }
 

@@ -49,123 +49,10 @@ impl OpKind {
         )
     }
 
-    /// Fail-safe whitelist for the SMIR native hot-block JIT: returns true ONLY
-    /// for register/immediate-only integer ops, explicitly state-backed control
-    /// reads, and narrowly modeled system operations with exact helper-backed
-    /// memory semantics. Every target gate must additionally validate operand
-    /// shape, helper availability, and host support before execution.
-    /// Everything else — memory/stack ops (Load/Store/Push/Pop/string/atomic),
-    /// DivU/DivS (native x86 division can raise a host #DE until an exact
-    /// guarded lowering rules out zero divisors and quotient overflow),
-    /// FP/SIMD, flags-register plumbing, syscalls,
-    /// and any unvalidated op — returns false so the JIT BAILS to the
-    /// interpreter rather than risk incorrect native execution. This is the
-    /// correctness gate that makes the JIT safe to auto-trigger on real code
-    /// (e.g. a booting kernel): an unknown or memory-touching op never executes
-    /// natively.
+    /// Generic class whitelist. Use SmirOp::is_jit_safe to check the operands
+    /// and encoding hints as well. Host gates still check lowering and state.
     pub fn is_jit_safe(&self) -> bool {
-        self.x86_x87_state_jit_shape_valid()
-            || matches!(
-                self,
-                OpKind::Add { .. }
-                | OpKind::Sub { .. }
-                | OpKind::Adc { .. }
-                | OpKind::Sbb { .. }
-                | OpKind::Neg { .. }
-                | OpKind::Inc { .. }
-                | OpKind::Dec { .. }
-                | OpKind::Cmp { .. }
-                | OpKind::And { .. }
-                | OpKind::Or { .. }
-                | OpKind::Xor { .. }
-                | OpKind::Not { .. }
-                | OpKind::Test { .. }
-                | OpKind::Shl { .. }
-                | OpKind::Shr { .. }
-                | OpKind::Sar { .. }
-                | OpKind::Shld { .. }
-                | OpKind::Shrd { .. }
-                | OpKind::X86NddDoubleShift { .. }
-                | OpKind::Rol { .. }
-                | OpKind::Ror { .. }
-                | OpKind::Rcl { .. }
-                | OpKind::Rcr { .. }
-                | OpKind::MulU { .. }
-                | OpKind::MulS { .. }
-                | OpKind::Mov { .. }
-                | OpKind::ZeroExtend { .. }
-                | OpKind::SignExtend { .. }
-                | OpKind::Cwd { .. }
-                | OpKind::SetCC { .. }
-                | OpKind::TestCondition { .. }
-                | OpKind::CMove { .. }
-                | OpKind::Bt { .. }
-                | OpKind::Bts { .. }
-                | OpKind::Btr { .. }
-                | OpKind::Btc { .. }
-                | OpKind::Bsf { .. }
-                | OpKind::Bsr { .. }
-                | OpKind::Bextr { .. }
-                | OpKind::Bzhi { .. }
-                | OpKind::Pdep { .. }
-                | OpKind::Pext { .. }
-                | OpKind::Clz { .. }
-                | OpKind::Ctz { .. }
-                | OpKind::Popcnt { .. }
-                | OpKind::Crc32C { .. }
-                | OpKind::Fence { .. }
-                | OpKind::X86Random { .. }
-                | OpKind::X86ReadPid { .. }
-                | OpKind::X86XGetBv { .. }
-                | OpKind::X86XSetBv { .. }
-                | OpKind::X86Clts
-                | OpKind::X86CacheMaintenance { .. }
-                | OpKind::X86Msr(..)
-                | OpKind::X86ReadControl { .. }
-                | OpKind::X86Smsw(..)
-                | OpKind::X86SystemSelectorStore(..)
-                | OpKind::X86SystemSelectorLoad(..)
-                | OpKind::X86SelectorVerify(..)
-                | OpKind::X86SelectorQuery(..)
-                | OpKind::X86FarJump(..)
-                | OpKind::X86FarCall(..)
-                | OpKind::X86FarReturn(..)
-                | OpKind::X86FastSystemTransfer(..)
-                | OpKind::X86Lmsw(..)
-                | OpKind::X86DescriptorTableStore(..)
-                | OpKind::X86DescriptorTableLoad(..)
-                | OpKind::X86Invlpg(..)
-                | OpKind::X86Invpcid(..)
-                | OpKind::X86WriteControl { .. }
-                | OpKind::X86ReadDebug { .. }
-                | OpKind::X86WriteDebug { .. }
-                | OpKind::X86FsGsBase { .. }
-                | OpKind::X86SwapGs { .. }
-                | OpKind::X86MonitorMwait(..)
-                | OpKind::X86WaitPkg(..)
-                | OpKind::X86Pkru { .. }
-                | OpKind::X86ReadTsc(..)
-                | OpKind::X86ReadPmc(..)
-                | OpKind::SetAC { .. }
-                | OpKind::X86RequireApx
-                | OpKind::X86RequireSse4a
-                | OpKind::X86RequireTbm
-                | OpKind::X86RequireXop
-                | OpKind::X86Sse4aBitfield { .. }
-                | OpKind::X86Cli { .. }
-                | OpKind::X86Sti { .. }
-                | OpKind::X86Cpuid { .. }
-                | OpKind::X86Count { .. }
-                | OpKind::Bswap { .. }
-                | OpKind::Xchg { .. }
-                // Register-only address arithmetic (no memory dereference).
-                // Dedicated x86 scan/count variants carry their flag contracts;
-                // generic count ops remain flag-neutral across architectures.
-                | OpKind::Lea { .. }
-                | OpKind::X86Lea { .. }
-                | OpKind::Nop
-                | OpKind::SpinHint
-            )
+        self.admission().candidate
     }
 
     /// Get destination register(s) if any
@@ -840,138 +727,42 @@ impl OpKind {
         // their destination is dead. Canonical DivU/DivS raise a trap for a
         // zero divisor (and x86 or SBPF quotient overflow) in every
         // architecture context, so a dead division still has a fault effect.
-        self.reads_memory()
-            || matches!(self, OpKind::DivU { .. } | OpKind::DivS { .. })
+        self.effects().observable
+            || self.reads_memory()
+            || self.writes_memory()
             || self.requires_hexagon_packet()
             || self.has_fp_status_side_effects()
-            || matches!(self, OpKind::X86Opmask(op) if op.writes_memory())
+            // The sticky Hexagon overflow bit is observable even if the
+            // saturated data result is dead.
+            || matches!(self, OpKind::SatN { set_ovf: true, .. })
+            || matches!(self, OpKind::X86FixupImm { imm, suppress_exceptions: false, .. } if *imm != 0)
             || matches!(
                 self,
-                OpKind::ArmInstructionBegin { .. }
-                    | OpKind::ArmInstructionCommit { .. }
-                    | OpKind::ArmPauth(..)
-                    | OpKind::ArmHostAccess(..)
-                    | OpKind::ArmRuntime(..)
-                    | OpKind::EbpfInstruction { .. }
-                    | OpKind::HvxIndexed(..)
-                    | OpKind::HvxMemory(..)
-                    | OpKind::Store { .. }
-                    | OpKind::PredStore { .. }
-                    | OpKind::X86PackedFpConvertStore { .. }
-                    | OpKind::RepStos { .. }
-                    | OpKind::RepMovs { .. }
-                    | OpKind::X86String { .. }
-                    | OpKind::StorePair { .. }
-                    | OpKind::AtomicStore { .. }
-                    | OpKind::AtomicRmw { .. }
-                    | OpKind::Cas { .. }
-                    | OpKind::CasPair { .. }
-                    | OpKind::AtomicCmpXadd { .. }
-                    | OpKind::StoreExclusive { .. }
-                    | OpKind::RvVector { .. }
-                    | OpKind::IoIn { .. }
-                    | OpKind::IoOut { .. }
-                    | OpKind::X86Enter(..)
-                    | OpKind::X86StackFlags(..)
-                    | OpKind::X86Leave(..)
-                    | OpKind::ClearExclusive
-                    | OpKind::Fence { .. }
-                    | OpKind::SpinHint
-                    | OpKind::VStore { .. }
-                    | OpKind::X86Sse4aMovntStore { .. }
-                    | OpKind::WriteFlags { .. }
-                    | OpKind::SetCF { .. }
-                    | OpKind::SetDF { .. }
-                    | OpKind::SetAC { .. }
-                    | OpKind::X86RequireApx
-                    | OpKind::X86RequireSse4a
-                    | OpKind::X86RequireTbm
-                    | OpKind::X86RequireXop
-                    | OpKind::X86Cli { .. }
-                    | OpKind::X86Sti { .. }
-                    | OpKind::CmcCF
-                    | OpKind::MaterializeFlags
-                    | OpKind::X86XTest
-                    | OpKind::X86LoadMxcsr { .. }
-                    | OpKind::X86StoreMxcsr { .. }
-                    | OpKind::X86CacheControl { .. }
-                    | OpKind::CheckMemoryAlignment { .. }
-                    | OpKind::X86CheckAlignment { .. }
-                    | OpKind::X86CheckAlignmentAc { .. }
-                    | OpKind::X86CheckStore { .. }
-                    | OpKind::X86X87Control {
-                        kind:
-                            X86X87ControlKind::Init
-                            | X86X87ControlKind::ClearExceptions
-                            | X86X87ControlKind::EnterMmx
-                            | X86X87ControlKind::EmptyMmx
-                            | X86X87ControlKind::StoreControlWord
-                            | X86X87ControlKind::StoreStatusWord
-                            | X86X87ControlKind::StoreEnvironment(_)
-                            | X86X87ControlKind::SaveState(_)
-                            | X86X87ControlKind::Wait
-                            | X86X87ControlKind::NoOperation { .. },
-                        ..
-                    }
-                    | OpKind::X86X87Data { .. }
-                    | OpKind::X86FxSave { .. }
-                    | OpKind::X86XSave { .. }
-                    | OpKind::X86XGetBv { .. }
-                    | OpKind::X86XSetBv { .. }
-                    | OpKind::X86Clts
-                | OpKind::X86CacheMaintenance { .. }
-                    | OpKind::X86Msr(..)
-                    | OpKind::X86ReadControl { .. }
-                    | OpKind::X86Smsw(..)
-                    | OpKind::X86SystemSelectorStore(..)
-                    | OpKind::X86SystemSelectorLoad(..)
-                    | OpKind::X86SelectorVerify(..)
-                    | OpKind::X86SelectorQuery(..)
-                    | OpKind::X86FarJump(..)
-                    | OpKind::X86FarCall(..)
-                    | OpKind::X86FarReturn(..)
-                    | OpKind::X86FastSystemTransfer(..)
-                    | OpKind::X86Lmsw(..)
-                    | OpKind::X86DescriptorTableStore(..)
-                    | OpKind::X86DescriptorTableLoad(..)
-                    | OpKind::X86Invlpg(..)
-                    | OpKind::X86Invpcid(..)
-                    | OpKind::X86WriteControl { .. }
-                    | OpKind::X86ReadDebug { .. }
-                    | OpKind::X86WriteDebug { .. }
-                    | OpKind::X86FsGsBase { .. }
-                    | OpKind::X86SwapGs { .. }
-                    | OpKind::X86MonitorMwait(..)
-                    | OpKind::X86WaitPkg(..)
-                    | OpKind::X86Pkru { .. }
-                    | OpKind::X86Random { .. }
-                    // A saturating clamp ORs the Hexagon USR:OVF sticky bit when it
-                    // actually clamps and `set_ovf` is set. That update is invisible
-                    // to `dests()`, so the op must be treated as side-effecting or DCE
-                    // would drop it whenever its data destination is dead and silently
-                    // lose the OVF update. `set_ovf == false` SatN has no side effect
-                    // and stays removable. (#108)
-                    | OpKind::SatN { set_ovf: true, .. }
-                    | OpKind::Syscall { .. }
-                    | OpKind::Swi { .. }
-                    | OpKind::WriteSysReg { .. }
-                    | OpKind::X86ReadTsc(..)
-                    | OpKind::X86ReadPmc(..)
-                    | OpKind::X86Cpuid { .. }
-                    | OpKind::Breakpoint
-            )
-            || matches!(
-                self,
-                OpKind::X86FixupImm {
-                    imm,
-                    suppress_exceptions: false,
+                OpKind::X86X87Control {
+                    kind: X86X87ControlKind::Init
+                        | X86X87ControlKind::ClearExceptions
+                        | X86X87ControlKind::EnterMmx
+                        | X86X87ControlKind::EmptyMmx
+                        | X86X87ControlKind::StoreControlWord
+                        | X86X87ControlKind::StoreStatusWord
+                        | X86X87ControlKind::StoreEnvironment(_)
+                        | X86X87ControlKind::SaveState(_)
+                        | X86X87ControlKind::Wait
+                        | X86X87ControlKind::NoOperation { .. },
                     ..
-                } if *imm != 0
+                }
             )
     }
 
     /// Check if this operation reads memory
     pub fn reads_memory(&self) -> bool {
+        use super::effects::Memory::*;
+        match self.effects().memory {
+            Read | ReadWrite => return true,
+            Conditional => {}
+            _ => return false,
+        }
+
         if let OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(op)) = self {
             use rax_model_hexagon::decode::DmaCommand::*;
             return matches!(
@@ -999,29 +790,12 @@ impl OpKind {
         }
         matches!(
             self,
-            OpKind::Load { .. }
-                | OpKind::HexagonSystem(
-                    rax_model_hexagon::decode::SystemOperation::PhysicalLoad { .. }
-                        | rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. }
-                )
-                | OpKind::HexagonLoadBytes { .. }
-                | OpKind::PredLoad { .. }
-                | OpKind::LoadPair { .. }
-                | OpKind::AtomicLoad { .. }
-                | OpKind::AtomicRmw { .. }
-                | OpKind::Cas { .. }
-                | OpKind::CasPair { .. }
-                | OpKind::AtomicCmpXadd { .. }
-                | OpKind::LoadExclusive { .. }
-                | OpKind::RepMovs { .. }
-                | OpKind::X86String { .. }
-                | OpKind::VLoad { .. }
-                | OpKind::PredVLoad { .. }
-                | OpKind::VHist { .. }
-                | OpKind::X86LoadMxcsr { .. }
+            OpKind::HexagonSystem(
+                rax_model_hexagon::decode::SystemOperation::PhysicalLoad { .. }
+                    | rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. }
+            ) | OpKind::X86String { .. }
                 | OpKind::X86MonitorMwait(X86MonitorMwaitOp { addr: Some(_), .. })
                 | OpKind::X86WaitPkg(X86WaitPkgOp::Umonitor { .. })
-                | OpKind::X86Invpcid(..)
                 | OpKind::X86Lmsw(X86LmswOp {
                     source: X86LmswSource::Memory { .. },
                     ..
@@ -1082,16 +856,7 @@ impl OpKind {
                     addr: Some(_),
                     ..
                 }
-                | OpKind::X86FxRstor { .. }
-                | OpKind::X86XRstor { .. }
                 | OpKind::X86SystemSelectorLoad(..)
-                | OpKind::X86SelectorVerify(..)
-                | OpKind::X86SelectorQuery(..)
-                | OpKind::X86FarJump(..)
-                | OpKind::X86FarCall(..)
-                | OpKind::X86FarReturn(..)
-                | OpKind::X86DescriptorTableLoad(..)
-                | OpKind::X86Cmpxchg8b16b { .. }
                 | OpKind::X86XSave {
                     kind: X86XSaveKind::XSave | X86XSaveKind::XSaveOpt,
                     ..
@@ -1102,18 +867,22 @@ impl OpKind {
                         | X86CacheControlKind::Clwb,
                     ..
                 }
-                | OpKind::RvVector { .. }
-                | OpKind::X86Enter(..)
                 | OpKind::X86StackFlags(X86StackFlagsOp {
                     kind: X86StackFlagsKind::Pop,
                     ..
                 })
-                | OpKind::X86Leave(..)
         ) || matches!(self, OpKind::X86Opmask(op) if op.reads_memory())
     }
 
     /// Check if this operation writes memory
     pub fn writes_memory(&self) -> bool {
+        use super::effects::Memory::*;
+        match self.effects().memory {
+            Write | ReadWrite => return true,
+            Conditional => {}
+            _ => return false,
+        }
+
         if let OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::Dma(op)) = self {
             use rax_model_hexagon::decode::DmaCommand::*;
             return matches!(
@@ -1135,33 +904,11 @@ impl OpKind {
         }
         matches!(
             self,
-            OpKind::HexagonEncodedCommit { .. }
-                | OpKind::HexagonPacketCommit
-                | OpKind::HexagonCyclePacketCommit
-                | OpKind::HexagonLegacyPacketCommit
-                | OpKind::HexagonZeroLine { .. }
-                | OpKind::HexagonSystem(
-                    rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. }
-                )
-                | OpKind::Store { .. }
-                | OpKind::PredStore { .. }
-                | OpKind::X86PackedFpConvertStore { .. }
-                | OpKind::RepStos { .. }
-                | OpKind::RepMovs { .. }
+            OpKind::HexagonSystem(rax_model_hexagon::decode::SystemOperation::MemoryCopy { .. })
                 | OpKind::X86String {
                     kind: X86StringKind::Movs | X86StringKind::Stos,
                     ..
                 }
-                | OpKind::StorePair { .. }
-                | OpKind::AtomicStore { .. }
-                | OpKind::AtomicRmw { .. }
-                | OpKind::Cas { .. }
-                | OpKind::CasPair { .. }
-                | OpKind::AtomicCmpXadd { .. }
-                | OpKind::StoreExclusive { .. }
-                | OpKind::VStore { .. }
-                | OpKind::X86Sse4aMovntStore { .. }
-                | OpKind::X86StoreMxcsr { .. }
                 | OpKind::X86X87Control {
                     kind: X86X87ControlKind::StoreControlWord
                         | X86X87ControlKind::StoreStatusWord
@@ -1189,9 +936,7 @@ impl OpKind {
                     addr: Some(_),
                     ..
                 }
-                | OpKind::X86FxSave { .. }
                 | OpKind::X86XSave { .. }
-                | OpKind::X86Cmpxchg8b16b { .. }
                 | OpKind::X86Smsw(X86SmswOp {
                     target: X86SmswTarget::Memory { .. },
                     ..
@@ -1210,16 +955,10 @@ impl OpKind {
                         | X86SystemSelector::Gs,
                     ..
                 })
-                | OpKind::X86FarJump(..)
-                | OpKind::X86FarCall(..)
-                | OpKind::X86FarReturn(..)
-                | OpKind::X86DescriptorTableStore(..)
-                | OpKind::X86Enter(..)
                 | OpKind::X86StackFlags(X86StackFlagsOp {
                     kind: X86StackFlagsKind::Push,
                     ..
                 })
-                | OpKind::RvVector { .. }
         ) || matches!(self, OpKind::X86Opmask(op) if op.writes_memory())
     }
 }

@@ -169,6 +169,7 @@ fn test_vlane_hexagon_vreg_end_to_end() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -216,6 +217,7 @@ fn test_vlane_oversized_lane_count_does_not_abort() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     // Must complete without a panic/abort.
@@ -304,6 +306,7 @@ fn test_vnarrowshiftv_per_lane() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -343,6 +346,7 @@ fn test_vlaneunary_ops() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);
@@ -420,6 +424,7 @@ fn test_vreducemul_signed() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -472,6 +477,7 @@ fn test_vmaskzero() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &mkblock(false));
@@ -622,6 +628,7 @@ fn test_vmaskzero_oracc() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);

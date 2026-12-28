@@ -150,7 +150,7 @@ fn lift_bytes(bytes: &[u8]) -> SmirFunction {
 
     let mut block = SmirBlock::new(BlockId(0), PC);
     block.ops = result.ops;
-    block.set_terminator(Terminator::Return { values: Vec::new() });
+    block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
     let mut function = SmirFunction::new(FunctionId(0), block.id, PC);
     function.add_block(block);
     function.x86_instruction_bytes.insert(

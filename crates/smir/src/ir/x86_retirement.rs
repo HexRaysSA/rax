@@ -91,6 +91,7 @@ pub fn split_x86_retirement(
         }
         for (index, original_block) in chain.iter().enumerate() {
             let mut block = SmirBlock::new(original_block.id, original_block.guest_pc);
+            block.extent = original_block.extent;
             block.ops = operations.remove(&block.guest_pc).unwrap_or_default();
             let key = (block.id, block.guest_pc);
             if let Some(instruction) = original.x86_instruction_bytes.get(&key) {

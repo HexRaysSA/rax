@@ -132,6 +132,7 @@ impl EbpfLifter {
     ) -> Result<(SmirBlock, GuestAddr), LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
+        let mut extent = crate::ir::GuestExtent::empty(addr);
         let mut current_addr = addr;
 
         loop {
@@ -160,6 +161,9 @@ impl EbpfLifter {
                             jumps: false,
                         },
                     ));
+                    let end = extent
+                        .record(current_addr, consumed)
+                        .map_err(|why| LiftError::Internal(why.into()))?;
                     return Ok((
                         SmirBlock {
                             id: block_id,
@@ -169,16 +173,17 @@ impl EbpfLifter {
                             terminator: Terminator::Trap {
                                 kind: TrapKind::Ebpf(trap),
                             },
+                            extent: Some(extent),
                             exec_count: 0,
                         },
-                        current_addr.saturating_add(consumed),
+                        end,
                     ));
                 }
             };
             all_ops.extend(result.ops);
-            current_addr = current_addr
-                .checked_add(result.bytes_consumed as u64)
-                .ok_or_else(|| LiftError::Internal("eBPF guest byte extent overflow".into()))?;
+            current_addr = extent
+                .record(current_addr, result.bytes_consumed as u64)
+                .map_err(|why| LiftError::Internal(why.into()))?;
 
             // Falling through to an address that cannot be fetched or decoded
             // traps there, unlike a jump to it, so the trap stays in the block.
@@ -194,6 +199,7 @@ impl EbpfLifter {
                     terminator: Terminator::Branch {
                         target: ctx.get_or_create_block(current_addr),
                     },
+                    extent: Some(extent),
                     exec_count: 0,
                 };
                 return Ok((block, current_addr));
@@ -249,6 +255,7 @@ impl EbpfLifter {
                         args: vec![],
                         continuation: ctx.get_or_create_block(current_addr),
                     },
+                    ControlFlow::ReturnTo(target) => Terminator::return_to(target),
                     ControlFlow::Return => Terminator::Return { values: vec![] },
                     ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
                         Terminator::Trap { kind }
@@ -265,6 +272,7 @@ impl EbpfLifter {
                         phis: vec![],
                         ops: all_ops,
                         terminator,
+                        extent: Some(extent),
                         exec_count: 0,
                     },
                     current_addr,
@@ -326,8 +334,7 @@ impl EbpfLifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirFunction, LiftError> {
-        let proposed_id = FunctionId(ctx.known_functions.len() as u32);
-        let func_id = *ctx.known_functions.entry(entry).or_insert(proposed_id);
+        let func_id = ctx.function_id(entry)?;
 
         // Every successor is a leader, so the leaders' block numbers name all
         // of them without searching the context's address map.

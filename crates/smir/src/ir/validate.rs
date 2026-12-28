@@ -11,7 +11,9 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{Discriminant, discriminant};
 
-use super::ops::{OpKind, X86OpHint};
+use super::CallTarget;
+use super::ops::{OpKind, X86OpHint, contract};
+use super::types::{ArchReg, ArmReg, EbpfReg, HexagonReg, RiscVReg, SourceArch, X86Reg};
 use super::types::{BlockId, GuestAddr, VReg, VirtualId};
 use super::{SmirFunction, Terminator, X86InstructionBytes};
 
@@ -20,10 +22,21 @@ use super::{SmirFunction, Terminator, X86InstructionBytes};
 /// - block IDs are unique, the entry block exists and every successor of a
 ///   terminator exists,
 /// - x86 instruction bytes belong to existing blocks,
-/// - Hexagon packet boundaries alternate within a block.
+/// - each Hexagon packet opens and closes within one block,
+/// - operation and transfer operands, register indices, and writes are valid.
 ///
 /// Runs in O(B + E + I) time for the blocks, edges and operations.
 pub fn validate(function: &SmirFunction) -> Result<(), String> {
+    validate_inner(function, None)
+}
+
+/// Also require architectural operands to belong to the selected guest.
+pub fn validate_for_arch(function: &SmirFunction, arch: SourceArch) -> Result<(), String> {
+    validate_inner(function, Some(arch))
+}
+
+fn validate_inner(function: &SmirFunction, arch: Option<SourceArch>) -> Result<(), String> {
+    let mut operands = Vec::new();
     let mut blocks = HashSet::with_capacity(function.blocks.len());
     for block in &function.blocks {
         if !blocks.insert(block.id) {
@@ -42,6 +55,22 @@ pub fn validate(function: &SmirFunction) -> Result<(), String> {
                 ));
             }
         }
+        for phi in &block.phis {
+            check_register(phi.dst, true, arch)?;
+            for &(id, reg) in &phi.sources {
+                if !blocks.contains(&id) {
+                    return Err(format!("missing phi source {id:?}"));
+                }
+                check_register(reg, false, arch)?;
+            }
+        }
+        for op in &block.ops {
+            check_operation(&op.kind, arch, &mut operands).map_err(|why| {
+                format!("{:?} {:?} at {:#x}: {why}", block.id, op.id, op.guest_pc)
+            })?;
+        }
+        check_terminator(&block.terminator, arch)
+            .map_err(|why| format!("{:?} at {:#x}: {why}", block.id, block.terminal_pc()))?;
         validate_packets(block.ops.iter().map(|op| (op.guest_pc, &op.kind)))
             .map_err(|message| format!("{:?} at {:#x}: {message}", block.id, block.guest_pc))?;
     }
@@ -79,11 +108,143 @@ fn validate_packets<'a>(ops: impl Iterator<Item = (GuestAddr, &'a OpKind)>) -> R
                 ));
             }
             (Some(true), None) => open = Some(pc),
-            (Some(false), _) => open = None,
+            (Some(false), None) => return Err(format!("commit at {pc:#x} without a packet")),
+            (Some(false), Some(_)) => open = None,
             (None, _) => {}
         }
     }
+    if let Some(pc) = open {
+        return Err(format!("unclosed packet at {pc:#x}"));
+    }
     Ok(())
+}
+
+fn check_register(reg: VReg, write: bool, arch: Option<SourceArch>) -> Result<(), String> {
+    let VReg::Arch(reg) = reg else {
+        return if write && reg.is_imm() {
+            Err("immediate destination".into())
+        } else {
+            Ok(())
+        };
+    };
+    let (in_range, guest) = match reg {
+        ArchReg::X86(r) => (
+            match r {
+                X86Reg::Mm(i) | X86Reg::K(i) => i < 8,
+                X86Reg::Xmm(i) | X86Reg::Ymm(i) | X86Reg::Zmm(i) => i < 32,
+                _ => true,
+            },
+            arch.is_none_or(|a| a == SourceArch::X86_64),
+        ),
+        ArchReg::Arm(r) => (
+            match r {
+                ArmReg::X(i) => i < 31,
+                ArmReg::V(i) => i < 32,
+                ArmReg::SpEl(i) => i < 4,
+                _ => true,
+            },
+            arch.is_none_or(|a| {
+                matches!(
+                    a,
+                    SourceArch::Aarch64 | SourceArch::Aarch32 | SourceArch::Thumb
+                )
+            }),
+        ),
+        ArchReg::Hexagon(r) => (
+            match r {
+                HexagonReg::R(i) | HexagonReg::V(i) => i < 32,
+                HexagonReg::P(i) | HexagonReg::Q(i) => i < 4,
+                HexagonReg::M(i) | HexagonReg::Cs(i) => i < 2,
+                _ => true,
+            },
+            arch.is_none_or(|a| a == SourceArch::Hexagon),
+        ),
+        ArchReg::RiscV(r) => (
+            match r {
+                RiscVReg::X(i) | RiscVReg::V(i) | RiscVReg::F(i) => i < 32,
+                RiscVReg::Csr(i) => i < 4096,
+                RiscVReg::Pc => true,
+            },
+            arch.is_none_or(|a| matches!(a, SourceArch::RiscV32 | SourceArch::RiscV64)),
+        ),
+        ArchReg::Ebpf(r) => (
+            !matches!(r, EbpfReg::R(11..)),
+            arch.is_none_or(|a| a == SourceArch::Ebpf),
+        ),
+    };
+    if !in_range {
+        return Err(format!("invalid register index {reg:?}"));
+    }
+    if !guest {
+        return Err(format!("wrong architecture for {reg:?}"));
+    }
+    Ok(())
+}
+
+fn check_operation(
+    kind: &OpKind,
+    arch: Option<SourceArch>,
+    regs: &mut Vec<VReg>,
+) -> Result<(), String> {
+    if !kind.admission().valid {
+        return Err(format!(
+            "invalid operand class, width or immediate in {kind:?}"
+        ));
+    }
+    check_registers(kind, arch, regs)?;
+    if !kind.flags_written().contains(kind.flags_must_write()) {
+        return Err("unreported unconditional flag write".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_registers(
+    kind: &OpKind,
+    arch: Option<SourceArch>,
+    regs: &mut Vec<VReg>,
+) -> Result<(), String> {
+    regs.clear();
+    kind.append_source_vregs(regs);
+    let writes = regs.len();
+    kind.append_dests(regs);
+    for (index, &reg) in regs.iter().enumerate() {
+        check_register(reg, index >= writes, arch)?;
+    }
+    Ok(())
+}
+
+fn check_terminator(term: &Terminator, arch: Option<SourceArch>) -> Result<(), String> {
+    for reg in terminator_reads(term) {
+        check_register(reg, false, arch)?;
+    }
+    let valid = match term {
+        Terminator::CondBranch { cond, .. } => contract::integer(*cond),
+        Terminator::Switch { index, .. } => contract::integer(*index),
+        Terminator::IndirectBranch { target, .. } => contract::integer(*target),
+        Terminator::IndirectBranchMem { addr, .. } => contract::address(addr),
+        Terminator::Call { target, .. } | Terminator::TailCall { target, .. } => match target {
+            CallTarget::IndirectMem(addr) | CallTarget::X86IndirectMemAddr32(addr) => {
+                contract::address(addr)
+            }
+            CallTarget::Indirect(reg) | CallTarget::IndirectInterworking(reg) => {
+                contract::integer(*reg)
+            }
+            CallTarget::GuestAddrInterworking { addr, .. } => addr & 1 == 0,
+            CallTarget::GuestAddr(_) | CallTarget::Direct(_) | CallTarget::Runtime(_) => true,
+        },
+        Terminator::Return { values } if arch == Some(SourceArch::X86_64) => {
+            values.len() <= 1 && values.iter().copied().all(contract::integer)
+        }
+        Terminator::Return { .. }
+        | Terminator::Trap { .. }
+        | Terminator::Branch { .. }
+        | Terminator::Unreachable => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("invalid control transfer operand".into())
+    }
 }
 
 /// Virtual registers that `function` may read before any definition.
@@ -356,6 +517,17 @@ mod tests {
         duplicate.blocks.push(valid.blocks[0].clone());
         assert_rejected(validate(&duplicate), "twice");
 
+        assert_rejected(
+            validate(&function(vec![OpKind::HexagonPacketBegin])),
+            "unclosed",
+        );
+        for commit in [
+            OpKind::HexagonPacketCommit,
+            OpKind::HexagonCyclePacketCommit,
+            OpKind::HexagonLegacyPacketCommit,
+        ] {
+            assert_rejected(validate(&function(vec![commit])), "without a packet");
+        }
         let nested = function(vec![OpKind::HexagonPacketBegin, OpKind::HexagonPacketBegin]);
         assert_rejected(validate(&nested), "opens inside");
         let sequence = function(vec![
@@ -365,6 +537,165 @@ mod tests {
             OpKind::HexagonPacketCommit,
         ]);
         assert_eq!(validate(&sequence), Ok(()));
+    }
+
+    #[test]
+    fn invalid_operands_name_the_exact_operation() {
+        use crate::ir::types::{DispSize, SignExtend, VecElementType};
+        let bad = Address::BaseIndexScale {
+            base: None,
+            index: RAX,
+            scale: 3,
+            disp: 0,
+            disp_size: DispSize::Auto,
+        };
+        let xmm = VReg::Arch(ArchReg::X86(X86Reg::Xmm(0)));
+        for op in [
+            mov(VReg::Imm(1), RAX),
+            mov(RAX, VReg::Arch(ArchReg::X86(X86Reg::K(8)))),
+            OpKind::Load {
+                dst: RAX,
+                addr: Address::Direct(RAX),
+                width: MemWidth::B16,
+                sign: SignExtend::Zero,
+            },
+            OpKind::Store {
+                src: RAX,
+                addr: bad.clone(),
+                width: MemWidth::B1,
+            },
+            OpKind::Bfx {
+                dst: RAX,
+                src: RAX,
+                lsb: 31,
+                width_bits: 2,
+                sign_extend: false,
+                op_width: OpWidth::W32,
+            },
+            OpKind::VExtractLane {
+                dst: RAX,
+                vec: xmm,
+                lane: 4,
+                elem: VecElementType::I32,
+                sign: SignExtend::Zero,
+            },
+            OpKind::VLoad {
+                dst: RAX,
+                addr: Address::Direct(RAX),
+                width: VecWidth::V128,
+            },
+            OpKind::X86CheckAlignment {
+                addr: Address::Direct(RAX),
+                alignment: 3,
+            },
+            OpKind::RvIntCrypto {
+                op: rax_model_riscv::Op::Add,
+                dst: RAX,
+                src1: RAX,
+                src2: RAX,
+                imm: 0,
+                xlen: 16,
+            },
+        ] {
+            assert!(
+                !crate::ir::ops::SmirOp::new(crate::ir::types::OpId(0), 0, op.clone())
+                    .is_jit_safe(),
+                "{op:?}"
+            );
+            let error = validate(&function(vec![OpKind::Nop, op])).unwrap_err();
+            assert!(error.contains("BlockId(0) OpId(1) at 0x1001"), "{error}");
+        }
+        let mut f = function(vec![mov(RAX, VReg::virt(10))]);
+        validate_for_arch(&f, SourceArch::X86_64).unwrap();
+        assert_rejected(
+            validate_for_arch(&f, SourceArch::Aarch64),
+            "wrong architecture",
+        );
+        f.blocks[0].terminator = Terminator::IndirectBranchMem {
+            addr: bad,
+            possible_targets: vec![],
+        };
+        assert_rejected(validate(&f), "control transfer");
+    }
+
+    #[test]
+    fn arm_vector_pairs_and_zero_comparisons_have_distinct_domains() {
+        use crate::ir::types::{FpPrecision, VecCmpCond, VecElementType};
+        let vector = |i| VReg::Arch(ArchReg::Arm(ArmReg::V(i)));
+        let compare = |src2, lanes| OpKind::VCmp {
+            dst: vector(0),
+            src1: vector(1),
+            src2,
+            cond: VecCmpCond::Eq,
+            elem: VecElementType::I32,
+            lanes,
+        };
+        let pair = OpKind::LoadPair {
+            dst1: vector(0),
+            dst2: vector(1),
+            addr: Address::Direct(VReg::Arch(ArchReg::Arm(ArmReg::Sp))),
+            width: MemWidth::B16,
+        };
+        assert_eq!(pair.dests(), [vector(0), vector(1)]);
+        assert!(pair.reads_memory() && pair.has_side_effects() && !pair.writes_memory());
+        let valid = function(vec![
+            pair,
+            compare(VReg::Imm(0), 4),
+            OpKind::FCmp {
+                src1: vector(1),
+                src2: VReg::Imm(0),
+                precision: FpPrecision::F64,
+                signaling: false,
+            },
+        ]);
+        validate_for_arch(&valid, SourceArch::Aarch64).unwrap();
+        for bad in [
+            compare(VReg::Imm(1), 4),
+            compare(vector(2), 5),
+            compare(vector(32), 4),
+        ] {
+            assert!(validate(&function(vec![bad])).is_err());
+        }
+    }
+
+    #[test]
+    fn scalar_widths_and_shifted_registers_agree_with_metadata() {
+        use crate::ir::ops::SmirOp;
+        use crate::ir::types::{OpId, ShiftOp};
+        for width in [
+            OpWidth::W8,
+            OpWidth::W16,
+            OpWidth::W32,
+            OpWidth::W64,
+            OpWidth::W128,
+        ] {
+            let reg = VReg::virt(9);
+            let op = SmirOp::new(
+                OpId(0),
+                0,
+                OpKind::Add {
+                    dst: RAX,
+                    src1: RAX,
+                    src2: SrcOperand::Shifted {
+                        reg,
+                        shift: ShiftOp::Lsl,
+                        amount: 2,
+                    },
+                    width,
+                    flags: FlagUpdate::None,
+                },
+            );
+            assert_eq!(op.kind.source_vregs(), [RAX, reg]);
+            assert_eq!(op.kind.dests(), [RAX]);
+            assert!(!op.kind.reads_memory() && !op.kind.writes_memory());
+            assert!(op.kind.flags_read().is_empty() && op.kind.flags_written().is_empty());
+            assert_eq!(op.is_jit_safe(), width != OpWidth::W128);
+            assert!(op.kind.is_jit_safe(), "Add is a generic candidate");
+            assert_eq!(
+                validate(&function(vec![op.kind])).is_ok(),
+                width != OpWidth::W128
+            );
+        }
     }
 
     #[test]

@@ -40,7 +40,7 @@ impl SmirModule {
         self.functions.push(func);
     }
 
-    /// Find a function by its entry address
+    /// Find the first function whose half-open guest byte interval contains addr
     pub fn find_function(&self, addr: GuestAddr) -> Option<&SmirFunction> {
         self.functions
             .iter()
@@ -88,7 +88,7 @@ pub struct SmirFunction {
     pub blocks: Vec<SmirBlock>,
     /// Local variable slots (spills, temporaries)
     pub locals: Vec<LocalSlot>,
-    /// Guest address range covered
+    /// Half-open bounding interval of represented guest bytes. Use entry_block for the entry PC.
     pub guest_range: (GuestAddr, GuestAddr),
     /// Calling convention
     pub calling_convention: CallingConv,
@@ -120,14 +120,34 @@ impl SmirFunction {
 
     /// Add a block to the function
     pub fn add_block(&mut self, block: SmirBlock) {
-        // Update guest range
-        if block.guest_pc < self.guest_range.0 {
-            self.guest_range.0 = block.guest_pc;
-        }
-        if block.guest_pc > self.guest_range.1 {
-            self.guest_range.1 = block.guest_pc;
+        self.try_add_block(block)
+            .expect("invalid guest byte extent");
+    }
+
+    /// Reject a block whose exclusive guest end cannot be represented.
+    pub fn try_add_block(&mut self, block: SmirBlock) -> Result<(), &'static str> {
+        let extent = block.guest_extent()?;
+        if extent.start < extent.end {
+            if self.guest_range.0 == self.guest_range.1 {
+                self.guest_range = (extent.start, extent.end);
+            } else {
+                self.guest_range.0 = self.guest_range.0.min(extent.start);
+                self.guest_range.1 = self.guest_range.1.max(extent.end);
+            }
         }
         self.blocks.push(block);
+        Ok(())
+    }
+
+    /// Recompute after constructing or replacing a block list directly.
+    pub fn refresh_guest_range(&mut self) -> Result<(), &'static str> {
+        let entry = self.entry_block().ok_or("missing entry")?.guest_pc;
+        let mut bounds = super::GuestExtent::empty(entry);
+        for block in &self.blocks {
+            bounds.append(block.guest_extent()?);
+        }
+        self.guest_range = (bounds.start, bounds.end);
+        Ok(())
     }
 
     /// Get a block by ID
@@ -288,8 +308,31 @@ impl FunctionBuilder {
         }
     }
 
+    /// Record every decoded instruction in the current block, including
+    /// instructions that emit no operations.
+    pub fn record_instruction(&mut self, pc: GuestAddr, bytes: u64) -> Result<(), &'static str> {
+        let block = self
+            .func
+            .get_block_mut(self.current_block)
+            .ok_or("missing block")?;
+        if bytes == 0 {
+            return Err("empty instruction");
+        }
+        let mut extent = block
+            .extent
+            .unwrap_or_else(|| super::GuestExtent::empty(pc));
+        extent.record(pc, bytes)?;
+        block.extent = Some(extent);
+        Ok(())
+    }
+
+    pub fn try_finish(mut self) -> Result<SmirFunction, &'static str> {
+        self.func.refresh_guest_range()?;
+        Ok(self.func)
+    }
+
     /// Finish building and return the function
     pub fn finish(self) -> SmirFunction {
-        self.func
+        self.try_finish().expect("invalid guest byte extent")
     }
 }

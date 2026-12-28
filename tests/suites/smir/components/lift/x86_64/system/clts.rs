@@ -159,7 +159,7 @@ fn clts_survives_o2_as_an_ordered_architectural_state_write() {
         x86.cr0 = 0x8005_003B;
         let result = SmirInterpreter::new().execute_block(
             &mut context,
-            &mut FlatMemory::new(1),
+            &mut FlatMemory::new(8),
             function.entry_block().unwrap(),
         );
         assert!(matches!(

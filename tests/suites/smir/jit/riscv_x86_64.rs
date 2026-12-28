@@ -644,20 +644,12 @@ fn function_for_lift_at(
             return_pcs.insert(taken_id, taken);
             return_pcs.insert(not_taken_id, not_taken);
             blocks.push(SmirBlock {
-                id: taken_id,
-                guest_pc: taken,
-                phis: vec![],
-                ops: vec![],
                 terminator: Terminator::Return { values: vec![] },
-                exec_count: 0,
+                ..SmirBlock::new(taken_id, taken)
             });
             blocks.push(SmirBlock {
-                id: not_taken_id,
-                guest_pc: not_taken,
-                phis: vec![],
-                ops: vec![],
                 terminator: Terminator::Return { values: vec![] },
-                exec_count: 0,
+                ..SmirBlock::new(not_taken_id, not_taken)
             });
             Terminator::CondBranch {
                 cond,
@@ -674,12 +666,9 @@ fn function_for_lift_at(
     blocks.insert(
         0,
         SmirBlock {
-            id: entry,
-            guest_pc: pc,
-            phis: vec![],
             ops,
             terminator,
-            exec_count: 0,
+            ..SmirBlock::new(entry, pc)
         },
     );
 

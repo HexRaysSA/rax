@@ -45,6 +45,7 @@ fn rvfp_invalid_rounding_mode_traps_without_writes() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     let interp = SmirInterpreter::new();

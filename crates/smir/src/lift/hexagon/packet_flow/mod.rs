@@ -154,7 +154,10 @@ impl PacketFlow {
             if !final_word
                 && matches!(
                     flow,
-                    ControlFlow::Syscall | ControlFlow::Trap { .. } | ControlFlow::Return
+                    ControlFlow::Syscall
+                        | ControlFlow::Trap { .. }
+                        | ControlFlow::Return
+                        | ControlFlow::ReturnTo(_)
                 )
             {
                 return Err(LiftError::Unsupported {

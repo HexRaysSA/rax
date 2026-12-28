@@ -95,3 +95,7 @@ A lifter MUST:
 4. include direct branch targets when known;
 5. preserve architectural side effects, including flags, predicates, post-increment, system registers, and implicit operands;
 6. reject instead of approximating when semantics cannot be represented.
+
+### Source extents and x86 returns
+
+Record consumed guest bytes independently of the number of operations emitted. Branch-only instructions contribute their full encoding. An x86 near return produces `ControlFlow::ReturnTo` with the zero-extended target loaded before adjusting the stack pointer. Propagate it to the single value of `Terminator::Return`. Both native near-return selectors check that the target matches the load destination.

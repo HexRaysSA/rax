@@ -64,7 +64,10 @@ impl Generator<'_> {
             (11, Guest::X86) => OpKind::X86Lea {
                 dst,
                 addr: Address::X86Addr32(Box::new(self.sum())),
-                width: self.width(),
+                width: match self.width() {
+                    OpWidth::W8 => OpWidth::W16,
+                    width => width,
+                },
             },
             (12..=13, Guest::X86) => self.bit_test(dst),
             (14..=16, Guest::X86) => self.partial_flags(dst),

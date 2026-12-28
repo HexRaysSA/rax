@@ -729,7 +729,7 @@ impl RegionCompiler {
         let guesses_jumps = calls::guesses_jumps(&graph);
         variant.complete = !limits.provisional || !graph.omits_procedure && !guesses_jumps;
         let mut builder = BlockBuilder::new(graph, limits.block_instructions);
-        builder.build();
+        builder.build()?;
         let observed_jumps = if variant.complete {
             HashMap::new()
         } else {
@@ -752,7 +752,9 @@ impl RegionCompiler {
 
         let mut function = SmirFunction::new(FunctionId(0), BlockId(0), entry_pc);
         function.blocks = blocks;
-        function.guest_range = (entry_pc, entry_pc);
+        function
+            .refresh_guest_range()
+            .map_err(|why| LowerError::UnsupportedOp { op: why.into() })?;
         function.calling_convention = CallingConv::RiscVStd;
         function.attrs.precise_memory_exits = true;
         function.attrs.yield_backward_edges = true;
@@ -849,17 +851,19 @@ impl BlockBuilder {
         }
     }
 
-    fn build(&mut self) {
+    fn build(&mut self) -> Result<(), LowerError> {
         while let Some(start) = self.pending.pop_front() {
             let id = self.ids[&start];
-            self.build_block(id, start);
+            self.build_block(id, start)?;
         }
         // The first block is the entry.
         debug_assert_eq!(self.blocks.first().map(|block| block.id), Some(BlockId(0)));
         self.blocks.append(&mut self.stub_blocks);
+        Ok(())
     }
 
-    fn build_block(&mut self, id: BlockId, start: u64) {
+    fn build_block(&mut self, id: BlockId, start: u64) -> Result<(), LowerError> {
+        let mut extent = rax_smir::ir::GuestExtent::empty(start);
         let mut ops = Vec::new();
         let mut count = 0;
         let mut pc = start;
@@ -868,6 +872,9 @@ impl BlockBuilder {
                 break self.jump(id, pc);
             };
             let next = self.graph.next(pc, &planned.insn);
+            extent
+                .record(pc, u64::from(planned.insn.len))
+                .map_err(|why| LowerError::UnsupportedOp { op: why.into() })?;
             let (lifted, replay_faults) = match planned.plan {
                 Plan::Callout { .. } => {
                     self.record(pc, 0, false);
@@ -941,8 +948,10 @@ impl BlockBuilder {
             phis: Vec::new(),
             ops,
             terminator,
+            extent: Some(extent),
             exec_count: 0,
         });
+        Ok(())
     }
 
     fn record(&mut self, pc: u64, preceding: u32, replay_faults: bool) {
@@ -1011,6 +1020,7 @@ impl BlockBuilder {
             phis: Vec::new(),
             ops: Vec::new(),
             terminator: Terminator::Return { values: Vec::new() },
+            extent: Some(rax_smir::ir::GuestExtent::empty(pc)),
             exec_count: 0,
         });
         id

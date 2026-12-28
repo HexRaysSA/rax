@@ -156,8 +156,7 @@ fn register_interpret_destination(
     use rax_smir_interpreter::context::{ArchRegState, ExitReason, SmirContext};
     use rax_smir_interpreter::interpret::{BlockResult, SmirInterpreter};
 
-    let mut function = optimize(lift_bytes(&case.register_bytes()), level);
-    function.blocks[0].set_terminator(Terminator::Return { values: Vec::new() });
+    let function = optimize(lift_bytes(&case.register_bytes()), level);
     let mut context = SmirContext::new_x86_64();
     if let ArchRegState::X86_64(x86) = &mut context.arch_regs {
         x86.gpr = initial.gpr;

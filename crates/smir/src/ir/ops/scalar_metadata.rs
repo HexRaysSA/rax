@@ -49,6 +49,9 @@ impl OpKind {
 
     /// Get the flags written by this operation (the flags it may define).
     pub fn flags_written(&self) -> FlagSet {
+        if let super::effects::Flags::Fixed(set) = self.effects().written {
+            return set;
+        }
         match self {
             OpKind::ArmPauth(operation)
                 if matches!(
@@ -104,32 +107,13 @@ impl OpKind {
                 flags.as_set().difference(FlagSet::CF)
             }
 
-            // Flag-only scalar ALU operations use the corresponding full
-            // arithmetic flag contract; architectural state exports NZCV on ARM.
-            OpKind::Cmp { .. }
-            | OpKind::Cmn { .. }
-            | OpKind::Test { .. }
-            | OpKind::AtomicCmpXadd { .. } => FlagSet::ALL_X86,
-
-            OpKind::X86FpCompare { .. } | OpKind::FCmp { .. } => FlagSet::ALL_X86,
-
-            // WriteFlags replaces the complete image. MSR NZCV and the other
-            // instructions that compute NZCV lift to a move to that register.
-            OpKind::WriteFlags { .. } => FlagSet::ALL_X86,
+            // AArch64 exports status flags by moving the computed NZCV.
             OpKind::Mov {
                 dst: VReg::Arch(ArchReg::Arm(ArmReg::Nzcv)),
                 ..
             } => FlagSet::NZCV,
 
-            OpKind::X86PackedStringCompare { .. } => FlagSet::ALL_X86,
-
             OpKind::X86Opmask(op) if op.is_test() => FlagSet::ALL_X86,
-
-            OpKind::X86Cmpxchg8b16b { .. } => FlagSet::ZF,
-
-            OpKind::X86SelectorVerify(..) | OpKind::X86SelectorQuery(..) => FlagSet::ZF,
-
-            OpKind::X86Random { .. } => FlagSet::ALL_X86,
 
             OpKind::X86WaitPkg(X86WaitPkgOp::Umwait { .. } | X86WaitPkgOp::Tpause { .. }) => {
                 FlagSet::ALL_X86
@@ -140,17 +124,10 @@ impl OpKind {
                 ..
             }) => FlagSet::ALL_X86,
 
-            OpKind::X86XTest => FlagSet::ALL_X86,
-
             OpKind::X86X87Data {
                 kind: X86X87DataKind::Compare { eflags: true, .. },
                 ..
             } => FlagSet::ALL_X86,
-
-            // Every register bit-test form updates CF.
-            OpKind::Bt { .. } | OpKind::Bts { .. } | OpKind::Btr { .. } | OpKind::Btc { .. } => {
-                FlagSet::CF
-            }
 
             // SCAS and CMPS may update all arithmetic flags. With REP, an
             // initial count of zero performs no comparison and preserves them.
@@ -158,8 +135,6 @@ impl OpKind {
                 kind: X86StringKind::Scas | X86StringKind::Cmps,
                 ..
             } => FlagSet::ALL_X86,
-
-            OpKind::SetCF { .. } | OpKind::CmcCF => FlagSet::CF,
 
             _ => FlagSet::EMPTY,
         }
@@ -213,17 +188,12 @@ impl OpKind {
 
     /// Get the flags read by this operation
     pub fn flags_read(&self) -> FlagSet {
+        if let super::effects::Flags::Fixed(set) = self.effects().read {
+            return set;
+        }
         match self {
-            OpKind::ArmInstructionBegin { .. }
-            | OpKind::ArmInstructionCommit { .. }
-            | OpKind::ArmPauth(..) => FlagSet::NZCV,
             OpKind::ArmHost(operation) if operation.reads_flags() => FlagSet::NZCV,
             OpKind::ArmRuntime(operation) if operation.uses_flags() => FlagSet::NZCV,
-
-            // Add/Sub with carry read CF
-            OpKind::Adc { .. } | OpKind::Sbb { .. } | OpKind::Rcl { .. } | OpKind::Rcr { .. } => {
-                FlagSet::CF
-            }
 
             // A zero low-byte count preserves C only when C is among the
             // requested architectural outputs. Flagless T32 forms and
@@ -269,16 +239,6 @@ impl OpKind {
                 src: SrcOperand::Reg(VReg::Arch(ArchReg::Arm(ArmReg::Nzcv))),
                 ..
             } => FlagSet::NZCV,
-
-            // Complement carry reads CF
-            OpKind::CmcCF => FlagSet::CF,
-
-            // ReadFlags reads all flags
-            OpKind::ReadFlags { .. } => FlagSet::ALL_X86,
-
-            // PUSHF consumes the current image. POPF also consumes it for its
-            // precise pre/post-memory fault state and privilege-preserved bits.
-            OpKind::X86StackFlags(..) => FlagSet::ALL_X86,
 
             _ => FlagSet::EMPTY,
         }

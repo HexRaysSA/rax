@@ -1250,7 +1250,7 @@ pub struct SmirInterpreter {
     /// Block cache (guest address -> block)
     block_cache: HashMap<GuestAddr, SmirBlock>,
     /// Function cache
-    func_cache: HashMap<GuestAddr, SmirFunction>,
+    func_cache: HashMap<FunctionId, GuestAddr>,
     /// Maximum instructions per run
     max_insns_per_run: u64,
     /// Block address mapping (BlockId -> guest address)

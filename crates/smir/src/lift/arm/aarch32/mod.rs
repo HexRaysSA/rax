@@ -35,8 +35,8 @@ use std::collections::HashSet;
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{ArmDpRegShiftKind, OpKind, SmirOp};
 use crate::ir::types::{
-    Address, ArchReg, ArmReg, Condition, DispSize, FenceKind, FunctionId, GuestAddr, MemWidth,
-    OpId, OpWidth, ShiftOp, SignExtend, SourceArch, SrcOperand, VReg,
+    Address, ArchReg, ArmReg, Condition, DispSize, FenceKind, GuestAddr, MemWidth, OpId, OpWidth,
+    ShiftOp, SignExtend, SourceArch, SrcOperand, VReg,
 };
 use crate::ir::{
     CallTarget, CallingConv, FunctionAttrs, SmirBlock, SmirFunction, Terminator, TrapKind,
@@ -1392,6 +1392,7 @@ impl SmirLifter for Aarch32Lifter {
     ) -> Result<SmirBlock, LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut ops = Vec::new();
+        let mut extent = crate::ir::GuestExtent::empty(addr);
         let mut pc = addr;
 
         loop {
@@ -1399,6 +1400,9 @@ impl SmirLifter for Aarch32Lifter {
                 .read(pc, 4)
                 .map_err(|error| LiftError::MemoryError { addr: pc, error })?;
             let result = self.lift_insn(pc, &bytes, ctx)?;
+            extent
+                .record(pc, result.bytes_consumed as u64)
+                .map_err(|why| LiftError::Internal(why.into()))?;
             let insn_pc = pc;
             pc = Self::next_pc(pc, result.bytes_consumed)?;
             for mut op in result.ops {
@@ -1440,6 +1444,7 @@ impl SmirLifter for Aarch32Lifter {
                         false_target: ctx.get_or_create_block(fallthrough),
                     }
                 }
+                ControlFlow::ReturnTo(target) => Terminator::return_to(target),
                 ControlFlow::Return => Terminator::Return { values: Vec::new() },
                 ControlFlow::IndirectBranch { target } => Terminator::IndirectBranch {
                     target,
@@ -1465,6 +1470,7 @@ impl SmirLifter for Aarch32Lifter {
                 phis: Vec::new(),
                 ops,
                 terminator,
+                extent: Some(extent),
                 exec_count: 0,
             });
         }
@@ -1476,8 +1482,7 @@ impl SmirLifter for Aarch32Lifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirFunction, LiftError> {
-        let id = FunctionId(ctx.known_functions.len() as u32);
-        ctx.known_functions.insert(entry, id);
+        let id = ctx.function_id(entry)?;
         let mut worklist = vec![entry];
         let mut visited = HashSet::new();
         let mut blocks = Vec::new();
@@ -1499,30 +1504,20 @@ impl SmirLifter for Aarch32Lifter {
             blocks.push(block);
         }
 
-        let min = blocks
-            .iter()
-            .map(|block| block.guest_pc)
-            .min()
-            .unwrap_or(entry);
-        let max = blocks
-            .iter()
-            .map(|block| {
-                block
-                    .guest_pc
-                    .wrapping_add((block.ops.len().max(1) * 4) as u64)
-            })
-            .max()
-            .unwrap_or(entry.wrapping_add(4));
-        Ok(SmirFunction {
+        let mut function = SmirFunction {
             id,
             entry: ctx.get_or_create_block(entry),
             blocks,
             locals: Vec::new(),
-            guest_range: (min, max),
+            guest_range: (entry, entry),
             calling_convention: CallingConv::GuestPreserveAll,
             attrs: FunctionAttrs::default(),
             x86_instruction_bytes: std::collections::HashMap::new(),
-        })
+        };
+        function
+            .refresh_guest_range()
+            .map_err(|why| LiftError::Internal(why.into()))?;
+        Ok(function)
     }
 }
 

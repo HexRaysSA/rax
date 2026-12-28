@@ -59,6 +59,7 @@ fn interpret(word: u32, registers: [u64; 32], old: u64) -> ([u64; 32], u64) {
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
     let mut context = SmirContext::new_riscv();

@@ -223,7 +223,7 @@ fn lift_case(case: AlignMemoryCase) -> SmirFunction {
 
     let mut block = SmirBlock::new(BlockId(0), PC);
     block.ops = result.ops;
-    block.set_terminator(Terminator::Return { values: Vec::new() });
+    block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
     let mut function = SmirFunction::new(FunctionId(0), block.id, PC);
     function.add_block(block);
     function.x86_instruction_bytes.insert(
@@ -831,7 +831,7 @@ fn valign_segment_addr32_rip_and_sib_addresses_admit_and_lower() {
         assert_eq!(result.bytes_consumed, bytes.len(), "{name}");
         let mut block = SmirBlock::new(BlockId(0), PC);
         block.ops = result.ops;
-        block.set_terminator(Terminator::Return { values: Vec::new() });
+        block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
         let mut base = SmirFunction::new(FunctionId(0), block.id, PC);
         base.add_block(block);
         base.x86_instruction_bytes
@@ -898,7 +898,7 @@ fn valign_apx_r16_r17_addresses_admit_and_lower_at_every_level() {
         assert_eq!(result.bytes_consumed, bytes.len(), "{bytes:02X?}");
         let mut block = SmirBlock::new(BlockId(0), PC);
         block.ops = result.ops;
-        block.set_terminator(Terminator::Return { values: Vec::new() });
+        block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
         let mut base = SmirFunction::new(FunctionId(0), block.id, PC);
         base.add_block(block);
         base.x86_instruction_bytes

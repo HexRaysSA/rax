@@ -243,3 +243,7 @@ for the lowering, state, source-validation, and trace contracts.
 ## 11. Cache invalidation
 
 Self-modifying code must invalidate decode/lift/JIT caches. Store helpers must detect writes to code pages and bail if needed.
+
+## Generic translation cache
+
+The standalone shared cache and per-vCPU L1 are independent of guest-specific production caches. Compilation callbacks mark each source page before reading its bytes. Marks survive publication and are released on failure, unwind, replacement, eviction, clearing or destruction. A shared lookup issues an opaque handle bound to the key, cache and publication. L1 checks publication lifetime and the SMC epoch on both fill and access. Retirement invalidates the handle before releasing marks, even when no write changes the epoch.

@@ -561,6 +561,7 @@ impl Assembler<'_> {
                     continuation: self.exit(next),
                 },
                 ControlFlow::Return
+                | ControlFlow::ReturnTo(_)
                 | ControlFlow::IndirectBranchMem { .. }
                 | ControlFlow::Trap { .. }
                 | ControlFlow::CondTrap { .. }

@@ -257,7 +257,7 @@ fn lift_case(case: Fp16MemoryCase) -> SmirFunction {
 
     let mut block = SmirBlock::new(BlockId(0), PC);
     block.ops = result.ops;
-    block.set_terminator(Terminator::Return { values: Vec::new() });
+    block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
     let mut function = SmirFunction::new(FunctionId(0), block.id, PC);
     function.add_block(block);
     function.x86_instruction_bytes.insert(
@@ -646,7 +646,7 @@ fn packed_fp16_apx_r16_r17_sib_address_lifts_admits_and_lowers_exactly() {
 
     let mut block = SmirBlock::new(BlockId(0), PC);
     block.ops = result.ops;
-    block.set_terminator(Terminator::Return { values: Vec::new() });
+    block.set_terminator(Terminator::return_to(rax_smir::ir::types::VReg::Imm(0)));
     let mut base = SmirFunction::new(FunctionId(0), block.id, PC);
     base.add_block(block);
     base.x86_instruction_bytes

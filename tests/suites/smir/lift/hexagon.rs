@@ -144,14 +144,11 @@ fn lift_and_run(words: &[u32], init: &State) -> Result<Option<State>, String> {
         op.id = OpId(i as u16);
     }
     let block = SmirBlock {
-        id: BlockId(0),
-        guest_pc: CODE_ADDR as u64,
-        phis: vec![],
         ops,
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
-        exec_count: 0,
+        ..SmirBlock::new(BlockId(0), CODE_ADDR as u64)
     };
     let mut ctx = SmirContext::new_hexagon();
     for n in 0..NREG {
@@ -2909,14 +2906,11 @@ fn lift_and_run_hist(
         op.id = OpId(i as u16);
     }
     let block = SmirBlock {
-        id: BlockId(0),
-        guest_pc: CODE_ADDR as u64,
-        phis: vec![],
         ops,
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
-        exec_count: 0,
+        ..SmirBlock::new(BlockId(0), CODE_ADDR as u64)
     };
     let mut ctx = SmirContext::new_hexagon();
     for n in 0..NREG {

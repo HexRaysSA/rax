@@ -125,7 +125,7 @@ impl X86_64Lifter {
             },
         ));
 
-        Ok(LiftResult::ret(ops, prefix.cursor))
+        Ok(LiftResult::return_to(ops, prefix.cursor, ret_addr))
     }
 
     /// Lift RET imm16 (C2)
@@ -174,7 +174,7 @@ impl X86_64Lifter {
             },
         ));
 
-        Ok(LiftResult::ret(ops, prefix.cursor + 2))
+        Ok(LiftResult::return_to(ops, prefix.cursor + 2, ret_addr))
     }
 
     /// Lift far RET (`CA iw`/`CB`) as one fault-precise system operation. The

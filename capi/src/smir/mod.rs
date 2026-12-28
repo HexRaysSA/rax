@@ -796,7 +796,7 @@ fn flow(f: &ControlFlow, pc: u64, out: &mut RaxSmirInstruction) -> Checked<()> {
             }
             _ => return Err(()),
         },
-        ControlFlow::Return => out.flow = 9,
+        ControlFlow::Return | ControlFlow::ReturnTo(_) => out.flow = 9,
         ControlFlow::Trap { .. } => out.flow = 10,
         ControlFlow::Syscall => out.flow = 11,
         ControlFlow::CondTrap { .. } => return Err(()),

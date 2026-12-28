@@ -127,6 +127,7 @@ fn lift_and_run_mem(
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
     let mut ctx = SmirContext::new_hexagon();
@@ -467,6 +468,9 @@ fn cf_terminator(control_flow: &ControlFlow, fallthrough_pc: u64) -> Option<Term
             args: vec![],
             continuation: bid(fallthrough_pc),
         },
+        ControlFlow::ReturnTo(target) => Terminator::Return {
+            values: vec![*target],
+        },
         ControlFlow::Return => Terminator::Return { values: vec![] },
         ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
             Terminator::Trap { kind: *kind }
@@ -560,6 +564,7 @@ pub(super) fn lift_and_run_cf(words: &[u32], init: &State) -> Result<Option<(u64
         phis: vec![],
         ops,
         terminator,
+        extent: None,
         exec_count: 0,
     };
     let mut ctx = SmirContext::new_hexagon();

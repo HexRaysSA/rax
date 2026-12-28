@@ -158,6 +158,7 @@ fn lowerability_function(
                 phis: vec![],
                 ops: vec![],
                 terminator: Terminator::Return { values: vec![] },
+                extent: None,
                 exec_count: 0,
             });
             blocks.push(SmirBlock {
@@ -166,6 +167,7 @@ fn lowerability_function(
                 phis: vec![],
                 ops: vec![],
                 terminator: Terminator::Return { values: vec![] },
+                extent: None,
                 exec_count: 0,
             });
             Terminator::CondBranch {
@@ -192,6 +194,7 @@ fn lowerability_function(
             phis: vec![],
             ops,
             terminator,
+            extent: None,
             exec_count: 0,
         },
     );
@@ -457,6 +460,7 @@ fn run_smir(insn: &[u8], init: &State) -> Result<Option<State>, String> {
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
     let mut ctx = SmirContext::new_riscv();
@@ -585,6 +589,7 @@ fn run_smir_cf(insn: &[u8], init: &State) -> Result<Option<(State, u64)>, String
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
     let mut ctx = SmirContext::new_riscv();

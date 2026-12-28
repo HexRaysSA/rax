@@ -99,6 +99,7 @@ fn test_vblend_mux() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);

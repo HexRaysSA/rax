@@ -730,7 +730,7 @@ fn single_insn_host_safe(ops: &[SmirOp], cf: &ControlFlow, allow_mem: bool) -> b
             target: *target,
             possible_targets: Vec::new(),
         },
-        ControlFlow::Return => Terminator::IndirectBranch {
+        ControlFlow::Return | ControlFlow::ReturnTo(_) => Terminator::IndirectBranch {
             target: VReg::Arch(ArchReg::Arm(ArmReg::X(30))),
             possible_targets: Vec::new(),
         },

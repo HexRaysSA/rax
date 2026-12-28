@@ -1017,3 +1017,26 @@ fn x86_evex_narrow_broadcast_replay_classifier_is_exact_and_fail_closed() {
         );
     }
 }
+
+#[test]
+fn function_extents_are_half_open_and_order_independent() {
+    let mut builder = FunctionBuilder::new(FunctionId(0), 0x8000);
+    builder.record_instruction(0x8000, 5).unwrap();
+    let earlier = builder.create_block(0x1000);
+    builder.switch_to_block(earlier);
+    builder.push_op(0x1004, OpKind::Nop);
+    let func = builder.finish();
+    assert_eq!(func.guest_range, (0x1000, 0x8005));
+    let mut module = SmirModule::new(ModuleId(0), SourceArch::X86_64);
+    module.add_function(func);
+    assert!(module.find_function(0x1000).is_some());
+    assert!(module.find_function(0x8004).is_some());
+    assert!(module.find_function(0x8005).is_none());
+    let mut builder = FunctionBuilder::new(FunctionId(1), u64::MAX);
+    assert!(builder.record_instruction(u64::MAX, 1).is_err());
+    assert!(builder.try_finish().is_err());
+    let mut f = SmirFunction::new(FunctionId(2), BlockId(0), 0x1800);
+    f.add_block(SmirBlock::new(BlockId(0), 0x1800));
+    f.add_block(SmirBlock::new(BlockId(1), 0x2000));
+    assert_eq!(f.guest_range, (0x1800, 0x2001));
+}

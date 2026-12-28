@@ -83,6 +83,7 @@ fn sysret_lifts_to_typed_trap_and_interprets_to_sysret_exit() {
                 requires_apx: false,
             },
         },
+        extent: None,
         exec_count: 0,
     };
     let mut ctx = SmirContext::new_x86_64();
@@ -106,6 +107,7 @@ fn sysret_lifts_to_typed_trap_and_interprets_to_sysret_exit() {
                 requires_apx: true,
             },
         },
+        extent: None,
         exec_count: 0,
     };
     if let ArchRegState::X86_64(ref mut x86) = ctx.arch_regs {
@@ -230,7 +232,7 @@ fn operand_size_override_on_near_control_flow_uses_16bit_disp_stack_and_ip_mask(
     // 66 C3 -> RET16 pops 2 bytes and adds 2 to RSP
     let ret16 = lifter.lift_insn(high_pc, &[0x66, 0xC3], &mut ctx).unwrap();
     assert_eq!(ret16.bytes_consumed, 2);
-    assert!(matches!(ret16.control_flow, ControlFlow::Return));
+    assert!(matches!(ret16.control_flow, ControlFlow::ReturnTo(_)));
     assert!(matches!(
         ret16.ops.as_slice(),
         [

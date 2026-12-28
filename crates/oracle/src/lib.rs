@@ -34,7 +34,7 @@ mod x86_opmask;
 pub use batch::{BatchDecodeInput, decode_batch_json, decode_batch_json_with_seed};
 
 use arm_registers::arm_reg_name;
-use call_target::{call_target_json, fallthrough_json};
+use call_target::{call_target_json, control_flow_json, fallthrough_json};
 use lift::lift_instruction;
 
 use rax_core::guest::{Aarch32Isa, Endianness, HexagonIsa};
@@ -472,6 +472,7 @@ fn smir_side_effects(bytes: &[u8], opts: &OracleOptions, seed: &OracleSeed) -> V
         terminator: Terminator::Trap {
             kind: TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
 
@@ -4533,65 +4534,6 @@ fn riscv_reg_name(reg: &RiscVReg) -> String {
 
 fn debug_name(value: &impl std::fmt::Debug) -> String {
     format!("{value:?}")
-}
-
-fn control_flow_json(cf: &ControlFlow) -> Value {
-    match cf {
-        ControlFlow::Fallthrough | ControlFlow::NextInsn => json!({"kind": "fallthrough"}),
-        ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
-            json!({"kind": "branch", "target": hex_u64(*target)})
-        }
-        ControlFlow::CondBranch {
-            cond,
-            target,
-            fallthrough,
-        } => json!({
-            "kind": "cond_branch",
-            "condition": format!("{cond:?}"),
-            "target": hex_u64(*target),
-            "fallthrough": hex_u64(*fallthrough),
-        }),
-        ControlFlow::CondBranchReg {
-            cond,
-            taken,
-            not_taken,
-        } => json!({
-            "kind": "cond_branch_reg",
-            "condition_reg": format!("{cond:?}"),
-            "condition_value": cond.oracle_json(),
-            "target": hex_u64(*taken),
-            "fallthrough": hex_u64(*not_taken),
-        }),
-        ControlFlow::IndirectBranch { target } => {
-            json!({
-                "kind": "indirect_branch",
-                "target": format!("{target:?}"),
-                "target_value": target.oracle_json(),
-            })
-        }
-        ControlFlow::IndirectBranchMem { addr } => {
-            json!({
-                "kind": "indirect_branch_mem",
-                "addr": format!("{addr:?}"),
-                "address": addr.oracle_json(),
-            })
-        }
-        ControlFlow::Call { target } => json!({"kind": "call", "target": call_target_json(target)}),
-        ControlFlow::Return => json!({"kind": "return"}),
-        ControlFlow::Trap { kind } => json!({"kind": "trap", "trap": format!("{kind:?}")}),
-        ControlFlow::CondTrap {
-            cond,
-            kind,
-            fallthrough,
-        } => json!({
-            "kind": "cond_trap",
-            "cond": format!("{cond:?}"),
-            "cond_value": cond.oracle_json(),
-            "trap": format!("{kind:?}"),
-            "fallthrough": hex_u64(*fallthrough),
-        }),
-        ControlFlow::Syscall => json!({"kind": "syscall"}),
-    }
 }
 
 fn side_effects_not_run() -> Value {

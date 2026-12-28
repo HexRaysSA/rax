@@ -297,17 +297,17 @@ fn x86_interpreter_frontier_control_flow(
         {
             false
         }
-        ControlFlow::Return
+        ControlFlow::ReturnTo(target)
             if native_near_return
                 && ops.len() == 2
                 && matches!(
                     &ops[0].kind,
                     OpKind::Load {
-                        dst: VReg::Virtual(_),
+                        dst: dst @ VReg::Virtual(_),
                         width,
                         sign: SignExtend::Zero,
                         ..
-                    } if match mode {
+                    } if dst == target && match mode {
                         X86LiftMode::Mode64 => *width == MemWidth::B8,
                         X86LiftMode::Mode32 | X86LiftMode::Mode16 => {
                             matches!(width, MemWidth::B4 | MemWidth::B2)
@@ -330,6 +330,7 @@ fn x86_interpreter_frontier_control_flow(
         ControlFlow::IndirectBranch { .. }
         | ControlFlow::IndirectBranchMem { .. }
         | ControlFlow::Return
+        | ControlFlow::ReturnTo(_)
         | ControlFlow::Trap { .. }
         | ControlFlow::Syscall => true,
         ControlFlow::Call { target } => {
@@ -379,6 +380,7 @@ impl X86_64Lifter {
     ) -> Result<SmirBlock, LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut block = SmirBlock::new(block_id, addr);
+        let mut extent = crate::ir::GuestExtent::empty(addr);
 
         let mut pc = addr;
         loop {
@@ -435,7 +437,9 @@ impl X86_64Lifter {
             // Add ops to block
             block.ops.extend(result.ops);
             let instruction_pc = pc;
-            pc += result.bytes_consumed as u64;
+            pc = extent
+                .record(pc, result.bytes_consumed as u64)
+                .map_err(|why| LiftError::Internal(why.into()))?;
 
             // Check for block-ending control flow
             match result.control_flow {
@@ -524,6 +528,10 @@ impl X86_64Lifter {
                     };
                     break;
                 }
+                ControlFlow::ReturnTo(target) => {
+                    block.terminator = Terminator::return_to(target);
+                    break;
+                }
                 ControlFlow::Return => {
                     block.terminator = Terminator::Return { values: vec![] };
                     break;
@@ -540,6 +548,7 @@ impl X86_64Lifter {
                     enqueue(fallthrough);
                     let trap_id = ctx.alloc_block();
                     let mut trap_block = SmirBlock::new(trap_id, instruction_pc);
+                    trap_block.extent = Some(crate::ir::GuestExtent::empty(instruction_pc));
                     trap_block.set_terminator(Terminator::Trap { kind });
                     self.pending_trap_blocks.push(trap_block);
                     block.terminator = Terminator::CondBranch {
@@ -560,6 +569,7 @@ impl X86_64Lifter {
             }
         }
 
+        block.extent = Some(extent);
         Ok(block)
     }
 }
@@ -631,7 +641,7 @@ impl X86_64Lifter {
         self.lifted_instruction_bytes.clear();
         self.pending_trap_blocks.clear();
         let entry_block = ctx.get_or_create_block(entry);
-        let mut func = SmirFunction::new(FunctionId(entry as u32), entry_block, entry);
+        let mut func = SmirFunction::new(ctx.function_id(entry)?, entry_block, entry);
         func.attrs.preserve_interpreter_frontiers =
             self.interpreter_frontiers || (self.lift_through_calls && self.max_blocks != 0);
 
@@ -654,6 +664,7 @@ impl X86_64Lifter {
             if self.lift_through_calls && self.max_blocks != 0 && visited.len() >= self.max_blocks {
                 visited.insert(block_addr);
                 let mut frontier = SmirBlock::new(ctx.get_or_create_block(block_addr), block_addr);
+                frontier.extent = Some(crate::ir::GuestExtent::empty(block_addr));
                 frontier.set_terminator(Terminator::Return { values: vec![] });
                 func.add_block(frontier);
                 continue;

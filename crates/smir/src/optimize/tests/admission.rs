@@ -64,7 +64,7 @@ fn instruction_counts(region: &SmirFunction) -> HashMap<BlockId, u64> {
 /// The parameters of an AArch64 region that other regions branch to.
 fn linked_region(region: &SmirFunction) -> A64LinkedRegion {
     A64LinkedRegion {
-        entry_pc: region.guest_range.0,
+        entry_pc: region.entry_block().unwrap().guest_pc,
         longest_pass: instruction_counts(region).values().sum(),
         ..A64LinkedRegion::default()
     }

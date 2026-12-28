@@ -196,6 +196,7 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
     ) -> Result<SmirBlock, LiftError> {
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
+        let mut extent = crate::ir::GuestExtent::empty(addr);
         let mut current_addr = addr;
 
         loop {
@@ -208,7 +209,9 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
 
             let result = self.lift_insn(current_addr, &bytes, ctx)?;
             all_ops.extend(result.ops);
-            current_addr += result.bytes_consumed as u64;
+            current_addr = extent
+                .record(current_addr, result.bytes_consumed as u64)
+                .map_err(|why| LiftError::Internal(why.into()))?;
 
             if result.control_flow.ends_block() {
                 let terminator = match result.control_flow {
@@ -266,6 +269,7 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
                         args: vec![],
                         continuation: ctx.get_or_create_block(current_addr),
                     },
+                    ControlFlow::ReturnTo(target) => Terminator::return_to(target),
                     ControlFlow::Return => Terminator::Return { values: vec![] },
                     ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
                         Terminator::Trap { kind }
@@ -281,6 +285,7 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
                     phis: vec![],
                     ops: all_ops,
                     terminator,
+                    extent: Some(extent),
                     exec_count: 0,
                 });
             }
@@ -293,14 +298,11 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirFunction, LiftError> {
-        let func_id = FunctionId(ctx.known_functions.len() as u32);
-        ctx.known_functions.insert(entry, func_id);
+        let func_id = ctx.function_id(entry)?;
 
         let mut blocks = Vec::new();
         let mut worklist = vec![entry];
         let mut visited = HashSet::new();
-        let mut min_addr = entry;
-        let mut max_addr = entry;
 
         while let Some(addr) = worklist.pop() {
             if visited.contains(&addr) {
@@ -309,14 +311,6 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
             visited.insert(addr);
 
             let block = self.lift_block(addr, mem, ctx)?;
-
-            if block.guest_pc < min_addr {
-                min_addr = block.guest_pc;
-            }
-            let block_end = block.guest_pc + (block.ops.len() * 4) as u64;
-            if block_end > max_addr {
-                max_addr = block_end;
-            }
 
             for succ in block.successors() {
                 if let Some(&succ_addr) = ctx
@@ -334,16 +328,20 @@ impl crate::lift::SmirLifter for Aarch64Lifter {
             blocks.push(block);
         }
 
-        Ok(SmirFunction {
+        let mut function = SmirFunction {
             id: func_id,
             entry: ctx.get_or_create_block(entry),
             blocks,
             locals: vec![],
-            guest_range: (min_addr, max_addr),
+            guest_range: (entry, entry),
             calling_convention: CallingConv::Aarch64Aapcs,
             attrs: FunctionAttrs::default(),
             x86_instruction_bytes: std::collections::HashMap::new(),
-        })
+        };
+        function
+            .refresh_guest_range()
+            .map_err(|why| LiftError::Internal(why.into()))?;
+        Ok(function)
     }
 }
 

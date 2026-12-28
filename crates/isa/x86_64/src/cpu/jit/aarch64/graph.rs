@@ -323,6 +323,9 @@ impl Builder<'_> {
                     continuation: self.successor(next),
                 }
             }
+            ControlFlow::ReturnTo(target) => Terminator::Return {
+                values: vec![target],
+            },
             ControlFlow::Return => Terminator::Return { values: vec![] },
             ControlFlow::Trap { .. } | ControlFlow::Syscall => {
                 self.graph.callouts.insert(block.id);

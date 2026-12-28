@@ -35,6 +35,8 @@ struct SmirFunction {
 
 For JIT regions, a “function” can be a hot loop or control-flow region, not necessarily an ABI-level guest function.
 
+Function IDs are unique within a lifting context and stable across repeated lifts. Resolve the entry through its block ID. The half-open guest range bounds represented bytes and may include gaps or blocks below the entry. Module lookup tests containment in this interval.
+
 ## 3. Block
 
 `SmirBlock` is the basic scheduling unit.
@@ -46,11 +48,14 @@ struct SmirBlock {
     phis: Vec<PhiNode>,
     ops: Vec<SmirOp>,
     terminator: Terminator,
+    extent: Option<GuestExtent>,
     exec_count: u64,
 }
 ```
 
 The `guest_pc` is the block entry PC. Individual operations retain their own `guest_pc` for precise fault/restart, tracing, and differential checks.
+
+The optional block extent stores the minimum guest byte address, exclusive maximum byte end and final instruction PC, including after a backward merge. Synthetic exits have an empty extent. Builders can record each instruction length explicitly, otherwise every known PC contributes one byte. Fallible builder and insertion APIs reject an unrepresentable exclusive end.
 
 ## 4. Operation
 
@@ -121,7 +126,9 @@ A well-formed function MUST satisfy:
 
 1. `entry` refers to a block present in `blocks`.
 2. Every direct successor in a terminator either refers to a block present in the function or is intentionally treated as a region exit by the optimizer/lowerer.
-3. Every op `id` is unique within a block.
-4. Every operation source is either an immediate, a virtual defined earlier in a valid dataflow path, or an architecture register.
+3. Operation IDs are local to the emitter. Use block and operation position to distinguish IDs reused by independently lifted instructions.
+4. Every operation source is either an immediate, a virtual live-in, a virtual defined earlier in a valid dataflow path, or an architecture register.
 5. Every architecture register variant must match the function/module `source_arch` unless the op is an explicit cross-architecture helper or test harness construction.
 6. A lowerer must reject functions that violate its ABI assumptions.
+
+The structural validator checks local operand domains, architectural register indices, writable destinations, terminator operands and balanced Hexagon packets. `validate_for_arch` also verifies the register family. Scalar blocks without packet markers are allowed. The generic validator permits virtual live-ins and operation IDs reused by independently lifted instructions. Transformation checks compare reads before definitions against the input function. Neither check proves semantic equivalence.

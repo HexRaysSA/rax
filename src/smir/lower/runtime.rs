@@ -18,7 +18,7 @@ pub use super::{
     A64_FAST_TLB_BITS, A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64CasPairArgs, A64FastTlbEntry,
     A64LoadRet, A64SimdOpArgs, Aarch64GuestRegs,
 };
-pub use code_cache::{L1CodeCache, PageEpoch, SharedCodeCache};
+pub use code_cache::{CacheHit, CompilationPages, L1CodeCache, PageEpoch, SharedCodeCache};
 pub use rax_smir::abi::x86_64::{
     GuestRegs, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
     X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86AtomicCasFn, X86AtomicCasRet,

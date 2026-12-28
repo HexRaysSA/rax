@@ -151,6 +151,7 @@ fn run_widenmul(
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -202,6 +203,7 @@ fn run_narrow_shift_sat(
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -244,6 +246,7 @@ fn run_widenext(
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -274,6 +277,7 @@ fn run_vec2(v0: [u64; 16], v1: [u64; 16], op: OpKind) -> [u64; 16] {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -306,6 +310,7 @@ fn run_lanecond(vx: [u64; 16], vu: [u64; 16], q: [u64; 16], op: OpKind) -> [u64;
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -432,6 +437,7 @@ fn run_bidir(src: u64, amount_rt: u32, kind: u8, width: OpWidth) -> u64 {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -481,6 +487,7 @@ fn run_sat_n(src: i64, sat_bits: u8, signed: bool, set_ovf: bool) -> (u32, bool)
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -524,6 +531,7 @@ fn run_clmul(a: u32, b: u32, elem_bits: u8, lanes: u8, acc: bool, init: (u32, u3
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -566,6 +574,7 @@ fn run_clmul64(a: u64, b: u64, acc: bool, init: (u64, u64)) -> (u64, u64) {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -599,6 +608,7 @@ fn run_crc32c(crc: u64, data: u64, data_width: OpWidth) -> u64 {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -647,6 +657,7 @@ fn run_wcmpy(rss: u64, rtt: u64, w: (u8, u8, u8, u8), add: bool, rnd: bool) -> (
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -687,6 +698,7 @@ fn run_sat_orig_shl(src: u32, amount: i32, right: bool) -> (u32, bool) {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -770,6 +782,7 @@ fn run_pred_load(ea: u64, mem_word: u32, p0: u8, seed: u32) -> u32 {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -808,6 +821,7 @@ fn run_pred_store(ea: u64, val: u32, p0: u8, seed: u32) -> u32 {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -1056,3 +1070,4 @@ fn run_xadd_mem32(
         ctx.flags.materialized.to_rflags(),
     )
 }
+mod transfers;

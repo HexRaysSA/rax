@@ -327,7 +327,7 @@ fn sti_o2_preserves_order_effect_and_fault_frontier() {
         x86.rflags = 0x2;
         let result = SmirInterpreter::new().execute_block(
             &mut context,
-            &mut FlatMemory::new(1),
+            &mut FlatMemory::new(8),
             function.entry_block().unwrap(),
         );
         assert!(matches!(

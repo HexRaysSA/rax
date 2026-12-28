@@ -4,6 +4,49 @@ use super::ops::SmirOp;
 use super::types::*;
 use super::{CallTarget, TrapKind};
 
+/// Bounding interval of decoded guest bytes. A merged block can jump backwards,
+/// so the last instruction need not be at the highest address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestExtent {
+    pub start: GuestAddr,
+    pub end: GuestAddr,
+    pub last_pc: GuestAddr,
+}
+
+impl GuestExtent {
+    /// A synthetic exit without guest bytes.
+    pub fn empty(pc: GuestAddr) -> Self {
+        Self {
+            start: pc,
+            end: pc,
+            last_pc: pc,
+        }
+    }
+
+    pub fn append(&mut self, next: Self) {
+        if next.start < next.end {
+            if self.start == self.end {
+                *self = next;
+            } else {
+                self.start = self.start.min(next.start);
+                self.end = self.end.max(next.end);
+            }
+        }
+        self.last_pc = next.last_pc;
+    }
+
+    /// Return the exclusive byte end, before any guest PC wrapping.
+    pub fn record(&mut self, pc: GuestAddr, bytes: u64) -> Result<GuestAddr, &'static str> {
+        let end = pc.checked_add(bytes).ok_or("guest byte extent overflow")?;
+        self.append(Self {
+            start: pc,
+            end,
+            last_pc: pc,
+        });
+        Ok(end)
+    }
+}
+
 /// A basic block
 #[derive(Clone, Debug)]
 pub struct SmirBlock {
@@ -17,6 +60,8 @@ pub struct SmirBlock {
     pub ops: Vec<SmirOp>,
     /// Block terminator
     pub terminator: Terminator,
+    /// Exact decoded extent, or None for IR constructed without source lengths.
+    pub extent: Option<GuestExtent>,
     /// Estimated execution count (for hot path detection)
     pub exec_count: u64,
 }
@@ -30,8 +75,30 @@ impl SmirBlock {
             phis: Vec::new(),
             ops: Vec::new(),
             terminator: Terminator::Unreachable,
+            extent: None,
             exec_count: 0,
         }
+    }
+
+    /// PC of the guest instruction responsible for the transfer.
+    pub fn terminal_pc(&self) -> GuestAddr {
+        self.extent.map_or_else(
+            || self.ops.last().map_or(self.guest_pc, |op| op.guest_pc),
+            |extent| extent.last_pc,
+        )
+    }
+
+    /// For hand-built IR, cover each known PC with at least one byte.
+    pub fn guest_extent(&self) -> Result<GuestExtent, &'static str> {
+        if let Some(extent) = self.extent {
+            return Ok(extent);
+        }
+        let mut extent = GuestExtent::empty(self.guest_pc);
+        extent.record(self.guest_pc, 1)?;
+        for op in &self.ops {
+            extent.record(op.guest_pc, 1)?;
+        }
+        Ok(extent)
     }
 
     /// Add an operation to the block
@@ -100,7 +167,9 @@ pub enum Terminator {
         possible_targets: Vec<BlockId>,
     },
 
-    /// Function return
+    /// For x86, a single value is the already-loaded return address.
+    /// An empty return uses the current stack top. Other guests use their
+    /// architecture-specific return convention.
     Return { values: Vec<VReg> },
 
     /// Call with continuation
@@ -121,6 +190,13 @@ pub enum Terminator {
 }
 
 impl Terminator {
+    /// Return to a value already computed by the block, without a stack read.
+    pub fn return_to(target: VReg) -> Self {
+        Self::Return {
+            values: vec![target],
+        }
+    }
+
     /// Get successor block IDs
     pub fn successors(&self) -> Vec<BlockId> {
         match self {

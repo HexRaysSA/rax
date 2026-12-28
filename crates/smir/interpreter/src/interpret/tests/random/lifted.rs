@@ -560,7 +560,7 @@ fn run(function: &SmirFunction, guest: Guest, seed: u64) -> Option<Outcome> {
         .iter()
         .map(|block| (block.guest_pc, block))
         .collect();
-    let mut pc = function.guest_range.0;
+    let mut pc = function.entry_block().unwrap().guest_pc;
     let exit = (0..BLOCK_LIMIT).find_map(|_| {
         context.pc = pc;
         match interpreter.execute_block(&mut context, &mut memory, blocks[&pc]) {
@@ -800,6 +800,49 @@ fn check_passes(original: &SmirFunction, guest: Guest, seed: u64) {
     compare("O2 of a region", &|function| {
         optimize_region(function, OptLevel::O2, &CLOSED);
     });
+}
+
+/// Check the lifter output before any optimization can remove an operand or
+/// its encoding hint. Host-specific gates may still reject generic candidates.
+#[test]
+fn lifted_operands_and_jit_classes_agree() {
+    for guest in [
+        Guest::X86,
+        Guest::Aarch64,
+        Guest::RiscV32,
+        Guest::RiscV64,
+        Guest::Hexagon,
+    ] {
+        let mut checked = 0;
+        for seed in 0..512 {
+            let mut source = Source::new(guest);
+            let mut random = Random::new(seed);
+            let Some(bytes) = source.instruction(random.next(), &mut random) else {
+                continue;
+            };
+            let Some(ops) = source.lift(&bytes, 0x1000) else {
+                continue;
+            };
+            let mut block = SmirBlock::new(BlockId(0), 0x1000);
+            block.ops = ops;
+            let mut function = SmirFunction::new(FunctionId(0), block.id, block.guest_pc);
+            function.add_block(block);
+            rax_smir::ir::validate::validate_for_arch(&function, source.context.arch)
+                .unwrap_or_else(|why| panic!("{guest:?} seed {seed} {bytes:02x?}: {why}"));
+            for op in &function.blocks[0].ops {
+                if op.x86_hint.is_none() {
+                    assert_eq!(op.is_jit_safe(), op.kind.is_jit_safe(), "{op:?}");
+                } else if op.is_jit_safe() {
+                    assert!(op.kind.is_jit_safe(), "{op:?}");
+                }
+                if op.kind.reads_memory() || op.kind.writes_memory() {
+                    assert!(op.kind.has_side_effects(), "{op:?}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no operations checked for {guest:?}");
+    }
 }
 
 fn compare_programs(guest: Guest) {

@@ -95,9 +95,7 @@ impl OpKind {
             } => {
                 result.push(*src1);
                 result.push(*src3);
-                if let SrcOperand::Reg(r) = src2 {
-                    result.push(*r);
-                }
+                result.extend(src2.register());
             }
 
             OpKind::X86NddDoubleShift {
@@ -105,9 +103,7 @@ impl OpKind {
             } => {
                 result.push(*base);
                 result.push(*fill);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::MulU { src1, src2, .. } | OpKind::MulS { src1, src2, .. } => {
@@ -227,9 +223,7 @@ impl OpKind {
             | OpKind::Rcl { src, amount, .. }
             | OpKind::Rcr { src, amount, .. } => {
                 result.push(*src);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::ArmDpRegShift { rn, rm, rs, .. } => {
@@ -242,19 +236,13 @@ impl OpKind {
 
             // Bidirectional shift: both `src` and `amount` are SrcOperand.
             OpKind::BidirShift { src, amount, .. } => {
-                if let SrcOperand::Reg(r) = src {
-                    result.push(*r);
-                }
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(src.register());
+                result.extend(amount.register());
             }
 
             // Saturating clamp: `src` is a SrcOperand (register or immediate).
             OpKind::SatN { src, .. } => {
-                if let SrcOperand::Reg(r) = src {
-                    result.push(*r);
-                }
+                result.extend(src.register());
             }
 
             OpKind::Bt { src, index, .. }
@@ -262,9 +250,7 @@ impl OpKind {
             | OpKind::Btr { src, index, .. }
             | OpKind::Btc { src, index, .. } => {
                 result.push(*src);
-                if let SrcOperand::Reg(r) = index {
-                    result.push(*r);
-                }
+                result.extend(index.register());
             }
 
             OpKind::Bfx { src, .. } => {
@@ -356,9 +342,7 @@ impl OpKind {
                 src, cond, addr, ..
             } => {
                 result.push(*cond);
-                if let SrcOperand::Reg(r) = src {
-                    result.push(*r);
-                }
+                result.extend(src.register());
                 result.extend(addr.registers());
             }
 
@@ -1055,9 +1039,7 @@ impl OpKind {
 
             OpKind::VShift { src, amount, .. } => {
                 result.push(*src);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::VWidenMul {
@@ -1100,9 +1082,7 @@ impl OpKind {
                 result.push(*src);
                 // shift-accumulate reads the existing destination lane
                 result.push(*dst);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::VPairReduceMul {
@@ -1196,9 +1176,7 @@ impl OpKind {
             } => {
                 result.push(*src_idx);
                 result.push(*table);
-                if let SrcOperand::Reg(r) = sel {
-                    result.push(*r);
-                }
+                result.extend(sel.register());
                 if *oracc {
                     result.push(*dst);
                 }
@@ -1215,9 +1193,7 @@ impl OpKind {
             } => {
                 result.push(*src_idx);
                 result.push(*table);
-                if let SrcOperand::Reg(r) = sel {
-                    result.push(*r);
-                }
+                result.extend(sel.register());
                 if *oracc {
                     result.push(*dst_lo);
                     result.push(*dst_hi);
@@ -1238,9 +1214,7 @@ impl OpKind {
             } => {
                 result.push(*src_lo);
                 result.push(*src_hi);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::VShuffleEOPair { src1, src2, .. } => {
@@ -1257,9 +1231,7 @@ impl OpKind {
             } => {
                 result.push(*dst_y);
                 result.push(*dst_x);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             // vunpacko OR-accumulates the source into the existing dst pair.
@@ -1405,9 +1377,7 @@ impl OpKind {
             } => {
                 result.push(*src1);
                 result.push(*src2);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::VShiftV { src, amount, .. } => {
@@ -1423,9 +1393,7 @@ impl OpKind {
             } => {
                 result.push(*src_lo);
                 result.push(*src_hi);
-                if let SrcOperand::Reg(r) = amount {
-                    result.push(*r);
-                }
+                result.extend(amount.register());
             }
 
             OpKind::VSatDW { src_lo, src_hi, .. } => {
@@ -1923,7 +1891,7 @@ impl OpKind {
             | OpKind::X86Sm4 { .. }
             | OpKind::X86String { .. }
             | OpKind::X86TernaryLogic { .. }
-            | OpKind::X86XopPackedBit { .. } => result.extend(self.vector_source_vregs()),
+            | OpKind::X86XopPackedBit { .. } => self.append_vector_source_vregs(result),
         }
 
         if self.is_hexagon_fp() {

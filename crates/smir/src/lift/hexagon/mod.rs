@@ -267,6 +267,7 @@ impl SmirLifter for HexagonLifter {
         self.prev_word_ended_packet = true;
         let block_id = ctx.get_or_create_block(addr);
         let mut all_ops = Vec::new();
+        let mut extent = crate::ir::GuestExtent::empty(addr);
         let mut current_addr = addr;
         let mut packet_words = 0;
 
@@ -289,6 +290,9 @@ impl SmirLifter for HexagonLifter {
             // Lift the instruction
             let result = self.lift_insn(current_addr, &bytes, ctx)?;
             all_ops.extend(result.ops);
+            extent
+                .record(current_addr, result.bytes_consumed as u64)
+                .map_err(|why| LiftError::Internal(why.into()))?;
             current_addr =
                 u64::from((current_addr as u32).wrapping_add(result.bytes_consumed as u32));
             if self.prev_word_ended_packet {
@@ -337,6 +341,7 @@ impl SmirLifter for HexagonLifter {
                         args: vec![],
                         continuation: ctx.get_or_create_block(current_addr),
                     },
+                    ControlFlow::ReturnTo(target) => Terminator::return_to(target),
                     ControlFlow::Return => Terminator::Return { values: vec![] },
                     ControlFlow::Trap { kind } | ControlFlow::CondTrap { kind, .. } => {
                         Terminator::Trap { kind }
@@ -352,6 +357,7 @@ impl SmirLifter for HexagonLifter {
                     phis: vec![],
                     ops: all_ops,
                     terminator,
+                    extent: Some(extent),
                     exec_count: 0,
                 });
             }
@@ -364,14 +370,11 @@ impl SmirLifter for HexagonLifter {
         mem: &dyn MemoryReader,
         ctx: &mut LiftContext,
     ) -> Result<SmirFunction, LiftError> {
-        let func_id = FunctionId(ctx.known_functions.len() as u32);
-        ctx.known_functions.insert(entry, func_id);
+        let func_id = ctx.function_id(entry)?;
 
         let mut blocks = Vec::new();
         let mut worklist = vec![entry];
         let mut visited = HashSet::new();
-        let mut min_addr = entry;
-        let mut max_addr = entry;
 
         while let Some(addr) = worklist.pop() {
             if visited.contains(&addr) {
@@ -380,17 +383,6 @@ impl SmirLifter for HexagonLifter {
             visited.insert(addr);
 
             let block = self.lift_block(addr, mem, ctx)?;
-
-            // Track address range
-            if block.guest_pc < min_addr {
-                min_addr = block.guest_pc;
-            }
-            // A word emits a variable number of IR operations, including two
-            // subinstructions for a duplex. Only guest words determine extent.
-            let block_end = block.ops.last().map_or(addr, |op| op.guest_pc + 4);
-            if block_end > max_addr {
-                max_addr = block_end;
-            }
 
             // Add branch targets to worklist
             for succ in block.successors() {
@@ -409,16 +401,20 @@ impl SmirLifter for HexagonLifter {
             blocks.push(block);
         }
 
-        Ok(SmirFunction {
+        let mut function = SmirFunction {
             id: func_id,
             entry: ctx.get_or_create_block(entry),
             blocks,
             locals: vec![],
-            guest_range: (min_addr, max_addr),
+            guest_range: (entry, entry),
             calling_convention: CallingConv::HexagonStd,
             attrs: FunctionAttrs::default(),
             x86_instruction_bytes: std::collections::HashMap::new(),
-        })
+        };
+        function
+            .refresh_guest_range()
+            .map_err(|why| LiftError::Internal(why.into()))?;
+        Ok(function)
     }
 }
 

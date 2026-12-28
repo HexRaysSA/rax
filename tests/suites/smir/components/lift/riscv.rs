@@ -90,6 +90,7 @@ fn execute_lifted_gpr_result(
         terminator: Terminator::Trap {
             kind: crate::smir::TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
 
@@ -468,6 +469,7 @@ fn cbo_zero_lifts_aligned_cache_block_zeroing() {
         terminator: Terminator::Trap {
             kind: crate::smir::TrapKind::Breakpoint,
         },
+        extent: None,
         exec_count: 0,
     };
 
@@ -986,6 +988,7 @@ fn orcb_lifts_and_interprets_exact_rv32_and_rv64() {
             terminator: Terminator::Trap {
                 kind: crate::smir::TrapKind::Breakpoint,
             },
+            extent: None,
             exec_count: 0,
         };
         for &input in cases {
@@ -1057,6 +1060,7 @@ fn zip_and_unzip_lift_and_interpret_exact_rv32() {
             terminator: Terminator::Trap {
                 kind: crate::smir::TrapKind::Breakpoint,
             },
+            extent: None,
             exec_count: 0,
         };
 

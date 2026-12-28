@@ -126,7 +126,7 @@ fn terminator(control: &ControlFlow, next: BlockId) -> Option<Terminator> {
             target: *target,
             possible_targets: Vec::new(),
         },
-        ControlFlow::Return => Terminator::IndirectBranch {
+        ControlFlow::Return | ControlFlow::ReturnTo(_) => Terminator::IndirectBranch {
             target: VReg::Arch(ArchReg::Arm(ArmReg::X(30))),
             possible_targets: Vec::new(),
         },

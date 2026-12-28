@@ -85,6 +85,7 @@ fn test_vcmptoq_byte_eq() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -126,6 +127,7 @@ fn test_vqfromvandr() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -263,6 +265,7 @@ fn test_vcarry_addcarryo() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -311,6 +314,7 @@ fn test_vswap_pair() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -356,6 +360,7 @@ fn test_vcondmove_cancel() {
             terminator: Terminator::Trap {
                 kind: TrapKind::Halt,
             },
+            extent: None,
             exec_count: 0,
         };
         interp.execute_block(&mut ctx, &mut memory, &block);
@@ -400,6 +405,7 @@ fn test_vprefixqb() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -470,6 +476,7 @@ fn test_vsetq() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -521,6 +528,7 @@ fn test_vhist() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);
@@ -591,6 +599,7 @@ fn test_vwhist256_sat() {
         terminator: Terminator::Trap {
             kind: TrapKind::Halt,
         },
+        extent: None,
         exec_count: 0,
     };
     interp.execute_block(&mut ctx, &mut memory, &block);

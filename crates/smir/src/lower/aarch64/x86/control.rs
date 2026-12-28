@@ -56,7 +56,7 @@ fn return_target(block: &SmirBlock) -> Option<VReg> {
             OpKind::Add {
                 dst: STACK_POINTER, ..
             },
-        ) if values.is_empty() => Some(*target),
+        ) if values.as_slice() == [*target] => Some(*target),
         _ => None,
     }
 }
