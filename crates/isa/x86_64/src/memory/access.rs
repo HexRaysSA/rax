@@ -324,8 +324,10 @@ impl Mmu {
         let paddr_high = paddr.wrapping_add(8);
         if Self::is_lapic_addr(paddr)
             || Self::is_lapic_addr(paddr_high)
-            || self.in_pci_aperture(paddr)
-            || self.in_pci_aperture(paddr_high)
+            || self.overlaps_pci_aperture(paddr, 16)
+            || self.overlaps_ioapic(paddr, 16)
+            || self.overlaps_hpet(paddr, 16)
+            || self.pc_firmware_blocks_fast_ram(paddr, 16)
         {
             // MMIO models expose qword semantics; permission checking has
             // already succeeded for the containing aligned virtual page.
@@ -501,8 +503,10 @@ impl Mmu {
         let paddr_high = paddr.wrapping_add(8);
         if Self::is_lapic_addr(paddr)
             || Self::is_lapic_addr(paddr_high)
-            || self.in_pci_aperture(paddr)
-            || self.in_pci_aperture(paddr_high)
+            || self.overlaps_pci_aperture(paddr, 16)
+            || self.overlaps_ioapic(paddr, 16)
+            || self.overlaps_hpet(paddr, 16)
+            || self.pc_firmware_blocks_fast_ram(paddr, 16)
         {
             // Preserve the two architectural qword MMIO operations. These
             // device dispatch paths are non-faulting after translation.

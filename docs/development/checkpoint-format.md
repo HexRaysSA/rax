@@ -28,7 +28,7 @@ Each section has a 16-byte header: kind (`u32`), schema (`u32`) and payload leng
 
 | Kind | Schema | Payload | Limit |
 |---|---|---|---|
-| 1 | 2, or 3 for native KVM (also reads 1) | `CheckpointConfig`, including PCI and image attachment identity | 1,048,576 bytes |
+| 1 | 2, 3 for native KVM, or 4 for real-firmware PC bundles (also reads 1) | `CheckpointConfig`, including PCI, image attachment identity, and (in schema 4) `PcFirmwareCheckpointConfig` | 1,048,576 bytes |
 | 2 | 1–2 | Three `u64` values for instruction count, elapsed ns and uncompressed RAM bytes, followed by a `u8` section mask in schema 2 | 16,777,216 bytes |
 | 3 | 1 | Current version-8 `CpuState` representation | 16,777,216 bytes |
 | 4 | 1 | `EmulatorState` | 16,777,216 bytes |
@@ -37,7 +37,10 @@ Each section has a 16-byte header: kind (`u32`), schema (`u32`) and payload leng
 
 Configuration schema 3 has the payload of schema 2. It marks a bundle that must
 contain the native KVM CPU and VM records, and only `SnapshotBundle::load`
-accepts it.
+accepts it. Configuration schema 4 appends optional `PcFirmwareCheckpointConfig`
+metadata (`--bios`, `--vga-bios`, `--boot-order`, `--no-reboot`,
+`--debugcon-port`) for real-firmware PC bundles; only `SnapshotBundle::load`
+accepts schema 4, and `Snapshot::load` rejects it before reading the payload.
 
 Typed metadata uses bincode's fixed-integer encoding and rejects trailing payload
 bytes. The compressed RAM section contains the zstd frame directly; it does not
@@ -111,8 +114,11 @@ config-only bincode payloads is not used to guess field presence. Existing confi
 method signatures and the C API layout are unchanged. Image metadata extends the
 configuration payload to schema 2; schema 1 has an explicit frozen decoder with
 empty image attachments. It is never inferred from payload length. Old schema-1
-readers reject schema 2. Schema 3 marks a native KVM bundle. Configuration
-schemas from 4 on are an early error.
+readers reject schema 2. Schema 3 marks a native KVM bundle, and schema 4 marks
+a real-firmware PC (`--bios`) bundle (accepted only by `SnapshotBundle::load`,
+while non-firmware captures continue to emit the frozen schema 2/3 layout).
+Configuration schemas from 5 on (and schema 4 on base-only `Snapshot::load`)
+are an early error.
 The [captured tagged-schema-1 fixture](../../tests/fixtures/checkpoint/README.md)
 retains PCI=true and loads without its original kernel path. Schema 2 records
 canonical image paths, access modes, byte budgets, source lengths and SHA-256
@@ -245,7 +251,7 @@ and executable results provide provenance. QG7: complete bundles cover additiona
 CPUs and device state. Quiescence of external writers and replay identity remain
 follow-on requirements. There are two known gaps:
 
-- The [HPET of the PC](pc-machine-checkpoint/README.md) is not saved.
+- The [HPET of non-firmware (`RAXPCD05`) PC machines](pc-machine-checkpoint/README.md) is not saved (real-firmware `--bios` captures use `RAXPCD06` and save the HPET along with PAM, A20, ELCR, PIIX4 PM, IDE BMDMA, StdVGA, and embedded ROM resources).
 - The hart state (stopped, suspended or start pending) of the
   [built-in SBI](riscv-clint/README.md#synchronous-traps-in-the-virt-firmware-profile)
   of RV64 machines is not saved. In the default machine profile with a wall clock,

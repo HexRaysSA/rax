@@ -4,7 +4,7 @@
 //! that CPU backends also use live in the guest device crates and are
 //! re-exported under the same groups.
 
-pub use rax_devices_core::{bus, pci};
+pub use rax_devices_core::{bus, pc_firmware, pci};
 
 pub mod dma;
 pub mod interrupt;
@@ -31,6 +31,10 @@ pub mod display {
 
 pub mod firmware {
     pub mod fw_cfg;
+}
+
+pub mod power {
+    pub use rax_devices_pc::pm;
 }
 
 pub mod input {

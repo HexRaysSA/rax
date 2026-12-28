@@ -239,6 +239,7 @@ struct SharedDispatch {
     pic: Arc<Mutex<DualPic>>,
     local_apics: Vec<Arc<Mutex<LocalApic>>>,
     pc_devices: Option<crate::machine::x86_64::pc::PcDevices>,
+    pci_bridge: Option<Arc<Mutex<rax_devices::pci::PciStub>>>,
     riscv_platform: Option<Arc<RiscvPlatform>>,
     arm_cluster: Option<Arc<ArmCluster>>,
 }
@@ -355,12 +356,15 @@ impl SharedDispatch {
             }
         }
 
-        // Check this CPU's LAPIC pending interrupt vector.
+        // Check this CPU's LAPIC pending interrupt vector, respecting SVR[8]
+        // and the Processor Priority Register (max(TPR, ISRV)).
         let pending_vec = {
             let apic = self.local_apics[cpu_index]
                 .lock()
                 .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?;
+            let priority = apic.read_register(0xa0) & 0xf0;
             apic.get_pending_vector()
+                .filter(|vector| apic.is_enabled() && u32::from(*vector & 0xf0) > priority)
         };
         let mut lapic_blocked = false;
         if let Some(vector) = pending_vec {
@@ -392,7 +396,11 @@ impl SharedDispatch {
         }
         if let Ok(mut apic) = self.local_apics[cpu_index].lock() {
             apic.poll_countdown();
-            if apic.has_pending_nmi() || apic.get_pending_vector().is_some() {
+            let priority = apic.read_register(0xa0) & 0xf0;
+            let deliverable = apic
+                .get_pending_vector()
+                .is_some_and(|vector| apic.is_enabled() && u32::from(vector & 0xf0) > priority);
+            if apic.has_pending_nmi() || deliverable {
                 return true;
             }
         }
@@ -540,10 +548,26 @@ impl SharedDispatch {
             pc,
             pic: &self.pic,
             vm: &*self.vm,
+            pci: self.pci_bridge.as_ref(),
+            kicks: &state.kicks,
         });
         match exit {
             VcpuExit::Hlt => Ok(false),
             VcpuExit::Shutdown | VcpuExit::SystemEvent { .. } => {
+                if let Ok(CpuState::X86_64(st)) = vcpu.get_state() {
+                    info!(
+                        cpu = cpu_index,
+                        rip = format!("{:#x}", st.regs.rip),
+                        rsp = format!("{:#x}", st.regs.rsp),
+                        rflags = format!("{:#x}", st.regs.rflags),
+                        cr0 = format!("{:#x}", st.sregs.cr0),
+                        cr3 = format!("{:#x}", st.sregs.cr3),
+                        cr4 = format!("{:#x}", st.sregs.cr4),
+                        cs_sel = format!("{:#x}", st.sregs.cs.selector),
+                        cs_base = format!("{:#x}", st.sregs.cs.base),
+                        "parallel vCPU shutdown"
+                    );
+                }
                 #[cfg(all(feature = "kvm", target_os = "linux", target_arch = "x86_64"))]
                 if let Some(kvm) = self.vm.as_any().downcast_ref::<KvmVm>() {
                     let _ = kvm.power_off();
@@ -582,7 +606,13 @@ impl SharedDispatch {
                     self.route_software_ioapic(&state.kicks)?;
                 } else {
                     self.sync_pc_serial_pio_input(port, &state.kicks)?;
-                    if matches!(port, 0x60 | 0x64) {
+                    if let Some(ref kb) = keyboard
+                        && port_io::touches_ide(port, kb.pc.ide_bmdma.is_some())
+                    {
+                        if kb.sync_ide_irqs()? {
+                            self.route_software_ioapic(&state.kicks)?;
+                        }
+                    } else if matches!(port, 0x60 | 0x64) {
                         self.route_software_ioapic(&state.kicks)?;
                     }
                 }
@@ -620,14 +650,33 @@ impl SharedDispatch {
                     self.route_software_ioapic(&state.kicks)?;
                 } else if !self.vm.uses_native_x86_irqchip() {
                     self.sync_pc_serial_pio_input(port, &state.kicks)?;
-                    if matches!(port, 0x60 | 0x64) {
+                    if let Some(ref kb) = keyboard
+                        && port_io::touches_ide(port, kb.pc.ide_bmdma.is_some())
+                    {
+                        if kb.sync_ide_irqs()? {
+                            self.route_software_ioapic(&state.kicks)?;
+                        }
+                    } else if matches!(port, 0x60 | 0x64) {
                         self.route_software_ioapic(&state.kicks)?;
                     }
+                } else if let Some(ref kb) = keyboard
+                    && port_io::touches_ide(port, kb.pc.ide_bmdma.is_some())
+                {
+                    let _ = kb.sync_ide_irqs()?;
                 }
                 if shutdown {
                     state.request_shutdown();
+                    Ok(true)
+                } else if self
+                    .pc_devices
+                    .as_ref()
+                    .is_some_and(|pc| pc.has_pending_reset())
+                {
+                    state.notify_coordinator();
+                    Ok(true)
+                } else {
+                    Ok(false)
                 }
-                Ok(shutdown)
             }
             VcpuExit::MmioRead { addr, size } => {
                 let mut data = vec![0u8; size as usize];
@@ -658,6 +707,16 @@ impl SharedDispatch {
                 drop(mmio_bus);
                 vcpu.complete_io_out()?;
                 self.publish_serial_mmio_irq(addr)?;
+                if self.arch == ArchKind::X86_64
+                    && !self.vm.uses_native_x86_irqchip()
+                    && self
+                        .local_apics
+                        .get(cpu_index)
+                        .and_then(|a| a.lock().ok())
+                        .is_some_and(|a| a.has_pending_eoi())
+                {
+                    self.route_software_ioapic(&state.kicks)?;
+                }
                 Ok(false)
             }
             VcpuExit::MmioRmw {
@@ -898,6 +957,7 @@ impl Vmm {
             pic: self.pic.clone(),
             local_apics: self.local_apics.clone(),
             pc_devices: self.pc_devices.clone(),
+            pci_bridge: self.pci_devices.as_ref().map(|p| p.bridge()),
             riscv_platform,
             arm_cluster,
         });
@@ -970,7 +1030,7 @@ impl Vmm {
                 .retired
                 .wrapping_add(state.retired[idx].load(Ordering::Acquire));
         }
-        self.io_pool.flush();
+        self.flush_pc_outputs();
 
         if let Some(err) = state
             .first_error
@@ -1351,13 +1411,22 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
         let needs_power =
             state.coord_flag.swap(false, Ordering::AcqRel) || has_pending_lifecycle_work(vmm);
         if needs_power {
+            let mut reset_shutdown = false;
             with_quiesced_vmm(vmm, state, count, |vmm| {
-                vmm.route_interprocessor_requests()?;
+                if vmm.handle_pc_reset()? {
+                    reset_shutdown = true;
+                } else {
+                    vmm.route_interprocessor_requests()?;
+                }
                 for idx in 0..count {
                     state.online[idx].store(vmm.coordinator.online[idx], Ordering::Release);
                 }
                 Ok(())
             })?;
+            if reset_shutdown {
+                state.request_shutdown();
+                return Ok(());
+            }
             // Wake every newly online vCPU.
             for idx in 0..count {
                 if state.online[idx].load(Ordering::Acquire) {
@@ -1383,6 +1452,13 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
 }
 
 fn has_pending_lifecycle_work(vmm: &Vmm) -> bool {
+    if vmm
+        .pc_devices
+        .as_ref()
+        .is_some_and(|pc| pc.has_pending_reset())
+    {
+        return true;
+    }
     if vmm.checkpoint_config.arch == ArchKind::X86_64 && !vmm.vm.uses_native_x86_irqchip() {
         for apic in &vmm.local_apics {
             if let Ok(guard) = apic.lock() {

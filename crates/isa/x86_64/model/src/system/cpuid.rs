@@ -110,21 +110,26 @@ pub fn evaluate_cpuid(leaf: u32, subleaf: u32, state: X86CpuidState) -> (u32, u3
             // Processor signature and features
             // EAX: Stepping=1, Model=15, Family=6 => 0x6F1 (typical x86-64)
             let signature: u32 = 0x000006F1;
-            // EDX features (required by Linux: 0x0700a169)
-            // bit 0: FPU, bit 2: DE, bit 3: PSE, bit 4: TSC, bit 5: MSR, bit 6: PAE, bit 8: CX8
-            // bit 9: APIC, bit 13: PGE, bit 15: CMOV, bit 19: CLFLUSH
-            // bit 23: MMX, bit 24: FXSR, bit 25: SSE, bit 26: SSE2
+            // EDX features (required by Linux and Windows 10 x64: 0x0789f3fd)
+            // bit 0: FPU, bit 2: DE, bit 3: PSE, bit 4: TSC, bit 5: MSR, bit 6: PAE, bit 7: MCE,
+            // bit 8: CX8, bit 9: APIC, bit 11: SEP, bit 12: MTRR, bit 13: PGE, bit 14: MCA,
+            // bit 15: CMOV, bit 16: PAT, bit 19: CLFLUSH, bit 23: MMX, bit 24: FXSR,
+            // bit 25: SSE, bit 26: SSE2
             let features_edx: u32 = (1 << 0)   // FPU
                                   | (1 << 2)   // DE (CR4.DE and DR4/DR5 behavior)
                                   | (1 << 3)   // PSE
                                   | (1 << 4)   // TSC - Time Stamp Counter
                                   | (1 << 5)   // MSR
                                   | (1 << 6)   // PAE
+                                  | (1 << 7)   // MCE (CR4.MCE)
                                   | (1 << 8)   // CX8 (CMPXCHG8B) - REQUIRED
                                   | (1 << 9)   // APIC
                                   | (1 << 11)  // SEP (SYSENTER/SYSEXIT)
+                                  | (1 << 12)  // MTRR (IA32_MTRR* MSRs)
                                   | (1 << 13)  // PGE - REQUIRED
+                                  | (1 << 14)  // MCA (IA32_MCG_CAP=0, IA32_MCG_STATUS=0)
                                   | (1 << 15)  // CMOV
+                                  | (1 << 16)  // PAT (IA32_PAT MSR + page-table PAT bits)
                                   | (1 << 19)  // CLFLUSH
                                   | (1 << 23)  // MMX
                                   | (1 << 24)  // FXSR - REQUIRED
@@ -153,9 +158,11 @@ pub fn evaluate_cpuid(leaf: u32, subleaf: u32, state: X86CpuidState) -> (u32, u3
                                   | (1 << 28)  // AVX
                                   | (1 << 29)  // F16C
                                   | (1 << 30); // RDRAND
+            // EBX[15:8] = CLFLUSH line size in 8-byte units (8 -> 64 bytes).
+            let clflush_ebx: u32 = 8 << 8;
             crate::identity::project_cpuid(
                 1,
-                (signature, 0, features_ecx, features_edx),
+                (signature, clflush_ebx, features_ecx, features_edx),
                 state.initial_apic_id,
             )
         }
@@ -182,11 +189,25 @@ pub fn evaluate_cpuid(leaf: u32, subleaf: u32, state: X86CpuidState) -> (u32, u3
             (3000, 3000, 100, 0) // 3 GHz base, 3 GHz max, 100 MHz bus
         }
         2 => {
-            // Cache and TLB information
-            // AL = iteration count (always 1 for modern CPUs)
-            // Format: each byte is a descriptor. 0 = null descriptor
-            // Return a simple valid response
-            (0x01, 0, 0, 0) // AL=1 = single iteration required
+            // Cache and TLB information: AL=0x01 (one iteration required),
+            // descriptor 0xFF directs software to query leaf 4 for deterministic
+            // cache parameters (Intel SDM Vol. 2A Table 3-12).
+            (0x0000_FF01, 0, 0, 0)
+        }
+        4 => {
+            // Deterministic Cache Parameters (Intel SDM Vol. 2A, Leaf 04H).
+            // All four levels report a 64-byte coherency line size (EBX[11:0]=63).
+            match subleaf {
+                // L1 Data: 32 KiB (8-way, 1 partition, 64 B line, 64 sets).
+                0 => (0x0000_0121, 0x01C0_003F, 0x0000_003F, 0x0000_0000),
+                // L1 Instruction: 32 KiB (8-way, 1 partition, 64 B line, 64 sets).
+                1 => (0x0000_0122, 0x01C0_003F, 0x0000_003F, 0x0000_0000),
+                // L2 Unified: 256 KiB (8-way, 1 partition, 64 B line, 512 sets).
+                2 => (0x0000_0143, 0x01C0_003F, 0x0000_01FF, 0x0000_0000),
+                // L3 Unified: 16 MiB (16-way, 1 partition, 64 B line, 16384 sets).
+                3 => (0x0000_0163, 0x03C0_003F, 0x0000_3FFF, 0x0000_0006),
+                _ => (0, 0, 0, 0),
+            }
         }
         5 => {
             // MONITOR/MWAIT enumeration. The deterministic emulator profile
@@ -289,6 +310,10 @@ pub fn evaluate_cpuid(leaf: u32, subleaf: u32, state: X86CpuidState) -> (u32, u3
                              | (1u32 << 20)  // NX (No Execute)
                              | (1u32 << 11); // SYSCALL/SYSRET
             (signature, 0, features_ecx, features_edx)
+        }
+        0x80000006 => {
+            // Extended L2 cache features: 256 KiB, 8-way (code 6), 64 B line.
+            (0, 0, (256u32 << 16) | (6u32 << 12) | 64u32, 0)
         }
         0x80000007 => {
             // Advanced power management

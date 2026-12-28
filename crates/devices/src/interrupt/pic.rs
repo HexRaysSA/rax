@@ -40,6 +40,10 @@ struct Pic8259 {
     /// carries this separately to keep the legacy PIC record stable.
     #[serde(skip)]
     irq_lines: u8,
+    /// Per-pin PIIX3 ELCR level-triggered mask (ports 0x4D0 / 0x4D1).
+    /// Skipped in legacy serde layout so `RAXPCD01..05` wire bytes stay identical.
+    #[serde(skip)]
+    elcr: u8,
     /// Interrupt Request Register - pending interrupt requests.
     irr: u8,
     /// In-Service Register - interrupts currently being serviced.
@@ -88,6 +92,7 @@ impl Pic8259 {
     fn new(vector_offset: u8) -> Self {
         Pic8259 {
             irq_lines: 0,
+            elcr: 0,
             irr: 0,
             isr: 0,
             imr: 0xFF, // All interrupts masked initially.
@@ -106,6 +111,28 @@ impl Pic8259 {
             poll_mode: false,
             read_irr: true,
             lowest_priority: 7,
+        }
+    }
+
+    /// True when `irq` (0..=7) is configured as level-triggered via either
+    /// global ICW1 LTIM or per-pin PIIX3 ELCR (`0x4D0`/`0x4D1`).
+    fn is_level_triggered(&self, irq: u8) -> bool {
+        self.level_triggered || (self.elcr & (1u8 << irq)) != 0
+    }
+
+    /// Update per-pin ELCR mask and resynchronize level-triggered IRR bits
+    /// against the current electrical input levels.
+    fn set_elcr(&mut self, value: u8) {
+        self.elcr = value;
+        for irq in 0u8..8 {
+            if self.is_level_triggered(irq) {
+                let bit = 1u8 << irq;
+                if self.irq_lines & bit != 0 {
+                    self.irr |= bit;
+                } else {
+                    self.irr &= !bit;
+                }
+            }
         }
     }
 
@@ -128,7 +155,7 @@ impl Pic8259 {
             self.irq_lines &= !bit;
         }
 
-        if self.level_triggered {
+        if self.is_level_triggered(irq) {
             if level {
                 self.irr |= bit;
             } else {
@@ -205,10 +232,12 @@ impl Pic8259 {
     /// On rotate-in-auto-EOI, acknowledging rotates the priority.
     fn ack_irq(&mut self, irq: u8) -> u8 {
         let bit = 1u8 << irq;
-        // For edge-triggered, the latch is consumed; for level-triggered, the
-        // IRR bit is re-evaluated by set_irq, but at acknowledge time we always
-        // clear the request bit so it does not re-trigger spuriously.
-        self.irr &= !bit;
+        // Edge-triggered lines consume their latched IRR bit at INTA.
+        // Level-triggered lines keep IRR tracking the electrical input while
+        // ISR blocks re-delivery until EOI (or until the device deasserts).
+        if !self.is_level_triggered(irq) {
+            self.irr &= !bit;
+        }
         if self.auto_eoi {
             // Auto-EOI: the ISR bit is set then immediately cleared on the
             // trailing edge of the (last) INTA pulse, so it is never observed.
@@ -251,6 +280,9 @@ impl Pic8259 {
         }
         if let Some((irq, _)) = target {
             self.isr &= !(1u8 << irq);
+            if self.is_level_triggered(irq) && (self.irq_lines & (1u8 << irq)) != 0 {
+                self.irr |= 1u8 << irq;
+            }
             Some(irq)
         } else {
             None
@@ -264,7 +296,12 @@ impl Pic8259 {
 
     /// Specific EOI: clear exactly the named in-service level.
     fn specific_eoi(&mut self, irq: u8) {
-        self.isr &= !(1u8 << (irq & 7));
+        let irq = irq & 7;
+        let bit = 1u8 << irq;
+        self.isr &= !bit;
+        if self.is_level_triggered(irq) && (self.irq_lines & bit) != 0 {
+            self.irr |= bit;
+        }
     }
 
     /// Write to the command port (A0=0): ICW1, OCW2 or OCW3.
@@ -477,12 +514,65 @@ impl DualPic {
     fn refresh_cascade(&mut self) {
         let slave_pending = self.slave.has_pending();
         self.master.set_irq(2, slave_pending);
-        if !slave_pending && !self.master.level_triggered {
+        if !slave_pending && !self.master.is_level_triggered(2) {
             // For edge mode, drop the latched cascade request when the slave no
             // longer has anything to offer (and IRQ2 is not in service).
             if self.master.isr & (1 << 2) == 0 {
                 self.master.irr &= !(1 << 2);
             }
+        }
+    }
+
+    /// Re-evaluate the slave -> master cascade after a slave command, IMR, or
+    /// ELCR update. When the slave had no deliverable interrupt before the write
+    /// (e.g. an in-service IRQ blocked a held level-triggered or lower-priority
+    /// slave IRQ) and now has one, its INT output transitioned LOW -> HIGH, so
+    /// clear any retained high cascade bit on master IR2 before edge detection.
+    fn refresh_cascade_after_slave_control(&mut self, was_pending: bool) {
+        if !was_pending && self.slave.has_pending() {
+            self.master.irq_lines &= !(1u8 << 2);
+        }
+        self.refresh_cascade();
+    }
+
+    /// PIIX3 ELCR1 (`0x4D0`, master) writable bit mask: IRQ 0, 1, 2 fixed edge.
+    pub const ELCR1_MASK: u8 = 0xF8;
+    /// PIIX3 ELCR2 (`0x4D1`, slave) writable bit mask: IRQ 8, 13 fixed edge.
+    pub const ELCR2_MASK: u8 = 0xDE;
+
+    /// Read raw `[ELCR1, ELCR2]` registers (`0x4D0`, `0x4D1`).
+    pub fn elcr(&self) -> [u8; 2] {
+        [self.master.elcr, self.slave.elcr]
+    }
+
+    /// Restore `[ELCR1, ELCR2]` directly for checkpoints without altering IRR/ISR.
+    pub fn restore_elcr(&mut self, [elcr1, elcr2]: [u8; 2]) {
+        self.master.elcr = elcr1 & Self::ELCR1_MASK;
+        self.slave.elcr = elcr2 & Self::ELCR2_MASK;
+    }
+
+    /// Read PIIX3 ELCR byte (`port` `0x4D0` or `0x4D1`).
+    pub fn read_elcr(&self, port: u16) -> u8 {
+        match port {
+            0x4D0 => self.master.elcr & Self::ELCR1_MASK,
+            0x4D1 => self.slave.elcr & Self::ELCR2_MASK,
+            _ => 0xFF,
+        }
+    }
+
+    /// Write PIIX3 ELCR byte (`port` `0x4D0` or `0x4D1`), masking immutable
+    /// edge-only pins and resynchronizing level-triggered inputs.
+    pub fn write_elcr(&mut self, port: u16, value: u8) {
+        match port {
+            0x4D0 => {
+                self.master.set_elcr(value & Self::ELCR1_MASK);
+            }
+            0x4D1 => {
+                let was_pending = self.slave.has_pending();
+                self.slave.set_elcr(value & Self::ELCR2_MASK);
+                self.refresh_cascade_after_slave_control(was_pending);
+            }
+            _ => {}
         }
     }
 
@@ -640,6 +730,35 @@ impl IoDevice for MasterPicDevice {
     }
 }
 
+/// PIIX3 Edge/Level Control Registers (`0x4D0` master, `0x4D1` slave).
+pub const ELCR_PORT_BASE: u16 = 0x4D0;
+pub const ELCR_PORT_LEN: u16 = 2;
+
+pub struct ElcrDevice {
+    pic: std::sync::Arc<std::sync::Mutex<DualPic>>,
+}
+
+impl ElcrDevice {
+    pub fn new(pic: std::sync::Arc<std::sync::Mutex<DualPic>>) -> Self {
+        ElcrDevice { pic }
+    }
+}
+
+impl IoDevice for ElcrDevice {
+    fn read(&mut self, port: u16) -> u8 {
+        self.pic
+            .lock()
+            .map(|pic| pic.read_elcr(port))
+            .unwrap_or(0xFF)
+    }
+
+    fn write(&mut self, port: u16, value: u8) {
+        if let Ok(mut pic) = self.pic.lock() {
+            pic.write_elcr(port, value);
+        }
+    }
+}
+
 /// Slave PIC I/O device (ports 0xA0-0xA1).
 pub struct SlavePicDevice {
     pic: std::sync::Arc<std::sync::Mutex<DualPic>>,
@@ -668,15 +787,17 @@ impl IoDevice for SlavePicDevice {
         if let Ok(mut pic) = self.pic.lock() {
             match port {
                 0xA0 => {
+                    let was_pending = pic.slave.has_pending();
                     pic.slave.write_command(value);
                     // A non-specific/specific EOI to the slave can change
                     // whether it still has a deliverable interrupt, which
                     // affects the cascade line into the master IRQ2.
-                    pic.refresh_cascade();
+                    pic.refresh_cascade_after_slave_control(was_pending);
                 }
                 0xA1 => {
+                    let was_pending = pic.slave.has_pending();
                     pic.slave.write_data(value);
-                    pic.refresh_cascade();
+                    pic.refresh_cascade_after_slave_control(was_pending);
                 }
                 _ => {}
             }
@@ -1125,5 +1246,79 @@ mod tests {
         let (mi, mm, mis, si, sm, sis) = d.debug_info();
         assert_eq!((mi, mm, mis), (0, 0xFF, 0));
         assert_eq!((si, sm, sis), (0, 0xFF, 0));
+    }
+
+    #[test]
+    fn elcr_masks_immutable_edge_pins_and_drives_level_eoi_reassertion() {
+        let pic = std::sync::Arc::new(std::sync::Mutex::new(DualPic::new()));
+        {
+            let mut d = pic.lock().unwrap();
+            init_dual(&mut d);
+        }
+        let mut elcr = ElcrDevice::new(pic.clone());
+        let mut master = MasterPicDevice::new(pic.clone());
+        let mut slave = SlavePicDevice::new(pic.clone());
+
+        // Verify immutable edge-only pins are masked off on 0x4D0 and 0x4D1.
+        elcr.write(0x4D0, 0xFF);
+        elcr.write(0x4D1, 0xFF);
+        assert_eq!(elcr.read(0x4D0), 0xF8);
+        assert_eq!(elcr.read(0x4D1), 0xDE);
+
+        // Typical SeaBIOS PIIX3 configuration: IRQ 10 and 11 level-triggered.
+        elcr.write(0x4D0, 0x00);
+        elcr.write(0x4D1, 0x0C);
+        assert_eq!(elcr.read(0x4D0), 0x00);
+        assert_eq!(elcr.read(0x4D1), 0x0C);
+
+        // Hold IRQ 11 high across acknowledge + slave EOI + master EOI: must re-deliver!
+        {
+            let mut d = pic.lock().unwrap();
+            d.set_irq(11, true);
+            assert_eq!(d.get_pending_vector(), Some(0x2B));
+        }
+        slave.write(0xA0, 0x20);
+        master.write(0x20, 0x20);
+        {
+            let mut d = pic.lock().unwrap();
+            assert!(
+                d.has_pending(),
+                "held level-triggered IRQ11 must reassert after EOI"
+            );
+            assert_eq!(d.get_pending_vector(), Some(0x2B));
+            // Lower IRQ 11 before EOI -> must NOT reassert.
+            d.set_irq(11, false);
+        }
+        slave.write(0xA0, 0x20);
+        master.write(0x20, 0x20);
+        assert!(!pic.lock().unwrap().has_pending());
+    }
+
+    #[test]
+    fn back_to_back_slave_irqs_survive_master_and_slave_eoi() {
+        let pic = std::sync::Arc::new(std::sync::Mutex::new(DualPic::new()));
+        {
+            let mut d = pic.lock().unwrap();
+            init_dual(&mut d);
+        }
+        let mut master = MasterPicDevice::new(pic.clone());
+        let mut slave = SlavePicDevice::new(pic.clone());
+
+        {
+            let mut d = pic.lock().unwrap();
+            d.set_irq(10, true);
+            d.set_irq(11, true);
+            assert_eq!(d.get_pending_vector(), Some(0x2A));
+        }
+        slave.write(0xA0, 0x20);
+        master.write(0x20, 0x20);
+        {
+            let mut d = pic.lock().unwrap();
+            assert_eq!(
+                d.get_pending_vector(),
+                Some(0x2B),
+                "second slave IRQ must not be lost after cascade EOI"
+            );
+        }
     }
 }

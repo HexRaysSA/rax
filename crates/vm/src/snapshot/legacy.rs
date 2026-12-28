@@ -50,6 +50,7 @@ impl From<LegacyConfig> for CheckpointConfig {
             arm_dtb: value.arm_dtb,
             pci_devices: false,
             storage: crate::config::StorageConfig::default(),
+            firmware: None,
         }
     }
 }

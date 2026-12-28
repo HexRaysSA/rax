@@ -277,6 +277,34 @@ fn cpu_fetch_reports_page_fault_intent_and_preserves_faulting_rip() {
 }
 
 #[test]
+fn relaxed_nx_and_rw_permissions_rewalk_without_invlpg() {
+    for shift in [12, 21, 30] {
+        let mut m = machine(shift, VA);
+        let leaf = m.entries.len() - 1;
+        // Start with a global, read-only, no-execute leaf and warm the TLB with a read.
+        m.change_entry(leaf, 2, NX | (1 << 8));
+        m.sregs.cr4 |= 1 << 7; // CR4.PGE
+        assert_eq!(
+            m.mmu.translate(VA, AccessType::Read, &m.sregs).unwrap(),
+            m.physical
+        );
+        m.fault(VA, AccessType::Execute, 0x11);
+        m.fault(VA, AccessType::Write, 0x3);
+
+        // Relax NX (1->0) and R/W (0->1) in place without INVLPG (Intel SDM §4.10.4.3).
+        m.change_entry(leaf, NX, 2);
+        assert_eq!(
+            m.mmu.translate(VA, AccessType::Execute, &m.sregs).unwrap(),
+            m.physical
+        );
+        assert_eq!(
+            m.mmu.translate(VA, AccessType::Write, &m.sregs).unwrap(),
+            m.physical
+        );
+    }
+}
+
+#[test]
 fn lower_nonpresence_takes_priority_over_upper_permission_restrictions() {
     for (clear, set, access, code, cpl) in [
         (4, 0, AccessType::Read, 4, 3),

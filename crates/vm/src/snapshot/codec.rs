@@ -1,5 +1,5 @@
 //! Bounded tagged-v8 file framing and compatibility with the original v8 wire.
-use super::config_v1::TaggedConfigV1;
+use super::config_v1::{TaggedConfigV1, TaggedConfigV2};
 use super::legacy::LegacyConfig;
 use super::{CHECKPOINT_MAGIC, CHECKPOINT_VERSION, DeviceState, EmulatorState, Snapshot};
 use super::{CpuSnapshots, PciSnapshot, PhysicalMemorySnapshot, SnapshotBundle};
@@ -18,6 +18,8 @@ const SCHEMA: u32 = 1;
 const CURRENT_CONFIG_SCHEMA: u32 = 2;
 // Same configuration payload, with the mandatory KVM CPU/VM graph.
 const KVM_CONFIG_SCHEMA: u32 = 3;
+// Extended configuration payload carrying real-firmware PC (`--bios`) metadata.
+const FIRMWARE_CONFIG_SCHEMA: u32 = 4;
 const CAPTURE_METADATA_SCHEMA: u32 = 2;
 const DEVICE_STATUS_SCHEMA: u32 = 2;
 const DEVICE_LIVE_READ_SCHEMA: u32 = 3;
@@ -214,7 +216,27 @@ fn write_to_parts<W: Write>(
     // Serialize bounded metadata before touching an output file's contents.
     let schema = device_schema(&snapshot.devices);
     validate_device_schema(&snapshot.devices, schema)?;
-    let config = encode(&snapshot.config, MAX_CONFIG)?;
+    let (config_schema, config) = if snapshot.config.has_pc_firmware() {
+        if bundle.is_none() {
+            return Err(invalid(
+                "real-firmware PC checkpoint requires SnapshotBundle::save",
+            ));
+        }
+        (
+            FIRMWARE_CONFIG_SCHEMA,
+            encode(&snapshot.config, MAX_CONFIG)?,
+        )
+    } else if super::producer::claims_kvm(backend_contexts, vm_context) {
+        (
+            KVM_CONFIG_SCHEMA,
+            encode(&TaggedConfigV2::from(&snapshot.config), MAX_CONFIG)?,
+        )
+    } else {
+        (
+            CURRENT_CONFIG_SCHEMA,
+            encode(&TaggedConfigV2::from(&snapshot.config), MAX_CONFIG)?,
+        )
+    };
     let metadata = Metadata {
         instruction_count: snapshot.instruction_count,
         elapsed_nanos: snapshot.elapsed_nanos,
@@ -257,11 +279,6 @@ fn write_to_parts<W: Write>(
             0
         };
     writer.write_all(&count.to_le_bytes()).map_err(io)?;
-    let config_schema = if super::producer::claims_kvm(backend_contexts, vm_context) {
-        KVM_CONFIG_SCHEMA
-    } else {
-        CURRENT_CONFIG_SCHEMA
-    };
     section_with_schema(writer, 1, config_schema, &config)?;
     section_with_schema(writer, 2, metadata_schema, &metadata)?;
     section(writer, 3, &cpu)?;
@@ -509,6 +526,7 @@ fn read_sections<R: Read + Seek>(
                             | DEVICE_PERIODIC_SCHEMA
                     )
             )
+            && !(allow_extensions && kind == 1 && schema == FIRMWARE_CONFIG_SCHEMA)
         {
             return Err(invalid("unsupported checkpoint section schema"));
         }
@@ -814,8 +832,16 @@ fn read_sections<R: Read + Seek>(
                 }
                 config = Some(if schema == SCHEMA {
                     CheckpointConfig::from(decode::<TaggedConfigV1>(&raw, limit)?)
+                } else if schema == FIRMWARE_CONFIG_SCHEMA {
+                    let cfg = decode::<CheckpointConfig>(&raw, limit)?;
+                    if !cfg.has_pc_firmware() {
+                        return Err(invalid(
+                            "firmware checkpoint config schema 4 requires PC firmware metadata",
+                        ));
+                    }
+                    cfg
                 } else {
-                    decode::<CheckpointConfig>(&raw, limit)?
+                    CheckpointConfig::from(decode::<TaggedConfigV2>(&raw, limit)?)
                 })
             }
             2 if schema == CAPTURE_METADATA_SCHEMA => {

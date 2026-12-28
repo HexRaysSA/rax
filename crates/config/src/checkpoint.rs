@@ -8,6 +8,16 @@ use rax_core::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Real-firmware PC (`--bios`) settings embedded in schema-4 checkpoints.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PcFirmwareCheckpointConfig {
+    pub bios: PathBuf,
+    pub vga_bios: Option<PathBuf>,
+    pub boot_order: Option<String>,
+    pub no_reboot: bool,
+    pub debugcon_port: u16,
+}
+
 /// The machine-defining configuration embedded in a checkpoint so it can be
 /// resumed self-contained (`rax --checkpoint file.rxc`). Uses primitive field
 /// types (plain `u64` rather than `MemorySize`/`Address`) so it serializes
@@ -38,9 +48,16 @@ pub struct CheckpointConfig {
     pub pci_devices: bool,
     #[serde(default)]
     pub storage: StorageConfig,
+    /// Real-firmware PC (`--bios`) configuration, present only when `--bios` is enabled.
+    #[serde(default)]
+    pub firmware: Option<PcFirmwareCheckpointConfig>,
 }
 
 impl CheckpointConfig {
+    pub fn has_pc_firmware(&self) -> bool {
+        self.firmware.is_some()
+    }
+
     pub fn validate_aarch32_isa(&self, target: Aarch32Isa) -> Result<()> {
         if matches!(self.arch, ArchKind::Armv7a | ArchKind::Armv5tej) && self.aarch32_isa != target
         {

@@ -22,12 +22,13 @@ impl PcMachine {
             Box::new(SharedIoDevice::new(rtc.clone())),
         )?;
 
+        let debugcon = Arc::new(Mutex::new(DebugPort::new()));
         io_bus.register(
             IoRange {
                 base: debug::PORT_BASE,
                 len: debug::PORT_LEN,
             },
-            Box::new(DebugPort::new()),
+            Box::new(SharedIoDevice::new(debugcon.clone())),
         )?;
 
         // QEMU fw_cfg (selector 0x510, data 0x511) - reachable via PIO exits.
@@ -174,6 +175,15 @@ impl PcMachine {
             ide_secondary,
             fdc,
             hpet,
+            debugcon,
+            debugcon_port: PcDevices::default_debugcon_port(),
+            firmware: None,
+            pending_reset: Default::default(),
+            pirq_routes: Arc::new(std::sync::atomic::AtomicU32::new(0x8080_8080)),
+            stdvga: None,
+            vga_rom: None,
+            ide_bmdma: None,
+            piix4_pm: None,
         })
     }
     pub(super) fn load_pc_kernel(
@@ -182,6 +192,17 @@ impl PcMachine {
         config: &VmConfig,
         ide_primary: Option<&Arc<Mutex<IdeController>>>,
     ) -> Result<BootInfo> {
+        if config.bios.is_some() {
+            let (tss_addr, identity_map_addr) = kvm_setup_addresses();
+            return Ok(BootInfo::X86_64(X86_64BootInfo {
+                entry_point: 0xFFF0,
+                boot_params_addr: GuestAddress(0),
+                tss_addr,
+                identity_map_addr,
+                real_mode: None,
+                firmware_reset: true,
+            }));
+        }
         // Legacy/El-Torito boot: if the image is an ISO-9660 CD (cheap probe for
         // "CD001" at offset 0x8001), set it up for a 16-bit real-mode BIOS boot
         // (load the boot image at 0x7C00, install the CD for INT 13h) instead of
@@ -222,6 +243,7 @@ impl PcMachine {
                         cdrom,
                         mem_bytes: config.memory.bytes(),
                     }),
+                    firmware_reset: false,
                 }));
             }
         }
@@ -296,6 +318,7 @@ impl PcMachine {
             tss_addr,
             identity_map_addr,
             real_mode: None,
+            firmware_reset: false,
         }))
     }
 

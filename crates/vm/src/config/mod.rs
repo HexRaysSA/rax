@@ -69,6 +69,7 @@ mod tests {
             arm_dtb: None,
             pci_devices: false,
             storage: StorageConfig::default(),
+            firmware: None,
         }
     }
 

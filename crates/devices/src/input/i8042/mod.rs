@@ -280,6 +280,17 @@ pub struct I8042 {
 
     /// State of the PS/2 mouse hanging off the auxiliary port.
     mouse: MouseState,
+
+    /// Pending multi-byte keyboard command (`0xED`, `0xF0`, `0xF3`), kept outside
+    /// legacy `RAXPCD01..05` serde layout.
+    #[serde(skip)]
+    kbd_pending_cmd: Option<u8>,
+    /// Active keyboard scancode set (1..=3; 0 defaults to 2 after legacy deserialize).
+    #[serde(skip)]
+    kbd_scancode_set: u8,
+    /// True when controller command `0xD2` awaits the next `0x60` loopback byte.
+    #[serde(skip)]
+    pending_kbd_loopback: bool,
 }
 
 impl Default for I8042 {
@@ -311,6 +322,9 @@ impl I8042 {
             kbd_irq_pending: false,
             aux_irq_pending: false,
             mouse: MouseState::new(),
+            kbd_pending_cmd: None,
+            kbd_scancode_set: 2,
+            pending_kbd_loopback: false,
         }
     }
 
@@ -447,6 +461,11 @@ impl I8042 {
         self.reset_requested = false;
     }
 
+    /// Atomically consume a pending CPU-reset request.
+    pub fn take_reset_requested(&mut self) -> bool {
+        std::mem::take(&mut self.reset_requested)
+    }
+
     /// Current A20 gate state (true = A20 enabled / unmasked).
     pub fn a20_enabled(&self) -> bool {
         (self.output_port & OUTPUT_PORT_A20) != 0
@@ -565,12 +584,69 @@ impl I8042 {
                 self.mouse_input(value);
             }
             PendingWrite::None => {
-                // Plain keyboard command byte from the guest. Most keyboards
-                // ACK with 0xFA. We surface that so guest drivers progress.
+                if self.pending_kbd_loopback {
+                    self.pending_kbd_loopback = false;
+                    self.enqueue_keyboard_byte(value);
+                    self.refill_output_buffer();
+                    return;
+                }
                 if self.kbd_enabled {
-                    self.enqueue_keyboard_byte(0xFA);
+                    self.keyboard_input(value);
                     self.refill_output_buffer();
                 }
+            }
+        }
+    }
+
+    /// Handle PS/2 keyboard commands sent via port `0x60`.
+    fn keyboard_input(&mut self, byte: u8) {
+        if let Some(cmd) = self.kbd_pending_cmd.take() {
+            match cmd {
+                0xF0 => {
+                    // Get/Set scancode set: 0 queries current set, 1..=3 sets it.
+                    self.enqueue_keyboard_byte(0xFA);
+                    if byte == 0 {
+                        let set = if self.kbd_scancode_set == 0 {
+                            2
+                        } else {
+                            self.kbd_scancode_set
+                        };
+                        self.enqueue_keyboard_byte(set);
+                    } else if (1..=3).contains(&byte) {
+                        self.kbd_scancode_set = byte;
+                    }
+                }
+                _ => {
+                    // 0xED (LEDs), 0xF3 (typematic rate/delay): acknowledge parameter.
+                    self.enqueue_keyboard_byte(0xFA);
+                }
+            }
+            return;
+        }
+        match byte {
+            0xFF => {
+                // Reset: ACK + BAT passed (0xAA).
+                self.kbd_scancode_set = 2;
+                self.enqueue_keyboard_byte(0xFA);
+                self.enqueue_keyboard_byte(0xAA);
+            }
+            0xF2 => {
+                // Identify keyboard: ACK + MF2 AT keyboard ID (0xAB, 0x83).
+                self.enqueue_keyboard_byte(0xFA);
+                self.enqueue_keyboard_byte(0xAB);
+                self.enqueue_keyboard_byte(0x83);
+            }
+            0xEE => {
+                // Echo.
+                self.enqueue_keyboard_byte(0xEE);
+            }
+            0xED | 0xF0 | 0xF3 => {
+                // Multi-byte commands awaiting one parameter byte.
+                self.kbd_pending_cmd = Some(byte);
+                self.enqueue_keyboard_byte(0xFA);
+            }
+            _ => {
+                self.enqueue_keyboard_byte(0xFA);
             }
         }
     }
@@ -768,6 +844,14 @@ impl I8042 {
             }
             CMD_WRITE_AUX_OUTPUT_BUFFER => {
                 self.pending = PendingWrite::AuxOutputBuffer;
+            }
+            0xD2 => {
+                // Write next 0x60 byte directly into keyboard output buffer.
+                self.pending_kbd_loopback = true;
+            }
+            0xC0 => {
+                // Read input port (bit 7 = keyboard unlocked).
+                self.reply(0x80);
             }
             CMD_WRITE_AUX => {
                 self.pending = PendingWrite::AuxByte;

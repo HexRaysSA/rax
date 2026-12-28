@@ -1,5 +1,5 @@
-//! Non-PAE 32-bit paging, Intel SDM086 Vol.3A5.3, tables5-3 through5-6.
-//! The deterministic CPUID profile advertises neither PAT nor PSE-36.
+//! Non-PAE 32-bit paging, Intel SDM086 Vol.3A 5.3, tables 5-3 through 5-6.
+//! The deterministic CPUID profile advertises PAT (bit 16) and does not advertise PSE-36.
 use super::{AccessType, Mmu, SystemRegisters, TlbEntry, flags};
 use rax_core::error::{Error, Result};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -75,10 +75,10 @@ impl Mmu {
                 });
             }
             let large = directory && pse && entry & flags::HUGE_PAGE != 0;
-            // Without PSE-36, bits21:13 of a large PDE are reserved.
-            // Without PAT, large-PDE bit12 and PTE bit7 are reserved only
-            // when CR4.PSE=1. With PSE=0 the PDE's PS bit is ignored.
-            if (large && entry & 0x003ff000 != 0) || (!directory && pse && entry & (1 << 7) != 0) {
+            // Without PSE-36, bits 21:13 of a large PDE are reserved.
+            // With PAT advertised, large-PDE bit 12 and 4 KiB PTE bit 7 are
+            // architectural PAT selector bits rather than reserved bits.
+            if large && entry & 0x003fe000 != 0 {
                 return Err(Error::PageFault {
                     vaddr,
                     error_code: fault_bits | 9,

@@ -1,5 +1,6 @@
 //! The bootable PC: device wiring, image loading and initial CPU state.
 
+pub(crate) mod firmware_setup;
 #[cfg(test)]
 mod linux_boot_tests;
 mod owned_setup;
@@ -738,6 +739,9 @@ impl Machine for PcMachine {
         let boot = boot
             .as_x86_64()
             .ok_or_else(|| Error::InvalidConfig("expected x86_64 boot info".to_string()))?;
+        if boot.firmware_reset {
+            return Ok(firmware_setup::firmware_reset_cpu_state());
+        }
         if let Some(real_mode) = &boot.real_mode {
             return Ok(CpuState::X86_64(X86_64CpuState {
                 regs: real_mode.regs.clone(),

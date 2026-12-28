@@ -49,6 +49,7 @@ impl X86_64Vcpu {
             misc_enable: execute::system::IA32_MISC_ENABLE_RESET,
             pat: execute::system::IA32_PAT_RESET,
             umwait_control: 0,
+            mtrr: rax_model_x86_64::system::X86MtrrState::default(),
             pkru: 0,
             mxcsr: 0x1F80,
             xcr0: 1, // x87 state component always enabled
@@ -224,6 +225,7 @@ impl X86_64Vcpu {
         self.misc_enable = execute::system::IA32_MISC_ENABLE_RESET;
         self.pat = execute::system::IA32_PAT_RESET;
         self.umwait_control = 0;
+        self.mtrr = rax_model_x86_64::system::X86MtrrState::default();
         self.pkru = 0;
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.xcr0 = 1;

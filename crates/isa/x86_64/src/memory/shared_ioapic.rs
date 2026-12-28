@@ -27,6 +27,9 @@ impl Mmu {
         if self.shared_hpet.is_some() {
             self.ram_fast_len = self.ram_fast_len.min(rax_devices_pc::hpet::HPET_BASE);
         }
+        if let Some(ref fw) = self.pc_firmware {
+            self.ram_fast_len = self.ram_fast_len.min(fw.layout().low_end);
+        }
     }
 
     #[inline]
@@ -207,6 +210,47 @@ mod tests {
             let mut select = [0; 4];
             controller.lock().unwrap().read(IOAPIC_BASE, &mut select);
             assert_eq!(u32::from_le_bytes(select), 1);
+        }
+    }
+
+    #[test]
+    fn typed_accesses_use_the_owned_hpet_instead_of_contiguous_ram() {
+        use rax_devices_pc::hpet::{COUNTER_CLK_PERIOD_FS, HPET_BASE, Hpet};
+
+        let memory = Arc::new(
+            GuestMemoryMmap::from_ranges(&[(GuestAddress(0), HPET_BASE as usize + 4096)]).unwrap(),
+        );
+        memory
+            .write_obj(0xDEAD_BEEF_1234_5678u64, GuestAddress(HPET_BASE))
+            .unwrap();
+        let mut mmu = Mmu::new(memory);
+        let hpet = Arc::new(Mutex::new(Hpet::new()));
+        mmu.attach_hpet(hpet.clone());
+        let registers = SystemRegisters::default();
+
+        let expected_cap_lo = 0x8086_A201u32;
+        let expected_cap = (COUNTER_CLK_PERIOD_FS << 32) | u64::from(expected_cap_lo);
+        assert_eq!(mmu.read_u8(HPET_BASE, &registers).unwrap(), 0x01);
+        assert_eq!(mmu.read_u16(HPET_BASE, &registers).unwrap(), 0xA201);
+        assert_eq!(
+            mmu.read_u32(HPET_BASE, &registers).unwrap(),
+            expected_cap_lo
+        );
+        assert_eq!(mmu.read_u64(HPET_BASE, &registers).unwrap(), expected_cap);
+
+        // Write General Configuration (0x10) via typed store and confirm it hits HPET, not RAM.
+        mmu.write_u64(HPET_BASE + 0x10, 1, &registers).unwrap();
+        assert_eq!(mmu.read_u64(HPET_BASE + 0x10, &registers).unwrap(), 1);
+        assert_eq!(
+            mmu.memory.read_obj::<u64>(GuestAddress(HPET_BASE)).unwrap(),
+            0xDEAD_BEEF_1234_5678u64
+        );
+
+        #[cfg(feature = "smir-jit")]
+        {
+            assert!(!mmu.read_range_is_plain_ram(HPET_BASE, 8, &registers));
+            assert!(!mmu.write_range_is_plain_ram(HPET_BASE + 0x10, 8, &registers));
+            assert!(!mmu.read_range_is_plain_ram(HPET_BASE - 1, 2, &registers));
         }
     }
 }

@@ -340,6 +340,8 @@ pub struct X86_64Vcpu {
     pub(super) pat: u64,
     /// IA32_UMWAIT_CONTROL MSR (0xE1), exposed with WAITPKG.
     pub(super) umwait_control: u64,
+    /// Architectural MTRR register bank (IA32_MTRR_DEF_TYPE, variable & fixed).
+    pub(crate) mtrr: rax_model_x86_64::system::X86MtrrState,
     /// Protection Key Rights Register (PKRU).
     pub(super) pkru: u32,
     /// SIMD floating-point control/status register used by LDMXCSR/STMXCSR and

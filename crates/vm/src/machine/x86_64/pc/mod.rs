@@ -10,7 +10,7 @@ pub mod bios_boot;
 mod bootparam;
 mod devices;
 #[cfg(feature = "guest-x86_64")]
-mod machine;
+pub(crate) mod machine;
 pub(crate) mod pci;
 
 pub(crate) use devices::PcCheckpoint;

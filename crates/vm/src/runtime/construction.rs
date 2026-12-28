@@ -62,6 +62,7 @@ fn null_boot_info(arch: ArchKind) -> BootInfo {
                 tss_addr,
                 identity_map_addr,
                 real_mode: None,
+                firmware_reset: false,
             })
         }
     }
@@ -121,13 +122,34 @@ impl Vmm {
             );
         }
         let mode = bundle.clock().map_or(ClockMode::Wall, |clock| clock.mode);
-        let mut vm = Self::build_with_contexts(
+        let resume_firmware_roms = if config.bios.is_some() {
+            let pc_ckpt = bundle
+                .execution()
+                .and_then(|state| state.pc.as_ref())
+                .ok_or_else(|| {
+                    Error::InvalidConfig(
+                        "firmware checkpoint is missing its PC device record".into(),
+                    )
+                })?;
+            let resources = bundle
+                .resources()
+                .ok_or_else(|| {
+                    Error::InvalidConfig("firmware checkpoint is missing its ROM resources".into())
+                })?
+                .prepare()?;
+            pc_ckpt.firmware_roms(&resources)?
+        } else {
+            None
+        };
+        let mut vm = Self::build_platform(
             config,
             ConstructionMode::Checkpoint {
                 initialize_kvm_irqchip: bundle.saved_kvm_irqchip().unwrap_or(true),
             },
             bundle.backend_contexts(),
             mode,
+            None,
+            resume_firmware_roms,
         )?;
         vm.restore_snapshot_bundle_inner(bundle, true)?;
         Ok(vm)
@@ -144,7 +166,7 @@ impl Vmm {
         contexts: Option<&crate::snapshot::BackendContexts>,
         clock_mode: ClockMode,
     ) -> Result<Self> {
-        Self::build_platform(config, construction, contexts, clock_mode, None)
+        Self::build_platform(config, construction, contexts, clock_mode, None, None)
     }
 
     /// Boot an external machine through the normal ARM926 execution coordinator.
@@ -188,6 +210,7 @@ impl Vmm {
                 machine,
                 create_cpu,
             }),
+            None,
         )
     }
 
@@ -197,6 +220,7 @@ impl Vmm {
         contexts: Option<&crate::snapshot::BackendContexts>,
         clock_mode: ClockMode,
         platform: Option<ExternalPlatform>,
+        resume_firmware_roms: Option<(Arc<Vec<u8>>, Option<Arc<Vec<u8>>>)>,
     ) -> Result<Self> {
         rax_backend::emulator::require_guest(config.arch)?;
         let resume = construction != ConstructionMode::Boot;
@@ -299,7 +323,7 @@ impl Vmm {
         // Setup I/O devices
         let mut io_bus = IoBus::new();
         let mut mmio_bus = MmioBus::new();
-        let pc_devices = machine.setup_owned_devices(&mut io_bus, &mut mmio_bus)?;
+        let mut pc_devices = machine.setup_owned_devices(&mut io_bus, &mut mmio_bus)?;
         // KVM creates its kernel IRQ chip later, and staging targets may not
         // initialize one. Its transient flag cannot select a software owner.
         if matches!(config.backend, BackendKind::Emulator | BackendKind::Hvf) {
@@ -312,16 +336,73 @@ impl Vmm {
         // the emulator MMU for BAR-mapped MMIO routing. The optional device
         // models are attached only with --pci-devices.
         let pci_bridge = machine.setup_pci_bridge(&mut io_bus, &mut mmio_bus)?;
+        let mem_for_fw = Arc::new(guest_mem.memory().clone());
+        #[cfg(feature = "guest-x86_64")]
+        let firmware_map = if !resume && config.bios.is_some() {
+            if let (Some(pc), Some(pci)) = (pc_devices.as_mut(), &pci_bridge) {
+                Some(
+                    crate::machine::x86_64::pc::machine::firmware_setup::configure_pc_firmware(
+                        pc,
+                        pci,
+                        &mut io_bus,
+                        &mem_for_fw,
+                        &config,
+                    )?,
+                )
+            } else {
+                None
+            }
+        } else if let Some((bios_rom, vga_rom)) = resume_firmware_roms {
+            if let (Some(pc), Some(pci)) = (pc_devices.as_mut(), &pci_bridge) {
+                Some(
+                    crate::machine::x86_64::pc::machine::firmware_setup::configure_pc_firmware_detached(
+                        pc,
+                        pci,
+                        &mut io_bus,
+                        &mem_for_fw,
+                        &config,
+                        bios_rom,
+                        vga_rom,
+                    )?,
+                )
+            } else {
+                None
+            }
+        } else {
+            if let Some(pc) = pc_devices.as_mut()
+                && (config.debugcon.is_some()
+                    || config.debugcon_port != rax_devices::serial::debug::PORT_BASE)
+            {
+                let file = config
+                    .debugcon
+                    .as_ref()
+                    .map(std::fs::File::create)
+                    .transpose()?;
+                pc.configure_debugcon(config.debugcon_port, file);
+            }
+            None
+        };
+        #[cfg(not(feature = "guest-x86_64"))]
+        let firmware_map: Option<Arc<rax_devices::pc_firmware::PcFirmwareMap>> = {
+            let _ = (&mem_for_fw, &resume_firmware_roms);
+            None
+        };
         let pci_devices = match &pci_bridge {
             Some(pci) => {
-                let memory = Arc::new(guest_mem.memory().clone());
+                let memory = mem_for_fw.clone();
+                let slot_offset = if firmware_map.is_some() { 2 } else { 0 };
                 Some(if !config.pci_devices {
                     PciDevices::bridge_only(pci.clone(), memory)?
                 } else {
                     let devices = if detached_media {
-                        PciDevices::attach_detached(pci, memory)?
+                        PciDevices::attach_detached_with_slot_offset(pci, memory, slot_offset)?
                     } else {
-                        PciDevices::attach(pci, memory, &config.storage)?
+                        PciDevices::attach_with_slot_offset(
+                            pci,
+                            memory,
+                            &config.storage,
+                            slot_offset,
+                        )?
                     };
                     info!("attached optional PCI devices (e1000, uhci, nvme, ahci, ac97)");
                     devices
@@ -376,15 +457,25 @@ impl Vmm {
 
         // Load kernel — skipped when resuming (the kernel is already present in
         // the RAM image restored from the checkpoint).
+        if firmware_map.is_some() {
+            io_bus.register(
+                rax_devices::bus::IoRange {
+                    base: rax_devices::interrupt::pic::ELCR_PORT_BASE,
+                    len: rax_devices::interrupt::pic::ELCR_PORT_LEN,
+                },
+                Box::new(rax_devices::interrupt::pic::ElcrDevice::new(pic.clone())),
+            )?;
+        }
+
         let boot_info = if resume {
             null_boot_info(config.arch)
         } else {
             machine.load_kernel_with_devices(guest_mem.memory(), &config, pc_devices.as_ref())?
         };
         let pc_discovery = !resume
-            && boot_info
-                .as_x86_64()
-                .is_some_and(|boot| boot.real_mode.is_none() || config.vcpus > 1);
+            && boot_info.as_x86_64().is_some_and(|boot| {
+                !boot.firmware_reset && (boot.real_mode.is_none() || config.vcpus > 1)
+            });
         #[cfg(not(feature = "guest-x86_64"))]
         let pc_boot_image: Option<std::ops::Range<u64>> = None;
         #[cfg(feature = "guest-x86_64")]
@@ -466,6 +557,13 @@ impl Vmm {
                     // Secondary Monitor threads are present but stopped.
                     // MODECTL, not the host coordinator, gates the first fetch.
                     coordinator.online[usize::from(cpu_id)] = true;
+                } else if boot_info
+                    .as_x86_64()
+                    .is_some_and(|boot| boot.firmware_reset)
+                {
+                    // Secondary x86 APs in real-firmware mode start offline in
+                    // architectural Wait-for-SIPI reset state.
+                    let _ = vcpu.deliver_init();
                 }
             }
             if cpu_id == 0 {
@@ -542,11 +640,19 @@ impl Vmm {
             )?;
         }
 
-        // Hand the PCI host bridge to the BSP's MMU so BAR-mapped MMIO in the
-        // aperture is routed to PCI device handlers (emulator backend only; the
-        // default VCpu::set_pci_bridge is a no-op for KVM/HVF). Only needed when
-        // device models are actually attached.
-        if config.pci_devices {
+        // Hand the PCI host bridge and firmware map to every x86 vCPU MMU.
+        // In firmware mode (`--bios`), PCI MMIO covers `[low_end, 0xFEC0_0000)`
+        // even when `--pci-devices` is false so StdVGA BARs and Expansion ROMs decode.
+        if let Some(ref fw) = firmware_map {
+            let ap_lo = fw.layout().low_end;
+            let ap_hi = rax_devices::interrupt::ioapic::IOAPIC_BASE;
+            for vcpu in &mut vcpus {
+                vcpu.attach_x86_pc_firmware(fw.clone());
+                if let Some(ref pci) = pci_bridge {
+                    vcpu.set_pci_bridge(pci.clone(), ap_lo, ap_hi);
+                }
+            }
+        } else if config.pci_devices {
             if let Some(ref pci) = pci_bridge {
                 for vcpu in &mut vcpus {
                     vcpu.set_pci_bridge(pci.clone(), PCI_MMIO_AP_BASE, PCI_MMIO_AP_END);
@@ -598,6 +704,15 @@ impl Vmm {
             })
             .collect();
 
+        #[cfg(feature = "guest-x86_64")]
+        if let (Some(fw), Some(pci)) = (&firmware_map, &pci_bridge) {
+            crate::machine::x86_64::pc::machine::firmware_setup::install_pam_hook(
+                pci,
+                fw.clone(),
+                vcpu_kicks.clone(),
+            )?;
+        }
+
         if let Some(pci_devs) = &pci_devices {
             let irq_sink: Option<Arc<dyn PciIrqSink>> = pc_devices.as_ref().map(|pc| {
                 Arc::new(PcPciIrqSink::new(
@@ -619,6 +734,7 @@ impl Vmm {
             pc_devices,
             vm,
             backend_kind: config.backend,
+            no_reboot: config.no_reboot,
             hvf_parallel_vcpus: config.hvf_parallel_vcpus,
             threading_mode: config.threading_mode,
             tso_policy: config.tso_policy,

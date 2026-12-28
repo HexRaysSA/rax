@@ -61,19 +61,24 @@ fn test_cpuid_function_1_features() {
 
     // Exact processor signature 0x6F1 (Stepping=1, Model=15, Family=6).
     assert_eq!(regs.rax as u32, 0x000006F1, "leaf 1 signature");
-    assert_eq!(regs.rbx as u32, 0x00000000, "leaf 1 EBX");
+    assert_eq!(regs.rbx as u32, 0x00000800, "leaf 1 EBX (64B CLFLUSH)");
 
-    // EDX feature bits: FPU(0) DE(2) PSE(3) TSC(4) MSR(5) PAE(6) CX8(8) APIC(9)
-    // SEP(11) PGE(13) CMOV(15) CLFLUSH(19) MMX(23) FXSR(24) SSE(25) SSE2(26).
+    // EDX feature bits: FPU(0) DE(2) PSE(3) TSC(4) MSR(5) PAE(6) MCE(7) CX8(8)
+    // APIC(9) SEP(11) MTRR(12) PGE(13) MCA(14) CMOV(15) PAT(16) CLFLUSH(19)
+    // MMX(23) FXSR(24) SSE(25) SSE2(26).
     let edx = regs.rdx as u32;
-    assert_eq!(edx, 0x0788AB7D, "leaf 1 EDX feature bits");
+    assert_eq!(edx, 0x0789FBFD, "leaf 1 EDX feature bits");
     for (bit, name) in [
         (0, "FPU"),
         (2, "DE"),
         (4, "TSC"),
         (5, "MSR"),
+        (7, "MCE"),
         (8, "CX8"),
+        (12, "MTRR"),
+        (14, "MCA"),
         (15, "CMOV"),
+        (16, "PAT"),
         (23, "MMX"),
         (24, "FXSR"),
         (25, "SSE"),
@@ -168,11 +173,11 @@ fn test_cpuid_function_4_cache_params() {
     let (mut vcpu, _) = setup_vm(&code, Some(regs));
     let regs = run_until_hlt(&mut vcpu).unwrap();
 
-    // RAX contains cache info
-    // RBX contains associativity
-    // RCX contains number of sets
-    // RDX contains invalidation info
-    let _ = regs;
+    // Subleaf 0: L1 Data Cache (type=1, level=1, self-init=1, 8-way, 64B line, 64 sets)
+    assert_eq!(regs.rax as u32, 0x0000_0121, "L1D EAX");
+    assert_eq!(regs.rbx as u32, 0x01C0_003F, "L1D EBX (8-way, 64B line)");
+    assert_eq!(regs.rcx as u32, 0x0000_003F, "L1D ECX (64 sets)");
+    assert_eq!(regs.rdx as u32, 0x0000_0000, "L1D EDX");
 }
 
 // CPUID function 5 - MONITOR/MWAIT Feature

@@ -221,6 +221,15 @@ impl PciDevices {
         mem: Arc<vm_memory::GuestMemoryMmap>,
         storage: &crate::config::StorageConfig,
     ) -> Result<Self> {
+        Self::attach_with_slot_offset(pci, mem, storage, 0)
+    }
+
+    pub(in crate::runtime) fn attach_with_slot_offset(
+        pci: &Arc<std::sync::Mutex<pci::PciStub>>,
+        mem: Arc<vm_memory::GuestMemoryMmap>,
+        storage: &crate::config::StorageConfig,
+        slot_offset: u8,
+    ) -> Result<Self> {
         let n = match &storage.nvme {
             Some(image) => image.open()?,
             None => BlockImage::from_bytes(Vec::new()),
@@ -229,7 +238,7 @@ impl PciDevices {
             Some(image) => image.open()?,
             None => BlockImage::from_bytes(Vec::new()),
         };
-        Self::attach_images(pci, mem, n, a)
+        Self::attach_images(pci, mem, n, a, slot_offset)
     }
     /// Register the same fixed endpoints with empty detached images. A private
     /// resume constructor imports the verified checkpoint before exposing the VM.
@@ -237,11 +246,20 @@ impl PciDevices {
         pci: &Arc<Mutex<pci::PciStub>>,
         mem: Arc<GuestMemoryMmap>,
     ) -> Result<Self> {
+        Self::attach_detached_with_slot_offset(pci, mem, 0)
+    }
+
+    pub(in crate::runtime) fn attach_detached_with_slot_offset(
+        pci: &Arc<Mutex<pci::PciStub>>,
+        mem: Arc<GuestMemoryMmap>,
+        slot_offset: u8,
+    ) -> Result<Self> {
         Self::attach_images(
             pci,
             mem,
             BlockImage::from_bytes(Vec::new()),
             BlockImage::from_bytes(Vec::new()),
+            slot_offset,
         )
     }
     fn attach_images(
@@ -249,11 +267,18 @@ impl PciDevices {
         mem: Arc<GuestMemoryMmap>,
         nvme_image: BlockImage,
         ahci_image: BlockImage,
+        slot_offset: u8,
     ) -> Result<Self> {
         let mut bridge = pci
             .lock()
             .map_err(|_| Error::Emulator("pci bridge lock poisoned".to_string()))?;
-        let endpoints = Endpoints::attach(&mut bridge, &mem, nvme_image, ahci_image);
+        let endpoints = Endpoints::attach_at_slot_offset(
+            &mut bridge,
+            &mem,
+            nvme_image,
+            ahci_image,
+            slot_offset,
+        );
         let topology = bridge.checkpoint().map_err(state_error)?;
         drop(bridge);
         Ok(Self {

@@ -85,6 +85,7 @@ pub struct Vmm {
     pc_devices: Option<crate::machine::x86_64::pc::PcDevices>,
     vm: Arc<dyn Vm>,
     backend_kind: BackendKind,
+    no_reboot: bool,
     hvf_parallel_vcpus: bool,
     threading_mode: crate::config::ThreadingMode,
     tso_policy: crate::config::TsoPolicy,

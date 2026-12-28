@@ -42,6 +42,14 @@ pub struct FileConfig {
     /// Attach the optional PCI device models (e1000/nvme/ahci/ac97/uhci).
     pub pci_devices: Option<bool>,
     pub storage: Option<super::storage::FileStorageConfig>,
+    // PC firmware options
+    pub bios: Option<PathBuf>,
+    pub vga_bios: Option<PathBuf>,
+    pub cdrom: Option<PathBuf>,
+    pub boot_order: Option<String>,
+    pub no_reboot: Option<bool>,
+    pub debugcon: Option<PathBuf>,
+    pub debugcon_port: Option<u16>,
 }
 
 impl FileConfig {
@@ -49,9 +57,29 @@ impl FileConfig {
         let contents = std::fs::read_to_string(path)?;
         let mut config = toml::from_str::<FileConfig>(&contents)
             .map_err(|e| Error::InvalidConfig(format!("toml error: {e}")))?;
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        for opt in [
+            &mut config.bios,
+            &mut config.vga_bios,
+            &mut config.cdrom,
+            &mut config.debugcon,
+        ] {
+            if let Some(p) = opt
+                && p.is_relative()
+            {
+                *p = parent.join(&*p);
+            }
+        }
         if let Some(storage) = &mut config.storage {
-            let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            for image in [&mut storage.nvme, &mut storage.ahci].into_iter().flatten() {
+            for image in [
+                &mut storage.nvme,
+                &mut storage.ahci,
+                &mut storage.ide_primary,
+                &mut storage.cdrom,
+            ]
+            .into_iter()
+            .flatten()
+            {
                 if image.path.is_relative() {
                     image.path = parent.join(&image.path);
                 }

@@ -33,7 +33,21 @@ impl Context {
         if raw.len() > TAG.len() + MAX_PAYLOAD {
             return Err(invalid("invalid tag or length"));
         }
-        let (version5, nmi_blocked, port, reply) = if let Some(payload) = raw
+        let (version5, nmi_blocked, port, reply, mtrr) = if let Some(payload) = raw
+            .strip_prefix(MTRR_TAG)
+            .or_else(|| raw.strip_prefix(IOAPIC_MTRR_TAG))
+        {
+            let version =
+                rax_core::codec::deserialize_limited::<MtrrVersion<Self>, MAX_PAYLOAD>(payload)
+                    .map_err(invalid)?;
+            (
+                Some(version.base),
+                version.nmi_blocked,
+                version.port,
+                version.reply,
+                version.mtrr,
+            )
+        } else if let Some(payload) = raw
             .strip_prefix(PORT_REPLY_TAG)
             .or_else(|| raw.strip_prefix(IOAPIC_PORT_REPLY_TAG))
         {
@@ -47,6 +61,7 @@ impl Context {
                 version.nmi_blocked,
                 version.port,
                 Some(version.reply),
+                rax_model_x86_64::system::X86MtrrState::default(),
             )
         } else if let Some(payload) = raw
             .strip_prefix(PORT_INPUT_TAG)
@@ -62,6 +77,7 @@ impl Context {
                 version.nmi_blocked,
                 Some(version.port),
                 None,
+                rax_model_x86_64::system::X86MtrrState::default(),
             )
         } else if let Some(payload) = raw
             .strip_prefix(IOAPIC_SHADOW_TAG)
@@ -74,9 +90,21 @@ impl Context {
                     .map_err(invalid)?;
             let nmi_blocked =
                 raw.starts_with(NMI_BLOCKED_TAG) || raw.starts_with(IOAPIC_NMI_BLOCKED_TAG);
-            (Some(version), nmi_blocked, None, None)
+            (
+                Some(version),
+                nmi_blocked,
+                None,
+                None,
+                rax_model_x86_64::system::X86MtrrState::default(),
+            )
         } else {
-            (None, false, None, None)
+            (
+                None,
+                false,
+                None,
+                None,
+                rax_model_x86_64::system::X86MtrrState::default(),
+            )
         };
         let (mut context, status, apic_base, shadow) = if let Some(version) = version5 {
             (
@@ -131,6 +159,7 @@ impl Context {
         context.apic_base =
             apic_base.unwrap_or_else(|| crate::identity::initial_apic_base(context.id));
         context.nmi_blocked = nmi_blocked;
+        context.mtrr = mtrr;
         context.mmu.ioapic_mmio = X86_64Vcpu::context_requires_ioapic(raw);
         context.bind_pending_input_port(port)?;
         if let Some(reply) = reply {
@@ -165,7 +194,19 @@ impl Context {
             .io_pending
             .as_ref()
             .and_then(|input| input.reply.as_ref());
-        let payload = if let Some(reply) = reply {
+        let has_mtrr = self.mtrr != rax_model_x86_64::system::X86MtrrState::default();
+        let payload = if has_mtrr {
+            rax_core::codec::serialize_limited(
+                &MtrrVersion {
+                    base: version,
+                    nmi_blocked: self.nmi_blocked,
+                    port,
+                    reply: reply.cloned(),
+                    mtrr: self.mtrr,
+                },
+                MAX_PAYLOAD,
+            )
+        } else if let Some(reply) = reply {
             rax_core::codec::serialize_limited(
                 &PortReplyVersion {
                     base: version,
@@ -193,22 +234,25 @@ impl Context {
         let mut raw = Vec::with_capacity(TAG.len() + payload.len());
         raw.extend_from_slice(
             match (
+                has_mtrr,
                 reply.is_some(),
                 port.is_some(),
                 self.nmi_blocked,
                 shadow,
                 self.mmu.ioapic_mmio,
             ) {
-                (true, _, _, _, true) => IOAPIC_PORT_REPLY_TAG,
-                (true, _, _, _, false) => PORT_REPLY_TAG,
-                (false, true, _, _, true) => IOAPIC_PORT_INPUT_TAG,
-                (false, true, _, _, false) => PORT_INPUT_TAG,
-                (false, false, true, _, true) => IOAPIC_NMI_BLOCKED_TAG,
-                (false, false, true, _, false) => NMI_BLOCKED_TAG,
-                (false, false, false, true, true) => IOAPIC_SHADOW_TAG,
-                (false, false, false, true, false) => SHADOW_TAG,
-                (false, false, false, false, true) => IOAPIC_TAG,
-                (false, false, false, false, false) => TAG,
+                (true, _, _, _, _, true) => IOAPIC_MTRR_TAG,
+                (true, _, _, _, _, false) => MTRR_TAG,
+                (false, true, _, _, _, true) => IOAPIC_PORT_REPLY_TAG,
+                (false, true, _, _, _, false) => PORT_REPLY_TAG,
+                (false, false, true, _, _, true) => IOAPIC_PORT_INPUT_TAG,
+                (false, false, true, _, _, false) => PORT_INPUT_TAG,
+                (false, false, false, true, _, true) => IOAPIC_NMI_BLOCKED_TAG,
+                (false, false, false, true, _, false) => NMI_BLOCKED_TAG,
+                (false, false, false, false, true, true) => IOAPIC_SHADOW_TAG,
+                (false, false, false, false, true, false) => SHADOW_TAG,
+                (false, false, false, false, false, true) => IOAPIC_TAG,
+                (false, false, false, false, false, false) => TAG,
             },
         );
         raw.extend_from_slice(&payload);

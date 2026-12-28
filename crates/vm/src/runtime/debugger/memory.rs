@@ -80,11 +80,22 @@ impl Vmm {
         if let Some(devices) = &self.pci_devices {
             // The software MMU diverts this entire aperture, including
             // unassigned BAR space, from the modeled physical backing.
-            if software_x86 && self.checkpoint_config.pci_devices {
-                holes.push(MmioRange {
-                    base: PCI_MMIO_AP_BASE,
-                    len: PCI_MMIO_AP_END - PCI_MMIO_AP_BASE,
-                });
+            if software_x86 {
+                if let Some(fw) = self.pc_devices.as_ref().and_then(|pc| pc.firmware.as_ref()) {
+                    let lo = fw.layout().low_end;
+                    let hi = rax_devices::interrupt::ioapic::IOAPIC_BASE;
+                    if hi > lo {
+                        holes.push(MmioRange {
+                            base: lo,
+                            len: hi - lo,
+                        });
+                    }
+                } else if self.checkpoint_config.pci_devices {
+                    holes.push(MmioRange {
+                        base: PCI_MMIO_AP_BASE,
+                        len: PCI_MMIO_AP_END - PCI_MMIO_AP_BASE,
+                    });
+                }
             }
             holes.extend(
                 devices

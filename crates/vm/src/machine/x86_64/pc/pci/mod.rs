@@ -48,8 +48,21 @@ impl Endpoints {
         nvme_image: BlockImage,
         ahci_image: BlockImage,
     ) -> Self {
-        // Intel 82540EM (e1000) NIC at 00:01.0 — BAR0 is a 128 KiB MMIO register
-        // block, pre-assigned at the base of the MMIO aperture.
+        Self::attach_at_slot_offset(bridge, mem, nvme_image, ahci_image, 0)
+    }
+
+    /// Create all optional endpoints and attach them starting at device slot
+    /// `1 + slot_offset` (`00:01.0..00:05.0` when `slot_offset == 0`;
+    /// `00:03.0..00:07.0` in real-firmware mode where `00:01.x` is PIIX3/4 and
+    /// `00:02.0` is StdVGA).
+    pub(crate) fn attach_at_slot_offset(
+        bridge: &mut PciStub,
+        mem: &Arc<GuestMemoryMmap>,
+        nvme_image: BlockImage,
+        ahci_image: BlockImage,
+        slot_offset: u8,
+    ) -> Self {
+        // Intel 82540EM (e1000) NIC — BAR0 is a 128 KiB MMIO register block.
         let mac = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
         let mut e1000_cfg = ConfigSpace::device(0x8086, 0x100E, 0x02_00_00, 0x00);
         e1000_cfg.set_bar(0, Bar::mem32(0x2_0000));
@@ -59,15 +72,14 @@ impl Endpoints {
         let e1000 = Arc::new(Mutex::new(E1000::new(mac)));
         bridge.attach_mmio(
             0,
-            1,
+            1 + slot_offset,
             0,
             e1000_cfg,
             0,
             Box::new(SharedMmioDevice::new(e1000.clone())),
         );
 
-        // Intel PIIX-style UHCI USB controller at 00:02.0 — BAR4 is a 32-byte I/O
-        // window pre-assigned at port 0xC000, reached via the IoBus PCI fallback.
+        // Intel PIIX-style UHCI USB controller — BAR4 is a 32-byte I/O window.
         let mut uhci_cfg = ConfigSpace::device(0x8086, 0x7020, 0x0C_03_00, 0x00);
         uhci_cfg.set_bar(4, Bar::io(0x20));
         uhci_cfg.set_u32(0x10 + 4 * 4, 0x0000_C001); // I/O base 0xC000 (bit0 = I/O)
@@ -75,7 +87,7 @@ impl Endpoints {
         let uhci = Arc::new(Mutex::new(Uhci::new(0)));
         bridge.attach_pio(
             0,
-            2,
+            2 + slot_offset,
             0,
             uhci_cfg,
             4,
@@ -84,9 +96,7 @@ impl Endpoints {
 
         let io_pool: Arc<Mutex<Option<IoPoolHandle>>> = Arc::new(Mutex::new(None));
 
-        // NVMe controller at 00:03.0 — BAR0 is an 8 KiB MMIO register block. The
-        // controller DMAs its admin queues from guest RAM via the Mem adapter. With
-        // no disk attached it enumerates with zero namespaces.
+        // NVMe controller — BAR0 is an 8 KiB MMIO register block.
         let nvme = Arc::new(Mutex::new(NvmeController::with_image(
             0,
             DeviceMemory::new(mem.clone()),
@@ -100,7 +110,7 @@ impl Endpoints {
         nvme_cfg.set_u8(0x3d, 0x01); // INTA#
         bridge.attach_mmio(
             0,
-            3,
+            3 + slot_offset,
             0,
             nvme_cfg,
             0,
@@ -110,8 +120,7 @@ impl Endpoints {
             }),
         );
 
-        // AHCI SATA controller at 00:04.0 — ABAR (BAR5) is an 8 KiB MMIO block. No
-        // SATA drive attached, so it enumerates with no ports populated.
+        // AHCI SATA controller — ABAR (BAR5) is an 8 KiB MMIO block.
         let ahci = Arc::new(Mutex::new(AhciController::with_image(
             0,
             DeviceMemory::new(mem.clone()),
@@ -125,7 +134,7 @@ impl Endpoints {
         ahci_cfg.set_u8(0x3d, 0x01); // INTA#
         bridge.attach_mmio(
             0,
-            4,
+            4 + slot_offset,
             0,
             ahci_cfg,
             5,
@@ -135,9 +144,7 @@ impl Endpoints {
             }),
         );
 
-        // Intel ICH AC'97 audio at 00:05.0 — two I/O BARs: BAR0 = NAM (256-byte
-        // codec mixer), BAR1 = NABM (64-byte bus-master). One shared device, two
-        // window endpoints.
+        // Intel ICH AC'97 audio — BAR0 = NAM (256 B), BAR1 = NABM (64 B).
         let ac97 = Arc::new(Mutex::new(Ac97::new()));
         let mut ac97_cfg = ConfigSpace::device(0x8086, 0x2415, 0x04_01_00, 0x00);
         ac97_cfg.set_bar(0, Bar::io(0x100));
@@ -147,13 +154,20 @@ impl Endpoints {
         ac97_cfg.set_u16(0x04, 0x0001); // I/O-space enable
         bridge.attach_pio(
             0,
-            5,
+            5 + slot_offset,
             0,
             ac97_cfg.clone(),
             0,
             Box::new(Ac97NamWindow(ac97.clone())),
         );
-        bridge.attach_pio(0, 5, 0, ac97_cfg, 1, Box::new(Ac97NabmWindow(ac97.clone())));
+        bridge.attach_pio(
+            0,
+            5 + slot_offset,
+            0,
+            ac97_cfg,
+            1,
+            Box::new(Ac97NabmWindow(ac97.clone())),
+        );
 
         Self {
             e1000,

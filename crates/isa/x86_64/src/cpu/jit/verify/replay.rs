@@ -116,6 +116,7 @@ impl X86_64Vcpu {
         let snap_misc_enable = self.misc_enable;
         let snap_pat = self.pat;
         let snap_umwait_control = self.umwait_control;
+        let snap_mtrr = self.mtrr;
         let snap_pkru = self.pkru;
         let snap_cr0 = self.sregs.cr0;
         let snap_cr2 = self.sregs.cr2;
@@ -161,6 +162,7 @@ impl X86_64Vcpu {
         let jit_misc_enable = self.misc_enable;
         let jit_pat = self.pat;
         let jit_umwait_control = self.umwait_control;
+        let jit_mtrr = self.mtrr;
         let jit_pkru = self.pkru;
         let jit_cr0 = self.sregs.cr0;
         let jit_cr2 = self.sregs.cr2;
@@ -241,6 +243,7 @@ impl X86_64Vcpu {
         self.misc_enable = snap_misc_enable;
         self.pat = snap_pat;
         self.umwait_control = snap_umwait_control;
+        self.mtrr = snap_mtrr;
         self.pkru = snap_pkru;
         self.sregs.cr0 = snap_cr0;
         self.sregs.cr2 = snap_cr2;
@@ -450,6 +453,9 @@ impl X86_64Vcpu {
                 if interp != native {
                     diffs.push(format!("{name}: interp={interp:#x} jit={native:#x}"));
                 }
+            }
+            if self.mtrr != jit_mtrr {
+                diffs.push(format!("mtrr: interp={:?} jit={:?}", self.mtrr, jit_mtrr));
             }
             for (name, interp, native) in [
                 ("fs_base", self.sregs.fs.base, jit_fs_base),

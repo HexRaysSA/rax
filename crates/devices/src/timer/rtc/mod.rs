@@ -188,6 +188,62 @@ impl RtcStub {
         self.nmi_disabled
     }
 
+    /// Read a raw CMOS byte (`0x00..=0x7F`) without mutating index or Reg C.
+    pub fn read_cmos_byte(&self, index: u8) -> u8 {
+        self.cmos[(index & 0x7F) as usize]
+    }
+
+    /// Write a raw CMOS byte (`0x00..=0x7F`) for host platform initialization.
+    pub fn write_cmos_byte(&mut self, index: u8, value: u8) {
+        self.cmos[(index & 0x7F) as usize] = value;
+    }
+
+    /// Populate QEMU/SeaBIOS-compatible PC CMOS memory geometry, SMP count,
+    /// equipment byte, and boot-order fields.
+    pub fn configure_pc(
+        &mut self,
+        layout: rax_memory::pc::Layout,
+        vcpus: u8,
+        boot_cd_first: bool,
+        has_primary_hdd: bool,
+    ) {
+        // 0x0F: shutdown status (0 = normal cold boot).
+        self.cmos[0x0F] = 0x00;
+        // 0x10: floppy drive types (none).
+        self.cmos[0x10] = 0x00;
+        // 0x12: fixed disk types (drive 0 = extended type 15 when HDD attached).
+        self.cmos[0x12] = if has_primary_hdd { 0xF0 } else { 0x00 };
+        // 0x14: equipment byte (math coprocessor + 80x25 color + PS/2 mouse, no floppy).
+        self.cmos[0x14] = 0x2D;
+        // 0x15..0x16: conventional base memory = 640 KiB.
+        let base_kib: u16 = 640;
+        self.cmos[REG_BASE_MEM_LO as usize] = base_kib as u8;
+        self.cmos[REG_BASE_MEM_HI as usize] = (base_kib >> 8) as u8;
+        // 0x17..0x18 & 0x30..0x31: extended memory above 1 MiB in KiB (clamped to 0xFFFF).
+        let ext_kib = ((layout.low_end.saturating_sub(0x10_0000)) / 1024).min(0xFFFF) as u16;
+        self.cmos[REG_EXT_MEM_LO as usize] = ext_kib as u8;
+        self.cmos[REG_EXT_MEM_HI as usize] = (ext_kib >> 8) as u8;
+        self.cmos[REG_EXT_MEM_LO_2 as usize] = ext_kib as u8;
+        self.cmos[REG_EXT_MEM_HI_2 as usize] = (ext_kib >> 8) as u8;
+        // 0x34..0x35: extended memory above 16 MiB (up to 4 GiB) in 64 KiB blocks.
+        let above_16m = (layout.low_end.saturating_sub(0x0100_0000) >> 16).min(0xFFFF) as u16;
+        self.cmos[0x34] = above_16m as u8;
+        self.cmos[0x35] = (above_16m >> 8) as u8;
+        // 0x38: boot flag 1 + 3rd boot device (none).
+        self.cmos[0x38] = 0x00;
+        // 0x39: ATA translation policy (LBA for primary master).
+        self.cmos[0x39] = if has_primary_hdd { 0x01 } else { 0x00 };
+        // 0x3D: 1st & 2nd boot devices (0x3 = CD-ROM, 0x2 = HDD).
+        self.cmos[0x3D] = if boot_cd_first { 0x23 } else { 0x32 };
+        // 0x5B..0x5D: memory above 4 GiB in 64 KiB blocks (24-bit LE).
+        let above_4g = layout.high_end.saturating_sub(rax_memory::pc::HIGH_START) >> 16;
+        self.cmos[0x5B] = above_4g as u8;
+        self.cmos[0x5C] = (above_4g >> 8) as u8;
+        self.cmos[0x5D] = (above_4g >> 16) as u8;
+        // 0x5F: additional SMP processors (vcpus - 1).
+        self.cmos[0x5F] = vcpus.saturating_sub(1);
+    }
+
     /// Whether an enabled IRQ8 source currently has a pending flag set.
     ///
     /// Mirrors the [`crate::timer::pit::Pit`] / 16550 polling convention:

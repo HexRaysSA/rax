@@ -470,7 +470,8 @@ impl Vmm {
             }
         }
 
-        // Flush and close trace file
+        // Flush host-visible storage/debugcon outputs and close trace file.
+        self.flush_pc_outputs();
         #[cfg(feature = "trace")]
         rax_observability::trace::close();
 
@@ -565,10 +566,13 @@ impl Vmm {
         }
         let vcpu = &mut self.vcpus[turn.cpu_index];
 
+        let pci_bridge = self.pci_devices.as_ref().map(|p| p.bridge());
         let keyboard = self.pc_devices.as_ref().map(|pc| port_io::KeyboardIrqs {
             pc,
             pic: &self.pic,
             vm: &*self.vm,
+            pci: pci_bridge.as_ref(),
+            kicks: &self.vcpu_kicks,
         });
         match turn.exit {
             VcpuExit::Hlt => {
@@ -643,10 +647,20 @@ impl Vmm {
                     vcpu.complete_io_in(&data);
                     vcpu.io_completion_result()
                 };
+                let ide_touched = keyboard
+                    .as_ref()
+                    .is_some_and(|kb| port_io::touches_ide(port, kb.pc.ide_bmdma.is_some()));
+                let ide_sync = if ide_touched {
+                    keyboard.as_ref().map(|kb| kb.sync_ide_irqs()).transpose()
+                } else {
+                    Ok(None)
+                };
                 // Publish a Register C acknowledgement before sampling time
                 // again, even if the CPU could not accept the port reply.
                 let irq = if rtc {
                     self.sync_pc_rtc_irq(None)
+                } else if let Err(err) = ide_sync {
+                    Err(err)
                 } else {
                     self.sync_pc_serial_pio_input(port)
                 };
@@ -673,9 +687,19 @@ impl Vmm {
                     }
                     publish_kvm_shutdown(&*self.vm)?;
                 }
+                let ide_touched = keyboard
+                    .as_ref()
+                    .is_some_and(|kb| port_io::touches_ide(port, kb.pc.ide_bmdma.is_some()));
+                let ide_sync = if !shutdown && ide_touched {
+                    keyboard.as_ref().map(|kb| kb.sync_ide_irqs()).transpose()
+                } else {
+                    Ok(None)
+                };
                 let completion = vcpu.complete_io_out();
                 if rtc {
                     TurnFailure::check_io_reply(completion, self.sync_pc_rtc_irq(None))?;
+                } else if let Err(err) = ide_sync {
+                    TurnFailure::check_io_reply(completion, Err(err))?;
                 } else {
                     completion.map_err(|error| {
                         if shutdown {
@@ -684,6 +708,9 @@ impl Vmm {
                             TurnFailure::CpuLocal(error)
                         }
                     })?;
+                }
+                if !shutdown && self.handle_pc_reset()? {
+                    shutdown = true;
                 }
             }
             VcpuExit::MmioRead { addr, size } => {

@@ -390,6 +390,11 @@ name = "pgo_script_safe"
 path = "tests/suites/tooling/pgo/safety.rs"
 
 [[test]]
+name = "pc_seabios_boot"
+required-features = ["guest-x86_64"]
+path = "tests/suites/machine/pc/seabios_boot.rs"
+
+[[test]]
 name = "realmode_boot"
 required-features = ["guest-x86_64"]
 path = "tests/suites/machine/pc/real_mode_boot.rs"

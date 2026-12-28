@@ -117,6 +117,33 @@ impl SystemControl {
         self.full_reset_requested = false;
     }
 
+    /// Atomically consume a pending reset request, returning `Some(hard_reset)`.
+    pub fn take_reset_requested(&mut self) -> Option<bool> {
+        if !self.reset_requested {
+            return None;
+        }
+        let hard = self.full_reset_requested;
+        self.clear_reset();
+        Some(hard)
+    }
+
+    /// PIIX3/PIIX4 Reset Control Register (`0x0CF9`) 1-byte read: returns the
+    /// latched `SYS_RST` bit (`0x02`); `RST_CPU` always reads `0`.
+    pub fn read_piix_rcr(&self) -> u8 {
+        self.rcr & RCR_SYS_RST
+    }
+
+    /// PIIX3/PIIX4 Reset Control Register (`0x0CF9`) 1-byte write: latches
+    /// `SYS_RST` (bit 1) and triggers a reset whenever `RST_CPU` (bit 2) is set
+    /// (`hard = (value & RCR_SYS_RST) != 0`).
+    pub fn write_piix_rcr(&mut self, value: u8) {
+        self.rcr = value & RCR_SYS_RST;
+        if value & RCR_RST_CPU != 0 {
+            self.reset_requested = true;
+            self.full_reset_requested = (value & RCR_SYS_RST) != 0;
+        }
+    }
+
     /// Whether the PC speaker is enabled (Port B bit 1).
     pub fn speaker_enabled(&self) -> bool {
         self.speaker_enabled

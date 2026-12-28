@@ -53,6 +53,7 @@ impl Fixture {
                     max_bytes: limit,
                 }),
                 ahci: None,
+                ..Default::default()
             }),
             ..Default::default()
         }

@@ -397,6 +397,17 @@ impl VCpu for X86_64Vcpu {
         self.mmu.set_pci_bridge(bridge, ap_base, ap_end);
     }
 
+    fn attach_x86_pc_firmware(
+        &mut self,
+        firmware: Arc<rax_devices_core::pc_firmware::PcFirmwareMap>,
+    ) {
+        self.mmu.attach_pc_firmware(firmware);
+    }
+
+    fn reset_x86_firmware_cpu(&mut self, hard: bool) -> Result<()> {
+        self.reset_firmware_cpu(hard)
+    }
+
     fn attach_x86_64_bios(&mut self, cdrom: Option<Arc<Vec<u8>>>, mem_bytes: u64) {
         self.bios_cdrom = cdrom;
         self.bios_mem_bytes = mem_bytes;
@@ -629,7 +640,7 @@ impl VCpu for X86_64Vcpu {
                 physical_bits: self.cpuid(0x8000_0008, 0).0 & 255,
                 pdpte: None,
                 pse36: false,
-                pat: false,
+                pat: true,
             },
         ))
     }

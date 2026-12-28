@@ -183,6 +183,39 @@ cargo test --release -p rax-vm --lib el_torito
 
 `realmode_boot` does not construct a machine or load an ISO, and it runs no tests on hosts other than x86-64. Neither command shows universal BIOS compatibility.
 
+## Real-firmware x86 PC boot (`--bios`)
+
+To boot unmodified legacy PC firmware such as SeaBIOS from the architectural `0xFFFF_FFF0` reset vector, supply `--bios` with `--arch x86-64 --backend emulator`:
+
+```sh
+./target/release/rax \
+    --arch x86-64 \
+    --backend emulator \
+    --memory 2G \
+    --vcpus 2 \
+    --bios /usr/share/seabios/bios-256k.bin \
+    --vga-bios /usr/share/seabios/vgabios-stdvga.bin \
+    --cdrom /path/to/boot.iso \
+    --ide-image /path/to/disk.raw \
+    --ide-image-mode read-write \
+    --boot-order dc \
+    --no-reboot \
+    --debugcon seabios.log \
+    --debugcon-port 0x402
+```
+
+This mode wires an `i440FX` + `PIIX3`/`PIIX4` + headless `StdVGA` platform (`00:00.0`–`00:02.0`), PAM0–PAM6 shadowing, A20 masking, `fw_cfg` DMA ACPI tables, IDE Bus Master DMA, and PIIX4 ACPI `_S5_` poweroff. `--bios` is rejected on `kvm` and `hvf`. StdVGA provides register, VBE DISPI, and 16 MiB linear framebuffer backing for firmware and guest display drivers without opening a host window; observe firmware and guest logs via serial or `--debugcon`.
+
+The registered integration suite is `pc_seabios_boot`:
+
+```sh
+# Synthetic real-mode reset-vector ROMs + system-discovered SeaBIOS (if installed).
+cargo test --test pc_seabios_boot
+
+# Require real SeaBIOS from a specific directory (hard-fails if ROMs are missing).
+RAX_SEABIOS_DIR=/usr/share/seabios RAX_SEABIOS_REQUIRE=1 cargo test --test pc_seabios_boot
+```
+
 ## 32-bit Arm and machine-specific images
 
 The repository contains AArch32, Thumb, Cortex-M, Cortex-R, S3C64xx/S3C6410, and S5L8900 implementation work. These are not one generic `--arch arm` machine.

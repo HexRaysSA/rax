@@ -130,6 +130,13 @@ impl BlockImage {
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
+
+    /// Consume this image into `(bytes, read_only, writable_host_file)` for
+    /// controllers that manage their own linear sector buffer with host write-through.
+    pub fn into_ide_backing(self) -> (Vec<u8>, bool, Option<File>) {
+        let file = self.backing.and_then(|b| b.file);
+        (self.bytes, self.read_only, file)
+    }
     fn bounds(&self, start: usize, length: usize) -> io::Result<Range<usize>> {
         let end = start
             .checked_add(length)

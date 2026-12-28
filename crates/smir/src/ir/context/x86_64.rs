@@ -341,6 +341,8 @@ pub struct X86RegState {
     pub pat: u64,
     /// IA32_UMWAIT_CONTROL associated with the advertised WAITPKG feature.
     pub umwait_control: u64,
+    /// Architectural MTRR register bank (IA32_MTRR_DEF_TYPE, variable & fixed).
+    pub mtrr: rax_model_x86_64::system::X86MtrrState,
     /// System-call and SYSENTER MSR state used by RDMSR/WRMSR.
     pub star: u64,
     pub lstar: u64,

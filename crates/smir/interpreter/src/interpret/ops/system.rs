@@ -281,6 +281,7 @@ impl SmirInterpreter {
                             fs_base: x86.fs_base,
                             gs_base: x86.gs_base,
                             kernel_gs_base: x86.kernel_gs_base,
+                            mtrr: x86.mtrr,
                         }
                     }
                     _ => {
@@ -324,6 +325,7 @@ impl SmirInterpreter {
                     x86.fs_base = effect.state.fs_base;
                     x86.gs_base = effect.state.gs_base;
                     x86.kernel_gs_base = effect.state.kernel_gs_base;
+                    x86.mtrr = effect.state.mtrr;
                 } else {
                     let value = match read_x86_msr(index, state, tsc) {
                         Ok(value) => value,

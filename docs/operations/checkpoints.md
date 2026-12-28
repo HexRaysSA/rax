@@ -26,7 +26,7 @@ The documented whole-machine format contains enough state to reconstruct a live 
 
 A checkpoint omits the following state:
 
-- The HPET of the PC. Capture does not refuse a guest that uses it. After a resume into a new VM, the HPET is reset and its timers are lost. See [PC device checkpoint state](../development/pc-machine-checkpoint/README.md).
+- The HPET of non-firmware (`RAXPCD05`) PC machines. Capture does not refuse a guest that uses it; after a resume into a new VM, the HPET is reset and its timers are lost. Real-firmware (`--bios`, `RAXPCD06`) PC checkpoints capture and restore the HPET together with PAM0–PAM6, A20, PIRQRC, PIC ELCR, PIIX4 PM, IDE BMDMA, StdVGA registers + VRAM, and embedded BIOS/VGA ROM resources (no host ROM files are needed on `--checkpoint` resume). See [PC device checkpoint state](../development/pc-machine-checkpoint/README.md).
 - The hart state (stopped, suspended or start pending) of the built-in SBI on RV64 machines. In the default machine profile with a wall clock, capture fails while such a hart is parked. With OpenSBI as firmware, this state is in guest memory and is saved with it. See [checkpoint format](../development/checkpoint-format.md#assumption-register).
 
 Restore:

@@ -66,6 +66,9 @@ pub struct X86_64BootInfo {
     pub tss_addr: u64,
     pub identity_map_addr: u64,
     pub real_mode: Option<X86_64RealModeBootInfo>,
+    /// True when booting real guest firmware (`--bios`) from the architectural
+    /// 16-bit reset vector `0xFFFF_FFF0`.
+    pub firmware_reset: bool,
 }
 
 /// Per-VM real-mode BIOS state for x86_64 El-Torito boot.

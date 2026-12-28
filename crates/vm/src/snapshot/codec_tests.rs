@@ -360,7 +360,7 @@ fn projection_only_resource_bundles_enforce_ram_media_budget_before_payloads() {
     for part in &mut parts {
         match u32::from_le_bytes(part[..4].try_into().unwrap()) {
             1 => {
-                let mut config: CheckpointConfig =
+                let mut config: super::config_v1::TaggedConfigV2 =
                     rax_core::codec::deserialize(&part[16..]).unwrap();
                 config.memory_bytes = limit;
                 let raw = rax_core::codec::serialize(&config).unwrap();
@@ -420,7 +420,7 @@ fn pci_resource_aggregate_rejects_before_later_storage_payloads() {
     for part in &mut parts {
         match u32::from_le_bytes(part[..4].try_into().unwrap()) {
             1 => {
-                let mut config: CheckpointConfig =
+                let mut config: super::config_v1::TaggedConfigV2 =
                     rax_core::codec::deserialize(&part[16..]).unwrap();
                 config.memory_bytes = declared;
                 part[16..].copy_from_slice(&rax_core::codec::serialize(&config).unwrap());
@@ -983,6 +983,7 @@ fn tagged_config_schema_two_checks_recorded_image_metadata_before_ram() {
         },
     });
     let mut parts = sections(&encoded(&sample()));
-    parts[0] = extra(1, 2, &rax_core::codec::serialize(&snapshot.config).unwrap());
+    let v2 = super::config_v1::TaggedConfigV2::from(&snapshot.config);
+    parts[0] = extra(1, 2, &rax_core::codec::serialize(&v2).unwrap());
     assert!(error(&assemble(&parts)).contains("recorded storage image metadata"));
 }

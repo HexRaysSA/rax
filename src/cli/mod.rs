@@ -159,6 +159,34 @@ struct Cli {
     ahci_image_mode: Option<rax::config::ImageAccess>,
     #[arg(long)]
     ahci_image_limit: Option<MemorySize>,
+    /// System BIOS ROM image (e.g. SeaBIOS bios-256k.bin) for real-firmware PC boot.
+    #[arg(long)]
+    bios: Option<PathBuf>,
+    /// VGA Option ROM image (e.g. vgabios-stdvga.bin) for 00:02.0 StdVGA.
+    #[arg(long)]
+    vga_bios: Option<PathBuf>,
+    /// Raw disk image attached to Primary IDE Master (ide0-hd0).
+    #[arg(long)]
+    ide_image: Option<PathBuf>,
+    #[arg(long, value_enum)]
+    ide_image_mode: Option<rax::config::ImageAccess>,
+    #[arg(long)]
+    ide_image_limit: Option<MemorySize>,
+    /// Read-only ISO-9660/UDF CD-ROM image attached to Secondary IDE Master (ide1-cd0).
+    #[arg(long)]
+    cdrom: Option<PathBuf>,
+    /// Firmware boot order ('c' = HDD first, 'd' = CD-ROM first, 'cd', 'dc').
+    #[arg(long)]
+    boot_order: Option<String>,
+    /// Exit cleanly (status 0) on guest OS reboot/triple fault instead of resetting.
+    #[arg(long)]
+    no_reboot: bool,
+    /// Write debug console port output to a host file instead of stderr.
+    #[arg(long)]
+    debugcon: Option<PathBuf>,
+    /// I/O port for debug console (default 0xE9; use 0x402 for SeaBIOS debug log).
+    #[arg(long, value_parser = parse_u16_port)]
+    debugcon_port: Option<u16>,
     /// Enable instruction profiling (requires --features profiling). Only
     /// x86-64 guests on the software backend are profiled.
     #[arg(long)]
@@ -169,6 +197,20 @@ struct Cli {
     /// Live profiling stats interval (instructions, default: 10M, 0 = disabled)
     #[arg(long)]
     profile_interval: Option<u64>,
+}
+
+fn parse_u16_port(raw: &str) -> std::result::Result<u16, String> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        u16::from_str_radix(hex, 16).map_err(|e| format!("invalid hex I/O port {raw:?}: {e}"))
+    } else {
+        trimmed
+            .parse::<u16>()
+            .map_err(|e| format!("invalid I/O port {raw:?}: {e}"))
+    }
 }
 
 /// Add the debugger's packet logs to `base` when `--gdb-trace` is set.
@@ -240,6 +282,16 @@ pub fn run() -> Result<()> {
         ahci_image: cli.ahci_image,
         ahci_image_mode: cli.ahci_image_mode,
         ahci_image_limit: cli.ahci_image_limit,
+        bios: cli.bios,
+        vga_bios: cli.vga_bios,
+        ide_image: cli.ide_image,
+        ide_image_mode: cli.ide_image_mode,
+        ide_image_limit: cli.ide_image_limit,
+        cdrom: cli.cdrom,
+        boot_order: cli.boot_order,
+        no_reboot: cli.no_reboot,
+        debugcon: cli.debugcon,
+        debugcon_port: cli.debugcon_port,
     };
 
     // Resolve the final config and any checkpoint to restore. With --checkpoint

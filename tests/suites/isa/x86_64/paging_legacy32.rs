@@ -195,12 +195,23 @@ fn pse_controls_large_page_selection_and_pat_reservations() {
         m.mmu.translate(VA, AccessType::Read, &m.sregs),
         Err(Error::PageFault { error_code: 9, .. })
     ));
-    for bit in 12..22 {
+    // With PAT advertised, large-PDE bit 12 is PAT (valid) while bits 21:13
+    // remain reserved without PSE-36.
+    {
+        let mut m = machine(true);
+        m.change(m.pde, 0, 1 << 12);
+        assert_eq!(
+            m.mmu.translate(VA, AccessType::Read, &m.sregs).unwrap(),
+            m.expected()
+        );
+    }
+    for bit in 13..22 {
         let mut m = machine(true);
         m.change(m.pde, 0, 1 << bit);
         m.fault(AccessType::Read, 9);
         assert_eq!(m.entry(m.pde) & A, 0);
     }
+    // 4 KiB PTE bit 7 is PAT (valid regardless of CR4.PSE).
     let mut m = machine(false);
     m.change(m.pte, 0, 128);
     assert_eq!(
@@ -208,7 +219,10 @@ fn pse_controls_large_page_selection_and_pat_reservations() {
         0x7020
     );
     m.sregs.cr4 = 1 << 4;
-    m.fault(AccessType::Read, 9);
+    assert_eq!(
+        m.mmu.translate(VA, AccessType::Read, &m.sregs).unwrap(),
+        0x7020
+    );
 }
 #[test]
 fn legacy_cr3_ignores_high_and_low_nonaddress_bits() {

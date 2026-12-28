@@ -10,7 +10,7 @@ That breadth does not make every x86 instruction, machine configuration, or back
 
 | Path | Host requirement | Guest use | Observability |
 |---|---|---|---|
-| `--arch x86-64 --backend emulator` | supported 64-bit Unix host | direct Linux boot, bare machine work, legacy ISO path | interpreter trace, GDB, profiling, instruction-count snapshots, optional JIT |
+| `--arch x86-64 --backend emulator` | supported 64-bit Unix host | direct Linux boot, bare machine work, legacy ISO path, real-firmware PC (`--bios`, e.g. SeaBIOS) | interpreter trace, GDB, profiling, instruction-count snapshots, optional JIT |
 | `--arch x86-64 --backend kvm` | Linux/x86-64 with usable `/dev/kvm` | Linux and KVM-backed machine execution | hardware exits and device events; not per-instruction interpreter observation |
 | `--arch x86-64 --backend hvf` | supported macOS/x86 host and HVF build | hardware-assisted x86 guest path | backend-dependent; not the software step loop |
 | x86 guest through SMIR on x86-64 host | `smir-jit`, supported Unix host | eligible hot regions | `RAX_JIT_LOG=1` prints each promotion and its result; `RAX_JIT_VERIFY=1` verifies regions; `RAX_JIT_STATS=1` counts native, handed-over and interpreted instructions |
@@ -156,7 +156,7 @@ The current design includes:
 - coherence handling for guest writes to executable code;
 - a 4096-entry direct-mapped translation cache over four-level page walks, whose global pages (CR4.PGE) stay valid when CR3 is loaded, and from which `INVLPG` removes one page;
 - support for 4 KiB, 2 MiB, and 1 GiB mappings in the documented x86 path;
-- hierarchical read/write, user/supervisor and NX permissions, rechecked on cached translations;
+- hierarchical read/write, user/supervisor and NX permissions, rechecked on cached translations (permission denials evict the cached TLB entry and re-walk guest page tables so in-place permission relaxations without `INVLPG` follow Intel SDM Vol. 3A §4.10.4.3);
 - atomic accessed/dirty updates and reserved-bit validation, including NX when NXE is clear;
 - direct host-pointer access for ordinary RAM where safe;
 - fast paths for common ModR/M memory forms;
@@ -188,20 +188,22 @@ The maintained software-boot path is narrower than arbitrary distro kernels. Use
 
 See [Linux guests](../../getting-started/linux-guests.md) and [Machines and boot](../machines.md).
 
-## Legacy real-mode and ISO boot
+## Legacy real-mode, ISO, and real-firmware PC boot
 
-The legacy path contains a small real-mode firmware environment with handlers for selected BIOS services, El Torito catalog processing, and an ATAPI CD-ROM path. It starts a boot image at `0x7c00` and allows the guest to transition through real, protected, and long mode.
+The legacy ISO path contains a small real-mode firmware environment with handlers for selected BIOS services, El Torito catalog processing, and an ATAPI CD-ROM path. It starts a boot image at `0x7c00` and allows the guest to transition through real, protected, and long mode.
 
 TempleOS V5.03 was the integration workload for this path in June 2026. In the current version the software backend stops with a triple fault right after `Loading TempleOS...`. See [Machines and boot](../machines.md#x86-legacy-firmware-and-iso-path). The path does not claim complete PC BIOS compatibility.
 
+For unmodified legacy PC firmware, `--arch x86-64 --backend emulator --bios <ROM>` boots from the architectural reset vector (`0xFFFF_FFF0`) on an i440FX + PIIX3/PIIX4 + StdVGA platform with PAM shadowing, A20 masking, `fw_cfg` DMA ACPI tables, IDE BMDMA, PIIX4 ACPI PM, deterministic CPUID cache topology (Leaf 4, Leaf 2 `0xFF`, Leaf `0x80000006`), and fixed/variable MTRR MSRs. See [x86 real-firmware PC machine](../machines.md#x86-real-firmware-pc-machine---bios).
+
 ## PC device environment
 
-The x86 machine wires the baseline serial/interrupt/timer/storage platform and can attach an optional PCI set. The detailed distinction among “model exists,” “machine wires model,” and “guest driver exercised model” is documented in [Devices](../devices.md).
+The x86 machine wires the baseline serial/interrupt/timer/storage platform and can attach an optional PCI set. In `--bios` mode it wires the canonical QEMU `pc` chipset (`00:00.0` i440FX, `00:01.0/.1/.3` PIIX3/PIIX4, `00:02.0` StdVGA). The detailed distinction among “model exists,” “machine wires model,” and “guest driver exercised model” is documented in [Devices](../devices.md).
 
 The current headline boundaries are:
 
 - serial console is the primary display and input surface;
-- VGA is not wired into the maintained machine path;
+- VGA is wired only in `--bios` mode as a headless `00:02.0` StdVGA device (registers, VBE DISPI, legacy aperture, and 16 MiB LFB without a host window); legacy direct-kernel and El Torito launches do not wire VGA;
 - [VM SMP](../../reference/status-and-limitations.md#vm-smp) includes guest-driven INIT/SIPI and interrupt delivery on the tested PC and hardware-backed paths;
 - of the optional PCI devices only NVMe and AHCI [deliver interrupts](../devices.md#interrupts), and none sends MSI;
 - a device enumerating is weaker evidence than sustained guest I/O correctness.

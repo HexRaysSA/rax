@@ -54,13 +54,14 @@ Use nightly Rust, install `rust-src`, and provide `llvm-objcopy` or `objcopy`.
 - For x86-64 Linux, use an ELF `vmlinux` or a bzImage. The software backend and KVM load both formats. A bzImage starts more slowly in the emulator because it decompresses itself in the guest.
 - Use an ELF for the RV64 and Hexagon bare-metal loaders unless the specific machine documents a flat-binary path.
 - Use `--checkpoint` to restore a `.rxc` machine checkpoint without a kernel. `--resume` reads the same file but still needs a kernel and the other machine options.
+- Use `--bios` with `--arch x86-64 --backend emulator` to boot real PC firmware without `--kernel`; `--bios` is rejected on `kvm`, `hvf`, and non-x86 architectures.
 
 ## Guest starts but no console appears
 
 - x86 Linux: keep `console=ttyS0` and the early serial parameters.
 - AArch64 Linux: keep `console=ttyAMA0 earlycon=pl011,mmio32,0x09000000`.
 - Check that the guest expects the UART model and address provided by its machine.
-- Do not expect VGA output; the current PC path is serial-console oriented and VGA is not wired into the active machine.
+- Do not expect a host VGA window: direct-kernel and legacy El Torito modes do not wire VGA, and real-firmware (`--bios`) mode wires headless `00:02.0` StdVGA without host display output. Observe output via serial or `--debugcon` (use `--debugcon-port 0x402` for SeaBIOS logs).
 - Run from a TTY when testing the interactive `Ctrl-A` mux.
 
 ## x86 software Linux stalls

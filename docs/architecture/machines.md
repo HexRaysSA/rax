@@ -63,6 +63,26 @@ TempleOS V5.03 does not start in the current version. In December 2026 the softw
 
 The milestone does not imply broad BIOS compatibility with arbitrary operating systems, VGA firmware, option ROMs, or all optical-media modes.
 
+## x86 real-firmware PC machine (`--bios`)
+
+Passing `--bios <BIOS_ROM>` with `--arch x86-64 --backend emulator` bypasses direct kernel loading and the built-in real-mode mini-BIOS, booting unmodified PC firmware from the architectural x86 reset vector (`CS=0xF000`, `CS.base=0xFFFF_0000`, `RIP=0xFFF0`, physical `0xFFFF_FFF0`). `--bios` is currently supported only on `--backend emulator` and is rejected on `kvm` and `hvf`.
+
+The real-firmware machine provides:
+
+- power-of-two BIOS ROM mapping (64 KiB–4 MiB) at top of 4 GiB (`0x1_0000_0000 - rom_len .. 0x1_0000_0000`) plus the low-1 MiB alias under i440FX PAM0–PAM6 shadowing (`0xC0000..0xFFFFF`);
+- A20 address masking controlled by the logical OR of port `0x92` bit 1 and the i8042 output port bit 1;
+- split physical RAM layout (`[0, min(ram, 3 GiB))` below the PCI MMIO hole and `[4 GiB, 4 GiB + (ram - 3 GiB))` above 4 GiB when RAM exceeds 3 GiB);
+- canonical Bus 0 chipset functions (`00:00.0` i440FX PMC, `00:01.0` PIIX3 ISA + ELCR, `00:01.1` PIIX3 IDE with BAR4 BMDMA, `00:01.3` PIIX4 PM, and `00:02.0` StdVGA with optional `--vga-bios` Expansion ROM);
+- QEMU `fw_cfg` with DMA (`0x514..0x51B`) exposing `etc/e820`, `etc/acpi/tables`, `etc/acpi/rsdp`, `etc/table-loader` (FADT, DSDT with `_S5_`, MADT, HPET, PCI0), `etc/irq0-override`, and `bootorder`;
+- ATA raw disk attachment on Primary IDE Master (`--ide-image`) and ATAPI ISO attachment on Secondary IDE Master (`--cdrom`), selectable via `--boot-order`;
+- `0xCF9` / `0x92` / `i8042` `0xFE` / triple-fault warm and hard reset handling, with `--no-reboot` converting an OS reboot into a clean exit (status 0);
+- configurable debug console (`--debugcon <FILE>`, `--debugcon-port <PORT>`, default `0xE9`; `0x402` for SeaBIOS logs).
+
+Observed milestones on this path:
+
+- `pc_seabios_boot` verifies synthetic reset-vector ROMs (PAM shadowing, A20 masking, `0xCF9` reset / `--no-reboot`, ACPI `_S5_` poweroff, and self-contained firmware checkpoints) plus real SeaBIOS `1.17.0` + `vgabios-stdvga.bin` POST, SMP AP discovery (`--vcpus 1` and `--vcpus 2`), IDE MBR boot, and clean `_S5_` shutdown;
+- unmodified Windows 10 PE `10.0.19041.1` x64 ISO booted through SeaBIOS `rel-1.17.0` + `vgabios-stdvga.bin` on `--backend emulator`, mounted a persistent writable raw FAT16 disk on Primary IDE Master, ran guest drivers and payloads, persisted results back to host storage, and powered off cleanly via `wpeutil shutdown` (ACPI `_S5_`, exit status 0).
+
 ## AArch64 virtual machine
 
 The AArch64 Linux path generates a DTB containing the implemented platform rather than requiring a checked-in board DTB. The documented platform includes:

@@ -3,6 +3,92 @@ use super::*;
 use rax_state::snapshot::{DescriptorTable, Segment};
 
 impl X86_64Vcpu {
+    /// Architectural Intel SDM Vol. 3A Table 11-1 power-on reset state entering
+    /// real-mode firmware at `CS:IP = 0xF000:0xFFF0` (`CS.base = 0xFFFF_0000`,
+    /// physical `0xFFFF_FFF0`).
+    pub fn power_on_reset_cpu_state() -> X86_64CpuState {
+        let regs = Registers {
+            rip: 0xfff0,
+            rflags: 2,
+            rdx: u64::from(
+                execute::system::evaluate_cpuid(1, 0, execute::system::X86CpuidState::default()).0,
+            ),
+            ..Default::default()
+        };
+        let data = Segment {
+            limit: 0xffff,
+            type_: 3,
+            present: true,
+            s: true,
+            ..Default::default()
+        };
+        let sregs = SystemRegisters {
+            cr0: 0x6000_0010,
+            cs: Segment {
+                selector: 0xf000,
+                base: 0xffff_0000,
+                type_: 0x0b,
+                ..data.clone()
+            },
+            ds: data.clone(),
+            es: data.clone(),
+            ss: data.clone(),
+            fs: data.clone(),
+            gs: data.clone(),
+            tr: Segment {
+                s: false,
+                type_: 0x0b,
+                ..data.clone()
+            },
+            ldt: Segment {
+                s: false,
+                type_: 2,
+                ..data
+            },
+            gdt: DescriptorTable {
+                base: 0,
+                limit: 0xffff,
+            },
+            idt: DescriptorTable {
+                base: 0,
+                limit: 0xffff,
+            },
+            dr6: 0xffff_0ff0,
+            dr7: 0x400,
+            ..Default::default()
+        };
+        X86_64CpuState { regs, sregs }
+    }
+
+    /// Perform an architectural firmware reset back to `0xFFFF_FFF0`.
+    /// Warm reset (`hard == false`) behaves like INIT (preserving FPU/vector/MSRs);
+    /// hard reset (`hard == true`) also restores CR0 CD/NW and clears MXCSR/XCR0/PKRU.
+    pub(super) fn reset_firmware_cpu(&mut self, hard: bool) -> Result<()> {
+        if hard {
+            let state = Self::power_on_reset_cpu_state();
+            self.set_state(&CpuState::X86_64(state))?;
+            self.mxcsr = 0x1f80;
+            self.xcr0 = 1;
+            self.pkru = 0;
+            self.nmi_blocked = false;
+            self.halted = false;
+            self.io_pending = None;
+            self.mmu.flush_tlb();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                self.jit_callout_exit = None;
+                self.reset_active_jit_regions();
+                self.clear_jit_lookup_tables();
+            }
+            Ok(())
+        } else {
+            self.deliver_init_signal()
+        }
+    }
+
     /// Intel SDM086 Vol.3A 11.1/Table11-1: INIT preserves the FP/vector,
     /// XCR0, PKRU, timestamp and most MSR state. Do not call reset_state().
     pub(super) fn deliver_init_signal(&mut self) -> Result<()> {

@@ -29,6 +29,7 @@
 
 use rax_core::time::Instant;
 use rax_devices_core::bus::MmioDevice;
+use serde::{Deserialize, Serialize};
 
 /// Standard MMIO base of the first HPET block (fixed by the IA-PC platform).
 pub const HPET_BASE: u64 = 0xFED0_0000;
@@ -106,6 +107,25 @@ const TN_CFG_WRITE_MASK: u64 = TN_INT_TYPE_CNF
 const TN_INT_ROUTE_CAP: u64 = 0x00F0_0104;
 
 /// State of a single comparator / event timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HpetTimerCheckpoint {
+    pub config: u64,
+    pub comparator: u64,
+    pub period: u64,
+    pub fsb_route: u64,
+}
+
+/// Serializable checkpoint snapshot for [`Hpet`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HpetCheckpoint {
+    pub config: u64,
+    pub int_status: u64,
+    pub timers: [HpetTimerCheckpoint; NUM_TIMERS],
+    pub counter_value: u64,
+    pub last_counter: u64,
+}
+
+/// State of a single comparator / event timer.
 #[derive(Clone, Copy, Debug)]
 struct Timer {
     /// Configuration and capability register (the capability bits are fixed).
@@ -137,6 +157,10 @@ impl Timer {
 
     fn int_enabled(&self) -> bool {
         self.config & TN_INT_ENB_CNF != 0
+    }
+
+    fn is_32bit_mode(&self) -> bool {
+        self.config & TN_32MODE_CNF != 0
     }
 
     fn level_triggered(&self) -> bool {
@@ -344,22 +368,31 @@ impl Hpet {
                         // Preserve capability/reserved bits; apply writable bits.
                         timer.config =
                             (timer.config & !TN_CFG_WRITE_MASK) | (value & TN_CFG_WRITE_MASK);
+                        if timer.is_32bit_mode() {
+                            timer.comparator &= 0xFFFF_FFFF;
+                            timer.period &= 0xFFFF_FFFF;
+                        }
                     }
                     0x08 => {
                         let timer = &mut self.timers[idx];
+                        let masked = if timer.is_32bit_mode() {
+                            value & 0xFFFF_FFFF
+                        } else {
+                            value
+                        };
                         if timer.is_periodic() && timer.config & TN_VAL_SET_CNF != 0 {
-                            // Periodic accumulator load: set the interval and the
-                            // first comparator value, then clear VAL_SET.
-                            timer.period = value;
-                            timer.comparator = value;
+                            // IA-PC HPET 1.0a §2.3.9.2.2 Step 1: load comparator
+                            // directly and clear VAL_SET (also seed fallback period
+                            // for single-write callers; Step 2 updates period alone).
+                            timer.comparator = masked;
+                            timer.period = masked;
                             timer.config &= !TN_VAL_SET_CNF;
                         } else if timer.is_periodic() {
-                            // Writing the comparator in periodic mode (without
-                            // VAL_SET) also updates the interval per the spec.
-                            timer.period = value;
-                            timer.comparator = value;
+                            // Step 2: update periodic interval without clobbering
+                            // the initial comparator accumulator loaded in Step 1.
+                            timer.period = masked;
                         } else {
-                            timer.comparator = value;
+                            timer.comparator = masked;
                         }
                     }
                     0x10 => {
@@ -394,15 +427,28 @@ impl Hpet {
                 continue;
             }
 
-            // Detect a comparator crossing in [prev, now]. The counter is
-            // monotonic between ticks (no wrap expected within a tick window),
-            // so a simple range check suffices.
-            let fired = crossed(prev, now, timer.comparator);
+            // Detect a comparator crossing in (prev, now], honoring 32-bit
+            // forced mode (`TN_32MODE_CNF`) when selected.
+            let fired = if timer.is_32bit_mode() {
+                crossed32(prev as u32, now as u32, timer.comparator as u32)
+            } else {
+                crossed(prev, now, timer.comparator)
+            };
             if fired {
                 self.int_status |= 1 << idx;
 
                 if timer.is_periodic() && timer.period != 0 {
-                    timer.comparator = periodic_rearm_after(timer.comparator, timer.period, now);
+                    if timer.is_32bit_mode() {
+                        let next = periodic_rearm_after(
+                            timer.comparator & 0xFFFF_FFFF,
+                            timer.period & 0xFFFF_FFFF,
+                            now & 0xFFFF_FFFF,
+                        );
+                        timer.comparator = next & 0xFFFF_FFFF;
+                    } else {
+                        timer.comparator =
+                            periodic_rearm_after(timer.comparator, timer.period, now);
+                    }
                 }
             }
         }
@@ -418,6 +464,46 @@ impl Hpet {
     /// Bitmask of timers (bit `n` => timer `n`) with a pending interrupt.
     pub fn pending_timers(&self) -> u32 {
         self.int_status as u32
+    }
+
+    /// Reset all HPET registers to power-on state on hard platform reset.
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Capture serializable HPET state for VM checkpoints.
+    pub fn checkpoint_state(&self) -> HpetCheckpoint {
+        let counter_value = self.main_counter();
+        HpetCheckpoint {
+            config: self.config,
+            int_status: self.int_status,
+            timers: self.timers.map(|t| HpetTimerCheckpoint {
+                config: t.config,
+                comparator: t.comparator,
+                period: t.period,
+                fsb_route: t.fsb_route,
+            }),
+            counter_value,
+            last_counter: self.last_counter,
+        }
+    }
+
+    /// Restore HPET state from a VM checkpoint.
+    pub fn restore_checkpoint_state(&mut self, ckpt: HpetCheckpoint) {
+        self.config = ckpt.config & CFG_MASK;
+        self.int_status = ckpt.int_status;
+        for (dst, src) in self.timers.iter_mut().zip(ckpt.timers) {
+            dst.config =
+                (Timer::new().config & !TN_CFG_WRITE_MASK) | (src.config & TN_CFG_WRITE_MASK);
+            dst.comparator = src.comparator;
+            dst.period = src.period;
+            dst.fsb_route = src.fsb_route;
+        }
+        self.counter_offset = ckpt.counter_value;
+        self.last_counter = ckpt.last_counter;
+        self.running = (self.config & CFG_ENABLE_CNF) != 0;
+        self.epoch = Instant::now();
+        self.epoch_vm_nanos = rax_core::timing::TimingContext::current().map(|c| c.elapsed_nanos());
     }
 
     /// Clear a timer's pending status (equivalent to a guest RW1C write).
@@ -446,6 +532,14 @@ fn crossed(prev: u64, now: u64, target: u64) -> bool {
     } else {
         // Counter wrapped (extremely unlikely for a 64-bit counter): the valid
         // region is (prev, MAX] U [0, now].
+        target > prev || target <= now
+    }
+}
+
+fn crossed32(prev: u32, now: u32, target: u32) -> bool {
+    if now >= prev {
+        target > prev && target <= now
+    } else {
         target > prev || target <= now
     }
 }
@@ -898,5 +992,37 @@ mod tests {
         assert!(crossed(u64::MAX - 5, 3, 0));
         assert!(crossed(u64::MAX - 5, 3, u64::MAX));
         assert!(!crossed(u64::MAX - 5, 3, 10));
+    }
+
+    #[test]
+    fn test_periodic_two_step_val_set_and_32bit_mode() {
+        let mut hpet = Hpet::new();
+        hpet.counter_offset = 1000;
+        hpet.last_counter = 1000;
+        hpet.running = true;
+        // Two-step Windows HAL programming: VAL_SET + comparator (1500), then period (200).
+        hpet.write_reg(
+            REG_TIMER_BASE,
+            TN_INT_ENB_CNF | TN_TYPE_CNF | TN_VAL_SET_CNF,
+        );
+        hpet.write_reg(REG_TIMER_BASE + 0x08, 1500);
+        hpet.write_reg(REG_TIMER_BASE + 0x08, 200);
+        assert_eq!(hpet.timers[0].comparator, 1500);
+        assert_eq!(hpet.timers[0].period, 200);
+        assert!(!hpet.tick_at_counter(1499));
+        assert!(hpet.tick_at_counter(1500));
+        assert_eq!(hpet.timers[0].comparator, 1700);
+
+        // 32-bit forced mode masks comparator to low 32 bits and detects 32-bit wrap.
+        hpet.write_reg(
+            REG_TIMER_BASE + TIMER_STRIDE,
+            TN_INT_ENB_CNF | TN_32MODE_CNF,
+        );
+        hpet.write_reg(REG_TIMER_BASE + TIMER_STRIDE + 0x08, 0xABCD_0000_0000_0005);
+        assert_eq!(hpet.timers[1].comparator, 5);
+        hpet.int_status = 0;
+        hpet.last_counter = 0x0000_0001_FFFF_FFFA;
+        assert!(hpet.tick_at_counter(0x0000_0002_0000_0008));
+        assert_ne!(hpet.pending_timers() & 0b10, 0);
     }
 }

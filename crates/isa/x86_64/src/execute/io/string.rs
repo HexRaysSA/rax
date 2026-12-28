@@ -31,7 +31,51 @@ fn ins_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result<
 
     vcpu.check_io_permission(port, size)?;
 
-    let addr = vcpu.segment_linear(vcpu.get_segment_base(Some(0x26)), di_addr(vcpu, addr_size));
+    let di = di_addr(vcpu, addr_size);
+    let addr = vcpu.segment_linear(vcpu.get_segment_base(Some(0x26)), di);
+
+    // Batch forward REP INSW/INSD on IDE data FIFO ports (0x1F0/0x170) within
+    // a single 4 KiB page and without wrapping DI or crossing ES.limit so large
+    // PIO disk/CD reads (e.g. BIOS INT 13h loading boot.wim) do not exit once
+    // per 2-byte word.
+    let batch_count: u32 = if rep && !df && matches!(port, 0x1F0 | 0x170) && matches!(size, 2 | 4) {
+        let remaining = rep_count(vcpu, addr_size).min(1024);
+        let page_rem = 0x1000u64 - (addr & 0xFFF);
+        let max_bytes_di = match addr_size {
+            2 => 0x1_0000u64 - di,
+            4 => 0x1_0000_0000u64 - di,
+            _ => u64::MAX - di,
+        };
+        let max_bytes_seg = if vcpu.sregs.cs.l {
+            u64::MAX
+        } else {
+            let limit_end = u64::from(vcpu.sregs.es.limit).saturating_add(1);
+            limit_end.saturating_sub(di)
+        };
+        let safe_bytes = page_rem.min(max_bytes_di).min(max_bytes_seg);
+        let by_bounds = safe_bytes / u64::from(size);
+        remaining.min(by_bounds).max(1) as u32
+    } else {
+        1
+    };
+
+    if batch_count > 1 {
+        let total_bytes = (batch_count as usize) * usize::from(size);
+        vcpu.mmu
+            .preflight_operand_write(addr, total_bytes, &vcpu.sregs)?;
+        vcpu.set_io_pending_block(port, size, addr, batch_count);
+        advance_di_forward(vcpu, addr_size, u64::from(batch_count) * u64::from(size));
+        let remaining = sub_rep_count(vcpu, addr_size, u64::from(batch_count));
+        if remaining == 0 {
+            vcpu.regs.rip += ctx.cursor as u64;
+        }
+        return Ok(Some(VcpuExit::IoInString {
+            port,
+            size,
+            count: batch_count,
+        }));
+    }
+
     // Intel SDM Vol. 2, INS: check the entire destination before issuing the
     // port read so a write fault leaves the current element restartable.
     vcpu.mmu
@@ -111,6 +155,41 @@ fn rep_count(vcpu: &X86_64Vcpu, addr_size: u8) -> u64 {
         2 => vcpu.regs.rcx & 0xFFFF,
         4 => vcpu.regs.rcx & 0xFFFF_FFFF,
         _ => vcpu.regs.rcx,
+    }
+}
+
+fn advance_di_forward(vcpu: &mut X86_64Vcpu, addr_size: u8, delta: u64) {
+    match addr_size {
+        2 => {
+            let di = (vcpu.regs.rdi as u16).wrapping_add(delta as u16);
+            vcpu.regs.rdi = (vcpu.regs.rdi & !0xFFFF) | u64::from(di);
+        }
+        4 => {
+            let edi = (vcpu.regs.rdi as u32).wrapping_add(delta as u32);
+            vcpu.regs.rdi = u64::from(edi);
+        }
+        _ => {
+            vcpu.regs.rdi = vcpu.regs.rdi.wrapping_add(delta);
+        }
+    }
+}
+
+fn sub_rep_count(vcpu: &mut X86_64Vcpu, addr_size: u8, delta: u64) -> u64 {
+    match addr_size {
+        2 => {
+            let cx = (vcpu.regs.rcx as u16).wrapping_sub(delta as u16);
+            vcpu.regs.rcx = (vcpu.regs.rcx & !0xFFFF) | u64::from(cx);
+            u64::from(cx)
+        }
+        4 => {
+            let ecx = (vcpu.regs.rcx as u32).wrapping_sub(delta as u32);
+            vcpu.regs.rcx = u64::from(ecx);
+            u64::from(ecx)
+        }
+        _ => {
+            vcpu.regs.rcx = vcpu.regs.rcx.wrapping_sub(delta);
+            vcpu.regs.rcx
+        }
     }
 }
 

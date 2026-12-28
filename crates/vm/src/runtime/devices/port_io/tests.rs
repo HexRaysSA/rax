@@ -166,6 +166,8 @@ fn an_i8042_irq_reedge_failure_disables_native_guest_entry() {
         pc: &pc,
         pic: &pic,
         vm: &vm,
+        pci: None,
+        kicks: &[],
     };
     keyboard.write(STATUS_PORT, 0x60).unwrap();
     keyboard.write(DATA_PORT, 0x02).unwrap();

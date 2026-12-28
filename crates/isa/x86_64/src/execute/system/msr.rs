@@ -7,12 +7,15 @@ use rax_core::error::Result;
 use super::control_regs::{is_cpl0, raise_gp0};
 
 pub(crate) use rax_model_x86_64::system::msr::{
-    IA32_APIC_BASE, IA32_BIOS_SIGN_ID, IA32_CSTAR, IA32_EFER, IA32_FMASK, IA32_FS_BASE,
-    IA32_GS_BASE, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_MISC_ENABLE, IA32_MISC_ENABLE_RESET,
-    IA32_PAT, IA32_PAT_RESET, IA32_PLATFORM_ID, IA32_STAR, IA32_SYSENTER_CS, IA32_SYSENTER_EIP,
-    IA32_SYSENTER_ESP, IA32_TSC, IA32_TSC_ADJUST, IA32_TSC_AUX, IA32_TSC_DEADLINE,
-    IA32_UMWAIT_CONTROL, IA32_XSS, X86MsrFault, X86MsrState, X86MsrWriteEffect, is_canonical_48,
-    is_valid_pat, read_x86_msr, validate_x86_msr_write,
+    IA32_APIC_BASE, IA32_BIOS_SIGN_ID, IA32_CSTAR, IA32_EFER, IA32_FEATURE_CONTROL, IA32_FMASK,
+    IA32_FS_BASE, IA32_GS_BASE, IA32_KERNEL_GS_BASE, IA32_LSTAR, IA32_MISC_ENABLE,
+    IA32_MISC_ENABLE_RESET, IA32_MTRR_DEF_TYPE, IA32_MTRR_FIX4K_C0000, IA32_MTRR_FIX4K_F8000,
+    IA32_MTRR_FIX16K_80000, IA32_MTRR_FIX16K_A0000, IA32_MTRR_FIX64K_00000, IA32_MTRR_PHYSBASE0,
+    IA32_MTRR_PHYSMASK0, IA32_MTRRCAP, IA32_PAT, IA32_PAT_RESET, IA32_PLATFORM_ID, IA32_STAR,
+    IA32_SYSENTER_CS, IA32_SYSENTER_EIP, IA32_SYSENTER_ESP, IA32_TSC, IA32_TSC_ADJUST,
+    IA32_TSC_AUX, IA32_TSC_DEADLINE, IA32_UMWAIT_CONTROL, IA32_XSS, X86MsrFault, X86MsrState,
+    X86MsrWriteEffect, X86MtrrState, is_canonical_48, is_valid_pat, read_x86_msr,
+    validate_x86_msr_write,
 };
 
 const CR0_PE: u64 = 1 << 0;
@@ -37,6 +40,7 @@ fn vcpu_msr_state(vcpu: &X86_64Vcpu) -> X86MsrState {
         fs_base: vcpu.sregs.fs.base,
         gs_base: vcpu.sregs.gs.base,
         kernel_gs_base: vcpu.kernel_gs_base,
+        mtrr: vcpu.mtrr,
     }
 }
 
@@ -58,6 +62,7 @@ fn commit_vcpu_msr_state(vcpu: &mut X86_64Vcpu, state: X86MsrState) {
     vcpu.sregs.fs.base = state.fs_base;
     vcpu.sregs.gs.base = state.gs_base;
     vcpu.kernel_gs_base = state.kernel_gs_base;
+    vcpu.mtrr = state.mtrr;
 }
 
 #[inline]

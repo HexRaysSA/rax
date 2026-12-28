@@ -6,7 +6,7 @@ use super::kinds::{
     Endianness, HexagonBoardKind, HexagonIsa, ThreadingMode, TsoPolicy,
 };
 use super::values::{Address, MemorySize};
-use super::{ImageAccess, StorageConfig};
+use super::{ImageAccess, ImageAttachment, StorageConfig};
 use crate::memory::validate_guest_memory_size;
 pub use rax_config::CheckpointConfig;
 use rax_core::error::{Error, Result};
@@ -91,6 +91,17 @@ pub struct CliConfig {
     pub ahci_image: Option<PathBuf>,
     pub ahci_image_mode: Option<ImageAccess>,
     pub ahci_image_limit: Option<MemorySize>,
+    // PC real-firmware options
+    pub bios: Option<PathBuf>,
+    pub vga_bios: Option<PathBuf>,
+    pub ide_image: Option<PathBuf>,
+    pub ide_image_mode: Option<ImageAccess>,
+    pub ide_image_limit: Option<MemorySize>,
+    pub cdrom: Option<PathBuf>,
+    pub boot_order: Option<String>,
+    pub no_reboot: bool,
+    pub debugcon: Option<PathBuf>,
+    pub debugcon_port: Option<u16>,
 }
 
 #[derive(Clone, Debug)]
@@ -158,6 +169,15 @@ pub struct VmConfig {
     /// default so the default machine (and its verified boot) is unchanged.
     pub pci_devices: bool,
     pub storage: StorageConfig,
+    // PC real-firmware options
+    pub bios: Option<PathBuf>,
+    pub vga_bios: Option<PathBuf>,
+    pub ide_primary: Option<ImageAttachment>,
+    pub cdrom: Option<ImageAttachment>,
+    pub boot_order: Option<String>,
+    pub no_reboot: bool,
+    pub debugcon: Option<PathBuf>,
+    pub debugcon_port: u16,
 }
 
 /// Sniff the guest architecture from the kernel image: the ARM64 `Image`
@@ -202,17 +222,29 @@ impl VmConfig {
     pub fn from_sources(cli: CliConfig, file: Option<FileConfig>) -> Result<Self> {
         let file = file.unwrap_or_default();
         let storage = super::storage::from_sources(&cli, &file)?;
+        let (ide_primary, cdrom) = super::storage::resolve_ide_and_cdrom(&cli, &file)?;
         let pci_devices = cli.pci_devices || file.pci_devices.unwrap_or(storage.has_images());
-        let kernel = cli
-            .kernel
-            .or(file.kernel)
-            .ok_or_else(|| Error::InvalidConfig("kernel path is required".to_string()))?;
+        let bios = cli.bios.or(file.bios);
+        let vga_bios = cli.vga_bios.or(file.vga_bios);
+        let boot_order = cli.boot_order.or(file.boot_order);
+        let no_reboot = cli.no_reboot || file.no_reboot.unwrap_or(false);
+        let debugcon = cli.debugcon.or(file.debugcon);
+        let debugcon_port = cli
+            .debugcon_port
+            .or(file.debugcon_port)
+            .unwrap_or(rax_devices::serial::debug::PORT_BASE);
+        let kernel = match cli.kernel.or(file.kernel) {
+            Some(path) => path,
+            None if bios.is_some() => PathBuf::new(),
+            None => return Err(Error::InvalidConfig("kernel path is required".to_string())),
+        };
         let hexagon_board = cli.hexagon_board.or(file.hexagon_board);
         let comet = hexagon_board == Some(HexagonBoardKind::Comet);
         let arch = cli
             .arch
             .or(file.arch)
             .or(hexagon_board.map(|_| ArchKind::Hexagon))
+            .or_else(|| bios.as_ref().map(|_| ArchKind::X86_64))
             .or_else(|| {
                 let detected = detect_arch_from_kernel(&kernel);
                 if let Some(a) = detected {
@@ -221,10 +253,13 @@ impl VmConfig {
                 detected
             })
             .unwrap_or_default();
-        let backend = cli
-            .backend
-            .or(file.backend)
-            .unwrap_or_else(|| default_backend_for(arch));
+        let backend = cli.backend.or(file.backend).unwrap_or_else(|| {
+            if bios.is_some() {
+                BackendKind::Emulator
+            } else {
+                default_backend_for(arch)
+            }
+        });
         let memory = cli.memory.or(file.memory).unwrap_or_else(|| {
             if comet || arch == ArchKind::Armv5tej {
                 MemorySize(128 << 20)
@@ -314,6 +349,14 @@ impl VmConfig {
             profile_interval: cli.profile_interval,
             pci_devices,
             storage,
+            bios,
+            vga_bios,
+            ide_primary,
+            cdrom,
+            boot_order,
+            no_reboot,
+            debugcon,
+            debugcon_port,
         };
 
         config.validate()?;
@@ -414,6 +457,24 @@ impl VmConfig {
             profile_interval: cli.profile_interval,
             pci_devices: cli.pci_devices || cp.pci_devices || storage.has_images(),
             storage,
+            bios: cli
+                .bios
+                .or_else(|| cp.firmware.as_ref().map(|f| f.bios.clone())),
+            vga_bios: cli
+                .vga_bios
+                .or_else(|| cp.firmware.as_ref().and_then(|f| f.vga_bios.clone())),
+            ide_primary: None,
+            cdrom: None,
+            boot_order: cli
+                .boot_order
+                .or_else(|| cp.firmware.as_ref().and_then(|f| f.boot_order.clone())),
+            no_reboot: cli.no_reboot || cp.firmware.as_ref().is_some_and(|f| f.no_reboot),
+            debugcon: cli.debugcon,
+            debugcon_port: cli.debugcon_port.unwrap_or_else(|| {
+                cp.firmware
+                    .as_ref()
+                    .map_or(rax_devices::serial::debug::PORT_BASE, |f| f.debugcon_port)
+            }),
         };
         config.validate_inner(false, stored_media)?;
         Ok(config)
@@ -443,6 +504,16 @@ impl VmConfig {
             arm_dtb: self.arm_dtb.clone(),
             pci_devices: self.pci_devices,
             storage: self.storage.clone(),
+            firmware: self
+                .bios
+                .as_ref()
+                .map(|bios| rax_config::PcFirmwareCheckpointConfig {
+                    bios: bios.clone(),
+                    vga_bios: self.vga_bios.clone(),
+                    boot_order: self.boot_order.clone(),
+                    no_reboot: self.no_reboot,
+                    debugcon_port: self.debugcon_port,
+                }),
         }
     }
 
@@ -582,11 +653,79 @@ impl VmConfig {
             ));
         }
         validate_guest_memory_size(self.memory.bytes())?;
-        if check_files && !self.kernel.exists() {
+        if let Some(ref bios) = self.bios {
+            if self.arch != ArchKind::X86_64 {
+                return Err(Error::InvalidConfig(
+                    "--bios is supported only for --arch x86-64".into(),
+                ));
+            }
+            if self.backend != BackendKind::Emulator {
+                return Err(Error::InvalidConfig(
+                    "--bios is currently supported only with --backend emulator".into(),
+                ));
+            }
+            if !self.kernel.as_os_str().is_empty() {
+                return Err(Error::InvalidConfig(
+                    "--bios and --kernel cannot be combined".into(),
+                ));
+            }
+            if check_files {
+                if !bios.is_file() {
+                    return Err(Error::InvalidConfig(format!(
+                        "BIOS ROM not found: {}",
+                        bios.display()
+                    )));
+                }
+                let len = std::fs::metadata(bios)?.len() as usize;
+                if !len.is_power_of_two()
+                    || !(rax_devices::pc_firmware::MIN_BIOS_ROM_BYTES
+                        ..=rax_devices::pc_firmware::MAX_BIOS_ROM_BYTES)
+                        .contains(&len)
+                {
+                    return Err(Error::InvalidConfig(format!(
+                        "BIOS ROM size ({len} bytes) must be a power of two between 64 KiB and 4 MiB"
+                    )));
+                }
+            }
+        } else if check_files && !self.kernel.exists() {
             return Err(Error::InvalidConfig(format!(
                 "kernel not found: {}",
                 self.kernel.display()
             )));
+        }
+        if let Some(ref vga_bios) = self.vga_bios {
+            if self.bios.is_none() {
+                return Err(Error::InvalidConfig("--vga-bios requires --bios".into()));
+            }
+            if check_files {
+                if !vga_bios.is_file() {
+                    return Err(Error::InvalidConfig(format!(
+                        "VGA BIOS ROM not found: {}",
+                        vga_bios.display()
+                    )));
+                }
+                let len = std::fs::metadata(vga_bios)?.len();
+                if len == 0 || len > 512 * 1024 {
+                    return Err(Error::InvalidConfig(format!(
+                        "VGA BIOS ROM size ({len} bytes) must be between 1 byte and 512 KiB"
+                    )));
+                }
+            }
+        }
+        if let Some(ref order) = self.boot_order {
+            if order.is_empty()
+                || order.len() > 2
+                || !order.bytes().all(|b| matches!(b, b'c' | b'd'))
+            {
+                return Err(Error::InvalidConfig(format!(
+                    "invalid --boot-order {order:?} (expected combinations of 'c' and 'd')"
+                )));
+            }
+        }
+        if (self.ide_primary.is_some() || self.cdrom.is_some()) && self.arch != ArchKind::X86_64 {
+            return Err(Error::InvalidConfig(
+                "--ide-image and --cdrom require --arch x86-64".into(),
+            ));
         }
         if check_files {
             if let Some(initrd) = &self.initrd {

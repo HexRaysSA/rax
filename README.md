@@ -40,7 +40,7 @@ for prerequisites and other guests.
 
 | Guest | What you can run |
 | --- | --- |
-| [x86-64](docs/architecture/x86_64/README.md) | Linux kernels and El Torito boot images |
+| [x86-64](docs/architecture/x86_64/README.md) | Linux kernels, El Torito boot images, and real-firmware PC guests (`--bios`, e.g. SeaBIOS) |
 | [Arm](docs/architecture/arm/README.md) | AArch64 Linux and 32-bit Arm board images |
 | [Hexagon](docs/architecture/hexagon/README.md) | Bare-metal ELF and [Comet HVM Linux](docs/architecture/hexagon/README.md#booting-comet-linux) |
 | [RISC-V RV64](docs/architecture/riscv/README.md) | Bare-metal ELF and [SMP Linux via OpenSBI](docs/architecture/riscv/README.md#linux-through-opensbi) |

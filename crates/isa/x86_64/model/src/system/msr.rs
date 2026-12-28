@@ -3,14 +3,26 @@
 pub const IA32_TSC: u32 = 0x10;
 pub const IA32_PLATFORM_ID: u32 = 0x17;
 pub const IA32_APIC_BASE: u32 = 0x1B;
+pub const IA32_FEATURE_CONTROL: u32 = 0x3A;
 pub const IA32_TSC_ADJUST: u32 = 0x3B;
 pub const IA32_BIOS_SIGN_ID: u32 = 0x8B;
 pub const IA32_UMWAIT_CONTROL: u32 = 0xE1;
+pub const IA32_MTRRCAP: u32 = 0xFE;
 pub const IA32_SYSENTER_CS: u32 = 0x174;
 pub const IA32_SYSENTER_ESP: u32 = 0x175;
 pub const IA32_SYSENTER_EIP: u32 = 0x176;
+pub const IA32_MCG_CAP: u32 = 0x179;
+pub const IA32_MCG_STATUS: u32 = 0x17A;
 pub const IA32_MISC_ENABLE: u32 = 0x1A0;
+pub const IA32_MTRR_PHYSBASE0: u32 = 0x200;
+pub const IA32_MTRR_PHYSMASK0: u32 = 0x201;
+pub const IA32_MTRR_FIX64K_00000: u32 = 0x250;
+pub const IA32_MTRR_FIX16K_80000: u32 = 0x258;
+pub const IA32_MTRR_FIX16K_A0000: u32 = 0x259;
+pub const IA32_MTRR_FIX4K_C0000: u32 = 0x268;
+pub const IA32_MTRR_FIX4K_F8000: u32 = 0x26F;
 pub const IA32_PAT: u32 = 0x277;
+pub const IA32_MTRR_DEF_TYPE: u32 = 0x2FF;
 pub const IA32_TSC_DEADLINE: u32 = 0x6E0;
 pub const IA32_XSS: u32 = 0xDA0;
 pub const IA32_EFER: u32 = 0xC000_0080;
@@ -37,6 +49,38 @@ pub use rax_state::x86_64::emulator::{IA32_MISC_ENABLE_RESET, IA32_PAT_RESET};
 /// time). Bit 1 and the high 32 bits are reserved.
 const UMWAIT_CONTROL_RESERVED: u64 = (1 << 1) | 0xFFFF_FFFF_0000_0000;
 
+/// IA32_FEATURE_CONTROL locked bit (bit 0). VMX and SMX remain disabled.
+pub const IA32_FEATURE_CONTROL_LOCKED: u64 = 1;
+
+/// IA32_MTRRCAP: 8 variable ranges (VCNT=8), fixed ranges (FIX=1, bit 8),
+/// write-combining (WC=1, bit 10).
+pub const IA32_MTRRCAP_VALUE: u64 = 0x0508;
+
+/// Number of variable MTRR range pairs exposed by `IA32_MTRRCAP`.
+pub const MTRR_VARIABLE_RANGES: usize = 8;
+
+/// Writable non-profile bits in `IA32_MISC_ENABLE`:
+/// bit 3 (Automatic Thermal Control), bit 16 (Enhanced SpeedStep),
+/// bit 22 (Limit CPUID Maxval), bit 23 (xTPR Message Disable).
+/// Profile-fixed bits (0 fast strings, 11 BTS, 12 PEBS, 18 MONITOR, 34 XD
+/// disable) remain immutable and fault #GP if toggled.
+const MISC_ENABLE_WRITABLE: u64 = (1 << 3) | (1 << 16) | (1 << 22) | (1 << 23);
+
+/// Architectural MTRR register bank (SDM Vol. 3A §12.11).
+///
+/// The emulator enforces architectural validation and state retention across
+/// direct execution, standalone SMIR interpretation, helper-backed JIT, and
+/// checkpoints while keeping physical memory coherent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct X86MtrrState {
+    pub def_type: u64,
+    pub phys_base: [u64; MTRR_VARIABLE_RANGES],
+    pub phys_mask: [u64; MTRR_VARIABLE_RANGES],
+    pub fixed_64k: u64,
+    pub fixed_16k: [u64; 2],
+    pub fixed_4k: [u64; 8],
+}
+
 /// Architectural MSR state shared by direct execution, standalone SMIR
 /// interpretation, and helper-backed native execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +103,7 @@ pub struct X86MsrState {
     pub fs_base: u64,
     pub gs_base: u64,
     pub kernel_gs_base: u64,
+    pub mtrr: X86MtrrState,
 }
 
 impl Default for X86MsrState {
@@ -82,6 +127,7 @@ impl Default for X86MsrState {
             fs_base: 0,
             gs_base: 0,
             kernel_gs_base: 0,
+            mtrr: X86MtrrState::default(),
         }
     }
 }
@@ -121,6 +167,18 @@ pub fn is_valid_pat(value: u64) -> bool {
     })
 }
 
+/// Valid MTRR memory type encodings: UC(0), WC(1), WT(4), WP(5), WB(6).
+#[inline]
+pub fn is_valid_mtrr_type(mt: u8) -> bool {
+    matches!(mt, 0 | 1 | 4 | 5 | 6)
+}
+
+/// Fixed-range MTRR registers contain eight independent 8-bit memory types.
+#[inline]
+pub fn is_valid_fixed_mtrr(value: u64) -> bool {
+    (0..8).all(|index| is_valid_mtrr_type(((value >> (index * 8)) & 0xFF) as u8))
+}
+
 /// Read one implemented MSR. `tsc` is the caller's current architectural TSC,
 /// including IA32_TSC_ADJUST.
 pub fn read_x86_msr(
@@ -133,17 +191,40 @@ pub fn read_x86_msr(
         // Platform zero is the sole microcode platform in this virtual CPU.
         IA32_PLATFORM_ID => 0,
         IA32_APIC_BASE => state.apic_base,
+        // Locked with VMX/SMX disabled (matches firmware-locked CPU).
+        IA32_FEATURE_CONTROL => IA32_FEATURE_CONTROL_LOCKED,
         IA32_TSC_ADJUST => state.tsc_adjust,
         // The deterministic profile has no updatable microcode image. Intel's
         // discovery sequence writes zero, executes CPUID, then reads this MSR;
         // a zero signature accurately reports that no revision is installed.
         IA32_BIOS_SIGN_ID => 0,
         IA32_UMWAIT_CONTROL => state.umwait_control,
+        IA32_MTRRCAP => IA32_MTRRCAP_VALUE,
         IA32_SYSENTER_CS => state.sysenter_cs,
         IA32_SYSENTER_ESP => state.sysenter_esp,
         IA32_SYSENTER_EIP => state.sysenter_eip,
+        // Machine Check Architecture: 0 error-reporting banks, no MCG_CTL.
+        IA32_MCG_CAP => 0,
+        IA32_MCG_STATUS => 0,
         IA32_MISC_ENABLE => state.misc_enable,
+        idx if (IA32_MTRR_PHYSBASE0..IA32_MTRR_PHYSBASE0 + (MTRR_VARIABLE_RANGES as u32) * 2)
+            .contains(&idx) =>
+        {
+            let pair = ((idx - IA32_MTRR_PHYSBASE0) / 2) as usize;
+            if (idx & 1) == 0 {
+                state.mtrr.phys_base[pair]
+            } else {
+                state.mtrr.phys_mask[pair]
+            }
+        }
+        IA32_MTRR_FIX64K_00000 => state.mtrr.fixed_64k,
+        IA32_MTRR_FIX16K_80000 => state.mtrr.fixed_16k[0],
+        IA32_MTRR_FIX16K_A0000 => state.mtrr.fixed_16k[1],
+        IA32_MTRR_FIX4K_C0000..=IA32_MTRR_FIX4K_F8000 => {
+            state.mtrr.fixed_4k[(index - IA32_MTRR_FIX4K_C0000) as usize]
+        }
         IA32_PAT => state.pat,
+        IA32_MTRR_DEF_TYPE => state.mtrr.def_type,
         // The base profile does not latch a deadline because it does not expose
         // LAPIC deadline mode. Retaining the established zero value keeps the
         // hidden compatibility MSR deterministic.
@@ -181,7 +262,7 @@ pub fn validate_x86_msr_write(
             // invariant clock source: new_adjust = old_adjust + (value-old_tsc).
             state.tsc_adjust = state.tsc_adjust.wrapping_add(value.wrapping_sub(tsc));
         }
-        IA32_PLATFORM_ID => return gp(),
+        IA32_PLATFORM_ID | IA32_FEATURE_CONTROL | IA32_MTRRCAP | IA32_MCG_CAP => return gp(),
         IA32_APIC_BASE => {
             if !crate::identity::valid_apic_base(value) {
                 return gp();
@@ -220,10 +301,67 @@ pub fn validate_x86_msr_write(
             }
             state.sysenter_eip = value;
         }
-        IA32_MISC_ENABLE => {
-            if value != state.misc_enable {
+        IA32_MCG_STATUS => {
+            // Intel SDM Vol. 3B §15.3.1.2: software writes 0 to clear MCIP;
+            // writing any non-zero value raises #GP(0).
+            if value != 0 {
                 return gp();
             }
+        }
+        IA32_MISC_ENABLE => {
+            if (value ^ state.misc_enable) & !MISC_ENABLE_WRITABLE != 0 {
+                return gp();
+            }
+            state.misc_enable = value;
+        }
+        idx if (IA32_MTRR_PHYSBASE0..IA32_MTRR_PHYSBASE0 + (MTRR_VARIABLE_RANGES as u32) * 2)
+            .contains(&idx) =>
+        {
+            let pair = ((idx - IA32_MTRR_PHYSBASE0) / 2) as usize;
+            if (idx & 1) == 0 {
+                // PHYSBASE: bits 63:48 and 11:8 reserved; bits 7:0 = memory type.
+                if value & 0xFFFF_0000_0000_0F00 != 0 || !is_valid_mtrr_type((value & 0xFF) as u8) {
+                    return gp();
+                }
+                flush_tlb = value != state.mtrr.phys_base[pair];
+                state.mtrr.phys_base[pair] = value;
+            } else {
+                // PHYSMASK: bits 63:48 and 10:0 reserved; bit 11 = valid.
+                if value & 0xFFFF_0000_0000_07FF != 0 {
+                    return gp();
+                }
+                flush_tlb = value != state.mtrr.phys_mask[pair];
+                state.mtrr.phys_mask[pair] = value;
+            }
+        }
+        IA32_MTRR_FIX64K_00000 => {
+            if !is_valid_fixed_mtrr(value) {
+                return gp();
+            }
+            flush_tlb = value != state.mtrr.fixed_64k;
+            state.mtrr.fixed_64k = value;
+        }
+        IA32_MTRR_FIX16K_80000 => {
+            if !is_valid_fixed_mtrr(value) {
+                return gp();
+            }
+            flush_tlb = value != state.mtrr.fixed_16k[0];
+            state.mtrr.fixed_16k[0] = value;
+        }
+        IA32_MTRR_FIX16K_A0000 => {
+            if !is_valid_fixed_mtrr(value) {
+                return gp();
+            }
+            flush_tlb = value != state.mtrr.fixed_16k[1];
+            state.mtrr.fixed_16k[1] = value;
+        }
+        IA32_MTRR_FIX4K_C0000..=IA32_MTRR_FIX4K_F8000 => {
+            if !is_valid_fixed_mtrr(value) {
+                return gp();
+            }
+            let slot = (index - IA32_MTRR_FIX4K_C0000) as usize;
+            flush_tlb = value != state.mtrr.fixed_4k[slot];
+            state.mtrr.fixed_4k[slot] = value;
         }
         IA32_PAT => {
             if !is_valid_pat(value) {
@@ -231,6 +369,14 @@ pub fn validate_x86_msr_write(
             }
             flush_tlb = value != state.pat;
             state.pat = value;
+        }
+        IA32_MTRR_DEF_TYPE => {
+            // Bits 7:0 = default type; bit 10 = FE; bit 11 = E; all others reserved.
+            if value & !(0x0C00 | 0xFF) != 0 || !is_valid_mtrr_type((value & 0xFF) as u8) {
+                return gp();
+            }
+            flush_tlb = value != state.mtrr.def_type;
+            state.mtrr.def_type = value;
         }
         IA32_TSC_DEADLINE => {
             // Compatibility MSR: accepted but intentionally not latched.
@@ -464,6 +610,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn mtrr_and_feature_control_msrs_enforce_architectural_validation() {
+        let state = X86MsrState::default();
+        assert_eq!(read_x86_msr(IA32_FEATURE_CONTROL, state, 0), Ok(1));
+        assert_eq!(
+            validate_x86_msr_write(IA32_FEATURE_CONTROL, 1, state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+        assert_eq!(read_x86_msr(IA32_MTRRCAP, state, 0), Ok(IA32_MTRRCAP_VALUE));
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRRCAP, 0, state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+
+        // DEF_TYPE: enable MTRRs + fixed ranges + WB default (0xC06).
+        let eff = validate_x86_msr_write(IA32_MTRR_DEF_TYPE, 0x0C06, state, 0).unwrap();
+        assert!(eff.flush_tlb);
+        assert_eq!(read_x86_msr(IA32_MTRR_DEF_TYPE, eff.state, 0), Ok(0x0C06));
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRR_DEF_TYPE, 0x0C02, state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRR_DEF_TYPE, 0x1C06, state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+
+        // Variable PHYSBASE / PHYSMASK roundtrip and reserved-bit rejection.
+        let base_val = 0x0000_0000_8000_0006; // 2 GiB base, WB
+        let mask_val = 0x0000_FFFF_8000_0800; // 2 GiB mask, valid
+        let eff = validate_x86_msr_write(IA32_MTRR_PHYSBASE0, base_val, eff.state, 0).unwrap();
+        let eff = validate_x86_msr_write(IA32_MTRR_PHYSMASK0, mask_val, eff.state, 0).unwrap();
+        assert_eq!(
+            read_x86_msr(IA32_MTRR_PHYSBASE0, eff.state, 0),
+            Ok(base_val)
+        );
+        assert_eq!(
+            read_x86_msr(IA32_MTRR_PHYSMASK0, eff.state, 0),
+            Ok(mask_val)
+        );
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRR_PHYSBASE0, 0x0001_0000_0000_0006, eff.state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRR_PHYSMASK0, 0x0000_FFFF_8000_0801, eff.state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
+
+        // Fixed MTRRs accept all valid types (WB=6) and reject reserved type 7.
+        let all_wb = 0x0606_0606_0606_0606;
+        let eff = validate_x86_msr_write(IA32_MTRR_FIX64K_00000, all_wb, eff.state, 0).unwrap();
+        let eff = validate_x86_msr_write(IA32_MTRR_FIX4K_F8000, all_wb, eff.state, 0).unwrap();
+        assert_eq!(
+            read_x86_msr(IA32_MTRR_FIX64K_00000, eff.state, 0),
+            Ok(all_wb)
+        );
+        assert_eq!(
+            read_x86_msr(IA32_MTRR_FIX4K_F8000, eff.state, 0),
+            Ok(all_wb)
+        );
+        assert_eq!(
+            validate_x86_msr_write(IA32_MTRR_FIX16K_80000, 0x0706_0606_0606_0606, eff.state, 0),
+            Err(X86MsrFault::GeneralProtection)
+        );
     }
 
     #[test]

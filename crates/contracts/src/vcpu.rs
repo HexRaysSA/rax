@@ -544,6 +544,22 @@ pub trait VCpu: Send {
     /// implements MMIO-BAR routing.
     fn set_pci_bridge(&mut self, _bridge: Arc<Mutex<PciStub>>, _ap_base: u64, _ap_end: u64) {}
 
+    /// Attach shared PC firmware physical address map (High BIOS ROM, i440FX PAM
+    /// shadowing, legacy VGA aperture, A20 gate, and invalidation epoch).
+    fn attach_x86_pc_firmware(
+        &mut self,
+        _firmware: Arc<rax_devices_core::pc_firmware::PcFirmwareMap>,
+    ) {
+    }
+
+    /// Perform an architectural x86 firmware reset (`hard == false` for CPU-only
+    /// warm reset preserving MTRRs; `hard == true` for system reset).
+    fn reset_x86_firmware_cpu(&mut self, _hard: bool) -> Result<()> {
+        Err(Error::InvalidConfig(
+            "x86 firmware CPU reset is not supported by this backend".into(),
+        ))
+    }
+
     /// Attach x86_64 real-mode BIOS state for El-Torito boot. Default no-op —
     /// only the x86_64 emulator backend services BIOS interrupts directly.
     fn attach_x86_64_bios(&mut self, _cdrom: Option<Arc<Vec<u8>>>, _mem_bytes: u64) {}

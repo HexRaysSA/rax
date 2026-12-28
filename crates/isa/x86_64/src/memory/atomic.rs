@@ -22,6 +22,9 @@ impl Mmu {
         if reservations::write_watches_active() {
             return None;
         }
+        if self.pc_firmware.is_some() {
+            return self.pc_firmware_atomic_ram_ptr(paddr, size);
+        }
         match size {
             1 => self.ram_ptr::<1>(paddr),
             2 => self.ram_ptr::<2>(paddr),

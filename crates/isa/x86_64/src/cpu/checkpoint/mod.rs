@@ -20,6 +20,8 @@ const PORT_INPUT_TAG: &[u8; 8] = b"RAXX8609";
 const IOAPIC_PORT_INPUT_TAG: &[u8; 8] = b"RAXX8610";
 const PORT_REPLY_TAG: &[u8; 8] = b"RAXX8611";
 const IOAPIC_PORT_REPLY_TAG: &[u8; 8] = b"RAXX8612";
+const MTRR_TAG: &[u8; 8] = b"RAXX8613";
+const IOAPIC_MTRR_TAG: &[u8; 8] = b"RAXX8614";
 const MAX_PAYLOAD: usize = 16 * 1024 * 1024 - TAG.len();
 
 #[derive(Serialize, Deserialize)]
@@ -55,6 +57,15 @@ struct PortReplyVersion<T> {
     reply: PortInputReply,
 }
 
+#[derive(Serialize, Deserialize)]
+struct MtrrVersion<T> {
+    base: Version5<T>,
+    nmi_blocked: bool,
+    port: Option<u16>,
+    reply: Option<PortInputReply>,
+    mtrr: rax_model_x86_64::system::X86MtrrState,
+}
+
 mod codec;
 
 pub use rax_state::x86_64::X86_64Config;
@@ -73,6 +84,9 @@ struct Context {
     // Implied by the envelope tag, keeping all previous bodies unchanged.
     #[serde(skip)]
     nmi_blocked: bool,
+    // Carried by the RAXX8613/14 envelope when non-default, keeping older layouts unchanged.
+    #[serde(skip)]
+    mtrr: rax_model_x86_64::system::X86MtrrState,
     id: u32,
     insn_count: u64,
     instruction_faulted: bool,
@@ -103,6 +117,31 @@ impl Context {
     fn validate(&self, target: &X86_64Vcpu) -> Result<()> {
         if !crate::identity::valid_apic_base(self.apic_base) {
             return Err(invalid("unsupported APIC_BASE state"));
+        }
+        if self.mtrr.def_type & !(0x0C00 | 0xFF) != 0
+            || !rax_model_x86_64::system::is_valid_mtrr_type((self.mtrr.def_type & 0xFF) as u8)
+            || self.mtrr.phys_base.iter().any(|&v| {
+                v & 0xFFFF_0000_0000_0F00 != 0
+                    || !rax_model_x86_64::system::is_valid_mtrr_type((v & 0xFF) as u8)
+            })
+            || self
+                .mtrr
+                .phys_mask
+                .iter()
+                .any(|&v| v & 0xFFFF_0000_0000_07FF != 0)
+            || !rax_model_x86_64::system::is_valid_fixed_mtrr(self.mtrr.fixed_64k)
+            || self
+                .mtrr
+                .fixed_16k
+                .iter()
+                .any(|&v| !rax_model_x86_64::system::is_valid_fixed_mtrr(v))
+            || self
+                .mtrr
+                .fixed_4k
+                .iter()
+                .any(|&v| !rax_model_x86_64::system::is_valid_fixed_mtrr(v))
+        {
+            return Err(invalid("invalid MTRR state"));
         }
         if self.id != target.id || self.user.is_some() != target.user.is_some() {
             return Err(invalid("CPU identity or process binding mode differs"));
@@ -163,6 +202,7 @@ impl Context {
         cpu.checks_vector_enables = target.checks_vector_enables;
         cpu.apic_base = self.apic_base;
         cpu.nmi_blocked = self.nmi_blocked;
+        cpu.mtrr = self.mtrr;
         cpu.regs = self.regs;
         cpu.sregs = self.sregs;
         cpu.restore_emulator_state(&self.emulator)?;
@@ -221,6 +261,7 @@ impl X86_64Vcpu {
             IOAPIC_NMI_BLOCKED_TAG,
             IOAPIC_PORT_INPUT_TAG,
             IOAPIC_PORT_REPLY_TAG,
+            IOAPIC_MTRR_TAG,
         ]
         .iter()
         .any(|tag| raw.starts_with(*tag))
@@ -306,6 +347,7 @@ impl X86_64Vcpu {
             misc_enable: _,
             pat: _,
             umwait_control: _,
+            mtrr,
             pkru: _,
             mxcsr: _,
             xcr0,
@@ -434,6 +476,7 @@ impl X86_64Vcpu {
         let context = Context {
             apic_base: *apic_base,
             nmi_blocked: *nmi_blocked,
+            mtrr: *mtrr,
             id: *id,
             insn_count: *insn_count,
             instruction_faulted: *instruction_faulted,

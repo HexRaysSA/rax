@@ -18,6 +18,20 @@ impl X86_64Vcpu {
     /// no code page has been written.
     #[inline(always)]
     pub(super) fn drain_smc(&mut self) {
+        if self.mmu.sync_firmware_epoch() {
+            self.clear_decode_cache();
+            self.mmu.clear_code_pages();
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            {
+                self.clear_jit_lookup_tables();
+                if self.jit_active_source_range.is_some() {
+                    self.jit_active_region_stale = true;
+                }
+            }
+        }
         if self.mmu.has_smc_dirty() {
             for page_base in self.mmu.take_smc_dirty() {
                 self.invalidate_code_page(page_base);
@@ -39,6 +53,7 @@ impl X86_64Vcpu {
         let remote = self.kick.take(kick_bits::SMC | kick_bits::TLB);
         if remote & kick_bits::TLB != 0 {
             self.mmu.flush_tlb();
+            let _ = self.mmu.sync_firmware_epoch();
         }
         if remote & kick_bits::SMC != 0 {
             self.clear_decode_cache();

@@ -14,7 +14,7 @@ reader and writer used by controllers.
 | `audio` | AC'97 |
 | `bus`, `pci` | Re-exports of the [device core](../../crates/devices/core/src/) |
 | `checkpoint` | Bounded decoding for saved device state |
-| `display` | VGA registers, palette and video memory, without output |
+| `display` | VGA registers, palette, VBE DISPI, and 16 MiB linear framebuffer (wired as `00:02.0` StdVGA in `--bios` mode, without a host window) |
 | `dma` | 8237 DMA controllers |
 | `firmware` | QEMU firmware configuration |
 | `input` | 8042 keyboard and mouse controller |
@@ -36,8 +36,8 @@ The Cortex-M NVIC is part of the CPU and stays in
 The S5L8900 [NOR model](../../crates/devices/src/soc/s5l8900/nor.rs) holds the
 flash command state. Its board keeps the array contents in guest RAM.
 
-[PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC
-and HPET. The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by
+[PC devices](../../crates/devices/pc/src/) supply the local APIC, I/O APIC,
+HPET and PIIX4 ACPI power-management controller (`Piix4Pm`). The [PL011](../../crates/devices/arm/src/pl011.rs) is shared by
 Arm machines and the vCPU interface.
 
 `rax-devices-arm` owns distributor, redistributor and CPU interface state. The AArch64
@@ -83,9 +83,22 @@ The maintained PC machine includes the conventional serial-oriented platform nee
 - primary and secondary IDE paths;
 - floppy controller work;
 - system-control ports;
-- QEMU-style `fw_cfg`;
-- Bochs-style debug port;
-- ATAPI CD support for the ISO path.
+- QEMU-style `fw_cfg` (I/O and DMA interface at `0x514..0x51B` in real-firmware mode);
+- Bochs-style debug port (`0xE9` by default, configurable via `--debugcon-port`, e.g. `0x402` for SeaBIOS);
+- ATAPI CD support for the ISO path and IDE Primary/Secondary channels;
+- HPET at `0xFED0_0000` (routed through the software x86 MMU as well as the VMM MMIO bus).
+
+### Real-firmware PC chipset (`--bios`)
+
+When launched with `--arch x86-64 --backend emulator --bios <ROM>`, the PC machine switches to a canonical QEMU `-machine pc` Bus 0 chipset topology:
+
+- `00:00.0` Intel i440FX PMC (`8086:1237`) with PAM0–PAM6 (`0x59..0x5F`) ROM/shadow-RAM routing and `0xA0000..0xBFFFF` VGA aperture arbitration;
+- `00:01.0` Intel PIIX3 ISA bridge (`8086:7000`) with `PIRQRC[A..D]` (`0x60..0x63`) and per-pin PIC ELCR (`0x4D0`/`0x4D1`);
+- `00:01.1` Intel PIIX3 IDE (`8086:7010`) with BAR4 16-byte Bus Master DMA (`Piix3IdeBmdma`) for ATA (`--ide-image`) and ATAPI (`--cdrom`);
+- `00:01.3` Intel PIIX4 PM (`8086:7113`) with ACPI `PM1a_EVT`/`PM1a_CNT`/`PM_TMR`/`GPE0` (`PMBA=0x0600`), SCI on IRQ 9, and ACPI `_S5_` shutdown;
+- `00:02.0` QEMU/Bochs Standard VGA (`1234:1111`) with 16 MiB BAR0 linear framebuffer, 4 KiB BAR2 MMIO register space, VBE DISPI (`0x01CE`/`0x01CF`), legacy `0xA0000..0xBFFFF` aperture, and optional `--vga-bios` PCI Expansion ROM.
+
+When `--pci-devices` is combined with `--bios`, optional PCI endpoints begin at slot `00:03.0` so they do not collide with the chipset functions. Legacy direct-kernel and El Torito launches keep the original slot layout unchanged.
 
 The serial console is interrupt-driven in the documented path so host keyboard input can reach the guest. The terminal front end uses a QEMU-style `Ctrl-A` multiplexer and restores host termios state on ordinary and guarded failure paths.
 
@@ -131,7 +144,7 @@ A device can have correct registers and still fail because the interrupt path is
 
 ## VGA boundary
 
-VGA is not wired into the maintained PC machine. The legacy `0xa0000` aperture conflicts with assumptions in the flat RAM model, and the project’s primary interaction surface is serial. Do not advertise graphical output or infer VGA support from any dormant/model code.
+In direct-kernel and legacy El Torito modes, VGA is not wired into the PC machine; serial is the primary console. In real-firmware (`--bios`) mode, `00:02.0` StdVGA is wired with legacy `0xA0000..0xBFFFF` memory decoding, VGA/VBE DISPI ports, a 16 MiB BAR0 linear framebuffer, a 4 KiB BAR2 MMIO window, and an optional `--vga-bios` Expansion ROM so real firmware (such as SeaBIOS + `vgabios-stdvga.bin`) and guest display drivers can initialize cleanly. StdVGA renders only into guest-accessible VRAM/LFB memory and does not open a host graphical window.
 
 ## AArch64 virtual platform devices
 

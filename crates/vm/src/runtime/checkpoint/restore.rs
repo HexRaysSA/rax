@@ -62,6 +62,11 @@ impl Vmm {
                 "checkpoint PCI topology does not match target machine".to_string(),
             ));
         }
+        if snapshot.config.has_pc_firmware() != self.checkpoint_config.has_pc_firmware() {
+            return Err(Error::InvalidConfig(
+                "checkpoint PC firmware mode does not match target machine".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -432,6 +437,9 @@ impl Vmm {
             devices
                 .pit
                 .set_channel2_gate_at(pc.speaker_gate(), publication_clock.elapsed_nanos);
+            if let Some(elcr) = pc.software_pic_elcr() {
+                devices.pic.restore_elcr(elcr);
+            }
             if let Some(inputs) = software_pic_inputs {
                 devices.pic.restore_irq_input_levels(inputs);
             } else if !native_irqchip {

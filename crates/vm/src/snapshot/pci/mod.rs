@@ -300,21 +300,28 @@ impl PciSnapshot {
         if config.arch != ArchKind::X86_64 || config.pci_devices != self.endpoints.is_some() {
             return Err(invalid("PCI/config topology mismatch"));
         }
-        if self.bridge.len() < 20
-            || self.bridge.len() > 4096
-            || self.bridge.get(..8) != Some(b"RAXPCI01".as_slice())
-        {
+        let is_v1 = self.bridge.get(..8) == Some(b"RAXPCI01".as_slice());
+        let is_v2 =
+            config.has_pc_firmware() && self.bridge.get(..8) == Some(b"RAXPCI02".as_slice());
+        if self.bridge.len() < 20 || self.bridge.len() > 4096 || (!is_v1 && !is_v2) {
             return Err(invalid("invalid bridge record"));
         }
         let functions = u32::from_le_bytes(self.bridge[12..16].try_into().unwrap());
         let windows = u32::from_le_bytes(self.bridge[16..20].try_into().unwrap());
-        let expected = if self.endpoints.is_some() {
+        let expected = if config.has_pc_firmware() {
+            if self.endpoints.is_some() {
+                (10, 9)
+            } else {
+                (5, 3)
+            }
+        } else if self.endpoints.is_some() {
             (6, 6)
         } else {
             (1, 0)
         };
+        let fn_bytes = if is_v2 { 312 } else { 307 };
         if (functions, windows) != expected
-            || self.bridge.len() != 20 + functions as usize * 307 + windows as usize * 21
+            || self.bridge.len() != 20 + functions as usize * fn_bytes + windows as usize * 21
         {
             return Err(invalid("unsupported PCI runtime profile"));
         }

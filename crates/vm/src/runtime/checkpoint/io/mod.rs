@@ -34,10 +34,13 @@ impl Vmm {
         if rtc {
             self.poll_pc_rtc()?;
         }
+        let pci_bridge = self.pci_devices.as_ref().map(|p| p.bridge());
         let keyboard = self.pc_devices.as_ref().map(|pc| port_io::KeyboardIrqs {
             pc,
             pic: &self.pic,
             vm: &*self.vm,
+            pci: pci_bridge.as_ref(),
+            kicks: &self.vcpu_kicks,
         });
         let reply = match event {
             VcpuExit::IoIn { port, size } => self.io_bus.with_stopped(|bus| {

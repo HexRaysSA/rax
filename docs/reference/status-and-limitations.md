@@ -22,7 +22,7 @@ This page consolidates the current project boundary. It is intentionally conserv
 
 | Guest | Software execution | Hardware backend | Machine-level result | Principal evidence | Current boundary |
 |---|---|---|---|---|---|
-| x86-64 | interpreter plus admitted SMIR native regions | KVM on Linux x86-64; HVF on appropriate Intel macOS path | direct Linux boot, legacy real-mode/ISO path, PC platform | direct ISA tests, KVM/QEMU differential targets, generated inventories, JIT equivalence tests, machine tests | software Linux and JIT coverage are narrower than the architecture as a whole |
+| x86-64 | interpreter plus admitted SMIR native regions | KVM on Linux x86-64; HVF on appropriate Intel macOS path | direct Linux boot, legacy real-mode/ISO path, real-firmware PC (`--bios`, SeaBIOS/WinPE), PC platform | direct ISA tests, KVM/QEMU differential targets, generated inventories, JIT equivalence tests, machine tests (`pc_seabios_boot`, `realmode_boot`) | software Linux, real-firmware PC (`--backend emulator` only), and JIT coverage are narrower than the architecture as a whole |
 | AArch64 | interpreter plus native-lowering paths | HVF on Apple Silicon | AArch64 Linux virtual machine | native EL0 or QEMU differential tests, generated Arm data, machine boot, SMIR tests | advanced extension breadth is not equivalent to full system/profile conformance |
 | AArch32/Thumb | software cores and profile-specific machines, with native regions on x86-64 and AArch64 hosts in `rax-user`, on the S3C64xx, ARM926 and S5L8900 boards, and for Cortex-M guests | none | Armv6 Linux on the S3C6410 board, and machine-specific paths including Cortex-M and SoC work | direct ISA tests, QEMU/ASL-derived cases, microkernel | the checked-in Armv6 Linux image reaches a BusyBox shell; no other 32-bit Linux image has a recorded shell result |
 | Hexagon | packet-aware software emulator plus native packets on x86-64 and AArch64 hosts | none | bare-metal ELF and Comet HVM Linux | scalar/control/float/memory/HVX differential targets plus bare-metal test | Comet uses one virtual processor |
@@ -68,6 +68,7 @@ in the linked results. Bare-metal Intel macOS qualification remains open.
 - the software machine has a serial-oriented PC platform and direct Linux loading;
 - KVM provides a hardware-backed x86 execution path on suitable Linux hosts;
 - the real-mode/El Torito/ATAPI route has a registered real-mode machine test (`realmode_boot`). TempleOS V5.03 is an [earlier result](../getting-started/bare-metal-and-iso.md) on this route and currently stops with a triple fault during startup;
+- the real-firmware PC route (`--arch x86-64 --backend emulator --bios <ROM>`) boots from the architectural `0xFFFF_FFF0` reset vector on an i440FX + PIIX3/PIIX4 + headless StdVGA platform with PAM shadowing, A20 masking, `fw_cfg` DMA ACPI tables, IDE BMDMA, ELCR, HPET, PIIX4 PM, and self-contained `.rxc` checkpoints (config schema 4, `RAXPCD06`). `pc_seabios_boot` verifies synthetic ROMs and real SeaBIOS `1.17.0` POST/MBR/ACPI `_S5_` shutdown on 1 and 2 vCPUs; unmodified Windows 10 PE `10.0.19041.1` x64 is boot-demonstrated end-to-end with persistent IDE FAT16 storage and clean `wpeutil shutdown`;
 - x86-64-host and AArch64-host SMIR paths exist with different admission contracts.
 
 ### Required x86-64 qualifications
@@ -76,8 +77,9 @@ in the linked results. Bare-metal Intel macOS qualification remains open.
 - KVM differential results apply only to cases that actually execute on the host CPU and to the compared state projection.
 - APX cannot be described as hardware-verified in this repository setup; encoding and semantic checks use LLVM/documentation-oriented evidence.
 - The software Linux path is known against constrained kernels and command lines; it is not equivalent to arbitrary KVM boot compatibility.
+- Real-firmware PC (`--bios`) is supported only on `--backend emulator` (rejected on KVM and HVF). Under `--threading-mode deterministic` with multiple vCPUs, SeaBIOS's `SMPLock` spin-wait can livelock against the fixed 1,000-instruction quantum; use default parallel scheduling for multi-vCPU SeaBIOS guests.
 - The software PC, native KVM and hosted Intel HVF have [guest-driven AP startup tests](#vm-smp).
-- VGA is not a generally usable wired console; serial is the maintained interface.
+- StdVGA in `--bios` mode is headless (VRAM/LFB/VBE DISPI backing without a host display window); serial and `--debugcon` remain the host-visible output surfaces. Direct-kernel and legacy El Torito modes do not wire VGA.
 - Optional PCI interrupts and guest-driver behavior remain narrower than a production PC hypervisor.
 
 ## Arm status

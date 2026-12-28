@@ -225,6 +225,24 @@ The public selector currently exposes revisions from V4 through V69 and defaults
 
 This selects the real-mode mini-BIOS and El Torito/ATAPI route. An earlier version booted TempleOS V5.03 this way. In the current version, the tested TempleOS image starts to load and then stops with a triple fault. See [Machines and boot](../architecture/machines.md#x86-legacy-firmware-and-iso-path). Neither result says how other PC operating systems behave.
 
+## Real-firmware x86 PC boot (`--bios`)
+
+```sh
+./target/release/rax \
+    --arch x86-64 \
+    --backend emulator \
+    --memory 2G \
+    --bios /usr/share/seabios/bios-256k.bin \
+    --vga-bios /usr/share/seabios/vgabios-stdvga.bin \
+    --cdrom /path/to/boot.iso \
+    --boot-order d \
+    --no-reboot \
+    --debugcon seabios.log \
+    --debugcon-port 0x402
+```
+
+This boots unmodified legacy PC firmware from `0xFFFF_FFF0` on an `i440FX` + `PIIX3`/`PIIX4` + headless `StdVGA` platform (`--backend emulator` only). See [Bare-metal programs and bootable ISO images](bare-metal-and-iso.md#real-firmware-x86-pc-boot---bios).
+
 ## Enable observability features
 
 Build the code behind trace, GDB, and profiling flags:

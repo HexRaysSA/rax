@@ -76,6 +76,7 @@ between crates.
 | `microkernel_multiarch` | `suites/machine/microkernel/multiarch.rs` |
 | `pgo_build_script` | `suites/tooling/pgo/build.rs` |
 | `pgo_script_safe` | `suites/tooling/pgo/safety.rs` |
+| `pc_seabios_boot` | `suites/machine/pc/seabios_boot.rs` |
 | `realmode_boot` | `suites/machine/pc/real_mode_boot.rs` |
 | `riscv_boot` | `suites/machine/riscv_virt/boot.rs` |
 | `riscv_diff` | `suites/differential/riscv/scalar.rs` |

@@ -146,6 +146,7 @@ Use the image expected by the selected machine:
 | x86 software Linux | ELF `vmlinux` or bzImage | `make linux` and `make run-linux` use an ELF `vmlinux`. A bzImage starts more slowly, because it decompresses itself in the guest. The bundled `guests/linux/x86_64/Image` is a bzImage. |
 | x86 KVM | bzImage or ELF `vmlinux` | Hardware-backed boot path; may also consume an initrd. |
 | x86 legacy firmware/ISO | bootable ISO | Uses the real-mode mini-BIOS and El Torito/ATAPI path, not direct Linux loading. |
+| x86 real-firmware PC (`--bios`) | PC BIOS ROM + optional `--vga-bios`, `--cdrom`, `--ide-image` | Boots unmodified legacy PC firmware (e.g. SeaBIOS) from `0xFFFF_FFF0` on `--backend emulator`. |
 | AArch32/SoC paths | machine-specific image plus, where required, DTB/load information | The bundled ARMv6 Linux image boots to a BusyBox shell on the [S3C64xx board](../architecture/machines.md#32-bit-arm-paths). Other 32-bit Arm images and boards have no recorded shell boot. |
 
 Do not infer image support from filename extensions alone. ELF machine metadata, Linux `Image` magic, command-line architecture selection, and the chosen machine all participate in configuration.
@@ -176,7 +177,7 @@ The exact guest console device differs by machine:
 - x86 uses the serial path selected by `console=ttyS0`;
 - AArch64 uses the PL011 path selected by `console=ttyAMA0`.
 
-VGA source presence does not imply a wired graphical console. Treat the current PC machine as serial-first.
+Direct-kernel and legacy El Torito launches do not wire VGA. Real-firmware (`--bios`) launches wire headless `00:02.0` StdVGA without a host graphical window, so serial and `--debugcon` remain the host-visible output surfaces.
 
 ## Adding tracing, GDB, profiling, or checkpoints
 

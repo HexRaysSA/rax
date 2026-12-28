@@ -337,9 +337,9 @@ arm_dtb = "guests/microkernel/dtb/s3c6410-smdk6410.dtb"
 
 This is the TOML equivalent of the CLI `--dtb` input. The S3C64xx board needs a device tree, either from this field or from `dtbs/s3c6410-smdk6410.dtb` next to the kernel. The ARMv5TEJ boards accept one. The AArch64 virtual machine generates its device tree and ignores the field.
 
-## PCI storage
+## Storage and PC firmware
 
-Use `[storage.nvme]` or `[storage.ahci]` for an x86 raw disk image.
+Use `[storage.nvme]`, `[storage.ahci]`, `[storage.ide_primary]`, or `[storage.cdrom]` for x86 disk and ISO images.
 Paths are relative to the configuration file. Each table requires `path`.
 The optional `mode` accepts `read_only`, `read_write` or `copy_on_write`.
 The optional `max_bytes` takes a quoted size like `memory`. The example shows the default mode and size limit.
@@ -350,6 +350,8 @@ path = "disk.raw"
 mode = "copy_on_write"
 max_bytes = "4G"
 ```
+
+Top-level PC firmware fields (`bios`, `vga_bios`, `cdrom`, `boot_order`, `no_reboot`, `debugcon`, `debugcon_port`) configure the `--bios` real-firmware PC platform on `arch = "x86_64"` and `backend = "emulator"`. Relative `bios`, `vga_bios`, `cdrom`, and `debugcon` paths are resolved relative to the TOML file.
 
 ## Full schema table
 
@@ -365,7 +367,7 @@ max_bytes = "4G"
 | `hvf_parallel_vcpus` | boolean | false | `--hvf-parallel-vcpus` |
 | `io_threads` | integer | 2 workers for the NVMe and AHCI controllers. I/O runs inline with zero, with `deterministic` threading or with a retirement clock. | `--io-threads` |
 | `tso_policy` | enum | `auto`, also accepts `strict` and `relaxed`. See [memory ordering](command-line.md#scheduling-and-time) of x86-64 guests on AArch64 hosts. | `--tso-policy` |
-| `kernel` | path | required for ordinary launch | `--kernel` |
+| `kernel` | path | required for ordinary launch unless `bios` is set | `--kernel` |
 | `initrd` | path | optional | `--initrd` |
 | `cmdline` | string | architecture-specific default | `--cmdline` |
 | `hexagon_board` | enum | `baremetal`, also accepts `comet` and `monitor` | `--hexagon-board` |
@@ -381,8 +383,15 @@ max_bytes = "4G"
 | `arm_entry` | address | image/machine-derived, ARMv5TEJ only | `--arm-entry` |
 | `arm_load_addr` | address | image/machine-derived, ARMv5TEJ only | `--arm-load-addr` |
 | `arm_dtb` | path | [needed by S3C64xx](#arm_dtb), optional for ARMv5TEJ, ignored by AArch64 | `--dtb` |
-| `pci_devices` | boolean | enabled by an image attachment, otherwise false | `--pci-devices` |
-| `storage` | table | no images attached | [Raw disk images](command-line.md#raw-disk-images) |
+| `pci_devices` | boolean | enabled by an NVMe/AHCI image attachment, otherwise false | `--pci-devices` |
+| `storage` | table | no images attached (`nvme`, `ahci`, `ide_primary`, `cdrom`) | [Raw disk images](command-line.md#raw-disk-images) |
+| `bios` | path | absent (direct-kernel/ISO path); enables real-firmware PC mode when set | `--bios` |
+| `vga_bios` | path | absent; PCI Expansion ROM for `00:02.0` StdVGA | `--vga-bios` |
+| `cdrom` | path | absent; read-only ISO on Secondary IDE Master | `--cdrom` |
+| `boot_order` | string | firmware default (`c`, `d`, `cd`, `dc`) | `--boot-order` |
+| `no_reboot` | boolean | false | `--no-reboot` |
+| `debugcon` | path | stderr | `--debugcon` |
+| `debugcon_port` | integer | `0xE9` (233) | `--debugcon-port` |
 
 ## Validation behavior
 
@@ -403,6 +412,7 @@ The source currently constrains important combinations:
 - `armv7a`, `armv5tej` and `cortex_m` use the software emulator, and any other backend is rejected;
 - `armv8a32` and `cortex_r` have no working backend;
 - AArch64 with KVM is rejected;
+- `bios` requires `arch = "x86_64"` and `backend = "emulator"` (rejected on KVM and HVF);
 - HVF runs x86-64 guests on Intel macOS and AArch64 guests on Apple Silicon, in a build with the `hvf` feature.
 
 When a configuration fails, do not “fix” it by silently substituting another backend in documentation. State the supported combination.

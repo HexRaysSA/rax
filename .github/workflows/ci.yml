@@ -268,6 +268,7 @@ jobs:
             --test aarch64_mmu \
             --test x86_64_paging \
             --test aarch64_smir_programs \
+            --test pc_seabios_boot \
             --test realmode_boot \
             --test riscv_boot \
             --test riscv_smir_x86_jit \

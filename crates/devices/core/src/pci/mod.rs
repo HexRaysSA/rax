@@ -30,6 +30,8 @@ pub trait PciIrqSink: Send + Sync {
 }
 
 #[cfg(test)]
+mod config_tests;
+#[cfg(test)]
 mod ram_profile_tests;
 
 /// PCI configuration space ports.
@@ -46,6 +48,39 @@ const CONFIG_ADDRESS_ENABLE: u32 = 1 << 31;
 const BAR0_OFFSET: usize = 0x10;
 /// Header-type-0 has 6 BARs (BAR0..BAR5).
 const NUM_BARS: usize = 6;
+/// Offset of the Header-type-0 Expansion ROM Base Address Register.
+pub const ROM_BAR_OFFSET: usize = 0x30;
+
+/// Describes an Expansion ROM BAR (`0x30`) attached to a Header-type-0 function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RomBar {
+    /// Power-of-two window size in bytes (`>= 0x10000`, `>= bytes.len()`).
+    pub size: u32,
+    /// Immutable ROM image bytes (reads past `bytes.len()` return `0`).
+    pub bytes: Arc<Vec<u8>>,
+}
+
+impl RomBar {
+    pub fn new(bytes: Arc<Vec<u8>>) -> Self {
+        let min_size = bytes.len().max(0x1_0000);
+        let size = u32::try_from(min_size.next_power_of_two())
+            .expect("PCI Expansion ROM size must fit in 32-bit BAR");
+        Self { size, bytes }
+    }
+
+    fn size_mask(&self) -> u32 {
+        !(self.size.wrapping_sub(1))
+    }
+
+    fn read_back(&self, raw: u32) -> u32 {
+        let enable = raw & 1;
+        if (raw & 0xFFFF_F800) == 0xFFFF_F800 {
+            self.size_mask() | enable
+        } else {
+            (raw & self.size_mask()) | enable
+        }
+    }
+}
 
 /// Describes a single Base Address Register so that BAR sizing works.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,29 +200,127 @@ fn low_bits_mask(io: bool) -> u32 {
 pub struct ConfigSpace {
     bytes: [u8; CONFIG_SPACE_SIZE],
     bars: [Option<Bar>; NUM_BARS],
+    wmask: [u8; CONFIG_SPACE_SIZE],
+    w1cmask: [u8; CONFIG_SPACE_SIZE],
+    rom_bar: Option<RomBar>,
 }
 
 impl ConfigSpace {
-    /// Create an empty config space (all zero). The header type defaults to 0.
+    /// Create an empty config space (all zero, unrestricted write mask).
     pub fn new() -> Self {
         ConfigSpace {
             bytes: [0u8; CONFIG_SPACE_SIZE],
             bars: [None; NUM_BARS],
+            wmask: [0xFF; CONFIG_SPACE_SIZE],
+            w1cmask: [0x00; CONFIG_SPACE_SIZE],
+            rom_bar: None,
         }
     }
 
-    /// Build a typical header-type-0 device config space.
+    /// Build a typical header-type-0 device config space with standard PCI
+    /// read-only and RW1C header write masks.
     pub fn device(vendor_id: u16, device_id: u16, class_code: u32, header_type: u8) -> Self {
         let mut cs = ConfigSpace::new();
         cs.set_u16(0x00, vendor_id);
         cs.set_u16(0x02, device_id);
-        // class_code occupies bytes 0x09 (base), 0x0a (sub), 0x0b? No:
         // 0x08 = revision, 0x09..0x0b = prog-if/subclass/class.
         cs.set_u8(0x09, (class_code & 0xff) as u8); // prog IF
         cs.set_u8(0x0a, ((class_code >> 8) & 0xff) as u8); // subclass
         cs.set_u8(0x0b, ((class_code >> 16) & 0xff) as u8); // base class
         cs.set_u8(0x0e, header_type);
+        // Standard PCI Header Type 0/1 write masks:
+        // Vendor/Device ID (0x00..0x04), Rev/Class (0x08..0x0C), Header Type (0x0E),
+        // unimplemented BARs (0x10..0x28), Subsystem ID (0x2C..0x30),
+        // unimplemented Expansion ROM BAR (0x30..0x34), Capabilities pointer (0x34),
+        // Interrupt Pin (0x3D), and Min_Gnt/Max_Lat (0x3E..0x40) are read-only.
+        // Implemented BARs and Expansion ROM BARs are handled in apply_guest_write_byte.
+        cs.set_write_mask_range(0x00, 4, 0x00);
+        cs.set_write_mask(0x04, 0xFF);
+        cs.set_write_mask(0x05, 0x07);
+        cs.set_write_mask(0x06, 0x00);
+        cs.set_write_mask(0x07, 0x00);
+        cs.set_w1c_mask(0x07, 0xF9);
+        cs.set_write_mask_range(0x08, 4, 0x00);
+        cs.set_write_mask(0x0E, 0x00);
+        cs.set_write_mask_range(BAR0_OFFSET, NUM_BARS * 4, 0x00);
+        cs.set_write_mask_range(0x2C, 4, 0x00);
+        cs.set_write_mask_range(ROM_BAR_OFFSET, 4, 0x00);
+        cs.set_write_mask(0x34, 0x00);
+        cs.set_write_mask(0x3D, 0x00);
+        cs.set_write_mask_range(0x3E, 2, 0x00);
         cs
+    }
+
+    /// Set the writable bit mask for a single config-space byte.
+    pub fn set_write_mask(&mut self, offset: usize, mask: u8) {
+        self.wmask[offset] = mask;
+    }
+
+    /// Set the writable bit mask for a contiguous slice of config space.
+    pub fn set_write_mask_range(&mut self, start: usize, len: usize, mask: u8) {
+        for slot in &mut self.wmask[start..start + len] {
+            *slot = mask;
+        }
+    }
+
+    /// Set the write-1-to-clear bit mask for a single config-space byte.
+    pub fn set_w1c_mask(&mut self, offset: usize, mask: u8) {
+        self.w1cmask[offset] = mask;
+    }
+
+    /// Attach an Expansion ROM BAR (`0x30..0x33`) to this function.
+    pub fn set_rom_bar(&mut self, bytes: Arc<Vec<u8>>) {
+        self.rom_bar = Some(RomBar::new(bytes));
+    }
+
+    /// Builder-style Expansion ROM BAR setter.
+    pub fn with_rom_bar(mut self, bytes: Arc<Vec<u8>>) -> Self {
+        self.set_rom_bar(bytes);
+        self
+    }
+
+    /// Inspect raw config-space bytes (host-side / config hook use).
+    pub fn raw_bytes(&self) -> &[u8; CONFIG_SPACE_SIZE] {
+        &self.bytes
+    }
+
+    /// Apply a guest byte write at `offset`, honoring BAR raw probe storage,
+    /// read-only masks, and write-1-to-clear masks.
+    fn apply_guest_write_byte(&mut self, offset: usize, value: u8) {
+        let is_bar = self.bar_at(offset).is_some()
+            || (offset >= BAR0_OFFSET + 4
+                && offset < BAR0_OFFSET + NUM_BARS * 4
+                && self
+                    .bars
+                    .get((offset - BAR0_OFFSET) / 4 - 1)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|b| !b.io && b.bits64));
+        let is_rom =
+            self.rom_bar.is_some() && (ROM_BAR_OFFSET..ROM_BAR_OFFSET + 4).contains(&offset);
+        if is_bar || is_rom {
+            self.bytes[offset] = value;
+            return;
+        }
+        let old = self.bytes[offset];
+        let wm = self.wmask[offset];
+        let w1c = self.w1cmask[offset];
+        self.bytes[offset] = ((old & !wm) | (value & wm)) & !(value & w1c);
+    }
+
+    fn decoded_rom_window(&self) -> Option<(u64, u64, &Arc<Vec<u8>>)> {
+        let rom = self.rom_bar.as_ref()?;
+        let mem_decode = (self.get_u32(0x04) & 2) != 0;
+        let raw = self.get_u32(ROM_BAR_OFFSET);
+        let rom_enable = (raw & 1) != 0;
+        let probing = (raw & 0xFFFF_F800) == 0xFFFF_F800;
+        let base = u64::from(raw & rom.size_mask());
+        if mem_decode && rom_enable && !probing && base != 0 {
+            let end = base.checked_add(u64::from(rom.size))?;
+            Some((base, end, &rom.bytes))
+        } else {
+            None
+        }
     }
 
     /// Set a byte in config space.
@@ -259,6 +392,10 @@ impl Default for ConfigSpace {
 /// Key identifying a function on the PCI topology.
 type FunctionKey = (u8, u8, u8);
 
+/// Lock-free callback invoked after a completed guest config-space write on a
+/// function. Callbacks must not re-enter `PciStub` or acquire device mutexes.
+pub type ConfigWriteHook = Box<dyn FnMut(usize, &[u8; CONFIG_SPACE_SIZE]) + Send>;
+
 /// PCI host bridge providing mechanism #1 configuration access.
 ///
 /// The public name `PciStub` is retained for backwards-compatible registration,
@@ -272,6 +409,8 @@ pub struct PciStub {
     endpoints: Vec<PciEndpoint>,
     /// Optional platform interrupt sink for PCI INTx / MSI notifications.
     irq_sink: Option<Arc<dyn PciIrqSink>>,
+    /// Per-function callbacks triggered after guest config writes (e.g. PAM, PIRQ, PMBA).
+    config_hooks: HashMap<FunctionKey, ConfigWriteHook>,
 }
 
 /// A BAR-mapped device handler living behind the host bridge.
@@ -310,6 +449,7 @@ impl PciStub {
             functions: HashMap::new(),
             endpoints: Vec::new(),
             irq_sink: None,
+            config_hooks: HashMap::new(),
         };
         // Host bridge (Intel 440FX PMC) at bus 0, device 0, function 0.
         // Vendor 0x8086 (Intel), device 0x1237 (440FX), class 0x060000
@@ -332,6 +472,118 @@ impl PciStub {
     /// Attach a PCI function's configuration space at (bus, device, function).
     pub fn add_function(&mut self, bus: u8, device: u8, function: u8, cs: ConfigSpace) {
         self.functions.insert((bus, device, function), cs);
+    }
+
+    /// Borrow a registered function's config space mutably (e.g. to customize
+    /// masks or initial device registers before guest boot).
+    pub fn function_config_mut(
+        &mut self,
+        bus: u8,
+        device: u8,
+        function: u8,
+    ) -> Option<&mut ConfigSpace> {
+        self.functions.get_mut(&(bus, device, function))
+    }
+
+    /// Register a lock-free hook invoked whenever the guest writes config space
+    /// on `(bus, device, function)`.
+    pub fn set_config_write_hook(
+        &mut self,
+        bus: u8,
+        device: u8,
+        function: u8,
+        hook: impl FnMut(usize, &[u8; CONFIG_SPACE_SIZE]) + Send + 'static,
+    ) {
+        self.config_hooks
+            .insert((bus, device, function), Box::new(hook));
+    }
+
+    /// Attach an additional memory-BAR endpoint to an already-registered function
+    /// (for multi-BAR devices such as `StdVga` BAR0 + BAR2).
+    pub fn attach_extra_mmio(
+        &mut self,
+        bus: u8,
+        device: u8,
+        function: u8,
+        bar_index: usize,
+        handler: Box<dyn MmioDevice>,
+    ) {
+        let key = (bus, device, function);
+        let bar_size = self
+            .functions
+            .get(&key)
+            .and_then(|cs| cs.bars.get(bar_index).copied().flatten())
+            .map(|b| u64::from(b.size))
+            .unwrap_or(0);
+        self.endpoints.push(PciEndpoint {
+            key,
+            handler: Arc::new(Mutex::new(PciHandler::Mmio(handler))),
+            bar_index,
+            bar_size,
+            io: false,
+            current_base: 0,
+        });
+        self.recompute_bases();
+    }
+
+    /// Attach an additional I/O-BAR endpoint to an already-registered function.
+    pub fn attach_extra_pio(
+        &mut self,
+        bus: u8,
+        device: u8,
+        function: u8,
+        bar_index: usize,
+        handler: Box<dyn IoDevice>,
+    ) {
+        let key = (bus, device, function);
+        let bar_size = self
+            .functions
+            .get(&key)
+            .and_then(|cs| cs.bars.get(bar_index).copied().flatten())
+            .map(|b| u64::from(b.size))
+            .unwrap_or(0);
+        self.endpoints.push(PciEndpoint {
+            key,
+            handler: Arc::new(Mutex::new(PciHandler::Pio(handler))),
+            bar_index,
+            bar_size,
+            io: true,
+            current_base: 0,
+        });
+        self.recompute_bases();
+    }
+
+    /// Reset BAR decode/command registers and i440FX PAM registers on a hard
+    /// platform reset (`0xCF9` with `SYS_RST=1`), notifying hooks.
+    pub fn reset_for_hard_reset(&mut self) {
+        for (&key, cs) in &mut self.functions {
+            cs.set_u16(0x04, 0);
+            for idx in 0..NUM_BARS {
+                if let Some(bar) = cs.bars[idx] {
+                    cs.set_u32(BAR0_OFFSET + idx * 4, bar.type_bits());
+                }
+            }
+            if cs.rom_bar.is_some() {
+                cs.set_u32(ROM_BAR_OFFSET, 0);
+            }
+            if key == (0, 0, 0) {
+                for off in 0x59..=0x5F {
+                    cs.bytes[off] = 0;
+                }
+                cs.bytes[0x72] = 0x02;
+            }
+            if key == (0, 1, 0) {
+                for off in 0x60..=0x63 {
+                    cs.bytes[off] = 0x80;
+                }
+            }
+        }
+        self.recompute_bases();
+        for (&key, hook) in &mut self.config_hooks {
+            if let Some(cs) = self.functions.get(&key) {
+                hook(0, &cs.bytes);
+            }
+        }
     }
 
     /// Attach an endpoint with a memory-BAR-mapped MMIO register block. The
@@ -438,19 +690,53 @@ impl PciStub {
             lo = lo.min(ep.current_base);
             hi = hi.max(ep.current_base + ep.bar_size);
         }
+        for cs in self.functions.values() {
+            if let Some((base, end, _)) = cs.decoded_rom_window() {
+                lo = lo.min(base);
+                hi = hi.max(end);
+            }
+        }
         if hi > lo { Some((lo, hi)) } else { None }
     }
 
     /// Exact live memory BAR windows; intervening RAM must remain ordinary RAM.
     pub fn mmio_ranges(&self) -> Vec<super::bus::MmioRange> {
-        self.endpoints
+        let mut ranges: Vec<_> = self
+            .endpoints
             .iter()
             .filter(|ep| !ep.io && ep.current_base != 0)
             .map(|ep| super::bus::MmioRange {
                 base: ep.current_base,
                 len: ep.bar_size,
             })
-            .collect()
+            .collect();
+        for cs in self.functions.values() {
+            if let Some((base, end, _)) = cs.decoded_rom_window() {
+                ranges.push(super::bus::MmioRange {
+                    base,
+                    len: end - base,
+                });
+            }
+        }
+        ranges
+    }
+
+    fn resolve_rom_mmio(&self, addr: u64) -> Option<(u64, Arc<Vec<u8>>)> {
+        for cs in self.functions.values() {
+            if let Some((base, end, bytes)) = cs.decoded_rom_window() {
+                if addr >= base && addr < end {
+                    return Some((base, bytes.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    fn read_rom_bytes(base: u64, bytes: &[u8], addr: u64, data: &mut [u8]) {
+        let start = (addr - base) as usize;
+        for (i, slot) in data.iter_mut().enumerate() {
+            *slot = bytes.get(start + i).copied().unwrap_or(0);
+        }
     }
 
     fn resolve_mmio(&self, addr: u64) -> Option<(u64, u64, Arc<Mutex<PciHandler>>)> {
@@ -486,18 +772,27 @@ impl PciStub {
         addr: u64,
         data: &mut [u8],
     ) -> rax_core::error::Result<bool> {
-        let resolved = bridge
-            .lock()
-            .map_err(|_| rax_core::error::Error::Emulator("MMIO PCI lock poisoned".into()))?
-            .resolve_mmio(addr);
-        let Some((base, _, handler)) = resolved else {
-            return Ok(false);
+        let (resolved, rom) = {
+            let guard = bridge
+                .lock()
+                .map_err(|_| rax_core::error::Error::Emulator("MMIO PCI lock poisoned".into()))?;
+            match guard.resolve_mmio(addr) {
+                Some(ep) => (Some(ep), None),
+                None => (None, guard.resolve_rom_mmio(addr)),
+            }
         };
-        let mut guard = handler
-            .lock()
-            .map_err(|_| rax_core::error::Error::Emulator("PCI endpoint lock poisoned".into()))?;
-        if let PciHandler::Mmio(h) = &mut *guard {
-            h.read(addr - base, data);
+        if let Some((base, _, handler)) = resolved {
+            let mut guard = handler.lock().map_err(|_| {
+                rax_core::error::Error::Emulator("PCI endpoint lock poisoned".into())
+            })?;
+            if let PciHandler::Mmio(h) = &mut *guard {
+                h.read(addr - base, data);
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        if let Some((base, bytes)) = rom {
+            Self::read_rom_bytes(base, &bytes, addr, data);
             return Ok(true);
         }
         Ok(false)
@@ -510,21 +805,26 @@ impl PciStub {
         addr: u64,
         data: &[u8],
     ) -> rax_core::error::Result<bool> {
-        let resolved = bridge
-            .lock()
-            .map_err(|_| rax_core::error::Error::Emulator("MMIO PCI lock poisoned".into()))?
-            .resolve_mmio(addr);
-        let Some((base, _, handler)) = resolved else {
-            return Ok(false);
+        let (resolved, is_rom) = {
+            let guard = bridge
+                .lock()
+                .map_err(|_| rax_core::error::Error::Emulator("MMIO PCI lock poisoned".into()))?;
+            match guard.resolve_mmio(addr) {
+                Some(ep) => (Some(ep), false),
+                None => (None, guard.resolve_rom_mmio(addr).is_some()),
+            }
         };
-        let mut guard = handler
-            .lock()
-            .map_err(|_| rax_core::error::Error::Emulator("PCI endpoint lock poisoned".into()))?;
-        if let PciHandler::Mmio(h) = &mut *guard {
-            h.write(addr - base, data);
-            return Ok(true);
+        if let Some((base, _, handler)) = resolved {
+            let mut guard = handler.lock().map_err(|_| {
+                rax_core::error::Error::Emulator("PCI endpoint lock poisoned".into())
+            })?;
+            if let PciHandler::Mmio(h) = &mut *guard {
+                h.write(addr - base, data);
+                return Ok(true);
+            }
+            return Ok(false);
         }
-        Ok(false)
+        Ok(is_rom)
     }
 
     /// Lock `bridge` only for BAR lookup, release it, then dispatch an MMIO
@@ -636,6 +936,10 @@ impl PciStub {
                 }
             }
         }
+        if let Some((base, bytes)) = self.resolve_rom_mmio(addr) {
+            Self::read_rom_bytes(base, &bytes, addr, data);
+            return true;
+        }
         false
     }
 
@@ -655,7 +959,7 @@ impl PciStub {
                 }
             }
         }
-        false
+        self.resolve_rom_mmio(addr).is_some()
     }
 
     /// Route an I/O-port read to the endpoint whose I/O BAR covers `port`.
@@ -727,6 +1031,11 @@ impl PciStub {
             None => return 0xffff_ffff,
         };
         let raw = cs.get_u32(decoded.register);
+        if decoded.register == ROM_BAR_OFFSET {
+            if let Some(ref rom) = cs.rom_bar {
+                return rom.read_back(raw);
+            }
+        }
         // If the register is a registered BAR, apply BAR read-back semantics
         // (size-mask on probe, type bits forced) to the raw stored value.
         match cs.bar_at(decoded.register) {
@@ -735,26 +1044,94 @@ impl PciStub {
         }
     }
 
-    /// Write `value` into the addressed config dword. For BAR registers the
-    /// raw value is stored verbatim (including an all-ones size probe); the
-    /// read path applies the size-mask / type-bit semantics. This keeps the
-    /// logic correct even when wide accesses arrive as a sequence of byte
-    /// writes via the IoBus.
-    fn write_config_dword(&mut self, value: u32) {
-        let decoded = match self.decode_address() {
-            Some(d) => d,
-            None => return,
+    /// Atomically read `data.len()` bytes starting at `port` (`0xCF8..=0xCFF`).
+    pub fn read_config_port(&self, port: u16, data: &mut [u8]) {
+        let dword = if (PCI_CONFIG_DATA..=0xcff).contains(&port) {
+            Some(self.read_config_dword())
+        } else {
+            None
+        };
+        for (i, slot) in data.iter_mut().enumerate() {
+            let p = port.wrapping_add(i as u16);
+            *slot = match p {
+                PCI_CONFIG_ADDRESS..=0xcfb => {
+                    let offset = (p - PCI_CONFIG_ADDRESS) as usize;
+                    ((self.address >> (offset * 8)) & 0xff) as u8
+                }
+                PCI_CONFIG_DATA..=0xcff => {
+                    let byte = (p - PCI_CONFIG_DATA) as usize;
+                    let val = dword.unwrap_or_else(|| self.read_config_dword());
+                    ((val >> (byte * 8)) & 0xff) as u8
+                }
+                _ => 0xff,
+            };
+        }
+    }
+
+    /// Atomically write `data` starting at `port` (`0xCF8..=0xCFF`), applying
+    /// write masks, updating BAR routing once, and invoking any config hook once.
+    pub fn write_config_port(&mut self, port: u16, data: &[u8]) {
+        if (PCI_CONFIG_ADDRESS..=0xcfb).contains(&port) {
+            for (i, &value) in data.iter().enumerate() {
+                let p = port.wrapping_add(i as u16);
+                if (PCI_CONFIG_ADDRESS..=0xcfb).contains(&p) {
+                    let offset = (p - PCI_CONFIG_ADDRESS) as usize;
+                    let mask = !(0xffu32 << (offset * 8));
+                    self.address = (self.address & mask) | ((value as u32) << (offset * 8));
+                }
+            }
+            return;
+        }
+        if !(PCI_CONFIG_DATA..=0xcff).contains(&port) {
+            return;
+        }
+        let Some(decoded) = self.decode_address() else {
+            return;
         };
         let key = (decoded.bus, decoded.device, decoded.function);
-        let cs = match self.functions.get_mut(&key) {
-            Some(cs) => cs,
-            None => return,
-        };
-        cs.set_u32(decoded.register, value);
-        // A BAR or COMMAND write may change which physical/IO addresses an
-        // endpoint decodes; keep the live bases in sync.
+        let first_offset = decoded.register + (port - PCI_CONFIG_DATA) as usize;
+        {
+            let Some(cs) = self.functions.get_mut(&key) else {
+                return;
+            };
+            for (i, &value) in data.iter().enumerate() {
+                let p = port.wrapping_add(i as u16);
+                if (PCI_CONFIG_DATA..=0xcff).contains(&p) {
+                    let byte = (p - PCI_CONFIG_DATA) as usize;
+                    cs.apply_guest_write_byte(decoded.register + byte, value);
+                }
+            }
+        }
         if !self.endpoints.is_empty() {
             self.recompute_bases();
+        }
+        if let Some(hook) = self.config_hooks.get_mut(&key) {
+            if let Some(cs) = self.functions.get(&key) {
+                hook(first_offset, &cs.bytes);
+            }
+        }
+    }
+
+    /// Write a single byte into CONFIG_DATA via the byte-wise IoDevice API.
+    fn write_config_byte(&mut self, byte_in_dword: usize, value: u8) {
+        let Some(decoded) = self.decode_address() else {
+            return;
+        };
+        let key = (decoded.bus, decoded.device, decoded.function);
+        let offset = decoded.register + byte_in_dword;
+        {
+            let Some(cs) = self.functions.get_mut(&key) else {
+                return;
+            };
+            cs.apply_guest_write_byte(offset, value);
+        }
+        if !self.endpoints.is_empty() {
+            self.recompute_bases();
+        }
+        if let Some(hook) = self.config_hooks.get_mut(&key) {
+            if let Some(cs) = self.functions.get(&key) {
+                hook(offset, &cs.bytes);
+            }
         }
     }
 }
@@ -802,15 +1179,10 @@ impl IoDevice for PciStub {
                 let mask = !(0xffu32 << (offset * 8));
                 self.address = (self.address & mask) | ((value as u32) << (offset * 8));
             }
-            // CONFIG_DATA: merge the byte into the addressed dword at the
-            // correct byte offset, then write it back (handles 1/2/4-byte
-            // accesses since the IoBus decomposes wider accesses into bytes).
+            // CONFIG_DATA: write one byte with masks and hook notification.
             PCI_CONFIG_DATA..=0xcff => {
                 let byte = (port - PCI_CONFIG_DATA) as usize;
-                let mut dword = self.read_raw_config_dword();
-                let shift = byte * 8;
-                dword = (dword & !(0xffu32 << shift)) | ((value as u32) << shift);
-                self.write_config_dword(dword);
+                self.write_config_byte(byte, value);
             }
             _ => {}
         }

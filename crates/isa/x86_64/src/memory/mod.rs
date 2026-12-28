@@ -37,6 +37,7 @@ mod tests;
 mod fault;
 mod paging;
 mod paging_legacy32;
+mod pc_firmware;
 mod protection;
 mod shared_ioapic;
 mod shared_lapic;
@@ -540,6 +541,10 @@ pub struct Mmu {
     /// every aperture test is trivially false and the hot path is unaffected.
     pci_ap_lo: u64,
     pci_ap_hi: u64,
+    /// Optional real-firmware PC physical memory map (High BIOS ROM, i440FX PAM,
+    /// legacy VGA aperture, A20 gate, and invalidation epoch).
+    pc_firmware: Option<Arc<rax_devices_core::pc_firmware::PcFirmwareMap>>,
+    seen_firmware_epoch: u64,
     /// Per-access memory recording for embedder memory hooks. `false` (the
     /// default) makes every record helper a single predicted-not-taken branch,
     /// so normal execution (and Linux boot) is unaffected. When `true`, each
@@ -632,6 +637,8 @@ impl Mmu {
             pci: None,
             pci_ap_lo: u64::MAX,
             pci_ap_hi: 0,
+            pc_firmware: None,
+            seen_firmware_epoch: 0,
             mem_rec_on: false,
             mem_watch: None,
             has_watched_access: false,
@@ -876,9 +883,7 @@ impl Mmu {
         self.pci = Some(bridge);
         self.pci_ap_lo = ap_base;
         self.pci_ap_hi = ap_end;
-        if ap_base < self.ram_fast_len {
-            self.ram_fast_len = ap_base;
-        }
+        self.refresh_ram_fast_limit();
         #[cfg(feature = "smir-jit")]
         self.flush_jit_fast_tlb();
     }
@@ -888,6 +893,17 @@ impl Mmu {
     #[inline(always)]
     fn in_pci_aperture(&self, paddr: u64) -> bool {
         paddr >= self.pci_ap_lo && paddr < self.pci_ap_hi
+    }
+
+    /// True when `[paddr, paddr + size)` overlaps the PCI MMIO aperture.
+    #[inline(always)]
+    pub(super) fn overlaps_pci_aperture(&self, paddr: u64, size: u64) -> bool {
+        self.pci_ap_lo < self.pci_ap_hi
+            && size != 0
+            && paddr < self.pci_ap_hi
+            && paddr
+                .checked_add(size)
+                .is_none_or(|end| end > self.pci_ap_lo)
     }
 
     /// Get the size of guest memory in bytes
@@ -1062,6 +1078,10 @@ impl Mmu {
         // Recheck current privilege and control state even on a TLB hit.
         // Writes hit directly once the leaf dirty bit has already been set;
         // a clean leaf walks once to set DIRTY and promote the TLB entry.
+        // On a cached permission denial, evict and re-walk the page tables so
+        // permission relaxations performed without INVLPG (such as clearing NX
+        // or setting R/W/U/S, Intel SDM Vol. 3A §4.10.4.3) are observed instead
+        // of causing a permanent spurious #PF loop.
         let vpn = vaddr >> 12;
         let index = (vpn as usize) & TLB_MASK;
         let entry = &self.tlb[index];
@@ -1069,12 +1089,17 @@ impl Mmu {
             && entry.vpn == vpn
             && (!matches!(access, AccessType::Write) || entry.dirty)
         {
-            self.check_paging_access(vaddr, access, sregs, entry)?;
-            let offset_mask = (1u64 << entry.page_shift) - 1;
-            return Ok(entry.phys_base | (vaddr & offset_mask));
+            if self
+                .check_paging_access(vaddr, access, sregs, entry)
+                .is_ok()
+            {
+                let offset_mask = (1u64 << entry.page_shift) - 1;
+                return Ok(entry.phys_base | (vaddr & offset_mask));
+            }
+            self.tlb[index] = TlbEntry::default();
         }
 
-        // TLB miss or first write to a clean page - full page table walk.
+        // TLB miss, first write to a clean page, or cached permission denial.
         self.translate_slow(vaddr, access, sregs, index, vpn)
     }
 

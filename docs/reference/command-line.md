@@ -147,7 +147,7 @@ Select the guest image. Depending on architecture and machine this may be:
 
 Only the software x86-64 CPU provides the BIOS services that an ISO's boot loader calls. On Linux the default backend for x86-64 guests is KVM, where the ISO loads but does not boot.
 
-A kernel/image is required for an ordinary launch. It is not required when `--checkpoint` restores a self-contained whole-machine snapshot.
+A kernel/image is required for an ordinary launch. It is not required when `--checkpoint` restores a self-contained whole-machine snapshot or when `--bios` boots an x86-64 PC firmware ROM.
 
 ```sh
 --kernel linux/vmlinux
@@ -404,15 +404,31 @@ The switch currently covers the repository’s optional e1000, AHCI, NVMe, AC'97
 ### Raw disk images
 
 Attach a nonempty raw file whose size is a multiple of 512 bytes. Each
-x86 PCI controller accepts its own image, write policy and size limit.
+x86 storage controller accepts its own image, write policy and size limit.
 
 | Controller | Path | Write policy | Size limit |
 |---|---|---|---|
 | NVMe | `--nvme-image` | `--nvme-image-mode` | `--nvme-image-limit` |
 | AHCI | `--ahci-image` | `--ahci-image-mode` | `--ahci-image-limit` |
+| IDE primary master (`--bios`) | `--ide-image` | `--ide-image-mode` | `--ide-image-limit` |
 
 The default is `copy-on-write` with a 4 GiB limit per image. The other
 modes are `read-only` and `read-write`.
+
+## Real-firmware PC boot
+
+These options select the real-firmware PC platform (`i440FX` + `PIIX3`/`PIIX4` + headless `StdVGA`) and require `--arch x86-64 --backend emulator`. `--bios` is rejected on `kvm` and `hvf`.
+
+| Option | Behavior |
+|---|---|
+| `--bios <PATH>` | System BIOS ROM image (power of two, 64 KiB–4 MiB, e.g. SeaBIOS `bios-256k.bin`) mapped at `0xFFFF_FFF0` and shadowed via i440FX PAM0–PAM6. |
+| `--vga-bios <PATH>` | Optional PCI Expansion ROM for `00:02.0` StdVGA (e.g. `vgabios-stdvga.bin`). |
+| `--ide-image <PATH>` | Raw disk image attached to Primary IDE Master (`ide0-hd0`), paired with `--ide-image-mode` and `--ide-image-limit`. |
+| `--cdrom <PATH>` | Read-only ISO-9660/UDF CD-ROM image attached to Secondary IDE Master (`ide1-cd0`). |
+| `--boot-order <ORDER>` | SeaBIOS OpenFirmware boot priority (`c` = HDD first, `d` = CD-ROM first, `cd`, `dc`). |
+| `--no-reboot` | Exit cleanly (status 0) on a guest OS reboot (`0xCF9`/`0x92`/i8042 `0xFE`/triple fault with `CMOS[0x0F] == 0`) instead of resetting to `0xFFFF_FFF0`. |
+| `--debugcon <PATH>` | Write debug console port bytes to a host file instead of stderr. |
+| `--debugcon-port <PORT>` | I/O port for the debug console (decimal or `0x`-prefixed hex; default `0xE9`, use `0x402` for SeaBIOS debug output). |
 
 ## Profiling
 
@@ -495,6 +511,25 @@ mkdir -p snapshots
 ./target/release/rax \
     --checkpoint manual.rxc \
     --snapshot-out resumed.rxc
+```
+
+### Real-firmware PC boot with SeaBIOS
+
+```sh
+./target/release/rax \
+    --arch x86-64 \
+    --backend emulator \
+    --memory 2G \
+    --vcpus 2 \
+    --bios /usr/share/seabios/bios-256k.bin \
+    --vga-bios /usr/share/seabios/vgabios-stdvga.bin \
+    --cdrom /path/to/boot.iso \
+    --ide-image /path/to/disk.raw \
+    --ide-image-mode read-write \
+    --boot-order dc \
+    --no-reboot \
+    --debugcon seabios.log \
+    --debugcon-port 0x402
 ```
 
 ### Hexagon bare-metal

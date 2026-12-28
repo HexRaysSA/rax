@@ -117,7 +117,10 @@ impl Vmm {
                     let pc = if self.vm.uses_native_x86_irqchip() {
                         pc
                     } else {
-                        pc.map(|pc| pc.with_software_pic_inputs(pic.irq_input_levels()))
+                        pc.map(|pc| {
+                            pc.with_software_pic_inputs(pic.irq_input_levels())
+                                .with_software_pic_elcr(pic.elcr())
+                        })
                     };
                     let execution = ExecutionSnapshot {
                         cursor: self.coordinator.cursor,

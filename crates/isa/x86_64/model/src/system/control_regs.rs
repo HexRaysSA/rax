@@ -9,19 +9,21 @@ const CR0_DEFINED_MASK: u64 = 0xE005_003F;
 const CR0_HIGH_RESERVED_MASK: u64 = 0xFFFF_FFFF_0000_0000;
 pub const CR4_DE: u64 = 1 << 3;
 const CR4_PAE: u64 = 1 << 5;
+const CR4_MCE: u64 = 1 << 6;
 pub const CR4_UMIP: u64 = 1 << 11;
 const CR4_PCIDE: u64 = 1 << 17;
 /// CR4 fields implemented by the deterministic CPUID/CPU profile.
 ///
 /// Feature-dependent fields that this profile does not enumerate (VME/PVI,
-/// MCE, LA57, VMX/SMX, Key Locker, SMEP, CET, PKS, UINTR, LASS, and LAM) are
+/// LA57, VMX/SMX, Key Locker, SMEP, CET, PKS, UINTR, LASS, and LAM) are
 /// architecturally reserved and therefore fault when software attempts to set
-/// them. TSD, DE, PCE, and the enumerated paging/OS-support fields below have
-/// corresponding direct semantics or architectural state in this emulator.
+/// them. TSD, DE, MCE, PCE, and the enumerated paging/OS-support fields below
+/// have corresponding direct semantics or architectural state in this emulator.
 const CR4_SUPPORTED_MASK: u64 = (1 << 2)
     | CR4_DE
     | (1 << 4)
     | CR4_PAE
+    | CR4_MCE
     | (1 << 7)
     | (1 << 8)
     | (1 << 9)
@@ -227,14 +229,14 @@ mod control_write_validation_tests {
     fn supported_cr4_profile_is_explicit_and_reserved_fields_fault() {
         let mut long_mode = state();
         long_mode.efer = EFER_LMA;
-        let supported = CR4_PAE | CR4_DE | CR4_UMIP | (1 << 16) | (1 << 18) | (1 << 21);
+        let supported = CR4_PAE | CR4_MCE | CR4_DE | CR4_UMIP | (1 << 16) | (1 << 18) | (1 << 21);
         assert_eq!(
             validate_x86_control_write(4, supported, long_mode)
                 .unwrap()
                 .value,
             supported
         );
-        for reserved in [0, 1, 6, 12, 13, 14, 15, 19, 20, 23, 24, 25, 27, 28, 32] {
+        for reserved in [0, 1, 12, 13, 14, 15, 19, 20, 23, 24, 25, 27, 28, 32] {
             assert_eq!(
                 validate_x86_control_write(4, supported | (1 << reserved), long_mode),
                 Err(X86ControlWriteFault::GeneralProtection),

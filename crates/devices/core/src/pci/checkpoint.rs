@@ -3,9 +3,11 @@ use super::*;
 use crate::checkpoint_wire::{Reader, Writer, invalid};
 use std::io;
 const TAG: &[u8; 8] = b"RAXPCI01";
+const TAG_V2: &[u8; 8] = b"RAXPCI02";
 const MAX_FUNCTIONS: usize = 65536;
 const MAX_ENDPOINTS: usize = MAX_FUNCTIONS * NUM_BARS;
 const FUNCTION_BYTES: usize = 3 + CONFIG_SPACE_SIZE + NUM_BARS * 8;
+const FUNCTION_BYTES_V2: usize = FUNCTION_BYTES + 5;
 const ENDPOINT_BYTES: usize = 3 + 1 + 8 + 1 + 8;
 /// Versioned PCI latch, raw configuration bytes, BAR profiles and routing state.
 /// Handler-private state and synchronization belong to the caller. Restore
@@ -51,9 +53,15 @@ impl PciStub {
             .map_err(|_| invalid("PCI checkpoint allocation failed"))?;
         keys.extend(self.functions.keys().copied());
         keys.sort_unstable();
-        let mut w = Writer::new(TAG);
-        let bytes =
-            20 + self.functions.len() * FUNCTION_BYTES + self.endpoints.len() * ENDPOINT_BYTES;
+        let use_v2 = self.functions.values().any(|cs| cs.rom_bar.is_some());
+        let tag = if use_v2 { TAG_V2 } else { TAG };
+        let fn_bytes = if use_v2 {
+            FUNCTION_BYTES_V2
+        } else {
+            FUNCTION_BYTES
+        };
+        let mut w = Writer::new(tag);
+        let bytes = 20 + self.functions.len() * fn_bytes + self.endpoints.len() * ENDPOINT_BYTES;
         w.0.try_reserve_exact(bytes - 8)
             .map_err(|_| invalid("PCI checkpoint allocation failed"))?;
         w.word(self.address);
@@ -72,6 +80,10 @@ impl PciStub {
                 w.boolean(bar.io);
                 w.boolean(bar.prefetchable);
                 w.boolean(bar.bits64);
+            }
+            if use_v2 {
+                w.boolean(cs.rom_bar.is_some());
+                w.word(cs.rom_bar.as_ref().map(|r| r.size).unwrap_or(0));
             }
         }
         for ep in &self.endpoints {
@@ -98,6 +110,11 @@ impl PciStub {
         for (ep, base) in self.endpoints.iter_mut().zip(decoded.bases) {
             ep.current_base = base;
         }
+        for (&key, hook) in &mut self.config_hooks {
+            if let Some(cs) = self.functions.get(&key) {
+                hook(0, &cs.bytes);
+            }
+        }
         Ok(())
     }
     /// Decode/allocate before invoking the caller's commit, then publish this
@@ -118,6 +135,11 @@ impl PciStub {
         for (ep, base) in self.endpoints.iter_mut().zip(decoded.bases) {
             ep.current_base = base;
         }
+        for (&key, hook) in &mut self.config_hooks {
+            if let Some(cs) = self.functions.get(&key) {
+                hook(0, &cs.bytes);
+            }
+        }
         Ok(result)
     }
     /// Check the complete record against current registration topology without
@@ -126,7 +148,14 @@ impl PciStub {
         self.decode_checkpoint(checkpoint).map(|_| ())
     }
     fn decode_checkpoint(&self, checkpoint: &PciCheckpoint) -> io::Result<Decoded> {
-        let mut r = Reader::new(&checkpoint.state, TAG)?;
+        let is_v2 = checkpoint.state.get(..8) == Some(TAG_V2.as_slice());
+        let tag = if is_v2 { TAG_V2 } else { TAG };
+        let fn_bytes = if is_v2 {
+            FUNCTION_BYTES_V2
+        } else {
+            FUNCTION_BYTES
+        };
+        let mut r = Reader::new(&checkpoint.state, tag)?;
         let address = r.word()?;
         let count = r.word()? as usize;
         let endpoints = r.word()? as usize;
@@ -134,7 +163,7 @@ impl PciStub {
             return Err(invalid("PCI checkpoint topology exceeds limit"));
         }
         let expected = count
-            .checked_mul(FUNCTION_BYTES)
+            .checked_mul(fn_bytes)
             .and_then(|n| {
                 endpoints
                     .checked_mul(ENDPOINT_BYTES)
@@ -164,6 +193,9 @@ impl PciStub {
                 .get(&key)
                 .ok_or_else(|| invalid("PCI checkpoint function mismatch"))?;
             let mut cs = ConfigSpace::new();
+            cs.wmask = existing.wmask;
+            cs.w1cmask = existing.w1cmask;
+            cs.rom_bar = existing.rom_bar.clone();
             for byte in &mut cs.bytes {
                 *byte = r.byte()?;
             }
@@ -182,6 +214,16 @@ impl PciStub {
             }
             if cs.bars != existing.bars {
                 return Err(invalid("PCI checkpoint BAR profile mismatch"));
+            }
+            if is_v2 {
+                let has_rom = r.boolean()?;
+                let rom_size = r.word()?;
+                let expected_rom = existing.rom_bar.as_ref().map(|rom| rom.size);
+                if has_rom != expected_rom.is_some() || rom_size != expected_rom.unwrap_or(0) {
+                    return Err(invalid("PCI checkpoint ROM BAR profile mismatch"));
+                }
+            } else if existing.rom_bar.is_some() {
+                return Err(invalid("PCI checkpoint missing ROM BAR profile"));
             }
             functions.insert(key, cs);
         }

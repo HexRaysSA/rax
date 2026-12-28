@@ -2,25 +2,34 @@
 use super::COM1_IRQ;
 use crate::snapshot::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_core::error::{Error, Result};
+use rax_devices::display::vga::{Vga, VgaCheckpoint};
 use rax_devices::dma::Dma;
 use rax_devices::firmware::fw_cfg::FwCfg;
 use rax_devices::input::i8042::{AUX_IRQ, I8042, KEYBOARD_IRQ};
 use rax_devices::interrupt::ioapic::{IoApic, IoApicCheckpoint, PreparedIoApicCheckpoint};
+use rax_devices::pc_firmware::{MAX_BIOS_ROM_BYTES, MIN_BIOS_ROM_BYTES, PcFirmwareMap};
+use rax_devices::power::pm::{Piix4Pm, Piix4PmCheckpoint};
+use rax_devices::serial::debug::{self, DebugPort};
 use rax_devices::soc::sysctl::{
     PreparedSystemControlCheckpoint, SystemControl, SystemControlCheckpoint,
 };
-use rax_devices::storage::{fdc::Fdc, ide::IdeController};
-use rax_devices::timer::hpet::Hpet;
+use rax_devices::storage::{
+    fdc::Fdc,
+    ide::{BmdmaChannelState, IdeController, Piix3IdeBmdma},
+};
+use rax_devices::timer::hpet::{Hpet, HpetCheckpoint};
 use rax_devices::timer::rtc::{
     PreparedRtcCheckpoint, RTC_IRQ, RtcCheckpoint, RtcStub, RtcTimingCheckpoint,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use rax_memory::reservations::DeviceMemory;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const LIMIT: usize = 60 * 1024 * 1024;
 const TAG: &[u8; 8] = b"RAXPCD03";
 const POWER_OFF_TAG: &[u8; 8] = b"RAXPCD04";
 const PIC_INPUT_TAG: &[u8; 8] = b"RAXPCD05";
+const FIRMWARE_TAG: &[u8; 8] = b"RAXPCD06";
 const CALENDAR_TAG: &[u8; 8] = b"RAXPCD02";
 const LEGACY_TAG: &[u8; 8] = b"RAXPCD01";
 
@@ -38,6 +47,37 @@ pub struct PcDevices {
     pub(crate) ide_secondary: Arc<Mutex<IdeController>>,
     pub(crate) fdc: Arc<Mutex<Fdc>>,
     pub(crate) hpet: Arc<Mutex<Hpet>>,
+    pub(crate) debugcon: Arc<Mutex<DebugPort>>,
+    pub(crate) debugcon_port: u16,
+    pub(crate) firmware: Option<Arc<PcFirmwareMap>>,
+    /// Latched platform reset request: 0 = none, 1 = warm CPU reset, 2 = hard reset.
+    pub(crate) pending_reset: Arc<AtomicU8>,
+    /// Packed `00:01.0` PIIX3 `PIRQRC[A..D]` (`0x60..=0x63`) register mirror.
+    pub(crate) pirq_routes: Arc<AtomicU32>,
+    /// QEMU/Bochs StdVGA (`00:02.0`), attached in real-firmware (`--bios`) mode.
+    pub(crate) stdvga: Option<Arc<Mutex<Vga>>>,
+    /// Optional VGA Expansion ROM bytes for self-contained firmware checkpoints.
+    pub(crate) vga_rom: Option<Arc<Vec<u8>>>,
+    /// PIIX3 IDE Bus Master DMA (`00:01.1` BAR4), attached in real-firmware mode.
+    pub(crate) ide_bmdma: Option<Arc<Mutex<Piix3IdeBmdma<DeviceMemory>>>>,
+    /// PIIX4 ACPI Power Management (`00:01.3` PMBA + `0xB2`/`0xB3`), attached in real-firmware mode.
+    pub(crate) piix4_pm: Option<Arc<Mutex<Piix4Pm>>>,
+}
+
+/// Extended real-firmware PC (`--bios`) state stored in `RAXPCD06`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct FirmwareExt {
+    pam_raw: u32,
+    a20_enabled: bool,
+    pirq_routes: u32,
+    pic_elcr: [u8; 2],
+    hpet: HpetCheckpoint,
+    piix4_pm: Option<Piix4PmCheckpoint>,
+    ide_bmdma: Option<[BmdmaChannelState; 2]>,
+    vga: Option<VgaCheckpoint>,
+    vga_vram: Option<ResourceKey>,
+    bios_rom: ResourceKey,
+    vga_rom: Option<ResourceKey>,
 }
 
 /// Versioned private control image. Large immutable CDs live in the resource table.
@@ -49,6 +89,7 @@ pub(crate) struct PcCheckpoint {
     powered_off: bool,
     rtc_timing: Option<RtcTimingCheckpoint>,
     software_pic_inputs: Option<[u8; 2]>,
+    firmware_ext: Option<FirmwareExt>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -67,6 +108,17 @@ struct State {
     buffers: [ResourceKey; 7],
 }
 
+struct PreparedFirmwareExt {
+    pam_raw: u32,
+    a20_enabled: bool,
+    pirq_routes: u32,
+    pic_elcr: [u8; 2],
+    hpet: HpetCheckpoint,
+    piix4_pm: Option<Piix4PmCheckpoint>,
+    ide_bmdma: Option<[BmdmaChannelState; 2]>,
+    vga: Option<(VgaCheckpoint, Vec<u8>)>,
+}
+
 pub(crate) struct PreparedPcCheckpoint {
     legacy_calendar: bool,
     powered_off: bool,
@@ -76,9 +128,13 @@ pub(crate) struct PreparedPcCheckpoint {
     ioapic: PreparedIoApicCheckpoint,
     sysctl: PreparedSystemControlCheckpoint,
     state: State,
+    firmware: Option<PreparedFirmwareExt>,
 }
 
 impl PreparedPcCheckpoint {
+    pub(crate) fn software_pic_elcr(&self) -> Option<[u8; 2]> {
+        self.firmware.as_ref().map(|fw| fw.pic_elcr)
+    }
     pub(crate) fn software_pic_inputs(&self, native_irqchip: bool) -> Result<Option<[u8; 2]>> {
         if native_irqchip && self.software_pic_inputs.is_some() {
             return Err(invalid(
@@ -158,6 +214,60 @@ impl PcDevices {
         self.powered_off.store(powered_off, Ordering::Release);
     }
 
+    pub(crate) fn attach_firmware(&mut self, firmware: Arc<PcFirmwareMap>) {
+        self.firmware = Some(firmware);
+    }
+
+    pub(crate) fn configure_debugcon(&mut self, port: u16, file: Option<std::fs::File>) {
+        self.debugcon_port = port;
+        if let Some(file) = file {
+            if let Ok(mut guard) = self.debugcon.lock() {
+                *guard = DebugPort::with_file(file);
+            }
+        }
+    }
+
+    pub(crate) fn debugcon_port(&self) -> u16 {
+        self.debugcon_port
+    }
+
+    pub(crate) fn default_debugcon_port() -> u16 {
+        debug::PORT_BASE
+    }
+
+    pub(crate) fn request_reset(&self, hard: bool) {
+        let code = if hard { 2 } else { 1 };
+        let _ = self
+            .pending_reset
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                Some(cur.max(code))
+            });
+    }
+
+    pub(crate) fn has_pending_reset(&self) -> bool {
+        self.pending_reset.load(Ordering::Acquire) != 0
+    }
+
+    pub(crate) fn take_pending_reset(&self) -> Option<bool> {
+        match self.pending_reset.swap(0, Ordering::AcqRel) {
+            0 => None,
+            1 => Some(false),
+            _ => Some(true),
+        }
+    }
+
+    pub(crate) fn flush_outputs(&self) {
+        if let Ok(mut ide) = self.ide_primary.lock() {
+            let _ = ide.flush();
+        }
+        if let Ok(mut ide) = self.ide_secondary.lock() {
+            let _ = ide.flush();
+        }
+        if let Ok(mut dbg) = self.debugcon.lock() {
+            let _ = dbg.flush();
+        }
+    }
+
     fn hold(&self) -> Result<Held<'_>> {
         // PCI -> PC inventory order below -> shared ARM -> legacy -> GIC -> RAM.
         // Bus transactions acquire one of these locks and invoke no callbacks.
@@ -202,6 +312,55 @@ impl PcDevices {
             resources.push(resource);
         }
         let buffers: [ResourceKey; 7] = keys.try_into().map_err(|_| invalid("buffer inventory"))?;
+        let firmware_ext = if let Some(ref fw) = self.firmware {
+            let hpet = lock(&self.hpet)?.checkpoint_state();
+            let piix4_pm = self
+                .piix4_pm
+                .as_ref()
+                .map(|pm| Ok::<_, Error>(lock(pm)?.checkpoint_state()))
+                .transpose()?;
+            let ide_bmdma = self
+                .ide_bmdma
+                .as_ref()
+                .map(|bm| Ok::<_, Error>(lock(bm)?.checkpoint_state()))
+                .transpose()?;
+            let (vga, vga_vram) = if let Some(ref vga_lock) = self.stdvga {
+                let vga_guard = lock(vga_lock)?;
+                let ckpt = vga_guard.checkpoint_state();
+                let vram_res = CheckpointResource::pc_device_bytes(vga_guard.vram().to_vec())?;
+                let vram_key = vram_res.key();
+                resources.push(vram_res);
+                (Some(ckpt), Some(vram_key))
+            } else {
+                (None, None)
+            };
+            let bios_res = CheckpointResource::pc_device_bytes(fw.bios_rom().as_ref().clone())?;
+            let bios_rom = bios_res.key();
+            resources.push(bios_res);
+            let vga_rom = if let Some(ref rom) = self.vga_rom {
+                let rom_res = CheckpointResource::pc_device_bytes(rom.as_ref().clone())?;
+                let key = rom_res.key();
+                resources.push(rom_res);
+                Some(key)
+            } else {
+                None
+            };
+            Some(FirmwareExt {
+                pam_raw: fw.pam_raw(),
+                a20_enabled: fw.a20_enabled(),
+                pirq_routes: self.pirq_routes.load(Ordering::Acquire),
+                pic_elcr: [0, 0],
+                hpet,
+                piix4_pm,
+                ide_bmdma,
+                vga,
+                vga_vram,
+                bios_rom,
+                vga_rom,
+            })
+        } else {
+            None
+        };
         let state = State {
             rtc: held.rtc.checkpoint_state(),
             fw_cfg: held.fw_cfg.clone(),
@@ -224,6 +383,7 @@ impl PcDevices {
                 powered_off: self.powered_off(),
                 rtc_timing: Some(held.rtc.timing_checkpoint()),
                 software_pic_inputs: None,
+                firmware_ext,
             },
             resources,
         );
@@ -239,6 +399,25 @@ impl PcDevices {
         if prepared.legacy_calendar && held.rtc.uses_retired_calendar() {
             return Err(invalid("legacy PC calendar requires Wall mode"));
         }
+        if self.firmware.is_some() != prepared.firmware.is_some() {
+            return Err(invalid("PC firmware checkpoint topology mismatch"));
+        }
+        let mut hpet_guard = if prepared.firmware.is_some() {
+            Some(lock(&self.hpet)?)
+        } else {
+            None
+        };
+        let mut pm_guard = self.piix4_pm.as_ref().map(|pm| lock(pm)).transpose()?;
+        let mut bm_guard = self.ide_bmdma.as_ref().map(|bm| lock(bm)).transpose()?;
+        let mut vga_guard = self.stdvga.as_ref().map(|vga| lock(vga)).transpose()?;
+        if let Some(ref fw) = prepared.firmware {
+            if fw.piix4_pm.is_some() != pm_guard.is_some()
+                || fw.ide_bmdma.is_some() != bm_guard.is_some()
+                || fw.vga.is_some() != vga_guard.is_some()
+            {
+                return Err(invalid("PC firmware device set mismatch"));
+            }
+        }
         let result = publish()?;
         // Admission, allocation and all fallible guest/backend work have finished.
         prepared.rtc.commit(&mut held.rtc);
@@ -251,6 +430,25 @@ impl PcDevices {
         *held.ide_primary = prepared.state.ide_primary;
         *held.ide_secondary = prepared.state.ide_secondary;
         *held.fdc = prepared.state.fdc;
+        if let Some(fw) = prepared.firmware {
+            if let Some(ref mut hpet) = hpet_guard {
+                hpet.restore_checkpoint_state(fw.hpet);
+            }
+            if let (Some(pm), Some(ckpt)) = (pm_guard.as_mut(), fw.piix4_pm) {
+                pm.restore_checkpoint_state(ckpt);
+            }
+            if let (Some(bm), Some(channels)) = (bm_guard.as_mut(), fw.ide_bmdma) {
+                bm.restore_state(channels);
+            }
+            if let (Some(vga), Some((ckpt, vram))) = (vga_guard.as_mut(), fw.vga) {
+                vga.restore_checkpoint_state(ckpt, vram).map_err(invalid)?;
+            }
+            if let Some(ref map) = self.firmware {
+                map.restore_pam_raw(fw.pam_raw);
+                map.set_a20(fw.a20_enabled);
+            }
+            self.pirq_routes.store(fw.pirq_routes, Ordering::Release);
+        }
         self.set_powered_off(prepared.powered_off);
         Ok(result)
     }
@@ -344,6 +542,41 @@ impl PcCheckpoint {
         self
     }
 
+    pub(crate) fn with_software_pic_elcr(mut self, elcr: [u8; 2]) -> Self {
+        if let Some(ref mut fw) = self.firmware_ext {
+            fw.pic_elcr = elcr;
+        }
+        self
+    }
+
+    /// Resolve stored BIOS and optional VGA BIOS ROM bytes from prepared
+    /// checkpoint resources for self-contained firmware resume.
+    pub(crate) fn firmware_roms(
+        &self,
+        resources: &PreparedResources,
+    ) -> Result<Option<(Arc<Vec<u8>>, Option<Arc<Vec<u8>>>)>> {
+        let Some(ref fw) = self.firmware_ext else {
+            return Ok(None);
+        };
+        let bios = resources.resolve(fw.bios_rom)?;
+        if !bios.len().is_power_of_two()
+            || !(MIN_BIOS_ROM_BYTES..=MAX_BIOS_ROM_BYTES).contains(&bios.len())
+        {
+            return Err(invalid("invalid firmware BIOS ROM resource size"));
+        }
+        let vga = fw
+            .vga_rom
+            .map(|key| -> Result<Arc<Vec<u8>>> {
+                let rom = resources.resolve(key)?;
+                if rom.is_empty() || rom.len() > 512 * 1024 {
+                    return Err(invalid("invalid firmware VGA BIOS ROM resource size"));
+                }
+                Ok(rom)
+            })
+            .transpose()?;
+        Ok(Some((bios, vga)))
+    }
+
     fn state(&self) -> Result<State> {
         self.state_with_com1(None)
     }
@@ -379,12 +612,22 @@ impl PcCheckpoint {
     }
     pub(crate) fn references(&self) -> Result<Vec<ResourceKey>> {
         let state = self.state()?;
-        Ok(state
+        let mut keys: Vec<ResourceKey> = state
             .cds
             .into_iter()
             .flatten()
             .chain(state.buffers)
-            .collect())
+            .collect();
+        if let Some(ref fw) = self.firmware_ext {
+            keys.push(fw.bios_rom);
+            if let Some(key) = fw.vga_rom {
+                keys.push(key);
+            }
+            if let Some(key) = fw.vga_vram {
+                keys.push(key);
+            }
+        }
+        Ok(keys)
     }
     pub(crate) fn admit_calendar(&self, retired: bool) -> Result<()> {
         if self.legacy_calendar && retired {
@@ -396,15 +639,33 @@ impl PcCheckpoint {
         self.validate()?;
         let mut bytes = match &self.rtc_timing {
             Some(timing) => {
-                let mut bytes = match self.software_pic_inputs {
-                    Some(inputs) => {
-                        let mut bytes = PIC_INPUT_TAG.to_vec();
-                        bytes.push(u8::from(self.powered_off));
-                        bytes.extend_from_slice(&inputs);
-                        bytes
+                let mut bytes = if let Some(ref fw) = self.firmware_ext {
+                    let inputs = self.software_pic_inputs.ok_or_else(|| {
+                        invalid("firmware PC checkpoint requires software PIC inputs")
+                    })?;
+                    let fw_bytes =
+                        rax_core::codec::serialize_limited(fw, LIMIT).map_err(invalid)?;
+                    let fw_len = u32::try_from(fw_bytes.len())
+                        .map_err(|_| invalid("firmware extension size overflow"))?;
+                    let mut bytes = FIRMWARE_TAG.to_vec();
+                    bytes.push(u8::from(self.powered_off));
+                    bytes.extend_from_slice(&inputs);
+                    bytes.extend_from_slice(&rax_core::codec::serialize(timing).map_err(invalid)?);
+                    bytes.extend_from_slice(&fw_len.to_le_bytes());
+                    bytes.extend_from_slice(&fw_bytes);
+                    bytes.extend_from_slice(&self.data);
+                    return Ok(bytes);
+                } else {
+                    match self.software_pic_inputs {
+                        Some(inputs) => {
+                            let mut bytes = PIC_INPUT_TAG.to_vec();
+                            bytes.push(u8::from(self.powered_off));
+                            bytes.extend_from_slice(&inputs);
+                            bytes
+                        }
+                        None if self.powered_off => POWER_OFF_TAG.to_vec(),
+                        None => TAG.to_vec(),
                     }
-                    None if self.powered_off => POWER_OFF_TAG.to_vec(),
-                    None => TAG.to_vec(),
                 };
                 bytes.extend_from_slice(&rax_core::codec::serialize(timing).map_err(invalid)?);
                 bytes
@@ -419,29 +680,46 @@ impl PcCheckpoint {
         let (tag, body) = raw
             .split_first_chunk::<8>()
             .ok_or_else(|| invalid("unsupported control tag"))?;
-        let (powered_off, software_pic_inputs, body) = if tag == PIC_INPUT_TAG {
-            let (&[powered_off, master, slave], body) = body
-                .split_first_chunk::<3>()
-                .ok_or_else(|| invalid("truncated power flag and software PIC inputs"))?;
-            let powered_off = match powered_off {
-                0 => false,
-                1 => true,
-                _ => return Err(invalid("invalid S5 power flag")),
+        let (powered_off, software_pic_inputs, body) =
+            if tag == PIC_INPUT_TAG || tag == FIRMWARE_TAG {
+                let (&[powered_off, master, slave], body) = body
+                    .split_first_chunk::<3>()
+                    .ok_or_else(|| invalid("truncated power flag and software PIC inputs"))?;
+                let powered_off = match powered_off {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(invalid("invalid S5 power flag")),
+                };
+                (powered_off, Some([master, slave]), body)
+            } else {
+                (tag == POWER_OFF_TAG, None, body)
             };
-            (powered_off, Some([master, slave]), body)
-        } else {
-            (tag == POWER_OFF_TAG, None, body)
-        };
-        let (legacy_calendar, rtc_timing, data) = match tag {
+        let (legacy_calendar, rtc_timing, firmware_ext, data) = match tag {
+            FIRMWARE_TAG => {
+                let (timing, rest) = body
+                    .split_at_checked(RtcTimingCheckpoint::WIRE_SIZE)
+                    .ok_or_else(|| invalid("truncated RTC timing"))?;
+                let timing = rax_core::codec::deserialize_strict(timing).map_err(invalid)?;
+                let (len_bytes, rest) = rest
+                    .split_first_chunk::<4>()
+                    .ok_or_else(|| invalid("truncated firmware extension length"))?;
+                let fw_len = u32::from_le_bytes(*len_bytes) as usize;
+                let (fw_raw, data) = rest
+                    .split_at_checked(fw_len)
+                    .ok_or_else(|| invalid("truncated firmware extension payload"))?;
+                let fw: FirmwareExt =
+                    rax_core::codec::deserialize_limited::<_, LIMIT>(fw_raw).map_err(invalid)?;
+                (false, Some(timing), Some(fw), data)
+            }
             TAG | POWER_OFF_TAG | PIC_INPUT_TAG => {
                 let (timing, data) = body
                     .split_at_checked(RtcTimingCheckpoint::WIRE_SIZE)
                     .ok_or_else(|| invalid("truncated RTC timing"))?;
                 let timing = rax_core::codec::deserialize_strict(timing).map_err(invalid)?;
-                (false, Some(timing), data)
+                (false, Some(timing), None, data)
             }
-            CALENDAR_TAG => (false, None, body),
-            LEGACY_TAG => (true, None, body),
+            CALENDAR_TAG => (false, None, None, body),
+            LEGACY_TAG => (true, None, None, body),
             _ => return Err(invalid("unsupported control tag")),
         };
         if data.len() > LIMIT {
@@ -453,6 +731,7 @@ impl PcCheckpoint {
             powered_off,
             rtc_timing,
             software_pic_inputs,
+            firmware_ext,
         };
         image.validate()?;
         Ok(image)
@@ -482,6 +761,33 @@ impl PcCheckpoint {
             copy(keys[5])?,
         ]);
         state.fdc.bind_checkpoint_image(copy(keys[6])?);
+        let firmware = if let Some(ref fw) = self.firmware_ext {
+            let _ = self.firmware_roms(resources)?;
+            let vga = match (&fw.vga, fw.vga_vram) {
+                (Some(ckpt), Some(vram_key)) => {
+                    let vram = copy(vram_key)?;
+                    let mut probe = Vga::new_stdvga();
+                    probe
+                        .restore_checkpoint_state(ckpt.clone(), vram.clone())
+                        .map_err(invalid)?;
+                    Some((ckpt.clone(), vram))
+                }
+                (None, None) => None,
+                _ => return Err(invalid("inconsistent StdVGA checkpoint state and VRAM key")),
+            };
+            Some(PreparedFirmwareExt {
+                pam_raw: fw.pam_raw,
+                a20_enabled: fw.a20_enabled,
+                pirq_routes: fw.pirq_routes,
+                pic_elcr: fw.pic_elcr,
+                hpet: fw.hpet.clone(),
+                piix4_pm: fw.piix4_pm.clone(),
+                ide_bmdma: fw.ide_bmdma,
+                vga,
+            })
+        } else {
+            None
+        };
         Ok(PreparedPcCheckpoint {
             legacy_calendar: self.legacy_calendar,
             powered_off: self.powered_off,
@@ -491,6 +797,7 @@ impl PcCheckpoint {
             ioapic: state.ioapic.prepare()?,
             sysctl: state.sysctl.prepare()?,
             state,
+            firmware,
         })
     }
 }

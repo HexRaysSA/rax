@@ -25,16 +25,33 @@
 use std::collections::BTreeMap;
 
 use crate::bus::IoDevice;
+use rax_memory::reservations::DeviceMemory;
 
 /// Selector (control) port: a 16-bit write selects an item and resets offset.
 pub const FW_CFG_PORT_SEL: u16 = 0x510;
 /// Data port: 8-bit sequential reads return bytes of the selected item.
 pub const FW_CFG_PORT_DATA: u16 = 0x511;
+/// High 32 bits of the 64-bit big-endian DMA descriptor address (`0x514..=0x517`).
+pub const FW_CFG_PORT_DMA_HI: u16 = 0x514;
+/// Low 32 bits of the 64-bit big-endian DMA descriptor address (`0x518..=0x51B`).
+pub const FW_CFG_PORT_DMA_LO: u16 = 0x518;
+/// Final byte of the DMA address register whose write triggers DMA execution.
+pub const FW_CFG_PORT_DMA_LO_END: u16 = 0x51B;
+/// Full traditional + DMA I/O range length (`0x510..=0x51B`).
+pub const FW_CFG_DMA_IO_LEN: u16 = 12;
 
 /// Signature item key. Reads back as the ASCII bytes b"QEMU".
 pub const FW_CFG_SIGNATURE: u16 = 0x0000;
 /// ID item key. Reads back as a little-endian u32 feature bitmap.
 pub const FW_CFG_ID: u16 = 0x0001;
+/// Total guest RAM size in bytes (`u64` LE).
+pub const FW_CFG_RAM_SIZE: u16 = 0x0003;
+/// Headless flag (`u16` LE: `1` = nographic).
+pub const FW_CFG_NOGRAPHIC: u16 = 0x0004;
+/// Online CPU count at boot (`u16` LE).
+pub const FW_CFG_NB_CPUS: u16 = 0x0005;
+/// Maximum CPU count (`u16` LE).
+pub const FW_CFG_MAX_CPUS: u16 = 0x000F;
 /// File directory item key.
 pub const FW_CFG_FILE_DIR: u16 = 0x0019;
 
@@ -43,6 +60,8 @@ pub const FW_CFG_FILE_FIRST: u16 = 0x0020;
 
 /// Feature bit: traditional (non-DMA) interface is supported.
 pub const FW_CFG_FEATURE_TRADITIONAL: u32 = 0x1;
+/// Feature bit: DMA interface (`0x514..=0x51B`) is supported.
+pub const FW_CFG_FEATURE_DMA: u32 = 0x2;
 
 /// Maximum length of a fw_cfg file name (including the trailing NUL slot).
 const FW_CFG_FILE_NAME_LEN: usize = 56;
@@ -76,6 +95,12 @@ pub struct FwCfg {
     files: Vec<FileEntry>,
     /// Next selector value to hand out to `add_file`.
     next_file_selector: u16,
+    /// Pending big-endian 64-bit DMA address latch (persisted explicitly in `RAXPCD06`).
+    #[serde(skip)]
+    dma_addr: u64,
+    /// Guest RAM view for `fw_cfg` DMA transfers (target-owned, never serialized).
+    #[serde(skip)]
+    memory: Option<DeviceMemory>,
 }
 
 impl FwCfg {
@@ -89,6 +114,8 @@ impl FwCfg {
             items: BTreeMap::new(),
             files: Vec::new(),
             next_file_selector: FW_CFG_FILE_FIRST,
+            dma_addr: 0,
+            memory: None,
         };
 
         // SIGNATURE: ASCII "QEMU".
@@ -99,6 +126,28 @@ impl FwCfg {
         dev.rebuild_file_dir();
 
         dev
+    }
+
+    /// Attach guest RAM access and advertise `FW_CFG_FEATURE_DMA` (`0x03`).
+    pub fn attach_memory(&mut self, memory: DeviceMemory) {
+        self.memory = Some(memory);
+        self.id = FW_CFG_FEATURE_TRADITIONAL | FW_CFG_FEATURE_DMA;
+        self.items.insert(FW_CFG_ID, self.id.to_le_bytes().to_vec());
+    }
+
+    /// Return the latched partial DMA address register for checkpointing.
+    pub fn dma_addr(&self) -> u64 {
+        self.dma_addr
+    }
+
+    /// Restore the latched partial DMA address register after checkpoint decode.
+    pub fn restore_dma_addr(&mut self, addr: u64) {
+        self.dma_addr = addr;
+    }
+
+    /// Rebind guest RAM on checkpoint restore without altering serialized `id`.
+    pub fn rebind_memory(&mut self, memory: Option<DeviceMemory>) {
+        self.memory = memory;
     }
 
     /// Register raw bytes under an arbitrary selector key.
@@ -189,6 +238,7 @@ impl IoDevice for FwCfg {
     fn read(&mut self, port: u16) -> u8 {
         match port {
             FW_CFG_PORT_DATA => self.read_data(),
+            FW_CFG_PORT_DMA_HI..=FW_CFG_PORT_DMA_LO_END => self.read_dma_port(port),
             // The selector register is write-only on real hardware; reads are
             // not meaningful, return 0.
             _ => 0,
@@ -208,6 +258,9 @@ impl IoDevice for FwCfg {
             FW_CFG_PORT_DATA => {
                 // High byte of the selector. Re-select to keep offset reset.
                 self.select((self.selector & 0x00ff) | ((value as u16) << 8));
+            }
+            FW_CFG_PORT_DMA_HI..=FW_CFG_PORT_DMA_LO_END => {
+                self.write_dma_port(port, value);
             }
             _ => {}
         }
@@ -354,3 +407,4 @@ mod tests {
 
 // Private PC checkpoint wire layout; changing fields requires a new PC image tag.
 mod checkpoint;
+mod dma;

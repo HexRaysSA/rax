@@ -8,11 +8,13 @@ DMA, system control, i8042, two IDE channels and FDC. The VMM retains the same
 Arc owners registered behind their PIO/MMIO aliases. Restoration replaces model
 fields under those owners and does not replay register writes or host output.
 
-The PC image does not carry the HPET, and capture does not refuse an enabled
-HPET. A VM created from the file starts with a reset HPET. An in-place restore
+The standard (`RAXPCD05`) PC image does not carry the HPET, and capture does not refuse an enabled
+HPET. A VM created from a non-firmware file starts with a reset HPET. An in-place restore
 leaves the HPET of the target VM unchanged. A guest that programmed HPET timers
 before the capture therefore loses them on resume. A Linux guest does not use the
-HPET if its kernel command line contains `hpet=disable`.
+HPET if its kernel command line contains `hpet=disable`. Real-firmware (`--bios`)
+PC captures emit `RAXPCD06` (below), which carries the HPET alongside the
+real-firmware chipset devices and embedded ROM resources.
 
 The additive Machine ownership and load hooks preserve existing implementers.
 The VMM uses an explicit per-machine IDE binding during ISO boot. The historical
@@ -22,9 +24,10 @@ does not qualify that two-call API for concurrent use.
 ## Wire and resource admission
 
 RAXEXE04 extends the execution record with a length-prefixed PC control image.
-Complete captures with a software PIC use RAXPCD05. With an in-kernel
-interrupt controller, running machines use RAXPCD03 and machines stopped
-by S5 use RAXPCD04.
+Complete captures with a software PIC use `RAXPCD05` for direct-kernel/ISO
+machines and `RAXPCD06` for real-firmware (`--bios`) machines. With an in-kernel
+interrupt controller, running machines use `RAXPCD03` and machines stopped
+by S5 use `RAXPCD04`.
 RAXEXE01/02/03 remain readable. Complete PC
 execution restoration rejects an older execution image without PC state.
 Historical base-only represented state remains a separate API and does not
@@ -53,6 +56,25 @@ For device bytes B, control bytes C, pending entries Q and resource count R,
 preparation uses O(B+C+Q) work/storage plus O(log R) resource lookup per fixed
 binding. The nine-device lock inventory has constant size. Media are copied
 before publication; immutable CD Arcs are retained without mutating source owners.
+
+## Real-firmware PC extension (`RAXPCD06`)
+
+Real-firmware (`--bios`) PC machines emit `RAXPCD06` in place of `RAXPCD05`
+while keeping `RAXPCD05` byte-for-byte unchanged for non-firmware machines.
+`RAXPCD06` prefixes the standard `RAXPCD05` body with the software PIC input
+levels and appends a length-prefixed `FirmwareExt` payload containing:
+
+- i440FX `PAM0..PAM6` raw shadow registers (`[u8; 7]`) and A20 gate state;
+- PIIX3 `PIRQRC[A..D]` route latch (`u32`) and PIC ELCR (`[u8; 2]`, ports `0x4D0`/`0x4D1`);
+- `HpetCheckpoint`, `Piix4PmCheckpoint`, `[BmdmaChannelState; 2]`, and `VgaCheckpoint`;
+- kind-2 (`PC_DEVICE_BYTES_RESOURCE`) resource keys for StdVGA VRAM, the system BIOS ROM, and the optional VGA Option ROM.
+
+On `--checkpoint` resume, `Vmm::new_resume_bundle` extracts the embedded BIOS and
+optional VGA Option ROM bytes directly from the checkpoint resource dictionary
+so resume succeeds after the host ROM files are moved or deleted. Real-firmware
+captures also pair with config section schema 4 (`PcFirmwareCheckpointConfig`)
+and PCI control tag `RAXPCI02` (312 bytes/function, adding the Expansion ROM
+register and size to `RAXPCI01`'s 307-byte function record).
 
 ## Assumptions and falsification
 

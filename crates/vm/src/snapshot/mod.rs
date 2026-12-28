@@ -349,6 +349,7 @@ mod tests {
             arm_dtb: None,
             pci_devices: false,
             storage: crate::config::StorageConfig::default(),
+            firmware: None,
         }
     }
 

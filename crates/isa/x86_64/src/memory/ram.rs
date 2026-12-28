@@ -54,7 +54,9 @@ impl Mmu {
         };
         // Recheck the live contiguous low-RAM limit and backing policy on every
         // hit. Device or fragmented ranges stay on the ordinary fetch path.
-        if paddr > self.ram_fast_len.checked_sub(LEN)? || !self.admit_ram_range(paddr, MAX_INSN_LEN)
+        if paddr > self.ram_fast_len.checked_sub(LEN)?
+            || self.pc_firmware_blocks_fast_ram(paddr, LEN)
+            || !self.admit_ram_range(paddr, MAX_INSN_LEN)
         {
             return None;
         }
@@ -69,7 +71,7 @@ impl Mmu {
     }
 
     #[inline(always)]
-    fn admit_ram_range(&self, _address: u64, _bytes: usize) -> bool {
+    pub(super) fn admit_ram_range(&self, _address: u64, _bytes: usize) -> bool {
         #[cfg(windows)]
         {
             // External Windows regions can reserve address space without
@@ -87,6 +89,7 @@ impl Mmu {
     #[inline(always)]
     pub(super) fn in_ram(&self, paddr: u64, len: usize) -> bool {
         self.ram_len != 0
+            && !self.pc_firmware_blocks_fast_ram(paddr, len as u64)
             && paddr
                 .checked_add(len as u64)
                 .map_or(false, |end| end <= self.ram_len)
@@ -103,6 +106,9 @@ impl Mmu {
     /// RAM extends past the LAPIC window (access at/above `ram_fast_len`).
     #[inline(always)]
     pub(super) fn ram_ptr<const LEN: u64>(&self, paddr: u64) -> Option<usize> {
+        if self.pc_firmware.is_some() && self.pc_firmware_blocks_fast_ram(paddr, LEN) {
+            return None;
+        }
         // `checked_sub` yields None when ram_fast_len < LEN (zero/tiny RAM), so an
         // empty or sub-width RAM window can never spuriously pass the bound and
         // hand out a near-null host pointer — the unsafe accessors below rely on
@@ -129,9 +135,13 @@ impl Mmu {
     #[cold]
     #[inline(never)]
     fn ram_ptr_high<const LEN: u64>(&self, paddr: u64) -> Option<usize> {
-        // Aperture addresses are not RAM: returning None routes the typed
-        // accessor through read_phys/write_phys, which dispatch to the bridge.
-        if self.in_pci_aperture(paddr) || self.overlaps_ioapic(paddr, LEN) {
+        // Aperture and fixed PC MMIO addresses are not RAM: returning None
+        // routes the typed accessor through read_phys/write_phys.
+        if self.overlaps_pci_aperture(paddr, LEN)
+            || self.overlaps_ioapic(paddr, LEN)
+            || self.overlaps_hpet(paddr, LEN)
+            || self.pc_firmware_blocks_fast_ram(paddr, LEN)
+        {
             return None;
         }
         match self.ram_len.checked_sub(LEN) {
@@ -156,6 +166,7 @@ impl Mmu {
             || self.in_pci_aperture(page)
             || self.overlaps_ioapic(page, PAGE_SIZE)
             || self.overlaps_hpet(page, PAGE_SIZE)
+            || self.pc_firmware_page_has_device(page)
     }
 
     /// Keep later accesses behind a load that has completed.
@@ -177,6 +188,9 @@ impl Mmu {
     /// Read bytes from guest memory (physical address).
     #[inline(always)]
     pub fn read_phys(&self, paddr: u64, buf: &mut [u8]) -> Result<()> {
+        if let Some(ref fw) = self.pc_firmware {
+            return self.read_phys_pc_firmware(fw, paddr, buf);
+        }
         if self.read_shared_ioapic(paddr, buf)? {
             return Ok(());
         }
@@ -265,6 +279,9 @@ impl Mmu {
     /// Write bytes to guest memory (physical address).
     #[inline(always)]
     pub fn write_phys(&mut self, paddr: u64, buf: &[u8]) -> Result<()> {
+        if let Some(fw) = self.pc_firmware.clone() {
+            return self.write_phys_pc_firmware(&fw, paddr, buf);
+        }
         if self.write_shared_ioapic(paddr, buf)? {
             return Ok(());
         }
@@ -381,7 +398,7 @@ impl Mmu {
         true
     }
 
-    fn write_observed_ram(&self, paddr: u64, buf: &[u8]) -> Result<()> {
+    pub(super) fn write_observed_ram(&self, paddr: u64, buf: &[u8]) -> Result<()> {
         rax_memory::reservations::write(&self.memory, paddr, buf).map_err(|source| {
             fault::guest_access_fault(MemoryAccessKind::Write, paddr, buf.len(), source)
         })

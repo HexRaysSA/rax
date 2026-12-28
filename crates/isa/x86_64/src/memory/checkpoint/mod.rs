@@ -83,6 +83,8 @@ impl Mmu {
             pci,
             pci_ap_lo,
             pci_ap_hi,
+            pc_firmware: _,
+            seen_firmware_epoch: _,
             mem_rec_on,
             mem_watch,
             has_watched_access: _,
@@ -186,6 +188,8 @@ impl MmuContext {
         result.pci = target.pci.clone();
         result.pci_ap_lo = target.pci_ap_lo;
         result.pci_ap_hi = target.pci_ap_hi;
+        result.pc_firmware = target.pc_firmware.clone();
+        result.seen_firmware_epoch = target.pc_firmware.as_ref().map_or(0, |fw| fw.map_epoch());
         result.refresh_ram_fast_limit();
         result.flat = target.flat.clone();
         let mut lapic = self.lapic;

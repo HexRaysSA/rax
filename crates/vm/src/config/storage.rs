@@ -23,6 +23,8 @@ pub struct FileImageConfig {
 pub struct FileStorageConfig {
     pub nvme: Option<FileImageConfig>,
     pub ahci: Option<FileImageConfig>,
+    pub ide_primary: Option<FileImageConfig>,
+    pub cdrom: Option<FileImageConfig>,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -50,6 +52,8 @@ pub(super) fn from_checkpoint(previous: &StorageConfig, cli: &CliConfig) -> Resu
             storage: Some(FileStorageConfig {
                 nvme: previous.nvme.as_ref().map(file),
                 ahci: previous.ahci.as_ref().map(file),
+                ide_primary: None,
+                cdrom: None,
             }),
             ..Default::default()
         },
@@ -99,4 +103,59 @@ pub(super) fn from_sources(cli: &CliConfig, file: &FileConfig) -> Result<Storage
             input.and_then(|s| s.ahci.as_ref()),
         )?,
     })
+}
+
+pub(super) fn resolve_ide_and_cdrom(
+    cli: &CliConfig,
+    file: &FileConfig,
+) -> Result<(Option<ImageAttachment>, Option<ImageAttachment>)> {
+    let input = file.storage.as_ref();
+    let ide_file = input.and_then(|s| s.ide_primary.as_ref());
+    let ide_path = cli
+        .ide_image
+        .as_deref()
+        .or_else(|| ide_file.map(|f| f.path.as_path()));
+    let ide_mode = cli.ide_image_mode.or_else(|| ide_file.and_then(|f| f.mode));
+    let ide_budget = cli
+        .ide_image_limit
+        .or_else(|| ide_file.and_then(|f| f.max_bytes));
+    let ide_primary = match ide_path {
+        Some(path) => Some(ImageAttachment::capture(
+            path,
+            ide_mode.unwrap_or_default(),
+            ide_budget.map_or(DEFAULT_IMAGE_BYTES, MemorySize::bytes),
+        )?),
+        None => {
+            if ide_mode.is_some() || ide_budget.is_some() {
+                return Err(invalid(
+                    "IDE image mode/budget requires an --ide-image path",
+                ));
+            }
+            None
+        }
+    };
+
+    let cdrom_file = input.and_then(|s| s.cdrom.as_ref());
+    let cdrom_path = cli
+        .cdrom
+        .as_deref()
+        .or(file.cdrom.as_deref())
+        .or_else(|| cdrom_file.map(|f| f.path.as_path()));
+    let cdrom = match cdrom_path {
+        Some(path) => {
+            let budget = cdrom_file
+                .and_then(|f| f.max_bytes)
+                .map_or(DEFAULT_IMAGE_BYTES, MemorySize::bytes);
+            let attachment = ImageAttachment::capture(path, ImageAccess::ReadOnly, budget)?;
+            if attachment.identity.bytes % 2048 != 0 {
+                return Err(invalid(
+                    "CD-ROM image length must be a multiple of 2,048 bytes",
+                ));
+            }
+            Some(attachment)
+        }
+        None => None,
+    };
+
+    Ok((ide_primary, cdrom))
 }
