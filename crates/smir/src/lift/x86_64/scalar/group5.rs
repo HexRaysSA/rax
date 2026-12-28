@@ -171,31 +171,9 @@ impl X86_64Lifter {
         if group == 2 || group == 4 {
             let near_size = prefix.near_branch_op_size();
             if near_size == 2 {
-                // Default-width 16-bit near indirect JMP (`FF /4` in Mode16 without `66h`)
-                // uses the native state-backed indirect-branch terminators so it can
-                // execute natively in Mode16 without escaping virtual temps.
-                if group == 4 && prefix.mode == X86LiftMode::Mode16 && !prefix.operand_size_override
-                {
-                    let control_flow = if modrm.is_memory {
-                        let x86_addr = modrm.addr.as_ref().unwrap();
-                        let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);
-                        ops.extend(pre_ops);
-                        ControlFlow::IndirectBranchMem { addr }
-                    } else {
-                        ControlFlow::IndirectBranch {
-                            target: self.gpr(modrm.rm),
-                        }
-                    };
-                    return Ok(LiftResult {
-                        ops,
-                        bytes_consumed: prefix.cursor + modrm.bytes_consumed,
-                        control_flow,
-                        branch_targets: vec![],
-                    });
-                }
-                // 16-bit near CALL / `66h` JMP (`66 FF /2`, `66 FF /4`, Mode16 `FF /2`):
-                // read 16-bit target zero-extended (wraps IP to 16 bits); for CALL,
-                // push 2-byte return address fault-precisely before branching.
+                // Carry the 16-bit operand size in the IR. The generic indirect
+                // terminator cannot distinguish a 16-bit code segment from a
+                // 32-bit one, and address size is independent of operand size.
                 let target = if modrm.is_memory {
                     let x86_addr = modrm.addr.as_ref().unwrap();
                     let (addr, pre_ops) = self.x86_addr_to_smir(x86_addr, next_pc, ctx);

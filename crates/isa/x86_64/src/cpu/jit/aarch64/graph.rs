@@ -7,9 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use rax_smir::ir::ops::{OpKind, SmirOp};
-use rax_smir::ir::types::{
-    ArchReg, BlockId, FunctionId, MemWidth, OpId, OpWidth, SignExtend, SourceArch, VReg,
-};
+use rax_smir::ir::types::{BlockId, FunctionId, OpId, SourceArch};
 use rax_smir::ir::{
     CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind, X86InstructionBytes,
 };
@@ -94,19 +92,6 @@ pub(super) fn build_region(window: &CodeWindow<'_>) -> Option<RegionGraph> {
     Some(builder.graph)
 }
 
-/// Whether an instruction outside 64-bit mode has the prefix 66.
-fn has_operand_size_prefix(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .take_while(|byte| {
-            matches!(
-                byte,
-                0x26 | 0x2E | 0x36 | 0x3E | 0x64..=0x67 | 0xF0 | 0xF2 | 0xF3
-            )
-        })
-        .any(|byte| *byte == 0x66)
-}
-
 impl Builder<'_> {
     fn run(&mut self) -> Option<()> {
         self.bytes_at(self.window.entry)?;
@@ -173,13 +158,8 @@ impl Builder<'_> {
                     },
                 ..
             }) if pc != self.window.entry => return None,
-            Some(mut result) => {
+            Some(result) => {
                 let length = result.bytes_consumed;
-                if self.window.mode == X86LiftMode::Mode16
-                    && !has_operand_size_prefix(&bytes[..length])
-                {
-                    self.narrow_jump_target(pc, &mut result);
-                }
                 self.terminate(&mut block, pc, result);
                 if self
                     .window
@@ -207,32 +187,6 @@ impl Builder<'_> {
             .x86_instruction_bytes
             .insert((id, pc), source);
         Some(block)
-    }
-
-    /// Load the 16-bit target of `FF /4` in the block. The lifter leaves its size
-    /// to the consumer, because the terminators do not have one.
-    fn narrow_jump_target(&mut self, pc: u64, result: &mut LiftResult) {
-        let target = self.context.alloc_vreg();
-        let kind = match &result.control_flow {
-            ControlFlow::IndirectBranch {
-                target: register @ VReg::Arch(ArchReg::X86(source)),
-            } if source.gpr_index().is_some() => OpKind::ZeroExtend {
-                dst: target,
-                src: *register,
-                from_width: OpWidth::W16,
-                to_width: OpWidth::W64,
-            },
-            ControlFlow::IndirectBranchMem { addr } => OpKind::Load {
-                dst: target,
-                addr: addr.clone(),
-                width: MemWidth::B2,
-                sign: SignExtend::Zero,
-            },
-            _ => return,
-        };
-        let id = OpId(result.ops.len() as u16);
-        result.ops.push(SmirOp::new(id, pc, kind));
-        result.control_flow = ControlFlow::IndirectBranch { target };
     }
 
     /// Target of the direct near branch in `block`, which only the interpreter

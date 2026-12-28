@@ -665,3 +665,119 @@ fn x86_string_dests_are_kind_and_rep_precise() {
         vec![rsi, rdi, rcx]
     );
 }
+
+#[cfg(test)]
+mod fp_status {
+    use crate::ir::ops::*;
+    use crate::ir::types::*;
+    use crate::ir::types::{ArchReg, OpWidth, VReg, VecElementType, X86Reg};
+
+    fn scalar_conversion(suppress_exceptions: bool) -> OpKind {
+        OpKind::X86FpToInt {
+            dst: VReg::Arch(ArchReg::X86(X86Reg::Rax)),
+            src: VReg::Arch(ArchReg::X86(X86Reg::Xmm(1))),
+            elem: VecElementType::F32,
+            int_width: OpWidth::W32,
+            signed: true,
+            truncate: false,
+            round: FpRoundMode::Dynamic,
+            suppress_exceptions,
+        }
+    }
+
+    fn scalar_int_to_fp(
+        elem: VecElementType,
+        int_width: OpWidth,
+        suppress_exceptions: bool,
+    ) -> OpKind {
+        OpKind::X86IntToFp {
+            dst: VReg::Arch(ArchReg::X86(X86Reg::Xmm(1))),
+            merge: VReg::Arch(ArchReg::X86(X86Reg::Xmm(2))),
+            src: VReg::Arch(ArchReg::X86(X86Reg::Rax)),
+            elem,
+            int_width,
+            signed: true,
+            round: FpRoundMode::Dynamic,
+            suppress_exceptions,
+            zero_upper: true,
+        }
+    }
+
+    fn scalar_fp_convert(
+        from: VecElementType,
+        to: VecElementType,
+        suppress_exceptions: bool,
+    ) -> OpKind {
+        OpKind::X86FpConvert {
+            dst: VReg::Arch(ArchReg::X86(X86Reg::Xmm(1))),
+            merge: VReg::Arch(ArchReg::X86(X86Reg::Xmm(2))),
+            src: VReg::Arch(ArchReg::X86(X86Reg::Xmm(3))),
+            mask: None,
+            from,
+            to,
+            mask_zeroing: false,
+            round: FpRoundMode::Dynamic,
+            suppress_exceptions,
+            zero_upper: true,
+        }
+    }
+
+    #[test]
+    fn scalar_fp_to_int_is_side_effecting_exactly_without_sae() {
+        assert!(scalar_conversion(false).has_side_effects());
+        assert!(!scalar_conversion(true).has_side_effects());
+
+        let mut invalid = scalar_conversion(true);
+        let OpKind::X86FpToInt { round, .. } = &mut invalid else {
+            unreachable!()
+        };
+        *round = FpRoundMode::RoundNearestTiesAway;
+        assert!(invalid.has_side_effects(), "invalid IR must fail closed");
+    }
+
+    #[test]
+    fn scalar_int_to_fp_classifies_status_exactness_and_invalid_ir() {
+        assert!(scalar_int_to_fp(VecElementType::F32, OpWidth::W64, false).has_side_effects());
+        assert!(scalar_int_to_fp(VecElementType::F16, OpWidth::W32, false).has_side_effects());
+        assert!(!scalar_int_to_fp(VecElementType::F32, OpWidth::W64, true).has_side_effects());
+        assert!(
+            !scalar_int_to_fp(VecElementType::F64, OpWidth::W32, false).has_side_effects(),
+            "binary64 exactly represents the complete 32-bit integer domain"
+        );
+
+        let mut invalid = scalar_int_to_fp(VecElementType::F64, OpWidth::W32, true);
+        let OpKind::X86IntToFp { round, .. } = &mut invalid else {
+            unreachable!()
+        };
+        *round = FpRoundMode::RoundNearestTiesAway;
+        assert!(invalid.has_side_effects(), "invalid IR must fail closed");
+    }
+
+    #[test]
+    fn scalar_fp_convert_classifies_status_sae_and_invalid_ir() {
+        assert!(
+            scalar_fp_convert(VecElementType::F16, VecElementType::F64, false).has_side_effects()
+        );
+        assert!(
+            scalar_fp_convert(VecElementType::F64, VecElementType::F16, false).has_side_effects()
+        );
+        assert!(
+            !scalar_fp_convert(VecElementType::F64, VecElementType::F32, true).has_side_effects()
+        );
+
+        let invalid_same = scalar_fp_convert(VecElementType::F32, VecElementType::F32, true);
+        assert!(
+            invalid_same.has_side_effects(),
+            "invalid IR must fail closed"
+        );
+        let mut invalid_round = scalar_fp_convert(VecElementType::F64, VecElementType::F32, true);
+        let OpKind::X86FpConvert { round, .. } = &mut invalid_round else {
+            unreachable!()
+        };
+        *round = FpRoundMode::RoundNearestTiesAway;
+        assert!(
+            invalid_round.has_side_effects(),
+            "invalid IR must fail closed"
+        );
+    }
+}

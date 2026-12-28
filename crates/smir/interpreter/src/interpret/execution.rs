@@ -501,11 +501,7 @@ impl SmirInterpreter {
             }
 
             Terminator::IndirectBranch { target, .. } => {
-                let mut addr = ctx.read_vreg(*target);
-                if matches!(&ctx.arch_regs, ArchRegState::X86_64(x86) if !x86.cs_l) {
-                    addr &= 0xFFFF_FFFF;
-                }
-                BlockResult::Continue(addr)
+                BlockResult::Continue(register_target(ctx, *target))
             }
 
             Terminator::IndirectBranchMem { addr, .. } => {
@@ -790,6 +786,16 @@ impl SmirInterpreter {
     }
 }
 
+/// The lifter explicitly narrows 16-bit targets. Other near transfers
+/// outside x86 long mode consume the low 32 bits of the register.
+fn register_target(ctx: &SmirContext, reg: VReg) -> GuestAddr {
+    let target = ctx.read_vreg(reg);
+    match &ctx.arch_regs {
+        ArchRegState::X86_64(state) if !state.cs_l => u64::from(target as u32),
+        _ => target,
+    }
+}
+
 fn memory_fault(error: MemoryError, fallback: GuestAddr, write: bool) -> BlockResult {
     let (addr, write) = match error {
         MemoryError::PageFault { addr, write, .. }
@@ -838,7 +844,7 @@ impl SmirInterpreter {
                 .get(id)
                 .copied()
                 .ok_or_else(|| unsupported("unresolved direct call")),
-            CallTarget::Indirect(reg) => Ok(ctx.read_vreg(*reg)),
+            CallTarget::Indirect(reg) => Ok(register_target(ctx, *reg)),
             CallTarget::IndirectInterworking(reg) => Ok(u64::from(ctx.read_vreg(*reg) as u32) & !1),
             CallTarget::IndirectMem(addr) => {
                 self.read_target(ctx, memory, self.compute_address(ctx, addr))

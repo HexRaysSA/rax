@@ -8,7 +8,7 @@ SMIR native execution must fail closed. A region is native-executable only if ev
 
 `OpKind::is_jit_safe` reports the generic opcode class. Candidates include integer operations and selected system and state operations. `SmirOp::is_jit_safe` additionally checks operand shapes, register indices, writable destinations and encoding hints. A target may support additional operations through a dedicated lowering path with its own checks.
 
-The exhaustive operand match in `ir/ops/contract/mod.rs` selects the generic admission class. The effect table in `ir/ops/effects.rs` classifies memory accesses, observable operations and flag dependencies, delegating operand-dependent behavior to the payload rules. Both participate in validation with the exhaustive source and destination visitors. Host admission still checks the exact instruction, helper availability and ABI. In particular a generic eligibility result alone cannot authorize native execution.
+The exhaustive router in `ir/ops/contract/mod.rs` selects one family rule per operation. Validation checks the operand domain before visiting the register reads and writes. It rejects invalid indices, immediate destinations and unconditional flag writes missing from the possible writes. The architecture-aware validator also checks the guest register file. The same rule supplies memory, trap and implicit state effects to analysis. Host admission checks the exact instruction, helper availability and ABI before native execution.
 
 ## 3. Clobber safety
 

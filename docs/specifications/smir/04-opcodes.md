@@ -4,7 +4,9 @@
 
 `OpKind` is the semantic opcode catalog. It is broader than the original v0.1 spec. The current source includes generic scalar operations, memory operations, atomics, scalar FP, generic vector forms, AVX10 forms, Hexagon/HVX forms, RISC-V exact helper forms, flag operations, system operations, and debug/meta operations.
 
-The exact Rust field list for each variant is source-defined. This document specifies the semantic groups and contracts that lifters, interpreters, optimizers, and lowerers must preserve.
+The public enum and its fields live in `crates/smir/src/ir/ops/kind.rs`. The exhaustive match in `ir/ops/contract/mod.rs` routes each variant to one of seven families. The family rule binds the operands once and supplies their validity check, ordered register reads and writes, flag effects, memory accesses, possible exits, and generic JIT class. Operand-dependent rules also account for hidden state such as floating-point status and Hexagon packet clocks.
+
+This document specifies the semantic groups and contracts that lifters, interpreters, optimizers, and lowerers must preserve.
 
 ## 2. Implemented operation index
 
@@ -95,17 +97,19 @@ System operations represent syscall/software interrupt and system-register acces
 
 ## 14. JIT whitelist
 
-`OpKind::is_jit_safe` is not a generic lowerability predicate. It is a fail-safe native hot-block JIT whitelist for the x86 identity-mapped path. Operations outside the whitelist may still be interpretable and may still be lowerable by other backends.
+`OpKind::is_jit_safe` reports the generic class. `SmirOp::is_jit_safe` checks the concrete operands and encoding hint. Each host still applies its own admission checks. Dedicated lowering paths can support operations outside the generic class.
 
 ## 15. Adding an opcode
 
-A new opcode MUST define:
+Add the enum variant, route it to a family, and give it a rule in that family. The routing test in `contract/tests.rs` checks that the two matches agree. Extend the mutable flag accessor when the optimizer can change a flag update. Test valid and invalid operands and the ordered register accesses, including duplicate reads and conditional writes.
 
-1. field-level semantics and widths;
-2. source lifter ownership;
-3. interpreter behavior;
-4. flag reads/writes;
-5. memory/atomic/fault behavior;
-6. optimizer source/destination/register/flag use metadata;
-7. native lowerer behavior or explicit rejection;
-8. differential tests where an oracle exists.
+### Review checklist
+
+1. Specify field semantics and widths.
+2. Identify the source lifter.
+3. Implement interpretation.
+4. Distinguish flag reads, possible writes and guaranteed writes.
+5. Describe memory accesses, atomicity and faults.
+6. Check register order, implicit state and conditional definitions.
+7. Implement native lowering or reject unsupported forms.
+8. Add differential tests where an oracle exists.

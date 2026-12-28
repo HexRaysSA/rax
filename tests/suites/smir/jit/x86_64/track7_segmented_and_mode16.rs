@@ -492,12 +492,17 @@ fn track7_protected_mode16_and_mixed_cs32_ss16_match_direct() {
             let memory = new_track7_memory();
             memory.write_slice(&code, GuestAddress(CS_BASE)).unwrap();
             memory
-                .write_slice(&cont_off.to_le_bytes(), GuestAddress(DS_BASE + 0x0100))
+                // FF /4 consumes only the low word of either target.
+                .write_slice(
+                    &(0xDEAD_0000u32 | u32::from(cont_off)).to_le_bytes(),
+                    GuestAddress(DS_BASE + 0x0100),
+                )
                 .unwrap();
 
             let mut regs = Registers::default();
             regs.rip = 0;
             regs.rsp = 0xCAFE_0400;
+            regs.rdx = 0xBEEF_0000;
             regs.rflags = 0x2;
 
             let mut sregs = SystemRegisters::default();
@@ -524,6 +529,8 @@ fn track7_protected_mode16_and_mixed_cs32_ss16_match_direct() {
         let (d_regs, d_insns) = run_one(false);
         let (j_regs, j_insns) = run_one(true);
         assert_eq!(j_regs.rax, d_regs.rax, "Mode16 PM AX mismatch");
+        assert_eq!(d_regs.rdx, 0xBEEF_0000 | u64::from(after_dx));
+        assert_eq!(j_regs.rdx, d_regs.rdx, "Mode16 PM DX mismatch");
         assert_eq!(j_regs.rsp, 0xCAFE_0400, "Mode16 PM ESP[31:16] corrupted");
         assert_eq!(j_regs.rsp, d_regs.rsp, "Mode16 PM ESP mismatch");
         assert_eq!(j_regs.rbp, d_regs.rbp, "Mode16 PM EBP mismatch");

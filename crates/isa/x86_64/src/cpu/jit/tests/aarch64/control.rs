@@ -173,6 +173,32 @@ fn transfers_to_addresses_without_code_fault_precisely() {
     }
 }
 
+#[test]
+fn mode16_indirect_jumps_use_the_lifted_word_target() {
+    // INC CX, JMP AX or JMP [BX], INC DX, HLT. The jump skips INC DX.
+    for modrm in [0xe0, 0x27] {
+        let mut pair = Pair::new(Mode::Real16);
+        pair.load(0x4000, &[0x41, 0xff, modrm, 0x42]);
+        pair.both(|machine| {
+            let target = 0xdead_4004u32;
+            machine.cpu.regs.rax = u64::from(target);
+            machine
+                .memory
+                .write_slice(&target.to_le_bytes(), GuestAddress(machine.cpu.regs.rbx))
+                .unwrap();
+        });
+        let cpu = &mut pair.native.cpu;
+        let before = cpu.insn_count;
+        let calls = cpu.jit_host.interpreter_calls;
+        assert!(run_region(cpu, 2));
+        assert_eq!(cpu.insn_count - before, 2);
+        assert_eq!(cpu.jit_host.interpreter_calls, calls);
+        assert_eq!(cpu.regs.rip, 0x4004);
+        assert_eq!(execute(&mut pair.direct, 2, false).reason, "end");
+        assert_eq!(pair.differences(), [""; 0]);
+    }
+}
+
 /// The instruction pointer has 32 or 16 bits outside 64-bit code.
 #[test]
 fn the_instruction_pointer_wraps() {

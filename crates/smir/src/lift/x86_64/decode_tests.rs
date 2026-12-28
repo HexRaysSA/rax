@@ -141,3 +141,38 @@ fn conditional_compare_default_carry_also_supplies_parity() {
         "DFV.CF also supplies PF"
     );
 }
+
+#[test]
+fn indirect_word_jumps_stage_the_target_before_transfer() {
+    // Intel SDM Vol. 2, JMP FF /4. 66h selects the other operand size
+    // and 67h changes how the pointer is addressed, independently.
+    use X86LiftMode::*;
+    for (mode, code, memory) in [
+        (Mode16, &[0xff, 0xe0][..], false),
+        (Mode16, &[0xff, 0x26, 0, 2], true),
+        (Mode16, &[0x67, 0xff, 0x20], true),
+        (Mode32, &[0x66, 0xff, 0xe0], false),
+        (Mode32, &[0x66, 0x67, 0xff, 0x26, 0, 2], true),
+    ] {
+        let mut lifter = X86_64Lifter::strict();
+        lifter.set_mode(mode);
+        let mut ctx = LiftContext::new(SourceArch::X86_64);
+        let lifted = lifter.lift_insn(0x1000, code, &mut ctx).unwrap();
+        assert_eq!(lifted.bytes_consumed, code.len());
+        let ControlFlow::IndirectBranch { target } = lifted.control_flow else {
+            panic!("expected a staged jump for {mode:?} {code:x?}");
+        };
+        assert!(target.is_virtual());
+        let last = &lifted.ops.last().unwrap().kind;
+        if memory {
+            assert!(matches!(last, OpKind::Load {
+                dst, width:MemWidth::B2, sign: SignExtend::Zero, ..
+            } if *dst == target));
+        } else {
+            assert!(matches!(last, OpKind::ZeroExtend {
+                dst, src: VReg::Arch(ArchReg::X86(X86Reg::Rax)),
+                from_width:OpWidth::W16,to_width:OpWidth::W64
+            } if *dst == target));
+        }
+    }
+}

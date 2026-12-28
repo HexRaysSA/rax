@@ -12,7 +12,7 @@ use crate::optimize::analysis::registers::holds_plain_value;
 
 use super::guest::{Guest, has_plain_operands};
 use super::known_bits::KnownBits;
-use super::operands::{for_each_scalar_source, reads_register};
+use super::operands::reads_register;
 use super::transfer::{known_after, scalar_result};
 
 /// Register facts before an operation that has one scalar result.
@@ -122,27 +122,9 @@ impl Facts {
         let known = known_after(op, self, guest)
             .filter(|(dest, _)| guest.tracks(*dest))
             .map_or(KnownBits::UNKNOWN, |(_, known)| known);
-        // The operations of the scalar subset need no list of their operands.
-        let is_scalar = for_each_scalar_source(&op.kind, |&source| {
+        op.kind.visit_sources(|source| {
             self.registers.get_or_default(source).read = Some(index);
         });
-        if is_scalar {
-            debug_assert!(
-                op.kind.source_vregs().iter().all(|&source| {
-                    let facts = self.registers.get(source);
-                    matches!(source, VReg::Imm(_))
-                        || facts.is_some_and(|facts| facts.read == Some(index))
-                }),
-                "incomplete operands of {:?}",
-                op.kind
-            );
-        } else {
-            self.operands.clear();
-            op.kind.append_source_vregs(&mut self.operands);
-            for &source in &self.operands {
-                self.registers.get_or_default(source).read = Some(index);
-            }
-        }
         if let Some((register, _)) = scalar_result(&op.kind) {
             debug_assert_eq!(op.kind.dests(), [register]);
             let floor = self.floor;

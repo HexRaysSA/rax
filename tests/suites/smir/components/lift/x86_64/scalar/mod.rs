@@ -12,5 +12,6 @@ mod integer;
 mod leave;
 mod movdir64b;
 mod movdiri;
+mod near_control;
 mod ordinary_stack;
 mod stack_flags;

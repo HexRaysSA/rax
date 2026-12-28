@@ -98,4 +98,6 @@ A lifter MUST:
 
 ### Source extents and x86 returns
 
+For x86 near indirect transfers (`FF /2` and `FF /4`, Intel SDM Vol. 2, CALL and JMP), select the target width from operand size. Both default Mode16 and Mode32 with `66h` use a 16-bit target. Emit a zero-extending two-byte load for memory or a zero extension from `W16` for a register. The indirect branch consumes the resulting temporary. A call computes its target before the stack write. The `67h` override changes effective address calculation independently.
+
 Record consumed guest bytes independently of the number of operations emitted. Branch-only instructions contribute their full encoding. An x86 near return produces `ControlFlow::ReturnTo` with the zero-extended target loaded before adjusting the stack pointer. Propagate it to the single value of `Terminator::Return`. Both native near-return selectors check that the target matches the load destination.

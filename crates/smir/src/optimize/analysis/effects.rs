@@ -5,27 +5,21 @@ use std::ops::Range;
 
 use crate::ir::flags::FlagSet;
 use crate::ir::ops::OpKind;
-use crate::ir::types::{ArchReg, OpWidth, VReg};
+use crate::ir::ops::contract::{Contract, Inspection};
+use crate::ir::types::VReg;
 use crate::ir::{FunctionAttrs, SmirBlock};
-use crate::optimize::liveness::{fully_defines, op_exit_observes_state};
-use crate::optimize::local::operands::for_each_scalar_source;
-use crate::optimize::local::transfer::scalar_result;
+use crate::optimize::liveness::fully_defines;
 
 use super::registers::{RegisterTable, has_implicit_readers, holds_status_flags};
 
 /// Flags that `kind` reads, including a read through a register name.
 pub(in crate::optimize) fn flags_read_by(kind: &OpKind) -> FlagSet {
     let mut names_flags = false;
-    // The operations of the scalar subset need no list of their operands.
-    if !for_each_scalar_source(kind, |&source| names_flags |= holds_status_flags(source)) {
-        names_flags = kind.source_vregs().into_iter().any(holds_status_flags);
-    }
-    flags_read(kind, names_flags)
+    kind.visit_sources(|source| names_flags |= holds_status_flags(source));
+    flags_read(kind.flags_read(), names_flags)
 }
 
-/// [`flags_read_by`], when it is known whether `kind` names the flags.
-fn flags_read(kind: &OpKind, names_flags: bool) -> FlagSet {
-    let direct = kind.flags_read();
+fn flags_read(direct: FlagSet, names_flags: bool) -> FlagSet {
     if names_flags {
         direct.union(FlagSet::ALL_X86)
     } else {
@@ -59,50 +53,28 @@ pub(in crate::optimize) struct OpEffects {
 
 impl OpEffects {
     /// Effects of `kind` with these registers, without their numbers.
-    fn of(kind: &OpKind, sources: &[VReg], destinations: &[VReg], attrs: &FunctionAttrs) -> Self {
-        let defines_fully = fully_defines(kind, destinations);
+    fn of(
+        kind: &OpKind,
+        contract: Contract,
+        names_flags: bool,
+        destinations: &[VReg],
+        attrs: &FunctionAttrs,
+    ) -> Self {
+        let defines_fully = fully_defines(kind, contract, destinations);
         let is_predicated_load = matches!(kind, OpKind::PredLoad { .. } | OpKind::PredVLoad { .. });
         Self {
-            flags_read: flags_read(kind, sources.iter().copied().any(holds_status_flags)),
-            flags_written: kind.flags_written(),
-            flags_must_write: kind.flags_must_write(),
+            flags_read: flags_read(contract.read, names_flags),
+            flags_written: contract.written,
+            flags_must_write: contract.must_write,
             defines_fully,
             reads_destinations: !defines_fully && !is_predicated_load,
-            exit_observes: op_exit_observes_state(kind, attrs),
+            exit_observes: contract.exit_observes_state(attrs.precise_memory_exits),
             // An operation without a destination exists for an effect that the
             // metadata does not describe, unless an earlier pass left it as a
             // no-operation.
-            required: kind.has_side_effects()
+            required: contract.has_side_effects()
                 || (destinations.is_empty() && !matches!(kind, OpKind::Nop))
                 || destinations.iter().copied().any(has_implicit_readers),
-            ..Self::default()
-        }
-    }
-
-    /// [`Self::of`] an operation with the scalar result `destination` of
-    /// [`scalar_result`]. Most operations of a function are of this kind. None
-    /// of them accesses memory, exits or has an effect besides the result and
-    /// the flags.
-    fn of_scalar(kind: &OpKind, names_flags: bool, destination: VReg) -> Self {
-        let flags_written = kind.flags_written();
-        let flags_must_write = if flags_written.is_empty() {
-            FlagSet::EMPTY
-        } else {
-            kind.flags_must_write()
-        };
-        let defines_fully = match destination {
-            VReg::Virtual(_)
-            | VReg::Arch(ArchReg::Arm(_) | ArchReg::RiscV(_) | ArchReg::Ebpf(_)) => true,
-            _ => fully_defines(kind, &[destination]),
-        };
-        Self {
-            flags_read: flags_read(kind, names_flags),
-            flags_written,
-            flags_must_write,
-            defines_fully,
-            reads_destinations: !defines_fully,
-            exit_observes: false,
-            required: has_implicit_readers(destination),
             ..Self::default()
         }
     }
@@ -116,7 +88,7 @@ pub(in crate::optimize) struct Effects {
     /// Place of each block in `ops`. A block that is collected again leaves its
     /// old place unused.
     blocks: Vec<Range<u32>>,
-    /// Memory for the registers of one operation.
+    /// Reusable storage for the destinations of one operation.
     registers: Vec<VReg>,
 }
 
@@ -142,21 +114,7 @@ impl Effects {
     ) {
         let start = self.ops.len() as u32;
         for op in &block.ops {
-            let effects = match self.scalar_operation(&op.kind, table) {
-                Some(effects) => effects,
-                None => self.operation(&op.kind, attrs, table),
-            };
-            debug_assert_eq!(
-                effects,
-                OpEffects {
-                    first: effects.first,
-                    sources: effects.sources,
-                    destinations: effects.destinations,
-                    ..OpEffects::of(&op.kind, &op.kind.source_vregs(), &op.kind.dests(), attrs)
-                },
-                "{:?}",
-                op.kind
-            );
+            let effects = self.operation(&op.kind, attrs, table);
             self.ops.push(effects);
         }
         self.blocks[index] = start..self.ops.len() as u32;
@@ -168,50 +126,26 @@ impl Effects {
         attrs: &FunctionAttrs,
         table: &mut RegisterTable,
     ) -> OpEffects {
-        self.registers.clear();
-        kind.append_source_vregs(&mut self.registers);
-        let source_count = self.registers.len();
-        kind.append_dests(&mut self.registers);
-        let (sources, destinations) = self.registers.split_at(source_count);
-
         let first = self.numbers.len();
-        self.numbers
-            .extend(sources.iter().filter_map(|&source| table.intern(source)));
+        let mut names_flags = false;
+        self.registers.clear();
+        let contract = kind.inspect(Inspection::Analyze, |reg, write| {
+            if write {
+                self.registers.push(reg);
+            } else {
+                names_flags |= holds_status_flags(reg);
+                self.numbers.extend(table.intern(reg));
+            }
+        });
         let middle = self.numbers.len();
-        self.numbers.extend(
-            destinations
-                .iter()
-                .filter_map(|&destination| table.intern(destination)),
-        );
+        self.numbers
+            .extend(self.registers.iter().filter_map(|&reg| table.intern(reg)));
         OpEffects {
             first: first as u32,
             sources: (middle - first) as u16,
             destinations: (self.numbers.len() - middle) as u16,
-            ..OpEffects::of(kind, sources, destinations, attrs)
+            ..OpEffects::of(kind, contract, names_flags, &self.registers, attrs)
         }
-    }
-
-    /// [`Self::operation`] for the scalar subset, which needs no list of the
-    /// registers. `None` for the other operations.
-    fn scalar_operation(&mut self, kind: &OpKind, table: &mut RegisterTable) -> Option<OpEffects> {
-        let (destination, _) = scalar_result(kind)?;
-        let first = self.numbers.len();
-        let mut names_flags = false;
-        let is_scalar = for_each_scalar_source(kind, |&source| {
-            names_flags |= holds_status_flags(source);
-            self.numbers.extend(table.intern(source));
-        });
-        if !is_scalar {
-            return None;
-        }
-        let middle = self.numbers.len();
-        self.numbers.extend(table.intern(destination));
-        Some(OpEffects {
-            first: first as u32,
-            sources: (middle - first) as u16,
-            destinations: (self.numbers.len() - middle) as u16,
-            ..OpEffects::of_scalar(kind, names_flags, destination)
-        })
     }
 
     pub(in crate::optimize) fn block(&self, index: usize) -> BlockEffects<'_> {

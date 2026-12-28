@@ -23,6 +23,8 @@ If a block is not present, the interpreter returns `ExitReason::BlockNotFound` s
 
 A block executes its operations sequentially. Memory errors are converted to `ExitReason::MemoryFault` with a best-effort fault address and write flag. The same conversion applies to indirect branch and call target reads. A failing read exits at the instruction PC without transferring control. A successful read of zero is a valid target. An unresolved direct call or tail call exits as unsupported.
 
+For an x86 register target, indirect jumps, calls and tail calls use the full register in 64-bit mode and the low 32 bits otherwise. A memory target in those terminators reads eight or four bytes respectively. The lifter explicitly stages 16-bit near targets before transfer, so a word at the end of a mapping requires only two readable bytes. The interpreter does not infer operand size from the address or segment base.
+
 For x86 near returns (Intel SDM Vol. 2, RET, C3 and C2 iw), the lifted load reads the old stack top before the pointer adjustment. The terminator reads its single explicit target without touching memory again. An empty x86 return retains the legacy stack lookup. Other architectures retain their own return conventions.
 
 ## 4. Register access

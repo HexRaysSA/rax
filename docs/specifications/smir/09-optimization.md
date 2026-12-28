@@ -56,7 +56,9 @@ The x86-64 VM compiler uses `single_entry`. The AArch64 region compiler sets all
 
 ## 4. Register liveness
 
-The liveness transfer function walks the operations of a block backward:
+The optimizer collects ordered register accesses, output width, conditional definitions, flag dependencies and exit behavior in one inspection of the operation contract. It interns each read and retains the destinations in reusable storage. This lets liveness use the same implicit operands as validation. The separate mutable visitor handles only operands that copy propagation can rewrite.
+
+The liveness transfer function walks the operations of a block backward. For each operation it applies these steps in order.
 
 1. add every architectural register at an operation where the interpreter can take over;
 2. remove fully defined destinations from the live set;

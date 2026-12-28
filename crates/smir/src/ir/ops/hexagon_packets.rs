@@ -2,41 +2,38 @@
 
 use crate::ir::types::{ArchReg, HexagonReg, VReg};
 
-pub(super) fn boundary_sources() -> Vec<VReg> {
-    let mut result = Vec::new();
-    // A packet boundary observes the complete architectural file.
-    // These implicit reads anchor writes across a later packet fault.
-    result.extend((0..32).map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::R(n)))));
-    result.extend((0..4).map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::P(n)))));
-    result.extend((0..32).map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::V(n)))));
-    result.extend((0..4).map(|n| VReg::Arch(ArchReg::Hexagon(HexagonReg::Q(n)))));
-    for register in [
-        HexagonReg::Pc,
-        HexagonReg::Gp,
-        HexagonReg::Ugp,
-        HexagonReg::C5,
-        HexagonReg::FrameLimit,
-        HexagonReg::FrameKey,
-        HexagonReg::PktCountLo,
-        HexagonReg::PktCountHi,
-        HexagonReg::UpCycleLo,
-        HexagonReg::UpCycleHi,
-        HexagonReg::UTimerLo,
-        HexagonReg::UTimerHi,
-        HexagonReg::Sp,
-        HexagonReg::Fp,
-        HexagonReg::Lr,
-        HexagonReg::Usr,
-        HexagonReg::Lc0,
-        HexagonReg::Lc1,
-        HexagonReg::Sa0,
-        HexagonReg::Sa1,
-        HexagonReg::M(0),
-        HexagonReg::M(1),
-        HexagonReg::Cs(0),
-        HexagonReg::Cs(1),
-    ] {
-        result.push(VReg::Arch(ArchReg::Hexagon(register)));
-    }
-    result
+pub(super) fn boundary_sources() -> impl Iterator<Item = VReg> {
+    // Implicit reads anchor writes across a later packet fault.
+    (0..32)
+        .map(HexagonReg::R)
+        .chain((0..4).map(HexagonReg::P))
+        .chain((0..32).map(HexagonReg::V))
+        .chain((0..4).map(HexagonReg::Q))
+        .chain([
+            HexagonReg::Pc,
+            HexagonReg::Gp,
+            HexagonReg::Ugp,
+            HexagonReg::C5,
+            HexagonReg::FrameLimit,
+            HexagonReg::FrameKey,
+            HexagonReg::PktCountLo,
+            HexagonReg::PktCountHi,
+            HexagonReg::UpCycleLo,
+            HexagonReg::UpCycleHi,
+            HexagonReg::UTimerLo,
+            HexagonReg::UTimerHi,
+            HexagonReg::Sp,
+            HexagonReg::Fp,
+            HexagonReg::Lr,
+            HexagonReg::Usr,
+            HexagonReg::Lc0,
+            HexagonReg::Lc1,
+            HexagonReg::Sa0,
+            HexagonReg::Sa1,
+            HexagonReg::M(0),
+            HexagonReg::M(1),
+            HexagonReg::Cs(0),
+            HexagonReg::Cs(1),
+        ])
+        .map(|reg| VReg::Arch(ArchReg::Hexagon(reg)))
 }

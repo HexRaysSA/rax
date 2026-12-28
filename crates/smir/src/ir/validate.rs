@@ -36,7 +36,6 @@ pub fn validate_for_arch(function: &SmirFunction, arch: SourceArch) -> Result<()
 }
 
 fn validate_inner(function: &SmirFunction, arch: Option<SourceArch>) -> Result<(), String> {
-    let mut operands = Vec::new();
     let mut blocks = HashSet::with_capacity(function.blocks.len());
     for block in &function.blocks {
         if !blocks.insert(block.id) {
@@ -65,7 +64,7 @@ fn validate_inner(function: &SmirFunction, arch: Option<SourceArch>) -> Result<(
             }
         }
         for op in &block.ops {
-            check_operation(&op.kind, arch, &mut operands).map_err(|why| {
+            check_operation(&op.kind, arch).map_err(|why| {
                 format!("{:?} {:?} at {:#x}: {why}", block.id, op.id, op.guest_pc)
             })?;
         }
@@ -181,34 +180,30 @@ fn check_register(reg: VReg, write: bool, arch: Option<SourceArch>) -> Result<()
     Ok(())
 }
 
-fn check_operation(
-    kind: &OpKind,
-    arch: Option<SourceArch>,
-    regs: &mut Vec<VReg>,
-) -> Result<(), String> {
-    if !kind.admission().valid {
+/// Avoid allocating diagnostics on the native rejection path.
+pub(super) fn native_operands(kind: &OpKind) -> bool {
+    let mut registers = true;
+    let rule = kind.inspect(contract::Inspection::Native, |reg, write| {
+        registers = registers && check_register(reg, write, None).is_ok();
+    });
+    rule.valid && registers && rule.written.contains(rule.must_write)
+}
+
+fn check_operation(kind: &OpKind, arch: Option<SourceArch>) -> Result<(), String> {
+    let mut registers = Ok(());
+    let rule = kind.inspect(contract::Inspection::Validate, |reg, write| {
+        if registers.is_ok() {
+            registers = check_register(reg, write, arch);
+        }
+    });
+    if !rule.valid {
         return Err(format!(
             "invalid operand class, width or immediate in {kind:?}"
         ));
     }
-    check_registers(kind, arch, regs)?;
-    if !kind.flags_written().contains(kind.flags_must_write()) {
+    registers?;
+    if !rule.written.contains(rule.must_write) {
         return Err("unreported unconditional flag write".into());
-    }
-    Ok(())
-}
-
-pub(super) fn check_registers(
-    kind: &OpKind,
-    arch: Option<SourceArch>,
-    regs: &mut Vec<VReg>,
-) -> Result<(), String> {
-    regs.clear();
-    kind.append_source_vregs(regs);
-    let writes = regs.len();
-    kind.append_dests(regs);
-    for (index, &reg) in regs.iter().enumerate() {
-        check_register(reg, index >= writes, arch)?;
     }
     Ok(())
 }
@@ -269,14 +264,14 @@ fn undefined_reads(function: &SmirFunction) -> HashSet<VReg> {
                 }
             };
             for op in &block.ops {
-                for register in op.kind.source_vregs() {
-                    read(register, &defined);
-                }
-                for register in op.kind.dests() {
-                    if let VReg::Virtual(id) = register {
-                        defined.insert(id);
-                    }
-                }
+                op.kind
+                    .inspect(contract::Inspection::Analyze, |register, write| {
+                        if !write {
+                            read(register, &defined);
+                        } else if let VReg::Virtual(id) = register {
+                            defined.insert(id);
+                        }
+                    });
             }
             for register in terminator_reads(&block.terminator) {
                 read(register, &defined);

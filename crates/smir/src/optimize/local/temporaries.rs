@@ -14,7 +14,7 @@ use crate::ir::types::{ArchReg, ArmReg, ExtendOp, OpWidth, ShiftOp, SrcOperand, 
 use super::build::{Rewrite, constant};
 use super::facts::{Definition, Scope};
 use super::guest::Guest;
-use super::operands::{for_each_scalar_source, set_scalar_result};
+use super::operands::set_scalar_result;
 use super::transfer::{known_result, scalar_result};
 use super::{MERGED, updates_flags};
 
@@ -27,15 +27,11 @@ pub(super) fn passes_temporary(guest: Guest, kind: &OpKind) -> bool {
     if guest != Guest::Arm {
         return false;
     }
-    let is_temporary =
-        |register: &VReg| matches!(register, VReg::Virtual(_)) && *register != MERGED;
-    if let Some((result, _)) = scalar_result(kind) {
-        let mut found = is_temporary(&result);
-        if for_each_scalar_source(kind, |register| found |= is_temporary(register)) {
-            return found;
-        }
-    }
-    kind.dests().iter().any(is_temporary) || kind.source_vregs().iter().any(is_temporary)
+    let mut found = false;
+    kind.inspect(crate::ir::ops::contract::Inspection::Analyze, |reg, _| {
+        found |= matches!(reg, VReg::Virtual(_)) && reg != MERGED;
+    });
+    found
 }
 
 /// Whether the first of `ops` computes an operand that the AArch64 lowerer

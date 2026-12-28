@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::ir::flags::FlagSet;
 use crate::ir::ops::OpKind;
-use crate::ir::types::{ArchReg, BlockId, OpWidth, VReg, VecWidth};
+use crate::ir::types::{ArchReg, BlockId, OpWidth, VReg};
 use crate::ir::{FunctionAttrs, SmirBlock, SmirFunction, Terminator};
 
 use super::analysis::effects::{BlockEffects, Effects, flags_read_by};
@@ -17,69 +17,7 @@ use super::local::transfer::scalar_result;
 /// width (used for x86 partial-register liveness). `None` for ops without a
 /// single integer result width (vectors, memory, etc.).
 pub(super) fn op_out_width(kind: &OpKind) -> Option<OpWidth> {
-    match kind {
-        OpKind::ArmDpRegShift { .. } => Some(OpWidth::W32),
-        OpKind::Add { width, .. }
-        | OpKind::X86Xadd(crate::ir::ops::X86XaddOp { width, .. })
-        | OpKind::Sub { width, .. }
-        | OpKind::Adc { width, .. }
-        | OpKind::Sbb { width, .. }
-        | OpKind::Neg { width, .. }
-        | OpKind::Inc { width, .. }
-        | OpKind::Dec { width, .. }
-        | OpKind::And { width, .. }
-        | OpKind::Or { width, .. }
-        | OpKind::Xor { width, .. }
-        | OpKind::AndNot { width, .. }
-        | OpKind::Not { width, .. }
-        | OpKind::Shl { width, .. }
-        | OpKind::Shr { width, .. }
-        | OpKind::Sar { width, .. }
-        | OpKind::Shld { width, .. }
-        | OpKind::Shrd { width, .. }
-        | OpKind::X86NddDoubleShift { width, .. }
-        | OpKind::Rol { width, .. }
-        | OpKind::Ror { width, .. }
-        | OpKind::ArmRegShift { width, .. }
-        | OpKind::Rcl { width, .. }
-        | OpKind::Rcr { width, .. }
-        | OpKind::MulU { width, .. }
-        | OpKind::MulS { width, .. }
-        | OpKind::DivU { width, .. }
-        | OpKind::DivS { width, .. }
-        | OpKind::Mov { width, .. }
-        | OpKind::Cwd { width, .. }
-        | OpKind::Clz { width, .. }
-        | OpKind::Ctz { width, .. }
-        | OpKind::Popcnt { width, .. }
-        | OpKind::X86Count { width, .. }
-        | OpKind::X86Bls { width, .. }
-        | OpKind::X86Tbm { width, .. }
-        | OpKind::X86Adx { width, .. }
-        | OpKind::Bswap { width, .. }
-        | OpKind::Bt { width, .. }
-        | OpKind::Bts { width, .. }
-        | OpKind::Btr { width, .. }
-        | OpKind::Btc { width, .. } => Some(*width),
-        // CRC32 always commits a zero-extended 32-bit Castagnoli residue,
-        // including the r64,r/m64 encoding, so it fully defines the GPR.
-        OpKind::Crc32C { .. } => Some(OpWidth::W64),
-        // ZeroExtend / SignExtend write the *destination* (to) width.
-        OpKind::ZeroExtend { to_width, .. } | OpKind::SignExtend { to_width, .. } => {
-            Some(*to_width)
-        }
-        // LEA computes a full pointer; SETcc writes a single byte.
-        OpKind::Lea { .. } => Some(OpWidth::W64),
-        OpKind::X86Lea { width, .. } => Some(*width),
-        OpKind::SetCC { .. } => Some(OpWidth::W8),
-        OpKind::VBitSelect { width, .. } => match width {
-            VecWidth::V64 => Some(OpWidth::W64),
-            VecWidth::V128 => Some(OpWidth::W128),
-            _ => None,
-        },
-        OpKind::X86XopPackedBit { .. } => Some(OpWidth::W128),
-        _ => None,
-    }
+    kind.effects().output_width
 }
 
 /// True if executing `op` fully overwrites every architectural register it
@@ -88,12 +26,16 @@ pub(super) fn op_out_width(kind: &OpKind) -> Option<OpWidth> {
 /// the safe direction; it can only cost a missed optimization, never delete a
 /// live definition).
 pub(crate) fn op_fully_defines(kind: &OpKind) -> bool {
-    fully_defines(kind, &kind.dests())
+    fully_defines(kind, kind.effects(), &kind.dests())
 }
 
 /// [`op_fully_defines`] for a caller that has the destinations `dests` of
 /// `kind`.
-pub(super) fn fully_defines(kind: &OpKind, dests: &[VReg]) -> bool {
+pub(super) fn fully_defines(
+    kind: &OpKind,
+    contract: crate::ir::ops::contract::Contract,
+    dests: &[VReg],
+) -> bool {
     if dests.is_empty() {
         return true;
     }
@@ -102,14 +44,7 @@ pub(super) fn fully_defines(kind: &OpKind, dests: &[VReg]) -> bool {
     // source is zero on x86-64 hardware and the direct interpreter; a
     // predicated load when its predicate is false). Never treat them as killing
     // an earlier definition of `dst`.
-    if matches!(
-        kind,
-        OpKind::CMove { .. }
-            | OpKind::Bsf { .. }
-            | OpKind::Bsr { .. }
-            | OpKind::PredLoad { .. }
-            | OpKind::PredVLoad { .. }
-    ) {
+    if contract.conditional {
         return false;
     }
     // SSA virtual temporaries are defined in full by their (single) writer.
@@ -124,124 +59,16 @@ pub(super) fn fully_defines(kind: &OpKind, dests: &[VReg]) -> bool {
         return true;
     }
     matches!(
-        op_out_width(kind),
+        contract.output_width,
         Some(OpWidth::W32) | Some(OpWidth::W64) | Some(OpWidth::W128)
     )
-}
-
-/// Whether a division can leave native code for its divide-error exception.
-///
-/// x86 divisions fault for a zero divisor and for a quotient that does not
-/// fit, and SBPF divisions trap. The other guests define both cases as values.
-fn division_exits(kind: &OpKind) -> bool {
-    let (OpKind::DivU { quot, src1, .. } | OpKind::DivS { quot, src1, .. }) = kind else {
-        return false;
-    };
-    !matches!(
-        (quot, src1),
-        (VReg::Arch(ArchReg::Arm(_) | ArchReg::RiscV(_)), _)
-            | (_, VReg::Arch(ArchReg::Arm(_) | ArchReg::RiscV(_)))
-    )
-}
-
-/// Whether an x86 operation that can access memory leaves native code for other
-/// reasons too: a privilege, descriptor or stack check, a disabled unit, or a
-/// state change that ends the native region.
-fn x86_system_operation(kind: &OpKind) -> bool {
-    matches!(
-        kind,
-        OpKind::X86CacheControl { .. }
-            | OpKind::X86DescriptorTableLoad(..)
-            | OpKind::X86DescriptorTableStore(..)
-            | OpKind::X86Enter(..)
-            | OpKind::X86FarCall(..)
-            | OpKind::X86FarJump(..)
-            | OpKind::X86FarReturn(..)
-            | OpKind::X86Invpcid(..)
-            | OpKind::X86Leave(..)
-            | OpKind::X86Lmsw(..)
-            | OpKind::X86LoadMxcsr { .. }
-            | OpKind::X86MonitorMwait(..)
-            | OpKind::X86SelectorQuery(..)
-            | OpKind::X86SelectorVerify(..)
-            | OpKind::X86Smsw(..)
-            | OpKind::X86StackFlags(..)
-            | OpKind::X86StoreMxcsr { .. }
-            | OpKind::X86SystemSelectorLoad(..)
-            | OpKind::X86SystemSelectorStore(..)
-            | OpKind::X86WaitPkg(..)
-            | OpKind::X86X87Control { .. }
-            | OpKind::X86X87Data { .. }
-    )
-}
-
-/// Whether an operation has a conditional edge that returns control to the
-/// architectural interpreter before any following operation executes.
-///
-/// Every architectural register and status flag is observable on that edge.
-/// Ordinary memory accesses are left to `FunctionAttrs::precise_memory_exits`.
-/// Every other operation with side effects counts, except those that only
-/// update status and never leave native code. Extend the exceptions, not the
-/// rule, when an op is known to complete.
-pub(super) fn op_has_precise_deopt_edge(kind: &OpKind) -> bool {
-    if matches!(
-        kind,
-        OpKind::ArmInstructionBegin { .. }
-            | OpKind::ArmInstructionCommit { .. }
-            | OpKind::ArmPauth(..)
-            | OpKind::EbpfInstruction { .. }
-            | OpKind::AtomicLoad { .. }
-            | OpKind::AtomicStore { .. }
-            | OpKind::AtomicRmw { .. }
-            | OpKind::Cas { .. }
-            | OpKind::CasPair { .. }
-            | OpKind::AtomicCmpXadd { .. }
-            | OpKind::X86Cmpxchg8b16b { .. }
-            | OpKind::LoadExclusive { .. }
-            | OpKind::StoreExclusive { .. }
-            | OpKind::Undefined { .. }
-            // A state save reads the registers of its components, and a restore
-            // can leave some of them unchanged. Neither names them.
-            | OpKind::X86FxSave { .. }
-            | OpKind::X86FxRstor { .. }
-            | OpKind::X86XSave { .. }
-            | OpKind::X86XRstor { .. }
-    ) || x86_system_operation(kind)
-    {
-        return true;
-    }
-    // A reserved or dynamic RISC-V rounding mode can raise an illegal
-    // instruction exception. The static modes 0 to 4 cannot.
-    if let OpKind::RvFp { rm_field, .. } = kind {
-        return *rm_field >= 5;
-    }
-    if matches!(kind, OpKind::DivU { .. } | OpKind::DivS { .. }) {
-        return division_exits(kind);
-    }
-    if kind.reads_memory() || kind.writes_memory() || !kind.has_side_effects() {
-        return false;
-    }
-    let completes = kind.has_fp_status_side_effects()
-        || matches!(
-            kind,
-            OpKind::WriteFlags { .. }
-                | OpKind::SetCF { .. }
-                | OpKind::CmcCF
-                | OpKind::SetDF { .. }
-                | OpKind::MaterializeFlags
-                | OpKind::X86XTest
-                | OpKind::SpinHint
-                | OpKind::ClearExclusive
-                | OpKind::SatN { .. }
-        );
-    !completes
 }
 
 /// Whether the interpreter can take over at `kind` in a function with `attrs`,
 /// and so observe the registers and flags defined before it.
 pub(super) fn op_exit_observes_state(kind: &OpKind, attrs: &FunctionAttrs) -> bool {
-    op_has_precise_deopt_edge(kind)
-        || (attrs.precise_memory_exits && (kind.reads_memory() || kind.writes_memory()))
+    kind.effects()
+        .exit_observes_state(attrs.precise_memory_exits)
 }
 
 /// Status flags that something observes before `kind`, when `after` holds those

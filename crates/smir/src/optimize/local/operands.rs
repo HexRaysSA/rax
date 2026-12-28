@@ -3,114 +3,91 @@
 use crate::ir::ops::OpKind;
 use crate::ir::types::{Address, ArchReg, ArmReg, SrcOperand, VReg};
 
-use super::transfer::scalar_result;
-
-/// Define a visitor of the scalar operands of an operation, for shared or for
-/// mutable access.
-macro_rules! scalar_source_visitor {
-    ($(#[$documentation:meta])* $name:ident $(, $mutable:ident)?) => {
-        $(#[$documentation])*
-        pub(in crate::optimize) fn $name(
-            kind: &$($mutable)? OpKind,
-            mut visit: impl FnMut(&$($mutable)? VReg),
-        ) -> bool {
-            fn operand(
-                operand: &$($mutable)? SrcOperand,
-                visit: &mut impl FnMut(&$($mutable)? VReg),
-            ) {
-                match operand {
-                    SrcOperand::Reg(register)
-                    | SrcOperand::Shifted { reg: register, .. }
-                    | SrcOperand::Extended { reg: register, .. } => visit(register),
-                    SrcOperand::Imm(_) | SrcOperand::Imm64(_) => {}
-                }
-            }
-            match kind {
-                OpKind::Add { src1, src2, .. }
-                | OpKind::Sub { src1, src2, .. }
-                | OpKind::And { src1, src2, .. }
-                | OpKind::Or { src1, src2, .. }
-                | OpKind::Xor { src1, src2, .. }
-                | OpKind::AndNot { src1, src2, .. }
-                | OpKind::MulU {
-                    src1,
-                    src2,
-                    dst_hi: None,
-                    ..
-                }
-                | OpKind::MulS {
-                    src1,
-                    src2,
-                    dst_hi: None,
-                    ..
-                } => {
-                    visit(src1);
-                    operand(src2, &mut visit);
-                }
-                OpKind::MulAdd {
-                    acc, src1, src2, ..
-                }
-                | OpKind::MulSub {
-                    acc, src1, src2, ..
-                } => {
-                    visit(acc);
-                    visit(src1);
-                    visit(src2);
-                }
-                OpKind::Shl { src, amount, .. }
-                | OpKind::Shr { src, amount, .. }
-                | OpKind::Sar { src, amount, .. }
-                | OpKind::Rol { src, amount, .. }
-                | OpKind::Ror { src, amount, .. } => {
-                    visit(src);
-                    operand(amount, &mut visit);
-                }
-                OpKind::Mov { src, .. } => operand(src, &mut visit),
-                OpKind::Neg { src, .. }
-                | OpKind::Inc { src, .. }
-                | OpKind::Dec { src, .. }
-                | OpKind::Not { src, .. }
-                | OpKind::Clz { src, .. }
-                | OpKind::Ctz { src, .. }
-                | OpKind::Popcnt { src, .. }
-                | OpKind::Bswap { src, .. }
-                | OpKind::Rbit { src, .. }
-                | OpKind::ZeroExtend { src, .. }
-                | OpKind::SignExtend { src, .. }
-                | OpKind::Truncate { src, .. }
-                | OpKind::Bfx { src, .. } => visit(src),
-                OpKind::Bfi { dst_in, src, .. } => {
-                    visit(dst_in);
-                    visit(src);
-                }
-                OpKind::Select {
-                    cond,
-                    src_true,
-                    src_false,
-                    ..
-                } => {
-                    visit(cond);
-                    visit(src_true);
-                    visit(src_false);
-                }
-                _ => return false,
-            }
-            true
+/// Mutable subset that copy propagation can safely rewrite. All read-only
+/// queries use the operation contract, including implicit registers.
+pub(in crate::optimize) fn visit_scalar_sources(
+    kind: &mut OpKind,
+    mut visit: impl FnMut(&mut VReg),
+) -> bool {
+    fn operand(operand: &mut SrcOperand, visit: &mut impl FnMut(&mut VReg)) {
+        match operand {
+            SrcOperand::Reg(register)
+            | SrcOperand::Shifted { reg: register, .. }
+            | SrcOperand::Extended { reg: register, .. } => visit(register),
+            SrcOperand::Imm(_) | SrcOperand::Imm64(_) => {}
         }
-    };
-}
-
-scalar_source_visitor! {
-    /// Call `visit` with every register that `kind` reads as a scalar operand.
-    ///
-    /// Returns `false`, without a call, for an operation outside the scalar
-    /// subset that the local rules rewrite.
-    for_each_scalar_source
-}
-
-scalar_source_visitor! {
-    /// [`for_each_scalar_source`] for a visitor that replaces registers.
-    visit_scalar_sources, mut
+    }
+    match kind {
+        OpKind::Add { src1, src2, .. }
+        | OpKind::Sub { src1, src2, .. }
+        | OpKind::And { src1, src2, .. }
+        | OpKind::Or { src1, src2, .. }
+        | OpKind::Xor { src1, src2, .. }
+        | OpKind::AndNot { src1, src2, .. }
+        | OpKind::MulU {
+            src1,
+            src2,
+            dst_hi: None,
+            ..
+        }
+        | OpKind::MulS {
+            src1,
+            src2,
+            dst_hi: None,
+            ..
+        } => {
+            visit(src1);
+            operand(src2, &mut visit);
+        }
+        OpKind::MulAdd {
+            acc, src1, src2, ..
+        }
+        | OpKind::MulSub {
+            acc, src1, src2, ..
+        } => {
+            visit(acc);
+            visit(src1);
+            visit(src2);
+        }
+        OpKind::Shl { src, amount, .. }
+        | OpKind::Shr { src, amount, .. }
+        | OpKind::Sar { src, amount, .. }
+        | OpKind::Rol { src, amount, .. }
+        | OpKind::Ror { src, amount, .. } => {
+            visit(src);
+            operand(amount, &mut visit);
+        }
+        OpKind::Mov { src, .. } => operand(src, &mut visit),
+        OpKind::Neg { src, .. }
+        | OpKind::Inc { src, .. }
+        | OpKind::Dec { src, .. }
+        | OpKind::Not { src, .. }
+        | OpKind::Clz { src, .. }
+        | OpKind::Ctz { src, .. }
+        | OpKind::Popcnt { src, .. }
+        | OpKind::Bswap { src, .. }
+        | OpKind::Rbit { src, .. }
+        | OpKind::ZeroExtend { src, .. }
+        | OpKind::SignExtend { src, .. }
+        | OpKind::Truncate { src, .. }
+        | OpKind::Bfx { src, .. } => visit(src),
+        OpKind::Bfi { dst_in, src, .. } => {
+            visit(dst_in);
+            visit(src);
+        }
+        OpKind::Select {
+            cond,
+            src_true,
+            src_false,
+            ..
+        } => {
+            visit(cond);
+            visit(src_true);
+            visit(src_false);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Let `kind` read a copied register instead of its copy in shifted and extended
@@ -202,20 +179,15 @@ fn visit_address(address: &mut Address, visit: &mut impl FnMut(&mut VReg)) {
 /// Whether `kind` reads `register`.
 pub(super) fn reads_register(kind: &OpKind, register: VReg) -> bool {
     let mut reads = false;
-    let is_scalar = for_each_scalar_source(kind, |&source| reads |= source == register);
-    if is_scalar {
-        reads
-    } else {
-        kind.source_vregs().contains(&register)
-    }
+    kind.visit_sources(|source| reads |= source == register);
+    reads
 }
 
 /// Whether `kind` writes `register`.
 pub(super) fn writes_register(kind: &OpKind, register: VReg) -> bool {
-    match scalar_result(kind) {
-        Some((dest, _)) => dest == register,
-        None => kind.dests().contains(&register),
-    }
+    let mut writes = false;
+    kind.visit_dests(|dest| writes |= dest == register);
+    writes
 }
 
 /// Redirect the result of an operation of the scalar subset to `result`.
