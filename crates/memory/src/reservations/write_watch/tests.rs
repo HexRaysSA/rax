@@ -1,3 +1,4 @@
+use super::gate::with_watches;
 use super::*;
 use crate::mmio::MmioRmwOp;
 
@@ -7,6 +8,7 @@ fn memory() -> GuestMemoryMmap {
 
 #[test]
 fn identical_partial_and_neighbor_stores_keep_exact_pending_byte_intent() {
+    let _gate = with_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let watch = domain.watch_writes(120, 32).unwrap();
@@ -30,6 +32,7 @@ fn identical_partial_and_neighbor_stores_keep_exact_pending_byte_intent() {
 
 #[test]
 fn rejected_stores_and_separate_backings_do_not_publish_write_intent() {
+    let _gate = with_watches();
     let memory = memory();
     let other = self::memory();
     let domain = MemoryDomain::for_memory(&memory);
@@ -45,6 +48,7 @@ fn rejected_stores_and_separate_backings_do_not_publish_write_intent() {
 
 #[test]
 fn image_crossing_backing_regions_observes_the_complete_admitted_store() {
+    let _gate = with_watches();
     let memory =
         GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 4096), (GuestAddress(4096), 4096)])
             .unwrap();
@@ -60,6 +64,7 @@ fn image_crossing_backing_regions_observes_the_complete_admitted_store() {
 #[test]
 fn aliased_map_views_share_intent_and_a_replaced_interior_backing_is_rejected() {
     use vm_memory::GuestRegionMmap;
+    let _gate = with_watches();
     let first = Arc::new(GuestRegionMmap::from_range(GuestAddress(0), 16, None).unwrap());
     let middle = Arc::new(GuestRegionMmap::from_range(GuestAddress(16), 16, None).unwrap());
     let last = Arc::new(GuestRegionMmap::from_range(GuestAddress(32), 16, None).unwrap());
@@ -86,6 +91,7 @@ fn aliased_map_views_share_intent_and_a_replaced_interior_backing_is_rejected() 
 
 #[test]
 fn exclusive_and_atomic_writers_share_intent_but_failed_exclusive_does_not() {
+    let _gate = with_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let monitor = domain.register();
@@ -110,6 +116,7 @@ fn exclusive_and_atomic_writers_share_intent_but_failed_exclusive_does_not() {
 
 #[test]
 fn registration_bounds_and_retirement_preserve_existing_observers() {
+    let _gate = with_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     for (address, bytes) in [(0, 0), (0, 4097), (4095, 2), (u64::MAX, 2)] {
@@ -126,6 +133,7 @@ fn registration_bounds_and_retirement_preserve_existing_observers() {
 
 #[test]
 fn poisoned_observation_refuses_to_supply_a_partial_context_update() {
+    let _gate = with_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let watch = domain.watch_writes(128, 8).unwrap();

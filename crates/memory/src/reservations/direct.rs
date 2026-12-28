@@ -118,6 +118,7 @@ impl MemoryDomain {
 
 #[cfg(test)]
 mod tests {
+    use super::super::write_watch::gate::with_watches;
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
@@ -136,13 +137,7 @@ mod tests {
         domain: &Arc<MemoryDomain>,
         observe: impl FnOnce() + Send,
     ) -> bool {
-        // A write watch of another test keeps direct writers out.
-        let writes = loop {
-            match domain.begin_direct_writes() {
-                Some(writes) => break writes,
-                None => std::thread::yield_now(),
-            }
-        };
+        let writes = domain.begin_direct_writes().unwrap();
         let observed = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -159,6 +154,8 @@ mod tests {
 
     #[test]
     fn observers_wait_for_direct_writers_and_then_keep_them_out() {
+        // A write watch of another test would keep direct writers out as well.
+        let _gate = with_watches();
         let memory = memory();
         let domain = MemoryDomain::for_memory(&memory);
         assert!(waits(&memory, &domain, || drop(domain.freeze())));

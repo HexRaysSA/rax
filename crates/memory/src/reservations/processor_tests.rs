@@ -1,3 +1,4 @@
+use super::write_watch::gate::{with_watches, without_watches};
 use super::{MemoryDomain, Monitor};
 use crate::atomic_ram::{contiguous_host_ptr, read_bytes_relaxed, write_bytes_relaxed_ptr};
 use crate::riscv::AtomicOp;
@@ -16,17 +17,15 @@ fn host(memory: &GuestMemoryMmap, address: u64) -> usize {
     contiguous_host_ptr(memory, address, 1).unwrap() as usize
 }
 
-/// Ask when no write watch of another test stops the direct stores of the whole
-/// process.
+/// The calling test holds the gate, or a write watch of another test could stop
+/// the direct stores of the whole process.
 fn admits(monitor: &Monitor, page: usize) -> bool {
-    while super::write_watches_active() {
-        std::thread::yield_now();
-    }
     monitor.admits_direct_stores(page)
 }
 
 #[test]
 fn only_an_active_processor_gets_pointers() {
+    let _gate = without_watches();
     let memory = memory();
     let monitor = MemoryDomain::for_memory(&memory).register();
     let page = host(&memory, PAGE);
@@ -40,6 +39,7 @@ fn only_an_active_processor_gets_pointers() {
 
 #[test]
 fn a_reservation_invalidates_pointers_until_enough_stores_were_reported() {
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let (first, second) = (domain.register(), domain.register());
@@ -81,6 +81,7 @@ fn a_reservation_invalidates_pointers_until_enough_stores_were_reported() {
 
 #[test]
 fn a_page_is_readmitted_once_no_monitor_has_a_reservation_in_it() {
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let (first, second) = (domain.register(), domain.register());
@@ -107,6 +108,7 @@ fn a_page_is_readmitted_once_no_monitor_has_a_reservation_in_it() {
 
 #[test]
 fn a_reservation_waits_for_an_active_processor() {
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let (first, second) = (domain.register(), domain.register());
@@ -135,6 +137,7 @@ fn a_reservation_waits_for_an_active_processor() {
 
 #[test]
 fn a_processor_can_end_the_direct_stores_of_others_to_a_page() {
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let (first, second) = (domain.register(), domain.register());
@@ -169,6 +172,7 @@ fn a_processor_can_end_the_direct_stores_of_others_to_a_page() {
 
 #[test]
 fn a_processor_can_end_the_translations_of_the_others() {
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let (first, second) = (domain.register(), domain.register());
@@ -202,6 +206,7 @@ fn a_processor_can_end_the_translations_of_the_others() {
 
 #[test]
 fn observers_of_the_whole_memory_keep_pointers_out() {
+    let _gate = with_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let monitor = domain.register();
@@ -289,6 +294,7 @@ impl<'a> Processor<'a> {
 fn stores_of_processors_are_never_lost_to_updates_of_the_same_word() {
     const PROCESSORS: u64 = 4;
     const ROUNDS: u64 = 4000;
+    let _gate = without_watches();
     let memory = memory();
     let domain = MemoryDomain::for_memory(&memory);
     let word = PAGE + 0x100;

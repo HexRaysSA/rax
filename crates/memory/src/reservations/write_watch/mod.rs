@@ -215,4 +215,7 @@ impl MemoryDomain {
 }
 
 #[cfg(test)]
+pub(super) mod gate;
+
+#[cfg(test)]
 mod tests;

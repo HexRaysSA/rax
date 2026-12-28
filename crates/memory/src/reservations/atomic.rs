@@ -211,6 +211,7 @@ impl Monitor {
 
 #[cfg(test)]
 mod tests {
+    use super::super::write_watch::gate::without_watches;
     use super::*;
     use std::sync::atomic::AtomicBool;
     use vm_memory::GuestAddress;
@@ -289,6 +290,7 @@ mod tests {
     /// directly again.
     #[test]
     fn additions_do_not_keep_a_page_in_the_reporting_mode() {
+        let _gate = without_watches();
         let memory = GuestMemoryMmap::from_ranges(&[(GuestAddress(0), 0x4000)]).unwrap();
         let domain = MemoryDomain::for_memory(&memory);
         let monitors = [domain.register(), domain.register()];

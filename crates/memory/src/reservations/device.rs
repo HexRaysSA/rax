@@ -55,6 +55,7 @@ impl DeviceMemory {
 #[cfg(test)]
 mod tests {
     use super::super::VcpuKick;
+    use super::super::write_watch::gate::with_watches;
     use super::*;
     use crate::code_pages::CodePageDirectory;
     use rax_core::sync::kick::kick_bits;
@@ -107,6 +108,7 @@ mod tests {
 
     #[test]
     fn a_transfer_ends_reservations_and_is_seen_by_write_watches() {
+        let _gate = with_watches();
         let memory = memory();
         let device = DeviceMemory::new(memory.clone());
         let domain = MemoryDomain::for_memory(&memory);
