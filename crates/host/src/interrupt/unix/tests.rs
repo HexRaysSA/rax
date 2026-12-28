@@ -449,7 +449,39 @@ fn interrupts_blocked_at_the_start_reach_the_callback() {
 fn interrupt_of_a_forked_child_leaves_its_parent_alone() {
     static CHILD_ENDED: AtomicBool = AtomicBool::new(false);
 
-    if variant().is_some() {
+    /// `fork` without what the C library does in the child, which therefore
+    /// stays as a signal finds it that arrives as soon as the child exists:
+    /// `getpid` returns the ID of its parent.
+    ///
+    /// # Safety
+    ///
+    /// The child only makes system calls.
+    #[cfg(target_os = "macos")]
+    unsafe fn fork_without_library() -> libc::pid_t {
+        /// `SYS_fork` in `<sys/syscall.h>`.
+        const FORK: libc::c_int = 2;
+
+        // SAFETY: the calls take nothing or an integer, and the caller keeps to
+        // system calls in the child.
+        unsafe {
+            // From here on, the library has the ID in memory.
+            let parent = libc::getpid();
+            let result = syscall(FORK);
+            // The system call returns the ID of the other process in both.
+            if process_id() == parent {
+                return result;
+            }
+            if libc::getpid() != parent {
+                libc::_exit(UNEXPECTED);
+            }
+        }
+        0
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    use libc::fork as fork_without_library;
+
+    if let Some(way) = variant() {
         on_interrupt(|| {
             process::exit(if CHILD_ENDED.load(Ordering::Acquire) {
                 CALLED
@@ -462,7 +494,13 @@ fn interrupt_of_a_forked_child_leaves_its_parent_alone() {
 
         // SAFETY: the child of this multithreaded process only calls
         // async-signal-safe functions, and ends within the alarm.
-        let forked = unsafe { libc::fork() };
+        let forked = unsafe {
+            if way == "without the library" {
+                fork_without_library()
+            } else {
+                libc::fork()
+            }
+        };
         if forked == 0 {
             // SAFETY: alarm and pause are async-signal-safe and take no pointers.
             unsafe {
@@ -491,16 +529,18 @@ fn interrupt_of_a_forked_child_leaves_its_parent_alone() {
         block();
     }
 
-    let terminal = Terminal::open();
-    let mut case = Case::start(
-        "interrupt_of_a_forked_child_leaves_its_parent_alone",
-        "",
-        terminal.stdin(),
-    );
-    case.expect("ready");
-    case.interrupt();
-    assert_eq!(case.finish().code(), Some(CALLED));
-    terminal.assert_restored();
+    for way in ["fork", "without the library"] {
+        let terminal = Terminal::open();
+        let mut case = Case::start(
+            "interrupt_of_a_forked_child_leaves_its_parent_alone",
+            way,
+            terminal.stdin(),
+        );
+        case.expect("ready");
+        case.interrupt();
+        assert_eq!(case.finish().code(), Some(CALLED), "{way}");
+        terminal.assert_restored();
+    }
 }
 
 #[test]

@@ -72,8 +72,7 @@ pub(super) fn register(callback: impl FnOnce() + Send + 'static) -> io::Result<(
         .name("rax-sigint".into())
         .spawn(move || wait(interrupts, start, accepting))?;
 
-    // SAFETY: getpid takes nothing and always succeeds.
-    OWNER.store(unsafe { libc::getpid() }, Ordering::Release);
+    OWNER.store(process_id(), Ordering::Release);
     WAKE.store(wake.as_raw_fd(), Ordering::Release);
     if let Err(error) = catch_interrupts() {
         WAKE.store(-1, Ordering::Release);
@@ -133,9 +132,38 @@ fn catch_interrupts() -> io::Result<()> {
     Ok(())
 }
 
+/// The ID of this process, also in a signal handler that interrupts `fork`.
+#[cfg(not(target_vendor = "apple"))]
+fn process_id() -> libc::pid_t {
+    // SAFETY: getpid takes nothing and always succeeds.
+    unsafe { libc::getpid() }
+}
+
+/// The ID of this process, also in a signal handler that interrupts `fork`.
+///
+/// `getpid` keeps the ID in memory, and a child of `fork` has the copy of its
+/// parent until `fork` clears it there, a few instructions after the child
+/// began. A handler that runs before these instructions would take the child
+/// for its parent, so this asks the kernel.
+#[cfg(target_vendor = "apple")]
+fn process_id() -> libc::pid_t {
+    /// `SYS_getpid` in `<sys/syscall.h>`.
+    const GET_PROCESS_ID: libc::c_int = 20;
+
+    // SAFETY: the system call takes nothing, always succeeds, and returns an
+    // integer. `syscall` only enters the kernel, so a handler may call it.
+    unsafe { syscall(GET_PROCESS_ID) }
+}
+
+#[cfg(target_vendor = "apple")]
+unsafe extern "C" {
+    /// The `libc` crate does not declare it for these systems.
+    fn syscall(number: libc::c_int, ...) -> libc::c_int;
+}
+
 /// The handler is async-signal-safe: it loads lock-free atomics, calls only
-/// functions that POSIX lists as such, and leaves `errno` as the interrupted
-/// code had it.
+/// [`process_id`] and functions that POSIX lists as such, and leaves `errno` as
+/// the interrupted code had it.
 extern "C" fn on_sigint(_signal: libc::c_int) {
     let byte = 1u8;
 
@@ -145,7 +173,7 @@ extern "C" fn on_sigint(_signal: libc::c_int) {
     unsafe {
         let errno = errno_location();
         let saved = *errno;
-        let process = libc::getpid();
+        let process = process_id();
 
         if process == OWNER.load(Ordering::Acquire) {
             libc::write(WAKE.load(Ordering::Acquire), (&raw const byte).cast(), 1);
