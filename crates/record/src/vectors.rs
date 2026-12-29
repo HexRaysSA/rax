@@ -12,15 +12,17 @@
 //! An outcome is the first 16 digits of the digest, or `error` when the
 //! recording must be rejected.
 
-use crate::arch::Architecture;
-use crate::chunk::{Capture, Event};
+use crate::arch::{Architecture, Isa};
+use crate::chunk::{CONTEXTS, Capture, Event, Outcome};
 use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWriter};
 use crate::file::{FOOTER, Profile, Recording, Writer};
+use crate::flow::classify;
 use crate::form::{self, AccessShape, Flow, Form, Site, Slot, slots};
 use crate::page::{Compression, PAGE_HEADER};
 use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width, evaluate};
 use crate::testing::{Guest, Random, straight_chunk};
 use crate::transcript;
+use rax_core::guest::ArchKind;
 use rax_digest::Sha256;
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -323,13 +325,113 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
     writer.finish().unwrap().0
 }
 
-/// Writes the files and the list. Existing recordings must stay readable, so
-/// this is only for a new version of the format or for more files.
+/// Records only the instructions of several CPUs of an architecture whose
+/// registers are not described. The numbers of the contexts are spread over the
+/// whole range.
+fn contexts(seed: u64) -> Vec<u8> {
+    let architecture = Architecture::of(ArchKind::CortexM);
+    let sites: [(u64, &[u8]); 4] = [
+        (0x40, &[0x01, 0x38]),             // subs r0, #1
+        (0x42, &[0xfd, 0xd1]),             // bne 40
+        (0x44, &[0x00, 0xdf]),             // svc #0
+        (0x46, &[0xd0, 0xe9, 0x00, 0x23]), // ldrd r2, r3, [r0]
+    ];
+    let numbers = [0, 7, 1 << 32, 1 << 32 | 7, CONTEXTS - 1];
+    let config = Config {
+        architecture: architecture.clone(),
+        profile: Profile::Instructions,
+        capabilities: Capabilities::INSTRUCTION_BYTES,
+        chunk_instructions: 100,
+        properties: Vec::new(),
+    };
+    let compression = Compression::Balanced;
+    let mut writer = Writer::new(Vec::new(), &config, compression).unwrap();
+    let start = LaneWriter::new(0, "machine", &architecture, compression);
+    let (mut lane, pages) = start.unwrap();
+    writer.append(&pages).unwrap();
+    let mut random = Random(seed);
+    let mut capture = Capture::default();
+    for (address, bytes) in sites {
+        capture.site(Site {
+            address,
+            mode: 0,
+            flow: classify(Isa::CortexM, 0, bytes),
+            bytes: bytes.to_vec(),
+        });
+    }
+    for epoch in 0..3 {
+        while capture.len() < 100 {
+            if random.below(8) == 0 {
+                let context = random.pick(&numbers);
+                capture.event(Event::Switch { context });
+            }
+            let site = random.below(sites.len());
+            if site == 3 {
+                capture.event(Event::Outcome(Outcome::Faulted));
+            }
+            capture.finish(site as u32);
+        }
+        let pages = lane.write(std::mem::take(&mut capture), epoch).unwrap();
+        writer.append(&pages).unwrap();
+    }
+    let end = lane.finish(EndReason::Cancelled, Some(0), "");
+    writer.append(&end.unwrap()).unwrap();
+    writer.finish().unwrap().0
+}
+
+/// Lists a file and some of its beginnings.
+fn list_file(name: &str, file: &[u8], random: &mut Random, list: &mut String) {
+    let recording = Recording::open(file).unwrap();
+    let digest = transcript::digest(&recording).unwrap();
+    writeln!(list, "whole {name} {}", hex(&digest)).unwrap();
+    for _ in 0..8 {
+        let length = random.below(file.len());
+        let found = outcome(&file[..length]);
+        writeln!(list, "cut {name} {length} {found}").unwrap();
+    }
+}
+
+/// Lists `count` changes to a file.
+fn list_changes(name: &str, file: &[u8], count: u32, random: &mut Random, list: &mut String) {
+    let places = places(file);
+    for number in 0..count {
+        let page = match number % 10 {
+            0 => places.len() - 1,
+            _ => random.below(places.len()),
+        };
+        let length = places[page].1;
+        let offset = match random.below(12) {
+            0 => 4 + random.below(28),
+            _ if length == PAGE_HEADER => 4,
+            _ => PAGE_HEADER + random.below(length - PAGE_HEADER),
+        };
+        let mask = match random.next() & 1 {
+            0 => 1 << random.below(8),
+            _ => 1 + random.below(255) as u8,
+        };
+        let found = outcome(&flip(file, page, offset, mask));
+        writeln!(list, "flip {name} {page} {offset} {mask} {found}").unwrap();
+    }
+}
+
+/// Writes the list and the files that do not exist yet. A recording of an
+/// older writer must stay readable, so delete files only for a new version of
+/// the format. New files belong at the end, where they do not change the lines
+/// of the others.
 #[test]
 #[ignore = "replaces the vectors"]
 fn write_vectors() {
     use Compression::{Archive, Balanced, Fast, None};
-    let files = [
+    fn keep<const N: usize>(files: [(&str, Vec<u8>); N]) -> [(&str, Vec<u8>); N] {
+        files.map(|(name, new)| {
+            let path = folder().join(name);
+            let file = std::fs::read(&path).unwrap_or(new);
+            std::fs::write(path, &file).unwrap();
+            (name, file)
+        })
+    }
+    std::fs::create_dir_all(folder()).unwrap();
+    let files = keep([
         (
             "x86_64.rxt",
             guest(Architecture::x86_64(), 1, 9, 400, Balanced),
@@ -354,41 +456,18 @@ fn write_vectors() {
         ("rules-arm.rxt", rules(Architecture::aarch64(), 7)),
         ("rules-plain.rxt", rules(Architecture::riscv64(), 8)),
         ("fast.rxt", guest(Architecture::aarch64(), 9, 3, 500, Fast)),
-    ];
+    ]);
     let mut random = Random(99);
     let mut list = String::new();
-    std::fs::create_dir_all(folder()).unwrap();
     for (name, file) in &files {
-        std::fs::write(folder().join(name), file).unwrap();
-        let recording = Recording::open(file).unwrap();
-        let digest = transcript::digest(&recording).unwrap();
-        writeln!(list, "whole {name} {}", hex(&digest)).unwrap();
-        for _ in 0..8 {
-            let length = random.below(file.len());
-            let found = outcome(&file[..length]);
-            writeln!(list, "cut {name} {length} {found}").unwrap();
-        }
+        list_file(name, file, &mut random, &mut list);
     }
     for (name, file) in &files[1..4] {
-        let places = places(file);
-        for number in 0..500 {
-            let page = match number % 10 {
-                0 => places.len() - 1,
-                _ => random.below(places.len()),
-            };
-            let length = places[page].1;
-            let offset = match random.below(12) {
-                0 => 4 + random.below(28),
-                _ if length == PAGE_HEADER => 4,
-                _ => PAGE_HEADER + random.below(length - PAGE_HEADER),
-            };
-            let mask = match random.next() & 1 {
-                0 => 1 << random.below(8),
-                _ => 1 + random.below(255) as u8,
-            };
-            let found = outcome(&flip(file, page, offset, mask));
-            writeln!(list, "flip {name} {page} {offset} {mask} {found}").unwrap();
-        }
+        list_changes(name, file, 500, &mut random, &mut list);
+    }
+    for (name, file) in &keep([("contexts.rxt", contexts(10))]) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 200, &mut random, &mut list);
     }
     std::fs::write(folder().join("vectors.txt"), list).unwrap();
 }
