@@ -89,7 +89,9 @@ instructions.
   written until then and shows that the end is missing. Instructions are written
   in chunks of 262,144, and the last few chunks can be lost.
 - **Speed.** The CPU runs one instruction at a time while a recording waits for
-  its start or is active.
+  its start or is active, and hot code is not translated. Expect a few million
+  instructions per second. See the
+  [measurements](../specifications/rxt/README.md#recordings-without-registers).
 
 For programs:
 

@@ -711,6 +711,43 @@ The last two queries replay chunks from their start, which costs more per
 instruction than reading rows. A reader that keeps the restored values of a chunk
 answers further queries in that chunk without another replay.
 
+### Recordings without registers
+
+The numbers above are for all registers and memory accesses. RAX itself records
+only the path and the instructions so far. These runs were made on the same host
+on 29 December 2026 with commit `3600c633c`, built with rustc 1.103.0-nightly,
+`opt-level = 3`, 16 codegen units, no LTO, `target-cpu=native` and the default
+features. Each run had four logical performance cores for itself, but up to four
+ran at a time. The Linux guests are 6.19-rc3 kernels with one CPU and 512 MiB of
+memory that run until they print the first message of their user space. The
+programs are those of Ubuntu 26.10 for x86-64, with the first 24,000 bytes of
+`/usr/bin/bash` as input, or a loop of 20,000 additions for `awk`.
+
+The time of programs is the best of three runs, and that of Linux is of one run.
+"Interpreted" is without recording and with `RAX_NO_JIT=1`. "Native" is without
+both, so that RAX translates hot code.
+
+| Guest | Instructions | Native | Interpreted | `coverage` | `instructions` | Bits per instruction |
+|---|---:|---:|---:|---:|---:|---:|
+| `sha256sum` | 8,435,809 | 0.82 s | 1.19 s | 2.46 s | 2.70 s | 0.15 / 0.28 |
+| `gzip -9` | 14,610,254 | 0.17 s | 1.50 s | 3.63 s | 3.40 s | 0.06 / 0.08 |
+| `bzip2` | 20,939,795 | 0.40 s | 2.21 s | 4.80 s | 4.46 s | 0.07 / 0.09 |
+| `sort` | 4,614,809 | 0.59 s | 0.62 s | 1.31 s | 1.33 s | 0.20 / 0.42 |
+| `awk` | 14,957,365 | 0.42 s | 1.88 s | 4.03 s | 4.05 s | 0.04 / 0.07 |
+| Linux, AArch64, `--clock-mode retired` | 150 million | | 76.4 s | 94.7 s | 100.2 s | 0.12 / 0.16 |
+| Linux, AArch64 | 319 million | 2.4 s | 60.6 s | | 178.6 s | 0.20 |
+| Linux, x86-64 | 616 million | 1.6 s | 45.8 s | | 105.9 s | 0.08 |
+
+The last column is for `coverage` and `instructions`. The number of instructions
+of Linux is that of the recording. With the default clock, a slower guest handles
+more timer interrupts until the same point, so its runs do not compare the same
+work. Most of the time is lost because recorded code is not translated: the
+programs take 2.2 times as long as with the interpreter in the geometric mean, but
+6.9 times as long as with translated code, and up to 20 times.
+
+The threads that encode chunks had 11 % of the CPU cycles for `bzip2` and AArch64
+Linux and 14 % for x86-64 Linux, sampled in user mode over at most 40 seconds.
+
 ## Sources
 
 The design combines published ideas. The publications are not copied into this
