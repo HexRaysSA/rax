@@ -18,8 +18,7 @@ use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWrite
 use crate::file::{FOOTER, Profile, Recording, Writer};
 use crate::form::{self, AccessShape, Flow, Form, Site, Slot, slots};
 use crate::page::{Compression, PAGE_HEADER};
-use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width};
-use crate::rule::{evaluate, unstable};
+use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width, evaluate};
 use crate::testing::{Guest, Random, straight_chunk};
 use crate::transcript;
 use rax_digest::Sha256;
@@ -259,33 +258,23 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
                 Slot::Cell(cell) => (state[usize::from(cell)], u64::MAX),
                 Slot::Address { .. } => (0, u64::MAX),
             };
-            let (rule, value) = loop {
-                let rule = match slot {
-                    Slot::Address { access: 0 } => Rule {
-                        extend_x: Extend::Zero16,
-                        ..Rule::copy(random.below(cells) as u16, 0x100)
-                    },
-                    Slot::Address { .. } => Rule::copy(cells as u16, 0),
-                    Slot::Data { access: 1, lane } => {
-                        let value = operands[cells + 1 + usize::from(lane)];
-                        let op = Op::Memory;
-                        break (
-                            Rule {
-                                op,
-                                ..Rule::default()
-                            },
-                            value,
-                        );
-                    }
-                    _ => rule(&mut random, op, width, operands.len()),
-                };
-                let value = evaluate(&rule, &operands, old, flags, layout);
-                if !unstable(&rule, value) {
-                    break (rule, value & mask);
-                }
+            let rule = match slot {
+                Slot::Address { access: 0 } => Rule {
+                    extend_x: Extend::Zero16,
+                    ..Rule::copy(random.below(cells) as u16, 0x100)
+                },
+                Slot::Address { .. } => Rule::copy(cells as u16, 0),
+                Slot::Data { access: 1, .. } => Rule {
+                    op: Op::Memory,
+                    ..Rule::default()
+                },
+                _ => rule(&mut random, op, width, operands.len()),
             };
             rules.push(rule);
-            operands.push(value);
+            operands.push(match slot {
+                Slot::Data { access: 1, lane } => operands[cells + 1 + usize::from(lane)],
+                _ => evaluate(&rule, &operands, old, flags, layout) & mask,
+            });
         }
         let results = operands.len() - written.len();
         for (cell, value) in written.iter().zip(&operands[results..]) {

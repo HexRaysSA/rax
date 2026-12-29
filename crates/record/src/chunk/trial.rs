@@ -5,7 +5,7 @@ use super::event::Event;
 use super::survey::{Group, Position, Survey};
 use crate::form::{AccessShape, Slot};
 use crate::learn::Template;
-use crate::rule::{FlagLayout, Op, Rule, evaluate, unstable};
+use crate::rule::{FlagLayout, Op, Rule, evaluate};
 use crate::shadow::{READ, Shadow, WRITTEN};
 use std::collections::HashMap;
 
@@ -323,7 +323,7 @@ impl Trial {
             if first && !matches!(hot.rule.op, Op::Stored | Op::Memory) {
                 let value = evaluate(&hot.rule, &operands[..at], old, flags, self.layout);
                 let value = value & hot.mask;
-                if value != target || unstable(&hot.rule, value) {
+                if value != target {
                     let candidate = &mut works.candidates[0];
                     candidate.positions.push(execution);
                     candidate.values.push(target);
@@ -347,9 +347,7 @@ impl Trial {
                         }
                     };
                     match value {
-                        Some(value) if value == target && !unstable(&candidate.rule, value) => {
-                            explained = true;
-                        }
+                        Some(value) if value == target => explained = true,
                         Some(_) => {
                             candidate.positions.push(execution);
                             candidate.values.push(target);

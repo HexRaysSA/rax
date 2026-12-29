@@ -320,8 +320,8 @@ wraps.
 | 60, 61 | `Remainder`, `RemainderSigned` | `x y z c` | see below |
 
 Floating-point operations round to nearest, ties to even, and keep subnormal
-numbers. The bits of a NaN differ between hosts, so a recorder must store such a
-result instead of relying on the rule.
+numbers. Hosts give different bits to a NaN, so a result that is one always has the
+bits `0x7ff8000000000000`, or `0x7fc00000` in a half.
 
 **Fields.** The operand size is 64 bits for width 0 and 32 otherwise, where `x`
 has its bits 0 to 31. `first` is `c[5:0]` and `last` is `c[13:8]`. If

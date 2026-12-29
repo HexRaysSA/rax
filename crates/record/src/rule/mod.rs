@@ -12,7 +12,7 @@ mod eval;
 mod flags;
 mod wire;
 
-pub use eval::{evaluate, unstable};
+pub use eval::evaluate;
 pub use flags::{FlagLayout, condition};
 pub use wire::{RuleStreams, RuleWriter};
 

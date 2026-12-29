@@ -2,8 +2,7 @@
 
 use super::hints::Hints;
 use crate::form::Slot;
-use crate::rule::{Extend, IMMEDIATE, Op, Rule, Shift, Width, evaluate};
-use crate::rule::{FlagLayout, unstable};
+use crate::rule::{Extend, FlagLayout, IMMEDIATE, Op, Rule, Shift, Width, evaluate};
 
 /// Where an operand comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -228,7 +227,7 @@ impl Target<'_> {
         for (index, sample) in self.samples.iter().enumerate() {
             let value = self.value(rule, sample);
             let same = (value ^ sample[self.index()]) & self.mask == 0;
-            if !same || unstable(rule, value) {
+            if !same {
                 missed += 1;
                 if missed > limit || (index == 1 && missed == 2) {
                     return None;

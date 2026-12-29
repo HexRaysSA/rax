@@ -111,7 +111,16 @@ fn double(op: Op, x: u64, y: u64) -> u64 {
         Op::MulDouble => x * y,
         _ => x / y,
     };
-    value.to_bits()
+    double_bits(value)
+}
+
+/// The bits of a result. Hosts give different bits to a NaN, so every NaN has
+/// those of the default NaN of Arm and RISC-V.
+fn double_bits(value: f64) -> u64 {
+    match value.is_nan() {
+        true => 0x7ff8 << 48,
+        false => value.to_bits(),
+    }
 }
 
 fn singles(op: Op, x: u64, y: u64) -> u64 {
@@ -122,23 +131,13 @@ fn singles(op: Op, x: u64, y: u64) -> u64 {
             Op::SubSingles => x - y,
             _ => x * y,
         };
-        u64::from(value.to_bits())
+        // See `double_bits`.
+        u64::from(match value.is_nan() {
+            true => 0x7fc0 << 16,
+            false => value.to_bits(),
+        })
     };
     lane(x as u32, y as u32) | lane((x >> 32) as u32, (y >> 32) as u32) << 32
-}
-
-/// Whether a floating-point result must not be predicted. The bits of a NaN
-/// differ between hosts, so an encoder stores such results.
-pub fn unstable(rule: &Rule, value: u64) -> bool {
-    match rule.op {
-        Op::AddDouble | Op::SubDouble | Op::MulDouble | Op::DivDouble | Op::FusedDouble => {
-            f64::from_bits(value).is_nan()
-        }
-        Op::AddSingles | Op::SubSingles | Op::MulSingles => {
-            f32::from_bits(value as u32).is_nan() || f32::from_bits((value >> 32) as u32).is_nan()
-        }
-        _ => false,
-    }
 }
 
 /// The value of `rule`.
@@ -257,7 +256,7 @@ fn general(rule: &Rule, operands: &[u64], old: u64, flags: u64, layout: FlagLayo
         Op::FusedDouble => {
             let sign = |value: u64, bit: u32| f64::from_bits(value ^ (constant >> bit & 1) << 63);
             let product = sign(x, 0).mul_add(f64::from_bits(y), sign(z, 1));
-            product.to_bits()
+            double_bits(product)
         }
         Op::AddSingles | Op::SubSingles | Op::MulSingles => singles(op, x, y),
         Op::FlagsIncrement | Op::FlagsDecrement => {
@@ -416,12 +415,25 @@ mod tests {
     }
 
     #[test]
-    fn results_that_differ_between_hosts_are_unstable() {
-        let rule = binary(Op::DivDouble, Width::W64);
-        assert!(unstable(&rule, value(rule, &[0, 0])));
+    fn every_nan_has_the_same_bits() {
+        let nan = 0xfff8_0000_0000_1234;
+        for operands in [[0, 0], [nan, 0], [0, nan], [nan, !0]] {
+            for op in [Op::DivDouble, Op::MulDouble] {
+                let quotient = value(binary(op, Width::W64), &operands);
+                let zeros = operands == [0, 0] && op == Op::MulDouble;
+                assert_eq!(quotient, if zeros { 0 } else { 0x7ff8 << 48 });
+            }
+        }
         let one = 1f64.to_bits();
-        assert!(!unstable(&rule, value(rule, &[one, one])));
-        let rule = binary(Op::MulSingles, Width::W64);
-        assert!(unstable(&rule, u64::from(f32::NAN.to_bits()) << 32));
+        assert_eq!(value(binary(Op::DivDouble, Width::W64), &[one, one]), one);
+        let infinity = 0x7f80_0000_7f80_0000;
+        let zero_and_one = u64::from(1f32.to_bits()) << 32;
+        assert_eq!(
+            value(
+                binary(Op::MulSingles, Width::W64),
+                &[infinity, zero_and_one]
+            ),
+            0x7f80_0000_7fc0_0000
+        );
     }
 }
