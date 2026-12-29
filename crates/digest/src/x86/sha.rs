@@ -34,6 +34,14 @@ pub(crate) fn compress(state: &mut [u32; 8], blocks: &[[u8; BLOCK]]) -> bool {
     supported
 }
 
+// The SHA instructions have no VEX encoding. While the upper half of any YMM
+// register is in use, each change between them and VEX-encoded instructions
+// costs a microcode assist on Raptor Cove, which made this function 130 times
+// slower. The compiler clears the upper halves before a call but not inside a
+// function, so this must not become part of a caller that uses YMM registers.
+// That happens when `sha` is enabled at compile time, as `target-cpu=native`
+// does.
+#[inline(never)]
 #[target_feature(enable = "sha,sse2,ssse3")]
 fn compress_sha(state: &mut [u32; 8], blocks: &[[u8; BLOCK]]) {
     // Callers often pass one block, so the state is usually what the previous
