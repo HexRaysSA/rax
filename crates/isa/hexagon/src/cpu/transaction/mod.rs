@@ -450,6 +450,7 @@ impl HexagonVcpu {
             );
         }
         self.packets = self.packets.wrapping_add(1);
+        self.log_retired_packet();
         self.fp_trap_enables = fp::retire_enables(
             self.fp_trap_enables,
             self.old_regs().usr(),

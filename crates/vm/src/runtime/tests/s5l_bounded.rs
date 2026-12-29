@@ -144,6 +144,26 @@ fn s5l_tight_loop_yields_after_the_exact_coordinator_quantum() {
 }
 
 #[test]
+fn an_s5l_cpu_describes_the_instructions_that_it_attempts() {
+    if !child("an_s5l_cpu_describes_the_instructions_that_it_attempts") {
+        return;
+    }
+    // add r1, pc, #1; bx r1; in Thumb state: movs r0, #3; b .
+    let mut f = Fixture::new(1, &[0xe28f_1001, 0xe12f_ff11, 0xe7fe_2003]);
+    let address = u64::from(CODE);
+    let expected = [
+        (address, 0, vec![0x01, 0x10, 0x8f, 0xe2]),
+        (address + 4, 0, vec![0x11, 0xff, 0x2f, 0xe1]),
+        (address + 8, 1, vec![0x03, 0x20]),
+        (address + 10, 1, vec![0xfe, 0xe7]),
+        (address + 10, 1, vec![0xfe, 0xe7]),
+    ];
+    let cpu = &mut *f.vm.vcpus[0];
+    assert_eq!(fixture::attempts(cpu, 5), expected);
+    assert_eq!(cpu.instruction_count(), 6);
+}
+
+#[test]
 fn cold_s5l_keeps_secondary_contexts_offline_without_a_start_request() {
     if !child("cold_s5l_keeps_secondary_contexts_offline_without_a_start_request") {
         return;

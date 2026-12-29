@@ -11,15 +11,17 @@ use crate::form::Flow;
 pub const X86_16: u8 = 16;
 pub const X86_32: u8 = 32;
 pub const X86_64: u8 = 64;
-/// Mode of Arm code in Thumb state. A32 code has mode 0.
-pub const THUMB: u8 = 1;
-/// Mode of Arm code in Jazelle state. Its bytes are not recorded.
-pub const JAZELLE: u8 = 2;
+// A32 and A64 code have mode 0. The bytes of code in Jazelle state are not
+// recorded.
+pub use rax_core::attempt::{AARCH32, JAZELLE, THUMB};
 
 /// The class of the instruction in `bytes`, which contain nothing else.
 pub fn classify(isa: Isa, mode: u8, bytes: &[u8]) -> Flow {
     let class = match isa {
         Isa::X86_64 => x86(mode, bytes),
+        Isa::Aarch64 if mode & AARCH32 != 0 => {
+            return classify(Isa::Aarch32, mode & !AARCH32, bytes);
+        }
         Isa::Aarch64 => word(bytes).map(a64),
         Isa::Aarch32 if mode == THUMB => thumb(bytes),
         Isa::Aarch32 => word(bytes).map(a32),

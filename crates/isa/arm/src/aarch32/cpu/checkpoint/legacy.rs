@@ -298,6 +298,7 @@ impl LegacyArmv7Cpu {
             ended_translations: Default::default(),
             jazelle: Default::default(),
             xscale: Default::default(),
+            attempts: Default::default(),
             instruction_size: self.instruction_size,
             regs: self.regs,
             cpsr: self.cpsr,

@@ -21,6 +21,21 @@ pub enum Isa {
 }
 
 impl Isa {
+    /// The instruction set of the code of `guest`. An AArch64 CPU that runs
+    /// 32-bit code tells that with the mode of each instruction.
+    pub fn of(guest: ArchKind) -> Self {
+        match guest {
+            ArchKind::X86_64 => Self::X86_64,
+            ArchKind::Aarch64 => Self::Aarch64,
+            ArchKind::Riscv64 => Self::Riscv64,
+            ArchKind::Armv7a | ArchKind::Armv8a32 | ArchKind::Armv5tej | ArchKind::CortexR => {
+                Self::Aarch32
+            }
+            ArchKind::CortexM => Self::CortexM,
+            ArchKind::Hexagon => Self::Hexagon,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::X86_64 => "x86_64",
@@ -145,14 +160,15 @@ fn register(name: impl Into<String>, class: Class, cell: u16, bits: u16) -> Regi
 }
 
 impl Architecture {
-    /// The architecture of a guest, if its registers are described here.
-    pub fn of(guest: ArchKind) -> Option<Self> {
-        match guest {
-            ArchKind::X86_64 => Some(Self::x86_64()),
-            ArchKind::Aarch64 => Some(Self::aarch64()),
-            ArchKind::Riscv64 => Some(Self::riscv64()),
-            ArchKind::Armv7a | ArchKind::Armv8a32 | ArchKind::Armv5tej => Some(Self::aarch32()),
-            ArchKind::Hexagon | ArchKind::CortexM | ArchKind::CortexR => None,
+    /// The architecture of a guest. It has no cells if its registers are not
+    /// described here.
+    pub fn of(guest: ArchKind) -> Self {
+        match Isa::of(guest) {
+            Isa::X86_64 => Self::x86_64(),
+            Isa::Aarch64 => Self::aarch64(),
+            Isa::Riscv64 => Self::riscv64(),
+            Isa::Aarch32 => Self::aarch32(),
+            isa => Self::new(isa, Vec::new(), None),
         }
     }
 

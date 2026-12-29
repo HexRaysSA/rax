@@ -34,6 +34,7 @@ use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
 use rax_contracts::{MemAccess, MemRecord, MemWatch, OwnerChanges, StopRanges, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_core::sync::{VcpuKick, kick_bits};
 use rax_devices::interrupt::gic::Gic;

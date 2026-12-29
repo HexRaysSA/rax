@@ -241,6 +241,8 @@ impl RiscVCpu {
             mem: _,
             kick: _,
             spin_wait: _,
+            // The owner of the target observes it, or not.
+            attempts: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

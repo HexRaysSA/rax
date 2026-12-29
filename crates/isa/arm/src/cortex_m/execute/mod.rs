@@ -158,6 +158,7 @@ impl CortexMCpu {
 
     fn execute_inner(&mut self) -> Result<CpuExit, Fault> {
         let addr = self.pc;
+        self.attempts.begin(u64::from(addr), 0);
         if self.xpsr & XPSR_T == 0 {
             return Err(Fault::InvalidState);
         }
@@ -167,8 +168,11 @@ impl CortexMCpu {
         let wide = hw1 >> 11 >= 0b11101;
         let insn = if wide {
             let hw2 = self.fetch_halfword(addr.wrapping_add(2))?;
+            let parcels = u32::from(hw2) << 16 | u32::from(hw1);
+            self.attempts.fetched(&parcels.to_le_bytes());
             (u32::from(hw1) << 16) | u32::from(hw2)
         } else {
+            self.attempts.fetched(&hw1.to_le_bytes());
             u32::from(hw1)
         };
         // BKPT is unconditional, even inside an IT block (A7.7.17).

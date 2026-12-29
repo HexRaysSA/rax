@@ -7,7 +7,7 @@
     clippy::overly_complex_bool_expr
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
@@ -16,8 +16,10 @@ use rax::config::{
     Aarch32Isa, Address, ArchKind, Arm32BoardKind, BackendKind, CliConfig, Endianness, FileConfig,
     HexagonBoardKind, HexagonIsa, MemorySize, ThreadingMode, TsoPolicy, VmConfig,
 };
-use rax::vm::runtime::Vmm;
+use rax::error::Error;
+use rax::vm::runtime::{Vmm, recording};
 use rax::vm::snapshot::SnapshotBundle;
+use rax_record::cli::{Guest, RecordArgs};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
@@ -197,6 +199,18 @@ struct Cli {
     /// Live profiling stats interval (instructions, default: 10M, 0 = disabled)
     #[arg(long)]
     profile_interval: Option<u64>,
+    #[command(flatten)]
+    record: RecordArgs,
+}
+
+/// Completes the recording, if there is one, after the last instruction.
+fn finish_recording(path: Option<&Path>) {
+    let Some(path) = path else { return };
+    match recording::detach() {
+        None => {}
+        Some(Ok(totals)) => eprintln!("rax: {}: {totals}", path.display()),
+        Some(Err(error)) => eprintln!("rax: the recording failed: {error}"),
+    }
 }
 
 fn parse_u16_port(raw: &str) -> std::result::Result<u16, String> {
@@ -231,6 +245,8 @@ pub fn run() -> Result<()> {
         .with_env_filter(log_filter(base_filter, cli.gdb_trace))
         .with_writer(std::io::stderr)
         .try_init();
+    let recorded = cli.record.settings(Guest::Machine);
+    let recorded = recorded.map_err(Error::InvalidConfig)?;
     let file_config = match cli.config.as_deref() {
         Some(path) => Some(FileConfig::load(path)?),
         None => None,
@@ -300,7 +316,7 @@ pub fn run() -> Result<()> {
     // architecture, RAM size, vCPU count or device set is rejected. Otherwise
     // we build from CLI + file config and optionally restore a legacy --resume
     // file.
-    let (config, restore, resume_bare): (VmConfig, Option<SnapshotBundle>, bool) =
+    let (mut config, restore, resume_bare): (VmConfig, Option<SnapshotBundle>, bool) =
         if let Some(ckpt_path) = cli.checkpoint.clone() {
             let snapshot = SnapshotBundle::load(&ckpt_path)?;
             tracing::info!("resuming from checkpoint {:?}", ckpt_path);
@@ -320,6 +336,13 @@ pub fn run() -> Result<()> {
             };
             (config, restore, false)
         };
+
+    if recorded.is_some() && recording::prepare(&mut config)? {
+        eprintln!(
+            "rax: the CPUs take turns while they are recorded; with --threading-mode parallel \
+             they run at the same time"
+        );
+    }
 
     // Initialize profiling if requested
     #[cfg(feature = "profiling")]
@@ -370,7 +393,15 @@ pub fn run() -> Result<()> {
         vm
     };
 
-    vmm.run()?;
+    let file = recorded.as_ref().map(|settings| settings.path.clone());
+    if let Some(mut settings) = recorded {
+        let version = concat!("rax ", env!("CARGO_PKG_VERSION"));
+        settings.properties = vec![("recorder".into(), version.into())];
+        vmm.record(settings)?;
+    }
+    let result = vmm.run();
+    finish_recording(file.as_deref());
+    result?;
 
     // Shutdown profiling (exports JSON and prints summary)
     #[cfg(feature = "profiling")]

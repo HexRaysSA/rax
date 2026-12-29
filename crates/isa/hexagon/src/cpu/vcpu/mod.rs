@@ -413,6 +413,10 @@ impl VCpu for HexagonVcpu {
         true
     }
 
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.attempts)
+    }
+
     fn current_pc(&self) -> u64 {
         u64::from(self.old_regs().pc())
     }

@@ -725,6 +725,10 @@ impl VCpu for Aarch64Vcpu {
         true
     }
 
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(self.cpu.attempt_log())
+    }
+
     fn supports_mem_hooks(&self) -> bool {
         true
     }

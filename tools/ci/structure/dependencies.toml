@@ -300,6 +300,7 @@ required = [
     "rax-model-x86_64",
     "rax-observability",
     "rax-platform",
+    "rax-record",
     "rax-smir",
     "rax-state",
 ]

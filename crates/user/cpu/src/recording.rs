@@ -24,15 +24,13 @@ pub fn start(
     threading: UserThreadingMode,
 ) -> Result<(), String> {
     let path = settings.path.clone();
-    let architecture =
-        Architecture::of(guest).ok_or_else(|| format!("{guest:?} programs cannot be recorded"))?;
     // Threads of a deterministic process take turns on one host thread, so
     // their instructions have an exact order.
     let lanes = match threading {
         UserThreadingMode::Deterministic => LaneKind::Process,
         _ => LaneKind::Thread,
     };
-    session::start(settings, architecture, lanes)
+    session::start(settings, Architecture::of(guest), lanes)
         .map_err(|error| format!("cannot record to {}: {error}", path.display()))
 }
 

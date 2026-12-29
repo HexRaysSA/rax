@@ -15,6 +15,7 @@ use crate::aarch64::jit::Aarch64JitState;
 use crate::aarch64::jit::NativeExecution;
 use crate::aarch64::system::SystemCounterBinding;
 
+use rax_core::attempt::AttemptLog;
 use rax_devices_arm::gic::Gic;
 use rax_model_arm::aarch64::aarch32_state;
 use rax_model_arm::common::cpu::{
@@ -216,6 +217,9 @@ pub struct AArch64Cpu {
     /// by Windows ARM64EC homogeneous code ranges so neither native regions nor
     /// budgeted interpreter steps execute across an ISA boundary).
     pub(super) pc_bounds: Option<(u64, u64)>,
+
+    /// What the interpreter attempts, for an owner that observes execution.
+    pub(super) attempts: AttemptLog,
 
     /// Portable native continuation and per-instance execution policy.
     pub(super) execution: NativeExecution,

@@ -149,6 +149,7 @@ between crates.
 | `checkpoint_cpus` | `suites/vm/checkpoint_cpus.rs` | Every represented CPU context, full count domain and early all-context admission. |
 | `retirement_budget` | `suites/backend/retirement_budget.rs` | Bounded retirement, distinct exits, faults, zero-retirement transitions and private-state-preserving register/PC updates |
 | `vm_timing` | `suites/vm/vm_timing.rs` | VM timing isolation, scoped binding and repeated restore |
+| `vm_recording` | `suites/vm/recording/main.rs` | Execution recordings of one small guest per kind of CPU against hand-written paths, unchanged machine state, windows, CPU filters and lanes |
 | `retired_clock` | `suites/vm/retired_clock.rs` | Exact retirement clock phase, wrap and state restoration |
 | `checkpoint_clock` | `suites/vm/checkpoint_clock.rs` | Required timing state, phase and restore admission |
 | `cortexm_dispatch` | `suites/backend/cortexm_dispatch.rs` | Cortex-M factory selection, Thumb execution and boot-state wiring |

@@ -183,6 +183,8 @@ impl CoreCheckpoint {
             cycle_count,
             el0_cycle_counter,
             pc_bounds: _,
+            // The owner of the target observes it, or not.
+            attempts: _,
             halted,
             wfi,
             wfe,

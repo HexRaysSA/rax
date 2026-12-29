@@ -214,7 +214,8 @@ changes a cell at most once.
 
 The mode depends on the instruction set. For x86 it is the width of the mode in
 bits (16, 32 or 64). For AArch32 it is 0 for A32, 1 for Thumb and 2 for Jazelle,
-whose instructions have no bytes. Other instruction sets use 0.
+whose instructions have no bytes. For AArch64 it is 0 for A64, 4 for A32 and 5
+for Thumb. Other instruction sets use 0.
 
 | Flow | Meaning | Flow | Meaning |
 |---:|---|---:|---|

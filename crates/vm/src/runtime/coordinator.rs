@@ -259,8 +259,9 @@ impl Vmm {
         // timing, or an attached debugger runs directly through `VCpu::run()`,
         // unlocking lift-through-calls, multi-hop native region chaining, and
         // full ~1 ms wall-clock slices without 1,000-instruction coordinator
-        // roundtrips. Multi-vCPU, snapshot-at, retired-clock, and debug runs
-        // keep exact per-quantum `run_retirement_budget` accounting below.
+        // roundtrips. Multi-vCPU, snapshot-at, retired-clock, debug and
+        // recorded runs keep exact per-quantum `run_retirement_budget`
+        // accounting below.
         if self.vcpus.len() == 1
             && self.checkpoint_config.arch == ArchKind::X86_64
             && self.timing_context.mode() == ClockMode::Wall
@@ -268,6 +269,7 @@ impl Vmm {
             && self.snapshot_config.is_none()
             && !x86_single_step
             && !has_gdb
+            && !recording::is_active()
         {
             if let Some(kick) = self.vcpu_kicks.get(index) {
                 kick.take(slice_notifications(ArchKind::X86_64, self.backend_kind));
@@ -329,8 +331,10 @@ impl Vmm {
             && self.vcpus.len() == 1
             && self.timing_context.mode() == ClockMode::Wall
             && self.snapshot_config.is_none()
+            && !recording::is_active()
         {
-            // No other CPU waits for the end of the turn.
+            // No other CPU waits for the end of the turn. A recorded turn of
+            // this length would delay the console and the clocks.
             remaining = LONE_CPU_TURN;
         }
         while remaining > 0 {
@@ -354,7 +358,8 @@ impl Vmm {
                 let arch = self.checkpoint_config.arch;
                 kick.take(slice_notifications(arch, self.backend_kind));
             }
-            let result = self.vcpus[index].run_retirement_budget(budget)?;
+            let arch = self.checkpoint_config.arch;
+            let result = recording::run_budget(&mut *self.vcpus[index], arch, index, budget)?;
             let (retired, wrapped) = self.coordinator.retired.overflowing_add(result.retired);
             self.coordinator.retired = retired;
             if wrapped {

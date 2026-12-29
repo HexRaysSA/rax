@@ -89,6 +89,7 @@ const GPR_OFFSETS: [usize; 32] = [
     std::mem::offset_of!(Registers, r30),
     std::mem::offset_of!(Registers, r31),
 ];
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, MemoryAccessKind, Result};
 
 /// x87 FPU state.
@@ -572,6 +573,8 @@ pub struct X86_64Vcpu {
     /// RIP of the last instruction that the interpreter attempted, or that left
     /// native code with an exit. An exit does not tell its instruction.
     attempted_rip: u64,
+    /// What the interpreter attempts, for an owner that observes execution.
+    attempts: AttemptLog,
     /// Steps of batches and of native code that entered an exception instead of
     /// retiring.
     exception_entries: u64,
@@ -897,6 +900,7 @@ fn maybe_spawn_mips_reporter() {
     });
 }
 
+mod attempts;
 mod batch;
 mod checkpoint;
 mod dispatch;

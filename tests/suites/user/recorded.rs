@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rax_record::chunk::Event;
+use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Lane, Recording};
 
 /// Address and bytes of an instruction.
@@ -22,6 +22,10 @@ pub struct Recorded {
     pub context: u64,
     pub window: u64,
     pub instruction: Instruction,
+    /// See `rax_record::flow`.
+    pub mode: u8,
+    /// `None` for an instruction that has retired.
+    pub outcome: Option<Outcome>,
 }
 
 /// Files in which one run describes itself in both ways. They exist until this
@@ -148,10 +152,12 @@ pub fn read(recording: &Recording<'_>, lane: &Lane) -> Vec<Recorded> {
         let mut events = chunk.events.iter().peekable();
         let (mut context, mut window) = (chunk.context(), chunk.window);
         for (position, form) in chunk.path().unwrap().into_iter().enumerate() {
+            let mut outcome = None;
             while let Some((_, event)) = events.next_if(|event| event.0 as usize == position) {
                 match event {
                     Event::Switch { context: next } => context = *next,
                     Event::Window { number } => window = *number,
+                    Event::Outcome(other) => outcome = Some(*other),
                     _ => {}
                 }
             }
@@ -160,6 +166,8 @@ pub fn read(recording: &Recording<'_>, lane: &Lane) -> Vec<Recorded> {
                 context,
                 window,
                 instruction: (site.address, site.bytes.clone()),
+                mode: site.mode,
+                outcome,
             });
         }
     }

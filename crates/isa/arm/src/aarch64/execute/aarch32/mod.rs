@@ -12,6 +12,7 @@ use crate::aarch32::execute::instructions::{
     ExceptionType, ExecResult, Executor, thumb_restores_cpsr,
 };
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_core::attempt;
 use rax_model_arm::aarch64::{aarch32_state, exception_return};
 use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
 use rax_model_arm::common::isa::ExecutionState;
@@ -25,6 +26,8 @@ impl AArch64Cpu {
         let pstate = self.aarch32.expect("AArch32 dispatch checked the mode");
         let pc = self.pc as u32;
         self.last_instruction_size = if pstate.t { 2 } else { 4 };
+        let mode = attempt::AARCH32 | if pstate.t { attempt::THUMB } else { 0 };
+        self.attempts.begin(u64::from(pc), mode);
         self.check_aarch32_translation_regime()?;
         self.tbi_tag.store(0, std::sync::atomic::Ordering::Relaxed);
         self.last_fault_level
@@ -68,7 +71,9 @@ impl AArch64Cpu {
             4
         };
         self.last_instruction_size = size as u8;
+        self.attempts.fetched(&bytes[..size]);
         if self.breakpoints.contains(&self.pc) {
+            self.attempts.take();
             return Ok(CpuExit::Breakpoint(pc));
         }
         let raw = if pstate.t && size == 4 {

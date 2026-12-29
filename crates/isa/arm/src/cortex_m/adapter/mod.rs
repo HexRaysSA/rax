@@ -26,6 +26,7 @@ use crate::cortex_m::exception::number;
 use crate::cortex_m::execute::Snapshot;
 use crate::cortex_m::{CortexMCpu, CortexMVariant, EntryError, Fault};
 use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_core::sync::kick::VcpuKick;
 use rax_memory::code_pages::CodePageDirectory;
@@ -531,6 +532,10 @@ impl VCpu for CortexMVcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.cpu.attempts)
     }
 
     fn current_pc(&self) -> u64 {

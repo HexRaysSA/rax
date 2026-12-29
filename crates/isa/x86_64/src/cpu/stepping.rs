@@ -106,6 +106,9 @@ impl X86_64Vcpu {
             // A failed attempt (including a partially completed REP) did not
             // retire the instruction. Its architectural partial state remains.
             self.insn_count = before;
+            if self.attempts.is_on() {
+                self.end_faulted_attempt();
+            }
         }
         let suppressed = self
             .user

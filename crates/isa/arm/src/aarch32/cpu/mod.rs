@@ -469,6 +469,10 @@ pub struct Armv7Cpu {
     /// Intel XScale (`acc0` + `CPAR`) and Wireless MMX (`iwMMXt` / `iwMMXt2`) state.
     #[serde(skip)]
     pub xscale: super::execute::xscale::XscaleState,
+    /// What the embedder attempts to execute, for an owner that observes
+    /// execution.
+    #[serde(skip)]
+    pub attempts: rax_core::attempt::AttemptLog,
     pub instruction_size: u8,
     /// Current register values R0-R15 (R15 = PC)
     pub regs: [u32; 16],
@@ -558,6 +562,7 @@ impl Armv7Cpu {
             ended_translations: Default::default(),
             jazelle: Default::default(),
             xscale: Default::default(),
+            attempts: Default::default(),
             instruction_size: 4,
             regs: [0; 16],
             cpsr: Psr::default(),
@@ -592,6 +597,18 @@ impl Armv7Cpu {
         cpu.cpsr.i = true;
         cpu.cpsr.f = true;
         cpu
+    }
+
+    /// Tell the log that the instruction at the PC is about to be fetched.
+    #[inline(always)]
+    pub fn begin_attempt(&mut self) {
+        use rax_core::attempt::{JAZELLE, THUMB};
+        let mode = match (self.cpsr.j, self.cpsr.t) {
+            (true, _) => JAZELLE,
+            (false, true) => THUMB,
+            (false, false) => 0,
+        };
+        self.attempts.begin(u64::from(self.regs[15]), mode);
     }
 
     /// Active 32-bit ARM core capability profile.

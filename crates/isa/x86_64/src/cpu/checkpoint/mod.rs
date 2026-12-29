@@ -445,6 +445,8 @@ impl X86_64Vcpu {
             stop_ranges: _,
             // Every batch of instructions sets it.
             attempted_rip: _,
+            // The owner of the target observes it, or not.
+            attempts: _,
             // Its users only compare values from before and after a batch.
             exception_entries: _,
             #[cfg(test)]

@@ -153,6 +153,28 @@ fn restore(dir: &Path, count: u8) -> Vmm {
 }
 
 #[test]
+fn a_gsc_core_describes_the_instructions_that_it_attempts() {
+    if !once(
+        "a_gsc_core_describes_the_instructions_that_it_attempts",
+        &[],
+    ) {
+        return;
+    }
+    // addi x1, x0, 1; c.addi x1, 1; c.nop; j .
+    let mut vm = source(&root(), 1, &[0x0010_0093, 0x0001_0085, 0x0000_006f]);
+    let expected = [
+        (CODE, 0, vec![0x93, 0x00, 0x10, 0x00]),
+        (CODE + 4, 0, vec![0x85, 0x00]),
+        (CODE + 6, 0, vec![0x01, 0x00]),
+        (CODE + 8, 0, vec![0x6f, 0x00, 0x00, 0x00]),
+        (CODE + 8, 0, vec![0x6f, 0x00, 0x00, 0x00]),
+    ];
+    let cpu = &mut *vm.vcpus[0];
+    assert_eq!(fixture::attempts(cpu, 5), expected);
+    assert_eq!(cpu.instruction_count(), 6);
+}
+
+#[test]
 fn actual_gsc_file_keeps_each_core_retirement_counter() {
     if !once("actual_gsc_file_keeps_each_core_retirement_counter", &[]) {
         return;

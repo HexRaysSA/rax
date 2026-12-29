@@ -22,6 +22,7 @@ use rax_contracts::backend_context::{
 };
 use rax_contracts::board::Command;
 use rax_contracts::{ClockIdle, RetirementRun, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::guest::Aarch32Isa;
 use rax_core::timing::TimingContext;
 use rax_core::{Error, Result, codec};
@@ -1005,6 +1006,7 @@ impl Arm926BoardVcpu {
             StepStart::Execute => {}
             StepStart::Finished(exit) => return Ok(exit),
         }
+        self.cpu.begin_attempt();
         if self.cpu.cpsr.j {
             self.step_jazelle();
             return Ok(None);
@@ -1136,6 +1138,7 @@ impl Arm926BoardVcpu {
             self.latch_and_deliver_abort(pc, true);
             return None;
         }
+        self.cpu.attempts.fetched(&bytes[..len]);
 
         self.decoder.set_state(if is_thumb {
             ExecutionState::Thumb
@@ -1389,6 +1392,10 @@ impl VCpu for Arm926BoardVcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.cpu.attempts)
     }
 
     fn current_pc(&self) -> u64 {

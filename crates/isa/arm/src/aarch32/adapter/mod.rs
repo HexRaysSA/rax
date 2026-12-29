@@ -30,6 +30,7 @@ use crate::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use crate::aarch32::memory::tcm::TcmState;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::{MemAccess, OwnerChanges, StopRanges, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, MemoryFaultKind, Result};
 use rax_memory::reservations::MappingReservation;
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
@@ -707,6 +708,7 @@ impl Aarch32Vcpu {
             return Ok(None);
         }
         self.sync_mmu();
+        self.cpu.begin_attempt();
         let pc = self.cpu.regs[15];
         let profile = self.cpu.core_profile();
         let has_tcm = profile.has_tcm();
@@ -802,6 +804,7 @@ impl Aarch32Vcpu {
         if has_tcm {
             std::mem::swap(&mut self.cpu.tcm, &mut *self.bridge.tcm.borrow_mut());
         }
+        self.cpu.attempts.fetched(&bytes[..len as usize]);
 
         self.decoder.set_state(if is_thumb {
             ExecutionState::Thumb
@@ -1070,6 +1073,10 @@ impl VCpu for Aarch32Vcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.cpu.attempts)
     }
 
     fn current_pc(&self) -> u64 {

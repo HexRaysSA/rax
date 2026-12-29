@@ -45,6 +45,7 @@ impl X86_64Vcpu {
     #[inline]
     pub(super) fn step_inner(&mut self) -> Result<Option<VcpuExit>> {
         self.begin_instruction();
+        self.begin_attempt();
 
         // Start profiling timer
         #[cfg(feature = "profiling")]
@@ -73,6 +74,7 @@ impl X86_64Vcpu {
             // instruction-fetch faults and catches remaps or permission changes
             // that are not represented in the cache key.
             let (bytes, bytes_len, boundary_gp, boundary_fault) = self.fetch()?;
+            self.attempts.fetched(&bytes[..bytes_len]);
             if boundary_fault.is_none()
                 && Self::decode_cache_bytes_current(&cached, &bytes, bytes_len, boundary_gp)
             {
@@ -113,6 +115,7 @@ impl X86_64Vcpu {
             Some(fetched) => fetched,
             None => self.fetch()?,
         };
+        self.attempts.fetched(&window.0[..window.1]);
         let is_complete = !window.2 && window.3.is_none();
         let (mut ctx, decoded) = self.decode_window(rip, window)?;
         let (opcode, has_lock) = (decoded.opcode, decoded.has_lock);
@@ -148,6 +151,7 @@ impl X86_64Vcpu {
 
         // Execute instruction
         let result = self.trace_and_execute(opcode, &mut ctx, rip);
+        self.end_attempt(ctx.cursor, &result);
 
         // End profiling for this instruction
         #[cfg(feature = "profiling")]
@@ -309,7 +313,9 @@ impl X86_64Vcpu {
         // two-byte / escape call chain. Equivalent to `trace_and_execute`
         // when tracing is off (the common build); the `trace` build keeps
         // the instrumented path so traces stay complete.
-        self.trace_and_execute_cached(decoded.handler, &mut ctx, decoded.rip)
+        let result = self.trace_and_execute_cached(decoded.handler, &mut ctx, decoded.rip);
+        self.end_attempt(ctx.cursor, &result);
+        result
     }
 
     /// Decode the instruction at `rip` for [`Self::step_decoded`]. `bytes` begins

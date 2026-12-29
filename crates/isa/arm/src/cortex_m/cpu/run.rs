@@ -78,7 +78,9 @@ impl CortexMCpu {
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
-            if let Some(native) = self.run_native(limit - steps, poll) {
+            if !self.attempts.is_on()
+                && let Some(native) = self.run_native(limit - steps, poll)
+            {
                 steps += native.steps;
                 if native.stop.is_some() || (poll && steps != 0) {
                     return Progress {

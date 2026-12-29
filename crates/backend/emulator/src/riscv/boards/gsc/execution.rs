@@ -8,6 +8,7 @@ use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceK
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::RetirementRun;
 use rax_contracts::backend_context::{BackendContext, GSC_CONTEXT};
+use rax_core::attempt::AttemptLog;
 use rax_state::x86_64::emulator::EmulatorState;
 
 impl GscVcpu {
@@ -947,6 +948,10 @@ impl VCpu for GscVcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(self.cpu.attempt_log())
     }
 
     fn current_pc(&self) -> u64 {

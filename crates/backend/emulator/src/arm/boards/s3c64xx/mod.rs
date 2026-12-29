@@ -19,6 +19,7 @@ use rax_checkpoint::resources::PreparedResources;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
 use rax_contracts::{RetirementRun, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
 use rax_core::{Error, Result};
@@ -648,6 +649,7 @@ impl Armv6Vcpu {
     /// Fetches and decodes the instruction at the PC, or delivers the
     /// exception that prevents it.
     fn fetch(&mut self) -> std::result::Result<DecodedInsn, StepOutcome> {
+        self.cpu.begin_attempt();
         let pc = self.cpu.regs[15];
         let profile = self.cpu.core_profile();
         let is_thumb = self.cpu.cpsr.t;
@@ -684,6 +686,7 @@ impl Armv6Vcpu {
             decode_bytes.copy_from_slice(&w.to_le_bytes());
             w
         };
+        self.cpu.attempts.fetched(&decode_bytes[..insn_len]);
 
         if self.trace_pcs.contains(&pc) && self.trace_log_budget > 0 {
             self.trace_log_budget -= 1;
@@ -1022,6 +1025,10 @@ impl VCpu for Armv6Vcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.cpu.attempts)
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {

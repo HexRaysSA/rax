@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+use rax_core::attempt::AttemptLog;
 use rax_model_riscv::{Insn, MemError, Memory, Xlen};
 
 pub mod checkpoint;
@@ -117,6 +118,9 @@ pub struct RiscVCpu {
     /// Scheduling of the host thread, without architectural effect.
     spin_wait: spin_wait::SpinWait,
 
+    /// What the interpreter attempts, for an owner that observes execution.
+    attempts: AttemptLog,
+
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
     #[cfg(all(
@@ -170,12 +174,18 @@ impl RiscVCpu {
             mem,
             kick: std::sync::Arc::new(rax_core::sync::kick::VcpuKick::new()),
             spin_wait: spin_wait::SpinWait::default(),
+            attempts: AttemptLog::default(),
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             jit: crate::jit::RiscVJitCache::default(),
         }
+    }
+
+    /// The log of the instructions that [`step`](Self::step) attempts.
+    pub fn attempt_log(&mut self) -> &mut AttemptLog {
+        &mut self.attempts
     }
 
     /// Access this hart's asynchronous wakeup / JIT safepoint kick handle.

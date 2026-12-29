@@ -50,19 +50,21 @@ it is part of `rax::user`, not `observability::trace`.
 
 ### Execution recordings
 
-`--record FILE` stores the executed instructions of a program in a compact,
-indexed `.rxt` file, whose
+`--record FILE` stores the executed instructions of a program (`rax-user`) or of
+a machine (`rax`) in a compact, indexed `.rxt` file, whose
 [format](../specifications/rxt/README.md) is still a draft: a later version of
-`rax-user` may reject the files of this one. It needs no Cargo feature and works
-for the same programs as `--trace`.
+RAX may reject the files of this one. It needs no Cargo feature. `rax-user`
+records the same programs as `--trace`, and `rax` records
+[machines with software CPUs](#recordings-of-machines).
 
 ```sh
 ./target/release/rax-user --record hello.rxt tests/fixtures/user/linux/bin/x86_64/hello
+./target/release/rax --backend emulator --arch aarch64 --kernel Image --record boot.rxt
 ```
 
 At the end, one line on standard error tells how many instructions the file
 has, how many were left out, and why the recording ended. The output and the
-exit status of the program stay the same.
+exit status of the guest stay the same.
 
 | Option | Effect |
 |---|---|
@@ -72,15 +74,24 @@ exit status of the program stay the same.
 | `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
 | `--record-limit COUNT` | Stop after `COUNT` recorded instructions. Those that fault are in the file but do not count. |
 | `--record-range START:END` | Record only instructions from `START` up to `END`, which is not included. `+START:+END` are offsets. Several ranges form a union. |
-| `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. |
-| `--record-thread ID`, `--record-process ID` | Record only these threads or processes. |
+| `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. A machine has no default. |
+| `--record-thread ID`, `--record-process ID` | Record only these threads or processes (`rax-user`). |
+| `--record-cpu ID` | Record only these virtual CPUs, counted from 0 (`rax`). |
 | `--record-repeat` | Record again whenever execution returns to the start address. |
 | `--record-max-windows COUNT` | Stop after `COUNT` of these recordings. |
 | `--record-compression LEVEL` | `fast`, `balanced` (default) or `archive`. |
 
-The first condition that applies ends the recording, and the program goes on at
-full speed. A start that the program never reaches gives a valid file without
+The first condition that applies ends the recording, and the guest goes on at
+full speed. A start that the guest never reaches gives a valid file without
 instructions.
+
+- **Interrupted recordings.** When RAX is killed, the file keeps what had been
+  written until then and shows that the end is missing. Instructions are written
+  in chunks of 262,144, and the last few chunks can be lost.
+- **Speed.** The CPU runs one instruction at a time while a recording waits for
+  its start or is active.
+
+For programs:
 
 - **Threads.** With `--threading-mode auto`, threads take turns while they are
   recorded, so that the file has the exact order of all instructions. A notice
@@ -91,11 +102,34 @@ instructions.
   and a limit counts the instructions of all of them.
 - **Other programs.** The recording goes on after `execve`. It ends when a
   program for another architecture would have to be recorded.
-- **Interrupted recordings.** When a process is killed, the file keeps what
-  had been written until then and shows that the end is missing. Instructions
-  are written in chunks of 262,144, and the last few chunks can be lost.
-- **Speed.** The CPU runs one instruction at a time while a recording waits for
-  its start or is active.
+
+#### Recordings of machines
+
+`rax --record FILE` works with `--backend emulator`. KVM and HVF are rejected
+before the machine starts, because hardware virtualization does not tell which
+instructions the guest executes.
+
+- **CPUs.** With `--threading-mode auto`, several CPUs take turns while they are
+  recorded, so that the file has the exact order of all instructions. A notice
+  says so. With `parallel`, the CPUs run at the same time and the file has the
+  order within each CPU.
+- **Addresses** are virtual, for x86 linear. A machine recording names CPUs, not
+  the processes of the guest's operating system, and does not say which address
+  space was active. Code that changes at an address, for example because another
+  process runs there, is stored in each of its versions.
+- **Exceptions.** An instruction that faults is in the file and is marked. The
+  file does not yet say where a CPU took an interrupt: the handler simply
+  follows the interrupted instruction.
+- **Counting.** The file has an instruction whenever RAX counts one. An x86
+  string instruction that accesses a port can appear once for each part that a
+  device answers. RISC-V `ECALL` and `EBREAK` are in the file, although the
+  counter of retired instructions does not include them. For Hexagon, a packet
+  counts as one instruction.
+- **Time.** With the default clock the guest sees that it runs more slowly, so
+  timers fire after fewer instructions than usual. With `--clock-mode retired`
+  time depends only on the instructions, and a recording with one CPU or with
+  CPUs that take turns does not change the course of the guest.
+- **Quitting** with Ctrl-A x completes the file and marks it as cancelled.
 
 ### Process tracing and debugging
 
@@ -124,7 +158,7 @@ Feature requirements:
 |---|---|---|
 | Machine instruction trace | `trace` | `--trace <FILE>` on `rax` |
 | User-mode instruction trace | none | `--trace <FILE>` on `rax-user` |
-| User-mode execution recording | none | `--record <FILE>` on `rax-user` |
+| Execution recording | none | `--record <FILE>` on `rax` and `rax-user` |
 | Machine GDB RSP server | `debug` | `--gdb <PORT>` on `rax` |
 | User-mode GDB RSP server | none | `--gdb <PORT>` on `rax-user` |
 | Wait before execution | `debug` | `--wait-gdb` with `--gdb` |

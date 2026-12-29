@@ -981,6 +981,7 @@ impl Vmm {
                         #[cfg(feature = "trace")]
                         let _trace = rax_observability::trace::VcpuTraceGuard::enter(cpu_id as u32);
                         rax_observability::memtrace::set_current_actor_id(cpu_id as u32);
+                        let _recording = recording::Worker;
                         let _stop = StopOnPanic {
                             state: &state,
                             thread: format!("vCPU {cpu_id}"),
@@ -1151,12 +1152,18 @@ fn vcpu_worker_loop(
             #[cfg(not(feature = "debug"))]
             let precise_debug_step = false;
 
-            let exit = if precise_debug_step && vcpu.supports_stepping() {
+            let is_recorded = recording::is_active();
+            let exit = if precise_debug_step && !is_recorded && vcpu.supports_stepping() {
                 let exit = vcpu.step_insn()?;
                 state.retired[cpu_id].fetch_add(1, Ordering::Relaxed);
                 exit
             } else if vcpu.supports_stepping() {
-                let run = vcpu.run_retirement_budget(shared.quantum)?;
+                let budget = if precise_debug_step {
+                    1
+                } else {
+                    shared.quantum
+                };
+                let run = recording::run_budget(&mut *vcpu, shared.arch, cpu_id, budget)?;
                 state.retired[cpu_id].fetch_add(run.retired, Ordering::Relaxed);
                 match run.stop {
                     RetirementStop::BudgetExhausted | RetirementStop::StateChange => None,
@@ -1292,6 +1299,7 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
                 }
                 Some(ConsoleAction::Quit) => {
                     info!("console quit requested (Ctrl-A x)");
+                    recording::cancel();
                     state.request_shutdown();
                     return Ok(());
                 }

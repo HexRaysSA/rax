@@ -321,6 +321,10 @@ impl VCpu for X86_64Vcpu {
         true
     }
 
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.attempts)
+    }
+
     fn translate_addr(&mut self, vaddr: u64, access: rax_contracts::MemAccess) -> Result<u64> {
         let at = match access {
             rax_contracts::MemAccess::Read => crate::mmu::AccessType::Read,

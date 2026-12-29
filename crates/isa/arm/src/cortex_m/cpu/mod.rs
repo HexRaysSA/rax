@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use rax_core::attempt::AttemptLog;
 use rax_core::stops::{RunStops, StopRanges};
 use rax_model_arm::common::cpu::{
     ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, MemoryFaultInfo,
@@ -124,6 +125,8 @@ pub struct CortexMCpu {
     /// Whether [`Self::execute`] takes the exception of an SVC and goes on in
     /// its handler. Otherwise the caller decides about it.
     pub(super) takes_calls: bool,
+    /// What the interpreter attempts, for an owner that observes execution.
+    pub(super) attempts: AttemptLog,
 
     /// ARM features.
     features: ArmFeatures,
@@ -268,6 +271,7 @@ impl CortexMCpu {
             stops: Arc::default(),
             lasting_stops: RunStops::default(),
             takes_calls: false,
+            attempts: AttemptLog::default(),
             features,
             version,
             #[cfg(all(

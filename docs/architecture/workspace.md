@@ -37,7 +37,10 @@ Neither crate has dependencies.
 [execution recordings](../specifications/rxt/README.md). It takes instructions,
 registers and memory accesses as plain values and knows nothing about CPUs.
 `rax-user-cpu` [reports instructions](../../crates/user/cpu/src/recording.rs) to
-it, and the personalities report which thread runs and when a process forks.
+it, and the personalities report which thread runs and when a process forks. For
+machines, each software CPU describes the instruction that it attempts in an
+[`AttemptLog`](../../crates/core/src/attempt.rs), and the VM
+[passes it on](../../crates/vm/src/runtime/recording.rs).
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

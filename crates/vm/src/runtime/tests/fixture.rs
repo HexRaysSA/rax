@@ -11,6 +11,22 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub(in crate::runtime) const BSP: u64 = 0x8000;
 pub(in crate::runtime) const FLAGS: u64 = 0x7000;
 
+/// Address, mode and bytes of the next `count` instructions of `cpu`, as it
+/// describes them to a recorder.
+pub(super) fn attempts(cpu: &mut dyn VCpu, count: u64) -> Vec<(u64, u8, Vec<u8>)> {
+    cpu.attempt_log().unwrap().set(true);
+    let step = |_| {
+        cpu.run_retirement_budget(1).unwrap();
+        let attempt = cpu.attempt_log().unwrap().take().unwrap();
+        (attempt.address, attempt.mode, attempt.code().to_vec())
+    };
+    let attempts = (0..count).map(step).collect();
+    cpu.attempt_log().unwrap().set(false);
+    cpu.run_retirement_budget(1).unwrap();
+    assert_eq!(cpu.attempt_log().unwrap().take(), None);
+    attempts
+}
+
 pub(in crate::runtime) struct Fixture {
     pub(in crate::runtime) kernel: PathBuf,
     pub(in crate::runtime) vm: Vmm,

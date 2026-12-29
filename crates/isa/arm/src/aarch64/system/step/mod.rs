@@ -132,7 +132,8 @@ impl AArch64Cpu {
                 return Ok(CpuExit::Continue);
             }
         }
-        if allow_native {
+        // Only the interpreter tells which instruction it attempts.
+        if allow_native && !self.attempts.is_on() {
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")

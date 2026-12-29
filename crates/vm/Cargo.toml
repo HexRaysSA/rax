@@ -69,6 +69,7 @@ rax-model-arm.workspace = true
 rax-model-x86_64.workspace = true
 rax-observability.workspace = true
 rax-platform.workspace = true
+rax-record.workspace = true
 rax-smir.workspace = true
 rax-state.workspace = true
 serde.workspace = true

@@ -99,6 +99,11 @@ impl AArch64Cpu {
         self.last_instruction_size
     }
 
+    /// The log of the instructions that the interpreter attempts.
+    pub fn attempt_log(&mut self) -> &mut AttemptLog {
+        &mut self.attempts
+    }
+
     /// Replace PSTATE from outside the CPU. This abandons a pending native
     /// fault and all compiled code.
     pub fn set_pstate_bits(&mut self, value: u64) -> Result<(), ArmError> {

@@ -577,6 +577,7 @@ vm = [
     "dep:rax-model-ebpf",
     "dep:rax-model-riscv",
     "dep:rax-oracle",
+    "dep:rax-record",
     "dep:rax-smir",
     "dep:rax-smir-interpreter",
     "dep:rax-smir-x86_64",
@@ -1012,6 +1013,11 @@ path = "tests/suites/backend/retirement_budget.rs"
 name = "vm_timing"
 required-features = ["all-guests"]
 path = "tests/suites/vm/vm_timing.rs"
+
+[[test]]
+name = "vm_recording"
+required-features = ["all-guests"]
+path = "tests/suites/vm/recording/main.rs"
 
 [[test]]
 name = "retired_clock"

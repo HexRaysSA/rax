@@ -5,6 +5,7 @@ use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceK
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
 use rax_contracts::{CheckpointBoundary, RetirementRun};
+use rax_core::attempt::AttemptLog;
 use rax_isa_arm::aarch32::adapter::{
     apply_public_state, public_state, validate_platform_checkpoint_state,
 };
@@ -155,6 +156,10 @@ impl VCpu for S5L8900Vcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(&mut self.cpu.attempts)
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {

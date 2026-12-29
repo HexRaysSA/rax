@@ -213,6 +213,7 @@ impl S5L8900Vcpu {
         }
         self.pc_ring[self.pc_ring_idx] = pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
+        self.cpu.begin_attempt();
         let is_thumb = self.cpu.cpsr.t;
 
         let mut insn_len = 4u32;
@@ -246,6 +247,9 @@ impl S5L8900Vcpu {
             decode_bytes.copy_from_slice(&w.to_le_bytes());
             w
         };
+        self.cpu
+            .attempts
+            .fetched(&decode_bytes[..insn_len as usize]);
 
         // Derail detector: a long run of all-zero instruction words means the
         // CPU has branched into zeroed memory. Dump the recent PC history so

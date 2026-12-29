@@ -47,6 +47,7 @@ mod idle;
 mod interrupts;
 mod parallel;
 mod power;
+pub mod recording;
 mod startup;
 mod timing;
 

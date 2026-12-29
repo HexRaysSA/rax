@@ -12,6 +12,7 @@ use rax_checkpoint::capture::PreparedCheckpointCapture;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_config::CheckpointConfig;
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, Result};
 use rax_core::sync::VcpuKick;
 use rax_devices_arm::gic::Gic;
@@ -220,6 +221,14 @@ pub trait VCpu: Send {
     /// Whether [`VCpu::step_insn`] is implemented by this backend.
     fn supports_stepping(&self) -> bool {
         false
+    }
+
+    /// The log to which this CPU writes the instructions that it attempts, if
+    /// it can describe them. The owner turns it on, runs the CPU with a budget
+    /// of one, and takes the attempt. There is none if the CPU has waited or
+    /// taken an interrupt instead.
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        None
     }
 
     /// Refresh VM-clock-driven platform outputs without executing or retiring

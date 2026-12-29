@@ -73,6 +73,7 @@ impl Vmm {
                 Some(ConsoleAction::Snapshot) => self.console_checkpoint(),
                 Some(ConsoleAction::Quit) => {
                     info!("console quit requested (Ctrl-A x)");
+                    recording::cancel();
                     return true;
                 }
                 None => break,

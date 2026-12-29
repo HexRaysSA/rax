@@ -279,6 +279,16 @@ cargo build --release --features trace
 
 The `trace` Cargo feature is required. A build without it rejects the option.
 
+### `--record <FILE>`
+
+Record the executed instructions of a guest in FILE, in the `.rxt` format. An existing file is replaced.
+
+```sh
+./target/release/rax ... --backend emulator --record boot.rxt --record-limit 1000000
+```
+
+This works for every guest on the software emulator and needs no Cargo feature. Other backends are rejected. With `--threading-mode auto`, several vCPUs take turns while they are recorded. The other `--record-*` options select what to record. See [Execution recordings](../operations/observability.md#execution-recordings).
+
 ### `--gdb <PORT>`
 
 Start a GDB Remote Serial Protocol server:

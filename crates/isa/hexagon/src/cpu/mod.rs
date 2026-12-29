@@ -33,6 +33,7 @@ use crate::decode::{self, DecodedInsn, VLoadMode, decode_duplex, isa_supports_in
 use crate::execute::{Forwarding, PacketClaims};
 use crate::opcode::Opcode;
 use rax_contracts::{StopRanges, VCpu, VcpuExit};
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, Result};
 use rax_core::guest::{Endianness, HexagonIsa};
 use rax_memory::reservations::{MemoryDomain, Monitor, Reservation};
@@ -179,6 +180,9 @@ pub struct HexagonVcpu {
     kick: Arc<rax_core::sync::VcpuKick>,
     /// Addresses in front of which `VCpu::step_insns` stops.
     pub(crate) stop_ranges: Arc<StopRanges>,
+    /// The packets that `step_packet` attempts, for an owner that observes
+    /// execution.
+    pub(crate) attempts: AttemptLog,
 }
 
 struct PendingPublication {
@@ -227,6 +231,7 @@ impl HexagonVcpu {
             checkpoint_publication: None,
             kick: Arc::new(rax_core::sync::VcpuKick::new()),
             stop_ranges: Arc::default(),
+            attempts: AttemptLog::default(),
         }
     }
 
@@ -385,6 +390,33 @@ impl HexagonVcpu {
         self.set_pc(pc);
     }
 
+    /// Add the words of the packet that is being attempted to the log.
+    fn describe_attempt(&mut self, words: &[Option<u32>; 4]) {
+        if !self.attempts.is_on() {
+            return;
+        }
+        let mut code = [0; 16];
+        let mut length = 0;
+        for (word, bytes) in words.iter().flatten().zip(code.chunks_exact_mut(4)) {
+            bytes.copy_from_slice(&match self.endian {
+                Endianness::Little => word.to_le_bytes(),
+                Endianness::Big => word.to_be_bytes(),
+            });
+            length += 4;
+        }
+        self.attempts.fetched(&code[..length]);
+    }
+
+    /// Log the packet that retires. A device access can have suspended it, and
+    /// then the step that retires it does not fetch it.
+    fn log_retired_packet(&mut self) {
+        if self.attempts.is_on() {
+            let words = self.effects.admitted_words;
+            self.attempts.begin(u64::from(self.old_regs().pc()), 0);
+            self.describe_attempt(&words);
+        }
+    }
+
     fn malformed_packet(&self, pc: u32) -> Error {
         self.invalid_packet(pc, format!("invalid Hexagon packet at {pc:#010x}"))
     }
@@ -411,9 +443,11 @@ impl HexagonVcpu {
             let mut claims = PacketClaims::default();
             let mut forwarded = Forwarding::default();
             let mut extension = None;
-            for entry in &mut admitted_words {
+            self.attempts.begin(u64::from(state.packet_pc), 0);
+            for index in 0..admitted_words.len() {
                 let w = self.fetch_word(scan_pc)?;
-                *entry = Some(w);
+                admitted_words[index] = Some(w);
+                self.describe_attempt(&admitted_words);
                 let pb = (w >> 14) & 0x3;
                 if !rules.word(w) {
                     return Err(self.malformed_packet(state.packet_pc));

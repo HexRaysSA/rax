@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use rax_contracts::{
     ClockIdle, MemAccess, OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit,
 };
+use rax_core::attempt::AttemptLog;
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_isa_riscv::cpu::{Priv, cause};
 use rax_isa_riscv::{RiscVConfig, RiscVCpu};
@@ -742,6 +743,10 @@ impl VCpu for RiscVVcpu {
 
     fn supports_stepping(&self) -> bool {
         true
+    }
+
+    fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
+        Some(self.cpu.attempt_log())
     }
 
     fn current_pc(&self) -> u64 {

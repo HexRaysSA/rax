@@ -29,13 +29,16 @@ impl AArch64Cpu {
         self.last_fault_level
             .store(0, std::sync::atomic::Ordering::Relaxed);
         // Fetch instruction
+        self.attempts.begin(self.pc, 0);
         let insn = self.fetch_instruction()?;
+        self.attempts.fetched(&insn.to_le_bytes());
         // Arm AArch64_MemSingle: instruction debug follows a successful
         // memory read, before decode, entry checks or architectural effects.
         self.check_instruction_breakpoints()?;
 
         // Check breakpoint
         if self.breakpoints.contains(&self.pc) {
+            self.attempts.take();
             return Ok(CpuExit::Breakpoint(self.pc as u32));
         }
 

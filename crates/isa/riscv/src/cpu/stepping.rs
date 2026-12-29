@@ -37,6 +37,7 @@ impl RiscVCpu {
         }
 
         let pc = self.pc;
+        self.attempts.begin(pc, 0);
         let insn = match self.fetch_instruction(pc) {
             Ok(i) => i,
             Err(trap) => {
@@ -44,6 +45,8 @@ impl RiscVCpu {
                 return RiscVExit::Trap(trap);
             }
         };
+        self.attempts
+            .fetched(&insn.raw.to_le_bytes()[..usize::from(insn.len)]);
         self.cycle = self.cycle.wrapping_add(1);
         match self.execute(&insn, pc) {
             Ok(exit) => {

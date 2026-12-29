@@ -188,6 +188,7 @@ impl X86_64Vcpu {
             jit_pc_bounds: None,
             stop_ranges: Arc::default(),
             attempted_rip: 0,
+            attempts: Default::default(),
             exception_entries: 0,
             #[cfg(test)]
             interpreted: 0,
