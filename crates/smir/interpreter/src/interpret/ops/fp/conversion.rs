@@ -841,19 +841,25 @@ impl SmirInterpreter {
                     return Ok(());
                 }
 
-                let mut totals = vec![0u64; groups as usize];
+                // The last sum, for the lower and the upper lanes of a group. The
+                // order of its operands only decides which of two NaNs remains.
+                // Intel SDM Vol. 2A, DPPS, leaves that to the implementation.
+                // Intel processors return the NaN of the lower pair in lanes 0
+                // and 1 and that of the upper pair in lanes 2 and 3. DPPD, for
+                // which there is no measurement, follows the same rule.
+                let add_last = |lower: u64, upper: u64| {
+                    let sum = Self::x86_simd_fp_add(lower, upper, format, mode, mxcsr);
+                    let swapped = Self::x86_simd_fp_add(upper, lower, format, mode, mxcsr);
+                    ([sum.bits, swapped.bits], sum.status)
+                };
+                let mut totals = vec![[0u64; 2]; groups as usize];
                 if *elem == VecElementType::F64 {
                     stage_status = 0;
                     for group in 0..groups {
-                        let sum = Self::x86_simd_fp_add(
-                            products[group as usize][0],
-                            products[group as usize][1],
-                            format,
-                            mode,
-                            mxcsr,
-                        );
-                        totals[group as usize] = sum.bits;
-                        stage_status |= sum.status;
+                        let [lower, upper, ..] = products[group as usize];
+                        let (sums, status) = add_last(lower, upper);
+                        totals[group as usize] = sums;
+                        stage_status |= status;
                     }
                     if commit_stage(ctx, stage_status) {
                         return Ok(());
@@ -893,15 +899,9 @@ impl SmirInterpreter {
                     }
                     stage_status = 0;
                     for group in 0..groups {
-                        let sum = Self::x86_simd_fp_add(
-                            low[group as usize],
-                            high[group as usize],
-                            format,
-                            mode,
-                            mxcsr,
-                        );
-                        totals[group as usize] = sum.bits;
-                        stage_status |= sum.status;
+                        let (sums, status) = add_last(low[group as usize], high[group as usize]);
+                        totals[group as usize] = sums;
+                        stage_status |= status;
                     }
                     if commit_stage(ctx, stage_status) {
                         return Ok(());
@@ -912,11 +912,12 @@ impl SmirInterpreter {
                 for group in 0..groups {
                     for lane in 0..lanes_per_group {
                         if imm & (1 << lane) != 0 {
+                            let is_upper = lane >= lanes_per_group / 2;
                             Self::set_lane(
                                 &mut result,
                                 group * lanes_per_group + lane,
                                 elem.bytes() * 8,
-                                totals[group as usize],
+                                totals[group as usize][usize::from(is_upper)],
                             );
                         }
                     }

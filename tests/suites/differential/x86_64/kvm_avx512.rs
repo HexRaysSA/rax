@@ -46,8 +46,8 @@ mod profile;
 mod xcr0;
 
 use common::{
-    Bytes, GuestAddress, GuestMemoryMmap, Registers, VCpu, run_until_hlt, setup_vm,
-    setup_vm_compat, setup_vm_no_idt,
+    Bytes, GuestAddress, GuestMemoryMmap, Registers, VCpu, run_until_hlt,
+    run_until_hlt_with_faults, setup_vm, setup_vm_compat, setup_vm_no_idt,
 };
 
 // ---------------------------------------------------------------------------
@@ -1924,7 +1924,8 @@ fn run_interp_with_exception_trap(
         .map_err(|e| format!("write scratch: {e:?}"))?;
     mem.write_slice(&input.stack, GuestAddress(STACK_WINDOW_ADDR))
         .map_err(|e| format!("write stack: {e:?}"))?;
-    let out_regs = run_until_hlt(&mut vcpu).map_err(|e| format!("interp run: {e:?}"))?;
+    let out_regs =
+        run_until_hlt_with_faults(&mut vcpu).map_err(|e| format!("interp run: {e:?}"))?;
 
     let mut scratch = [0u8; SCRATCH_BYTES];
     mem.read_slice(&mut scratch, GuestAddress(SCRATCH_ADDR))
@@ -1933,12 +1934,8 @@ fn run_interp_with_exception_trap(
     mem.read_slice(&mut stack, GuestAddress(STACK_WINDOW_ADDR))
         .map_err(|e| format!("read stack: {e:?}"))?;
 
-    let mut zmm = [[0u64; 8]; ZMM_REGS];
-    for reg in 0..ZMM_REGS {
-        zmm[reg] = get_regs_zmm(&out_regs, reg);
-    }
     Ok(OutCase {
-        zmm,
+        zmm: std::array::from_fn(|reg| get_regs_zmm(&out_regs, reg)),
         k: out_regs.k,
         rax: out_regs.rax,
         rbx: out_regs.rbx,
@@ -2009,7 +2006,7 @@ fn run_interp_user_umip_marker(op: &[u8], vector: usize) -> Result<u32, String> 
         .map_err(|e| format!("interp user UMIP set sregs: {e:?}"))?;
     vcpu.set_xgetbv1_value(XCR0_AVX512);
 
-    run_until_hlt(&mut vcpu).map_err(|e| format!("interp user UMIP run: {e:?}"))?;
+    run_until_hlt_with_faults(&mut vcpu).map_err(|e| format!("interp user UMIP run: {e:?}"))?;
 
     let mut scratch = [0u8; SCRATCH_BYTES];
     mem.read_slice(&mut scratch, GuestAddress(SCRATCH_ADDR))

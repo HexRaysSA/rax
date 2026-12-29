@@ -223,6 +223,8 @@ Named x86 comparison targets include:
 
 The three QEMU targets need the `x86_64-suite` feature. Without it they run no tests and pass. The EVEX comparison skips and passes because the CI assembler lacks some of the forms, and because GCC and Clang reject the option `-mvp2intersect` in its oracle build. A pass of the EVEX or APX target is therefore not evidence of a comparison with QEMU. [Native coverage](../../development/repository-migration.md#native-coverage) lists which oracles run in CI.
 
+The Intel SDM leaves some results to the processor, such as which of several NaNs `DPPS` returns. The interpreter then follows Intel processors, and the KVM comparison accepts the results of AMD processors as well. Native code on x86-64 hosts contains the instruction itself and returns the result of the host.
+
 Additional direct-semantic, crypto known-answer, inventory, boot, and SMIR tests cover different layers. No one target establishes complete architecture equivalence. See [Verification model](../../development/verification.md) and [Test target map](../../development/testing/README.md).
 
 ## SMIR and native execution

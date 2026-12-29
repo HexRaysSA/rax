@@ -401,8 +401,22 @@ pub fn setup_apx_vm_no_idt(
     (vcpu, mem)
 }
 
-/// Run the VM until HLT and return final register state
+/// Run the VM until HLT and return final register state. A #PF or #GP that an
+/// instruction reports instead of delivering it ends the run with its error.
 pub fn run_until_hlt(vcpu: &mut X86_64Vcpu) -> Result<Registers> {
+    run_steps_until_hlt(vcpu, X86_64Vcpu::step)
+}
+
+/// Like [`run_until_hlt`], with every fault delivered to the handler of the
+/// guest as `VCpu::run` does it.
+pub fn run_until_hlt_with_faults(vcpu: &mut X86_64Vcpu) -> Result<Registers> {
+    run_steps_until_hlt(vcpu, X86_64Vcpu::step_with_faults)
+}
+
+fn run_steps_until_hlt(
+    vcpu: &mut X86_64Vcpu,
+    step: fn(&mut X86_64Vcpu) -> Result<Option<VcpuExit>>,
+) -> Result<Registers> {
     const MAX_ITERATIONS: u64 = 10_000; // Limit instructions to prevent hangs
     let mut iterations = 0;
     loop {
@@ -414,8 +428,8 @@ pub fn run_until_hlt(vcpu: &mut X86_64Vcpu) -> Result<Registers> {
                 vcpu.get_regs()?.rip
             )));
         }
-        // Use step() directly so we count individual instructions, not run() calls
-        match vcpu.step()? {
+        // Single steps count individual instructions, not run() calls
+        match step(vcpu)? {
             Some(VcpuExit::Hlt) => break,
             Some(VcpuExit::IoIn { size, .. }) => {
                 // Complete I/O with zeros (simulated I/O)

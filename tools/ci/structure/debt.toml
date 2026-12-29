@@ -99,7 +99,7 @@ files = [
     ["tests/suites/coverage/x86_64/avx512_inventory.rs", 3147, 120998],
     ["tests/suites/differential/x86_64/fuzz.rs", 6306, 213757],
     ["tests/suites/differential/x86_64/kvm.rs", 60782, 2486690],
-    ["tests/suites/differential/x86_64/kvm_avx512.rs", 47401, 1617029],
+    ["tests/suites/differential/x86_64/kvm_avx512.rs", 47398, 1617020],
     ["tests/suites/differential/x86_64/qemu_evex.rs", 9748, 292601],
     ["tests/suites/isa/x86_64/system/mmu.rs", 2022, 64717],
 ]

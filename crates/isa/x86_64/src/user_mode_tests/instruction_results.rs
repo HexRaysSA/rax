@@ -331,6 +331,69 @@ fn vector_arithmetic_returns_x86_nans_and_estimates() {
     }
 }
 
+/// Every element is a sum that contains all NaNs. Intel SDM Vol. 2A, DPPS,
+/// leaves open which of them remains; the KVM comparison expects the choice of
+/// Intel processors, which differs between the two halves of the result.
+#[test]
+fn dot_products_place_nans_as_intel_processors_do() {
+    const ONES: [u64; 2] = [0x3F80_0000_3F80_0000; 2];
+    const DOUBLE_ONES: [u64; 2] = [0x3FF0_0000_0000_0000; 2];
+    // A quiet NaN with its own payload in every element.
+    let singles = |first: u64| {
+        let nan = |payload: u64| 0x7FC0_0000 | payload;
+        [
+            nan(first) | nan(first + 1) << 32,
+            nan(first + 2) | nan(first + 3) << 32,
+        ]
+    };
+    let both = |payload: u64| (0x7FC0_0000 | payload) * 0x1_0000_0001;
+    let doubles = [0x7FF8_0000_0000_0001, 0x7FF8_0000_0000_0002];
+    for (name, bytes, first, second, expected) in [
+        (
+            "dpps xmm1, xmm2, 0xFF",
+            &[0x66, 0x0F, 0x3A, 0x40, 0xCA, 0xFF][..],
+            [singles(1), singles(5)],
+            ONES,
+            [[both(1), both(3)], singles(5)],
+        ),
+        (
+            "vdpps ymm1, ymm1, ymm2, 0xFF",
+            &[0xC4, 0xE3, 0x75, 0x40, 0xCA, 0xFF],
+            [singles(1), singles(5)],
+            ONES,
+            [[both(1), both(3)], [both(5), both(7)]],
+        ),
+        (
+            "vdpps xmm1, xmm1, xmm2, 0xC5",
+            &[0xC4, 0xE3, 0x71, 0x40, 0xCA, 0xC5],
+            [singles(1), singles(5)],
+            ONES,
+            [[0x7FC0_0003, 0x7FC0_0003], [0; 2]],
+        ),
+        (
+            "dppd xmm1, xmm2, 0x33",
+            &[0x66, 0x0F, 0x3A, 0x41, 0xCA, 0x33],
+            [doubles, singles(5)],
+            DOUBLE_ONES,
+            [doubles, singles(5)],
+        ),
+        (
+            "vdppd xmm1, xmm1, xmm2, 0x33",
+            &[0xC4, 0xE3, 0x71, 0x41, 0xCA, 0x33],
+            [doubles, singles(5)],
+            DOUBLE_ONES,
+            [doubles, [0; 2]],
+        ),
+    ] {
+        let mut h = harness(bytes);
+        [h.vcpu.regs.xmm[1], h.vcpu.regs.ymm_high[1]] = first;
+        [h.vcpu.regs.xmm[2], h.vcpu.regs.ymm_high[2]] = [second; 2];
+        step(&mut h);
+        let result = [h.vcpu.regs.xmm[1], h.vcpu.regs.ymm_high[1]];
+        assert_eq!(result, expected, "{name}");
+    }
+}
+
 /// The same rule applies to the horizontal and the alternating instructions.
 #[test]
 fn horizontal_arithmetic_returns_x86_nans() {

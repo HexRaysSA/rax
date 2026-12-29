@@ -769,3 +769,49 @@ fn test_movaps_overwrite_destination() {
 
     run_until_hlt(&mut vcpu).unwrap();
 }
+
+// ============================================================================
+// Alignment Fault Tests
+// ============================================================================
+
+/// Intel SDM Vol. 2A and 2B, MOVAPS, MOVAPD and MOVDQA: an operand that is not
+/// aligned to 16 bytes raises #GP(0), and the instruction has no effect.
+#[test]
+fn unaligned_operands_of_aligned_moves_reach_the_gp_handler() {
+    const GP_HANDLER: [u8; 3] = [
+        0x5B, // POP RBX (error code)
+        0x59, // POP RCX (saved RIP)
+        0xF4, // HLT
+    ];
+    const REGISTER: [u64; 2] = [0x1111_2222_3333_4444, 0x5555_6666_7777_8888];
+    const MEMORY: [u8; 32] = [0xA5; 32];
+
+    for (name, instruction) in [
+        ("movaps xmm0, [rax+1]", &[0x0F, 0x28, 0x40, 0x01][..]),
+        ("movaps [rax+1], xmm0", &[0x0F, 0x29, 0x40, 0x01]),
+        ("movapd xmm0, [rax+1]", &[0x66, 0x0F, 0x28, 0x40, 0x01]),
+        ("movapd [rax+1], xmm0", &[0x66, 0x0F, 0x29, 0x40, 0x01]),
+        ("movdqa xmm0, [rax+1]", &[0x66, 0x0F, 0x6F, 0x40, 0x01]),
+        ("movdqa [rax+1], xmm0", &[0x66, 0x0F, 0x7F, 0x40, 0x01]),
+    ] {
+        let mut registers = Registers {
+            rax: ALIGNED_ADDR,
+            rbx: u64::MAX,
+            ..Registers::default()
+        };
+        registers.xmm[0] = REGISTER;
+        let (mut vcpu, mem) = setup_vm(&[instruction, &[0xF4]].concat(), Some(registers));
+        mem.write_slice(&GP_HANDLER, GuestAddress(INT_HANDLER_ADDR))
+            .unwrap();
+        mem.write_slice(&MEMORY, GuestAddress(ALIGNED_ADDR))
+            .unwrap();
+
+        let registers = run_until_hlt_with_faults(&mut vcpu).unwrap();
+        assert_eq!((registers.rbx, registers.rcx), (0, CODE_ADDR), "{name}");
+        assert_eq!(registers.xmm[0], REGISTER, "{name}");
+        let mut memory = [0; MEMORY.len()];
+        mem.read_slice(&mut memory, GuestAddress(ALIGNED_ADDR))
+            .unwrap();
+        assert_eq!(memory, MEMORY, "{name}");
+    }
+}
