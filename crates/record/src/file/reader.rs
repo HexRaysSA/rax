@@ -116,7 +116,8 @@ impl<'a> Recording<'a> {
     /// Whether every lane was recorded to its end. A recorder that finishes
     /// writes at least one lane.
     pub fn is_complete(&self) -> bool {
-        !self.lanes.is_empty() && self.lanes.iter().all(|lane| lane.end.is_some())
+        let mut ends = self.lanes.iter().map(|lane| lane.end.as_ref());
+        !self.lanes.is_empty() && ends.all(|end| end.is_some_and(|end| end.reason.is_complete()))
     }
 
     pub fn lane(&self, id: u32) -> Option<&Lane> {

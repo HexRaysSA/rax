@@ -38,7 +38,8 @@ impl Test {
         assert!(!is_active());
         let bytes = self.read();
         let recording = Recording::open(&bytes).unwrap();
-        assert!(recording.directory.finished && recording.is_complete());
+        assert!(recording.directory.finished);
+        assert_eq!(recording.is_complete(), totals.reason.is_complete());
         (totals, describe(&bytes))
     }
 }

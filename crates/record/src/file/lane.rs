@@ -81,10 +81,13 @@ pub enum EndReason {
     NeverTriggered = 9,
     /// Execution continued in a way that cannot be recorded.
     Unsupported = 10,
+    /// The recording was made from a trace that does not tell why it ends, so
+    /// that a part may be missing.
+    Unknown = 11,
 }
 
 impl EndReason {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Completed,
         Self::EndAddress,
         Self::InstructionLimit,
@@ -95,7 +98,13 @@ impl EndReason {
         Self::Failed,
         Self::NeverTriggered,
         Self::Unsupported,
+        Self::Unknown,
     ];
+
+    /// Whether the lane has all instructions that were asked for.
+    pub fn is_complete(self) -> bool {
+        !matches!(self, Self::Failed | Self::Unsupported | Self::Unknown)
+    }
 }
 
 impl fmt::Display for EndReason {
@@ -111,6 +120,7 @@ impl fmt::Display for EndReason {
             Self::Failed => "the recorder failed",
             Self::NeverTriggered => "the start was never reached",
             Self::Unsupported => "execution continued in a way that cannot be recorded",
+            Self::Unknown => "it is not known whether a part is missing",
         })
     }
 }
@@ -208,5 +218,18 @@ mod tests {
             let page = end.encode(1).seal(Compression::None).unwrap();
             assert_eq!(LaneEnd::decode(&Page::parse(&page).unwrap()), Ok(end));
         }
+    }
+
+    #[test]
+    fn some_reasons_leave_a_lane_incomplete() {
+        let incomplete = EndReason::ALL
+            .into_iter()
+            .filter(|reason| !reason.is_complete());
+        let expected = [
+            EndReason::Failed,
+            EndReason::Unsupported,
+            EndReason::Unknown,
+        ];
+        assert_eq!(incomplete.collect::<Vec<_>>(), expected);
     }
 }

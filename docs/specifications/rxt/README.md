@@ -199,6 +199,7 @@ without it was interrupted, and everything before that point is valid.
 | 8 | The recorder failed. |
 | 9 | The start condition was never met. |
 | 10 | Execution continued in a way that cannot be recorded. |
+| 11 | The recording was made from another trace, which does not tell whether a part is missing. |
 
 ## Code page (kind 3)
 
@@ -585,10 +586,11 @@ not valid, its page does not fit in the file, or it is a directory. If digests o
 the last pages are wrong, because their contents never reached the disk, these
 pages are left out. A page with a wrong digest that intact pages follow stays,
 and is an error when it is used. The pages that remain are the recording. A
-recording is complete when it has a lane and every lane has its last page,
-whether or not the directory exists. A recorder writes the first page of a lane
-before it runs the first instruction of the lane that it records. If nothing was
-recorded, it writes a lane without instructions, which tells the reason.
+recording is complete when it has a lane and every lane has its last page with
+another reason than 8, 10 or 11, whether or not the directory exists. A recorder
+writes the first page of a lane before it runs the first instruction of the lane
+that it records. If nothing was recorded, it writes a lane without instructions,
+which tells the reason.
 
 The following is an error in both cases:
 
