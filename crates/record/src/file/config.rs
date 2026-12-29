@@ -13,12 +13,17 @@ mod stream {
 /// How much a recording was asked to capture. [`Capabilities`] tell what it
 /// really contains.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 #[repr(u8)]
 pub enum Profile {
+    /// Addresses and the order of execution.
     Coverage = 1,
+    /// Also the bytes of each instruction.
     Instructions = 2,
+    /// Not available yet: also registers and memory accesses.
     #[default]
     Standard = 3,
+    /// Not available yet: also vector registers.
     Full = 4,
 }
 

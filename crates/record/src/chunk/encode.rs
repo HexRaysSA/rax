@@ -129,6 +129,7 @@ impl Encoder {
             return Err(FormatError::Invalid("number of instructions"));
         }
         self.sites.append(&mut capture.new_sites);
+        self.enter(&mut capture.events);
         self.learner.refill();
         let before = Before {
             contexts: &self.contexts,
@@ -215,6 +216,23 @@ impl Encoder {
             chunk,
             summary,
         })
+    }
+
+    /// Takes the context and the window in which the chunk starts from the
+    /// events before its first instruction. Otherwise the chunk would also
+    /// name those of the previous chunk, in which none of its instructions ran.
+    fn enter(&mut self, events: &mut Vec<(u32, Event)>) {
+        let mut leading = 0;
+        for (position, event) in events.iter() {
+            match event {
+                _ if *position != 0 => break,
+                Event::Switch { context } => self.active = *context,
+                Event::Window { number } => self.window = *number,
+                _ => break,
+            }
+            leading += 1;
+        }
+        events.drain(..leading);
     }
 
     /// Collects the rules to test: those of known forms, and new ones for the

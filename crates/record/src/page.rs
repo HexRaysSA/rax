@@ -193,12 +193,15 @@ enum Packing {
 
 /// Effort spent on compression. Every level is read by the same decoder.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Compression {
     /// Streams are stored as they are, for tests and inspection.
+    #[cfg_attr(feature = "cli", value(skip))]
     None,
     Fast,
     #[default]
     Balanced,
+    /// The smallest files.
     Archive,
 }
 

@@ -1,0 +1,277 @@
+//! Command-line options for recordings, which `rax` and `rax-user` share.
+
+use crate::arch::Architecture;
+use crate::file::Profile;
+use crate::page::Compression;
+use crate::session::{Filter, Place, Plan, Range, Settings, parse_number};
+use std::path::PathBuf;
+
+/// What the program with these options runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Guest {
+    Program,
+    Machine,
+}
+
+#[derive(clap::Args, Clone, Debug, Default)]
+#[command(next_help_heading = "Execution recording")]
+pub struct RecordArgs {
+    /// Record the executed instructions in FILE, in the `.rxt` format. An
+    /// existing file is replaced.
+    #[arg(long, value_name = "FILE")]
+    pub record: Option<PathBuf>,
+    /// What to record. `coverage` stores addresses and the order of
+    /// execution, `instructions` also stores the bytes of each instruction.
+    #[arg(long, value_enum, value_name = "PROFILE", requires = "record")]
+    pub record_profile: Option<Profile>,
+    /// Begin to record at the instruction at ADDRESS.
+    #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
+    pub record_start: Option<u64>,
+    /// Begin to record at OFFSET from the start of the program.
+    #[arg(
+        long,
+        value_name = "OFFSET",
+        value_parser = parse_number,
+        requires = "record",
+        conflicts_with = "record_start"
+    )]
+    pub record_start_offset: Option<u64>,
+    /// Begin to record after COUNT instructions. A start address applies from
+    /// then on.
+    #[arg(long, value_name = "COUNT", value_parser = parse_number, requires = "record")]
+    pub record_start_after: Option<u64>,
+    /// Stop before the instruction at ADDRESS.
+    #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
+    pub record_end: Option<u64>,
+    /// Stop before the instruction at OFFSET from the start of the program.
+    #[arg(
+        long,
+        value_name = "OFFSET",
+        value_parser = parse_number,
+        requires = "record",
+        conflicts_with = "record_end"
+    )]
+    pub record_end_offset: Option<u64>,
+    /// Stop after COUNT recorded instructions.
+    #[arg(long, value_name = "COUNT", value_parser = parse_positive, requires = "record")]
+    pub record_limit: Option<u64>,
+    /// Record only instructions from START to END, without END itself. With a
+    /// plus sign in front of both, they are offsets from the start of the
+    /// program. The option can occur several times.
+    #[arg(
+        long,
+        value_name = "START:END",
+        value_delimiter = ',',
+        requires = "record"
+    )]
+    pub record_range: Vec<Range>,
+    /// Start of the module to which offsets refer. `rax-user` uses the program
+    /// by default. `rax` cannot know the module.
+    #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
+    pub record_base: Option<u64>,
+    /// Record only this virtual CPU of a machine. The option can occur several
+    /// times.
+    #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
+    pub record_cpu: Vec<u32>,
+    /// Record only this thread of a program. The option can occur several
+    /// times.
+    #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
+    pub record_thread: Vec<u32>,
+    /// Record only this process of a program. The option can occur several
+    /// times.
+    #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
+    pub record_process: Vec<u32>,
+    /// Record again whenever execution returns to the start address.
+    #[arg(long, requires = "record")]
+    pub record_repeat: bool,
+    /// Stop after COUNT recordings of a repeated range.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        value_parser = parse_positive,
+        requires = "record_repeat"
+    )]
+    pub record_max_windows: Option<u64>,
+    /// How much time to spend on compression.
+    #[arg(long, value_enum, value_name = "LEVEL", requires = "record")]
+    pub record_compression: Option<Compression>,
+}
+
+fn parse_positive(text: &str) -> Result<u64, String> {
+    match parse_number(text)? {
+        0 => Err("the number has to be at least 1".into()),
+        number => Ok(number),
+    }
+}
+
+impl RecordArgs {
+    /// The recording that these options describe, if there is one.
+    pub fn settings(
+        &self,
+        guest: Guest,
+        architecture: Architecture,
+    ) -> Result<Option<Settings>, String> {
+        let Some(path) = &self.record else {
+            return Ok(None);
+        };
+        let place = |address: Option<u64>, offset: Option<u64>| {
+            let address = address.map(Place::Address);
+            address.or(offset.map(Place::Offset))
+        };
+        let plan = Plan {
+            start_after: self.record_start_after.unwrap_or(0),
+            start: place(self.record_start, self.record_start_offset),
+            end: place(self.record_end, self.record_end_offset),
+            limit: self.record_limit,
+            repeat: self.record_repeat,
+            max_windows: self.record_max_windows,
+            ranges: self.record_range.clone(),
+        };
+        if plan.repeat && plan.start.is_none() {
+            return Err(
+                "--record-repeat needs --record-start or --record-start-offset, because it \
+                 waits for that address again"
+                    .into(),
+            );
+        }
+        let contexts = match guest {
+            Guest::Program if !self.record_cpu.is_empty() => {
+                return Err(
+                    "--record-cpu selects virtual CPUs, which a program does not have; \
+                     use --record-thread"
+                        .into(),
+                );
+            }
+            Guest::Machine
+                if !(self.record_thread.is_empty() && self.record_process.is_empty()) =>
+            {
+                return Err(
+                    "--record-thread and --record-process need an operating system that RAX \
+                     provides; for a machine, use --record-cpu"
+                        .into(),
+                );
+            }
+            Guest::Machine if plan.is_relative() && self.record_base.is_none() => {
+                return Err(
+                    "offsets need --record-base for a machine, because RAX does not know \
+                     where the guest places its modules"
+                        .into(),
+                );
+            }
+            Guest::Program => &self.record_thread,
+            Guest::Machine => &self.record_cpu,
+        };
+        Ok(Some(Settings {
+            profile: self.record_profile.unwrap_or(Profile::Instructions),
+            plan,
+            filter: Filter {
+                processes: self.record_process.clone(),
+                contexts: contexts.clone(),
+            },
+            compression: self.record_compression.unwrap_or_default(),
+            base: self.record_base,
+            ..Settings::new(path.clone(), architecture)
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser, Debug)]
+    struct Command {
+        #[command(flatten)]
+        record: RecordArgs,
+    }
+
+    fn settings(guest: Guest, options: &str) -> Result<Settings, String> {
+        let arguments = ["test", "--record", "file.rxt"].into_iter();
+        let command = Command::try_parse_from(arguments.chain(options.split_whitespace()));
+        let command = command.map_err(|error| error.to_string())?;
+        let settings = command.record.settings(guest, Architecture::x86_64())?;
+        Ok(settings.expect("a recording was requested"))
+    }
+
+    #[test]
+    fn the_definition_is_consistent() {
+        use clap::CommandFactory;
+        Command::command().debug_assert();
+    }
+
+    #[test]
+    fn nothing_is_recorded_without_a_file() {
+        let command = Command::try_parse_from(["test"]).unwrap();
+        let settings = command
+            .record
+            .settings(Guest::Program, Architecture::x86_64());
+        assert!(settings.unwrap().is_none());
+        for option in ["--record-repeat", "--record-limit=1", "--record-range=0:1"] {
+            assert!(
+                Command::try_parse_from(["test", option]).is_err(),
+                "{option}"
+            );
+        }
+    }
+
+    #[test]
+    fn options_describe_the_plan() {
+        let options = "--record-start-offset 0x10 --record-end 0x2000 --record-limit 5 \
+            --record-start-after 7 --record-repeat --record-max-windows 3 \
+            --record-range 0x1000:0x2000,+0:+8 --record-range 1:2 --record-thread 4,5 \
+            --record-process 6 --record-compression archive --record-profile coverage";
+        let settings = settings(Guest::Program, options).unwrap();
+        let ranges = ["0x1000:0x2000", "+0:+8", "1:2"];
+        let plan = Plan {
+            start_after: 7,
+            start: Some(Place::Offset(0x10)),
+            end: Some(Place::Address(0x2000)),
+            limit: Some(5),
+            repeat: true,
+            max_windows: Some(3),
+            ranges: ranges.map(|range| range.parse().unwrap()).into(),
+        };
+        assert_eq!(settings.plan, plan);
+        let filter = Filter {
+            processes: vec![6],
+            contexts: vec![4, 5],
+        };
+        assert_eq!(settings.filter, filter);
+        assert_eq!(settings.compression, Compression::Archive);
+        assert_eq!(settings.profile, Profile::Coverage);
+    }
+
+    #[test]
+    fn contradictions_are_rejected() {
+        let reject = |guest, options: &str, reason: &str| {
+            let error = settings(guest, options).unwrap_err();
+            assert!(error.contains(reason), "{options}: {error}");
+        };
+        let (program, machine) = (Guest::Program, Guest::Machine);
+        reject(program, "--record-cpu 0", "--record-thread");
+        reject(machine, "--record-thread 1", "--record-cpu");
+        reject(machine, "--record-process 1", "--record-cpu");
+        reject(machine, "--record-start-offset 0", "--record-base");
+        reject(machine, "--record-range +0:+1", "--record-base");
+        reject(program, "--record-repeat", "--record-start");
+        reject(program, "--record-max-windows 1", "--record-repeat");
+        reject(program, "--record-limit 0", "at least 1");
+        reject(
+            program,
+            "--record-start 1 --record-start-offset 1",
+            "cannot be used",
+        );
+        reject(
+            program,
+            "--record-end 1 --record-end-offset 1",
+            "cannot be used",
+        );
+        reject(program, "--record-range 5:5", "empty");
+        let accepted = settings(
+            machine,
+            "--record-start-offset 0 --record-base 0x1000 --record-cpu 1",
+        );
+        assert_eq!(accepted.unwrap().base, Some(0x1000));
+    }
+}

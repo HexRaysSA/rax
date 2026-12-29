@@ -794,6 +794,9 @@ dependencies = [
 name = "rax-record"
 version = "0.1.0"
 dependencies = [
+ "clap",
+ "libc",
+ "rax-core",
  "rax-digest",
  "zstd",
 ]

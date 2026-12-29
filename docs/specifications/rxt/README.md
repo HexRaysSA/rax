@@ -55,7 +55,7 @@ execution, so a wrong rule makes the file larger but never makes it wrong.
 | Context | A guest thread or a virtual CPU, with its own registers. |
 | Lane | A sequence of instructions with an exact order. A process, a worker thread or a machine records one. |
 | Chunk | Consecutive instructions of a lane. It can be read with only the forms before it. |
-| Epoch | A number that orders chunks of different lanes. |
+| Epoch | A number that orders chunks of different lanes. A chunk with a lower epoch ended earlier. |
 | Window | One of the periods in which recording was on. |
 
 ## Primitives
@@ -180,8 +180,8 @@ Kind 6 is the last page of a lane. Its base is the number of instructions. A lan
 without it was interrupted, and everything before that point is valid.
 
 - Stream 1: reason (1 byte), forms including those of the origin (varint), chunks
-  (varint), and instructions that ran but were not recorded, if that is known
-  (varint).
+  (varint), and instructions that retired before the end of the recording but were
+  not recorded, if that is known (varint).
 - Stream 2: details in UTF-8.
 
 | Reason | Meaning |
@@ -454,6 +454,12 @@ Addresses, lengths and numbers are varints. Codes below 64 that are not listed
 are errors. Codes from 64 on do not influence how a chunk is read, so a reader may
 ignore those that it does not know.
 
+An instruction follows the previous one of the same context and lane directly,
+unless a gap or the start of a window lies between them. A window also starts
+where a chunk begins in another window than the one in which the previous chunk of
+the lane ended. A recording can be limited to some contexts. Instructions of the
+others are not in the recording and cause no gap.
+
 ### Memory shadow
 
 The shadow maps addresses to bytes. It is empty at the start of a chunk. A value
@@ -563,8 +569,10 @@ not valid, its page does not fit in the file, or it is a directory. If digests o
 the last pages are wrong, because their contents never reached the disk, these
 pages are left out. A page with a wrong digest that intact pages follow stays,
 and is an error when it is used. The pages that remain are the recording. A
-recording is complete when every lane has its last page, whether or not the
-directory exists.
+recording is complete when it has a lane and every lane has its last page,
+whether or not the directory exists. A recorder writes the first page of a lane
+before it runs the first instruction of the lane that it records. If nothing was
+recorded, it writes a lane without instructions, which tells the reason.
 
 The following is an error in both cases:
 

@@ -1,0 +1,177 @@
+//! The file of a recording, to which several processes can append.
+
+use super::control::Control;
+use crate::file::Directory;
+use crate::wire::{FormatError, Result};
+use std::fs::File;
+use std::ops::Deref;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The [`Control`] of a recording. After a fork, both processes use the same
+/// one.
+pub(super) struct Shared(&'static Control);
+
+impl Shared {
+    #[cfg(unix)]
+    pub fn new() -> Result<Self> {
+        // SAFETY: an anonymous mapping at an address that the kernel chooses
+        // replaces nothing.
+        let page = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size_of::<Control>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if page == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: the mapping is large enough, aligned to a page and never
+        // unmapped. Its bytes are zero, which is a valid `Control`, and all
+        // fields are atomic, so any number of processes can use it.
+        Ok(Self(unsafe { &*page.cast::<Control>() }))
+    }
+
+    /// Without `fork`, no other process can take part.
+    #[cfg(not(unix))]
+    pub fn new() -> Result<Self> {
+        Ok(Self(Box::leak(Box::default())))
+    }
+}
+
+impl Deref for Shared {
+    type Target = Control;
+
+    fn deref(&self) -> &Control {
+        self.0
+    }
+}
+
+/// Appends pages. Bytes count only from the moment when [`Control::end`]
+/// includes them, so a process that dies while it writes leaves nothing
+/// behind that others could trip over.
+pub(super) struct Output {
+    file: Mutex<File>,
+}
+
+impl Output {
+    pub fn new(file: File) -> Self {
+        Self {
+            file: Mutex::new(file),
+        }
+    }
+
+    pub fn append(&self, control: &Control, pages: &[Vec<u8>]) -> Result<()> {
+        let bytes = pages.concat();
+        let file = self.lock();
+        let _other_processes = ProcessLock::new(&file)?;
+        let end = control.end.load(Ordering::Acquire);
+        write_at(&file, &bytes, end)?;
+        control
+            .end
+            .store(end + bytes.len() as u64, Ordering::Release);
+        Ok(())
+    }
+
+    /// Adds the directory once all processes have finished their lanes.
+    pub fn finish(&self, control: &Control) -> Result<()> {
+        let file = self.lock();
+        let _other_processes = ProcessLock::new(&file)?;
+        let end = control.end.load(Ordering::Acquire);
+        let directory = Directory::scan(end, |offset, buffer| read_at(&file, buffer, offset))?;
+        if directory.end != end {
+            return Err(FormatError::Invalid("page of this recorder"));
+        }
+        let bytes = directory.encode()?;
+        write_at(&file, &bytes, end)?;
+        // A process that died may have left more bytes than that.
+        file.set_len(end + bytes.len() as u64)?;
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, File> {
+        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], offset: u64) -> std::io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
+}
+
+#[cfg(unix)]
+fn read_at(file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
+    Ok(std::os::unix::fs::FileExt::read_exact_at(
+        file, bytes, offset,
+    )?)
+}
+
+#[cfg(not(unix))]
+fn write_at(mut file: &File, bytes: &[u8], offset: u64) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    file.seek(SeekFrom::Start(offset))?;
+    file.write_all(bytes)
+}
+
+#[cfg(not(unix))]
+fn read_at(mut file: &File, bytes: &mut [u8], offset: u64) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(offset))?;
+    Ok(file.read_exact(bytes)?)
+}
+
+/// Keeps other processes from appending. The kernel releases the lock when a
+/// process ends in any way.
+#[cfg(unix)]
+struct ProcessLock<'a>(&'a File);
+
+#[cfg(unix)]
+impl<'a> ProcessLock<'a> {
+    fn new(file: &'a File) -> std::io::Result<Self> {
+        set_lock(file, libc::F_WRLCK as libc::c_short)?;
+        Ok(Self(file))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ProcessLock<'_> {
+    fn drop(&mut self) {
+        // Unlocking a range that this process has locked does not fail.
+        let _ = set_lock(self.0, libc::F_UNLCK as libc::c_short);
+    }
+}
+
+#[cfg(unix)]
+fn set_lock(file: &File, kind: libc::c_short) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `flock` is plain data for which zero is valid. Zero for the
+    // start and the length selects the whole file.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = kind;
+    lock.l_whence = libc::SEEK_SET as libc::c_short;
+    loop {
+        // SAFETY: the descriptor is open and `lock` is initialized.
+        let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLKW, &lock) };
+        if result != -1 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+struct ProcessLock;
+
+#[cfg(not(unix))]
+impl ProcessLock {
+    fn new(_: &File) -> std::io::Result<Self> {
+        Ok(Self)
+    }
+}

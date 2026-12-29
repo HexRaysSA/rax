@@ -11,6 +11,14 @@ include = ["/src/**/*.rs", "/Cargo.toml"]
 [lints]
 workspace = true
 
+[features]
+cli = ["dep:clap"]
+
 [dependencies]
+clap = { workspace = true, optional = true }
+rax-core.workspace = true
 rax-digest.workspace = true
 zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

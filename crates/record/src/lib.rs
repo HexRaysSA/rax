@@ -12,15 +12,21 @@
 //!   chunk can be read with nothing but the forms that precede it.
 //!
 //! The format is specified in `docs/specifications/rxt/README.md`.
+//!
+//! [`session`] records the process that uses it.
 
 pub mod arch;
 pub mod chunk;
+#[cfg(feature = "cli")]
+pub mod cli;
 pub mod column;
 pub mod file;
+pub mod flow;
 pub mod form;
 pub mod learn;
 pub mod page;
 pub mod rule;
+pub mod session;
 pub mod shadow;
 #[cfg(test)]
 mod testing;

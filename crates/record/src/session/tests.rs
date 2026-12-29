@@ -1,0 +1,476 @@
+//! These tests act as the CPU of a guest and read their recordings back.
+
+use super::*;
+use crate::chunk::Event;
+use crate::file::{Lane as Recorded, Recording};
+use std::fmt::Write;
+
+/// A process has one recording, so the tests take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+struct Test {
+    path: PathBuf,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Test {
+    fn new(name: &str, change: impl FnOnce(&mut Settings)) -> Self {
+        let turn = lock(&TURN);
+        let name = format!("rax-record-{}-{name}.rxt", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let mut settings = Settings::new(path.clone(), Architecture::riscv64());
+        change(&mut settings);
+        start(settings).unwrap();
+        Self { path, _turn: turn }
+    }
+
+    fn read(&self) -> Vec<u8> {
+        std::fs::read(&self.path).unwrap()
+    }
+
+    /// Ends the recording and describes its lanes.
+    fn end(self) -> (Totals, Vec<String>) {
+        let totals = detach().unwrap().unwrap();
+        assert!(!is_active());
+        let bytes = self.read();
+        let recording = Recording::open(&bytes).unwrap();
+        assert!(recording.directory.finished && recording.is_complete());
+        (totals, describe(&bytes))
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        let _ = detach();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Lists the instructions of each lane by address, with `w`, `c` and `g` for
+/// windows, contexts and gaps, and `!` in front of a fault.
+fn describe(bytes: &[u8]) -> Vec<String> {
+    let recording = Recording::open(bytes).unwrap();
+    recording.verify(|_| true).unwrap();
+    let lanes = recording.lanes.iter();
+    lanes.map(|lane| describe_lane(&recording, lane)).collect()
+}
+
+fn describe_lane(recording: &Recording<'_>, lane: &Recorded) -> String {
+    let forms = recording.forms(lane).unwrap();
+    let mut text = lane.start.name.clone();
+    let mut last = (None, None);
+    for number in 0..lane.chunks() {
+        let chunk = recording.chunk(lane, number).unwrap();
+        let path = chunk.path().unwrap();
+        let mut events = chunk.events.iter().peekable();
+        let mut now = (Some(chunk.window), Some(chunk.context()));
+        for position in 0..=path.len() {
+            let mut marks = String::new();
+            while let Some((_, event)) = events.next_if(|event| event.0 as usize == position) {
+                match event {
+                    Event::Window { number } => now.0 = Some(*number),
+                    Event::Switch { context } => now.1 = Some(*context),
+                    Event::Gap { instructions } => {
+                        write!(marks, " g{}", instructions.unwrap()).unwrap();
+                    }
+                    Event::Outcome(Outcome::Faulted) => marks.push_str(" !"),
+                    Event::Outcome(Outcome::Emulated) => marks.push_str(" ~"),
+                    event => panic!("{event:?}"),
+                }
+            }
+            let Some(form) = path.get(position) else {
+                continue;
+            };
+            if last.0 != now.0 {
+                write!(text, " w{}", now.0.unwrap()).unwrap();
+            }
+            if last.1 != now.1 {
+                write!(text, " c{}", now.1.unwrap()).unwrap();
+            }
+            last = now;
+            let form = chunk.forms[*form as usize];
+            let address = forms[form as usize].site.address;
+            let space = if marks.ends_with(['!', '~']) { "" } else { " " };
+            write!(text, "{marks}{space}{address:x}").unwrap();
+        }
+    }
+    if let Some(end) = &lane.end {
+        write!(text, " {:?} -{}", end.reason, end.omitted.unwrap()).unwrap();
+    }
+    text
+}
+
+/// Runs an instruction whose bytes are `bytes`.
+fn step_with(address: u64, code: Option<u64>, bytes: &[u8], outcome: Option<Outcome>) {
+    let here = Here {
+        address,
+        mode: 0,
+        code,
+    };
+    let fetch = |buffer: &mut [u8; LONGEST]| {
+        buffer[..bytes.len()].copy_from_slice(bytes);
+        bytes.len()
+    };
+    if is_active()
+        && let Some(step) = begin(here, fetch)
+    {
+        step.end(outcome);
+    }
+}
+
+fn run(addresses: impl IntoIterator<Item = u64>) {
+    for address in addresses {
+        step_with(address, Some(0), &[0x13, 0, 0, 0], None);
+    }
+}
+
+#[test]
+fn a_recording_has_all_instructions_in_order() {
+    let test = Test::new("order", |settings| settings.chunk_instructions = 3);
+    enter(5, 5);
+    run([1, 2, 3, 1, 2, 3, 4]);
+    enter(5, 6);
+    run([1]);
+    step_with(2, Some(0), &[], Some(Outcome::Faulted));
+    step_with(9, Some(0), &[0x73, 0, 0, 0], Some(Outcome::Emulated));
+    let (totals, lanes) = test.end();
+    let expected = "process 5 w0 c5 1 2 3 1 2 3 4 c6 1 !2 ~9 GuestExit -0";
+    assert_eq!(lanes, [expected]);
+    assert_eq!((totals.instructions, totals.windows), (10, 1));
+    assert_eq!((totals.reason, totals.processes), (EndReason::GuestExit, 0));
+}
+
+#[test]
+fn a_chunk_names_only_contexts_that_ran() {
+    let test = Test::new("contexts", |settings| settings.chunk_instructions = 2);
+    for context in [7, 8, 9] {
+        enter(1, context);
+        run([1, 2]);
+    }
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    let index = recording.index(&recording.lanes[0]).unwrap();
+    let contexts = index[0].contexts.iter();
+    let chunks = contexts.map(|(context, chunks)| (*context, chunks.iter().collect()));
+    let expected: [(u32, Vec<usize>); 3] = [(7, vec![0]), (8, vec![1]), (9, vec![2])];
+    assert_eq!(chunks.collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn windows_and_gaps_are_marked() {
+    let test = Test::new("windows", |settings| {
+        settings.plan = Plan {
+            start: Some(Place::Address(2)),
+            end: Some(Place::Address(6)),
+            repeat: true,
+            max_windows: Some(2),
+            ranges: vec!["2:3".parse().unwrap(), "5:9".parse().unwrap()],
+            ..Plan::default()
+        };
+    });
+    enter(1, 1);
+    run(1..8);
+    run(1..8);
+    assert!(!is_active());
+    // These follow the end of the recording.
+    run(1..8);
+    let (totals, lanes) = test.end();
+    let expected = "process 1 w0 c1 2 g2 5 w1 2 g2 5 WindowLimit -8";
+    assert_eq!(lanes, [expected]);
+    assert_eq!((totals.windows, totals.omitted), (2, 8));
+}
+
+#[test]
+fn other_contexts_do_not_interrupt_the_selected_one() {
+    let test = Test::new("filter", |settings| {
+        settings.filter.contexts = vec![2];
+        settings.plan.start_after = 1;
+    });
+    enter(1, 1);
+    // They neither count nor begin a window.
+    run([1, 1, 1]);
+    enter(1, 2);
+    run([2, 3]);
+    enter(1, 1);
+    run([4]);
+    enter(1, 2);
+    run([5]);
+    let (_, lanes) = test.end();
+    assert_eq!(lanes, ["process 1 w0 c2 3 5 GuestExit -5"]);
+}
+
+#[test]
+fn a_recording_without_instructions_says_why() {
+    let test = Test::new("never", |settings| {
+        settings.plan.start = Some(Place::Address(100));
+    });
+    enter(1, 1);
+    run([1, 2, 3]);
+    let (totals, lanes) = test.end();
+    assert_eq!(lanes, ["process NeverTriggered -3"]);
+    assert_eq!((totals.windows, totals.instructions), (0, 0));
+}
+
+#[test]
+fn a_file_without_lanes_is_not_complete() {
+    let test = Test::new("early", |_| {});
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert!(!recording.is_complete());
+    // The first instruction is in memory, but its lane is already in the file.
+    enter(1, 1);
+    run([1]);
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert_eq!(recording.lanes.len(), 1);
+    assert!(!recording.is_complete());
+}
+
+#[test]
+fn offsets_follow_the_loaded_program() {
+    let test = Test::new("offsets", |settings| {
+        settings.plan.start = Some(Place::Offset(2));
+        settings.plan.end = Some(Place::Offset(4));
+        settings.plan.repeat = true;
+    });
+    run([2]);
+    for start in [0x100, 0x200] {
+        image_loaded(Isa::Riscv64, start);
+        enter(1, 1);
+        run(start..start + 5);
+    }
+    let (_, lanes) = test.end();
+    assert_eq!(lanes, ["process 1 w0 c1 102 103 w1 202 203 GuestExit -7"]);
+}
+
+#[test]
+fn another_instruction_set_ends_the_recording() {
+    let test = Test::new("isa", |_| {});
+    enter(1, 1);
+    run([1]);
+    image_loaded(Isa::X86_64, 0);
+    run([2]);
+    let (totals, lanes) = test.end();
+    assert_eq!(lanes, ["process 1 w0 c1 1 Unsupported -0"]);
+    assert_eq!(totals.reason, EndReason::Unsupported);
+}
+
+#[test]
+fn changed_code_is_another_instruction() {
+    let test = Test::new("code", |_| {});
+    let (first, second) = ([0x13, 0, 0, 0], [0x93, 0, 0, 0]);
+    enter(1, 1);
+    step_with(1, Some(0), &first, None);
+    // The version says that nothing has changed, so nothing is fetched.
+    step_with(1, Some(0), &second, None);
+    step_with(1, Some(1), &second, None);
+    // Without a version, every instruction is compared.
+    step_with(1, None, &first, None);
+    step_with(1, None, &second, None);
+    step_with(1, None, &second[..2], None);
+    // A new image starts to count again.
+    image_loaded(Isa::Riscv64, 0);
+    enter(1, 1);
+    step_with(1, Some(1), &first, None);
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    let lane = &recording.lanes[0];
+    let forms = recording.forms(lane).unwrap();
+    let path = recording.chunk(lane, 0).unwrap().path().unwrap();
+    let executed = path
+        .iter()
+        .map(|form| &forms[*form as usize].site.bytes[..]);
+    let expected = [
+        &first[..],
+        &first,
+        &second,
+        &first,
+        &second,
+        &second[..2],
+        &first,
+    ];
+    assert_eq!(executed.collect::<Vec<_>>(), expected);
+    assert_eq!(forms.len(), 3);
+}
+
+#[test]
+fn coverage_has_no_bytes_and_other_profiles_are_refused() {
+    let test = Test::new("coverage", |settings| settings.profile = Profile::Coverage);
+    enter(1, 1);
+    step_with(1, None, &[0x67, 0x80, 0, 0], None);
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert_eq!(recording.config.capabilities, Capabilities::default());
+    let forms = recording.forms(&recording.lanes[0]).unwrap();
+    assert_eq!(forms[0].site.flow, crate::form::Flow::Return);
+    assert!(forms[0].site.bytes.is_empty());
+
+    let mut settings = Settings::new(test.path.clone(), Architecture::riscv64());
+    settings.profile = Profile::Standard;
+    assert!(matches!(start(settings), Err(FormatError::Unsupported(_))));
+}
+
+#[test]
+fn threads_write_lanes_of_their_own() {
+    let test = Test::new("threads", |settings| {
+        settings.lanes = LaneKind::Thread;
+        settings.chunk_instructions = 16;
+        settings.plan.limit = Some(1000);
+    });
+    let worker = |thread: u32| {
+        enter(1, thread);
+        run((0..2000).map(|step| u64::from(thread) * 100 + step % 5));
+        leave();
+    };
+    std::thread::scope(|scope| {
+        for thread in 1..4 {
+            scope.spawn(move || worker(thread));
+        }
+    });
+    let totals = detach().unwrap().unwrap();
+    assert_eq!(totals.instructions, 1000);
+    assert_eq!(totals.reason, EndReason::InstructionLimit);
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    recording.verify(|_| true).unwrap();
+    assert!(recording.is_complete());
+    let recorded = recording.lanes.iter().map(|lane| {
+        let end = lane.end.as_ref().unwrap();
+        end.instructions
+    });
+    assert_eq!(recorded.sum::<u64>(), 1000);
+    let mut epochs = Vec::new();
+    for lane in &recording.lanes {
+        let index = recording.index(lane).unwrap();
+        epochs.extend(index[0].chunks.iter().map(|chunk| chunk.epoch));
+        assert!(lane.start.name.starts_with("process 1, thread "));
+    }
+    epochs.sort_unstable();
+    assert_eq!(epochs, (0..epochs.len() as u64).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_full_disk_ends_the_recording_but_not_the_guest() {
+    let full = PathBuf::from("/dev/full");
+    if !full.exists() {
+        return;
+    }
+    let _turn = lock(&TURN);
+    let error = start(Settings::new(full, Architecture::riscv64())).unwrap_err();
+    assert!(matches!(error, FormatError::Io(_)));
+    assert!(!is_active() && detach().is_none());
+}
+
+/// Forks. The child calls `run` and then ends without a trace of the tests.
+#[cfg(unix)]
+fn fork(run: impl FnOnce()) -> libc::pid_t {
+    before_fork();
+    // SAFETY: the child only uses this module, whose locks no other thread
+    // holds, and leaves with `_exit`.
+    let child = unsafe { libc::fork() };
+    if child == 0 {
+        forked();
+        run();
+        // SAFETY: this ends the process at once.
+        unsafe { libc::_exit(0) };
+    }
+    assert!(child > 0);
+    child
+}
+
+#[cfg(unix)]
+fn wait(child: libc::pid_t) -> libc::c_int {
+    let mut status = 0;
+    // SAFETY: `status` is writable.
+    assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+    status
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fork_continues_in_a_lane_of_its_own() {
+    let test = Test::new("fork", |settings| settings.chunk_instructions = 4);
+    enter(1, 1);
+    run(1..7);
+    let child = fork(|| {
+        run([7]);
+        enter(2, 2);
+        run([8, 9, 1, 2, 3]);
+        detach();
+    });
+    run([7]);
+    wait(child);
+    enter(1, 1);
+    run([10]);
+    let (totals, lanes) = test.end();
+    let mut lanes = lanes;
+    lanes.sort_unstable();
+    let expected = [
+        "process 1 w0 c1 1 2 3 4 5 6 7 a GuestExit -0",
+        "process 1 w0 c1 7 c2 8 9 1 2 3 GuestExit -0",
+    ];
+    assert_eq!(lanes, expected);
+    assert_eq!(totals.instructions, 14);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_can_outlive_its_parent() {
+    let test = Test::new("orphan", |settings| settings.plan.limit = Some(4));
+    enter(1, 1);
+    run([1]);
+    let mut pipe = [0; 2];
+    // SAFETY: the array holds two descriptors.
+    assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+    let child = fork(|| {
+        let mut byte = 0u8;
+        // SAFETY: `byte` is writable, and the parent writes one byte.
+        unsafe { libc::read(pipe[0], (&raw mut byte).cast(), 1) };
+        run([2, 3, 4, 5, 6]);
+        detach();
+    });
+    run([7]);
+    let totals = detach().unwrap().unwrap();
+    assert_eq!((totals.processes, totals.instructions), (1, 2));
+    let bytes = test.read();
+    assert!(!Recording::open(&bytes).unwrap().directory.finished);
+    // SAFETY: the byte is readable.
+    unsafe { libc::write(pipe[1], [0u8].as_ptr().cast(), 1) };
+    wait(child);
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert!(recording.directory.finished && recording.is_complete());
+    // The limit holds for both processes.
+    let expected = [
+        "process 1 w0 c1 1 7 GuestExit -0",
+        "process 1 w0 c1 2 3 InstructionLimit -0",
+    ];
+    assert_eq!(describe(&bytes), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_process_leaves_an_interrupted_lane() {
+    let test = Test::new("killed", |settings| settings.chunk_instructions = 2);
+    enter(1, 1);
+    run([1]);
+    let child = fork(|| {
+        run([2, 3, 4]);
+        // SAFETY: this ends the process at once.
+        unsafe { libc::raise(libc::SIGKILL) };
+    });
+    let status = wait(child);
+    assert!(libc::WIFSIGNALED(status));
+    run([5]);
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert!(!recording.is_complete());
+    let lanes = describe(&bytes);
+    assert_eq!(lanes[0], "process 1 w0 c1 1 5 GuestExit -0");
+    // Its encoder may not have written the first chunk yet.
+    assert!(lanes[1] == "process 1" || lanes[1] == "process 1 w0 c1 2 3");
+}

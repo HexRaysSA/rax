@@ -154,7 +154,7 @@ fn an_interrupted_recording_keeps_its_prefix() {
         assert!(!recording.directory.finished);
         let kept = ends.iter().filter(|end| **end <= cut).count();
         assert_eq!(recording.directory.pages, whole.directory.pages[..kept]);
-        assert_eq!(recording.is_complete(), recording.lanes.is_empty());
+        assert!(!recording.is_complete());
         if let Some(lane) = recording.lanes.first() {
             let found = addresses(&recording, lane.id);
             assert_eq!(found, logged(&first)[..found.len()]);
