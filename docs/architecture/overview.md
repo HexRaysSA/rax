@@ -47,7 +47,8 @@ The source tree reflects those boundaries:
 | `crates/vm/src/debug/` | Interactive debugger protocols |
 | `crates/observability/src/` | Tracing and profiling |
 | `crates/host/src/` | Terminal lifecycle, console input and the Ctrl+C callback |
-| `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities |
+| `crates/record/src/` | Format of [execution recordings](../specifications/rxt/README.md) |
+| `crates/digest/src/` | SHA-256 for checkpoints, storage images, guest file identities and recordings |
 | `crates/elf/src/` | ELF decoding shared by machine loaders and process personalities |
 | `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 

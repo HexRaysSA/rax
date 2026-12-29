@@ -1,0 +1,32 @@
+//! Compact recordings of guest execution that can be queried in place.
+//!
+//! A recording stores which instructions ran, in order, and every register
+//! and memory value that they produced. It does so without an instruction
+//! decoder on the reading side:
+//!
+//! * A [`form::Form`] describes a static instruction and carries one
+//!   [`rule::Rule`] for each value that it produces.
+//! * A chunk stores the path through its forms and only those values that a
+//!   rule does not reproduce.
+//! * Pages hold the forms, chunks and indexes. Each page has a digest, and a
+//!   chunk can be read with nothing but the forms that precede it.
+//!
+//! The format is specified in `docs/specifications/rxt/README.md`.
+
+pub mod arch;
+pub mod chunk;
+pub mod column;
+pub mod file;
+pub mod form;
+pub mod learn;
+pub mod page;
+pub mod rule;
+pub mod shadow;
+#[cfg(test)]
+mod testing;
+pub mod transcript;
+#[cfg(test)]
+mod vectors;
+pub mod wire;
+
+pub use wire::{FormatError, Result};

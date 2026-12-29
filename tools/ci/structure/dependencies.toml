@@ -76,6 +76,9 @@ required = ["rax-core", "rax-memory"]
 [rax-platform]
 required = ["rax-core"]
 
+[rax-record]
+required = ["rax-digest"]
+
 [rax-config]
 required = ["rax-core", "rax-devices-core", "rax-digest"]
 

@@ -1,0 +1,405 @@
+//! Recordings that every reader has to understand in the same way.
+//!
+//! `tests/fixtures/record/vectors.txt` lists what a reader must find in the
+//! files next to it. Its lines are:
+//!
+//! * `whole FILE DIGEST`: the digest of the transcript of the file.
+//! * `cut FILE LENGTH OUTCOME`: the same for the first bytes of the file.
+//! * `flip FILE PAGE OFFSET MASK OUTCOME`: the same after `MASK` was applied
+//!   to one byte of a page and the digest of the page was corrected. The page
+//!   after the last one is the directory.
+//!
+//! An outcome is the first 16 digits of the digest, or `error` when the
+//! recording must be rejected.
+
+use crate::arch::Architecture;
+use crate::chunk::{Capture, Event};
+use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWriter};
+use crate::file::{FOOTER, Profile, Recording, Writer};
+use crate::form::{self, AccessShape, Flow, Form, Site, Slot, slots};
+use crate::page::{Compression, PAGE_HEADER};
+use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width};
+use crate::rule::{evaluate, unstable};
+use crate::testing::{Guest, Random, straight_chunk};
+use crate::transcript;
+use rax_digest::Sha256;
+use std::fmt::Write;
+use std::path::PathBuf;
+
+fn folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/record")
+}
+
+fn hex(digest: &[u8]) -> String {
+    let mut text = String::new();
+    for byte in digest {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text
+}
+
+fn outcome(file: &[u8]) -> String {
+    match Recording::open(file).and_then(|recording| transcript::digest(&recording)) {
+        Ok(digest) => hex(&digest[..8]),
+        Err(_) => "error".into(),
+    }
+}
+
+/// Offset and length of every page, the last of which is the directory.
+fn places(file: &[u8]) -> Vec<(usize, usize)> {
+    let directory = Recording::open(file).unwrap().directory;
+    let pages = directory.pages.iter();
+    let mut places: Vec<(usize, usize)> = pages
+        .map(|page| (page.offset as usize, page.length as usize))
+        .collect();
+    let end = directory.end as usize;
+    places.push((end, file.len() - FOOTER - end));
+    places
+}
+
+/// Changes a byte of a page and corrects the digest of the page.
+fn flip(file: &[u8], page: usize, offset: usize, mask: u8) -> Vec<u8> {
+    let (start, length) = places(file)[page];
+    let mut file = file.to_vec();
+    let page = &mut file[start..start + length];
+    page[offset] ^= mask;
+    let mut digest = Sha256::new();
+    digest.update(&page[..32]);
+    digest.update(&page[PAGE_HEADER..]);
+    page[32..PAGE_HEADER].copy_from_slice(&digest.finalize());
+    file
+}
+
+fn check(line: &str) {
+    let fields: Vec<&str> = line.split(' ').collect();
+    let file = std::fs::read(folder().join(fields[1])).unwrap();
+    let number = |field: usize| fields[field].parse::<usize>().unwrap();
+    let found = match fields[0] {
+        "whole" => {
+            let recording = Recording::open(&file).unwrap();
+            hex(&transcript::digest(&recording).unwrap())
+        }
+        "cut" => outcome(&file[..number(2)]),
+        "flip" => outcome(&flip(&file, number(2), number(3), number(4) as u8)),
+        kind => panic!("unknown vector {kind}"),
+    };
+    assert_eq!(&found, fields.last().unwrap(), "{line}");
+}
+
+#[test]
+fn recordings_are_read_as_specified() {
+    let list = std::fs::read_to_string(folder().join("vectors.txt")).unwrap();
+    let lines: Vec<&str> = list.lines().collect();
+    std::thread::scope(|scope| {
+        for part in lines.chunks(lines.len().div_ceil(8)) {
+            scope.spawn(|| part.iter().for_each(|line| check(line)));
+        }
+    });
+    let count = |kind: &str| lines.iter().filter(|line| line.starts_with(kind)).count();
+    assert!(count("whole ") >= 7 && count("cut ") >= 40 && count("flip ") >= 1000);
+}
+
+/// Records a guest in two lanes, the second separated from the first.
+fn guest(
+    architecture: Architecture,
+    seed: u64,
+    chunks: usize,
+    instructions: usize,
+    compression: Compression,
+) -> Vec<u8> {
+    let mut guest = Guest::new(architecture.clone(), seed, 40);
+    guest.quiet = 25;
+    let config = Config {
+        architecture: architecture.clone(),
+        profile: Profile::Standard,
+        capabilities: Capabilities::REGISTERS.with(Capabilities::READS),
+        chunk_instructions: instructions as u32,
+        properties: vec![("program".into(), "synthetic guest".into())],
+    };
+    let mut writer = Writer::new(Vec::new(), &config, compression).unwrap();
+    let (mut lane, pages) = LaneWriter::new(1, "main", &architecture, compression).unwrap();
+    writer.append(&pages).unwrap();
+    let mut capture = Capture::default();
+    guest.introduce(&mut capture);
+    let mut epoch = 0;
+    let mut child = None;
+    for number in 0..chunks {
+        if number == chunks * 2 / 3 {
+            let (next, pages) = lane.clone().separate(2, "child").unwrap();
+            writer.append(&pages).unwrap();
+            let end = lane.finish(EndReason::GuestExit, Some(12), "status 3");
+            writer.append(&end.unwrap()).unwrap();
+            child = Some(next);
+            lane = child.clone().unwrap();
+        }
+        guest.run(instructions, &mut capture);
+        guest.jump();
+        let pages = lane.write(std::mem::take(&mut capture), epoch).unwrap();
+        writer.append(&pages).unwrap();
+        epoch += 3;
+    }
+    assert!(child.is_some());
+    let end = lane.finish(EndReason::InstructionLimit, None, "");
+    writer.append(&end.unwrap()).unwrap();
+    writer.finish().unwrap().0
+}
+
+/// Values at which operations change their behaviour, and others.
+fn interesting(random: &mut Random) -> u64 {
+    let edges = [
+        0,
+        1,
+        0x7f,
+        0x80,
+        0xff,
+        0x7fff,
+        0x8000,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        1 << 63,
+        u64::MAX >> 1,
+        u64::MAX,
+        1.5f64.to_bits(),
+        (-3.25e10f64).to_bits(),
+        u64::from(0.75f32.to_bits()) << 32 | u64::from((-2.5f32).to_bits()),
+    ];
+    match random.below(4) {
+        0 | 1 => random.pick(&edges),
+        2 => random.next() >> random.below(64),
+        _ => random.next(),
+    }
+}
+
+/// A rule for `op` that can use the operands below `limit`.
+fn rule(random: &mut Random, op: Op, width: Width, limit: usize) -> Rule {
+    let shape = op.shape();
+    let float = shape.float;
+    let mut rule = Rule {
+        op,
+        ..Rule::default()
+    };
+    if shape.x {
+        rule.x = random.below(limit) as u16;
+        rule.extend_x = match float {
+            true => Extend::None,
+            false => random.pick(&Extend::ALL),
+        };
+    }
+    if shape.x || op == Op::Condition {
+        rule.width = if float { Width::W64 } else { width };
+    }
+    let mut constant = shape.constant || matches!(op, Op::Add | Op::Sub);
+    if shape.y {
+        rule.y = random.below(limit) as u16;
+        if random.below(4) == 0 {
+            rule.y = IMMEDIATE;
+            constant = true;
+        } else if !float && random.next() & 1 == 0 {
+            rule.extend_y = random.pick(&Extend::ALL);
+            rule.shift_y = Shift {
+                kind: random.below(4) as u8,
+                amount: random.below(64) as u8,
+            };
+        }
+    }
+    if shape.z {
+        rule.z = random.below(limit) as u16;
+    }
+    if constant {
+        rule.constant = interesting(random);
+    }
+    rule
+}
+
+/// A recording whose values all come from rules. Every operation occurs with
+/// every width.
+fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
+    let mut random = Random(seed);
+    let cells = architecture.cells;
+    let layout: FlagLayout = architecture.flag_layout();
+    let mut state: Vec<u64> = (0..cells).map(|_| interesting(&mut random)).collect();
+    let initial = state.clone();
+    let mut forms = Vec::new();
+    let mut events = Vec::new();
+    let mut address = 0x1_0000;
+    for number in 0..(usize::from(OPS) - 2) * Width::ALL.len() * 4 {
+        if number % 8 == 0 {
+            let changes = (0..6).map(|_| (random.below(cells) as u16, interesting(&mut random)));
+            let changes: Vec<(u16, u64)> = changes.collect();
+            for (cell, value) in &changes {
+                state[usize::from(*cell)] = *value;
+            }
+            events.push((number as u32, Event::Registers(changes)));
+        }
+        let op = Op::from_code((2 + number % (usize::from(OPS) - 2)) as u8).unwrap();
+        let width = Width::ALL[number / (usize::from(OPS) - 2) % Width::ALL.len()];
+        let size = 1 + random.below(20) as u8;
+        let access = |write| AccessShape { write, size };
+        // The second access reads what the first one has written.
+        let accesses = match random.below(3) {
+            0 => vec![access(true)],
+            1 => vec![access(true), access(false)],
+            _ => Vec::new(),
+        };
+        let first = random.below(cells) as u16;
+        let second = (usize::from(first) + 1 + random.below(cells - 1)) % cells;
+        let written = vec![first, second as u16];
+        let flags = architecture
+            .flags
+            .map_or(0, |cell| state[usize::from(cell)]);
+        let mut operands = state.clone();
+        let mut rules = Vec::new();
+        for slot in slots(&accesses, &written) {
+            let (old, mask) = match slot {
+                Slot::Data { access, lane } => {
+                    let size = accesses[usize::from(access)].lane_size(lane.into());
+                    (0, u64::MAX >> (64 - 8 * u32::from(size)))
+                }
+                Slot::Cell(cell) => (state[usize::from(cell)], u64::MAX),
+                Slot::Address { .. } => (0, u64::MAX),
+            };
+            let (rule, value) = loop {
+                let rule = match slot {
+                    Slot::Address { access: 0 } => Rule {
+                        extend_x: Extend::Zero16,
+                        ..Rule::copy(random.below(cells) as u16, 0x100)
+                    },
+                    Slot::Address { .. } => Rule::copy(cells as u16, 0),
+                    Slot::Data { access: 1, lane } => {
+                        let value = operands[cells + 1 + usize::from(lane)];
+                        let op = Op::Memory;
+                        break (
+                            Rule {
+                                op,
+                                ..Rule::default()
+                            },
+                            value,
+                        );
+                    }
+                    _ => rule(&mut random, op, width, operands.len()),
+                };
+                let value = evaluate(&rule, &operands, old, flags, layout);
+                if !unstable(&rule, value) {
+                    break (rule, value & mask);
+                }
+            };
+            rules.push(rule);
+            operands.push(value);
+        }
+        let results = operands.len() - written.len();
+        for (cell, value) in written.iter().zip(&operands[results..]) {
+            state[usize::from(*cell)] = *value;
+        }
+        let bytes = vec![op as u8, width as u8];
+        forms.push(Form {
+            site: Site {
+                address,
+                mode: 1,
+                flow: Flow::Sequential,
+                bytes,
+            },
+            accesses,
+            cells: written,
+            rules,
+        });
+        address += 2;
+    }
+    let config = Config {
+        architecture: architecture.clone(),
+        profile: Profile::Full,
+        capabilities: Capabilities::default(),
+        chunk_instructions: forms.len() as u32,
+        properties: Vec::new(),
+    };
+    let compression = Compression::Balanced;
+    let mut writer = Writer::new(Vec::new(), &config, compression).unwrap();
+    let end = LaneEnd {
+        reason: EndReason::Completed,
+        instructions: forms.len() as u64,
+        forms: forms.len() as u64,
+        chunks: 1,
+        omitted: Some(0),
+        detail: String::new(),
+    };
+    let pages = [
+        LaneStart::default().encode(0),
+        form::encode(0, 0, &forms),
+        straight_chunk(forms.len(), &initial, &events),
+        end.encode(0),
+    ];
+    for page in pages {
+        writer.append(&[page.seal(compression).unwrap()]).unwrap();
+    }
+    writer.finish().unwrap().0
+}
+
+/// Writes the files and the list. Existing recordings must stay readable, so
+/// this is only for a new version of the format or for more files.
+#[test]
+#[ignore = "replaces the vectors"]
+fn write_vectors() {
+    use Compression::{Archive, Balanced, Fast, None};
+    let files = [
+        (
+            "x86_64.rxt",
+            guest(Architecture::x86_64(), 1, 9, 400, Balanced),
+        ),
+        (
+            "aarch64.rxt",
+            guest(Architecture::aarch64(), 2, 9, 90, None),
+        ),
+        (
+            "riscv64.rxt",
+            guest(Architecture::riscv64(), 3, 9, 60, None),
+        ),
+        (
+            "aarch32.rxt",
+            guest(Architecture::aarch32(), 4, 6, 70, None),
+        ),
+        (
+            "groups.rxt",
+            guest(Architecture::riscv64(), 5, 400, 7, Archive),
+        ),
+        ("rules-x86.rxt", rules(Architecture::x86_64(), 6)),
+        ("rules-arm.rxt", rules(Architecture::aarch64(), 7)),
+        ("rules-plain.rxt", rules(Architecture::riscv64(), 8)),
+        ("fast.rxt", guest(Architecture::aarch64(), 9, 3, 500, Fast)),
+    ];
+    let mut random = Random(99);
+    let mut list = String::new();
+    std::fs::create_dir_all(folder()).unwrap();
+    for (name, file) in &files {
+        std::fs::write(folder().join(name), file).unwrap();
+        let recording = Recording::open(file).unwrap();
+        let digest = transcript::digest(&recording).unwrap();
+        writeln!(list, "whole {name} {}", hex(&digest)).unwrap();
+        for _ in 0..8 {
+            let length = random.below(file.len());
+            let found = outcome(&file[..length]);
+            writeln!(list, "cut {name} {length} {found}").unwrap();
+        }
+    }
+    for (name, file) in &files[1..4] {
+        let places = places(file);
+        for number in 0..500 {
+            let page = match number % 10 {
+                0 => places.len() - 1,
+                _ => random.below(places.len()),
+            };
+            let length = places[page].1;
+            let offset = match random.below(12) {
+                0 => 4 + random.below(28),
+                _ if length == PAGE_HEADER => 4,
+                _ => PAGE_HEADER + random.below(length - PAGE_HEADER),
+            };
+            let mask = match random.next() & 1 {
+                0 => 1 << random.below(8),
+                _ => 1 + random.below(255) as u8,
+            };
+            let found = outcome(&flip(file, page, offset, mask));
+            writeln!(list, "flip {name} {page} {offset} {mask} {found}").unwrap();
+        }
+    }
+    std::fs::write(folder().join("vectors.txt"), list).unwrap();
+}

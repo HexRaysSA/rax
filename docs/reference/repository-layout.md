@@ -28,6 +28,7 @@ The repository is organized by responsibility, but it also contains generated in
 | `crates/platform/` | AArch64 virt address map, device tree writer, PC ACPI and MP tables |
 | `crates/user/` | Shared process services, CPU adapters and separate Darwin, Linux and Windows personalities |
 | `crates/digest/`, `crates/elf/` | SHA-256 and ELF decoding, without dependencies |
+| `crates/record/` | Reading and writing of [execution recordings](../specifications/rxt/README.md) |
 | `crates/host/`, `crates/observability/` | Host console, terminal, Ctrl+C handling, tracing and profiling |
 | `crates/memory/` | PC RAM layout, process address translation interface, atomic RAM, code page tracking, reservations and Windows backing allocation |
 | `docs/` | architecture, development, hardware, research, specifications, and this breakout documentation |
@@ -101,6 +102,8 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `crates/vm/src/debug/` | interactive debugger protocols |
 | `crates/observability/src/` | trace and profiling implementation |
 | `crates/digest/src/` | SHA-256 with x86 SHA, AVX2, AArch64 and portable compression functions, and a second thread for large messages |
+| `crates/record/src/` | Forms, rules, chunks, indexes and files of execution recordings |
+| `tests/fixtures/record/` | Recordings with a list of what a reader has to find in them, also after they were damaged |
 | `crates/elf/src/` | ELF headers, program headers, sections, symbols and damage reports |
 | `crates/host/src/` | Console input, terminal settings, the Ctrl+C callback and signal handlers |
 | `crates/vm/src/host/` | Board commands and the local control socket |

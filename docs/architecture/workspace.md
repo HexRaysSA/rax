@@ -22,7 +22,7 @@ the wire codec, synchronization, host time and guest clocks.
 and the Ctrl+C callback. The VM and x86-64 JIT crash handler use the same
 terminal state.
 [`rax-digest`](../../crates/digest/src/lib.rs) computes the SHA-256 digests that
-checkpoints and storage configurations persist, and selects a compression
+checkpoints, storage configurations and recordings persist, and selects a compression
 function for the host's instruction set at run time. For messages of 4 MiB or
 more it can hash on a [second thread](../../crates/digest/src/overlapped/mod.rs)
 while the caller compresses, decodes or reads the same bytes. That thread never
@@ -33,6 +33,10 @@ decode: machine loaders and `rax-user-core` apply their own rules. Machine
 loaders [log damaged metadata](../../crates/vm/src/machine/common/elf/mod.rs) and
 load the image, because placing it in memory needs only the program headers.
 Neither crate has dependencies.
+[`rax-record`](../../crates/record/src/lib.rs) reads and writes
+[execution recordings](../specifications/rxt/README.md). It takes instructions,
+registers and memory accesses as plain values and knows nothing about CPUs, so it
+depends only on `rax-digest` and zstd. No command writes recordings yet.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

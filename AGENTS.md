@@ -245,7 +245,8 @@ and callers before changing an interface.
 | `crates/config/src/` | Machine selectors, saved configuration and storage image identities |
 | `crates/contracts/src/` | `Vm` and `VCpu` traits, board commands, vCPU exits, backend checkpoint exclusion and records, power requests and retirement accounting |
 | `crates/core/src/` | Shared errors, wire codec, synchronization, scheduling, stop addresses of runs, host time and guest clocks |
-| `crates/digest/src/` | SHA-256 for checkpoints, storage images and guest file identities, with x86 SHA, AVX2, AArch64 and portable compression functions, and hashing on a second thread beside compression, decoding or reading |
+| `crates/record/src/` | The [`.rxt` recording format](docs/specifications/rxt/README.md): architectures, forms, rules and their search, chunks, indexes, files and the transcript that compares readers |
+| `crates/digest/src/` | SHA-256 for checkpoints, storage images, guest file identities and recordings, with x86 SHA, AVX2, AArch64 and portable compression functions, and hashing on a second thread beside compression, decoding or reading |
 | `crates/elf/src/` | ELF headers, program headers, sections and symbols without an admission policy |
 | `crates/state/src/` | CPU snapshots, emulator state, register files by guest family, Arm system registers and pointer authentication state |
 | `crates/memory/src/` | Process address translation interface, guest RAM allocation, KVM memory slots and capacity, PC RAM layout, atomic RAM, code pages, reservations, Windows backing allocation, MMIO and RISC-V memory operations |

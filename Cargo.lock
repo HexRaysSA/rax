@@ -791,6 +791,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rax-record"
+version = "0.1.0"
+dependencies = [
+ "rax-digest",
+ "zstd",
+]
+
+[[package]]
 name = "rax-smir"
 version = "0.1.0"
 dependencies = [

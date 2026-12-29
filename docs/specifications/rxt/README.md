@@ -1,0 +1,707 @@
+# RAX execution recordings (`.rxt`)
+
+Version 0.1, a draft. A reader accepts only the draft version that it was
+written for. Version 1.0 will be the first one that later readers must accept.
+
+A recording holds the instructions that a guest executed, in order, and the
+register and memory values that they produced. The format has two aims: a small
+file, and answers to common questions without reading most of it. A reader needs
+neither a disassembler nor an emulator.
+
+[`crates/record`](../../../crates/record/src/lib.rs) is the reference
+implementation. Where it and this document disagree, one of them has a defect.
+The [vectors](#conformance) decide which files a reader has to accept and what
+it has to find in them.
+
+- [Idea](#idea)
+- [Terms](#terms)
+- [Primitives](#primitives)
+- [File](#file)
+- [Pages](#pages)
+- [Configuration](#configuration-page-kind-1)
+- [Lanes](#lane-pages-kinds-2-and-6)
+- [Code pages](#code-page-kind-3)
+- [Rules](#rules)
+- [Chunks](#chunk-page-kind-4)
+- [Index](#index-page-kind-5)
+- [Directory and recovery](#directory-page-kind-7-and-footer)
+- [Conformance](#conformance)
+- [Measurements](#measurements)
+- [Sources](#sources)
+
+## Idea
+
+A trace of rows stores for every executed instruction what it did. Most of that
+follows from the instruction and from values that are already known. A recording
+therefore stores three things:
+
+1. **Forms.** A static instruction with the accesses and register changes that it
+   makes. Each value of a form has a *rule*, such as "the value of `rbx` plus 8"
+   or "what the last write to this address stored".
+2. **The path.** Each form lists its followers. Only where a form has more than
+   one does the path say which one came next.
+3. **Failures.** Values that their rule does not compute, by form and value.
+
+The recorder finds the rules by trying them. It checks every rule against every
+execution, so a wrong rule makes the file larger but never makes it wrong.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| Cell | A 64-bit unit of the register file. Wide registers use several cells. |
+| Site | Address, bytes, mode and control flow of a static instruction. Changed code makes a new site. |
+| Form | A site with a fixed list of accesses and changed cells, and a rule for each value. One site can have several forms. |
+| Context | A guest thread or a virtual CPU, with its own registers. |
+| Lane | A sequence of instructions with an exact order. A process, a worker thread or a machine records one. |
+| Chunk | Consecutive instructions of a lane. It can be read with only the forms before it. |
+| Epoch | A number that orders chunks of different lanes. |
+| Window | One of the periods in which recording was on. |
+
+## Primitives
+
+All fixed-width integers are little-endian.
+
+- **varint**: seven bits per byte, least significant first. Bit 7 is set in every
+  byte except the last. The value must fit in 64 bits. A reader accepts longer
+  encodings than necessary.
+- **signed**: a varint of `(v << 1) ^ (v >> 63)`.
+- **ascending list**: every number as a varint of its distance from the previous
+  number plus one; the first is stored as it is.
+- **count**: a varint that is followed by that many elements. A reader must
+  reject a count that the remaining bytes cannot hold.
+
+Where this document says that something is an error, a reader must reject the
+page. Bytes that are left over at the end of a stream are an error, and so is a
+stream that ends early.
+
+## File
+
+```text
+file header | page | page | ... | directory page | footer
+```
+
+Pages follow each other without gaps. The recorder only appends: it never
+changes a byte that it has written.
+
+The file header has 32 bytes:
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 8 | `89 52 58 54 0D 0A 1A 0A` |
+| 8 | 2 | Major version, 0 |
+| 10 | 2 | Minor version, 1 |
+| 12 | 4 | `0x01020304`, to detect a wrong byte order |
+| 16 | 8 | Mandatory features. A reader rejects a file with a bit it does not know. |
+| 24 | 8 | Optional features. A reader ignores bits it does not know. |
+
+No feature is defined yet.
+
+## Pages
+
+A page has a header of 64 bytes, a table of streams, and the streams.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0 | 4 | `RXTP` |
+| 4 | 1 | Kind |
+| 5 | 1 | Bit 0: a reader that does not know the kind must reject the file. The other bits are zero. |
+| 6 | 2 | Zero |
+| 8 | 4 | Lane |
+| 12 | 4 | Number of streams |
+| 16 | 8 | Bytes after the header |
+| 24 | 8 | Base, whose meaning depends on the kind |
+| 32 | 32 | SHA-256 of the first 32 bytes of the header and everything after the header |
+
+An entry of the stream table has 12 bytes: identifier (2), packing (1), zero (1),
+unpacked length (4), stored length (4). The streams follow in the order of the
+table and fill the page. Packing 0 stores the bytes as they are, 1 is one
+[zstd](https://www.rfc-editor.org/rfc/rfc8878) frame. An unpacked stream has at
+most 2^28 bytes. An identifier occurs at most once. A missing stream is an empty
+one, and a reader ignores streams that this document does not define.
+
+Kinds other than those below are errors when bit 0 is set. Otherwise the page is
+skipped.
+
+## Configuration page (kind 1)
+
+The first page of every file, and only the first. Lane and base are zero.
+
+**Stream 1, architecture:** instruction set (1 byte), one plus the cell of the
+status flags or zero (varint, below 2^15), number of registers (count), and for
+each register its name (count and UTF-8 bytes), class (1 byte: 0 scalar, 1 flags,
+2 vector) and width in bits (varint, 1 to 4096). A register uses the next
+`ceil(width / 64)` cells, least significant first. There are fewer than 2^14
+cells.
+
+| Instruction set | Code | Flag layout |
+|---|---:|---|
+| x86-64 and i386 | 1 | x86 |
+| AArch64 | 2 | Arm |
+| AArch32 | 3 | Arm |
+| RV64 | 4 | none |
+| Cortex-M | 5 | Arm |
+| Hexagon | 6 | Arm |
+| eBPF and SBPF | 7 | none |
+
+The layout applies only when a flags cell exists; without one it is "none".
+
+**Stream 2, capture:** profile (1 byte: 1 coverage, 2 instructions, 3 standard,
+4 full), capabilities (varint), instructions of a full chunk (varint, below
+2^32). The profile is what was asked for. The capabilities are what the file
+contains; a reader must show everything else as unavailable:
+
+| Bit | Capability |
+|---:|---|
+| 0 | Sites have their bytes. |
+| 1, 2, 3 | Every change of scalar registers, flags, vector registers. |
+| 4, 5 | Address and contents of every read, every write. |
+| 6 | Memory that changes outside the recorded instructions is reported. |
+| 7 | Addresses of accesses are physical. |
+| 8, 9, 10, 11 | Modules, mappings, system calls, exceptions. |
+| 12 | The lanes ran one after the other, so epochs order them exactly. |
+
+**Stream 3, properties:** pairs of names and values, each a count and UTF-8
+bytes. They are for people and do not influence reading.
+
+## Lane pages (kinds 2 and 6)
+
+Kind 2 starts a lane and precedes its other pages. Pages of different lanes may
+alternate.
+
+- Stream 1 is empty, or holds the origin of the lane: a lane, an instruction of
+  that lane, and a number of forms (varints). The lane then continues where its
+  origin was before that instruction, with the same contexts and registers. Its
+  first forms are those of the origin. It counts instructions and chunks from
+  zero. A process fork makes such a lane.
+- Stream 2 is a name in UTF-8.
+
+Kind 6 is the last page of a lane. Its base is the number of instructions. A lane
+without it was interrupted, and everything before that point is valid.
+
+- Stream 1: reason (1 byte), forms including those of the origin (varint), chunks
+  (varint), and instructions that ran but were not recorded, if that is known
+  (varint).
+- Stream 2: details in UTF-8.
+
+| Reason | Meaning |
+|---:|---|
+| 1 | The recorder was asked to finish. |
+| 2, 3, 4, 5 | End address, limit of instructions, size or windows. |
+| 6 | Cancelled by the user. |
+| 7 | The guest or the process ended. |
+| 8 | The recorder failed. |
+| 9 | The start condition was never met. |
+| 10 | Execution continued in a way that cannot be recorded. |
+
+## Code page (kind 3)
+
+Defines forms of a lane, numbered from the base of the page on. The pages of a
+lane define its forms without gaps, before the first chunk that uses them.
+
+| Stream | Contents |
+|---:|---|
+| 1 | Number of forms (varint) |
+| 2 | Addresses, each a signed distance from the end of the previous site; the first from zero. The end of a site is its address plus its number of bytes. |
+| 3 | For each form its number of bytes (at most 32), mode, and control flow, one byte each |
+| 4 | The bytes of all sites |
+| 5 | For each form the number of accesses (varint, at most 8), one byte per access, the number of changed cells (count), and the cells (varints) |
+| 6, 7, 8 | Operations, operands and constants of the [rules](#rules) |
+
+An access byte holds the size, 1 to 64, and bit 7 for a write. Larger accesses,
+and instructions with more than eight, use [transfer events](#events). A form
+changes a cell at most once.
+
+The mode depends on the instruction set. For x86 it is the width of the mode in
+bits (16, 32 or 64), for Arm it is 1 for Thumb and 0 otherwise.
+
+| Flow | Meaning | Flow | Meaning |
+|---:|---|---:|---|
+| 0 | unknown | 5 | direct call |
+| 1 | sequential | 6 | indirect call |
+| 2 | direct jump | 7 | return |
+| 3 | conditional jump | 8 | system call, hypercall or software interrupt |
+| 4 | indirect jump | | |
+
+The **values** of a form are, in this order: for each access its address,
+followed by its contents in units of eight bytes, the last of which may be
+shorter; then the new contents of each changed cell. Every value has 64 bits.
+Unused upper bits of a unit are zero. Each value has one rule.
+
+## Rules
+
+A rule computes a value from **operands**. Operand `n` is the cell `n` before the
+instruction, or, for `n` at or above the number of cells, an earlier value of the
+same execution. A rule that names its own or a later value is an error.
+
+### Encoding
+
+1. Stream 6: operation, with bit 7 set when `y` is the constant. This bit is an
+   error for operations without `y`.
+2. When the operation has `x`, or is `Condition`: one byte in stream 6 with the
+   width in bits 0 to 2, the extension of `x` in bits 3 to 5, zero in bit 6, and
+   in bit 7 whether step 4 follows. Bit 7 is an error unless `y` is an operand.
+3. In stream 7, `x` and then `y`, as far as they are operands (varints below
+   65535).
+4. If announced, two bytes in stream 6: the extension of `y` (0 to 7), and its
+   shift with the kind in bits 6 and 7 and the amount in bits 0 to 5.
+5. In stream 7, `z` when the operation has it.
+6. In stream 8, the constant (signed) when the operation has one, when it is `Add`
+   or `Sub`, or when `y` is the constant.
+
+Fields that are not stored are zero.
+
+### Evaluation
+
+`x` is its operand after extension. `y` is the constant without any change, or
+its operand after extension and then shift. `z` is its operand.
+
+| Extension | Result | Extension | Result |
+|---:|---|---:|---|
+| 0 | all bits | 4 | bits 0 to 15, sign-extended |
+| 1 | bits 0 to 31 | 5 | bits 0 to 7 |
+| 2 | bits 0 to 31, sign-extended | 6 | bits 0 to 7, sign-extended |
+| 3 | bits 0 to 15 | 7 | bits 8 to 15 |
+
+| Width | Bits | How the result joins `old` |
+|---:|---:|---|
+| 0 | 64 | replaces it |
+| 1 | 32 | bits 0 to 31, the others zero |
+| 2 | 16 | replaces bits 0 to 15 |
+| 3 | 8 | replaces bits 0 to 7 |
+| 4 | 8 | replaces bits 8 to 15 |
+| 5 | 32 | bits 0 to 31, sign-extended |
+
+`old` is the previous contents of the changed cell, and zero for addresses and
+contents of memory. A width is *narrow* when it is 1 or 5.
+
+Shift kinds are 0 left, 1 right, 2 right with sign, 3 rotate right. An amount of
+zero changes nothing. For narrow widths, kinds 1 to 3 act on bits 0 to 31, take
+the amount modulo 32 and clear the upper half. Kind 0 always shifts 64 bits.
+
+The result has 64 bits and joins `old` as its width says. For a unit of memory
+that has fewer than eight bytes, its upper bits are then cleared. All arithmetic
+wraps.
+
+`count` is `y` modulo 32, or modulo 64 for width 0. `c` is the constant.
+"32-bit if narrow" means that the operands are their bits 0 to 31.
+
+| Code | Operation | Operands | Result |
+|---:|---|---|---|
+| 0 | `Stored` | | none; the chunk stores the value |
+| 1 | `Memory` | | what the [shadow](#memory-shadow) holds; only for contents of a read |
+| 2 | `Const` | `c` | `c`, regardless of the width |
+| 3 | `Add` | `x y` | `x + y`, plus `c` if `y` is an operand |
+| 4 | `Sub` | `x y` | `x - y`, plus `c` if `y` is an operand |
+| 5 | `SubReverse` | `x y` | `y - x` |
+| 6, 7, 8 | `And`, `Or`, `Xor` | `x y` | bitwise |
+| 9 | `AndNot` | `x y` | `x & ~y` |
+| 10 | `Mul` | `x y` | `x * y` |
+| 11, 12 | `MulHigh`, `MulHighSigned` | `x y` | upper half of the unsigned or signed product; 32-bit if narrow |
+| 13, 14 | `MulAdd`, `MulSub` | `x y z` | `z + x * y`, `z - x * y` |
+| 15, 16, 17 | `ShiftLeft`, `ShiftRight`, `ShiftRightSigned` | `x y` | the 64 bits of `x` shifted by `count` |
+| 18 | `RotateLeft` | `x y` | `x` rotated by `count`; 32-bit if narrow |
+| 19, 20, 21 | `Field`, `FieldSigned`, `FieldInsert` | `x c` | see below |
+| 22 | `Extract` | `x y c` | bits from `c` on of the pair with `x` above `y`: 64-bit halves and `c` modulo 64, or if narrow `(x << 32 \| y[31:0]) >> (c mod 32)` |
+| 23, 24 | `Select`, `SelectIncrement` | `x y c` | `x` if condition `c` holds, otherwise `y` or `y + 1` |
+| 25 | `Condition` | `c` | 1 if condition `c` holds, otherwise 0 |
+| 26, 27 | `AddCarry`, `SubBorrow` | `x y` | `x + y + carry`, `x - y - borrow` |
+| 28 | `SwapBytes` | `x` | bytes reversed; 32-bit if narrow |
+| 29, 30 | `TrailingZeros`, `LeadingZeros` | `x` | number of zero bits; 32-bit if narrow |
+| 31, 32 | `Less`, `Below` | `x y` | 1 if `x < y`, signed or unsigned, otherwise 0 |
+| 33 | `Halves` | `x y c` | lower half: half `c[0]` of `x`; upper half: half `c[1]` of `y` |
+| 34 | `AddHalves` | `x y` | both 32-bit halves added separately |
+| 35 to 38 | `AddDouble`, `SubDouble`, `MulDouble`, `DivDouble` | `x y` | binary64 |
+| 39 | `FusedDouble` | `x y z c` | `±x * y ± z` rounded once; `c[0]` negates `x`, `c[1]` negates `z` |
+| 40, 41, 42 | `AddSingles`, `SubSingles`, `MulSingles` | `x y` | binary32 in both halves |
+| 43 to 56 | flags | | see below |
+| 57 | `RotateRight` | `x y` | `x` rotated by `count`; 32-bit if narrow |
+| 58, 59 | `Divide`, `DivideSigned` | `x y z c` | see below |
+| 60, 61 | `Remainder`, `RemainderSigned` | `x y z c` | see below |
+
+Floating-point operations round to nearest, ties to even, and keep subnormal
+numbers. The bits of a NaN differ between hosts, so a recorder must store such a
+result instead of relying on the rule.
+
+**Fields.** The operand size is 64 bits for width 0 and 32 otherwise, where `x`
+has its bits 0 to 31. `first` is `c[5:0]` and `last` is `c[13:8]`. If
+`last >= first`, the field is `x[last:first]` and moves to bit 0. Otherwise the
+field is `x[last:0]` and moves to bit `(size - min(first, size)) mod 64`. `Field`
+clears the other bits, `FieldSigned` extends the sign of the field to bit 63
+before the move, and `FieldInsert` keeps the other bits of `old`.
+
+**Divisions.** `x`, `y` and `z` are reduced to the width. The dividend is `x`, or
+if `c[0]` is set the pair with `z` above `x`. The quotient is rounded towards
+zero and truncated to 64 bits, and the remainder has the sign of the dividend. A
+divisor of zero gives zero. The signed forms extend the signs of dividend and
+divisor first; the smallest dividend of 128 bits divided by -1 wraps.
+
+### Flags
+
+| Layout | Carry | Zero | Sign | Overflow | Others |
+|---|---:|---:|---:|---:|---|
+| x86 | 0 | 6 | 7 | 11 | parity 2, half carry 4 |
+| Arm | 29 | 30 | 31 | 28 | |
+
+`carry` is the carry flag. `borrow` is the carry flag for x86 and its opposite for
+Arm. Both are zero without a layout. `Select`, `Condition`, `AddCarry` and
+`SubBorrow` use the flags cell before the instruction. The operations below use
+`old`, which is the same cell in all rules that a recorder makes.
+
+Condition `c[3:0]` is the low nibble of the x86 `Jcc` opcodes, or the condition
+field of Arm, where 14 and 15 always hold. No condition holds without a layout.
+
+Flag operations reduce `x` and `y` to the width and return `old` with changed
+status bits. The width does not affect how their result joins `old`.
+
+| Code | Operation | Result `r` from which the flags follow |
+|---:|---|---|
+| 43, 44 | `FlagsAdd`, `FlagsSub` | `x + y`, `x - y` |
+| 45 | `FlagsAnd` | `x & y`; carry, overflow and half carry are zero |
+| 46, 47 | `FlagsIncrement`, `FlagsDecrement` | `x + 1`, `x - 1`; the x86 layout keeps the carry |
+| 48, 49 | `FlagsAddCarry`, `FlagsSubBorrow` | `x + y + carry`, `x - y - borrow`, with the carry flag of `old` |
+| 50, 51, 52 | `FlagsShiftLeft`, `FlagsShiftRight`, `FlagsShiftRightSigned` | shifts of `x` |
+| 53, 54 | `FlagsRotateLeft`, `FlagsRotateRight` | rotations of `x` |
+| 55 | `FlagsMul` | carry and overflow are set if the signed product does not fit in the width; the other flags stay |
+| 56 | `FlagsConditional` | see below |
+
+- Zero, sign, and for x86 the parity of the lowest byte (1 for an even number of
+  ones) follow from `r`. The half carry is bit 4 of `x ^ y ^ r`.
+- An addition sets carry when it exceeds the width. A subtraction sets it for x86
+  when it borrows and for Arm when it does not. Overflow is that of the signed
+  operation.
+- Shifts and rotations use the x86 layout. Their count is `y` modulo 32, or
+  modulo 64 for 64 bits. A count of zero changes no flag. Carry is the last bit
+  that was shifted out, or zero for a left shift by more than the width. After a
+  shift the half carry is zero, and overflow is zero unless the count is one:
+  then it is `sign(r) ^ carry` for left, the sign of `x` for right, and zero for
+  right with sign.
+- A rotation takes the count modulo the width for the bits and changes only
+  carry, to bit 0 of `r` for left and to its highest bit for right, and for a
+  count of one overflow: `sign(r) ^ carry` for left, and the exclusive or of the
+  two highest bits for right.
+- `FlagsConditional` tests condition `c[3:0]` on the flags before the
+  instruction. If it holds, it acts as `FlagsAdd`, or as `FlagsSub` if `c[8]` is
+  set, with `c[20:16]` as `y` if `c[9]` is set. Otherwise it puts `c[7:4]` into
+  bits 28 to 31 of `old`.
+
+## Chunk page (kind 4)
+
+The base is the number of instructions of the lane before the chunk. A chunk has
+fewer than 2^24 instructions, and may have none. An instruction is identified by
+its **position** in the chunk.
+
+| Stream | Contents |
+|---:|---|
+| 1 | Varints: instructions, first form, epoch, window at the start, number of contexts, number of events, and 1 if the chunk has a barrier, otherwise 0 |
+| 2 | For each context its number (varint, below 2^32) and its registers |
+| 3 | Forms that occur (count and ascending list). Below, **local form** `n` is entry `n` of this list. |
+| 4 | Followers of each local form |
+| 5 | Choices between them |
+| 6, 7, 8 | [Events](#events) |
+| 9, 10 | [Columns](#columns) and positions of failures |
+| 11 to 16 | Values of the columns |
+| 17 | Memory pages of 4096 bytes that the chunk used: ascending varints `distance << 2 \| uses`, with uses 1 for read and 2 for changed |
+
+A chunk has a barrier when memory may have changed that stream 17 does not list.
+
+### Registers
+
+One bit for every cell, least significant bit first, in `ceil(cells / 8)` bytes,
+says whether its contents are known. The contents of each known cell follow in 8
+bytes. The bits after the last cell are zero.
+
+There is at least one context, and none is listed twice. The first one runs at the
+start. The others follow in the order in which they first run, each with its
+registers at that time. A cell becomes known only here and through register
+events. A recorder must therefore not let a form change a cell that is unknown.
+
+### Path
+
+Stream 4 has for each local form the number of its followers (count) and each
+follower as a signed distance from the form itself. Zero followers stand for one:
+the next local form, which need not exist.
+
+The path starts at the first form. After a form with one follower comes that
+follower. Otherwise the next number of stream 5 selects it: one byte below 255, or
+255 and a varint with the rest. After the last instruction there is no choice. A
+path that leaves the list of local forms is an error.
+
+### Events
+
+Stream 6 has for each event the distance from the previous position (varint).
+Stream 7 has its code (varint, below 2^16) and the length of its payload (varint).
+Stream 8 has the payloads.
+
+An event at position `p` happens before instruction `p`, or after the last one if
+`p` is the number of instructions. Exceptions are codes 5, 6, 7 and 9, which
+describe instruction `p` itself. Transfers come after all other events of their
+position and take effect together with the instruction.
+
+| Code | Event | Payload | Effect |
+|---:|---|---|---|
+| 1 | Switch | context | The context continues. Its registers are those that it had, or those of stream 2 if it runs for the first time in the chunk. |
+| 2 | Registers | pairs of cell (varint) and contents (8 bytes) | Cells change and become known. |
+| 3 | Memory | address, then bytes | The shadow holds the bytes. |
+| 4 | Memory unknown | address, length | The shadow forgets the bytes. The range does not wrap: it ends before address 2^64 - 1 at the latest. |
+| 5, 6 | Transfer, read and write | address, then bytes | The shadow holds the bytes. |
+| 7 | Known transfer | address, length | A read that returned what the shadow holds. |
+| 8 | Window | number | Another window begins. The shadow is cleared. |
+| 9 | Outcome | 1 faulted, 2 partial, 3 carried out by the system layer, 4 undone | none |
+| 10 | Gap | nothing, or a number of instructions | Execution was left out. The shadow is cleared. |
+
+Addresses, lengths and numbers are varints. Codes below 64 that are not listed
+are errors. Codes from 64 on do not influence how a chunk is read, so a reader may
+ignore those that it does not know.
+
+### Memory shadow
+
+The shadow maps addresses to bytes. It is empty at the start of a chunk. A value
+of a rule `Memory` is found if the shadow holds all its bytes. Every unit that an
+instruction reads or writes is put into the shadow as soon as its value is known.
+Addresses wrap at 2^64.
+
+### Columns
+
+Stream 9 lists the values that have a column. For this list, the values of all
+local forms are numbered one after the other. An entry has the distance of its
+number from the previous number plus one (varint), the codec (1 byte), the number
+of stored values (varint), their encoded length (varint), and unless the rule is
+`Stored` the number of failures (varint, at most the number of values).
+
+Stream 10 has for each column the executions of its form in which the rule fails,
+as an ascending list. The first execution in the chunk is number zero.
+
+The encoded values are in stream 11 for addresses, 12 for contents read, 13 for
+contents written, and 14, 15 and 16 for cells of scalar, flag and vector
+registers, in the order of the entries.
+
+An execution takes the next value of the column when
+
+- the rule is `Stored`,
+- the execution is a failure, or
+- the rule is `Memory` and the shadow does not hold all bytes. Such an execution
+  is not listed as a failure.
+
+After the last instruction every column must be used up.
+
+### Codecs
+
+`n` is the number of values.
+
+| Codec | Name | Encoding |
+|---:|---|---|
+| 0 | plain | Width in bytes (1 byte, 1 to 8), then every value in that width |
+| 1 | dictionary | Number of entries (count); the entries as varints, each the distance from the previous one, the first from zero; then for each value its entry in one byte, or two if there are more than 256 |
+| 2 | context | `ceil(n / 8)` bytes with one bit per value, least significant first; then the differences whose bit is clear, encoded as `signed` numbers without the varint step, as a plain column |
+
+The context codec predicts the difference between a value and the previous one
+from the two differences before it, called `a` (the last) and `b`. All state
+starts at zero. The table has the smallest power of two that is not below `n`, but
+at most 4096 entries. The entry for a difference is
+
+```text
+h = ((a * 0x9e3779b97f4a7c15) ^ rotate_left(b, 29)) * 0xd6e8feb86659fd93
+entry = (h >> 32) mod size
+```
+
+A set bit means that the entry holds the difference. Otherwise the difference is
+the next stored one and replaces the entry. Set bits after the last value are an
+error when there are more of them than values. A plain column has its width byte
+even if it holds no values.
+
+### Replay
+
+For each position in order:
+
+1. Apply its events up to the first transfer. Registers and shadow are now those
+   that the instruction finds.
+2. Apply its transfers.
+3. Determine the values of the form one after the other. Put each unit of memory
+   into the shadow.
+4. Give the changed cells their values.
+
+The flags that rules use are those before step 4.
+
+## Index page (kind 5)
+
+Follows every 256 chunks of a lane, and the last ones. The base is the number of
+its first chunk. An interrupted lane lacks the index of its last chunks, which a
+reader can derive from them.
+
+| Stream | Contents |
+|---:|---|
+| 1 | For each chunk: instructions (varint), epoch and window as signed distances from those of the previous chunk, and the barrier (1 byte) |
+| 2, 3, 4 | Forms (ascending list), their executions (varints), and the set of chunks for each |
+| 5, 6, 7 | Memory pages (ascending list), and for each the sets of chunks that read and that changed it |
+| 8, 9 | Contexts (ascending list), and the set of chunks in which each ran |
+
+Chunks in a set count from the first one of the page. A set starts with a code:
+
+| Code | Encoding |
+|---:|---|
+| 0 to 32 | A list with this many chunks, one byte each |
+| 33 | One bit per chunk in `ceil(chunks / 8)` bytes |
+| 34 | The first chunk and the number of chunks after it, one byte each |
+| 35 | All chunks |
+
+## Directory page (kind 7) and footer
+
+The directory lists every page before it. Its base is the number of pages. It has
+one stream each for kinds (1 byte, stream 1), lanes (varint, 2), lengths including
+the header (varint, 3) and bases (varint, 4). Offsets follow from the lengths.
+Stream 5 is the **identity** of the recording: the SHA-256 of the digests of all
+listed pages, one after the other.
+
+The footer has 32 bytes: offset of the directory page (8), its length including
+the header (8), zero (8), and `52 58 54 44 4F 4E 45 0A`.
+
+The directory is valid if its digest is right, its streams can be read, and its
+pages end where it begins. A file without a valid footer and directory counts as
+interrupted. A reader then follows the page headers from the start until one is
+not valid, its page does not fit in the file, or it is a directory. If digests of
+the last pages are wrong, because their contents never reached the disk, these
+pages are left out. A page with a wrong digest that intact pages follow stays,
+and is an error when it is used. The pages that remain are the recording. A
+recording is complete when every lane has its last page, whether or not the
+directory exists.
+
+The following is an error in both cases:
+
+- a file whose first page is not the configuration, or another configuration or
+  directory among its pages;
+- a page of a lane before its first page or after its last one, or a second first
+  page;
+- a chunk whose base is below that of the chunk before it;
+- a page whose kind, lane or base differs from the directory.
+
+A reader checks the digest of a page before it uses the page.
+
+## Conformance
+
+[`tests/fixtures/record`](../../../tests/fixtures/record) contains recordings, and
+`vectors.txt` lists what a reader must find in them, also after they were cut off
+or damaged:
+
+- `whole FILE DIGEST`: the file as it is.
+- `cut FILE LENGTH OUTCOME`: the first bytes of the file.
+- `flip FILE PAGE OFFSET MASK OUTCOME`: the file after an exclusive or of the mask
+  to the byte at an offset of a page, with the digest of the page corrected. Pages
+  count from zero, and the one after the last is the directory.
+
+A digest is the SHA-256 of the **transcript** that a reader writes from what it
+has restored. An outcome is its first 16 hexadecimal digits, or `error` if the
+reader must reject the recording. In the transcript, numbers are varints unless a
+size is given, *data* is a length and bytes, and *optional* is 0, or 1 and the
+number.
+
+1. `H`, instruction set, optional cell of the flags, number of registers, and for
+   each name (data), class, first cell, bits. Then profile, capabilities,
+   instructions of a chunk, number of properties, and names and values (data).
+   Then 1 if the directory was used and 0 otherwise, number of pages, end of the
+   last page, and the 32 bytes of the identity.
+2. For every lane in ascending order:
+   1. `L`, number, name (data), and 0, or 1 and the origin (lane, instruction,
+      forms). Then the number of forms.
+   2. For each form: `F`, address, mode, flow, bytes (data), number of accesses,
+      and for each 1 for a write or 0, and its size. Then the number of changed
+      cells and the cells.
+   3. For each chunk: `C`, base, instructions, epoch, window, barrier. Then its
+      instructions as below. Then `P`, number of memory pages, and for each its
+      number and uses.
+   4. For each index page: `X`, first chunk, number of chunks, and for each
+      instructions, epoch, window, barrier. Then the number of forms, and for
+      each its number, executions and chunks. Then the number of memory pages,
+      and for each its number, the chunks that read and the chunks that changed
+      it. Then the number of contexts, and for each its number and chunks. A set
+      of chunks is their number and the chunks. A reader derives missing indexes.
+   5. `Z`, and 0, or 1 and the end: reason, instructions, forms, chunks, optional
+      omitted instructions, details (data).
+
+For each position of a chunk, and once more after the last instruction:
+
+1. For each event at the position: `E`, code, and the fields of the payload in
+   their order. A register event has the number of changes first, and contents of
+   cells have 8 bytes. Bytes are data. The number of a gap is optional.
+2. If the position is a multiple of 64, or after the last instruction: `R`,
+   context, window, and for each cell 0, or 1 and 8 bytes. These are the registers
+   that the instruction finds.
+3. `I`, form, and its values in 8 bytes each. Then for each access, after the
+   instruction, the byte that the shadow holds at its address, and the byte at its
+   address plus its size (optional).
+
+## Measurements
+
+Taken on 29 December 2026 with the working tree that introduced this format, on a
+Core i9-13900KF (four performance cores for size and speed, sixteen threads for
+queries) under Linux 7.3 with rustc 1.100.1, `opt-level = 3`, fat LTO and
+`target-cpu=native`. The 23 inputs are user-mode programs that RAX ran: eight
+AArch64 and fifteen x86-64 ones, among them the start of Python, Perl, SQLite,
+OpenSSL, BusyBox and gzip, and small programs for hashing, matrices, regular
+expressions and JSON. Each input is the first three million instructions or less,
+with all scalar, flag and vector registers and all memory accesses. Chunks have
+262,144 instructions. Every input was restored and compared with the capture.
+These are observations on one host, not guarantees.
+
+| Measure, geometric mean over the inputs | Balanced (zstd 6) | Archive (zstd 19) |
+|---|---:|---:|
+| Bits per instruction | 0.568 | 0.535 |
+| of which the path, bits | 0.056 | 0.046 |
+
+The largest inputs per instruction are a C++ template program for AArch64 (2.7
+bits) and Python (2.2 bits); the smallest is SQLite (0.2 bits). Smaller chunks
+make larger files: 0.72 bits with 131,072 instructions, 0.92 with 65,536 and 1.21
+with 32,768.
+
+On one core, the median of three runs is 55 million instructions per second for a
+replay, 690 million for the path alone, and 7.5 million for encoding.
+
+A file of rows was made for comparison. It has the same chunks compressed with
+zstd at level 19, a table of chunks and the registers at the start of each. Times
+are in microseconds for the recording and in brackets for the rows. File pages
+were in memory.
+
+| Query | SQLite | Python | Dynamic loader | Slowest of all inputs |
+|---|---:|---:|---:|---:|
+| Bits per instruction | 0.21 (2.56) | 2.30 (11.46) | 1.34 (10.84) | |
+| Open the file | 7 | 10 | 9 | 12 |
+| Read all forms and indexes | 928 | 24,523 | 11,174 | 24,523 |
+| Count executions of an address | 0.27 (14,599) | 0.37 (33,276) | 0.32 (27,841) | 0.37 |
+| Find its next execution | 427 (1,180) | 698 (10,464) | 426 (11,702) | 698 |
+| All registers at an instruction | 2,642 (1,068) | 4,470 (2,825) | 3,260 (2,371) | 4,470 |
+| All values of one register at an address | 55,423 (13,928) | 25,162 (34,143) | 34,708 (29,632) | 55,423 |
+
+Geometric means of the ratios over all inputs, with their range:
+
+| Measure | Recording against rows |
+|---|---|
+| Size | 13.4 times smaller (2.2 to 107) |
+| Count | 35,000 times faster |
+| Next execution | 6.6 times faster (2.4 to 27) |
+| All registers at an instruction | 1.3 times slower (2.5 times slower to 1.8 times faster) |
+| All values of one register | 1.6 times slower (4.0 times slower to 1.4 times faster) |
+
+The last two queries replay chunks from their start, which costs more per
+instruction than reading rows. A reader that keeps the restored values of a chunk
+answers further queries in that chunk without another replay.
+
+## Sources
+
+The design combines published ideas. The publications are not copied into this
+repository because their licences do not allow it.
+
+- X. Zhang and R. Gupta, *Whole Execution Traces and Their Applications*, ACM
+  TACO 2(3), 2005: values stored per static instruction, and labels for paths.
+- S. Bhansali et al., *Framework for Instruction-level Tracing and Analysis of
+  Program Executions*, VEE 2006: reads that return the last known value are left
+  out.
+- M. Burtscher and N. Sam, *Automatic Generation of High-Performance Trace
+  Compressors*, CGO 2005: value prediction with a differential context model.
+- A. Afroozeh and P. Boncz, *The FastLanes File Format*, PVLDB 18, 2025: columns
+  that are computed from other columns.
+- M. Kuschewski et al., *BtrBlocks: Efficient Columnar Compression for Data
+  Lakes*, SIGMOD 2023: the encoding of each column is chosen by its size.
+- G. E. Pibiri and R. Venturini, *Techniques for Inverted Index Compression*, ACM
+  Computing Surveys 53(6), 2020: sets of chunks as lists, bitmaps or runs.
+- Zstandard: [RFC 8878](https://www.rfc-editor.org/rfc/rfc8878). SHA-256: FIPS
+  180-4.

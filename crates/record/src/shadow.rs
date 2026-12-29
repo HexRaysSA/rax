@@ -1,0 +1,302 @@
+//! What a chunk knows about guest memory.
+//!
+//! The shadow starts empty with every chunk. A read whose bytes are all known
+//! and unchanged costs nothing in the recording.
+
+/// Bytes of a shadow page.
+const PAGE: usize = 1 << PAGE_BITS;
+const PAGE_BITS: u32 = 12;
+/// Marks a free entry of the page table. No page has this number, because
+/// page numbers have at most 52 bits.
+const FREE: u64 = u64::MAX;
+
+#[derive(Clone)]
+struct Page {
+    bytes: [u8; PAGE],
+    /// One bit for every byte.
+    known: [u64; PAGE / 64],
+    number: u64,
+    /// [`READ`] and [`WRITTEN`].
+    uses: u8,
+}
+
+/// The chunk read from the page.
+pub const READ: u8 = 1;
+/// The page changed during the chunk.
+pub const WRITTEN: u8 = 2;
+
+/// Memory contents that the instructions of a chunk have shown so far.
+#[derive(Clone)]
+pub struct Shadow {
+    /// Open-addressed table of page numbers and positions in `pages`.
+    table: Vec<(u64, u32)>,
+    pages: Vec<Box<Page>>,
+    /// Pages in use; the others wait for the next chunk.
+    used: usize,
+    /// Entries that were used last, by the low bits of the page number.
+    recent: [(u64, u32); RECENT],
+}
+
+const RECENT: usize = 16;
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self {
+            table: vec![(FREE, 0); 256],
+            pages: Vec::new(),
+            used: 0,
+            recent: [(FREE, 0); RECENT],
+        }
+    }
+}
+
+impl Shadow {
+    /// Forgets everything.
+    pub fn clear(&mut self) {
+        self.table.fill((FREE, 0));
+        self.used = 0;
+        self.recent = [(FREE, 0); RECENT];
+    }
+
+    fn probe(table: &[(u64, u32)], number: u64) -> usize {
+        let mask = table.len() - 1;
+        let mut slot = (number.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as usize & mask;
+        while table[slot].0 != number && table[slot].0 != FREE {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
+    #[inline]
+    fn find(&mut self, number: u64) -> Option<usize> {
+        let recent = self.recent[number as usize % RECENT];
+        if recent.0 == number {
+            return Some(recent.1 as usize);
+        }
+        self.find_in_table(number)
+    }
+
+    fn find_in_table(&mut self, number: u64) -> Option<usize> {
+        let entry = self.table[Self::probe(&self.table, number)];
+        if entry.0 == FREE {
+            return None;
+        }
+        self.recent[number as usize % RECENT] = entry;
+        Some(entry.1 as usize)
+    }
+
+    #[inline]
+    fn find_or_add(&mut self, number: u64) -> usize {
+        match self.find(number) {
+            Some(index) => index,
+            None => self.add(number),
+        }
+    }
+
+    #[cold]
+    fn add(&mut self, number: u64) -> usize {
+        if self.used * 2 >= self.table.len() {
+            let mut table = vec![(FREE, 0); self.table.len() * 2];
+            for entry in self.table.iter().filter(|entry| entry.0 != FREE) {
+                let slot = Self::probe(&table, entry.0);
+                table[slot] = *entry;
+            }
+            self.table = table;
+        }
+        let index = self.used;
+        if index == self.pages.len() {
+            self.pages.push(Box::new(Page {
+                bytes: [0; PAGE],
+                known: [0; PAGE / 64],
+                number,
+                uses: 0,
+            }));
+        } else {
+            let page = &mut self.pages[index];
+            page.known.fill(0);
+            page.number = number;
+            page.uses = 0;
+        }
+        self.used += 1;
+        let slot = Self::probe(&self.table, number);
+        self.table[slot] = (number, index as u32);
+        self.recent[number as usize % RECENT] = (number, index as u32);
+        index
+    }
+
+    /// The `size` bytes at `address`, at most eight, when all are known.
+    #[inline]
+    pub fn load(&mut self, address: u64, size: u8) -> Option<u64> {
+        let offset = address as usize & (PAGE - 1);
+        let size = usize::from(size);
+        if offset + 8 <= PAGE {
+            let index = self.find(address >> PAGE_BITS)?;
+            let page = &self.pages[index];
+            let wanted = u64::MAX >> (64 - size);
+            if known_bits(page, offset) & wanted != wanted {
+                return None;
+            }
+            let bytes: [u8; 8] = page.bytes[offset..offset + 8].try_into().ok()?;
+            return Some(u64::from_le_bytes(bytes) & byte_mask(size));
+        }
+        let mut value = 0;
+        for index in 0..size {
+            let address = address.wrapping_add(index as u64);
+            let page = self.find(address >> PAGE_BITS)?;
+            let offset = address as usize & (PAGE - 1);
+            if self.pages[page].known[offset / 64] >> (offset % 64) & 1 == 0 {
+                return None;
+            }
+            value |= u64::from(self.pages[page].bytes[offset]) << (8 * index);
+        }
+        Some(value)
+    }
+
+    /// Records that the low `size` bytes of `value`, at most eight, are at
+    /// `address` because of `uses`.
+    #[inline]
+    pub fn store(&mut self, address: u64, size: u8, value: u64, uses: u8) {
+        let offset = address as usize & (PAGE - 1);
+        let size = usize::from(size);
+        if offset + 8 <= PAGE {
+            let index = self.find_or_add(address >> PAGE_BITS);
+            let page = &mut self.pages[index];
+            page.uses |= uses;
+            let mask = byte_mask(size);
+            let target = &mut page.bytes[offset..offset + 8];
+            let mut word = [0; 8];
+            word.copy_from_slice(target);
+            let merged = u64::from_le_bytes(word) & !mask | value & mask;
+            target.copy_from_slice(&merged.to_le_bytes());
+            let bits = u64::MAX >> (64 - size);
+            page.known[offset / 64] |= bits << (offset % 64);
+            if offset % 64 + size > 64 {
+                page.known[offset / 64 + 1] |= bits >> (64 - offset % 64);
+            }
+            return;
+        }
+        self.write(address, &value.to_le_bytes()[..size], uses);
+    }
+
+    /// Records bytes of any length.
+    pub fn write(&mut self, address: u64, bytes: &[u8], uses: u8) {
+        for (index, byte) in bytes.iter().enumerate() {
+            let address = address.wrapping_add(index as u64);
+            let page = self.find_or_add(address >> PAGE_BITS);
+            let offset = address as usize & (PAGE - 1);
+            self.pages[page].bytes[offset] = *byte;
+            self.pages[page].known[offset / 64] |= 1 << (offset % 64);
+            self.pages[page].uses |= uses;
+        }
+    }
+
+    /// The number of every page in the shadow and what the chunk did with it.
+    pub fn pages(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
+        self.pages[..self.used]
+            .iter()
+            .map(|page| (page.number, page.uses))
+    }
+
+    /// Forgets `length` bytes whose new contents were not recorded.
+    pub fn forget(&mut self, address: u64, length: u64) {
+        let last = address.saturating_add(length);
+        for index in 0..self.table.len() {
+            let (number, page) = self.table[index];
+            if number == FREE {
+                continue;
+            }
+            let base = number << PAGE_BITS;
+            let start = address.max(base);
+            let end = last.min(base.saturating_add(PAGE as u64));
+            for address in start..end.max(start) {
+                let offset = (address - base) as usize;
+                self.pages[page as usize].known[offset / 64] &= !(1 << (offset % 64));
+            }
+        }
+    }
+
+    /// Whether the byte at `address` is known, and its value.
+    pub fn byte(&mut self, address: u64) -> Option<u8> {
+        self.load(address, 1).map(|value| value as u8)
+    }
+}
+
+#[inline]
+fn byte_mask(size: usize) -> u64 {
+    u64::MAX >> (64 - 8 * size)
+}
+
+/// Known bits of the bytes from `offset`, which lies at least eight bytes
+/// before the end of the page.
+#[inline]
+fn known_bits(page: &Page, offset: usize) -> u64 {
+    let word = offset / 64;
+    let bit = offset % 64;
+    let low = page.known[word] >> bit;
+    if bit > 56 {
+        low | page.known[word + 1] << (64 - bit)
+    } else {
+        low
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn the_shadow_matches_a_byte_map() {
+        let mut shadow = Shadow::default();
+        let mut state = 9u64;
+        for round in 0..3 {
+            let mut model: HashMap<u64, u8> = HashMap::new();
+            for _ in 0..40_000 {
+                state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11);
+                let random = state >> 20;
+                // Few pages, so accesses overlap and cross page boundaries.
+                let page = random % 600 * 0x1000;
+                let address = page + 0xfe0 + (random >> 12) % 64;
+                let size = 1 << (random >> 20 & 3);
+                if random >> 30 & 1 == 0 {
+                    shadow.store(address, size, state, WRITTEN);
+                    for index in 0..u64::from(size) {
+                        model.insert(address + index, (state >> (8 * index)) as u8);
+                    }
+                } else {
+                    let expected = (0..u64::from(size)).try_fold(0, |value, index| {
+                        let byte = model.get(&(address + index))?;
+                        Some(value | u64::from(*byte) << (8 * index))
+                    });
+                    assert_eq!(shadow.load(address, size), expected, "round {round}");
+                }
+            }
+            shadow.clear();
+            assert_eq!(shadow.load(0xfe0, 1), None);
+        }
+    }
+
+    #[test]
+    fn forgetting_keeps_the_neighbours() {
+        let mut shadow = Shadow::default();
+        shadow.write(0x1ff0, &[7; 0x40], READ);
+        shadow.store(0x2000, 1, 7, WRITTEN);
+        let pages: Vec<(u64, u8)> = shadow.pages().collect();
+        assert_eq!(pages, [(1, READ), (2, READ | WRITTEN)]);
+        shadow.forget(0x1ff8, 0x10);
+        assert_eq!(shadow.byte(0x1ff7), Some(7));
+        assert_eq!(shadow.byte(0x1ff8), None);
+        assert_eq!(shadow.byte(0x2007), None);
+        assert_eq!(shadow.byte(0x2008), Some(7));
+        shadow.forget(0, u64::MAX);
+        assert_eq!(shadow.byte(0x2008), None);
+    }
+
+    #[test]
+    fn accesses_wrap_around_the_address_space() {
+        let mut shadow = Shadow::default();
+        shadow.store(u64::MAX - 1, 4, 0x4433_2211, READ);
+        assert_eq!(shadow.load(u64::MAX - 1, 4), Some(0x4433_2211));
+        assert_eq!(shadow.byte(1), Some(0x44));
+    }
+}
