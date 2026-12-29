@@ -270,6 +270,8 @@ struct Extents {
 }
 
 struct Inner {
+    /// See [`AddressSpace::number`].
+    number: u64,
     va_limit: u64,
     arena: FrameArena,
     table: PageTable,
@@ -283,6 +285,11 @@ struct Inner {
     extents: Mutex<Extents>,
     residency: OnceLock<Residency>,
     cpus: Mutex<Vec<SpaceCpu>>,
+}
+
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -361,6 +368,7 @@ impl AddressSpace {
         }
         Ok(AddressSpace {
             inner: Arc::new(Inner {
+                number: next_number(),
                 va_limit: config.va_limit,
                 arena: FrameArena::new(config.arena_bytes, &config.reserved_phys)?,
                 table: PageTable::new(),
@@ -378,6 +386,12 @@ impl AddressSpace {
             }),
             held: None,
         })
+    }
+
+    /// Distinguishes this address space from all others that this host process
+    /// has created.
+    pub fn number(&self) -> u64 {
+        self.inner.number
     }
 
     /// Exclusive upper bound of user virtual addresses.

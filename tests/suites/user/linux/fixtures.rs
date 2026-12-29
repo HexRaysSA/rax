@@ -18,22 +18,22 @@ use std::time::Duration;
 use super::sha256;
 use super::support::{fixtures, run};
 
-const ARCHES: [&str; 3] = ["x86_64", "aarch64", "riscv64"];
+pub const ARCHES: [&str; 3] = ["x86_64", "aarch64", "riscv64"];
 /// The compatibility architectures, built for the cases `build.sh` lists
 /// (`thumb`: the ARM programs built as Thumb-2 code).
-const I386: &str = "i386";
-const ARM: &str = "arm";
-const THUMB: &str = "thumb";
-const COMPAT: [&str; 3] = [I386, ARM, THUMB];
+pub const I386: &str = "i386";
+pub const ARM: &str = "arm";
+pub const THUMB: &str = "thumb";
+pub const COMPAT: [&str; 3] = [I386, ARM, THUMB];
 
-struct Case {
-    name: String,
+pub struct Case {
+    pub name: String,
     program: String,
     stdin: Option<String>,
     args: Vec<String>,
 }
 
-fn cases() -> Vec<Case> {
+pub fn cases() -> Vec<Case> {
     cases_in("cases.txt")
 }
 
@@ -102,7 +102,7 @@ fn manifest() -> BTreeMap<String, String> {
 /// The cases with a build for compatibility architecture `arch`: those
 /// whose program `manifest.toml` lists under `bin/<arch>`, and the ones of
 /// the programs built for it alone.
-fn compat_cases(arch: &str) -> Vec<Case> {
+pub fn compat_cases(arch: &str) -> Vec<Case> {
     let m = manifest();
     cases()
         .into_iter()
@@ -326,7 +326,9 @@ fn exclusive_names(program: &str) -> Option<File> {
     Some(file)
 }
 
-fn check_case(arch: &str, case: &Case, extra: &[&str], env: &[(&str, &str)]) {
+/// Runs a case with the additional options `extra` and compares its output and
+/// status with those that Linux gave.
+pub fn check_case(arch: &str, case: &Case, extra: &[&str], env: &[(&str, &str)]) {
     let _names = exclusive_names(&case.program);
     let root = fixtures();
     let exe = root.join("bin").join(arch).join(&case.program);

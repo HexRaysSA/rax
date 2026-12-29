@@ -19,7 +19,8 @@ mod tests;
 pub use plan::{Place, Plan, Range, parse_number};
 
 use crate::arch::{Architecture, Isa};
-use crate::chunk::Outcome;
+use crate::chunk::MAX_INSTRUCTIONS;
+pub use crate::chunk::Outcome;
 use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, preamble};
 use crate::page::Compression;
 use crate::wire::{FormatError, Result};
@@ -27,9 +28,10 @@ use file::{Output, Shared};
 use lane::Lane;
 use plan::Points;
 use std::cell::Cell;
+use std::fmt;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// Longest instruction that can be recorded, in bytes.
@@ -54,14 +56,31 @@ thread_local! {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
     pub processes: Vec<u32>,
-    pub contexts: Vec<u32>,
+    /// Numbers of guest threads or virtual CPUs.
+    pub contexts: Vec<u64>,
 }
 
 impl Filter {
-    fn selects(&self, process: u32, context: u32) -> bool {
-        let is_in = |list: &[u32], number| list.is_empty() || list.contains(&number);
-        is_in(&self.processes, process) && is_in(&self.contexts, context)
+    fn selects(&self, context: Context) -> bool {
+        fn is_in<T: PartialEq>(list: &[T], number: T) -> bool {
+            list.is_empty() || list.contains(&number)
+        }
+        is_in(&self.processes, context.process) && is_in(&self.contexts, context.number)
     }
+}
+
+/// What a host thread runs: a guest thread or a virtual CPU.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    pub process: u32,
+    /// Number of the guest thread or virtual CPU, below
+    /// [`CONTEXTS`](crate::chunk::CONTEXTS).
+    pub number: u64,
+    /// Number of the address space. Each one has its own versions of the code,
+    /// see [`Here::code`].
+    pub space: u64,
+    /// Start of the program that the process runs.
+    pub program: Option<u64>,
 }
 
 /// What a lane corresponds to in the guest. It determines the name of the
@@ -78,13 +97,11 @@ pub enum LaneKind {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub path: PathBuf,
-    pub architecture: Architecture,
     pub profile: Profile,
     pub plan: Plan,
     pub filter: Filter,
     pub compression: Compression,
     pub chunk_instructions: u32,
-    pub lanes: LaneKind,
     /// Start of the module to which offsets refer, if that is not the program
     /// of each process.
     pub base: Option<u64>,
@@ -93,17 +110,15 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Records everything that a guest of this architecture does.
-    pub fn new(path: PathBuf, architecture: Architecture) -> Self {
+    /// Records every instruction with its bytes.
+    pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            architecture,
             profile: Profile::Instructions,
             plan: Plan::default(),
             filter: Filter::default(),
             compression: Compression::default(),
             chunk_instructions: CHUNK_INSTRUCTIONS,
-            lanes: LaneKind::default(),
             base: None,
             properties: Vec::new(),
         }
@@ -123,21 +138,11 @@ impl Settings {
 
 /// The recording of this process.
 struct Session {
+    settings: Settings,
     architecture: Architecture,
-    profile: Profile,
-    plan: Plan,
-    filter: Filter,
-    compression: Compression,
-    chunk_instructions: usize,
     lanes: LaneKind,
     control: Shared,
     output: Output,
-    /// See [`Settings::base`].
-    base: Option<u64>,
-    /// Start of the program of this process.
-    program: Mutex<Option<u64>>,
-    /// Number of images that the process has loaded.
-    image: AtomicU64,
     error: Mutex<Option<String>>,
 }
 
@@ -146,16 +151,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Session {
-    fn points(&self) -> Points {
-        self.plan.points(self.base.or(*lock(&self.program)))
+    fn points(&self, program: Option<u64>) -> Points {
+        self.settings.plan.points(self.settings.base.or(program))
     }
 
-    fn lane_name(&self, process: u32, context: u32) -> String {
+    fn lane_name(&self, context: Context) -> String {
+        let (process, number) = (context.process, context.number);
         match self.lanes {
             LaneKind::Process => format!("process {process}"),
-            LaneKind::Thread => format!("process {process}, thread {context}"),
+            LaneKind::Thread => format!("process {process}, thread {number}"),
             LaneKind::Machine => "machine".into(),
-            LaneKind::Cpu => format!("CPU {context}"),
+            LaneKind::Cpu => format!("CPU {number}"),
         }
     }
 
@@ -184,7 +190,7 @@ impl Session {
                 LaneKind::Machine | LaneKind::Cpu => "machine",
             };
             let (writer, mut pages) =
-                LaneWriter::new(0, name, &self.architecture, self.compression)?;
+                LaneWriter::new(0, name, &self.architecture, self.settings.compression)?;
             let omitted = control.omitted.load(Ordering::Acquire);
             pages.extend(writer.finish(self.reason(), Some(omitted), "")?);
             self.output.append(control, &pages)?;
@@ -193,14 +199,18 @@ impl Session {
     }
 }
 
-/// Starts the recording of this process.
-pub fn start(settings: Settings) -> Result<()> {
+/// Starts the recording of this process. Each host thread that runs guest code
+/// writes a lane, which stands for a part of the guest according to `lanes`.
+pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind) -> Result<()> {
+    let sizes = 1..=MAX_INSTRUCTIONS as u32 - 1;
+    let size = settings.chunk_instructions;
+    settings.chunk_instructions = size.clamp(*sizes.start(), *sizes.end());
     let config = Config {
-        architecture: settings.architecture.clone(),
+        architecture: architecture.clone(),
         profile: settings.profile,
         capabilities: settings.capabilities()?,
         chunk_instructions: settings.chunk_instructions,
-        properties: settings.properties,
+        properties: std::mem::take(&mut settings.properties),
     };
     let mut session = lock(&SESSION);
     if session.is_some() {
@@ -218,18 +228,11 @@ pub fn start(settings: Settings) -> Result<()> {
     control.processes.store(1, Ordering::Release);
     output.append(&control, &[bytes])?;
     *session = Some(Arc::new(Session {
-        architecture: settings.architecture,
-        profile: settings.profile,
-        plan: settings.plan,
-        filter: settings.filter,
-        compression: settings.compression,
-        chunk_instructions: settings.chunk_instructions.max(1) as usize,
-        lanes: settings.lanes,
+        settings,
+        architecture,
+        lanes,
         control,
         output,
-        base: settings.base,
-        program: Mutex::new(None),
-        image: AtomicU64::new(0),
         error: Mutex::new(None),
     }));
     IS_ACTIVE.store(true, Ordering::Release);
@@ -247,32 +250,17 @@ fn current() -> Option<Arc<Session>> {
     lock(&SESSION).clone()
 }
 
-/// The process has loaded a new program, whose first byte is at `start`.
-pub fn image_loaded(isa: Isa, start: u64) {
-    if !is_active() {
-        return;
-    }
-    let Some(session) = current() else {
-        return;
-    };
-    if session.architecture.isa != isa {
-        session.control.stop(EndReason::Unsupported);
-    }
-    *lock(&session.program) = Some(start);
-    session.image.fetch_add(1, Ordering::AcqRel);
-}
-
-/// This thread is about to run a context: a guest thread or a virtual CPU.
-pub fn enter(process: u32, context: u32) {
+/// This thread is about to run `context`.
+pub fn enter(context: Context) {
     if !is_active() {
         return;
     }
     let lane = match LANE.take() {
         Some(mut lane) => {
-            lane.enter(process, context);
+            lane.enter(context);
             Some(lane)
         }
-        None => current().map(|session| Box::new(Lane::new(session, process, context))),
+        None => current().map(|session| Box::new(Lane::new(session, context))),
     };
     LANE.set(lane);
 }
@@ -280,6 +268,9 @@ pub fn enter(process: u32, context: u32) {
 /// An instruction that is about to run.
 #[derive(Clone, Copy, Debug)]
 pub struct Here {
+    /// The recording ends when an instruction of another set than that of the
+    /// recording has to be recorded.
+    pub isa: Isa,
     pub address: u64,
     /// See [`crate::flow`].
     pub mode: u8,
@@ -299,7 +290,7 @@ pub struct Step(Box<Lane>);
 pub fn begin(here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> Option<Step> {
     let mut lane = match LANE.take() {
         Some(lane) => lane,
-        None => Box::new(Lane::new(current()?, 0, 0)),
+        None => Box::new(Lane::new(current()?, Context::default())),
     };
     if lane.begin(here, fetch) {
         return Some(Step(lane));
@@ -328,9 +319,22 @@ pub fn leave() {
     }
 }
 
-/// This process, which has no other threads, is about to fork.
+/// A host thread that runs guest code for a while. Its lane ends with it, see
+/// [`leave`].
+#[derive(Debug)]
+pub struct Worker;
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        leave();
+    }
+}
+
+/// This process, which has no other threads, is about to fork. A child has
+/// nothing to add to a recording that is over for this process.
 pub fn before_fork() {
-    let Some(session) = current() else {
+    let session = current().filter(|_| is_active());
+    let Some(session) = session else {
         return;
     };
     if let Some(mut lane) = LANE.take() {
@@ -342,13 +346,16 @@ pub fn before_fork() {
 
 /// The fork after [`before_fork`] has failed.
 pub fn fork_failed() {
-    if let Some(session) = current() {
+    if let Some(session) = current().filter(|_| is_active()) {
         session.control.processes.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
 /// This process is the child of a fork.
 pub fn forked() {
+    if !is_active() {
+        lock(&SESSION).take();
+    }
     if let Some(mut lane) = LANE.take() {
         lane.forked();
         LANE.set(Some(lane));
@@ -374,6 +381,20 @@ pub struct Totals {
     pub reason: EndReason,
     /// Other processes that still record.
     pub processes: u32,
+}
+
+impl fmt::Display for Totals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} instructions recorded", self.instructions)?;
+        if self.windows > 1 {
+            write!(f, " in {} windows", self.windows)?;
+        }
+        write!(f, ", {} omitted; {}", self.omitted, self.reason)?;
+        if self.processes != 0 {
+            write!(f, "; processes that still record: {}", self.processes)?;
+        }
+        Ok(())
+    }
 }
 
 /// Ends the part of this process in the recording, if there is one. The other

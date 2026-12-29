@@ -1104,6 +1104,9 @@ fn fork_child(
             crate::bridge::rebind(&mut new.bridge, &mut new.task);
             if let Err(e) = set_session(pgroup, setsid) {
                 let b = e.0.to_le_bytes();
+                // The parent reports only the error of the spawn. A recording
+                // that fails here lacks at most its directory.
+                let _ = rax_user_cpu::recording::detach();
                 // SAFETY: `b` is valid for its length; the process ends at
                 // once without running anything of the caller's.
                 unsafe {

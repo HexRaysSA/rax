@@ -218,6 +218,7 @@ pub(super) fn run_parallel(
 
     fn worker_main(ctx: &ScopedCtx<'_, '_>, tid: u64) {
         let _ordering = rax_user_core::sched::run_guest(None, true);
+        let _recorded = rax_user_cpu::recording::Worker;
         // `thread_set_state` and `setcontext` replace the CPU of a thread.
         let mut kick = Arc::new(VcpuKick::new());
         let wake_pipe =
@@ -348,6 +349,7 @@ pub(super) fn run_parallel(
                     ebr.set_kick(&kick);
                     publish(&kick);
                 }
+                dp.proc.record_thread(tid);
                 guard.running.push(kick.clone());
                 (t, slice)
             };

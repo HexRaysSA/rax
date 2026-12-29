@@ -37,7 +37,8 @@ mod tests;
 use std::cell::Cell;
 use std::sync::Arc;
 
-use super::{AccessFault, AccessFaultKind, Isa, is_called};
+use super::recording::{self, JAZELLE, LONGEST, Outcome, RecordedIsa, Step, THUMB};
+use super::{AccessFault, AccessFaultKind, Isa, is_called, is_observed};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_core::stops::StopRanges;
 use rax_core::sync::{VcpuKick, kick_bits};
@@ -786,9 +787,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
 
     /// Whether nothing observes single instructions of this CPU.
     fn can_run_native(&self) -> bool {
-        self.jit.is_active()
-            && !rax_user_core::trace::is_enabled()
-            && !rax_observability::memtrace::is_active()
+        self.jit.is_active() && !is_observed()
     }
 
     /// Current PC (the address of the next instruction).
@@ -855,48 +854,55 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             .unwrap_or(A32Exit::Yield)
     }
 
-    /// Records the A32 or T32 instruction at `pc` for an active trace.
+    /// Reads the A32 or T32 instruction at `pc` and returns its length.
     ///
     /// T32 has 16- and 32-bit encodings; the first halfword's top bits select
-    /// the 32-bit form, so the trace does not include the next instruction's
-    /// bytes.
+    /// the 32-bit form, so the next instruction's bytes are not included.
+    fn read_instruction(&self, pc: u32, thumb: bool, bytes: &mut [u8; LONGEST]) -> usize {
+        let (space, pc) = (&self.mem.space, u64::from(pc));
+        if !thumb {
+            return recording::fetch(space, pc, &mut bytes[..4]);
+        }
+        let fetched = recording::fetch(space, pc, &mut bytes[..2]);
+        let is_wide = bytes[1] >> 3 >= 0b11101 && self.cpu.core_profile().has_thumb2();
+        if fetched < 2 || !is_wide {
+            return fetched;
+        }
+        2 + recording::fetch(space, pc.wrapping_add(2), &mut bytes[2..4])
+    }
+
+    /// Records the A32 or T32 instruction at `pc` for an active trace.
     fn trace_instruction(&self, pc: u32, thumb: bool) {
         if !rax_user_core::trace::is_enabled() {
             return;
         }
-        let mut bytes = [0u8; 4];
-        let mut fetched = 0;
-        let first = if thumb { 2 } else { 4 };
-        while fetched < first
-            && self
-                .mem
-                .space
-                .fetch(
-                    u64::from(pc).wrapping_add(fetched as u64),
-                    &mut bytes[fetched..=fetched],
-                )
-                .is_ok()
-        {
-            fetched += 1;
+        let mut bytes = [0; LONGEST];
+        let length = self.read_instruction(pc, thumb, &mut bytes);
+        rax_user_core::trace::write_insn(Isa::Arm.name(), u64::from(pc), &bytes[..length]);
+    }
+
+    /// Announces the instruction at the PC to an active recording.
+    fn record_instruction(&self) -> Option<Step> {
+        if !recording::is_active() {
+            return None;
         }
-        if thumb && fetched == 2 && self.cpu.core_profile().has_thumb2() {
-            let half = u16::from_le_bytes([bytes[0], bytes[1]]);
-            if half >> 11 >= 0b11101 {
-                while fetched < 4
-                    && self
-                        .mem
-                        .space
-                        .fetch(
-                            u64::from(pc).wrapping_add(fetched as u64),
-                            &mut bytes[fetched..=fetched],
-                        )
-                        .is_ok()
-                {
-                    fetched += 1;
-                }
+        let pc = self.cpu.regs[15];
+        let (thumb, jazelle) = (self.cpu.cpsr.t, self.cpu.cpsr.j);
+        let mode = match (thumb, jazelle) {
+            (_, true) => JAZELLE,
+            (true, false) => THUMB,
+            (false, false) => 0,
+        };
+        let here = recording::here(RecordedIsa::Aarch32, mode, &self.mem.space, u64::from(pc));
+        // The CPU does not fetch from a misaligned address.
+        let is_known = !jazelle && (thumb || pc & 3 == 0);
+        recording::begin(here, |bytes| {
+            if is_known {
+                self.read_instruction(pc, thumb, bytes)
+            } else {
+                0
             }
-        }
-        rax_user_core::trace::write_insn(Isa::Arm.name(), u64::from(pc), &bytes[..fetched]);
+        })
     }
 
     /// Fetches `buf` from `addr` for the instruction at `pc`.
@@ -924,7 +930,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         const KUSER_CMPXCHG: u32 = 0xFFFF_0FC0;
         const KUSER_GET_TLS: u32 = 0xFFFF_0FE0;
 
-        if !matches!(pc, KUSER_MEMORY_BARRIER | KUSER_CMPXCHG | KUSER_GET_TLS) {
+        if self.cpu.cpsr.j || !matches!(pc, KUSER_MEMORY_BARRIER | KUSER_CMPXCHG | KUSER_GET_TLS) {
             return None;
         }
         // Only intercept if the guest has not explicitly mapped executable code here.
@@ -1041,12 +1047,25 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             Ok(false) => (),
             Err(error) => return Some(A32Exit::Internal(error)),
         }
-        let pc = self.cpu.regs[15];
-        if !self.cpu.cpsr.j && (0xFFFF_0F60..0xFFFF_1000).contains(&pc) {
-            if let Some(res) = self.try_linux_kuser_helper(pc) {
-                return res;
-            }
+        let recorded = self.record_instruction();
+        let (exit, is_helper) = match self.try_linux_kuser_helper(self.cpu.regs[15]) {
+            Some(exit) => (exit, true),
+            None => (self.step_in_memory(), false),
+        };
+        if let Some(step) = recorded {
+            step.end(match &exit {
+                None if is_helper => Some(Outcome::Emulated),
+                None | Some(A32Exit::Yield) => None,
+                Some(A32Exit::Svc { .. }) => Some(Outcome::Emulated),
+                Some(_) => Some(Outcome::Faulted),
+            });
         }
+        exit
+    }
+
+    /// [`Self::step`] for an instruction in guest memory.
+    fn step_in_memory(&mut self) -> Option<A32Exit> {
+        let pc = self.cpu.regs[15];
         if self.cpu.cpsr.j {
             let profile = self.cpu.core_profile();
             if !profile.has_jazelle_dbx() || self.cpu.cpsr.t {

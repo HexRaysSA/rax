@@ -1,6 +1,5 @@
 //! Command-line options for recordings, which `rax` and `rax-user` share.
 
-use crate::arch::Architecture;
 use crate::file::Profile;
 use crate::page::Compression;
 use crate::session::{Filter, Place, Plan, Range, Settings, parse_number};
@@ -72,11 +71,11 @@ pub struct RecordArgs {
     /// Record only this virtual CPU of a machine. The option can occur several
     /// times.
     #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
-    pub record_cpu: Vec<u32>,
+    pub record_cpu: Vec<u64>,
     /// Record only this thread of a program. The option can occur several
     /// times.
     #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
-    pub record_thread: Vec<u32>,
+    pub record_thread: Vec<u64>,
     /// Record only this process of a program. The option can occur several
     /// times.
     #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
@@ -106,11 +105,7 @@ fn parse_positive(text: &str) -> Result<u64, String> {
 
 impl RecordArgs {
     /// The recording that these options describe, if there is one.
-    pub fn settings(
-        &self,
-        guest: Guest,
-        architecture: Architecture,
-    ) -> Result<Option<Settings>, String> {
+    pub fn settings(&self, guest: Guest) -> Result<Option<Settings>, String> {
         let Some(path) = &self.record else {
             return Ok(None);
         };
@@ -170,7 +165,7 @@ impl RecordArgs {
             },
             compression: self.record_compression.unwrap_or_default(),
             base: self.record_base,
-            ..Settings::new(path.clone(), architecture)
+            ..Settings::new(path.clone())
         }))
     }
 }
@@ -190,7 +185,7 @@ mod tests {
         let arguments = ["test", "--record", "file.rxt"].into_iter();
         let command = Command::try_parse_from(arguments.chain(options.split_whitespace()));
         let command = command.map_err(|error| error.to_string())?;
-        let settings = command.record.settings(guest, Architecture::x86_64())?;
+        let settings = command.record.settings(guest)?;
         Ok(settings.expect("a recording was requested"))
     }
 
@@ -203,9 +198,7 @@ mod tests {
     #[test]
     fn nothing_is_recorded_without_a_file() {
         let command = Command::try_parse_from(["test"]).unwrap();
-        let settings = command
-            .record
-            .settings(Guest::Program, Architecture::x86_64());
+        let settings = command.record.settings(Guest::Program);
         assert!(settings.unwrap().is_none());
         for option in ["--record-repeat", "--record-limit=1", "--record-range=0:1"] {
             assert!(

@@ -15,12 +15,16 @@ struct Test {
 
 impl Test {
     fn new(name: &str, change: impl FnOnce(&mut Settings)) -> Self {
+        Self::with_lanes(name, LaneKind::Process, change)
+    }
+
+    fn with_lanes(name: &str, lanes: LaneKind, change: impl FnOnce(&mut Settings)) -> Self {
         let turn = lock(&TURN);
         let name = format!("rax-record-{}-{name}.rxt", std::process::id());
         let path = std::env::temp_dir().join(name);
-        let mut settings = Settings::new(path.clone(), Architecture::riscv64());
+        let mut settings = Settings::new(path.clone());
         change(&mut settings);
-        start(settings).unwrap();
+        start(settings, Architecture::riscv64(), lanes).unwrap();
         Self { path, _turn: turn }
     }
 
@@ -100,9 +104,18 @@ fn describe_lane(recording: &Recording<'_>, lane: &Recorded) -> String {
     text
 }
 
+fn enter(process: u32, number: u64) {
+    super::enter(Context {
+        process,
+        number,
+        ..Context::default()
+    });
+}
+
 /// Runs an instruction whose bytes are `bytes`.
 fn step_with(address: u64, code: Option<u64>, bytes: &[u8], outcome: Option<Outcome>) {
     let here = Here {
+        isa: Isa::Riscv64,
         address,
         mode: 0,
         code,
@@ -153,7 +166,7 @@ fn a_chunk_names_only_contexts_that_ran() {
     let index = recording.index(&recording.lanes[0]).unwrap();
     let contexts = index[0].contexts.iter();
     let chunks = contexts.map(|(context, chunks)| (*context, chunks.iter().collect()));
-    let expected: [(u32, Vec<usize>); 3] = [(7, vec![0]), (8, vec![1]), (9, vec![2])];
+    let expected: [(u64, Vec<usize>); 3] = [(7, vec![0]), (8, vec![1]), (9, vec![2])];
     assert_eq!(chunks.collect::<Vec<_>>(), expected);
 }
 
@@ -236,8 +249,12 @@ fn offsets_follow_the_loaded_program() {
     });
     run([2]);
     for start in [0x100, 0x200] {
-        image_loaded(Isa::Riscv64, start);
-        enter(1, 1);
+        super::enter(Context {
+            process: 1,
+            number: 1,
+            space: 0,
+            program: Some(start),
+        });
         run(start..start + 5);
     }
     let (_, lanes) = test.end();
@@ -246,13 +263,23 @@ fn offsets_follow_the_loaded_program() {
 
 #[test]
 fn another_instruction_set_ends_the_recording() {
-    let test = Test::new("isa", |_| {});
+    let test = Test::new("isa", |settings| {
+        settings.plan.ranges = vec!["1:3".parse().unwrap()];
+    });
+    let other = |address| Here {
+        isa: Isa::X86_64,
+        address,
+        mode: 64,
+        code: None,
+    };
     enter(1, 1);
     run([1]);
-    image_loaded(Isa::X86_64, 0);
+    // It is not selected, so its set does not matter.
+    begin(other(9), |_| 0).unwrap().end(None);
+    assert!(begin(other(1), |_| 0).is_none());
     run([2]);
     let (totals, lanes) = test.end();
-    assert_eq!(lanes, ["process 1 w0 c1 1 Unsupported -0"]);
+    assert_eq!(lanes, ["process 1 w0 c1 1 Unsupported -1"]);
     assert_eq!(totals.reason, EndReason::Unsupported);
 }
 
@@ -269,9 +296,13 @@ fn changed_code_is_another_instruction() {
     step_with(1, None, &first, None);
     step_with(1, None, &second, None);
     step_with(1, None, &second[..2], None);
-    // A new image starts to count again.
-    image_loaded(Isa::Riscv64, 0);
-    enter(1, 1);
+    // Another address space counts on its own.
+    super::enter(Context {
+        process: 1,
+        number: 1,
+        space: 1,
+        program: None,
+    });
     step_with(1, Some(1), &first, None);
     detach().unwrap().unwrap();
     let bytes = test.read();
@@ -308,21 +339,21 @@ fn coverage_has_no_bytes_and_other_profiles_are_refused() {
     assert_eq!(forms[0].site.flow, crate::form::Flow::Return);
     assert!(forms[0].site.bytes.is_empty());
 
-    let mut settings = Settings::new(test.path.clone(), Architecture::riscv64());
+    let mut settings = Settings::new(test.path.clone());
     settings.profile = Profile::Standard;
-    assert!(matches!(start(settings), Err(FormatError::Unsupported(_))));
+    let result = start(settings, Architecture::riscv64(), LaneKind::Process);
+    assert!(matches!(result, Err(FormatError::Unsupported(_))));
 }
 
 #[test]
 fn threads_write_lanes_of_their_own() {
-    let test = Test::new("threads", |settings| {
-        settings.lanes = LaneKind::Thread;
+    let test = Test::with_lanes("threads", LaneKind::Thread, |settings| {
         settings.chunk_instructions = 16;
         settings.plan.limit = Some(1000);
     });
-    let worker = |thread: u32| {
+    let worker = |thread: u64| {
         enter(1, thread);
-        run((0..2000).map(|step| u64::from(thread) * 100 + step % 5));
+        run((0..2000).map(|step| thread * 100 + step % 5));
         leave();
     };
     std::thread::scope(|scope| {
@@ -359,8 +390,9 @@ fn a_full_disk_ends_the_recording_but_not_the_guest() {
         return;
     }
     let _turn = lock(&TURN);
-    let error = start(Settings::new(full, Architecture::riscv64())).unwrap_err();
-    assert!(matches!(error, FormatError::Io(_)));
+    let settings = Settings::new(full);
+    let result = start(settings, Architecture::riscv64(), LaneKind::Process);
+    assert!(matches!(result, Err(FormatError::Io(_))));
     assert!(!is_active() && detach().is_none());
 }
 

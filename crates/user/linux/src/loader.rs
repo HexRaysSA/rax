@@ -153,6 +153,8 @@ pub struct LoadedProgram {
     pub interp_base: u64,
     /// The program's load bias (zero for `ET_EXEC`).
     pub load_bias: u64,
+    /// Page in which the program's first segment starts.
+    pub image_start: u64,
     /// Initial program break (`mm->start_brk`).
     pub brk: u64,
     /// `PT_GNU_STACK` requests an executable stack.
@@ -563,6 +565,7 @@ pub fn load_program_with_arm_isa(
         phnum: header.e_phnum.into(),
         interp_base,
         load_bias,
+        image_start: span_start,
         brk,
         exec_stack: image.gnu_stack_executable().unwrap_or(false),
         interp_path,

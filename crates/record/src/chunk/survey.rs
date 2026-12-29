@@ -48,17 +48,17 @@ pub(super) struct Survey {
     /// Group of every instruction.
     pub path: Vec<u32>,
     /// Registers of every context where it first runs.
-    pub states: Vec<(u32, Registers)>,
+    pub states: Vec<(u64, Registers)>,
     /// Registers of every context that ran, at the end of the capture.
-    pub contexts: HashMap<u32, Registers>,
-    pub active: u32,
+    pub contexts: HashMap<u64, Registers>,
+    pub active: u64,
     pub window: u64,
 }
 
 /// What the lane was doing before the capture.
 pub(super) struct Before<'a> {
-    pub contexts: &'a HashMap<u32, Registers>,
-    pub active: u32,
+    pub contexts: &'a HashMap<u64, Registers>,
+    pub active: u64,
     pub window: u64,
     pub cells: usize,
     /// Number of static instructions that have been announced.
@@ -110,7 +110,7 @@ pub(super) fn survey(
 ) -> Result<Survey> {
     const NONE: u32 = u32::MAX;
     let cells = before.cells;
-    let fresh = |context: u32| {
+    let fresh = |context: u64| {
         let known = before.contexts.get(&context).cloned();
         known.unwrap_or_else(|| Registers::new(cells))
     };

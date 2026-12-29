@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "../recorded.rs"]
+mod recorded;
+
 const GUEST_EXIT: u32 = 0x8765_4321;
 
 fn fixture(arch: &str) -> PathBuf {
@@ -87,6 +90,29 @@ fn builtin_cli_executes_each_pe_abi_and_preserves_host_exit_width() {
             "{arch}: {output:?}"
         );
         assert_eq!(output.stdout.len(), 15, "{arch}: {output:?}");
+    }
+}
+
+/// `--record` stores the instructions that a text trace of the same run prints,
+/// also those of additional threads.
+#[test]
+fn a_recording_has_the_instructions_of_a_program() {
+    let services = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/user/windows/bin/x64/services.exe");
+    let probes = ["x86", "x64", "arm64"].map(|arch| (fixture(arch), 1));
+    for (program, threads) in probes.into_iter().chain([(services, 2)]) {
+        for mode in ["deterministic", "parallel"] {
+            let label = format!("{} {mode}", program.display());
+            let files = recorded::Files::new();
+            let mut command = cli();
+            command
+                .args(["--windows-libraries", "builtin", "--memory", "256M"])
+                .args(["--threading-mode", mode])
+                .args(files.options())
+                .arg(&program);
+            let output = run(command);
+            assert!(files.compare(&label) >= threads, "{label}: {output:?}");
+        }
     }
 }
 

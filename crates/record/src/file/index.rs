@@ -1,6 +1,6 @@
 //! Index pages: in which chunks forms, memory pages and contexts occur.
 
-use crate::chunk::Summary;
+use crate::chunk::{CONTEXTS, Summary};
 use crate::page::{Page, PageBuilder, PageKind};
 use crate::shadow::{READ, WRITTEN};
 use crate::wire::{Cursor, FormatError, Result, put_signed, put_varint};
@@ -157,7 +157,7 @@ pub struct Index {
     /// Chunks that read and wrote each memory page, by ascending page.
     pub pages: Vec<(u64, Posting, Posting)>,
     /// Chunks in which each context ran, by ascending context.
-    pub contexts: Vec<(u32, Posting)>,
+    pub contexts: Vec<(u64, Posting)>,
 }
 
 impl Index {
@@ -179,7 +179,7 @@ impl Index {
         Some((&self.pages[at].1, &self.pages[at].2))
     }
 
-    pub fn context(&self, context: u32) -> Option<&Posting> {
+    pub fn context(&self, context: u64) -> Option<&Posting> {
         let at = self
             .contexts
             .binary_search_by_key(&context, |entry| entry.0);
@@ -232,8 +232,8 @@ impl Index {
         let mut postings = Vec::new();
         let mut next = 0;
         for (context, chunks) in &self.contexts {
-            put_varint(&mut ids, u64::from(*context) - next);
-            next = u64::from(*context) + 1;
+            put_varint(&mut ids, *context - next);
+            next = *context + 1;
             chunks.encode(count, &mut postings);
         }
         page.stream(stream::CONTEXTS, ids);
@@ -290,8 +290,8 @@ impl Index {
         let postings = page.stream(stream::CONTEXT_CHUNKS)?;
         let mut postings = Cursor::new(&postings);
         let mut contexts = Vec::new();
-        for context in numbers(page, stream::CONTEXTS, 1 << 32)? {
-            contexts.push((context as u32, Posting::decode(&mut postings, count)?));
+        for context in numbers(page, stream::CONTEXTS, CONTEXTS)? {
+            contexts.push((context, Posting::decode(&mut postings, count)?));
         }
         postings.finish()?;
         Ok(Self {
@@ -328,7 +328,7 @@ pub struct IndexBuilder {
     chunks: Vec<ChunkEntry>,
     forms: HashMap<u32, (u64, Posting)>,
     pages: HashMap<u64, (Posting, Posting)>,
-    contexts: HashMap<u32, Posting>,
+    contexts: HashMap<u64, Posting>,
 }
 
 impl IndexBuilder {
@@ -466,7 +466,7 @@ mod tests {
                 instructions: 1000 + chunk,
                 epoch: u64::from(chunk) * 3,
                 window: u64::from(chunk / 50),
-                contexts: vec![1, 5 + chunk / 100],
+                contexts: vec![1, CONTEXTS - 2 + u64::from(chunk / 100)],
                 forms: vec![(chunk % 7, 5), (100 + chunk, 1)],
                 pages: vec![(9, READ), (u64::from(chunk) + 40, READ | WRITTEN)],
                 barrier: chunk == 60,
@@ -482,6 +482,7 @@ mod tests {
         assert!(decoded.form(99).is_none());
         let (reads, writes) = decoded.page(9).unwrap();
         assert_eq!((reads.len(), writes.len()), (200, 0));
-        assert_eq!(decoded.context(6).unwrap().next(0), Some(100));
+        let last = decoded.context(CONTEXTS - 1).unwrap();
+        assert_eq!(last.next(0), Some(100));
     }
 }

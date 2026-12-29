@@ -2,6 +2,7 @@
 
 use crate::page::{Page, PageBuilder, PageKind};
 use crate::wire::{Cursor, FormatError, Result, put_varint};
+use std::fmt;
 
 mod stream {
     pub const FIELDS: u16 = 1;
@@ -95,6 +96,23 @@ impl EndReason {
         Self::NeverTriggered,
         Self::Unsupported,
     ];
+}
+
+impl fmt::Display for EndReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Completed => "the recording is complete",
+            Self::EndAddress => "the end address was reached",
+            Self::InstructionLimit => "the instruction limit was reached",
+            Self::SizeLimit => "the size limit was reached",
+            Self::WindowLimit => "the window limit was reached",
+            Self::Cancelled => "the recording was cancelled",
+            Self::GuestExit => "the guest ended",
+            Self::Failed => "the recorder failed",
+            Self::NeverTriggered => "the start was never reached",
+            Self::Unsupported => "execution continued in a way that cannot be recorded",
+        })
+    }
 }
 
 /// The last page of a lane.

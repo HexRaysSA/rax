@@ -385,6 +385,7 @@ fn release_quiesce(shared: &SyncState<'_>, guard: &mut Shared<'_>, tid: u32) {
 
 fn worker_loop(shared: &SyncState<'_>, tid: u32) {
     let _ordering = rax_user_core::sched::run_guest(None, true);
+    let _recorded = rax_user_cpu::recording::Worker;
     // Another fiber of the thread has another CPU.
     let mut kick = Arc::new(VcpuKick::new());
     let ebr_part = shared.space.ebr_domain().register();
@@ -658,6 +659,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
                 || g.proc.vm.has_code_bitmap()
                 || t.cpu.is_arm64ec());
 
+        g.proc.record_thread(tid);
         let stop = if is_hybrid {
             run_cpu(g.proc, &mut t.cpu, shared.slice_insns)
         } else {

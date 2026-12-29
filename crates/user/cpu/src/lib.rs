@@ -22,18 +22,20 @@
 //! the end of a time slice, except that a run of one instruction executes it.
 //! The scheduler has to take such a reason before it runs the CPU again.
 //!
-//! When a [`rax_user_core::trace`] sink or [`rax_observability::memtrace`]
-//! session is active, every adapter (`x86_64`/i386, `aarch64`, `riscv64`, and
-//! `arm`/Thumb) bypasses native JIT bursts and executes via single-instruction
-//! stepping so every retired instruction and guest memory access is recorded
-//! in architectural order. Setting `RAX_NO_JIT=1` disables native compilation
-//! globally, and setting `RAX_JIT_VERIFY=1` enables lockstep JIT-vs-interpreter
-//! verification.
+//! When a [`rax_user_core::trace`] sink, a [`rax_observability::memtrace`]
+//! session or a [`recording`] is active, every adapter (`x86_64`/i386,
+//! `aarch64`, `riscv64`, and `arm`/Thumb) bypasses native JIT bursts and
+//! executes via single-instruction stepping so every retired instruction and
+//! guest memory access is recorded in architectural order. A recording that has
+//! ended does not slow the CPU any more. Setting `RAX_NO_JIT=1` disables native
+//! compilation globally, and setting `RAX_JIT_VERIFY=1` enables lockstep
+//! JIT-vs-interpreter verification.
 
 pub mod debug;
 mod execution;
 pub mod memory;
 pub use memory::CpuAddressSpace;
+pub mod recording;
 
 #[cfg(feature = "guest-arm")]
 pub mod aarch32;
@@ -116,18 +118,17 @@ fn trace_instruction(isa: &str, space: &impl memory::A32AddressSpace, pc: u64, m
     }
     let mut bytes = [0u8; 16];
     let limit = max_len.min(bytes.len());
-    let mut fetched = 0;
-    while fetched < limit
-        && space
-            .fetch(
-                pc.wrapping_add(fetched as u64),
-                &mut bytes[fetched..=fetched],
-            )
-            .is_ok()
-    {
-        fetched += 1;
-    }
+    let fetched = recording::fetch(space, pc, &mut bytes[..limit]);
     trace::write_insn(isa, pc, &bytes[..fetched]);
+}
+
+/// Whether something observes single instructions, so that a CPU has to run them
+/// one by one.
+#[inline]
+pub(crate) fn is_observed() -> bool {
+    rax_user_core::trace::is_enabled()
+        || rax_observability::memtrace::is_active()
+        || recording::is_active()
 }
 
 /// Whether another thread wants the scheduler to get control of the CPU.

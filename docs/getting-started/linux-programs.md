@@ -84,6 +84,7 @@ The table lists the options that affect Linux programs. The
 | `--strace` | Log every system call as `[tid] name(args) = result` on standard error. |
 | `--mem-trace FILE` | Record instruction fetches and guest memory accesses to `FILE` and inspect it with `rax-trace-map` ([memory-access tracing](../architecture/user-mode/memory-trace-map.md)). Records only x86-64 and i386 programs. For the other ABIs the file contains a header and no accesses. |
 | `--trace FILE` | Write one line per executed guest instruction to `FILE`: address, ISA, and instruction bytes. |
+| `--record FILE` | Store the executed instructions in a compact, indexed file. Further `--record-*` options select a part of the run ([execution recordings](../operations/observability.md#execution-recordings)). |
 | `--seed N` | Deterministic `AT_RANDOM` bytes and `getrandom` output. |
 | `-s`, `--stack-size SIZE` | `RLIMIT_STACK` soft limit and `[stack]` mapping size (default `8M`). |
 | `--memory SIZE` | Guest memory arena (default `16G`, committed by the host only as touched). |
@@ -93,7 +94,7 @@ The table lists the options that affect Linux programs. The
 | `--tso-policy POLICY` | Memory ordering of x86 programs on AArch64 hosts. `auto` (default) keeps the order that x86 guarantees while threads of the program run at the same time or after it has forked. `strict` always orders accesses in software. `relaxed` never does, so programs with several threads can fail. |
 | `--kernel-release R` | `uname -r` value (default `6.19.0`). |
 | `--slice N` | Instructions per scheduling slice for AArch64, ARM and RV64 guests, and for x86 guests in deterministic mode. |
-| `--threading-mode MODE` | Choose `auto` (default), `parallel` or `deterministic`. See [thread scheduling](../architecture/user-mode/processes.md#threads-and-scheduling). |
+| `--threading-mode MODE` | Choose `auto` (default), `parallel` or `deterministic`. With `--record`, `auto` means `deterministic`. See [thread scheduling](../architecture/user-mode/processes.md#threads-and-scheduling). |
 | `--cpus N` | Expose 1 to 64 virtual CPUs. The default is one in deterministic mode and otherwise the available host parallelism, capped at 64. |
 | `--no-signal-forwarding` | Leave host signals at their host dispositions (Ctrl-C then ends `rax-user` directly) and report every signal death as `128 + N`. |
 

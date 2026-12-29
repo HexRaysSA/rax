@@ -335,6 +335,7 @@ Do not collapse those stages into “supported.”
 ## Observability and checkpoints
 
 - `rax --trace` needs the `trace` feature and records only x86-64 guests on the software backend. `rax-user --trace` works in every build;
+- `rax-user --record` stores addresses, bytes and the order of instructions, but no registers or memory. The [`.rxt` format](../specifications/rxt/README.md) is a draft, so later versions may reject its files. `rax` has no such option;
 - `rax --gdb` needs the `debug` feature. `rax-user --gdb` works in every build;
 - in `rax`, a debugger can single-step only x86-64 and Hexagon guests on the software backend and x86-64 guests on Intel HVF. Breakpoints work only on the first two. See the [backend capability matrix](../operations/observability.md#backend-capability-matrix);
 - `rax --profile` needs the `profiling` feature and counts only x86-64 guests on the software backend;

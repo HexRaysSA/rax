@@ -32,7 +32,7 @@ pub struct Summary {
     /// Recording window at the start.
     pub window: u64,
     /// Contexts that ran, in ascending order.
-    pub contexts: Vec<u32>,
+    pub contexts: Vec<u64>,
     /// Forms in ascending order with their number of executions.
     pub forms: Vec<(u32, u32)>,
     /// Memory pages in ascending order with [`crate::shadow::READ`] and
@@ -72,8 +72,8 @@ pub struct Encoder {
     current: HashMap<(u32, Shape), u32>,
     /// Rules that the next chunk tests, by form and position of the value.
     pending: HashMap<u32, Vec<(usize, Proposal)>>,
-    contexts: HashMap<u32, Registers>,
-    active: u32,
+    contexts: HashMap<u64, Registers>,
+    active: u64,
     window: u64,
     instructions: u64,
     learner: Learner,
@@ -168,7 +168,7 @@ impl Encoder {
         let counts = survey.groups.iter().map(|group| group.count);
         let mut counts: Vec<(u32, u32)> = forms.iter().copied().zip(counts).collect();
         counts.sort_unstable();
-        let mut contexts: Vec<u32> = survey.states.iter().map(|state| state.0).collect();
+        let mut contexts: Vec<u64> = survey.states.iter().map(|state| state.0).collect();
         contexts.sort_unstable();
         chunk.stream(stream::PAGES, put_pages(&trial.pages));
         let summary = Summary {
@@ -189,7 +189,7 @@ impl Encoder {
         self.put_values(&mut chunk, &survey.groups, &works, &local, &chosen);
         let mut state = Vec::new();
         for (context, registers) in &survey.states {
-            put_varint(&mut state, u64::from(*context));
+            put_varint(&mut state, *context);
             registers.encode(&mut state);
         }
         chunk.stream(stream::STATE, state);

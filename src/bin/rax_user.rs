@@ -33,6 +33,7 @@ mod cli {
     use rax::user::linux::{ExitStatus, LinuxConfig, LinuxProcess};
     #[cfg(feature = "user-windows")]
     use rax::user::windows::{WindowsConfig, WindowsProcess};
+    use rax_record::cli::Guest;
 
     #[derive(clap::ValueEnum, Clone, Copy, Debug)]
     enum Personality {
@@ -215,6 +216,8 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// Write every executed guest instruction to FILE.
         #[arg(long, value_name = "FILE")]
         pub trace: Option<PathBuf>,
+        #[command(flatten)]
+        pub record: rax_record::cli::RecordArgs,
         /// Deterministic seed for AT_RANDOM and getrandom (default: host entropy).
         #[arg(long, value_name = "N")]
         pub seed: Option<u64>,
@@ -251,9 +254,10 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         #[arg(long)]
         pub no_signal_forwarding: bool,
         /// Guest-thread host scheduling policy: auto (1:1 OS threads when
-        /// multi-threaded), parallel, or deterministic (single-threaded).
+        /// multi-threaded), parallel, or deterministic (single-threaded). With
+        /// --record, auto means deterministic.
         #[arg(long, value_enum, default_value_t = CliThreadingMode::Auto)]
-        pub threading_mode: CliThreadingMode,
+        threading_mode: CliThreadingMode,
         /// Number of virtual CPUs exposed to the guest (1..=64).
         #[arg(long, value_name = "N")]
         pub cpus: Option<u32>,
@@ -280,6 +284,19 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         /// The arguments passed to the program.
         pub fn args(&self) -> &[String] {
             &self.command[1..]
+        }
+
+        /// Whether a recording chooses how threads run.
+        pub fn records_in_turns(&self) -> bool {
+            self.record.record.is_some() && matches!(self.threading_mode, CliThreadingMode::Auto)
+        }
+
+        /// How guest threads run.
+        pub fn threading(&self) -> rax::user::sched::UserThreadingMode {
+            if self.records_in_turns() {
+                return CliThreadingMode::Deterministic.into();
+            }
+            self.threading_mode.into()
         }
     }
 
@@ -308,15 +325,6 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                 k
             })
             .collect()
-    }
-
-    /// Stops a memory trace at the end of the run, including error returns.
-    struct TraceGuard;
-
-    impl Drop for TraceGuard {
-        fn drop(&mut self) {
-            rax::observability::memtrace::stop();
-        }
     }
 
     /// Reports a program whose personality this build leaves out.
@@ -351,16 +359,16 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             eprintln!("rax-user: the Linux personality requires a Unix host (Linux or macOS)");
             return 125;
         }
-        let _trace = match &cli.mem_trace {
-            Some(path) => match rax::observability::memtrace::start(path) {
-                Ok(()) => Some(TraceGuard),
-                Err(error) => {
-                    eprintln!("rax-user: cannot start trace {}: {error}", path.display());
-                    return 125;
-                }
-            },
-            None => None,
-        };
+        if let Err(error) = cli.record.settings(Guest::Program) {
+            eprintln!("rax-user: {error}");
+            return 125;
+        }
+        if let Some(path) = &cli.mem_trace
+            && let Err(error) = rax::observability::memtrace::start(path)
+        {
+            eprintln!("rax-user: cannot start trace {}: {error}", path.display());
+            return 125;
+        }
         let program = cli.program().to_string_lossy().into_owned();
         let bytes = match std::fs::read(cli.program()) {
             Ok(b) => b,
@@ -417,7 +425,7 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             config.trace = cli.strace;
             config.instruction_trace = cli.trace.clone();
             config.seed = cli.seed;
-            config.threading_mode = cli.threading_mode.into();
+            config.threading_mode = cli.threading();
             config.cpus = cli.cpus;
             if let Some(size) = cli.memory {
                 config.arena_bytes = size;
@@ -478,6 +486,10 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                     return windows_exit_code(e.exit_code());
                 }
             };
+            if let Err(error) = crate::observers::start(&cli, &program, &process) {
+                eprintln!("rax-user: {error}");
+                return 125;
+            }
             if let Some(port) = cli.gdb {
                 return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
                     Ok(code) => code,
@@ -581,7 +593,7 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
         config.strace = cli.strace;
         config.instruction_trace = cli.trace.clone();
         config.seed = cli.seed;
-        config.threading_mode = cli.threading_mode.into();
+        config.threading_mode = cli.threading();
         config.cpus = cli.cpus;
         if let Some(s) = cli.stack_size {
             config.stack_limit = s;
@@ -620,6 +632,10 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
                 return 126;
             }
         };
+        if let Err(error) = crate::observers::start(cli, &program, &process) {
+            eprintln!("rax-user: {error}");
+            return 125;
+        }
         if let Some(port) = cli.gdb {
             return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
                 Ok(code) => code,
@@ -640,9 +656,7 @@ A #! script with a Mach-O interpreter runs that interpreter as execve would.",
             // Die by the guest's signal so the parent sees a signal death.
             // Core-dumping signals are reported as 128 + N instead, so the
             // host records no crash of the emulator.
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
+            crate::observers::finish();
             rax::user::linux::host::die_by_signal(info.signo);
         }
         status.shell_code()
@@ -707,7 +721,7 @@ mod darwin {
             || config.strace_stack != 0;
         config.instruction_trace = cli.trace.clone();
         config.seed = cli.seed;
-        config.threading_mode = cli.threading_mode.into();
+        config.threading_mode = cli.threading();
         config.cpus = cli.cpus;
         config.stack_limit = cli.stack_size;
         if let Some(m) = cli.memory {
@@ -736,6 +750,10 @@ mod darwin {
                 return 126;
             }
         };
+        if let Err(error) = crate::observers::start(cli, program, &process) {
+            eprintln!("rax-user: {error}");
+            return 125;
+        }
         if let Some(port) = cli.gdb {
             return match rax::user::debug::UserGdbServer::serve_port(port, &mut process) {
                 Ok(code) => code,
@@ -765,24 +783,77 @@ mod darwin {
             // Die by the guest's signal so the parent sees a signal death;
             // core-dumping signals are reported as 128 + N instead, so the
             // host records no crash of the emulator.
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
+            crate::observers::finish();
             rax::user::darwin::signal::die_by_signal(signo);
         }
         status.shell_code()
     }
 }
 
+/// The recording and the traces of the guest.
+#[cfg(any(unix, windows))]
+mod observers {
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    use rax::user::debug::UserDebugTarget;
+    use rax::user::recording;
+    use rax_record::cli::Guest;
+
+    use crate::cli::Cli;
+
+    /// The process that has started the recording, and its file.
+    static RECORDING: OnceLock<(u32, PathBuf)> = OnceLock::new();
+
+    /// Starts the recording that the options request. `process` has loaded
+    /// `program` but not run it.
+    pub fn start(cli: &Cli, program: &str, process: &impl UserDebugTarget) -> Result<(), String> {
+        let Some(mut settings) = cli.record.settings(Guest::Program)? else {
+            return Ok(());
+        };
+        let threading = cli.threading();
+        if cli.records_in_turns() {
+            eprintln!(
+                "rax-user: guest threads take turns while they are recorded; with \
+                 --threading-mode parallel they run at the same time"
+            );
+        }
+        let version = concat!("rax-user ", env!("CARGO_PKG_VERSION"));
+        settings.properties = vec![
+            ("recorder".into(), version.into()),
+            ("program".into(), program.into()),
+            ("threading".into(), format!("{threading:?}").to_lowercase()),
+        ];
+        let path = settings.path.clone();
+        recording::start(settings, process.arch(), threading)?;
+        let _ = RECORDING.set((std::process::id(), path));
+        Ok(())
+    }
+
+    /// Completes everything that this process writes. It has to end afterwards.
+    pub fn finish() {
+        rax::user::trace::close();
+        rax::observability::memtrace::stop();
+        let is_first = |(process, _): &&(u32, PathBuf)| *process == std::process::id();
+        match recording::detach() {
+            None => {}
+            Some(Err(error)) => eprintln!("rax-user: the recording failed: {error}"),
+            Some(Ok(totals)) => {
+                if let Some((_, path)) = RECORDING.get().filter(is_first) {
+                    eprintln!("rax-user: {}: {totals}", path.display());
+                }
+            }
+        }
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+    }
+}
+
 #[cfg(any(unix, windows))]
 fn main() {
     let code = cli::main();
-    // Flush the instruction trace and Rust's buffered standard streams before
-    // leaving.
-    rax::user::trace::close();
-    use std::io::Write;
-    let _ = std::io::stdout().flush();
-    let _ = std::io::stderr().flush();
+    observers::finish();
     std::process::exit(code);
 }
 

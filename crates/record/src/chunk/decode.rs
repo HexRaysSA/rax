@@ -1,7 +1,7 @@
 //! Reads chunks: the path alone, one column, or every register and access.
 
 use super::encode::Summary;
-use super::event::Event;
+use super::event::{Event, read_context};
 use super::state::{Contexts, Registers};
 use super::{LONG_CHOICE, MAX_INSTRUCTIONS, stream, value_class};
 use crate::arch::Architecture;
@@ -33,7 +33,7 @@ pub struct Chunk<'a> {
     bounds: Vec<u32>,
     choices: Vec<u8>,
     pub events: Vec<(u32, Event)>,
-    states: Vec<(u32, Registers)>,
+    states: Vec<(u64, Registers)>,
 }
 
 impl<'a> Chunk<'a> {
@@ -99,7 +99,7 @@ impl<'a> Chunk<'a> {
         let mut registers = Vec::new();
         let mut contexts = HashSet::new();
         for _ in 0..states {
-            let context = state.below(1 << 32, "context")? as u32;
+            let context = read_context(&mut state)?;
             if !contexts.insert(context) {
                 return Err(FormatError::Invalid("context that is listed twice"));
             }
@@ -132,7 +132,7 @@ impl<'a> Chunk<'a> {
     }
 
     /// Context that runs at the start.
-    pub fn context(&self) -> u32 {
+    pub fn context(&self) -> u64 {
         self.states[0].0
     }
 
@@ -186,7 +186,7 @@ impl<'a> Chunk<'a> {
     }
 
     /// Contexts that ran and their registers where they first ran.
-    pub fn states(&self) -> &[(u32, Registers)] {
+    pub fn states(&self) -> &[(u64, Registers)] {
         &self.states
     }
 
@@ -214,7 +214,7 @@ impl<'a> Chunk<'a> {
         for form in self.path()? {
             counts[form as usize] += 1;
         }
-        let mut contexts: Vec<u32> = self.states.iter().map(|state| state.0).collect();
+        let mut contexts: Vec<u64> = self.states.iter().map(|state| state.0).collect();
         contexts.sort_unstable();
         Ok(Summary {
             instructions: self.instructions,
@@ -387,7 +387,7 @@ pub struct Replay<'a> {
     flags: Option<usize>,
     layout: FlagLayout,
     contexts: Contexts,
-    states: HashMap<u32, usize>,
+    states: HashMap<u64, usize>,
     /// The cells, followed by the values of the current instruction.
     operands: Vec<u64>,
     plans: Vec<Plan>,
@@ -492,7 +492,7 @@ impl<'a> Replay<'a> {
     }
 
     /// Context that runs next.
-    pub fn context(&self) -> u32 {
+    pub fn context(&self) -> u64 {
         self.contexts.active
     }
 

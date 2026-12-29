@@ -213,7 +213,8 @@ and instructions with more than eight, use [transfer events](#events). A form
 changes a cell at most once.
 
 The mode depends on the instruction set. For x86 it is the width of the mode in
-bits (16, 32 or 64), for Arm it is 1 for Thumb and 0 otherwise.
+bits (16, 32 or 64). For AArch32 it is 0 for A32, 1 for Thumb and 2 for Jazelle,
+whose instructions have no bytes. Other instruction sets use 0.
 
 | Flow | Meaning | Flow | Meaning |
 |---:|---|---:|---|
@@ -394,7 +395,7 @@ its **position** in the chunk.
 | Stream | Contents |
 |---:|---|
 | 1 | Varints: instructions, first form, epoch, window at the start, number of contexts, number of events, and 1 if the chunk has a barrier, otherwise 0 |
-| 2 | For each context its number (varint, below 2^32) and its registers |
+| 2 | For each context its number (varint, below 2^63) and its registers |
 | 3 | Forms that occur (count and ascending list). Below, **local form** `n` is entry `n` of this list. |
 | 4 | Followers of each local form |
 | 5 | Choices between them |

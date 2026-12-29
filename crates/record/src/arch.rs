@@ -5,6 +5,7 @@
 
 use crate::rule::FlagLayout;
 use crate::wire::{Cursor, FormatError, Result, put_varint};
+use rax_core::guest::ArchKind;
 
 /// Instruction set of a recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,6 +145,17 @@ fn register(name: impl Into<String>, class: Class, cell: u16, bits: u16) -> Regi
 }
 
 impl Architecture {
+    /// The architecture of a guest, if its registers are described here.
+    pub fn of(guest: ArchKind) -> Option<Self> {
+        match guest {
+            ArchKind::X86_64 => Some(Self::x86_64()),
+            ArchKind::Aarch64 => Some(Self::aarch64()),
+            ArchKind::Riscv64 => Some(Self::riscv64()),
+            ArchKind::Armv7a | ArchKind::Armv8a32 | ArchKind::Armv5tej => Some(Self::aarch32()),
+            ArchKind::Hexagon | ArchKind::CortexM | ArchKind::CortexR => None,
+        }
+    }
+
     pub fn x86_64() -> Self {
         let names = [
             "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",

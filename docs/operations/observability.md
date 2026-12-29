@@ -48,6 +48,57 @@ drop records. A forked guest child inherits the file description and appends
 to the same trace. This is separate from the machine instruction trace below:
 it is part of `rax::user`, not `observability::trace`.
 
+### Execution recordings
+
+`--record FILE` stores the executed instructions of a program in a compact,
+indexed `.rxt` file, whose
+[format](../specifications/rxt/README.md) is still a draft: a later version of
+`rax-user` may reject the files of this one. It needs no Cargo feature and works
+for the same programs as `--trace`.
+
+```sh
+./target/release/rax-user --record hello.rxt tests/fixtures/user/linux/bin/x86_64/hello
+```
+
+At the end, one line on standard error tells how many instructions the file
+has, how many were left out, and why the recording ended. The output and the
+exit status of the program stay the same.
+
+| Option | Effect |
+|---|---|
+| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. Registers and memory are not recorded yet. |
+| `--record-start ADDRESS`, `--record-start-offset OFFSET` | Begin at this instruction, which belongs to the recording. |
+| `--record-start-after COUNT` | Begin after `COUNT` instructions. A start address applies from then on. |
+| `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
+| `--record-limit COUNT` | Stop after `COUNT` recorded instructions. Those that fault are in the file but do not count. |
+| `--record-range START:END` | Record only instructions from `START` up to `END`, which is not included. `+START:+END` are offsets. Several ranges form a union. |
+| `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. |
+| `--record-thread ID`, `--record-process ID` | Record only these threads or processes. |
+| `--record-repeat` | Record again whenever execution returns to the start address. |
+| `--record-max-windows COUNT` | Stop after `COUNT` of these recordings. |
+| `--record-compression LEVEL` | `fast`, `balanced` (default) or `archive`. |
+
+The first condition that applies ends the recording, and the program goes on at
+full speed. A start that the program never reaches gives a valid file without
+instructions.
+
+- **Threads.** With `--threading-mode auto`, threads take turns while they are
+  recorded, so that the file has the exact order of all instructions. A notice
+  says so. With `parallel`, threads run at the same time and the file has the
+  order within each thread.
+- **Processes.** A forked child continues the recording in the same file. The
+  conditions apply to all processes together: any of them can reach the start,
+  and a limit counts the instructions of all of them.
+- **Other programs.** The recording goes on after `execve`. It ends when a
+  program for another architecture would have to be recorded.
+- **Interrupted recordings.** When a process is killed, the file keeps what
+  had been written until then and shows that the end is missing. Instructions
+  are written in chunks of 262,144, and the last few chunks can be lost.
+- **Speed.** The CPU runs one instruction at a time while a recording waits for
+  its start or is active.
+
+### Process tracing and debugging
+
 Guest `ptrace` works between a process and its ancestors and descendants. It
 supports memory and register access, syscall stops/editing, job-control and
 process events, and seccomp inspection. i386 and 32-bit Arm programs can make `ptrace` calls
@@ -73,6 +124,7 @@ Feature requirements:
 |---|---|---|
 | Machine instruction trace | `trace` | `--trace <FILE>` on `rax` |
 | User-mode instruction trace | none | `--trace <FILE>` on `rax-user` |
+| User-mode execution recording | none | `--record <FILE>` on `rax-user` |
 | Machine GDB RSP server | `debug` | `--gdb <PORT>` on `rax` |
 | User-mode GDB RSP server | none | `--gdb <PORT>` on `rax-user` |
 | Wait before execution | `debug` | `--wait-gdb` with `--gdb` |

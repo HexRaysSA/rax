@@ -19,6 +19,17 @@ pub enum Outcome {
     Rewound = 4,
 }
 
+/// The numbers of contexts are below this.
+pub const CONTEXTS: u64 = 1 << 63;
+
+pub(super) fn read_context(cursor: &mut Cursor<'_>) -> Result<u64> {
+    let context = cursor.varint()?;
+    match context < CONTEXTS {
+        true => Ok(context),
+        false => Err(FormatError::Invalid("context")),
+    }
+}
+
 /// Applies before the instruction at its position. [`Event::Transfer`],
 /// [`Event::KnownTransfer`] and [`Event::Outcome`] describe that instruction
 /// itself; transfers follow all other events of the same position.
@@ -26,7 +37,8 @@ pub enum Outcome {
 pub enum Event {
     /// Another context continues.
     Switch {
-        context: u32,
+        /// Below [`CONTEXTS`].
+        context: u64,
     },
     /// Register cells changed outside the recorded instructions.
     Registers(Vec<(u16, u64)>),
@@ -93,7 +105,7 @@ impl Event {
     /// Appends the payload.
     pub(super) fn encode(&self, out: &mut Vec<u8>) {
         match self {
-            Self::Switch { context } => put_varint(out, u64::from(*context)),
+            Self::Switch { context } => put_varint(out, *context),
             Self::Registers(cells) => {
                 for (cell, value) in cells {
                     put_varint(out, u64::from(*cell));
@@ -123,7 +135,7 @@ impl Event {
         let mut cursor = Cursor::new(payload);
         let event = match code {
             1 => Self::Switch {
-                context: cursor.below(1 << 32, "context")? as u32,
+                context: read_context(&mut cursor)?,
             },
             2 => {
                 let mut changes = Vec::new();
@@ -198,7 +210,9 @@ mod tests {
     fn events_round_trip() {
         let bytes = vec![1, 2, 3];
         let events = [
-            Event::Switch { context: u32::MAX },
+            Event::Switch {
+                context: CONTEXTS - 1,
+            },
             Event::Registers(vec![(0, u64::MAX), (7, 0)]),
             Event::Memory {
                 address: u64::MAX,

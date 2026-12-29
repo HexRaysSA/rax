@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use super::pagetable::{PTE_FRAME, PTE_VALID, PageTable};
-use super::{AddressSpace, Backing, Inner, MmError, PAGE_SIZE, attach};
+use super::{AddressSpace, Backing, Inner, MmError, PAGE_SIZE, attach, next_number};
 
 impl AddressSpace {
     /// Snapshot a quiescent address space into distinct owner-managed storage.
@@ -57,6 +57,7 @@ impl AddressSpace {
         copied?;
         let snapshot = Self {
             inner: Arc::new(Inner {
+                number: next_number(),
                 va_limit: self.inner.va_limit,
                 arena,
                 table,

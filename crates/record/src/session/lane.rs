@@ -2,7 +2,7 @@
 
 use super::control::Verdict;
 use super::plan::Points;
-use super::{Here, LONGEST, Session};
+use super::{Context, Here, LONGEST, Session};
 use crate::chunk::{Capture, Event, Outcome};
 use crate::file::{EndReason, LaneWriter, Profile};
 use crate::flow;
@@ -57,13 +57,10 @@ pub(super) struct Lane {
     capture: Capture,
     sites: Sites,
     points: Points,
-    /// [`Session::image`] for which `points` and `sites` are valid.
-    image: u64,
-    process: u32,
-    context: u32,
+    context: Context,
     is_selected: bool,
     /// Window and context of the last recorded instruction.
-    last: Option<(u64, u32)>,
+    last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
     gap: u64,
     omitted: u64,
@@ -71,16 +68,13 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    pub fn new(session: Arc<Session>, process: u32, context: u32) -> Self {
-        let image = session.image.load(Ordering::Acquire);
+    pub fn new(session: Arc<Session>, context: Context) -> Self {
         Self {
-            points: session.points(),
-            is_selected: session.filter.selects(process, context),
+            points: session.points(context.program),
+            is_selected: session.settings.filter.selects(context),
             encoder: Encoder::Unopened,
             capture: Capture::default(),
             sites: Sites::default(),
-            image,
-            process,
             context,
             last: None,
             gap: 0,
@@ -94,16 +88,17 @@ impl Lane {
         &self.session
     }
 
-    /// `context` of `process` runs next.
-    pub fn enter(&mut self, process: u32, context: u32) {
-        if (self.process, self.context) != (process, context) {
-            self.is_selected = self.session.filter.selects(process, context);
-            (self.process, self.context) = (process, context);
+    /// `context` runs next.
+    pub fn enter(&mut self, context: Context) {
+        if self.context == context {
+            return;
         }
-        let image = self.session.image.load(Ordering::Acquire);
-        if self.image != image {
-            self.image = image;
-            self.points = self.session.points();
+        let previous = std::mem::replace(&mut self.context, context);
+        self.is_selected = self.session.settings.filter.selects(context);
+        if previous.program != context.program {
+            self.points = self.session.points(context.program);
+        }
+        if previous.space != context.space {
             self.sites.forget();
         }
     }
@@ -112,13 +107,17 @@ impl Lane {
     /// continues. `fetch` reads the instruction and returns its length.
     #[inline]
     pub fn begin(&mut self, here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> bool {
-        let (control, plan) = (&self.session.control, &self.session.plan);
+        let (control, plan) = (&self.session.control, &self.session.settings.plan);
         let verdict = match self.is_selected {
             true => control.begin(plan, &self.points, here.address),
             false => control.observe(),
         };
         self.action = match verdict {
             Verdict::Over => return false,
+            Verdict::Inside(_) if here.isa != self.session.architecture.isa => {
+                control.stop(EndReason::Unsupported);
+                return false;
+            }
             Verdict::Inside(window) => {
                 if matches!(self.encoder, Encoder::Unopened | Encoder::Forked(_)) {
                     self.announce();
@@ -148,7 +147,8 @@ impl Lane {
     /// Reports how the next instruction relates to the last recorded one.
     #[inline]
     fn connect(&mut self, window: u64) {
-        let now = Some((window, self.context));
+        let context = self.context.number;
+        let now = Some((window, context));
         if self.last == now && self.gap == 0 {
             return;
         }
@@ -158,8 +158,7 @@ impl Lane {
             let instructions = Some(self.gap);
             self.capture.event(Event::Gap { instructions });
         }
-        if self.last.map(|last| last.1) != Some(self.context) {
-            let context = self.context;
+        if self.last.map(|last| last.1) != Some(context) {
             self.capture.event(Event::Switch { context });
         }
         self.gap = 0;
@@ -167,12 +166,11 @@ impl Lane {
     }
 
     fn site(&mut self, here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> u32 {
-        let isa = self.session.architecture.isa;
-        let keeps_bytes = self.session.profile != Profile::Coverage;
+        let keeps_bytes = self.session.settings.profile != Profile::Coverage;
         let (site, new) = self.sites.find(here, fetch, |bytes| Site {
             address: here.address,
             mode: here.mode,
-            flow: flow::classify(isa, here.mode, bytes),
+            flow: flow::classify(here.isa, here.mode, bytes),
             bytes: if keeps_bytes {
                 bytes.into()
             } else {
@@ -189,7 +187,7 @@ impl Lane {
     #[inline]
     pub fn end(&mut self, outcome: Option<Outcome>) {
         let has_retired = matches!(outcome, None | Some(Outcome::Emulated));
-        let (control, plan) = (&self.session.control, &self.session.plan);
+        let (control, plan) = (&self.session.control, &self.session.settings.plan);
         if let Action::Record { site, window } = self.action {
             if let Some(outcome) = outcome {
                 self.capture.event(Event::Outcome(outcome));
@@ -199,7 +197,7 @@ impl Lane {
                 true => control.retire(plan, window),
                 false => control.give_back(plan, window),
             }
-            if self.capture.len() >= self.session.chunk_instructions
+            if self.capture.len() >= self.session.settings.chunk_instructions as usize
                 || self.capture.weight() >= MAX_WEIGHT
             {
                 self.submit();
@@ -259,7 +257,7 @@ impl Lane {
     fn open(&self, encoder: Encoder) -> Result<Box<LaneWriter>> {
         let session = &self.session;
         let number = || session.control.lanes.fetch_add(1, Ordering::AcqRel);
-        let name = session.lane_name(self.process, self.context);
+        let name = session.lane_name(self.context);
         let (writer, pages) = match encoder {
             Encoder::Idle(writer) => return Ok(writer),
             Encoder::Busy(jobs, thread) => {
@@ -268,7 +266,8 @@ impl Lane {
             }
             Encoder::Forked(writer) => writer.separate(number(), &name)?,
             Encoder::Unopened => {
-                LaneWriter::new(number(), &name, &session.architecture, session.compression)?
+                let compression = session.settings.compression;
+                LaneWriter::new(number(), &name, &session.architecture, compression)?
             }
             Encoder::Failed => unreachable!("a lane that failed writes nothing"),
         };

@@ -35,8 +35,9 @@ load the image, because placing it in memory needs only the program headers.
 Neither crate has dependencies.
 [`rax-record`](../../crates/record/src/lib.rs) reads and writes
 [execution recordings](../specifications/rxt/README.md). It takes instructions,
-registers and memory accesses as plain values and knows nothing about CPUs, so it
-depends only on `rax-digest` and zstd. No command writes recordings yet.
+registers and memory accesses as plain values and knows nothing about CPUs.
+`rax-user-cpu` [reports instructions](../../crates/user/cpu/src/recording.rs) to
+it, and the personalities report which thread runs and when a process forks.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

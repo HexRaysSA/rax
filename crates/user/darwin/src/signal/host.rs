@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use super::{Origin, Proc, Signal, nums::*};
 use crate::abi::Errno;
+use rax_user_cpu::recording;
 
 /// The host's number for signal `sig` (the same numbers on a macOS host).
 pub fn to_host(sig: Signal) -> Option<i32> {
@@ -414,6 +415,7 @@ fn child_origin() -> Origin {
 /// pending in the host kernel until the child has dropped the parent's
 /// records and made its own wake pipe.
 pub fn fork_host() -> Result<Option<i32>, Errno> {
+    recording::before_fork();
     // SAFETY: the sets are initialized by sigemptyset before use;
     // pthread_sigmask only reads `block` and writes `old`.
     let old = unsafe {
@@ -439,6 +441,7 @@ pub fn fork_host() -> Result<Option<i32>, Errno> {
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         let e = Errno::last();
+        recording::fork_failed();
         restore();
         return Err(e);
     }
@@ -447,6 +450,7 @@ pub fn fork_host() -> Result<Option<i32>, Errno> {
         restore();
         return Ok(Some(pid));
     }
+    recording::forked();
     // The child: no host Mach rights of the parent's.
     crate::bridge::forked();
     // Nothing received yet, and its own wake pipe.

@@ -134,6 +134,7 @@ rax-model-x86_64 = { path = "crates/isa/x86_64/model", default-features = false 
 rax-observability = { path = "crates/observability", default-features = false }
 rax-oracle = { path = "crates/oracle", default-features = false }
 rax-platform = { path = "crates/platform", default-features = false }
+rax-record = { path = "crates/record", default-features = false }
 rax-smir = { path = "crates/smir", default-features = false }
 rax-smir-interpreter = { path = "crates/smir/interpreter", default-features = false }
 rax-smir-x86_64 = { path = "crates/smir/x86_64", default-features = false }
@@ -640,7 +641,7 @@ guest-ebpf = [
 ]
 
 # Enabled by each process personality. It selects the `rax-user` executable.
-user = []
+user = ["dep:rax-record"]
 user-linux = ["user", "dep:rax-user-linux", "guest-x86_64", "guest-arm", "guest-riscv"]
 user-darwin = ["user", "dep:rax-user-darwin", "guest-x86_64", "guest-arm"]
 user-windows = ["user", "dep:rax-user-windows", "guest-x86_64", "guest-arm"]
@@ -718,6 +719,7 @@ rax-model-riscv = { workspace = true, optional = true }
 rax-model-x86_64 = { workspace = true, optional = true }
 rax-observability.workspace = true
 rax-oracle = { workspace = true, optional = true }
+rax-record = { workspace = true, optional = true, features = ["cli"] }
 rax-smir = { workspace = true, optional = true }
 rax-smir-interpreter = { workspace = true, optional = true }
 rax-smir-x86_64 = { workspace = true, optional = true }

@@ -10,12 +10,14 @@ mod branch;
 use rax_core::time::{Duration, Instant};
 use std::sync::Arc;
 
-use super::{AccessFault, CpuAddressSpace, Isa, is_called, take_code_changes};
+use super::recording::{self, LONGEST, Outcome, RecordedIsa, Step};
+use super::{AccessFault, CpuAddressSpace, Isa, is_called, is_observed, take_code_changes};
 use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_core::error::Error;
 use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_x86_64::{
-    GDT_ENTRY_TLS_MAX, GDT_ENTRY_TLS_MIN, X86_64Vcpu, X86SyscallInsn, X86UserEvent, X86UserTrap,
+    GDT_ENTRY_TLS_MAX, GDT_ENTRY_TLS_MIN, X86_64Vcpu, X86EventSource, X86SyscallInsn, X86UserEvent,
+    X86UserTrap,
 };
 use rax_user_core::mm::{AddressSpace, CodeChanges, PAGE_SIZE};
 
@@ -44,6 +46,20 @@ pub enum X86Exit {
     Yield,
     /// The core failed in a way no guest program can cause.
     Internal(Error),
+}
+
+/// What a recording says about an instruction that ended a step with `exit`.
+fn outcome(exit: &X86Exit) -> Option<Outcome> {
+    match exit {
+        X86Exit::Yield => None,
+        X86Exit::Syscall { .. } => Some(Outcome::Emulated),
+        // The instruction has completed if execution would go on after it.
+        X86Exit::Event(event) if event.return_rip != event.insn_rip => match event.source {
+            X86EventSource::SoftwareInterrupt => Some(Outcome::Emulated),
+            _ => None,
+        },
+        X86Exit::Event(_) | X86Exit::Fault(_) | X86Exit::Internal(_) => Some(Outcome::Faulted),
+    }
 }
 
 /// An x86-64 guest thread's CPU.
@@ -168,7 +184,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
 
     /// Runs until an operating-system event or the end of the time slice.
     ///
-    /// An active instruction or memory-access trace executes the slice through
+    /// An active trace or recording executes the slice through
     /// [`step`](Self::step) so the record is complete and independent of
     /// native-region promotion or inline fast-TLB hits.
     pub fn run(&mut self) -> X86Exit {
@@ -176,7 +192,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return X86Exit::Internal(Error::Emulator(error));
         }
         self.trace_begin();
-        if !rax_user_core::trace::is_enabled() && !rax_observability::memtrace::is_active() {
+        if !is_observed() {
             let mut started = None;
             let result = loop {
                 self.sync_native_code();
@@ -195,8 +211,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             self.trace_flush();
             return self.exit(result);
         }
-        // An active instruction trace executes the slice one instruction at a
-        // time so no record depends on native-region promotion. Mirror the
+        // An observed CPU executes the slice one instruction at a time so no
+        // record depends on native-region promotion. Mirror the
         // core's scheduling slice: a traced instruction is much slower,
         // but the guest-visible slicing behaviour stays bounded.
         let started = Instant::now();
@@ -220,8 +236,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Runs at most `budget` retired guest instructions, using bounded native
-    /// JIT execution when eligible (`budget > 1`, no instruction trace, and no
-    /// memory-access recording). A zero budget executes nothing and yields.
+    /// JIT execution when eligible (`budget > 1` and no active trace or
+    /// recording). A zero budget executes nothing and yields.
     pub fn run_budget(&mut self, budget: u64) -> X86Exit {
         self.run_budget_retired(budget).0
     }
@@ -232,10 +248,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if budget == 0 {
             return (X86Exit::Yield, 0);
         }
-        if budget == 1
-            || rax_user_core::trace::is_enabled()
-            || rax_observability::memtrace::is_active()
-        {
+        if budget == 1 || is_observed() {
             let mut retired = 0u64;
             while retired < budget {
                 match self.step() {
@@ -301,12 +314,17 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if let Some(error) = self.space.fatal_error() {
             return X86Exit::Internal(Error::Emulator(error));
         }
+        let recorded = self.record_instruction();
         let result = self
             .vcpu
             .step_with_faults()
             .map(|exit| exit.unwrap_or(VcpuExit::Hlt));
         self.trace_flush();
-        self.exit(result)
+        let exit = self.exit(result);
+        if let Some(step) = recorded {
+            step.end(outcome(&exit));
+        }
+        exit
     }
 
     /// Records the initial address-space layout once execution is about to
@@ -348,38 +366,45 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         branch::taken(&code[..n], self.vcpu.user_rflags(), rcx)
     }
 
-    /// Records the instruction at RIP for an active trace. The metadata
-    /// decoder supplies the instruction length so the record contains only
-    /// this instruction's bytes; without a decoding, the fetched prefix is
-    /// recorded.
+    /// The width of the mode in bits.
+    fn mode(&self) -> u8 {
+        if self.vcpu.user_compat() { 32 } else { 64 }
+    }
+
+    /// Reads the instruction at `pc` and returns its length. The metadata
+    /// decoder supplies the length; without a decoding, it is that of the
+    /// prefix that the guest can fetch.
+    fn read_instruction(&self, pc: u64, bytes: &mut [u8; LONGEST]) -> usize {
+        let fetched = recording::fetch(&self.space, pc, &mut bytes[..15]);
+        rax_isa_x86_64::decode::metadata::decode(self.mode().into(), pc, &bytes[..fetched])
+            .map_or(fetched, |instruction| instruction.size as usize)
+            .min(fetched)
+    }
+
+    /// Records the instruction at RIP for an active trace.
     fn trace_instruction(&self) {
         if !rax_user_core::trace::is_enabled() {
             return;
         }
         let pc = self.vcpu.user_regs().rip;
-        let bits = if self.vcpu.user_compat() { 32 } else { 64 };
-        let mut bytes = [0u8; 15];
-        let mut fetched = 0;
-        while fetched < bytes.len()
-            && self
-                .space
-                .fetch(
-                    pc.wrapping_add(fetched as u64),
-                    &mut bytes[fetched..=fetched],
-                )
-                .is_ok()
-        {
-            fetched += 1;
-        }
-        let length = rax_isa_x86_64::decode::metadata::decode(bits, pc, &bytes[..fetched])
-            .map_or(fetched, |instruction| instruction.size as usize)
-            .min(fetched);
+        let mut bytes = [0; LONGEST];
+        let length = self.read_instruction(pc, &mut bytes);
         let isa = if self.vcpu.user_compat() {
             "i386"
         } else {
             Isa::X86_64.name()
         };
         rax_user_core::trace::write_insn(isa, pc, &bytes[..length]);
+    }
+
+    /// Announces the instruction at RIP to an active recording.
+    fn record_instruction(&self) -> Option<Step> {
+        if !recording::is_active() {
+            return None;
+        }
+        let pc = self.vcpu.user_regs().rip;
+        let here = recording::here(RecordedIsa::X86_64, self.mode(), &self.space, pc);
+        recording::begin(here, |bytes| self.read_instruction(pc, bytes))
     }
 
     /// Drops the decodes and native code of guest code written since the

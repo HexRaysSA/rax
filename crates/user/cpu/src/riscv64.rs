@@ -11,7 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use super::CpuAddressSpace;
-use super::{AccessFault, AccessFaultKind, Isa, host_nanos, is_called};
+use super::recording::{self, LONGEST, Outcome, RecordedIsa, Step};
+use super::{AccessFault, AccessFaultKind, Isa, host_nanos, is_called, is_observed};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
 use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_riscv::cpu::{Priv, cause};
@@ -461,8 +462,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         self.cpu
             .set_time(host_nanos() / (1_000_000_000 / TIMEBASE_HZ));
         *self.last_fault.lock().unwrap() = None;
-        let exit = if rax_user_core::trace::is_enabled() {
-            self.step_traced(budget)
+        let exit = if is_observed() {
+            self.step_observed(budget)
         } else {
             self.step_budget(budget)
         };
@@ -486,12 +487,21 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Runs the budget through the interpreter, recording each instruction.
-    /// The trace deliberately bypasses the SMIR JIT so every retired
+    /// Traces deliberately bypass the SMIR JIT so every retired
     /// instruction produces one record in program order.
-    fn step_traced(&mut self, budget: u64) -> RiscVExit {
+    fn step_observed(&mut self, budget: u64) -> RiscVExit {
         for _ in 0..budget {
             self.trace_at_pc();
-            match self.cpu.step() {
+            let recorded = self.record_at_pc();
+            let exit = self.cpu.step();
+            if let Some(step) = recorded {
+                step.end(match exit {
+                    RiscVExit::Continue | RiscVExit::Wfi => None,
+                    RiscVExit::Ecall => Some(Outcome::Emulated),
+                    RiscVExit::Ebreak | RiscVExit::Trap(_) => Some(Outcome::Faulted),
+                });
+            }
+            match exit {
                 RiscVExit::Continue => {}
                 exit => return exit,
             }
@@ -502,44 +512,36 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         RiscVExit::Continue
     }
 
-    /// Records the RV64 instruction at the current PC. A compressed encoding
-    /// is two bytes; the low two bits of the first halfword select the
-    /// 32-bit form, so the trace does not include the next instruction's
-    /// bytes.
+    /// Reads the RV64 instruction at `pc` and returns its length. A compressed
+    /// encoding is two bytes; the low two bits of the first halfword select the
+    /// 32-bit form, so the next instruction's bytes are not included.
+    fn read_instruction(&self, pc: u64, bytes: &mut [u8; LONGEST]) -> usize {
+        let fetched = recording::fetch(&self.space, pc, &mut bytes[..2]);
+        if fetched < 2 || bytes[0] & 0b11 != 0b11 {
+            return fetched;
+        }
+        2 + recording::fetch(&self.space, pc.wrapping_add(2), &mut bytes[2..4])
+    }
+
+    /// Records the instruction at the current PC for an active trace.
     fn trace_at_pc(&self) {
         if !rax_user_core::trace::is_enabled() {
             return;
         }
         let pc = self.cpu.pc();
-        let mut bytes = [0u8; 4];
-        let mut fetched = 0;
-        while fetched < 2
-            && self
-                .space
-                .fetch(
-                    pc.wrapping_add(fetched as u64),
-                    &mut bytes[fetched..=fetched],
-                )
-                .is_ok()
-        {
-            fetched += 1;
+        let mut bytes = [0; LONGEST];
+        let length = self.read_instruction(pc, &mut bytes);
+        rax_user_core::trace::write_insn(Isa::Riscv64.name(), pc, &bytes[..length]);
+    }
+
+    /// Announces the instruction at the current PC to an active recording.
+    fn record_at_pc(&self) -> Option<Step> {
+        if !recording::is_active() {
+            return None;
         }
-        if fetched == 2 {
-            let half = u16::from_le_bytes([bytes[0], bytes[1]]);
-            let length = if half & 0b11 == 0b11 { 4 } else { 2 };
-            while fetched < length
-                && self
-                    .space
-                    .fetch(
-                        pc.wrapping_add(fetched as u64),
-                        &mut bytes[fetched..=fetched],
-                    )
-                    .is_ok()
-            {
-                fetched += 1;
-            }
-        }
-        rax_user_core::trace::write_insn(Isa::Riscv64.name(), pc, &bytes[..fetched]);
+        let pc = self.cpu.pc();
+        let here = recording::here(RecordedIsa::Riscv64, 0, &self.space, pc);
+        recording::begin(here, |bytes| self.read_instruction(pc, bytes))
     }
 
     #[cfg(all(
@@ -547,10 +549,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     fn step_budget(&mut self, budget: u64) -> RiscVExit {
-        if self.jit
-            && RiscVCpu::jit_cfg_globally_enabled()
-            && !rax_observability::memtrace::is_active()
-        {
+        if self.jit && RiscVCpu::jit_cfg_globally_enabled() {
             self.cpu.run_user_jit(budget)
         } else {
             self.interpret(budget)

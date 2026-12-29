@@ -66,14 +66,14 @@ impl Registers {
 /// time in the chunk.
 #[derive(Clone, Debug)]
 pub(super) struct Contexts {
-    pub active: u32,
+    pub active: u64,
     /// Registers of the active context.
     pub registers: Registers,
-    waiting: HashMap<u32, Registers>,
+    waiting: HashMap<u64, Registers>,
 }
 
 impl Contexts {
-    pub fn new(active: u32, registers: Registers) -> Self {
+    pub fn new(active: u64, registers: Registers) -> Self {
         Self {
             active,
             registers,
@@ -85,7 +85,7 @@ impl Contexts {
     /// has not run yet.
     pub fn switch(
         &mut self,
-        context: u32,
+        context: u64,
         first: impl FnOnce() -> Result<Registers>,
     ) -> Result<()> {
         if context == self.active {
@@ -102,7 +102,7 @@ impl Contexts {
     }
 
     /// Ends the walk and returns the registers of every context that ran.
-    pub fn into_all(mut self) -> HashMap<u32, Registers> {
+    pub fn into_all(mut self) -> HashMap<u64, Registers> {
         self.waiting.insert(self.active, self.registers);
         self.waiting
     }

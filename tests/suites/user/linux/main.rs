@@ -12,6 +12,8 @@
 //! - `cli`: command-line contract of the `rax-user` binary.
 //! - `host_signals`: signals sent to `rax-user` reach the guest, or act on
 //!   `rax-user` itself with `--no-signal-forwarding`.
+//! - `recording`: `--record` stores the instructions that a text trace of the
+//!   same run prints, and does not change the results of the fixtures.
 //!
 //! Run with:
 //!
@@ -25,5 +27,8 @@ mod cli;
 mod fixtures;
 mod host_signals;
 mod programs;
+#[path = "../recorded.rs"]
+mod recorded;
+mod recording;
 mod sha256;
 mod support;

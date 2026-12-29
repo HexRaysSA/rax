@@ -25,6 +25,7 @@ optional = [
     "rax-model-riscv",
     "rax-model-x86_64",
     "rax-oracle",
+    "rax-record",
     "rax-smir",
     "rax-smir-interpreter",
     "rax-smir-x86_64",
@@ -321,7 +322,13 @@ dev = [
 required = ["rax-core", "rax-elf", "rax-memory"]
 
 [rax-user-cpu]
-required = ["rax-core", "rax-memory", "rax-observability", "rax-user-core"]
+required = [
+    "rax-core",
+    "rax-memory",
+    "rax-observability",
+    "rax-record",
+    "rax-user-core",
+]
 optional = [
     "rax-contracts",
     "rax-isa-arm",

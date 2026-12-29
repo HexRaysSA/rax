@@ -503,6 +503,7 @@ pub(super) fn run_parallel(
             inbox,
         } = pending;
         let _ordering = rax_user_core::sched::run_guest(None, true);
+        let _recorded = rax_user_cpu::recording::Worker;
         let tid = initial.tid;
         let kick = initial.kick().clone();
         let mut thread_opt = Some(initial);
@@ -760,6 +761,7 @@ pub(super) fn run_parallel(
                     }
                 }
                 thread_opt = Some(removed);
+                proc.state.record_thread(tid);
                 (step, trap)
             };
 

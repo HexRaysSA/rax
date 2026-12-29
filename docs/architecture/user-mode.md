@@ -34,6 +34,7 @@ consult its worker count before retrying a host fork after quiescence.
 | `user::mm` | VMAs, page backing, faults, and code invalidation |
 | `user::cpu` | Unprivileged execution and architectural exits |
 | `user::trace` | Per-instruction trace sink shared by the user-mode CPU adapters |
+| `user::recording` | [Execution recording](../operations/observability.md#execution-recordings) of the instructions that the CPU adapters report, through `rax-record` |
 | `user::linux` | Linux loading, ABI conversion, syscalls, scheduling, and signals |
 | `user::darwin` | macOS loading, `fork`, `execve` and `posix_spawn`, BSD system calls, Mach traps and messages, MIG kernel servers, threads and psynch, kqueues, work queues and workloops, signals |
 

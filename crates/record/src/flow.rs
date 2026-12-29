@@ -13,6 +13,8 @@ pub const X86_32: u8 = 32;
 pub const X86_64: u8 = 64;
 /// Mode of Arm code in Thumb state. A32 code has mode 0.
 pub const THUMB: u8 = 1;
+/// Mode of Arm code in Jazelle state. Its bytes are not recorded.
+pub const JAZELLE: u8 = 2;
 
 /// The class of the instruction in `bytes`, which contain nothing else.
 pub fn classify(isa: Isa, mode: u8, bytes: &[u8]) -> Flow {

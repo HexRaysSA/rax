@@ -12,6 +12,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 
 use crate::abi::errno::{Errno, from_host};
+use rax_user_cpu::recording;
 
 fn last_errno() -> Errno {
     Errno(from_host(
@@ -784,6 +785,7 @@ pub fn read_nonblocking(fd: &impl AsRawFd, buf: &mut [u8]) -> Result<usize, Errn
 /// kernel until the child has discarded the parent's records, instead of
 /// being recorded and then discarded with them.
 pub fn fork_process() -> Result<Option<i32>, Errno> {
+    recording::before_fork();
     // SAFETY: the sets are fully initialized by sigemptyset before use;
     // pthread_sigmask only reads `block` and writes `old`.
     let old = unsafe {
@@ -813,6 +815,7 @@ pub fn fork_process() -> Result<Option<i32>, Errno> {
     let pid = unsafe { libc::fork() };
     if pid < 0 {
         let e = last_errno();
+        recording::fork_failed();
         restore();
         return Err(e);
     }
@@ -821,6 +824,7 @@ pub fn fork_process() -> Result<Option<i32>, Errno> {
         restore();
         return Ok(Some(pid));
     }
+    recording::forked();
     // The child: its own wake pipe, no inherited events.
     let (old_r, old_w) = (
         WAKE_READ.swap(-1, Ordering::SeqCst),

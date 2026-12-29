@@ -10,6 +10,7 @@
 //! Linux can run bounded native slices over its local address space.
 
 use super::CpuAddressSpace;
+use super::recording::{self, Outcome, RecordedIsa};
 use super::{AccessFault, AccessFaultKind, Isa, host_nanos, is_called, trace_instruction};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind, MemoryFaultKind};
 use rax_core::sync::{VcpuKick, kick_bits};
@@ -554,10 +555,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let native = budget > 1
-            && AArch64Cpu::jit_burst_globally_enabled()
-            && !rax_user_core::trace::is_enabled()
-            && !rax_observability::memtrace::is_active();
+        let native =
+            budget > 1 && AArch64Cpu::jit_burst_globally_enabled() && !super::is_observed();
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -577,8 +576,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let native = native
             && budget > 1
             && AArch64Cpu::jit_burst_globally_enabled()
-            && !rax_user_core::trace::is_enabled()
-            && !rax_observability::memtrace::is_active();
+            && !super::is_observed();
         self.run_with_policy(budget, native, |_, _, _| Ok(()))
     }
 
@@ -654,6 +652,28 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         Ok(())
     }
 
+    /// Runs the instruction at `pc`, the current one, and reports it to an
+    /// active recording.
+    #[inline]
+    fn step_recorded(&mut self, pc: u64) -> Result<CpuExit, ArmError> {
+        if !recording::is_active() {
+            return self.cpu.step_user_pauth(false);
+        }
+        let here = recording::here(RecordedIsa::Aarch64, 0, &self.space, pc);
+        let recorded = recording::begin(here, |bytes| {
+            recording::fetch(&self.space, pc, &mut bytes[..4])
+        });
+        let result = self.cpu.step_user_pauth(false);
+        if let Some(step) = recorded {
+            step.end(match result {
+                Ok(CpuExit::Continue | CpuExit::Wfi | CpuExit::Wfe) => None,
+                Ok(CpuExit::Svc(_)) => Some(Outcome::Emulated),
+                _ => Some(Outcome::Faulted),
+            });
+        }
+        result
+    }
+
     fn run_inner(
         &mut self,
         budget: u64,
@@ -725,7 +745,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             if native_exit.is_none() {
                 ordinal += 1;
             }
-            match native_exit.unwrap_or_else(|| self.cpu.step_user_pauth(false)) {
+            match native_exit.unwrap_or_else(|| self.step_recorded(pc)) {
                 Ok(CpuExit::Continue) =>
                 {
                     #[cfg(all(

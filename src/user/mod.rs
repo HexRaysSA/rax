@@ -12,6 +12,7 @@
 //! | [`mm`] | Guest address spaces: VMAs, demand-populated frames, faults |
 //! | [`cpu`] | OS-neutral CPU adapters running each ISA core unprivileged |
 //! | [`trace`] | Per-instruction trace sink shared by the CPU adapters |
+//! | [`recording`] | Compact, indexed recording of the executed instructions |
 //! | [`linux`] | The Linux personality (Unix hosts) |
 //! | [`darwin`] | The Darwin (macOS) personality (portable closed profile; Unix host services) |
 //! | [`windows`] | The Windows personality |
@@ -21,6 +22,7 @@
 //! one or more guest threads, and the personality that services them.
 
 pub use rax_user_core::{clock, console, image, sched, trace};
+pub use rax_user_cpu::recording;
 
 pub mod cpu;
 #[cfg(feature = "user-darwin")]

@@ -177,7 +177,7 @@ impl Trial {
             .map(|group| works.range(group).len())
             .max();
         let mut operands = vec![0u64; cells + widest.unwrap_or(0)];
-        let mut contexts: HashMap<u32, Vec<u64>> = HashMap::new();
+        let mut contexts: HashMap<u64, Vec<u64>> = HashMap::new();
         for (context, registers) in &survey.states {
             contexts.insert(*context, registers.cells.clone());
         }

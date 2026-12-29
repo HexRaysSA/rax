@@ -21,6 +21,8 @@
 //!   writes equal the SDK's (a probe compiled with the SDK's `clang`).
 //! - `strace`: `--strace` dumps the Mach messages a fixture sends and
 //!   receives, and the PC and backtrace of each call.
+//! - `recording`: `--record` stores the instructions that a text trace of the
+//!   same run prints. It needs no oracle and runs on each Unix host.
 //!
 //! Run with:
 //!
@@ -36,5 +38,8 @@ mod pipe_drain;
 mod programs;
 mod ptrace_exception_fixtures;
 mod ptrace_registry;
+#[path = "../recorded.rs"]
+mod recorded;
+mod recording;
 mod strace;
 mod support;

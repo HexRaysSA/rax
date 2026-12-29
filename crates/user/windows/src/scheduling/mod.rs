@@ -240,6 +240,7 @@ impl Scheduler {
             } else if t.cpu.pc() == p.traps.thread_start() && !t.apcs.is_empty() {
                 begin_apcs(p, &mut t, None)
             } else {
+                p.record_thread(tid);
                 let stop = run_cpu(p, &mut t.cpu, p.cfg.slice_insns.max(1));
                 handle_stop(p, &mut t, stop)
             };

@@ -103,7 +103,7 @@ enum Work {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub address: u64,
-    pub context: u32,
+    pub context: u64,
     pub window: u64,
     /// Every register before the instruction.
     pub before: Vec<u64>,
@@ -123,8 +123,8 @@ pub struct Guest {
     announced: Vec<Option<u32>>,
     sites: u32,
     random: Random,
-    contexts: HashMap<u32, (Vec<u64>, usize)>,
-    pub active: u32,
+    contexts: HashMap<u64, (Vec<u64>, usize)>,
+    pub active: u64,
     window: u64,
     memory: HashMap<u64, u8>,
     recent: Vec<u64>,
@@ -271,7 +271,7 @@ impl Guest {
         let cells = self.architecture.cells;
         match self.random.below(8) {
             0 | 1 => {
-                self.active = self.random.below(3) as u32;
+                self.active = self.random.below(3) as u64;
                 capture.event(Event::Switch {
                     context: self.active,
                 });

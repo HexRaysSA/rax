@@ -24,6 +24,7 @@ use super::stack::{InitialStack, StackError};
 use super::syscall;
 use super::wait::Blocked;
 use rax_user_core::mm::AddressSpace;
+use rax_user_cpu::recording;
 
 pub(super) mod usage;
 
@@ -693,6 +694,15 @@ pub(super) struct SharedFsContext {
 }
 
 impl ProcState {
+    /// Tells an active recording that the thread `tid` runs next on this host
+    /// thread.
+    pub(super) fn record_thread(&self, tid: i32) {
+        if recording::is_active() {
+            let program = self.mm.lock().expect("Linux mm lock").program.image_start;
+            recording::enter(&self.space, self.pid as u32, tid as u64, program);
+        }
+    }
+
     /// The action for a validated Linux signal number.
     pub(super) fn signal_action(&self, signal: i32) -> SigAction {
         let index = (signal - 1) as usize;

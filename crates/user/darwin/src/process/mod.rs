@@ -26,6 +26,7 @@ use super::signal;
 use super::syscall;
 use super::wait::{Resume, Wait, WaitKey};
 use rax_user_core::mm::{AddressSpace, MmError, SpaceConfig};
+use rax_user_cpu::recording;
 
 pub use super::scheduling::RunStatus;
 
@@ -512,6 +513,15 @@ pub struct Proc {
 }
 
 impl Proc {
+    /// Tells an active recording that the thread `tid` runs next on this host
+    /// thread.
+    pub(super) fn record_thread(&self, tid: u64) {
+        if recording::is_active() {
+            let program = self.program.mach_header;
+            recording::enter(&self.space, self.pid as u32, tid, program);
+        }
+    }
+
     /// The final pathname component the image was executed by.
     pub(crate) fn image_name(&self) -> &[u8] {
         let path = self.program.image.path.as_bytes();

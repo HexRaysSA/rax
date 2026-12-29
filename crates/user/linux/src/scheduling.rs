@@ -406,6 +406,7 @@ impl LinuxProcess {
                 == rax_user_core::sched::UserThreadingMode::Deterministic;
             // Signals so far are delivered, and no other thread runs.
             self.threads[idx].kick().take_all();
+            self.state.record_thread(tid);
             let event = if step {
                 self.threads[idx].cpu.step()
             } else if deterministic {
@@ -867,6 +868,11 @@ pub(super) fn clear_exclusive_on_switch(
 /// host observers see it) without running the parent's cleanup.
 #[cfg(unix)]
 fn finish_forked(me: super::children::ForkedSelf, status: &ExitStatus) -> ! {
+    // The parent can exit as soon as it knows the status.
+    if let Some(Err(error)) = rax_user_cpu::recording::detach() {
+        let pid = super::host::pid();
+        eprintln!("rax-user: pid {pid}: the recording failed: {error}");
+    }
     let (wait_status, code) = match status {
         ExitStatus::Exited(code) => (exited_status(*code), code & 0xff),
         ExitStatus::Signaled { info, core, .. } => {

@@ -53,6 +53,7 @@ use super::sync::SyncState;
 use super::tls::TlsState;
 use super::traps::Traps;
 use rax_user_core::mm::AddressSpace;
+use rax_user_cpu::recording;
 
 /// Guest instructions per bounded scheduling slice for every CPU adapter.
 pub const DEFAULT_SLICE_INSNS: u64 = 1 << 20;
@@ -364,6 +365,15 @@ pub struct Proc {
 }
 
 impl Proc {
+    /// Tells an active recording that the thread `tid` runs next on this host
+    /// thread.
+    pub(crate) fn record_thread(&self, tid: u32) {
+        if recording::is_active() {
+            let program = self.modules.exe().base;
+            recording::enter(&self.space, self.pid, tid.into(), program);
+        }
+    }
+
     /// Resolve the live guest pointer; installed RTL can relocate the initial block.
     /// Synthetic bootstrap/test Proc values without a PEB retain their source.
     pub(crate) fn current_parameters(&self) -> Result<u64, super::memory::MemFault> {
