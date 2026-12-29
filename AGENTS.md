@@ -1171,7 +1171,9 @@ When a row names multiple alternatives, select those intersecting the actual
 change-surface map and document omissions. A target that is `cfg`-empty on the
 current host provides compilation evidence only.
 
-`aarch64_smir_native` runs only on Linux AArch64. `aarch64_smir_programs` runs
+`aarch64_smir_native` runs only on AArch64 hosts with Linux or macOS and skips
+instructions that the CPU lacks: Apple CPUs have FEAT_AFP but no SVE, most Linux
+runners of CI the reverse. `aarch64_smir_programs` runs
 portable AdvSIMD interpretation checks and additionally executes original and
 lowered instructions on an AArch64 host with `smir-jit`, including macOS.
 

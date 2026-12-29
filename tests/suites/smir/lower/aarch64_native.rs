@@ -8,10 +8,14 @@
 //! the lowered code on real hardware and check architectural results, proving
 //! the lift → lower → W^X-map → run → marshal-back pipeline.
 //!
-//! Gated to aarch64 hosts with the `smir-jit` feature (the executor only exists
-//! there). Register-only blocks for now (the clobber-safe core); memory/FP/
-//! native-exit modes land with the lowerer ABI work.
-#![cfg(all(feature = "smir-jit", target_arch = "aarch64", target_os = "linux"))]
+//! Gated to Linux and macOS on aarch64 with the `smir-jit` feature (the executor
+//! only exists there). Tests skip instructions that the host CPU lacks. Apple
+//! CPUs have FEAT_AFP but no SVE outside of streaming mode.
+#![cfg(all(
+    feature = "smir-jit",
+    target_arch = "aarch64",
+    any(target_os = "linux", target_os = "macos")
+))]
 
 use std::collections::HashMap;
 
@@ -100,12 +104,9 @@ fn raw_native_run_fp(insns: &[u32], setup: impl FnOnce(&mut Aarch64GuestRegs)) -
     regs
 }
 
-#[path = "aarch64_native/fp_reference.rs"]
-mod fp_reference;
-use fp_reference::raw_interp_run;
-
-#[path = "aarch64_native/estimates.rs"]
-mod estimates;
+#[path = "aarch64_native/mod.rs"]
+mod support;
+use support::{host_has_aarch64_feature, pin_sve_vl_128, raw_interp_run};
 
 fn assert_raw_gpr0_to_gpr2_nzcv_matches(
     label: &str,
@@ -125,38 +126,6 @@ fn assert_raw_gpr0_to_gpr2_nzcv_matches(
         interp.nzcv & 0xf000_0000,
         "{label}: raw EL0 control-flow oracle NZCV mismatch"
     );
-}
-
-fn host_has_aarch64_feature(feature: &str) -> bool {
-    std::fs::read_to_string("/proc/cpuinfo")
-        .ok()
-        .map(|cpuinfo| {
-            cpuinfo.lines().any(|line| {
-                let Some((name, value)) = line.split_once(':') else {
-                    return false;
-                };
-                matches!(name.trim(), "Features" | "flags")
-                    && value.split_whitespace().any(|flag| flag == feature)
-            })
-        })
-        .unwrap_or(false)
-}
-
-fn pin_sve_vl_128() -> Option<usize> {
-    let ret = unsafe {
-        libc::prctl(
-            50, // PR_SVE_SET_VL
-            16usize as libc::c_ulong,
-            0usize as libc::c_ulong,
-            0usize as libc::c_ulong,
-            0usize as libc::c_ulong,
-        )
-    };
-    if ret < 0 {
-        None
-    } else {
-        Some((ret as usize) & 0xffff)
-    }
 }
 
 #[test]
@@ -7442,6 +7411,10 @@ fn raw_el0_pointer_auth_roundtrip_oracle_matches_interpreter() {
         0xdac1_09ed, // pacda  x13, x15
         0xdac1_47ed, // xpacd  x13
     ];
+    // User addresses have 48 bits on Linux and 47 bits on macOS. XPACI and XPACD
+    // clear the bits above them.
+    let address_bits = if cfg!(target_os = "macos") { 47 } else { 48 };
+    let user_address = |value: u64| value & ((1 << address_bits) - 1);
     let setup = |g: &mut Aarch64GuestRegs| {
         g.x[0] = 0x0000_1234_5678_9000;
         g.x[1] = 0xaaaa_5555_1234_0001;
@@ -7454,9 +7427,9 @@ fn raw_el0_pointer_auth_roundtrip_oracle_matches_interpreter() {
         g.x[8] = 0x0000_5234_5678_d000;
         g.x[9] = 0x0000_6234_5678_e000;
         g.x[10] = 0x0000_7234_5678_f000;
-        g.x[11] = 0x0000_8234_5678_1000;
-        g.x[12] = 0x0000_9234_5678_2000;
-        g.x[13] = 0x0000_a234_5678_3000;
+        g.x[11] = user_address(0x0000_8234_5678_1000);
+        g.x[12] = user_address(0x0000_9234_5678_2000);
+        g.x[13] = user_address(0x0000_a234_5678_3000);
         g.x[14] = 0xeeee_9999_1234_0005;
         g.x[15] = 0xffff_aaaa_1234_0006;
     };

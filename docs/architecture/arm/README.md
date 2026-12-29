@@ -358,10 +358,10 @@ Named Arm targets include:
 | `arm_diff32` | AArch32 generated cases | `qemu-arm` |
 | `arm` | direct Arm ISA suites reachable through the explicit test target | internal expected semantics and generated material |
 | `arm_vfp_a32` | dedicated AArch32 VFP work | target-specific expected/reference path |
-| `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on a Linux AArch64 host with `smir-jit` |
+| `aarch64_smir_native` | AArch64 lift and native AArch64 lowerer | AArch64 interpreter/state comparison on an AArch64 host with Linux or macOS and `smir-jit` |
 | `aarch64_x86_jit` | AArch64 guest regions on x86-64 hosts | AArch64 interpreter/state comparison on an x86-64 host |
 
-`arm_diff` and `arm_diff32` run only on Linux hosts. On macOS and Windows they contain no tests and pass, as `aarch64_smir_native` does on every host other than Linux AArch64. [Native coverage](../../development/repository-migration.md#native-coverage) records which comparisons ran and which failed.
+`arm_diff` and `arm_diff32` run only on Linux hosts. On macOS and Windows they contain no tests and pass, as `aarch64_smir_native` does on Windows and on hosts other than AArch64. `aarch64_smir_native` skips instructions that the host CPU lacks. Apple CPUs lack SVE outside of streaming mode, and many Linux hosts lack FEAT_AFP, so that one host rarely runs every test. [Native coverage](../../development/repository-migration.md#native-coverage) records which comparisons ran and which failed.
 
 The native EL0 harness cannot exercise privileged system state as though it were an EL1 machine. QEMU user mode likewise validates user-visible instruction semantics rather than the complete Linux VM platform.
 

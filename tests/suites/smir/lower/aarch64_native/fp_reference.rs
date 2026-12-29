@@ -1,7 +1,7 @@
 //! Interpreter state for feature-checked raw native FP reference programs.
 use super::*;
 
-pub(super) fn raw_interp_run(
+pub(in super::super) fn raw_interp_run(
     insns: &[u32],
     setup: impl FnOnce(&mut Aarch64GuestRegs),
 ) -> Aarch64GuestRegs {
