@@ -13,11 +13,11 @@
 //! recording must be rejected.
 
 use crate::arch::{Architecture, Isa};
-use crate::chunk::{CONTEXTS, Capture, Event, Outcome};
+use crate::chunk::{CONTEXTS, Capture, Event, Outcome, Registers, UNKNOWN_CONTEXT};
 use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWriter};
 use crate::file::{FOOTER, Profile, Recording, Writer};
 use crate::flow::classify;
-use crate::form::{self, AccessShape, Flow, Form, Site, Slot, slots};
+use crate::form::{self, AccessShape, Flow, Form, Site, Slot, UNKNOWN_MODE, slots};
 use crate::page::{Compression, PAGE_HEADER};
 use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width, evaluate};
 use crate::testing::{Guest, Random, straight_chunk};
@@ -98,6 +98,27 @@ fn recordings_are_read_as_specified() {
     });
     let count = |kind: &str| lines.iter().filter(|line| line.starts_with(kind)).count();
     assert!(count("whole ") >= 7 && count("cut ") >= 40 && count("flip ") >= 1000);
+}
+
+#[test]
+fn a_replay_knows_only_what_was_observed() {
+    let file = std::fs::read(folder().join("partial.rxt")).unwrap();
+    let recording = Recording::open(&file).unwrap();
+    let lane = &recording.lanes[0];
+    let forms = recording.forms(lane).unwrap();
+    let chunk = recording.chunk(lane, 0).unwrap();
+    let architecture = &recording.config.architecture;
+    let mut replay = chunk.replay(&forms, architecture).unwrap();
+    replay.run_to(chunk.instructions).unwrap();
+    assert_eq!(replay.context(), UNKNOWN_CONTEXT);
+    let registers = replay.registers();
+    let known =
+        (0..architecture.cells as u16).filter_map(|cell| Some((cell, registers.get(cell)?)));
+    assert_eq!(known.collect::<Vec<_>>(), [(0, 0x5004), (1, 9), (3, 6)]);
+    let memory: Vec<Option<u8>> = (0x5ffa..0x6002).map(|at| replay.memory(at)).collect();
+    let bytes = [0xff, 0x33, 0xff, 0x44].map(Some);
+    assert_eq!(memory[..4], bytes);
+    assert_eq!(memory[4..], [None, Some(0x55), Some(0x22), None]);
 }
 
 /// Records a guest in two lanes, the second separated from the first.
@@ -220,7 +241,10 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
     let cells = architecture.cells;
     let layout: FlagLayout = architecture.flag_layout();
     let mut state: Vec<u64> = (0..cells).map(|_| interesting(&mut random)).collect();
-    let initial = state.clone();
+    let mut initial = Registers::new(cells);
+    for (cell, value) in state.iter().enumerate() {
+        initial.set(cell as u16, *value);
+    }
     let mut forms = Vec::new();
     let mut events = Vec::new();
     let mut address = 0x1_0000;
@@ -296,8 +320,19 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
         });
         address += 2;
     }
+    straight(architecture, 0, &initial, &forms, &events)
+}
+
+/// A recording that runs each form once and stores no values.
+fn straight(
+    architecture: Architecture,
+    context: u64,
+    registers: &Registers,
+    forms: &[Form],
+    events: &[(u32, Event)],
+) -> Vec<u8> {
     let config = Config {
-        architecture: architecture.clone(),
+        architecture,
         profile: Profile::Full,
         capabilities: Capabilities::default(),
         chunk_instructions: forms.len() as u32,
@@ -315,14 +350,81 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
     };
     let pages = [
         LaneStart::default().encode(0),
-        form::encode(0, 0, &forms),
-        straight_chunk(forms.len(), &initial, &events),
+        form::encode(0, 0, forms),
+        straight_chunk(forms.len(), context, registers, events),
         end.encode(0),
     ];
     for page in pages {
         writer.append(&[page.seal(compression).unwrap()]).unwrap();
     }
     writer.finish().unwrap().0
+}
+
+/// What a source can tell that saw only a part of the execution: registers that
+/// are unknown until an instruction sets them, accesses without their contents,
+/// and neither the mode nor the context.
+fn partial() -> Vec<u8> {
+    let architecture = Architecture::x86_64();
+    let mut registers = Registers::new(architecture.cells);
+    registers.set(3, 0x5000);
+    let constant = |constant| Rule {
+        op: Op::Const,
+        constant,
+        ..Rule::default()
+    };
+    let add = |x, constant| Rule {
+        op: Op::Add,
+        x,
+        y: IMMEDIATE,
+        constant,
+        ..Rule::default()
+    };
+    let write = |size| AccessShape { write: true, size };
+    // Accesses, changed cells and the rules of their values. An unknown cell
+    // counts as zero when a rule uses it.
+    let works = [
+        (vec![write(16)], Vec::new(), {
+            vec![constant(0x5ff8), constant(!0), constant(0x1122)]
+        }),
+        (Vec::new(), vec![0], vec![add(3, 4)]),
+        (Vec::new(), vec![1, 3], vec![add(2, 9), constant(6)]),
+        (vec![write(1)], Vec::new(), {
+            vec![constant(0x5ffb), constant(0x33)]
+        }),
+        (vec![write(1)], Vec::new(), {
+            vec![constant(0x5ffd), constant(0x44)]
+        }),
+        (vec![write(1)], Vec::new(), {
+            vec![constant(0x5fff), constant(0x55)]
+        }),
+    ];
+    let forms = works
+        .into_iter()
+        .enumerate()
+        .map(|(index, (accesses, cells, rules))| Form {
+            site: Site {
+                address: 0x1000 + index as u64,
+                mode: UNKNOWN_MODE,
+                flow: Flow::Unknown,
+                bytes: Vec::new(),
+            },
+            accesses,
+            cells,
+            rules,
+        });
+    let forms: Vec<Form> = forms.collect();
+    let unknown = |write, address, length| Event::UnknownTransfer {
+        write,
+        address,
+        length,
+    };
+    let events = [
+        (3, unknown(false, 0x5ffc, 1)),
+        (4, unknown(true, 0x5ffe, 1)),
+        (5, unknown(true, 0x6000, 0)),
+        (5, unknown(true, 0x6001, 0x10_0000)),
+    ];
+    straight(architecture, UNKNOWN_CONTEXT, &registers, &forms, &events)
 }
 
 /// Records only the instructions of several CPUs of an architecture whose
@@ -465,7 +567,7 @@ fn write_vectors() {
     for (name, file) in &files[1..4] {
         list_changes(name, file, 500, &mut random, &mut list);
     }
-    for (name, file) in &keep([("contexts.rxt", contexts(10))]) {
+    for (name, file) in &keep([("contexts.rxt", contexts(10)), ("partial.rxt", partial())]) {
         list_file(name, file, &mut random, &mut list);
         list_changes(name, file, 200, &mut random, &mut list);
     }

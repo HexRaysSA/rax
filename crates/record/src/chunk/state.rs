@@ -32,6 +32,12 @@ impl Registers {
         self.known[usize::from(cell)]
     }
 
+    /// The replay keeps the contents elsewhere while it runs.
+    #[inline]
+    pub(super) fn mark_known(&mut self, cell: u16) {
+        self.known[usize::from(cell)] = true;
+    }
+
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         for group in self.known.chunks(8) {
             let bits = group.iter().enumerate();

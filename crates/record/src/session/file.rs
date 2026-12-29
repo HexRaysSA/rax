@@ -3,8 +3,9 @@
 use super::control::Control;
 use crate::file::Directory;
 use crate::wire::{FormatError, Result};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::ops::Deref;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -49,6 +50,24 @@ impl Deref for Shared {
     fn deref(&self) -> &Control {
         self.0
     }
+}
+
+/// Creates the file of a recording. An existing file is replaced and not
+/// truncated, because a reader may have mapped it and would then lose the
+/// bytes that it is looking at.
+pub(super) fn create(path: &Path) -> std::io::Result<File> {
+    if let Ok(target) = path.canonicalize()
+        && target.is_file()
+    {
+        // Without the permission to remove it, the file is truncated below.
+        let _ = std::fs::remove_file(target);
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
 }
 
 /// Appends pages. Bytes count only from the moment when [`Control::end`]

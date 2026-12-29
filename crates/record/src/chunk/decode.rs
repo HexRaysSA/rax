@@ -540,14 +540,22 @@ impl<'a> Replay<'a> {
                     }
                 }
                 Event::Memory { address, bytes } => self.shadow.write(*address, bytes, WRITTEN),
-                Event::MemoryUnknown { address, length } => self.shadow.forget(*address, *length),
+                Event::MemoryUnknown { address, length }
+                | Event::UnknownTransfer {
+                    write: true,
+                    address,
+                    length,
+                } => self.shadow.forget(*address, *length),
                 Event::Transfer { address, bytes, .. } => self.shadow.write(*address, bytes, READ),
                 Event::Window { number } => {
                     self.window = *number;
                     self.shadow.clear();
                 }
                 Event::Gap { .. } => self.shadow.clear(),
-                Event::KnownTransfer { .. } | Event::Outcome(_) | Event::Other { .. } => {}
+                Event::KnownTransfer { .. }
+                | Event::UnknownTransfer { .. }
+                | Event::Outcome(_)
+                | Event::Other { .. } => {}
             }
         }
         Ok(())
@@ -645,6 +653,7 @@ impl<'a> Replay<'a> {
         let changes = &self.changes[changes.0 as usize..changes.1 as usize];
         for (cell, value) in changes.iter().zip(&values[data..]) {
             cells[usize::from(*cell)] = *value;
+            self.contexts.registers.mark_known(*cell);
         }
         self.position += 1;
         Ok(Some(Step {

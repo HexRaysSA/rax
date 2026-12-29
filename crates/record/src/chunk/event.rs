@@ -22,6 +22,10 @@ pub enum Outcome {
 /// The numbers of contexts are below this.
 pub const CONTEXTS: u64 = 1 << 63;
 
+/// Stands for contexts that the source of a recording did not tell apart.
+/// Consecutive instructions need not belong together.
+pub const UNKNOWN_CONTEXT: u64 = CONTEXTS - 1;
+
 pub(super) fn read_context(cursor: &mut Cursor<'_>) -> Result<u64> {
     let context = cursor.varint()?;
     match context < CONTEXTS {
@@ -30,8 +34,8 @@ pub(super) fn read_context(cursor: &mut Cursor<'_>) -> Result<u64> {
     }
 }
 
-/// Applies before the instruction at its position. [`Event::Transfer`],
-/// [`Event::KnownTransfer`] and [`Event::Outcome`] describe that instruction
+/// Applies before the instruction at its position. Transfers (see
+/// [`Event::is_transfer`]) and [`Event::Outcome`] describe that instruction
 /// itself; transfers follow all other events of the same position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -63,6 +67,12 @@ pub enum Event {
         address: u64,
         length: u64,
     },
+    /// An access, or a part of one, whose contents were not observed.
+    UnknownTransfer {
+        write: bool,
+        address: u64,
+        length: u64,
+    },
     /// Another recording window begins. Memory is unknown again.
     Window {
         number: u64,
@@ -83,7 +93,10 @@ pub enum Event {
 impl Event {
     /// Whether this is an access of the instruction at its position.
     pub fn is_transfer(&self) -> bool {
-        matches!(self, Self::Transfer { .. } | Self::KnownTransfer { .. })
+        matches!(
+            self,
+            Self::Transfer { .. } | Self::KnownTransfer { .. } | Self::UnknownTransfer { .. }
+        )
     }
 
     /// The code of the event in a chunk.
@@ -98,6 +111,7 @@ impl Event {
             Self::Window { .. } => 8,
             Self::Outcome(_) => 9,
             Self::Gap { .. } => 10,
+            Self::UnknownTransfer { write, .. } => 11 + u16::from(*write),
             Self::Other { code, .. } => *code,
         }
     }
@@ -116,7 +130,11 @@ impl Event {
                 put_varint(out, *address);
                 out.extend_from_slice(bytes);
             }
-            Self::MemoryUnknown { address, length } | Self::KnownTransfer { address, length } => {
+            Self::MemoryUnknown { address, length }
+            | Self::KnownTransfer { address, length }
+            | Self::UnknownTransfer {
+                address, length, ..
+            } => {
                 put_varint(out, *address);
                 put_varint(out, *length);
             }
@@ -157,12 +175,17 @@ impl Event {
                     },
                 }
             }
-            4 | 7 => {
+            4 | 7 | 11 | 12 => {
                 let address = cursor.varint()?;
                 let length = cursor.varint()?;
                 match code {
                     4 => Self::MemoryUnknown { address, length },
-                    _ => Self::KnownTransfer { address, length },
+                    7 => Self::KnownTransfer { address, length },
+                    _ => Self::UnknownTransfer {
+                        write: code == 12,
+                        address,
+                        length,
+                    },
                 }
             }
             8 => Self::Window {
@@ -233,6 +256,16 @@ mod tests {
                 bytes: bytes.clone(),
             },
             Event::KnownTransfer {
+                address: 1,
+                length: 2,
+            },
+            Event::UnknownTransfer {
+                write: false,
+                address: u64::MAX,
+                length: 0,
+            },
+            Event::UnknownTransfer {
+                write: true,
                 address: 1,
                 length: 2,
             },

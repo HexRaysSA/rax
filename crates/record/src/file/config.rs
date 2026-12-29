@@ -87,6 +87,13 @@ capabilities! {
     EXCEPTIONS = 11, "exceptions";
     /// The lanes ran one after the other, so epochs order them exactly.
     SERIALIZED = 12, "serialized";
+    /// Instructions that did not simply retire have an outcome.
+    OUTCOMES = 13, "outcomes";
+    /// An instruction followed the previous one of its context directly,
+    /// unless a gap or a window lies between them.
+    TRANSITIONS = 14, "transitions";
+    /// Registers that change outside the recorded instructions are reported.
+    EXTERNAL_REGISTERS = 15, "external-registers";
 }
 
 impl Capabilities {

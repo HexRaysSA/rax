@@ -374,6 +374,17 @@ impl Trial {
         missed
     }
 
+    /// Lists the pages of a range that the shadow does not hold.
+    fn use_pages(&mut self, address: u64, length: u64, uses: u8) {
+        let first = address >> 12;
+        let last = address.saturating_add(length.saturating_sub(1)) >> 12;
+        if last - first < MAX_UNKNOWN_PAGES {
+            self.pages.extend((first..=last).map(|page| (page, uses)));
+        } else {
+            self.barrier = true;
+        }
+    }
+
     /// Applies an event to the shadow. Returns whether it is a read of known
     /// contents.
     fn memory_event(&mut self, event: &Event, shadow: &mut Shadow) -> bool {
@@ -391,17 +402,18 @@ impl Trial {
                 shadow.write(*address, bytes, if *write { WRITTEN } else { READ });
                 return known;
             }
-            Event::MemoryUnknown { address, length } => {
+            Event::MemoryUnknown { address, length }
+            | Event::UnknownTransfer {
+                write: true,
+                address,
+                length,
+            } => {
                 shadow.forget(*address, *length);
-                let first = address >> 12;
-                let last = address.saturating_add(length.saturating_sub(1)) >> 12;
-                if last - first < MAX_UNKNOWN_PAGES {
-                    self.pages
-                        .extend((first..=last).map(|page| (page, WRITTEN)));
-                } else {
-                    self.barrier = true;
-                }
+                self.use_pages(*address, *length, WRITTEN);
             }
+            Event::UnknownTransfer {
+                address, length, ..
+            } => self.use_pages(*address, *length, READ),
             Event::Window { .. } | Event::Gap { .. } => {
                 self.pages.extend(shadow.pages());
                 shadow.clear();

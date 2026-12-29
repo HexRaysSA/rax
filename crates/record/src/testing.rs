@@ -10,7 +10,12 @@ use std::collections::HashMap;
 
 /// A chunk that runs each of the first `count` forms once, in their order. It
 /// stores no values, so the rules of the forms have to supply them.
-pub fn straight_chunk(count: usize, registers: &[u64], events: &[(u32, Event)]) -> PageBuilder {
+pub fn straight_chunk(
+    count: usize,
+    context: u64,
+    registers: &Registers,
+    events: &[(u32, Event)],
+) -> PageBuilder {
     let mut page = PageBuilder::new(PageKind::Chunk, 0, 0);
     let mut meta = Vec::new();
     // Instructions, first form, epoch, window, contexts, events, barrier.
@@ -23,13 +28,10 @@ pub fn straight_chunk(count: usize, registers: &[u64], events: &[(u32, Event)]) 
     forms.resize(forms.len() + count, 0);
     page.stream(stream::FORMS, forms);
     page.stream(stream::EDGES, vec![0; count]);
-    let mut state = Registers::new(registers.len());
-    for (cell, value) in registers.iter().enumerate() {
-        state.set(cell as u16, *value);
-    }
-    let mut bytes = vec![0];
-    state.encode(&mut bytes);
-    page.stream(stream::STATE, bytes);
+    let mut state = Vec::new();
+    put_varint(&mut state, context);
+    registers.encode(&mut state);
+    page.stream(stream::STATE, state);
     put_events(&mut page, events);
     page
 }

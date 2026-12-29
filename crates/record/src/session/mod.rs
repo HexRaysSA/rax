@@ -29,7 +29,6 @@ use lane::Lane;
 use plan::Points;
 use std::cell::Cell;
 use std::fmt;
-use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -125,9 +124,10 @@ impl Settings {
     }
 
     fn capabilities(&self) -> Result<Capabilities> {
+        let always = Capabilities::OUTCOMES.with(Capabilities::TRANSITIONS);
         match self.profile {
-            Profile::Coverage => Ok(Capabilities::default()),
-            Profile::Instructions => Ok(Capabilities::INSTRUCTION_BYTES),
+            Profile::Coverage => Ok(always),
+            Profile::Instructions => Ok(always.with(Capabilities::INSTRUCTION_BYTES)),
             Profile::Standard | Profile::Full => Err(FormatError::Unsupported(format!(
                 "the profile `{}` needs registers and memory, which cannot be recorded yet",
                 self.profile.name()
@@ -217,13 +217,7 @@ pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind
         return Err(FormatError::Invalid("second recording of a process"));
     }
     let bytes = preamble(&config, settings.compression)?;
-    let options = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&settings.path);
-    let output = Output::new(options?);
+    let output = Output::new(file::create(&settings.path)?);
     let control = Shared::new()?;
     control.processes.store(1, Ordering::Release);
     output.append(&control, &[bytes])?;

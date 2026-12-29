@@ -13,7 +13,7 @@ mod trial;
 pub use capture::Capture;
 pub use decode::{Chunk, Column, Replay, Step};
 pub use encode::{Encoded, Encoder, Summary};
-pub use event::{CONTEXTS, Event, FIRST_OPTIONAL, Outcome};
+pub use event::{CONTEXTS, Event, FIRST_OPTIONAL, Outcome, UNKNOWN_CONTEXT};
 pub use state::Registers;
 
 /// Every chunk has fewer instructions than this, so that a forged count cannot

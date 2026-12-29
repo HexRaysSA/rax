@@ -49,6 +49,9 @@ impl Flow {
     }
 }
 
+/// The mode of a site when the source of a recording did not tell it.
+pub const UNKNOWN_MODE: u8 = 0xff;
+
 /// A static instruction.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Site {

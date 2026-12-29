@@ -334,7 +334,8 @@ fn coverage_has_no_bytes_and_other_profiles_are_refused() {
     detach().unwrap().unwrap();
     let bytes = test.read();
     let recording = Recording::open(&bytes).unwrap();
-    assert_eq!(recording.config.capabilities, Capabilities::default());
+    let expected = Capabilities::OUTCOMES.with(Capabilities::TRANSITIONS);
+    assert_eq!(recording.config.capabilities, expected);
     let forms = recording.forms(&recording.lanes[0]).unwrap();
     assert_eq!(forms[0].site.flow, crate::form::Flow::Return);
     assert!(forms[0].site.bytes.is_empty());
@@ -343,6 +344,31 @@ fn coverage_has_no_bytes_and_other_profiles_are_refused() {
     settings.profile = Profile::Standard;
     let result = start(settings, Architecture::riscv64(), LaneKind::Process);
     assert!(matches!(result, Err(FormatError::Unsupported(_))));
+}
+
+/// Someone who reads the old file must not lose its contents.
+#[cfg(unix)]
+#[test]
+fn a_new_recording_replaces_the_file() {
+    let test = Test::new("replaced", |_| {});
+    enter(1, 1);
+    step_with(1, None, &[0x67, 0x80, 0, 0], None);
+    detach().unwrap().unwrap();
+    let old = test.read();
+    let mut reader = std::fs::File::open(&test.path).unwrap();
+    // The path can also be a link, which stays one.
+    let link = test.path.with_extension("link");
+    std::os::unix::fs::symlink(&test.path, &link).unwrap();
+    let settings = Settings::new(link.clone());
+    start(settings, Architecture::riscv64(), LaneKind::Process).unwrap();
+    detach().unwrap().unwrap();
+    let is_link = link.is_symlink();
+    std::fs::remove_file(link).unwrap();
+    assert!(is_link);
+    assert_ne!(test.read(), old);
+    let mut seen = Vec::new();
+    std::io::Read::read_to_end(&mut reader, &mut seen).unwrap();
+    assert_eq!(seen, old);
 }
 
 #[test]

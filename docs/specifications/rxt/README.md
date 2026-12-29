@@ -160,6 +160,12 @@ contains; a reader must show everything else as unavailable:
 | 7 | Addresses of accesses are physical. |
 | 8, 9, 10, 11 | Modules, mappings, system calls, exceptions. |
 | 12 | The lanes ran one after the other, so epochs order them exactly. |
+| 13 | Instructions that did not simply retire have an [outcome](#events). |
+| 14 | An instruction followed the previous one of its context directly, unless a gap or a window lies between them. |
+| 15 | Registers that change outside the recorded instructions are reported. |
+
+RAX sets bits 13 and 14 in every recording. They are missing where a recording
+was made from another trace that does not tell.
 
 **Stream 3, properties:** pairs of names and values, each a count and UTF-8
 bytes. They are for people and do not influence reading.
@@ -215,7 +221,8 @@ changes a cell at most once.
 The mode depends on the instruction set. For x86 it is the width of the mode in
 bits (16, 32 or 64). For AArch32 it is 0 for A32, 1 for Thumb and 2 for Jazelle,
 whose instructions have no bytes. For AArch64 it is 0 for A64, 4 for A32 and 5
-for Thumb. Other instruction sets use 0.
+for Thumb. Other instruction sets use 0. Mode 255 means that the mode is not
+known.
 
 | Flow | Meaning | Flow | Meaning |
 |---:|---|---:|---|
@@ -415,8 +422,13 @@ bytes. The bits after the last cell are zero.
 
 There is at least one context, and none is listed twice. The first one runs at the
 start. The others follow in the order in which they first run, each with its
-registers at that time. A cell becomes known only here and through register
-events. A recorder must therefore not let a form change a cell that is unknown.
+registers at that time. A cell becomes known here, through register events, and
+when a form changes it. A rule that uses an unknown cell finds zero. A recorder
+must therefore not use a rule that keeps a part of an unknown cell.
+
+Context 2^63 - 1 stands for contexts that the source of a recording did not tell
+apart. Its instructions may come from several threads, processors or processes,
+so that one need not follow the other.
 
 ### Path
 
@@ -436,9 +448,10 @@ Stream 7 has its code (varint, below 2^16) and the length of its payload (varint
 Stream 8 has the payloads.
 
 An event at position `p` happens before instruction `p`, or after the last one if
-`p` is the number of instructions. Exceptions are codes 5, 6, 7 and 9, which
-describe instruction `p` itself. Transfers come after all other events of their
-position and take effect together with the instruction.
+`p` is the number of instructions. Exceptions are the transfers, which are codes
+5, 6, 7, 11 and 12, and code 9: they describe instruction `p` itself. Transfers
+come after all other events of their position and take effect together with the
+instruction.
 
 | Code | Event | Payload | Effect |
 |---:|---|---|---|
@@ -451,13 +464,14 @@ position and take effect together with the instruction.
 | 8 | Window | number | Another window begins. The shadow is cleared. |
 | 9 | Outcome | 1 faulted, 2 partial, 3 carried out by the system layer, 4 undone | none |
 | 10 | Gap | nothing, or a number of instructions | Execution was left out. The shadow is cleared. |
+| 11, 12 | Unknown transfer, read and write | address, length | An access, or a part of one, whose contents were not observed. After a write the shadow forgets the bytes, as with code 4. |
 
 Addresses, lengths and numbers are varints. Codes below 64 that are not listed
 are errors. Codes from 64 on do not influence how a chunk is read, so a reader may
 ignore those that it does not know.
 
-An instruction follows the previous one of the same context and lane directly,
-unless a gap or the start of a window lies between them. A window also starts
+With capability 14, an instruction follows the previous one of the same context
+and lane directly, unless a gap or the start of a window lies between them. A window also starts
 where a chunk begins in another window than the one in which the previous chunk of
 the lane ended. A recording can be limited to some contexts. Instructions of the
 others are not in the recording and cause no gap.

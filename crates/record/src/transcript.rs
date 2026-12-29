@@ -222,7 +222,11 @@ impl<F: FnMut(&[u8])> Transcript<F> {
                 self.number(*address);
                 self.data(bytes);
             }
-            Event::MemoryUnknown { address, length } | Event::KnownTransfer { address, length } => {
+            Event::MemoryUnknown { address, length }
+            | Event::KnownTransfer { address, length }
+            | Event::UnknownTransfer {
+                address, length, ..
+            } => {
                 self.number(*address);
                 self.number(*length);
             }
