@@ -233,12 +233,18 @@ static void waiting(void) {
     pid_t me = getpid();
     c = fork();
     if (c == 0) {
-        sleep_ms(100);
-        kill(me, SIGUSR2);
-        _exit(0);
+        /* On a busy machine the first signals can come before the wait. */
+        for (;;) {
+            sleep_ms(100);
+            if (getppid() != me)
+                _exit(0);
+            kill(me, SIGUSR2);
+        }
     }
     CHECK_ERR("wait-interrupted", recv_(q, b, 16, NULL, NULL), EINTR);
-    waitpid(c, &status, 0);
+    kill(c, SIGKILL);
+    while (waitpid(c, &status, 0) == -1 && errno == EINTR) {
+    }
     sa.sa_flags = SA_RESTART;
     sigaction(SIGUSR2, &sa, NULL);
     c = fork();
@@ -324,11 +330,18 @@ static void notifying(void) {
     recv_(q, r, 16, NULL, NULL);
     recv_(q, r, 16, NULL, NULL);
     CHECK("notify-owner-gone", syscall(SYS_mq_notify, q, &ev) == 0);
-    /* None while a receiver waits: the message is handed over. */
+    /* None while a receiver waits: the message is handed over. The child
+     * reports that it is about to receive, whenever it gets there. */
+    int began[2];
+    pipe(began);
     c = fork();
     if (c == 0) {
+        write(began[1], "b", 1);
         _exit(recv_(q, r, 16, NULL, NULL) == 4 ? 0 : 1);
     }
+    read(began[0], b, 1);
+    close(began[0]);
+    close(began[1]);
     sleep_ms(200);
     send_(q, "wait", 4, 0, NULL);
     waitpid(c, &status, 0);
@@ -336,7 +349,6 @@ static void notifying(void) {
     CHECK_ERR("notify-none-sent", sigtimedwait(&set, &si, &zero), EAGAIN);
     CHECK("notify-still-registered", syscall(SYS_mq_notify, q, NULL) == 0);
     sigprocmask(SIG_UNBLOCK, &set, NULL);
-    (void)b;
     close(q);
 }
 

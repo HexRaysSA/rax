@@ -40,6 +40,17 @@ static void sleep_ms(int ms) {
     nanosleep(&t, NULL);
 }
 
+/* Whether `cmd` returns `want` within about 10 s. A child that has to wait or
+ * to change a value first can take any time on a busy machine. */
+static int reaches(int id, int num, int cmd, int want) {
+    for (int i = 0; i < 10000; i++) {
+        if (ctl(id, num, cmd, 0) == want)
+            return 1;
+        sleep_ms(1);
+    }
+    return 0;
+}
+
 static void on_usr1(int sig) {
     (void)sig;
 }
@@ -99,8 +110,7 @@ static void waits(void) {
     pid_t c = fork();
     if (c == 0)
         _exit(op(id, 0, -1, 0) == 0 ? 0 : 1);
-    sleep_ms(50);
-    CHECK("ncnt", ctl(id, 0, GETNCNT, 0) == 1);
+    CHECK("ncnt", reaches(id, 0, GETNCNT, 1));
     ctl(id, 0, SETVAL, 1);
     int st = -1;
     waitpid(c, &st, 0);
@@ -117,8 +127,7 @@ static void waits(void) {
     c = fork();
     if (c == 0)
         _exit(op(id, 0, 0, 0) == -1 && errno == EIDRM ? 0 : 1);
-    sleep_ms(50);
-    CHECK("zcnt", ctl(id, 0, GETZCNT, 0) == 1);
+    CHECK("zcnt", reaches(id, 0, GETZCNT, 1));
     semctl(id, 0, IPC_RMID);
     waitpid(c, &st, 0);
     CHECK("removed-while-waiting", WIFEXITED(st) && WEXITSTATUS(st) == 0);
@@ -132,10 +141,10 @@ static void waits(void) {
         sigaction(SIGUSR1, &sa, NULL);
         _exit(op(id, 0, -1, 0) == -1 && errno == EINTR ? 0 : 1);
     }
-    sleep_ms(50);
+    int waited = reaches(id, 0, GETNCNT, 1);
     kill(c, SIGUSR1);
     waitpid(c, &st, 0);
-    CHECK("interrupted", WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK("interrupted", waited && WIFEXITED(st) && WEXITSTATUS(st) == 0);
     semctl(id, 0, IPC_RMID);
 }
 
@@ -158,11 +167,10 @@ static void undo(void) {
         pause();
         _exit(0);
     }
-    sleep_ms(50);
-    int held = ctl(id, 1, GETVAL, 0);
+    int held = reaches(id, 1, GETVAL, 2);
     kill(c, SIGKILL);
     waitpid(c, &st, 0);
-    CHECK("undo-when-killed", held == 2 && ctl(id, 1, GETVAL, 0) == 0);
+    CHECK("undo-when-killed", held && ctl(id, 1, GETVAL, 0) == 0);
     /* Clamped at 0: an increment undone after the value dropped. */
     c = fork();
     if (c == 0) {

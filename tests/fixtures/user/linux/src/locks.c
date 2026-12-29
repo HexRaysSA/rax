@@ -141,28 +141,31 @@ static void releases(void) {
     CHECK("close-after-munmap-releases", free_for_others(0, 0));
 }
 
-/* Holds a lock of `kind` (0 flock, 1 POSIX) until killed, or for `ms`. */
-static pid_t holder(int kind, int ms) {
-    int p[2];
-    pipe(p);
+/* A child that holds a lock of `kind` (0 flock, 1 POSIX) until it is killed,
+ * or until 50 ms after `release` got a byte. */
+static pid_t holder(int kind, int *release) {
+    int ready[2], go[2];
+    char b;
+    pipe(ready);
+    pipe(go);
     pid_t c = fork();
     if (c == 0) {
+        close(go[1]);
         int fd = open(path, O_RDWR);
         if (kind == 0)
             flock(fd, LOCK_EX);
         else
             setlk(fd, F_SETLK, F_WRLCK, 0, 0);
-        write(p[1], "r", 1);
-        if (ms)
-            usleep(ms * 1000);
-        else
-            pause();
+        write(ready[1], "r", 1);
+        if (read(go[0], &b, 1) == 1)
+            usleep(50000);
         _exit(0);
     }
-    char b;
-    close(p[1]);
-    read(p[0], &b, 1);
-    close(p[0]);
+    close(ready[1]);
+    close(go[0]);
+    read(ready[0], &b, 1);
+    close(ready[0]);
+    *release = go[1];
     return c;
 }
 
@@ -170,34 +173,51 @@ static void on_alarm(int sig) {
     (void)sig;
 }
 
+/* Waits for a lock of `kind` while a signal arrives every 30 ms: on a busy
+ * machine the first ones can come before the wait. */
+static int lock_with_alarms(int fd, int kind) {
+    struct itimerval every = {.it_interval = {.tv_usec = 30000}, .it_value = {.tv_usec = 30000}};
+    struct itimerval never;
+    memset(&never, 0, sizeof never);
+    setitimer(ITIMER_REAL, &every, 0);
+    int r = kind == 0 ? flock(fd, LOCK_EX) : setlk(fd, F_SETLKW, F_WRLCK, 0, 1);
+    int error = errno;
+    setitimer(ITIMER_REAL, &never, 0);
+    errno = error;
+    return r;
+}
+
 static void waits(void) {
-    int fd = open(path, O_RDWR);
-    pid_t c = holder(1, 50);
+    int fd = open(path, O_RDWR), release;
+    pid_t c = holder(1, &release);
     CHECK_ERR("setlk-busy", setlk(fd, F_SETLK, F_RDLCK, 0, 1), EAGAIN);
+    write(release, "g", 1);
     CHECK("setlkw-waits", setlk(fd, F_SETLKW, F_RDLCK, 0, 1) == 0);
     waitpid(c, 0, 0);
+    close(release);
     setlk(fd, F_SETLK, F_UNLCK, 0, 0);
-    c = holder(0, 50);
+    c = holder(0, &release);
     CHECK_ERR("flock-busy", flock(fd, LOCK_SH | LOCK_NB), EWOULDBLOCK);
+    write(release, "g", 1);
     CHECK("flock-waits", flock(fd, LOCK_SH) == 0);
     waitpid(c, 0, 0);
+    close(release);
     flock(fd, LOCK_UN);
     /* A signal ends a wait: EINTR, as the handler has no SA_RESTART. */
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_alarm;
     sigaction(SIGALRM, &sa, 0);
-    struct itimerval t = {.it_value = {.tv_usec = 30000}};
-    c = holder(1, 0);
-    setitimer(ITIMER_REAL, &t, 0);
-    CHECK_ERR("setlkw-interrupted", setlk(fd, F_SETLKW, F_WRLCK, 0, 1), EINTR);
+    c = holder(1, &release);
+    CHECK_ERR("setlkw-interrupted", lock_with_alarms(fd, 1), EINTR);
     kill(c, SIGKILL);
     waitpid(c, 0, 0);
-    c = holder(0, 0);
-    setitimer(ITIMER_REAL, &t, 0);
-    CHECK_ERR("flock-interrupted", flock(fd, LOCK_EX), EINTR);
+    close(release);
+    c = holder(0, &release);
+    CHECK_ERR("flock-interrupted", lock_with_alarms(fd, 0), EINTR);
     kill(c, SIGKILL);
     waitpid(c, 0, 0);
+    close(release);
     close(fd);
 }
 

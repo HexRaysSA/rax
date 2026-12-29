@@ -144,7 +144,7 @@ sha256 = "b819784afa16c771c409135f8a3381463a597e7aadf0e03bbfc201cf32e30a47"
 path = "bin/x86_64/locks"
 source = "src/locks.c"
 target = "x86_64-linux-musl"
-sha256 = "f68912e0e8f4c5982ebe6cfefe3a4b6fd27a23d7c143033fd28562c3542ab7a7"
+sha256 = "bb41acca0529af75e90a42e7c362031fc90340d582f67a1c16516ab4b0b6b21a"
 
 [[fixture]]
 path = "bin/x86_64/netlink"
@@ -168,13 +168,13 @@ sha256 = "f224f319e9c6032e7d8840b93ec4ecf95d78e8558c71bd783450984015b0d61f"
 path = "bin/x86_64/sysvsem"
 source = "src/sysvsem.c"
 target = "x86_64-linux-musl"
-sha256 = "857e3edd5a6a94069b3654c560a109cd3621543ff04cdc8be6cefc8d6882109b"
+sha256 = "8cf8177d42a57764a04417dbd3b0b4bbc89dd9d95ea188443c5c84a6c74fb73e"
 
 [[fixture]]
 path = "bin/x86_64/sysvmsg"
 source = "src/sysvmsg.c"
 target = "x86_64-linux-musl"
-sha256 = "e8eb67c027e8df9891f744a5e32b001e5b159ad25509ff27da3645df720343e7"
+sha256 = "f7a1ab805bfb801f680a4ed4473eea0c0cb991897555c8bd76353022698549a4"
 
 [[fixture]]
 path = "bin/x86_64/seccomp"
@@ -198,7 +198,7 @@ sha256 = "88149d5472870bd2c32c29e4db4ab3ac0223fcdf247d65d2789c410580205fdd"
 path = "bin/x86_64/mqueue"
 source = "src/mqueue.c"
 target = "x86_64-linux-musl"
-sha256 = "01c257a7f7247de516fdd4aa34a8b888d399686fab4c529fcb78d4fc33537005"
+sha256 = "970e8ff9b0d2b95f2e2468d70d34dea417402b2f3722c1d5428a877a5c11cff5"
 
 [[fixture]]
 path = "bin/x86_64/sched"
@@ -510,7 +510,7 @@ sha256 = "5dae5610c39fb8e57eb69d818f102e21f3eb3b16f279f37d7f9e958b7d0fd971"
 path = "bin/aarch64/locks"
 source = "src/locks.c"
 target = "aarch64-linux-musl"
-sha256 = "1bcc8b2073845e9faf84490637e3ecd45659d85c2aa09dce9196e1646729e511"
+sha256 = "9b1e2423aeac20b0392b71fcdf66831525addc50342508fe424e123188cbc0b1"
 
 [[fixture]]
 path = "bin/aarch64/netlink"
@@ -534,13 +534,13 @@ sha256 = "9b38c464e5ebf7ccc6a40753456b8edd087641899faac90485c9ee330c46ab84"
 path = "bin/aarch64/sysvsem"
 source = "src/sysvsem.c"
 target = "aarch64-linux-musl"
-sha256 = "ee86fb07ddb5e80a8a470dae8f95332cc243bd91b748d2c07483cdcfef70d2a8"
+sha256 = "30e8dd18d013922d49617f0789fe643d96cca3ef01ae69529fbb5c79c6104b73"
 
 [[fixture]]
 path = "bin/aarch64/sysvmsg"
 source = "src/sysvmsg.c"
 target = "aarch64-linux-musl"
-sha256 = "eb84f2c220ccc4e555582f2fc611c63e1b705fc76405a15e645c9be33bcfe97e"
+sha256 = "91bce49ea71d66079c5af06dc90c0c73ef3ff3e64e79d5781172ee03410b68ea"
 
 [[fixture]]
 path = "bin/aarch64/seccomp"
@@ -564,7 +564,7 @@ sha256 = "b5047f84fad17740257f37e600070070159038b0aeb6f7a3dd7b74ea38808780"
 path = "bin/aarch64/mqueue"
 source = "src/mqueue.c"
 target = "aarch64-linux-musl"
-sha256 = "fb29b14c31d6d2015aecc85251b90e3f92d448d59b6e766bf5cfe4e3a3a8e51d"
+sha256 = "ad57e58b85cfd628adcd8c39ab9401f1042560b7ebd315ec06341f67b052ca32"
 
 [[fixture]]
 path = "bin/aarch64/sched"
@@ -876,7 +876,7 @@ sha256 = "bc8f21c245984e9852a60ba6fccaad39929e789e6c399520e017202f851c65e3"
 path = "bin/riscv64/locks"
 source = "src/locks.c"
 target = "riscv64-linux-musl"
-sha256 = "15d876e24134269c2292f7485e048d19c45d482d43f2994f5f0b3f9656f858b5"
+sha256 = "622a85826cd0f3eb4a2cba47e94751c021b2ed4eea2d1989414f0b1174b5cb23"
 
 [[fixture]]
 path = "bin/riscv64/netlink"
@@ -900,13 +900,13 @@ sha256 = "debdc5495ae047a275ad9eb9afa8a2bd5ee5f0a4c6a1acd56037d08d6873023a"
 path = "bin/riscv64/sysvsem"
 source = "src/sysvsem.c"
 target = "riscv64-linux-musl"
-sha256 = "9891cd8b63bcff401f15c24d37423476204e3608f6f533fec05362db256606b1"
+sha256 = "d5c691f8c047f24b5a60907ac4f1ff10573f010ffc382b233a1ed915106a5414"
 
 [[fixture]]
 path = "bin/riscv64/sysvmsg"
 source = "src/sysvmsg.c"
 target = "riscv64-linux-musl"
-sha256 = "cd7ab426392e83dafd726e99209ad846d118a6c2003368df749bc2ebb1054c39"
+sha256 = "b98f52d9d2e6b4ccf1b11ec1360d3301a14519d5d84440a2e677e4d5b217c61d"
 
 [[fixture]]
 path = "bin/riscv64/seccomp"
@@ -930,7 +930,7 @@ sha256 = "2236b1571310e65bda9f967d840e99d33eac6ac595b66c2c65275414c3f202fd"
 path = "bin/riscv64/mqueue"
 source = "src/mqueue.c"
 target = "riscv64-linux-musl"
-sha256 = "914081d5d6ef996e83fb20b6ad038d3a6fc5ec49a0fb8c31be17d6f347e4045a"
+sha256 = "8b67df65d2cd0ea66e1536b9bfa36e01ee50629bcd74855f1be3ea279fcff86d"
 
 [[fixture]]
 path = "bin/riscv64/sched"
@@ -1152,7 +1152,7 @@ sha256 = "4f4bc3690333197b45e2313245632344429cfa8583dde6b2c57f6eea935c10f5"
 path = "bin/i386/locks"
 source = "src/locks.c"
 target = "x86-linux-musl"
-sha256 = "483e4d110e68414b182094542da4e5bec2887c417d1686c67041a4ad01afc928"
+sha256 = "60d031d5378fab42db667051a5716e408950c1051c45a1e0d28149096f1aaa7f"
 
 [[fixture]]
 path = "bin/i386/threads"
@@ -1296,19 +1296,19 @@ sha256 = "65eadcdcdb94695fc36434452e8d4407f3f67d4b46c3ebe37290b8fa68bb761f"
 path = "bin/i386/sysvsem"
 source = "src/sysvsem.c"
 target = "x86-linux-musl"
-sha256 = "bbb578225ed2a5d62580945fc28cc377bf9a5786e0549ad9a156492bb4f5d1d8"
+sha256 = "b22dc44af8275915c57d689eeacaea89033aabbf0953d49eaf2e7e957b4a54e4"
 
 [[fixture]]
 path = "bin/i386/sysvmsg"
 source = "src/sysvmsg.c"
 target = "x86-linux-musl"
-sha256 = "a9ee5eeb454c815fb39b2b6cb92e0a1ff3b7ae269574accb5eb61719fa62c3af"
+sha256 = "7dbac50dca1632c7bc887e6b65c9dcd4912b86049081187567e205307728404c"
 
 [[fixture]]
 path = "bin/i386/mqueue"
 source = "src/mqueue.c"
 target = "x86-linux-musl"
-sha256 = "d596068d8b668349df56b94ae500324ac96588b677cdfcf35c3298590670d76b"
+sha256 = "ca0ae2443935c066cd2a1f6e050e5da550c001f38798b04d1bf31ff89810335e"
 
 [[fixture]]
 path = "bin/i386/aio"
@@ -1569,7 +1569,7 @@ path = "bin/arm/locks"
 source = "src/locks.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "e2d8d83001774ea5dbf826e51e50bb80fa492dd05082be53024d38a0829e159b"
+sha256 = "9de05f826eca5928c3e0a369b69411f60306da46d93de62556754e575d61f5b1"
 
 [[fixture]]
 path = "bin/arm/netlink"
@@ -1597,14 +1597,14 @@ path = "bin/arm/sysvsem"
 source = "src/sysvsem.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "59e0c5eb3fc9f6f49fc195c73d6682fb0cec6a776ae738037dc67c87c442277a"
+sha256 = "b470c5c588d022649b41a9b373bb7c4e0b90355db0408f815fdc13c463208a38"
 
 [[fixture]]
 path = "bin/arm/sysvmsg"
 source = "src/sysvmsg.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "785d2c1bfee6f94adfa863e5376c957876597e12dd444eff151a7034eb49d833"
+sha256 = "99437e65d0179e94f85d314b9f47024b5ece2c034223974e6592351b72c7345d"
 
 [[fixture]]
 path = "bin/arm/seccomp"
@@ -1625,7 +1625,7 @@ path = "bin/arm/mqueue"
 source = "src/mqueue.c"
 target = "arm-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "14d1c415301c097f5a02b2d78a3acdc378d83870a4129bae0f492a2437076958"
+sha256 = "7ceef9e015fc7f0849bc9ea2ab101cb0282e65e5865c3e9d37355580cbd5a1b4"
 
 [[fixture]]
 path = "bin/arm/sched"
@@ -1961,7 +1961,7 @@ path = "bin/thumb/locks"
 source = "src/locks.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "8f29dc3c2afadc64325687080cb78ec4510487af5b7db5137c471f803f6e443a"
+sha256 = "b4ff325d81d696b63479650520cec04400ddffe07ab2c83860f9c8b7ba31f358"
 
 [[fixture]]
 path = "bin/thumb/netlink"
@@ -1989,14 +1989,14 @@ path = "bin/thumb/sysvsem"
 source = "src/sysvsem.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "ef35d830be5dbb83fe3565b563b9fd696c1abc415d2ca18cfb722d9459afc624"
+sha256 = "740ac65a9b176c0da79aadcedbbb62efe520fefebece3e77bbc1ff5b5782afa3"
 
 [[fixture]]
 path = "bin/thumb/sysvmsg"
 source = "src/sysvmsg.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "720cb112706fe3f8d5bd849fad5706d29f3c6dc5265cc17afc3afc4525b52304"
+sha256 = "8f427e0cb002a0403fc8a0fb9c06d94d776e31e4a54faf0faf84a1011b0f796a"
 
 [[fixture]]
 path = "bin/thumb/seccomp"
@@ -2017,7 +2017,7 @@ path = "bin/thumb/mqueue"
 source = "src/mqueue.c"
 target = "thumb-linux-musleabihf"
 cpu = "cortex_a9-neon-d32"
-sha256 = "d464f15612ac5166857414e0aff62b43bfbe14455ce6a15dde9249446d2293ec"
+sha256 = "103dea2e432b9fb782063d7ff37ab0d79264d32b65a464aea9a44f5393c6b7f4"
 
 [[fixture]]
 path = "bin/thumb/sched"

@@ -46,6 +46,20 @@ static void on_usr1(int sig) {
     (void)sig;
 }
 
+/* A child reports here that its next call is the one it waits in: on a busy
+ * machine it can take any time to get there. */
+static int began[2];
+
+static void report_wait(void) {
+    write(began[1], "b", 1);
+}
+
+static void await_wait(void) {
+    char b;
+    read(began[0], &b, 1);
+    sleep_ms(50);
+}
+
 static void basics(void) {
     int id = msgget(IPC_PRIVATE, 0600);
     CHECK("create", id >= 0);
@@ -136,9 +150,11 @@ static void receivers(void) {
                                 ds.msg_qnum == 1 && ds.msg_lrpid == c);
     /* Removed while waiting. */
     c = fork();
-    if (c == 0)
+    if (c == 0) {
+        report_wait();
         _exit(msgrcv(id, &buf, 16, 9, 0) == -1 && errno == EIDRM ? 0 : 1);
-    sleep_ms(50);
+    }
+    await_wait();
     msgctl(id, IPC_RMID, NULL);
     waitpid(c, &st, 0);
     CHECK("removed-while-waiting", WIFEXITED(st) && WEXITSTATUS(st) == 0);
@@ -153,11 +169,15 @@ static void receivers(void) {
             sa.sa_handler = on_usr1;
             sa.sa_flags = restart ? SA_RESTART : 0;
             sigaction(SIGUSR1, &sa, NULL);
+            report_wait();
             _exit(msgrcv(id, &buf, 16, 0, 0) == -1 && errno == EINTR ? 0 : 1);
         }
-        sleep_ms(50);
-        kill(c, SIGUSR1);
-        waitpid(c, &st, 0);
+        await_wait();
+        /* A signal that still comes before the wait does not end it. */
+        do {
+            kill(c, SIGUSR1);
+            sleep_ms(50);
+        } while (waitpid(c, &st, WNOHANG) == 0);
         CHECK(restart ? "signal-interrupts-sa-restart" : "signal-interrupts",
               WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }
@@ -181,6 +201,7 @@ static void receivers(void) {
 
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
+    pipe(began);
     basics();
     receivers();
     FINISH();

@@ -145,6 +145,14 @@ boots.
 - The build is reproducible: running `build.sh` twice produces identical
   `manifest.toml` hashes, and adding a program leaves the others' hashes
   unchanged.
+- `threads`, `locks`, `mqueue`, `sysvmsg`, and `sysvsem` were rebuilt in
+  December 2026, when their checks stopped depending on the machine's load,
+  with Zig 0.16.0 from ziglang.org. It contains LLVM 21.1.0 instead of the
+  bottle's 21.1.8, which `.comment` names; `build.sh` with the bottle
+  therefore gives other hashes for these five. From the sources before the
+  change, both builds produce the same loaded sections of the last four on
+  every architecture. The checks print the same lines as before, so the
+  recordings of real kernels were kept.
 - Size: 348 binaries (61 programs × 3 architectures, 54 for i386, eight
   of them i386-only, 56 for ARM, one of them ARM-only, and 55 for
   Thumb-2), about 14,000 KiB in total (`du -k`); each
@@ -300,6 +308,11 @@ boots.
    Thumb-2 code), and an ARM-only program's cases go in `cases-arm.txt`.
 4. Run `cargo test --no-default-features --features all-guests,all-personalities,x86_64-suite,smir-jit
    --test user_linux`.
+
+A check must not depend on how fast another process or thread gets somewhere:
+on a busy machine that takes any time. Wait for the state itself (`GETNCNT`
+in `sysvsem`), let the other side report through a pipe that it is about to
+wait (`sysvmsg`), and repeat a signal that has to end a wait until it did.
 
 A case added to `cases.txt` is picked up by the test automatically; a new
 program must also be added to `build.sh`. An override must name its source
