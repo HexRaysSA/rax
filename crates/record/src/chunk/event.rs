@@ -19,6 +19,13 @@ pub enum Outcome {
     Rewound = 4,
 }
 
+impl Outcome {
+    /// Whether the guest went on after the instruction.
+    pub fn has_retired(self) -> bool {
+        self == Self::Emulated
+    }
+}
+
 /// The numbers of contexts are below this.
 pub const CONTEXTS: u64 = 1 << 63;
 

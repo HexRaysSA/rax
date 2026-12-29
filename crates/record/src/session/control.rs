@@ -82,6 +82,10 @@ pub(super) struct Control {
     pub epoch: AtomicU64,
     /// Bytes of the file that are valid.
     pub end: AtomicU64,
+    /// Pages of the file, and those that open lanes still need.
+    pub pages: AtomicU64,
+    /// Bytes that open lanes still need for their last pages.
+    pub reserved: AtomicU64,
     /// Instructions of finished lanes.
     pub instructions: AtomicU64,
     /// Instructions that finished lanes have left out.
@@ -194,6 +198,18 @@ impl Control {
             .state
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 (state & PHASE != OVER).then(|| over(state >> WINDOWS, reason))
+            });
+    }
+
+    /// Ends the recording because its file is full. This replaces an earlier
+    /// reason, since instructions from before that end are missing.
+    pub fn overrun(&self) {
+        let failed = EndReason::Failed as u8;
+        let _ = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                let has_failed = state & PHASE == OVER && (state >> 8) as u8 == failed;
+                (!has_failed).then(|| over(state >> WINDOWS, EndReason::SizeLimit))
             });
     }
 

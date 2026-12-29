@@ -1,7 +1,7 @@
 //! The file of a recording, to which several processes can append.
 
 use super::control::Control;
-use crate::file::Directory;
+use crate::file::{Closing, Directory};
 use crate::wire::{FormatError, Result};
 use std::fs::{File, OpenOptions};
 use std::ops::Deref;
@@ -75,25 +75,70 @@ pub(super) fn create(path: &Path) -> std::io::Result<File> {
 /// behind that others could trip over.
 pub(super) struct Output {
     file: Mutex<File>,
+    /// Bytes that the finished file may have.
+    limit: Option<u64>,
 }
 
+/// What a lane has reserved for its last pages in a file with a limit.
+#[derive(Default)]
+pub(super) struct Reserve(Closing);
+
 impl Output {
-    pub fn new(file: File) -> Self {
+    pub fn new(file: File, limit: Option<u64>) -> Self {
         Self {
             file: Mutex::new(file),
+            limit,
         }
     }
 
-    pub fn append(&self, control: &Control, pages: &[Vec<u8>]) -> Result<()> {
-        let bytes = pages.concat();
+    /// Whether [`Self::offer`] can refuse pages.
+    pub fn has_limit(&self) -> bool {
+        self.limit.is_some()
+    }
+
+    /// Appends pages without regard to the limit. The last pages of a lane use
+    /// what it has reserved.
+    pub fn append(&self, control: &Control, pages: &[Vec<u8>], reserve: Reserve) -> Result<()> {
         let file = self.lock();
         let _other_processes = ProcessLock::new(&file)?;
-        let end = control.end.load(Ordering::Acquire);
-        write_at(&file, &bytes, end)?;
+        let reserved = control.reserved.load(Ordering::Acquire);
+        let listed = control.pages.load(Ordering::Acquire);
         control
-            .end
-            .store(end + bytes.len() as u64, Ordering::Release);
-        Ok(())
+            .reserved
+            .store(reserved - reserve.0.bytes, Ordering::Release);
+        control.pages.store(
+            listed - reserve.0.pages + pages.len() as u64,
+            Ordering::Release,
+        );
+        write(&file, control, pages)
+    }
+
+    /// Appends pages unless the file could not be finished within its limit
+    /// then. `closing` is what the lane needs for its last pages after these.
+    pub fn offer(
+        &self,
+        control: &Control,
+        pages: &[Vec<u8>],
+        reserve: &mut Reserve,
+        closing: Closing,
+    ) -> Result<bool> {
+        let file = self.lock();
+        let _other_processes = ProcessLock::new(&file)?;
+        let length: u64 = pages.iter().map(|page| page.len() as u64).sum();
+        let end = control.end.load(Ordering::Acquire) + length;
+        let reserved = control.reserved.load(Ordering::Acquire) - reserve.0.bytes + closing.bytes;
+        let listed = control.pages.load(Ordering::Acquire) - reserve.0.pages
+            + pages.len() as u64
+            + closing.pages;
+        let needed = (end + reserved).saturating_add(Directory::bound(listed));
+        if self.limit.is_some_and(|limit| needed > limit) {
+            return Ok(false);
+        }
+        write(&file, control, pages)?;
+        control.reserved.store(reserved, Ordering::Release);
+        control.pages.store(listed, Ordering::Release);
+        *reserve = Reserve(closing);
+        Ok(true)
     }
 
     /// Adds the directory once all processes have finished their lanes.
@@ -115,6 +160,17 @@ impl Output {
     fn lock(&self) -> MutexGuard<'_, File> {
         self.file.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Writes pages at the end of the file, which nobody else may use.
+fn write(file: &File, control: &Control, pages: &[Vec<u8>]) -> Result<()> {
+    let bytes = pages.concat();
+    let end = control.end.load(Ordering::Acquire);
+    write_at(file, &bytes, end)?;
+    control
+        .end
+        .store(end + bytes.len() as u64, Ordering::Release);
+    Ok(())
 }
 
 #[cfg(unix)]

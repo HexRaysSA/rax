@@ -15,8 +15,9 @@ mod lane;
 mod plan;
 #[cfg(test)]
 mod tests;
+mod track;
 
-pub use plan::{Place, Plan, Range, parse_number};
+pub use plan::{Place, Plan, Range, parse_number, parse_size};
 
 use crate::arch::{Architecture, Isa};
 use crate::chunk::MAX_INSTRUCTIONS;
@@ -24,7 +25,7 @@ pub use crate::chunk::Outcome;
 use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, preamble};
 use crate::page::Compression;
 use crate::wire::{FormatError, Result};
-use file::{Output, Shared};
+use file::{Output, Reserve, Shared};
 use lane::Lane;
 use plan::Points;
 use std::cell::Cell;
@@ -39,6 +40,10 @@ pub const LONGEST: usize = 16;
 /// Instructions of a chunk by default. At 16 bytes for a row of a plain trace
 /// this corresponds to 4 MiB.
 pub const CHUNK_INSTRUCTIONS: u32 = 1 << 18;
+
+/// Smallest limit for the size of a file. The parts that every file has need
+/// much less.
+pub const MIN_SIZE: u64 = 64 << 10;
 
 /// Whether this process records. Every CPU reads it before it chooses how to
 /// run, so it is not part of the session.
@@ -101,6 +106,9 @@ pub struct Settings {
     pub filter: Filter,
     pub compression: Compression,
     pub chunk_instructions: u32,
+    /// Bytes that the finished file may have, at least [`MIN_SIZE`]. The
+    /// recording ends before the first chunk that has no room.
+    pub max_size: Option<u64>,
     /// Start of the module to which offsets refer, if that is not the program
     /// of each process.
     pub base: Option<u64>,
@@ -118,6 +126,7 @@ impl Settings {
             filter: Filter::default(),
             compression: Compression::default(),
             chunk_instructions: CHUNK_INSTRUCTIONS,
+            max_size: None,
             base: None,
             properties: Vec::new(),
         }
@@ -193,7 +202,7 @@ impl Session {
                 LaneWriter::new(0, name, &self.architecture, self.settings.compression)?;
             let omitted = control.omitted.load(Ordering::Acquire);
             pages.extend(writer.finish(self.reason(), Some(omitted), "")?);
-            self.output.append(control, &pages)?;
+            self.output.append(control, &pages, Reserve::default())?;
         }
         self.output.finish(control)
     }
@@ -212,15 +221,18 @@ pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind
         chunk_instructions: settings.chunk_instructions,
         properties: std::mem::take(&mut settings.properties),
     };
+    if settings.max_size.is_some_and(|size| size < MIN_SIZE) {
+        return Err(FormatError::Invalid("limit for the size of the file"));
+    }
     let mut session = lock(&SESSION);
     if session.is_some() {
         return Err(FormatError::Invalid("second recording of a process"));
     }
     let bytes = preamble(&config, settings.compression)?;
-    let output = Output::new(file::create(&settings.path)?);
+    let output = Output::new(file::create(&settings.path)?, settings.max_size);
     let control = Shared::new()?;
     control.processes.store(1, Ordering::Release);
-    output.append(&control, &[bytes])?;
+    output.append(&control, &[bytes], Reserve::default())?;
     *session = Some(Arc::new(Session {
         settings,
         architecture,
@@ -396,10 +408,11 @@ impl fmt::Display for Totals {
 pub fn detach() -> Option<Result<Totals>> {
     IS_ACTIVE.store(false, Ordering::Release);
     let session = lock(&SESSION).take()?;
-    let reason = session.reason();
     if let Some(lane) = LANE.take() {
-        lane.finish(reason);
+        lane.finish(session.reason());
     }
+    // The last chunk can have exceeded the size of the file.
+    let reason = session.reason();
     let control = &session.control;
     let processes = control.processes.fetch_sub(1, Ordering::AcqRel) - 1;
     let result = match processes {

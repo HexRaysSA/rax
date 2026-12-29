@@ -4,7 +4,9 @@
 //! it is missing, as after an interruption, [`Directory::scan`] finds the same
 //! information by following the page headers.
 
-use crate::page::{FILE_HEADER, PAGE_HEADER, Page, PageBuilder, PageHeader, PageKind};
+use crate::page::{
+    FILE_HEADER, PAGE_HEADER, Page, PageBuilder, PageHeader, PageKind, STREAM_ENTRY,
+};
 use crate::wire::{Cursor, FormatError, Result, put_varint};
 use rax_digest::Sha256;
 
@@ -99,6 +101,14 @@ impl DirectoryBuilder {
 }
 
 impl Directory {
+    /// Most bytes that [`Self::encode`] returns for this number of pages.
+    pub fn bound(pages: u64) -> u64 {
+        // The kind and three numbers of at most 32, 64 and 64 bits.
+        const ENTRY: u64 = 1 + 5 + 10 + 10;
+        const FIXED: usize = PAGE_HEADER + 5 * STREAM_ENTRY + 32 + FOOTER;
+        pages.saturating_mul(ENTRY).saturating_add(FIXED as u64)
+    }
+
     /// Follows the page headers of a file with `length` bytes and stops
     /// before the first page that is missing or cut off. `read` fills a
     /// buffer from an offset.

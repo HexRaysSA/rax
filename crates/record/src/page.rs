@@ -25,7 +25,7 @@ pub const PAGE_HEADER: usize = 64;
 /// Bytes of the page header that the digest covers.
 const DIGESTED_HEADER: usize = 32;
 /// Bytes of one entry in the stream table.
-const STREAM_ENTRY: usize = 12;
+pub(crate) const STREAM_ENTRY: usize = 12;
 /// Largest unpacked stream that a reader accepts.
 pub const MAX_STREAM: usize = 1 << 28;
 

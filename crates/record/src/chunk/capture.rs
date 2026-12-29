@@ -57,6 +57,16 @@ impl Capture {
         self.sites.is_empty() && self.events.is_empty()
     }
 
+    /// Number of finished instructions that have retired.
+    pub fn retired(&self) -> usize {
+        let is_unfinished = |event: &Event| match event {
+            Event::Outcome(outcome) => !outcome.has_retired(),
+            _ => false,
+        };
+        let events = self.events.iter();
+        self.len() - events.filter(|(_, event)| is_unfinished(event)).count()
+    }
+
     /// Approximate bytes in memory.
     pub fn weight(&self) -> usize {
         self.sites.len() * 14

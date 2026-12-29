@@ -2,7 +2,7 @@
 
 use crate::file::Profile;
 use crate::page::Compression;
-use crate::session::{Filter, Place, Plan, Range, Settings, parse_number};
+use crate::session::{Filter, MIN_SIZE, Place, Plan, Range, Settings, parse_number, parse_size};
 use std::path::PathBuf;
 
 /// What the program with these options runs.
@@ -91,6 +91,10 @@ pub struct RecordArgs {
         requires = "record_repeat"
     )]
     pub record_max_windows: Option<u64>,
+    /// Stop before FILE would become larger than SIZE bytes. The suffixes K, M,
+    /// G and T stand for powers of 1024.
+    #[arg(long, value_name = "SIZE", value_parser = parse_limit, requires = "record")]
+    pub record_max_size: Option<u64>,
     /// How much time to spend on compression.
     #[arg(long, value_enum, value_name = "LEVEL", requires = "record")]
     pub record_compression: Option<Compression>,
@@ -100,6 +104,13 @@ fn parse_positive(text: &str) -> Result<u64, String> {
     match parse_number(text)? {
         0 => Err("the number has to be at least 1".into()),
         number => Ok(number),
+    }
+}
+
+fn parse_limit(text: &str) -> Result<u64, String> {
+    match parse_size(text)? {
+        size @ MIN_SIZE.. => Ok(size),
+        _ => Err(format!("the size has to be at least {}K", MIN_SIZE >> 10)),
     }
 }
 
@@ -164,6 +175,7 @@ impl RecordArgs {
                 contexts: contexts.clone(),
             },
             compression: self.record_compression.unwrap_or_default(),
+            max_size: self.record_max_size,
             base: self.record_base,
             ..Settings::new(path.clone())
         }))
@@ -213,7 +225,8 @@ mod tests {
         let options = "--record-start-offset 0x10 --record-end 0x2000 --record-limit 5 \
             --record-start-after 7 --record-repeat --record-max-windows 3 \
             --record-range 0x1000:0x2000,+0:+8 --record-range 1:2 --record-thread 4,5 \
-            --record-process 6 --record-compression archive --record-profile coverage";
+            --record-process 6 --record-compression archive --record-profile coverage \
+            --record-max-size 3M";
         let settings = settings(Guest::Program, options).unwrap();
         let ranges = ["0x1000:0x2000", "+0:+8", "1:2"];
         let plan = Plan {
@@ -233,6 +246,35 @@ mod tests {
         assert_eq!(settings.filter, filter);
         assert_eq!(settings.compression, Compression::Archive);
         assert_eq!(settings.profile, Profile::Coverage);
+        assert_eq!(settings.max_size, Some(3 << 20));
+    }
+
+    #[test]
+    fn sizes_can_have_a_unit() {
+        let sizes = [
+            ("65536", MIN_SIZE),
+            ("0x10000", MIN_SIZE),
+            ("64K", MIN_SIZE),
+            ("64k", MIN_SIZE),
+            ("2G", 2 << 30),
+            ("1T", 1 << 40),
+        ];
+        for (text, size) in sizes {
+            assert_eq!(parse_limit(text), Ok(size), "{text}");
+        }
+        for text in [
+            "65535",
+            "63K",
+            "0",
+            "K",
+            "1P",
+            "1KB",
+            "-1M",
+            "17000000T",
+            "",
+        ] {
+            assert!(parse_limit(text).is_err(), "{text}");
+        }
     }
 
     #[test]

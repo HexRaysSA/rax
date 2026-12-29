@@ -79,6 +79,7 @@ exit status of the guest stay the same.
 | `--record-cpu ID` | Record only these virtual CPUs, counted from 0 (`rax`). |
 | `--record-repeat` | Record again whenever execution returns to the start address. |
 | `--record-max-windows COUNT` | Stop after `COUNT` of these recordings. |
+| `--record-max-size SIZE` | Stop before the file would exceed `SIZE` bytes, at least `64K`. The suffixes `K`, `M`, `G` and `T` stand for powers of 1024. The recording ends with the last chunk that has room, so up to a chunk of each CPU or thread that ran before this moment is missing as well. |
 | `--record-compression LEVEL` | `fast`, `balanced` (default) or `archive`. |
 
 The first condition that applies ends the recording, and the guest goes on at

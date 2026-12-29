@@ -410,6 +410,125 @@ fn threads_write_lanes_of_their_own() {
     assert_eq!(epochs, (0..epochs.len() as u64).collect::<Vec<_>>());
 }
 
+/// Addresses that do not compress well.
+fn noise(seed: u64, count: u64) -> impl Iterator<Item = u64> {
+    let next = |state: &u64| Some(state.wrapping_mul(0x5851_f42d_4c95_7f2d) + 1);
+    std::iter::successors(Some(seed), next)
+        .map(|state| state >> 20)
+        .take(count as usize)
+}
+
+/// Addresses that a lane has executed, and its last page.
+fn executed(recording: &Recording<'_>, lane: &Recorded) -> Vec<u64> {
+    let forms = recording.forms(lane).unwrap();
+    let chunks = (0..lane.chunks()).map(|number| recording.chunk(lane, number).unwrap());
+    let addresses = chunks.flat_map(|chunk| {
+        let path = chunk.path().unwrap().into_iter();
+        let forms = path.map(|form| &forms[chunk.forms[form as usize] as usize]);
+        forms.map(|form| form.site.address).collect::<Vec<_>>()
+    });
+    addresses.collect()
+}
+
+#[test]
+fn a_file_stays_within_its_limit() {
+    // With few instructions in a chunk, the file has several index pages.
+    for (chunk, limit) in [
+        (500, MIN_SIZE),
+        (500, MIN_SIZE + 1),
+        (500, 100_000),
+        (500, 300_000),
+        (20, MIN_SIZE),
+        (20, 400_000),
+    ] {
+        let test = Test::new("size", |settings| {
+            settings.chunk_instructions = chunk;
+            settings.max_size = Some(limit);
+        });
+        enter(1, 1);
+        let count = 60_000;
+        run(noise(limit, count));
+        assert!(!is_active());
+        let totals = detach().unwrap().unwrap();
+        assert_eq!(totals.reason, EndReason::SizeLimit);
+        assert_eq!(totals.instructions % u64::from(chunk), 0);
+
+        let bytes = test.read();
+        let recording = Recording::open(&bytes).unwrap();
+        recording.verify(|_| true).unwrap();
+        assert!(recording.is_complete());
+        let length = bytes.len() as u64;
+        assert!(length <= limit, "{length} bytes instead of {limit}");
+        assert!(length > limit * 7 / 10, "only {length} bytes of {limit}");
+        let lane = &recording.lanes[0];
+        let end = lane.end.as_ref().unwrap();
+        assert_eq!(end.reason, EndReason::SizeLimit);
+        assert_eq!(end.omitted, Some(totals.omitted));
+        let expected: Vec<u64> = noise(limit, totals.instructions).collect();
+        assert_eq!(executed(&recording, lane), expected);
+    }
+}
+
+#[test]
+fn nothing_after_a_chunk_without_room_is_recorded() {
+    let test = Test::new("room", |settings| {
+        settings.max_size = Some(MIN_SIZE);
+        settings.plan.limit = Some(30_000);
+    });
+    enter(1, 1);
+    run(noise(1, 30_100));
+    // The limit was reached first, but its instructions are not in the file.
+    let (totals, lanes) = test.end();
+    assert_eq!(totals.reason, EndReason::SizeLimit);
+    assert_eq!((totals.instructions, totals.omitted), (0, 30_000));
+    assert_eq!(lanes, ["process 1 SizeLimit -30000"]);
+}
+
+#[test]
+fn threads_share_the_limit_for_the_file() {
+    let limit = 200_000;
+    let test = Test::with_lanes("sizes", LaneKind::Thread, |settings| {
+        settings.chunk_instructions = 300;
+        settings.max_size = Some(limit);
+    });
+    std::thread::scope(|scope| {
+        for thread in 1..5 {
+            scope.spawn(move || {
+                enter(1, thread);
+                run(noise(thread, 20_000));
+                leave();
+            });
+        }
+    });
+    let totals = detach().unwrap().unwrap();
+    assert_eq!(totals.reason, EndReason::SizeLimit);
+    let bytes = test.read();
+    assert!(bytes.len() as u64 <= limit, "{} bytes", bytes.len());
+    let recording = Recording::open(&bytes).unwrap();
+    recording.verify(|_| true).unwrap();
+    assert!(recording.is_complete());
+    let mut instructions = 0;
+    for lane in &recording.lanes {
+        let context = recording.chunk(lane, 0).unwrap().context();
+        let addresses = executed(&recording, lane);
+        let expected: Vec<u64> = noise(context, addresses.len() as u64).collect();
+        assert_eq!(addresses, expected);
+        instructions += addresses.len() as u64;
+    }
+    assert_eq!(totals.instructions, instructions);
+}
+
+#[test]
+fn a_limit_that_no_file_can_keep_is_refused() {
+    let _turn = lock(&TURN);
+    let mut settings = Settings::new(PathBuf::from("never-created.rxt"));
+    settings.max_size = Some(MIN_SIZE - 1);
+    let path = settings.path.clone();
+    let result = start(settings, Architecture::riscv64(), LaneKind::Process);
+    assert!(matches!(result, Err(FormatError::Invalid(_))));
+    assert!(!is_active() && !path.exists());
+}
+
 #[test]
 fn a_full_disk_ends_the_recording_but_not_the_guest() {
     let full = PathBuf::from("/dev/full");
@@ -473,6 +592,40 @@ fn a_fork_continues_in_a_lane_of_its_own() {
     ];
     assert_eq!(lanes, expected);
     assert_eq!(totals.instructions, 14);
+}
+
+#[cfg(unix)]
+#[test]
+fn processes_share_the_limit_for_the_file() {
+    let limit = 100_000;
+    let test = Test::new("forks", |settings| {
+        settings.chunk_instructions = 200;
+        settings.max_size = Some(limit);
+    });
+    enter(1, 1);
+    run(noise(1, 1000));
+    let children = [2, 3].map(|process| {
+        fork(|| {
+            enter(process, 1);
+            run(noise(process.into(), 9000));
+            detach();
+        })
+    });
+    children.map(wait);
+    run(noise(4, 9000));
+    let totals = detach().unwrap().unwrap();
+    assert_eq!(totals.reason, EndReason::SizeLimit);
+    let bytes = test.read();
+    assert!(bytes.len() as u64 <= limit, "{} bytes", bytes.len());
+    let recording = Recording::open(&bytes).unwrap();
+    recording.verify(|_| true).unwrap();
+    assert!(recording.is_complete());
+    let ends = recording
+        .lanes
+        .iter()
+        .map(|lane| lane.end.as_ref().unwrap());
+    let recorded: u64 = ends.map(|end| end.instructions).sum();
+    assert_eq!(recorded, totals.instructions);
 }
 
 #[cfg(unix)]

@@ -2,9 +2,10 @@
 
 use super::control::Verdict;
 use super::plan::Points;
+use super::track::Track;
 use super::{Context, Here, LONGEST, Session};
 use crate::chunk::{Capture, Event, Outcome};
-use crate::file::{EndReason, LaneWriter, Profile};
+use crate::file::{EndReason, Profile};
 use crate::flow;
 use crate::form::Site;
 use crate::wire::{FormatError, Result};
@@ -28,10 +29,10 @@ enum Encoder {
     /// holds for the next state.
     Unopened,
     /// The lane of the process from which this one was forked.
-    Forked(Box<LaneWriter>),
-    Idle(Box<LaneWriter>),
+    Forked(Box<Track>),
+    Idle(Box<Track>),
     /// A thread encodes chunks while the guest goes on.
-    Busy(SyncSender<Job>, JoinHandle<Result<Box<LaneWriter>>>),
+    Busy(SyncSender<Job>, JoinHandle<Result<Box<Track>>>),
     /// A chunk could not be written.
     Failed,
 }
@@ -139,7 +140,7 @@ impl Lane {
     fn announce(&mut self) {
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         match self.open(encoder) {
-            Ok(writer) => self.encoder = Encoder::Idle(writer),
+            Ok(track) => self.encoder = Encoder::Idle(track),
             Err(error) => self.session.fail(&error),
         }
     }
@@ -186,7 +187,7 @@ impl Lane {
     /// Finishes the instruction. Without an outcome, it simply retired.
     #[inline]
     pub fn end(&mut self, outcome: Option<Outcome>) {
-        let has_retired = matches!(outcome, None | Some(Outcome::Emulated));
+        let has_retired = outcome.is_none_or(Outcome::has_retired);
         let (control, plan) = (&self.session.control, &self.session.settings.plan);
         if let Action::Record { site, window } = self.action {
             if let Some(outcome) = outcome {
@@ -235,13 +236,13 @@ impl Lane {
             Encoder::Failed => return Ok(Encoder::Failed),
             Encoder::Busy(jobs, thread) => (jobs, thread),
             encoder => {
-                let writer = self.open(encoder)?;
+                let track = self.open(encoder)?;
                 let (sender, receiver) = sync_channel(WAITING);
                 let session = Arc::clone(&self.session);
                 let thread = without_signals(|| {
                     std::thread::Builder::new()
                         .name("recording".into())
-                        .spawn(move || encode(&session, writer, &receiver))
+                        .spawn(move || encode(&session, track, &receiver))
                 });
                 (sender, thread?)
             }
@@ -254,30 +255,25 @@ impl Lane {
     }
 
     /// Writes the first page of the lane if there is none.
-    fn open(&self, encoder: Encoder) -> Result<Box<LaneWriter>> {
+    fn open(&self, encoder: Encoder) -> Result<Box<Track>> {
         let session = &self.session;
-        let number = || session.control.lanes.fetch_add(1, Ordering::AcqRel);
         let name = session.lane_name(self.context);
-        let (writer, pages) = match encoder {
-            Encoder::Idle(writer) => return Ok(writer),
+        let track = match encoder {
+            Encoder::Idle(track) => return Ok(track),
             Encoder::Busy(jobs, thread) => {
                 drop(jobs);
                 return join(thread);
             }
-            Encoder::Forked(writer) => writer.separate(number(), &name)?,
-            Encoder::Unopened => {
-                let compression = session.settings.compression;
-                LaneWriter::new(number(), &name, &session.architecture, compression)?
-            }
+            Encoder::Forked(track) => track.separate(session, &name)?,
+            Encoder::Unopened => Track::new(session, &name)?,
             Encoder::Failed => unreachable!("a lane that failed writes nothing"),
         };
-        session.output.append(&session.control, &pages)?;
-        Ok(Box::new(writer))
+        Ok(Box::new(track))
     }
 
     /// Writes everything that has been captured, without another thread.
-    /// Returns the writer of the lane if it is in the file.
-    fn settle(&mut self) -> Result<Option<Box<LaneWriter>>> {
+    /// Returns the track of the lane if it has one.
+    fn settle(&mut self) -> Result<Option<Box<Track>>> {
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         if matches!(encoder, Encoder::Unopened | Encoder::Forked(_)) {
             self.encoder = encoder;
@@ -286,20 +282,19 @@ impl Lane {
         if matches!(encoder, Encoder::Failed) {
             return Ok(None);
         }
-        let mut writer = self.open(encoder)?;
+        let mut track = self.open(encoder)?;
         if !self.capture.is_empty() {
             let (capture, epoch) = self.job();
-            let pages = writer.write(capture, epoch)?;
-            self.session.output.append(&self.session.control, &pages)?;
+            track.write(&self.session, capture, epoch)?;
         }
-        Ok(Some(writer))
+        Ok(Some(track))
     }
 
     /// Makes the process ready for a fork: no other thread runs, and the
     /// file contains everything so far.
     pub fn before_fork(&mut self) {
         match self.settle() {
-            Ok(Some(writer)) => self.encoder = Encoder::Idle(writer),
+            Ok(Some(track)) => self.encoder = Encoder::Idle(track),
             Ok(None) => {}
             Err(error) => self.session.fail(&error),
         }
@@ -310,24 +305,25 @@ impl Lane {
         self.omitted = 0;
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         self.encoder = match encoder {
-            Encoder::Idle(writer) => Encoder::Forked(writer),
+            Encoder::Idle(track) => Encoder::Forked(track),
             encoder => encoder,
         };
     }
 
     /// Ends the lane.
     pub fn finish(mut self, reason: EndReason) {
+        let track = self.settle();
         let control = &self.session.control;
         control.omitted.fetch_add(self.omitted, Ordering::AcqRel);
-        let result = self.settle().and_then(|writer| {
-            let Some(writer) = writer else {
+        let result = track.and_then(|track| {
+            let Some(track) = track else {
                 return Ok(());
             };
-            let instructions = writer.instructions();
-            let pages = writer.finish(reason, Some(self.omitted), "")?;
-            self.session.output.append(&self.session.control, &pages)?;
-            let total = &self.session.control.instructions;
-            total.fetch_add(instructions, Ordering::AcqRel);
+            control.omitted.fetch_add(track.refused(), Ordering::AcqRel);
+            let instructions = track.finish(&self.session, reason, self.omitted)?;
+            control
+                .instructions
+                .fetch_add(instructions, Ordering::AcqRel);
             Ok(())
         });
         if let Err(error) = result {
@@ -336,19 +332,14 @@ impl Lane {
     }
 }
 
-fn encode(
-    session: &Session,
-    mut writer: Box<LaneWriter>,
-    jobs: &Receiver<Job>,
-) -> Result<Box<LaneWriter>> {
+fn encode(session: &Session, mut track: Box<Track>, jobs: &Receiver<Job>) -> Result<Box<Track>> {
     for (capture, epoch) in jobs {
-        let pages = writer.write(capture, epoch)?;
-        session.output.append(&session.control, &pages)?;
+        track.write(session, capture, epoch)?;
     }
-    Ok(writer)
+    Ok(track)
 }
 
-fn join(thread: JoinHandle<Result<Box<LaneWriter>>>) -> Result<Box<LaneWriter>> {
+fn join(thread: JoinHandle<Result<Box<Track>>>) -> Result<Box<Track>> {
     let failed = |_| Err(FormatError::Io("the encoder has failed".into()));
     thread.join().unwrap_or_else(failed)
 }

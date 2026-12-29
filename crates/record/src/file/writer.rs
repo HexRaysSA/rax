@@ -5,7 +5,7 @@ use super::directory::{Directory, DirectoryBuilder};
 use super::index::IndexBuilder;
 use super::lane::{EndReason, LaneEnd, LaneStart, Origin};
 use crate::arch::Architecture;
-use crate::chunk::{Capture, Encoder};
+use crate::chunk::{Capture, Encoder, Summary};
 use crate::page::{Compression, FileHeader, MAJOR, MINOR, PageHeader};
 use crate::wire::Result;
 use std::io::Write;
@@ -65,14 +65,56 @@ impl<W: Write> Writer<W> {
     }
 }
 
+/// What the last pages of a lane tell about its chunks.
+#[derive(Clone, Default)]
+struct Progress {
+    index: IndexBuilder,
+    chunks: u64,
+    instructions: u64,
+    forms: u64,
+}
+
+impl Progress {
+    /// Counts the chunk that `encoder` has just encoded.
+    fn add(&mut self, encoder: &Encoder, summary: &Summary) {
+        self.index.add(summary);
+        self.chunks += 1;
+        self.instructions = encoder.instructions();
+        self.forms = encoder.forms() as u64;
+    }
+
+    /// The pages that end the lane.
+    fn finish(
+        mut self,
+        (lane, compression): (u32, Compression),
+        reason: EndReason,
+        omitted: Option<u64>,
+        detail: &str,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut pages = Vec::new();
+        if !self.index.is_empty() {
+            pages.push(self.index.finish().encode(lane).seal(compression)?);
+        }
+        let end = LaneEnd {
+            reason,
+            instructions: self.instructions,
+            forms: self.forms,
+            chunks: self.chunks,
+            omitted,
+            detail: detail.into(),
+        };
+        pages.push(end.encode(lane).seal(compression)?);
+        Ok(pages)
+    }
+}
+
 /// Turns the captures of one lane into pages.
 #[derive(Clone)]
 pub struct LaneWriter {
     lane: u32,
     compression: Compression,
     encoder: Encoder,
-    index: IndexBuilder,
-    chunks: u64,
+    progress: Progress,
 }
 
 impl LaneWriter {
@@ -92,8 +134,7 @@ impl LaneWriter {
             lane,
             compression,
             encoder: Encoder::new(lane, architecture),
-            index: IndexBuilder::new(0),
-            chunks: 0,
+            progress: Progress::default(),
         };
         Ok((writer, vec![start.encode(lane).seal(compression)?]))
     }
@@ -102,11 +143,12 @@ impl LaneWriter {
     /// that wrote this lane. Everything that was captured before must have
     /// been written.
     pub fn separate(self, lane: u32, name: &str) -> Result<(Self, Vec<Vec<u8>>)> {
+        let forms = self.encoder.forms() as u64;
         let start = LaneStart {
             origin: Some(Origin {
                 lane: self.lane,
                 instruction: self.encoder.instructions(),
-                forms: self.encoder.forms() as u64,
+                forms,
             }),
             name: name.into(),
         };
@@ -114,8 +156,10 @@ impl LaneWriter {
             lane,
             compression: self.compression,
             encoder: self.encoder.separate(lane),
-            index: IndexBuilder::new(0),
-            chunks: 0,
+            progress: Progress {
+                forms,
+                ..Progress::default()
+            },
         };
         let page = start.encode(lane).seal(self.compression)?;
         Ok((writer, vec![page]))
@@ -123,56 +167,86 @@ impl LaneWriter {
 
     /// Instructions written so far.
     pub fn instructions(&self) -> u64 {
-        self.encoder.instructions()
+        self.progress.instructions
     }
 
     /// Encodes a chunk. `epoch` orders the chunks of different lanes.
     pub fn write(&mut self, capture: Capture, epoch: u64) -> Result<Vec<Vec<u8>>> {
+        let (mut pages, summary) = self.encode(capture, epoch)?;
+        self.progress.add(&self.encoder, &summary);
+        pages.extend(self.full_index()?);
+        Ok(pages)
+    }
+
+    /// Encodes a chunk that may have no room. `append` gets the pages of the
+    /// chunk and the number of bytes that the lane then needs for its last
+    /// pages. If it returns `false`, the lane goes on without the chunk, and
+    /// only [`Self::finish`] is allowed after that.
+    pub fn offer(
+        &mut self,
+        capture: Capture,
+        epoch: u64,
+        append: impl FnOnce(&[Vec<u8>], Closing) -> Result<bool>,
+    ) -> Result<bool> {
+        let (mut pages, summary) = self.encode(capture, epoch)?;
+        let before = self.progress.clone();
+        self.progress.add(&self.encoder, &summary);
+        pages.extend(self.full_index()?);
+        let is_accepted = append(&pages, self.closing()?)?;
+        if !is_accepted {
+            self.progress = before;
+        }
+        Ok(is_accepted)
+    }
+
+    fn encode(&mut self, capture: Capture, epoch: u64) -> Result<(Vec<Vec<u8>>, Summary)> {
         let encoded = self.encoder.encode(capture, epoch)?;
         let mut pages = Vec::new();
         if let Some(code) = encoded.code {
             pages.push(code.seal(self.compression)?);
         }
         pages.push(encoded.chunk.seal(self.compression)?);
-        self.index.add(&encoded.summary);
-        self.chunks += 1;
-        if self.index.is_full() {
-            pages.push(
-                self.index
-                    .finish()
-                    .encode(self.lane)
-                    .seal(self.compression)?,
-            );
+        Ok((pages, encoded.summary))
+    }
+
+    fn full_index(&mut self) -> Result<Option<Vec<u8>>> {
+        let index = &mut self.progress.index;
+        if !index.is_full() {
+            return Ok(None);
         }
-        Ok(pages)
+        let page = index.finish().encode(self.lane).seal(self.compression)?;
+        Ok(Some(page))
+    }
+
+    /// What [`Self::finish`] needs at most if it gets no details.
+    pub fn closing(&self) -> Result<Closing> {
+        let settings = (self.lane, self.compression);
+        // The reason has one byte, and this number is the longest one.
+        let omitted = Some(u64::MAX);
+        let progress = self.progress.clone();
+        let pages = progress.finish(settings, EndReason::Completed, omitted, "")?;
+        Ok(Closing {
+            pages: pages.len() as u64,
+            bytes: pages.iter().map(|page| page.len() as u64).sum(),
+        })
     }
 
     /// Ends the lane. `omitted` counts instructions that ran without being
     /// recorded.
     pub fn finish(
-        mut self,
+        self,
         reason: EndReason,
         omitted: Option<u64>,
         detail: &str,
     ) -> Result<Vec<Vec<u8>>> {
-        let mut pages = Vec::new();
-        if !self.index.is_empty() {
-            pages.push(
-                self.index
-                    .finish()
-                    .encode(self.lane)
-                    .seal(self.compression)?,
-            );
-        }
-        let end = LaneEnd {
-            reason,
-            instructions: self.encoder.instructions(),
-            forms: self.encoder.forms() as u64,
-            chunks: self.chunks,
-            omitted,
-            detail: detail.into(),
-        };
-        pages.push(end.encode(self.lane).seal(self.compression)?);
-        Ok(pages)
+        let settings = (self.lane, self.compression);
+        self.progress.finish(settings, reason, omitted, detail)
     }
+}
+
+/// The size of the pages that end a lane.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Closing {
+    pub pages: u64,
+    pub bytes: u64,
 }

@@ -38,6 +38,21 @@ pub fn parse_number(text: &str) -> Result<u64, String> {
     number.map_err(|_| format!("`{text}` is not a number, such as 4096 or 0x1000"))
 }
 
+/// Reads a number of bytes. The suffixes `K`, `M`, `G` and `T` stand for powers
+/// of 1024.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let units = [('K', 10), ('M', 20), ('G', 30), ('T', 40)];
+    let found = units.into_iter().find_map(|(unit, shift)| {
+        Some((text.strip_suffix([unit, unit.to_ascii_lowercase()])?, shift))
+    });
+    let (digits, shift) = found.unwrap_or((text, 0));
+    let number = parse_number(digits)
+        .map_err(|_| format!("`{text}` is not a size, such as 65536, 64K or 2G"))?;
+    number
+        .checked_mul(1 << shift)
+        .ok_or_else(|| format!("the size {text} is too large"))
+}
+
 /// Reads `START:END`. A plus sign in front of both makes them offsets.
 impl FromStr for Range {
     type Err = String;

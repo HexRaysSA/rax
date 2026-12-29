@@ -323,6 +323,36 @@ fn a_limit_applies_to_all_processes_together() {
     assert!(files.trace().len() > 50000);
 }
 
+#[test]
+fn a_file_does_not_exceed_its_limit() {
+    for arch in ["x86_64", "aarch64"] {
+        let files = Files::new();
+        let fork = program(arch, "fork");
+        let full = run(
+            &[&files.options()[..], &[&fork]].concat(),
+            &[],
+            None,
+            Duration::from_secs(60),
+        );
+        assert!(files.bytes().len() > 100_000, "{arch}: {}", full.stderr);
+
+        let files = Files::new();
+        let limit = ["--record-max-size", "64K", &fork];
+        let options = [&files.options()[..], &limit].concat();
+        let result = run(&options, &[], None, Duration::from_secs(60));
+        assert_eq!((result.status, &result.stdout), (full.status, &full.stdout));
+        let message = "the size limit was reached";
+        assert!(result.stderr.contains(message), "{}", result.stderr);
+        let bytes = files.bytes();
+        assert!(bytes.len() <= 64 << 10, "{arch}: {} bytes", bytes.len());
+        let recording = open(&bytes);
+        assert!(recording.is_complete() && recording.directory.finished);
+        let ends = recording.lanes.iter().map(|lane| lane.end.as_ref());
+        let is_full = |end: &EndReason| *end == EndReason::SizeLimit;
+        assert!(ends.map(|end| end.unwrap().reason).any(|end| is_full(&end)));
+    }
+}
+
 /// A program that consists of `code` at 0x10000, which it can change.
 fn program_with_code(name: &str, machine: u16, flags: u32, is_64_bit: bool, code: &[u8]) -> String {
     let (header, segment) = if is_64_bit { (64, 56) } else { (52, 32) };
