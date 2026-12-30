@@ -89,6 +89,7 @@ use super::abi::Sysno;
 use super::abi::errno::Errno;
 use super::abi::errno_table::*;
 use super::process::{Peers, ProcState, Thread, Threads};
+use super::recording;
 use super::wait::{Resume, Wait};
 use dirents::Dirent;
 
@@ -1214,8 +1215,27 @@ impl Call {
 }
 
 /// Dispatches the native-ABI system call for thread `t`; `peers` are the
-/// other threads, and threads the call creates are appended to `spawned`.
+/// other threads, and threads the call creates are appended to `spawned`. A
+/// recording gets the call and its result.
 pub fn dispatch(
+    p: &mut ProcState,
+    t: &mut Thread,
+    peers: Peers<'_>,
+    spawned: &mut Vec<Thread>,
+    call: Call,
+) -> Outcome {
+    let (abi, nr, others) = (p.abi, call.nr, spawned.len());
+    if call.resume.is_none() {
+        let name = abi.sysno(nr).map(Sysno::name);
+        recording::called(t.tid, name, nr, &call.args);
+    }
+    let outcome = run(p, t, peers, spawned, call);
+    // After a fork, this is the thread of the child.
+    recording::dispatched(abi, t.tid, nr, &outcome, &spawned[others..]);
+    outcome
+}
+
+fn run(
     p: &mut ProcState,
     t: &mut Thread,
     peers: Peers<'_>,
@@ -1391,12 +1411,16 @@ pub fn dispatch_compat(
     args: [u64; 6],
     recheck: bool,
 ) -> Outcome {
+    recording::called(t.tid, None, nr, &args);
     let mut spawned = Vec::new();
     let mut c = Ctx::new(p, t, peers, &mut spawned);
-    if let Some(outcome) = seccomp::entry(&mut c, nr, args, seccomp::Entry::Compat, recheck) {
+    let filtered = seccomp::entry(&mut c, nr, args, seccomp::Entry::Compat, recheck);
+    let is_filtered = filtered.is_some();
+    let outcome = filtered.unwrap_or(Outcome::Return(Errno(ENOSYS).as_return()));
+    recording::dispatched(p.abi, t.tid, nr, &outcome, &[]);
+    if is_filtered {
         return outcome;
     }
-    let outcome = Outcome::Return(Errno(ENOSYS).as_return());
     if p.config.strace {
         eprintln!(
             "[{}] int80 syscall {nr}({:#x}, {:#x}, {:#x}) = -1 ENOSYS",

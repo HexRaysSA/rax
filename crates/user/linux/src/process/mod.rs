@@ -703,6 +703,12 @@ impl ProcState {
         }
     }
 
+    /// Ends the process.
+    pub(super) fn end(&mut self, status: ExitStatus) {
+        crate::recording::process_ended(self.pid, &status);
+        self.exit = Some(status);
+    }
+
     /// The action for a validated Linux signal number.
     pub(super) fn signal_action(&self, signal: i32) -> SigAction {
         let index = (signal - 1) as usize;

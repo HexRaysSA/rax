@@ -25,6 +25,7 @@
 //! | [`priority`] | Tasks' scheduling attributes and I/O priorities |
 //! | [`rseq`] | Restartable sequences on the return to user mode |
 //! | [`ptrace`] | Process tracing between `rax-user` processes: links, messages, register sets, system-call stops, steps |
+//! | `recording` | What a recording learns about calls, signals and ends |
 //! | [`syscall`] | System-call dispatch and handlers |
 //! | [`signal`] | Signals: records, queues, frames, delivery |
 //! | [`futex`] | Futex wait queues, PI ownership, robust lists |
@@ -63,6 +64,7 @@ pub mod priority;
 pub mod process;
 pub mod procfs;
 pub mod ptrace;
+mod recording;
 pub mod rseq;
 pub mod runtime_files;
 pub mod scheduling;

@@ -184,6 +184,17 @@ impl Shared<'_> {
         }
     }
 
+    /// Whether the process has come to its end, also because the caller was its
+    /// last thread.
+    fn is_over(&mut self) -> bool {
+        let has_ended = self.proc.exit_code.is_some() || self.proc.failure.is_some();
+        let is_empty = self.proc.threads.is_empty() && self.in_flight.is_empty();
+        if is_empty && !has_ended {
+            self.proc.end(self.last_exit);
+        }
+        is_empty || has_ended
+    }
+
     fn enqueue_new_threads(&mut self) -> bool {
         let mut added = false;
         for &tid in self.proc.threads.keys() {
@@ -459,6 +470,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             }
             return;
         };
+        g.proc.record_thread(tid);
 
         // 1. Check termination, already-exited, suspension, startup gate, or wait state.
         if let Some(code) = t.terminate.take() {
@@ -484,9 +496,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             apply_outcome(g.proc, t, Outcome::ThreadTerminate(code), &mut last_exit);
             g.last_exit = last_exit;
             release_quiesce(shared, &mut g, tid);
-            if g.proc.threads.is_empty() && g.in_flight.is_empty() {
-                let code = g.last_exit;
-                g.proc.exit_code.get_or_insert(code);
+            if g.is_over() {
                 g.stop_all = true;
             }
             shared.state_cv.notify_all();
@@ -505,10 +515,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
             apply_outcome(g.proc, t, Outcome::ThreadExit(code), &mut last_exit);
             g.last_exit = last_exit;
             let exited = !g.proc.threads.contains_key(&tid);
-            if g.proc.exit_code.is_some()
-                || g.proc.failure.is_some()
-                || (g.proc.threads.is_empty() && g.in_flight.is_empty())
-            {
+            if g.is_over() {
                 g.stop_all = true;
             }
             release_quiesce(shared, &mut g, tid);
@@ -659,7 +666,6 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
                 || g.proc.vm.has_code_bitmap()
                 || t.cpu.is_arm64ec());
 
-        g.proc.record_thread(tid);
         let stop = if is_hybrid {
             run_cpu(g.proc, &mut t.cpu, shared.slice_insns)
         } else {
@@ -791,10 +797,7 @@ fn worker_loop(shared: &SyncState<'_>, tid: u32) {
         }
 
         let thread_gone = !g.proc.threads.contains_key(&tid);
-        if g.proc.exit_code.is_some()
-            || g.proc.failure.is_some()
-            || (g.proc.threads.is_empty() && g.in_flight.is_empty())
-        {
+        if g.is_over() {
             g.stop_all = true;
             g.kick_all_in_flight(kick_bits::STOP);
             shared.spawn_cv.notify_all();

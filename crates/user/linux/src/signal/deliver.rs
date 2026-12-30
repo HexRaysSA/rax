@@ -266,7 +266,7 @@ fn complete_signal(p: &mut ProcState, th: &mut Threads<'_>, info: &SigInfo, dest
         // The signal will be fatal to the whole group: start the group
         // exit now rather than after the thread dequeues it (not for a
         // traced thread, whose tracer sees the signal first).
-        p.exit = Some(ExitStatus::Signaled {
+        p.end(ExitStatus::Signaled {
             info: *info,
             pc: t.cpu.pc(),
             core: false,
@@ -732,7 +732,7 @@ impl LinuxProcess {
             if sig != SIGKILL && self.group_exit_event(idx, sig, how) {
                 return Next::Traced;
             }
-            self.state.exit = Some(ExitStatus::Signaled { info, pc, core });
+            self.state.end(ExitStatus::Signaled { info, pc, core });
             return Next::Exit;
         }
     }
@@ -750,11 +750,13 @@ impl LinuxProcess {
             force_sigsegv(p, &mut th, d.sig);
         }
         let t = th.current().expect("running thread");
+        let source = t.cpu.pc();
         if frame::setup_rt_frame(t, &p.space, d, p.sigtramp).is_err() {
             force_sigsegv(p, &mut th, d.sig);
             return false;
         }
         let t = th.current().expect("running thread");
+        crate::recording::signal(t.tid, &d.info, source);
         // Installing the handler is a guest exception/return-to-user event,
         // even when the preceding adapter exit was only a budget yield.
         if let GuestCpu::Aarch64(cpu) = &mut t.cpu {
@@ -843,6 +845,9 @@ impl LinuxProcess {
                             let cpu = &mut self.threads[idx].cpu;
                             cpu.set_pc(continue_pc);
                             cpu.set_syscall_result(-(EINTR as i64) as u64);
+                            if let Some(entry) = entry {
+                                crate::recording::interrupted(self.state.abi, tid, entry.nr);
+                            }
                         }
                     }
                     let delivered = self.handle_signal(idx, &d);

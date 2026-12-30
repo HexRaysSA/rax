@@ -31,6 +31,7 @@
 //! | [`mig`] | The kernel's MIG servers (host, task, thread, port, VM, clock) |
 //! | [`process`] | Processes, threads, and process families |
 //! | [`psynch`] | Kernel wait queues of pthread mutexes, condition variables, and read-write locks |
+//! | `recording` | What a recording learns about calls, signals, exceptions and ends |
 //! | [`scheduling`] | Thread slices, image swaps, waits, and bounded execution |
 //! | [`signal`] | Signals |
 //! | [`syscall`] | System calls and Mach traps |
@@ -66,6 +67,7 @@ pub(crate) mod parallel;
 pub(crate) mod pauth;
 pub mod process;
 pub mod psynch;
+mod recording;
 pub mod runtime_files;
 pub mod scheduling;
 pub mod shared_region;

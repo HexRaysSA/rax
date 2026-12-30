@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use rax_record::system::{Cause, End};
+
 #[path = "../recorded.rs"]
 mod recorded;
 
@@ -118,6 +120,43 @@ fn a_recording_has_the_instructions_of_a_program() {
             let has = |end: &str| places.iter().any(|path| path.ends_with(end));
             assert!(has(&format!("\\{name}")), "{label}: {places:?}");
             assert!(has(".dll"), "{label}: {places:?}");
+            let history = files.history(&label);
+            // The program calls functions of KERNEL32.DLL, which RAX carries out.
+            let mut names = history.names().into_iter();
+            assert!(
+                names.all(|name| name.starts_with("KERNEL32.DLL!")),
+                "{label}"
+            );
+            let (last, result) = history
+                .calls
+                .iter()
+                .rfind(|(call, _)| call.context == 8)
+                .unwrap();
+            assert_eq!(last.name, "KERNEL32.DLL!ExitProcess", "{label}");
+            assert_eq!(*result, None, "{label}");
+            // The process ends with the value that it has passed.
+            let ends: Vec<_> = history.processes.values().copied().collect();
+            let [End::Exited(status)] = *ends else {
+                panic!("{label}: {ends:?}");
+            };
+            assert_eq!(last.arguments, [u64::from(status as u32)], "{label}");
+            if threads == 1 {
+                assert_eq!(status as u32, GUEST_EXIT, "{label}");
+                assert_eq!(history.calls.len(), 5, "{label}");
+                assert!(history.exceptions.is_empty(), "{label}");
+                continue;
+            }
+            // One thread runs a procedure that another has queued.
+            let ends: Vec<_> = history.threads.values().copied().collect();
+            // The last one was terminated before its first instruction.
+            assert_eq!(ends, [37, 41, 61].map(End::Exited), "{label}");
+            let causes: Vec<_> = history
+                .exceptions
+                .iter()
+                .map(|it| (it.cause, &*it.name))
+                .collect();
+            assert_eq!(causes, [(Cause::Signal, "APC")], "{label}");
+            assert_eq!(history.resumed, 1, "{label}");
         }
     }
 }

@@ -1,16 +1,17 @@
 //! Recordings of Linux programs (`rax-user --record`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use rax::user::linux::abi::errno::Errno;
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Capabilities, EndReason};
 use rax_record::session::{Place, Plan};
-use rax_record::system::SystemEvent;
+use rax_record::system::{End, SystemEvent};
 
 use super::fixtures::{ARCHES, ARM, COMPAT, Case, I386, cases, check_case, compat_cases};
 use super::recorded::{
-    Files, Instruction, State, counts, lane_process, open, read, selections, system,
+    Files, Instruction, State, counts, lane_process, missing, open, read, selections, system,
 };
 use super::sha256;
 use super::support::{Run, fixtures, run, temp_file};
@@ -27,7 +28,145 @@ fn check_program(arch: &str, case: &Case, options: &[&str]) -> usize {
     let mut all = files.options().to_vec();
     all.extend_from_slice(options);
     check_case(arch, case, &all, &[]);
-    files.compare(&format!("{arch}/{} {options:?}", case.name))
+    let label = format!("{arch}/{} {options:?}", case.name);
+    let threads = files.compare(&label);
+    let history = files.history(&label);
+    let bytes = files.bytes();
+    let processes = open(&bytes).lanes.iter().filter_map(lane_process).collect();
+    let ended: BTreeSet<_> = history.processes.into_keys().collect();
+    assert_eq!(ended, processes, "{label}: ends of processes");
+    threads
+}
+
+/// Thread, name and arguments of a call.
+type Called = (u64, String, Vec<u64>);
+
+/// The calls that `--strace` has printed with their values or the names of their
+/// errors.
+fn traced_calls(stderr: &str) -> Vec<(Called, Result<u64, String>)> {
+    let mut waiting = BTreeMap::new();
+    let mut calls = Vec::new();
+    for line in stderr.lines() {
+        let Some((thread, line)) = line
+            .strip_prefix('[')
+            .and_then(|line| line.split_once("] "))
+        else {
+            continue;
+        };
+        let Ok(thread) = thread.parse() else {
+            continue;
+        };
+        let number = |text: &str| {
+            let digits = text.trim().strip_prefix("0x").unwrap_or(text.trim());
+            u64::from_str_radix(digits, 16).unwrap()
+        };
+        let parse = |line: &str| {
+            let (name, arguments) = line.split_once('(').unwrap();
+            let name = if name.starts_with("syscall_") {
+                ""
+            } else {
+                name
+            };
+            let arguments = arguments.split(',').map(number).collect::<Vec<_>>();
+            (name.to_owned(), arguments)
+        };
+        if let Some(line) = line.strip_suffix(") <unfinished ...>") {
+            waiting.insert(thread, parse(line));
+            continue;
+        }
+        let Some((call, result)) = line.split_once(" = ") else {
+            continue;
+        };
+        let (name, arguments) = match call.starts_with("<... ") {
+            true => waiting.remove(&thread).unwrap(),
+            false => parse(call.strip_suffix(')').unwrap()),
+        };
+        let result = match result.strip_prefix("-1 ") {
+            Some(error) => Err(error.to_owned()),
+            None if result.starts_with("? ERESTART") => Err(INTERRUPTED.into()),
+            // These do not return to the program.
+            None if result.starts_with('?') || name.ends_with("sigreturn") => continue,
+            None => Ok(number(result)),
+        };
+        calls.push(((thread, name, arguments), result));
+    }
+    calls
+}
+
+/// A signal has interrupted the call. The program sees `EINTR`, or the call is
+/// made again.
+const INTERRUPTED: &str = "interrupted";
+
+#[test]
+fn a_recording_has_the_calls_of_a_program() {
+    let names = ["fileio", "signals", "exec", "memory", "timers", "threads"];
+    for arch in ["x86_64", "aarch64", "riscv64", ARM] {
+        for name in names {
+            let label = format!("{arch}/{name}");
+            let files = Files::new();
+            let path = files.recording.to_str().unwrap();
+            let program = program(arch, name);
+            let mode = ["--threading-mode", "deterministic"];
+            let options = ["--strace", mode[0], mode[1], "--record", path, &program];
+            let run = run(&options, &[], None, Duration::from_secs(60));
+            let history = files.history(&label);
+            let traced = traced_calls(&run.stderr);
+            assert!(traced.len() > 5, "{label}: {}", run.stderr);
+            let is_interrupted =
+                |result: &Result<u64, String>| matches!(result, Err(error) if error == INTERRUPTED);
+            let interrupted = traced.iter().filter(|(_, result)| is_interrupted(result));
+            let interrupted: BTreeSet<_> = interrupted.map(|(call, _)| call).collect();
+            let mut recorded = Vec::new();
+            for (call, result) in &history.calls {
+                let Some(result) = result else {
+                    continue;
+                };
+                let call = (call.context, call.name.clone(), call.arguments.clone());
+                let result = match result.has_failed {
+                    // Errors are negative numbers of 32 or 64 bits.
+                    true => Err(Errno((result.value as i32).wrapping_neg())
+                        .name()
+                        .to_owned()),
+                    false => Ok(result.value),
+                };
+                if result != Err("EINTR".into()) || !interrupted.contains(&call) {
+                    recorded.push((call, result));
+                }
+            }
+            let expected = traced.iter().filter(|(_, result)| !is_interrupted(result));
+            // The order of returns differs from that of calls if there are
+            // several threads.
+            let expected = expected.map(|(call, result)| (call.clone(), result.clone()));
+            let (recorded, expected) = (counts(recorded), counts(expected));
+            let (more, less) = (missing(&recorded, &expected), missing(&expected, &recorded));
+            assert!(
+                more.is_empty() && less.is_empty(),
+                "{label}: recorded {more:x?} instead of {less:x?}"
+            );
+            // Name and code of each signal. The trace also has those that no handler
+            // of the program gets.
+            let signals = run.stderr.lines().filter_map(|line| {
+                let (_, signal) = line.split_once("] --- ")?;
+                let (name, rest) = signal.split_once(' ')?;
+                let (_, code) = rest.split_once("si_code=")?;
+                Some((
+                    name.to_owned(),
+                    code.split_once(',')?.0.parse::<i64>().unwrap(),
+                ))
+            });
+            let exceptions = history.exceptions.iter();
+            let exceptions = exceptions.map(|signal| (signal.name.clone(), signal.detail as i64));
+            let signals = counts(signals);
+            for (signal, count) in counts(exceptions) {
+                let traced = signals.get(&signal).copied().unwrap_or_default();
+                assert!(count <= traced, "{label}: {signal:?} in {signals:?}");
+            }
+            // Some handlers leave with a jump instead.
+            let returns = run.stderr.matches("sigreturn(").count();
+            assert_eq!(history.resumed, returns, "{label}");
+            assert!(name != "signals" || returns > 5, "{label}: {returns}");
+        }
+    }
 }
 
 fn named(arch: &str, names: &[&str]) -> Vec<Case> {
@@ -47,6 +186,28 @@ fn a_recording_has_the_instructions_of_a_program() {
     for arch in ARCHES.iter().chain(&COMPAT) {
         for case in named(arch, &["hello", "fileio", "signals", "segv"]) {
             check_program(arch, &case, &[]);
+        }
+    }
+}
+
+#[test]
+fn a_recording_tells_how_a_process_ends() {
+    for name in ["segv", "abort", "trap"] {
+        for arch in ["x86_64", "aarch64", "riscv64", ARM] {
+            for mode in ["deterministic", "parallel"] {
+                let label = format!("{arch}/{name} {mode}");
+                let files = Files::new();
+                let program = program(arch, name);
+                let options = ["--threading-mode", mode, "--record"];
+                let path = files.recording.to_str().unwrap();
+                let options = [&options[..], &[path, &program]].concat();
+                let run = run(&options, &[], None, Duration::from_secs(60));
+                let ends: Vec<_> = files.history(&label).processes.into_values().collect();
+                let [End::Killed(signal)] = *ends else {
+                    panic!("{label}: {ends:?}");
+                };
+                assert_eq!(run.status, Some(128 + signal as i32), "{label}");
+            }
         }
     }
 }

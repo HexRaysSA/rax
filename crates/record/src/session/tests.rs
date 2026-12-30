@@ -4,7 +4,7 @@ use super::*;
 use crate::chunk::Event;
 use crate::file::{Lane as Recorded, Recording};
 use crate::image::Image;
-use crate::system::SystemEvent;
+use crate::system::{Call, End, Return, SystemEvent};
 use std::fmt::Write;
 
 /// A process has one recording, so the tests take turns.
@@ -90,6 +90,7 @@ fn describe_lane(recording: &Recording<'_>, lane: &Recorded) -> String {
                 }
             }
             let Some(form) = path.get(position) else {
+                text.push_str(&marks);
                 continue;
             };
             if last.0 != now.0 {
@@ -120,6 +121,11 @@ fn describe_system(event: SystemEvent) -> String {
         SystemEvent::Unloaded { module } => format!(" -{module}"),
         SystemEvent::Mapped(mapping) => format!(" [{:x}", mapping.address),
         SystemEvent::Unmapped { address, .. } => format!(" ]{address:x}"),
+        SystemEvent::Called(call) => format!(" call:{}", call.context),
+        SystemEvent::Returned(result) => format!(" return:{}={}", result.context, result.value),
+        SystemEvent::Exception(exception) => format!(" exception:{}", exception.context),
+        SystemEvent::ThreadStarted { context } => format!(" start:{context}"),
+        SystemEvent::ProcessEnded { process, .. } => format!(" end:{process}"),
         event => panic!("{event:?}"),
     }
 }
@@ -338,6 +344,64 @@ fn the_first_instruction_finds_the_state_of_the_system() {
     let (_, lanes) = test.end();
     let expected = "process 1 w0 c1 p1/5 +0@100 [100 101 +1@300 [300 102 \
                     w1 -1 +2@400 ]300 [400 101 c2 p2/6 +3@100 [100 102 c1 p1/5 102 GuestExit -2";
+    assert_eq!(lanes, [expected]);
+}
+
+fn call(context: u64) {
+    tell(|| {
+        SystemEvent::Called(Call {
+            context,
+            ..Call::default()
+        })
+    });
+}
+
+fn answer(context: u64, value: u64) {
+    tell(|| {
+        SystemEvent::Returned(Return {
+            context,
+            value,
+            ..Return::default()
+        })
+    });
+}
+
+#[test]
+fn what_follows_a_recorded_instruction_is_recorded() {
+    let test = Test::new("events", |settings| {
+        settings.filter.contexts = vec![1, 2, 4];
+        settings.plan.ranges = vec![Range {
+            start: Place::Address(0x100),
+            end: Place::Address(0x110),
+        }];
+    });
+    enter(1, 1);
+    call(1);
+    run([0x100]);
+    call(1);
+    tell(|| SystemEvent::ThreadStarted { context: 2 });
+    tell(|| SystemEvent::ThreadStarted { context: 3 });
+    // The second thread is excluded while the call of the first one ends.
+    enter(1, 2);
+    run([0x200]);
+    call(2);
+    answer(2, 5);
+    answer(1, 6);
+    answer(1, 7);
+    tell(|| SystemEvent::ThreadStarted { context: 4 });
+    // This thread is not selected.
+    enter(1, 3);
+    run([0x100]);
+    call(3);
+    answer(3, 8);
+    enter(1, 1);
+    run([0x101]);
+    tell(|| SystemEvent::ProcessEnded {
+        process: 1,
+        end: End::Exited(0),
+    });
+    let (_, lanes) = test.end();
+    let expected = "process 1 w0 c1 100 call:1 start:2 return:1=6 g1 101 end:1 GuestExit -2";
     assert_eq!(lanes, [expected]);
 }
 
@@ -835,6 +899,112 @@ fn a_fork_continues_in_a_lane_of_its_own() {
     ];
     assert_eq!(lanes, expected);
     assert_eq!(totals.instructions, 14);
+}
+
+#[cfg(unix)]
+#[test]
+fn both_processes_return_from_a_fork() {
+    let test = Test::new("fork-events", |_| {});
+    enter(1, 1);
+    run([1]);
+    call(1);
+    let child = fork(|| {
+        enter(2, 2);
+        answer(2, 0);
+        run([2]);
+        detach();
+    });
+    join(child);
+    answer(1, 2);
+    run([2]);
+    let (_, mut lanes) = test.end();
+    lanes.sort_unstable();
+    let expected = [
+        "process 1 w0 c1 1 call:1 return:1=2 2 GuestExit -0",
+        "process 2 w0 c2 return:2=0 2 GuestExit -0",
+    ];
+    assert_eq!(lanes, expected);
+}
+
+/// Ends the current process without running an instruction.
+fn end_process(process: u64) {
+    tell(|| SystemEvent::ProcessEnded {
+        process,
+        end: End::Killed(9),
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_can_end_before_its_first_instruction() {
+    let first = "process 1 w0 c1 1 GuestExit -0";
+    let second = "process 2 return:2=0 end:2 GuestExit -0";
+    for (selected, address, expected) in [
+        (vec![], 1, vec![first, second]),
+        // The second process is not recorded.
+        (vec![1], 1, vec![first]),
+        // The instruction that makes it is not in the range.
+        (vec![], 5, vec!["process GuestExit -1"]),
+    ] {
+        let test = Test::new("fork-ends", |settings| {
+            settings.filter.processes = selected.clone();
+            settings.plan.ranges = vec![Range {
+                start: Place::Address(1),
+                end: Place::Address(2),
+            }];
+        });
+        enter(1, 1);
+        run([address]);
+        let child = fork(|| {
+            enter(2, 2);
+            answer(2, 0);
+            end_process(2);
+            detach();
+        });
+        join(child);
+        let (_, mut lanes) = test.end();
+        lanes.sort_unstable();
+        assert_eq!(lanes, expected, "{selected:?} {address}");
+    }
+}
+
+#[test]
+fn a_thread_can_end_before_its_first_instruction() {
+    let first = "process 1 w0 c1 1 GuestExit -0";
+    let second = "process 1 end:1 Completed -0";
+    for (selected, has_ranges, expected) in [
+        (vec![], false, vec![second, first]),
+        (vec![1], false, vec![first]),
+        // It is unknown whether the ranges have the first instruction.
+        (vec![], true, vec![first]),
+    ] {
+        let test = Test::new("thread-ends", |settings| {
+            settings.filter.contexts = selected.clone();
+            if has_ranges {
+                settings.plan.ranges = vec![Range {
+                    start: Place::Address(0),
+                    end: Place::Address(9),
+                }];
+            }
+        });
+        let end = || {
+            std::thread::spawn(|| {
+                enter(1, 2);
+                end_process(1);
+                leave();
+            })
+            .join()
+            .unwrap();
+        };
+        // There is no window yet.
+        end();
+        enter(1, 1);
+        run([1]);
+        end();
+        let (_, mut lanes) = test.end();
+        lanes.sort_unstable();
+        assert_eq!(lanes, expected, "{selected:?} {has_ranges}");
+    }
 }
 
 #[cfg(unix)]

@@ -8,7 +8,7 @@ use crate::sync::Wait;
 pub(super) fn park(
     p: &mut Proc,
     t: &mut Thread,
-    api: &'static Api,
+    (number, api): (u32, &'static Api),
     sp: u64,
     resume: u64,
     wow64_return: bool,
@@ -35,18 +35,23 @@ pub(super) fn park(
         cursor: sp.saturating_sub(32) & !0xF,
         framed: false,
     };
-    let then = resume_with_status(context, result_register, then);
+    let then = resume_with_status(number, context, result_register, then);
     dispatch::complete(p, t, site, Ok(Flow::Block { wait, then }))
 }
 
-fn resume_with_status(mut context: RegContext, result_register: usize, then: Cont) -> Cont {
+fn resume_with_status(
+    number: u32,
+    mut context: RegContext,
+    result_register: usize,
+    then: Cont,
+) -> Cont {
     Box::new(move |c: &mut Ctx, status| {
         let value = match then(c, status) {
             Ok(Flow::Ret(Value::Int(value))) => value,
             Ok(Flow::Block { wait, then }) => {
                 return Ok(Flow::Block {
                     wait,
-                    then: resume_with_status(context, result_register, then),
+                    then: resume_with_status(number, context, result_register, then),
                 });
             }
             Err(ApiErr::Fault(_)) => u64::from(STATUS_ACCESS_VIOLATION),
@@ -58,6 +63,7 @@ fn resume_with_status(mut context: RegContext, result_register: usize, then: Con
             }
         };
         context.set_gpr(result_register, value);
+        recording::service_returned(c.t.tid, number, value);
         Ok(Flow::Resume(Box::new(context)))
     })
 }

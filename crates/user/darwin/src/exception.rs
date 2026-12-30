@@ -25,6 +25,7 @@ use super::mach::ipc::{KObject, Port, Right, disp};
 use super::mach::kr::{self, KernReturn};
 use super::mach::msg::{self, Item, Message, Sender, bits, desc};
 use super::process::{Proc, Thread};
+use super::recording;
 use super::signal;
 use super::syscall::mach::{guard, kmsg};
 use super::thread_status;
@@ -500,6 +501,7 @@ fn send(
     };
     // MACH_SEND_KERNEL_DEFAULT: the queue limit does not apply.
     kmsg::enqueue(proc, m);
+    recording::exception(thread.tid, raised, thread.cpu.pc());
     park(
         thread,
         InFlight {
@@ -627,6 +629,7 @@ pub fn resume(proc: &mut Proc, thread: &mut Thread) {
     } else if kr != kr::KERN_SUCCESS && kr != kr::MACH_RCV_PORT_DIED {
         walk(proc, thread, f.raised, f.level.next());
     } else {
+        recording::resumed(thread.tid);
         finish(proc, &f.raised);
     }
 }

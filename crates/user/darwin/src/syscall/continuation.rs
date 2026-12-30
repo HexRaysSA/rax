@@ -2,6 +2,7 @@
 use super::super::abi;
 use super::super::arch::{DarwinCpu, SysResult};
 use super::super::process::{Proc, Thread};
+use super::super::recording;
 use super::{Ctx, bsd, finish, trace, util};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub(crate) fn resume_unix(proc: &mut Proc, thread: &mut Thread) {
         // A later Mach state write is authoritative after return preparation.
         thread.pending_unix = None;
         thread.file_io = None;
+        let has_failed = matches!(entry.completed, Some(Err(_)));
+        recording::returned(thread.tid, entry.nr.into(), &thread.cpu, has_failed);
         return;
     }
     service(proc, thread, entry);
@@ -151,5 +154,5 @@ fn service(proc: &mut Proc, thread: &mut Thread, entry: PendingUnix) {
         let args = &args[..sc.nargs as usize];
         util::trace_unix(&ctx, site.as_ref(), sc.name, args, &result);
     }
-    finish(ctx.thread, sc.ret, result);
+    finish(ctx.thread, nr, sc.ret, result);
 }

@@ -19,8 +19,9 @@ pub(crate) use rax_record::arch::Isa as RecordedIsa;
 pub(crate) use rax_record::flow::{JAZELLE, THUMB};
 pub(crate) use rax_record::session::{LONGEST, Outcome, Skip, Step, begin, skipped};
 pub use rax_record::session::{
-    Settings, Totals, Worker, before_fork, detach, fork_failed, forked, is_active,
+    Settings, Totals, Worker, before_fork, detach, fork_failed, forked, is_active, tell,
 };
+pub use rax_record::system::{Call, Cause, End, Exception, Return, SystemEvent};
 
 /// Starts to record a process whose program is for `guest`.
 pub fn start(
@@ -29,7 +30,11 @@ pub fn start(
     threading: UserThreadingMode,
 ) -> Result<(), String> {
     let path = settings.path.clone();
-    settings.reports = Capabilities::MODULES.with(Capabilities::MAPPINGS);
+    settings.reports = Capabilities::MODULES
+        .with(Capabilities::MAPPINGS)
+        .with(Capabilities::SYSTEM_CALLS)
+        .with(Capabilities::EXCEPTIONS)
+        .with(Capabilities::LIFECYCLE);
     // Threads of a deterministic process take turns on one host thread, so
     // their instructions have an exact order.
     let lanes = match threading {

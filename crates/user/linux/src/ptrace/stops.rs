@@ -303,11 +303,11 @@ impl LinuxProcess {
                 After::Gone
             }
             Some(Exiting::Group(code)) => {
-                self.state.exit = Some(ExitStatus::Exited(code));
+                self.state.end(ExitStatus::Exited(code));
                 After::Stay
             }
             Some(Exiting::Signaled { info, pc, core }) => {
-                self.state.exit = Some(ExitStatus::Signaled { info, pc, core });
+                self.state.end(ExitStatus::Signaled { info, pc, core });
                 After::Stay
             }
             None => After::Stay,

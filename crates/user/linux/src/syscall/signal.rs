@@ -653,7 +653,10 @@ fn sigreturn_done(
     c.t.sigmask = old;
     c.set_blocked(restored);
     let bad = match result {
-        Ok(()) => return Ok(Outcome::Unchanged),
+        Ok(()) => {
+            crate::recording::resumed(c.t.tid);
+            return Ok(Outcome::Unchanged);
+        }
         Err(SigreturnError::Unsupported(why)) => return Ok(Outcome::Fatal(why.into())),
         Err(SigreturnError::Bad(bad)) => {
             c.t.cpu.set_syscall_result(0);

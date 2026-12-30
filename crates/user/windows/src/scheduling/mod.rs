@@ -26,6 +26,7 @@ use crate::hle::{Api, ApiResult, Conv, Ctx, Flow};
 use crate::nt::status::*;
 use crate::objects::Object;
 use crate::process::{ExitStatus, Proc, Thread, ThreadState, lifecycle, services, thread};
+use crate::recording;
 use crate::seh;
 use crate::sync;
 use crate::traps::Trap;
@@ -36,7 +37,7 @@ use rax_user_cpu::{AccessFault, AccessFaultKind};
 const IDLE_POLL: Duration = Duration::from_millis(1);
 // NtStatus.h / MS-ERREF; AccessFault::Bus does not expose a more specific
 // underlying source error, so the third exception parameter is generic.
-const STATUS_IN_PAGE_ERROR: u32 = 0xC000_0006;
+pub(crate) const STATUS_IN_PAGE_ERROR: u32 = 0xC000_0006;
 
 /// Result of a bounded process scheduling call. Nonterminal results retain
 /// every guest thread and continuation so the caller can resume the process.
@@ -106,7 +107,7 @@ impl Scheduler {
                 return self.finish(shutdown(p, code));
             }
             if p.threads.is_empty() {
-                p.exit_code = Some(self.last_exit);
+                p.end(self.last_exit);
                 continue;
             }
             if turns == Some(0) {
@@ -343,7 +344,7 @@ fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &
         }
         p.tls.fls_discard_abandoned();
         crate::dll::libraries::abort_process(p);
-        p.exit_code = Some(code);
+        p.end(code);
         p.threads.insert(t.tid, t);
         return;
     }
@@ -457,7 +458,7 @@ fn apply_outcome(p: &mut Proc, mut t: Thread, mut outcome: Outcome, last_exit: &
             thread::destroy(p, t, code);
         }
         Outcome::ProcessExit(code) | Outcome::ProcessTerminate(code) => {
-            p.exit_code = Some(code);
+            p.end(code);
             p.threads.insert(t.tid, t);
         }
         Outcome::Fail(message) => {
@@ -606,7 +607,9 @@ fn raise(
 ) -> Outcome {
     let mut ctx = RegContext::capture_kernel(&t.cpu);
     ctx.set_pc(resume_pc);
-    seh::raise(p, t, ExceptionRecord::new(code, address, params), ctx)
+    let record = ExceptionRecord::new(code, address, params);
+    recording::exception(t.tid, recording::Cause::Instruction, &record, &ctx);
+    seh::dispatch_exception(p, t, record, ctx)
 }
 
 fn access_fault(p: &mut Proc, t: &mut Thread, f: AccessFault) -> Outcome {
@@ -859,6 +862,7 @@ fn begin_apcs(p: &mut Proc, t: &mut Thread, wait_status: Option<u64>) -> Outcome
         cursor: sp.saturating_sub(32) & !15,
         framed: false,
     };
+    recording::procedure_calls(t.tid, site.entry_pc);
     dispatch::run(p, t, site, move |c| next_apc(c, saved, wait_status))
 }
 

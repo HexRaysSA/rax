@@ -159,7 +159,7 @@ pub fn bsdthread_create(
         pw: Default::default(),
         assumed: None,
     };
-    ctx.proc.threads.insert(tid, thread);
+    ctx.proc.start_thread(thread);
     Ok(Rv::one(pthread))
 }
 
@@ -234,6 +234,9 @@ pub fn bsdthread_terminate(
 /// control port dies, joiners are woken, and a join ulock is woken
 /// (`uthread_joiner_wake`).
 pub fn reap(proc: &mut Proc, thread: &mut Thread) {
+    if proc.exit.is_none() {
+        crate::recording::thread_ended(thread.tid);
+    }
     super::file::lifetime::abandon_workspace_lock(proc, thread);
     crate::workq::thread_terminated(proc, thread.tid);
     if let Some((addr, kport)) = thread.mach.join.take() {

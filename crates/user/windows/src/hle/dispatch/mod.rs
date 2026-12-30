@@ -15,6 +15,7 @@ use crate::context::{ExceptionRecord, RegContext};
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;
 use crate::process::{Proc, Thread, ThreadState};
+use crate::recording;
 use crate::seh;
 use crate::sync;
 use crate::traps::RESUME_OFFSET;
@@ -149,6 +150,7 @@ pub fn enter(p: &mut Proc, t: &mut Thread, api: &'static Api, pc: u64) -> Outcom
     if p.cfg.trace {
         trace_entry(p, t, &site);
     }
+    recording::function_called(p, t, &site);
     run(p, t, site, |ctx| (api.imp)(ctx))
 }
 
@@ -278,6 +280,7 @@ pub fn resume_return(p: &mut Proc, t: &mut Thread, api: &'static Api) -> Outcome
             t.cpu.set_sp(sp.wrapping_add(pop));
         }
     }
+    recording::function_left(t);
     prune(t, t.cpu.sp());
     if t.frames.last().is_some_and(|frame| {
         frame.entry_sp == sp
@@ -633,11 +636,13 @@ pub fn complete(p: &mut Proc, t: &mut Thread, site: CallSite, result: ApiResult)
             if p.cfg.trace {
                 trace_return(p, t, &site, v);
             }
+            recording::function_returned(p, t, &site, v);
             pop_frame(t, &site);
             return_to_caller(p, t, &site, v);
             Outcome::Continue
         }
         Ok(Flow::Yield(v)) => {
+            recording::function_returned(p, t, &site, v);
             pop_frame(t, &site);
             return_to_caller(p, t, &site, v);
             Outcome::Yield
@@ -771,6 +776,7 @@ pub fn complete(p: &mut Proc, t: &mut Thread, site: CallSite, result: ApiResult)
             }
         }
         Ok(Flow::Done) => {
+            recording::function_returned(p, t, &site, Value::Int(t.cpu.gpr(0)));
             pop_frame(t, &site);
             prune(t, t.cpu.sp());
             prune_same_height_frontier(t, t.cpu.pc(), t.cpu.sp());
@@ -806,6 +812,7 @@ fn resume_context(
             site.api.name
         ));
     }
+    recording::function_resumed(p, t, site);
     prune_resumed_context(t);
     if alertable {
         crate::scheduling::continue_alertable(p, t)

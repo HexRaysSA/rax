@@ -336,6 +336,7 @@ fn sendsig_arm64(
     core.set_nzcv_bits(0);
     rax_model_arm::common::cpu::ArmCpu::set_pc(core, trampact);
     cpu.set_sp(fp);
+    record(thread.tid, sig, &info, pc);
     Ok(())
 }
 
@@ -389,7 +390,14 @@ fn sendsig_x86_64(
     r.r9 = token;
     // get_eflags_exportmask through set_thread_state64: IF alone.
     v.set_user_rflags(0x200);
+    record(thread.tid, sig, &info, rip);
     Ok(())
+}
+
+/// Tells an active recording that thread `tid` was interrupted at `pc`.
+fn record(tid: u64, sig: Signal, info: &[u8; 104], pc: u64) {
+    let (code, address) = (get32(info, 8) as i32, get64(info, 24));
+    crate::recording::signal(tid, sig, code, address, pc);
 }
 
 /// How `sigreturn` finished.

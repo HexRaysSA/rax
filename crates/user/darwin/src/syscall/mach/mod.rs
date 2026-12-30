@@ -23,6 +23,7 @@ use crate::commpage;
 use crate::mach::ipc::{KObject, MACH_PORT_NULL, PortName};
 use crate::mach::kr::{self, KernReturn};
 use crate::process::{Proc, Thread};
+use crate::recording;
 use crate::syscall::Ctx;
 
 /// `mach_absolute_time` for `abi`: nanoseconds on Intel, 24 MHz ticks on
@@ -39,13 +40,18 @@ pub fn absolute_time(abi: DarwinAbi) -> u64 {
 /// Runs Mach trap `nr`.
 pub fn trap(proc: &mut Proc, thread: &mut Thread, nr: u32) {
     let info = abi::mach_trap(nr).expect("dispatched traps exist");
+    let (tid, number) = (thread.tid, -i64::from(nr));
+    let name = if info.is_invalid() { "" } else { info.name };
     let args = match thread.cpu.mach_args(info.nargs as usize) {
         Ok(a) => a,
         Err(_) => {
+            recording::called(tid, number, name, &[]);
             thread.cpu.set_mach_result(kr::KERN_INVALID_ARGUMENT);
+            recording::returned(tid, number, &thread.cpu, true);
             return;
         }
     };
+    recording::called(tid, number, name, &args[..info.nargs as usize]);
     let pc = thread.cpu.pc();
     proc.task.syscalls.0 += 1;
     // A restarted trap keeps its progress only if it is the same trap at
@@ -75,12 +81,17 @@ pub fn trap(proc: &mut Proc, thread: &mut Thread, nr: u32) {
     kmsg::flush(ctx.proc);
     match r {
         JUST_RETURN => {}
-        RESTART => ctx.thread.cpu.restart_syscall(),
+        // The thread will make the call again.
+        RESTART => return ctx.thread.cpu.restart_syscall(),
         r => {
             ctx.thread.resume = None;
             ctx.thread.cpu.set_mach_result(r);
         }
     }
+    // Some traps return a port or whether another thread has run.
+    let is_status = !info.returns_port && !info.name.starts_with("swtch");
+    let has_failed = is_status && !matches!(r, kr::KERN_SUCCESS | JUST_RETURN);
+    recording::returned(tid, number, &ctx.thread.cpu, has_failed);
 }
 
 /// A handler result meaning "registers already set".

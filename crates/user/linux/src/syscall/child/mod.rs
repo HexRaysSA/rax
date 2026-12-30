@@ -219,6 +219,7 @@ fn fork_host(c: &mut Ctx<'_>, args: ForkArgs) -> Result<Outcome, Errno> {
                 // Traced as its forker is, from its first instruction.
                 tracee::forked_traced(c.p, c.t, trace);
             }
+            c.p.record_thread(c.t.tid);
             Ok(Outcome::Forked(ForkedSelf {
                 status: write,
                 vfork: flags & CLONE_VFORK != 0,

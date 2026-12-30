@@ -586,6 +586,7 @@ pub(super) fn run_parallel(
                 // every existing signal/ptrace/rseq/syscall routine runs verbatim.
                 let idx = proc.threads.len();
                 proc.threads.push(thread);
+                proc.state.record_thread(tid);
 
                 proc.collect_async(None);
                 if proc.state.exit.is_some() {
@@ -761,7 +762,6 @@ pub(super) fn run_parallel(
                     }
                 }
                 thread_opt = Some(removed);
-                proc.state.record_thread(tid);
                 (step, trap)
             };
 

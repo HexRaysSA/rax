@@ -640,7 +640,7 @@ impl LinuxProcess {
                 if self.group_exit_event(idx, (code & 0xff) << 8, Exiting::Group(code)) {
                     return After::Next;
                 }
-                self.state.exit = Some(ExitStatus::Exited(code));
+                self.state.end(ExitStatus::Exited(code));
             }
             Outcome::SeccompTrace(data) => {
                 self.seccomp_stop(idx, data);
@@ -765,6 +765,7 @@ impl LinuxProcess {
         // exit_notify: its tracer learns of it.
         super::ptrace::tracee::gone(&mut self.state, &self.threads[idx], status);
         let t = &self.threads[idx];
+        super::recording::thread_ended(t.tid, status);
         let (tid, clear, vfork_parent, mask, pc) = (
             t.tid,
             t.clear_child_tid,
@@ -831,7 +832,7 @@ impl LinuxProcess {
             }
         }
         if self.threads.is_empty() && in_flight_others == 0 {
-            self.state.exit = Some(match status & 0x7f {
+            self.state.end(match status & 0x7f {
                 0 => ExitStatus::Exited((status >> 8) & 0xff),
                 sig => ExitStatus::Signaled {
                     info: SigInfo::kernel(sig),

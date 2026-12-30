@@ -149,7 +149,7 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
                 pw: Default::default(),
                 assumed: None,
             };
-            ctx.proc.threads.insert(tid, thread);
+            ctx.proc.start_thread(thread);
             Ok(Out::Complex(
                 vec![OutDesc::Port(Some(Right::Send(kport)), disp::MOVE_SEND)],
                 Vec::new(),
@@ -200,7 +200,7 @@ pub fn serve(ctx: &mut Ctx<'_>, req: &mut Req) -> MigResult {
             };
             ctx.proc.next_tid += 1;
             thread.port = port;
-            ctx.proc.threads.insert(tid, thread);
+            ctx.proc.start_thread(thread);
             Ok(Out::Complex(
                 vec![OutDesc::Port(Some(Right::Send(kport)), disp::MOVE_SEND)],
                 Vec::new(),

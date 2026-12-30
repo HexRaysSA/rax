@@ -27,6 +27,7 @@ pub mod object_namespace;
 pub mod objects;
 mod policy;
 pub mod process;
+mod recording;
 pub mod registry;
 mod scheduling;
 mod security;

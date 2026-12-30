@@ -410,7 +410,10 @@ pub fn pthread_kill(ctx: &mut Ctx<'_>, port: u32, sig: i32) -> SysResult {
 pub fn sigreturn(ctx: &mut Ctx<'_>, uctx: u64, infostyle: u32, token: u64) -> SysResult {
     match frame::sigreturn(ctx.proc, ctx.thread, uctx, infostyle, token)? {
         frame::Returned::Zero => Ok(Rv::one(0)),
-        frame::Returned::State => Err(Errno::EJUSTRETURN),
+        frame::Returned::State => {
+            crate::recording::resumed(ctx.thread.tid);
+            Err(Errno::EJUSTRETURN)
+        }
     }
 }
 

@@ -1,10 +1,11 @@
 //! What the system around the recorded instructions does: which process and
-//! address space they belong to, and what is loaded there.
+//! address space they belong to, what is loaded there, and what happens between
+//! two instructions.
 //!
 //! These are events with codes from [`FIRST_OPTIONAL`] on. They do not change
-//! how a chunk is read. The state that they describe holds from their position
-//! until another event changes it, also in the chunks that follow and in lanes
-//! that separate from this one.
+//! how a chunk is read. A process, its modules and its mappings are a state: they
+//! hold from the position of an event until another one changes them, also in the
+//! chunks that follow and in lanes that separate from this one.
 
 use crate::chunk::{Event, FIRST_OPTIONAL};
 use crate::image::Format;
@@ -20,6 +21,12 @@ mod code {
     pub const MAPPED: u16 = FIRST_OPTIONAL + 5;
     pub const UNMAPPED: u16 = FIRST_OPTIONAL + 6;
     pub const PROTECTED: u16 = FIRST_OPTIONAL + 7;
+    pub const CALLED: u16 = FIRST_OPTIONAL + 8;
+    pub const RETURNED: u16 = FIRST_OPTIONAL + 9;
+    pub const EXCEPTION: u16 = FIRST_OPTIONAL + 10;
+    pub const RESUMED: u16 = FIRST_OPTIONAL + 11;
+    pub const THREAD: u16 = FIRST_OPTIONAL + 12;
+    pub const ENDED: u16 = FIRST_OPTIONAL + 13;
 }
 
 /// What can be done with mapped memory.
@@ -80,6 +87,87 @@ pub struct Mapping {
     pub name: String,
 }
 
+/// A call of something that the emulator does itself instead of running guest
+/// instructions: the operating system, or a function of a library that it
+/// provides.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Call {
+    pub context: u64,
+    /// `None` for a function of a library.
+    pub number: Option<u64>,
+    /// Empty if there is no name for the number.
+    pub name: String,
+    /// The registers for arguments, or as many of them as the call uses.
+    pub arguments: Vec<u64>,
+}
+
+/// The end of a call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Return {
+    pub context: u64,
+    /// That of the call, if it is known. A forked process does not have the event
+    /// of the call.
+    pub number: Option<u64>,
+    /// The result as the program finds it.
+    pub value: u64,
+    /// Whether the value is known to be an error.
+    pub has_failed: bool,
+}
+
+/// Why a context continued somewhere else.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// One that this version does not know.
+    #[default]
+    Unknown = 0,
+    /// The last instruction of the context raised an exception.
+    Instruction = 1,
+    /// A device or another CPU interrupted it.
+    Interrupt = 2,
+    /// The operating system called a signal handler.
+    Signal = 3,
+    /// The last call of the context raised an exception.
+    Call = 4,
+}
+
+impl Cause {
+    fn of(number: u64) -> Self {
+        match number {
+            1 => Self::Instruction,
+            2 => Self::Interrupt,
+            3 => Self::Signal,
+            4 => Self::Call,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// A context was interrupted and continues with a handler, if there is one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exception {
+    pub context: u64,
+    pub cause: Cause,
+    /// Vector, cause, status or signal.
+    pub number: u64,
+    /// Can be empty.
+    pub name: String,
+    /// More about the reason: error code, syndrome or the code of a signal.
+    pub detail: u64,
+    /// The address whose access failed.
+    pub address: Option<u64>,
+    /// Where the context was interrupted.
+    pub source: u64,
+}
+
+/// A thread or a process has come to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// It ended with this status.
+    Exited(u64),
+    /// This signal or exception ended it.
+    Killed(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemEvent {
     /// The instructions that follow belong to this process and this address
@@ -104,6 +192,29 @@ pub enum SystemEvent {
         length: u64,
         access: Access,
     },
+    /// The last instruction of a context has called the system.
+    Called(Call),
+    /// The context goes on after its call.
+    Returned(Return),
+    Exception(Exception),
+    /// The handler of the last exception of the context is done, and the
+    /// context goes on where it was interrupted, unless the handler has changed
+    /// that.
+    Resumed {
+        context: u64,
+    },
+    ThreadStarted {
+        context: u64,
+    },
+    ThreadEnded {
+        context: u64,
+        end: End,
+    },
+    /// The process has ended with all its threads.
+    ProcessEnded {
+        process: u64,
+        end: End,
+    },
 }
 
 impl SystemEvent {
@@ -115,6 +226,26 @@ impl SystemEvent {
             Self::Mapped(_) => code::MAPPED,
             Self::Unmapped { .. } => code::UNMAPPED,
             Self::Protected { .. } => code::PROTECTED,
+            Self::Called(_) => code::CALLED,
+            Self::Returned(_) => code::RETURNED,
+            Self::Exception(_) => code::EXCEPTION,
+            Self::Resumed { .. } => code::RESUMED,
+            Self::ThreadStarted { .. } | Self::ThreadEnded { .. } => code::THREAD,
+            Self::ProcessEnded { .. } => code::ENDED,
+        }
+    }
+
+    /// The context to which something has happened, unless the event is about
+    /// the whole process.
+    pub fn context(&self) -> Option<u64> {
+        match self {
+            Self::Called(call) => Some(call.context),
+            Self::Returned(value) => Some(value.context),
+            Self::Exception(exception) => Some(exception.context),
+            Self::Resumed { context }
+            | Self::ThreadStarted { context }
+            | Self::ThreadEnded { context, .. } => Some(*context),
+            _ => None,
         }
     }
 
@@ -139,10 +270,7 @@ impl SystemEvent {
             Self::Unloaded { module } => put(&[*module]),
             Self::Mapped(mapping) => {
                 put(&[mapping.address, mapping.length, mapping.access.0.into()]);
-                match mapping.offset {
-                    Some(offset) => put(&[1, offset]),
-                    None => put(&[0]),
-                }
+                put_optional(&mut payload, mapping.offset);
                 put_bytes(&mut payload, mapping.name.as_bytes());
             }
             Self::Unmapped { address, length } => put(&[*address, *length]),
@@ -151,6 +279,32 @@ impl SystemEvent {
                 length,
                 access,
             } => put(&[*address, *length, access.0.into()]),
+            Self::Called(call) => {
+                put(&[call.context]);
+                put_optional(&mut payload, call.number);
+                put_bytes(&mut payload, call.name.as_bytes());
+                put_varint(&mut payload, call.arguments.len() as u64);
+                for argument in &call.arguments {
+                    put_varint(&mut payload, *argument);
+                }
+            }
+            Self::Returned(result) => {
+                put(&[result.context]);
+                put_optional(&mut payload, result.number);
+                put_varint(&mut payload, result.has_failed.into());
+                put_varint(&mut payload, result.value);
+            }
+            Self::Exception(exception) => {
+                let cause = exception.cause as u64;
+                put(&[exception.context, cause, exception.number, exception.detail]);
+                put_optional(&mut payload, exception.address);
+                put_varint(&mut payload, exception.source);
+                put_bytes(&mut payload, exception.name.as_bytes());
+            }
+            Self::Resumed { context } => put(&[*context]),
+            Self::ThreadStarted { context } => put(&[*context, STARTED]),
+            Self::ThreadEnded { context, end } => put(&[*context, end.code(), end.status()]),
+            Self::ProcessEnded { process, end } => put(&[*process, end.code(), end.status()]),
         }
         Event::Other {
             code: self.code(),
@@ -205,14 +359,89 @@ impl SystemEvent {
                 length: cursor.varint()?,
                 access: access(cursor)?,
             },
+            code::CALLED => Self::Called(Call {
+                context: cursor.varint()?,
+                number: optional(cursor)?,
+                name: text(cursor)?,
+                arguments: {
+                    let count = cursor.count(1)?;
+                    let arguments = (0..count).map(|_| cursor.varint());
+                    arguments.collect::<Result<_>>()?
+                },
+            }),
+            code::RETURNED => Self::Returned(Return {
+                context: cursor.varint()?,
+                number: optional(cursor)?,
+                has_failed: cursor.varint()? & 1 != 0,
+                value: cursor.varint()?,
+            }),
+            code::EXCEPTION => Self::Exception(Exception {
+                context: cursor.varint()?,
+                cause: Cause::of(cursor.varint()?),
+                number: cursor.varint()?,
+                detail: cursor.varint()?,
+                address: optional(cursor)?,
+                source: cursor.varint()?,
+                name: text(cursor)?,
+            }),
+            code::RESUMED => Self::Resumed {
+                context: cursor.varint()?,
+            },
+            code::THREAD => {
+                let context = cursor.varint()?;
+                match cursor.varint()? {
+                    STARTED => Self::ThreadStarted { context },
+                    code => Self::ThreadEnded {
+                        context,
+                        end: End::of(code, cursor.varint()?)?,
+                    },
+                }
+            }
+            code::ENDED => Self::ProcessEnded {
+                process: cursor.varint()?,
+                end: End::of(cursor.varint()?, cursor.varint()?)?,
+            },
             _ => return Ok(None),
         }))
+    }
+}
+
+/// Stands for a thread that starts where others have the code of an [`End`].
+const STARTED: u64 = 0;
+
+impl End {
+    fn code(self) -> u64 {
+        match self {
+            Self::Exited(_) => 1,
+            Self::Killed(_) => 2,
+        }
+    }
+
+    fn status(self) -> u64 {
+        match self {
+            Self::Exited(status) | Self::Killed(status) => status,
+        }
+    }
+
+    fn of(code: u64, status: u64) -> Result<Self> {
+        match code {
+            1 => Ok(Self::Exited(status)),
+            2 => Ok(Self::Killed(status)),
+            _ => Err(FormatError::Invalid("end of a thread or process")),
+        }
     }
 }
 
 fn put_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     put_varint(out, bytes.len() as u64);
     out.extend_from_slice(bytes);
+}
+
+fn put_optional(out: &mut Vec<u8>, number: Option<u64>) {
+    put_varint(out, number.is_some().into());
+    if let Some(number) = number {
+        put_varint(out, number);
+    }
 }
 
 fn bytes<'a>(cursor: &mut Cursor<'a>) -> Result<&'a [u8]> {
@@ -283,6 +512,40 @@ mod tests {
                 length: 0x1000,
                 access: Access::EXECUTE,
             },
+            SystemEvent::Called(Call {
+                context: 1000,
+                number: Some(257),
+                name: "openat".into(),
+                arguments: vec![u64::MAX, 0x7fff_0000, 0],
+            }),
+            SystemEvent::Called(Call::default()),
+            SystemEvent::Returned(Return {
+                context: 1000,
+                number: Some(u64::MAX),
+                value: u64::MAX - 1,
+                has_failed: true,
+            }),
+            SystemEvent::Returned(Return::default()),
+            SystemEvent::Exception(Exception {
+                context: 1,
+                cause: Cause::Signal,
+                number: 11,
+                name: "SIGSEGV".into(),
+                detail: 2,
+                address: Some(0x10),
+                source: 0x40_1000,
+            }),
+            SystemEvent::Exception(Exception::default()),
+            SystemEvent::Resumed { context: 300 },
+            SystemEvent::ThreadStarted { context: 7 },
+            SystemEvent::ThreadEnded {
+                context: 7,
+                end: End::Exited(0),
+            },
+            SystemEvent::ProcessEnded {
+                process: 5,
+                end: End::Killed(9),
+            },
         ]
     }
 
@@ -315,5 +578,14 @@ mod tests {
             panic!("{formats:?}");
         };
         assert_eq!(module.format, Format::Unknown);
+        // Neither started nor ended.
+        assert!(SystemEvent::decode(code::THREAD, &[1, 3, 0]).is_err());
+        assert!(SystemEvent::decode(code::ENDED, &[1, 0, 0]).is_err());
+        let interrupt = SystemEvent::decode(code::EXCEPTION, &[1, 9, 0, 0, 0, 0, 0]);
+        let expected = Exception {
+            context: 1,
+            ..Exception::default()
+        };
+        assert_eq!(interrupt, Ok(Some(SystemEvent::Exception(expected))));
     }
 }

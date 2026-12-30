@@ -24,6 +24,7 @@ pub(crate) use continuation::{PendingUnix, complete_unix, resume_unix, user_stat
 use super::abi::{self, Errno, Kind};
 use super::arch::{SysResult, Trap};
 use super::process::{Proc, Thread};
+use super::recording;
 use super::wait::{Resume, Wait};
 
 pub use util::Ctx;
@@ -54,19 +55,44 @@ pub fn dispatch(proc: &mut Proc, thread: &mut Thread, trap: Trap) {
     match trap {
         Trap::Unix { code } => unix(proc, thread, code),
         Trap::Mach { nr } => mach::trap(proc, thread, nr),
-        Trap::Machdep { nr } => mdep::machdep(proc, thread, nr),
-        Trap::Platform { code } => mdep::platform(proc, thread, code),
-        Trap::Diag { .. } => {
-            // diagCall64: without the diagnostics boot-arg every selector
-            // fails with 0.
+        Trap::Machdep { nr } => {
+            let argument = thread.cpu.reg(7); // RDI
+            immediate(thread, nr.into(), "machdep", &[argument], |thread| {
+                mdep::machdep(proc, thread, nr);
+            });
+        }
+        Trap::Platform { code } => {
+            let argument = thread.cpu.reg(0);
+            let name = "platform_syscall";
+            immediate(thread, code.into(), name, &[argument], |thread| {
+                mdep::platform(proc, thread, code);
+            });
+        }
+        Trap::Diag { .. } => immediate(thread, 0, "diagCall64", &[], |thread| {
+            // Without the diagnostics boot-arg every selector fails with 0.
             thread.cpu.set_reg(0, 0);
-        }
-        Trap::AbsoluteTime | Trap::ContinuousTime => {
-            let now = mach::absolute_time(proc.abi);
-            thread.cpu.set_reg(0, now);
-        }
+        }),
+        Trap::AbsoluteTime => immediate(thread, -3, "mach_absolute_time", &[], |thread| {
+            thread.cpu.set_reg(0, mach::absolute_time(proc.abi));
+        }),
+        Trap::ContinuousTime => immediate(thread, -4, "mach_continuous_time", &[], |thread| {
+            thread.cpu.set_reg(0, mach::absolute_time(proc.abi));
+        }),
         Trap::Exception(_) | Trap::BadSyscall { .. } | Trap::Yield | Trap::Internal(_) => {}
     }
+}
+
+/// Carries out a call that neither waits nor fails, and tells a recording.
+fn immediate(
+    thread: &mut Thread,
+    number: i64,
+    name: &str,
+    arguments: &[u64],
+    call: impl FnOnce(&mut Thread),
+) {
+    recording::called(thread.tid, number, name, arguments);
+    call(thread);
+    recording::returned(thread.tid, number, &thread.cpu, false);
 }
 
 /// A BSD system call.
@@ -79,6 +105,16 @@ fn unix(proc: &mut Proc, thread: &mut Thread, code: u32) {
     let sc = abi::bsd_syscall(nr);
     let pc = thread.cpu.pc();
     proc.task.syscalls.1 += 1;
+    let args = match sc.kind {
+        Kind::Call => thread.cpu.unix_args(sc.nargs as usize, indirect),
+        _ => Ok([0; 8]),
+    };
+    let known = match (sc.kind, &args) {
+        (Kind::Call, Ok(args)) => &args[..sc.nargs as usize],
+        _ => &[],
+    };
+    let name = if sc.kind == Kind::Nosys { "" } else { sc.name };
+    recording::called(thread.tid, nr.into(), name, known);
     let result = match sc.kind {
         Kind::Nosys => {
             // nosys: SIGSYS to the thread (default action: terminate with
@@ -92,16 +128,16 @@ fn unix(proc: &mut Proc, thread: &mut Thread, code: u32) {
             Err(Errno::ENOSYS)
         }
         Kind::Enosys => Err(Errno::ENOSYS),
-        Kind::Call => match thread.cpu.unix_args(sc.nargs as usize, indirect) {
+        Kind::Call => match args {
             Err(e) => Err(e),
             Ok(args) => return continuation::start_unix(proc, thread, nr, args, pc),
         },
     };
-    finish(thread, sc.ret, result);
+    finish(thread, nr, sc.ret, result);
 }
 
-/// Writes a BSD call's result and parks the thread when it sleeps.
-fn finish(thread: &mut Thread, ret: abi::Ret, result: SysResult) {
+/// Writes the result of BSD call `nr` and parks the thread when it sleeps.
+fn finish(thread: &mut Thread, nr: u32, ret: abi::Ret, result: SysResult) {
     // A parked kernel service has not returned ERESTART to user mode. Its
     // saved state remains independently writable by a Mach debugger.
     if result == Err(Errno::ERESTART) && thread.wait.is_some() && thread.pending_unix.is_some() {
@@ -117,6 +153,10 @@ fn finish(thread: &mut Thread, ret: abi::Ret, result: SysResult) {
         thread.resume = None;
     }
     thread.cpu.set_unix_result(ret, result);
+    // The program does not see the other two.
+    if !matches!(result, Err(Errno::ERESTART | Errno::EJUSTRETURN)) {
+        recording::returned(thread.tid, nr.into(), &thread.cpu, result.is_err());
+    }
 }
 
 /// Parks the running thread on `wait`, keeping `deadline` for the restart.

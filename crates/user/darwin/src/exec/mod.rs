@@ -138,6 +138,7 @@ fn swap_or_kill(
             proc.bridge =
                 std::mem::replace(&mut ctx.proc.bridge, super::bridge::Bridge::isolated());
             proc.bridge.exec();
+            super::recording::replaced(ctx.thread.tid, ctx.nr);
             ctx.proc.exec = Some(Box::new(swap));
         }
         Err(e) => {

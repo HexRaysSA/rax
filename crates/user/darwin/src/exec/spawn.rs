@@ -1097,6 +1097,7 @@ fn fork_child(
             inherited.child(&mut new);
             new.audit = process::host_audit_token(pid, new.creds);
             new.next_tid = ((pid as u64) << 20) | 1;
+            new.record_thread(new.next_tid);
             // The child owns the parent's bridge state, but its kqueue was
             // not inherited. `rebind` forgets that stale descriptor before
             // creating child-local host rights; the old Proc must not drop it.

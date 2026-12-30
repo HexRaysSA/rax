@@ -277,6 +277,7 @@ pub(super) fn run_parallel(
                 let Some(mut t) = dp.proc.threads.remove(&tid) else {
                     break 'worker;
                 };
+                dp.proc.record_thread(tid);
 
                 if t.exited {
                     dp.proc.task.dead_times.0 += t.mach.user_ns;
@@ -349,7 +350,6 @@ pub(super) fn run_parallel(
                     ebr.set_kick(&kick);
                     publish(&kick);
                 }
-                dp.proc.record_thread(tid);
                 guard.running.push(kick.clone());
                 (t, slice)
             };

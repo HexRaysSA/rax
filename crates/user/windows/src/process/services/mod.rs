@@ -10,6 +10,7 @@ use crate::hle::dispatch::{Outcome, prune_resumed_context, write_value};
 use crate::hle::{ApiErr, Ctx, Flow, Value};
 use crate::memory::Mem;
 use crate::nt::status::STATUS_ACCESS_VIOLATION;
+use crate::recording;
 
 mod argument_stack;
 mod gui;
@@ -122,6 +123,9 @@ fn enter(
             p.arch
         )));
     };
+    if source != "NTDLL" {
+        recording::service_called(p, t, number, &name, private.map(|(_, api)| api), sp);
+    }
     if source == "Win32u"
         && matches!(
             name.as_str(),
@@ -377,6 +381,9 @@ fn enter(
     } else {
         sp
     };
+    if source == "NTDLL" {
+        recording::service_called(p, t, number, &name, Some(api), argument_sp);
+    }
     let result = kernel_context::call(
         source,
         &mut Ctx {
@@ -402,11 +409,12 @@ fn enter(
     }
     Some(match result {
         Ok(Flow::Block { wait, then }) => {
-            wait::park(p, t, api, sp, resume, wow64_return, wait, then)
+            wait::park(p, t, (number, api), sp, resume, wow64_return, wait, then)
         }
         Ok(flow @ (Flow::Ret(Value::Int(status)) | Flow::Yield(Value::Int(status)))) => {
             tracing::trace!(target: "rax::windows::ntstatus", pid = p.pid, service = name, status = %format_args!("{status:#010x}"), "guest service returned");
             write_value(&mut t.cpu, Value::Int(status));
+            recording::service_returned(t.tid, number, status);
             if wow64_return {
                 t.cpu.set_sp(sp);
                 t.cpu.set_pc(resume);
@@ -417,7 +425,9 @@ fn enter(
             }
         }
         Err(ApiErr::Fault(_)) => {
-            write_value(&mut t.cpu, Value::Int(u64::from(STATUS_ACCESS_VIOLATION)));
+            let status = u64::from(STATUS_ACCESS_VIOLATION);
+            write_value(&mut t.cpu, Value::Int(status));
+            recording::service_returned(t.tid, number, status);
             if wow64_return {
                 t.cpu.set_sp(sp);
                 t.cpu.set_pc(resume);
@@ -471,6 +481,7 @@ fn resume_context(
             "{name}: context restoration rejected with status {status:#010x}"
         ));
     }
+    recording::resumed(t.tid);
     prune_resumed_context(t);
     if alertable {
         crate::scheduling::continue_alertable(p, t)

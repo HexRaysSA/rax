@@ -516,6 +516,9 @@ fn create_inner(
         .collect();
     p.modules.dynamic.tls_blocks.insert(tid, owned);
 
+    if !main {
+        crate::recording::thread_started(tid);
+    }
     p.threads.insert(
         tid,
         Thread {
@@ -554,6 +557,9 @@ fn create_inner(
 /// its object is signaled with `code`, and its stack, TEB, and TLS blocks
 /// are freed.
 pub fn destroy(p: &mut Proc, mut t: Thread, code: u32) {
+    if p.exit_code.is_none() {
+        crate::recording::thread_ended(t.tid, code);
+    }
     super::super::dll::threadpool::retire_work(p, t.tid, false);
     p.sync.retire_thread(t.obj, t.tid);
     if let Err(error) = super::registry_notify::retire_thread(p, &mut t) {

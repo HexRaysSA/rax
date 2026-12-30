@@ -10,10 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rax_record::arch::Isa;
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Lane, Recording};
 use rax_record::session::{Place, Plan, Range};
-use rax_record::system::{Access, Mapping, Module, SystemEvent};
+use rax_record::system::{Access, Call, End, Exception, Mapping, Module, Return, SystemEvent};
 
 /// Address and bytes of an instruction.
 pub type Instruction = (u64, Vec<u8>);
@@ -165,6 +166,133 @@ impl Files {
     }
 }
 
+/// What a program has asked of the system, and what the system has done to it.
+#[derive(Debug, Default)]
+pub struct History {
+    /// Calls and their results. Some calls do not return, and one that a signal
+    /// interrupts can be made again.
+    pub calls: Vec<(Call, Option<Return>)>,
+    pub exceptions: Vec<Exception>,
+    pub resumed: usize,
+    /// Threads that have ended before their process.
+    pub threads: BTreeMap<u64, End>,
+    pub processes: BTreeMap<u64, End>,
+}
+
+impl History {
+    /// The names of all calls.
+    pub fn names(&self) -> BTreeSet<&str> {
+        self.calls.iter().map(|(call, _)| &*call.name).collect()
+    }
+}
+
+/// Whether an instruction calls the system.
+fn is_call(isa: Isa, recorded: &Recorded) -> bool {
+    match (isa, recorded.mode, &*recorded.instruction.1) {
+        (Isa::X86_64, _, [0x0f, 0x05 | 0x34] | [0xcd, 0x80]) => true,
+        (Isa::Riscv64, _, [0x73, 0, 0, 0]) => true,
+        (Isa::Aarch64, _, [first, _, third, 0xd4]) => first & 0x1f == 1 && third & 0xe0 == 0,
+        // SVC of A32 and T32.
+        (Isa::Aarch32, 0, [_, _, _, last]) => last & 0x0f == 0x0f && *last < 0xf0,
+        (Isa::Aarch32, 1, [_, 0xdf]) => true,
+        _ => false,
+    }
+}
+
+impl Files {
+    /// Fails if the events of the recording do not fit to its instructions or to
+    /// each other.
+    pub fn history(&self, label: &str) -> History {
+        let bytes = self.bytes();
+        let recording = open(&bytes);
+        let isa = recording.config.architecture.isa;
+        let mut history = History::default();
+        let (mut contexts, mut started) = (BTreeSet::new(), BTreeSet::new());
+        for lane in &recording.lanes {
+            let instructions = read(&recording, lane);
+            let events = own_events(&recording, lane);
+            let mut events = events.iter().peekable();
+            // By context: the last instruction, whether it still has to be
+            // followed by its call, and the calls that have not returned.
+            let mut last: BTreeMap<u64, (&Recorded, bool)> = BTreeMap::new();
+            let mut open: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            let mut can_return = lane.start.origin.is_some();
+            for position in 0..=instructions.len() {
+                let at = format!("{label}: lane {}, instruction {position}", lane.id);
+                while let Some((_, event)) = events.next_if(|event| event.0 <= position as u64) {
+                    match event {
+                        SystemEvent::Called(call) => {
+                            let (last, calls) = last.get_mut(&call.context).expect(&at);
+                            // Windows functions that RAX provides have no code.
+                            let is_function = last.outcome == Some(Outcome::Faulted);
+                            assert!(*calls || is_function, "{at}: {call:?} after {last:?}");
+                            *calls = false;
+                            let calls = open.entry(call.context).or_default();
+                            calls.push(history.calls.len());
+                            history.calls.push((call.clone(), None));
+                        }
+                        SystemEvent::Returned(result) => {
+                            let calls = open.entry(result.context).or_default();
+                            if let Some(number) = calls.pop() {
+                                let (call, answer) = &mut history.calls[number];
+                                let is_same =
+                                    result.number.is_none_or(|_| result.number == call.number);
+                                assert!(is_same, "{at}: {result:?} of {call:?}");
+                                *answer = Some(*result);
+                            } else {
+                                // A new process returns from the call of another.
+                                assert!(can_return, "{at}: {result:?} without a call");
+                                can_return = false;
+                            }
+                        }
+                        SystemEvent::Exception(exception) => {
+                            if let Some((_, calls)) = last.get_mut(&exception.context) {
+                                *calls = false;
+                            }
+                            history.exceptions.push(exception.clone());
+                        }
+                        SystemEvent::Resumed { .. } => history.resumed += 1,
+                        SystemEvent::ThreadStarted { context } => {
+                            assert!(started.insert(*context), "{at}: {context} starts again");
+                        }
+                        SystemEvent::ThreadEnded { context, end } => {
+                            let earlier = history.threads.insert(*context, *end);
+                            assert_eq!(earlier, None, "{at}: {context} ends again");
+                            last.remove(context);
+                        }
+                        SystemEvent::ProcessEnded { process, end } => {
+                            let earlier = history.processes.insert(*process, *end);
+                            assert_eq!(earlier, None, "{at}: {process} ends again");
+                            assert_eq!(position, instructions.len(), "{at}: not at the end");
+                            assert_eq!(lane_process(lane), Some(*process), "{at}");
+                        }
+                        _ => {}
+                    }
+                }
+                let Some(instruction) = instructions.get(position) else {
+                    break;
+                };
+                let calls = is_call(isa, instruction)
+                    && instruction.outcome.is_none_or(Outcome::has_retired);
+                let context = instruction.context;
+                let before = last.insert(context, (instruction, calls));
+                let is_missing = before.is_some_and(|(_, calls)| calls);
+                assert!(!is_missing, "{at}: {before:?} has not called");
+                contexts.insert(context);
+            }
+            assert_eq!(events.next(), None, "{label}: events after the end");
+        }
+        // Each process has a first thread that nothing starts.
+        let processes: BTreeSet<_> = recording.lanes.iter().map(lane_process).collect();
+        let others = contexts.difference(&started).count();
+        assert!(
+            others <= processes.len(),
+            "{label}: {contexts:?} {started:?}"
+        );
+        history
+    }
+}
+
 /// The process that the name of a lane contains.
 pub fn lane_process(lane: &Lane) -> Option<u64> {
     let digits = lane.start.name.strip_prefix("process ")?;
@@ -283,6 +411,13 @@ pub fn system(recording: &Recording<'_>, lane: &Lane) -> Vec<(u64, SystemEvent)>
         let is_earlier = |(at, _): &(u64, _)| *at < origin.instruction;
         events.extend(inherited.filter(is_earlier).map(|(_, event)| (0, event)));
     }
+    events.extend(own_events(recording, lane));
+    events
+}
+
+/// The part of [`system`] that the lane itself has.
+fn own_events(recording: &Recording<'_>, lane: &Lane) -> Vec<(u64, SystemEvent)> {
+    let mut events = Vec::new();
     for number in 0..lane.chunks() {
         let chunk = recording.chunk(lane, number).unwrap();
         for (position, event) in &chunk.events {
@@ -371,6 +506,8 @@ impl State {
                 modules.retain(|other| other.number != *module);
                 assert_eq!(modules.len() + 1, count, "module {module} is not loaded");
             }
+            // The others happen and are over.
+            _ => {}
         }
     }
 
@@ -398,6 +535,16 @@ impl State {
         };
         self.mappings.get(&self.space)?.iter().find(holds)
     }
+}
+
+/// The items of `from` that `other` does not have as often.
+pub fn missing<T: Ord>(from: &BTreeMap<T, usize>, other: &BTreeMap<T, usize>) -> Vec<(T, usize)>
+where
+    T: Clone,
+{
+    let differs = |(item, count): &(&T, &usize)| other.get(item) != Some(count);
+    let items = from.iter().filter(differs);
+    items.map(|(item, count)| (item.clone(), *count)).collect()
 }
 
 pub fn counts<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeMap<T, usize> {

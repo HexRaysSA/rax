@@ -31,6 +31,7 @@ use crate::chunk::MAX_INSTRUCTIONS;
 pub use crate::chunk::Outcome;
 use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, preamble};
 use crate::page::Compression;
+use crate::system::SystemEvent;
 use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
@@ -324,6 +325,26 @@ fn observe_now(space: u64, version: u64, read: impl FnOnce() -> Vec<Region>) {
     }
 }
 
+/// Tells what has happened between the last instruction of this thread and the
+/// next one. The recording contains it if it contains the last instruction, and
+/// if it has the call to which a [`SystemEvent::Returned`] belongs. A thread
+/// that has run no instruction can do this after [`enter`]. The recording then
+/// contains what happens during a window without ranges.
+#[inline]
+pub fn tell(event: impl FnOnce() -> SystemEvent) {
+    if is_active() {
+        tell_now(event);
+    }
+}
+
+#[cold]
+fn tell_now(event: impl FnOnce() -> SystemEvent) {
+    if let Some(mut lane) = LANE.take() {
+        lane.tell(event(), IS_RECORDING.get());
+        LANE.set(Some(lane));
+    }
+}
+
 /// An instruction that is about to run.
 #[derive(Clone, Copy, Debug)]
 pub struct Here {
@@ -453,7 +474,8 @@ pub fn fork_failed() {
     }
 }
 
-/// This process is the child of a fork.
+/// This process is the child of a fork. It has to [`enter`] its context before
+/// it can [`tell`] something.
 pub fn forked() {
     if !is_active() {
         lock(&SESSION).take();

@@ -374,6 +374,12 @@ impl Proc {
         }
     }
 
+    /// Ends the process.
+    pub(crate) fn end(&mut self, code: u32) {
+        crate::recording::process_ended(self.pid, code);
+        self.exit_code = Some(code);
+    }
+
     /// Resolve the live guest pointer; installed RTL can relocate the initial block.
     /// Synthetic bootstrap/test Proc values without a PEB retain their source.
     pub(crate) fn current_parameters(&self) -> Result<u64, super::memory::MemFault> {

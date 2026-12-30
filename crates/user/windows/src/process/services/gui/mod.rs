@@ -28,6 +28,7 @@ const WINDOW_CALLBACK_CLIENT_INFO: u64 = 0x840;
 
 fn returned(t: &mut Thread, value: u64, sp: u64, resume: u64, wow64: bool) -> Outcome {
     write_value(&mut t.cpu, Value::Int(value));
+    recording::gui_service_returned(t.tid, value);
     if wow64 {
         t.cpu.set_sp(sp);
         t.cpu.set_pc(resume);
@@ -999,6 +1000,7 @@ pub(crate) fn resume_posted_message(
     match message_queue::take_or_wait(p, t, output, minimum, maximum) {
         Ok(result) => {
             write_value(&mut t.cpu, Value::Int(result));
+            recording::gui_service_returned(t.tid, result);
             Outcome::Continue
         }
         Err(outcome) => outcome,
@@ -1068,5 +1070,6 @@ pub(super) fn callback_return(
         Err(outcome) => return outcome,
     };
     write_value(&mut t.cpu, Value::Int(value));
+    recording::gui_service_returned(t.tid, value);
     Outcome::Continue
 }

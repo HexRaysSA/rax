@@ -729,7 +729,7 @@ fn create_thread(proc: &mut Proc) -> Option<u64> {
         pw: Default::default(),
         assumed: None,
     };
-    proc.threads.insert(tid, thread);
+    proc.start_thread(thread);
     proc.wq.threads.insert(
         tid,
         ThreadWorkq {

@@ -94,6 +94,8 @@ capabilities! {
     TRANSITIONS = 14, "transitions";
     /// Registers that change outside the recorded instructions are reported.
     EXTERNAL_REGISTERS = 15, "external-registers";
+    /// Threads that start or end, and the end of processes.
+    LIFECYCLE = 17, "lifecycle";
 }
 
 impl Capabilities {

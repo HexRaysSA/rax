@@ -522,6 +522,12 @@ impl Proc {
         }
     }
 
+    /// Adds a thread that the program has created.
+    pub(super) fn start_thread(&mut self, thread: Thread) {
+        crate::recording::thread_started(thread.tid);
+        self.threads.insert(thread.tid, thread);
+    }
+
     /// The final pathname component the image was executed by.
     pub(crate) fn image_name(&self) -> &[u8] {
         let path = self.program.image.path.as_bytes();
@@ -620,6 +626,7 @@ impl Proc {
     /// Ends the process with `status` (the first exit wins).
     pub fn exit_with(&mut self, status: ExitStatus) {
         if self.exit.is_none() {
+            crate::recording::process_ended(self.pid, &status);
             self.exit = Some(status);
             self.sysv_attachments.exit(&self.space);
             self.release_sysv_semaphores();

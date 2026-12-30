@@ -79,6 +79,7 @@ fn host_fork(ctx: &mut Ctx<'_>) -> SysResult {
         }
         None => {
             become_child(ctx, parent);
+            ctx.proc.record_thread(ctx.thread.tid);
             links.child(&mut ctx.proc.tracing, parent);
             inherited.child(ctx.proc);
             if let Some(signing) = &ctx.proc.codesign {

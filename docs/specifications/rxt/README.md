@@ -159,13 +159,14 @@ contains; a reader must show everything else as unavailable:
 | 6 | Memory that changes outside the recorded instructions is reported. |
 | 7 | Addresses of accesses are physical. |
 | 8, 9 | The modules and the mappings that each instruction found are reported as [system events](#system-events). |
-| 10, 11 | System calls, exceptions. |
+| 10, 11 | [Events](#system-events) 72 and 73 for calls, 74 and 75 for exceptions. |
 | 12 | The lanes ran one after the other, so epochs order them exactly. |
 | 13 | Instructions that did not simply retire have an [outcome](#events). |
 | 14 | An instruction followed the previous one of its context directly, unless a gap or a window lies between them. |
 | 15 | Registers that change outside the recorded instructions are reported. |
+| 17 | Events 76 and 77 for threads and processes. |
 
-RAX sets bits 13 and 14 in every recording, and bits 8 and 9 in those of
+RAX sets bits 13 and 14 in every recording, and bits 8 to 11 and 17 in those of
 programs. Bits 13 and 14 are missing where a recording was made from another
 trace that does not tell.
 
@@ -493,10 +494,16 @@ end of a payload, which a reader skips.
 | 69 | Mapped | address, length, access, 0 or 1 and the position in the file, name (text) |
 | 70 | Unmapped | address, length |
 | 71 | Protected | address, length, access |
+| 72 | Called | context, 0 or 1 and the number, name (text), count and as many arguments |
+| 73 | Returned | context, 0 or 1 and the number, flags (bit 0: failed), value |
+| 74 | Exception | context, cause, number, detail, 0 or 1 and an address, source, name (text) |
+| 75 | Resumed | context |
+| 76 | Thread | context, 0 started, or 1 exited or 2 killed and a status |
+| 77 | Process ended | process, 1 exited or 2 killed, status |
 
-What an event describes holds until another one changes it: also in the chunks
-that follow, and in lanes that separate later. The state that an instruction finds
-is thus the result of the system events from the start of its lane up to its own
+What events 64 to 71 describe holds until another one changes it: also in the
+chunks that follow, and in lanes that separate later. The state that an instruction
+finds is thus the result of these events from the start of its lane up to its own
 position. A lane with an origin begins with the state that the origin has after
 its events at positions before the instruction of the separation, not at it.
 
@@ -521,6 +528,41 @@ its events at positions before the instruction of the separation, not at it.
 - With bit 8 or 9 of the capabilities, the state is that of the moment when the
   instruction ran. Changes that nothing recorded could observe are reported
   together, and only their result.
+
+Events 72 to 77 happen once, between the instructions around their position. They
+name their context, which need not be that of these instructions. A recording has
+those that follow a recorded instruction of its thread or processor directly, and
+the return from each recorded call. In a window without ranges it also has those
+that happen to a thread before its first instruction.
+
+- **Called** (72): the last instruction of the context has called something that
+  the emulator does itself, without running instructions. For a system call this
+  has the number and the name that the operating system gives it. The arguments are
+  the registers for them, or as many as the call uses. Negative numbers, which
+  Darwin uses for Mach traps, are stored modulo 2^64. A function of a library that
+  the emulator provides has no number, and its name is `MODULE.DLL!Function`. The
+  name is empty if none is known.
+- **Returned** (73): the context goes on after its call, and `value` is the result
+  that it finds. The number is that of the call, or missing if it had none or if it
+  is not known. The flag means that the value is known to be an error. A process
+  that was forked returns from the call of another one, which its own lane does not
+  have. A call without a return before the next one of the context did not return,
+  or was made again after a signal.
+- **Exception** (74): the context was interrupted at `source` and goes on with a
+  handler, if there is one. Causes are 1 the last instruction, 2 an interrupt, 3 a
+  signal, also one for a fault of the last instruction, and 4 the last call; others
+  are unknown. Number and name are those of the system, for example of the signal.
+  The detail is the code of a signal, or the first parameter or code of another
+  exception. The address is that of the access that failed. A Unix signal without a
+  handler is not reported here, but the end that it causes is. Asynchronous
+  procedure calls of Windows are signals with the name `APC`.
+- **Resumed** (75): the context gets a state back that was saved for it, usually
+  by its last exception. A handler can also leave in another way, for example with
+  `longjmp`, which is not visible here.
+- **Thread** (76) and **process ended** (77): the first thread of a process has no
+  start. The end of a process also ends its threads, which then have no event of
+  their own. The status is that of the exit, or the number of the signal that
+  killed the thread or process.
 
 ### Memory shadow
 

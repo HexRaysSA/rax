@@ -125,9 +125,14 @@ For programs:
   debug identity and the SHA-256 of image files up to 256 MiB. This makes addresses
   comparable between runs that load at other addresses. A Linux library that is
   only read into memory, instead of being mapped from its file, is not recognised.
+- **Calls, signals and ends.** The file has the system calls that follow recorded
+  instructions, with their names, arguments and results, the signals and exceptions
+  that interrupt threads, and when threads and processes begin and end. It does not
+  have the data that calls read or write.
 - **Built-in Windows libraries.** A call of a function that RAX provides itself is
   one instruction with the outcome "faulted" at the address of the function. RAX
-  then carries out the function, whose own instructions do not exist.
+  then carries out the function, whose own instructions do not exist. The file has
+  its name, arguments and result.
 
 #### Recordings of machines
 

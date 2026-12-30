@@ -37,6 +37,7 @@ use super::hle::{Api, ApiResult, Arg, Conv, Ctx, Flow};
 use super::memory::Mem;
 use super::nt::status::*;
 use super::process::{Proc, Thread};
+use super::recording;
 
 /// Whether `RAX_SEH_TRACE` is set: one diagnostic line per dispatch event.
 pub(crate) fn tracing() -> bool {
@@ -172,8 +173,19 @@ pub fn fail_fast(_code: u64) -> Outcome {
     Outcome::ProcessTerminate(STATUS_STACK_BUFFER_OVERRUN)
 }
 
-/// Dispatches exception `rec` raised on `t` in context `ctx`.
+/// Dispatches exception `rec` that a call of `t` raised in context `ctx`.
 pub fn raise(p: &mut Proc, t: &mut Thread, rec: ExceptionRecord, ctx: RegContext) -> Outcome {
+    recording::exception(t.tid, recording::Cause::Call, &rec, &ctx);
+    dispatch_exception(p, t, rec, ctx)
+}
+
+/// Dispatches exception `rec` raised on `t` in context `ctx`.
+pub(crate) fn dispatch_exception(
+    p: &mut Proc,
+    t: &mut Thread,
+    rec: ExceptionRecord,
+    ctx: RegContext,
+) -> Outcome {
     let arch = p.arch;
     let psize = arch.ptr_size();
     trace(format_args!(
