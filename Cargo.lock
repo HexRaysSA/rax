@@ -860,6 +860,7 @@ dependencies = [
  "rax-core",
  "rax-elf",
  "rax-memory",
+ "rax-record",
  "vm-memory",
 ]
 

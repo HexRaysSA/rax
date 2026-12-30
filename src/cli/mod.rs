@@ -395,7 +395,9 @@ pub fn run() -> Result<()> {
                 .properties
                 .push(("start".into(), "snapshot".into()));
         }
-        vmm.record(settings)?;
+        if let Some(advice) = vmm.record(settings)? {
+            eprintln!("rax: {advice}");
+        }
     }
     let result = vmm.run();
     finish_recording(file.as_deref());

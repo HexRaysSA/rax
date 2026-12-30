@@ -858,6 +858,15 @@ impl Mmu {
         }
     }
 
+    /// Adds an access to the log that has bypassed [`Self::record_bytes`].
+    /// [`Self::mem_rec_on`] does not allow such an access.
+    #[inline]
+    pub(super) fn log_block(&mut self, is_write: bool, addr: u64, bytes: &[u8]) {
+        if self.access_log.is_on() {
+            self.access_log.add(is_write, addr, bytes);
+        }
+    }
+
     fn add_record(&mut self, access: rax_contracts::MemAccess, addr: u64, size: u8, value: u64) {
         if self.mem_rec_on && self.admits_record(access, addr) {
             self.mem_rec.push(rax_contracts::MemRecord {

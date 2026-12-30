@@ -686,14 +686,19 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let recorded = recording::begin(here, |bytes| {
             recording::fetch(&self.space, pc, &mut bytes[..4])
         });
+        let Some(mut step) = recorded else {
+            return self.cpu.step_user_pauth(false);
+        };
+        step.before(|cells| self.cpu.copy_registers(cells));
+        recording::watch(&step, self.cpu.access_log());
         let result = self.cpu.step_user_pauth(false);
-        if let Some(step) = recorded {
-            step.end(match result {
-                Ok(CpuExit::Continue | CpuExit::Wfi | CpuExit::Wfe) => None,
-                Ok(CpuExit::Svc(_)) => Some(Outcome::Emulated),
-                _ => Some(Outcome::Faulted),
-            });
-        }
+        recording::report_accesses(&mut step, self.cpu.access_log());
+        step.after(|cells| self.cpu.copy_registers(cells));
+        step.end(match result {
+            Ok(CpuExit::Continue | CpuExit::Wfi | CpuExit::Wfe) => None,
+            Ok(CpuExit::Svc(_)) => Some(Outcome::Emulated),
+            _ => Some(Outcome::Faulted),
+        });
         result
     }
 

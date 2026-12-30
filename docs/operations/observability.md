@@ -71,7 +71,8 @@ run. The output and the exit status of the guest stay the same.
 
 | Option | Effect |
 |---|---|
-| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. Registers and memory are not recorded yet. |
+| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. `standard` adds registers and memory accesses with their contents, and `full` also vector registers, see [registers and memory](#registers-and-memory-in-recordings). |
+| `--record-with FEATURE`, `--record-without FEATURE` | Add something to the profile or leave it out: `bytes`, `registers`, `vectors` (with the other registers) or `memory`. Several features are separated by commas. |
 | `--record-start ADDRESS`, `--record-start-offset OFFSET` | Begin at this instruction, which belongs to the recording. |
 | `--record-start-after COUNT` | Begin after `COUNT` instructions. A start address applies from then on. |
 | `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
@@ -100,7 +101,9 @@ instructions.
   windows and everything that happened between instructions, such as gaps, calls
   and exceptions, and tells how many instructions faulted.
   `rax-recording verify FILE` checks every digest and restores every
-  instruction. It exits with 1 if the file is damaged, and with 0 if the
+  instruction. If the file has every change of the memory, the command also checks
+  that each load finds what was there before. It exits with 1 if the file is
+  damaged or contradicts itself, and with 0 if the
   recording is intact but its end is missing, which both commands report as
   `complete: no`. `rax-recording modules FILE` lists the programs and libraries
   that were loaded. The commands read the whole file into memory.
@@ -133,12 +136,41 @@ For programs:
   only read into memory, instead of being mapped from its file, is not recognised.
 - **Calls, signals and ends.** The file has the system calls that follow recorded
   instructions, with their names, arguments and results, the signals and exceptions
-  that interrupt threads, and when threads and processes begin and end. It does not
-  have the data that calls read or write.
+  that interrupt threads, and when threads and processes begin and end. With memory
+  accesses, it also has the data that calls write into the memory of the program.
 - **Built-in Windows libraries.** A call of a function that RAX provides itself is
   one instruction with the outcome "faulted" at the address of the function. RAX
   then carries out the function, whose own instructions do not exist. The file has
   its name, arguments and result.
+
+#### Registers and memory in recordings
+
+With `--record-profile standard` or `full`, a recording also tells what each
+instruction changed and which memory it used, so that a reader can restore the
+state of any moment. What a CPU cannot report is missing from the file. A notice
+says so at the start, and `rax-recording info` lists what the file contains. If a
+feature is requested with `--record-with` and is not available, nothing runs.
+
+| Guest | Registers | Vector registers (`full`) | Memory accesses |
+|---|---|---|---|
+| x86-64 and i386 programs | general, flags, FS and GS base | YMM0 to YMM15 | yes |
+| AArch64 programs | X0 to X30, SP, PSTATE, TPIDR_EL0 | V0 to V31 | yes |
+| RV64 programs | X1 to X31 | F0 to F31, FCSR | no |
+| ARM and Thumb programs | R0 to R14, CPSR | D0 to D31 | no |
+| Machines | no | no | no |
+
+- **Changes by the system.** When threads take turns, the file also has the memory
+  that system calls, signals and program loaders change. For a change of more than
+  64 KiB, `standard` only has its place, and `full` has the contents too.
+- **What stays unknown.** Memory that nothing has used since the start of the
+  recording is unknown, not zero. So is everything after a gap, until something
+  uses it again. The contents of shared mappings can change without the recorded
+  program. With `--threading-mode parallel`, threads do not see what the others
+  write, so only the accesses themselves are known.
+- **The resume flag** of x86 is always clear in the file. It belongs to the
+  delivery of exceptions, and programs cannot read it.
+- **Sensitive data.** Such a file contains data of the program, for example keys
+  and passwords that it uses.
 
 #### Recordings of machines
 

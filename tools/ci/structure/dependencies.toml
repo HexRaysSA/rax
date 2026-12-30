@@ -320,7 +320,7 @@ dev = [
 # Process personalities
 
 [rax-user-core]
-required = ["rax-core", "rax-elf", "rax-memory"]
+required = ["rax-core", "rax-elf", "rax-memory", "rax-record"]
 
 [rax-user-cpu]
 required = [

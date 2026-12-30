@@ -8,11 +8,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
+use rax_record::audit::audit;
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Capabilities, Lane, Recording};
 use rax_record::page::PageKind;
 use rax_record::system::{Module, SystemEvent, code};
-use rax_record::wire::Result;
+use rax_record::wire::{FormatError, Result};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -43,7 +44,8 @@ enum Command {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
-    /// Check every digest and restore every instruction
+    /// Check every digest, restore every instruction, and compare what loads
+    /// have found with everything that has changed the memory
     Verify {
         #[arg(value_name = "FILE")]
         file: PathBuf,
@@ -382,5 +384,25 @@ fn verify(bytes: &[u8]) -> Result<String> {
         let _ = writeln!(io::stderr());
     }
     result?;
-    Ok(format!("valid: yes\n{}", summary(&recording, bytes)?))
+    let mut text = format!("valid: yes\n{}", summary(&recording, bytes)?);
+    if let Some(audit) = audit(&recording)? {
+        if let Some(first) = audit.first {
+            return Err(FormatError::Io(format!(
+                "{} loaded bytes are not those that the recording has for the memory; the first \
+                 one is at {:#x} for instruction {} of lane {}, {:#04x} instead of {:#04x}",
+                audit.contradictions,
+                first.address,
+                first.instruction,
+                first.lane,
+                first.found,
+                first.expected
+            )));
+        }
+        let (loaded, known) = (audit.loaded, audit.known);
+        let _ = writeln!(
+            text,
+            "memory: consistent, {known} of {loaded} loaded bytes were known before"
+        );
+    }
+    Ok(text)
 }

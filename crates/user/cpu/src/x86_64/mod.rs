@@ -375,7 +375,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             .map(|exit| exit.unwrap_or(VcpuExit::Hlt));
         self.trace_flush();
         let exit = self.exit(result);
-        if let Some(step) = recorded {
+        if let Some(mut step) = recorded {
+            if let Some(log) = self.vcpu.access_log() {
+                recording::report_accesses(&mut step, log);
+            }
+            step.after(|cells| {
+                self.vcpu.read_registers(cells);
+            });
             step.end(outcome(&exit));
         }
         exit
@@ -452,13 +458,20 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     }
 
     /// Announces the instruction at RIP to an active recording.
-    fn record_instruction(&self) -> Option<Step> {
+    fn record_instruction(&mut self) -> Option<Step> {
         if !recording::is_active() {
             return None;
         }
         let pc = self.vcpu.user_regs().rip;
         let here = recording::here(RecordedIsa::X86_64, self.mode(), &self.space, pc);
-        recording::begin(here, |bytes| self.read_instruction(pc, bytes))
+        let mut step = recording::begin(here, |bytes| self.read_instruction(pc, bytes))?;
+        step.before(|cells| {
+            self.vcpu.read_registers(cells);
+        });
+        if let Some(log) = self.vcpu.access_log() {
+            recording::watch(&step, log);
+        }
+        Some(step)
     }
 
     /// Drops the decodes and native code of guest code written since the

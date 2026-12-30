@@ -520,9 +520,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             }
             left -= 1;
             self.trace_at_pc();
-            let recorded = self.record_at_pc();
+            let mut recorded = self.record_at_pc();
+            if let Some(step) = &mut recorded {
+                step.before(|cells| self.cpu.copy_registers(cells));
+            }
             let exit = self.cpu.step();
-            if let Some(step) = recorded {
+            if let Some(mut step) = recorded {
+                step.after(|cells| self.cpu.copy_registers(cells));
                 step.end(match exit {
                     RiscVExit::Continue | RiscVExit::Wfi => None,
                     RiscVExit::Ecall => Some(Outcome::Emulated),

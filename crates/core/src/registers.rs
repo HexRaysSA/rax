@@ -15,6 +15,8 @@ pub mod x86_64 {
     pub const RSI: u16 = 6;
     pub const RDI: u16 = 7;
     pub const R11: u16 = 11;
+    /// The resume flag is always clear. It belongs to the delivery of
+    /// exceptions, and a program cannot read it.
     pub const RFLAGS: u16 = 16;
     pub const FS_BASE: u16 = 17;
     pub const GS_BASE: u16 = 18;

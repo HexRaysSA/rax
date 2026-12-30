@@ -81,7 +81,7 @@ fn movs_common(
     let dst_base = movs_destination_segment_base(vcpu);
     if is_rep
         && !vcpu.user_single_step_enabled()
-        && !vcpu.mmu.observes_accesses()
+        && !vcpu.mmu.mem_rec_on()
         && !vcpu.jit_mem_trace_active()
         && src_base == 0
         && dst_base == 0
@@ -206,6 +206,8 @@ pub(crate) fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
         // Bulk copy.
         vcpu.mmu.read_phys(src_paddr, &mut buf[..bytes])?;
         vcpu.mmu.write_phys(dst_paddr, &buf[..bytes])?;
+        vcpu.mmu.log_block(false, src, &buf[..bytes]);
+        vcpu.mmu.log_block(true, dst, &buf[..bytes]);
 
         // Advance by the whole chunk.
         vcpu.regs.rsi = vcpu.regs.rsi.wrapping_add(bytes as u64);
@@ -272,6 +274,53 @@ mod tests {
     fn write_byte(vcpu: &mut X86_64Vcpu, addr: u64, value: u8) {
         let sregs = vcpu.sregs.clone();
         vcpu.mmu.write(addr, &[value], &sregs).unwrap();
+    }
+
+    #[test]
+    fn a_block_has_the_accesses_of_its_elements() {
+        use rax_memory::log::{Contents, Part};
+
+        const COUNT: usize = 0x1200;
+        // Upwards, a block ends where one of its two pages ends, which is after
+        // 0x100, 0x1000 and 0x1100 bytes. Downwards there are no blocks.
+        for (is_down, blocks) in [(false, 4), (true, COUNT)] {
+            let mut vcpu = test_vcpu();
+            enable_long_mode(&mut vcpu);
+            let last = COUNT as u64 - 1;
+            let (first, flags) = match is_down {
+                true => (last, 2 | flags::bits::DF),
+                false => (0, 2),
+            };
+            vcpu.regs.rflags = flags;
+            (vcpu.regs.rsi, vcpu.regs.rdi) = (0x2000 + first, 0x4f00 + first);
+            vcpu.regs.rcx = COUNT as u64;
+            let expected: Vec<u8> = (0..COUNT).map(|index| (index * 31) as u8).collect();
+            for (address, value) in (0x2000..).zip(&expected) {
+                write_byte(&mut vcpu, address, *value);
+            }
+            vcpu.mmu.access_log().set(true);
+            let mut ctx = context(0xa4);
+            ctx.rep_prefix = Some(0xf3);
+            movsb(&mut vcpu, &mut ctx).unwrap();
+            assert_eq!(vcpu.regs.rcx, 0);
+            let mut copies = [vec![0; COUNT], vec![0; COUNT]];
+            let mut count = 0;
+            for access in vcpu.mmu.access_log().accesses(Part::Instruction) {
+                count += 1;
+                let base = if access.is_write { 0x4f00 } else { 0x2000 };
+                let at = (access.address - base) as usize;
+                let copy = &mut copies[usize::from(access.is_write)];
+                match access.contents {
+                    Contents::Word { size, value } => {
+                        let size = usize::from(size);
+                        copy[at..at + size].copy_from_slice(&value.to_le_bytes()[..size]);
+                    }
+                    Contents::Bytes(bytes) => copy[at..at + bytes.len()].copy_from_slice(bytes),
+                }
+            }
+            assert!(copies.iter().all(|copy| *copy == expected));
+            assert_eq!(count, 2 * blocks);
+        }
     }
 
     #[test]

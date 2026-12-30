@@ -17,8 +17,13 @@ mod control;
 mod file;
 mod lane;
 mod layout;
+mod memory;
 mod plan;
 mod queue;
+mod registers;
+mod settings;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;
 mod track;
@@ -26,23 +31,24 @@ mod usage;
 
 pub use layout::{Loaded, Region, Source};
 pub use plan::{Place, Plan, Range, parse_number, parse_size};
+pub use settings::{Feature, Filter, Settings};
 pub use usage::Usage;
 
 use crate::arch::{Architecture, Isa};
 use crate::chunk::MAX_INSTRUCTIONS;
 pub use crate::chunk::Outcome;
-use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, preamble};
-use crate::page::Compression;
-use crate::system::{Module, SystemEvent};
+use crate::file::{Config, EndReason, LaneWriter, preamble};
+use crate::system::SystemEvent;
 use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
+use memory::Elsewhere;
 use rax_core::attempt::Domain;
 use rax_core::stops::StopRanges;
 use rax_core::time::Instant;
+use settings::Selection;
 use std::cell::Cell;
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -60,34 +66,22 @@ pub const MIN_SIZE: u64 = 64 << 10;
 /// Whether this process records. Every CPU reads it before it chooses how to
 /// run, so it is not part of the session.
 static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Whether the recording has the contents of the memory. Every store of some
+/// CPUs reads it.
+static HAS_MEMORY: AtomicBool = AtomicBool::new(false);
 static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
 
 thread_local! {
     /// The lane of this thread. An instruction takes it for as long as it
     /// runs.
     static LANE: Cell<Option<Box<Lane>>> = const { Cell::new(None) };
+    /// Whether an instruction has taken the lane.
+    static IS_RUNNING: Cell<bool> = const { Cell::new(false) };
     /// Whether the last instruction of this thread is recorded. The next one
     /// probably is as well.
     static IS_RECORDING: Cell<bool> = const { Cell::new(false) };
     /// The address space, and its version, that the lane knows.
     static OBSERVED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
-}
-
-/// The contexts to record. An empty list selects all.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Filter {
-    pub processes: Vec<u32>,
-    /// Numbers of guest threads or virtual CPUs.
-    pub contexts: Vec<u64>,
-}
-
-impl Filter {
-    fn selects(&self, context: Context) -> bool {
-        fn is_in<T: PartialEq>(list: &[T], number: T) -> bool {
-            list.is_empty() || list.contains(&number)
-        }
-        is_in(&self.processes, context.process) && is_in(&self.contexts, context.number)
-    }
 }
 
 /// What a host thread runs: a guest thread or a virtual CPU.
@@ -115,73 +109,16 @@ pub enum LaneKind {
     Cpu,
 }
 
-#[derive(Clone, Debug)]
-pub struct Settings {
-    pub path: PathBuf,
-    pub profile: Profile,
-    pub plan: Plan,
-    pub filter: Filter,
-    pub compression: Compression,
-    pub chunk_instructions: u32,
-    /// Bytes that the finished file may have, at least [`MIN_SIZE`]. The
-    /// recording ends before the first chunk that has no room.
-    pub max_size: Option<u64>,
-    /// Start of the module to which offsets refer, if that is not the program
-    /// of each process.
-    pub base: Option<u64>,
-    /// Name or path of the module to which offsets refer. They have no meaning
-    /// while it is not loaded. [`Self::base`] takes precedence.
-    pub module: Option<String>,
-    /// An image that a machine has in its memory from the start. The guest can
-    /// have others, which nobody knows.
-    pub image: Option<Module>,
-    /// What this process tells about the guest apart from its instructions.
-    pub reports: Capabilities,
-    /// See [`Config::properties`].
-    pub properties: Vec<(String, String)>,
-}
-
-impl Settings {
-    /// Records every instruction with its bytes.
-    pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            profile: Profile::Instructions,
-            plan: Plan::default(),
-            filter: Filter::default(),
-            compression: Compression::default(),
-            chunk_instructions: CHUNK_INSTRUCTIONS,
-            max_size: None,
-            base: None,
-            module: None,
-            image: None,
-            reports: Capabilities::default(),
-            properties: Vec::new(),
-        }
-    }
-
-    fn capabilities(&self) -> Result<Capabilities> {
-        let always = Capabilities::OUTCOMES
-            .with(Capabilities::TRANSITIONS)
-            .with(self.reports);
-        match self.profile {
-            Profile::Coverage => Ok(always),
-            Profile::Instructions => Ok(always.with(Capabilities::INSTRUCTION_BYTES)),
-            Profile::Standard | Profile::Full => Err(FormatError::Unsupported(format!(
-                "the profile `{}` needs registers and memory, which cannot be recorded yet",
-                self.profile.name()
-            ))),
-        }
-    }
-}
-
 /// The recording of this process.
 struct Session {
     settings: Settings,
+    selection: Selection,
     architecture: Architecture,
     lanes: LaneKind,
     control: Shared,
     output: Output,
+    /// Changes of guest memory by threads of this process without a lane.
+    elsewhere: Elsewhere,
     started: Instant,
     error: Mutex<Option<String>>,
 }
@@ -249,14 +186,21 @@ impl Session {
 
 /// Starts the recording of this process. Each host thread that runs guest code
 /// writes a lane, which stands for a part of the guest according to `lanes`.
-pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind) -> Result<()> {
+/// Returns what the user should know if the recording lacks a part of its
+/// profile.
+pub fn start(
+    mut settings: Settings,
+    architecture: Architecture,
+    lanes: LaneKind,
+) -> Result<Option<String>> {
     let sizes = 1..=MAX_INSTRUCTIONS as u32 - 1;
     let size = settings.chunk_instructions;
     settings.chunk_instructions = size.clamp(*sizes.start(), *sizes.end());
+    let (selection, capabilities, advice) = settings.select(&architecture)?;
     let config = Config {
         architecture: architecture.clone(),
         profile: settings.profile,
-        capabilities: settings.capabilities()?,
+        capabilities,
         chunk_instructions: settings.chunk_instructions,
         properties: std::mem::take(&mut settings.properties),
     };
@@ -274,15 +218,24 @@ pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind
     output.append(&control, &[bytes], Reserve::default())?;
     *session = Some(Arc::new(Session {
         settings,
+        selection,
         architecture,
         lanes,
         control,
         output,
+        elsewhere: Elsewhere::default(),
         started: Instant::now(),
         error: Mutex::new(None),
     }));
+    HAS_MEMORY.store(selection.has_memory, Ordering::Release);
     IS_ACTIVE.store(true, Ordering::Release);
-    Ok(())
+    Ok(advice)
+}
+
+/// This process has nothing more to record, so its CPUs can run at full speed.
+fn stop() {
+    IS_ACTIVE.store(false, Ordering::Release);
+    HAS_MEMORY.store(false, Ordering::Release);
 }
 
 /// Whether instructions have to be announced. If so, a CPU must run them one
@@ -394,10 +347,10 @@ pub fn begin(here: Here<'_>, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) ->
         None => new_lane(Context::default())?,
     };
     if lane.begin(here, fetch) {
+        IS_RUNNING.set(true);
         return Some(Step(lane));
     }
-    // The guest can continue at full speed.
-    IS_ACTIVE.store(false, Ordering::Release);
+    stop();
     let reason = lane.session().reason();
     lane.finish(reason);
     None
@@ -442,16 +395,94 @@ pub fn skipped(count: u64) {
 
 impl Step {
     /// Whether the instruction is recorded. The others only have to be counted.
+    #[inline]
     pub fn is_recorded(&self) -> bool {
         self.0.records()
     }
 
-    /// Reports how the instruction ended. Without an outcome, it retired.
+    /// Whether the recording needs the accesses of the instruction.
+    #[inline]
+    pub fn needs_accesses(&self) -> bool {
+        self.is_recorded() && self.0.has_memory()
+    }
+
+    /// Tells the registers in front of the instruction. `read` copies them into
+    /// cells, which the architecture of the recording describes. If there are
+    /// only scalar cells, the vector registers are not needed. `read` is not
+    /// called if the recording needs no registers.
+    #[inline]
+    pub fn before(&mut self, read: impl FnOnce(&mut [u64])) {
+        if self.is_recorded() {
+            self.0.before(read);
+        }
+    }
+
+    /// Reports a load or store of up to eight bytes. Those that the
+    /// instruction has completed are reported in their order, also if it fails
+    /// afterwards.
+    #[inline]
+    pub fn word(&mut self, is_write: bool, address: u64, size: u8, value: u64) {
+        if self.needs_accesses() {
+            self.0.capture().access_word(is_write, address, size, value);
+        }
+    }
+
+    /// Reports a load or store of any size, like [`Self::word`].
+    pub fn bytes(&mut self, is_write: bool, address: u64, bytes: &[u8]) {
+        if self.needs_accesses() {
+            self.0.capture().access(is_write, address, bytes);
+        }
+    }
+
+    /// Tells the registers after the instruction, like [`Self::before`].
+    #[inline]
+    pub fn after(&mut self, read: impl FnOnce(&mut [u64])) {
+        if self.is_recorded() {
+            self.0.after(read);
+        }
+    }
+
+    /// Reports how the instruction ended. Without an outcome, it retired. An
+    /// instruction that [`Outcome::Faulted`] after it has changed something is
+    /// recorded as [`Outcome::Partial`].
     #[inline]
     pub fn end(mut self, outcome: Option<Outcome>) {
         self.0.end(outcome);
         IS_RECORDING.set(self.is_recorded());
+        IS_RUNNING.set(false);
         LANE.set(Some(self.0));
+    }
+}
+
+/// Something else than an instruction has changed `length` bytes at `address`
+/// of the address space `space`, see [`Context::space`]. `read` copies the new
+/// contents, and returns whether they are known. It is not called if nobody
+/// needs them.
+///
+/// The accesses of a CPU can also end here. Those of an instruction that runs
+/// now are ignored, because [`Step`] reports them.
+#[inline]
+pub fn changed(space: u64, address: u64, length: u64, read: impl FnOnce(&mut [u8]) -> bool) {
+    if HAS_MEMORY.load(Ordering::Relaxed) {
+        changed_now(space, address, length, read);
+    }
+}
+
+#[cold]
+fn changed_now(space: u64, address: u64, length: u64, read: impl FnOnce(&mut [u8]) -> bool) {
+    if IS_RUNNING.get() {
+        return;
+    }
+    match LANE.take() {
+        Some(mut lane) => {
+            lane.changed(space, (address, length), read);
+            LANE.set(Some(lane));
+        }
+        None => {
+            if let Some(session) = current() {
+                session.elsewhere.change();
+            }
+        }
     }
 }
 
@@ -552,7 +583,7 @@ impl fmt::Display for Totals {
 /// Ends the part of this process in the recording, if there is one. The other
 /// threads must have called [`leave`].
 pub fn detach() -> Option<Result<Totals>> {
-    IS_ACTIVE.store(false, Ordering::Release);
+    stop();
     let session = lock(&SESSION).take()?;
     if let Some(lane) = LANE.take() {
         lane.finish(session.reason());

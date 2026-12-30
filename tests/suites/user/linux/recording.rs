@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rax::user::linux::abi::errno::Errno;
+use rax_record::audit::audit;
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Capabilities, EndReason};
 use rax_record::session::{Place, Plan};
@@ -239,14 +240,31 @@ fn a_recording_has_all_threads_of_a_program() {
     }
 }
 
-/// Programs behave as on Linux while they are recorded.
+/// Programs behave as on Linux while they are recorded, and each of their loads
+/// finds what the recording has for the memory.
 fn check_results(arch: &str, cases: Vec<Case>) {
     let path = temp_file(&format!("results-{arch}.rxt"), b"");
+    let file = path.to_str().unwrap();
+    // The other CPUs do not report memory accesses.
+    let has_memory = ["x86_64", "aarch64", I386].contains(&arch);
     for case in cases {
-        check_case(arch, &case, &["--record", path.to_str().unwrap()], &[]);
+        let label = format!("{arch}/{}", case.name);
+        let profile = ["--record-profile", "standard"];
+        check_case(
+            arch,
+            &case,
+            &["--record", file, profile[0], profile[1]],
+            &[],
+        );
         let bytes = std::fs::read(&path).unwrap();
         let recording = open(&bytes);
-        assert!(!recording.lanes.is_empty(), "{arch}/{}", case.name);
+        assert!(!recording.lanes.is_empty(), "{label}");
+        let audit = audit(&recording).unwrap();
+        assert_eq!(audit.is_some(), has_memory, "{label}");
+        if let Some(audit) = audit {
+            assert!(audit.loaded > 0 && audit.known > 0, "{label}");
+            assert_eq!(audit.contradictions, 0, "{label}: {audit:?}");
+        }
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -955,4 +973,53 @@ fn unusable_options_are_rejected_before_the_program_runs() {
     check(&["--record", "/nonexistent/file.rxt"], 125, "cannot record");
     check(&["--record", "x", "--record-cpu", "0"], 125, "virtual CPUs");
     check(&["--record-limit", "5"], 2, "--record <FILE>");
+    let both = ["--record-with", "memory", "--record-without", "memory"];
+    let options = [&["--record", "x"][..], &both].concat();
+    check(&options, 125, "name the same feature");
+}
+
+/// What the CPU of a guest cannot report is missing from the recording. A user
+/// who asks for it by its name gets no recording at all.
+#[test]
+fn a_recording_lacks_what_the_cpu_does_not_report() {
+    let files = Files::new();
+    let path = files.recording.to_str().unwrap();
+    let standard = ["--record", path, "--record-profile", "standard"];
+    let with = ["--record", path, "--record-with", "memory"];
+    let without = [&standard[..], &["--record-without", "memory"]].concat();
+    let record = |arch: &str, options: &[&str]| {
+        let hello = program(arch, "hello");
+        let options = [options, &[&*hello]].concat();
+        run(&options, &[], None, Duration::from_secs(60))
+    };
+    let (registers, reads) = (Capabilities::REGISTERS, Capabilities::READS);
+    let has = |capability| {
+        let bytes = files.bytes();
+        let recording = open(&bytes);
+        recording.config.capabilities.contains(capability)
+    };
+    const ADVICE: &str = "cannot report memory accesses";
+    for (arch, options, has_reads, has_advice) in [
+        ("riscv64", &standard[..], false, true),
+        ("riscv64", &without, false, false),
+        ("x86_64", &standard, true, false),
+        ("x86_64", &without, false, false),
+    ] {
+        let label = format!("{arch} {options:?}");
+        let result = record(arch, options);
+        assert_eq!(result.status, Some(41), "{label}: {}", result.stderr);
+        assert_eq!(result.stderr.contains(ADVICE), has_advice, "{label}");
+        assert_eq!((has(registers), has(reads)), (true, has_reads), "{label}");
+    }
+    let result = record("x86_64", &with);
+    assert_eq!(result.status, Some(41), "{}", result.stderr);
+    assert_eq!((has(registers), has(reads)), (false, true));
+    let result = record("riscv64", &with);
+    assert_eq!(result.status, Some(125), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("memory accesses"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stdout.is_empty());
 }

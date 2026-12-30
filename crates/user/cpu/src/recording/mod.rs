@@ -4,6 +4,7 @@
 mod layout;
 
 use rax_core::guest::ArchKind;
+use rax_memory::log::{AccessLog, Contents, Part};
 use rax_observability::memtrace;
 use rax_record::arch::Architecture;
 use rax_record::file::Capabilities;
@@ -23,24 +24,38 @@ pub use rax_record::session::{
 };
 pub use rax_record::system::{Call, Cause, End, Exception, Return, SystemEvent};
 
-/// Starts to record a process whose program is for `guest`.
+/// Starts to record a process whose program is for `guest`. Returns what the
+/// user should know if the recording lacks a part of its profile.
 pub fn start(
     mut settings: Settings,
     guest: ArchKind,
     threading: UserThreadingMode,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let path = settings.path.clone();
     settings.reports = Capabilities::MODULES
         .with(Capabilities::MAPPINGS)
         .with(Capabilities::SYSTEM_CALLS)
         .with(Capabilities::EXCEPTIONS)
         .with(Capabilities::LIFECYCLE);
+    settings.sources = Capabilities::REGISTERS.with(Capabilities::VECTORS);
+    // The other CPUs do not have an access log yet.
+    if matches!(guest, ArchKind::X86_64 | ArchKind::Aarch64) {
+        settings.sources = settings
+            .sources
+            .with(Capabilities::READS)
+            .with(Capabilities::WRITES);
+    }
     // Threads of a deterministic process take turns on one host thread, so
     // their instructions have an exact order.
     let lanes = match threading {
         UserThreadingMode::Deterministic => LaneKind::Process,
         _ => LaneKind::Thread,
     };
+    // A thread that runs at the same time as others does not know when they
+    // write.
+    if lanes == LaneKind::Process {
+        settings.sources = settings.sources.with(Capabilities::EXTERNAL_WRITES);
+    }
     session::start(settings, Architecture::of(guest), lanes)
         .map_err(|error| format!("cannot record to {}: {error}", path.display()))
 }
@@ -105,6 +120,32 @@ pub(crate) fn here(
         address,
         mode,
         code: has_versions.then(|| space.a32_code_epoch()),
+    }
+}
+
+/// Prepares `log` for the instruction of `step`.
+#[inline]
+pub(crate) fn watch(step: &Step, log: &mut AccessLog) {
+    if step.needs_accesses() {
+        log.clear();
+        log.set(true);
+    }
+}
+
+/// Reports what `log` has about the instruction of `step`, after [`watch`].
+#[inline]
+pub(crate) fn report_accesses(step: &mut Step, log: &mut AccessLog) {
+    if !step.needs_accesses() {
+        return;
+    }
+    // A personality that emulates something with the CPU does not need it.
+    log.set(false);
+    for access in log.accesses(Part::Instruction) {
+        let (is_write, address) = (access.is_write, access.address);
+        match access.contents {
+            Contents::Word { size, value } => step.word(is_write, address, size, value),
+            Contents::Bytes(bytes) => step.bytes(is_write, address, bytes),
+        }
     }
 }
 

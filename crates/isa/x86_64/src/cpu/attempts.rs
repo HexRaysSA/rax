@@ -107,7 +107,7 @@ impl X86_64Vcpu {
             regs.r13,
             regs.r14,
             regs.r15,
-            self.compute_materialized_rflags(),
+            self.compute_materialized_rflags() & !flags::bits::RF,
             self.sregs.fs.base,
             self.sregs.gs.base,
         ];

@@ -16,6 +16,7 @@
 //! [`session`] records the process that uses it.
 
 pub mod arch;
+pub mod audit;
 pub mod chunk;
 #[cfg(feature = "cli")]
 pub mod cli;

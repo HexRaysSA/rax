@@ -8,6 +8,7 @@ mod state;
 mod survey;
 #[cfg(test)]
 mod tests;
+mod transfer;
 mod trial;
 
 pub use capture::Capture;

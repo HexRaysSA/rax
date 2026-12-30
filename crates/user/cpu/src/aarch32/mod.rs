@@ -1078,12 +1078,16 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             Ok(false) => (),
             Err(error) => return Some(A32Exit::Internal(error)),
         }
-        let recorded = self.record_instruction();
+        let mut recorded = self.record_instruction();
+        if let Some(step) = &mut recorded {
+            step.before(|cells| self.cpu.copy_registers(cells));
+        }
         let (exit, is_helper) = match self.try_linux_kuser_helper(self.cpu.regs[15]) {
             Some(exit) => (exit, true),
             None => (self.step_in_memory(), false),
         };
-        if let Some(step) = recorded {
+        if let Some(mut step) = recorded {
+            step.after(|cells| self.cpu.copy_registers(cells));
             step.end(match &exit {
                 None if is_helper => Some(Outcome::Emulated),
                 None | Some(A32Exit::Yield) => None,

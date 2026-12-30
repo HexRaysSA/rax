@@ -156,7 +156,7 @@ contains; a reader must show everything else as unavailable:
 | 0 | Sites have their bytes. |
 | 1, 2, 3 | Every change of scalar registers, flags, vector registers. |
 | 4, 5 | Address and contents of every read, every write. |
-| 6 | Memory that changes outside the recorded instructions is reported. |
+| 6 | Memory that changes outside the recorded instructions is reported, with the exceptions in [Restoring memory](#restoring-memory). |
 | 7 | Addresses of accesses are physical. |
 | 8, 9 | The modules and the mappings that each instruction found are reported as [system events](#system-events). |
 | 10, 11 | [Events](#system-events) 72 and 73 for calls, 74 and 75 for exceptions. |
@@ -169,7 +169,10 @@ contains; a reader must show everything else as unavailable:
 
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
 programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
-other than Hexagon. A machine can have an event 67 without bit 8: the user has
+other than Hexagon. Bits 1 to 6 depend on the profile and on the CPU of the guest:
+programs have registers for every CPU, and memory accesses for x86-64, i386 and
+AArch64. Bit 6 is missing when their threads run at the same time. Recordings of
+machines have neither registers nor memory yet. A machine can have an event 67 without bit 8: the user has
 named this image, and nothing is known about others. Bits 13 and 14 are missing
 where a recording was made from another trace that does not tell.
 
@@ -477,11 +480,43 @@ Addresses, lengths and numbers are varints. Codes below 64 that are not listed
 are errors. Codes from 64 on are [system events](#system-events). They do not
 influence how a chunk is read, so a reader may ignore those that it does not know.
 
+An instruction with the outcome "partial" was interrupted after it had changed
+registers or memory. The recording has these changes. One that has only faulted
+changed nothing.
+
+A recorder may join neighbouring accesses of one instruction into one transfer. It
+keeps their order where one of them writes what another one uses. Otherwise the
+reads can come before the writes.
+
 With capability 14, an instruction follows the previous one of the same context
 and lane directly, unless a gap or the start of a window lies between them. A window also starts
 where a chunk begins in another window than the one in which the previous chunk of
 the lane ended. A recording can be limited to some contexts. Instructions of the
 others are not in the recording and cause no gap.
+
+### Restoring memory
+
+The shadow serves to decode a chunk. It is empty at the start of each one and does
+not tell address spaces apart. A reader that wants the memory that an instruction
+finds has to keep more, and must observe the following:
+
+- Accesses and the events 3 and 4 belong to the address space that is active, see
+  event 64. The memory of the others stays as it is.
+- Event 4 with address 0 and length 2^64 - 1 stands for all memory of the active
+  address space. A recorder uses it when the memory may have changed while another
+  address space was active.
+- After a gap, and at the start of a window, nothing is known about any address
+  space. In a lane with an origin, nothing is known at its start either, although
+  its registers are.
+- Without capability 6, a byte is only known for the instruction that accesses it.
+- With capability 6, a byte keeps its contents until an access or an event changes
+  it. This does not hold for mappings with the access "shared" of event 69: others
+  can change them through another mapping or in another process, without an event.
+  A private mapping of a file shows changes of the file until the program has
+  written to the page, and these are not reported either.
+
+A read that contradicts what is known by these rules shows an error of the
+recorder. `rax-recording verify` looks for them.
 
 ### System events
 

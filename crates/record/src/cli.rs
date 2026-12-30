@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crate::file::Profile;
 use crate::image::Image;
 use crate::page::Compression;
-use crate::session::{Filter, MIN_SIZE, Place, Plan, Range, Settings, parse_number, parse_size};
+use crate::session::{
+    Feature, Filter, MIN_SIZE, Place, Plan, Range, Settings, parse_number, parse_size,
+};
 use crate::system::Module;
 
 /// What the program with these options runs.
@@ -25,9 +27,31 @@ pub struct RecordArgs {
     #[arg(long, value_name = "FILE")]
     pub record: Option<PathBuf>,
     /// What to record. `coverage` stores addresses and the order of
-    /// execution, `instructions` also stores the bytes of each instruction.
+    /// execution, `instructions` also stores the bytes of each instruction,
+    /// `standard` also registers and memory accesses, and `full` also vector
+    /// registers.
     #[arg(long, value_enum, value_name = "PROFILE", requires = "record")]
     pub record_profile: Option<Profile>,
+    /// Record something in addition to the profile. The option can occur
+    /// several times.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FEATURE",
+        value_delimiter = ',',
+        requires = "record"
+    )]
+    pub record_with: Vec<Feature>,
+    /// Leave out something that the profile has. The option can occur several
+    /// times.
+    #[arg(
+        long,
+        value_enum,
+        value_name = "FEATURE",
+        value_delimiter = ',',
+        requires = "record"
+    )]
+    pub record_without: Vec<Feature>,
     /// Begin to record at the instruction at ADDRESS.
     #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
     pub record_start: Option<u64>,
@@ -133,6 +157,10 @@ impl RecordArgs {
         let Some(path) = &self.record else {
             return Ok(None);
         };
+        let mut with = self.record_with.iter();
+        if with.any(|feature| self.record_without.contains(feature)) {
+            return Err("--record-with and --record-without name the same feature".into());
+        }
         let place = |address: Option<u64>, offset: Option<u64>| {
             let address = address.map(Place::Address);
             address.or(offset.map(Place::Offset))
@@ -207,6 +235,8 @@ impl RecordArgs {
         };
         Ok(Some(Settings {
             profile: self.record_profile.unwrap_or(Profile::Instructions),
+            with: self.record_with.clone(),
+            without: self.record_without.clone(),
             plan,
             filter: Filter {
                 processes: self.record_process.clone(),
@@ -309,7 +339,7 @@ mod tests {
             --record-start-after 7 --record-repeat --record-max-windows 3 \
             --record-range 0x1000:0x2000,+0:+8 --record-range 1:2 --record-thread 4,5 \
             --record-process 6 --record-compression archive --record-profile coverage \
-            --record-max-size 3M";
+            --record-max-size 3M --record-with memory,vectors --record-without bytes";
         let settings = settings(Guest::Program, options).unwrap();
         let ranges = ["0x1000:0x2000", "+0:+8", "1:2"];
         let plan = Plan {
@@ -327,6 +357,8 @@ mod tests {
             contexts: vec![4, 5],
         };
         assert_eq!(settings.filter, filter);
+        assert_eq!(settings.with, [Feature::Memory, Feature::Vectors]);
+        assert_eq!(settings.without, [Feature::Bytes]);
         assert_eq!(settings.compression, Compression::Archive);
         assert_eq!(settings.profile, Profile::Coverage);
         assert_eq!(settings.max_size, Some(3 << 20));

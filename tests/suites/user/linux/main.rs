@@ -14,6 +14,8 @@
 //!   `rax-user` itself with `--no-signal-forwarding`.
 //! - `recording`: `--record` stores the instructions that a text trace of the
 //!   same run prints, and does not change the results of the fixtures.
+//! - `state`: a recording restores the registers and the memory that a debugger
+//!   sees while the same process runs.
 //!
 //! Run with:
 //!
@@ -31,4 +33,5 @@ mod programs;
 mod recorded;
 mod recording;
 mod sha256;
+mod state;
 mod support;

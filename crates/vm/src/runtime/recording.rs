@@ -42,8 +42,9 @@ pub fn prepare(config: &mut VmConfig) -> Result<bool> {
 
 impl super::Vmm {
     /// Starts to record this machine. [`detach`] completes the file after the
-    /// last run.
-    pub fn record(&mut self, mut settings: Settings) -> Result<()> {
+    /// last run. Returns what the user should know if the recording lacks a part
+    /// of its profile.
+    pub fn record(&mut self, mut settings: Settings) -> Result<Option<String>> {
         if self.vcpus.iter_mut().any(|cpu| cpu.attempt_log().is_none()) {
             return Err(Error::InvalidConfig(
                 "the CPUs of this machine cannot be recorded".into(),
@@ -74,12 +75,13 @@ impl super::Vmm {
         settings.reports = settings.reports.with(reports);
         let path = settings.path.clone();
         let architecture = Architecture::of(self.checkpoint_config.arch);
-        rax_record::session::start(settings, architecture, lanes).map_err(|error| {
+        let result = rax_record::session::start(settings, architecture, lanes);
+        let advice = result.map_err(|error| {
             Error::InvalidConfig(format!("cannot record to {}: {error}", path.display()))
         })?;
         let logs = self.vcpus.iter_mut().filter_map(|cpu| cpu.attempt_log());
         logs.for_each(AttemptLog::pause);
-        Ok(())
+        Ok(advice)
     }
 
     /// The machine has done this with the CPU at `index`.

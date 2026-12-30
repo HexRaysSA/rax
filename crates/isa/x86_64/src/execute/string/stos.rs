@@ -48,7 +48,7 @@ fn stos_common(
     // 64-bit linear address with no masking.
     if is_rep
         && !vcpu.user_single_step_enabled()
-        && !vcpu.mmu.observes_accesses()
+        && !vcpu.mmu.mem_rec_on()
         && !vcpu.jit_mem_trace_active()
         && addr_size == StringAddressSize::Addr64
         && (vcpu.regs.rflags & flags::bits::DF) == 0
@@ -161,6 +161,7 @@ pub(crate) fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
 
         // Bulk fill.
         vcpu.mmu.write_phys(dst_paddr, &buf[..bytes])?;
+        vcpu.mmu.log_block(true, dst, &buf[..bytes]);
 
         // Advance by the whole chunk.
         vcpu.regs.rdi = vcpu.regs.rdi.wrapping_add(bytes as u64);

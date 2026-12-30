@@ -826,7 +826,9 @@ mod observers {
             ("threading".into(), format!("{threading:?}").to_lowercase()),
         ];
         let path = settings.path.clone();
-        recording::start(settings, process.arch(), threading)?;
+        if let Some(advice) = recording::start(settings, process.arch(), threading)? {
+            eprintln!("rax-user: {advice}");
+        }
         let _ = RECORDING.set((std::process::id(), path));
         Ok(())
     }

@@ -694,6 +694,9 @@ impl AddressSpace {
             moved.push((vpn, pte));
         });
         self.publish(&mut removed, old, len);
+        if !moved.is_empty() {
+            self.contents_lost(old, len);
+        }
         change |= removed;
         for (vpn, pte) in moved {
             table
@@ -758,6 +761,9 @@ impl AddressSpace {
                 }
             });
         self.publish(&mut released, start, end - start);
+        if !private.is_empty() || !shared.is_empty() {
+            self.contents_lost(start, end - start);
+        }
         arena.free_all(private);
         if !shared.is_empty() {
             let mut ext = self.inner.extents.lock().unwrap();
@@ -1383,9 +1389,13 @@ impl AddressSpace {
 
     /// Reports a finished store of `len` bytes at `addr` again if it is in an
     /// executable page. [`Self::translate`] reports it before it happens, and
-    /// another CPU can compare its compiled code with the memory in between.
+    /// another CPU can compare its compiled code with the memory in between. A
+    /// recording also gets the contents, unless an instruction has stored them.
     #[inline]
     pub fn note_stored(&self, addr: u64, len: usize) {
+        rax_record::session::changed(self.number(), addr, len as u64, |bytes| {
+            self.read_raw(addr, bytes).is_ok()
+        });
         let mut page = addr & !PAGE_MASK;
         let last = addr.saturating_add((len as u64).saturating_sub(1));
         while page <= last && page < self.inner.va_limit {
@@ -1395,6 +1405,12 @@ impl AddressSpace {
             }
             page += PAGE_SIZE;
         }
+    }
+
+    /// Tells a recording that `[start, start + len)` no longer has the contents
+    /// that the guest has seen there.
+    fn contents_lost(&self, start: u64, len: u64) {
+        rax_record::session::changed(self.number(), start, len, |_| false);
     }
 
     /// Records a store to code and lets running CPUs notice it. The CPU that

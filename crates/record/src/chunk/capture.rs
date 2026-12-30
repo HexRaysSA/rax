@@ -1,6 +1,7 @@
 //! Collects execution until there is enough for a chunk.
 
 use super::event::Event;
+use super::transfer::Transfers;
 use crate::form::{AccessShape, MAX_ACCESSES, Site};
 
 /// Largest access in the shape of a form.
@@ -34,10 +35,10 @@ pub struct Capture {
     /// Contents of every access in units of eight bytes.
     pub(super) data: Vec<u64>,
     /// Number of changed cells of each instruction.
-    pub(super) changes: Vec<u16>,
-    pub(super) cells: Vec<u16>,
-    pub(super) values: Vec<u64>,
-    pub(super) events: Vec<(u32, Event)>,
+    pub(crate) changes: Vec<u16>,
+    pub(crate) cells: Vec<u16>,
+    pub(crate) values: Vec<u64>,
+    pub(crate) events: Vec<(u32, Event)>,
     event_weight: usize,
     /// Accesses of the open instruction.
     open: Vec<AccessShape>,
@@ -125,6 +126,11 @@ impl Capture {
         self.values.push(value);
     }
 
+    /// Whether the open instruction has changed a register or memory.
+    pub fn has_effects(&self) -> bool {
+        self.cells.len() != self.start.2 || self.open.iter().any(|access| access.write)
+    }
+
     /// Ends the open instruction.
     #[inline]
     pub fn finish(&mut self, site: u32) {
@@ -146,36 +152,24 @@ impl Capture {
     fn transfer(&mut self) {
         let mut data = self.start.1;
         let mut oversized = std::mem::take(&mut self.oversized).into_iter().peekable();
-        let mut transfers: Vec<(bool, u64, Vec<u8>)> = Vec::new();
+        let mut transfers = Transfers::default();
         for (index, access) in std::mem::take(&mut self.open).into_iter().enumerate() {
             let position = self.start.0 + index;
             let address = self.addresses[position];
             let words = &self.data[data..data + access.lanes()];
             data += access.lanes();
-            let bytes = match oversized.next_if(|entry| entry.0 == position) {
-                Some((_, bytes)) => bytes,
-                None => {
-                    let bytes = words.iter().flat_map(|word| word.to_le_bytes());
-                    bytes.take(usize::from(access.size)).collect()
-                }
-            };
-            // Neighbours become one transfer.
-            match transfers.last_mut() {
-                Some((write, start, joined))
-                    if *write == access.write
-                        && start.wrapping_add(joined.len() as u64) == address =>
-                {
-                    joined.extend_from_slice(&bytes);
-                }
-                _ => transfers.push((access.write, address, bytes)),
+            if let Some((_, bytes)) = oversized.next_if(|entry| entry.0 == position) {
+                transfers.add(access.write, address, &bytes);
+                continue;
             }
+            let mut bytes = [0; MAX_ACCESS];
+            for (part, word) in bytes.chunks_exact_mut(8).zip(words) {
+                part.copy_from_slice(&word.to_le_bytes());
+            }
+            transfers.add(access.write, address, &bytes[..usize::from(access.size)]);
         }
-        for (write, address, bytes) in transfers {
-            self.event(Event::Transfer {
-                write,
-                address,
-                bytes,
-            });
+        for event in transfers.finish() {
+            self.event(event);
         }
         self.addresses.truncate(self.start.0);
         self.data.truncate(self.start.1);
@@ -211,8 +205,8 @@ mod tests {
             capture.events,
             [
                 (0, transfer(false, 0x1000, bytes)),
-                (1, transfer(true, 0x2000, vec![7; 512])),
                 (1, transfer(false, 0x3000, vec![0xff])),
+                (1, transfer(true, 0x2000, vec![7; 512])),
             ]
         );
     }

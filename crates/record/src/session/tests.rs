@@ -2,21 +2,22 @@
 
 use super::*;
 use crate::chunk::Event;
-use crate::file::{Lane as Recorded, Recording};
+use crate::file::{Capabilities, Lane as Recorded, Profile, Recording};
 use crate::image::Image;
 use crate::system::{Call, Cause, Change, End, Exception, Module, Return, SystemEvent, Tables};
 use std::fmt::Write;
+use std::path::PathBuf;
 
 /// A process has one recording, so the tests take turns.
 static TURN: Mutex<()> = Mutex::new(());
 
-struct Test {
+pub(super) struct Test {
     path: PathBuf,
     _turn: MutexGuard<'static, ()>,
 }
 
 impl Test {
-    fn new(name: &str, change: impl FnOnce(&mut Settings)) -> Self {
+    pub fn new(name: &str, change: impl FnOnce(&mut Settings)) -> Self {
         Self::with_lanes(name, LaneKind::Process, change)
     }
 
@@ -30,7 +31,7 @@ impl Test {
         Self { path, _turn: turn }
     }
 
-    fn read(&self) -> Vec<u8> {
+    pub fn read(&self) -> Vec<u8> {
         std::fs::read(&self.path).unwrap()
     }
 
@@ -293,7 +294,7 @@ fn offsets_follow_the_loaded_program() {
     assert_eq!(lanes, ["process 1 w0 c1 102 103 w1 202 203 GuestExit -7"]);
 }
 
-fn enter_space(process: u32, number: u64, space: u64) {
+pub(super) fn enter_space(process: u32, number: u64, space: u64) {
     super::enter(Context {
         process,
         number,
@@ -625,7 +626,7 @@ fn changed_code_is_another_instruction() {
 }
 
 #[test]
-fn coverage_has_no_bytes_and_other_profiles_are_refused() {
+fn coverage_has_no_bytes() {
     let test = Test::new("coverage", |settings| settings.profile = Profile::Coverage);
     enter(1, 1);
     step_with(1, None, &[0x67, 0x80, 0, 0], None);
@@ -637,11 +638,6 @@ fn coverage_has_no_bytes_and_other_profiles_are_refused() {
     let forms = recording.forms(&recording.lanes[0]).unwrap();
     assert_eq!(forms[0].site.flow, crate::form::Flow::Return);
     assert!(forms[0].site.bytes.is_empty());
-
-    let mut settings = Settings::new(test.path.clone());
-    settings.profile = Profile::Standard;
-    let result = start(settings, Architecture::riscv64(), LaneKind::Process);
-    assert!(matches!(result, Err(FormatError::Unsupported(_))));
 }
 
 /// Someone who reads the old file must not lose its contents.
@@ -959,12 +955,37 @@ fn a_full_disk_ends_the_recording_but_not_the_guest() {
     assert!(!is_active() && detach().is_none());
 }
 
+/// Whether this process only runs the test with this name. If it does not, the
+/// test runs in a new process, and the caller has nothing left to do.
+///
+/// A test that forks needs this. Its child starts threads, which takes locks of
+/// the standard library, and in the child nobody releases a lock that a thread
+/// of another test had at that moment.
+#[cfg(unix)]
+fn is_alone(test: &str) -> bool {
+    const ALONE: &str = "RAX_TEST_ALONE";
+    if std::env::var_os(ALONE).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([&format!("session::tests::{test}"), "--exact"])
+        .env(ALONE, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}{errors}");
+    assert!(text.contains("1 passed"), "there is no test {test}");
+    false
+}
+
 /// Forks. The child calls `run` and then ends without a trace of the tests.
+/// The test must have asked `is_alone`.
 #[cfg(unix)]
 fn fork(run: impl FnOnce()) -> libc::pid_t {
     before_fork();
-    // SAFETY: the child only uses this module, whose locks no other thread
-    // holds, and leaves with `_exit`.
+    // SAFETY: no thread of another test exists. The one that waits for the test
+    // holds no lock that the child needs, and the child leaves with `_exit`.
     let child = unsafe { libc::fork() };
     if child == 0 {
         forked();
@@ -993,6 +1014,9 @@ fn wait(child: libc::pid_t) -> libc::c_int {
 #[cfg(unix)]
 #[test]
 fn a_fork_continues_in_a_lane_of_its_own() {
+    if !is_alone("a_fork_continues_in_a_lane_of_its_own") {
+        return;
+    }
     let test = Test::new("fork", |settings| settings.chunk_instructions = 4);
     enter(1, 1);
     run(1..7);
@@ -1020,6 +1044,9 @@ fn a_fork_continues_in_a_lane_of_its_own() {
 #[cfg(unix)]
 #[test]
 fn both_processes_return_from_a_fork() {
+    if !is_alone("both_processes_return_from_a_fork") {
+        return;
+    }
     let test = Test::new("fork-events", |_| {});
     enter(1, 1);
     run([1]);
@@ -1053,6 +1080,9 @@ fn end_process(process: u64) {
 #[cfg(unix)]
 #[test]
 fn a_process_can_end_before_its_first_instruction() {
+    if !is_alone("a_process_can_end_before_its_first_instruction") {
+        return;
+    }
     let first = "process 1 w0 c1 1 GuestExit -0";
     let second = "process 2 return:2=0 end:2 GuestExit -0";
     for (selected, address, expected) in [
@@ -1126,6 +1156,9 @@ fn a_thread_can_end_before_its_first_instruction() {
 #[cfg(unix)]
 #[test]
 fn processes_share_the_limit_for_the_file() {
+    if !is_alone("processes_share_the_limit_for_the_file") {
+        return;
+    }
     let limit = 100_000;
     let test = Test::new("forks", |settings| {
         settings.chunk_instructions = 200;
@@ -1160,6 +1193,9 @@ fn processes_share_the_limit_for_the_file() {
 #[cfg(unix)]
 #[test]
 fn a_child_can_outlive_its_parent() {
+    if !is_alone("a_child_can_outlive_its_parent") {
+        return;
+    }
     let test = Test::new("orphan", |settings| settings.plan.limit = Some(4));
     enter(1, 1);
     run([1]);
@@ -1195,6 +1231,9 @@ fn a_child_can_outlive_its_parent() {
 #[cfg(unix)]
 #[test]
 fn a_killed_process_leaves_an_interrupted_lane() {
+    if !is_alone("a_killed_process_leaves_an_interrupted_lane") {
+        return;
+    }
     let test = Test::new("killed", |settings| settings.chunk_instructions = 2);
     enter(1, 1);
     run([1]);

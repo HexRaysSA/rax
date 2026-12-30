@@ -2,12 +2,14 @@
 
 use super::control::Verdict;
 use super::layout::{Layout, Match, Region};
+use super::memory::Memory;
 use super::plan::{Point, Points};
 use super::queue::{Receiver, Sender, queue};
+use super::registers::Registers;
 use super::track::Track;
 use super::{Context, Here, LONGEST, Session, Skip, lock};
 use crate::chunk::{Capture, Event, Outcome};
-use crate::file::{EndReason, Profile};
+use crate::file::EndReason;
 use crate::flow;
 use crate::form::Site;
 use crate::system::SystemEvent;
@@ -87,6 +89,8 @@ pub(super) struct Lane {
     /// What the lane knows about the CPU that runs the last recorded
     /// instruction.
     domain: Option<Domain>,
+    registers: Registers,
+    memory: Memory,
     /// Window and context of the last recorded instruction.
     last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
@@ -99,6 +103,8 @@ pub(super) struct Lane {
 
 impl Lane {
     pub fn new(session: Arc<Session>, context: Context) -> Self {
+        let selection = session.selection;
+        let elsewhere = session.elsewhere.clone();
         let mut lane = Self {
             points: session.settings.plan.points(None),
             base: None,
@@ -115,6 +121,8 @@ impl Lane {
             is_recorded: None,
             others: HashMap::new(),
             domain: None,
+            registers: Registers::new(selection.cells),
+            memory: Memory::new(selection.has_memory, selection.longest, elsewhere),
             last: None,
             gap: 0,
             omitted: 0,
@@ -222,6 +230,9 @@ impl Lane {
             Verdict::Outside => Action::Wait,
             Verdict::Excluded(_) => Action::Exclude,
         };
+        if !self.records() {
+            self.memory.lose();
+        }
         true
     }
 
@@ -241,14 +252,16 @@ impl Lane {
     #[inline]
     fn connect(&mut self, window: u64, context: u64) {
         let now = Some((window, context));
-        if self.last == now && self.gap == 0 && !self.has_news {
+        if self.last == now && self.gap == 0 && !self.has_news && !self.memory.is_lost() {
             return;
         }
         if self.last.map(|last| last.0) != Some(window) {
             self.capture.event(Event::Window { number: window });
+            self.memory.forget();
         } else if self.gap != 0 {
             let instructions = Some(self.gap);
             self.capture.event(Event::Gap { instructions });
+            self.memory.forget();
         }
         if self.last.map(|last| last.1) != Some(context) {
             self.capture.event(Event::Switch { context });
@@ -258,6 +271,55 @@ impl Lane {
         if std::mem::take(&mut self.has_news) {
             self.report();
         }
+        if let Some(event) = self.memory.resume(self.context.space) {
+            self.capture.event(event);
+        }
+    }
+
+    /// See [`super::changed`].
+    pub fn changed(
+        &mut self,
+        space: u64,
+        (address, length): (u64, u64),
+        read: impl FnOnce(&mut [u8]) -> bool,
+    ) {
+        // Events in front of the next instruction still belong to the last one.
+        let is_current = self.records() && self.place.is_none_or(|place| place.1 == space);
+        // The chunk ends with an instruction, so that its size has to stay
+        // bounded without one.
+        let has_room = self.capture.weight() < MAX_WEIGHT;
+        let read = |bytes: &mut [u8]| has_room && read(bytes);
+        let event = self
+            .memory
+            .change((space, is_current), (address, length), read);
+        event
+            .into_iter()
+            .for_each(|event| self.capture.event(event));
+    }
+
+    /// Whether the recording has the contents of the memory.
+    #[inline]
+    pub fn has_memory(&self) -> bool {
+        self.session.selection.has_memory
+    }
+
+    /// The accesses of the current instruction belong here if it is recorded.
+    #[inline]
+    pub fn capture(&mut self) -> &mut Capture {
+        &mut self.capture
+    }
+
+    /// See [`super::Step::before`].
+    #[inline]
+    pub fn before(&mut self, read: impl FnOnce(&mut [u64])) {
+        let context = self.context.number;
+        self.registers.before(context, &mut self.capture, read);
+    }
+
+    /// See [`super::Step::after`].
+    #[inline]
+    pub fn after(&mut self, read: impl FnOnce(&mut [u64])) {
+        self.registers.after(&mut self.capture, read);
     }
 
     /// Reports what is different for the CPU that runs the next instruction.
@@ -346,6 +408,7 @@ impl Lane {
             // Another thread can get its number.
             SystemEvent::ThreadEnded { context, .. } => {
                 self.others.remove(context);
+                self.registers.forget(*context);
             }
             _ => {}
         }
@@ -378,7 +441,7 @@ impl Lane {
     }
 
     fn site(&mut self, here: Here<'_>, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> u32 {
-        let keeps_bytes = self.session.settings.profile != Profile::Coverage;
+        let keeps_bytes = self.session.selection.has_bytes;
         let (site, new) = self.sites.find(here, fetch, |bytes| Site {
             address: here.address,
             mode: here.mode,
@@ -401,6 +464,10 @@ impl Lane {
         let has_retired = outcome.is_none_or(Outcome::has_retired);
         let (control, plan) = (&self.session.control, &self.session.settings.plan);
         if let Action::Record { site, window } = self.action {
+            let outcome = match outcome {
+                Some(Outcome::Faulted) if self.capture.has_effects() => Some(Outcome::Partial),
+                outcome => outcome,
+            };
             if let Some(outcome) = outcome {
                 self.capture.event(Event::Outcome(outcome));
             }
@@ -447,6 +514,7 @@ impl Lane {
         }
         self.is_recorded = Some(false);
         self.action = action;
+        self.memory.lose();
         Some(Skip { count, stops })
     }
 

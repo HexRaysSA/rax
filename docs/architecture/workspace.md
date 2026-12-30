@@ -44,7 +44,11 @@ machines, each software CPU describes the instruction that it attempts in an
 x86-64, AArch64, AArch32 and RISC-V CPUs can also copy their registers into
 [rows of cells](../../crates/core/src/registers.rs), and those of x86-64 and
 AArch64 write the data accesses of a step to an
-[`AccessLog`](../../crates/memory/src/log.rs). Recordings do not contain them yet.
+[`AccessLog`](../../crates/memory/src/log.rs). Recordings of programs contain both,
+those of machines do not yet. Whatever else changes the memory of a program, for
+example a system call, goes through the
+[address space](../../crates/user/core/src/mm/mod.rs) of `rax-user-core`, which
+tells the recording.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

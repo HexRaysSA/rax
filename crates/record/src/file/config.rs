@@ -20,10 +20,10 @@ pub enum Profile {
     Coverage = 1,
     /// Also the bytes of each instruction.
     Instructions = 2,
-    /// Not available yet: also registers and memory accesses.
+    /// Also registers and memory accesses, as far as the CPU reports them.
     #[default]
     Standard = 3,
-    /// Not available yet: also vector registers.
+    /// Also vector registers.
     Full = 4,
 }
 
@@ -73,7 +73,8 @@ capabilities! {
     READS = 4, "memory-reads";
     /// Address and contents of every write.
     WRITES = 5, "memory-writes";
-    /// Memory that changes outside the recorded instructions is reported.
+    /// Everything else that changes the memory between the recorded
+    /// instructions of a lane is reported, except in shared mappings.
     EXTERNAL_WRITES = 6, "external-writes";
     /// Addresses of memory accesses are physical.
     PHYSICAL_ADDRESSES = 7, "physical-addresses";

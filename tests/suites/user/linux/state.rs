@@ -1,0 +1,263 @@
+//! Compares the registers and the memory that a recording restores with those
+//! that a debugger sees while the same process runs.
+//!
+//! The debugger interface reads the CPU and the memory of the process, and does
+//! not use anything of the recorder. Each step of the debugger is one turn of
+//! one instruction. A turn can do something else, for example deliver a signal,
+//! so the debugger sees all states that the recording has, and a few others.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+
+use rax::user::debug::{UserDebugRunResult, UserDebugTarget};
+use rax::user::linux::loader::ImageFile;
+use rax::user::linux::{LinuxConfig, LinuxProcess};
+use rax::user::recording::{self, Settings};
+use rax::user::sched::UserThreadingMode;
+use rax_core::guest::ArchKind;
+use rax_record::audit::{audit, states};
+use rax_record::file::Profile;
+use rax_record::system::SystemEvent;
+
+use super::recorded::{open, read, system};
+use super::support::fixtures;
+
+/// Holds the program that the test process has to run. A recording belongs to a
+/// whole process, so each program gets a new one.
+const PROGRAM: &str = "RAX_TEST_STATE_PROGRAM";
+
+const NAME: &str = "state::a_recording_restores_what_a_debugger_sees";
+
+/// The most states between two instructions of a thread that a recording does
+/// not have.
+const MOST_OTHERS: usize = 4;
+
+/// The registers and the program counter of a thread, in the order of the cells
+/// of a recording.
+type Registers = (u64, Vec<u64>);
+
+/// A state in which the debugger has seen a thread.
+struct Found {
+    registers: Registers,
+    /// Address and contents of some memory.
+    memory: Vec<(u64, Vec<u8>)>,
+}
+
+fn registers(process: &LinuxProcess, thread: u64) -> Registers {
+    let packet = process.read_registers(thread).unwrap();
+    let word = |index: usize| u64::from_le_bytes(packet[index * 8..][..8].try_into().unwrap());
+    let flags = |index: usize| {
+        let bytes = packet[index * 8..][..4].try_into().unwrap();
+        u64::from(u32::from_le_bytes(bytes))
+    };
+    match process.arch() {
+        ArchKind::X86_64 => {
+            // The packet has RAX, RBX, RCX, RDX, RSI, RDI, RBP and RSP.
+            let first = [0, 2, 3, 1, 7, 6, 4, 5].map(word);
+            // The recording leaves out the resume flag.
+            let flags = flags(17) & !(1 << 16);
+            let others = (8..16).map(word).chain([flags]);
+            (word(16), first.into_iter().chain(others).collect())
+        }
+        // X0 to X30 and SP.
+        ArchKind::Aarch64 => {
+            let cells = (0..32).map(word).chain([flags(33)]);
+            (word(32), cells.collect())
+        }
+        other => panic!("{other:?} has no such test"),
+    }
+}
+
+/// Reads the memory around each address in a register, and from time to time all
+/// memory that the program can change.
+fn memory(process: &LinuxProcess, registers: &Registers, is_all: bool) -> Vec<(u64, Vec<u8>)> {
+    let space = process.address_space();
+    let around = registers.1.iter().map(|value| (value & !63, 64));
+    let mut ranges: Vec<(u64, u64)> = around.collect();
+    if is_all {
+        let regions = space.layout().0;
+        let is_changeable = |vma: &&rax::user::mm::Vma| {
+            vma.perms.contains(rax::user::mm::Perms::WRITE) && vma.end - vma.start <= 1 << 20
+        };
+        let changeable = regions.iter().filter(is_changeable);
+        ranges.extend(changeable.map(|vma| (vma.start, vma.end - vma.start)));
+    }
+    let read = |(address, length): (u64, u64)| {
+        let mut bytes = vec![0; length as usize];
+        let is_mapped = space.read_raw(address, &mut bytes).is_ok();
+        is_mapped.then_some((address, bytes))
+    };
+    ranges.into_iter().filter_map(read).collect()
+}
+
+/// Runs the process to its end, and returns the different states of each thread
+/// in their order.
+fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
+    let is_cancelled = AtomicBool::new(false);
+    let mut found: BTreeMap<u64, Vec<Found>> = BTreeMap::new();
+    loop {
+        let threads = process.thread_ids();
+        for &thread in &threads {
+            let registers = registers(process, thread);
+            let states = found.entry(thread).or_default();
+            if states
+                .last()
+                .is_some_and(|last| last.registers == registers)
+            {
+                continue;
+            }
+            // Other threads can write before this one continues.
+            let memory = match threads.len() == 1 && states.len().is_multiple_of(16) {
+                true => memory(process, &registers, states.len().is_multiple_of(4096)),
+                false => Vec::new(),
+            };
+            states.push(Found { registers, memory });
+        }
+        if let UserDebugRunResult::Exited(_) = process.step_slice(1, &is_cancelled) {
+            return found;
+        }
+    }
+}
+
+/// Runs `program` in a debugger while it is recorded, and compares both.
+fn check(program: &Path) {
+    let name = program.file_name().unwrap().to_str().unwrap();
+    let directory = std::env::temp_dir().join(format!("rax-user-state-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("state.rxt");
+    let mut config = LinuxConfig::new(
+        program.to_str().unwrap(),
+        vec![name.as_bytes().to_vec()],
+        Vec::new(),
+    );
+    config.cwd = directory.to_str().unwrap().into();
+    config.threading_mode = UserThreadingMode::Deterministic;
+    let image = ImageFile::new(std::fs::read(program).unwrap(), config.exec_path.clone());
+    let mut process = LinuxProcess::spawn(config, image).unwrap();
+    let settings = Settings {
+        profile: Profile::Standard,
+        // The first registers of a chunk come from the recorder, not from the
+        // changes, so there should be several chunks.
+        chunk_instructions: 5000,
+        ..Settings::new(path.clone())
+    };
+    let advice = recording::start(settings, process.arch(), UserThreadingMode::Deterministic);
+    assert_eq!(advice, Ok(None));
+    let found = debug(&mut process);
+    drop(process);
+    recording::detach().unwrap().unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
+
+    let recording = open(&bytes);
+    assert!(recording.is_complete());
+    let [lane] = &*recording.lanes else {
+        panic!("{name}: {} lanes", recording.lanes.len());
+    };
+    let instructions = read(&recording, lane);
+    let events = system(&recording, lane);
+    let deliveries = events.iter().filter_map(|(position, event)| {
+        matches!(event, SystemEvent::Exception(_)).then_some(*position)
+    });
+    let delivered: BTreeSet<u64> = deliveries.collect();
+    // By thread: how many of the states that the debugger has seen are over.
+    let mut positions: BTreeMap<u64, usize> = BTreeMap::new();
+    let (mut skipped, mut unseen, mut known, mut compared) = (0, 0, 0, 0);
+    states(&recording, lane, |state| {
+        let position = state.position() as usize;
+        let thread = state.context();
+        let cells = found[&thread][0].registers.1.len() as u16;
+        let values = (0..cells).map(|cell| state.registers().get(cell).unwrap());
+        let restored = (instructions[position].instruction.0, values.collect());
+        let seen = &found[&thread];
+        let next = positions.entry(thread).or_default();
+        // An instruction can leave all registers as they are, a jump to itself
+        // for example.
+        if *next > 0 && seen[*next - 1].registers == restored {
+            return;
+        }
+        let mut others = seen[*next..].iter().take(MOST_OTHERS + 1);
+        let Some(distance) = others.position(|found| found.registers == restored) else {
+            // The turn that delivers a signal also runs the first instruction
+            // of its handler.
+            if delivered.contains(&(position as u64)) {
+                unseen += 1;
+                return;
+            }
+            let seen = seen.get(*next).map(|found| &found.registers);
+            panic!("{name}: instruction {position} finds {restored:x?}, not {seen:x?}");
+        };
+        let found = &seen[*next + distance];
+        skipped += distance;
+        *next += distance + 1;
+        for (address, bytes) in &found.memory {
+            for (address, byte) in (*address..).zip(bytes) {
+                compared += 1;
+                if let Some(restored) = state.byte(address) {
+                    known += 1;
+                    assert_eq!(
+                        restored, *byte,
+                        "{name}: {address:#x} at instruction {position}"
+                    );
+                }
+            }
+        }
+    })
+    .unwrap();
+    let audit = audit(&recording).unwrap().unwrap();
+    assert_eq!(audit.contradictions, 0, "{name}: {audit:?}");
+    println!(
+        "{name}: {} instructions, {skipped} other states, {unseen} unseen states, \
+         {known} of {compared} bytes known",
+        instructions.len()
+    );
+    assert!(skipped * 100 <= instructions.len(), "{name}: {skipped}");
+    assert!(known > 1000, "{name}: {known} of {compared} bytes");
+}
+
+#[test]
+fn a_recording_restores_what_a_debugger_sees() {
+    if let Some(program) = std::env::var_os(PROGRAM) {
+        return check(&PathBuf::from(program));
+    }
+    // The threads of others wait for each other in loops that do not end with
+    // turns of one instruction.
+    let own = [
+        "fileio",
+        "iovec",
+        "mman",
+        "procmem",
+        "shmem",
+        "signals",
+        "threadexit",
+        "timers",
+    ];
+    let corpus = [
+        "cf_duff_device_parser",
+        "cpp_coroutine_lifetime",
+        "mem_unaligned_packed",
+        "simd_string_search",
+        "syscall_mmap",
+        "syscall_signals",
+    ];
+    for arch in ["x86_64", "aarch64"] {
+        let own = own.map(|name| fixtures().join("bin").join(arch).join(name));
+        let corpus = corpus.map(|name| fixtures().join("programs/bin").join(arch).join(name));
+        for program in own.iter().chain(&corpus) {
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env(PROGRAM, program)
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&result.stdout);
+            let errors = String::from_utf8_lossy(&result.stderr);
+            let label = program.display();
+            assert!(result.status.success(), "{label}: {output}\n{errors}");
+            assert!(output.contains("bytes known"), "{label}: {output}");
+            let lines = output.lines().filter(|line| line.contains("bytes known"));
+            lines.for_each(|line| println!("{arch}/{line}"));
+        }
+    }
+}
