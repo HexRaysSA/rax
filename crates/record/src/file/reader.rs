@@ -1,7 +1,7 @@
 //! Reading recordings.
 
 use super::config::Config;
-use super::directory::{Directory, PageRef};
+use super::directory::{Directory, DirectoryBuilder, PageRef};
 use super::index::{GROUP, Index, IndexBuilder};
 use super::lane::{LaneEnd, LaneStart};
 use crate::chunk::Chunk;
@@ -199,8 +199,12 @@ impl<'a> Recording<'a> {
     /// Checks every digest and restores every instruction. `progress` gets
     /// the number of restored instructions and returns whether to go on.
     pub fn verify(&self, mut progress: impl FnMut(u64) -> bool) -> Result<()> {
+        let mut directory = DirectoryBuilder::default();
         for page in &self.directory.pages {
-            load(self.bytes, page)?;
+            directory.add(&load(self.bytes, page)?.header)?;
+        }
+        if directory.finish().identity != self.directory.identity {
+            return Err(FormatError::Invalid("identity of a recording"));
         }
         let mut done = 0;
         for lane in &self.lanes {

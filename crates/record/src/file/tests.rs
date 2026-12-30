@@ -210,6 +210,19 @@ fn damage_is_reported_with_its_place() {
 }
 
 #[test]
+fn an_identity_belongs_to_its_pages() {
+    let (file, ..) = sample(3);
+    let mut directory = Recording::open(&file).unwrap().directory;
+    directory.identity[0] ^= 1;
+    let mut forged = file[..directory.end as usize].to_vec();
+    forged.extend(directory.encode().unwrap());
+    let recording = Recording::open(&forged).unwrap();
+    assert!(recording.directory.finished);
+    let error = recording.verify(|_| true);
+    assert_eq!(error, Err(FormatError::Invalid("identity of a recording")));
+}
+
+#[test]
 fn unknown_pages_are_skipped_unless_they_matter() {
     let (file, ..) = sample(3);
     let recording = Recording::open(&file).unwrap();
