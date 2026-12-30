@@ -21,7 +21,7 @@ impl GuestMemory for Private<'_> {
                 Backing::Source { .. } => false,
             };
             let mut last = vma.start;
-            let mut add = |start: u64, end: u64, is_zero| {
+            let mut add = |start: u64, end: u64, is_zero: bool| {
                 if start < end && (is_anonymous || !is_zero) {
                     extents.push(Extent {
                         start,
