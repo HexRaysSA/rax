@@ -2,6 +2,7 @@
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr, condition_passed};
 use crate::aarch32::execute::instructions::*;
+use rax_core::attempt::{Exception, Notice};
 use rax_model_arm::common::vfp::RoundingMode;
 use rax_model_arm::decoder::{Condition, DecodedInsn, Mnemonic, ThumbDecoder};
 
@@ -695,6 +696,36 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     // Exception Handling
     // =========================================================================
 
+    /// Tell the log about an exception that is taken now. An entry to Hyp mode has
+    /// its syndrome, return address and vector.
+    fn log_exception(&mut self, exception: &ExceptionType, hyp_entry: Option<(u32, u32, u32)>) {
+        if !self.cpu.attempts.is_listening() {
+            return;
+        }
+        let cp15 = &self.cpu.cp15;
+        let vector = hyp_entry.map_or(exception.vector_offset(), |entry| entry.2);
+        let (detail, address) = match (hyp_entry, exception) {
+            (Some((syndrome, ..)), _) => (syndrome, None),
+            (None, ExceptionType::PrefetchAbort(address)) => (cp15.ifsr, Some(*address)),
+            (None, ExceptionType::DataAbort(address)) => (cp15.dfsr, Some(*address)),
+            _ => (0, None),
+        };
+        // Only the return address of a call skips an instruction.
+        let source = match exception {
+            ExceptionType::SupervisorCall(_) | ExceptionType::HypervisorCall(_) => {
+                self.cpu.regs[15].wrapping_add(u32::from(self.cpu.instruction_size))
+            }
+            _ => self.cpu.regs[15],
+        };
+        self.cpu.attempts.notice(Notice::Exception(Exception {
+            is_interrupt: matches!(exception, ExceptionType::Irq | ExceptionType::Fiq),
+            number: u64::from(vector / 4),
+            detail: detail.into(),
+            address: address.map(u64::from),
+            source: source.into(),
+        }));
+    }
+
     /// Take an exception and switch to the appropriate mode.
     pub fn take_exception(&mut self, exception: ExceptionType) {
         if matches!(
@@ -736,6 +767,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             )),
             _ => None,
         };
+        self.log_exception(&exception, hyp_entry);
         if let Some((syndrome, return_pc, vector)) = hyp_entry {
             let saved = self.cpu.cpsr.clone();
             self.cpu.change_mode(ProcessorMode::Hyp);
@@ -929,6 +961,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
     /// Align the return PC for the state restored from SPSR.
     pub(crate) fn exception_return_branch(&mut self, target: u32) -> ExecResult {
+        self.cpu.attempts.notice(Notice::Return);
         if self.cpu.supports_event_register() {
             self.cpu.send_event(true);
         }

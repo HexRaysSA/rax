@@ -387,6 +387,11 @@ pub fn run() -> Result<()> {
     if let Some(mut settings) = recorded {
         let version = concat!("rax ", env!("CARGO_PKG_VERSION"));
         settings.properties = vec![("recorder".into(), version.into())];
+        if restore.is_some() {
+            settings
+                .properties
+                .push(("start".into(), "snapshot".into()));
+        }
         vmm.record(settings)?;
     }
     let result = vmm.run();

@@ -64,7 +64,7 @@ impl Vmm {
     }
 
     /// Publish bytes before handling the command that follows them on stdin.
-    pub(super) fn service_console(&self, console: &mut Console) -> bool {
+    pub(super) fn service_console(&mut self, console: &mut Console) -> bool {
         loop {
             let (guest_bytes, action) = console.poll_batch();
             self.deliver_console_input(&guest_bytes);

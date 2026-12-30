@@ -11,6 +11,7 @@ use crate::cpu::{X86_64Vcpu, log_if_transition};
 use crate::execute::system::is_canonical_48;
 use crate::flags;
 use crate::user_mode::{X86EventSource, X86UserEvent, X86UserTrap};
+use rax_core::attempt::{Exception, Notice};
 use rax_core::error::{Error, Result};
 use rax_state::snapshot::Segment;
 
@@ -397,8 +398,20 @@ impl X86_64Vcpu {
         );
 
         loop {
+            let source = self.linear_rip();
             match self.deliver_event_once(current_vector, current_error, current_source) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    // A fault during the delivery of an interrupt has its source.
+                    let is_page_fault = is_exception && current_vector == 14;
+                    self.notice(Notice::Exception(Exception {
+                        is_interrupt: externally_caused && !is_exception,
+                        number: current_vector.into(),
+                        detail: current_error.unwrap_or(0),
+                        address: is_page_fault.then_some(self.sregs.cr2),
+                        source,
+                    }));
+                    return Ok(());
+                }
                 Err(DeliveryFailure::Other(error)) => return Err(error),
                 Err(DeliveryFailure::Architectural {
                     vector: nested_vector,

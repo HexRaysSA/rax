@@ -12,6 +12,7 @@ use crate::flow;
 use crate::form::Site;
 use crate::system::SystemEvent;
 use crate::wire::{FormatError, Result};
+use rax_core::attempt::Domain;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -78,8 +79,14 @@ pub(super) struct Lane {
     /// Contexts whose last instruction is a recorded system call that has not
     /// returned.
     calls: HashSet<u64>,
-    /// Whether this host thread has run an instruction in this process.
-    has_run: bool,
+    /// Whether the last instruction of the context is recorded, if it has run
+    /// one in this process.
+    is_recorded: Option<bool>,
+    /// The same for the other contexts that have run instructions.
+    others: HashMap<u64, bool>,
+    /// What the lane knows about the CPU that runs the last recorded
+    /// instruction.
+    domain: Option<Domain>,
     /// Window and context of the last recorded instruction.
     last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
@@ -101,9 +108,11 @@ impl Lane {
             spaces: HashMap::new(),
             modules: 0,
             place: None,
-            has_news: session.has_processes(),
+            has_news: session.has_processes() || session.settings.image.is_some(),
             calls: HashSet::new(),
-            has_run: false,
+            is_recorded: None,
+            others: HashMap::new(),
+            domain: None,
             last: None,
             gap: 0,
             omitted: 0,
@@ -124,6 +133,11 @@ impl Lane {
             return;
         }
         let previous = std::mem::replace(&mut self.context, context);
+        if previous.number != context.number {
+            let is_recorded = self.others.remove(&context.number);
+            let last = std::mem::replace(&mut self.is_recorded, is_recorded);
+            self.others.extend(last.map(|last| (previous.number, last)));
+        }
         self.is_selected = self.session.settings.filter.selects(context);
         if previous.space != context.space {
             self.sites.forget();
@@ -171,8 +185,12 @@ impl Lane {
     /// Prepares for the instruction at `here`. Returns whether the recording
     /// continues. `fetch` reads the instruction and returns its length.
     #[inline]
-    pub fn begin(&mut self, here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> bool {
-        self.has_run = true;
+    pub fn begin(
+        &mut self,
+        here: Here<'_>,
+        fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize,
+    ) -> bool {
+        self.is_recorded = Some(false);
         let (control, plan) = (&self.session.control, &self.session.settings.plan);
         let verdict = match self.is_selected {
             true => control.begin(plan, &self.points, here.address),
@@ -188,7 +206,11 @@ impl Lane {
                 if matches!(self.encoder, Encoder::Unopened | Encoder::Forked(_)) {
                     self.announce();
                 }
-                self.connect(window);
+                self.is_recorded = Some(true);
+                self.connect(window, self.context.number);
+                if here.domain != self.domain.as_ref() {
+                    self.describe(here.domain.copied());
+                }
                 let site = self.site(here, fetch);
                 Action::Record { site, window }
             }
@@ -210,10 +232,10 @@ impl Lane {
         }
     }
 
-    /// Reports how the next instruction relates to the last recorded one.
+    /// Reports how what `context` does next relates to the last recorded
+    /// instruction.
     #[inline]
-    fn connect(&mut self, window: u64) {
-        let context = self.context.number;
+    fn connect(&mut self, window: u64, context: u64) {
         let now = Some((window, context));
         if self.last == now && self.gap == 0 && !self.has_news {
             return;
@@ -234,9 +256,36 @@ impl Lane {
         }
     }
 
+    /// Reports what is different for the CPU that runs the next instruction.
+    #[cold]
+    fn describe(&mut self, domain: Option<Domain>) {
+        let last = std::mem::replace(&mut self.domain, domain);
+        let Some(domain) = domain else {
+            return;
+        };
+        if last.map(|last| last.tables) != Some(domain.tables) {
+            let event = SystemEvent::Space(domain.tables);
+            self.capture.event(event.encode());
+        }
+        if last.map(|last| last.privilege) != Some(domain.privilege) {
+            let level = domain.privilege.into();
+            let event = SystemEvent::Privilege { level };
+            self.capture.event(event.encode());
+        }
+    }
+
     /// Reports the process and what has changed in its address space.
     #[cold]
     fn report(&mut self) {
+        if !self.session.has_processes() {
+            // This happens once, for the first instruction.
+            let image = self.session.settings.image.clone();
+            let event = image.map(|image| SystemEvent::Loaded(image).encode());
+            event
+                .into_iter()
+                .for_each(|event| self.capture.event(event));
+            return;
+        }
         let (process, space) = (self.context.process, self.context.space);
         if self.place.replace((process, space)) != Some((process, space)) {
             let process = process.into();
@@ -249,58 +298,73 @@ impl Lane {
         }
     }
 
-    /// Adds something that has happened after the last instruction, which is
-    /// recorded if `is_recording`. The end of a recorded call is recorded even
-    /// if other contexts have run instructions in the meantime that are not.
-    /// For what happens before the first instruction, see
-    /// [`Self::first_window`].
+    /// Adds something that has happened to a context after its last instruction,
+    /// if that is recorded. The end of a recorded call is always recorded. A
+    /// context that has not run is different, see [`Self::first_window`].
+    /// `is_recording` tells whether the last instruction of this host thread is
+    /// recorded.
     pub fn tell(&mut self, event: SystemEvent, is_recording: bool) {
         let is_answer = match &event {
             SystemEvent::Returned(result) => self.calls.remove(&result.context),
             _ => false,
         };
-        let first = match self.has_run {
-            false => self.first_window(is_recording),
-            true => None,
+        let number = event.context().unwrap_or(self.context.number);
+        let is_recorded = match number == self.context.number {
+            true => self.is_recorded,
+            false => self.others.get(&number).copied(),
         };
-        let is_recording = is_recording && self.has_run;
-        if !is_recording && !is_answer && first.is_none() {
-            return;
-        }
-        if let Some(number) = event.context() {
-            let context = Context {
-                number,
-                ..self.context
-            };
-            if !self.session.settings.filter.selects(context) {
-                return;
-            }
-        }
-        if let SystemEvent::Called(call) = &event {
-            self.calls.insert(call.context);
-        }
+        let first = match is_recorded {
+            Some(false) if !is_answer => return,
+            Some(_) => None,
+            None => match self.first_window(number, is_recording) {
+                Some(window) => Some(window),
+                None if is_answer => None,
+                None => return,
+            },
+        };
         if let Some(window) = first {
-            if matches!(self.encoder, Encoder::Unopened | Encoder::Forked(_)) {
+            let is_unopened = matches!(self.encoder, Encoder::Unopened | Encoder::Forked(_));
+            if is_unopened {
                 self.announce();
             }
-            self.connect(window);
+            if is_unopened || self.last.map(|last| last.0) != Some(window) {
+                let context = match self.is_selected {
+                    true => self.context.number,
+                    false => number,
+                };
+                self.connect(window, context);
+            }
+        }
+        match &event {
+            SystemEvent::Called(call) => {
+                self.calls.insert(call.context);
+            }
+            // Another thread can get its number.
+            SystemEvent::ThreadEnded { context, .. } => {
+                self.others.remove(context);
+            }
+            _ => {}
         }
         self.capture.event(event.encode());
     }
 
-    /// The window that has what happens before the first instruction of this
-    /// host thread. `is_forked` tells that another process has recorded an
-    /// instruction that made this one.
+    /// The window that has what happens to a context before its first
+    /// instruction: that of the last instruction of this host thread if that
+    /// is recorded, because it was the reason. Otherwise only a window without
+    /// ranges has it.
     #[cold]
-    fn first_window(&self, is_forked: bool) -> Option<u64> {
-        if !self.is_selected {
+    fn first_window(&self, number: u64, is_recording: bool) -> Option<u64> {
+        let context = Context {
+            number,
+            ..self.context
+        };
+        if !self.session.settings.filter.selects(context) {
             return None;
         }
-        let last = self.last.filter(|_| is_forked);
+        let last = self.last.filter(|_| is_recording);
         if let Some((window, _)) = last {
             return Some(window);
         }
-        // Without ranges, a window contains everything.
         match self.session.control.observe() {
             Verdict::Excluded(window) if self.session.settings.plan.ranges.is_empty() => {
                 Some(window)
@@ -309,7 +373,7 @@ impl Lane {
         }
     }
 
-    fn site(&mut self, here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> u32 {
+    fn site(&mut self, here: Here<'_>, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> u32 {
         let keeps_bytes = self.session.settings.profile != Profile::Coverage;
         let (site, new) = self.sites.find(here, fetch, |bytes| Site {
             address: here.address,
@@ -377,7 +441,7 @@ impl Lane {
         if count < SHORTEST_SKIP || stops.contains(address) {
             return None;
         }
-        self.has_run = true;
+        self.is_recorded = Some(false);
         self.action = action;
         Some(Skip { count, stops })
     }
@@ -483,7 +547,8 @@ impl Lane {
     /// Continues in the child of a fork.
     pub fn forked(&mut self) {
         self.omitted = 0;
-        self.has_run = false;
+        self.is_recorded = None;
+        self.others.clear();
         self.calls.clear();
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         self.encoder = match encoder {
@@ -579,7 +644,7 @@ impl Sites {
     #[inline]
     fn find(
         &mut self,
-        here: Here,
+        here: Here<'_>,
         fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize,
         make: impl FnOnce(&[u8]) -> Site,
     ) -> (u32, Option<Site>) {

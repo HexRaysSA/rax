@@ -6,6 +6,7 @@
 
 use rax::config::{Address, ArchKind, Arm32BoardKind, CliConfig};
 use rax_record::flow::{AARCH32, THUMB};
+use rax_record::system::{Cause, Exception, SystemEvent, Tables};
 
 #[path = "../../../../crates/vm/src/machine/riscv/virt/programs/startup.rs"]
 mod startup;
@@ -32,6 +33,9 @@ pub struct Guest {
     /// Address and contents of an instruction that the program writes.
     written: Option<(u64, Vec<u8>)>,
     path: Vec<Entry>,
+    /// What happens around the instructions, with the number of the instruction
+    /// that follows. The tables of an address space have no addresses here.
+    pub events: Vec<(u64, SystemEvent)>,
     /// Offset of the instruction that runs until the machine has stopped, if
     /// there is one.
     pub idle: Option<u64>,
@@ -42,8 +46,13 @@ pub struct Guest {
 /// An executed instruction: address, bytes, mode and end.
 pub type Executed = (u64, Vec<u8>, u8, End);
 
+/// The ELF file of a program for RISC-V, which begins at its entry.
+pub fn elf(guest: &Guest) -> Vec<u8> {
+    startup::elf(&guest.image, guest.base, guest.base)
+}
+
 impl Guest {
-    fn new(name: &'static str, arch: ArchKind, base: u64, image: Vec<u8>) -> Self {
+    pub fn new(name: &'static str, arch: ArchKind, base: u64, image: Vec<u8>) -> Self {
         Self {
             name,
             options: CliConfig {
@@ -55,6 +64,7 @@ impl Guest {
             image,
             written: None,
             path: Vec::new(),
+            events: Vec::new(),
             idle: None,
             fails: false,
         }
@@ -78,7 +88,7 @@ impl Guest {
 }
 
 /// An image with `parts` at their offsets.
-fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
+pub fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
     let mut image = Vec::new();
     for (offset, bytes) in parts {
         assert!(*offset >= image.len(), "parts overlap at {offset:#x}");
@@ -88,7 +98,7 @@ fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
     image
 }
 
-fn words(words: &[u32]) -> Vec<u8> {
+pub fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
@@ -100,6 +110,32 @@ fn halves(halves: &[u16]) -> Vec<u8> {
 fn run(length: usize, mode: u8, offsets: &[u64]) -> Vec<Entry> {
     let entry = |&offset| (offset, length, mode, Retires);
     offsets.iter().map(entry).collect()
+}
+
+/// The first CPU starts with this privilege and does not translate addresses.
+fn initial(level: u64) -> Vec<(u64, SystemEvent)> {
+    vec![(0, SystemEvent::Space(None)), privilege(0, level)]
+}
+
+fn privilege(at: u64, level: u64) -> (u64, SystemEvent) {
+    (at, SystemEvent::Privilege { level })
+}
+
+/// An exception that an instruction causes. The CPU was going to continue at
+/// `source`.
+fn exception(at: u64, number: u64, detail: u64, source: u64) -> (u64, SystemEvent) {
+    let exception = Exception {
+        cause: Cause::Instruction,
+        number,
+        detail,
+        source,
+        ..Exception::default()
+    };
+    (at, SystemEvent::Exception(exception))
+}
+
+fn resumed(at: u64) -> (u64, SystemEvent) {
+    (at, SystemEvent::Resumed { context: 0 })
 }
 
 /// Long mode, a string instruction, a port that a device answers, and a UD2
@@ -143,6 +179,11 @@ fn x86_64() -> Guest {
         (offset, length, 64, end)
     };
     guest.path = path.map(entry).into();
+    guest.events = vec![
+        (0, SystemEvent::Space(Some(Tables::default()))),
+        privilege(0, 0),
+        exception(15, 6, 0, 0x100_0026),
+    ];
     guest
 }
 
@@ -207,6 +248,20 @@ fn aarch64() -> Guest {
         run(4, 0, &[0xe00, 0xe04, 0xe08]),
     ]
     .concat();
+    guest.events = [
+        initial(1),
+        vec![
+            // The syndrome of an unknown reason has only the bit for the length
+            // of four bytes.
+            exception(12, 0, 1 << 25, 0x4000_001c),
+            resumed(17),
+            privilege(17, 0),
+            // SVC in AArch32 state, two bytes long.
+            exception(27, 0, 0x11 << 26, 0x4000_0112),
+            privilege(27, 1),
+        ],
+    ]
+    .concat();
     guest
 }
 
@@ -244,6 +299,7 @@ fn armv6() -> Guest {
     guest
         .path
         .extend(run(2, THUMB, &SWITCH_OFF.map(|offset| offset + 0x14)));
+    guest.events = initial(0x13);
     guest.idle = Some(0x1e);
     guest
 }
@@ -276,6 +332,11 @@ fn armv5() -> Guest {
         run(2, THUMB, &SWITCH_OFF.map(|offset| offset + 0x48)),
     ]
     .concat();
+    guest.events = [
+        initial(0x13),
+        vec![exception(5, 1, 0, 0x8010), privilege(5, 0x1b)],
+    ]
+    .concat();
     guest.written = Some((4, words(&[0xea00_200d])));
     guest.idle = Some(0x52);
     guest
@@ -285,6 +346,7 @@ fn armv5() -> Guest {
 fn riscv() -> Guest {
     let mut guest = riscv_traps();
     guest.path.truncate(11);
+    guest.events = initial(3);
     guest.idle = None;
     guest
 }
@@ -318,7 +380,7 @@ pub fn riscv_traps() -> Guest {
     ];
     let image = image(&[(0, start), (0x40, handler)]);
     let mut guest = Guest::new("riscv64", ArchKind::Riscv64, 0x1000, image);
-    guest.file = startup::elf(&guest.image, guest.base, guest.base);
+    guest.file = elf(&guest);
     #[rustfmt::skip]
     let path = [
         (0x00, 4), (0x04, 4), (0x08, 4), (0x0c, 2),
@@ -332,6 +394,16 @@ pub fn riscv_traps() -> Guest {
         (offset, length, 0, end)
     };
     guest.path = path.map(entry).into();
+    guest.events = [
+        initial(3),
+        vec![
+            exception(11, 11, 0, 0x1012),
+            resumed(15),
+            exception(16, 2, 0, 0x1016),
+            resumed(20),
+        ],
+    ]
+    .concat();
     guest.idle = Some(0x26);
     guest
 }
@@ -340,7 +412,7 @@ pub fn riscv_traps() -> Guest {
 pub fn harts(count: u8) -> Guest {
     let image = startup::program(count, false);
     let mut guest = Guest::new("harts", ArchKind::Riscv64, 0x1000, image);
-    guest.file = startup::elf(&guest.image, guest.base, guest.base);
+    guest.file = elf(&guest);
     guest.options.vcpus = Some(count);
     guest
 }
@@ -377,6 +449,7 @@ fn hexagon() -> Guest {
         (0x10, 8), (0x18, 4), (0x1c, 4),
     ];
     guest.path = path.map(entry).into();
+    guest.events = initial(0);
     guest
 }
 
@@ -417,6 +490,19 @@ fn cortex_m() -> Guest {
         vec![(0x72, 2, 0, Faults)],
     ]
     .concat();
+    guest.events = [
+        initial(1),
+        vec![
+            exception(8, 11, 0, 0x48),
+            privilege(8, 2),
+            resumed(10),
+            privilege(10, 1),
+            // The usage fault, whose status says so, becomes a hard fault.
+            exception(12, 3, 1 << 24, 0x4a),
+            privilege(12, 2),
+        ],
+    ]
+    .concat();
     guest.fails = true;
     guest
 }
@@ -445,7 +531,7 @@ pub fn long() -> Vec<Guest> {
             guest.image[*offset..offset + bytes.len()].copy_from_slice(bytes);
         }
         guest.file = match guest.name {
-            "riscv64" => startup::elf(&guest.image, guest.base, guest.base),
+            "riscv64" => elf(guest),
             _ => guest.image.clone(),
         };
     }

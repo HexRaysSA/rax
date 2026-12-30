@@ -199,14 +199,8 @@ struct Loaded {
 
 fn modules(bytes: &[u8]) -> Result<String> {
     let recording = Recording::open(bytes)?;
-    if !recording
-        .config
-        .capabilities
-        .contains(Capabilities::MODULES)
-    {
-        return Ok("The recording does not tell which modules were loaded.\n".into());
-    }
     let mut text = String::new();
+    let mut count = 0;
     for lane in &recording.lanes {
         let _ = write!(text, "lane {}", lane.id);
         if let Some(origin) = &lane.start.origin {
@@ -215,6 +209,7 @@ fn modules(bytes: &[u8]) -> Result<String> {
         }
         text.push('\n');
         for loaded in lane_modules(&recording, lane)? {
+            count += 1;
             let module = &loaded.module;
             let last = module.base.wrapping_add(module.size).wrapping_sub(1);
             let path = module.path.escape_debug();
@@ -238,6 +233,14 @@ fn modules(bytes: &[u8]) -> Result<String> {
             }
             text.push('\n');
         }
+    }
+    let capabilities = recording.config.capabilities;
+    if !capabilities.contains(Capabilities::MODULES) {
+        if count == 0 {
+            return Ok("The recording does not tell which modules were loaded.\n".into());
+        }
+        // The machine has named its image, but knows no other.
+        text.push_str("The recording does not tell which other modules were loaded.\n");
     }
     Ok(text)
 }

@@ -27,7 +27,7 @@ impl AArch64Cpu {
         let pc = self.pc as u32;
         self.last_instruction_size = if pstate.t { 2 } else { 4 };
         let mode = attempt::AARCH32 | if pstate.t { attempt::THUMB } else { 0 };
-        self.attempts.begin(u64::from(pc), mode);
+        self.begin_attempt(u64::from(pc), mode);
         self.check_aarch32_translation_regime()?;
         self.tbi_tag.store(0, std::sync::atomic::Ordering::Relaxed);
         self.last_fault_level

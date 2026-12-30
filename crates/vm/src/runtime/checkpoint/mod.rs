@@ -29,7 +29,7 @@ impl Vmm {
     /// SIGUSR1 signal. The machine is effectively paused while this runs because
     /// the run loop is single-threaded — the vCPU is not executing during the
     /// poll phase where this is called.
-    pub fn console_checkpoint(&self) {
+    pub fn console_checkpoint(&mut self) {
         let insn = self.coordinator.retired;
         let path = self.snapshot_out.clone();
         info!(path = %path.display(), insn = insn, "checkpoint requested");
@@ -39,6 +39,7 @@ impl Vmm {
                     // \r\n so the message renders cleanly in raw terminal mode.
                     eprint!("\r\n[rax] checkpoint written: {}\r\n", path.display());
                     info!(summary = %snapshot.base().summary(), "checkpoint written");
+                    self.mark_snapshot();
                 }
                 Err(e) => eprint!("\r\n[rax] checkpoint save failed: {}\r\n", e),
             },
@@ -92,7 +93,15 @@ impl Vmm {
         );
         snapshot.save(&filename)?;
         self.last_snapshot_insn = insn_count;
+        self.mark_snapshot();
 
         Ok(())
+    }
+
+    /// A recording shows where each CPU was when a snapshot was taken.
+    fn mark_snapshot(&mut self) {
+        for index in 0..self.vcpus.len() {
+            self.change_cpu(index, rax_core::attempt::Change::Saved);
+        }
     }
 }

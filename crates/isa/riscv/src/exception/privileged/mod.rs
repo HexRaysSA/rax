@@ -1,6 +1,7 @@
 //! Environment calls, trap returns, WFI, address-space fences and hypervisor
 //! virtual-machine loads and stores.
 
+use rax_core::attempt::Notice;
 use rax_model_riscv::{Insn, Op, Priv, RiscVExit, Trap};
 
 use super::{MSTATUS_SIE, MSTATUS_SPIE, MSTATUS_SPP};
@@ -80,9 +81,13 @@ impl RiscVCpu {
                 if self.priv_ != Priv::Machine {
                     return Err(Trap::illegal(insn.raw));
                 }
-                self.mret()
+                self.mret();
+                self.attempts.notice(Notice::Return);
             }
-            Op::Sret => self.sret(insn)?,
+            Op::Sret => {
+                self.sret(insn)?;
+                self.attempts.notice(Notice::Return);
+            }
             // `uret` and `sfence.vm` decode, but the hart does not implement them.
             _ => return Err(Trap::illegal(insn.raw)),
         }

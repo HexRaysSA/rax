@@ -3,10 +3,40 @@
 
 use super::*;
 use crate::decode::metadata;
+use rax_core::attempt::{Domain, Notice, Tables};
+
+const CR0_PG: u64 = 1 << 31;
+const CR4_PAE: u64 = 1 << 5;
+const CR4_PCIDE: u64 = 1 << 17;
+const EFER_LMA: u64 = 1 << 10;
+
+/// The page tables that these registers select.
+fn tables(sregs: &SystemRegisters) -> Option<Tables> {
+    (sregs.cr0 & CR0_PG != 0).then(|| {
+        let is_long = sregs.efer & EFER_LMA != 0;
+        let mask = match (is_long, sregs.cr4 & CR4_PAE != 0) {
+            (true, _) => 0x000f_ffff_ffff_f000,
+            // Four entries of the first table are its own 32 bytes.
+            (false, true) => 0xffff_ffe0,
+            (false, false) => 0xffff_f000,
+        };
+        let has_tag = is_long && sregs.cr4 & CR4_PCIDE != 0;
+        Tables {
+            root: sregs.cr3 & mask,
+            upper: 0,
+            tag: if has_tag { sregs.cr3 & 0xfff } else { 0 },
+        }
+    })
+}
 
 impl X86_64Vcpu {
+    /// Tells the log what the CPU does besides the current instruction.
+    pub(crate) fn notice(&mut self, notice: Notice) {
+        self.attempts.notice(notice);
+    }
+
     /// The linear address of the instruction at CS:RIP.
-    pub(super) fn linear_rip(&self) -> u64 {
+    pub(crate) fn linear_rip(&self) -> u64 {
         let cs = &self.sregs.cs;
         let base = if cs.l { 0 } else { cs.base };
         self.segment_linear(base, self.regs.rip)
@@ -27,7 +57,12 @@ impl X86_64Vcpu {
                 (false, true) => 32,
                 (false, false) => 16,
             };
-            self.attempts.begin(self.linear_rip(), mode);
+            let address = self.linear_rip();
+            let domain = Domain {
+                privilege: self.cpl(),
+                tables: tables(&self.sregs),
+            };
+            self.attempts.begin(address, mode, || domain);
         }
     }
 
@@ -56,5 +91,40 @@ impl X86_64Vcpu {
         let last = self.attempts.last()?;
         let decoded = metadata::decode(last.mode.into(), last.address, last.code());
         decoded.ok().map(|instruction| instruction.size as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_paging_mode_selects_the_bits_of_cr3() {
+        let sregs = |cr0, cr4, efer| SystemRegisters {
+            cr0,
+            cr3: 0xfff0_1234_5678_9abc,
+            cr4,
+            efer,
+            ..Default::default()
+        };
+        let table = |root, tag| Tables {
+            root,
+            upper: 0,
+            tag,
+        };
+        assert_eq!(tables(&sregs(1, CR4_PAE, EFER_LMA)), None);
+        let expect = |cr4, efer, expected| {
+            assert_eq!(tables(&sregs(CR0_PG | 1, cr4, efer)), Some(expected));
+        };
+        expect(0, 0, table(0x5678_9000, 0));
+        expect(CR4_PAE, 0, table(0x5678_9aa0, 0));
+        // Only long mode has identifiers.
+        expect(CR4_PAE | CR4_PCIDE, 0, table(0x5678_9aa0, 0));
+        expect(CR4_PAE, EFER_LMA, table(0x1234_5678_9000, 0));
+        expect(
+            CR4_PAE | CR4_PCIDE,
+            EFER_LMA,
+            table(0x1234_5678_9000, 0xabc),
+        );
     }
 }

@@ -32,6 +32,7 @@ use rax_core::guest::Aarch32Isa;
 use rax_model_arm::common::vfp::VfpState;
 use rax_model_arm::decoder::ShiftType;
 
+mod attempts;
 pub mod checkpoint;
 pub mod events;
 
@@ -597,18 +598,6 @@ impl Armv7Cpu {
         cpu.cpsr.i = true;
         cpu.cpsr.f = true;
         cpu
-    }
-
-    /// Tell the log that the instruction at the PC is about to be fetched.
-    #[inline(always)]
-    pub fn begin_attempt(&mut self) {
-        use rax_core::attempt::{JAZELLE, THUMB};
-        let mode = match (self.cpsr.j, self.cpsr.t) {
-            (true, _) => JAZELLE,
-            (false, true) => THUMB,
-            (false, false) => 0,
-        };
-        self.attempts.begin(u64::from(self.regs[15]), mode);
     }
 
     /// Active 32-bit ARM core capability profile.

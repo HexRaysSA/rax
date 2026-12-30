@@ -1,5 +1,6 @@
 //! Processor startup, shutdown and platform power state.
 use super::*;
+use rax_core::attempt::Change;
 
 impl Vmm {
     pub(super) fn pc_powered_off(&self) -> bool {
@@ -22,6 +23,7 @@ impl Vmm {
                     })?;
                     cpu.start_coordinated_aarch64_cpu(&*self.vm, entry, context, pstate)?;
                     self.coordinator.online[index] = true;
+                    self.change_cpu(index, Change::Started);
                 }
                 crate::vcpu::CpuPowerRequest::Off { cpu_id } => {
                     let online = self
@@ -33,6 +35,7 @@ impl Vmm {
                         })?;
                     self.vm.complete_cpu_stop(cpu_id)?;
                     *online = false;
+                    self.change_cpu(cpu_id as usize, Change::Stopped);
                 }
             }
         }
@@ -49,7 +52,12 @@ impl Vmm {
             .lock()
             .map_err(|_| Error::Emulator("local APIC lock poisoned".into()))?
             .reset_for_init();
-        self.coordinator.online[index] = bootstrap;
+        let was_online = std::mem::replace(&mut self.coordinator.online[index], bootstrap);
+        if bootstrap {
+            self.change_cpu(index, Change::Reset);
+        } else if was_online {
+            self.change_cpu(index, Change::Stopped);
+        }
         Ok(())
     }
 
@@ -73,6 +81,7 @@ impl Vmm {
         self.vcpus[index].set_state(&CpuState::X86_64(state.clone()))?;
         self.vcpus[index].wake();
         self.coordinator.online[index] = true;
+        self.change_cpu(index, Change::Started);
         Ok(())
     }
 
@@ -163,6 +172,7 @@ impl Vmm {
             }
             self.vcpus[0].wake();
             self.coordinator.online[0] = true;
+            self.change_cpu(0, Change::Reset);
         }
         for idx in 1..self.vcpus.len() {
             self.initialize_x86_cpu(idx)?;

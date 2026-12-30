@@ -18,6 +18,7 @@ mod mul;
 mod thumb16;
 
 use super::cpu::CortexMCpu;
+use rax_core::attempt::Domain;
 use rax_model_arm::common::cpu::{AccessType, CpuExit};
 
 /// xPSR.T (EPSR bit 24).
@@ -158,7 +159,16 @@ impl CortexMCpu {
 
     fn execute_inner(&mut self) -> Result<CpuExit, Fault> {
         let addr = self.pc;
-        self.attempts.begin(u64::from(addr), 0);
+        if self.attempts.is_on() {
+            let privilege = match (self.thread_mode, self.privileged()) {
+                (false, _) => 2,
+                (true, is_privileged) => is_privileged.into(),
+            };
+            self.attempts.begin(u64::from(addr), 0, || Domain {
+                privilege,
+                tables: None,
+            });
+        }
         if self.xpsr & XPSR_T == 0 {
             return Err(Fault::InvalidState);
         }

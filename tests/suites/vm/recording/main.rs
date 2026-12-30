@@ -1,6 +1,7 @@
 //! Execution recordings of machines, compared with paths that are written by
 //! hand and with runs that are not recorded.
 
+mod cpus;
 mod guests;
 #[path = "../../user/recorded.rs"]
 mod recorded;
@@ -15,11 +16,14 @@ use guests::{End, Executed, Guest};
 use rax::config::{BackendKind, MemorySize, ThreadingMode, VmConfig};
 use rax::vm::runtime::{Vmm, recording};
 use rax::vm::timing::ClockMode;
+use rax_digest::Sha256;
 use rax_record::chunk::Outcome;
 use rax_record::file::{EndReason, Profile};
+use rax_record::image::Format;
 use rax_record::page::PageKind;
 use rax_record::session::{Place, Settings, Totals};
-use recorded::{Files, Recorded, open, read, selections};
+use rax_record::system::{Change, SystemEvent, Tables};
+use recorded::{Files, Recorded, open, read, selections, system};
 
 /// A process has one recording at a time.
 static PROCESS: Mutex<()> = Mutex::new(());
@@ -88,6 +92,14 @@ impl Run {
             (lane.start.name.clone(), reason, read(&recording, lane))
         });
         lanes.collect()
+    }
+
+    /// What a lane says about the machine, with the number of the instruction
+    /// that follows.
+    fn events(&self, lane: usize) -> Vec<(u64, SystemEvent)> {
+        let bytes = self.files.bytes();
+        let recording = open(&bytes);
+        system(&recording, &recording.lanes[lane])
     }
 
     /// The only lane of the recording.
@@ -180,6 +192,12 @@ fn check(guest: &Guest) {
     let faults = faults.count() as u64;
     let totals = finished.totals.unwrap();
     assert_eq!((totals.instructions, totals.omitted), (count, 0), "{name}");
+    let events = run.events(0).into_iter().map(|(at, event)| match event {
+        SystemEvent::Space(Some(_)) => (at, SystemEvent::Space(Some(Tables::default()))),
+        event => (at, event),
+    });
+    let events: Vec<_> = events.collect();
+    assert!(events == guest.events, "{name} has {events:#?}");
     // The counter of a hart does not include an ECALL.
     let uncounted = u64::from(name == "riscv64");
     assert_eq!(finished.retired + faults + uncounted, count, "{name}");
@@ -483,6 +501,82 @@ fn quitting_the_console_cancels_the_recording() {
         });
         assert!(status.success(), "{options:?}: {status}");
     }
+}
+
+#[test]
+fn a_recording_tells_about_snapshots() {
+    let snapshot = Files::new().recording.with_extension("rxc");
+    let path = snapshot.to_str().unwrap();
+    let (run, mut child) = start_endless(&["--snapshot-out", path]);
+    let mut console = child.stdin.take().unwrap();
+    console.write_all(b"\x01s\x01x").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{error}");
+    let (_, lane) = run.lane();
+    let saved = SystemEvent::Cpu {
+        number: 0,
+        change: Change::Saved,
+    };
+    let expected = (lane.len() as u64, saved);
+    assert_eq!(run.events(0).last(), Some(&expected), "{error}");
+
+    // The recording of a restored machine does not show how it began.
+    let file = &run.files.recording;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rax"));
+    command.args(["--backend", "emulator", "--checkpoint", path, "--record"]);
+    command
+        .arg(file)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
+    let mut console = child.stdin.take().unwrap();
+    console.write_all(b"\x01x").unwrap();
+    let output = child.wait_with_output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    std::fs::remove_file(&snapshot).unwrap();
+    assert!(output.status.success(), "{error}");
+    let (description, ..) = describe("info", file);
+    assert_eq!(value(&description, "start"), "snapshot");
+}
+
+#[test]
+fn a_machine_can_name_its_image() {
+    let guests = guests::all();
+    let guest = &guests[4];
+    assert_eq!(guest.name, "riscv64");
+    let run = Run::new(guest);
+    let record = |options: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rax"));
+        command.args(["--arch", "riscv64", "--memory", "128M", "--kernel"]);
+        command.arg(&run.kernel).arg("--record");
+        command.arg(&run.files.recording).arg("--record-module");
+        command.arg(&run.kernel).args(["--backend", "emulator"]);
+        let output = command.args(options).stdin(Stdio::null()).output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{error}");
+        let first = run.events(0).into_iter().next();
+        let Some((0, SystemEvent::Loaded(module))) = first else {
+            panic!("{first:?} instead of the image");
+        };
+        assert_eq!(module.format, Format::Elf);
+        assert_eq!(module.digest, Some(Sha256::digest(&guest.file)));
+        assert_eq!(run.kernel.file_name().unwrap(), &*module.path);
+        assert!(module.is_program);
+        (module, run.lane().1)
+    };
+    let (module, lane) = record(&["--record-start-offset", "0x12"]);
+    assert_eq!((module.base, module.preferred), (0x1000, 0x1000));
+    assert_eq!(lane[0].instruction.0, 0x1012);
+    let (listed, error, code) = describe("modules", &run.files.recording);
+    assert_eq!((error.as_str(), code), ("", 0));
+    assert!(listed.contains(&module.path), "{listed}");
+    assert!(listed.contains("does not tell which other"), "{listed}");
+    // The guest has moved its image.
+    let options = ["--record-start-offset", "0", "--record-base", "0x1012"];
+    let (module, lane) = record(&options);
+    assert_eq!((module.base, module.preferred), (0x1012, 0x1000));
+    assert_eq!(lane[0].instruction.0, 0x1012);
 }
 
 /// What `rax-recording` prints about a file, and its exit code.

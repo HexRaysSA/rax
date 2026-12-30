@@ -1,6 +1,7 @@
 //! Interrupt instructions: INT, INT1/ICEBP, INT3, INTO.
 
 use rax_contracts::VcpuExit;
+use rax_core::attempt::Notice;
 use rax_core::error::{Error, Result};
 
 use super::call::deliver_return_fault;
@@ -177,6 +178,7 @@ pub fn iret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     let if_after = vcpu.regs.rflags & flags::bits::IF != 0;
     log_if_transition(vcpu.regs.rip, if_before, if_after, "IRET");
     vcpu.serialize_instructions();
+    vcpu.notice(Notice::Return);
     Ok(None)
 }
 

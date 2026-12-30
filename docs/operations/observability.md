@@ -74,8 +74,8 @@ exit status of the guest stay the same.
 | `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
 | `--record-limit COUNT` | Stop after `COUNT` recorded instructions. Those that fault are in the file but do not count. |
 | `--record-range START:END` | Record only instructions from `START` up to `END`, which is not included. `+START:+END` are offsets. Several ranges form a union. |
-| `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. A machine has no default. |
-| `--record-module MODULE` | Library or other module to which offsets refer (`rax-user`): the name of its file, or its path in the guest if several modules have that name. While it is not loaded, offsets match nothing. If it never was, the line at the end says so. |
+| `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. A machine needs this option or `--record-module` for offsets. |
+| `--record-module MODULE` | For `rax-user`, the library or other module to which offsets refer: the name of its file, or its path in the guest if several modules have that name. While it is not loaded, offsets match nothing. If it never was, the line at the end says so. For `rax`, see [recordings of machines](#recordings-of-machines). |
 | `--record-thread ID`, `--record-process ID` | Record only these threads or processes (`rax-user`). |
 | `--record-cpu ID` | Record only these virtual CPUs, counted from 0 (`rax`). |
 | `--record-repeat` | Record again whenever execution returns to the start address. |
@@ -145,12 +145,26 @@ instructions the guest executes.
   says so. With `parallel`, the CPUs run at the same time and the file has the
   order within each CPU.
 - **Addresses** are virtual, for x86 linear. A machine recording names CPUs, not
-  the processes of the guest's operating system, and does not say which address
-  space was active. Code that changes at an address, for example because another
-  process runs there, is stored in each of its versions.
+  the processes of the guest's operating system. It has the privilege and the
+  translation tables of each instruction. The tables tell apart what runs at the
+  same address, but they are not a process: the guest can share them, or use their
+  memory again for another process. Code that changes at an address is stored in
+  each of its versions.
+- **Naming the kernel.** `--record-module FILE` takes an ELF, PE or Mach-O file on
+  the host, such as `vmlinux`, that the guest has in its memory. The recording then
+  has its name, build ID or UUID, SHA-256 and place, and offsets refer to it. The
+  place is the address in the file. If the guest moves the image, add
+  `--record-base` with the actual address of its first byte. RAX does not check
+  that the guest has this file, and does not know of other images. The option is
+  not useful for a kernel that moves itself while the recording runs.
 - **Exceptions.** An instruction that faults is in the file and is marked. The
-  file does not yet say where a CPU took an interrupt: the handler simply
-  follows the interrupted instruction.
+  file tells where a CPU took an exception or interrupt, with its number, syndrome
+  and return address, and where it returned from one. The
+  [format](../specifications/rxt/README.md#system-events) lists the numbers.
+  Recordings of Hexagon machines do not have this.
+- **CPUs that start and stop.** The file tells when the guest starts, stops or
+  resets a CPU, and where a checkpoint was written. `rax-recording info` shows
+  `start: snapshot` if the machine was restored from a checkpoint.
 - **Counting.** The file has an instruction whenever RAX counts one. An x86
   string instruction that accesses a port can appear once for each part that a
   device answers. RISC-V `ECALL` and `EBREAK` are in the file, although the

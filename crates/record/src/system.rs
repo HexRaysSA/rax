@@ -3,19 +3,23 @@
 //! two instructions.
 //!
 //! These are events with codes from [`FIRST_OPTIONAL`] on. They do not change
-//! how a chunk is read. A process, its modules and its mappings are a state: they
-//! hold from the position of an event until another one changes them, also in the
-//! chunks that follow and in lanes that separate from this one.
+//! how a chunk is read. A process, its modules and its mappings, and the
+//! privilege and the translation tables of a CPU, are a state: they hold from the
+//! position of an event until another one changes them, also in the chunks that
+//! follow and in lanes that separate from this one.
 
 use crate::chunk::{Event, FIRST_OPTIONAL};
 use crate::image::Format;
 use crate::wire::{Cursor, FormatError, Result, put_varint};
+pub use rax_core::attempt::{Change, Tables};
 
 /// Codes of the events.
 mod code {
     use super::FIRST_OPTIONAL;
 
     pub const PROCESS: u16 = FIRST_OPTIONAL;
+    pub const SPACE: u16 = FIRST_OPTIONAL + 1;
+    pub const PRIVILEGE: u16 = FIRST_OPTIONAL + 2;
     pub const LOADED: u16 = FIRST_OPTIONAL + 3;
     pub const UNLOADED: u16 = FIRST_OPTIONAL + 4;
     pub const MAPPED: u16 = FIRST_OPTIONAL + 5;
@@ -27,6 +31,7 @@ mod code {
     pub const RESUMED: u16 = FIRST_OPTIONAL + 11;
     pub const THREAD: u16 = FIRST_OPTIONAL + 12;
     pub const ENDED: u16 = FIRST_OPTIONAL + 13;
+    pub const CPU: u16 = FIRST_OPTIONAL + 14;
 }
 
 /// What can be done with mapped memory.
@@ -52,7 +57,7 @@ impl Access {
 }
 
 /// An image that is loaded in the current address space.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Module {
     /// No other module of the lane has this number, not even the same image
     /// that is loaded again.
@@ -64,7 +69,8 @@ pub struct Module {
     pub size: u64,
     /// Address of the first byte for which the image was linked.
     pub preferred: u64,
-    /// Whether this is the program that the process runs.
+    /// Whether this is the program that the process runs, or the image that was
+    /// named for a machine.
     pub is_program: bool,
     pub format: Format,
     /// See [`crate::image::Image::identity`].
@@ -177,6 +183,15 @@ pub enum SystemEvent {
         process: u64,
         space: u64,
     },
+    /// The CPU of a machine reads the instructions that follow through these
+    /// tables, or without translation. An operating system can use the same
+    /// tables for several processes, and later for another one.
+    Space(Option<Tables>),
+    /// The instructions that follow have this privilege, see
+    /// [`Domain::privilege`](rax_core::attempt::Domain::privilege).
+    Privilege {
+        level: u64,
+    },
     Loaded(Module),
     Unloaded {
         module: u64,
@@ -215,12 +230,19 @@ pub enum SystemEvent {
         process: u64,
         end: End,
     },
+    /// The machine has done something with one of its CPUs.
+    Cpu {
+        number: u64,
+        change: Change,
+    },
 }
 
 impl SystemEvent {
     pub fn code(&self) -> u16 {
         match self {
             Self::Process { .. } => code::PROCESS,
+            Self::Space(_) => code::SPACE,
+            Self::Privilege { .. } => code::PRIVILEGE,
             Self::Loaded(_) => code::LOADED,
             Self::Unloaded { .. } => code::UNLOADED,
             Self::Mapped(_) => code::MAPPED,
@@ -232,11 +254,12 @@ impl SystemEvent {
             Self::Resumed { .. } => code::RESUMED,
             Self::ThreadStarted { .. } | Self::ThreadEnded { .. } => code::THREAD,
             Self::ProcessEnded { .. } => code::ENDED,
+            Self::Cpu { .. } => code::CPU,
         }
     }
 
     /// The context to which something has happened, unless the event is about
-    /// the whole process.
+    /// the whole process. The number of a CPU is its context.
     pub fn context(&self) -> Option<u64> {
         match self {
             Self::Called(call) => Some(call.context),
@@ -244,7 +267,10 @@ impl SystemEvent {
             Self::Exception(exception) => Some(exception.context),
             Self::Resumed { context }
             | Self::ThreadStarted { context }
-            | Self::ThreadEnded { context, .. } => Some(*context),
+            | Self::ThreadEnded { context, .. }
+            | Self::Cpu {
+                number: context, ..
+            } => Some(*context),
             _ => None,
         }
     }
@@ -259,6 +285,9 @@ impl SystemEvent {
         };
         match self {
             Self::Process { process, space } => put(&[*process, *space]),
+            Self::Space(None) => put(&[0]),
+            Self::Space(Some(tables)) => put(&[1, tables.root, tables.upper, tables.tag]),
+            Self::Privilege { level } => put(&[*level]),
             Self::Loaded(module) => {
                 put(&[module.number, module.base, module.size, module.preferred]);
                 put(&[module.is_program.into(), module.format as u64]);
@@ -305,6 +334,10 @@ impl SystemEvent {
             Self::ThreadStarted { context } => put(&[*context, STARTED]),
             Self::ThreadEnded { context, end } => put(&[*context, end.code(), end.status()]),
             Self::ProcessEnded { process, end } => put(&[*process, end.code(), end.status()]),
+            Self::Cpu { number, change } => {
+                let known = CHANGES.iter().find(|known| known.1 == *change);
+                put(&[*number, known.map_or(0, |known| known.0)]);
+            }
         }
         Event::Other {
             code: self.code(),
@@ -312,7 +345,7 @@ impl SystemEvent {
         }
     }
 
-    /// Reads an event, or returns `None` if its code is not known here. Later
+    /// Reads an event, or returns `None` if its kind is not known here. Later
     /// versions of the format can add fields, which are skipped.
     pub fn decode(code: u16, payload: &[u8]) -> Result<Option<Self>> {
         let mut cursor = Cursor::new(payload);
@@ -321,6 +354,18 @@ impl SystemEvent {
             code::PROCESS => Self::Process {
                 process: cursor.varint()?,
                 space: cursor.varint()?,
+            },
+            code::SPACE => Self::Space(match cursor.varint()? {
+                0 => None,
+                1 => Some(Tables {
+                    root: cursor.varint()?,
+                    upper: cursor.varint()?,
+                    tag: cursor.varint()?,
+                }),
+                _ => return Err(FormatError::Invalid("translation tables")),
+            }),
+            code::PRIVILEGE => Self::Privilege {
+                level: cursor.varint()?,
             },
             code::LOADED => Self::Loaded(Module {
                 number: cursor.varint()?,
@@ -401,10 +446,28 @@ impl SystemEvent {
                 process: cursor.varint()?,
                 end: End::of(cursor.varint()?, cursor.varint()?)?,
             },
+            code::CPU => {
+                let (number, code) = (cursor.varint()?, cursor.varint()?);
+                let Some((_, change)) = CHANGES.iter().find(|known| known.0 == code) else {
+                    return Ok(None);
+                };
+                Self::Cpu {
+                    number,
+                    change: *change,
+                }
+            }
             _ => return Ok(None),
         }))
     }
 }
+
+/// Codes for what happens to a CPU.
+const CHANGES: [(u64, Change); 4] = [
+    (1, Change::Started),
+    (2, Change::Stopped),
+    (3, Change::Reset),
+    (4, Change::Saved),
+];
 
 /// Stands for a thread that starts where others have the code of an [`End`].
 const STARTED: u64 = 0;
@@ -546,6 +609,21 @@ mod tests {
                 process: 5,
                 end: End::Killed(9),
             },
+            SystemEvent::Space(None),
+            SystemEvent::Space(Some(Tables {
+                root: 0x4000_1000,
+                upper: 0,
+                tag: 7,
+            })),
+            SystemEvent::Privilege { level: 3 },
+            SystemEvent::Cpu {
+                number: 2,
+                change: Change::Started,
+            },
+            SystemEvent::Cpu {
+                number: 0,
+                change: Change::Saved,
+            },
         ]
     }
 
@@ -581,6 +659,9 @@ mod tests {
         // Neither started nor ended.
         assert!(SystemEvent::decode(code::THREAD, &[1, 3, 0]).is_err());
         assert!(SystemEvent::decode(code::ENDED, &[1, 0, 0]).is_err());
+        assert!(SystemEvent::decode(code::SPACE, &[2, 0, 0, 0]).is_err());
+        // Later versions can know more about a CPU.
+        assert_eq!(SystemEvent::decode(code::CPU, &[1, 9]), Ok(None));
         let interrupt = SystemEvent::decode(code::EXCEPTION, &[1, 9, 0, 0, 0, 0, 0]);
         let expected = Exception {
             context: 1,

@@ -1,5 +1,6 @@
 //! Uncached supervisor virtual-address translation for the RV64 virt profile.
 
+use rax_core::attempt::Tables;
 use rax_model_riscv::{Memory, Priv, Trap, cause};
 
 pub(crate) const SATP_MODE_SHIFT: u32 = 60;
@@ -137,12 +138,17 @@ impl Sv39 {
         (leaf.pte & PTE_ACCESSED != 0).then_some(leaf.mapped)
     }
 
-    #[cfg(all(
-        feature = "smir-jit",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
     pub(crate) fn asid(self) -> u16 {
         (self.satp >> 44) as u16
+    }
+
+    /// The page tables, for an owner that observes execution.
+    pub(crate) fn tables(self) -> Tables {
+        Tables {
+            root: (self.satp & PPN_MASK) << 12,
+            upper: 0,
+            tag: self.asid().into(),
+        }
     }
 
     /// Resolve an architectural access and atomically publish any A/D update.

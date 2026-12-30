@@ -1,5 +1,6 @@
 //! Trap delivery and entry, interrupts and privileged instructions.
 
+use rax_core::attempt::{Exception, Notice};
 use rax_model_riscv::{Priv, Trap, cause};
 
 use crate::cpu::RiscVCpu;
@@ -63,7 +64,34 @@ impl RiscVCpu {
         }
     }
 
+    /// Tells the log about a trap that is taken now.
+    fn log_trap(&mut self, trap: Trap, epc: u64) {
+        let interrupt_bit = self.interrupt_cause_bit();
+        let is_interrupt = trap.cause & interrupt_bit != 0;
+        let has_address = !is_interrupt
+            && matches!(
+                trap.cause,
+                cause::INSTR_MISALIGNED
+                    | cause::INSTR_ACCESS_FAULT
+                    | cause::LOAD_MISALIGNED
+                    | cause::LOAD_ACCESS_FAULT
+                    | cause::STORE_MISALIGNED
+                    | cause::STORE_ACCESS_FAULT
+                    | cause::INSTR_PAGE_FAULT
+                    | cause::LOAD_PAGE_FAULT
+                    | cause::STORE_PAGE_FAULT
+            );
+        self.attempts.notice(Notice::Exception(Exception {
+            is_interrupt,
+            number: trap.cause & !interrupt_bit,
+            detail: trap.tval,
+            address: has_address.then_some(trap.tval),
+            source: epc,
+        }));
+    }
+
     fn enter_supervisor_trap(&mut self, trap: Trap, epc: u64) {
+        self.log_trap(trap, epc);
         self.sepc = epc;
         self.scause = trap.cause;
         self.stval = trap.tval;
@@ -77,6 +105,7 @@ impl RiscVCpu {
     }
 
     pub(crate) fn enter_machine_trap(&mut self, trap: Trap, epc: u64) {
+        self.log_trap(trap, epc);
         self.mepc = epc;
         self.mcause = trap.cause;
         self.mtval = trap.tval;

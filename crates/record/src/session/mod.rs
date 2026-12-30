@@ -31,10 +31,11 @@ use crate::chunk::MAX_INSTRUCTIONS;
 pub use crate::chunk::Outcome;
 use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, preamble};
 use crate::page::Compression;
-use crate::system::SystemEvent;
+use crate::system::{Module, SystemEvent};
 use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
+use rax_core::attempt::Domain;
 use rax_core::stops::StopRanges;
 use std::cell::Cell;
 use std::fmt;
@@ -128,6 +129,9 @@ pub struct Settings {
     /// Name or path of the module to which offsets refer. They have no meaning
     /// while it is not loaded. [`Self::base`] takes precedence.
     pub module: Option<String>,
+    /// An image that a machine has in its memory from the start. The guest can
+    /// have others, which nobody knows.
+    pub image: Option<Module>,
     /// What this process tells about the guest apart from its instructions.
     pub reports: Capabilities,
     /// See [`Config::properties`].
@@ -147,6 +151,7 @@ impl Settings {
             max_size: None,
             base: None,
             module: None,
+            image: None,
             reports: Capabilities::default(),
             properties: Vec::new(),
         }
@@ -325,11 +330,20 @@ fn observe_now(space: u64, version: u64, read: impl FnOnce() -> Vec<Region>) {
     }
 }
 
-/// Tells what has happened between the last instruction of this thread and the
-/// next one. The recording contains it if it contains the last instruction, and
-/// if it has the call to which a [`SystemEvent::Returned`] belongs. A thread
-/// that has run no instruction can do this after [`enter`]. The recording then
-/// contains what happens during a window without ranges.
+/// Whether this thread has called [`enter`] since it started to record.
+pub fn has_entered() -> bool {
+    let lane = LANE.take();
+    let has_entered = lane.is_some();
+    LANE.set(lane);
+    has_entered
+}
+
+/// Tells what has happened between the last instruction of a context and its
+/// next one. This thread runs both, and it has called [`enter`]. The recording
+/// contains it if it contains the last instruction, and if it has the call to
+/// which a [`SystemEvent::Returned`] belongs. If the context has run no
+/// instruction, the recording contains what follows a recorded instruction of
+/// this thread, or happens during a window without ranges.
 #[inline]
 pub fn tell(event: impl FnOnce() -> SystemEvent) {
     if is_active() {
@@ -347,7 +361,7 @@ fn tell_now(event: impl FnOnce() -> SystemEvent) {
 
 /// An instruction that is about to run.
 #[derive(Clone, Copy, Debug)]
-pub struct Here {
+pub struct Here<'a> {
     /// The recording ends when an instruction of another set than that of the
     /// recording has to be recorded.
     pub isa: Isa,
@@ -357,6 +371,8 @@ pub struct Here {
     /// A number that changes whenever the code can have changed, or `None` if
     /// that is not known.
     pub code: Option<u64>,
+    /// The state of a CPU of a machine. A program has none.
+    pub domain: Option<&'a Domain>,
 }
 
 /// An instruction that runs now.
@@ -367,7 +383,7 @@ pub struct Step(Box<Lane>);
 /// it is only called if they are not known. Returns `None` if there is nothing
 /// to report about the instruction.
 #[inline]
-pub fn begin(here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> Option<Step> {
+pub fn begin(here: Here<'_>, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> Option<Step> {
     let mut lane = match LANE.take() {
         Some(lane) => lane,
         None => new_lane(Context::default())?,

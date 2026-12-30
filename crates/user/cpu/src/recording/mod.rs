@@ -91,10 +91,16 @@ pub(crate) fn bounds(skip: &Skip, address: u64, owner: Option<(u64, u64)>) -> Op
 
 /// Describes the instruction at `address` of `space`, which runs next.
 #[inline]
-pub(crate) fn here(isa: RecordedIsa, mode: u8, space: &impl A32AddressSpace, address: u64) -> Here {
+pub(crate) fn here(
+    isa: RecordedIsa,
+    mode: u8,
+    space: &impl A32AddressSpace,
+    address: u64,
+) -> Here<'static> {
     observe(space);
     let has_versions = space.a32_reports_code_changes();
     Here {
+        domain: None,
         isa,
         address,
         mode,

@@ -164,11 +164,14 @@ contains; a reader must show everything else as unavailable:
 | 13 | Instructions that did not simply retire have an [outcome](#events). |
 | 14 | An instruction followed the previous one of its context directly, unless a gap or a window lies between them. |
 | 15 | Registers that change outside the recorded instructions are reported. |
-| 17 | Events 76 and 77 for threads and processes. |
+| 16 | The privilege and the translation tables of each instruction are reported as [events](#system-events) 65 and 66. |
+| 17 | Events 76 and 77 for threads and processes, 78 for CPUs. |
 
-RAX sets bits 13 and 14 in every recording, and bits 8 to 11 and 17 in those of
-programs. Bits 13 and 14 are missing where a recording was made from another
-trace that does not tell.
+RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
+programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
+other than Hexagon. A machine can have an event 67 without bit 8: the user has
+named this image, and nothing is known about others. Bits 13 and 14 are missing
+where a recording was made from another trace that does not tell.
 
 **Stream 3, properties:** pairs of names and values, each a count and UTF-8
 bytes. They are for people and do not influence reading.
@@ -489,7 +492,9 @@ end of a payload, which a reader skips.
 | Code | Event | Payload |
 |---:|---|---|
 | 64 | Process | process, address space |
-| 67 | Loaded | module, base, size, preferred base, flags (bit 0: the program of the process), format, identity (bytes), SHA-256 of the file (no or 32 bytes), path (text) |
+| 65 | Space | 0 without translation, or 1, root, upper root, tag |
+| 66 | Privilege | level |
+| 67 | Loaded | module, base, size, preferred base, flags (bit 0: the program of the process, or the image named for a machine), format, identity (bytes), SHA-256 of the file (no or 32 bytes), path (text) |
 | 68 | Unloaded | module |
 | 69 | Mapped | address, length, access, 0 or 1 and the position in the file, name (text) |
 | 70 | Unmapped | address, length |
@@ -500,6 +505,7 @@ end of a payload, which a reader skips.
 | 75 | Resumed | context |
 | 76 | Thread | context, 0 started, or 1 exited or 2 killed and a status |
 | 77 | Process ended | process, 1 exited or 2 killed, status |
+| 78 | CPU | processor, 1 started, 2 stopped, 3 reset or 4 saved in a snapshot |
 
 What events 64 to 71 describe holds until another one changes it: also in the
 chunks that follow, and in lanes that separate later. The state that an instruction
@@ -513,6 +519,17 @@ its events at positions before the instruction of the separation, not at it.
   process that gets another address space has given up the previous one, for
   example because it runs another program. The process is the one that the emulated
   operating system shows to its programs.
+- **Space** (65) has the translation tables that a processor uses for the
+  instructions that follow, and **privilege** (66) its privilege. They hold for
+  every context of the lane, so a lane with several processors has them again
+  whenever processors with others take turns. The root is the physical address of
+  the first table. The upper root is that of the tables for the other half of the
+  addresses, on Arm processors that have two, and otherwise zero. The tag is the
+  PCID or ASID that is active. For Hexagon processors whose software fills the
+  translation buffer, the root is zero.
+  **The tables are not a process.** The guest can use the same tables for several
+  processes, use several for one process, and use the memory of old tables for new
+  ones, all without an event.
 - **Loaded** (67) is an image file whose code is mapped. A module number is used
   once in a lane and its origins, also when the same file is loaded again. The size
   goes from the first to the last byte, and parts in between can belong to something
@@ -529,7 +546,7 @@ its events at positions before the instruction of the separation, not at it.
   instruction ran. Changes that nothing recorded could observe are reported
   together, and only their result.
 
-Events 72 to 77 happen once, between the instructions around their position. They
+Events 72 to 78 happen once, between the instructions around their position. They
 name their context, which need not be that of these instructions. A recording has
 those that follow a recorded instruction of its thread or processor directly, and
 the return from each recorded call. In a window without ranges it also has those
@@ -563,6 +580,29 @@ that happen to a thread before its first instruction.
   start. The end of a process also ends its threads, which then have no event of
   their own. The status is that of the exit, or the number of the signal that
   killed the thread or process.
+- **CPU** (78) is something that the machine does with a processor, whose number is
+  that of its context. A processor without an event 1 before its first instruction
+  was running when the recording began. After a stop it can start again elsewhere,
+  and after a reset it goes on in its initial state. A snapshot does not change the
+  processor. Other codes are unknown, and a reader ignores the event.
+
+The meaning of privileges and of exceptions depends on the processor. The number of
+an exception is that of the processor, its cause is 1 or 2, and the source is the
+address to which the handler can return.
+
+| Processor | Privilege | Exceptions |
+|---|---|---|
+| x86-64 | Current privilege level, 0 in real mode | Vector. The detail is the error code, or 0. A page fault has the address of the access. The source is a linear address. |
+| AArch64, also its AArch32 state | Exception level | 0 synchronous, 1 IRQ, 2 FIQ, 3 SError. The detail is the syndrome register. |
+| Other 32-bit Arm | Mode bits of the CPSR, for example `0x10` user and `0x13` supervisor | Offset of the vector divided by 4: 1 undefined, 2 call, 3 prefetch abort, 4 data abort, 5 entry to Hyp mode, 6 IRQ, 7 FIQ. The detail is the fault status register, or the syndrome for Hyp mode. |
+| Cortex-M | 0 unprivileged and 1 privileged thread, 2 handler | Number of the exception. The detail of a fault is the configurable fault status register. |
+| RV64 | 0 user, 1 supervisor, 3 machine | Cause without the bit for interrupts. The detail is the trap value. |
+| Hexagon | 0 user, 1 guest, 2 monitor | Not reported. |
+
+A processor changes its privilege also without an exception, as with `SYSCALL` of
+x86-64. Calls of the firmware that RAX provides (SBI for RV64, PSCI for Arm) are
+answered without an exception, so there is no event for them, apart from the
+processors that they start and stop.
 
 ### Memory shadow
 

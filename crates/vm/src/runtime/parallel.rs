@@ -1061,6 +1061,23 @@ fn wait_inactive(kick: &VcpuKick, notifications: u32, timeout: Duration) {
     kick.take(mask);
 }
 
+/// Tells the recording what the machine has done with the CPU of this thread,
+/// which is inactive, since it ran.
+fn record_changes(
+    cpu_id: usize,
+    state: &ParallelState,
+    participant: &mut rax_core::sync::QuiesceParticipant,
+) {
+    if !recording::is_active() {
+        return;
+    }
+    participant.leave_inactive();
+    if let Some(mut vcpu) = state.parked_vcpus[cpu_id].check_out() {
+        recording::tell_changes(&mut *vcpu, cpu_id);
+    }
+    participant.enter_inactive();
+}
+
 fn vcpu_worker_loop(
     cpu_id: usize,
     shared: &SharedDispatch,
@@ -1073,9 +1090,12 @@ fn vcpu_worker_loop(
     let notifications = worker_notifications(shared.arch, shared.backend_kind);
     // A halted vCPU sees the requests that are left to it when it wakes.
     let left_to_vcpu = kick_bits::RUN_NOTIFICATIONS & !notifications;
+    // Whether the vCPU ran before it went offline.
+    let mut has_run = false;
 
     loop {
         if state.shutdown.load(Ordering::Acquire) {
+            record_changes(cpu_id, state, participant);
             return Ok(());
         }
 
@@ -1096,6 +1116,9 @@ fn vcpu_worker_loop(
 
         // Wait offline with zero CPU until SIPI / PSCI CPU_ON / shutdown.
         if !state.online[cpu_id].load(Ordering::Acquire) {
+            if std::mem::take(&mut has_run) {
+                record_changes(cpu_id, state, participant);
+            }
             if native_kvm_irqchip {
                 // Under KVM in-kernel irqchip, BSP sends INIT+SIPI directly inside
                 // the kernel; check `native_run_eligibility()` cleanly.
@@ -1126,6 +1149,7 @@ fn vcpu_worker_loop(
         let mut vcpu = state.parked_vcpus[cpu_id]
             .check_out()
             .ok_or_else(|| Error::Emulator(format!("missing vCPU {cpu_id}")))?;
+        has_run = true;
 
         let mut sleep_limit = None;
 

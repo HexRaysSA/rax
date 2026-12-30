@@ -1,5 +1,6 @@
 use super::{FlatMemory, MemResult, Memory};
 use crate::cpu::RiscVCpu;
+use rax_core::attempt::{Domain, Tables};
 use rax_model_riscv::csr::SATP;
 use rax_model_riscv::{Csr, Op, Priv, RiscVConfig, RiscVExit, Trap, cause};
 use std::sync::{
@@ -97,6 +98,32 @@ fn satp_mode_changes_preserve_or_clear_the_page_table_as_defined() {
     cpu.csr_write(SATP, SV39).unwrap();
     cpu.reset(0);
     assert_eq!(cpu.csr_read(SATP), Ok(0));
+}
+
+#[test]
+fn the_domain_has_the_table_that_fetches_use() {
+    let mut cpu = cpu();
+    cpu.csr_write(SATP, 8 << 60 | 0xabc << 44 | 0x8_0123)
+        .unwrap();
+    let supervisor = Domain {
+        privilege: 1,
+        tables: Some(Tables {
+            root: 0x8012_3000,
+            upper: 0,
+            tag: 0xabc,
+        }),
+    };
+    assert_eq!(cpu.domain(), supervisor);
+    cpu.csr_write(SATP, 0).unwrap();
+    assert_eq!(cpu.domain().tables, None);
+    // Machine mode does not translate addresses.
+    cpu.csr_write(SATP, SV39).unwrap();
+    cpu.set_privilege(Priv::Machine);
+    let machine = Domain {
+        privilege: 3,
+        tables: None,
+    };
+    assert_eq!(cpu.domain(), machine);
 }
 
 #[test]

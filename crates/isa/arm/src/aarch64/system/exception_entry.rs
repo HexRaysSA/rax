@@ -2,6 +2,7 @@
 
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::system::exceptions::{ExceptionType, SyndromeRegister, vector_offset};
+use rax_core::attempt::{Exception, Notice};
 use rax_model_arm::aarch64::exception_return::uses_aarch32;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 
@@ -33,12 +34,16 @@ impl AArch64Cpu {
         exc_type: ExceptionType,
         syndrome: SyndromeRegister,
     ) -> Result<(), ArmError> {
-        if uses_aarch32(
+        let is_aarch32 = uses_aarch32(
             self.pauth_controls(),
             self.sysregs.id_aa64pfr0_el1,
             target_el,
-        ) == Some(true)
-        {
+        ) == Some(true);
+        if self.attempts.is_listening() {
+            let exception = self.describe_exception(target_el, exc_type, syndrome, is_aarch32);
+            self.attempts.notice(Notice::Exception(exception));
+        }
+        if is_aarch32 {
             return self.take_aarch32_exception(target_el, exc_type, syndrome);
         }
         // Build SPSR from current state
@@ -91,6 +96,40 @@ impl AArch64Cpu {
         }
 
         Ok(())
+    }
+
+    /// An exception that is taken now, for the log.
+    fn describe_exception(
+        &self,
+        target_el: u8,
+        exc_type: ExceptionType,
+        syndrome: SyndromeRegister,
+        is_aarch32: bool,
+    ) -> Exception {
+        let number = match exc_type {
+            ExceptionType::Synchronous => 0,
+            ExceptionType::Irq => 1,
+            ExceptionType::Fiq => 2,
+            ExceptionType::SError => 3,
+        };
+        let far = self.sysregs.bank(target_el).far;
+        // AArch32 EL1 has IFAR and DFAR in the two halves of the register.
+        let is_split = is_aarch32 && target_el == 1;
+        let address = match syndrome.value >> 26 {
+            _ if number != 0 => None,
+            0x20 | 0x21 if is_split => Some(far >> 32),
+            0x24 | 0x25 if is_split => Some(far & 0xffff_ffff),
+            // Aborts, PC alignment and watchpoints.
+            0x20..=0x22 | 0x24 | 0x25 | 0x34 | 0x35 => Some(far),
+            _ => None,
+        };
+        Exception {
+            is_interrupt: number != 0,
+            number,
+            detail: syndrome.value,
+            address,
+            source: self.pc,
+        }
     }
 
     /// Take a synchronous exception with the given syndrome (and FAR, for

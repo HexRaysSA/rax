@@ -29,11 +29,13 @@ use std::sync::Arc;
 
 use vm_memory::GuestMemoryMmap;
 
+use crate::HexagonPrivilege;
 use crate::decode::{self, DecodedInsn, VLoadMode, decode_duplex, isa_supports_insn};
 use crate::execute::{Forwarding, PacketClaims};
+use crate::hvm::mmu::AddressSpace;
 use crate::opcode::Opcode;
 use rax_contracts::{StopRanges, VCpu, VcpuExit};
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Domain, Tables};
 use rax_core::error::{Error, Result};
 use rax_core::guest::{Endianness, HexagonIsa};
 use rax_memory::reservations::{MemoryDomain, Monitor, Reservation};
@@ -412,8 +414,46 @@ impl HexagonVcpu {
     fn log_retired_packet(&mut self) {
         if self.attempts.is_on() {
             let words = self.effects.admitted_words;
-            self.attempts.begin(u64::from(self.old_regs().pc()), 0);
+            // The packet can have changed the privilege for the next one.
+            let fetched = self.attempts.last().map(|last| last.domain);
+            let domain = fetched.unwrap_or_else(|| self.domain());
+            let pc = self.old_regs().pc();
+            self.attempts.begin(u64::from(pc), 0, || domain);
             self.describe_attempt(&words);
+        }
+    }
+
+    /// The privilege of the current packet and its translations.
+    fn domain(&self) -> Domain {
+        if let Some(hardware) = self.hardware() {
+            let tag = u64::from(hardware.read(6) >> 8 & 0x7f);
+            // Software fills the TLB, so there is no table.
+            let tables = || Tables {
+                tag,
+                ..Tables::default()
+            };
+            return Domain {
+                privilege: match hardware.privilege() {
+                    HexagonPrivilege::User => 0,
+                    HexagonPrivilege::Guest => 1,
+                    HexagonPrivilege::Monitor => 2,
+                },
+                tables: hardware.mmu_enabled().then(tables),
+            };
+        }
+        let Some(vm) = &self.hvm else {
+            return Domain::default();
+        };
+        let tables = match vm.map {
+            AddressSpace::Bootstrap => None,
+            AddressSpace::Linear(root) | AddressSpace::Table(root) => Some(Tables {
+                root: root.into(),
+                ..Tables::default()
+            }),
+        };
+        Domain {
+            privilege: (!vm.user).into(),
+            tables,
         }
     }
 
@@ -443,7 +483,11 @@ impl HexagonVcpu {
             let mut claims = PacketClaims::default();
             let mut forwarded = Forwarding::default();
             let mut extension = None;
-            self.attempts.begin(u64::from(state.packet_pc), 0);
+            if self.attempts.is_on() {
+                let domain = self.domain();
+                let pc = u64::from(state.packet_pc);
+                self.attempts.begin(pc, 0, || domain);
+            }
             for index in 0..admitted_words.len() {
                 let w = self.fetch_word(scan_pc)?;
                 admitted_words[index] = Some(w);

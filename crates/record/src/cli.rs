@@ -1,9 +1,14 @@
 //! Command-line options for recordings, which `rax` and `rax-user` share.
 
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
 use crate::file::Profile;
+use crate::image::Image;
 use crate::page::Compression;
 use crate::session::{Filter, MIN_SIZE, Place, Plan, Range, Settings, parse_number, parse_size};
-use std::path::PathBuf;
+use crate::system::Module;
 
 /// What the program with these options runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,18 +70,14 @@ pub struct RecordArgs {
     )]
     pub record_range: Vec<Range>,
     /// Start of the module to which offsets refer. `rax-user` uses the program
-    /// by default. `rax` cannot know the module.
-    #[arg(
-        long,
-        value_name = "ADDRESS",
-        value_parser = parse_number,
-        requires = "record",
-        conflicts_with = "record_module"
-    )]
+    /// by default, and `rax` the address in the file of --record-module.
+    #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
     pub record_base: Option<u64>,
-    /// Module to which offsets refer, for example a library of a program. It
-    /// is the name of the file, or its path in the guest if several modules
-    /// have that name. Offsets have no meaning while it is not loaded.
+    /// Module to which offsets refer. For `rax-user`, it is the name of a file
+    /// that the program loads, or its path in the guest if several modules have
+    /// that name. Offsets have no meaning while it is not loaded. For `rax`, it
+    /// is an ELF, PE or Mach-O file of this computer that the guest has in its
+    /// memory, for example its kernel. The recording then identifies the file.
     #[arg(long, value_name = "MODULE", requires = "record")]
     pub record_module: Option<String>,
     /// Record only this virtual CPU of a machine. The option can occur several
@@ -151,13 +152,22 @@ impl RecordArgs {
                     .into(),
             );
         }
-        if self.record_module.is_some() && !plan.is_relative() {
-            return Err(
-                "--record-module selects the module to which offsets refer, but there is no \
-                 offset; use --record-start-offset, --record-end-offset or --record-range with \
-                 plus signs"
-                    .into(),
-            );
+        if self.record_module.is_some() && guest == Guest::Program {
+            if self.record_base.is_some() {
+                return Err(
+                    "--record-base and --record-module both select the module of a program; \
+                     use one of them"
+                        .into(),
+                );
+            }
+            if !plan.is_relative() {
+                return Err(
+                    "--record-module selects the module to which offsets refer, but there is \
+                     no offset; use --record-start-offset, --record-end-offset or \
+                     --record-range with plus signs"
+                        .into(),
+                );
+            }
         }
         let contexts = match guest {
             Guest::Program if !self.record_cpu.is_empty() => {
@@ -176,22 +186,23 @@ impl RecordArgs {
                         .into(),
                 );
             }
-            Guest::Machine if self.record_module.is_some() => {
+            Guest::Machine
+                if plan.is_relative()
+                    && self.record_base.is_none()
+                    && self.record_module.is_none() =>
+            {
                 return Err(
-                    "--record-module needs an operating system that RAX provides; for a \
-                     machine, use --record-base"
-                        .into(),
-                );
-            }
-            Guest::Machine if plan.is_relative() && self.record_base.is_none() => {
-                return Err(
-                    "offsets need --record-base for a machine, because RAX does not know \
-                     where the guest places its modules"
+                    "offsets need --record-base or --record-module for a machine, because RAX \
+                     does not know where the guest places its modules"
                         .into(),
                 );
             }
             Guest::Program => &self.record_thread,
             Guest::Machine => &self.record_cpu,
+        };
+        let image = match (guest, &self.record_module) {
+            (Guest::Machine, Some(path)) => Some(find_image(path, self.record_base)?),
+            _ => None,
         };
         Ok(Some(Settings {
             profile: self.record_profile.unwrap_or(Profile::Instructions),
@@ -202,11 +213,55 @@ impl RecordArgs {
             },
             compression: self.record_compression.unwrap_or_default(),
             max_size: self.record_max_size,
-            base: self.record_base,
-            module: self.record_module.clone(),
+            base: image.as_ref().map(|image| image.base).or(self.record_base),
+            module: self.record_module.clone().filter(|_| image.is_none()),
+            image,
             ..Settings::new(path.clone())
         }))
     }
+}
+
+/// The image in the file at `path`, which a machine has at `base`. Without a
+/// base, it is where the file says.
+fn find_image(path: &str, base: Option<u64>) -> Result<Module, String> {
+    let cannot = |error| format!("cannot read the module {path}: {error}");
+    let file = File::open(path).map_err(cannot)?;
+    let length = file.metadata().map_err(cannot)?.len();
+    let read = |offset: u64, buffer: &mut [u8]| {
+        let mut file = &file;
+        let place = file.seek(SeekFrom::Start(offset));
+        place.and_then(|_| file.read_exact(buffer)).is_ok()
+    };
+    let mut images = Image::find(length, &read);
+    let (Some(image), None) = (images.pop(), images.pop()) else {
+        return Err(format!(
+            "the module {path} is not an ELF, PE or Mach-O file with one image"
+        ));
+    };
+    let Some(base) = base.or(Some(image.preferred).filter(|base| *base != 0)) else {
+        return Err(format!(
+            "the module {path} begins at address 0, so it does not tell where the guest has \
+             it; add --record-base, with 0 if the guest does not move it"
+        ));
+    };
+    if base.checked_add(image.size).is_none() {
+        return Err(format!(
+            "the module {path} has {:#x} bytes, which do not fit at {base:#x}",
+            image.size
+        ));
+    }
+    let name = Path::new(path).file_name().unwrap_or_default();
+    Ok(Module {
+        number: 0,
+        base,
+        size: image.size,
+        preferred: image.preferred,
+        is_program: true,
+        format: image.format,
+        identity: image.identity,
+        digest: image.digest,
+        path: name.to_string_lossy().into_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -317,13 +372,17 @@ mod tests {
         reject(machine, "--record-start-offset 0", "--record-base");
         reject(machine, "--record-range +0:+1", "--record-base");
         let options = "--record-module x.so --record-start-offset 0";
-        reject(machine, options, "--record-base");
         assert_eq!(
             settings(program, options).unwrap().module.as_deref(),
             Some("x.so")
         );
-        reject(program, &format!("{options} --record-base 1"), "cannot be");
+        reject(
+            program,
+            &format!("{options} --record-base 1"),
+            "one of them",
+        );
         reject(program, "--record-module x.so", "no offset");
+        reject(machine, "--record-module /nowhere/x.so", "cannot read");
         reject(program, "--record-repeat", "--record-start");
         reject(program, "--record-max-windows 1", "--record-repeat");
         reject(program, "--record-limit 0", "at least 1");

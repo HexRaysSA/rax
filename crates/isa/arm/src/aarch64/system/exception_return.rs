@@ -1,6 +1,7 @@
 //! Precise ERET/ERETAA/ERETAB control checks and architectural return commit.
 
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_core::attempt::Notice;
 use rax_model_arm::aarch64::aarch32_state;
 use rax_model_arm::aarch64::exception_return::{
     ExceptionReturnMode, aarch64_return_pstate, classify_exception_return, exception_return_ss,
@@ -74,6 +75,7 @@ impl AArch64Cpu {
         } else {
             self.pauth_controls().branch_address(target)
         };
+        self.attempts.notice(Notice::Return);
         Ok(CpuExit::Continue)
     }
 }

@@ -1,8 +1,19 @@
 //! Instruction fetch, execution, and retirement accounting.
 
 use super::*;
+use crate::memory::Access;
+use rax_core::attempt::Domain;
 
 impl RiscVCpu {
+    /// The privilege and the page tables for the next fetch.
+    pub(crate) fn domain(&self) -> Domain {
+        let translation = self.active_translation(Access::Fetch);
+        Domain {
+            privilege: self.priv_ as u8,
+            tables: translation.map(|translation| translation.tables()),
+        }
+    }
+
     pub(crate) fn fetch_instruction(&mut self, pc: u64) -> Result<Insn, Trap> {
         #[cfg(all(
             test,
@@ -37,7 +48,10 @@ impl RiscVCpu {
         }
 
         let pc = self.pc;
-        self.attempts.begin(pc, 0);
+        if self.attempts.is_on() {
+            let domain = self.domain();
+            self.attempts.begin(pc, 0, || domain);
+        }
         let insn = match self.fetch_instruction(pc) {
             Ok(i) => i,
             Err(trap) => {

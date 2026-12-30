@@ -525,7 +525,7 @@ pub fn emit_reference(out: &Path) {
     .unwrap();
     let mut c = f.config(ArchKind::Riscv64, RAM + 1);
     c.snapshot_out = Some(out.join("console.rxc"));
-    let vm = Vmm::new(c).unwrap();
+    let mut vm = Vmm::new(c).unwrap();
     let actual = vm.guest_mem().size();
     vm.console_checkpoint();
     let bundle = SnapshotBundle::load(out.join("console.rxc")).unwrap();

@@ -94,7 +94,10 @@ capabilities! {
     TRANSITIONS = 14, "transitions";
     /// Registers that change outside the recorded instructions are reported.
     EXTERNAL_REGISTERS = 15, "external-registers";
-    /// Threads that start or end, and the end of processes.
+    /// The privilege and the translation tables of every instruction.
+    DOMAINS = 16, "domains";
+    /// Threads that start or end, and the end of processes. For a machine, the
+    /// CPUs that start or stop.
     LIFECYCLE = 17, "lifecycle";
 }
 

@@ -1,7 +1,43 @@
 //! Fetch, instruction-boundary state and retirement of AArch64 attempts.
 use super::{AArch64Cpu, ArmError, CpuExit};
+use rax_core::attempt::{Domain, Tables};
+
+/// The address in a translation table base register. Bit 0 is not part of it.
+const TABLE: u64 = 0x0000_ffff_ffff_fffe;
+/// The register that has the ASID, in TCR.
+const A1: u64 = 1 << 22;
 
 impl AArch64Cpu {
+    /// Tell the log that the instruction at `address` is about to be fetched.
+    #[inline(always)]
+    pub(in crate::aarch64) fn begin_attempt(&mut self, address: u64, mode: u8) {
+        if self.attempts.is_on() {
+            let domain = self.domain();
+            self.attempts.begin(address, mode, || domain);
+        }
+    }
+
+    /// The exception level and the tables of its translation regime.
+    fn domain(&self) -> Domain {
+        let config = self.mmu.config();
+        let tables = || {
+            let regime = self.pauth_controls().regime_el() as u8;
+            let owner = match self.sysregs.bank(regime).tcr & A1 {
+                0 => config.ttbr0,
+                _ => config.ttbr1,
+            };
+            Tables {
+                root: config.ttbr0 & TABLE,
+                upper: config.ttbr1 & TABLE,
+                tag: owner >> 48,
+            }
+        };
+        Domain {
+            privilege: self.current_el,
+            tables: config.enabled.then(tables),
+        }
+    }
+
     /// Fetch instruction at PC.
     pub(crate) fn fetch_instruction(&self) -> Result<u32, ArmError> {
         #[cfg(all(
@@ -29,7 +65,7 @@ impl AArch64Cpu {
         self.last_fault_level
             .store(0, std::sync::atomic::Ordering::Relaxed);
         // Fetch instruction
-        self.attempts.begin(self.pc, 0);
+        self.begin_attempt(self.pc, 0);
         let insn = self.fetch_instruction()?;
         self.attempts.fetched(&insn.to_le_bytes());
         // Arm AArch64_MemSingle: instruction debug follows a successful

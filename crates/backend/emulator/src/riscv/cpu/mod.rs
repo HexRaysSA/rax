@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use rax_contracts::{
     ClockIdle, MemAccess, OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit,
 };
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Change};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_isa_riscv::cpu::{Priv, cause};
 use rax_isa_riscv::{RiscVConfig, RiscVCpu};
@@ -420,6 +420,7 @@ impl VCpu for RiscVVcpu {
                 self.cpu.set_x(11, req.opaque);
                 self.waiting_for_interrupt = false;
                 self.halted = false;
+                self.cpu.attempt_log().change(Change::Started);
             }
             if let Some(signals) = platform.signals(self.id)? {
                 self.cpu.set_time(signals.time);

@@ -6,6 +6,7 @@
 use super::cpu::CortexMCpu;
 use super::execute::{Fault, XPSR_T};
 use super::system::scb::{cfsr, hfsr};
+use rax_core::attempt::{Exception, Notice};
 use rax_model_arm::common::cpu::AccessType;
 
 pub mod nvic;
@@ -174,10 +175,34 @@ impl CortexMCpu {
             self.exception_taken(taken)?;
             Ok(taken)
         });
-        if result.is_err() {
-            self.restore(saved);
+        match result {
+            Ok(taken) => self.log_exception(taken, false, return_address),
+            Err(_) => self.restore(saved),
         }
         result
+    }
+
+    /// Tells the log about an exception that the CPU has just taken. A return
+    /// goes to `source`.
+    fn log_exception(&mut self, exception: u16, is_interrupt: bool, source: u32) {
+        if !self.attempts.is_listening() {
+            return;
+        }
+        let is_fault = (number::HARD_FAULT..=number::USAGE_FAULT).contains(&exception);
+        let status = if is_fault && !is_interrupt {
+            self.scb().read(0x28, 0, None)
+        } else {
+            0
+        };
+        let has_address = status & cfsr::BFARVALID != 0;
+        let address = has_address.then(|| self.scb().read(0x38, 0, None).into());
+        self.attempts.notice(Notice::Exception(Exception {
+            is_interrupt,
+            number: exception.into(),
+            detail: status.into(),
+            address,
+            source: source.into(),
+        }));
     }
 
     /// Takes asynchronous `exception` (NMI, PendSV, SysTick, an interrupt)
@@ -191,8 +216,9 @@ impl CortexMCpu {
         let result = self
             .push_stack(return_address)
             .and_then(|()| self.exception_taken(exception));
-        if result.is_err() {
-            self.restore(saved);
+        match result {
+            Ok(()) => self.log_exception(exception, true, return_address),
+            Err(_) => self.restore(saved),
         }
         result
     }
@@ -311,6 +337,7 @@ impl CortexMCpu {
         }
         self.end_reservation();
         self.event_register = true;
+        self.attempts.notice(Notice::Return);
         Ok(())
     }
 
@@ -334,7 +361,10 @@ impl CortexMCpu {
             self.push_stack(return_address).map_err(entry_fault)?;
         }
         self.lr = 0xF000_0000 | exc_return;
-        self.exception_taken(taken).map_err(entry_fault)
+        let source = restack.unwrap_or(self.pc);
+        self.exception_taken(taken).map_err(entry_fault)?;
+        self.log_exception(taken, false, source);
+        Ok(())
     }
 
     /// `PopStack()` without the Floating-point Extension (B1.5.8); returns

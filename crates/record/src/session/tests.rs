@@ -4,7 +4,7 @@ use super::*;
 use crate::chunk::Event;
 use crate::file::{Lane as Recorded, Recording};
 use crate::image::Image;
-use crate::system::{Call, End, Return, SystemEvent};
+use crate::system::{Call, Cause, Change, End, Exception, Module, Return, SystemEvent, Tables};
 use std::fmt::Write;
 
 /// A process has one recording, so the tests take turns.
@@ -126,6 +126,11 @@ fn describe_system(event: SystemEvent) -> String {
         SystemEvent::Exception(exception) => format!(" exception:{}", exception.context),
         SystemEvent::ThreadStarted { context } => format!(" start:{context}"),
         SystemEvent::ProcessEnded { process, .. } => format!(" end:{process}"),
+        SystemEvent::Resumed { context } => format!(" resumed:{context}"),
+        SystemEvent::Space(None) => " space:-".into(),
+        SystemEvent::Space(Some(tables)) => format!(" space:{:x}", tables.root),
+        SystemEvent::Privilege { level } => format!(" level:{level}"),
+        SystemEvent::Cpu { number, .. } => format!(" cpu:{number}"),
         event => panic!("{event:?}"),
     }
 }
@@ -145,6 +150,7 @@ fn step_with(address: u64, code: Option<u64>, bytes: &[u8], outcome: Option<Outc
         address,
         mode: 0,
         code,
+        domain: None,
     };
     let fetch = |buffer: &mut [u8; LONGEST]| {
         buffer[..bytes.len()].copy_from_slice(bytes);
@@ -387,7 +393,8 @@ fn what_follows_a_recorded_instruction_is_recorded() {
     call(2);
     answer(2, 5);
     answer(1, 6);
-    answer(1, 7);
+    tell(|| SystemEvent::Resumed { context: 1 });
+    tell(|| SystemEvent::Resumed { context: 2 });
     tell(|| SystemEvent::ThreadStarted { context: 4 });
     // This thread is not selected.
     enter(1, 3);
@@ -401,7 +408,92 @@ fn what_follows_a_recorded_instruction_is_recorded() {
         end: End::Exited(0),
     });
     let (_, lanes) = test.end();
-    let expected = "process 1 w0 c1 100 call:1 start:2 return:1=6 g1 101 end:1 GuestExit -2";
+    let expected = "process 1 w0 c1 100 call:1 start:2 return:1=6 resumed:1 g1 101 end:1 \
+                    GuestExit -2";
+    assert_eq!(lanes, [expected]);
+}
+
+/// Runs an instruction of a machine.
+fn run_in(domain: Domain, address: u64) {
+    let here = Here {
+        isa: Isa::Riscv64,
+        address,
+        mode: 0,
+        code: None,
+        domain: Some(&domain),
+    };
+    begin(here, |_| 0).unwrap().end(None);
+}
+
+fn interrupt(context: u64) {
+    tell(|| {
+        SystemEvent::Exception(Exception {
+            context,
+            cause: Cause::Interrupt,
+            ..Exception::default()
+        })
+    });
+}
+
+#[test]
+fn a_machine_tells_about_its_cpus() {
+    let test = Test::with_lanes("machine", LaneKind::Machine, |settings| {
+        settings.image = Some(Module {
+            base: 0x1000,
+            ..Module::default()
+        });
+    });
+    let domain = |privilege, root: Option<u64>| Domain {
+        privilege,
+        tables: root.map(|root| Tables {
+            root,
+            ..Tables::default()
+        }),
+    };
+    assert!(!has_entered());
+    enter(0, 0);
+    assert!(has_entered());
+    run_in(domain(3, None), 1);
+    tell(|| SystemEvent::Cpu {
+        number: 1,
+        change: Change::Started,
+    });
+    // The second CPU has not run yet.
+    enter(0, 1);
+    interrupt(1);
+    run_in(domain(3, None), 2);
+    run_in(domain(1, Some(0x8000)), 3);
+    run_in(domain(1, Some(0x8000)), 4);
+    run_in(domain(0, Some(0x8000)), 5);
+    enter(0, 0);
+    run_in(domain(0, Some(0x9000)), 6);
+    let (_, lanes) = test.end();
+    let expected = "machine w0 c0 +0@1000 space:- level:3 1 c1 cpu:1 exception:1 2 \
+                    space:8000 level:1 3 4 level:0 5 c0 space:9000 6 GuestExit -0";
+    assert_eq!(lanes, [expected]);
+}
+
+#[test]
+fn a_context_is_interrupted_while_others_run() {
+    let test = Test::with_lanes("interrupts", LaneKind::Machine, |settings| {
+        settings.filter.contexts = vec![1];
+    });
+    enter(0, 0);
+    interrupt(0);
+    run([9]);
+    // The window begins with the first instruction of a selected context.
+    enter(0, 1);
+    interrupt(1);
+    run([1]);
+    enter(0, 0);
+    interrupt(0);
+    run([9]);
+    interrupt(1);
+    enter(0, 1);
+    interrupt(1);
+    run([2]);
+    let (_, lanes) = test.end();
+    let expected = "machine w0 c1 1 exception:1 exception:1 2 GuestExit -2";
     assert_eq!(lanes, [expected]);
 }
 
@@ -458,6 +550,7 @@ fn another_instruction_set_ends_the_recording() {
         address,
         mode: 64,
         code: None,
+        domain: None,
     };
     enter(1, 1);
     run([1]);

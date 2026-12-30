@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use rax_contracts::{OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
+use rax_core::attempt::Change;
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_core::sync::kick_bits;
 use rax_core::timing;
@@ -562,6 +563,11 @@ impl RiscVVcpu {
                 match sbi::handle_ecall(self.id, &mut self.cpu, platform) {
                     sbi::SbiOutcome::Continue => None,
                     sbi::SbiOutcome::HartParked => {
+                        // Another hart can already have started this one again.
+                        let status = platform.sbi_hart_status(self.id.into());
+                        if status != Some(sbi::HsmState::Suspended) {
+                            self.cpu.attempt_log().change(Change::Stopped);
+                        }
                         self.waiting_for_interrupt = true;
                         return Ok((Some(VcpuExit::Hlt), consumed));
                     }

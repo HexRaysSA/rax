@@ -119,7 +119,7 @@ pub struct RiscVCpu {
     spin_wait: spin_wait::SpinWait,
 
     /// What the interpreter attempts, for an owner that observes execution.
-    attempts: AttemptLog,
+    pub(crate) attempts: AttemptLog,
 
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
