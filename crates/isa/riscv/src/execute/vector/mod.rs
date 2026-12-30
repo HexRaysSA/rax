@@ -17,6 +17,7 @@ impl RiscVCpu {
         let mut memory = DataMemory {
             memory: self.mem.as_mut(),
             translation,
+            log: &mut self.access_log,
         };
         let mut unit = VectorUnit {
             xlen: self.cfg.xlen,

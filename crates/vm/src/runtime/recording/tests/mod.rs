@@ -25,12 +25,15 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 /// The registers of a CPU in the order of the cells of a recording.
 struct Registers {
     counter: u64,
-    scalars: Vec<u64>,
-    vectors: Vec<u64>,
+    /// Whether the cell belongs to a vector or floating-point register, and its
+    /// contents.
+    cells: Vec<(bool, u64)>,
 }
 
 impl Registers {
     fn of(cpu: &CpuState) -> Self {
+        let scalar = |cell: u64| (false, cell);
+        let vector = |cell: u64| (true, cell);
         match cpu {
             CpuState::X86_64(state) => {
                 let regs = &state.regs;
@@ -43,19 +46,30 @@ impl Registers {
                 let others = [flags, state.sregs.fs.base, state.sregs.gs.base];
                 let halves = regs.xmm.iter().zip(&regs.ymm_high);
                 let vectors = halves.flat_map(|(low, high)| [low[0], low[1], high[0], high[1]]);
+                let scalars = general.into_iter().chain(others).map(scalar);
                 Self {
                     counter: regs.rip,
-                    scalars: general.into_iter().chain(others).collect(),
-                    vectors: vectors.collect(),
+                    cells: scalars.chain(vectors.map(vector)).collect(),
                 }
             }
             CpuState::Aarch64(state) => {
                 let regs = &state.regs;
                 let others = [regs.sp, regs.pstate, state.sregs.tpidr_el0];
+                let scalars = regs.x.into_iter().chain(others).map(scalar);
+                let vectors = regs.v.into_iter().flatten().map(vector);
                 Self {
                     counter: regs.pc,
-                    scalars: regs.x.into_iter().chain(others).collect(),
-                    vectors: regs.v.into_iter().flatten().collect(),
+                    cells: scalars.chain(vectors).collect(),
+                }
+            }
+            CpuState::RiscV(state) => {
+                let regs = &state.regs;
+                let control = scalar(u64::from(regs.fcsr));
+                let general = regs.x.into_iter().skip(1).map(scalar);
+                let floating = regs.f.into_iter().map(vector);
+                Self {
+                    counter: regs.pc,
+                    cells: general.chain(floating).chain([control]).collect(),
                 }
             }
             _ => panic!("this CPU has no such test"),
@@ -220,11 +234,11 @@ fn compare(
                 if let Some(address) = address.flatten() {
                     assert_eq!(address, expected.counter, "at {position}");
                 }
-                let vectors = expected.vectors.into_iter().filter(|_| has_vectors);
-                let cells = expected.scalars.into_iter().chain(vectors);
-                for (number, cell) in (0..).zip(cells) {
-                    let found = state.registers().get(number);
-                    assert_eq!(found, Some(cell), "cell {number} at {position}");
+                for (number, (is_vector, cell)) in (0..).zip(expected.cells) {
+                    if has_vectors || !is_vector {
+                        let found = state.registers().get(number);
+                        assert_eq!(found, Some(cell), "cell {number} at {position}");
+                    }
                 }
             }
             if seen.memory.is_empty() {
@@ -372,6 +386,8 @@ fn is_alone(name: &str) -> bool {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
         .env(ALONE, "1")
+        // Other machines do not know this one. Its CPUs handle their traps.
+        .env("RAX_MACHINE", "riscv-virt")
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
@@ -426,6 +442,7 @@ fn check_registers(recording: &Recording<'_>, guest: &Guest) {
         assert!(found.next().is_none());
         let name = match guest.arch {
             ArchKind::X86_64 => "cr3",
+            ArchKind::Riscv64 => "satp",
             _ => "ttbr0_el1",
         };
         let register = registers.iter().find(|register| register.name == name);
@@ -444,6 +461,13 @@ fn a_recording_restores_every_state_of_an_x86_machine() {
 fn a_recording_restores_every_state_of_an_aarch64_machine() {
     if is_alone("a_recording_restores_every_state_of_an_aarch64_machine") {
         check(&paged::aarch64());
+    }
+}
+
+#[test]
+fn a_recording_restores_every_state_of_a_riscv_machine() {
+    if is_alone("a_recording_restores_every_state_of_a_riscv_machine") {
+        check(&paged::riscv64());
     }
 }
 

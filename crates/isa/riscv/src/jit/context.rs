@@ -162,7 +162,10 @@ impl JitContext {
     /// Translate one access that stays within a page.
     pub fn translate(&mut self, address: u64, access: Access) -> Result<Mapped, Trap> {
         match self.data {
-            Some(state) => state.map(self.cpu().mem.as_mut(), address, access),
+            Some(state) => {
+                let cpu = self.cpu();
+                state.map(cpu.mem.as_mut(), &mut cpu.access_log, address, access)
+            }
             None => Ok(Mapped::untranslated(address)),
         }
     }

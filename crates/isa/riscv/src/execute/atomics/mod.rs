@@ -46,6 +46,7 @@ impl RiscVCpu {
                     .load_reserved(physical, &mut bytes)
                     .map_err(|_| acc_fault(false, addr))?;
                 let v = u32::from_le_bytes(bytes);
+                self.log_value(false, addr, size, v.into());
                 self.reservation = Some(physical);
                 self.set_x(insn.rd, v as i32 as i64 as u64);
             }
@@ -55,16 +56,20 @@ impl RiscVCpu {
                     .load_reserved(physical, &mut bytes)
                     .map_err(|_| acc_fault(false, addr))?;
                 let v = u64::from_le_bytes(bytes);
+                self.log_value(false, addr, size, v.into());
                 self.reservation = Some(physical);
                 self.set_x(insn.rd, v);
             }
             Op::ScW | Op::ScD => {
                 let eligible = self.reservation.take() == Some(physical);
-                let data = self.x(insn.rs2).to_le_bytes();
+                let value = self.x(insn.rs2);
                 let ok = self
                     .mem
-                    .store_conditional(physical, &data[..size], eligible)
+                    .store_conditional(physical, &value.to_le_bytes()[..size], eligible)
                     .map_err(|_| acc_fault(true, addr))?;
+                if ok {
+                    self.log_value(true, addr, size, value.into());
+                }
                 self.set_x(insn.rd, if ok { 0 } else { 1 });
             }
             _ => unreachable!(),
@@ -96,11 +101,7 @@ impl RiscVCpu {
         }
         let operation = amo_operation(insn.op, self.x(insn.rs2));
         atomic_fence(insn, true);
-        let physical = self.data_address(address, Access::Store)?;
-        let old = self
-            .mem
-            .atomic(physical, size, operation)
-            .map_err(|_| acc_fault(true, address))?;
+        let old = self.exchange(address, size, operation)?;
         atomic_fence(insn, false);
         self.set_x(
             insn.rd,
@@ -131,18 +132,11 @@ impl RiscVCpu {
         let expected = self.cas_operand(insn.rd, pair);
         let replacement = self.cas_operand(insn.rs2, pair);
         atomic_fence(insn, true);
-        let physical = self.data_address(address, Access::Store)?;
-        let old = self
-            .mem
-            .atomic(
-                physical,
-                size,
-                MemoryAtomicOp::CompareExchange {
-                    expected,
-                    replacement,
-                },
-            )
-            .map_err(|_| acc_fault(true, address))?;
+        let operation = MemoryAtomicOp::CompareExchange {
+            expected,
+            replacement,
+        };
+        let old = self.exchange(address, size, operation)?;
         atomic_fence(insn, false);
         if pair {
             if insn.rd != 0 {
@@ -160,6 +154,27 @@ impl RiscVCpu {
             );
         }
         Ok(())
+    }
+
+    /// Apply `operation` to `size` bytes at the virtual `address`, and return what
+    /// they were.
+    fn exchange(
+        &mut self,
+        address: u64,
+        size: u8,
+        operation: MemoryAtomicOp,
+    ) -> Result<u128, Trap> {
+        let physical = self.data_address(address, Access::Store)?;
+        let old = self
+            .mem
+            .atomic(physical, size, operation)
+            .map_err(|_| acc_fault(true, address))?;
+        self.log_value(false, address, size.into(), old);
+        // A comparison that fails stores nothing.
+        if let Some(new) = operation.replacement(old, size) {
+            self.log_value(true, address, size.into(), new);
+        }
+        Ok(old)
     }
 
     fn cas_operand(&self, register: u8, pair: bool) -> u128 {

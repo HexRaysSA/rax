@@ -1,5 +1,6 @@
 //! Architectural memory access helpers for the Sv39 integration.
 
+use rax_memory::log::AccessLog;
 use rax_model_riscv::csr::SATP;
 use rax_model_riscv::decode::decode_with_parcel_fetch;
 use rax_model_riscv::vector::VectorMemory;
@@ -20,10 +21,11 @@ const CACHE_BLOCK_MASK: u64 = !(CACHE_BLOCK_SIZE as u64 - 1);
 pub(crate) struct DataMemory<'a> {
     pub(crate) memory: &'a mut dyn rax_model_riscv::Memory,
     pub(crate) translation: Option<Sv39>,
+    pub(crate) log: &'a mut AccessLog,
 }
 
-impl VectorMemory for DataMemory<'_> {
-    fn load(&mut self, address: u64, mut data: &mut [u8]) -> Result<(), Trap> {
+impl DataMemory<'_> {
+    fn load_pages(&mut self, address: u64, mut data: &mut [u8]) -> Result<(), Trap> {
         let Some(state) = self.translation else {
             return self
                 .memory
@@ -34,7 +36,7 @@ impl VectorMemory for DataMemory<'_> {
         while !data.is_empty() {
             let size = page_extent(next, data.len());
             let (chunk, rest) = data.split_at_mut(size);
-            let physical = state.translate(self.memory, next, Access::Load)?;
+            let physical = state.translate(self.memory, self.log, next, Access::Load)?;
             self.memory
                 .read(physical, chunk)
                 .map_err(|_| Access::Load.access_fault(next))?;
@@ -44,25 +46,48 @@ impl VectorMemory for DataMemory<'_> {
         Ok(())
     }
 
-    fn store(&mut self, address: u64, mut data: &[u8]) -> Result<(), Trap> {
+    /// Adds to `done` how many bytes have been stored, also if the store fails.
+    fn store_pages(&mut self, address: u64, data: &[u8], done: &mut usize) -> Result<(), Trap> {
         let Some(state) = self.translation else {
-            return self
-                .memory
+            self.memory
                 .write(address, data)
-                .map_err(|_| Access::Store.access_fault(address));
+                .map_err(|_| Access::Store.access_fault(address))?;
+            *done += data.len();
+            return Ok(());
         };
         let mut next = address;
+        let mut data = data;
         while !data.is_empty() {
             let size = page_extent(next, data.len());
             let (chunk, rest) = data.split_at(size);
-            let physical = state.translate(self.memory, next, Access::Store)?;
+            let physical = state.translate(self.memory, self.log, next, Access::Store)?;
             self.memory
                 .write(physical, chunk)
                 .map_err(|_| Access::Store.access_fault(next))?;
+            *done += size;
             next = next.wrapping_add(size as u64);
             data = rest;
         }
         Ok(())
+    }
+}
+
+impl VectorMemory for DataMemory<'_> {
+    fn load(&mut self, address: u64, data: &mut [u8]) -> Result<(), Trap> {
+        self.load_pages(address, data)?;
+        if self.log.is_on() {
+            self.log.add(false, address, data);
+        }
+        Ok(())
+    }
+
+    fn store(&mut self, address: u64, data: &[u8]) -> Result<(), Trap> {
+        let mut done = 0;
+        let result = self.store_pages(address, data, &mut done);
+        if self.log.is_on() {
+            self.log.add(true, address, &data[..done]);
+        }
+        result
     }
 }
 
@@ -122,8 +147,23 @@ impl RiscVCpu {
         access: Access,
     ) -> Result<u64, Trap> {
         match self.active_translation(access) {
-            Some(state) => state.translate(self.mem.as_mut(), virtual_address, access),
+            Some(state) => state.translate(
+                self.mem.as_mut(),
+                &mut self.access_log,
+                virtual_address,
+                access,
+            ),
             None => Ok(virtual_address),
+        }
+    }
+
+    /// Log an access that did not go through [`DataMemory`]. `value` has the
+    /// byte at the lowest address in its lowest bits.
+    #[inline]
+    pub(crate) fn log_value(&mut self, is_write: bool, address: u64, size: usize, value: u128) {
+        if self.access_log.is_on() {
+            let bytes = value.to_le_bytes();
+            self.access_log.add(is_write, address, &bytes[..size]);
         }
     }
 
@@ -132,6 +172,7 @@ impl RiscVCpu {
         DataMemory {
             memory: self.mem.as_mut(),
             translation,
+            log: &mut self.access_log,
         }
         .load(address, data)
     }
@@ -147,6 +188,7 @@ impl RiscVCpu {
         DataMemory {
             memory: self.mem.as_mut(),
             translation,
+            log: &mut self.access_log,
         }
         .store(address, data)
     }
@@ -162,14 +204,15 @@ impl RiscVCpu {
             });
         };
 
-        let first_physical = state.translate(self.mem.as_mut(), pc, access)?;
+        let first_physical =
+            state.translate(self.mem.as_mut(), &mut self.access_log, pc, access)?;
         decode_with_parcel_fetch(pc, cfg.xlen, &cfg.isa, |address| {
             let physical = if address / PAGE_SIZE == pc / PAGE_SIZE {
                 // Both parcels in one page have the same mapping and permissions.
                 // The translation belongs to this instruction only.
                 (first_physical & !(PAGE_SIZE - 1)) | (address & (PAGE_SIZE - 1))
             } else {
-                state.translate(self.mem.as_mut(), address, access)?
+                state.translate(self.mem.as_mut(), &mut self.access_log, address, access)?
             };
             self.read_translated_parcel(physical, address)
         })
@@ -178,7 +221,9 @@ impl RiscVCpu {
     pub(crate) fn manage_cache_block(&mut self, address: u64) -> Result<(), Trap> {
         let access = Access::CacheManagement;
         if let Some(state) = self.active_translation(access) {
-            let physical = state.translate(self.mem.as_mut(), address, access)? & CACHE_BLOCK_MASK;
+            let physical =
+                state.translate(self.mem.as_mut(), &mut self.access_log, address, access)?
+                    & CACHE_BLOCK_MASK;
             self.mem
                 .probe_cache_block(physical, CACHE_BLOCK_SIZE, false)
                 .map_err(|_| access.access_fault(address))?;
@@ -188,12 +233,19 @@ impl RiscVCpu {
 
     pub(crate) fn zero_cache_block(&mut self, address: u64) -> Result<(), Trap> {
         if let Some(state) = self.active_translation(Access::Store) {
+            let access = Access::Store;
             let physical =
-                state.translate(self.mem.as_mut(), address, Access::Store)? & CACHE_BLOCK_MASK;
+                state.translate(self.mem.as_mut(), &mut self.access_log, address, access)?
+                    & CACHE_BLOCK_MASK;
             self.mem
                 .probe_cache_block(physical, CACHE_BLOCK_SIZE, true)
                 .and_then(|()| self.mem.write(physical, &[0; CACHE_BLOCK_SIZE]))
-                .map_err(|_| Access::Store.access_fault(address))
+                .map_err(|_| access.access_fault(address))?;
+            if self.access_log.is_on() {
+                let block = address & CACHE_BLOCK_MASK;
+                self.access_log.add(true, block, &[0; CACHE_BLOCK_SIZE]);
+            }
+            Ok(())
         } else {
             self.store_bytes(address & CACHE_BLOCK_MASK, &[0; CACHE_BLOCK_SIZE])
         }
@@ -227,7 +279,9 @@ impl RiscVCpu {
         let mut bytes = [0; 8];
         let data = &mut bytes[..size];
         let result = if let Some(state) = self.active_translation(Access::Fetch) {
-            let physical = state.translate(self.mem.as_mut(), address, Access::Fetch)?;
+            let access = Access::Fetch;
+            let physical =
+                state.translate(self.mem.as_mut(), &mut self.access_log, address, access)?;
             self.mem.read_translated_fetch(physical, data)
         } else {
             self.mem.read(address, data)

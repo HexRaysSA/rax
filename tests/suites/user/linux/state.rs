@@ -54,6 +54,9 @@ struct Memory {
 struct Found {
     registers: Registers,
     memory: Vec<Memory>,
+    /// After how many instructions at most the debugger sees the thread again,
+    /// minus one.
+    unseen: usize,
 }
 
 /// How much of the memory that the debugger has seen is in the recording.
@@ -105,6 +108,8 @@ fn registers(process: &LinuxProcess, thread: u64) -> Registers {
             let cells = (0..32).map(word).chain([flags(33)]);
             (word(32), cells.collect())
         }
+        // The recording has no cell for X0, which is always zero.
+        ArchKind::Riscv64 => (word(32), (1..32).map(word).collect()),
         other => panic!("{other:?} has no such test"),
     }
 }
@@ -138,6 +143,34 @@ fn memory(process: &LinuxProcess, registers: &Registers, is_all: bool) -> Vec<Me
     ranges.into_iter().filter_map(read).collect()
 }
 
+/// How many instructions the next turn needs if a thread continues at `address`.
+/// A RISC-V CPU loses its reservation between turns, so an LR has to run in the
+/// same turn as its SC.
+fn turn(process: &LinuxProcess, address: u64) -> usize {
+    const LONGEST: usize = 64;
+    let mut code = [0; LONGEST];
+    let space = process.address_space();
+    if process.arch() != ArchKind::Riscv64 || space.read_raw(address, &mut code).is_err() {
+        return 1;
+    }
+    let mut offset = 0;
+    for count in 1.. {
+        let Some(bytes) = code.get(offset..offset + 4) else {
+            break;
+        };
+        let word = u32::from_le_bytes(bytes.try_into().unwrap());
+        // The function of an atomic instruction, without its order and width.
+        let atomic = (word & 0x7f == 0x2f).then_some(word >> 27);
+        match (atomic, count) {
+            (Some(0b00011), 2..) => return count,
+            (Some(0b00010), 1) | (None, 2..) => {}
+            _ => break,
+        }
+        offset += if word & 3 == 3 { 4 } else { 2 };
+    }
+    1
+}
+
 /// Runs the process to its end, and returns the different states of each thread
 /// in their order.
 fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
@@ -145,8 +178,10 @@ fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
     let mut found: BTreeMap<u64, Vec<Found>> = BTreeMap::new();
     loop {
         let threads = process.thread_ids();
+        let mut length = 1;
         for &thread in &threads {
             let registers = registers(process, thread);
+            length = length.max(turn(process, registers.0));
             let states = found.entry(thread).or_default();
             if states
                 .last()
@@ -159,9 +194,19 @@ fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
                 true => memory(process, &registers, states.len().is_multiple_of(4096)),
                 false => Vec::new(),
             };
-            states.push(Found { registers, memory });
+            states.push(Found {
+                registers,
+                memory,
+                unseen: 0,
+            });
         }
-        if let UserDebugRunResult::Exited(_) = process.step_slice(1, &is_cancelled) {
+        // Any of the threads can run.
+        for thread in &threads {
+            let last = found.get_mut(thread).and_then(|states| states.last_mut());
+            let last = last.unwrap();
+            last.unseen = last.unseen.max(length - 1);
+        }
+        if let UserDebugRunResult::Exited(_) = process.step_slice(length as u64, &is_cancelled) {
             return found;
         }
     }
@@ -213,8 +258,9 @@ fn check(program: &Path, has_checkpoints: bool) {
         matches!(event, SystemEvent::Exception(_)).then_some(*position)
     });
     let delivered: BTreeSet<u64> = deliveries.collect();
-    // By thread: how many of the states that the debugger has seen are over.
-    let mut positions: BTreeMap<u64, usize> = BTreeMap::new();
+    // By thread: how many of the states that the debugger has seen are over, and
+    // how many of the next instructions belong to a turn that it has seen.
+    let mut positions: BTreeMap<u64, (usize, usize)> = BTreeMap::new();
     let (mut skipped, mut unseen, mut counts) = (0, 0, Counts::default());
     states(&recording, lane, |state| {
         let position = state.position() as usize;
@@ -223,17 +269,21 @@ fn check(program: &Path, has_checkpoints: bool) {
         let values = (0..cells).map(|cell| state.registers().get(cell).unwrap());
         let restored = (instructions[position].instruction.0, values.collect());
         let seen = &found[&thread];
-        let next = positions.entry(thread).or_default();
+        let (next, hidden) = positions.entry(thread).or_default();
+        let is_hidden = *hidden > 0;
+        *hidden = hidden.saturating_sub(1);
         // An instruction can leave all registers as they are, a jump to itself
         // for example.
-        if *next > 0 && seen[*next - 1].registers == restored {
+        let last = next.checked_sub(1).map(|last| &seen[last]);
+        if let Some(last) = last.filter(|last| last.registers == restored) {
+            *hidden = last.unseen.max(*hidden);
             return;
         }
         let mut others = seen[*next..].iter().take(MOST_OTHERS + 1);
         let Some(distance) = others.position(|found| found.registers == restored) else {
             // The turn that delivers a signal also runs the first instruction
             // of its handler.
-            if delivered.contains(&(position as u64)) {
+            if is_hidden || delivered.contains(&(position as u64)) {
                 unseen += 1;
                 return;
             }
@@ -243,6 +293,7 @@ fn check(program: &Path, has_checkpoints: bool) {
         let found = &seen[*next + distance];
         skipped += distance;
         *next += distance + 1;
+        *hidden = found.unseen;
         for memory in &found.memory {
             counts.compare(state, memory, name);
         }
@@ -269,12 +320,31 @@ fn check(program: &Path, has_checkpoints: bool) {
     assert!(known > 1000, "{name}: {known} of {compared} bytes");
 }
 
+/// Checks one program if the environment names it.
 #[test]
 fn a_recording_restores_what_a_debugger_sees() {
     if let Some(program) = std::env::var_os(PROGRAM) {
         let has_checkpoints = std::env::var_os(CHECKPOINTS).is_some();
-        return check(&PathBuf::from(program), has_checkpoints);
+        check(&PathBuf::from(program), has_checkpoints);
     }
+}
+
+#[test]
+fn a_recording_restores_x86_64_programs() {
+    check_programs("x86_64");
+}
+
+#[test]
+fn a_recording_restores_aarch64_programs() {
+    check_programs("aarch64");
+}
+
+#[test]
+fn a_recording_restores_riscv64_programs() {
+    check_programs("riscv64");
+}
+
+fn check_programs(arch: &str) {
     // The threads of others wait for each other in loops that do not end with
     // turns of one instruction.
     let own = [
@@ -295,28 +365,25 @@ fn a_recording_restores_what_a_debugger_sees() {
         "syscall_mmap",
         "syscall_signals",
     ];
-    for arch in ["x86_64", "aarch64"] {
-        let own = own.map(|name| fixtures().join("bin").join(arch).join(name));
-        let corpus = corpus.map(|name| fixtures().join("programs/bin").join(arch).join(name));
-        let programs = own.iter().chain(&corpus);
-        for (program, has_checkpoints) in
-            programs.flat_map(|program| [(program, false), (program, true)])
-        {
-            let mut command = Command::new(std::env::current_exe().unwrap());
-            command
-                .args(["--exact", NAME, "--nocapture"])
-                .env(PROGRAM, program);
-            if has_checkpoints {
-                command.env(CHECKPOINTS, "1");
-            }
-            let result = command.output().unwrap();
-            let output = String::from_utf8_lossy(&result.stdout);
-            let errors = String::from_utf8_lossy(&result.stderr);
-            let label = program.display();
-            assert!(result.status.success(), "{label}: {output}\n{errors}");
-            assert!(output.contains("bytes known"), "{label}: {output}");
-            let lines = output.lines().filter(|line| line.contains("bytes known"));
-            lines.for_each(|line| println!("{arch}/{line}"));
+    let own = own.map(|name| fixtures().join("bin").join(arch).join(name));
+    let corpus = corpus.map(|name| fixtures().join("programs/bin").join(arch).join(name));
+    let programs = own.iter().chain(&corpus);
+    let runs = programs.flat_map(|program| [(program, false), (program, true)]);
+    for (program, has_checkpoints) in runs {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", NAME, "--nocapture"])
+            .env(PROGRAM, program);
+        if has_checkpoints {
+            command.env(CHECKPOINTS, "1");
         }
+        let result = command.output().unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        let errors = String::from_utf8_lossy(&result.stderr);
+        let label = program.display();
+        assert!(result.status.success(), "{label}: {output}\n{errors}");
+        assert!(output.contains("bytes known"), "{label}: {output}");
+        let lines = output.lines().filter(|line| line.contains("bytes known"));
+        lines.for_each(|line| println!("{arch}/{line}"));
     }
 }

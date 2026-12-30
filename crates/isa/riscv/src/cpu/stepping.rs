@@ -28,7 +28,7 @@ impl RiscVCpu {
     }
 
     /// The privilege and the page tables for the next fetch.
-    pub(crate) fn domain(&self) -> Domain {
+    pub fn domain(&self) -> Domain {
         let translation = self.active_translation(Access::Fetch);
         Domain {
             privilege: self.priv_ as u8,
@@ -64,7 +64,15 @@ impl RiscVCpu {
         self.step_with_trap_handler(Self::enter_machine_trap)
     }
 
+    #[inline(always)]
     fn step_with_trap_handler(&mut self, deliver: fn(&mut Self, Trap, u64)) -> RiscVExit {
+        let exit = self.attempt(deliver);
+        self.log_data_tables();
+        exit
+    }
+
+    #[inline(always)]
+    fn attempt(&mut self, deliver: fn(&mut Self, Trap, u64)) -> RiscVExit {
         if self.take_pending_interrupt() {
             return RiscVExit::Continue;
         }

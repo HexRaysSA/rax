@@ -11,6 +11,9 @@ use crate::vcpu::state::{
     SystemRegisters,
 };
 
+/// The register that selects the page tables of RISC-V.
+const SATP: u16 = 0x180;
+
 /// Names of the control and status registers of RISC-V.
 const RISCV_NAMES: [(u16, &str); 47] = [
     (0x001, "fflags"),
@@ -32,7 +35,7 @@ const RISCV_NAMES: [(u16, &str); 47] = [
     (0x143, "stval"),
     (0x144, "sip"),
     (0x14d, "stimecmp"),
-    (0x180, "satp"),
+    (SATP, "satp"),
     (0x300, "mstatus"),
     (0x301, "misa"),
     (0x302, "medeleg"),
@@ -99,6 +102,10 @@ pub(super) fn describe(state: &CpuState) -> Vec<SystemRegister> {
                     None => format!("csr_{number:x}"),
                 };
                 list.add(name, &value.to_le_bytes());
+            }
+            // The state leaves this one out while it is zero.
+            if !state.regs.csrs.iter().any(|(number, _)| *number == SATP) {
+                list.add("satp", &0_u64.to_le_bytes());
             }
         }
         _ => {}
@@ -283,6 +290,9 @@ mod tests {
         let list = describe(&CpuState::riscv(registers));
         assert_eq!(find(&list, "satp"), 9u64.to_le_bytes());
         assert_eq!(find(&list, "csr_7c0"), 1u64.to_le_bytes());
+        check_names(&list);
+        let list = describe(&CpuState::riscv(RiscVRegisters::default()));
+        assert_eq!(find(&list, "satp"), [0; 8]);
 
         let registers = Aarch64SystemRegisters {
             ttbr1_el1: 7,

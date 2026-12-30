@@ -281,7 +281,7 @@ fn a_file_tells_what_it_has_of_the_state() {
         let recording = open(&bytes);
         let capabilities = recording.config.capabilities;
         let has_registers = !["hexagon", "cortex-m"].contains(&name);
-        let has_memory = ["x86-64", "aarch64"].contains(&name);
+        let has_memory = ["x86-64", "aarch64", "riscv64"].contains(&name);
         for (part, is_there) in [(registers, has_registers), (memory, has_memory)] {
             assert_eq!(capabilities.contains(part), is_there, "{name}: {part:?}");
         }

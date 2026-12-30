@@ -329,3 +329,184 @@ pub fn aarch64() -> Guest {
         has_disk: false,
     }
 }
+
+/// Supervisor mode with two address spaces, a page that moves without a fence,
+/// and a handler in machine mode that reads with the tables of the guest.
+pub fn riscv64() -> Guest {
+    let start = words(&[
+        0x0000_8137, // 000: lui sp, 0x8
+        0x3401_1073, // 004: csrw mscratch, sp
+        0x1d00_0293, // 008: li t0, 0x1d0
+        0x3052_9073, // 00c: csrw mtvec, t0
+        // The lower half has the devices and the memory at their addresses.
+        0x0001_04b7, // 010: lui s1, 0x10
+        0x02f0_0293, // 014: li t0, 0x2f
+        0x0054_b023, // 018: sd t0, 0x0(s1)
+        // Behind it are two pages.
+        0x0000_4337, // 01c: lui t1, 0x4
+        0x4013_0293, // 020: addi t0, t1, 0x401
+        0x0054_b423, // 024: sd t0, 0x8(s1)
+        0x0001_2937, // 028: lui s2, 0x12
+        0x0000_5337, // 02c: lui t1, 0x5
+        0x8013_0293, // 030: addi t0, t1, -0x7ff
+        0x0001_13b7, // 034: lui t2, 0x11
+        0x0053_b023, // 038: sd t0, 0x0(t2)
+        0x0000_8337, // 03c: lui t1, 0x8
+        0x0073_0293, // 040: addi t0, t1, 0x7
+        0x0059_3023, // 044: sd t0, 0x0(s2)
+        0x4073_0293, // 048: addi t0, t1, 0x407
+        0x0059_3423, // 04c: sd t0, 0x8(s2)
+        // Another address space has a page of its own.
+        0x0001_49b7, // 050: lui s3, 0x14
+        0x02f0_0293, // 054: li t0, 0x2f
+        0x0059_b023, // 058: sd t0, 0x0(s3)
+        0x0000_5337, // 05c: lui t1, 0x5
+        0x4013_0293, // 060: addi t0, t1, 0x401
+        0x0059_b423, // 064: sd t0, 0x8(s3)
+        0x0000_6337, // 068: lui t1, 0x6
+        0x8013_0293, // 06c: addi t0, t1, -0x7ff
+        0x0001_53b7, // 070: lui t2, 0x15
+        0x0053_b023, // 074: sd t0, 0x0(t2)
+        0x0000_9337, // 078: lui t1, 0x9
+        0xc073_0293, // 07c: addi t0, t1, -0x3f9
+        0x0001_63b7, // 080: lui t2, 0x16
+        0x0053_b023, // 084: sd t0, 0x0(t2)
+        0x0010_0293, // 088: li t0, 0x1
+        0x03f2_9293, // 08c: slli t0, t0, 0x3f
+        0x0102_8a13, // 090: addi s4, t0, 0x10
+        0x180a_1073, // 094: csrw satp, s4
+        0x0010_0a93, // 098: li s5, 0x1
+        0x02ca_9a93, // 09c: slli s5, s5, 0x2c
+        0x014a_8ab3, // 0a0: add s5, s5, s4
+        0x004a_8a93, // 0a4: addi s5, s5, 0x4
+        // A timer, and supervisor mode with all registers.
+        0x0200_c2b7, // 0a8: lui t0, 0x200c
+        0xff82_b283, // 0ac: ld t0, -0x8(t0)
+        0x0012_8293, // 0b0: addi t0, t0, 0x1
+        0x0200_4337, // 0b4: lui t1, 0x2004
+        0x0053_3023, // 0b8: sd t0, 0x0(t1)
+        0x0800_0293, // 0bc: li t0, 0x80
+        0x3042_9073, // 0c0: csrw mie, t0
+        0x0000_32b7, // 0c4: lui t0, 0x3
+        0xa002_8293, // 0c8: addi t0, t0, -0x600
+        0x3002_9073, // 0cc: csrw mstatus, t0
+        0x0dc0_0293, // 0d0: li t0, 0xdc
+        0x3412_9073, // 0d4: csrw mepc, t0
+        0x3020_0073, // 0d8: mret
+        // One store to two pages, which both have another address too.
+        0x4000_0437, // 0dc: lui s0, 0x40000
+        0x1122_35b7, // 0e0: lui a1, 0x11223
+        0x3445_8593, // 0e4: addi a1, a1, 0x344
+        0x0215_9613, // 0e8: slli a2, a1, 0x21
+        0x00c5_c5b3, // 0ec: xor a1, a1, a2
+        0x4000_1537, // 0f0: lui a0, 0x40001
+        0xfeb5_3e23, // 0f4: sd a1, -0x4(a0)
+        0x0002_1b37, // 0f8: lui s6, 0x21
+        0xffcb_2603, // 0fc: lw a2, -0x4(s6)
+        0x008b_2023, // 100: sw s0, 0x0(s6)
+        0x0005_2683, // 104: lw a3, 0x0(a0)
+        // The first page moves. No fence tells it.
+        0x0000_92b7, // 108: lui t0, 0x9
+        0x8072_8293, // 10c: addi t0, t0, -0x7f9
+        0x0059_3023, // 110: sd t0, 0x0(s2)
+        0x00b4_0023, // 114: sb a1, 0x0(s0)
+        0x0002_2bb7, // 118: lui s7, 0x22
+        0x000b_c703, // 11c: lbu a4, 0x0(s7)
+        // The other address space.
+        0x180a_9073, // 120: csrw satp, s5
+        0x0094_3023, // 124: sd s1, 0x0(s0)
+        0x00b4_27af, // 128: amoadd.w a5, a1, (s0)
+        0x0004_3803, // 12c: ld a6, 0x0(s0)
+        0x180a_1073, // 130: csrw satp, s4
+        0x0004_4883, // 134: lbu a7, 0x0(s0)
+        0x1204_0073, // 138: sfence.vma s0
+        0x1290_0073, // 13c: sfence.vma zero, s1
+        0x1200_0073, // 140: sfence.vma
+        0x000b_c703, // 144: lbu a4, 0x0(s7)
+        // Registers of all kinds, partly over a block of zeros.
+        0xf205_85d3, // 148: fmv.d.x fa1, a1
+        0x02b4_3c27, // 14c: fsd fa1, 0x38(s0)
+        0x06b4_2a27, // 150: fsw fa1, 0x74(s0)
+        0x0404_0513, // 154: addi a0, s0, 0x40
+        0x0045_200f, // 158: cbo.zero (a0)
+        0xcd02_72d7, // 15c: vsetivli t0, 0x4, e32, m1, ta, ma
+        0x5e05_c0d7, // 160: vmv.v.x v1, a1
+        0x0644_0513, // 164: addi a0, s0, 0x64
+        0x0205_60a7, // 168: vse32.v v1, (a0)
+        0x0a05_6107, // 16c: vlse32.v v2, (a0), zero
+        0x4220_2657, // 170: vmv.x.s a2, v2
+        0x0644_3607, // 174: fld fa2, 0x64(s0)
+        0x0000_0073, // 178: ecall
+        0xc000_1073, // 17c: unimp
+        // An atomic loop until the timer has interrupted four times.
+        0x1004_32af, // 180: lr.d t0, (s0)
+        0x0032_8293, // 184: addi t0, t0, 0x3
+        0x1854_332f, // 188: sc.d t1, t0, (s0)
+        0xfe03_1ae3, // 18c: bnez t1, 0x180
+        0x07f2_f313, // 190: andi t1, t0, 0x7f
+        0x0033_1313, // 194: slli t1, t1, 0x3
+        0x0083_0333, // 198: add t1, t1, s0
+        0x1053_3023, // 19c: sd t0, 0x100(t1)
+        0xe054_33af, // 1a0: amomaxu.d t2, t0, (s0)
+        0x0244_2303, // 1a4: lw t1, 0x24(s0)
+        0x0002_4337, // 1a8: lui t1, 0x24
+        0x0003_6303, // 1ac: lwu t1, 0x0(t1)
+        0x0043_3313, // 1b0: sltiu t1, t1, 0x4
+        0xfc03_16e3, // 1b4: bnez t1, 0x180
+        0x0010_0537, // 1b8: lui a0, 0x100
+        0x0000_55b7, // 1bc: lui a1, 0x5
+        0x5555_8593, // 1c0: addi a1, a1, 0x555
+        0x00b5_2023, // 1c4: sw a1, 0x0(a0)
+        0x0000_006f, // 1c8: j 0x1c8
+    ]);
+    let handler = words(&[
+        0x3401_1173, // 1d0: csrrw sp, mscratch, sp
+        0xfe51_3c23, // 1d4: sd t0, -0x8(sp)
+        0xfe61_3823, // 1d8: sd t1, -0x10(sp)
+        0x3420_22f3, // 1dc: csrr t0, mcause
+        0x0202_c663, // 1e0: bltz t0, 0x20c
+        // Continues behind the instruction. Reads with the tables of the guest.
+        0x3410_22f3, // 1e4: csrr t0, mepc
+        0x0042_8293, // 1e8: addi t0, t0, 0x4
+        0x3412_9073, // 1ec: csrw mepc, t0
+        0x0002_02b7, // 1f0: lui t0, 0x20
+        0x3002_a073, // 1f4: csrs mstatus, t0
+        0x4000_0337, // 1f8: lui t1, 0x40000
+        0x0003_3303, // 1fc: ld t1, 0x0(t1)
+        0x3002_b073, // 200: csrc mstatus, t0
+        0xfe61_3423, // 204: sd t1, -0x18(sp)
+        0x0280_006f, // 208: j 0x230
+        // Counts, and starts the timer again.
+        0x0200_c2b7, // 20c: lui t0, 0x200c
+        0xff82_b283, // 210: ld t0, -0x8(t0)
+        0x0012_8293, // 214: addi t0, t0, 0x1
+        0x0200_4337, // 218: lui t1, 0x2004
+        0x0053_3023, // 21c: sd t0, 0x0(t1)
+        0x0002_42b7, // 220: lui t0, 0x24
+        0x0002_a303, // 224: lw t1, 0x0(t0)
+        0x0013_0313, // 228: addi t1, t1, 0x1
+        0x0062_a023, // 22c: sw t1, 0x0(t0)
+        0xff01_3303, // 230: ld t1, -0x10(sp)
+        0xff81_3283, // 234: ld t0, -0x8(sp)
+        0x3401_1173, // 238: csrrw sp, mscratch, sp
+        0x3020_0073, // 23c: mret
+    ]);
+    Guest {
+        arch: ArchKind::Riscv64,
+        image: image(&[(0, &start), (0x1d0, &handler)]),
+        memory: &[(0, 0x2_5000)],
+        known: &[
+            // What the handler has read with the tables of the guest.
+            0x7fe8, // Entries that the CPU has marked, one of them after a change.
+            0x1_0000, 0x1_2000,
+            // Both parts of the first store, and the page that replaced one.
+            0x2_0ffc, 0x2_1003, 0x2_2000,
+            // A block of zeros, and vector elements over it.
+            0x2_2040, 0x2_2073,
+            // The page of the other address space, and the interrupts.
+            0x2_3000, 0x2_4000,
+        ],
+        pages: &[(0x4000_0000, 0x22), (0x4000_1000, 0x21), (0x2_4000, 0x24)],
+        has_disk: false,
+    }
+}

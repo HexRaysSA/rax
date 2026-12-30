@@ -9,7 +9,8 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Tables};
+use rax_memory::log::AccessLog;
 use rax_model_riscv::{Insn, MemError, Memory, Xlen};
 
 pub mod checkpoint;
@@ -120,6 +121,10 @@ pub struct RiscVCpu {
 
     /// What the interpreter attempts, for an owner that observes execution.
     pub(crate) attempts: AttemptLog,
+    /// What it loads and stores.
+    pub(crate) access_log: AccessLog,
+    /// The page tables of the data accesses of machine mode, for the log.
+    pub(crate) machine_data_tables: Option<Tables>,
 
     /// Opt-in SMIR JIT cache for single-step blocks and bounded run regions. The
     /// ordinary [`step`](Self::step) and [`run`](Self::run) paths never consult it.
@@ -175,6 +180,8 @@ impl RiscVCpu {
             kick: std::sync::Arc::new(rax_core::sync::kick::VcpuKick::new()),
             spin_wait: spin_wait::SpinWait::default(),
             attempts: AttemptLog::default(),
+            access_log: AccessLog::default(),
+            machine_data_tables: None,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

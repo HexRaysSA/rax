@@ -5,7 +5,8 @@
 //! first time and whenever the tables put it somewhere else. For the second
 //! part it looks up the pages again that it knows, after each instruction that
 //! makes the CPU give up cached translations: until then, the CPU could use the
-//! old ones.
+//! old ones. If the CPU can use new ones without that, the lane looks up the page
+//! of each access.
 
 use crate::system::{Page, SystemEvent, Tables};
 use crate::translation::{Key, keys};
@@ -45,13 +46,14 @@ struct Group {
 
 pub(super) struct Pages {
     is_recorded: bool,
-    /// Whether another host thread can change the tables at any time. Then each
-    /// access has to be looked up.
-    is_shared: bool,
+    /// Whether an access can find its page somewhere else although the CPU has not
+    /// given up any translations. Then each one has to be looked up.
+    is_volatile: bool,
     tables: Option<Tables>,
     groups: HashMap<Key, Group>,
-    /// Virtual pages of the current tables that are known, plus one.
-    recent: Vec<u64>,
+    /// Virtual pages of the current tables that are known, plus one, and where
+    /// they are.
+    recent: Vec<(u64, Frame)>,
     /// Flushes of all translations, and of those of single address spaces.
     flushes: (u64, u64),
     /// Addresses of single pages in the order of their flushes.
@@ -61,13 +63,13 @@ pub(super) struct Pages {
 }
 
 impl Pages {
-    pub fn new(is_recorded: bool, is_shared: bool) -> Self {
+    pub fn new(is_recorded: bool, is_volatile: bool) -> Self {
         Self {
             is_recorded,
-            is_shared,
+            is_volatile,
             tables: None,
             groups: HashMap::new(),
-            recent: vec![0; if is_recorded { RECENT } else { 0 }],
+            recent: vec![Default::default(); if is_recorded { RECENT } else { 0 }],
             flushes: (0, 0),
             flushed: Vec::new(),
             is_stale: false,
@@ -79,7 +81,7 @@ impl Pages {
         if self.is_recorded {
             self.groups.clear();
             self.flushed.clear();
-            self.recent.fill(0);
+            self.recent.fill(Default::default());
             self.is_stale = false;
         }
     }
@@ -87,7 +89,7 @@ impl Pages {
     /// The next instruction uses `tables`.
     pub fn activate(&mut self, tables: Option<Tables>) {
         self.tables = tables;
-        self.recent.fill(0);
+        self.recent.fill(Default::default());
         self.is_stale = self.is_recorded;
     }
 
@@ -163,7 +165,7 @@ impl Pages {
         find: impl Fn(u64) -> Option<Frame>,
         mut tell: impl FnMut(SystemEvent),
     ) {
-        self.recent.fill(0);
+        self.recent.fill(Default::default());
         for key in keys(self.tables) {
             let state = self.state(key.0);
             let Some(group) = self.groups.get_mut(&key) else {
@@ -216,7 +218,12 @@ impl Pages {
         tell: impl FnMut(SystemEvent),
     ) -> bool {
         let number = address >> PAGE_BITS;
-        let is_known = self.recent[number as usize % RECENT] == number + 1;
+        let (known, frame) = self.recent[number as usize % RECENT];
+        let is_there = || {
+            translation.tables() == self.tables
+                && translation.find(number << PAGE_BITS) == Some(frame)
+        };
+        let is_known = known == number + 1 && (!self.is_volatile || is_there());
         is_known || self.use_page_now(number, translation, tell)
     }
 
@@ -231,13 +238,19 @@ impl Pages {
             let page = self.groups.get(&key)?.pages.get(&number)?;
             Some((key, *page))
         });
-        if known.is_none() || self.is_shared {
+        let mut frame = known.map_or_else(Default::default, |(key, page)| Frame {
+            number: page.frame,
+            reach: key.0,
+            is_device: page.is_device,
+        });
+        if known.is_none() || self.is_volatile {
             // The instruction can have selected other tables.
             if translation.tables() != self.tables {
                 return false;
             }
-            let Some(frame) = translation.find(number << PAGE_BITS) else {
-                return false;
+            frame = match translation.find(number << PAGE_BITS) {
+                Some(frame) => frame,
+                None => return false,
             };
             let (reach, page) = (frame.reach, Page::of(frame));
             if known.map(|(key, page)| (key.0, page)) != Some((reach, page)) {
@@ -258,9 +271,7 @@ impl Pages {
                 });
             }
         }
-        if !self.is_shared {
-            self.recent[number as usize % RECENT] = number + 1;
-        }
+        self.recent[number as usize % RECENT] = (number + 1, frame);
         true
     }
 
@@ -502,6 +513,15 @@ mod tests {
         guest.map(0x5000, 1, 8, Reach::Root);
         use_all(&mut pages, &guest, &mut told, &[1, 1]);
         assert_eq!(told.take(), [(1, Some(7)), (1, Some(8))]);
+        guest.unmap(0x5000, 1);
+        assert!(!pages.use_page(0x1000, &guest, |event| told.add(event)));
+        guest.map(0x5000, 1, 8, Reach::Root);
+        guest.map(0x6000, 1, 8, Reach::Root);
+        use_all(&mut pages, &guest, &mut told, &[1]);
+        // The instruction has selected other tables.
+        guest.select(0x6000, 0);
+        assert!(!pages.use_page(0x1000, &guest, |event| told.add(event)));
+        assert_eq!(told.take(), []);
     }
 
     #[test]

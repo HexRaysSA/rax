@@ -3,6 +3,9 @@
 pub use rax_model_riscv::memory::{AtomicOp, FlatMemory, MemError, MemResult, Memory, shared};
 
 mod access;
+mod log;
+#[cfg(test)]
+mod log_tests;
 mod sv39;
 #[cfg(test)]
 mod tests;

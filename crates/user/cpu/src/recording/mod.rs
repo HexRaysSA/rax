@@ -40,7 +40,10 @@ pub fn start(
         .with(Capabilities::LIFECYCLE);
     settings.sources = Capabilities::REGISTERS.with(Capabilities::VECTORS);
     // The other CPUs do not have an access log yet.
-    if matches!(guest, ArchKind::X86_64 | ArchKind::Aarch64) {
+    if matches!(
+        guest,
+        ArchKind::X86_64 | ArchKind::Aarch64 | ArchKind::Riscv64
+    ) {
         settings.sources = settings
             .sources
             .with(Capabilities::READS)

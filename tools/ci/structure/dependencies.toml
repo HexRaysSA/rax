@@ -217,7 +217,7 @@ required = [
 optional = ["rax-smir"]
 
 [rax-isa-riscv]
-required = ["rax-core", "rax-model-riscv", "rax-state"]
+required = ["rax-core", "rax-memory", "rax-model-riscv", "rax-state"]
 optional = ["rax-smir"]
 
 [rax-isa-x86_64]

@@ -90,7 +90,7 @@ impl super::Vmm {
                 .with(Capabilities::VECTORS);
         }
         // The other CPUs do not tell their accesses yet.
-        if matches!(arch, ArchKind::X86_64 | ArchKind::Aarch64) {
+        if self.vcpus.iter_mut().all(|cpu| cpu.access_log().is_some()) {
             settings.sources = settings
                 .sources
                 .with(Capabilities::READS)

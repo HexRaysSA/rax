@@ -158,11 +158,14 @@ nothing runs.
 |---|---|---|---|
 | x86-64 and i386 programs | general, flags, FS and GS base | YMM0 to YMM15 | yes |
 | AArch64 programs | X0 to X30, SP, PSTATE, TPIDR_EL0 | V0 to V31 | yes |
-| RV64 programs | X1 to X31 | F0 to F31, FCSR | no |
+| RV64 programs | X1 to X31, FCSR | F0 to F31 | yes |
 | ARM and Thumb programs | R0 to R14, CPSR | D0 to D31 | no |
-| x86-64 and AArch64 machines | as for programs | as for programs | yes |
-| RV64 machines, and other ARM machines except Cortex-M | as for programs | as for programs | no |
+| x86-64, AArch64 and RV64 machines | as for programs | as for programs | yes |
+| The GSC board, and other ARM machines except Cortex-M | as for programs | as for programs | no |
 | Cortex-M and Hexagon machines | no | no | no |
+
+The registers of the vector extension of RISC-V and those that AVX-512 and SVE add
+are not in the file. The memory that their instructions use is.
 
 - **Changes by the system.** When threads take turns, the file also has the memory
   that system calls, signals and program loaders change. In a machine whose CPUs

@@ -225,6 +225,7 @@ impl RiscVCpu {
                 self.jit.invalidate_code();
             }
             Op::ThSfenceVmas => {
+                self.log_fence(insn);
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")

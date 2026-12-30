@@ -1,6 +1,7 @@
 //! Uncached supervisor virtual-address translation for the RV64 virt profile.
 
-use rax_core::attempt::Tables;
+use rax_core::attempt::{PAGE_BITS, Reach, Tables};
+use rax_memory::log::AccessLog;
 use rax_model_riscv::{Memory, Priv, Trap, cause};
 
 pub(crate) const SATP_MODE_SHIFT: u32 = 60;
@@ -13,6 +14,7 @@ const PTE_READ: u64 = 1 << 1;
 const PTE_WRITE: u64 = 1 << 2;
 const PTE_EXECUTE: u64 = 1 << 3;
 const PTE_USER: u64 = 1 << 4;
+const PTE_GLOBAL: u64 = 1 << 5;
 const PTE_ACCESSED: u64 = 1 << 6;
 const PTE_DIRTY: u64 = 1 << 7;
 const PTE_RESERVED: u64 = !((1 << 54) - 1);
@@ -61,6 +63,9 @@ struct Leaf {
     pte_address: u64,
     pte: u64,
     mapped: Mapped,
+    /// Whether every address space has this mapping, because the entry or one
+    /// that leads to it says so.
+    is_global: bool,
 }
 
 /// Result of a translation.
@@ -151,14 +156,16 @@ impl Sv39 {
         }
     }
 
-    /// Resolve an architectural access and atomically publish any A/D update.
+    /// Resolve an architectural access and atomically publish any A/D update,
+    /// also to `log`.
     pub(crate) fn translate(
         self,
         memory: &mut dyn Memory,
+        log: &mut AccessLog,
         address: u64,
         access: Access,
     ) -> Result<u64, Trap> {
-        self.map(memory, address, access)
+        self.map(memory, log, address, access)
             .map(|mapped| mapped.physical)
     }
 
@@ -166,6 +173,7 @@ impl Sv39 {
     pub(crate) fn map(
         self,
         memory: &mut dyn Memory,
+        log: &mut AccessLog,
         address: u64,
         access: Access,
     ) -> Result<Mapped, Trap> {
@@ -178,14 +186,29 @@ impl Sv39 {
         loop {
             let leaf = self.walk(memory, address, access)?;
             let updated = leaf.pte | required;
-            if updated == leaf.pte
-                || memory
-                    .compare_exchange_page_table_entry(leaf.pte_address, leaf.pte, updated)
-                    .map_err(|_| access.access_fault(address))?
+            if updated == leaf.pte {
+                return Ok(leaf.mapped);
+            }
+            if memory
+                .compare_exchange_page_table_entry(leaf.pte_address, leaf.pte, updated)
+                .map_err(|_| access.access_fault(address))?
             {
+                log.table_entry(leaf.pte_address, 8, updated);
                 return Ok(leaf.mapped);
             }
         }
+    }
+
+    /// The number of the page frame behind a data address, and which tables map
+    /// it, regardless of the rights of the hart. The page tables do not change.
+    pub(super) fn locate(self, memory: &dyn Memory, address: u64) -> Option<(u64, Reach)> {
+        let leaf = self.find_leaf(memory, address, Access::Load).ok()?;
+        let reach = if leaf.is_global {
+            Reach::Everywhere
+        } else {
+            Reach::Root
+        };
+        Some((leaf.mapped.physical >> PAGE_BITS, reach))
     }
 
     /// Resolve diagnostic instruction fetch without changing the page tables.
@@ -196,12 +219,25 @@ impl Sv39 {
 
     fn walk(self, memory: &dyn Memory, address: u64, access: Access) -> Result<Leaf, Trap> {
         debug_assert!(self.privilege != Priv::Machine);
+        let leaf = self.find_leaf(memory, address, access)?;
+        if self.permits(leaf.pte, access) {
+            Ok(leaf)
+        } else {
+            Err(access.page_fault(address))
+        }
+    }
+
+    /// The entry that maps `address`. `access` only selects the fault if there
+    /// is none.
+    #[inline(always)]
+    fn find_leaf(self, memory: &dyn Memory, address: u64, access: Access) -> Result<Leaf, Trap> {
         let page_fault = access.page_fault(address);
         if (((address << 25) as i64) >> 25) as u64 != address {
             return Err(page_fault);
         }
 
         let mut table = (self.satp & PPN_MASK) << 12;
+        let mut is_global = false;
         for level in (0..3).rev() {
             let lower_bits = 9 * level;
             let vpn = (address >> (12 + lower_bits)) & VPN_MASK;
@@ -216,6 +252,7 @@ impl Sv39 {
                 return Err(page_fault);
             }
 
+            is_global |= pte & PTE_GLOBAL != 0;
             let ppn = (pte >> 10) & PPN_MASK;
             if pte & (PTE_READ | PTE_EXECUTE) == 0 {
                 if pte & (PTE_USER | PTE_ACCESSED | PTE_DIRTY) != 0 {
@@ -226,7 +263,7 @@ impl Sv39 {
             }
 
             let lower_ppn_mask = (1 << lower_bits) - 1;
-            if ppn & lower_ppn_mask != 0 || !self.permits(pte, access) {
+            if ppn & lower_ppn_mask != 0 {
                 return Err(page_fault);
             }
             let size_log2 = 12 + lower_bits;
@@ -238,6 +275,7 @@ impl Sv39 {
                     physical: (ppn << 12) | (address & lower_address_mask),
                     size_log2,
                 },
+                is_global,
             });
         }
         Err(page_fault)

@@ -10,6 +10,7 @@ use super::queue::{Receiver, Sender, queue};
 use super::registers::Registers;
 use super::track::Track;
 use super::{Context, Here, LONGEST, LaneKind, Session, Skip, lock};
+use crate::arch::Isa;
 use crate::chunk::{Capture, Event, Outcome};
 use crate::file::EndReason;
 use crate::flow;
@@ -158,8 +159,9 @@ impl Lane {
             memory: Memory::new(selection.has_memory, selection.longest, elsewhere),
             pages: Pages::new(
                 selection.has_translations,
-                // Another CPU can change the tables at any time.
-                session.lanes == LaneKind::Cpu,
+                // Another CPU can change the tables at any time. A RISC-V CPU can
+                // also use new ones that the guest has not announced to it.
+                session.lanes == LaneKind::Cpu || session.architecture.isa == Isa::Riscv64,
             ),
             contents: Contents::default(),
             described: HashSet::new(),

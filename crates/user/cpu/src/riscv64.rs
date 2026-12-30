@@ -523,9 +523,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             let mut recorded = self.record_at_pc();
             if let Some(step) = &mut recorded {
                 step.before(|cells| self.cpu.copy_registers(cells));
+                recording::watch(step, self.cpu.access_log());
             }
             let exit = self.cpu.step();
             if let Some(mut step) = recorded {
+                recording::report_accesses(&mut step, self.cpu.access_log());
                 step.after(|cells| self.cpu.copy_registers(cells));
                 step.end(match exit {
                     RiscVExit::Continue | RiscVExit::Wfi => None,

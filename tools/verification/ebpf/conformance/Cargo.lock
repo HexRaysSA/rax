@@ -602,6 +602,7 @@ name = "rax-isa-riscv"
 version = "0.1.0"
 dependencies = [
  "rax-core",
+ "rax-memory",
  "rax-model-riscv",
  "rax-state",
  "serde",

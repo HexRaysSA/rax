@@ -30,11 +30,12 @@ use std::sync::{Arc, Mutex};
 use rax_contracts::{
     ClockIdle, MemAccess, OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit,
 };
-use rax_core::attempt::{AttemptLog, Change};
+use rax_core::attempt::{AttemptLog, Change, Domain, Flush, Frame};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_isa_riscv::cpu::{Priv, cause};
 use rax_isa_riscv::{RiscVConfig, RiscVCpu};
 use rax_memory::FlatTranslation;
+use rax_memory::log::AccessLog;
 use rax_memory::reservations::{MemoryDomain, Monitor};
 use rax_state::snapshot::CpuState;
 use vm_memory::GuestMemoryMmap;
@@ -396,6 +397,7 @@ impl VCpu for RiscVVcpu {
             let tlb_epoch = platform.remote_tlb_epoch(self.id);
             if tlb_epoch != self.last_remote_tlb_epoch {
                 self.last_remote_tlb_epoch = tlb_epoch;
+                self.cpu.access_log().flush(Flush::All);
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -755,9 +757,21 @@ impl VCpu for RiscVVcpu {
         Some(self.cpu.attempt_log())
     }
 
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(self.cpu.access_log())
+    }
+
     fn read_registers(&self, cells: &mut [u64]) -> bool {
         self.cpu.copy_registers(cells);
         true
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.cpu.domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        self.cpu.find_frame(address)
     }
 
     fn current_pc(&self) -> u64 {

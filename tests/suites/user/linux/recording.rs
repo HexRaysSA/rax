@@ -245,8 +245,8 @@ fn a_recording_has_all_threads_of_a_program() {
 fn check_results(arch: &str, cases: Vec<Case>) {
     let path = temp_file(&format!("results-{arch}.rxt"), b"");
     let file = path.to_str().unwrap();
-    // The other CPUs do not report memory accesses.
-    let has_memory = ["x86_64", "aarch64", I386].contains(&arch);
+    // 32-bit ARM CPUs do not report memory accesses.
+    let has_memory = ![ARM, "thumb"].contains(&arch);
     for case in cases {
         let label = format!("{arch}/{}", case.name);
         let profile = ["--record-profile", "standard"];
@@ -1002,8 +1002,8 @@ fn a_recording_lacks_what_the_cpu_does_not_report() {
     };
     const ADVICE: &str = "cannot report memory accesses";
     for (arch, options, has_reads, has_advice) in [
-        ("riscv64", &standard[..], false, true),
-        ("riscv64", &without, false, false),
+        (ARM, &standard[..], false, true),
+        (ARM, &without, false, false),
         ("x86_64", &standard, true, false),
         ("x86_64", &without, false, false),
     ] {
@@ -1016,7 +1016,7 @@ fn a_recording_lacks_what_the_cpu_does_not_report() {
     let result = record("x86_64", &with);
     assert_eq!(result.status, Some(41), "{}", result.stderr);
     assert_eq!((has(registers), has(reads)), (false, true));
-    let result = record("riscv64", &with);
+    let result = record(ARM, &with);
     assert_eq!(result.status, Some(125), "{}", result.stderr);
     assert!(
         result.stderr.contains("memory accesses"),

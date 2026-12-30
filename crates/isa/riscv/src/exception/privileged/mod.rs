@@ -31,6 +31,7 @@ impl RiscVCpu {
                 if self.priv_ == Priv::User || self.supervisor_translation_trapped() {
                     return Err(Trap::illegal(insn.raw));
                 }
+                self.log_fence(insn);
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
