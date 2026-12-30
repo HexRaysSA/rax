@@ -4,10 +4,11 @@
 //! machine, without anything of the recorder. The recording only shows where
 //! they belong, because it tells when the state of a CPU was saved.
 
+mod arm32;
 mod paged;
 
 use super::*;
-use crate::config::{CliConfig, ImageAccess, ImageAttachment, MemorySize};
+use crate::config::{Arm32BoardKind, CliConfig, ImageAccess, ImageAttachment, MemorySize};
 use crate::runtime::Vmm;
 use crate::snapshot::{SnapshotBundle, SnapshotConfig};
 use crate::vcpu::CpuState;
@@ -70,6 +71,21 @@ impl Registers {
                 Self {
                     counter: regs.pc,
                     cells: general.chain(floating).chain([control]).collect(),
+                }
+            }
+            CpuState::Aarch32(state) => {
+                let regs = &state.regs;
+                let others = [regs.sp, regs.lr, regs.cpsr];
+                let scalars = regs.r.into_iter().chain(others);
+                let halves = regs.s.chunks_exact(2);
+                let lower = halves.map(|half| u64::from(half[0]) | u64::from(half[1]) << 32);
+                let vectors = lower.chain(regs.d_high).map(vector);
+                Self {
+                    counter: regs.pc.into(),
+                    cells: scalars
+                        .map(|cell| scalar(cell.into()))
+                        .chain(vectors)
+                        .collect(),
                 }
             }
             _ => panic!("this CPU has no such test"),
@@ -306,8 +322,14 @@ fn step(guest: &Guest, profile: Profile) -> (Vec<u8>, Vec<Seen>) {
     std::fs::create_dir(&directory.0).unwrap();
     let [kernel, disk, file] = ["kernel", "disk", "rxt"].map(|name| directory.0.join(name));
     std::fs::write(&kernel, &guest.image).unwrap();
+    let tree = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../guests/microkernel/dtb/s3c6410-smdk6410.dtb"
+    );
     let options = CliConfig {
         arch: Some(guest.arch),
+        arm_board: (guest.arch == ArchKind::Armv5tej).then_some(Arm32BoardKind::VersatilePb),
+        arm_dtb: (guest.arch == ArchKind::Armv7a).then(|| tree.into()),
         backend: Some(BackendKind::Emulator),
         memory: Some(MemorySize(128 << 20)),
         clock_mode: Some(ClockMode::Retired),
@@ -440,13 +462,14 @@ fn check_registers(recording: &Recording<'_>, guest: &Guest) {
         let (at, context, registers) = found.next().unwrap();
         assert_eq!((at, context), (u32::from(number == 0), 0), "chunk {number}");
         assert!(found.next().is_none());
-        let name = match guest.arch {
-            ArchKind::X86_64 => "cr3",
-            ArchKind::Riscv64 => "satp",
-            _ => "ttbr0_el1",
+        let (name, length) = match guest.arch {
+            ArchKind::X86_64 => ("cr3", 8),
+            ArchKind::Riscv64 => ("satp", 8),
+            ArchKind::Aarch64 => ("ttbr0_el1", 8),
+            _ => ("ttbr0", 4),
         };
         let register = registers.iter().find(|register| register.name == name);
-        assert_eq!(register.unwrap().bytes.len(), 8);
+        assert_eq!(register.unwrap().bytes.len(), length);
     }
 }
 
@@ -468,6 +491,20 @@ fn a_recording_restores_every_state_of_an_aarch64_machine() {
 fn a_recording_restores_every_state_of_a_riscv_machine() {
     if is_alone("a_recording_restores_every_state_of_a_riscv_machine") {
         check(&paged::riscv64());
+    }
+}
+
+#[test]
+fn a_recording_restores_every_state_of_an_armv6_machine() {
+    if is_alone("a_recording_restores_every_state_of_an_armv6_machine") {
+        check(&arm32::armv6());
+    }
+}
+
+#[test]
+fn a_recording_restores_every_state_of_an_armv5_machine() {
+    if is_alone("a_recording_restores_every_state_of_an_armv5_machine") {
+        check(&arm32::armv5());
     }
 }
 

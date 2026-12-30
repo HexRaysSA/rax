@@ -96,26 +96,11 @@ impl Default for BridgeState {
 
 impl BridgeState {
     fn for_cpu(cpu: &Armv7Cpu) -> Self {
-        let cp = &cpu.cp15;
         let mmu_model = cpu.core_profile().mmu;
         Self {
             mmu_model,
-            mmu: V6MmuConfig {
-                enabled: cp.sctlr.m(),
-                ttbr0: cp.ttbr0 as u32,
-                ttbr1: cp.ttbr1 as u32,
-                ttbcr_n: cp.ttbcr & 0x7,
-                dacr: cp.dacr,
-                afe: false,
-            },
-            v5_mmu: V5MmuConfig {
-                enabled: cp.sctlr.m(),
-                sctlr_s: cp.sctlr.s(),
-                sctlr_r: cp.sctlr.r(),
-                ttbr0: cp.ttbr0 as u32,
-                dacr: cp.dacr,
-                fcseidr: cp.fcseidr,
-            },
+            mmu: V6MmuConfig::of(&cpu.cp15),
+            v5_mmu: V5MmuConfig::of(&cpu.cp15),
             privileged: cpu.cpsr.mode != ProcessorMode::User as u8,
             big_endian_data: cpu.has_big_endian_data(),
             fault: None,

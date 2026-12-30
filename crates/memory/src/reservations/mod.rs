@@ -490,7 +490,7 @@ impl MemoryDomain {
         domain
     }
 
-    /// What [`DeviceMemory`] and [`write_scatter`] store.
+    /// What [`DeviceMemory`], [`write_from_device`] and [`write_scatter`] store.
     pub fn device_journal(&self) -> &DeviceJournal {
         &self.device_journal
     }
@@ -915,6 +915,20 @@ impl MemoryDomain {
         Ok(())
     }
 
+    /// [`Self::write`] for something that is no processor. The
+    /// [`Self::device_journal`] tells the store to a tool that observes
+    /// execution, which only sees those of instructions otherwise.
+    pub fn write_from_device(
+        &self,
+        memory: &GuestMemoryMmap,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), GuestMemoryError> {
+        self.write(memory, address, bytes)?;
+        self.device_journal.add(address, bytes.len());
+        Ok(())
+    }
+
     /// Store `bytes` for a caller that reports them to the owners of compiled
     /// code. Monitors and write watches are told here.
     fn store(
@@ -1070,6 +1084,16 @@ impl FrozenDomain<'_> {
 /// Raw mmap aliases require callers to provide equivalent writer coordination.
 pub fn write(memory: &GuestMemoryMmap, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
     MemoryDomain::for_memory(memory).write(memory, address, bytes)
+}
+
+/// [`write`] for a device or for a service of the platform, see
+/// [`MemoryDomain::write_from_device`].
+pub fn write_from_device(
+    memory: &GuestMemoryMmap,
+    address: u64,
+    bytes: &[u8],
+) -> Result<(), GuestMemoryError> {
+    MemoryDomain::for_memory(memory).write_from_device(memory, address, bytes)
 }
 
 #[cfg(feature = "debug")]

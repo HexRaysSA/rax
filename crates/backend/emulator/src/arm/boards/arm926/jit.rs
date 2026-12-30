@@ -92,7 +92,7 @@ impl Arm926BoardBridge {
     }
 
     /// The page of RAM or ROM at `physical`, if it is not covered by devices.
-    fn memory_page(&self, physical: u32) -> Option<Backing> {
+    pub(super) fn memory_page(&self, physical: u32) -> Option<Backing> {
         const ROM_WINDOW: std::ops::Range<u32> = 0x2400_0000..0x2404_0000;
 
         if self.platform.is_some() {

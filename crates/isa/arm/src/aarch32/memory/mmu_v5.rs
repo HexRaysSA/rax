@@ -22,6 +22,8 @@
 //! - Exact fault priority (`ARM DDI 0100I` Table B3-4): L2 Page Translation Fault (`0b0111`)
 //!   precedes Page Domain Fault (`0b1011`), which precedes Page Permission Fault (`0b1111`).
 
+use crate::aarch32::system::cp15::Cp15State;
+
 /// Result of a successful VMSAv4/VMSAv5 translation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct V5Translation {
@@ -80,6 +82,20 @@ pub struct V5MmuConfig {
     pub dacr: u32,
     /// `CP15 c13, c0, 0`: FCSE PID Register (`[31:25]` PID).
     pub fcseidr: u32,
+}
+
+impl V5MmuConfig {
+    /// The settings in `cp15`.
+    pub fn of(cp15: &Cp15State) -> Self {
+        Self {
+            enabled: cp15.sctlr.m(),
+            sctlr_s: cp15.sctlr.s(),
+            sctlr_r: cp15.sctlr.r(),
+            ttbr0: cp15.ttbr0 as u32,
+            dacr: cp15.dacr,
+            fcseidr: cp15.fcseidr,
+        }
+    }
 }
 
 /// Memory access type for VMSAv4/VMSAv5 permission evaluation.

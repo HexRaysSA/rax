@@ -38,17 +38,10 @@ pub fn start(
         .with(Capabilities::SYSTEM_CALLS)
         .with(Capabilities::EXCEPTIONS)
         .with(Capabilities::LIFECYCLE);
-    settings.sources = Capabilities::REGISTERS.with(Capabilities::VECTORS);
-    // The other CPUs do not have an access log yet.
-    if matches!(
-        guest,
-        ArchKind::X86_64 | ArchKind::Aarch64 | ArchKind::Riscv64
-    ) {
-        settings.sources = settings
-            .sources
-            .with(Capabilities::READS)
-            .with(Capabilities::WRITES);
-    }
+    settings.sources = Capabilities::REGISTERS
+        .with(Capabilities::VECTORS)
+        .with(Capabilities::READS)
+        .with(Capabilities::WRITES);
     // Threads of a deterministic process take turns on one host thread, so
     // their instructions have an exact order.
     let lanes = match threading {

@@ -23,6 +23,7 @@ use rax_record::file::Profile;
 use rax_record::session::Feature;
 use rax_record::system::SystemEvent;
 
+use super::fixtures::{ARM, COMPAT, I386, THUMB};
 use super::recorded::{open, read, system};
 use super::support::fixtures;
 
@@ -110,6 +111,14 @@ fn registers(process: &LinuxProcess, thread: u64) -> Registers {
         }
         // The recording has no cell for X0, which is always zero.
         ArchKind::Riscv64 => (word(32), (1..32).map(word).collect()),
+        // R0 to R14, the program counter and CPSR.
+        ArchKind::Armv7a => {
+            let words = packet.chunks_exact(4);
+            let words = words.map(|word| u32::from_le_bytes(word.try_into().unwrap()).into());
+            let mut cells: Vec<u64> = words.collect();
+            // The entry address of a Thumb program is odd until it runs.
+            (cells.remove(15) & !1, cells)
+        }
         other => panic!("{other:?} has no such test"),
     }
 }
@@ -143,14 +152,20 @@ fn memory(process: &LinuxProcess, registers: &Registers, is_all: bool) -> Vec<Me
     ranges.into_iter().filter_map(read).collect()
 }
 
-/// How many instructions the next turn needs if a thread continues at `address`.
-/// A RISC-V CPU loses its reservation between turns, so an LR has to run in the
-/// same turn as its SC.
-fn turn(process: &LinuxProcess, address: u64) -> usize {
+/// How many instructions the next turn needs if a thread continues with
+/// `registers`. RISC-V and 32-bit Arm CPUs lose their reservation between turns,
+/// so the load that makes it has to run in the same turn as its store.
+fn turn(process: &LinuxProcess, (address, cells): &Registers) -> usize {
     const LONGEST: usize = 64;
     let mut code = [0; LONGEST];
+    let decode = match process.arch() {
+        ArchKind::Riscv64 => reservation_rv64,
+        ArchKind::Armv7a if cells.last().unwrap() & 0x20 != 0 => reservation_thumb,
+        ArchKind::Armv7a => reservation_arm,
+        _ => return 1,
+    };
     let space = process.address_space();
-    if process.arch() != ArchKind::Riscv64 || space.read_raw(address, &mut code).is_err() {
+    if space.read_raw(*address, &mut code).is_err() {
         return 1;
     }
     let mut offset = 0;
@@ -158,17 +173,58 @@ fn turn(process: &LinuxProcess, address: u64) -> usize {
         let Some(bytes) = code.get(offset..offset + 4) else {
             break;
         };
-        let word = u32::from_le_bytes(bytes.try_into().unwrap());
-        // The function of an atomic instruction, without its order and width.
-        let atomic = (word & 0x7f == 0x2f).then_some(word >> 27);
-        match (atomic, count) {
-            (Some(0b00011), 2..) => return count,
-            (Some(0b00010), 1) | (None, 2..) => {}
+        let (length, reservation) = decode(u32::from_le_bytes(bytes.try_into().unwrap()));
+        match (reservation, count) {
+            (Some(Reservation::Used), 2..) => return count,
+            (Some(Reservation::Made), 1) | (None, 2..) => offset += length,
             _ => break,
         }
-        offset += if word & 3 == 3 { 4 } else { 2 };
     }
     1
+}
+
+/// What an instruction does with the reservation of its CPU.
+enum Reservation {
+    Made,
+    Used,
+}
+
+/// The length of the instruction at the start of `word`, and what it does.
+fn reservation_rv64(word: u32) -> (usize, Option<Reservation>) {
+    let length = if word & 3 == 3 { 4 } else { 2 };
+    // An atomic instruction with its function, without its order and width.
+    let reservation = match (word & 0x7f, word >> 27) {
+        (0x2f, 0b00010) => Some(Reservation::Made),
+        (0x2f, 0b00011) => Some(Reservation::Used),
+        _ => None,
+    };
+    (length, reservation)
+}
+
+/// Like [`reservation_rv64`], for LDREX and STREX of all sizes in A32.
+fn reservation_arm(word: u32) -> (usize, Option<Reservation>) {
+    let reservation = match word & 0x0f90_0ff0 {
+        0x0190_0f90 => Some(Reservation::Made),
+        0x0180_0f90 => Some(Reservation::Used),
+        _ => None,
+    };
+    (4, reservation)
+}
+
+/// Like [`reservation_arm`], for Thumb.
+fn reservation_thumb(word: u32) -> (usize, Option<Reservation>) {
+    let (first, second) = (word & 0xffff, word >> 16);
+    let length = if first >> 11 >= 0b11101 { 4 } else { 2 };
+    // Those of bytes, halfwords and doublewords share their first half with
+    // table branches.
+    let is_word = first & 0xffe0 == 0xe840;
+    let is_other = first & 0xffe0 == 0xe8c0 && second & 0xc0 == 0x40;
+    let reservation = match first & 0x10 != 0 {
+        _ if !is_word && !is_other => None,
+        true => Some(Reservation::Made),
+        false => Some(Reservation::Used),
+    };
+    (length, reservation)
 }
 
 /// Runs the process to its end, and returns the different states of each thread
@@ -181,7 +237,7 @@ fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
         let mut length = 1;
         for &thread in &threads {
             let registers = registers(process, thread);
-            length = length.max(turn(process, registers.0));
+            length = length.max(turn(process, &registers));
             let states = found.entry(thread).or_default();
             if states
                 .last()
@@ -344,19 +400,39 @@ fn a_recording_restores_riscv64_programs() {
     check_programs("riscv64");
 }
 
+#[test]
+fn a_recording_restores_i386_programs() {
+    check_programs(I386);
+}
+
+#[test]
+fn a_recording_restores_arm_programs() {
+    check_programs(ARM);
+}
+
+#[test]
+fn a_recording_restores_thumb_programs() {
+    check_programs(THUMB);
+}
+
 fn check_programs(arch: &str) {
     // The threads of others wait for each other in loops that do not end with
     // turns of one instruction.
     let own = [
         "fileio",
-        "iovec",
         "mman",
         "procmem",
         "shmem",
         "signals",
         "threadexit",
-        "timers",
     ];
+    // The compatibility architectures do not have all programs.
+    let others: &[&str] = match arch {
+        I386 => &[],
+        ARM | THUMB => &["timers"],
+        _ => &["iovec", "timers"],
+    };
+    let own = own.iter().chain(others);
     let corpus = [
         "cf_duff_device_parser",
         "cpp_coroutine_lifetime",
@@ -366,9 +442,12 @@ fn check_programs(arch: &str) {
         "syscall_signals",
     ];
     let own = own.map(|name| fixtures().join("bin").join(arch).join(name));
+    let corpus = corpus.iter().filter(|_| !COMPAT.contains(&arch));
     let corpus = corpus.map(|name| fixtures().join("programs/bin").join(arch).join(name));
-    let programs = own.iter().chain(&corpus);
-    let runs = programs.flat_map(|program| [(program, false), (program, true)]);
+    let programs: Vec<PathBuf> = own.chain(corpus).collect();
+    let runs = programs
+        .iter()
+        .flat_map(|program| [(program, false), (program, true)]);
     for (program, has_checkpoints) in runs {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command

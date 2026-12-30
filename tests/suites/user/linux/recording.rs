@@ -245,8 +245,6 @@ fn a_recording_has_all_threads_of_a_program() {
 fn check_results(arch: &str, cases: Vec<Case>) {
     let path = temp_file(&format!("results-{arch}.rxt"), b"");
     let file = path.to_str().unwrap();
-    // 32-bit ARM CPUs do not report memory accesses.
-    let has_memory = ![ARM, "thumb"].contains(&arch);
     for case in cases {
         let label = format!("{arch}/{}", case.name);
         let profile = ["--record-profile", "standard"];
@@ -260,11 +258,9 @@ fn check_results(arch: &str, cases: Vec<Case>) {
         let recording = open(&bytes);
         assert!(!recording.lanes.is_empty(), "{label}");
         let audit = audit(&recording).unwrap();
-        assert_eq!(audit.is_some(), has_memory, "{label}");
-        if let Some(audit) = audit {
-            assert!(audit.loaded > 0 && audit.known > 0, "{label}");
-            assert_eq!(audit.contradictions, 0, "{label}: {audit:?}");
-        }
+        let audit = audit.unwrap_or_else(|| panic!("{label} has no memory"));
+        assert!(audit.loaded > 0 && audit.known > 0, "{label}");
+        assert_eq!(audit.contradictions, 0, "{label}: {audit:?}");
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -980,10 +976,9 @@ fn unusable_options_are_rejected_before_the_program_runs() {
     check(&options, 125, "name the same feature");
 }
 
-/// What the CPU of a guest cannot report is missing from the recording. A user
-/// who asks for it by its name gets no recording at all.
+/// Options add a feature to a profile, or leave one out.
 #[test]
-fn a_recording_lacks_what_the_cpu_does_not_report() {
+fn a_recording_has_the_features_that_somebody_selects() {
     let files = Files::new();
     let path = files.recording.to_str().unwrap();
     // The default is the standard profile.
@@ -1002,28 +997,17 @@ fn a_recording_lacks_what_the_cpu_does_not_report() {
         let recording = open(&bytes);
         recording.config.capabilities.contains(capability)
     };
-    const ADVICE: &str = "cannot report memory accesses";
-    for (arch, options, has_reads, has_advice) in [
-        (ARM, &standard[..], false, true),
-        (ARM, &without, false, false),
-        ("x86_64", &standard, true, false),
-        ("x86_64", &without, false, false),
-    ] {
-        let label = format!("{arch} {options:?}");
-        let result = record(arch, options);
-        assert_eq!(result.status, Some(41), "{label}: {}", result.stderr);
-        assert_eq!(result.stderr.contains(ADVICE), has_advice, "{label}");
-        assert_eq!((has(registers), has(reads)), (true, has_reads), "{label}");
+    for arch in [ARM, "x86_64"] {
+        for (options, expected) in [
+            (&standard[..], (true, true)),
+            (&without, (true, false)),
+            (&with, (false, true)),
+        ] {
+            let label = format!("{arch} {options:?}");
+            let result = record(arch, options);
+            assert_eq!(result.status, Some(41), "{label}: {}", result.stderr);
+            assert!(!result.stderr.contains("cannot report"), "{label}");
+            assert_eq!((has(registers), has(reads)), expected, "{label}");
+        }
     }
-    let result = record("x86_64", &with);
-    assert_eq!(result.status, Some(41), "{}", result.stderr);
-    assert_eq!((has(registers), has(reads)), (false, true));
-    let result = record(ARM, &with);
-    assert_eq!(result.status, Some(125), "{}", result.stderr);
-    assert!(
-        result.stderr.contains("memory accesses"),
-        "{}",
-        result.stderr
-    );
-    assert!(result.stdout.is_empty());
 }

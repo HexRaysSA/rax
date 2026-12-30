@@ -60,7 +60,7 @@ impl Armv7Cpu {
     }
 
     /// The mode of the CPU and its translation tables.
-    fn domain(&self) -> Domain {
+    pub fn domain(&self) -> Domain {
         // Hyp mode has tables of its own, which nothing here describes.
         let is_hyp = self.cpsr.mode == ProcessorMode::Hyp as u8;
         let is_enabled = self.cp15.sctlr.m() && !is_hyp;

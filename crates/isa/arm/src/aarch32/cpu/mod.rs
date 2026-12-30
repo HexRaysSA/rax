@@ -29,6 +29,7 @@
 
 use rax_core::error::Error;
 use rax_core::guest::Aarch32Isa;
+use rax_memory::log::AccessLog;
 use rax_model_arm::common::vfp::VfpState;
 use rax_model_arm::decoder::ShiftType;
 
@@ -1193,6 +1194,18 @@ pub trait ArmMemory {
     /// with kernel `/proc/cpu/alignment` fixups enabled for single `LDR`/`STR`/`LDRH`/`STRH`
     /// (while `SWP`, `LDM`/`STM`, and `LDRD`/`STRD` still require word alignment).
     fn linux_user_unaligned_fixup(&self) -> bool {
+        false
+    }
+
+    /// Where the interpreter logs its successful accesses, if an owner can
+    /// observe this memory. The memory itself does not write to the log.
+    fn access_log(&self) -> Option<&AccessLog> {
+        None
+    }
+
+    /// Whether the words and halfwords in the memory have their highest byte
+    /// first.
+    fn is_big_endian(&self) -> bool {
         false
     }
 }

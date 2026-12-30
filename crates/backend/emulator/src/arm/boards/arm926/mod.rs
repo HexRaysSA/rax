@@ -22,7 +22,7 @@ use rax_contracts::backend_context::{
 };
 use rax_contracts::board::Command;
 use rax_contracts::{ClockIdle, RetirementRun, StopRanges, VCpu, VcpuExit};
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Domain, Flush, Frame, PAGE_BITS, Reach};
 use rax_core::guest::Aarch32Isa;
 use rax_core::timing::TimingContext;
 use rax_core::{Error, Result, codec};
@@ -43,9 +43,11 @@ use rax_isa_arm::aarch32::execute::instructions::{
 };
 use rax_isa_arm::aarch32::execute::jazelle::{JazelleState, JazelleStepResult};
 use rax_isa_arm::aarch32::execute::xscale::XscaleState;
+use rax_isa_arm::aarch32::jit::physical::Backing;
 use rax_isa_arm::aarch32::memory::mmu_v5::{self, V5Access, V5Fault, V5MmuConfig, V5Translation};
 use rax_isa_arm::aarch32::memory::tcm::TcmState;
 use rax_isa_arm::aarch32::profile::{Aarch32CoreProfile, Aarch32MmuModel};
+use rax_memory::log::AccessLog;
 use rax_memory::reservations;
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic};
@@ -71,7 +73,7 @@ pub mod platform;
 mod translation_tests;
 
 use super::native::NativeExecution;
-use super::read_descriptor;
+use super::{frames, read_descriptor};
 use platform::{Instance, Lines, PlatformFactory};
 
 /// Versatile/PB primary console PL011 UART0 base (`0x101F_1000`).
@@ -469,6 +471,7 @@ struct BoardBridgeState {
 struct Arm926BoardBridge {
     trace_pc: std::cell::Cell<Option<u32>>,
     mem: Arc<GuestMemoryMmap>,
+    log: AccessLog,
     inner: RefCell<BoardBridgeState>,
     platform: Option<Instance>,
     /// The lines of the external platform at its last tick and the time of
@@ -655,7 +658,15 @@ impl Arm926BoardBridge {
             };
             let handled = match &mut st.devices {
                 BoardPeripherals::VersatilePb(vpb) => vpb.mmio_write(aligned_pa, val),
-                BoardPeripherals::IntegratorCp(icp) => icp.mmio_write(aligned_pa, val),
+                BoardPeripherals::IntegratorCp(icp) => {
+                    let had_remap = icp.cm.remap_enabled();
+                    let handled = icp.mmio_write(aligned_pa, val);
+                    if icp.cm.remap_enabled() != had_remap {
+                        // The lowest addresses have the boot ROM or RAM now.
+                        self.log.flush(Flush::All);
+                    }
+                    handled
+                }
                 BoardPeripherals::Platform { .. } => false,
             };
             if handled {
@@ -663,12 +674,27 @@ impl Arm926BoardBridge {
             }
         }
 
-        reservations::write(&self.mem, self.ram_address(pa), data)
+        let store = if matches!(self.memory_page(pa), Some(Backing::Ram(_))) {
+            reservations::write
+        } else {
+            // Loads find the boot ROM at this address. Nobody could tell from
+            // the instruction that it changes the RAM behind it.
+            reservations::write_from_device
+        };
+        store(&self.mem, self.ram_address(pa), data)
             .map_err(|_| self.external_abort(va, mva, V5Access::Write))
     }
 }
 
 impl ArmMemory for Arm926BoardBridge {
+    fn access_log(&self) -> Option<&AccessLog> {
+        Some(&self.log)
+    }
+
+    fn is_big_endian(&self) -> bool {
+        self.inner.borrow().big_endian_data
+    }
+
     fn write_jazelle_words(
         &mut self,
         words: &[(u32, u32)],
@@ -846,6 +872,7 @@ impl Arm926BoardVcpu {
                 platform: None,
                 platform_lines: std::cell::Cell::new(None),
                 mem,
+                log: AccessLog::default(),
                 inner: RefCell::new(BoardBridgeState {
                     v5_mmu: V5MmuConfig::default(),
                     use_v5_mmu: true,
@@ -942,14 +969,7 @@ impl Arm926BoardVcpu {
         let profile = self.cpu.core_profile();
         let mut st = self.bridge.inner.borrow_mut();
         st.use_v5_mmu = profile.mmu == Aarch32MmuModel::VmsaV4V5;
-        st.v5_mmu = V5MmuConfig {
-            enabled: self.cpu.cp15.sctlr.m(),
-            sctlr_s: self.cpu.cp15.sctlr.s(),
-            sctlr_r: self.cpu.cp15.sctlr.r(),
-            ttbr0: self.cpu.cp15.ttbr0 as u32,
-            dacr: self.cpu.cp15.dacr,
-            fcseidr: self.cpu.cp15.fcseidr,
-        };
+        st.v5_mmu = V5MmuConfig::of(&self.cpu.cp15);
         st.privileged = self.cpu.is_privileged();
         st.big_endian_data = self.cpu.has_big_endian_data();
         st.last_v5_fault = None;
@@ -1406,6 +1426,33 @@ impl VCpu for Arm926BoardVcpu {
         Some(&mut self.cpu.attempts)
     }
 
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(&mut self.bridge.log)
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.cpu.domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        // Without the MMU of this core, addresses are physical.
+        let mmu = if self.cpu.core_profile().mmu == Aarch32MmuModel::VmsaV4V5 {
+            V5MmuConfig::of(&self.cpu.cp15)
+        } else {
+            V5MmuConfig::default()
+        };
+        let bridge = &self.bridge;
+        let read = |address| read_descriptor(&bridge.mem, bridge.ram_address(address));
+        let page = frames::find_v5(mmu, address, read)?;
+        let is_device = self.cpu.tcm.contains_data(page.mva, 1 << PAGE_BITS)
+            || !matches!(bridge.memory_page(page.pa), Some(Backing::Ram(_)));
+        Some(Frame {
+            number: bridge.ram_address(page.pa) >> PAGE_BITS,
+            reach: Reach::Root,
+            is_device,
+        })
+    }
+
     fn read_registers(&self, cells: &mut [u64]) -> bool {
         self.cpu.copy_registers(cells);
         true
@@ -1467,6 +1514,9 @@ impl VCpu for Arm926BoardVcpu {
 
 #[cfg(test)]
 mod interrupt_tests;
+
+#[cfg(test)]
+mod observation_tests;
 
 #[cfg(test)]
 mod tests {

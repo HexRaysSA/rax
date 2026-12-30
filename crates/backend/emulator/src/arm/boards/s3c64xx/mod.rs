@@ -19,7 +19,7 @@ use rax_checkpoint::resources::PreparedResources;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
 use rax_contracts::{RetirementRun, StopRanges, VCpu, VcpuExit};
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Domain, Frame};
 use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
 use rax_core::{Error, Result};
@@ -34,6 +34,7 @@ use rax_isa_arm::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
 };
 use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
+use rax_memory::log::AccessLog;
 use rax_memory::reservations::{self, MemoryDomain, Monitor};
 use rax_model_arm::common::isa::ExecutionState;
 #[cfg(test)]
@@ -47,7 +48,7 @@ use tracing::debug;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 use super::native::NativeExecution;
-use super::read_descriptor;
+use super::{frames, read_descriptor};
 
 mod context;
 mod jit;
@@ -105,6 +106,7 @@ struct LastFault {
 /// addresses, RAM through the VMM's guest memory.
 struct S3cBridge {
     mem: Arc<GuestMemoryMmap>,
+    log: AccessLog,
     exclusive: Monitor,
     inner: std::cell::RefCell<BridgeInner>,
 }
@@ -356,6 +358,14 @@ impl S3cBridge {
 }
 
 impl ArmMemory for S3cBridge {
+    fn access_log(&self) -> Option<&AccessLog> {
+        Some(&self.log)
+    }
+
+    fn is_big_endian(&self) -> bool {
+        self.has_big_endian_data()
+    }
+
     fn load_exclusive(
         &mut self,
         addr: u32,
@@ -494,6 +504,7 @@ impl Armv6Vcpu {
         let bridge = S3cBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
+            log: AccessLog::default(),
             inner: std::cell::RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
                 privileged: true,
@@ -549,16 +560,8 @@ impl Armv6Vcpu {
 
     /// Refresh the bridge's MMU view from CP15 and the current mode.
     fn sync_mmu(&mut self) {
-        let cp = &self.cpu.cp15;
         let mut inner = self.bridge.inner.borrow_mut();
-        inner.mmu = V6MmuConfig {
-            enabled: cp.sctlr.m(),
-            ttbr0: cp.ttbr0 as u32,
-            ttbr1: cp.ttbr1 as u32,
-            ttbcr_n: cp.ttbcr & 0x7,
-            dacr: cp.dacr,
-            afe: false,
-        };
+        inner.mmu = V6MmuConfig::of(&self.cpu.cp15);
         inner.privileged = self.cpu.cpsr.mode != ProcessorMode::User as u8;
         inner.big_endian_data = self.cpu.has_big_endian_data();
     }
@@ -1029,6 +1032,21 @@ impl VCpu for Armv6Vcpu {
 
     fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
         Some(&mut self.cpu.attempts)
+    }
+
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(&mut self.bridge.log)
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.cpu.domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        let read = |address: u32| read_descriptor(&self.bridge.mem, u64::from(address));
+        frames::find_v6(&self.cpu.cp15, address, read, |physical| {
+            !(S3C_RAM_BASE..S3C_RAM_BASE + S3C_RAM_SIZE).contains(&physical)
+        })
     }
 
     fn read_registers(&self, cells: &mut [u64]) -> bool {

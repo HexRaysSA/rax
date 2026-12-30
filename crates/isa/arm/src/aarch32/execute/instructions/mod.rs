@@ -23,6 +23,7 @@
 //! 5. Optionally update flags if S bit is set
 
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
+use crate::aarch32::memory::log::Logged;
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
 mod admit;
@@ -277,7 +278,7 @@ impl Coprocessor for NullCoprocessor {
 /// Instruction executor that ties together CPU state, memory, and decoded instructions.
 pub struct Executor<'a, M: ArmMemory> {
     pub cpu: &'a mut Armv7Cpu,
-    pub mem: &'a mut M,
+    pub mem: Logged<'a, M>,
     /// Exclusive monitor for LDREX/STREX.
     pub exclusive_monitor: ExclusiveMonitor,
     /// Vector base address register (VBAR).

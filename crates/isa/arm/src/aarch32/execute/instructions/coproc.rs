@@ -3,6 +3,7 @@
 
 use crate::aarch32::cpu::ArmMemory;
 use crate::aarch32::execute::instructions::*;
+use crate::aarch32::memory::tlb::EndedTranslations;
 use crate::aarch32::system::cp15::{CNTKCTL_PL0PCTEN, CNTKCTL_PL0VCTEN};
 use rax_model_arm::decoder::DecodedInsn;
 
@@ -68,7 +69,9 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             let value = self.reg(t);
             let is_pre_v6 = self.cpu.core_profile().is_pre_v6();
-            self.cpu.ended_translations.write(enc, value, is_pre_v6);
+            let ended = EndedTranslations::of(enc, value, is_pre_v6);
+            self.cpu.ended_translations.add(ended);
+            self.mem.log_cp15_write(enc, ended, self.cpu.cp15.fcseidr);
             if is_pre_v6 {
                 return if self.pre_v6_cp15_write(enc, value) {
                     ExecResult::Continue

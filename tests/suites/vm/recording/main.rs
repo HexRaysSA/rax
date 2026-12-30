@@ -22,7 +22,7 @@ use rax_record::chunk::Outcome;
 use rax_record::file::{Capabilities, EndReason, Profile};
 use rax_record::image::Format;
 use rax_record::page::PageKind;
-use rax_record::session::{Place, Settings, Totals};
+use rax_record::session::{Feature, Place, Settings, Totals};
 use rax_record::system::{Change, SystemEvent, Tables};
 use recorded::{Files, Recorded, open, read, selections, system};
 
@@ -281,7 +281,7 @@ fn a_file_tells_what_it_has_of_the_state() {
         let recording = open(&bytes);
         let capabilities = recording.config.capabilities;
         let has_registers = !["hexagon", "cortex-m"].contains(&name);
-        let has_memory = ["x86-64", "aarch64", "riscv64"].contains(&name);
+        let has_memory = has_registers;
         for (part, is_there) in [(registers, has_registers), (memory, has_memory)] {
             assert_eq!(capabilities.contains(part), is_there, "{name}: {part:?}");
         }
@@ -295,6 +295,41 @@ fn a_file_tells_what_it_has_of_the_state() {
         let audit = audit(&recording).unwrap();
         assert_eq!(audit.is_some(), has_memory, "{name}");
         assert_eq!(audit.map_or(0, |audit| audit.contradictions), 0, "{name}");
+    }
+}
+
+/// What a CPU cannot report is missing from the recording. A user who asks for it
+/// by its name gets no recording at all.
+#[test]
+fn a_recording_lacks_what_the_cpu_does_not_report() {
+    const ADVICE: &str = "cannot report registers and memory accesses";
+    let _lock = lock();
+    for guest in guests::all() {
+        let name = guest.name;
+        let lacks_state = ["hexagon", "cortex-m"].contains(&name);
+        let run = Run::new(&guest);
+        let mut vm = Vmm::new(run.config(&guest)).unwrap();
+        let settings = Settings {
+            profile: Profile::Standard,
+            ..run.settings()
+        };
+        let advice = vm.record(settings).unwrap();
+        recording::detach().unwrap().unwrap();
+        let has_advice = advice.as_ref().is_some_and(|text| text.contains(ADVICE));
+        assert_eq!(advice.is_some(), lacks_state, "{name}: {advice:?}");
+        assert_eq!(has_advice, lacks_state, "{name}: {advice:?}");
+        if lacks_state {
+            let settings = Settings {
+                with: vec![Feature::Memory],
+                ..run.settings()
+            };
+            let mut vm = Vmm::new(run.config(&guest)).unwrap();
+            let error = vm.record(settings).unwrap_err().to_string();
+            assert!(
+                error.contains("cannot report memory accesses"),
+                "{name}: {error}"
+            );
+        }
     }
 }
 

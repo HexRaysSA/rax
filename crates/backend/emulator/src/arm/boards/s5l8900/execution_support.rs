@@ -1,6 +1,5 @@
 //! S5L platform execution support.
 use super::*;
-use rax_memory::reservations::write as write_guest_memory;
 
 impl S5L8900Vcpu {
     /// Service a pending 8900-engine decryption request, if any.
@@ -24,7 +23,7 @@ impl S5L8900Vcpu {
     }
 
     pub(super) fn phys_w(&self, pa: u32, data: &[u8]) {
-        let _ = write_guest_memory(&self.bridge.mem, u64::from(pa), data);
+        let _ = write_from_device(&self.bridge.mem, u64::from(pa), data);
     }
 
     /// Service a pending ADM (Apple Data Mover) command. The ADM is the
@@ -449,9 +448,17 @@ impl S5L8900Vcpu {
                 continue;
             };
             let new_mask_byte = mask_byte | (1 << (*block & 7));
-            if new_mask_byte != mask_byte
-                && self.bridge.write_byte(mask_addr, new_mask_byte).is_ok()
-            {
+            if new_mask_byte == mask_byte {
+                continue;
+            }
+            let place = S5lBridge::translate(
+                &self.bridge.mem,
+                &mut self.bridge.inner.borrow_mut(),
+                mask_addr,
+                V6Access::Write,
+            );
+            if let Ok(physical) = place {
+                self.phys_w(physical, &[new_mask_byte]);
                 changed = true;
             }
         }

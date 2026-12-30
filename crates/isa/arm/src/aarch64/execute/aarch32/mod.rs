@@ -124,7 +124,7 @@ impl AArch64Cpu {
             executor.exclusive_monitor = monitor;
             let executes = executor.condition_matches(&decoded);
             let admitted = if executes {
-                executor.mem.admit(&decoded, executor.cpu)
+                executor.mem.0.admit(&decoded, executor.cpu)
             } else {
                 Ok(None)
             };
@@ -136,16 +136,16 @@ impl AArch64Cpu {
                 }
             };
             if executes && handled.is_none() {
-                executor.mem.access = executor.exclusive_access(&decoded);
+                executor.mem.0.access = executor.exclusive_access(&decoded);
             }
             let result = handled.unwrap_or_else(|| executor.execute(&decoded));
             monitor = std::mem::take(&mut executor.exclusive_monitor);
-            let status = executor
-                .mem
+            let memory_state = &mut *executor.mem.0;
+            let status = memory_state
                 .access
                 .and_then(|access| access.status)
-                .filter(|_| executor.mem.exclusive_failed);
-            executor.mem.finish(
+                .filter(|_| memory_state.exclusive_failed);
+            memory_state.finish(
                 &mut monitor,
                 matches!(result, ExecResult::Continue),
                 executes && decoded.mnemonic == Mnemonic::CLREX,

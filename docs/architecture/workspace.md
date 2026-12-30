@@ -42,12 +42,12 @@ machines, each software CPU describes the instruction that it attempts in an
 [`AttemptLog`](../../crates/core/src/attempt.rs), and the VM
 [passes it on](../../crates/vm/src/runtime/recording/mod.rs). The interpreters of
 x86-64, AArch64, AArch32 and RISC-V CPUs can also copy their registers into
-[rows of cells](../../crates/core/src/registers.rs), and those of x86-64, AArch64
-and RISC-V write the data accesses of a step to an
-[`AccessLog`](../../crates/memory/src/log.rs). In machines, these three also tell
-where the page of an address is, and when they give up cached translations. A
-RISC-V hart uses a changed page table entry without a fence, so the recorder asks
-for the page of each of its accesses. What devices store is in the
+[rows of cells](../../crates/core/src/registers.rs), and write the data accesses
+of a step to an [`AccessLog`](../../crates/memory/src/log.rs). In machines, they
+also tell where the page of an address is, and when they give up cached
+translations. A RISC-V hart and a 32-bit Arm CPU use a changed page table entry
+before the guest announces it, so the recorder asks for the page of each of their
+accesses. What devices store is in the
 [journal](../../crates/memory/src/reservations/journal.rs) of the memory, from
 which the VM copies it. Whatever else changes the memory of a program, for
 example a system call, goes through the

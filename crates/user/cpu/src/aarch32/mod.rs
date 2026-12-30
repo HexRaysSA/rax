@@ -46,6 +46,7 @@ use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
 use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
 use rax_isa_arm::aarch32::execute::instructions::{ExceptionType, ExecResult, Executor};
+use rax_memory::log::AccessLog;
 use rax_memory::riscv::AtomicOp;
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::ThumbDecoder;
@@ -65,6 +66,7 @@ pub struct UserA32Memory<M: A32AddressSpace = AddressSpace> {
     /// Whether another CPU can access the memory during a native run.
     is_shared: bool,
     watched: jit::WatchedCode,
+    log: AccessLog,
 }
 
 impl<M: A32AddressSpace> UserA32Memory<M> {
@@ -79,6 +81,7 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
             exclusive,
             is_shared: false,
             watched: jit::WatchedCode::default(),
+            log: AccessLog::default(),
         }
     }
 
@@ -213,6 +216,18 @@ impl<M: A32AddressSpace> UserA32Memory<M> {
         let bytes = value.to_le_bytes();
         self.space
             .a32_note_access(u64::from(addr), &bytes[..usize::from(size)], access);
+    }
+
+    /// Logs a compare-and-exchange of a word, which the executor does not see.
+    /// `Ok` has the old value and means that `new` is there now.
+    fn log_exchange(&self, addr: u32, old: Result<u32, u32>, new: u32) {
+        if self.log.is_on() {
+            let (Ok(value) | Err(value)) = old;
+            self.log.word_shared(false, addr.into(), 4, value.into());
+            if old.is_ok() {
+                self.log.word_shared(true, addr.into(), 4, new.into());
+            }
+        }
     }
 
     /// Reports both accesses of a swap.
@@ -399,6 +414,10 @@ impl<M: A32AddressSpace> ArmMemory for UserA32Memory<M> {
 
     fn linux_user_unaligned_fixup(&self) -> bool {
         true
+    }
+
+    fn access_log(&self) -> Option<&AccessLog> {
+        Some(&self.log)
     }
 }
 
@@ -992,11 +1011,14 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
                 let newval = self.cpu.regs[1];
                 let ptr = self.cpu.regs[2];
                 self.mem.watched.note_store(ptr, 4);
-                match self
-                    .mem
-                    .space
-                    .a32_compare_exchange_u32(u64::from(ptr), oldval, newval)
-                {
+                let exchanged =
+                    self.mem
+                        .space
+                        .a32_compare_exchange_u32(u64::from(ptr), oldval, newval);
+                if let Ok(old) = exchanged {
+                    self.mem.log_exchange(ptr, old, newval);
+                }
+                match exchanged {
                     Ok(Ok(_)) => {
                         self.cpu.regs[0] = 0;
                         self.cpu.cpsr.n = false;
@@ -1081,12 +1103,14 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         let mut recorded = self.record_instruction();
         if let Some(step) = &mut recorded {
             step.before(|cells| self.cpu.copy_registers(cells));
+            recording::watch(step, &mut self.mem.log);
         }
         let (exit, is_helper) = match self.try_linux_kuser_helper(self.cpu.regs[15]) {
             Some(exit) => (exit, true),
             None => (self.step_in_memory(), false),
         };
         if let Some(mut step) = recorded {
+            recording::report_accesses(&mut step, &mut self.mem.log);
             step.after(|cells| self.cpu.copy_registers(cells));
             step.end(match &exit {
                 None if is_helper => Some(Outcome::Emulated),

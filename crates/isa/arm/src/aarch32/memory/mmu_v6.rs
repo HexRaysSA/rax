@@ -9,6 +9,8 @@
 //! The walk reads physical memory through a caller-supplied closure so it can
 //! be used from any memory bridge.
 
+use crate::aarch32::system::cp15::Cp15State;
+
 /// Result of a successful translation.
 #[derive(Clone, Copy, Debug)]
 pub struct V6Translation {
@@ -49,6 +51,26 @@ pub struct V6MmuConfig {
     pub dacr: u32,
     /// SCTLR.AFE (access flag enable) — ARMv6K Linux leaves this 0.
     pub afe: bool,
+}
+
+impl V6MmuConfig {
+    /// The settings in `cp15`, without the access flag.
+    pub fn of(cp15: &Cp15State) -> Self {
+        Self {
+            enabled: cp15.sctlr.m(),
+            ttbr0: cp15.ttbr0 as u32,
+            ttbr1: cp15.ttbr1 as u32,
+            ttbcr_n: cp15.ttbcr & 0x7,
+            dacr: cp15.dacr,
+            afe: false,
+        }
+    }
+
+    /// Whether the table at TTBR1 translates `va`, and not the one at TTBR0.
+    #[inline]
+    pub fn uses_ttbr1(&self, va: u32) -> bool {
+        self.enabled && self.ttbcr_n != 0 && (va >> (32 - self.ttbcr_n)) != 0
+    }
 }
 
 /// Access type for permission checks.
@@ -98,7 +120,7 @@ where
     // TTBR select: with TTBCR.N > 0, VAs with any of the top N bits set use
     // TTBR1, others (and N==0) use TTBR0. The TTBR0 table shrinks to
     // 16KB >> N.
-    let (ttbr, n) = if cfg.ttbcr_n != 0 && (va >> (32 - cfg.ttbcr_n)) != 0 {
+    let (ttbr, n) = if cfg.uses_ttbr1(va) {
         (cfg.ttbr1, 0)
     } else {
         (cfg.ttbr0, cfg.ttbcr_n)

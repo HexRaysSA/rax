@@ -30,15 +30,16 @@ use rax_isa_arm::aarch32::execute::instructions::{
 };
 use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::layout::GUEST_MEMORY_PADDING;
-use rax_memory::reservations::{MemoryDomain, Monitor};
+use rax_memory::log::AccessLog;
+use rax_memory::reservations::{self, MemoryDomain, Monitor, write_from_device};
 use rax_model_arm::common::isa::ExecutionState;
 use rax_model_arm::decoder::{Decoder, Mnemonic};
 use rax_state::snapshot::{Aarch32CpuState, Aarch32Registers, Aarch32SystemRegisters, CpuState};
 use tracing::{debug, info};
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
+use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap};
 
 use super::native::NativeExecution;
-use super::read_descriptor;
+use super::{frames, read_descriptor};
 
 mod bridge;
 mod context;
@@ -634,11 +635,15 @@ impl VicTraceSnapshot {
     }
 }
 
+/// Stores bytes at a physical address of the RAM.
+type Store = fn(&GuestMemoryMmap, u64, &[u8]) -> std::result::Result<(), GuestMemoryError>;
+
 /// Memory bridge: VA→PA via the v6 MMU, S5L8900 device windows at their
 /// physical addresses, everything else through the flat guest memory (which
 /// backs RAM, iBoot, VROM, LLB and NOR).
 struct S5lBridge {
     mem: Arc<GuestMemoryMmap>,
+    log: AccessLog,
     exclusive: Monitor,
     /// [`Armv7Cpu::has_big_endian_data`] of the CPU.
     has_big_endian_data: Cell<bool>,
@@ -812,6 +817,7 @@ impl S5L8900Vcpu {
         let bridge = S5lBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
+            log: AccessLog::default(),
             has_big_endian_data: Cell::new(false),
             inner: RefCell::new(BridgeInner {
                 mmu: V6MmuConfig::default(),
@@ -1103,3 +1109,6 @@ mod bounded_tests;
 
 #[cfg(test)]
 mod private_tests;
+
+#[cfg(test)]
+mod observation_tests;

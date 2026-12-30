@@ -48,9 +48,7 @@ impl DeviceMemory {
     /// Reporting does not call into device models. The caller can hold the lock
     /// of its device.
     pub fn write(&self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
-        self.domain.write(&self.memory, address, bytes)?;
-        self.domain.device_journal().add(address, bytes.len());
-        Ok(())
+        self.domain.write_from_device(&self.memory, address, bytes)
     }
 }
 

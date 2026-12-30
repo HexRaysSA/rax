@@ -68,13 +68,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let vec_addr = self.cpu.regs[5].wrapping_add(neg_offset as u32);
         if flush_cache {
             if let Some(mut tx) = StackCacheTx::from_cpu(self.cpu) {
-                return match tx.commit_trap_to_arm(self.cpu, self.mem, jpc, vec_addr) {
+                return match tx.commit_trap_to_arm(self.cpu, &mut self.mem, jpc, vec_addr) {
                     Ok(target) => JazelleStepResult::TrapToArm(target),
                     Err(e) => map_fault(self.cpu, e),
                 };
             }
         }
-        match jazelle_read_word(self.cpu, self.mem, vec_addr) {
+        match jazelle_read_word(self.cpu, &self.mem, vec_addr) {
             Ok(handler) => {
                 if neg_offset == VEC_CONFIG_INVALID {
                     self.cpu.jazelle.joscr |= super::JOSCR_CV;
@@ -103,13 +103,13 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             return self.trap_jazelle_negative_vector(jpc, VEC_CONFIG_INVALID, false);
         };
 
-        let opcode = match fetch_u8(self.mem, jpc) {
+        let opcode = match fetch_u8(&self.mem, jpc) {
             Ok(b) => b,
             Err(e) => return map_fault(self.cpu, e),
         };
 
         match self.eval_jazelle_opcode(jpc, opcode, &mut tx) {
-            Ok(Some(next_jpc)) => match tx.commit_hardware(self.cpu, self.mem, next_jpc) {
+            Ok(Some(next_jpc)) => match tx.commit_hardware(self.cpu, &mut self.mem, next_jpc) {
                 Ok(()) => JazelleStepResult::Continue(next_jpc),
                 Err(e) => map_fault(self.cpu, e),
             },
@@ -121,7 +121,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     return self.trap_jazelle_negative_vector(jpc, VEC_CONFIG_INVALID, false);
                 };
                 let vec_addr = self.cpu.regs[5].wrapping_add(u32::from(opcode) * 4);
-                match trap_tx.commit_trap_to_arm(self.cpu, self.mem, jpc, vec_addr) {
+                match trap_tx.commit_trap_to_arm(self.cpu, &mut self.mem, jpc, vec_addr) {
                     Ok(target) => JazelleStepResult::TrapToArm(target),
                     Err(e) => map_fault(self.cpu, e),
                 }
@@ -142,7 +142,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         tx: &mut StackCacheTx,
     ) -> Result<Option<u32>, JazelleAccessError> {
         let cpu = &*self.cpu;
-        let mem = &*self.mem;
+        let mem = &self.mem;
 
         let next_jpc = match opcode {
             // nop

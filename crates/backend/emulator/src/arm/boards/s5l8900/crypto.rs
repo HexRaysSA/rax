@@ -1,7 +1,6 @@
 //! S5L8900 boot-image and AES-engine crypto services.
 
 use super::*;
-use rax_memory::reservations::write as write_guest_memory;
 
 impl S5L8900Vcpu {
     /// Service an 8900-engine in-place AES-CBC decryption request. `addr` is
@@ -79,7 +78,7 @@ impl S5L8900Vcpu {
         if let Some(key) = AesKey::new(&S5L_8900_IMAGE_KEY) {
             let iv = [0u8; 16];
             aes_cbc_decrypt(&key, &iv, &mut body);
-            let _ = write_guest_memory(&self.bridge.mem, u64::from(body_addr), &body);
+            let _ = write_from_device(&self.bridge.mem, u64::from(body_addr), &body);
             if let Ok(path) = std::env::var("RAX_S5L_DUMP_8900") {
                 if std::fs::write(&path, &body).is_ok() {
                     info!(path, len = body.len(), "dumped decrypted 8900 body");
@@ -133,7 +132,7 @@ impl S5L8900Vcpu {
                         .is_ok()
                     {
                         aes_cbc_decrypt(&key, &ivec, &mut buf);
-                        ok = write_guest_memory(&self.bridge.mem, u64::from(outaddr), &buf).is_ok();
+                        ok = write_from_device(&self.bridge.mem, u64::from(outaddr), &buf).is_ok();
                     }
                 }
             }

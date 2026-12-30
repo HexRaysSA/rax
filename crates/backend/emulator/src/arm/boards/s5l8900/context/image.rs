@@ -855,6 +855,7 @@ impl Image {
         let bridge = S5lBridge {
             exclusive: MemoryDomain::for_memory(&mem).register(),
             mem,
+            log: AccessLog::default(),
             has_big_endian_data: Cell::new(false),
             inner: RefCell::new(BridgeInner {
                 mmu: mmu.into_config(),

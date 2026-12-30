@@ -8,16 +8,8 @@ impl S5L8900Vcpu {
         self.bridge
             .has_big_endian_data
             .set(self.cpu.has_big_endian_data());
-        let cp = &self.cpu.cp15;
         let mut inner = self.bridge.inner.borrow_mut();
-        inner.mmu = V6MmuConfig {
-            enabled: cp.sctlr.m(),
-            ttbr0: cp.ttbr0 as u32,
-            ttbr1: cp.ttbr1 as u32,
-            ttbcr_n: cp.ttbcr & 0x7,
-            dacr: cp.dacr,
-            afe: false,
-        };
+        inner.mmu = V6MmuConfig::of(&self.cpu.cp15);
         inner.privileged = self.cpu.cpsr.mode != ProcessorMode::User as u8;
     }
 

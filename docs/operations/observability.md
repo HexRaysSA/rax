@@ -159,9 +159,9 @@ nothing runs.
 | x86-64 and i386 programs | general, flags, FS and GS base | YMM0 to YMM15 | yes |
 | AArch64 programs | X0 to X30, SP, PSTATE, TPIDR_EL0 | V0 to V31 | yes |
 | RV64 programs | X1 to X31, FCSR | F0 to F31 | yes |
-| ARM and Thumb programs | R0 to R14, CPSR | D0 to D31 | no |
-| x86-64, AArch64 and RV64 machines | as for programs | as for programs | yes |
-| The GSC board, and other ARM machines except Cortex-M | as for programs | as for programs | no |
+| ARM and Thumb programs | R0 to R14, CPSR | D0 to D31 | yes |
+| Machines, except for those below | as for programs | as for programs | yes |
+| The GSC board | as for programs | as for programs | no |
 | Cortex-M and Hexagon machines | no | no | no |
 
 The registers of the vector extension of RISC-V and those that AVX-512 and SVE add
@@ -211,7 +211,9 @@ instructions the guest executes.
   memory again for another process. Code that changes at an address is stored in
   each of its versions. With memory accesses, the file also tells where each page
   that they use is in physical memory. A reader can thus restore memory that the
-  guest reaches through several addresses.
+  guest reaches through several addresses. The file has one place for 4 KiB. An
+  ARMv5 guest can put the four tiny pages in them into different places. Then the
+  file only has the accesses, and a store there makes all memory unknown.
 - **Naming the kernel.** `--record-module FILE` takes an ELF, PE or Mach-O file on
   the host, such as `vmlinux`, that the guest has in its memory. The recording then
   has its name, build ID or UUID, SHA-256 and place, and offsets refer to it. The

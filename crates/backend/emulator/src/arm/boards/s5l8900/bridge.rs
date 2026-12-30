@@ -549,9 +549,11 @@ impl BridgeInner {
             .map_err(|_| MemoryError::BusError(pa))
     }
 
+    /// `store` is for the CPU or for a device.
     pub(super) fn write_pa(
         &mut self,
         mem: &GuestMemoryMmap,
+        store: Store,
         pa: u32,
         data: &[u8],
     ) -> std::result::Result<(), MemoryError> {
@@ -597,8 +599,7 @@ impl BridgeInner {
                 return Ok(());
             }
         }
-        rax_memory::reservations::write(mem, u64::from(pa), data)
-            .map_err(|_| MemoryError::BusError(pa))
+        store(mem, u64::from(pa), data).map_err(|_| MemoryError::BusError(pa))
     }
 
     /// Perform a PL080 channel transfer synchronously. The reference QEMU
@@ -681,7 +682,8 @@ impl BridgeInner {
                 let mut n = 0usize;
                 while n < xsize {
                     let end = (n + dwidth as usize).min(buf.len());
-                    let _ = self.write_pa(mem, dst.wrapping_add(n as u32), &buf[n..end]);
+                    let address = dst.wrapping_add(n as u32);
+                    let _ = self.write_pa(mem, write_from_device, address, &buf[n..end]);
                     if d_inc {
                         dst = dst.wrapping_add(dwidth);
                     }
@@ -842,7 +844,7 @@ impl S5lBridge {
             let vwatch = vwatch_range()
                 .and_then(|(wa, wl)| range_overlaps(addr, d.len(), wa, wl).then_some((wa, wl)));
             let before = vwatch.and_then(|_| phys_bytes_hex(&self.mem, pa, d.len()));
-            let result = inner.write_pa(&self.mem, pa, d);
+            let result = inner.write_pa(&self.mem, reservations::write, pa, d);
             if let Some((wa, wl)) = vwatch {
                 info!(
                     va = format!("{addr:#x}"),
@@ -887,6 +889,14 @@ impl S5lBridge {
 }
 
 impl ArmMemory for S5lBridge {
+    fn access_log(&self) -> Option<&AccessLog> {
+        Some(&self.log)
+    }
+
+    fn is_big_endian(&self) -> bool {
+        self.has_big_endian_data.get()
+    }
+
     fn load_exclusive(
         &mut self,
         addr: u32,

@@ -19,7 +19,7 @@ pub struct Guest {
 }
 
 /// An image with `parts` at their offsets.
-fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
+pub fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
     let mut image = Vec::new();
     for (offset, bytes) in parts {
         assert!(*offset >= image.len(), "parts overlap at {offset:#x}");
@@ -29,7 +29,7 @@ fn image(parts: &[(usize, &[u8])]) -> Vec<u8> {
     image
 }
 
-fn words(words: &[u32]) -> Vec<u8> {
+pub fn words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 

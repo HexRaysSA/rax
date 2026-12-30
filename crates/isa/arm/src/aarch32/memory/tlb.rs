@@ -20,14 +20,14 @@ pub(crate) enum EndedTranslations {
 }
 
 impl EndedTranslations {
-    /// Adds what a write of `value` to the register `enc` ends.
+    /// What a write of `value` to the register `enc` ends.
     ///
     /// The architecture lets a TLB keep its entries when the translation
     /// tables, the domains, the FCSE or the ASID change. A write of one of
     /// these registers therefore ends nothing, but
     /// `jit::config::TranslationState` tells the states apart.
-    pub(crate) fn write(&mut self, enc: Cp15Encoding, value: u32, is_pre_v6: bool) {
-        self.add(match (enc.crn, enc.op1, enc.crm, enc.op2) {
+    pub(crate) fn of(enc: Cp15Encoding, value: u32, is_pre_v6: bool) -> Self {
+        match (enc.crn, enc.op1, enc.crm, enc.op2) {
             (1, 0, 0, 0) | (2, 0, 0, 0..=2) | (3, 0, 0, 0) | (13, 0, 0, 0..=1) => Self::None,
             // CPACR selects no translation.
             (1, 0, 0, 2) => Self::None,
@@ -42,10 +42,10 @@ impl EndedTranslations {
             // The others hold thread IDs.
             (13, _, _, 0..=1) => Self::All,
             _ => Self::None,
-        });
+        }
     }
 
-    fn add(&mut self, more: Self) {
+    pub(crate) fn add(&mut self, more: Self) {
         *self = match (*self, more) {
             (known, Self::None) => known,
             (Self::None, more) => more,
@@ -61,11 +61,9 @@ mod tests {
 
     /// The effect of one write, with whether the core is older than ARMv6.
     fn of(register: (u8, u8, u8, u8), is_pre_v6: bool) -> EndedTranslations {
-        let mut ended = EndedTranslations::None;
         let (crn, op1, crm, op2) = register;
         let enc = Cp15Encoding::new(crn, op1, crm, op2);
-        ended.write(enc, 0xc012_3042, is_pre_v6);
-        ended
+        EndedTranslations::of(enc, 0xc012_3042, is_pre_v6)
     }
 
     #[test]

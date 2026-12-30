@@ -76,7 +76,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         if !cv {
             let vec_addr = self.cpu.regs[5].wrapping_sub(4);
             return match crate::aarch32::execute::jazelle::stack_cache::jazelle_read_word(
-                self.cpu, self.mem, vec_addr,
+                self.cpu, &self.mem, vec_addr,
             ) {
                 Ok(handler) => {
                     self.cpu.jazelle.joscr |= crate::aarch32::execute::jazelle::JOSCR_CV;

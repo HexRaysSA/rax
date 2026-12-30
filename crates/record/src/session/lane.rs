@@ -159,9 +159,11 @@ impl Lane {
             memory: Memory::new(selection.has_memory, selection.longest, elsewhere),
             pages: Pages::new(
                 selection.has_translations,
-                // Another CPU can change the tables at any time. A RISC-V CPU can
-                // also use new ones that the guest has not announced to it.
-                session.lanes == LaneKind::Cpu || session.architecture.isa == Isa::Riscv64,
+                // Another CPU can change the tables at any time. A RISC-V CPU and a
+                // 32-bit ARM CPU also use new ones that the guest has not announced
+                // to them.
+                session.lanes == LaneKind::Cpu
+                    || matches!(session.architecture.isa, Isa::Riscv64 | Isa::Aarch32),
             ),
             contents: Contents::default(),
             described: HashSet::new(),

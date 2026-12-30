@@ -173,10 +173,9 @@ contains; a reader must show everything else as unavailable:
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
 programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
 other than Hexagon. Bits 1 to 6, 15, 18 and 19 depend on the profile and on the CPU
-of the guest. Bit 19 comes only with bits 4 to 6. Programs have registers for every
-CPU, and memory accesses for all but ARM and Thumb. Machines have registers except
-for Hexagon and Cortex-M, and memory accesses with bit 18 for x86-64, AArch64 and
-RV64, but not for the GSC board.
+of the guest. Bit 19 comes only with bits 4 to 6. Programs have registers and
+memory accesses for every CPU. Machines have both, the accesses with bit 18,
+except that Hexagon and Cortex-M have neither, and the GSC board has no accesses.
 Bit 6 is missing when several threads or processors run at the same time. A machine
 can have an event 67 without bit 8: the user has named this image, and nothing is
 known about others. Bits 13 and 14 are missing where a recording was made from

@@ -59,13 +59,13 @@ pub struct AccessLog {
     /// Some CPUs load with a shared reference. The others and the owner of the
     /// log never have to lock it.
     accesses: Mutex<Accesses>,
-    flushes: Vec<Flush>,
 }
 
 #[derive(Debug, Default)]
 struct Accesses {
     entries: Vec<Entry>,
     bytes: Vec<u8>,
+    flushes: Vec<Flush>,
     /// Number of accesses before the instruction.
     first: usize,
     /// Number of accesses up to the end of the instruction, if others can
@@ -190,9 +190,9 @@ impl AccessLog {
         let accesses = self.own();
         accesses.entries.clear();
         accesses.bytes.clear();
+        accesses.flushes.clear();
         accesses.first = 0;
         accesses.end = None;
-        self.flushes.clear();
     }
 
     /// Whether there are no accesses.
@@ -233,22 +233,27 @@ impl AccessLog {
     }
 
     /// The CPU gives up cached translations.
-    pub fn flush(&mut self, flush: Flush) {
-        if !self.is_on || self.flushes.first() == Some(&Flush::All) {
+    pub fn flush(&self, flush: Flush) {
+        if !self.is_on {
             return;
         }
-        if flush == Flush::All || self.flushes.len() == FLUSHES {
-            self.flushes.clear();
-            self.flushes.push(Flush::All);
-        } else if self.flushes.last() != Some(&flush) {
-            self.flushes.push(flush);
+        let mut accesses = self.accesses.lock().unwrap_or_else(PoisonError::into_inner);
+        let flushes = &mut accesses.flushes;
+        if flushes.first() == Some(&Flush::All) {
+            return;
+        }
+        if flush == Flush::All || flushes.len() == FLUSHES {
+            flushes.clear();
+            flushes.push(Flush::All);
+        } else if flushes.last() != Some(&flush) {
+            flushes.push(flush);
         }
     }
 
     /// Which translations the CPU has given up since the last [`Self::clear`].
     #[inline]
-    pub fn flushes(&self) -> &[Flush] {
-        &self.flushes
+    pub fn flushes(&mut self) -> &[Flush] {
+        &self.own().flushes
     }
 
     /// Adds an access of any size.

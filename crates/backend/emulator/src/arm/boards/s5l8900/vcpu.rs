@@ -5,7 +5,7 @@ use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceK
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
 use rax_contracts::{CheckpointBoundary, RetirementRun, StopRanges};
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Domain, Frame};
 use rax_isa_arm::aarch32::adapter::{
     apply_public_state, public_state, validate_platform_checkpoint_state,
 };
@@ -168,6 +168,21 @@ impl VCpu for S5L8900Vcpu {
 
     fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
         Some(&mut self.cpu.attempts)
+    }
+
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(&mut self.bridge.log)
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.cpu.domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        let read = |address: u32| read_descriptor(&self.bridge.mem, u64::from(address));
+        frames::find_v6(&self.cpu.cp15, address, read, |physical| {
+            !is_memory(physical) || is_nor_range(physical, 1)
+        })
     }
 
     fn read_registers(&self, cells: &mut [u64]) -> bool {

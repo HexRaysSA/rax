@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 pub mod arm926;
+mod frames;
 mod native;
 #[cfg(all(
     test,

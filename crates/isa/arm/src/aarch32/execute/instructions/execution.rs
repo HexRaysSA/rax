@@ -11,7 +11,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn new(cpu: &'a mut Armv7Cpu, mem: &'a mut M) -> Self {
         Executor {
             cpu,
-            mem,
+            mem: Logged(mem),
             exclusive_monitor: ExclusiveMonitor::new(),
             vbar: 0,
         }
@@ -21,7 +21,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     pub fn with_vbar(cpu: &'a mut Armv7Cpu, mem: &'a mut M, vbar: u32) -> Self {
         Executor {
             cpu,
-            mem,
+            mem: Logged(mem),
             exclusive_monitor: ExclusiveMonitor::new(),
             vbar,
         }
