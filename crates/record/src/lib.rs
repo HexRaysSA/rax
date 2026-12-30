@@ -35,6 +35,7 @@ pub mod system;
 #[cfg(test)]
 mod testing;
 pub mod transcript;
+pub mod translation;
 #[cfg(test)]
 mod vectors;
 pub mod wire;

@@ -136,6 +136,19 @@ impl Mmu {
         self.pc_firmware.is_some() && PcFirmwareMap::is_vga_aperture(page)
     }
 
+    /// The page of RAM that loads and stores at the physical `page` reach, or
+    /// `None` if the firmware map has something else there.
+    pub(super) fn backing_page(&self, page: u64) -> Option<u64> {
+        let Some(fw) = &self.pc_firmware else {
+            return Some(page);
+        };
+        let page = fw.mask_a20(page);
+        let is_ram = !PcFirmwareMap::is_vga_aperture(page)
+            && !fw.is_outside_ram(page)
+            && fw.pam_mode(page) == PAM_READ_ENABLE | PAM_WRITE_ENABLE;
+        is_ram.then_some(page)
+    }
+
     fn read_backing_ram(&self, paddr: u64, buf: &mut [u8]) -> Result<()> {
         let in_cached = self.ram_len != 0
             && paddr

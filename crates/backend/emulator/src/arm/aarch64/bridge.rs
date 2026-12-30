@@ -161,7 +161,7 @@ impl GuestBridge {
         if is_write && rax_memory::reservations::write_watches_active() {
             return None;
         }
-        if self.devices_enabled && self.has_device_in_page(page) {
+        if self.has_device_in_page(page) {
             return None;
         }
         let physical = match self.translation.as_deref() {
@@ -183,16 +183,5 @@ impl GuestBridge {
             }
         }
         Some(host_ptr)
-    }
-
-    fn has_device_in_page(&self, page: u64) -> bool {
-        let end = page.saturating_add(4096);
-        let overlaps =
-            |base: u64, size: u64| size != 0 && base < end && page < base.saturating_add(size);
-        overlaps(UART_BASE, UART_SIZE)
-            || overlaps(AARCH64_GICD_BASE, GICD_SIZE)
-            || aarch64_redist_regions(self.gic_cpus, self.gic_high_base)
-                .into_iter()
-                .any(|(base, size)| overlaps(base, size))
     }
 }

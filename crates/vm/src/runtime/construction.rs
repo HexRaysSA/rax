@@ -789,6 +789,7 @@ impl Vmm {
             last_snapshot_insn: 0,
             checkpoint_config,
             snapshot_out,
+            observer: None,
         })
     }
 }

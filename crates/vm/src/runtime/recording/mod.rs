@@ -5,6 +5,12 @@
 //! turns as without it. When it is over, and where it needs no instruction,
 //! they run at full speed.
 
+mod observer;
+#[cfg(test)]
+mod tests;
+
+pub(super) use observer::Observer;
+
 use crate::config::{BackendKind, ThreadingMode, VmConfig};
 use crate::vcpu::{DEFAULT_RETIREMENT_QUANTUM, RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::attempt::{Attempt, AttemptLog, Change, Notice};
@@ -15,10 +21,12 @@ use rax_record::arch::{Architecture, Isa};
 use rax_record::file::Capabilities;
 use rax_record::flow;
 use rax_record::form::Flow;
-use rax_record::session::{Context, Here, LaneKind, Outcome, has_entered, skip, skipped, tell};
+use rax_record::session::{self, Context, Here, LaneKind, Outcome, Step};
 pub use rax_record::session::{Settings, Totals, detach};
 pub(super) use rax_record::session::{Worker, cancel, is_active};
+use rax_record::session::{has_entered, skip, skipped, tell};
 use rax_record::system::{Cause, Exception, SystemEvent};
+use std::sync::Arc;
 
 /// Prepares `config` for a machine that is recorded. Returns whether its CPUs
 /// take turns only because of that.
@@ -69,19 +77,66 @@ impl super::Vmm {
         ]);
         let mut reports = Capabilities::DOMAINS.with(Capabilities::LIFECYCLE);
         // A Hexagon CPU does not tell which exceptions it takes.
-        if self.checkpoint_config.arch != ArchKind::Hexagon {
+        let arch = self.checkpoint_config.arch;
+        if arch != ArchKind::Hexagon {
             reports = reports.with(Capabilities::EXCEPTIONS);
         }
         settings.reports = settings.reports.with(reports);
+        if self.vcpus.iter().all(|cpu| cpu.read_registers(&mut [])) {
+            settings.sources = settings
+                .sources
+                .with(Capabilities::REGISTERS)
+                .with(Capabilities::VECTORS);
+        }
+        // The other CPUs do not tell their accesses yet.
+        if matches!(arch, ArchKind::X86_64 | ArchKind::Aarch64) {
+            settings.sources = settings
+                .sources
+                .with(Capabilities::READS)
+                .with(Capabilities::WRITES)
+                .with(Capabilities::TRANSLATIONS);
+            // CPUs that run at the same time do not know when the others and the
+            // devices store.
+            if !is_parallel {
+                settings.sources = settings.sources.with(Capabilities::EXTERNAL_WRITES);
+            }
+        }
+        let holes = self.device_ranges()?;
         let path = settings.path.clone();
-        let architecture = Architecture::of(self.checkpoint_config.arch);
-        let result = rax_record::session::start(settings, architecture, lanes);
+        let result = rax_record::session::start(settings, Architecture::of(arch), lanes);
         let advice = result.map_err(|error| {
             Error::InvalidConfig(format!("cannot record to {}: {error}", path.display()))
         })?;
-        let logs = self.vcpus.iter_mut().filter_map(|cpu| cpu.attempt_log());
-        logs.for_each(AttemptLog::pause);
+        let observer = Observer::new(
+            Isa::of(arch),
+            (session::register_cells(), session::has_memory()),
+            !is_parallel,
+            Arc::new(self.guest_mem.memory().clone()),
+            &holes,
+        );
+        for cpu in &mut self.vcpus {
+            observer.watch(&mut **cpu, true)?;
+            log(&mut **cpu)?.pause();
+        }
+        self.observer = Some(Arc::new(observer));
         Ok(advice)
+    }
+
+    /// Runs the CPU at `index` for a budget, see [`run_budget`].
+    pub(super) fn run_cpu(&mut self, index: usize, budget: u64) -> Result<RetirementRun> {
+        let observer = self.observer.clone().filter(|_| is_active());
+        if let Some(observer) = &observer {
+            // The machine can have completed something for the others.
+            let others = self.vcpus.iter_mut().enumerate();
+            let others = others.filter(|(number, _)| *number != index);
+            others.for_each(|(_, cpu)| observer.collect(&mut **cpu));
+        }
+        run_budget(
+            self.observer.as_deref(),
+            &mut *self.vcpus[index],
+            index,
+            budget,
+        )
     }
 
     /// The machine has done this with the CPU at `index`.
@@ -117,36 +172,40 @@ fn tell_changes_in(log: &mut AttemptLog, number: usize) {
 /// [`VCpu::run_retirement_budget`] of the CPU with this `number`. An active
 /// recording gets every instruction.
 pub(super) fn run_budget(
+    observer: Option<&Observer>,
     cpu: &mut dyn VCpu,
-    arch: ArchKind,
     number: usize,
     budget: u64,
 ) -> Result<RetirementRun> {
+    let Some(observer) = observer else {
+        return cpu.run_retirement_budget(budget);
+    };
     if !is_active() {
         // The recording has ended since the last run.
-        if let Some(log) = cpu.attempt_log().filter(|log| log.is_listening()) {
-            log.set(false);
-            log.take_notices();
+        if log(cpu)?.is_listening() {
+            observer.watch(cpu, false)?;
+            log(cpu)?.take_notices();
         }
         return cpu.run_retirement_budget(budget);
     }
-    rax_record::session::enter(Context {
+    session::enter(Context {
         number: number as u64,
         ..Context::default()
     });
     tell_changes(cpu, number);
+    observer.collect(cpu);
+    observer.collect_transfers();
     let log_now = log(cpu)?;
     log_now.set(true);
     // The machine has delivered these interrupts since the last run.
     for (_, notice) in log_now.take_notices() {
         tell_notice(number, &notice);
     }
-    let run = run_recorded(cpu, arch, number, budget);
+    let run = run_recorded(observer, cpu, number, budget);
     // The state of the CPU can have been replaced, but not its kind.
-    let log_now = log(cpu)?;
     match is_active() {
-        true => log_now.pause(),
-        false => log_now.set(false),
+        true => log(cpu)?.pause(),
+        false => observer.watch(cpu, false)?,
     }
     let (mut run, left) = run?;
     if left != 0 {
@@ -171,12 +230,11 @@ fn log(cpu: &mut dyn VCpu) -> Result<&mut AttemptLog> {
 /// single instructions, because more of them would delay the console and the
 /// clocks.
 fn run_recorded(
+    observer: &Observer,
     cpu: &mut dyn VCpu,
-    arch: ArchKind,
     number: usize,
     budget: u64,
 ) -> Result<(RetirementRun, u64)> {
-    let isa = Isa::of(arch);
     let kick = cpu.kick_handle();
     let is_called = || {
         kick.as_ref()
@@ -195,22 +253,16 @@ fn run_recorded(
             break;
         }
         let run = if let Some(skip) = skip(cpu.code_address(), left) {
-            log(cpu)?.set(false);
+            observer.watch(cpu, false)?;
             let run = cpu.run_retirement_budget_until(skip.count, &skip.stops);
-            log(cpu)?.set(true);
+            observer.watch(cpu, true)?;
             let run = run?;
             skipped(run.retired);
             run
         } else {
             steps -= 1;
             let run = cpu.run_retirement_budget(1);
-            let log = log(cpu)?;
-            if log.has_news() {
-                report_with_news(isa, log, number, run.as_ref().ok());
-            } else if let Some(attempt) = log.last() {
-                report(isa, attempt, run.as_ref().ok());
-            }
-            log.clear();
+            observer.report(cpu, number, run.as_ref().ok())?;
             run?
         };
         // An instruction that does not retire uses the budget as well.
@@ -220,7 +272,7 @@ fn run_recorded(
             RetirementStop::BudgetExhausted => {}
             // A Hexagon CPU goes on after a packet that has not retired, and
             // tells it at the end.
-            RetirementStop::StateChange if arch == ArchKind::Hexagon => {
+            RetirementStop::StateChange if observer.isa() == Isa::Hexagon => {
                 stop = RetirementStop::StateChange;
             }
             other => {
@@ -230,24 +282,6 @@ fn run_recorded(
         }
     }
     Ok((RetirementRun { retired, stop }, 0))
-}
-
-/// Tells the recording about the last instruction, if there is one, and about
-/// everything that has happened before and after it.
-#[cold]
-fn report_with_news(isa: Isa, log: &mut AttemptLog, number: usize, run: Option<&RetirementRun>) {
-    let notices = log.take_notices();
-    let is_first = |notice: &&(bool, Notice)| !notice.0;
-    for (_, notice) in notices.iter().take_while(is_first) {
-        tell_notice(number, notice);
-    }
-    if let Some(attempt) = log.last() {
-        report(isa, attempt, run);
-    }
-    for (_, notice) in notices.iter().skip_while(is_first) {
-        tell_notice(number, notice);
-    }
-    tell_changes_in(log, number);
 }
 
 /// Tells the recording what the CPU with this `number` has done between two
@@ -272,9 +306,13 @@ fn tell_notice(number: usize, notice: &Notice) {
     });
 }
 
-/// Tells the recording about an instruction that has ended with `run`, or with
-/// an error.
-fn report(isa: Isa, attempt: &Attempt, run: Option<&RetirementRun>) {
+/// Announces an instruction that has already ended with `run`, or with an error.
+/// Returns also its outcome.
+fn begin(
+    isa: Isa,
+    attempt: &Attempt,
+    run: Option<&RetirementRun>,
+) -> Option<(Step, Option<Outcome>)> {
     let (address, mode) = (attempt.address, attempt.mode);
     let outcome = match run {
         Some(run) if run.retired != 0 => None,
@@ -288,7 +326,7 @@ fn report(isa: Isa, attempt: &Attempt, run: Option<&RetirementRun>) {
         Some(RetirementRun {
             stop: RetirementStop::Exit(exit),
             ..
-        }) if isa == Isa::Hexagon && waits(exit) => return,
+        }) if isa == Isa::Hexagon && waits(exit) => return None,
         _ => Some(Outcome::Faulted),
     };
     let here = Here {
@@ -298,19 +336,17 @@ fn report(isa: Isa, attempt: &Attempt, run: Option<&RetirementRun>) {
         code: None,
         domain: Some(&attempt.domain),
     };
-    let step = rax_record::session::begin(here, |bytes| {
+    let step = session::begin(here, |bytes| {
         *bytes = attempt.bytes;
         attempt.length.into()
-    });
-    if let Some(step) = step {
-        let has_retired = run.is_some_and(|run| run.retired != 0);
-        // Instructions that are not recorded count as in `RetirementRun`.
-        let outcome = match step.is_recorded() || has_retired {
-            true => outcome,
-            false => Some(Outcome::Faulted),
-        };
-        step.end(outcome);
-    }
+    })?;
+    let has_retired = run.is_some_and(|run| run.retired != 0);
+    // Instructions that are not recorded count as in `RetirementRun`.
+    let outcome = match step.is_recorded() || has_retired {
+        true => outcome,
+        false => Some(Outcome::Faulted),
+    };
+    Some((step, outcome))
 }
 
 fn waits(exit: &VcpuExit) -> bool {

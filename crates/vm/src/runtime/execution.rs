@@ -554,7 +554,7 @@ impl Vmm {
         }
     }
 
-    fn apply_execution_turn(
+    pub(super) fn apply_execution_turn(
         &mut self,
         turn: ExecutionTurn,
         checkpoint_after_turn: bool,

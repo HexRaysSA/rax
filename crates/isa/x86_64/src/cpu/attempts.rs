@@ -59,13 +59,18 @@ impl X86_64Vcpu {
                 (false, false) => 16,
             };
             let address = self.linear_rip();
-            let domain = Domain {
-                privilege: self.cpl(),
-                tables: tables(&self.sregs),
-            };
+            let domain = self.attempt_domain();
             self.attempts.begin(address, mode, || domain);
             self.note_registers(Moment::Before);
             self.mmu.access_log().begin();
+        }
+    }
+
+    /// The privilege and the tables with which the CPU runs its next instruction.
+    pub(super) fn attempt_domain(&self) -> Domain {
+        Domain {
+            privilege: self.cpl(),
+            tables: tables(&self.sregs),
         }
     }
 

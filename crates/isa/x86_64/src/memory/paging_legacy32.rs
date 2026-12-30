@@ -27,8 +27,32 @@ impl Mmu {
         })?;
         Ok(u32::from_le(entry.load(Ordering::Acquire)))
     }
+    /// The physical address for `vaddr`, and whether the page is marked as global.
+    pub(super) fn find_legacy_page(
+        &self,
+        vaddr: u32,
+        sregs: &SystemRegisters,
+    ) -> Option<(u64, bool)> {
+        let vaddr = u64::from(vaddr);
+        let mut table = sregs.cr3 & 0xfffff000;
+        let has_large_pages = sregs.cr4 & (1 << 4) != 0;
+        for (directory, shift) in [(true, 22), (false, 12)] {
+            let address = table + ((vaddr >> shift) & 1023) * 4;
+            let entry = u64::from(self.read_legacy_entry(address).ok()?);
+            if entry & flags::PRESENT == 0 {
+                return None;
+            }
+            if !directory || (has_large_pages && entry & flags::HUGE_PAGE != 0) {
+                let offset = (1u64 << shift) - 1;
+                let base = entry & 0xfffff000 & !offset;
+                return Some((base | (vaddr & offset), entry & flags::GLOBAL != 0));
+            }
+            table = entry & 0xfffff000;
+        }
+        None
+    }
     #[inline(always)]
-    fn set_legacy_status(&self, address: u64, status: u32) -> Result<()> {
+    fn set_legacy_status(&mut self, address: u64, status: u32) -> Result<()> {
         if let Some(ptr) = self.ram_write_ptr::<4>(address)
             && (ptr & 3) == 0
         {
@@ -36,7 +60,9 @@ impl Mmu {
             // is plain contiguous RAM with no active write watches, and `ptr`
             // is 4-byte aligned.
             let entry = unsafe { &*(ptr as *const AtomicU32) };
-            entry.fetch_or(status.to_le(), Ordering::AcqRel);
+            let old = u32::from_le(entry.fetch_or(status.to_le(), Ordering::AcqRel));
+            self.access_log
+                .table_entry(address, 4, (old | status).into());
             return Ok(());
         }
         let slice = self
@@ -48,8 +74,10 @@ impl Mmu {
         let entry = slice.get_atomic_ref::<AtomicU32>(0).map_err(|e| {
             Error::Emulator(format!("32-bit page-table status at {address:#x}: {e}"))
         })?;
-        entry.fetch_or(status.to_le(), Ordering::AcqRel);
+        let old = u32::from_le(entry.fetch_or(status.to_le(), Ordering::AcqRel));
         slice.bitmap().mark_dirty(0, 4);
+        self.access_log
+            .table_entry(address, 4, (old | status).into());
         Ok(())
     }
     pub(super) fn translate_legacy32(

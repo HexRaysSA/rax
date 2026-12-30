@@ -48,7 +48,9 @@ impl DeviceMemory {
     /// Reporting does not call into device models. The caller can hold the lock
     /// of its device.
     pub fn write(&self, address: u64, bytes: &[u8]) -> Result<(), GuestMemoryError> {
-        self.domain.write(&self.memory, address, bytes)
+        self.domain.write(&self.memory, address, bytes)?;
+        self.domain.device_journal().add(address, bytes.len());
+        Ok(())
     }
 }
 
@@ -119,6 +121,22 @@ mod tests {
         device.write(0x104, &[0]).unwrap();
         assert!(!monitor.write_exclusive(&memory, 0x100, &[1; 4]).unwrap());
         assert!(watch.snapshot().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_journal_has_every_transfer() {
+        let memory = memory();
+        let device = DeviceMemory::new(memory.clone());
+        let domain = MemoryDomain::for_memory(&memory);
+        domain.device_journal().set(true);
+        device.write(0x100, &[1; 4]).unwrap();
+        assert!(device.write(2 * PAGE as u64 - 1, &[1; 4]).is_err());
+        // A store of a processor is not one of a device.
+        domain.write(&memory, 0x200, &[1; 4]).unwrap();
+        device.write(0x1_0000, &[1]).unwrap();
+        let ranges = domain.device_journal().take();
+        assert_eq!(ranges, [(0x100, 4), (0x1_0000, 1)]);
+        domain.device_journal().set(false);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use rax_checkpoint::capture::PreparedCheckpointCapture;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_config::CheckpointConfig;
-use rax_core::attempt::AttemptLog;
+use rax_core::attempt::{AttemptLog, Domain, Frame};
 use rax_core::error::{Error, Result};
 use rax_core::sync::VcpuKick;
 use rax_devices_arm::gic::Gic;
@@ -248,7 +248,9 @@ pub trait VCpu: Send {
     /// The log to which this CPU writes the data accesses of the instructions
     /// that it attempts, with virtual addresses, if it can. The owner clears it
     /// before each step. A CPU whose [`Self::attempt_log`] is on marks where
-    /// the instruction begins and ends.
+    /// the instruction begins and ends. One that has [`Self::find_frame`] also
+    /// tells what it changes in translation tables on its own, and when it
+    /// gives up cached translations.
     fn access_log(&mut self) -> Option<&mut AccessLog> {
         None
     }
@@ -258,6 +260,20 @@ pub trait VCpu: Send {
     /// possible.
     fn read_registers(&self, _cells: &mut [u64]) -> bool {
         false
+    }
+
+    /// The privilege and the tables of the instruction that this CPU would run
+    /// next, as its [`Self::attempt_log`] describes them.
+    fn domain(&self) -> Option<Domain> {
+        None
+    }
+
+    /// Where the tables that this CPU uses now put the page of a load or store at
+    /// the virtual `address`. This has none of the effects of an access, and does
+    /// not check whether the CPU has the right for one. Returns `None` if the page
+    /// is not mapped, and always if the CPU cannot tell.
+    fn find_frame(&self, _address: u64) -> Option<Frame> {
+        None
     }
 
     /// Refresh VM-clock-driven platform outputs without executing or retiring

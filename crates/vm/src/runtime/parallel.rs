@@ -229,6 +229,7 @@ struct SharedDispatch {
     vm: Arc<dyn Vm>,
     arch: ArchKind,
     backend_kind: BackendKind,
+    observer: Option<Arc<recording::Observer>>,
     quantum: u64,
     io_bus: Arc<std::sync::RwLock<IoBus>>,
     mmio_bus: Arc<std::sync::RwLock<MmioBus>>,
@@ -947,6 +948,7 @@ impl Vmm {
             vm: self.vm.clone(),
             arch: self.checkpoint_config.arch,
             backend_kind: self.backend_kind,
+            observer: self.observer.clone(),
             quantum: parallel_quantum,
             io_bus: self.io_bus.shared(),
             mmio_bus: self.mmio_bus.shared(),
@@ -1187,7 +1189,8 @@ fn vcpu_worker_loop(
                 } else {
                     shared.quantum
                 };
-                let run = recording::run_budget(&mut *vcpu, shared.arch, cpu_id, budget)?;
+                let observer = shared.observer.as_deref();
+                let run = recording::run_budget(observer, &mut *vcpu, cpu_id, budget)?;
                 state.retired[cpu_id].fetch_add(run.retired, Ordering::Relaxed);
                 match run.stop {
                     RetirementStop::BudgetExhausted | RetirementStop::StateChange => None,

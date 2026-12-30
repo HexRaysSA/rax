@@ -1,6 +1,6 @@
 //! Fetch, instruction-boundary state and retirement of AArch64 attempts.
 use super::{AArch64Cpu, ArmError, CpuExit};
-use rax_core::attempt::{Domain, Moment, Tables};
+use rax_core::attempt::{Domain, Frame, Moment, PAGE_BITS, Reach, Tables};
 use rax_core::registers::aarch64::V;
 use rax_core::registers::copy_vectors;
 
@@ -58,8 +58,20 @@ impl AArch64Cpu {
         }
     }
 
+    /// Where the tables put the page of a data access to `address`, regardless of
+    /// its rights. Returns `None` if the page is not mapped.
+    pub fn find_frame(&self, address: u64) -> Option<Frame> {
+        let (physical, is_upper) = self.mmu.locate(address, self.memory.as_ref())?;
+        let number = physical >> PAGE_BITS;
+        Some(Frame {
+            number,
+            reach: if is_upper { Reach::Upper } else { Reach::Root },
+            is_device: self.memory.has_device_in_page(number << PAGE_BITS),
+        })
+    }
+
     /// The exception level and the tables of its translation regime.
-    fn domain(&self) -> Domain {
+    pub fn domain(&self) -> Domain {
         let config = self.mmu.config();
         let tables = || {
             let regime = self.pauth_controls().regime_el() as u8;

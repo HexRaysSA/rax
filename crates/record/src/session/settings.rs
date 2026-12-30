@@ -99,8 +99,9 @@ pub struct Settings {
     /// have others, which nobody knows.
     pub image: Option<Module>,
     /// What the CPUs of the guest tell about their instructions, among
-    /// `REGISTERS`, `VECTORS`, `READS` and `WRITES`, and whether everything
-    /// else that changes the memory is reported, `EXTERNAL_WRITES`.
+    /// `REGISTERS`, `VECTORS`, `READS`, `WRITES` and `TRANSLATIONS`, and
+    /// whether everything else that changes the memory is reported,
+    /// `EXTERNAL_WRITES`.
     pub sources: Capabilities,
     /// What this process tells about the guest apart from its instructions.
     pub reports: Capabilities,
@@ -115,6 +116,8 @@ pub(super) struct Selection {
     /// Number of register cells.
     pub cells: usize,
     pub has_memory: bool,
+    /// Whether the physical pages of loads and stores are recorded.
+    pub has_translations: bool,
     /// Changes of the memory from outside that are longer have no contents.
     pub longest: u64,
 }
@@ -207,9 +210,12 @@ impl Settings {
         add(has_flags, Capabilities::FLAGS);
         add(has_vectors, Capabilities::VECTORS);
         add(has_memory, Capabilities::READS.with(Capabilities::WRITES));
-        let is_complete = self.sources.contains(Capabilities::EXTERNAL_WRITES);
-        add(has_memory && is_complete, Capabilities::EXTERNAL_WRITES);
+        for optional in [Capabilities::EXTERNAL_WRITES, Capabilities::TRANSLATIONS] {
+            add(has_memory && self.sources.contains(optional), optional);
+        }
+        let has_translations = capabilities.contains(Capabilities::TRANSLATIONS);
         let selection = Selection {
+            has_translations,
             has_bytes,
             cells: match (has_registers, has_vectors) {
                 (false, _) => 0,

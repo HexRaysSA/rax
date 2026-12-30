@@ -370,6 +370,10 @@ impl GuestBridge {
 }
 
 impl ArmMemory for GuestBridge {
+    fn has_device_in_page(&self, page: u64) -> bool {
+        self.devices_enabled_for_range(page, 4096)
+    }
+
     fn has_allocation_tags(&self) -> bool {
         false
     }

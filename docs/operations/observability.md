@@ -157,16 +157,20 @@ feature is requested with `--record-with` and is not available, nothing runs.
 | AArch64 programs | X0 to X30, SP, PSTATE, TPIDR_EL0 | V0 to V31 | yes |
 | RV64 programs | X1 to X31 | F0 to F31, FCSR | no |
 | ARM and Thumb programs | R0 to R14, CPSR | D0 to D31 | no |
-| Machines | no | no | no |
+| x86-64 and AArch64 machines | as for programs | as for programs | yes |
+| RV64 machines, and other ARM machines except Cortex-M | as for programs | as for programs | no |
+| Cortex-M and Hexagon machines | no | no | no |
 
 - **Changes by the system.** When threads take turns, the file also has the memory
-  that system calls, signals and program loaders change. For a change of more than
-  64 KiB, `standard` only has its place, and `full` has the contents too.
+  that system calls, signals and program loaders change. In a machine whose CPUs
+  take turns, these are the changes by devices, exceptions and a debugger, and the
+  status bits in translation tables. For a change of more than 64 KiB, `standard`
+  only has its place, and `full` has the contents too.
 - **What stays unknown.** Memory that nothing has used since the start of the
   recording is unknown, not zero. So is everything after a gap, until something
   uses it again. The contents of shared mappings can change without the recorded
-  program. With `--threading-mode parallel`, threads do not see what the others
-  write, so only the accesses themselves are known.
+  program. With `--threading-mode parallel`, threads and CPUs do not see what the
+  others write, so only the accesses themselves are known.
 - **The resume flag** of x86 is always clear in the file. It belongs to the
   delivery of exceptions, and programs cannot read it.
 - **Sensitive data.** Such a file contains data of the program, for example keys
@@ -187,7 +191,9 @@ instructions the guest executes.
   translation tables of each instruction. The tables tell apart what runs at the
   same address, but they are not a process: the guest can share them, or use their
   memory again for another process. Code that changes at an address is stored in
-  each of its versions.
+  each of its versions. With memory accesses, the file also tells where each page
+  that they use is in physical memory. A reader can thus restore memory that the
+  guest reaches through several addresses.
 - **Naming the kernel.** `--record-module FILE` takes an ELF, PE or Mach-O file on
   the host, such as `vmlinux`, that the guest has in its memory. The recording then
   has its name, build ID or UUID, SHA-256 and place, and offsets refer to it. The

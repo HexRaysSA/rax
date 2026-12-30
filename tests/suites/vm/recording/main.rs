@@ -17,8 +17,9 @@ use rax::config::{BackendKind, MemorySize, ThreadingMode, VmConfig};
 use rax::vm::runtime::{Vmm, recording};
 use rax::vm::timing::ClockMode;
 use rax_digest::Sha256;
+use rax_record::audit::{audit, states};
 use rax_record::chunk::Outcome;
-use rax_record::file::{EndReason, Profile};
+use rax_record::file::{Capabilities, EndReason, Profile};
 use rax_record::image::Format;
 use rax_record::page::PageKind;
 use rax_record::session::{Place, Settings, Totals};
@@ -241,9 +242,54 @@ fn a_recording_does_not_change_the_machine() {
             guest.name
         );
         let plain = run.execute(&guest, config.clone(), None);
-        let recorded = run.execute(&guest, config, Some(run.settings()));
-        assert_eq!(recorded.retired, plain.retired, "{}", guest.name);
-        assert!(recorded.state == plain.state, "{}: other state", guest.name);
+        for profile in [Profile::Instructions, Profile::Full] {
+            let settings = Settings {
+                profile,
+                ..run.settings()
+            };
+            let recorded = run.execute(&guest, config.clone(), Some(settings));
+            assert_eq!(recorded.retired, plain.retired, "{}", guest.name);
+            assert!(recorded.state == plain.state, "{}: other state", guest.name);
+        }
+    }
+}
+
+#[test]
+fn a_file_tells_what_it_has_of_the_state() {
+    let _lock = lock();
+    let registers = Capabilities::REGISTERS
+        .with(Capabilities::VECTORS)
+        .with(Capabilities::EXTERNAL_REGISTERS);
+    let memory = Capabilities::READS
+        .with(Capabilities::WRITES)
+        .with(Capabilities::EXTERNAL_WRITES)
+        .with(Capabilities::TRANSLATIONS);
+    for guest in guests::all() {
+        let name = guest.name;
+        let run = Run::new(&guest);
+        let settings = Settings {
+            profile: Profile::Full,
+            ..run.settings()
+        };
+        run.execute(&guest, run.config(&guest), Some(settings));
+        let bytes = run.files.bytes();
+        let recording = open(&bytes);
+        let capabilities = recording.config.capabilities;
+        let has_registers = !["hexagon", "cortex-m"].contains(&name);
+        let has_memory = ["x86-64", "aarch64"].contains(&name);
+        for (part, is_there) in [(registers, has_registers), (memory, has_memory)] {
+            assert_eq!(capabilities.contains(part), is_there, "{name}: {part:?}");
+        }
+        let cells = recording.config.architecture.cells as u16;
+        states(&recording, &recording.lanes[0], |state| {
+            let registers = state.registers();
+            let is_known = |cell| registers.get(cell).is_some() == has_registers;
+            assert!((0..cells).all(is_known), "{name}");
+        })
+        .unwrap();
+        let audit = audit(&recording).unwrap();
+        assert_eq!(audit.is_some(), has_memory, "{name}");
+        assert_eq!(audit.map_or(0, |audit| audit.contradictions), 0, "{name}");
     }
 }
 

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 const CELLS: usize = 64;
 const SCALARS: usize = 31;
 
-fn record_state(settings: &mut Settings) {
+pub(super) fn record_state(settings: &mut Settings) {
     settings.profile = Profile::Standard;
     settings.sources = Capabilities::REGISTERS
         .with(Capabilities::VECTORS)
@@ -22,17 +22,17 @@ fn record_state(settings: &mut Settings) {
         .with(Capabilities::EXTERNAL_WRITES);
 }
 
-struct Noise(u64);
+pub(super) struct Noise(pub u64);
 
 impl Noise {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, end: u64) -> u64 {
+    pub fn below(&mut self, end: u64) -> u64 {
         self.next() % end
     }
 }

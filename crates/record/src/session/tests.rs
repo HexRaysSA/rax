@@ -21,7 +21,7 @@ impl Test {
         Self::with_lanes(name, LaneKind::Process, change)
     }
 
-    fn with_lanes(name: &str, lanes: LaneKind, change: impl FnOnce(&mut Settings)) -> Self {
+    pub fn with_lanes(name: &str, lanes: LaneKind, change: impl FnOnce(&mut Settings)) -> Self {
         let turn = lock(&TURN);
         let name = format!("rax-record-{}-{name}.rxt", std::process::id());
         let path = std::env::temp_dir().join(name);

@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::int_hash::IntSet;
+use rax_core::attempt::Flush;
 
 /// Sizes of large pages: 2 MiB, 4 MiB in 32-bit paging and 1 GiB.
 const LARGE_PAGE_SHIFTS: [u8; 3] = [21, 22, 30];
@@ -44,7 +45,12 @@ impl Mmu {
     /// Flush the entire TLB by advancing the generation counter.
     #[inline]
     pub fn flush_tlb(&mut self) {
-        self.flush_tlb_of_address_space();
+        self.access_log.flush(Flush::All);
+        self.drop_translations();
+    }
+
+    fn drop_translations(&mut self) {
+        self.drop_private_translations();
         self.global_generation = GLOBAL_PAGE | self.tlb_generation;
         self.large_pages.clear();
         #[cfg(feature = "smir-jit")]
@@ -55,6 +61,12 @@ impl Mmu {
     /// CR4.PGE is set (Intel SDM Vol. 3A 4.10.4.1).
     #[inline]
     pub(super) fn flush_tlb_of_address_space(&mut self) {
+        self.access_log.flush(Flush::Private);
+        self.drop_private_translations();
+    }
+
+    #[inline]
+    fn drop_private_translations(&mut self) {
         self.tlb_generation += 1;
         if self.tlb_generation & GLOBAL_PAGE != 0 {
             self.tlb.fill(TlbEntry::default());
@@ -121,8 +133,13 @@ impl Mmu {
     /// large page. Intel SDM Vol. 3A 4.10.4.1 permits INVLPG to invalidate more
     /// than one page.
     pub fn invlpg(&mut self, vaddr: u64) {
-        if self.large_pages.contains(vaddr) || self.is_code_page(vaddr) {
+        if self.large_pages.contains(vaddr) {
             self.flush_tlb();
+            return;
+        }
+        self.access_log.flush(Flush::Page(vaddr));
+        if self.is_code_page(vaddr) {
+            self.drop_translations();
             return;
         }
         let vpn = vaddr >> 12;
@@ -188,6 +205,41 @@ mod tests {
 
     fn translate(mmu: &mut Mmu, vaddr: u64, sregs: &SystemRegisters) -> u64 {
         mmu.translate(vaddr, AccessType::Read, sregs).unwrap()
+    }
+
+    #[test]
+    fn the_log_tells_which_translations_go() {
+        let (mut mmu, _, sregs) = mmu(0);
+        mmu.access_log.set(true);
+        translate(&mut mmu, LARGE, &sregs);
+        let small = SMALL + 0x5123;
+        type Change = fn(&mut Mmu, u64);
+        let changes: [(Change, u64, Flush); 5] = [
+            (Mmu::invlpg, small, Flush::Page(small)),
+            (Mmu::invlpg, LARGE, Flush::All),
+            (|mmu, _| mmu.flush_tlb(), 0, Flush::All),
+            (
+                |mmu, value| mmu.flush_tlb_after_control_write(3, value),
+                PML4,
+                Flush::Private,
+            ),
+            (
+                |mmu, value| mmu.flush_tlb_after_control_write(4, value),
+                0,
+                Flush::All,
+            ),
+        ];
+        for (change, value, flush) in changes {
+            mmu.access_log.clear();
+            change(&mut mmu, value);
+            assert_eq!(mmu.access_log.flushes(), [flush], "{value:#x}");
+        }
+        // Every translation goes with the code, but the tables are not asked
+        // again for other pages.
+        mmu.access_log.clear();
+        mmu.mark_code_page(small & !0xfff);
+        mmu.invlpg(small);
+        assert_eq!(mmu.access_log.flushes(), [Flush::Page(small)]);
     }
 
     #[test]

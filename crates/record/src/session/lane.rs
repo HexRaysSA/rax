@@ -3,18 +3,20 @@
 use super::control::Verdict;
 use super::layout::{Layout, Match, Region};
 use super::memory::Memory;
+use super::pages::{Pages, Translation};
 use super::plan::{Point, Points};
 use super::queue::{Receiver, Sender, queue};
 use super::registers::Registers;
 use super::track::Track;
-use super::{Context, Here, LONGEST, Session, Skip, lock};
+use super::{Context, Here, LONGEST, LaneKind, Session, Skip, lock};
 use crate::chunk::{Capture, Event, Outcome};
 use crate::file::EndReason;
 use crate::flow;
 use crate::form::Site;
-use crate::system::SystemEvent;
+use crate::system::{PAGE_BITS, Stored, SystemEvent};
+use crate::translation::{in_pages, offset};
 use crate::wire::{FormatError, Result};
-use rax_core::attempt::Domain;
+use rax_core::attempt::{Domain, Flush};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -91,6 +93,7 @@ pub(super) struct Lane {
     domain: Option<Domain>,
     registers: Registers,
     memory: Memory,
+    pages: Pages,
     /// Window and context of the last recorded instruction.
     last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
@@ -123,6 +126,11 @@ impl Lane {
             domain: None,
             registers: Registers::new(selection.cells),
             memory: Memory::new(selection.has_memory, selection.longest, elsewhere),
+            pages: Pages::new(
+                selection.has_translations,
+                // Another CPU can change the tables at any time.
+                session.lanes == LaneKind::Cpu,
+            ),
             last: None,
             gap: 0,
             omitted: 0,
@@ -258,10 +266,12 @@ impl Lane {
         if self.last.map(|last| last.0) != Some(window) {
             self.capture.event(Event::Window { number: window });
             self.memory.forget();
+            self.pages.forget();
         } else if self.gap != 0 {
             let instructions = Some(self.gap);
             self.capture.event(Event::Gap { instructions });
             self.memory.forget();
+            self.pages.forget();
         }
         if self.last.map(|last| last.1) != Some(context) {
             self.capture.event(Event::Switch { context });
@@ -273,6 +283,87 @@ impl Lane {
         }
         if let Some(event) = self.memory.resume(self.context.space) {
             self.capture.event(event);
+            self.pages.forget();
+        }
+    }
+
+    /// The last recorded instruction was the last one of its CPU, which has given
+    /// up `flushes` since it began. Reports what this has changed.
+    #[inline]
+    pub fn settle_pages(&mut self, flushes: &[Flush], translation: &dyn Translation) {
+        let tables = translation.tables();
+        if let Some(domain) = self.domain.filter(|domain| domain.tables != tables) {
+            self.describe(Some(Domain { tables, ..domain }));
+        }
+        self.pages.flush(flushes);
+        let tell = |event: SystemEvent| self.capture.event(event.encode());
+        self.pages.refresh(translation, tell);
+    }
+
+    /// See [`super::flushed`].
+    pub fn flushed(&mut self, flushes: &[Flush]) {
+        self.pages.flush(flushes);
+    }
+
+    /// See [`super::Step::find_pages`].
+    #[inline]
+    pub fn find_pages(&mut self, can_change: bool, translation: &dyn Translation) {
+        let tell = |event: SystemEvent| self.capture.event(event.encode());
+        self.pages.catch_up(can_change, translation, tell);
+    }
+
+    /// See [`super::Step::use_pages`].
+    #[inline]
+    pub fn use_pages(
+        &mut self,
+        is_write: bool,
+        (address, length): (u64, u64),
+        translation: &dyn Translation,
+    ) {
+        for (address, _) in in_pages(address, length) {
+            let tell = |event: SystemEvent| self.capture.event(event.encode());
+            // A store to an unknown place can have changed any memory.
+            if !self.pages.use_page(address, translation, tell) && is_write {
+                self.memory.lose();
+            }
+        }
+    }
+
+    /// See [`super::stored`].
+    pub fn stored(&mut self, (address, length): (u64, u64), read: impl FnOnce(&mut [u8]) -> bool) {
+        if length == u64::MAX {
+            self.memory.lose();
+            return;
+        }
+        let place = (self.context.space, self.records());
+        let has_room = self.capture.weight() < MAX_WEIGHT;
+        let read = |bytes: &mut [u8]| has_room && read(bytes);
+        let stored = match self.memory.change(place, (address, length), read) {
+            Some(Event::Memory { bytes, .. }) => Stored::Bytes(bytes),
+            Some(_) => Stored::Unknown(length),
+            None => return,
+        };
+        let event = SystemEvent::Stored { address, stored };
+        self.capture.event(event.encode());
+    }
+
+    /// See [`super::delivered`].
+    pub fn delivered(&mut self, address: u64, bytes: &[u8], translation: &dyn Translation) {
+        let mut rest = bytes;
+        for (address, length) in in_pages(address, bytes.len() as u64) {
+            let (part, others) = rest.split_at(length as usize);
+            rest = others;
+            match translation.find(address) {
+                Some(frame) if frame.is_device => {}
+                Some(frame) => {
+                    let physical = frame.number << PAGE_BITS | offset(address);
+                    self.stored((physical, length), |bytes| {
+                        bytes.copy_from_slice(part);
+                        true
+                    });
+                }
+                None => self.memory.lose(),
+            }
         }
     }
 
@@ -301,6 +392,12 @@ impl Lane {
     #[inline]
     pub fn has_memory(&self) -> bool {
         self.session.selection.has_memory
+    }
+
+    /// Whether it also has the physical addresses of loads and stores.
+    #[inline]
+    pub fn has_translations(&self) -> bool {
+        self.session.selection.has_translations
     }
 
     /// The accesses of the current instruction belong here if it is recorded.
@@ -332,6 +429,7 @@ impl Lane {
         if last.map(|last| last.tables) != Some(domain.tables) {
             let event = SystemEvent::Space(domain.tables);
             self.capture.event(event.encode());
+            self.pages.activate(domain.tables);
         }
         if last.map(|last| last.privilege) != Some(domain.privilege) {
             let level = domain.privilege.into();

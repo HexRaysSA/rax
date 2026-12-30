@@ -670,6 +670,37 @@ impl Mmu {
         }
     }
 
+    /// The physical address for `va` and whether TTBR1 translates it, regardless
+    /// of the access flag and of permissions. Returns `None` if it is not mapped.
+    pub fn locate(&self, va: u64, memory: &dyn ArmMemory) -> Option<(u64, bool)> {
+        if !self.config.enabled {
+            return Some((va, false));
+        }
+        let (base, tsz, granule) = self.select_ttbr(va).ok()?;
+        let input_bits = 64 - u32::from(tsz) - granule.page_offset_bits();
+        let mut level = 4 - input_bits.div_ceil(granule.bits_per_level()) as u8;
+        let mut table = base & 0x0000_FFFF_FFFF_F000;
+        loop {
+            let address = table + self.level_index(va, level, granule) * 8;
+            let value = memory
+                .atomic_load_le(address, 8, std::sync::atomic::Ordering::Acquire)
+                .ok()?;
+            let entry = PageTableEntry::from_raw(match memory.is_big_endian() {
+                true => value.swap_bytes(),
+                false => value,
+            });
+            if !entry.is_valid() || (level == 3 && !entry.is_table()) {
+                return None;
+            }
+            if level == 3 || !entry.is_table() {
+                let is_upper = va >> 63 != 0;
+                return Some((self.compute_pa(va, &entry, level, granule), is_upper));
+            }
+            table = entry.output_address(granule, level);
+            level += 1;
+        }
+    }
+
     /// Select TTBR based on virtual address.
     fn select_ttbr(&self, va: u64) -> Result<(u64, u8, TranslationGranule), TranslationFault> {
         // Check if address is in TTBR0 or TTBR1 range

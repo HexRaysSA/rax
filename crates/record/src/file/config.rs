@@ -100,6 +100,9 @@ capabilities! {
     /// Threads that start or end, and the end of processes. For a machine, the
     /// CPUs that start or stop.
     LIFECYCLE = 17, "lifecycle";
+    /// The physical page behind each address of a load or store. Changes of the
+    /// memory from outside have physical addresses.
+    TRANSLATIONS = 18, "translations";
 }
 
 impl Capabilities {

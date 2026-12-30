@@ -205,6 +205,14 @@ impl Shadow {
         })
     }
 
+    /// All known bytes with their addresses, in no particular order.
+    pub fn bytes(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
+        self.pages[..self.used].iter().flat_map(|page| {
+            let known = (0..PAGE).filter(|at| page.known[at / 64] >> (at % 64) & 1 != 0);
+            known.map(|at| ((page.number << PAGE_BITS) + at as u64, page.bytes[at]))
+        })
+    }
+
     /// Forgets `length` bytes whose new contents were not recorded.
     pub fn forget(&mut self, address: u64, length: u64) {
         let last = address.saturating_add(length);
@@ -286,8 +294,10 @@ mod tests {
                     assert_eq!(shadow.load(address, size), expected, "round {round}");
                 }
             }
+            assert_eq!(shadow.bytes().collect::<HashMap<_, _>>(), model);
             shadow.clear();
             assert_eq!(shadow.load(0xfe0, 1), None);
+            assert_eq!(shadow.bytes().next(), None);
         }
     }
 

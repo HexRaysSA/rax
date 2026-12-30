@@ -28,6 +28,44 @@ pub struct Tables {
     pub tag: u64,
 }
 
+/// Bits of an address inside a [`Frame`].
+pub const PAGE_BITS: u32 = 12;
+
+/// Which tables a translation belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Reach {
+    /// Those with the current [`Tables::root`], or no translation at all.
+    #[default]
+    Root,
+    /// Those with the current [`Tables::upper`].
+    Upper,
+    /// Any tables, because the CPU keeps the translation when it changes them.
+    Everywhere,
+}
+
+/// Where the page of a virtual address is. A page has 4 KiB here, also if the
+/// CPU translates more bytes at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    /// The physical address without its lowest [`PAGE_BITS`] bits.
+    pub number: u64,
+    pub reach: Reach,
+    /// Whether the CPU knows that a device answers there instead of memory.
+    pub is_device: bool,
+}
+
+/// Cached translations that a CPU gives up. If the tables in memory have changed,
+/// it uses other ones from now on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flush {
+    All,
+    /// All that belong to a single address space, see [`Reach::Root`].
+    Private,
+    /// Those of the page with this address in any address space. If it belongs to
+    /// a block of up to 2 MiB that one entry maps, those of the whole block.
+    Page(u64),
+}
+
 /// The rights and the address space with which a CPU runs an instruction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Domain {

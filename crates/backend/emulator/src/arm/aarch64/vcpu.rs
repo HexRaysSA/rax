@@ -2,6 +2,7 @@
 
 use super::*;
 use rax_contracts::CpuPowerRequest;
+use rax_core::attempt::{Domain, Frame};
 use rax_model_arm::common::features::ArmFeatures;
 
 impl Aarch64Vcpu {
@@ -764,6 +765,15 @@ impl VCpu for Aarch64Vcpu {
     fn read_registers(&self, cells: &mut [u64]) -> bool {
         self.cpu.copy_registers(cells);
         true
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.cpu.domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        // User mode has no physical addresses.
+        self.user.is_none().then(|| self.cpu.find_frame(address))?
     }
 
     fn supports_mem_hooks(&self) -> bool {

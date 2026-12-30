@@ -73,45 +73,13 @@ impl Vmm {
     fn debug_ram(&self) -> Result<Ram<'_>> {
         let software_x86 =
             self.checkpoint_config.arch == ArchKind::X86_64 && self.vm.as_any().is::<EmulatorVm>();
-        let mut holes = self.mmio_bus.ranges()?;
-        if let Some(platform) = self.riscv_platform() {
-            holes.extend(platform.controller_ranges());
-        }
-        if let Some(devices) = &self.pci_devices {
-            // The software MMU diverts this entire aperture, including
-            // unassigned BAR space, from the modeled physical backing.
-            if software_x86 {
-                if let Some(fw) = self.pc_devices.as_ref().and_then(|pc| pc.firmware.as_ref()) {
-                    let lo = fw.layout().low_end;
-                    let hi = rax_devices::interrupt::ioapic::IOAPIC_BASE;
-                    if hi > lo {
-                        holes.push(MmioRange {
-                            base: lo,
-                            len: hi - lo,
-                        });
-                    }
-                } else if self.checkpoint_config.pci_devices {
-                    holes.push(MmioRange {
-                        base: PCI_MMIO_AP_BASE,
-                        len: PCI_MMIO_AP_END - PCI_MMIO_AP_BASE,
-                    });
-                }
-            }
-            holes.extend(
-                devices
-                    .bridge()
-                    .lock()
-                    .map_err(|_| Error::Emulator("debug PCI lock poisoned".into()))?
-                    .mmio_ranges(),
-            );
-        }
         Ok(Ram {
             memory: self.guest_mem.memory(),
             // Software x86 deliberately models the overflow backing as RAM.
             // Native Intel registration maps the reported RAM window only.
             reported: (self.checkpoint_config.arch == ArchKind::X86_64 && !software_x86)
                 .then_some(self.guest_mem.size()),
-            holes,
+            holes: self.device_ranges()?,
         })
     }
     fn debug_memory_plan(

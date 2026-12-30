@@ -4,14 +4,15 @@
 //!
 //! These are events with codes from [`FIRST_OPTIONAL`] on. They do not change
 //! how a chunk is read. A process, its modules and its mappings, and the
-//! privilege and the translation tables of a CPU, are a state: they hold from the
-//! position of an event until another one changes them, also in the chunks that
-//! follow and in lanes that separate from this one.
+//! privilege, the translation tables and the known pages of a CPU, are a state:
+//! they hold from the position of an event until another one changes them, also in
+//! the chunks that follow and in lanes that separate from this one.
 
 use crate::chunk::{Event, FIRST_OPTIONAL};
 use crate::image::Format;
 use crate::wire::{Cursor, FormatError, Result, put_varint};
-pub use rax_core::attempt::{Change, Tables};
+use rax_core::attempt::Frame;
+pub use rax_core::attempt::{Change, PAGE_BITS, Reach, Tables};
 
 /// Codes of the events.
 pub mod code {
@@ -32,6 +33,8 @@ pub mod code {
     pub const THREAD: u16 = FIRST_OPTIONAL + 12;
     pub const ENDED: u16 = FIRST_OPTIONAL + 13;
     pub const CPU: u16 = FIRST_OPTIONAL + 14;
+    pub const TRANSLATED: u16 = FIRST_OPTIONAL + 15;
+    pub const STORED: u16 = FIRST_OPTIONAL + 16;
 }
 
 /// What can be done with mapped memory.
@@ -174,6 +177,32 @@ pub enum End {
     Killed(u64),
 }
 
+/// Where a virtual page is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Page {
+    /// The physical address without its lowest [`PAGE_BITS`] bits.
+    pub frame: u64,
+    /// Whether something else than memory answers there, for example a device.
+    pub is_device: bool,
+}
+
+impl Page {
+    pub(crate) fn of(frame: Frame) -> Self {
+        Self {
+            frame: frame.number,
+            is_device: frame.is_device,
+        }
+    }
+}
+
+/// What was stored in physical memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stored {
+    Bytes(Vec<u8>),
+    /// This many bytes, whose contents are not known.
+    Unknown(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemEvent {
     /// The instructions that follow belong to this process and this address
@@ -235,6 +264,21 @@ pub enum SystemEvent {
         number: u64,
         change: Change,
     },
+    /// The tables of the CPU put a virtual page somewhere else than before, or
+    /// nowhere.
+    Translated {
+        /// The virtual address without its lowest [`PAGE_BITS`] bits.
+        number: u64,
+        reach: Reach,
+        page: Option<Page>,
+    },
+    /// Something else than an instruction has changed physical memory: a device,
+    /// the CPU while it delivers an exception, or when it sets a status bit in its
+    /// tables.
+    Stored {
+        address: u64,
+        stored: Stored,
+    },
 }
 
 impl SystemEvent {
@@ -255,6 +299,8 @@ impl SystemEvent {
             Self::ThreadStarted { .. } | Self::ThreadEnded { .. } => code::THREAD,
             Self::ProcessEnded { .. } => code::ENDED,
             Self::Cpu { .. } => code::CPU,
+            Self::Translated { .. } => code::TRANSLATED,
+            Self::Stored { .. } => code::STORED,
         }
     }
 
@@ -337,6 +383,25 @@ impl SystemEvent {
             Self::Cpu { number, change } => {
                 let known = CHANGES.iter().find(|known| known.1 == *change);
                 put(&[*number, known.map_or(0, |known| known.0)]);
+            }
+            Self::Translated {
+                number,
+                reach,
+                page,
+            } => {
+                let flags = page.map_or(0, |page| MAPPED | u64::from(page.is_device) * DEVICE);
+                put(&[*number, *reach as u64 | flags]);
+                if let Some(page) = page {
+                    put(&[page.frame]);
+                }
+            }
+            Self::Stored { address, stored } => {
+                let (length, bytes) = match stored {
+                    Stored::Bytes(bytes) => (bytes.len() as u64, &bytes[..]),
+                    Stored::Unknown(length) => (*length, &[][..]),
+                };
+                put(&[*address, length]);
+                put_bytes(&mut payload, bytes);
             }
         }
         Event::Other {
@@ -456,10 +521,42 @@ impl SystemEvent {
                     change: *change,
                 }
             }
+            code::TRANSLATED => {
+                let (number, flags) = (cursor.varint()?, cursor.varint()?);
+                let reach = [Reach::Root, Reach::Upper, Reach::Everywhere];
+                let reach = reach.get((flags % MAPPED) as usize);
+                let page = match flags & MAPPED {
+                    0 => None,
+                    _ => Some(Page {
+                        frame: cursor.varint()?,
+                        is_device: flags & DEVICE != 0,
+                    }),
+                };
+                Self::Translated {
+                    number,
+                    reach: *reach.ok_or(FormatError::Invalid("translation"))?,
+                    page,
+                }
+            }
+            code::STORED => {
+                let (address, length) = (cursor.varint()?, cursor.varint()?);
+                let bytes = bytes(cursor)?;
+                let stored = match bytes.len() as u64 {
+                    known if known == length => Stored::Bytes(bytes.to_vec()),
+                    0 => Stored::Unknown(length),
+                    _ => return Err(FormatError::Invalid("contents of memory")),
+                };
+                Self::Stored { address, stored }
+            }
             _ => return Ok(None),
         }))
     }
 }
+
+/// Flag of a translation, whose lower bits are its [`Reach`]: there is a page.
+const MAPPED: u64 = 4;
+/// See [`Page::is_device`].
+const DEVICE: u64 = 8;
 
 /// Codes for what happens to a CPU.
 const CHANGES: [(u64, Change); 4] = [
@@ -624,6 +721,32 @@ mod tests {
                 number: 0,
                 change: Change::Saved,
             },
+            SystemEvent::Translated {
+                number: u64::MAX >> PAGE_BITS,
+                reach: Reach::Everywhere,
+                page: None,
+            },
+            SystemEvent::Translated {
+                number: 0,
+                reach: Reach::Upper,
+                page: Some(Page {
+                    frame: 0xfee00,
+                    is_device: true,
+                }),
+            },
+            SystemEvent::Translated {
+                number: 5,
+                reach: Reach::Root,
+                page: Some(Page::default()),
+            },
+            SystemEvent::Stored {
+                address: 0x1234,
+                stored: Stored::Bytes(vec![1, 2, 3]),
+            },
+            SystemEvent::Stored {
+                address: 0x1234,
+                stored: Stored::Unknown(1 << 40),
+            },
         ]
     }
 
@@ -660,6 +783,9 @@ mod tests {
         assert!(SystemEvent::decode(code::THREAD, &[1, 3, 0]).is_err());
         assert!(SystemEvent::decode(code::ENDED, &[1, 0, 0]).is_err());
         assert!(SystemEvent::decode(code::SPACE, &[2, 0, 0, 0]).is_err());
+        // An unknown kind of tables, and fewer bytes than the length.
+        assert!(SystemEvent::decode(code::TRANSLATED, &[1, 7, 1]).is_err());
+        assert!(SystemEvent::decode(code::STORED, &[1, 3, 2, 0, 0]).is_err());
         // Later versions can know more about a CPU.
         assert_eq!(SystemEvent::decode(code::CPU, &[1, 9]), Ok(None));
         let interrupt = SystemEvent::decode(code::EXCEPTION, &[1, 9, 0, 0, 0, 0, 0]);

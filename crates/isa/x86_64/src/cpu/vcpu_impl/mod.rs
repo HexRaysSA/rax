@@ -2,6 +2,7 @@
 
 use super::*;
 use rax_contracts::OwnerChanges;
+use rax_core::attempt::{Domain, Frame};
 use rax_memory::log::AccessLog;
 
 impl X86_64Vcpu {
@@ -349,6 +350,14 @@ impl VCpu for X86_64Vcpu {
     fn read_registers(&self, cells: &mut [u64]) -> bool {
         self.copy_registers(cells);
         true
+    }
+
+    fn domain(&self) -> Option<Domain> {
+        Some(self.attempt_domain())
+    }
+
+    fn find_frame(&self, address: u64) -> Option<Frame> {
+        self.mmu.find_frame(address, &self.sregs)
     }
 
     fn translate_addr(&mut self, vaddr: u64, access: rax_contracts::MemAccess) -> Result<u64> {

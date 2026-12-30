@@ -6,6 +6,7 @@
 //! CPU. It has all bytes, and it separates the accesses of the instruction from
 //! those with which the CPU delivers an exception before or after it.
 
+use rax_core::attempt::Flush;
 use std::ops::Range;
 use std::sync::{Mutex, PoisonError};
 
@@ -43,17 +44,22 @@ pub enum Part {
     After,
 }
 
+/// More single pages than this count as [`Flush::All`].
+const FLUSHES: usize = 16;
+
 /// The accesses of a CPU since the last [`Self::clear`].
 ///
 /// While the log is on, the CPU does each access on its own, where it would
-/// otherwise combine them. Instruction fetches and walks of translation tables
-/// are not in the log.
+/// otherwise combine them. Instruction fetches and loads from translation tables
+/// are not in the log, but it has the status bits that a CPU sets in them, see
+/// [`Self::table_entries`].
 #[derive(Debug, Default)]
 pub struct AccessLog {
     is_on: bool,
     /// Some CPUs load with a shared reference. The others and the owner of the
     /// log never have to lock it.
     accesses: Mutex<Accesses>,
+    flushes: Vec<Flush>,
 }
 
 #[derive(Debug, Default)]
@@ -73,20 +79,38 @@ struct Entry {
     /// The contents if they have at most eight bytes, or else their position.
     value: u64,
     size: u32,
-    is_write: bool,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Load,
+    Store,
+    /// The CPU has changed an entry of a translation table on its own.
+    Table,
+}
+
+impl Kind {
+    #[inline(always)]
+    fn of(is_write: bool) -> Self {
+        match is_write {
+            true => Self::Store,
+            false => Self::Load,
+        }
+    }
 }
 
 const WORD: usize = 8;
 
 impl Accesses {
     #[inline]
-    fn word(&mut self, is_write: bool, address: u64, size: u8, value: u64) {
+    fn word(&mut self, kind: Kind, address: u64, size: u8, value: u64) {
         debug_assert!((1..=WORD as u8).contains(&size));
         self.entries.push(Entry {
             address,
             value: value & u64::MAX >> (64 - 8 * u32::from(size)),
             size: size.into(),
-            is_write,
+            kind,
         });
     }
 
@@ -107,7 +131,7 @@ impl Accesses {
             address,
             value,
             size: bytes.len() as u32,
-            is_write,
+            kind: Kind::of(is_write),
         });
     }
 
@@ -135,7 +159,7 @@ impl Accesses {
             }
         };
         Access {
-            is_write: entry.is_write,
+            is_write: entry.kind != Kind::Load,
             address: entry.address,
             contents,
         }
@@ -168,8 +192,10 @@ impl AccessLog {
         accesses.bytes.clear();
         accesses.first = 0;
         accesses.end = None;
+        self.flushes.clear();
     }
 
+    /// Whether there are no accesses.
     pub fn is_empty(&mut self) -> bool {
         self.own().entries.is_empty()
     }
@@ -194,7 +220,35 @@ impl AccessLog {
     /// `value` count.
     #[inline]
     pub fn word(&mut self, is_write: bool, address: u64, size: u8, value: u64) {
-        self.own().word(is_write, address, size, value);
+        self.own().word(Kind::of(is_write), address, size, value);
+    }
+
+    /// The CPU has changed status bits of an entry of a translation table, which
+    /// has `size` bytes at the physical `address` and contains `value` now. This
+    /// happens in front of the access that needs the entry.
+    pub fn table_entry(&mut self, address: u64, size: u8, value: u64) {
+        if self.is_on {
+            self.own().word(Kind::Table, address, size, value);
+        }
+    }
+
+    /// The CPU gives up cached translations.
+    pub fn flush(&mut self, flush: Flush) {
+        if !self.is_on || self.flushes.first() == Some(&Flush::All) {
+            return;
+        }
+        if flush == Flush::All || self.flushes.len() == FLUSHES {
+            self.flushes.clear();
+            self.flushes.push(Flush::All);
+        } else if self.flushes.last() != Some(&flush) {
+            self.flushes.push(flush);
+        }
+    }
+
+    /// Which translations the CPU has given up since the last [`Self::clear`].
+    #[inline]
+    pub fn flushes(&self) -> &[Flush] {
+        &self.flushes
     }
 
     /// Adds an access of any size.
@@ -205,7 +259,7 @@ impl AccessLog {
     /// [`Self::word`] for a CPU that has only a shared reference.
     pub fn word_shared(&self, is_write: bool, address: u64, size: u8, value: u64) {
         let mut accesses = self.accesses.lock().unwrap_or_else(PoisonError::into_inner);
-        accesses.word(is_write, address, size, value);
+        accesses.word(Kind::of(is_write), address, size, value);
     }
 
     /// [`Self::add`] for a CPU that has only a shared reference.
@@ -215,9 +269,27 @@ impl AccessLog {
     }
 
     /// The accesses of `part` in their order.
+    #[inline]
     pub fn accesses(&mut self, part: Part) -> impl Iterator<Item = Access<'_>> {
+        self.entries(part, |kind| kind != Kind::Table)
+    }
+
+    /// The entries of translation tables that the CPU has changed on its own
+    /// during `part`, as stores with physical addresses.
+    #[inline]
+    pub fn table_entries(&mut self, part: Part) -> impl Iterator<Item = Access<'_>> {
+        self.entries(part, |kind| kind == Kind::Table)
+    }
+
+    #[inline]
+    fn entries(
+        &mut self,
+        part: Part,
+        selects: impl Fn(Kind) -> bool,
+    ) -> impl Iterator<Item = Access<'_>> {
         let accesses = &*self.own();
         let entries = accesses.entries[accesses.range(part)].iter();
+        let entries = entries.filter(move |entry| selects(entry.kind));
         entries.map(|entry| accesses.read(entry))
     }
 }
@@ -266,6 +338,53 @@ mod tests {
         log.clear();
         assert!(log.is_empty());
         assert!(addresses(&mut log, Part::Instruction).is_empty());
+    }
+
+    #[test]
+    fn table_entries_are_not_accesses() {
+        let mut log = AccessLog::default();
+        log.table_entry(0x1000, 8, 0x67);
+        assert!(log.is_empty());
+        log.set(true);
+        log.word(false, 0xffff_0000, 1, 5);
+        log.table_entry(0x1000, 8, 0x67);
+        log.leave();
+        log.table_entry(0x2000, 4, u64::MAX);
+        assert_eq!(addresses(&mut log, Part::Instruction), [0xffff_0000]);
+        assert!(addresses(&mut log, Part::After).is_empty());
+        let mut entries =
+            |part| -> Vec<Access<'static>> { log.table_entries(part).map(word_of).collect() };
+        assert_eq!(entries(Part::Instruction), [word(true, 0x1000, 8, 0x67)]);
+        let expected = [word(true, 0x2000, 4, 0xffff_ffff)];
+        assert_eq!(entries(Part::After), expected);
+    }
+
+    fn word_of(access: Access<'_>) -> Access<'static> {
+        match access.contents {
+            Contents::Word { size, value } => word(access.is_write, access.address, size, value),
+            Contents::Bytes(_) => unreachable!("an entry has at most eight bytes"),
+        }
+    }
+
+    #[test]
+    fn many_flushes_become_one_of_everything() {
+        let mut log = AccessLog::default();
+        log.flush(Flush::All);
+        assert_eq!(log.flushes(), []);
+        log.set(true);
+        log.flush(Flush::Page(0x1000));
+        log.flush(Flush::Page(0x1000));
+        log.flush(Flush::Private);
+        assert_eq!(log.flushes(), [Flush::Page(0x1000), Flush::Private]);
+        log.flush(Flush::All);
+        log.flush(Flush::Private);
+        assert_eq!(log.flushes(), [Flush::All]);
+        log.clear();
+        assert_eq!(log.flushes(), []);
+        for page in 0..=FLUSHES as u64 {
+            log.flush(Flush::Page(page << 12));
+        }
+        assert_eq!(log.flushes(), [Flush::All]);
     }
 
     #[test]

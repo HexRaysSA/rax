@@ -15,12 +15,14 @@ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, Gu
 mod atomic;
 mod device;
 mod direct;
+mod journal;
 mod processors;
 mod write_watch;
 
 pub use device::DeviceMemory;
 pub(crate) use direct::DirectWriters;
 pub use direct::DirectWrites;
+pub use journal::DeviceJournal;
 pub use write_watch::{WriteSnapshot, WriteWatch};
 
 /// Raw RAM fast paths use tracked stores while a stopped-writer-created
@@ -370,6 +372,7 @@ pub struct MemoryDomain {
     code_pages: OnceLock<Arc<CodePageDirectory>>,
     /// Live monitors that this domain registered.
     monitors: Arc<AtomicU32>,
+    device_journal: DeviceJournal,
 }
 enum DomainGuards<'a> {
     One(MutexGuard<'a, State>),
@@ -481,9 +484,15 @@ impl MemoryDomain {
             _backing: memory.clone(),
             code_pages: OnceLock::new(),
             monitors: Arc::default(),
+            device_journal: DeviceJournal::default(),
         });
         registry.views.insert(key, Arc::downgrade(&domain));
         domain
+    }
+
+    /// What [`DeviceMemory`] and [`write_scatter`] store.
+    pub fn device_journal(&self) -> &DeviceJournal {
+        &self.device_journal
     }
 
     /// Report a finished store to the directory of compiled pages. `memory` is
@@ -1086,6 +1095,7 @@ pub fn write_scatter(
     let cpd = CodePageDirectory::for_memory(memory);
     for &(address, bytes) in pieces {
         cpd.notify_write_memory(memory, address, bytes.len(), None);
+        domain.device_journal.add(address, bytes.len());
     }
     Ok(())
 }

@@ -12,12 +12,20 @@
 //!
 //! [`observe`] tells what the address space of the guest contains. A lane
 //! reports it with its first instruction, and later what has changed.
+//!
+//! The CPUs of a machine have virtual addresses, but the memory that they share
+//! with devices has physical ones. A [`Step`] therefore also reports the pages
+//! that its instruction uses, and [`stored`] everything else that changes the
+//! memory.
 
 mod control;
 mod file;
 mod lane;
 mod layout;
+#[cfg(test)]
+pub(crate) mod machine_tests;
 mod memory;
+mod pages;
 mod plan;
 mod queue;
 mod registers;
@@ -30,6 +38,7 @@ mod track;
 mod usage;
 
 pub use layout::{Loaded, Region, Source};
+pub use pages::Translation;
 pub use plan::{Place, Plan, Range, parse_number, parse_size};
 pub use settings::{Feature, Filter, Settings};
 pub use usage::Usage;
@@ -43,7 +52,7 @@ use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
 use memory::Elsewhere;
-use rax_core::attempt::Domain;
+use rax_core::attempt::{Domain, Flush};
 use rax_core::stops::StopRanges;
 use rax_core::time::Instant;
 use settings::Selection;
@@ -417,6 +426,51 @@ impl Step {
         }
     }
 
+    /// Whether the recording needs [`Self::find_pages`], [`Self::use_pages`],
+    /// [`Self::stored`] and [`Self::settle`].
+    #[inline]
+    pub fn needs_translations(&self) -> bool {
+        self.is_recorded() && self.0.has_translations()
+    }
+
+    /// Finds out where the known pages are if this is not the CPU that has run the
+    /// last instruction. `translation` describes the CPU after the instruction,
+    /// and `has_stored` tells whether that could have changed its tables. This
+    /// and the next two functions come before everything else that is reported
+    /// about an instruction.
+    #[inline]
+    pub fn find_pages(&mut self, has_stored: bool, translation: &impl Translation) {
+        if self.needs_translations() {
+            self.0.find_pages(has_stored, translation);
+        }
+    }
+
+    /// The instruction loads or stores `length` bytes at the virtual `address`.
+    /// This is reported for every access before the first one of them.
+    #[inline]
+    pub fn use_pages(
+        &mut self,
+        is_write: bool,
+        address: u64,
+        length: u64,
+        translation: &impl Translation,
+    ) {
+        if self.needs_translations() {
+            self.0.use_pages(is_write, (address, length), translation);
+        }
+    }
+
+    /// The CPU has stored `bytes` at a physical `address` on its own, so that it
+    /// could run the instruction.
+    pub fn stored(&mut self, address: u64, bytes: &[u8]) {
+        if self.needs_translations() {
+            self.0.stored((address, bytes.len() as u64), |now| {
+                now.copy_from_slice(bytes);
+                true
+            });
+        }
+    }
+
     /// Reports a load or store of up to eight bytes. Those that the
     /// instruction has completed are reported in their order, also if it fails
     /// afterwards.
@@ -452,6 +506,23 @@ impl Step {
         IS_RUNNING.set(false);
         LANE.set(Some(self.0));
     }
+
+    /// [`Self::end`] for a CPU of a machine. It has given up the cached
+    /// translations `flushes` during the instruction, and `translation` describes
+    /// it after that.
+    #[inline]
+    pub fn settle(
+        self,
+        outcome: Option<Outcome>,
+        flushes: &[Flush],
+        translation: &impl Translation,
+    ) {
+        let needs_translations = self.needs_translations();
+        self.end(outcome);
+        if needs_translations {
+            with_memory(|lane| lane.settle_pages(flushes, translation));
+        }
+    }
 }
 
 /// Something else than an instruction has changed `length` bytes at `address`
@@ -483,6 +554,49 @@ fn changed_now(space: u64, address: u64, length: u64, read: impl FnOnce(&mut [u8
                 session.elsewhere.change();
             }
         }
+    }
+}
+
+/// Number of register cells that the recording has, see [`Step::before`].
+pub fn register_cells() -> usize {
+    current().map_or(0, |session| session.selection.cells)
+}
+
+/// Whether the recording has the memory accesses of the instructions.
+pub fn has_memory() -> bool {
+    HAS_MEMORY.load(Ordering::Relaxed)
+}
+
+/// Something else than an instruction has changed `length` bytes at the physical
+/// `address` since the last instruction of this thread. `read` is that of
+/// [`changed`]. If it is not known where the change was, `length` is
+/// [`u64::MAX`].
+pub fn stored(address: u64, length: u64, read: impl FnOnce(&mut [u8]) -> bool) {
+    with_memory(|lane| lane.stored((address, length), read));
+}
+
+/// A CPU has stored `bytes` at the virtual `address` since the last instruction
+/// of this thread, for example to deliver an interrupt. `translation` describes
+/// that CPU.
+pub fn delivered(address: u64, bytes: &[u8], translation: &impl Translation) {
+    with_memory(|lane| lane.delivered(address, bytes, translation));
+}
+
+/// The CPU that this thread runs next has given up the cached translations
+/// `flushes`, but not during an instruction.
+pub fn flushed(flushes: &[Flush]) {
+    if !flushes.is_empty() {
+        with_memory(|lane| lane.flushed(flushes));
+    }
+}
+
+#[inline]
+fn with_memory(tell: impl FnOnce(&mut Lane)) {
+    if has_memory()
+        && let Some(mut lane) = LANE.take()
+    {
+        tell(&mut lane);
+        LANE.set(Some(lane));
     }
 }
 

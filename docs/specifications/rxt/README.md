@@ -166,15 +166,18 @@ contains; a reader must show everything else as unavailable:
 | 15 | Registers that change outside the recorded instructions are reported. |
 | 16 | The privilege and the translation tables of each instruction are reported as [events](#system-events) 65 and 66. |
 | 17 | Events 76 and 77 for threads and processes, 78 for CPUs. |
+| 18 | The memory is that of a [machine](#memory-of-machines): events 79 tell where the pages of the accesses are, and events 80 what else changes the memory. |
 
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
 programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
-other than Hexagon. Bits 1 to 6 depend on the profile and on the CPU of the guest:
-programs have registers for every CPU, and memory accesses for x86-64, i386 and
-AArch64. Bit 6 is missing when their threads run at the same time. Recordings of
-machines have neither registers nor memory yet. A machine can have an event 67 without bit 8: the user has
-named this image, and nothing is known about others. Bits 13 and 14 are missing
-where a recording was made from another trace that does not tell.
+other than Hexagon. Bits 1 to 6, 15 and 18 depend on the profile and on the CPU of
+the guest. Programs have registers for every CPU, and memory accesses for x86-64,
+i386 and AArch64. Machines have registers except for Hexagon and Cortex-M, and
+memory accesses with bit 18 for x86-64 and AArch64.
+Bit 6 is missing when several threads or processors run at the same time. A machine
+can have an event 67 without bit 8: the user has named this image, and nothing is
+known about others. Bits 13 and 14 are missing where a recording was made from
+another trace that does not tell.
 
 **Stream 3, properties:** pairs of names and values, each a count and UTF-8
 bytes. They are for people and do not influence reading.
@@ -518,6 +521,46 @@ finds has to keep more, and must observe the following:
 A read that contradicts what is known by these rules shows an error of the
 recorder. `rax-recording verify` looks for them.
 
+### Memory of machines
+
+Programs in a machine reach the same memory through different addresses, and other
+memory through the same address. With capability 18, a reader keeps the contents
+under their physical addresses, once for the whole lane. It finds the physical
+address in this way:
+
+- Accesses and the events 3 and 4 have virtual addresses. Those with bytes in
+  several pages are split. A page has 4096 bytes here, also where the tables map
+  larger blocks.
+- Event 79 tells where a virtual page is. It belongs to the tables that are active
+  at its position, see event 65: with the kind 0 to those with this root, with 1 to
+  those with this upper root, and with 2 to all tables. It holds from there on,
+  also in later chunks, whenever such tables are active, and until another event
+  for the same page and tables. An event without a physical page only ends this.
+- A processor that translates nothing has events 79 as well. They count as those of
+  a root that no tables have.
+- If events of several kinds hold for a page, the lowest kind counts.
+- If none holds, it is not known where the page is, nor what an access to it reads
+  or changes. This is so for an access without contents, for example when the page
+  is not mapped.
+- Accesses to a page with the flag for devices neither show nor change memory. What
+  they read can be anything, also where a machine has memory at this address.
+
+Everything else follows [the rules above](#restoring-memory), except that a machine
+has no address spaces and mappings of a program:
+
+- Event 80 changes physical memory without an access of an instruction. Its causes
+  are devices, a debugger, stores with which a processor delivers an exception, and
+  status bits that a processor sets in its tables. Those for the tables that an
+  instruction uses are in front of this instruction. An instruction that lets a
+  device store something does not find the new contents, but the next one does.
+- Event 4 with address 0 and length 2^64 - 1, a gap and the start of a window also
+  end what events 79 have told.
+- A processor can use an old entry of its tables until it gives up its translation.
+  RAX reports the new place when the processor does that, or earlier.
+
+The shadow and the lists of pages in chunks and indexes know nothing of this. Their
+addresses are virtual, so a page there can stand for several physical ones.
+
 ### System events
 
 They tell to what the instructions belong and what surrounds them. Numbers are
@@ -541,12 +584,15 @@ end of a payload, which a reader skips.
 | 76 | Thread | context, 0 started, or 1 exited or 2 killed and a status |
 | 77 | Process ended | process, 1 exited or 2 killed, status |
 | 78 | CPU | processor, 1 started, 2 stopped, 3 reset or 4 saved in a snapshot |
+| 79 | Translated | virtual address / 4096, flags (bits 0 and 1: the kind of tables, bit 2: the page is mapped, bit 3: something else than memory answers there), and with bit 2 the physical address / 4096 |
+| 80 | Stored | physical address, length, contents (that many bytes, or none if they are not known) |
 
-What events 64 to 71 describe holds until another one changes it: also in the
-chunks that follow, and in lanes that separate later. The state that an instruction
-finds is thus the result of these events from the start of its lane up to its own
-position. A lane with an origin begins with the state that the origin has after
-its events at positions before the instruction of the separation, not at it.
+What events 64 to 71 and 79 describe holds until another one changes it: also in
+the chunks that follow, and in lanes that separate later. The state that an
+instruction finds is thus the result of these events from the start of its lane up
+to its own position. A lane with an origin begins with the state that the origin has
+after its events at positions before the instruction of the separation, not at it.
+Events 79 and 80 are those of the [memory of a machine](#memory-of-machines).
 
 - **Process** (64) also names the address space to which the following
   instructions and events 67 to 71 belong. Each address space of a lane has its own
@@ -797,6 +843,12 @@ or damaged:
   that of its context (varint), and then for each cell of its registers, and for each
   byte from the address on, 0 if the recording does not tell it, and otherwise 1 and
   its contents (8 bytes for a cell). Bytes of a shared mapping count as not told.
+- `physical FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME`: the bytes that it finds
+  from a physical address on, in the same form.
+- `pages FILE LANE INSTRUCTION ADDRESS COUNT OUTCOME`: where the virtual pages from
+  an address on are. For each one the digest has 0 if that is not known, and
+  otherwise 1, the number of the physical page (8 bytes), and 1 if something else
+  than memory answers there or 0.
 
 A digest is the SHA-256 of the **transcript** that a reader writes from what it
 has restored. An outcome is its first 16 hexadecimal digits, or `error` if the
@@ -898,9 +950,9 @@ answers further queries in that chunk without another replay.
 
 ### Recordings without registers
 
-The numbers above are for all registers and memory accesses. RAX itself records
-only the path and the instructions so far. These runs were made on the same host
-on 29 December 2026 with commit `3600c633c`, built with rustc 1.103.0-nightly,
+The numbers above are for all registers and memory accesses. These runs recorded
+only the path and the instructions. They were made on the same host on 29 December
+2026 with commit `3600c633c`, built with rustc 1.103.0-nightly,
 `opt-level = 3`, 16 codegen units, no LTO, `target-cpu=native` and the default
 features. Each run had four logical performance cores for itself, but up to four
 ran at a time. The Linux guests are 6.19-rc3 kernels with one CPU and 512 MiB of
@@ -948,6 +1000,25 @@ the slowest of three recordings that contain nothing, because of
 
 The threads that encode chunks had 11 % of the CPU cycles for `bzip2` and AArch64
 Linux and 14 % for x86-64 Linux, sampled in user mode over at most 40 seconds.
+
+### Machines with registers and memory
+
+The same Linux guests were recorded with `standard` from their first instruction
+up to a number of instructions, on 30 December 2026, on the same host and with the
+same build options, with the change that added events 79 and 80. Each number is of
+one run, while other programs used the host as well. "Encoding" is the CPU time of
+the threads that encode chunks.
+
+| Guest | Instructions | Size | Bits per instruction | Time | Encoding |
+|---|---:|---:|---:|---:|---:|
+| x86-64 | 20 million | 1.2 MB | 0.49 | 7.8 s | 0.8 s |
+| x86-64 | 200 million | 12.0 MB | 0.48 | 68.6 s | 9.1 s |
+| AArch64 | 20 million | 2.0 MB | 0.82 | 14.6 s | 1.6 s |
+| AArch64, four CPUs that take turns | 60 million | 6.4 MB | 0.85 | 47.0 s | 6.3 s |
+| AArch64, four CPUs at the same time | 40 million | 4.1 MB | 0.83 | | |
+
+`rax-recording verify` found no contradiction in the first four. The last one does
+not have the changes that a CPU does not see, so there is nothing to compare.
 
 ## Sources
 

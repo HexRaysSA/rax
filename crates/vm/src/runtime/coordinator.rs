@@ -358,8 +358,7 @@ impl Vmm {
                 let arch = self.checkpoint_config.arch;
                 kick.take(slice_notifications(arch, self.backend_kind));
             }
-            let arch = self.checkpoint_config.arch;
-            let result = recording::run_budget(&mut *self.vcpus[index], arch, index, budget)?;
+            let result = self.run_cpu(index, budget)?;
             let (retired, wrapped) = self.coordinator.retired.overflowing_add(result.retired);
             self.coordinator.retired = retired;
             if wrapped {

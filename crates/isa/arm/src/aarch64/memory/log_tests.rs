@@ -1,7 +1,7 @@
 //! The logged accesses and registers of single instructions.
 
 use crate::aarch64::cpu::{AArch64Config, AArch64Cpu};
-use rax_core::attempt::Notice;
+use rax_core::attempt::{Flush, Notice, Reach};
 use rax_core::registers::aarch64::{CELLS, PSTATE, SP, V};
 use rax_memory::log::{Contents, Part};
 use rax_model_arm::aarch64::control::sctlr;
@@ -215,6 +215,102 @@ fn accesses_have_virtual_addresses_without_tags() {
         assert_eq!(accesses(&mut cpu, Part::Instruction), expected);
     }
     assert_eq!(memory(&cpu)[DATA as usize..][..8], value);
+}
+
+#[test]
+fn a_frame_is_where_an_access_goes() {
+    const UPPER: u64 = 0xffff_ff80_0000_0000;
+    let mut cpu = observed(&[]);
+    // Without translation, an address is a physical one.
+    let frame = |cpu: &AArch64Cpu, address| {
+        let frame = cpu.find_frame(address)?;
+        assert!(!frame.is_device);
+        Some((frame.number, frame.reach))
+    };
+    assert_eq!(frame(&cpu, UPPER + 5), Some((UPPER >> 12, Reach::Root)));
+    for (address, entry) in [
+        (0x1000, 0x2003),
+        // One block of 1 GiB and one of 2 MiB.
+        (0x1008, 0x8000_0401),
+        (0x2000, 0x3003),
+        (0x2008, 0x40_0401),
+        // The first page can be read, and so can the last one.
+        (0x3000, 0x9703),
+        (0x3010, 0xb001),
+        (0x3018, 0xc783),
+        // The other tables.
+        (0x5000, 0x6003),
+        (0x6000, 0x7003),
+        (0x7028, 0xd703),
+        // This page has never been used.
+        (0x7030, 0xe303),
+    ] {
+        cpu.mem_write_u64(address, entry).unwrap();
+    }
+    cpu.sysregs.el1.ttbr0 = 0x1000;
+    cpu.sysregs.el1.ttbr1 = 0x5000;
+    cpu.sysregs.el1.tcr = 25 | 25 << 16 | 0b10 << 30;
+    cpu.sysregs.el1.sctlr |= sctlr::M;
+    cpu.update_mmu_config();
+    let physical = |cpu: &AArch64Cpu| {
+        let mut bytes = vec![0; MEMORY];
+        cpu.memory.read(0, &mut bytes).unwrap();
+        bytes
+    };
+    let before = physical(&cpu);
+    cpu.access_log().clear();
+    for (address, reach) in [
+        (0x123, Some(Reach::Root)),
+        (0x1000, None),
+        (0x2000, None),
+        (0x3ff8, Some(Reach::Root)),
+        (0x21_2345, Some(Reach::Root)),
+        (0x40_0000, None),
+        (0x4123_4567, Some(Reach::Root)),
+        (0x8000_0000, None),
+        (0x80_0000_0000, None),
+        (UPPER, None),
+        (UPPER + 0x5008, Some(Reach::Upper)),
+    ] {
+        let found = cpu
+            .mmu
+            .translate(address, cpu.memory.as_ref(), false, false, true, 1);
+        let number = found.ok().map(|found| found.pa >> 12);
+        assert_eq!(frame(&cpu, address), number.zip(reach), "{address:#x}");
+        assert_eq!(number.is_some(), reach.is_some(), "{address:#x}");
+    }
+    let unused = frame(&cpu, UPPER + 0x6000);
+    assert_eq!(unused, Some((0xe, Reach::Upper)));
+    assert_eq!(physical(&cpu), before);
+    assert!(cpu.access_log().is_empty());
+}
+
+#[test]
+fn the_log_tells_which_translations_go() {
+    // An address space, and bits 55 to 12 of an address.
+    let operand = 0x1234 << 48 | 0xfff_8000_8123;
+    let page = Flush::Page(0xffff_f800_0812_3000);
+    for (name, instruction, flush) in [
+        ("vmalle1is", 0xd508_831f, Flush::All),
+        ("vae1is", 0xd508_8321, page),
+        ("aside1is", 0xd508_8341, Flush::Private),
+        ("vaae1is", 0xd508_8361, page),
+        ("vale1is", 0xd508_83a1, page),
+        ("vaale1is", 0xd508_83e1, page),
+        ("vmalle1", 0xd508_871f, Flush::All),
+        ("vae1", 0xd508_8721, page),
+        ("aside1", 0xd508_8741, Flush::Private),
+        ("vaale1", 0xd508_87e1, page),
+        ("vae1os", 0xd508_8121, page),
+        ("rvae1is", 0xd508_8221, Flush::All),
+    ] {
+        let mut cpu = observed(&[instruction]);
+        cpu.set_x(1, operand);
+        cpu.access_log().clear();
+        cpu.step().unwrap();
+        assert_eq!(cpu.get_pc(), CODE + 4, "{name}");
+        assert_eq!(cpu.access_log().flushes(), [flush], "{name}");
+    }
 }
 
 #[test]

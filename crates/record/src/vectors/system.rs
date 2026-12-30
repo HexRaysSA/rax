@@ -436,9 +436,9 @@ pub fn machine() -> Vec<u8> {
 }
 
 #[test]
-fn both_recordings_together_have_every_system_event() {
+fn the_recordings_together_have_every_system_event() {
     let mut codes = Vec::new();
-    for name in ["programs.rxt", "machine.rxt"] {
+    for name in ["programs.rxt", "machine.rxt", "paged.rxt"] {
         let file = std::fs::read(super::folder().join(name)).unwrap();
         let recording = Recording::open(&file).unwrap();
         for lane in &recording.lanes {
@@ -455,6 +455,6 @@ fn both_recordings_together_have_every_system_event() {
     }
     codes.sort_unstable();
     codes.dedup();
-    let known: Vec<u16> = (FIRST_OPTIONAL..=FIRST_OPTIONAL + 14).collect();
+    let known: Vec<u16> = (FIRST_OPTIONAL..=FIRST_OPTIONAL + 16).collect();
     assert_eq!(codes, known);
 }

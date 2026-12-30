@@ -9,7 +9,8 @@ use crate::chunk::{Event, Registers, Replay};
 use crate::file::{Capabilities, Lane, Recording};
 use crate::form::{AccessShape, Form, Slot};
 use crate::shadow::{READ, Shadow, WRITTEN};
-use crate::system::{Access, SystemEvent};
+use crate::system::{Access, Page, Stored, SystemEvent};
+use crate::translation::{Translations, in_pages};
 use crate::wire::Result;
 use std::collections::HashMap;
 
@@ -63,12 +64,17 @@ impl Space {
     }
 }
 
-/// The memory of all address spaces of a lane.
+/// The memory of all address spaces of a lane. That of a machine is a single
+/// space with physical addresses.
 #[derive(Default)]
 struct Memory {
-    spaces: HashMap<(u64, u64), Space>,
     /// The process that runs, and its address space.
     place: (u64, u64),
+    space: Space,
+    /// The memory of all other places.
+    others: HashMap<(u64, u64), Space>,
+    /// Where the virtual pages of a machine are.
+    translations: Option<Translations>,
     /// What the current instruction has stored so far.
     stored: Vec<(u64, u64)>,
     audit: Audit,
@@ -77,18 +83,54 @@ struct Memory {
 }
 
 impl Memory {
-    fn space(&mut self) -> &mut Space {
-        self.spaces.entry(self.place).or_default()
+    fn new(recording: &Recording<'_>) -> Self {
+        let capabilities = recording.config.capabilities;
+        let is_machine = capabilities.contains(Capabilities::TRANSLATIONS);
+        Self {
+            translations: is_machine.then(Translations::default),
+            ..Self::default()
+        }
     }
 
-    fn load(&mut self, address: u64, bytes: &[u8]) {
-        let place = self.place;
-        let space = self.spaces.entry(place).or_default();
-        for (address, found) in (0..).map(|index| address.wrapping_add(index)).zip(bytes) {
+    fn enter(&mut self, place: (u64, u64)) {
+        if place != self.place {
+            let next = self.others.remove(&place).unwrap_or_default();
+            let last = std::mem::replace(&mut self.space, next);
+            self.others.insert(self.place, last);
+            self.place = place;
+        }
+    }
+
+    /// The address under which the contents at `address` are stored, or `None` if
+    /// that is unknown or no memory.
+    fn locate(&mut self, address: u64) -> Option<u64> {
+        match &mut self.translations {
+            Some(translations) => translations.memory(address),
+            None => Some(address),
+        }
+    }
+
+    fn load(&mut self, address: u64, mut bytes: &[u8]) {
+        for (address, length) in in_pages(address, bytes.len() as u64) {
+            let (part, rest) = bytes.split_at(length as usize);
+            bytes = rest;
+            match self.locate(address) {
+                Some(place) => self.load_at(address, place, part),
+                None => self.audit.loaded += length,
+            }
+        }
+    }
+
+    /// The instruction loads `bytes` from `address`, whose contents are stored
+    /// under `place`.
+    fn load_at(&mut self, address: u64, place: u64, bytes: &[u8]) {
+        let space = &mut self.space;
+        for (index, found) in (0..).zip(bytes) {
             self.audit.loaded += 1;
-            let Some(expected) = space.contents.byte(address) else {
+            let Some(expected) = space.contents.byte(place.wrapping_add(index)) else {
                 continue;
             };
+            let address = address.wrapping_add(index);
             self.audit.known += 1;
             if expected != *found && !space.is_shared(address) {
                 self.audit.contradictions += 1;
@@ -101,17 +143,32 @@ impl Memory {
                 });
             }
         }
-        space.contents.write(address, bytes, READ);
+        space.contents.write(place, bytes, READ);
     }
 
-    fn store(&mut self, address: u64, bytes: &[u8]) {
-        self.space().contents.write(address, bytes, WRITTEN);
+    fn store(&mut self, address: u64, mut bytes: &[u8]) {
+        for (address, length) in in_pages(address, bytes.len() as u64) {
+            let (part, rest) = bytes.split_at(length as usize);
+            bytes = rest;
+            if let Some(place) = self.locate(address) {
+                self.space.contents.write(place, part, WRITTEN);
+            }
+        }
     }
 
     fn forget(&mut self, address: u64, length: u64) {
-        match length {
-            u64::MAX => self.space().contents.clear(),
-            _ => self.space().contents.forget(address, length),
+        if length == u64::MAX {
+            self.space.contents.clear();
+            let translations = self.translations.iter_mut();
+            translations.for_each(Translations::clear);
+        } else if self.translations.is_none() {
+            self.space.contents.forget(address, length);
+        } else {
+            for (address, length) in in_pages(address, length) {
+                if let Some(place) = self.locate(address) {
+                    self.space.contents.forget(place, length);
+                }
+            }
         }
     }
 
@@ -151,28 +208,48 @@ impl Memory {
                 }
             }
             Event::Window { .. } | Event::Gap { .. } => {
-                let spaces = self.spaces.values_mut();
+                let spaces = self.others.values_mut().chain([&mut self.space]);
                 spaces.for_each(|space| space.contents.clear());
+                let translations = self.translations.iter_mut();
+                translations.for_each(Translations::clear);
             }
-            Event::Other { code, payload } => match SystemEvent::decode(*code, payload)? {
-                Some(SystemEvent::Process { process, space }) => self.place = (process, space),
-                Some(SystemEvent::Mapped(mapping)) => {
-                    let end = mapping.address.saturating_add(mapping.length);
-                    let is_shared = mapping.access.contains(Access::SHARED);
-                    self.space().map((mapping.address, end), is_shared);
+            Event::Other { code, payload } => {
+                if let Some(event) = SystemEvent::decode(*code, payload)? {
+                    self.apply_system(&event);
                 }
-                Some(SystemEvent::Unmapped { address, length }) => {
-                    let end = address.saturating_add(length);
-                    self.space().map((address, end), false);
-                }
-                _ => {}
-            },
+            }
             Event::Switch { .. }
             | Event::Registers(_)
             | Event::UnknownTransfer { .. }
             | Event::Outcome(_) => {}
         }
         Ok(())
+    }
+
+    fn apply_system(&mut self, event: &SystemEvent) {
+        match event {
+            SystemEvent::Process { process, space } => self.enter((*process, *space)),
+            SystemEvent::Mapped(mapping) => {
+                let end = mapping.address.saturating_add(mapping.length);
+                let is_shared = mapping.access.contains(Access::SHARED);
+                self.space.map((mapping.address, end), is_shared);
+            }
+            SystemEvent::Unmapped { address, length } => {
+                let end = address.saturating_add(*length);
+                self.space.map((*address, end), false);
+            }
+            SystemEvent::Stored { address, stored } => {
+                let contents = &mut self.space.contents;
+                match stored {
+                    Stored::Bytes(bytes) => contents.write(*address, bytes, WRITTEN),
+                    Stored::Unknown(length) => contents.forget(*address, *length),
+                }
+            }
+            event => {
+                let translations = self.translations.iter_mut();
+                translations.for_each(|translations| translations.apply(event));
+            }
+        }
     }
 }
 
@@ -192,7 +269,7 @@ fn accesses(form: &Form) -> Vec<(usize, AccessShape)> {
 pub struct State<'s, 'a> {
     position: u64,
     replay: &'s mut Replay<'a>,
-    space: &'s mut Space,
+    memory: &'s mut Memory,
 }
 
 impl State<'_, '_> {
@@ -215,10 +292,29 @@ impl State<'_, '_> {
     /// tells it. It does not for a shared mapping, whose contents can change
     /// through other mappings and in other processes.
     pub fn byte(&mut self, address: u64) -> Option<u8> {
-        match self.space.is_shared(address) {
+        let place = self.memory.locate(address)?;
+        let space = &mut self.memory.space;
+        match space.is_shared(address) {
             true => None,
-            false => self.space.contents.byte(address),
+            false => space.contents.byte(place),
         }
+    }
+
+    /// The page of a virtual address of a machine, if the recording tells it.
+    pub fn page(&mut self, address: u64) -> Option<Page> {
+        self.memory.translations.as_mut()?.page(address)
+    }
+
+    /// The byte at a physical address of a machine, if the recording tells it.
+    pub fn physical_byte(&mut self, address: u64) -> Option<u8> {
+        self.memory.translations.as_ref()?;
+        self.memory.space.contents.byte(address)
+    }
+
+    /// All such bytes with their addresses, in no particular order.
+    pub fn physical_memory(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
+        let translations = self.memory.translations.iter();
+        translations.flat_map(|_| self.memory.space.contents.bytes())
     }
 }
 
@@ -247,7 +343,7 @@ fn follow(
                 visit(&mut State {
                     position: memory.at.1,
                     replay,
-                    space: memory.space(),
+                    memory,
                 });
             };
             let mut is_visited = position == chunk.instructions;
@@ -296,7 +392,7 @@ pub fn audit(recording: &Recording<'_>) -> Result<Option<Audit>> {
         // knows, but this makes no contradiction.
         let mut memory = Memory {
             audit: result,
-            ..Memory::default()
+            ..Memory::new(recording)
         };
         follow(recording, lane, &mut memory, |_| {})?;
         result = memory.audit;
@@ -312,7 +408,7 @@ pub fn states(
     lane: &Lane,
     visit: impl FnMut(&mut State<'_, '_>),
 ) -> Result<()> {
-    follow(recording, lane, &mut Memory::default(), visit)
+    follow(recording, lane, &mut Memory::new(recording), visit)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 use super::{
     AccessType, Mmu, PTE_RSVD_MASK, SystemRegisters, TlbEntry, cr0, cr4, efer, flags, privilege,
 };
+use rax_core::attempt::{Frame, PAGE_BITS, Reach};
 use rax_core::error::{Error, Result};
 use std::sync::atomic::{AtomicU64, Ordering};
 use vm_memory::bitmap::Bitmap;
@@ -81,7 +82,7 @@ impl Mmu {
 
     /// Set paging status bits atomically without losing concurrent guest bits.
     #[inline(always)]
-    fn set_paging_status(&self, address: u64, flags: u64) -> Result<()> {
+    fn set_paging_status(&mut self, address: u64, flags: u64) -> Result<()> {
         if let Some(ptr) = self.ram_write_ptr::<8>(address)
             && (ptr & 7) == 0
         {
@@ -89,7 +90,8 @@ impl Mmu {
             // is plain contiguous RAM with no active write watches, and `ptr`
             // is 8-byte aligned.
             let entry = unsafe { &*(ptr as *const AtomicU64) };
-            entry.fetch_or(flags.to_le(), Ordering::AcqRel);
+            let old = u64::from_le(entry.fetch_or(flags.to_le(), Ordering::AcqRel));
+            self.access_log.table_entry(address, 8, old | flags);
             return Ok(());
         }
         let slice = self
@@ -101,9 +103,57 @@ impl Mmu {
         let entry = slice.get_atomic_ref::<AtomicU64>(0).map_err(|error| {
             Error::Emulator(format!("page-table status at {address:#x}: {error}"))
         })?;
-        entry.fetch_or(flags.to_le(), Ordering::AcqRel);
+        let old = u64::from_le(entry.fetch_or(flags.to_le(), Ordering::AcqRel));
         slice.bitmap().mark_dirty(0, 8);
+        self.access_log.table_entry(address, 8, old | flags);
         Ok(())
+    }
+
+    /// Where the tables of `sregs` put the page of a data access to `vaddr`. This
+    /// has none of the effects of an access, and it does not check its rights.
+    /// Returns `None` if the page is not mapped, or if this kind of paging is not
+    /// supported.
+    pub(crate) fn find_frame(&self, vaddr: u64, sregs: &SystemRegisters) -> Option<Frame> {
+        let (physical, is_global) = match self.paging_enabled(sregs) {
+            // User mode has no physical addresses.
+            _ if self.flat.is_some() => return None,
+            false => (vaddr, false),
+            true if self.long_mode(sregs) => self.find_page(vaddr, sregs)?,
+            true if sregs.cr4 & cr4::PAE == 0 => self.find_legacy_page(vaddr as u32, sregs)?,
+            true => return None,
+        };
+        let page = physical & ADDRESS_MASK;
+        let backing = self.backing_page(page);
+        Some(Frame {
+            number: backing.unwrap_or(page) >> PAGE_BITS,
+            reach: match is_global && sregs.cr4 & cr4::PGE != 0 {
+                true => Reach::Everywhere,
+                false => Reach::Root,
+            },
+            is_device: backing.is_none() || self.page_has_device(page),
+        })
+    }
+
+    /// The physical address for `vaddr` in long mode, and whether the page is
+    /// marked as global.
+    fn find_page(&self, vaddr: u64, sregs: &SystemRegisters) -> Option<(u64, bool)> {
+        if !Self::is_canonical(vaddr) {
+            return None;
+        }
+        let mut table = sregs.cr3 & ADDRESS_MASK;
+        for (level, shift) in [39, 30, 21, 12].into_iter().enumerate() {
+            let entry = self.read_pte(table + ((vaddr >> shift) & 511) * 8).ok()?;
+            if entry & flags::PRESENT == 0 {
+                return None;
+            }
+            if level == 3 || (level != 0 && entry & flags::HUGE_PAGE != 0) {
+                let offset = (1u64 << shift) - 1;
+                let base = entry & ADDRESS_MASK & !offset;
+                return Some((base | (vaddr & offset), entry & flags::GLOBAL != 0));
+            }
+            table = entry & ADDRESS_MASK;
+        }
+        None
     }
 
     #[cold]

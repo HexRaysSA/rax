@@ -149,6 +149,7 @@ impl AArch64Cpu {
         // CRm == 1 | 5) may synchronize self-modified instructions. In SMP clusters
         // broadcast the epoch bump and kick peer PEs out of any active JIT loop.
         if crn == 8 {
+            self.log_tlbi(op1, crm, op2, self.get_x(rt));
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")

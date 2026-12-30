@@ -44,6 +44,7 @@ mod debugger;
 pub(crate) mod devices;
 mod execution;
 mod handoff;
+mod holes;
 mod idle;
 mod interrupts;
 mod parallel;
@@ -154,6 +155,8 @@ pub struct Vmm {
     checkpoint_config: CheckpointConfig,
     /// Where hotkey/signal-triggered checkpoints are written.
     snapshot_out: std::path::PathBuf,
+    /// What a recording needs besides the CPUs, if there is one.
+    observer: Option<Arc<recording::Observer>>,
 }
 
 impl Vmm {

@@ -229,6 +229,12 @@ pub enum BarrierKind {
 
 /// Production-grade ARM memory interface.
 pub trait ArmMemory: Send + Sync + Debug {
+    /// Whether a device answers somewhere in the 4 KiB page at this physical
+    /// address, so that a load does not have to return what was stored.
+    fn has_device_in_page(&self, _page: u64) -> bool {
+        false
+    }
+
     /// Whether the memory may hold allocation tags. If it returns `false`, native
     /// code performs the tag loads and stores of AArch64 without calling
     /// [`Self::allocation_tag`] and [`Self::set_allocation_tag`].

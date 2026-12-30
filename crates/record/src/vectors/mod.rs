@@ -9,7 +9,9 @@
 //!   to one byte of a page and the digest of the page was corrected. The page
 //!   after the last one is the directory.
 //!
-//! * `state FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME`: what an instruction
+//! * `state FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME`,
+//!   `physical FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME` and
+//!   `pages FILE LANE INSTRUCTION ADDRESS COUNT OUTCOME`: what an instruction
 //!   finds, see [`state`].
 //!
 //! An outcome is the first 16 digits of the digest, or `error` when the
@@ -26,7 +28,9 @@ use crate::flow::classify;
 use crate::form::{self, AccessShape, Flow, Form, Site, Slot, UNKNOWN_MODE, slots};
 use crate::page::{Compression, PAGE_HEADER, Page};
 use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width, evaluate};
+use crate::session::machine_tests;
 use crate::shadow::{READ, WRITTEN};
+use crate::system::PAGE_BITS;
 use crate::testing::{Guest, Random, straight_chunk};
 use crate::wire::put_varint;
 use crate::{audit, transcript};
@@ -55,10 +59,20 @@ fn outcome(file: &[u8]) -> String {
     }
 }
 
-/// The digest of what an instruction finds: its context, and for each cell and
-/// for each byte from an address on 0 if it is not known, and otherwise 1 and
-/// the contents.
-fn state(file: &[u8], lane: usize, instruction: u64, address: u64, length: u64) -> String {
+/// The digest of what an instruction finds. A value that is not known counts as
+/// 0, and each other one as 1 and its contents. The values are:
+///
+/// * `state`: after the context of the instruction, all cells, and the bytes from
+///   an address on.
+/// * `physical`: the bytes from a physical address on.
+/// * `pages`: the frames of the pages from an address on, whose contents are the
+///   number and 1 if a device answers there.
+fn state(file: &[u8], kind: &str, lane: usize, place: [u64; 3]) -> String {
+    fn put<const N: usize>(found: &mut Vec<u8>, value: Option<[u8; N]>) {
+        found.push(value.is_some().into());
+        found.extend(value.into_iter().flatten());
+    }
+    let [instruction, address, count] = place;
     let recording = Recording::open(file).unwrap();
     let cells = recording.config.architecture.cells as u16;
     let mut found = Vec::new();
@@ -66,15 +80,28 @@ fn state(file: &[u8], lane: usize, instruction: u64, address: u64, length: u64) 
         if state.position() != instruction {
             return;
         }
-        put_varint(&mut found, state.context());
-        let registers = state.registers();
-        for cell in (0..cells).map(|cell| registers.get(cell)) {
-            found.push(cell.is_some().into());
-            found.extend(cell.iter().flat_map(|value| value.to_le_bytes()));
-        }
-        for byte in (address..address + length).map(|address| state.byte(address)) {
-            found.push(byte.is_some().into());
-            found.extend(byte);
+        let places = (0..count).map(|index| address + index);
+        match kind {
+            "state" => {
+                put_varint(&mut found, state.context());
+                let registers = state.registers();
+                for cell in 0..cells {
+                    put(&mut found, registers.get(cell).map(u64::to_le_bytes));
+                }
+                places.for_each(|place| put(&mut found, state.byte(place).map(|byte| [byte])));
+            }
+            "physical" => {
+                let bytes = places.map(|place| state.physical_byte(place));
+                bytes.for_each(|byte| put(&mut found, byte.map(|byte| [byte])));
+            }
+            "pages" => {
+                for number in 0..count {
+                    let page = state.page(address + (number << PAGE_BITS));
+                    put(&mut found, page.map(|page| page.frame.to_le_bytes()));
+                    found.extend(page.map(|page| u8::from(page.is_device)));
+                }
+            }
+            kind => panic!("unknown vector {kind}"),
         }
     })
     .unwrap();
@@ -121,11 +148,10 @@ fn check(line: &str) {
         }
         "cut" => outcome(&file[..number(2)]),
         "flip" => outcome(&flip(&file, number(2), number(3), number(4) as u8)),
-        "state" => {
-            let [instruction, address, length] = [3, 4, 5].map(|field| number(field) as u64);
-            state(&file, number(2), instruction, address, length)
+        kind => {
+            let place = [3, 4, 5].map(|field| number(field) as u64);
+            state(&file, kind, number(2), place)
         }
-        kind => panic!("unknown vector {kind}"),
     };
     assert_eq!(&found, fields.last().unwrap(), "{line}");
 }
@@ -141,7 +167,7 @@ fn recordings_are_read_as_specified() {
     });
     let count = |kind: &str| lines.iter().filter(|line| line.starts_with(kind)).count();
     assert!(count("whole ") >= 7 && count("cut ") >= 40 && count("flip ") >= 1000);
-    assert!(count("state ") >= 100);
+    assert!(count("state ") >= 100 && count("physical ") >= 50 && count("pages ") >= 50);
 }
 
 #[test]
@@ -623,6 +649,17 @@ fn list_changes(name: &str, file: &[u8], count: u32, random: &mut Random, list: 
     }
 }
 
+/// Lists what an instruction finds, see [`state`].
+fn list_state(name: &str, file: &[u8], kind: &str, place: [u64; 3], list: &mut String) {
+    let found = state(file, kind, 0, place);
+    let [instruction, address, count] = place;
+    writeln!(
+        list,
+        "{kind} {name} 0 {instruction} {address} {count} {found}"
+    )
+    .unwrap();
+}
+
 /// Writes the list and the files that do not exist yet. A recording of an
 /// older writer must stay readable, so delete files only for a new version of
 /// the format. New files belong at the end, where they do not change the lines
@@ -694,12 +731,31 @@ fn write_vectors() {
             let place = random.pick(&[0x7fa0, 0x8000, 0x2_0400, 0x3_0000, 0x3_0fc0]);
             let address = place + random.next() % 64;
             let length = 1 + random.next() % 40;
-            let found = state(file, 0, instruction, address, length);
-            writeln!(
-                list,
-                "state {name} 0 {instruction} {address} {length} {found}"
-            )
-            .unwrap();
+            list_state(
+                name,
+                file,
+                "state",
+                [instruction, address, length],
+                &mut list,
+            );
+        }
+    }
+    for (name, file) in &keep([("paged.rxt", machine_tests::recording(12))]) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 100, &mut random, &mut list);
+        let recording = Recording::open(file).unwrap();
+        let count = recording.lanes[0].end.as_ref().unwrap().instructions;
+        for _ in 0..60 {
+            let instruction = random.next() % count;
+            let address = random.next() % (machine_tests::PAGES << PAGE_BITS);
+            let length = 1 + random.next() % 200;
+            let place = [instruction, address, length];
+            list_state(name, file, "state", place, &mut list);
+            let address = random.next() % (machine_tests::FRAMES << PAGE_BITS);
+            let place = [instruction, address, length];
+            list_state(name, file, "physical", place, &mut list);
+            let place = [instruction, 0, machine_tests::PAGES + 1];
+            list_state(name, file, "pages", place, &mut list);
         }
     }
     std::fs::write(folder().join("vectors.txt"), list).unwrap();
