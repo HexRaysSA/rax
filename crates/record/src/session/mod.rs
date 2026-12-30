@@ -14,6 +14,7 @@ mod control;
 mod file;
 mod lane;
 mod plan;
+mod queue;
 #[cfg(test)]
 mod tests;
 mod track;

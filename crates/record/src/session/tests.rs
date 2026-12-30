@@ -666,12 +666,18 @@ fn fork(run: impl FnOnce()) -> libc::pid_t {
     let child = unsafe { libc::fork() };
     if child == 0 {
         forked();
-        run();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
         // SAFETY: this ends the process at once.
-        unsafe { libc::_exit(0) };
+        unsafe { libc::_exit(result.is_err().into()) };
     }
     assert!(child > 0);
     child
+}
+
+/// Waits for a child that has to end without a panic or a signal.
+#[cfg(unix)]
+fn join(child: libc::pid_t) {
+    assert_eq!(wait(child), 0, "status of the child");
 }
 
 #[cfg(unix)]
@@ -695,7 +701,7 @@ fn a_fork_continues_in_a_lane_of_its_own() {
         detach();
     });
     run([7]);
-    wait(child);
+    join(child);
     enter(1, 1);
     run([10]);
     let (totals, lanes) = test.end();
@@ -726,7 +732,7 @@ fn processes_share_the_limit_for_the_file() {
             detach();
         })
     });
-    children.map(wait);
+    children.map(join);
     run(noise(4, 9000));
     let totals = detach().unwrap().unwrap();
     assert_eq!(totals.reason, EndReason::SizeLimit);
@@ -766,7 +772,7 @@ fn a_child_can_outlive_its_parent() {
     assert!(!Recording::open(&bytes).unwrap().directory.finished);
     // SAFETY: the byte is readable.
     unsafe { libc::write(pipe[1], [0u8].as_ptr().cast(), 1) };
-    wait(child);
+    join(child);
     let bytes = test.read();
     let recording = Recording::open(&bytes).unwrap();
     assert!(recording.directory.finished && recording.is_complete());

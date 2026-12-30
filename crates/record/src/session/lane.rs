@@ -2,6 +2,7 @@
 
 use super::control::Verdict;
 use super::plan::{Point, Points};
+use super::queue::{Receiver, Sender, queue};
 use super::track::Track;
 use super::{Context, Here, LONGEST, Session, Skip};
 use crate::chunk::{Capture, Event, Outcome};
@@ -12,7 +13,6 @@ use crate::wire::{FormatError, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 /// A chunk ends early when its captured values need this many bytes.
@@ -34,7 +34,7 @@ enum Encoder {
     Forked(Box<Track>),
     Idle(Box<Track>),
     /// A thread encodes chunks while the guest goes on.
-    Busy(SyncSender<Job>, JoinHandle<Result<Box<Track>>>),
+    Busy(Sender<Job>, JoinHandle<Result<Box<Track>>>),
     /// A chunk could not be written.
     Failed,
 }
@@ -275,20 +275,20 @@ impl Lane {
             Encoder::Busy(jobs, thread) => (jobs, thread),
             encoder => {
                 let track = self.open(encoder)?;
-                let (sender, receiver) = sync_channel(WAITING);
+                let (sender, receiver) = queue(WAITING);
                 let session = Arc::clone(&self.session);
                 let thread = without_signals(|| {
                     std::thread::Builder::new()
                         .name("recording".into())
-                        .spawn(move || encode(&session, track, &receiver))
+                        .spawn(move || encode(&session, track, receiver))
                 });
                 (sender, thread?)
             }
         };
         match jobs.send(job) {
-            Ok(()) => Ok(Encoder::Busy(jobs, thread)),
+            true => Ok(Encoder::Busy(jobs, thread)),
             // The thread has stopped because of an error.
-            Err(_) => join(thread).map(Encoder::Idle),
+            false => join(thread).map(Encoder::Idle),
         }
     }
 
@@ -370,7 +370,7 @@ impl Lane {
     }
 }
 
-fn encode(session: &Session, mut track: Box<Track>, jobs: &Receiver<Job>) -> Result<Box<Track>> {
+fn encode(session: &Session, mut track: Box<Track>, jobs: Receiver<Job>) -> Result<Box<Track>> {
     for (capture, epoch) in jobs {
         track.write(session, capture, epoch)?;
     }
