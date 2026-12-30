@@ -30,8 +30,8 @@ pub struct RecordArgs {
     pub record: Option<PathBuf>,
     /// What to record. `coverage` stores addresses and the order of
     /// execution, `instructions` also stores the bytes of each instruction,
-    /// `standard` also registers and memory accesses, and `full` also vector
-    /// registers and checkpoints, which have the whole memory.
+    /// `standard`, the default, also registers and memory accesses, and `full`
+    /// also vector registers and checkpoints, which have the whole memory.
     #[arg(long, value_enum, value_name = "PROFILE", requires = "record")]
     pub record_profile: Option<Profile>,
     /// Record something in addition to the profile. The option can occur
@@ -255,7 +255,7 @@ impl RecordArgs {
         };
         let others = Settings::new(path.clone());
         Ok(Some(Settings {
-            profile: self.record_profile.unwrap_or(Profile::Instructions),
+            profile: self.record_profile.unwrap_or_default(),
             with: self.record_with.clone(),
             without: self.record_without.clone(),
             chunk_instructions: self.record_checkpoint.unwrap_or(others.chunk_instructions),
@@ -394,6 +394,7 @@ mod tests {
     #[test]
     fn registers_are_recorded_again_after_a_while() {
         let settings = settings(Guest::Machine, "--record-with checkpoints").unwrap();
+        assert_eq!(settings.profile, Profile::Standard);
         assert_eq!(settings.chunk_instructions, CHUNK_INSTRUCTIONS);
         assert_eq!(settings.with, [Feature::Checkpoints]);
         assert!(!settings.repeats_checkpoints);

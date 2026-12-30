@@ -984,9 +984,11 @@ fn unusable_options_are_rejected_before_the_program_runs() {
 fn a_recording_lacks_what_the_cpu_does_not_report() {
     let files = Files::new();
     let path = files.recording.to_str().unwrap();
-    let standard = ["--record", path, "--record-profile", "standard"];
-    let with = ["--record", path, "--record-with", "memory"];
+    // The default is the standard profile.
+    let standard = ["--record", path];
     let without = [&standard[..], &["--record-without", "memory"]].concat();
+    let instructions = ["--record-profile", "instructions"];
+    let with = [&standard[..], &instructions, &["--record-with", "memory"]].concat();
     let record = |arch: &str, options: &[&str]| {
         let hello = program(arch, "hello");
         let options = [options, &[&*hello]].concat();

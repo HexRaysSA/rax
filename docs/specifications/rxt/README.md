@@ -1002,9 +1002,39 @@ The last two queries replay chunks from their start, which costs more per
 instruction than reading rows. A reader that keeps the restored values of a chunk
 answers further queries in that chunk without another replay.
 
+### Profiles
+
+Sizes of the same programs with every profile, in bits per instruction, on 30
+December 2026 on the same host with commit `aebf17778`, built with rustc
+1.103.0-nightly, the release profile, `target-cpu=native` and the default features.
+Another run of a program gives almost the same size. The programs are those of
+Ubuntu 26.10 for x86-64 with `LC_ALL=C`. The first four got 24,000 bytes of
+`/usr/bin/bash` as input, and the others a loop of 20,000 steps or a JSON document
+of 300 objects.
+
+| Program | Instructions | `coverage` | `instructions` | `standard` | `full` |
+|---|---:|---:|---:|---:|---:|
+| `sha256sum` | 8,435,726 | 0.158 | 0.283 | 1.049 | 3.471 |
+| `gzip -9` | 14,610,519 | 0.057 | 0.080 | 0.269 | 0.484 |
+| `bzip2` | 20,940,133 | 0.067 | 0.089 | 0.402 | 0.560 |
+| `sort` | 4,613,469 | 0.209 | 0.430 | 1.704 | 5.286 |
+| `awk` | 14,950,362 | 0.041 | 0.076 | 0.241 | 0.660 |
+| `perl` | 18,170,943 | 0.058 | 0.109 | 0.313 | 0.798 |
+| `python3` | 65,027,719 | 0.322 | 0.381 | 1.546 | 1.807 |
+| Geometric mean | | 0.100 | 0.160 | 0.582 | 1.249 |
+
+Short programs need more bits, because the code and the beginning of each chunk
+have the same size for them. With `full`, the checkpoint at the start adds the
+memory of the program.
+
+The threads that encode chunks had between 10 and 16 % of the CPU cycles that these
+programs needed in user mode with `standard`, and 12.5 % in the geometric mean.
+These shares were sampled with the same build, but with the locale `en_US.UTF-8`
+for `sort`.
+
 ### Recordings without registers
 
-The numbers above are for all registers and memory accesses. These runs recorded
+The numbers above are for registers and memory accesses, too. These runs recorded
 only the path and the instructions. They were made on the same host on 29 December
 2026 with commit `3600c633c`, built with rustc 1.103.0-nightly,
 `opt-level = 3`, 16 codegen units, no LTO, `target-cpu=native` and the default

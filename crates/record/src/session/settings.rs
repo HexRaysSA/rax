@@ -157,11 +157,12 @@ pub(super) struct Selection {
 }
 
 impl Settings {
-    /// Records every instruction with its bytes.
+    /// Records every instruction with the standard profile. A guest still has to
+    /// add its [sources](Self::sources).
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            profile: Profile::Instructions,
+            profile: Profile::default(),
             with: Vec::new(),
             without: Vec::new(),
             plan: Plan::default(),

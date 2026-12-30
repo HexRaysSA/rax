@@ -71,7 +71,7 @@ run. The output and the exit status of the guest stay the same.
 
 | Option | Effect |
 |---|---|
-| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. `standard` adds registers and memory accesses with their contents, and `full` also vector registers and checkpoints, see [registers and memory](#registers-and-memory-in-recordings). |
+| `--record-profile PROFILE` | `standard` (default) stores the order of execution, the bytes of each instruction, registers, and memory accesses with their contents. `full` adds vector registers and checkpoints, see [registers and memory](#registers-and-memory-in-recordings). `instructions` leaves out registers and memory, and `coverage` also the bytes. |
 | `--record-with FEATURE`, `--record-without FEATURE` | Add something to the profile or leave it out: `bytes`, `registers`, `vectors` (with the other registers), `memory`, or `checkpoints` (with `memory`). Several features are separated by commas. |
 | `--record-checkpoint COUNT` | Store all registers again after `COUNT` instructions instead of 262144. With checkpoints, compare and store the whole memory at the same time, see [below](#registers-and-memory-in-recordings). |
 | `--record-start ADDRESS`, `--record-start-offset OFFSET` | Begin at this instruction, which belongs to the recording. |
@@ -115,8 +115,9 @@ instructions.
   trace (`--trace`, `--mem-trace`) that is active as well, a machine with
   `--clock-mode retired`, the GSC board while it waits for an address, and a wait
   for the start while several processes, or CPUs or threads that run at the same
-  time, could reach it. Ranges avoid the last one. See the
-  [measurements](../specifications/rxt/README.md#recordings-without-registers).
+  time, could reach it. Ranges avoid the last one. Registers and memory accesses
+  take additional time; `--record-profile instructions` does without them. See the
+  [measurements](../specifications/rxt/README.md#measurements).
 
 For programs:
 
@@ -146,11 +147,12 @@ For programs:
 
 #### Registers and memory in recordings
 
-With `--record-profile standard` or `full`, a recording also tells what each
-instruction changed and which memory it used, so that a reader can restore the
-state of any moment. What a CPU cannot report is missing from the file. A notice
-says so at the start, and `rax-recording info` lists what the file contains. If a
-feature is requested with `--record-with` and is not available, nothing runs.
+With `--record-profile standard`, which is the default, or `full`, a recording also
+tells what each instruction changed and which memory it used, so that a reader can
+restore the state of any moment. What a CPU cannot report is missing from the file.
+A notice says so at the start, and `rax-recording info` lists what the file
+contains. If a feature is requested with `--record-with` and is not available,
+nothing runs.
 
 | Guest | Registers | Vector registers (`full`) | Memory accesses |
 |---|---|---|---|

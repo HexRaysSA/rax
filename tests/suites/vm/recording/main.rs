@@ -59,8 +59,13 @@ impl Run {
         VmConfig::from_sources(options, None).unwrap()
     }
 
+    /// Without registers and memory, a lane has only the events that the guests
+    /// describe.
     fn settings(&self) -> Settings {
-        Settings::new(self.files.recording.clone())
+        Settings {
+            profile: Profile::Instructions,
+            ..Settings::new(self.files.recording.clone())
+        }
     }
 
     /// Runs `guest` until it stops the machine, and records it if there are
@@ -701,9 +706,12 @@ fn the_tool_describes_and_checks_a_recording() {
         ("instructions", "4"),
         ("omitted", "0"),
         ("windows", "1"),
-        ("events", "translation changes 1, privilege changes 1"),
+        (
+            "events",
+            "register changes 1, translation changes 1, privilege changes 1",
+        ),
         ("architecture", "aarch64"),
-        ("profile", "instructions"),
+        ("profile", "standard"),
         ("size", &size),
         ("cpus", "2"),
     ] {
@@ -711,7 +719,8 @@ fn the_tool_describes_and_checks_a_recording() {
     }
     let end = "4 instructions, 0 omitted; the instruction limit was reached";
     assert!(description.contains(end), "{description}");
-    let valid = "valid: yes\ncomplete: yes\ninstructions: 4\n";
+    let valid = "valid: yes\ncomplete: yes\ninstructions: 4\n\
+                 memory: consistent, 0 of 0 loaded bytes were known before\n";
     assert_eq!(describe("verify", file), (valid.into(), String::new(), 0));
 
     // One wrong bit in the contents of a chunk.
