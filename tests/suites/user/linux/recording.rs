@@ -938,6 +938,8 @@ fn a_file_describes_its_recording() {
     assert!(result.stderr.contains(notice), "{}", result.stderr);
     let summary = format!("{path}: {} instructions recorded", instructions.len());
     assert!(result.stderr.contains(&summary), "{}", result.stderr);
+    let usage = format!("{path}: {} bytes, ", bytes.len());
+    assert!(result.stderr.contains(&usage), "{}", result.stderr);
 }
 
 #[test]

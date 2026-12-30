@@ -6,6 +6,7 @@
 
 use super::layout::Match;
 use super::plan::{Plan, Point, Points};
+use super::usage::Timer;
 use crate::file::EndReason;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -93,6 +94,10 @@ pub(super) struct Control {
     pub omitted: AtomicU64,
     /// Number for the next lane.
     pub lanes: AtomicU32,
+    /// Time spent on compressing and writing.
+    pub encoding: Timer,
+    /// Time that guest threads have waited for that.
+    pub waiting: Timer,
     /// Processes that can still write to the file.
     pub processes: AtomicU32,
     /// Whether the module to which offsets refer was found, see

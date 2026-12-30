@@ -141,6 +141,11 @@ impl Output {
         Ok(true)
     }
 
+    /// Bytes of the file at the moment.
+    pub fn size(&self) -> Result<u64> {
+        Ok(self.lock().metadata()?.len())
+    }
+
     /// Adds the directory once all processes have finished their lanes.
     pub fn finish(&self, control: &Control) -> Result<()> {
         let file = self.lock();

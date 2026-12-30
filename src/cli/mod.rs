@@ -211,7 +211,10 @@ fn finish_recording(path: Option<&Path>) {
     let Some(path) = path else { return };
     match recording::detach() {
         None => {}
-        Some(Ok(totals)) => eprintln!("rax: {}: {totals}", path.display()),
+        Some(Ok(totals)) => {
+            let path = path.display();
+            eprintln!("rax: {path}: {totals}\nrax: {path}: {}", totals.usage);
+        }
         Some(Err(error)) => eprintln!("rax: the recording failed: {error}"),
     }
 }

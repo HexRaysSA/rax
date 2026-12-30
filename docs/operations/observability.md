@@ -62,9 +62,12 @@ records the same programs as `--trace`, and `rax` records
 ./target/release/rax --backend emulator --arch aarch64 --kernel Image --record boot.rxt
 ```
 
-At the end, one line on standard error tells how many instructions the file
-has, how many were left out, and why the recording ended. The output and the
-exit status of the guest stay the same.
+At the end, two lines on standard error describe the recording. The first tells
+how many instructions the file has, how many were left out, and why the recording
+ended. The second tells the size of the file, how long the run took, how long
+threads were busy with encoding, and how long the guest had to wait for them. Both
+times are sums over all threads and processes, so they can exceed the time of the
+run. The output and the exit status of the guest stay the same.
 
 | Option | Effect |
 |---|---|
@@ -75,7 +78,7 @@ exit status of the guest stay the same.
 | `--record-limit COUNT` | Stop after `COUNT` recorded instructions. Those that fault are in the file but do not count. |
 | `--record-range START:END` | Record only instructions from `START` up to `END`, which is not included. `+START:+END` are offsets. Several ranges form a union. |
 | `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. A machine needs this option or `--record-module` for offsets. |
-| `--record-module MODULE` | For `rax-user`, the library or other module to which offsets refer: the name of its file, or its path in the guest if several modules have that name. While it is not loaded, offsets match nothing. If it never was, the line at the end says so. For `rax`, see [recordings of machines](#recordings-of-machines). |
+| `--record-module MODULE` | For `rax-user`, the library or other module to which offsets refer: the name of its file, or its path in the guest if several modules have that name. While it is not loaded, offsets match nothing. If it never was, the first line at the end says so. For `rax`, see [recordings of machines](#recordings-of-machines). |
 | `--record-thread ID`, `--record-process ID` | Record only these threads or processes (`rax-user`). |
 | `--record-cpu ID` | Record only these virtual CPUs, counted from 0 (`rax`). |
 | `--record-repeat` | Record again whenever execution returns to the start address. |
@@ -93,7 +96,9 @@ instructions.
   repair: readers use everything up to the first incomplete page. It can also be
   read while it grows.
 - **Checking a file.** `rax-recording info FILE` shows what a recording contains,
-  how each process, thread or CPU ended, and what takes the space.
+  how each process, thread or CPU ended, and what takes the space. It counts the
+  windows and everything that happened between instructions, such as gaps, calls
+  and exceptions, and tells how many instructions faulted.
   `rax-recording verify FILE` checks every digest and restores every
   instruction. It exits with 1 if the file is damaged, and with 0 if the
   recording is intact but its end is missing, which both commands report as
@@ -119,7 +124,8 @@ For programs:
   conditions apply to all processes together: any of them can reach the start,
   and a limit counts the instructions of all of them.
 - **Other programs.** The recording goes on after `execve`. It ends when a
-  program for another architecture would have to be recorded.
+  program for another architecture would have to be recorded, and names that
+  architecture.
 - **Modules and mappings.** The file tells for each instruction which program and
   libraries were loaded and what was mapped where, with the build ID, UUID or PE
   debug identity and the SHA-256 of image files up to 256 MiB. This makes addresses

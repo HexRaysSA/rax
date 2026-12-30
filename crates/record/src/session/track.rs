@@ -64,6 +64,11 @@ impl Track {
 
     /// Writes a chunk, or ends the recording if there is no room for it.
     pub fn write(&mut self, session: &Session, capture: Capture, epoch: u64) -> Result<()> {
+        let encoding = &session.control.encoding;
+        encoding.measure(|| self.write_now(session, capture, epoch))
+    }
+
+    fn write_now(&mut self, session: &Session, capture: Capture, epoch: u64) -> Result<()> {
         let (control, output) = (&session.control, &session.output);
         if !output.has_limit() {
             let pages = self.writer.write(capture, epoch)?;
@@ -88,19 +93,25 @@ impl Track {
         self.refused
     }
 
-    /// Ends the lane. `omitted` counts instructions that were not selected.
-    /// Returns the number of recorded instructions.
-    pub fn finish(self, session: &Session, reason: EndReason, omitted: u64) -> Result<u64> {
+    /// Ends the lane. `detail` explains the reason to people, and `omitted`
+    /// counts instructions that were not selected. Returns the number of
+    /// recorded instructions.
+    pub fn finish(
+        self,
+        session: &Session,
+        (reason, detail): (EndReason, &str),
+        omitted: u64,
+    ) -> Result<u64> {
         if !self.is_open {
             return Ok(0);
         }
-        let reason = match self.is_full {
-            true => EndReason::SizeLimit,
-            false => reason,
+        let (reason, detail) = match self.is_full {
+            true => (EndReason::SizeLimit, ""),
+            false => (reason, detail),
         };
         let instructions = self.writer.instructions();
         let omitted = Some(omitted + self.refused);
-        let pages = self.writer.finish(reason, omitted, "")?;
+        let pages = self.writer.finish(reason, omitted, detail)?;
         session
             .output
             .append(&session.control, &pages, self.reserve)?;

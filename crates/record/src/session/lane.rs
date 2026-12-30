@@ -5,7 +5,7 @@ use super::layout::{Layout, Match, Region};
 use super::plan::{Point, Points};
 use super::queue::{Receiver, Sender, queue};
 use super::track::Track;
-use super::{Context, Here, LONGEST, Session, Skip};
+use super::{Context, Here, LONGEST, Session, Skip, lock};
 use crate::chunk::{Capture, Event, Outcome};
 use crate::file::{EndReason, Profile};
 use crate::flow;
@@ -92,6 +92,8 @@ pub(super) struct Lane {
     /// Instructions of the window that were excluded since then.
     gap: u64,
     omitted: u64,
+    /// Why the recording could not continue here, if this lane has ended it.
+    obstacle: String,
     action: Action,
 }
 
@@ -116,6 +118,7 @@ impl Lane {
             last: None,
             gap: 0,
             omitted: 0,
+            obstacle: String::new(),
             action: Action::Ignore,
             session,
         };
@@ -199,6 +202,7 @@ impl Lane {
         self.action = match verdict {
             Verdict::Over => return false,
             Verdict::Inside(_) if here.isa != self.session.architecture.isa => {
+                self.obstacle = format!("the next instruction is one of {}", here.isa.name());
                 control.stop(EndReason::Unsupported);
                 return false;
             }
@@ -491,7 +495,7 @@ impl Lane {
                 (sender, thread?)
             }
         };
-        match jobs.send(job) {
+        match self.session.control.waiting.measure(|| jobs.send(job)) {
             true => Ok(Encoder::Busy(jobs, thread)),
             // The thread has stopped because of an error.
             false => join(thread).map(Encoder::Idle),
@@ -518,6 +522,11 @@ impl Lane {
     /// Writes everything that has been captured, without another thread.
     /// Returns the track of the lane if it has one.
     fn settle(&mut self) -> Result<Option<Box<Track>>> {
+        let session = Arc::clone(&self.session);
+        session.control.waiting.measure(|| self.settle_now())
+    }
+
+    fn settle_now(&mut self) -> Result<Option<Box<Track>>> {
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         if matches!(encoder, Encoder::Unopened | Encoder::Forked(_)) {
             self.encoder = encoder;
@@ -567,7 +576,12 @@ impl Lane {
                 return Ok(());
             };
             control.omitted.fetch_add(track.refused(), Ordering::AcqRel);
-            let instructions = track.finish(&self.session, reason, self.omitted)?;
+            let detail = match reason {
+                EndReason::Unsupported => std::mem::take(&mut self.obstacle),
+                EndReason::Failed => lock(&self.session.error).clone().unwrap_or_default(),
+                _ => String::new(),
+            };
+            let instructions = track.finish(&self.session, (reason, &detail), self.omitted)?;
             control
                 .instructions
                 .fetch_add(instructions, Ordering::AcqRel);

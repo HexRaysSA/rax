@@ -841,7 +841,11 @@ mod observers {
             Some(Err(error)) => eprintln!("rax-user: the recording failed: {error}"),
             Some(Ok(totals)) => {
                 if let Some((_, path)) = RECORDING.get().filter(is_first) {
-                    eprintln!("rax-user: {}: {totals}", path.display());
+                    let path = path.display();
+                    eprintln!(
+                        "rax-user: {path}: {totals}\nrax-user: {path}: {}",
+                        totals.usage
+                    );
                 }
             }
         }

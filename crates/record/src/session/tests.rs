@@ -558,9 +558,27 @@ fn another_instruction_set_ends_the_recording() {
     begin(other(9), |_| 0).unwrap().end(None);
     assert!(begin(other(1), |_| 0).is_none());
     run([2]);
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    let end = recording.lanes[0].end.as_ref().unwrap();
+    assert_eq!(end.detail, "the next instruction is one of x86_64");
     let (totals, lanes) = test.end();
     assert_eq!(lanes, ["process 1 w0 c1 1 Unsupported -1"]);
     assert_eq!(totals.reason, EndReason::Unsupported);
+}
+
+#[test]
+fn the_usage_covers_the_whole_recording() {
+    let test = Test::new("usage", |settings| settings.chunk_instructions = 4);
+    enter(1, 1);
+    run(0..10);
+    let size = |test: &Test| test.read().len() as u64;
+    let totals = detach().unwrap().unwrap();
+    let usage = totals.usage;
+    assert_eq!((usage.size, usage.instructions), (size(&test), 10));
+    // The last chunk is encoded while the guest waits.
+    assert!(!usage.encoding.is_zero() && !usage.waiting.is_zero());
+    assert!(usage.waiting <= usage.elapsed);
 }
 
 #[test]
@@ -765,8 +783,13 @@ fn instructions_can_run_without_an_announcement() {
             }
             test.end()
         };
-        let expected = record(&mut |addresses| run(addresses.iter().copied()));
+        let mut expected = record(&mut |addresses| run(addresses.iter().copied()));
         let found = record(&mut |addresses| fast += run_fast(addresses));
+        // Only the times may be different.
+        expected.0.usage = Usage {
+            size: expected.0.usage.size,
+            ..found.0.usage
+        };
         assert_eq!(found, expected, "round {round}: {plan:?}, {selected:?}");
         recorded += found.0.instructions;
         windows += found.0.windows;

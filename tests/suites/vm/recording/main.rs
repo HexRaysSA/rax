@@ -448,6 +448,8 @@ fn the_command_reports_the_recording() {
     assert!(error.contains("the CPUs take turns"), "{error}");
     let summary = "4 instructions recorded, 0 omitted; the instruction limit was reached";
     assert!(error.contains(summary), "{error}");
+    let usage = format!("{} bytes, ", run.files.bytes().len());
+    assert!(error.contains(&usage), "{error}");
     let (_, lane) = run.lane();
     let lane: Vec<_> = lane.iter().map(executed).collect();
     assert!(lane == guest.executed()[..4]);
@@ -652,6 +654,8 @@ fn the_tool_describes_and_checks_a_recording() {
         ("complete", "yes"),
         ("instructions", "4"),
         ("omitted", "0"),
+        ("windows", "1"),
+        ("events", "translation changes 1, privilege changes 1"),
         ("architecture", "aarch64"),
         ("profile", "instructions"),
         ("size", &size),

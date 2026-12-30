@@ -14,7 +14,7 @@ use crate::wire::{Cursor, FormatError, Result, put_varint};
 pub use rax_core::attempt::{Change, Tables};
 
 /// Codes of the events.
-mod code {
+pub mod code {
     use super::FIRST_OPTIONAL;
 
     pub const PROCESS: u16 = FIRST_OPTIONAL;

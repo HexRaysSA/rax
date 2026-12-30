@@ -1,5 +1,6 @@
 //! `rax-recording`: tell what a recording contains, and check it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, IsTerminal, Write as _};
 use std::path::{Path, PathBuf};
@@ -7,10 +8,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
-use rax_record::chunk::Event;
+use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Capabilities, Lane, Recording};
 use rax_record::page::PageKind;
-use rax_record::system::{Module, SystemEvent};
+use rax_record::system::{Module, SystemEvent, code};
 use rax_record::wire::Result;
 
 #[derive(Parser, Debug)]
@@ -129,6 +130,8 @@ fn info(bytes: &[u8]) -> Result<String> {
         None => "unknown".into(),
     };
     let _ = writeln!(text, "omitted: {omitted}");
+    let (windows, events) = events(&recording)?;
+    let _ = writeln!(text, "windows: {windows}\nevents: {events}");
     let _ = writeln!(text, "architecture: {}", config.architecture.isa.name());
     let _ = writeln!(text, "profile: {}", config.profile.name());
     let known = Capabilities::NAMES.iter();
@@ -179,6 +182,79 @@ fn info(bytes: &[u8]) -> Result<String> {
         text.push('\n');
     }
     Ok(text)
+}
+
+/// The number of windows with instructions, and the numbers of all events
+/// between and around instructions.
+fn events(recording: &Recording<'_>) -> Result<(usize, String)> {
+    let mut windows = BTreeSet::new();
+    let mut counts = BTreeMap::new();
+    for lane in &recording.lanes {
+        for number in 0..lane.chunks() {
+            let chunk = recording.chunk(lane, number)?;
+            if chunk.instructions != 0 {
+                windows.insert(chunk.window);
+            }
+            for (position, event) in &chunk.events {
+                if let Event::Window { number } = event {
+                    if *position < chunk.instructions {
+                        windows.insert(*number);
+                    }
+                    continue;
+                }
+                *counts.entry(kind(event)).or_insert(0u64) += 1;
+            }
+        }
+    }
+    let counts = counts.iter();
+    let texts: Vec<_> = counts
+        .map(|((_, name), count)| format!("{name} {count}"))
+        .collect();
+    let text = match texts.is_empty() {
+        true => "none".into(),
+        false => texts.join(", "),
+    };
+    Ok((windows.len(), text))
+}
+
+/// A number that determines the order, and a name.
+fn kind(event: &Event) -> (u16, &'static str) {
+    let code = event.code();
+    let name = match event {
+        Event::Switch { .. } => "context switches",
+        Event::Registers(_) => "register changes",
+        Event::Memory { .. } | Event::MemoryUnknown { .. } => return (3, "memory changes"),
+        Event::Transfer { .. } | Event::KnownTransfer { .. } | Event::UnknownTransfer { .. } => {
+            return (5, "separate accesses");
+        }
+        Event::Window { .. } => "windows",
+        Event::Outcome(outcome) => match outcome {
+            Outcome::Faulted => return (12, "faulted"),
+            Outcome::Partial => return (13, "partly carried out"),
+            Outcome::Emulated => return (14, "carried out by the system"),
+            Outcome::Rewound => return (15, "undone"),
+        },
+        Event::Gap { .. } => "gaps",
+        Event::Other { code, .. } => match *code {
+            code::PROCESS => "process switches",
+            code::SPACE => "translation changes",
+            code::PRIVILEGE => "privilege changes",
+            code::LOADED => "modules loaded",
+            code::UNLOADED => "modules unloaded",
+            code::MAPPED => "memory mapped",
+            code::UNMAPPED => "memory unmapped",
+            code::PROTECTED => "memory protected",
+            code::CALLED => "calls",
+            code::RETURNED => "call returns",
+            code::EXCEPTION => "exceptions",
+            code::RESUMED => "exception returns",
+            code::THREAD => "thread starts and ends",
+            code::ENDED => "process ends",
+            code::CPU => "CPU changes",
+            _ => return (u16::MAX, "of an unknown kind"),
+        },
+    };
+    (code, name)
 }
 
 fn hexadecimal(bytes: &[u8]) -> String {

@@ -22,9 +22,11 @@ mod queue;
 #[cfg(test)]
 mod tests;
 mod track;
+mod usage;
 
 pub use layout::{Loaded, Region, Source};
 pub use plan::{Place, Plan, Range, parse_number, parse_size};
+pub use usage::Usage;
 
 use crate::arch::{Architecture, Isa};
 use crate::chunk::MAX_INSTRUCTIONS;
@@ -37,6 +39,7 @@ use file::{Output, Reserve, Shared};
 use lane::Lane;
 use rax_core::attempt::Domain;
 use rax_core::stops::StopRanges;
+use rax_core::time::Instant;
 use std::cell::Cell;
 use std::fmt;
 use std::path::PathBuf;
@@ -179,6 +182,7 @@ struct Session {
     lanes: LaneKind,
     control: Shared,
     output: Output,
+    started: Instant,
     error: Mutex<Option<String>>,
 }
 
@@ -274,6 +278,7 @@ pub fn start(mut settings: Settings, architecture: Architecture, lanes: LaneKind
         lanes,
         control,
         output,
+        started: Instant::now(),
         error: Mutex::new(None),
     }));
     IS_ACTIVE.store(true, Ordering::Release);
@@ -523,6 +528,8 @@ pub struct Totals {
     pub processes: u32,
     /// What the user should know about the module to which offsets refer.
     pub advice: Option<String>,
+    /// What this has cost. It is not a part of the text of the totals.
+    pub usage: Usage,
 }
 
 impl fmt::Display for Totals {
@@ -558,9 +565,11 @@ pub fn detach() -> Option<Result<Totals>> {
         0 => session.complete(),
         _ => Ok(()),
     };
+    let size = result.and_then(|()| session.output.size());
     let error = lock(&session.error).take().map(FormatError::Io);
-    let totals = Totals {
-        instructions: control.instructions.load(Ordering::Acquire),
+    let instructions = control.instructions.load(Ordering::Acquire);
+    let totals = |size| Totals {
+        instructions,
         omitted: control.omitted.load(Ordering::Acquire),
         windows: control.windows(),
         reason,
@@ -570,9 +579,16 @@ pub fn detach() -> Option<Result<Totals>> {
             .module
             .as_ref()
             .and_then(|name| control.advice(name)),
+        usage: Usage {
+            size,
+            instructions,
+            elapsed: session.started.elapsed(),
+            encoding: control.encoding.total(),
+            waiting: control.waiting.total(),
+        },
     };
     Some(match error {
         Some(error) => Err(error),
-        None => result.map(|()| totals),
+        None => size.map(totals),
     })
 }
