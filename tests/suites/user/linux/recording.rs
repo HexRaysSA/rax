@@ -619,7 +619,9 @@ fn a_file_does_not_exceed_its_limit() {
     }
 }
 
-/// A program that consists of `code` at 0x10000, which it can change.
+/// A program that consists of `code` at 0x10000, which it can change. The path has
+/// no symbolic links, as that of a program in a recording. macOS has one in front
+/// of its directory for temporary files.
 fn program_with_code(name: &str, machine: u16, flags: u32, is_64_bit: bool, code: &[u8]) -> String {
     let (header, segment) = if is_64_bit { (64, 56) } else { (52, 32) };
     let base: u64 = 0x10000;
@@ -659,7 +661,7 @@ fn program_with_code(name: &str, machine: u16, flags: u32, is_64_bit: bool, code
     let path = temp_file(name, &file);
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_str().unwrap().into()
+    path.canonicalize().unwrap().to_str().unwrap().into()
 }
 
 /// The programs add 1 to zero, change that instruction so that it adds 10, and

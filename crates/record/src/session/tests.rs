@@ -922,6 +922,11 @@ fn threads_share_the_limit_for_the_file() {
     assert!(recording.is_complete());
     let mut instructions = 0;
     for lane in &recording.lanes {
+        // The others can have used all of the space before this thread had
+        // enough instructions for a chunk.
+        if lane.chunks() == 0 {
+            continue;
+        }
         let context = recording.chunk(lane, 0).unwrap().context();
         let addresses = executed(&recording, lane);
         let expected: Vec<u64> = noise(context, addresses.len() as u64).collect();
