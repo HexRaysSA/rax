@@ -1,6 +1,7 @@
 //! Writing recordings.
 
 use super::config::Config;
+use super::contents;
 use super::directory::{Directory, DirectoryBuilder};
 use super::index::IndexBuilder;
 use super::lane::{EndReason, LaneEnd, LaneStart, Origin};
@@ -168,6 +169,18 @@ impl LaneWriter {
     /// Instructions written so far.
     pub fn instructions(&self) -> u64 {
         self.progress.instructions
+    }
+
+    /// Identifier of the lane.
+    pub fn lane(&self) -> u32 {
+        self.lane
+    }
+
+    /// The page with contents of memory that come after the first `offset` bytes
+    /// of those that the lane already has. It has to be written before the chunks
+    /// that name them.
+    pub fn contents(&self, offset: u64, bytes: &[u8]) -> Result<Vec<u8>> {
+        contents::encode(self.lane, offset, bytes).seal(self.compression)
     }
 
     /// Encodes a chunk. `epoch` orders the chunks of different lanes.

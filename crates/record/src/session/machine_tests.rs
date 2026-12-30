@@ -5,7 +5,9 @@ use super::state_tests::{Noise, record_state};
 use super::tests::Test;
 use super::*;
 use crate::audit::{audit, states};
-use crate::file::{Capabilities, Recording};
+use crate::chunk::Event;
+use crate::file::{Capabilities, Profile, Recording};
+use crate::page::PageKind;
 use crate::system::{PAGE_BITS, Page, Reach, Tables};
 use rax_core::attempt::Frame;
 
@@ -71,6 +73,21 @@ impl Translation for Machine {
             reach: reach(page),
             is_device: number == DEVICE,
         })
+    }
+}
+
+impl GuestMemory for Machine {
+    fn extents(&self) -> Vec<Extent> {
+        vec![Extent {
+            start: 0,
+            end: FRAMES * PAGE,
+            is_zero: false,
+        }]
+    }
+
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        bytes.copy_from_slice(&self.memory[address as usize..][..bytes.len()]);
+        true
     }
 }
 
@@ -273,7 +290,14 @@ impl Machine {
             step.bytes(is_write, address, &bytes);
         }
         step.after(|cells| cells.fill(0));
-        step.settle(None, &flushes, self);
+        if step.settle(None, &flushes, self) {
+            checkpoint(self, || {
+                vec![SystemRegister {
+                    name: "root".into(),
+                    bytes: vec![self.roots[self.cpu] as u8],
+                }]
+            });
+        }
     }
 
     /// Something happens between two instructions.
@@ -413,6 +437,96 @@ fn nothing_is_known_about_what_other_cpus_do() {
     };
     let (known, pages) = run(ranges, 6);
     assert!(known > 10_000 && pages > 500, "{known} {pages}");
+}
+
+/// A recording with checkpoints for other readers.
+pub(crate) fn recording_with_checkpoints(seed: u64) -> Vec<u8> {
+    let change = |settings: &mut Settings| settings.profile = Profile::Full;
+    let (bytes, machine) = play(change, seed, 300);
+    compare(&bytes, &machine);
+    bytes
+}
+
+/// The system registers in a recording, as pairs of a CPU and a value.
+fn registers(recording: &Recording<'_>) -> Vec<(u64, u64)> {
+    let lane = &recording.lanes[0];
+    let mut found = Vec::new();
+    for number in 0..lane.chunks() {
+        for (at, event) in recording.chunk(lane, number).unwrap().events {
+            let Event::Other { code, payload } = event else {
+                continue;
+            };
+            if let Some(SystemEvent::Registers { context, registers }) =
+                SystemEvent::decode(code, &payload).unwrap()
+            {
+                assert_eq!(registers[0].name, "root");
+                // They follow the first instruction of the CPU.
+                assert!(number != 0 || at != 0);
+                found.push((context, registers[0].bytes[0].into()));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_checkpoint_has_the_whole_memory() {
+    for (seed, repeats) in [(11, false), (12, true), (13, true)] {
+        let change = |settings: &mut Settings| {
+            settings.profile = Profile::Full;
+            settings.repeats_checkpoints = repeats;
+        };
+        let (bytes, machine) = play(change, seed, 1500);
+        compare(&bytes, &machine);
+        let recording = Recording::open(&bytes).unwrap();
+        let mut complete = 0;
+        states(&recording, &recording.lanes[0], |state| {
+            let mut places = 0..FRAMES * PAGE;
+            let is_complete = places.all(|address| state.physical_byte(address).is_some());
+            // Nothing is known in front of the first instruction.
+            assert!(state.position() != 1 || is_complete);
+            assert!(state.position() != 0 || !is_complete);
+            complete += u64::from(is_complete);
+        })
+        .unwrap();
+        let found = registers(&recording);
+        if repeats {
+            // Some of the changes have no contents, which only lasts until the
+            // next checkpoint.
+            assert!(complete > 100, "{complete}");
+            assert!(audit(&recording).unwrap().unwrap().compared > 100_000);
+            assert!(found.len() > 20, "{found:?}");
+        } else {
+            let cpus: Vec<u64> = found.iter().map(|found| found.0).collect();
+            assert_eq!(cpus, [0, 1]);
+        }
+    }
+}
+
+#[test]
+fn cpus_without_memory_have_system_registers() {
+    let change = |settings: &mut Settings| {
+        settings.profile = Profile::Full;
+        settings.sources = Capabilities::REGISTERS;
+    };
+    let test = Test::with_lanes("machine-registers", LaneKind::Machine, |settings| {
+        record_machine(settings);
+        change(settings);
+    });
+    let mut machine = Machine::new(8);
+    enter(Context::default());
+    for _ in 0..50 {
+        machine.step();
+        machine.interrupt();
+    }
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let recording = Recording::open(&bytes).unwrap();
+    assert_eq!(registers(&recording).len(), 2);
+    let missing = Capabilities::CHECKPOINTS;
+    assert!(!recording.config.capabilities.contains(missing));
+    let mut pages = recording.directory.pages.iter();
+    assert!(pages.all(|page| page.kind != PageKind::Contents as u8));
 }
 
 #[test]

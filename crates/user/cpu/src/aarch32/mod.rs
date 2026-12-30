@@ -927,7 +927,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         let here = recording::here(RecordedIsa::Aarch32, mode, &self.mem.space, u64::from(pc));
         // The CPU does not fetch from a misaligned address.
         let is_known = !jazelle && (thumb || pc & 3 == 0);
-        recording::begin(here, |bytes| {
+        recording::begin(&self.mem.space, here, |bytes| {
             if is_known {
                 self.read_instruction(pc, thumb, bytes)
             } else {

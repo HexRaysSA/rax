@@ -24,6 +24,7 @@ it has to find in them.
 - [Rules](#rules)
 - [Chunks](#chunk-page-kind-4)
 - [Index](#index-page-kind-5)
+- [Contents of memory](#contents-page-kind-8)
 - [Directory and recovery](#directory-page-kind-7-and-footer)
 - [Conformance](#conformance)
 - [Measurements](#measurements)
@@ -167,11 +168,12 @@ contains; a reader must show everything else as unavailable:
 | 16 | The privilege and the translation tables of each instruction are reported as [events](#system-events) 65 and 66. |
 | 17 | Events 76 and 77 for threads and processes, 78 for CPUs. |
 | 18 | The memory is that of a [machine](#memory-of-machines): events 79 tell where the pages of the accesses are, and events 80 what else changes the memory. |
+| 19 | [Checkpoints](#checkpoints): from the start of each window on, events 81 tell what the memory has that no instruction has used. |
 
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
 programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
-other than Hexagon. Bits 1 to 6, 15 and 18 depend on the profile and on the CPU of
-the guest. Programs have registers for every CPU, and memory accesses for x86-64,
+other than Hexagon. Bits 1 to 6, 15, 18 and 19 depend on the profile and on the CPU
+of the guest. Bit 19 comes only with bits 4 to 6. Programs have registers for every CPU, and memory accesses for x86-64,
 i386 and AArch64. Machines have registers except for Hexagon and Cortex-M, and
 memory accesses with bit 18 for x86-64 and AArch64.
 Bit 6 is missing when several threads or processors run at the same time. A machine
@@ -518,8 +520,31 @@ finds has to keep more, and must observe the following:
   A private mapping of a file shows changes of the file until the program has
   written to the page, and these are not reported either.
 
-A read that contradicts what is known by these rules shows an error of the
-recorder. `rax-recording verify` looks for them.
+- Event 81 tells contents of memory, but no change: they are the same before its
+  position. Everything above applies to it. In particular, a lane with an origin
+  has events 81 of its own, which can name contents of the origin.
+
+A read or an event 81 that contradicts what is known by these rules shows an error
+of the recorder. `rax-recording verify` looks for them.
+
+### Checkpoints
+
+A checkpoint is a number of events 81 at one position. They tell what the memory
+has there, and event 82 has registers of a processor that have no cells. RAX puts
+the first checkpoint of a program in front of the first instruction that a window
+has of an address space, and that of a machine behind the first instruction of a
+window. With `--record-checkpoint`, others follow at the start of later chunks.
+
+The first checkpoint has:
+
+- for a program all memory of the address space that only this process can change.
+  It leaves out shared mappings, and pages of files that the process has not used
+  yet. When a page of a file is used for the first time, an event 81 at that
+  instruction has its contents. Pages that move get new events as well.
+- for a machine all memory that does not belong to a device.
+
+New memory of a program has only zeros. RAX tells this with event 81 also in
+recordings without bit 19 that have bits 4 to 6.
 
 ### Memory of machines
 
@@ -553,6 +578,7 @@ has no address spaces and mappings of a program:
   status bits that a processor sets in its tables. Those for the tables that an
   instruction uses are in front of this instruction. An instruction that lets a
   device store something does not find the new contents, but the next one does.
+- The addresses of events 81 are physical.
 - Event 4 with address 0 and length 2^64 - 1, a gap and the start of a window also
   end what events 79 have told.
 - A processor can use an old entry of its tables until it gives up its translation.
@@ -586,13 +612,16 @@ end of a payload, which a reader skips.
 | 78 | CPU | processor, 1 started, 2 stopped, 3 reset or 4 saved in a snapshot |
 | 79 | Translated | virtual address / 4096, flags (bits 0 and 1: the kind of tables, bit 2: the page is mapped, bit 3: something else than memory answers there), and with bit 2 the physical address / 4096 |
 | 80 | Stored | physical address, length, contents (that many bytes, or none if they are not known) |
+| 81 | Contents | address, length, 0 if there are only zeros, or else one plus a lane and the offset in the [contents](#contents-page-kind-8) of this lane |
+| 82 | System registers | context, count, and for each register its name (text) and contents (bytes, least significant first) |
 
 What events 64 to 71 and 79 describe holds until another one changes it: also in
 the chunks that follow, and in lanes that separate later. The state that an
 instruction finds is thus the result of these events from the start of its lane up
 to its own position. A lane with an origin begins with the state that the origin has
 after its events at positions before the instruction of the separation, not at it.
-Events 79 and 80 are those of the [memory of a machine](#memory-of-machines).
+Events 79 and 80 are those of the [memory of a machine](#memory-of-machines), and 81
+and 82 those of [checkpoints](#checkpoints).
 
 - **Process** (64) also names the address space to which the following
   instructions and events 67 to 71 belong. Each address space of a lane has its own
@@ -666,6 +695,9 @@ that happen to a thread before its first instruction.
   was running when the recording began. After a stop it can start again elsewhere,
   and after a reset it goes on in its initial state. A snapshot does not change the
   processor. Other codes are unknown, and a reader ignores the event.
+- **System registers** (82) are what a processor has at one position, and nothing
+  tells when they change. They describe the machine, for example the addresses of
+  its handlers. The names are those of the processor's manual in lower case.
 
 The meaning of privileges and of exceptions depends on the processor. The number of
 an exception is that of the processor, its cause is 1 or 2, and the source is the
@@ -792,6 +824,27 @@ used all over, such as tables. RAX joins their spans where the distance is short
 until at most 4 are left. A reader treats a chunk as using whole pages when stream
 10 is missing, as in the first recordings, and when it derives the index.
 
+## Contents page (kind 8)
+
+What checkpoints find is much more than what the instructions of a chunk use, so it
+has pages of its own. Bit 0 of byte 5 is not set for them. The contents of a lane
+are one sequence of bytes, which its pages continue one after the other. The base is
+the number of bytes before the page. Streams 1, 2 and so on have blocks of 65536
+bytes. Only the last block of a page can be shorter, and none is empty.
+
+An event 81 names a place in the contents of its own lane or of another one. The
+place can be used by any number of events: pages of memory that are equal need to be
+stored only once. The recorder writes contents before the chunk whose events name
+them. If a file lacks them nevertheless, for example because it was interrupted or
+has reached its largest size, this memory is not known.
+
+A page whose base is not above that of the last one of its lane is an error. So is
+a page whose base is not the length of the contents before it, which a reader
+notices when it uses all of them.
+
+RAX fills up to 16 blocks of a page. It compares pages of memory, 4096 bytes each,
+by their digest with everything that the lane and its origins have stored.
+
 ## Directory page (kind 7) and footer
 
 The directory lists every page before it. Its base is the number of pages. It has
@@ -870,7 +923,8 @@ number.
    3. For each chunk: `C`, base, instructions, epoch, window, barrier. Then its
       instructions as below. Then `P`, number of memory pages, and for each its
       number and uses.
-   4. For each index page: `X`, first chunk, number of chunks, and for each
+   4. For each block of its contents of memory: `M`, offset, and the block (data).
+   5. For each index page: `X`, first chunk, number of chunks, and for each
       instructions, epoch, window, barrier. Then the number of forms, and for
       each its number, executions and chunks. Then the number of memory pages,
       and for each its number, the chunks that read and the chunks that changed
@@ -878,7 +932,7 @@ number.
       byte of each and the one after its last. Then the number of contexts, and
       for each its number and chunks. A set of chunks is their number and the
       chunks. A reader derives missing indexes.
-   5. `Z`, and 0, or 1 and the end: reason, instructions, forms, chunks, optional
+   6. `Z`, and 0, or 1 and the end: reason, instructions, forms, chunks, optional
       omitted instructions, details (data).
 
 For each position of a chunk, and once more after the last instruction:
@@ -1019,6 +1073,31 @@ the threads that encode chunks.
 
 `rax-recording verify` found no contradiction in the first four. The last one does
 not have the changes that a CPU does not see, so there is nothing to compare.
+
+### Checkpoints of machines and programs
+
+These recordings with `full` were made on the same day and host, with the same
+build options and with the change that added events 81 and 82. Again each number is
+of one run, while other programs used the host as well. "Interval" is the number
+after `--record-checkpoint`; without it there is one checkpoint. "Contents" is the
+part of the size that pages of kind 8 have.
+
+| Guest | Instructions | Interval | Size | Bits per instruction | Contents | Time | Encoding |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Linux, x86-64 | 20 million | | 3.6 MB | 1.43 | 2.4 MB | 14.1 s | 1.0 s |
+| Linux, x86-64 | 20 million | 1 million | 3.6 MB | 1.44 | 2.4 MB | 16.8 s | 1.0 s |
+| Linux, x86-64 | 200 million | | 14.4 MB | 0.57 | 2.4 MB | 124.0 s | 10.2 s |
+| Linux, AArch64 | 20 million | | 18.2 MB | 7.29 | 16.1 MB | 20.8 s | 2.1 s |
+| Linux, AArch64 | 20 million | 1 million | 21.0 MB | 8.41 | 19.1 MB | 23.6 s | 2.1 s |
+| Python, x86-64 | 78 million | 1 million | 26.2 MB | 2.67 | 16.7 MB | 45.4 s | 8.9 s |
+
+A machine starts with its kernel and its initial file system in memory. The kernel
+image of the AArch64 guest has 49 MB, that of the x86-64 guest 1.1 MB and its file
+system 2.5 MB. A checkpoint every million instructions made the files of the
+machines up to 15 % larger. `rax-recording verify` found no contradiction. Every
+byte that an instruction of the machines loaded from memory was known before, and
+so were all but 169 of the 136 million bytes that Python loaded. Those are in a
+file that it maps as shared memory.
 
 ## Sources
 

@@ -464,7 +464,8 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         }
         let pc = self.vcpu.user_regs().rip;
         let here = recording::here(RecordedIsa::X86_64, self.mode(), &self.space, pc);
-        let mut step = recording::begin(here, |bytes| self.read_instruction(pc, bytes))?;
+        let mut step =
+            recording::begin(&self.space, here, |bytes| self.read_instruction(pc, bytes))?;
         step.before(|cells| {
             self.vcpu.read_registers(cells);
         });

@@ -6,6 +6,7 @@ use super::*;
 use crate::audit::{Audit, audit, states};
 use crate::chunk::Event;
 use crate::file::{Capabilities, Profile, Recording};
+use crate::page::PageKind;
 use std::collections::HashMap;
 
 /// Number of register cells of RISC-V, and of those that are not in a vector
@@ -55,6 +56,29 @@ struct Guest {
 /// Start of the memory that the guest uses. It has two pages.
 const BASE: u64 = 0x1_0000 - 0x1000;
 const LENGTH: u64 = 0x2000;
+/// Memory that it only reserves.
+const RESERVED: (u64, u64) = (1 << 32, 1 << 40);
+
+impl GuestMemory for Guest {
+    fn extents(&self) -> Vec<Extent> {
+        let extent = |(start, end), is_zero| Extent {
+            start,
+            end,
+            is_zero,
+        };
+        vec![extent((BASE, BASE + LENGTH), false), extent(RESERVED, true)]
+    }
+
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        let memory = self.memory.get(&self.space);
+        for (address, byte) in (address..).zip(bytes) {
+            // Memory without contents has never been used.
+            let found = memory.and_then(|memory| memory.get(&address));
+            *byte = found.copied().unwrap_or(0);
+        }
+        true
+    }
+}
 
 impl Guest {
     fn new(seed: u64) -> Self {
@@ -113,6 +137,10 @@ impl Guest {
             4
         };
         let mut step = begin(here, fetch).expect("the recording goes on");
+        if step.needs_checkpoint() {
+            step.checkpoint(self);
+            assert!(!step.needs_checkpoint());
+        }
         let mut registers = *self.registers();
         if step.is_recorded() {
             let memory = self.memory.entry(self.space).or_default().clone();
@@ -231,11 +259,8 @@ fn compare(bytes: &[u8], guest: &Guest, cells: usize) -> u64 {
         for address in BASE..BASE + LENGTH {
             if let Some(byte) = state.byte(address) {
                 known += 1;
-                assert_eq!(
-                    memory.get(&address),
-                    Some(&byte),
-                    "{address:x} at {position}"
-                );
+                let expected = memory.get(&address).copied().unwrap_or(0);
+                assert_eq!(expected, byte, "{address:x} at {position}");
             }
         }
         count += 1;
@@ -274,9 +299,193 @@ fn registers_and_memory_are_those_of_the_guest() {
         let bytes = test.read();
         let cells = if seed == 2 { CELLS } else { SCALARS };
         assert!(compare(&bytes, &guest, cells) > 10_000);
+        // Even this profile tells which memory has never been used, but not what
+        // the rest has.
+        let recording = Recording::open(&bytes).unwrap();
+        states(&recording, &recording.lanes[0], |state| {
+            let (reserved, used) = (state.byte(RESERVED.0), state.byte(BASE));
+            assert!(state.position() != 0 || (reserved, used) == (Some(0), None));
+        })
+        .unwrap();
         let audit = check_memory(&bytes);
         assert!(audit.loaded > 1000 && audit.known > 0);
     }
+}
+
+#[test]
+fn a_checkpoint_has_the_memory_that_nobody_has_used() {
+    for (seed, repeats) in [(7, false), (8, true)] {
+        let test = Test::new("state-checkpoints", |settings| {
+            record_state(settings);
+            settings.profile = Profile::Full;
+            settings.chunk_instructions = 100;
+            settings.repeats_checkpoints = repeats;
+        });
+        let mut guest = Guest::new(seed);
+        guest.enter(0, 0);
+        for _ in 0..1000 {
+            guest.step();
+            // Only this makes something unknown.
+            if repeats && guest.noise.below(64) == 0 {
+                guest.interrupt(1);
+            }
+        }
+        detach().unwrap().unwrap();
+        let bytes = test.read();
+        let known = compare(&bytes, &guest, CELLS);
+        let all = guest.found.len() as u64 * LENGTH;
+        let audit = check_memory(&bytes);
+        match repeats {
+            false => assert_eq!((known, audit.known), (all, audit.loaded)),
+            true => {
+                assert!(known > all / 2 && known < all, "{known} of {all}");
+                assert!(audit.compared > LENGTH, "{audit:?}");
+            }
+        }
+        let recording = Recording::open(&bytes).unwrap();
+        states(&recording, &recording.lanes[0], |state| {
+            assert!(repeats || state.byte(RESERVED.1 - 1) == Some(0));
+            assert_eq!(state.byte(RESERVED.1), None);
+        })
+        .unwrap();
+        // Most pages are the same as at the last checkpoint.
+        assert!(bytes.len() < 400_000, "{}", bytes.len());
+    }
+}
+
+/// A process gets memory, uses only a part of it and gives it back.
+#[test]
+fn new_memory_has_only_zeros_until_it_goes_away() {
+    let test = Test::new("state-zeros", record_state);
+    enter_space(1, 1, 1);
+    let run = |access: Option<(bool, u64, u64)>| {
+        let here = Here {
+            isa: Isa::Riscv64,
+            address: 0x100,
+            mode: 0,
+            code: None,
+            domain: None,
+        };
+        let mut step = begin(here, |_| 4).unwrap();
+        // The CPU can do the same, but this belongs to the instruction.
+        cleared(1, 0x9000, 0x1000);
+        unmapped(1, 0x1000, 0x1000, true);
+        step.before(|cells| cells.fill(0));
+        for (is_write, address, value) in access {
+            step.word(is_write, address, 8, value);
+        }
+        step.after(|cells| cells.fill(0));
+        step.end(None);
+    };
+    // This is before the first instruction, so nobody has seen the memory.
+    cleared(1, 0x5000, 0x1000);
+    run(None);
+    cleared(1, 0x1000, 0x3000);
+    run(Some((true, 0x1000, 7)));
+    unmapped(1, 0x2000, 0x1000, false);
+    run(Some((false, 0x3000, 0)));
+    unmapped(1, 0x1000, 0x3000, true);
+    run(None);
+    // Memory of a file has not been told, and it has no pages.
+    unmapped(1, 0x7000, 0x1000, false);
+    run(None);
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let audit = check_memory(&bytes);
+    assert_eq!((audit.loaded, audit.known), (8, 8));
+    let recording = Recording::open(&bytes).unwrap();
+    let mut found = Vec::new();
+    states(&recording, &recording.lanes[0], |state| {
+        let places = [0x1000, 0x1008, 0x2000, 0x3000, 0x5000, 0x9000];
+        found.push(places.map(|address| state.byte(address)));
+    })
+    .unwrap();
+    let zero = Some(0);
+    let expected = [
+        [None; 6],
+        [zero, zero, zero, zero, None, None],
+        [Some(7), zero, None, zero, None, None],
+        [None; 6],
+        [None; 6],
+    ];
+    assert_eq!(found, expected);
+    let chunk = recording.chunk(&recording.lanes[0], 0).unwrap();
+    let codes = chunk.events.iter().map(|event| event.1.code());
+    assert_eq!(codes.filter(|code| *code == 4).count(), 2);
+}
+
+/// An instruction or the system uses a page that is still in a file.
+#[test]
+fn pages_of_files_are_known_when_they_are_loaded() {
+    let test = Test::new("state-files", |settings| {
+        record_state(settings);
+        settings.profile = Profile::Full;
+        settings.filter.contexts = vec![1];
+    });
+    let load = |space, address| loaded(space, address, &[5; 0x1000]);
+    let run = |context, loads: &[u64], access: Option<(bool, u64, u64)>| {
+        enter_space(1, context, 1);
+        let here = Here {
+            isa: Isa::Riscv64,
+            address: 0x100,
+            mode: 0,
+            code: None,
+            domain: None,
+        };
+        let mut loads = loads.iter();
+        // The first page has the instruction itself.
+        let fetch = |_: &mut [u8; LONGEST]| {
+            loads.next().into_iter().for_each(|page| load(1, *page));
+            4
+        };
+        let mut step = begin(here, fetch).unwrap();
+        loads.for_each(|page| load(1, *page));
+        step.before(|cells| cells.fill(0));
+        for (is_write, address, value) in access {
+            step.word(is_write, address, 1, value);
+        }
+        step.after(|cells| cells.fill(0));
+        step.end(None);
+    };
+    enter_space(1, 1, 1);
+    // A checkpoint would have this page.
+    load(1, 0x5000);
+    run(1, &[], None);
+    run(1, &[0x1000, 0x2000], Some((true, 0x2000, 7)));
+    load(1, 0x3000);
+    load(2, 0x4000);
+    run(1, &[], Some((false, 0x2000, 7)));
+    // Nothing is known about what an instruction does that is not recorded.
+    run(2, &[0x6000], None);
+    load(1, 0x7000);
+    run(1, &[], None);
+    detach().unwrap().unwrap();
+    let bytes = test.read();
+    let audit = check_memory(&bytes);
+    assert_eq!((audit.loaded, audit.known), (1, 1));
+    let recording = Recording::open(&bytes).unwrap();
+    recording.verify(|_| true).unwrap();
+    let mut found = Vec::new();
+    states(&recording, &recording.lanes[0], |state| {
+        let places = [
+            0x1fff, 0x2000, 0x2001, 0x3000, 0x4000, 0x5000, 0x6000, 0x7000,
+        ];
+        found.push(places.map(|address| state.byte(address)));
+    })
+    .unwrap();
+    let five = Some(5);
+    let expected = [
+        [None; 8],
+        [five, five, five, None, None, None, None, None],
+        [five, Some(7), five, five, None, None, None, None],
+        [None; 8],
+    ];
+    assert_eq!(found, expected);
+    // All these pages are equal.
+    let pages = recording.directory.pages.iter();
+    let lengths = pages.filter(|page| page.kind == PageKind::Contents as u8);
+    let lengths: Vec<u64> = lengths.map(|page| page.length).collect();
+    assert!(lengths.len() == 1 && lengths[0] < 0x1000, "{lengths:?}");
 }
 
 #[test]

@@ -14,11 +14,13 @@ use std::sync::atomic::AtomicBool;
 use rax::user::debug::{UserDebugRunResult, UserDebugTarget};
 use rax::user::linux::loader::ImageFile;
 use rax::user::linux::{LinuxConfig, LinuxProcess};
+use rax::user::mm::{Backing, Vma};
 use rax::user::recording::{self, Settings};
 use rax::user::sched::UserThreadingMode;
 use rax_core::guest::ArchKind;
-use rax_record::audit::{audit, states};
+use rax_record::audit::{State, audit, states};
 use rax_record::file::Profile;
+use rax_record::session::Feature;
 use rax_record::system::SystemEvent;
 
 use super::recorded::{open, read, system};
@@ -27,6 +29,8 @@ use super::support::fixtures;
 /// Holds the program that the test process has to run. A recording belongs to a
 /// whole process, so each program gets a new one.
 const PROGRAM: &str = "RAX_TEST_STATE_PROGRAM";
+/// Set if the recording has to have checkpoints.
+const CHECKPOINTS: &str = "RAX_TEST_STATE_CHECKPOINTS";
 
 const NAME: &str = "state::a_recording_restores_what_a_debugger_sees";
 
@@ -38,11 +42,46 @@ const MOST_OTHERS: usize = 4;
 /// of a recording.
 type Registers = (u64, Vec<u64>);
 
+/// Address and contents of some memory, and whether only the process itself can
+/// change it.
+struct Memory {
+    address: u64,
+    bytes: Vec<u8>,
+    is_private: bool,
+}
+
 /// A state in which the debugger has seen a thread.
 struct Found {
     registers: Registers,
-    /// Address and contents of some memory.
-    memory: Vec<(u64, Vec<u8>)>,
+    memory: Vec<Memory>,
+}
+
+/// How much of the memory that the debugger has seen is in the recording.
+#[derive(Debug, Default)]
+struct Counts {
+    compared: u64,
+    known: u64,
+    /// Bytes that only the process can change, but that the recording does not
+    /// have.
+    missing: u64,
+}
+
+impl Counts {
+    fn compare(&mut self, state: &mut State<'_, '_>, found: &Memory, name: &str) {
+        for (address, byte) in (found.address..).zip(&found.bytes) {
+            self.compared += 1;
+            let Some(restored) = state.byte(address) else {
+                self.missing += u64::from(found.is_private);
+                continue;
+            };
+            self.known += 1;
+            let position = state.position();
+            assert_eq!(
+                restored, *byte,
+                "{name}: {address:#x} at instruction {position}"
+            );
+        }
+    }
 }
 
 fn registers(process: &LinuxProcess, thread: u64) -> Registers {
@@ -72,22 +111,29 @@ fn registers(process: &LinuxProcess, thread: u64) -> Registers {
 
 /// Reads the memory around each address in a register, and from time to time all
 /// memory that the program can change.
-fn memory(process: &LinuxProcess, registers: &Registers, is_all: bool) -> Vec<(u64, Vec<u8>)> {
+fn memory(process: &LinuxProcess, registers: &Registers, is_all: bool) -> Vec<Memory> {
     let space = process.address_space();
     let around = registers.1.iter().map(|value| (value & !63, 64));
     let mut ranges: Vec<(u64, u64)> = around.collect();
+    let regions = space.layout().0;
     if is_all {
-        let regions = space.layout().0;
-        let is_changeable = |vma: &&rax::user::mm::Vma| {
+        let is_changeable = |vma: &&Vma| {
             vma.perms.contains(rax::user::mm::Perms::WRITE) && vma.end - vma.start <= 1 << 20
         };
         let changeable = regions.iter().filter(is_changeable);
         ranges.extend(changeable.map(|vma| (vma.start, vma.end - vma.start)));
     }
     let read = |(address, length): (u64, u64)| {
+        let region = regions.iter().find(|vma| vma.contains(address))?;
+        // This includes files that the process cannot change.
+        let is_shared = region.shared || matches!(region.backing, Backing::Shared { .. });
         let mut bytes = vec![0; length as usize];
         let is_mapped = space.read_raw(address, &mut bytes).is_ok();
-        is_mapped.then_some((address, bytes))
+        is_mapped.then_some(Memory {
+            address,
+            bytes,
+            is_private: !is_shared && address + length <= region.end,
+        })
     };
     ranges.into_iter().filter_map(read).collect()
 }
@@ -122,7 +168,7 @@ fn debug(process: &mut LinuxProcess) -> BTreeMap<u64, Vec<Found>> {
 }
 
 /// Runs `program` in a debugger while it is recorded, and compares both.
-fn check(program: &Path) {
+fn check(program: &Path, has_checkpoints: bool) {
     let name = program.file_name().unwrap().to_str().unwrap();
     let directory = std::env::temp_dir().join(format!("rax-user-state-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
@@ -138,9 +184,14 @@ fn check(program: &Path) {
     let mut process = LinuxProcess::spawn(config, image).unwrap();
     let settings = Settings {
         profile: Profile::Standard,
+        with: has_checkpoints
+            .then_some(Feature::Checkpoints)
+            .into_iter()
+            .collect(),
         // The first registers of a chunk come from the recorder, not from the
         // changes, so there should be several chunks.
         chunk_instructions: 5000,
+        repeats_checkpoints: has_checkpoints,
         ..Settings::new(path.clone())
     };
     let advice = recording::start(settings, process.arch(), UserThreadingMode::Deterministic);
@@ -164,7 +215,7 @@ fn check(program: &Path) {
     let delivered: BTreeSet<u64> = deliveries.collect();
     // By thread: how many of the states that the debugger has seen are over.
     let mut positions: BTreeMap<u64, usize> = BTreeMap::new();
-    let (mut skipped, mut unseen, mut known, mut compared) = (0, 0, 0, 0);
+    let (mut skipped, mut unseen, mut counts) = (0, 0, Counts::default());
     states(&recording, lane, |state| {
         let position = state.position() as usize;
         let thread = state.context();
@@ -192,26 +243,27 @@ fn check(program: &Path) {
         let found = &seen[*next + distance];
         skipped += distance;
         *next += distance + 1;
-        for (address, bytes) in &found.memory {
-            for (address, byte) in (*address..).zip(bytes) {
-                compared += 1;
-                if let Some(restored) = state.byte(address) {
-                    known += 1;
-                    assert_eq!(
-                        restored, *byte,
-                        "{name}: {address:#x} at instruction {position}"
-                    );
-                }
-            }
+        for memory in &found.memory {
+            counts.compare(state, memory, name);
         }
     })
     .unwrap();
+    let Counts {
+        compared,
+        known,
+        missing,
+    } = counts;
+    assert!(!has_checkpoints || missing == 0, "{name}: {counts:?}");
     let audit = audit(&recording).unwrap().unwrap();
     assert_eq!(audit.contradictions, 0, "{name}: {audit:?}");
+    // Checkpoints after the first one find what the instructions have left.
+    let has_several = has_checkpoints && instructions.len() > 5000;
+    assert!(!has_several || audit.compared > 10_000, "{name}: {audit:?}");
     println!(
-        "{name}: {} instructions, {skipped} other states, {unseen} unseen states, \
-         {known} of {compared} bytes known",
-        instructions.len()
+        "{name}: {} instructions, {} bytes, {skipped} other states, {unseen} unseen states, \
+         {known} of {compared} bytes known, {missing} missing",
+        instructions.len(),
+        bytes.len()
     );
     assert!(skipped * 100 <= instructions.len(), "{name}: {skipped}");
     assert!(known > 1000, "{name}: {known} of {compared} bytes");
@@ -220,7 +272,8 @@ fn check(program: &Path) {
 #[test]
 fn a_recording_restores_what_a_debugger_sees() {
     if let Some(program) = std::env::var_os(PROGRAM) {
-        return check(&PathBuf::from(program));
+        let has_checkpoints = std::env::var_os(CHECKPOINTS).is_some();
+        return check(&PathBuf::from(program), has_checkpoints);
     }
     // The threads of others wait for each other in loops that do not end with
     // turns of one instruction.
@@ -245,12 +298,18 @@ fn a_recording_restores_what_a_debugger_sees() {
     for arch in ["x86_64", "aarch64"] {
         let own = own.map(|name| fixtures().join("bin").join(arch).join(name));
         let corpus = corpus.map(|name| fixtures().join("programs/bin").join(arch).join(name));
-        for program in own.iter().chain(&corpus) {
-            let result = Command::new(std::env::current_exe().unwrap())
+        let programs = own.iter().chain(&corpus);
+        for (program, has_checkpoints) in
+            programs.flat_map(|program| [(program, false), (program, true)])
+        {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
                 .args(["--exact", NAME, "--nocapture"])
-                .env(PROGRAM, program)
-                .output()
-                .unwrap();
+                .env(PROGRAM, program);
+            if has_checkpoints {
+                command.env(CHECKPOINTS, "1");
+            }
+            let result = command.output().unwrap();
             let output = String::from_utf8_lossy(&result.stdout);
             let errors = String::from_utf8_lossy(&result.stderr);
             let label = program.display();

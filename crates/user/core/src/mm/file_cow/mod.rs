@@ -177,6 +177,7 @@ impl AddressSpace {
             .alloc_zeroed()
             .map_err(|_| fault(address, MemoryAccessKind::Write, MemoryFaultKind::Other))?;
         arena.write(frame, &bytes);
+        self.contents_loaded(page, &bytes);
         self.inner
             .table
             .slot(page >> 12)

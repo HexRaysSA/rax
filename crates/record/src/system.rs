@@ -35,6 +35,8 @@ pub mod code {
     pub const CPU: u16 = FIRST_OPTIONAL + 14;
     pub const TRANSLATED: u16 = FIRST_OPTIONAL + 15;
     pub const STORED: u16 = FIRST_OPTIONAL + 16;
+    pub const CONTENTS: u16 = FIRST_OPTIONAL + 17;
+    pub const REGISTERS: u16 = FIRST_OPTIONAL + 18;
 }
 
 /// What can be done with mapped memory.
@@ -203,6 +205,24 @@ pub enum Stored {
     Unknown(u64),
 }
 
+/// Where the recording has [contents of memory](crate::file::contents).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Kept {
+    /// The lane that has written them, which can be an origin of this one.
+    pub lane: u32,
+    /// Bytes before them among the contents of that lane.
+    pub offset: u64,
+}
+
+/// A register that the instructions of a program do not see.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemRegister {
+    /// The name that the manual of the processor uses, in lower case.
+    pub name: String,
+    /// The contents, lowest byte first. Their number is the width.
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemEvent {
     /// The instructions that follow belong to this process and this address
@@ -279,6 +299,21 @@ pub enum SystemEvent {
         address: u64,
         stored: Stored,
     },
+    /// The memory has these contents here. This is no change, but it can tell
+    /// what nothing else has told yet. The address is physical if the recording
+    /// has [`Capabilities::TRANSLATIONS`](crate::file::Capabilities::TRANSLATIONS),
+    /// and otherwise one of the current address space.
+    Contents {
+        address: u64,
+        length: u64,
+        /// All bytes are zero without a place.
+        kept: Option<Kept>,
+    },
+    /// The system registers that a context has here.
+    Registers {
+        context: u64,
+        registers: Vec<SystemRegister>,
+    },
 }
 
 impl SystemEvent {
@@ -301,6 +336,8 @@ impl SystemEvent {
             Self::Cpu { .. } => code::CPU,
             Self::Translated { .. } => code::TRANSLATED,
             Self::Stored { .. } => code::STORED,
+            Self::Contents { .. } => code::CONTENTS,
+            Self::Registers { .. } => code::REGISTERS,
         }
     }
 
@@ -314,6 +351,7 @@ impl SystemEvent {
             Self::Resumed { context }
             | Self::ThreadStarted { context }
             | Self::ThreadEnded { context, .. }
+            | Self::Registers { context, .. }
             | Self::Cpu {
                 number: context, ..
             } => Some(*context),
@@ -402,6 +440,24 @@ impl SystemEvent {
                 };
                 put(&[*address, length]);
                 put_bytes(&mut payload, bytes);
+            }
+            Self::Contents {
+                address,
+                length,
+                kept,
+            } => {
+                put(&[*address, *length]);
+                match kept {
+                    None => put(&[0]),
+                    Some(kept) => put(&[u64::from(kept.lane) + 1, kept.offset]),
+                }
+            }
+            Self::Registers { context, registers } => {
+                put(&[*context, registers.len() as u64]);
+                for register in registers {
+                    put_bytes(&mut payload, register.name.as_bytes());
+                    put_bytes(&mut payload, &register.bytes);
+                }
             }
         }
         Event::Other {
@@ -548,6 +604,30 @@ impl SystemEvent {
                 };
                 Self::Stored { address, stored }
             }
+            code::CONTENTS => Self::Contents {
+                address: cursor.varint()?,
+                length: cursor.varint()?,
+                kept: match cursor.below(1 << 32 | 1, "lane")? {
+                    0 => None,
+                    lane => Some(Kept {
+                        lane: (lane - 1) as u32,
+                        offset: cursor.varint()?,
+                    }),
+                },
+            },
+            code::REGISTERS => Self::Registers {
+                context: cursor.varint()?,
+                registers: {
+                    let count = cursor.count(2)?;
+                    let registers = (0..count).map(|_| {
+                        Ok(SystemRegister {
+                            name: text(cursor)?,
+                            bytes: bytes(cursor)?.to_vec(),
+                        })
+                    });
+                    registers.collect::<Result<_>>()?
+                },
+            },
             _ => return Ok(None),
         }))
     }
@@ -746,6 +826,29 @@ mod tests {
             SystemEvent::Stored {
                 address: 0x1234,
                 stored: Stored::Unknown(1 << 40),
+            },
+            SystemEvent::Contents {
+                address: 0x1000,
+                length: 1 << 40,
+                kept: None,
+            },
+            SystemEvent::Contents {
+                address: u64::MAX,
+                length: 1,
+                kept: Some(Kept {
+                    lane: u32::MAX,
+                    offset: 1 << 33,
+                }),
+            },
+            SystemEvent::Registers {
+                context: 1,
+                registers: vec![
+                    SystemRegister {
+                        name: "cr3".into(),
+                        bytes: vec![0, 0x90, 0, 0, 0, 0, 0, 0],
+                    },
+                    SystemRegister::default(),
+                ],
             },
         ]
     }

@@ -106,9 +106,16 @@ pub enum PageKind {
     LaneEnd = 6,
     /// Every page of a finished recording.
     Directory = 7,
+    /// Contents of memory that events name.
+    Contents = 8,
 }
 
 impl PageKind {
+    /// Whether a reader that does not know the kind would misread the rest.
+    fn is_mandatory(self) -> bool {
+        self != Self::Contents
+    }
+
     pub fn from_code(code: u8) -> Option<Self> {
         Some(match code {
             1 => Self::Config,
@@ -118,6 +125,7 @@ impl PageKind {
             5 => Self::Index,
             6 => Self::LaneEnd,
             7 => Self::Directory,
+            8 => Self::Contents,
             _ => return None,
         })
     }
@@ -273,7 +281,7 @@ impl PageBuilder {
         }
         let mut header = PageHeader {
             kind: self.kind as u8,
-            mandatory: true,
+            mandatory: self.kind.is_mandatory(),
             lane: self.lane,
             streams: self.streams.len() as u32,
             length: (table.len() + body.len()) as u64,

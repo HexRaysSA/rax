@@ -1,4 +1,4 @@
-//! A recording that has everything that changes registers and memory: two
+//! Recordings that have everything that changes registers and memory: two
 //! processes with threads, whose memory also changes through the system, in a
 //! mapping that they share, and while nobody recorded them.
 
@@ -8,7 +8,7 @@ use crate::file::{Capabilities, Config, EndReason, LaneWriter, Profile, Writer};
 use crate::flow::classify;
 use crate::form::Site;
 use crate::page::Compression;
-use crate::system::{Access, Mapping, SystemEvent};
+use crate::system::{Access, Kept, Mapping, SystemEvent};
 use crate::testing::Random;
 use std::collections::HashMap;
 
@@ -211,8 +211,11 @@ impl Program {
     }
 }
 
-/// Records eight chunks.
-pub fn memory(seed: u64) -> Vec<u8> {
+const COMPRESSION: Compression = Compression::Balanced;
+const SITES: u64 = 32;
+
+/// Starts a recording of a program, and its first lane.
+fn start(seed: u64, others: Capabilities) -> (Writer<Vec<u8>>, LaneWriter, Program) {
     let architecture = Architecture::x86_64();
     let config = Config {
         architecture: architecture.clone(),
@@ -225,13 +228,13 @@ pub fn memory(seed: u64) -> Vec<u8> {
             .with(Capabilities::EXTERNAL_WRITES)
             .with(Capabilities::EXTERNAL_REGISTERS)
             .with(Capabilities::MAPPINGS)
-            .with(Capabilities::TRANSITIONS),
+            .with(Capabilities::TRANSITIONS)
+            .with(others),
         chunk_instructions: 250,
         properties: Vec::new(),
     };
-    let compression = Compression::Balanced;
-    let mut writer = Writer::new(Vec::new(), &config, compression).unwrap();
-    let (mut lane, pages) = LaneWriter::new(0, "", &architecture, compression).unwrap();
+    let mut writer = Writer::new(Vec::new(), &config, COMPRESSION).unwrap();
+    let (lane, pages) = LaneWriter::new(0, "", &architecture, COMPRESSION).unwrap();
     writer.append(&pages).unwrap();
     let mut program = Program {
         random: Random(seed),
@@ -241,8 +244,7 @@ pub fn memory(seed: u64) -> Vec<u8> {
         threads: HashMap::new(),
         thread: 0,
     };
-    let sites = 32;
-    for site in 0..sites {
+    for site in 0..SITES {
         let bytes = vec![0x90];
         program.capture.site(Site {
             address: 0x40_0000 + site,
@@ -253,11 +255,140 @@ pub fn memory(seed: u64) -> Vec<u8> {
     }
     program.enter(1);
     program.run_thread(0);
+    (writer, lane, program)
+}
+
+/// Records eight chunks.
+pub fn memory(seed: u64) -> Vec<u8> {
+    let (mut writer, mut lane, mut program) = start(seed, Capabilities::default());
     for epoch in 0..8 {
         while program.capture.len() < 250 {
-            let site = program.random.below(sites as usize);
+            let site = program.random.below(SITES as usize);
             program.step(site);
         }
+        let capture = std::mem::take(&mut program.capture);
+        writer.append(&lane.write(capture, epoch).unwrap()).unwrap();
+    }
+    let end = lane.finish(EndReason::Completed, Some(0), "");
+    writer.append(&end.unwrap()).unwrap();
+    writer.finish().unwrap().0
+}
+
+/// Memory that no instruction uses, although a checkpoint has it. It needs more
+/// than one block.
+const UNUSED: (u64, u64) = (0xe000, 70_000);
+/// Length of memory that a process only reserves.
+const RESERVED: u64 = 1 << 33;
+/// All addresses that instructions use are in front of this one.
+const END: u64 = SHARED + 0x1000;
+
+/// What the file has of the memory apart from the chunks.
+struct Stored {
+    /// The contents of each lane, by its number. The last lane continues.
+    lanes: Vec<Vec<u8>>,
+    /// How many bytes of the last lane are in the file.
+    written: usize,
+}
+
+impl Stored {
+    fn new() -> Self {
+        Self {
+            lanes: vec![Vec::new()],
+            written: 0,
+        }
+    }
+
+    fn keep(&mut self, bytes: &[u8]) -> Kept {
+        let lane = self.lanes.len() as u32 - 1;
+        let contents = self.lanes.last_mut().unwrap();
+        let offset = contents.len() as u64;
+        contents.extend(bytes);
+        Kept { lane, offset }
+    }
+
+    /// Tells what some memory has, or what new memory has.
+    fn describe(&mut self, program: &mut Program) {
+        let address = program.place();
+        let mut length = 1 + program.random.next() % 200;
+        let mut replace = |program: &mut Program, length, bytes: &[u8]| {
+            program.scramble(address, length);
+            let event = Event::MemoryUnknown { address, length };
+            program.capture.event(event);
+            program.write(address, bytes);
+        };
+        let kept = match program.random.below(4) {
+            // The next instructions need not have found it.
+            0 | 1 => {
+                let bytes = program.read(address, length);
+                Some(self.keep(&bytes))
+            }
+            // Most of this will never be used.
+            2 if address >= TABLE => {
+                length = RESERVED;
+                replace(program, length, &vec![0; (END - address) as usize]);
+                None
+            }
+            2 => {
+                replace(program, length, &vec![0; length as usize]);
+                None
+            }
+            // It is the same as somewhere else at another time.
+            _ => {
+                let lane = program.random.below(self.lanes.len());
+                let contents = &self.lanes[lane];
+                length = length.min(contents.len() as u64);
+                let offset = program.random.below(contents.len() - length as usize + 1);
+                replace(program, length, &contents[offset..][..length as usize]);
+                Some(Kept {
+                    lane: lane as u32,
+                    offset: offset as u64,
+                })
+            }
+        };
+        if length != 0 {
+            program.tell(SystemEvent::Contents {
+                address,
+                length,
+                kept,
+            });
+        }
+    }
+}
+
+/// Records four chunks, and two others in the lane of a child. The memory of
+/// other places than those that the instructions use is known as well.
+pub fn contents(seed: u64) -> Vec<u8> {
+    let (mut writer, mut lane, mut program) = start(seed, Capabilities::CHECKPOINTS);
+    let mut stored = Stored::new();
+    let bytes: Vec<u8> = (0..UNUSED.1).map(|at| (at / 7 % 251) as u8).collect();
+    let kept = stored.keep(&bytes);
+    program.tell(SystemEvent::Contents {
+        address: UNUSED.0,
+        length: UNUSED.1,
+        kept: Some(kept),
+    });
+    for epoch in 0..6 {
+        if epoch == 4 {
+            let (child, pages) = lane.clone().separate(1, "child").unwrap();
+            writer.append(&pages).unwrap();
+            let end = lane.finish(EndReason::Completed, Some(0), "");
+            writer.append(&end.unwrap()).unwrap();
+            lane = child;
+            stored.lanes.push(Vec::new());
+            stored.written = 0;
+            program.enter(1);
+        }
+        while program.capture.len() < 250 {
+            if program.random.below(20) == 0 {
+                stored.describe(&mut program);
+            }
+            let site = program.random.below(SITES as usize);
+            program.step(site);
+        }
+        let contents = stored.lanes.last().unwrap();
+        let page = lane.contents(stored.written as u64, &contents[stored.written..]);
+        writer.append(&[page.unwrap()]).unwrap();
+        stored.written = contents.len();
         let capture = std::mem::take(&mut program.capture);
         writer.append(&lane.write(capture, epoch).unwrap()).unwrap();
     }

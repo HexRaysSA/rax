@@ -6,6 +6,7 @@
 //! they run at full speed.
 
 mod observer;
+mod system_registers;
 #[cfg(test)]
 mod tests;
 

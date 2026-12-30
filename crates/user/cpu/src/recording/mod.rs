@@ -1,6 +1,7 @@
 //! Connects the CPU adapters and the personalities with an execution
 //! recording, see [`rax_record::session`].
 
+mod contents;
 mod layout;
 
 use rax_core::guest::ArchKind;
@@ -18,7 +19,7 @@ use crate::memory::A32AddressSpace;
 pub(crate) use rax_record::arch::Isa as RecordedIsa;
 #[cfg(feature = "guest-arm")]
 pub(crate) use rax_record::flow::{JAZELLE, THUMB};
-pub(crate) use rax_record::session::{LONGEST, Outcome, Skip, Step, begin, skipped};
+pub(crate) use rax_record::session::{LONGEST, Outcome, Skip, Step, skipped};
 pub use rax_record::session::{
     Settings, Totals, Worker, before_fork, detach, fork_failed, forked, is_active, tell,
 };
@@ -121,6 +122,22 @@ pub(crate) fn here(
         mode,
         code: has_versions.then(|| space.a32_code_epoch()),
     }
+}
+
+/// Announces the instruction at `here` of `space`, see [`session::begin`].
+#[inline]
+pub(crate) fn begin(
+    space: &impl A32AddressSpace,
+    here: Here<'_>,
+    fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize,
+) -> Option<Step> {
+    let mut step = session::begin(here, fetch)?;
+    if step.needs_checkpoint()
+        && let Some(space) = space.a32_recorded_space()
+    {
+        step.checkpoint(&contents::Private(space));
+    }
+    Some(step)
 }
 
 /// Prepares `log` for the instruction of `step`.

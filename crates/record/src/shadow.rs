@@ -186,14 +186,39 @@ impl Shadow {
 
     /// Records bytes of any length.
     pub fn write(&mut self, address: u64, bytes: &[u8], uses: u8) {
-        for (index, byte) in bytes.iter().enumerate() {
-            let address = address.wrapping_add(index as u64);
-            let page = self.find_or_add(address >> PAGE_BITS);
+        for (address, bytes) in in_pages(address, bytes) {
+            let index = self.find_or_add(address >> PAGE_BITS);
+            let page = &mut self.pages[index];
             let offset = address as usize & (PAGE - 1);
-            self.pages[page].bytes[offset] = *byte;
-            self.pages[page].known[offset / 64] |= 1 << (offset % 64);
-            self.pages[page].uses |= uses;
+            let end = offset + bytes.len();
+            page.bytes[offset..end].copy_from_slice(bytes);
+            mark(&mut page.known, offset, end);
+            page.uses |= uses;
         }
+    }
+
+    /// Compares `bytes` at `address` with what is known. Returns the number of
+    /// known bytes, and the address and the known contents of the first one that
+    /// is different.
+    pub fn compare(&mut self, address: u64, bytes: &[u8]) -> (u64, Option<(u64, u8)>) {
+        let (mut count, mut different) = (0, None);
+        for (address, bytes) in in_pages(address, bytes) {
+            let Some(index) = self.find(address >> PAGE_BITS) else {
+                continue;
+            };
+            let page = &self.pages[index];
+            let offset = address as usize & (PAGE - 1);
+            for (at, byte) in (offset..).zip(bytes) {
+                if page.known[at / 64] >> (at % 64) & 1 == 0 {
+                    continue;
+                }
+                count += 1;
+                if page.bytes[at] != *byte && different.is_none() {
+                    different = Some((address + (at - offset) as u64, page.bytes[at]));
+                }
+            }
+        }
+        (count, different)
     }
 
     /// The number of every page in the shadow, what the chunk did with it, and
@@ -203,6 +228,11 @@ impl Shadow {
             let used = std::array::from_fn(|word| page.known[word] | page.forgotten[word]);
             (page.number, page.uses, used)
         })
+    }
+
+    /// The numbers of these pages.
+    pub fn numbers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.pages[..self.used].iter().map(|page| page.number)
     }
 
     /// All known bytes with their addresses, in no particular order.
@@ -241,6 +271,19 @@ impl Shadow {
     pub fn byte(&mut self, address: u64) -> Option<u8> {
         self.load(address, 1).map(|value| value as u8)
     }
+}
+
+/// The parts of `bytes` that are in different pages, with their addresses.
+fn in_pages(address: u64, mut bytes: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    let mut address = address;
+    std::iter::from_fn(move || {
+        let room = PAGE - (address as usize & (PAGE - 1));
+        let (part, rest) = bytes.split_at(room.min(bytes.len()));
+        let start = address;
+        bytes = rest;
+        address = address.wrapping_add(part.len() as u64);
+        (!part.is_empty()).then_some((start, part))
+    })
 }
 
 #[inline]
@@ -333,5 +376,18 @@ mod tests {
         shadow.store(u64::MAX - 1, 4, 0x4433_2211, READ);
         assert_eq!(shadow.load(u64::MAX - 1, 4), Some(0x4433_2211));
         assert_eq!(shadow.byte(1), Some(0x44));
+    }
+
+    #[test]
+    fn only_known_bytes_are_compared() {
+        let mut shadow = Shadow::default();
+        assert_eq!(shadow.compare(0, &[1; 0x3000]), (0, None));
+        shadow.write(0x1ff0, &[7; 0x20], READ);
+        shadow.write(0x5000, &[8], READ);
+        assert_eq!(shadow.compare(0x1ff8, &[7; 4]), (4, None));
+        let mut bytes = [7; 0x4001];
+        assert_eq!(shadow.compare(0x1000, &bytes), (0x21, Some((0x5000, 8))));
+        bytes[0x1003] = 6;
+        assert_eq!(shadow.compare(0x1000, &bytes), (0x21, Some((0x2003, 7))));
     }
 }

@@ -683,7 +683,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             return self.cpu.step_user_pauth(false);
         }
         let here = recording::here(RecordedIsa::Aarch64, 0, &self.space, pc);
-        let recorded = recording::begin(here, |bytes| {
+        let recorded = recording::begin(&self.space, here, |bytes| {
             recording::fetch(&self.space, pc, &mut bytes[..4])
         });
         let Some(mut step) = recorded else {

@@ -570,6 +570,7 @@ impl AddressSpace {
         }
         let mut vmas = self.vmas();
         self.note_shared_code(&mapping.backing, mapping.perms);
+        let is_zero = has_zeros(&mapping.backing, mapping.shared);
         vmas.insert(Vma {
             start,
             end,
@@ -580,6 +581,9 @@ impl AddressSpace {
             flags: mapping.flags,
         });
         let released = self.release_pages(start, end);
+        if is_zero {
+            self.contents_cleared(start, end);
+        }
         if copy {
             vmas.enable_shared_cow(start, end);
         }
@@ -694,9 +698,7 @@ impl AddressSpace {
             moved.push((vpn, pte));
         });
         self.publish(&mut removed, old, len);
-        if !moved.is_empty() {
-            self.contents_lost(old, len);
-        }
+        self.contents_lost(old, len, !moved.is_empty());
         change |= removed;
         for (vpn, pte) in moved {
             table
@@ -704,6 +706,7 @@ impl AddressSpace {
                 .store(pte, Ordering::Release);
         }
         vmas.coalesce(new, new_end);
+        self.contents_moved(&vmas, new, new_end);
         self.layout_changed();
         drop(vmas);
         self.complete(change);
@@ -722,6 +725,11 @@ impl AddressSpace {
             return Err(MmError::NotMapped { addr: hole });
         }
         let released = self.release_pages(start, end);
+        for vma in vmas.overlapping(start, end) {
+            if has_zeros(&vma.backing, vma.shared) {
+                self.contents_cleared(vma.start.max(start), vma.end.min(end));
+            }
+        }
         drop(vmas);
         self.complete(released);
         Ok(())
@@ -736,6 +744,27 @@ impl AddressSpace {
     /// Whether the page containing `addr` holds a frame.
     pub fn is_resident(&self, addr: u64) -> bool {
         addr < self.inner.va_limit && self.inner.table.get(addr >> 12) & PTE_VALID != 0
+    }
+
+    /// The parts of `[start, end)` whose pages hold frames, in ascending order
+    /// and without parts that touch each other. Takes time for each of these
+    /// pages, but not for the others.
+    pub fn resident_ranges(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut ranges: Vec<(u64, u64)> = Vec::new();
+        let (first, last) = (start >> 12, end.div_ceil(PAGE_SIZE));
+        self.inner
+            .table
+            .for_each_populated(first, last, |vpn, slot| {
+                if slot.load(Ordering::Acquire) & PTE_VALID == 0 {
+                    return;
+                }
+                let page = vpn << 12;
+                match ranges.last_mut() {
+                    Some(range) if range.1 == page => range.1 += PAGE_SIZE,
+                    _ => ranges.push((page, page + PAGE_SIZE)),
+                }
+            });
+        ranges
     }
 
     /// Frees every populated frame in `[start, end)`, and drops the pages'
@@ -761,9 +790,8 @@ impl AddressSpace {
                 }
             });
         self.publish(&mut released, start, end - start);
-        if !private.is_empty() || !shared.is_empty() {
-            self.contents_lost(start, end - start);
-        }
+        let had_pages = !private.is_empty() || !shared.is_empty();
+        self.contents_lost(start, end - start, had_pages);
         arena.free_all(private);
         if !shared.is_empty() {
             let mut ext = self.inner.extents.lock().unwrap();
@@ -1198,6 +1226,9 @@ impl AddressSpace {
                     return Err(fault(addr, access, MemoryFaultKind::Other));
                 }
             }
+            if !vma.shared {
+                self.contents_loaded(page, &buf);
+            }
         }
         slot.store(make_pte(frame, vma.perms) | copy_state, Ordering::Release);
         self.record_resolved_fault();
@@ -1408,9 +1439,52 @@ impl AddressSpace {
     }
 
     /// Tells a recording that `[start, start + len)` no longer has the contents
-    /// that the guest has seen there.
-    fn contents_lost(&self, start: u64, len: u64) {
-        rax_record::session::changed(self.number(), start, len, |_| false);
+    /// that it had. Only `had_pages` tells whether the guest can have seen others
+    /// than those of its backing.
+    fn contents_lost(&self, start: u64, len: u64, had_pages: bool) {
+        rax_record::session::unmapped(self.number(), start, len, had_pages);
+    }
+
+    /// Tells a recording what a page of a file has. From now on, only this address
+    /// space can change it.
+    fn contents_loaded(&self, page: u64, bytes: &[u8]) {
+        rax_record::session::loaded(self.number(), page, bytes);
+    }
+
+    /// Tells a recording that `[start, end)` has only zeros.
+    fn contents_cleared(&self, start: u64, end: u64) {
+        rax_record::session::cleared(self.number(), start, end - start);
+    }
+
+    /// Tells a recording what `[start, end)` has after pages have moved there.
+    fn contents_moved(&self, vmas: &VmaMap, start: u64, end: u64) {
+        if !rax_record::session::has_memory() {
+            return;
+        }
+        for vma in vmas.overlapping(start, end) {
+            // Others can change the pages of a shared object at any time.
+            if vma.shared || matches!(vma.backing, Backing::Shared { .. }) {
+                continue;
+            }
+            let (mut last, end) = (vma.start.max(start), vma.end.min(end));
+            let is_zero = has_zeros(&vma.backing, vma.shared);
+            for (first, next) in self.resident_ranges(last, end) {
+                if is_zero {
+                    self.contents_cleared(last, first);
+                }
+                if rax_record::session::has_checkpoints() {
+                    let mut bytes = [0; PAGE_SIZE as usize];
+                    for page in (first..next).step_by(bytes.len()) {
+                        self.load_phys(self.inner.table.get(page >> 12) & PTE_FRAME, &mut bytes);
+                        self.contents_loaded(page, &bytes);
+                    }
+                }
+                last = next;
+            }
+            if is_zero {
+                self.contents_cleared(last, end);
+            }
+        }
     }
 
     /// Records a store to code and lets running CPUs notice it. The CPU that
@@ -1540,6 +1614,12 @@ fn attach(
         let _ = (arena, base, object, start);
         Err(MmError::OutOfMemory)
     }
+}
+
+/// Whether pages of such a mapping have only zeros until this address space
+/// writes to them.
+fn has_zeros(backing: &Backing, shared: bool) -> bool {
+    matches!(backing, Backing::Anonymous) && !shared
 }
 
 fn first_hole(vmas: &VmaMap, start: u64, end: u64) -> Option<u64> {

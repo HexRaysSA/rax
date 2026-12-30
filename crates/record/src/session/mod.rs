@@ -17,7 +17,12 @@
 //! with devices has physical ones. A [`Step`] therefore also reports the pages
 //! that its instruction uses, and [`stored`] everything else that changes the
 //! memory.
+//!
+//! Memory that no instruction has used yet is unknown. A recording can begin with
+//! a checkpoint, for which [`checkpoint`] copies all of it. Without one, a process
+//! still tells when it gets memory that has only zeros, see [`cleared`].
 
+mod contents;
 mod control;
 mod file;
 mod lane;
@@ -37,6 +42,7 @@ mod tests;
 mod track;
 mod usage;
 
+pub use contents::{Extent, GuestMemory};
 pub use layout::{Loaded, Region, Source};
 pub use pages::Translation;
 pub use plan::{Place, Plan, Range, parse_number, parse_size};
@@ -47,7 +53,7 @@ use crate::arch::{Architecture, Isa};
 use crate::chunk::MAX_INSTRUCTIONS;
 pub use crate::chunk::Outcome;
 use crate::file::{Config, EndReason, LaneWriter, preamble};
-use crate::system::SystemEvent;
+use crate::system::{SystemEvent, SystemRegister};
 use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
@@ -78,7 +84,12 @@ static IS_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the recording has the contents of the memory. Every store of some
 /// CPUs reads it.
 static HAS_MEMORY: AtomicBool = AtomicBool::new(false);
+/// Whether the recording has checkpoints.
+static HAS_CHECKPOINTS: AtomicBool = AtomicBool::new(false);
 static SESSION: Mutex<Option<Arc<Session>>> = Mutex::new(None);
+
+/// The address space, the address and the contents of a page.
+type LoadedPage = (u64, u64, Box<[u8]>);
 
 thread_local! {
     /// The lane of this thread. An instruction takes it for as long as it
@@ -86,6 +97,9 @@ thread_local! {
     static LANE: Cell<Option<Box<Lane>>> = const { Cell::new(None) };
     /// Whether an instruction has taken the lane.
     static IS_RUNNING: Cell<bool> = const { Cell::new(false) };
+    /// Pages of files that this instruction has loaded, see [`loaded`]. Only a
+    /// recording with checkpoints needs them.
+    static LOADED: Cell<Vec<LoadedPage>> = const { Cell::new(Vec::new()) };
     /// Whether the last instruction of this thread is recorded. The next one
     /// probably is as well.
     static IS_RECORDING: Cell<bool> = const { Cell::new(false) };
@@ -237,6 +251,7 @@ pub fn start(
         error: Mutex::new(None),
     }));
     HAS_MEMORY.store(selection.has_memory, Ordering::Release);
+    HAS_CHECKPOINTS.store(selection.has_checkpoints, Ordering::Release);
     IS_ACTIVE.store(true, Ordering::Release);
     Ok(advice)
 }
@@ -245,6 +260,7 @@ pub fn start(
 fn stop() {
     IS_ACTIVE.store(false, Ordering::Release);
     HAS_MEMORY.store(false, Ordering::Release);
+    HAS_CHECKPOINTS.store(false, Ordering::Release);
 }
 
 /// Whether instructions have to be announced. If so, a CPU must run them one
@@ -355,10 +371,12 @@ pub fn begin(here: Here<'_>, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) ->
         Some(lane) => lane,
         None => new_lane(Context::default())?,
     };
+    // The CPU can already load a page to find the instruction.
+    IS_RUNNING.set(true);
     if lane.begin(here, fetch) {
-        IS_RUNNING.set(true);
         return Some(Step(lane));
     }
+    IS_RUNNING.set(false);
     stop();
     let reason = lane.session().reason();
     lane.finish(reason);
@@ -407,6 +425,20 @@ impl Step {
     #[inline]
     pub fn is_recorded(&self) -> bool {
         self.0.records()
+    }
+
+    /// Whether the recording needs [`Self::checkpoint`] before the instruction.
+    #[inline]
+    pub fn needs_checkpoint(&self) -> bool {
+        self.0.is_due()
+    }
+
+    /// Records the memory of the address space in front of the instruction of a
+    /// program, or only its zeros. This comes before everything else that is
+    /// reported about it.
+    #[cold]
+    pub fn checkpoint(&mut self, memory: &dyn GuestMemory) {
+        self.0.checkpoint(memory, Vec::new);
     }
 
     /// Whether the recording needs the accesses of the instruction.
@@ -501,27 +533,52 @@ impl Step {
     /// recorded as [`Outcome::Partial`].
     #[inline]
     pub fn end(mut self, outcome: Option<Outcome>) {
+        if self.0.has_checkpoints() {
+            // This is what the instruction has found, not what it has stored.
+            for (space, address, bytes) in LOADED.take() {
+                self.0.loaded(space, address, &bytes);
+            }
+        }
         self.0.end(outcome);
-        IS_RECORDING.set(self.is_recorded());
-        IS_RUNNING.set(false);
-        LANE.set(Some(self.0));
+        self.release();
     }
 
     /// [`Self::end`] for a CPU of a machine. It has given up the cached
     /// translations `flushes` during the instruction, and `translation` describes
-    /// it after that.
+    /// it after that. Returns whether the recording needs [`checkpoint`] now.
     #[inline]
+    #[must_use]
     pub fn settle(
-        self,
+        mut self,
         outcome: Option<Outcome>,
         flushes: &[Flush],
         translation: &impl Translation,
-    ) {
+    ) -> bool {
         let needs_translations = self.needs_translations();
-        self.end(outcome);
+        let is_due = self.0.end(outcome);
         if needs_translations {
-            with_memory(|lane| lane.settle_pages(flushes, translation));
+            self.0.settle_pages(flushes, translation);
         }
+        self.release();
+        is_due
+    }
+
+    /// Returns the lane to the thread.
+    #[inline]
+    fn release(self) {
+        IS_RECORDING.set(self.is_recorded());
+        IS_RUNNING.set(false);
+        LANE.set(Some(self.0));
+    }
+}
+
+/// Records the memory behind the last instruction of a machine, and the system
+/// registers of its CPU. This is for [`Step::settle`].
+#[cold]
+pub fn checkpoint(memory: &dyn GuestMemory, registers: impl FnOnce() -> Vec<SystemRegister>) {
+    if let Some(mut lane) = LANE.take() {
+        lane.checkpoint(memory, registers);
+        LANE.set(Some(lane));
     }
 }
 
@@ -557,6 +614,46 @@ fn changed_now(space: u64, address: u64, length: u64, read: impl FnOnce(&mut [u8
     }
 }
 
+/// The process has new memory from `address` on, whose `length` bytes are zero
+/// and which it shares with nobody. The rest is like for [`changed`].
+pub fn cleared(space: u64, address: u64, length: u64) {
+    with_memory(|lane| lane.cleared(space, (address, length)));
+}
+
+/// The process has got the page at `address` from a file or from another address,
+/// with the contents `bytes`. An instruction that runs now can have caused that.
+/// The page belongs only to this process. The rest is like for [`changed`]. Only a
+/// recording for which [`has_checkpoints`] is true needs this.
+#[inline]
+pub fn loaded(space: u64, address: u64, bytes: &[u8]) {
+    if has_checkpoints() {
+        loaded_now(space, address, bytes);
+    }
+}
+
+#[cold]
+fn loaded_now(space: u64, address: u64, bytes: &[u8]) {
+    if let Some(mut lane) = LANE.take() {
+        lane.loaded(space, address, bytes);
+        LANE.set(Some(lane));
+    } else if IS_RUNNING.get() {
+        let mut pages = LOADED.take();
+        pages.push((space, address, bytes.into()));
+        LOADED.set(pages);
+    }
+}
+
+/// The memory from `address` on goes away. Without pages, `had_pages` is `false`:
+/// nobody has used it, or its contents are still those of the mapped file. The
+/// rest is like for [`changed`].
+pub fn unmapped(space: u64, address: u64, length: u64, had_pages: bool) {
+    if has_memory() && has_entered() {
+        with_memory(|lane| lane.unmapped(space, (address, length), had_pages));
+    } else if had_pages {
+        changed(space, address, length, |_| false);
+    }
+}
+
 /// Number of register cells that the recording has, see [`Step::before`].
 pub fn register_cells() -> usize {
     current().map_or(0, |session| session.selection.cells)
@@ -565,6 +662,11 @@ pub fn register_cells() -> usize {
 /// Whether the recording has the memory accesses of the instructions.
 pub fn has_memory() -> bool {
     HAS_MEMORY.load(Ordering::Relaxed)
+}
+
+/// Whether the recording has all of the memory at some places.
+pub fn has_checkpoints() -> bool {
+    HAS_CHECKPOINTS.load(Ordering::Relaxed)
 }
 
 /// Something else than an instruction has changed `length` bytes at the physical

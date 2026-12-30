@@ -15,10 +15,10 @@ use rax_memory::atomic_ram;
 use rax_memory::log::{Access, AccessLog, Contents, Part};
 use rax_memory::reservations::MemoryDomain;
 use rax_record::arch::Isa;
-use rax_record::session::{Step, Translation, delivered, flushed, stored};
+use rax_record::session::{self, Extent, Step, Translation, delivered, flushed, stored};
 use vm_memory::{GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
-use super::{begin, is_active, log, tell_changes_in, tell_notice};
+use super::{begin, is_active, log, system_registers, tell_changes_in, tell_notice};
 use crate::vcpu::{RetirementRun, VCpu};
 use rax_devices::bus::MmioRange;
 
@@ -82,6 +82,23 @@ impl Translation for View<'_> {
             is_device: frame.is_device || !self.ram.has_page(frame.number),
             ..frame
         })
+    }
+}
+
+/// The devices have no contents that a checkpoint could keep.
+impl session::GuestMemory for Observer {
+    fn extents(&self) -> Vec<Extent> {
+        let ranges = self.ram.0.iter();
+        let extent = |&(start, end): &(u64, u64)| Extent {
+            start,
+            end,
+            is_zero: false,
+        };
+        ranges.map(extent).collect()
+    }
+
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        atomic_ram::read_bytes_relaxed(&self.memory, address, bytes).is_ok()
     }
 }
 
@@ -198,7 +215,7 @@ impl Observer {
         // The CPU answers questions while its logs are read.
         let mut attempts = std::mem::take(attempts);
         let mut accesses = cpu.access_log().map(std::mem::take).unwrap_or_default();
-        self.report_step(cpu, number, (&mut attempts, &mut accesses), run);
+        let is_due = self.report_step(cpu, number, (&mut attempts, &mut accesses), run);
         attempts.clear();
         accesses.clear();
         *log(cpu)? = attempts;
@@ -206,16 +223,24 @@ impl Observer {
             *log = accesses;
         }
         self.collect_transfers();
+        if is_due {
+            // Everything that has changed the memory is reported now.
+            session::checkpoint(self, || {
+                let state = cpu.get_state();
+                state.map_or_else(|_| Vec::new(), |state| system_registers::describe(&state))
+            });
+        }
         Ok(())
     }
 
+    /// Returns whether the recording needs a checkpoint after this step.
     fn report_step(
         &self,
         cpu: &dyn VCpu,
         number: usize,
         (attempts, accesses): (&mut AttemptLog, &mut AccessLog),
         run: Option<&RetirementRun>,
-    ) {
+    ) -> bool {
         let view = View {
             cpu,
             ram: &self.ram,
@@ -227,17 +252,21 @@ impl Observer {
             .iter()
             .for_each(|(_, notice)| tell_notice(number, notice));
         let attempt = attempts.last();
-        match attempt.and_then(|attempt| begin(self.isa, attempt, run)) {
+        let is_due = match attempt.and_then(|attempt| begin(self.isa, attempt, run)) {
             Some((mut step, outcome)) => {
                 self.report_state(&mut step, attempts, accesses, &view);
-                step.settle(outcome, accesses.flushes(), &view);
+                step.settle(outcome, accesses.flushes(), &view)
             }
-            None => flushed(accesses.flushes()),
-        }
+            None => {
+                flushed(accesses.flushes());
+                false
+            }
+        };
         deliver(accesses, Part::After, &view);
         last.iter()
             .for_each(|(_, notice)| tell_notice(number, notice));
         tell_changes_in(attempts, number);
+        is_due
     }
 
     /// Reports the registers and the accesses of an instruction.

@@ -1,5 +1,6 @@
 //! Records what one host thread runs.
 
+use super::contents::{Contents, GuestMemory};
 use super::control::Verdict;
 use super::layout::{Layout, Match, Region};
 use super::memory::Memory;
@@ -13,7 +14,7 @@ use crate::chunk::{Capture, Event, Outcome};
 use crate::file::EndReason;
 use crate::flow;
 use crate::form::Site;
-use crate::system::{PAGE_BITS, Stored, SystemEvent};
+use crate::system::{PAGE_BITS, Stored, SystemEvent, SystemRegister};
 use crate::translation::{in_pages, offset};
 use crate::wire::{FormatError, Result};
 use rax_core::attempt::{Domain, Flush};
@@ -30,8 +31,22 @@ const WAITING: usize = 2;
 /// Fewer instructions run faster one by one than after a start of native code.
 const SHORTEST_SKIP: u64 = 16;
 
-/// An instruction and the epoch of its chunk.
-type Job = (Capture, u64);
+/// What an encoder writes.
+enum Job {
+    /// A chunk with its epoch.
+    Chunk(Capture, u64),
+    /// Contents of memory and their offset in those of the lane.
+    Contents(u64, Vec<u8>),
+}
+
+impl Job {
+    fn write(self, session: &Session, track: &mut Track) -> Result<()> {
+        match self {
+            Self::Chunk(capture, epoch) => track.write(session, capture, epoch),
+            Self::Contents(offset, bytes) => track.write_contents(session, offset, &bytes),
+        }
+    }
+}
 
 enum Encoder {
     /// Nothing has been recorded, so the lane is not in the file. The same
@@ -61,9 +76,18 @@ enum Action {
     Ignore,
 }
 
+/// Parts of a checkpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Due {
+    memory: bool,
+    registers: bool,
+}
+
 pub(super) struct Lane {
     session: Arc<Session>,
     encoder: Encoder,
+    /// Its number, once the file has its first page.
+    number: u32,
     capture: Capture,
     sites: Sites,
     points: Points,
@@ -94,6 +118,11 @@ pub(super) struct Lane {
     registers: Registers,
     memory: Memory,
     pages: Pages,
+    contents: Contents,
+    /// Contexts whose system registers are recorded since the last window began.
+    described: HashSet<u64>,
+    /// What the checkpoint of the current instruction still needs.
+    due: Due,
     /// Window and context of the last recorded instruction.
     last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
@@ -113,6 +142,7 @@ impl Lane {
             base: None,
             is_selected: session.settings.filter.selects(context),
             encoder: Encoder::Unopened,
+            number: 0,
             capture: Capture::default(),
             sites: Sites::default(),
             context,
@@ -131,6 +161,9 @@ impl Lane {
                 // Another CPU can change the tables at any time.
                 session.lanes == LaneKind::Cpu,
             ),
+            contents: Contents::default(),
+            described: HashSet::new(),
+            due: Due::default(),
             last: None,
             gap: 0,
             omitted: 0,
@@ -250,7 +283,10 @@ impl Lane {
     fn announce(&mut self) {
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         match self.open(encoder) {
-            Ok(track) => self.encoder = Encoder::Idle(track),
+            Ok(track) => {
+                self.number = track.lane();
+                self.encoder = Encoder::Idle(track);
+            }
             Err(error) => self.session.fail(&error),
         }
     }
@@ -267,6 +303,8 @@ impl Lane {
             self.capture.event(Event::Window { number: window });
             self.memory.forget();
             self.pages.forget();
+            self.contents.expire();
+            self.described.clear();
         } else if self.gap != 0 {
             let instructions = Some(self.gap);
             self.capture.event(Event::Gap { instructions });
@@ -284,6 +322,66 @@ impl Lane {
         if let Some(event) = self.memory.resume(self.context.space) {
             self.capture.event(event);
             self.pages.forget();
+        }
+        self.schedule();
+    }
+
+    /// Finds out what the checkpoint of the current instruction needs.
+    fn schedule(&mut self) {
+        let selection = &self.session.selection;
+        self.due = Due {
+            memory: (selection.has_checkpoints || selection.has_zeros)
+                && !self.contents.is_done(self.context.space),
+            registers: selection.has_system_registers
+                && !self.described.contains(&self.context.number),
+        };
+    }
+
+    /// Whether [`Self::checkpoint`] has something to do.
+    #[inline]
+    pub fn is_due(&self) -> bool {
+        self.records() && self.due != Due::default()
+    }
+
+    /// See [`super::Step::checkpoint`].
+    pub fn checkpoint(
+        &mut self,
+        memory: &dyn GuestMemory,
+        registers: impl FnOnce() -> Vec<SystemRegister>,
+    ) {
+        if !self.is_due() {
+            return;
+        }
+        let due = std::mem::take(&mut self.due);
+        let (context, space) = (self.context.number, self.context.space);
+        if due.registers && self.described.insert(context) {
+            let registers = registers();
+            let event = SystemEvent::Registers { context, registers };
+            self.capture.event(event.encode());
+        }
+        if !due.memory {
+            return;
+        }
+        let mut extents = memory.extents();
+        if !self.session.selection.has_checkpoints {
+            extents.retain(|extent| extent.is_zero);
+        }
+        let mut contents = std::mem::take(&mut self.contents);
+        let place = (self.number, space);
+        let events = contents.save(place, memory, &extents, |(offset, bytes)| {
+            self.submit(Job::Contents(offset, bytes));
+        });
+        self.contents = contents;
+        for event in events {
+            if let SystemEvent::Contents {
+                address,
+                length,
+                kept: None,
+            } = event
+            {
+                self.memory.told_zeros(space, (address, length));
+            }
+            self.capture.event(event.encode());
         }
     }
 
@@ -374,8 +472,7 @@ impl Lane {
         (address, length): (u64, u64),
         read: impl FnOnce(&mut [u8]) -> bool,
     ) {
-        // Events in front of the next instruction still belong to the last one.
-        let is_current = self.records() && self.place.is_none_or(|place| place.1 == space);
+        let is_current = self.is_current(space);
         // The chunk ends with an instruction, so that its size has to stay
         // bounded without one.
         let has_room = self.capture.weight() < MAX_WEIGHT;
@@ -388,10 +485,65 @@ impl Lane {
             .for_each(|event| self.capture.event(event));
     }
 
+    /// Whether an event about the memory of `space` is about that of the last
+    /// recorded instruction. Events in front of the next one still belong to it.
+    fn is_current(&self, space: u64) -> bool {
+        self.records() && self.place.is_none_or(|place| place.1 == space)
+    }
+
+    /// See [`super::cleared`].
+    pub fn cleared(&mut self, space: u64, (address, length): (u64, u64)) {
+        let place = (space, self.is_current(space));
+        if self.memory.clear(place, (address, length)) {
+            let event = SystemEvent::Contents {
+                address,
+                length,
+                kept: None,
+            };
+            self.capture.event(event.encode());
+        }
+    }
+
+    /// See [`super::loaded`].
+    pub fn loaded(&mut self, space: u64, address: u64, bytes: &[u8]) {
+        if !self.memory.knows((space, self.is_current(space))) {
+            return;
+        }
+        let (kept, page) = self.contents.keep(self.number, bytes);
+        if let Some((offset, bytes)) = page {
+            self.submit(Job::Contents(offset, bytes));
+        }
+        let event = SystemEvent::Contents {
+            address,
+            length: bytes.len() as u64,
+            kept,
+        };
+        self.capture.event(event.encode());
+    }
+
+    /// See [`super::unmapped`].
+    pub fn unmapped(&mut self, space: u64, range: (u64, u64), had_pages: bool) {
+        let place = (space, self.is_current(space));
+        let released = self.memory.release(place, range);
+        let event = match had_pages {
+            true => self.memory.change(place, range, |_| false),
+            false => released,
+        };
+        event
+            .into_iter()
+            .for_each(|event| self.capture.event(event));
+    }
+
     /// Whether the recording has the contents of the memory.
     #[inline]
     pub fn has_memory(&self) -> bool {
         self.session.selection.has_memory
+    }
+
+    /// Whether it has all of the memory at some places.
+    #[inline]
+    pub fn has_checkpoints(&self) -> bool {
+        self.session.selection.has_checkpoints
     }
 
     /// Whether it also has the physical addresses of loads and stores.
@@ -556,9 +708,10 @@ impl Lane {
         site
     }
 
-    /// Finishes the instruction. Without an outcome, it simply retired.
+    /// Finishes the instruction. Without an outcome, it simply retired. Returns
+    /// [`Self::is_due`].
     #[inline]
-    pub fn end(&mut self, outcome: Option<Outcome>) {
+    pub fn end(&mut self, outcome: Option<Outcome>) -> bool {
         let has_retired = outcome.is_none_or(Outcome::has_retired);
         let (control, plan) = (&self.session.control, &self.session.settings.plan);
         if let Action::Record { site, window } = self.action {
@@ -577,11 +730,17 @@ impl Lane {
             if self.capture.len() >= self.session.settings.chunk_instructions as usize
                 || self.capture.weight() >= MAX_WEIGHT
             {
-                self.submit();
+                self.jobs().for_each(|job| self.submit(job));
+                if self.session.settings.repeats_checkpoints {
+                    self.contents.expire();
+                    self.described.clear();
+                    self.schedule();
+                }
             }
         } else if has_retired {
             self.omit(1);
         }
+        self.is_due()
     }
 
     /// Whether the current instruction is recorded.
@@ -627,9 +786,8 @@ impl Lane {
         }
     }
 
-    /// Hands the captured instructions to the encoder thread.
-    fn submit(&mut self) {
-        let job = self.job();
+    /// Hands a job to the encoder thread.
+    fn submit(&mut self, job: Job) {
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         self.encoder = match self.dispatch(encoder, job) {
             Ok(encoder) => encoder,
@@ -640,9 +798,13 @@ impl Lane {
         };
     }
 
-    fn job(&mut self) -> Job {
+    /// The captured instructions as a chunk, after the contents that it names.
+    fn jobs(&mut self) -> impl Iterator<Item = Job> + use<> {
+        let contents = self.contents.take();
+        let contents = contents.map(|(offset, bytes)| Job::Contents(offset, bytes));
         let epoch = self.session.control.epoch.fetch_add(1, Ordering::AcqRel);
-        (std::mem::take(&mut self.capture), epoch)
+        let chunk = Job::Chunk(std::mem::take(&mut self.capture), epoch);
+        contents.into_iter().chain([chunk])
     }
 
     fn dispatch(&self, encoder: Encoder, job: Job) -> Result<Encoder> {
@@ -703,8 +865,9 @@ impl Lane {
         }
         let mut track = self.open(encoder)?;
         if !self.capture.is_empty() {
-            let (capture, epoch) = self.job();
-            track.write(&self.session, capture, epoch)?;
+            for job in self.jobs() {
+                job.write(&self.session, &mut track)?;
+            }
         }
         Ok(Some(track))
     }
@@ -725,6 +888,9 @@ impl Lane {
         self.is_recorded = None;
         self.others.clear();
         self.calls.clear();
+        // A reader does not take over the memory from the other lane.
+        self.contents.separate();
+        self.schedule();
         let encoder = std::mem::replace(&mut self.encoder, Encoder::Failed);
         self.encoder = match encoder {
             Encoder::Idle(track) => Encoder::Forked(track),
@@ -760,8 +926,8 @@ impl Lane {
 }
 
 fn encode(session: &Session, mut track: Box<Track>, jobs: Receiver<Job>) -> Result<Box<Track>> {
-    for (capture, epoch) in jobs {
-        track.write(session, capture, epoch)?;
+    for job in jobs {
+        job.write(session, &mut track)?;
     }
     Ok(track)
 }

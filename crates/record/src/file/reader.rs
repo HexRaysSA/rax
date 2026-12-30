@@ -1,6 +1,7 @@
 //! Reading recordings.
 
 use super::config::Config;
+use super::contents;
 use super::directory::{Directory, DirectoryBuilder, PageRef};
 use super::index::{GROUP, Index, IndexBuilder};
 use super::lane::{LaneEnd, LaneStart};
@@ -23,11 +24,23 @@ pub struct Lane {
     code: Vec<PageRef>,
     chunks: Vec<PageRef>,
     indexes: Vec<PageRef>,
+    contents: Vec<PageRef>,
 }
 
 impl Lane {
     pub fn chunks(&self) -> usize {
         self.chunks.len()
+    }
+
+    /// The pages with [contents of memory](contents).
+    pub(super) fn contents_pages(&self) -> &[PageRef] {
+        &self.contents
+    }
+
+    /// The page that has `offset` if the contents of the lane do.
+    pub(super) fn contents_page(&self, offset: u64) -> Option<&PageRef> {
+        let after = self.contents.partition_point(|page| page.base <= offset);
+        self.contents.get(after.checked_sub(1)?)
     }
 
     /// The chunk that contains an instruction of the lane.
@@ -82,6 +95,7 @@ impl<'a> Recording<'a> {
                     code: Vec::new(),
                     chunks: Vec::new(),
                     indexes: Vec::new(),
+                    contents: Vec::new(),
                 };
                 if lanes.insert(page.lane, lane).is_some() {
                     return Err(FormatError::Invalid("lane that starts twice"));
@@ -101,6 +115,16 @@ impl<'a> Recording<'a> {
                     lane.chunks.push(*page);
                 }
                 PageKind::Index => lane.indexes.push(*page),
+                PageKind::Contents => {
+                    if lane
+                        .contents
+                        .last()
+                        .is_some_and(|last| last.base >= page.base)
+                    {
+                        return Err(FormatError::Invalid("contents of memory out of order"));
+                    }
+                    lane.contents.push(*page);
+                }
                 PageKind::LaneEnd => lane.end = Some(LaneEnd::decode(&load(bytes, page)?)?),
                 _ => return Err(FormatError::Invalid("page in the wrong place")),
             }
@@ -118,6 +142,11 @@ impl<'a> Recording<'a> {
     pub fn is_complete(&self) -> bool {
         let mut ends = self.lanes.iter().map(|lane| lane.end.as_ref());
         !self.lanes.is_empty() && ends.all(|end| end.is_some_and(|end| end.reason.is_complete()))
+    }
+
+    /// The whole file.
+    pub(super) fn bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
     pub fn lane(&self, id: u32) -> Option<&Lane> {
@@ -208,6 +237,7 @@ impl<'a> Recording<'a> {
         }
         let mut done = 0;
         for lane in &self.lanes {
+            contents::walk(self, lane, |_, _| {})?;
             let forms = self.forms(lane)?;
             let index = self.index(lane)?;
             let mut builder = IndexBuilder::new(0);
@@ -283,7 +313,7 @@ fn recover(bytes: &[u8]) -> Result<Directory> {
 }
 
 /// Reads a page and checks its digest.
-fn load<'a>(bytes: &'a [u8], page: &PageRef) -> Result<Page<'a>> {
+pub(super) fn load<'a>(bytes: &'a [u8], page: &PageRef) -> Result<Page<'a>> {
     let end = page.offset + page.length;
     let bytes = bytes.get(page.offset as usize..end as usize);
     let bytes = bytes.ok_or(FormatError::Truncated)?;

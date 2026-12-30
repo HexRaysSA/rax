@@ -38,10 +38,19 @@ pub enum Feature {
     Vectors,
     /// The contents of loads and stores, and what else changes the memory.
     Memory,
+    /// The whole memory at the start of each window, also where no instruction
+    /// uses it, and the system registers of a machine. This includes `memory`.
+    Checkpoints,
 }
 
 impl Feature {
-    pub const ALL: [Self; 4] = [Self::Bytes, Self::Registers, Self::Vectors, Self::Memory];
+    pub const ALL: [Self; 5] = [
+        Self::Bytes,
+        Self::Registers,
+        Self::Vectors,
+        Self::Memory,
+        Self::Checkpoints,
+    ];
 
     /// What the recording lacks without it.
     fn describe(self) -> &'static str {
@@ -50,6 +59,16 @@ impl Feature {
             Self::Registers => "registers",
             Self::Vectors => "vector registers",
             Self::Memory => "memory accesses",
+            Self::Checkpoints => "checkpoints of the memory",
+        }
+    }
+
+    /// The feature without which this one has no use.
+    fn base(self) -> Option<Self> {
+        match self {
+            Self::Vectors => Some(Self::Registers),
+            Self::Checkpoints => Some(Self::Memory),
+            _ => None,
         }
     }
 
@@ -57,7 +76,7 @@ impl Feature {
         match self {
             Self::Bytes => profile != Profile::Coverage,
             Self::Registers | Self::Memory => matches!(profile, Profile::Standard | Profile::Full),
-            Self::Vectors => profile == Profile::Full,
+            Self::Vectors | Self::Checkpoints => profile == Profile::Full,
         }
     }
 
@@ -68,6 +87,9 @@ impl Feature {
             Self::Registers => Capabilities::REGISTERS,
             Self::Vectors => Capabilities::VECTORS,
             Self::Memory => Capabilities::READS.with(Capabilities::WRITES),
+            // Other threads could change the memory while it is copied, and later
+            // without telling it.
+            Self::Checkpoints => Self::Memory.source().with(Capabilities::EXTERNAL_WRITES),
         }
     }
 }
@@ -84,7 +106,12 @@ pub struct Settings {
     pub plan: Plan,
     pub filter: Filter,
     pub compression: Compression,
+    /// Instructions between two copies of all registers. This is the length of a
+    /// chunk.
     pub chunk_instructions: u32,
+    /// Whether each chunk also begins with a checkpoint of the memory, if the
+    /// recording has any.
+    pub repeats_checkpoints: bool,
     /// Bytes that the finished file may have, at least
     /// [`MIN_SIZE`](super::MIN_SIZE). The recording ends before the first chunk
     /// that has no room.
@@ -120,6 +147,13 @@ pub(super) struct Selection {
     pub has_translations: bool,
     /// Changes of the memory from outside that are longer have no contents.
     pub longest: u64,
+    /// Whether each window begins with the memory of the program that has only
+    /// zeros because nobody has used it.
+    pub has_zeros: bool,
+    /// Whether it begins with the whole memory.
+    pub has_checkpoints: bool,
+    /// Whether it begins with the system registers. A program has none.
+    pub has_system_registers: bool,
 }
 
 impl Settings {
@@ -134,6 +168,7 @@ impl Settings {
             filter: Filter::default(),
             compression: Compression::default(),
             chunk_instructions: CHUNK_INSTRUCTIONS,
+            repeats_checkpoints: false,
             max_size: None,
             base: None,
             module: None,
@@ -147,12 +182,10 @@ impl Settings {
     /// Whether the user wants `feature`.
     fn selects(&self, feature: Feature) -> bool {
         let is_in_profile = feature.is_in(self.profile) && !self.without.contains(&feature);
-        let is_included = |other: &Feature| {
-            *other == feature || (*other, feature) == (Feature::Vectors, Feature::Registers)
-        };
-        match feature {
-            // Without the others, they would be of little use.
-            Feature::Vectors if self.without.contains(&Feature::Registers) => false,
+        let is_included =
+            |other: &Feature| *other == feature || other.base().is_some_and(|base| base == feature);
+        match feature.base() {
+            Some(base) if self.without.contains(&base) => false,
             _ => is_in_profile || self.with.iter().any(is_included),
         }
     }
@@ -162,7 +195,7 @@ impl Settings {
         let has_cells = match feature {
             Feature::Registers => architecture.scalars() != 0,
             Feature::Vectors => architecture.scalars() != architecture.cells,
-            Feature::Bytes | Feature::Memory => true,
+            Feature::Bytes | Feature::Memory | Feature::Checkpoints => true,
         };
         has_cells && self.sources.contains(feature.source())
     }
@@ -174,10 +207,11 @@ impl Settings {
         architecture: &Architecture,
     ) -> Result<(Selection, Capabilities, Option<String>)> {
         if let Some(feature) = self.with.iter().find(|feature| !self.selects(**feature)) {
+            let base = feature.base().unwrap_or(*feature);
             return Err(FormatError::Unsupported(format!(
                 "a recording with {} that leaves out {}",
                 feature.describe(),
-                Feature::Registers.describe()
+                base.describe()
             )));
         }
         let mut missing = Vec::new();
@@ -188,12 +222,20 @@ impl Settings {
             }
             self.selects(feature) && is_available
         };
-        let [has_bytes, has_registers, has_vectors, has_memory] = Feature::ALL.map(&mut has);
+        let [
+            has_bytes,
+            has_registers,
+            has_vectors,
+            has_memory,
+            has_checkpoints,
+        ] = Feature::ALL.map(&mut has);
+        // If the CPU tells its accesses, only their order is missing.
+        let needs_turns = |feature: &Feature| *feature == Feature::Checkpoints && has_memory;
         if let Some(feature) = missing.iter().find(|feature| self.with.contains(feature)) {
-            return Err(FormatError::Unsupported(format!(
-                "the CPU of this guest cannot report {}",
-                feature.describe()
-            )));
+            return Err(FormatError::Unsupported(match needs_turns(feature) {
+                true => NEEDS_TURNS.into(),
+                false => format!("the CPU of this guest cannot report {}", feature.describe()),
+            }));
         }
         let mut capabilities = Capabilities::OUTCOMES
             .with(Capabilities::TRANSITIONS)
@@ -210,10 +252,12 @@ impl Settings {
         add(has_flags, Capabilities::FLAGS);
         add(has_vectors, Capabilities::VECTORS);
         add(has_memory, Capabilities::READS.with(Capabilities::WRITES));
+        add(has_checkpoints, Capabilities::CHECKPOINTS);
         for optional in [Capabilities::EXTERNAL_WRITES, Capabilities::TRANSLATIONS] {
             add(has_memory && self.sources.contains(optional), optional);
         }
         let has_translations = capabilities.contains(Capabilities::TRANSLATIONS);
+        let is_machine = self.reports.contains(Capabilities::DOMAINS);
         let selection = Selection {
             has_translations,
             has_bytes,
@@ -227,15 +271,31 @@ impl Settings {
                 Profile::Full => u64::MAX,
                 _ => LONGEST_CHANGE,
             },
+            // Otherwise another thread could write there at the same moment.
+            has_zeros: has_memory
+                && !is_machine
+                && self.sources.contains(Capabilities::EXTERNAL_WRITES),
+            has_checkpoints,
+            has_system_registers: has_registers && is_machine && self.selects(Feature::Checkpoints),
         };
-        let missing: Vec<&str> = missing.into_iter().map(Feature::describe).collect();
-        let advice = (!missing.is_empty()).then(|| {
-            let missing = missing.join(" and ");
-            format!("the CPU of this guest cannot report {missing}, so the recording lacks them")
-        });
+        let has_turns = !missing.iter().any(needs_turns);
+        let missing = missing.into_iter().map(Feature::describe);
+        let missing: Vec<&str> = missing.collect();
+        let advice = match (missing.is_empty(), has_turns) {
+            (true, _) => None,
+            (false, false) => Some(NEEDS_TURNS.into()),
+            (false, true) => Some(format!(
+                "the CPU of this guest cannot report {}, so the recording lacks them",
+                missing.join(" and ")
+            )),
+        };
         Ok((selection, capabilities, advice))
     }
 }
+
+/// If the memory is available, this is the only feature that can be missing.
+const NEEDS_TURNS: &str =
+    "checkpoints of the memory are only possible while the threads or CPUs of the guest take turns";
 
 /// Most bytes of a change from outside that only the full profile exceeds. A
 /// program that copies files should not store all of their contents.
@@ -289,8 +349,21 @@ mod tests {
         assert_eq!(found, (83, false, false));
         let found = selected(Profile::Full, &[], &[Registers]);
         assert_eq!(found, (0, true, true));
-        let settings = settings(Profile::Full, &[Vectors], &[Registers]);
-        assert!(settings.select(&Architecture::x86_64()).is_err());
+        let has_checkpoints = |profile, with: &[Feature], without: &[Feature]| {
+            let selected = settings(profile, with, without).select(&Architecture::x86_64());
+            selected.map(|(selection, ..)| (selection.has_checkpoints, selection.has_memory))
+        };
+        let expected = Ok((true, true));
+        assert_eq!(has_checkpoints(Profile::Full, &[], &[]), expected);
+        let found = has_checkpoints(Profile::Coverage, &[Checkpoints], &[]);
+        assert_eq!(found, expected);
+        let found = has_checkpoints(Profile::Full, &[], &[Checkpoints]);
+        assert_eq!(found, Ok((false, true)));
+        let found = has_checkpoints(Profile::Full, &[], &[Memory]);
+        assert_eq!(found, Ok((false, false)));
+        assert!(has_checkpoints(Profile::Full, &[Vectors], &[Registers]).is_err());
+        let error = has_checkpoints(Profile::Full, &[Checkpoints], &[Memory]).unwrap_err();
+        assert!(error.to_string().contains("leaves out memory accesses"));
     }
 
     #[test]
@@ -325,5 +398,21 @@ mod tests {
         assert_eq!(found, bytes);
         let expected = "registers and vector registers and memory accesses";
         assert!(advice.unwrap().contains(expected));
+
+        // A machine can lack only the memory. CPUs that run at the same time do
+        // not know when others change it.
+        settings.reports = Capabilities::DOMAINS;
+        settings.sources = Capabilities::REGISTERS
+            .with(Capabilities::VECTORS)
+            .with(Capabilities::READS)
+            .with(Capabilities::WRITES);
+        let (selection, found, advice) = settings.select(&Architecture::riscv64()).unwrap();
+        assert!(selection.has_system_registers && selection.has_memory);
+        assert!(!selection.has_checkpoints && !found.contains(Capabilities::CHECKPOINTS));
+        assert!(!selection.has_zeros);
+        assert_eq!(advice.as_deref(), Some(NEEDS_TURNS));
+        settings.with = vec![Checkpoints];
+        let error = settings.select(&Architecture::riscv64()).unwrap_err();
+        assert!(error.to_string().contains(NEEDS_TURNS));
     }
 }

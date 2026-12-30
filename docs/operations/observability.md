@@ -71,8 +71,9 @@ run. The output and the exit status of the guest stay the same.
 
 | Option | Effect |
 |---|---|
-| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. `standard` adds registers and memory accesses with their contents, and `full` also vector registers, see [registers and memory](#registers-and-memory-in-recordings). |
-| `--record-with FEATURE`, `--record-without FEATURE` | Add something to the profile or leave it out: `bytes`, `registers`, `vectors` (with the other registers) or `memory`. Several features are separated by commas. |
+| `--record-profile PROFILE` | `instructions` (default) stores addresses, bytes and the order of execution. `coverage` leaves out the bytes. `standard` adds registers and memory accesses with their contents, and `full` also vector registers and checkpoints, see [registers and memory](#registers-and-memory-in-recordings). |
+| `--record-with FEATURE`, `--record-without FEATURE` | Add something to the profile or leave it out: `bytes`, `registers`, `vectors` (with the other registers), `memory`, or `checkpoints` (with `memory`). Several features are separated by commas. |
+| `--record-checkpoint COUNT` | Store all registers again after `COUNT` instructions instead of 262144. With checkpoints, compare and store the whole memory at the same time, see [below](#registers-and-memory-in-recordings). |
 | `--record-start ADDRESS`, `--record-start-offset OFFSET` | Begin at this instruction, which belongs to the recording. |
 | `--record-start-after COUNT` | Begin after `COUNT` instructions. A start address applies from then on. |
 | `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
@@ -166,15 +167,27 @@ feature is requested with `--record-with` and is not available, nothing runs.
   take turns, these are the changes by devices, exceptions and a debugger, and the
   status bits in translation tables. For a change of more than 64 KiB, `standard`
   only has its place, and `full` has the contents too.
-- **What stays unknown.** Memory that nothing has used since the start of the
-  recording is unknown, not zero. So is everything after a gap, until something
-  uses it again. The contents of shared mappings can change without the recorded
-  program. With `--threading-mode parallel`, threads and CPUs do not see what the
-  others write, so only the accesses themselves are known.
+- **Checkpoints.** `full` stores the whole memory once, at the start of each
+  recorded part: the pages that a program has used so far, and of files also those
+  that it uses later, or the RAM of a machine. A reader then knows memory that no
+  recorded instruction has used. Equal pages are stored once. For a machine, the
+  file also has the system registers of each CPU at this place. A checkpoint needs
+  threads or CPUs that take turns. With `--record-checkpoint COUNT`, it is repeated
+  after `COUNT` instructions, which `rax-recording verify` compares with everything
+  that the recording has told in the meantime. This also makes the memory known again
+  soon after a gap. Each repetition reads all of the memory, which takes about as long
+  as copying and hashing it.
+- **What stays unknown.** Without a checkpoint, memory that nothing has used since
+  the start of the recording is unknown, not zero, except for memory that a program
+  gets from the system later or has never used. Everything is unknown after a gap,
+  until something uses it again. The contents of shared mappings can change without
+  the recorded program. With `--threading-mode parallel`, threads and CPUs do not see
+  what the others write, so only the accesses themselves are known.
 - **The resume flag** of x86 is always clear in the file. It belongs to the
   delivery of exceptions, and programs cannot read it.
 - **Sensitive data.** Such a file contains data of the program, for example keys
-  and passwords that it uses.
+  and passwords that it uses. With a checkpoint, it has the whole memory of the
+  guest.
 
 #### Recordings of machines
 
@@ -207,8 +220,8 @@ instructions the guest executes.
   [format](../specifications/rxt/README.md#system-events) lists the numbers.
   Recordings of Hexagon machines do not have this.
 - **CPUs that start and stop.** The file tells when the guest starts, stops or
-  resets a CPU, and where a checkpoint was written. `rax-recording info` shows
-  `start: snapshot` if the machine was restored from a checkpoint.
+  resets a CPU, and where a checkpoint of the machine (`.rxc`) was written.
+  `rax-recording info` shows `start: snapshot` if the machine was restored from one.
 - **Counting.** The file has an instruction whenever RAX counts one. An x86
   string instruction that accesses a port can appear once for each part that a
   device answers. RISC-V `ECALL` and `EBREAK` are in the file, although the

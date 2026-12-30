@@ -23,7 +23,7 @@ pub enum Profile {
     /// Also registers and memory accesses, as far as the CPU reports them.
     #[default]
     Standard = 3,
-    /// Also vector registers.
+    /// Also vector registers and [checkpoints](Capabilities::CHECKPOINTS).
     Full = 4,
 }
 
@@ -103,6 +103,9 @@ capabilities! {
     /// The physical page behind each address of a load or store. Changes of the
     /// memory from outside have physical addresses.
     TRANSLATIONS = 18, "translations";
+    /// The contents of the whole memory at the start of each window, or right
+    /// after its first instruction. For a machine, also the system registers.
+    CHECKPOINTS = 19, "checkpoints";
 }
 
 impl Capabilities {

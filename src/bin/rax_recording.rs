@@ -151,13 +151,16 @@ fn info(bytes: &[u8]) -> Result<String> {
         (PageKind::Chunk, "execution"),
         (PageKind::Code, "code"),
         (PageKind::Index, "index"),
+        (PageKind::Contents, "checkpoints"),
     ] {
         let pages = recording.directory.pages.iter();
         let lengths = pages.filter(|page| page.kind == kind as u8);
         let (count, size) = lengths.fold((0, 0), |(count, size), page| {
             (count + 1, size + page.length)
         });
-        let _ = writeln!(text, "{name}: {size} bytes, pages: {count}");
+        if count != 0 || kind != PageKind::Contents {
+            let _ = writeln!(text, "{name}: {size} bytes, pages: {count}");
+        }
     }
     for (name, value) in &config.properties {
         let _ = writeln!(text, "{}: {}", name.escape_debug(), value.escape_debug());
@@ -253,6 +256,10 @@ fn kind(event: &Event) -> (u16, &'static str) {
             code::THREAD => "thread starts and ends",
             code::ENDED => "process ends",
             code::CPU => "CPU changes",
+            code::TRANSLATED => "pages found",
+            code::STORED => "stores of the machine",
+            code::CONTENTS => "parts of checkpoints",
+            code::REGISTERS => "sets of system registers",
             _ => return (u16::MAX, "of an unknown kind"),
         },
     };
@@ -388,8 +395,9 @@ fn verify(bytes: &[u8]) -> Result<String> {
     if let Some(audit) = audit(&recording)? {
         if let Some(first) = audit.first {
             return Err(FormatError::Io(format!(
-                "{} loaded bytes are not those that the recording has for the memory; the first \
-                 one is at {:#x} for instruction {} of lane {}, {:#04x} instead of {:#04x}",
+                "{} times a load or a checkpoint has found something else than what the recording \
+                 has for the memory; the first time is at {:#x} for instruction {} of lane {}, \
+                 {:#04x} instead of {:#04x}",
                 audit.contradictions,
                 first.address,
                 first.instruction,
@@ -399,10 +407,14 @@ fn verify(bytes: &[u8]) -> Result<String> {
             )));
         }
         let (loaded, known) = (audit.loaded, audit.known);
-        let _ = writeln!(
+        let _ = write!(
             text,
             "memory: consistent, {known} of {loaded} loaded bytes were known before"
         );
+        if audit.compared != 0 {
+            let _ = write!(text, ", and {} bytes of checkpoints", audit.compared);
+        }
+        text.push('\n');
     }
     Ok(text)
 }

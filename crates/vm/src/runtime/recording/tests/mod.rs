@@ -176,6 +176,9 @@ struct Compared {
     states: usize,
     /// Bytes that are the same, counted for each state.
     bytes: u64,
+    /// Bytes that a recording with checkpoints does not know. A device answers
+    /// there.
+    unknown: u64,
 }
 
 /// Fails unless the recording restores the registers and the memory that the
@@ -227,6 +230,23 @@ fn compare(
             if seen.memory.is_empty() {
                 continue;
             }
+            if capabilities.contains(Capabilities::CHECKPOINTS) {
+                for (start, bytes) in &seen.memory {
+                    for (address, expected) in (*start..).zip(bytes) {
+                        let Some(found) = state.physical_byte(address) else {
+                            compared.unknown += 1;
+                            continue;
+                        };
+                        compared.bytes += 1;
+                        let is_later = |later: &(u64, u64)| address.wrapping_sub(later.0) < later.1;
+                        assert!(
+                            found == *expected || place.later.iter().any(is_later),
+                            "{address:#x} at {position}: {found:#x} instead of {expected:#x}"
+                        );
+                    }
+                }
+                continue;
+            }
             for (address, found) in state.physical_memory() {
                 compared.bytes += 1;
                 let expected = seen.byte(address);
@@ -263,9 +283,10 @@ impl Drop for Directory {
     }
 }
 
-/// Runs `guest` one instruction at a time while it is recorded. Returns the
-/// recording and what the machine had before each step.
-fn step(guest: &Guest) -> (Vec<u8>, Vec<Seen>) {
+/// Runs `guest` one instruction at a time while it is recorded with `profile` and
+/// the vector registers. Returns the recording and what the machine had before
+/// each step.
+fn step(guest: &Guest, profile: Profile) -> (Vec<u8>, Vec<Seen>) {
     let name = format!("rax-vm-recording-{}", std::process::id());
     let directory = Directory(std::env::temp_dir().join(name));
     std::fs::create_dir(&directory.0).unwrap();
@@ -288,11 +309,13 @@ fn step(guest: &Guest) -> (Vec<u8>, Vec<Seen>) {
     }
     let mut vm = Vmm::new(config).unwrap();
     let settings = Settings {
-        profile: Profile::Standard,
+        profile,
         with: vec![Feature::Vectors],
         // The first registers of a chunk come from the recorder, not from the
-        // changes, so there should be several chunks.
+        // changes, so there should be several chunks. The same is true for
+        // checkpoints.
         chunk_instructions: 1000,
+        repeats_checkpoints: true,
         ..Settings::new(file.clone())
     };
     assert_eq!(vm.record(settings).unwrap(), None);
@@ -360,17 +383,54 @@ fn is_alone(name: &str) -> bool {
 }
 
 fn check(guest: &Guest) {
-    let (bytes, seen) = step(guest);
-    let recording = Recording::open(&bytes).unwrap();
-    assert!(recording.is_complete());
-    let count = seen.len();
-    let mut seen = seen.into_iter();
-    let compared = compare(&recording, Some(guest), || seen.next().unwrap());
-    assert_eq!(seen.len(), 0);
-    println!("{count} steps, {compared:?}");
-    // Few steps deliver an interrupt.
-    assert!(compared.states + 10 > count, "{compared:?} of {count}");
-    assert!(compared.bytes > 10_000, "{compared:?}");
+    for profile in [Profile::Standard, Profile::Full] {
+        let (bytes, seen) = step(guest, profile);
+        let recording = Recording::open(&bytes).unwrap();
+        assert!(recording.is_complete());
+        recording.verify(|_| true).unwrap();
+        let count = seen.len();
+        let mut seen = seen.into_iter();
+        let compared = compare(&recording, Some(guest), || seen.next().unwrap());
+        assert_eq!(seen.len(), 0);
+        println!(
+            "{profile:?}: {} bytes, {count} steps, {compared:?}",
+            bytes.len()
+        );
+        // Few steps deliver an interrupt.
+        assert!(compared.states + 10 > count, "{compared:?} of {count}");
+        assert!(compared.bytes > 10_000, "{compared:?}");
+        assert_eq!(compared.unknown, 0);
+        if profile == Profile::Full {
+            check_registers(&recording, guest);
+        }
+    }
+}
+
+/// Every chunk begins with the system registers of the CPU, except for the first
+/// one, which has them behind its first instruction.
+fn check_registers(recording: &Recording<'_>, guest: &Guest) {
+    let lane = &recording.lanes[0];
+    for number in 0..lane.chunks() {
+        let chunk = recording.chunk(lane, number).unwrap();
+        let mut found = chunk.events.iter().filter_map(|(at, event)| {
+            let Event::Other { code, payload } = event else {
+                return None;
+            };
+            match SystemEvent::decode(*code, payload).unwrap()? {
+                SystemEvent::Registers { context, registers } => Some((*at, context, registers)),
+                _ => None,
+            }
+        });
+        let (at, context, registers) = found.next().unwrap();
+        assert_eq!((at, context), (u32::from(number == 0), 0), "chunk {number}");
+        assert!(found.next().is_none());
+        let name = match guest.arch {
+            ArchKind::X86_64 => "cr3",
+            _ => "ttbr0_el1",
+        };
+        let register = registers.iter().find(|register| register.name == name);
+        assert_eq!(register.unwrap().bytes.len(), 8);
+    }
 }
 
 #[test]

@@ -187,6 +187,17 @@ fn the_index_has_the_bytes_of_a_page() {
 }
 
 #[test]
+fn contents_agree_with_the_instructions() {
+    for name in ["contents.rxt", "checkpoints.rxt"] {
+        let file = std::fs::read(folder().join(name)).unwrap();
+        let recording = Recording::open(&file).unwrap();
+        let audit = audit::audit(&recording).unwrap().unwrap();
+        assert_eq!(audit.contradictions, 0, "{name}: {audit:?}");
+        assert!(audit.known > 500, "{name}: {audit:?}");
+    }
+}
+
+#[test]
 fn a_replay_knows_only_what_was_observed() {
     let file = std::fs::read(folder().join("partial.rxt")).unwrap();
     let recording = Recording::open(&file).unwrap();
@@ -649,15 +660,43 @@ fn list_changes(name: &str, file: &[u8], count: u32, random: &mut Random, list: 
     }
 }
 
-/// Lists what an instruction finds, see [`state`].
+/// Lists what an instruction of the first lane finds, see [`state`].
 fn list_state(name: &str, file: &[u8], kind: &str, place: [u64; 3], list: &mut String) {
-    let found = state(file, kind, 0, place);
+    list_lane_state(name, file, (kind, 0), place, list);
+}
+
+fn list_lane_state(
+    name: &str,
+    file: &[u8],
+    (kind, lane): (&str, usize),
+    place: [u64; 3],
+    list: &mut String,
+) {
+    let found = state(file, kind, lane, place);
     let [instruction, address, count] = place;
     writeln!(
         list,
-        "{kind} {name} 0 {instruction} {address} {count} {found}"
+        "{kind} {name} {lane} {instruction} {address} {count} {found}"
     )
     .unwrap();
+}
+
+/// Lists what instructions of a machine find.
+fn list_machine(name: &str, file: &[u8], random: &mut Random, list: &mut String) {
+    let recording = Recording::open(file).unwrap();
+    let count = recording.lanes[0].end.as_ref().unwrap().instructions;
+    for _ in 0..60 {
+        let instruction = random.next() % count;
+        let address = random.next() % (machine_tests::PAGES << PAGE_BITS);
+        let length = 1 + random.next() % 200;
+        let place = [instruction, address, length];
+        list_state(name, file, "state", place, list);
+        let address = random.next() % (machine_tests::FRAMES << PAGE_BITS);
+        let place = [instruction, address, length];
+        list_state(name, file, "physical", place, list);
+        let place = [instruction, 0, machine_tests::PAGES + 1];
+        list_state(name, file, "pages", place, list);
+    }
 }
 
 /// Writes the list and the files that do not exist yet. A recording of an
@@ -743,20 +782,25 @@ fn write_vectors() {
     for (name, file) in &keep([("paged.rxt", machine_tests::recording(12))]) {
         list_file(name, file, &mut random, &mut list);
         list_changes(name, file, 100, &mut random, &mut list);
-        let recording = Recording::open(file).unwrap();
-        let count = recording.lanes[0].end.as_ref().unwrap().instructions;
-        for _ in 0..60 {
-            let instruction = random.next() % count;
-            let address = random.next() % (machine_tests::PAGES << PAGE_BITS);
-            let length = 1 + random.next() % 200;
-            let place = [instruction, address, length];
-            list_state(name, file, "state", place, &mut list);
-            let address = random.next() % (machine_tests::FRAMES << PAGE_BITS);
-            let place = [instruction, address, length];
-            list_state(name, file, "physical", place, &mut list);
-            let place = [instruction, 0, machine_tests::PAGES + 1];
-            list_state(name, file, "pages", place, &mut list);
+        list_machine(name, file, &mut random, &mut list);
+    }
+    for (name, file) in &keep([("contents.rxt", memory::contents(13))]) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 200, &mut random, &mut list);
+        for _ in 0..200 {
+            let lane = random.below(2);
+            let instruction = random.next() % [1000, 500][lane];
+            let places = [0x7fa0, 0x8000, 0x1_dfe0, 0x2_0400, 0x3_0000, 1 << 32];
+            let address = random.pick(&places) + random.next() % 64;
+            let place = [instruction, address, 1 + random.next() % 40];
+            list_lane_state(name, file, ("state", lane), place, &mut list);
         }
+    }
+    let file = machine_tests::recording_with_checkpoints(14);
+    for (name, file) in &keep([("checkpoints.rxt", file)]) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 100, &mut random, &mut list);
+        list_machine(name, file, &mut random, &mut list);
     }
     std::fs::write(folder().join("vectors.txt"), list).unwrap();
 }

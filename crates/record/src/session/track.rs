@@ -88,6 +88,36 @@ impl Track {
         Ok(())
     }
 
+    /// Writes contents of memory, which begin at `offset` among those of the lane.
+    /// If there is no room for them, the chunks that would name them have none
+    /// either.
+    pub fn write_contents(&mut self, session: &Session, offset: u64, bytes: &[u8]) -> Result<()> {
+        if self.is_full {
+            return Ok(());
+        }
+        let encoding = &session.control.encoding;
+        encoding.measure(|| self.write_contents_now(session, offset, bytes))
+    }
+
+    fn write_contents_now(&mut self, session: &Session, offset: u64, bytes: &[u8]) -> Result<()> {
+        let (control, output) = (&session.control, &session.output);
+        let pages = [self.writer.contents(offset, bytes)?];
+        if !output.has_limit() {
+            return output.append(control, &pages, Reserve::default());
+        }
+        let closing = self.writer.closing()?;
+        if !output.offer(control, &pages, &mut self.reserve, closing)? {
+            self.is_full = true;
+            control.overrun();
+        }
+        Ok(())
+    }
+
+    /// The number of the lane.
+    pub fn lane(&self) -> u32 {
+        self.writer.lane()
+    }
+
     /// Instructions that the lane lacks because the file is full.
     pub fn refused(&self) -> u64 {
         self.refused

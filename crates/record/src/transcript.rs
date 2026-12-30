@@ -2,12 +2,13 @@
 //!
 //! Two readers agree about a recording when the digests of its transcript
 //! agree. The transcript covers the configuration, the forms, every restored
-//! value, samples of the registers and of the known memory, and the index. The
-//! specification of the format defines it in its section on conformance.
+//! value, samples of the registers and of the known memory, contents of memory,
+//! and the index. The specification of the format defines it in its section on
+//! conformance.
 
 use crate::arch::Architecture;
 use crate::chunk::{Chunk, Event, Registers};
-use crate::file::{Index, Lane, Posting, Recording};
+use crate::file::{Index, Lane, Posting, Recording, contents};
 use crate::form::{Form, Slot};
 use crate::wire::{Result, put_varint};
 use rax_digest::Sha256;
@@ -101,6 +102,11 @@ impl<F: FnMut(&[u8])> Transcript<F> {
             let chunk = recording.chunk(lane, number)?;
             self.chunk(&chunk, &forms, &recording.config.architecture)?;
         }
+        contents::walk(recording, lane, |offset, block| {
+            self.tag(b'M');
+            self.number(offset);
+            self.data(block);
+        })?;
         for index in &recording.index(lane)? {
             self.index(index);
         }

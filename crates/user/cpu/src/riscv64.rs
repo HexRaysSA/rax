@@ -594,7 +594,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         }
         let pc = self.cpu.pc();
         let here = recording::here(RecordedIsa::Riscv64, 0, &self.space, pc);
-        recording::begin(here, |bytes| self.read_instruction(pc, bytes))
+        recording::begin(&self.space, here, |bytes| self.read_instruction(pc, bytes))
     }
 
     #[cfg(all(

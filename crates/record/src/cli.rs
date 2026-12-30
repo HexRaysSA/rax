@@ -2,8 +2,10 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use crate::chunk::MAX_INSTRUCTIONS;
 use crate::file::Profile;
 use crate::image::Image;
 use crate::page::Compression;
@@ -29,7 +31,7 @@ pub struct RecordArgs {
     /// What to record. `coverage` stores addresses and the order of
     /// execution, `instructions` also stores the bytes of each instruction,
     /// `standard` also registers and memory accesses, and `full` also vector
-    /// registers.
+    /// registers and checkpoints, which have the whole memory.
     #[arg(long, value_enum, value_name = "PROFILE", requires = "record")]
     pub record_profile: Option<Profile>,
     /// Record something in addition to the profile. The option can occur
@@ -52,6 +54,11 @@ pub struct RecordArgs {
         requires = "record"
     )]
     pub record_without: Vec<Feature>,
+    /// Record all registers again after COUNT instructions, instead of 262144.
+    /// If the recording has checkpoints, the whole memory is recorded again as
+    /// well, and otherwise only at the start of each recorded part.
+    #[arg(long, value_name = "COUNT", value_parser = parse_interval, requires = "record")]
+    pub record_checkpoint: Option<u32>,
     /// Begin to record at the instruction at ADDRESS.
     #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
     pub record_start: Option<u64>,
@@ -144,6 +151,19 @@ fn parse_positive(text: &str) -> Result<u64, String> {
     }
 }
 
+/// Shorter intervals would make a recording much larger, and longer ones have to
+/// fit in a chunk.
+const INTERVALS: RangeInclusive<u32> = 1024..=MAX_INSTRUCTIONS as u32 - 1;
+
+fn parse_interval(text: &str) -> Result<u32, String> {
+    let interval = u32::try_from(parse_number(text)?).ok();
+    let interval = interval.filter(|interval| INTERVALS.contains(interval));
+    interval.ok_or_else(|| {
+        let (first, last) = INTERVALS.into_inner();
+        format!("the number has to be from {first} to {last}")
+    })
+}
+
 fn parse_limit(text: &str) -> Result<u64, String> {
     match parse_size(text)? {
         size @ MIN_SIZE.. => Ok(size),
@@ -233,10 +253,13 @@ impl RecordArgs {
             (Guest::Machine, Some(path)) => Some(find_image(path, self.record_base)?),
             _ => None,
         };
+        let others = Settings::new(path.clone());
         Ok(Some(Settings {
             profile: self.record_profile.unwrap_or(Profile::Instructions),
             with: self.record_with.clone(),
             without: self.record_without.clone(),
+            chunk_instructions: self.record_checkpoint.unwrap_or(others.chunk_instructions),
+            repeats_checkpoints: self.record_checkpoint.is_some(),
             plan,
             filter: Filter {
                 processes: self.record_process.clone(),
@@ -247,7 +270,7 @@ impl RecordArgs {
             base: image.as_ref().map(|image| image.base).or(self.record_base),
             module: self.record_module.clone().filter(|_| image.is_none()),
             image,
-            ..Settings::new(path.clone())
+            ..others
         }))
     }
 }
@@ -298,6 +321,7 @@ fn find_image(path: &str, base: Option<u64>) -> Result<Module, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::CHUNK_INSTRUCTIONS;
     use clap::Parser;
 
     #[derive(Parser, Debug)]
@@ -339,7 +363,8 @@ mod tests {
             --record-start-after 7 --record-repeat --record-max-windows 3 \
             --record-range 0x1000:0x2000,+0:+8 --record-range 1:2 --record-thread 4,5 \
             --record-process 6 --record-compression archive --record-profile coverage \
-            --record-max-size 3M --record-with memory,vectors --record-without bytes";
+            --record-max-size 3M --record-with memory,vectors --record-without bytes \
+            --record-checkpoint 5000";
         let settings = settings(Guest::Program, options).unwrap();
         let ranges = ["0x1000:0x2000", "+0:+8", "1:2"];
         let plan = Plan {
@@ -362,6 +387,21 @@ mod tests {
         assert_eq!(settings.compression, Compression::Archive);
         assert_eq!(settings.profile, Profile::Coverage);
         assert_eq!(settings.max_size, Some(3 << 20));
+        assert_eq!(settings.chunk_instructions, 5000);
+        assert!(settings.repeats_checkpoints);
+    }
+
+    #[test]
+    fn registers_are_recorded_again_after_a_while() {
+        let settings = settings(Guest::Machine, "--record-with checkpoints").unwrap();
+        assert_eq!(settings.chunk_instructions, CHUNK_INSTRUCTIONS);
+        assert_eq!(settings.with, [Feature::Checkpoints]);
+        assert!(!settings.repeats_checkpoints);
+        assert_eq!(parse_interval("1024"), Ok(1024));
+        assert_eq!(parse_interval("0xffffff"), Ok(0xff_ffff));
+        for text in ["1023", "0x1000000", "0x100000400", "x"] {
+            assert!(parse_interval(text).is_err(), "{text}");
+        }
     }
 
     #[test]

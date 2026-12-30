@@ -3,18 +3,23 @@
 //!
 //! A recording that claims to have every change of the memory must not have a
 //! load that finds anything else than what was there before. Otherwise a reader
-//! would restore wrong contents for other places as well.
+//! would restore wrong contents for other places as well. Checkpoints are compared
+//! in the same way.
 
 use crate::chunk::{Event, Registers, Replay};
-use crate::file::{Capabilities, Lane, Recording};
+use crate::file::{Capabilities, Contents, Lane, Recording};
 use crate::form::{AccessShape, Form, Slot};
 use crate::shadow::{READ, Shadow, WRITTEN};
-use crate::system::{Access, Page, Stored, SystemEvent};
+use crate::system::{Access, Kept, PAGE_BITS, Page, Stored, SystemEvent};
 use crate::translation::{Translations, in_pages};
 use crate::wire::Result;
 use std::collections::HashMap;
 
-/// A byte that a load has found, although the recording says something else.
+/// Bytes of a page.
+const PAGE: usize = 1 << PAGE_BITS;
+
+/// A byte that a load or a checkpoint has found, although the recording says
+/// something else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Contradiction {
     pub lane: u32,
@@ -32,35 +37,69 @@ pub struct Audit {
     pub loaded: u64,
     /// Those that were known before.
     pub known: u64,
+    /// Bytes in checkpoints that loads, stores and other checkpoints have told
+    /// before.
+    pub compared: u64,
     pub contradictions: u64,
     pub first: Option<Contradiction>,
+}
+
+/// Addresses as half-open ranges that do not overlap.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Ranges(Vec<(u64, u64)>);
+
+impl Ranges {
+    fn remove(&mut self, (start, end): (u64, u64)) {
+        let mut rest = Vec::new();
+        for (first, last) in self.0.drain(..) {
+            let parts = [(first, last.min(start)), (first.max(end), last)];
+            rest.extend(parts.into_iter().filter(|part| part.0 < part.1));
+        }
+        self.0 = rest;
+    }
+
+    fn add(&mut self, range: (u64, u64)) {
+        self.remove(range);
+        self.0.push(range);
+    }
+
+    fn contains(&self, address: u64) -> bool {
+        self.touches((address, 1))
+    }
+
+    /// Whether one of `length` bytes from `address` on is in a range.
+    fn touches(&self, (address, length): (u64, u64)) -> bool {
+        let last = address.saturating_add(length);
+        let mut ranges = self.0.iter();
+        ranges.any(|range| range.0 < last && address < range.1)
+    }
 }
 
 /// The memory of one address space.
 #[derive(Default)]
 struct Space {
     contents: Shadow,
-    /// Mappings that others can change, as half-open ranges.
-    shared: Vec<(u64, u64)>,
+    /// Memory that has only zeros, except where `contents` has something. A
+    /// process can reserve far more than anybody could store.
+    zeros: Ranges,
+    /// Mappings that others can change.
+    shared: Ranges,
 }
 
 impl Space {
-    /// Something else is mapped from `start` to `end`.
-    fn map(&mut self, (start, end): (u64, u64), is_shared: bool) {
-        let mut shared = Vec::new();
-        for (first, last) in self.shared.drain(..) {
-            let parts = [(first, last.min(start)), (first.max(end), last)];
-            shared.extend(parts.into_iter().filter(|part| part.0 < part.1));
-        }
-        if is_shared {
-            shared.push((start, end));
-        }
-        self.shared = shared;
+    fn byte(&mut self, address: u64) -> Option<u8> {
+        let byte = self.contents.byte(address);
+        byte.or_else(|| self.zeros.contains(address).then_some(0))
     }
 
-    fn is_shared(&self, address: u64) -> bool {
-        let mut shared = self.shared.iter();
-        shared.any(|range| (range.0..range.1).contains(&address))
+    fn forget(&mut self, address: u64, length: u64) {
+        self.contents.forget(address, length);
+        self.zeros.remove((address, address.saturating_add(length)));
+    }
+
+    fn clear(&mut self) {
+        self.contents.clear();
+        self.zeros = Ranges::default();
     }
 }
 
@@ -110,12 +149,20 @@ impl Memory {
         }
     }
 
+    fn is_device(&mut self, address: u64) -> bool {
+        let translations = self.translations.as_mut();
+        let page = translations.and_then(|translations| translations.page(address));
+        page.is_some_and(|page| page.is_device)
+    }
+
     fn load(&mut self, address: u64, mut bytes: &[u8]) {
         for (address, length) in in_pages(address, bytes.len() as u64) {
             let (part, rest) = bytes.split_at(length as usize);
             bytes = rest;
             match self.locate(address) {
                 Some(place) => self.load_at(address, place, part),
+                // What a device answers is not in the memory.
+                None if self.is_device(address) => {}
                 None => self.audit.loaded += length,
             }
         }
@@ -127,12 +174,12 @@ impl Memory {
         let space = &mut self.space;
         for (index, found) in (0..).zip(bytes) {
             self.audit.loaded += 1;
-            let Some(expected) = space.contents.byte(place.wrapping_add(index)) else {
+            let Some(expected) = space.byte(place.wrapping_add(index)) else {
                 continue;
             };
             let address = address.wrapping_add(index);
             self.audit.known += 1;
-            if expected != *found && !space.is_shared(address) {
+            if expected != *found && !space.shared.contains(address) {
                 self.audit.contradictions += 1;
                 self.audit.first.get_or_insert(Contradiction {
                     lane: self.at.0,
@@ -144,6 +191,66 @@ impl Memory {
             }
         }
         space.contents.write(place, bytes, READ);
+    }
+
+    /// The memory has `length` bytes with the contents at `kept`, or only zeros.
+    fn check(
+        &mut self,
+        (address, length): (u64, u64),
+        kept: Option<Kept>,
+        contents: &mut Contents<'_, '_>,
+    ) -> Result<()> {
+        let end = address.saturating_add(length);
+        let Some(kept) = kept else {
+            // Most of it is known nowhere, so only what is known is compared.
+            let known: Vec<_> = self.space.contents.numbers().collect();
+            for page in known {
+                let base = page << PAGE_BITS;
+                let first = base.max(address);
+                let last = end.min(base.saturating_add(PAGE as u64));
+                if first < last {
+                    self.compare(first, &[0; PAGE][..(last - first) as usize]);
+                }
+            }
+            self.space.forget(address, length);
+            self.space.zeros.add((address, end));
+            return Ok(());
+        };
+        let mut buffer = [0; PAGE];
+        for (start, length) in in_pages(address, length) {
+            let bytes = &mut buffer[..length as usize];
+            let offset = kept.offset.wrapping_add(start.wrapping_sub(address));
+            // A recording that was interrupted can lack them.
+            if contents.read(kept.lane, offset, bytes)? {
+                self.compare(start, bytes);
+                self.space.contents.write(start, bytes, 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// A checkpoint has found `bytes` at `address`, which are in one page.
+    fn compare(&mut self, address: u64, bytes: &[u8]) {
+        let space = &mut self.space;
+        let (count, mut different) = space.contents.compare(address, bytes);
+        self.audit.compared += count;
+        if different.is_none() && space.zeros.touches((address, bytes.len() as u64)) {
+            let mut places = (address..).zip(bytes);
+            different = places.find_map(|(place, found)| {
+                let expected = space.byte(place)?;
+                (expected != *found).then_some((place, expected))
+            });
+        }
+        if let Some((place, expected)) = different {
+            self.audit.contradictions += 1;
+            self.audit.first.get_or_insert(Contradiction {
+                lane: self.at.0,
+                instruction: self.at.1,
+                address: place,
+                expected,
+                found: bytes[place.wrapping_sub(address) as usize],
+            });
+        }
     }
 
     fn store(&mut self, address: u64, mut bytes: &[u8]) {
@@ -158,15 +265,15 @@ impl Memory {
 
     fn forget(&mut self, address: u64, length: u64) {
         if length == u64::MAX {
-            self.space.contents.clear();
+            self.space.clear();
             let translations = self.translations.iter_mut();
             translations.for_each(Translations::clear);
         } else if self.translations.is_none() {
-            self.space.contents.forget(address, length);
+            self.space.forget(address, length);
         } else {
             for (address, length) in in_pages(address, length) {
                 if let Some(place) = self.locate(address) {
-                    self.space.contents.forget(place, length);
+                    self.space.forget(place, length);
                 }
             }
         }
@@ -174,7 +281,12 @@ impl Memory {
 
     /// Applies an event in front of the next instruction, or one of its
     /// accesses.
-    fn apply(&mut self, event: &Event, replay: &mut Replay<'_>) -> Result<()> {
+    fn apply(
+        &mut self,
+        event: &Event,
+        replay: &mut Replay<'_>,
+        contents: &mut Contents<'_, '_>,
+    ) -> Result<()> {
         match event {
             Event::Memory { address, bytes } => self.store(*address, bytes),
             Event::MemoryUnknown { address, length }
@@ -209,13 +321,13 @@ impl Memory {
             }
             Event::Window { .. } | Event::Gap { .. } => {
                 let spaces = self.others.values_mut().chain([&mut self.space]);
-                spaces.for_each(|space| space.contents.clear());
+                spaces.for_each(Space::clear);
                 let translations = self.translations.iter_mut();
                 translations.for_each(Translations::clear);
             }
             Event::Other { code, payload } => {
                 if let Some(event) = SystemEvent::decode(*code, payload)? {
-                    self.apply_system(&event);
+                    self.apply_system(&event, contents)?;
                 }
             }
             Event::Switch { .. }
@@ -226,30 +338,35 @@ impl Memory {
         Ok(())
     }
 
-    fn apply_system(&mut self, event: &SystemEvent) {
+    fn apply_system(&mut self, event: &SystemEvent, contents: &mut Contents<'_, '_>) -> Result<()> {
         match event {
             SystemEvent::Process { process, space } => self.enter((*process, *space)),
             SystemEvent::Mapped(mapping) => {
                 let end = mapping.address.saturating_add(mapping.length);
-                let is_shared = mapping.access.contains(Access::SHARED);
-                self.space.map((mapping.address, end), is_shared);
+                match mapping.access.contains(Access::SHARED) {
+                    true => self.space.shared.add((mapping.address, end)),
+                    false => self.space.shared.remove((mapping.address, end)),
+                }
             }
             SystemEvent::Unmapped { address, length } => {
                 let end = address.saturating_add(*length);
-                self.space.map((*address, end), false);
+                self.space.shared.remove((*address, end));
             }
-            SystemEvent::Stored { address, stored } => {
-                let contents = &mut self.space.contents;
-                match stored {
-                    Stored::Bytes(bytes) => contents.write(*address, bytes, WRITTEN),
-                    Stored::Unknown(length) => contents.forget(*address, *length),
-                }
-            }
+            SystemEvent::Stored { address, stored } => match stored {
+                Stored::Bytes(bytes) => self.space.contents.write(*address, bytes, WRITTEN),
+                Stored::Unknown(length) => self.space.forget(*address, *length),
+            },
+            SystemEvent::Contents {
+                address,
+                length,
+                kept,
+            } => self.check((*address, *length), *kept, contents)?,
             event => {
                 let translations = self.translations.iter_mut();
                 translations.for_each(|translations| translations.apply(event));
             }
         }
+        Ok(())
     }
 }
 
@@ -294,9 +411,9 @@ impl State<'_, '_> {
     pub fn byte(&mut self, address: u64) -> Option<u8> {
         let place = self.memory.locate(address)?;
         let space = &mut self.memory.space;
-        match space.is_shared(address) {
+        match space.shared.contains(address) {
             true => None,
-            false => space.contents.byte(place),
+            false => space.byte(place),
         }
     }
 
@@ -308,13 +425,20 @@ impl State<'_, '_> {
     /// The byte at a physical address of a machine, if the recording tells it.
     pub fn physical_byte(&mut self, address: u64) -> Option<u8> {
         self.memory.translations.as_ref()?;
-        self.memory.space.contents.byte(address)
+        self.memory.space.byte(address)
     }
 
-    /// All such bytes with their addresses, in no particular order.
+    /// All such bytes with their addresses, in no particular order. They do not
+    /// include those of [`Self::zeros`].
     pub fn physical_memory(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
         let translations = self.memory.translations.iter();
         translations.flat_map(|_| self.memory.space.contents.bytes())
+    }
+
+    /// Half-open ranges of the current address space, or of the physical memory
+    /// of a machine, in which everything is zero that nothing else tells.
+    pub fn zeros(&self) -> &[(u64, u64)] {
+        &self.memory.space.zeros.0
     }
 }
 
@@ -326,6 +450,7 @@ fn follow(
     mut visit: impl FnMut(&mut State<'_, '_>),
 ) -> Result<()> {
     let forms = recording.forms(lane)?;
+    let mut contents = Contents::new(recording);
     for number in 0..lane.chunks() {
         let chunk = recording.chunk(lane, number)?;
         let known = chunk.forms.iter().map(|form| forms.get(*form as usize));
@@ -352,7 +477,7 @@ fn follow(
                     is_visited = true;
                     show(memory, &mut replay);
                 }
-                memory.apply(event, &mut replay)?;
+                memory.apply(event, &mut replay, &mut contents)?;
             }
             if !is_visited {
                 show(memory, &mut replay);
@@ -416,19 +541,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mappings_replace_shared_memory() {
-        let mut space = Space::default();
-        space.map((0x1000, 0x5000), true);
-        space.map((0x2000, 0x3000), false);
+    fn ranges_are_added_and_removed() {
+        let mut ranges = Ranges::default();
+        ranges.add((0x1000, 0x5000));
+        ranges.remove((0x2000, 0x3000));
         let found = [0xfff, 0x1000, 0x1fff, 0x2000, 0x2fff, 0x3000, 0x5000];
-        let found = found.map(|address| space.is_shared(address));
+        let found = found.map(|address| ranges.contains(address));
         assert_eq!(found, [false, true, true, false, false, true, false]);
-        space.map((0x4000, 0x6000), true);
+        assert!(ranges.touches((0x2ff0, 0x11)) && !ranges.touches((0x2ff0, 0x10)));
+        ranges.add((0x4000, 0x6000));
         assert_eq!(
-            space.shared,
+            ranges.0,
             [(0x1000, 0x2000), (0x3000, 0x4000), (0x4000, 0x6000)]
         );
-        space.map((0, u64::MAX), false);
-        assert!(space.shared.is_empty());
+        ranges.remove((0, u64::MAX));
+        assert_eq!(ranges, Ranges::default());
     }
 }
