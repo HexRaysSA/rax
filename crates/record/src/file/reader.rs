@@ -213,8 +213,16 @@ impl<'a> Recording<'a> {
             return Err(FormatError::Invalid("index of the wrong chunks"));
         }
         let mut builder = IndexBuilder::new(next as u64);
+        let known = match next < lane.chunks.len() {
+            true => self.forms(lane)?.len(),
+            false => 0,
+        };
         for chunk in next..lane.chunks.len() {
-            builder.add(&self.chunk(lane, chunk)?.summary()?);
+            let chunk = self.chunk(lane, chunk)?;
+            if chunk.forms.iter().any(|form| *form as usize >= known) {
+                return Err(FormatError::Invalid("form that is not defined"));
+            }
+            builder.add(&chunk.summary()?);
             if builder.is_full() {
                 groups.push(builder.finish());
             }

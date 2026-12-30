@@ -383,12 +383,17 @@ fn numbers(page: &Page<'_>, id: u16, limit: u64) -> Result<Vec<u64>> {
     Ok(numbers)
 }
 
+const NO_PLACE: u32 = u32::MAX;
+
 /// Collects the summaries of consecutive chunks.
 #[derive(Clone, Debug, Default)]
 pub struct IndexBuilder {
     first: u64,
     chunks: Vec<ChunkEntry>,
-    forms: HashMap<u32, (u64, Posting)>,
+    /// See [`Index::forms`], but in any order.
+    forms: Vec<(u32, u64, Posting)>,
+    /// Where each form is in `forms`, or [`NO_PLACE`].
+    places: Vec<u32>,
     pages: HashMap<u64, PageEntry>,
     contexts: HashMap<u64, Posting>,
 }
@@ -415,7 +420,8 @@ impl IndexBuilder {
         self.chunks.len() == GROUP
     }
 
-    /// Adds the next chunk.
+    /// Adds the next chunk. The memory that this takes grows with the largest
+    /// form, so that forms from a file have to be checked before.
     pub fn add(&mut self, summary: &Summary) {
         let at = self.chunks.len();
         self.chunks.push(ChunkEntry {
@@ -424,10 +430,19 @@ impl IndexBuilder {
             window: summary.window,
             barrier: summary.barrier,
         });
+        let limit = summary.forms.last().map_or(0, |last| last.0 as usize + 1);
+        if self.places.len() < limit {
+            self.places.resize(limit, NO_PLACE);
+        }
         for (form, count) in &summary.forms {
-            let entry = self.forms.entry(*form).or_default();
-            entry.0 += u64::from(*count);
-            entry.1.insert(at);
+            let place = &mut self.places[*form as usize];
+            if *place == NO_PLACE {
+                *place = self.forms.len() as u32;
+                self.forms.push((*form, 0, Posting::default()));
+            }
+            let entry = &mut self.forms[*place as usize];
+            entry.1 += u64::from(*count);
+            entry.2.insert(at);
         }
         for page in &summary.pages {
             let entry = self.pages.entry(page.number).or_default();
@@ -454,11 +469,7 @@ impl IndexBuilder {
         let mut index = Index {
             first: done.first,
             chunks: done.chunks,
-            forms: done
-                .forms
-                .into_iter()
-                .map(|(form, entry)| (form, entry.0, entry.1))
-                .collect(),
+            forms: done.forms,
             pages: done.pages.into_values().collect(),
             contexts: done.contexts.into_iter().collect(),
         };

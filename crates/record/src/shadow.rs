@@ -29,6 +29,17 @@ pub const READ: u8 = 1;
 /// The page changed during the chunk.
 pub const WRITTEN: u8 = 2;
 
+/// What the shadow knew about the place of a read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Found {
+    /// The value that was read.
+    Same = 0,
+    Other = 1,
+    /// At least one byte was not known.
+    Nothing = 2,
+}
+
 /// Memory contents that the instructions of a chunk have shown so far.
 #[derive(Clone)]
 pub struct Shadow {
@@ -182,6 +193,33 @@ impl Shadow {
             return;
         }
         self.write(address, &value.to_le_bytes()[..size], uses);
+    }
+
+    /// Compares the low `size` bytes of `value`, at most eight, with what is
+    /// known at `address`, and then records that they were read there.
+    #[inline]
+    pub fn read(&mut self, address: u64, size: u8, value: u64) -> Found {
+        let offset = address as usize & (PAGE - 1);
+        if offset + 8 <= PAGE
+            && let Some(index) = self.find(address >> PAGE_BITS)
+        {
+            let page = &mut self.pages[index];
+            let wanted = u64::MAX >> (64 - u32::from(size));
+            let mut word = [0; 8];
+            word.copy_from_slice(&page.bytes[offset..offset + 8]);
+            let same = (u64::from_le_bytes(word) ^ value) & byte_mask(size.into()) == 0;
+            if same && known_bits(page, offset) & wanted == wanted {
+                page.uses |= READ;
+                return Found::Same;
+            }
+        }
+        let known = self.load(address, size);
+        self.store(address, size, value, READ);
+        match known {
+            None => Found::Nothing,
+            Some(known) if known == value => Found::Same,
+            Some(_) => Found::Other,
+        }
     }
 
     /// Records bytes of any length.
@@ -342,6 +380,36 @@ mod tests {
             assert_eq!(shadow.load(0xfe0, 1), None);
             assert_eq!(shadow.bytes().next(), None);
         }
+    }
+
+    #[test]
+    fn a_read_is_a_load_and_a_store() {
+        let (mut shadow, mut other) = (Shadow::default(), Shadow::default());
+        let mut random = crate::testing::Random(3);
+        let mut found = [0; 3];
+        for _ in 0..50_000 {
+            let address = random.below(40) as u64 * 0x1000 + 0xfe0 + random.below(64) as u64;
+            let size = 1 + random.below(8) as u8;
+            // Few values, so that many reads find what they return.
+            let value = (random.below(2) as u64 * 0x0101_0101_0101_0101) & byte_mask(size.into());
+            if random.below(4) == 0 {
+                shadow.store(address, size, value, WRITTEN);
+                other.store(address, size, value, WRITTEN);
+                continue;
+            }
+            let known = other.load(address, size);
+            other.store(address, size, value, READ);
+            let expected = match known {
+                None => Found::Nothing,
+                Some(known) if known == value => Found::Same,
+                Some(_) => Found::Other,
+            };
+            assert_eq!(shadow.read(address, size, value), expected);
+            found[expected as usize] += 1;
+        }
+        assert!(found.iter().all(|count| *count > 500), "{found:?}");
+        assert!(shadow.pages().eq(other.pages()));
+        assert!(shadow.bytes().eq(other.bytes()));
     }
 
     #[test]

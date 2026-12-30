@@ -23,7 +23,7 @@ impl Shape {
 }
 
 /// Execution that has not been encoded yet, stored by kind of value.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Capture {
     /// Static instructions that no earlier capture of the lane has used.
     pub(super) new_sites: Vec<Site>,

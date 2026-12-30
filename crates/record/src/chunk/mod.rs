@@ -1,15 +1,20 @@
 //! Chunks: runs of consecutive instructions of one lane.
 
 mod capture;
+mod catalog;
 mod decode;
 mod encode;
 mod event;
+mod fit;
+mod recall;
+mod rows;
 mod state;
 mod survey;
 #[cfg(test)]
 mod tests;
 mod transfer;
 mod trial;
+mod write;
 
 pub use capture::Capture;
 pub use decode::{Chunk, Column, Replay, Step};
@@ -22,7 +27,7 @@ pub use state::Registers;
 pub const MAX_INSTRUCTIONS: usize = 1 << 24;
 
 #[cfg(test)]
-pub(crate) use encode::{put_events, put_pages};
+pub(crate) use write::{put_events, put_pages};
 
 /// Streams of a chunk page.
 pub(crate) mod stream {

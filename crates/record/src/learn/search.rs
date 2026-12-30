@@ -18,6 +18,10 @@ pub struct Candidate {
     pub cost: u32,
 }
 
+/// Widths of operations that change the flags.
+const FLAG_WIDTHS: [Width; 4] = [Width::W64, Width::W32, Width::W16, Width::W8];
+/// The operations that most often change the flags.
+const COMPARISONS: [Op; 3] = [Op::FlagsSub, Op::FlagsAdd, Op::FlagsAnd];
 /// Candidates that are kept.
 const KEEP: usize = 4;
 
@@ -423,9 +427,7 @@ impl<'a> Search<'a> {
             x: Role::Flags,
             ..Template::new(Op::Add, Width::W64)
         });
-        let constants = self.target.hints.constants.len() as u8;
-        let widths = [Width::W64, Width::W32, Width::W16, Width::W8];
-        for width in widths {
+        for width in FLAG_WIDTHS {
             for x in scalars.iter().copied() {
                 let base = |op| Template {
                     x,
@@ -435,61 +437,78 @@ impl<'a> Search<'a> {
                     constant: Constant::Literal(u64::MAX),
                     ..base(Op::FlagsAnd)
                 });
-                if effort == Effort::Copies {
-                    continue;
+                if effort != Effort::Copies {
+                    self.offer(&base(Op::FlagsIncrement));
+                    self.offer(&base(Op::FlagsDecrement));
                 }
-                for op in [Op::FlagsIncrement, Op::FlagsDecrement] {
-                    self.offer(&base(op));
-                }
-                for constant in (0..constants).map(Constant::Hint) {
-                    for op in [
-                        Op::FlagsSub,
-                        Op::FlagsAdd,
-                        Op::FlagsAnd,
-                        Op::FlagsShiftLeft,
-                        Op::FlagsShiftRight,
-                        Op::FlagsShiftRightSigned,
-                        Op::FlagsRotateLeft,
-                        Op::FlagsRotateRight,
-                        Op::FlagsSubBorrow,
-                        Op::FlagsAddCarry,
-                    ] {
+            }
+        }
+        if effort == Effort::Copies {
+            return;
+        }
+        let rare = [
+            Op::FlagsShiftLeft,
+            Op::FlagsShiftRight,
+            Op::FlagsShiftRightSigned,
+            Op::FlagsRotateLeft,
+            Op::FlagsRotateRight,
+            Op::FlagsSubBorrow,
+            Op::FlagsAddCarry,
+            Op::FlagsMul,
+            Op::FlagsConditional,
+        ];
+        let constants = self.target.hints.constants.len() as u8;
+        let constants: Vec<Constant> = (0..constants).map(Constant::Hint).collect();
+        for ops in [&COMPARISONS[..], &rare[..7]] {
+            self.flags_with(&scalars, &constants, ops);
+            if self.certain() {
+                return;
+            }
+        }
+        if effort != Effort::Pairs {
+            return;
+        }
+        for ops in [&COMPARISONS[..], &rare[..]] {
+            self.flags_of_pairs(&scalars, ops);
+            if self.certain() {
+                return;
+            }
+        }
+    }
+
+    /// Whether many samples have matched. A few samples of a comparison often
+    /// agree with a wrong one.
+    fn certain(&self) -> bool {
+        self.convinced() && self.target.samples.len() >= 6
+    }
+
+    fn flags_with(&mut self, scalars: &[Role], constants: &[Constant], ops: &[Op]) {
+        for width in FLAG_WIDTHS {
+            for x in scalars.iter().copied() {
+                for constant in constants.iter().copied() {
+                    for op in ops.iter().copied() {
                         self.offer(&Template {
+                            x,
                             constant,
-                            ..base(op)
+                            ..Template::new(op, width)
                         });
                     }
                 }
             }
         }
-        // A few samples of a comparison often agree with a wrong one, so the
-        // pairs are tried unless many samples have matched.
-        if effort != Effort::Pairs || self.convinced() && self.target.samples.len() >= 6 {
-            return;
-        }
+    }
+
+    fn flags_of_pairs(&mut self, scalars: &[Role], ops: &[Op]) {
         let modifiers = self.target.hints.modifiers.len() as u8;
-        for width in widths {
+        for width in FLAG_WIDTHS {
             for x in scalars.iter().copied() {
                 for y in scalars.iter().copied() {
-                    for op in [
-                        Op::FlagsSub,
-                        Op::FlagsAdd,
-                        Op::FlagsAnd,
-                        Op::FlagsAddCarry,
-                        Op::FlagsSubBorrow,
-                        Op::FlagsMul,
-                        Op::FlagsShiftLeft,
-                        Op::FlagsShiftRight,
-                        Op::FlagsShiftRightSigned,
-                        Op::FlagsRotateLeft,
-                        Op::FlagsRotateRight,
-                        Op::FlagsConditional,
-                    ] {
+                    for op in ops.iter().copied() {
                         let constant = match op {
                             Op::FlagsConditional => Constant::Comparison,
                             _ => Constant::Literal(0),
                         };
-                        let shifted = matches!(op, Op::FlagsSub | Op::FlagsAdd | Op::FlagsAnd);
+                        let shifted = COMPARISONS.contains(&op);
                         for modifier in (0..modifiers * u8::from(shifted)).chain([PLAIN]) {
                             self.offer(&Template {
                                 x,

@@ -32,6 +32,10 @@ const COMMON: usize = 24;
 const EVERY_OPCODE: u64 = u64::MAX;
 /// Bonus of a template that has worked for the same opcode.
 const PROVEN: u32 = 8;
+/// How much sooner rules with one operand are worth a try than those with two.
+const CHEAPER: u64 = 16;
+/// Samples that a rule has to explain to be remembered before it saves values.
+const CONVINCING: usize = 4;
 /// Largest cost of a remembered template that makes a search unnecessary.
 const SETTLED: u32 = 4;
 
@@ -74,7 +78,7 @@ pub struct Subject<'a> {
     pub hints: &'a Hints,
     pub accesses: &'a [AccessShape],
     pub slots: &'a [Slot],
-    pub samples: &'a Samples,
+    pub samples: Samples<'a>,
 }
 
 /// Finds rules and remembers which ones worked.
@@ -173,16 +177,35 @@ impl Learner {
         let experience = self.known.entry(key).or_default();
         if !settled(&search) {
             // Values that resisted before need more executions to be worth it.
-            let worth = count >> experience.failures.min(20) > 0;
-            let effort = match (self.tries, worth) {
-                (0, _) => Effort::Copies,
-                (_, false) => Effort::Constants,
-                _ => Effort::Pairs,
+            let is_worth = |count: u64| count >> experience.failures.min(40) > 0;
+            let effort = if self.tries > 0 && is_worth(count.into()) {
+                Effort::Pairs
+            } else if self.tries > 0 && is_worth(CHEAPER * u64::from(count)) {
+                Effort::Constants
+            } else {
+                Effort::Copies
             };
+            let known = search.found.first().map(|best| best.rule);
             search.run(effort);
             self.tries = self.tries.saturating_sub(search.tried);
-            if effort == Effort::Pairs && search.found.is_empty() {
-                experience.failures += 2;
+            if search.found.first().map(|best| best.rule) == known {
+                experience.failures += match effort {
+                    Effort::Copies => 0,
+                    Effort::Constants => 1,
+                    Effort::Pairs => 2,
+                };
+            }
+            // The next form of the same chunk need not search for it again.
+            if let Some(best) = search.found.first()
+                && best.hits == subject.samples.len()
+                && best.hits >= CONVINCING
+                && experience.proven.len() < REMEMBERED
+                && !experience
+                    .proven
+                    .iter()
+                    .any(|known| known.0 == best.template)
+            {
+                experience.proven.push((best.template, 0));
             }
         }
         let proposal = |found: &search::Candidate| Proposal {
@@ -214,6 +237,27 @@ mod tests {
     use crate::form::{Site, slots};
     use crate::rule::{Op, evaluate};
 
+    /// Every cell in its order.
+    static CELL_ORDER: [u16; CELLS] = {
+        let mut cells = [0; CELLS];
+        let mut index = 0;
+        while index < CELLS {
+            cells[index] = index as u16;
+            index += 1;
+        }
+        cells
+    };
+
+    /// All of `count` executions that have every cell.
+    fn all(values: &[u64], count: usize) -> Samples<'_> {
+        Samples {
+            values,
+            width: values.len() / count,
+            cells: &CELL_ORDER,
+            chosen: &[0, 1, 2, 3, 4, 5, 6][..count],
+        }
+    }
+
     /// Runs `execute` on changing registers and returns the proposed rules.
     fn learn(
         bytes: &[u8],
@@ -230,7 +274,7 @@ mod tests {
         let architecture = Architecture::x86_64();
         let mut learner = Learner::new(&architecture);
         learner.refill();
-        let mut samples = Samples::default();
+        let mut values = Vec::new();
         let mut state = 0x1234_5678_9abc_def1u64;
         for _ in 0..6 {
             let before: Vec<u64> = (0..architecture.cells)
@@ -239,7 +283,8 @@ mod tests {
                     state ^ state >> 31
                 })
                 .collect();
-            samples.extend(&before, execute(&before).into_iter());
+            values.extend_from_slice(&before);
+            values.extend(execute(&before));
         }
         let slots = slots(accesses, cells);
         let hints = Hints::of(architecture.isa, &site);
@@ -247,7 +292,7 @@ mod tests {
             hints: &hints,
             accesses,
             slots: &slots,
-            samples: &samples,
+            samples: all(&values, 6),
         };
         let proposals = (0..slots.len())
             .map(|index| learner.propose(&subject, index, 1000))
@@ -306,7 +351,7 @@ mod tests {
     fn a_learned_template_moves_to_other_registers() {
         let architecture = Architecture::x86_64();
         let mut learner = Learner::new(&architecture);
-        let mut propose = |bytes: &[u8], cell: u16, samples: &Samples, tries: bool| {
+        let mut propose = |bytes: &[u8], cell: u16, values: &[u64], tries: bool| {
             if tries {
                 learner.refill();
             } else {
@@ -323,7 +368,7 @@ mod tests {
                 hints: &hints,
                 accesses: &[],
                 slots: &slots,
-                samples,
+                samples: all(values, 7),
             };
             let proposals = learner.propose(&subject, 0, 100);
             if let Some(best) = proposals.first() {
@@ -332,14 +377,15 @@ mod tests {
             proposals
         };
         let sample = |x: usize, y: usize| {
-            let mut samples = Samples::default();
+            let mut values = Vec::new();
             for round in 1..8u64 {
                 let cells: Vec<u64> = (0..CELLS as u64)
                     .map(|cell| (round * 7919 + cell).wrapping_mul(0x9e37_79b9_7f4a_7c15))
                     .collect();
-                samples.extend(&cells, std::iter::once(cells[x] & !cells[y]));
+                values.extend_from_slice(&cells);
+                values.push(cells[x] & !cells[y]);
             }
-            samples
+            values
         };
         // xor r/m64, r64 as an opcode that needs the deep search.
         let first = propose(&[0x48, 0x31, 0xd8], RAX, &sample(0, 3), true);

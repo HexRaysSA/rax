@@ -160,6 +160,19 @@ pub fn evaluate(rule: &Rule, operands: &[u64], old: u64, flags: u64, layout: Fla
 }
 
 fn general(rule: &Rule, operands: &[u64], old: u64, flags: u64, layout: FlagLayout) -> u64 {
+    compute(rule, operands, old, flags, layout)
+}
+
+/// Like [`evaluate`], for loops over one rule. Where the operation is known, the
+/// compiler keeps only what it needs.
+#[inline(always)]
+pub(super) fn compute(
+    rule: &Rule,
+    operands: &[u64],
+    old: u64,
+    flags: u64,
+    layout: FlagLayout,
+) -> u64 {
     let Rule {
         op,
         width,

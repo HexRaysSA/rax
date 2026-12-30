@@ -86,6 +86,7 @@ struct Outcome {
 }
 
 /// The flags after `op`, with the bits that it does not change from `old`.
+#[inline(always)]
 pub(super) fn after(op: Op, x: u64, y: u64, old: u64, width: Width, layout: FlagLayout) -> u64 {
     let bits = width.bits();
     let mask = u64::MAX >> (64 - bits);

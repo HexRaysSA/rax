@@ -10,10 +10,12 @@
 
 mod eval;
 mod flags;
+mod scan;
 mod wire;
 
 pub use eval::evaluate;
 pub use flags::{FlagLayout, condition};
+pub use scan::{Executions, scan};
 pub use wire::{RuleStreams, RuleWriter};
 
 /// How a rule computes its value.
@@ -361,6 +363,47 @@ impl Rule {
         (!shape.x || valid(self.x))
             && (!shape.y || self.y == IMMEDIATE || valid(self.y))
             && (!shape.z || valid(self.z))
+    }
+
+    /// The operands that the rule reads, which do not include constants.
+    pub fn operands(&self) -> impl Iterator<Item = u16> {
+        let shape = self.op.shape();
+        let x = shape.x.then_some(self.x);
+        let y = (shape.y && self.y != IMMEDIATE).then_some(self.y);
+        x.into_iter().chain(y).chain(shape.z.then_some(self.z))
+    }
+
+    /// The same rule for operands at other places.
+    pub fn moved(&self, place: impl Fn(u16) -> u16) -> Self {
+        let shape = self.op.shape();
+        let mut rule = *self;
+        if shape.x {
+            rule.x = place(self.x);
+        }
+        if shape.y && self.y != IMMEDIATE {
+            rule.y = place(self.y);
+        }
+        if shape.z {
+            rule.z = place(self.z);
+        }
+        rule
+    }
+
+    /// Whether the result can depend on the previous value of the target.
+    pub fn reads_old(&self) -> bool {
+        let sets_all = matches!(self.width, Width::W64 | Width::W32 | Width::W32Signed);
+        let sets_flags = (Op::FlagsAdd..=Op::FlagsConditional).contains(&self.op);
+        !sets_all || sets_flags || self.op == Op::FieldInsert
+    }
+
+    /// Whether the result can depend on the flags before the instruction, apart
+    /// from those in the previous value of the target.
+    pub fn reads_flags(&self) -> bool {
+        use Op::*;
+        matches!(
+            self.op,
+            Select | SelectIncrement | Condition | AddCarry | SubBorrow | FlagsConditional
+        )
     }
 }
 

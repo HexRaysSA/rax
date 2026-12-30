@@ -1,221 +1,293 @@
-//! First walk over a capture: which forms does it need?
+//! First walk over a capture: which static instructions ran with which
+//! accesses, and what did they change that their forms do not have?
 
 use super::capture::{Capture, Shape};
-use super::event::Event;
-use super::state::{Contexts, Registers};
-use crate::form::AccessShape;
-use crate::learn::Samples;
+use super::catalog::{Catalog, CellSet, NONE};
 use crate::wire::{FormatError, Result};
 use std::collections::HashMap;
 
 /// Executions of one static instruction with one access shape.
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Group {
     pub site: u32,
+    /// The form that the group used before, or [`NONE`].
+    pub form: u32,
     pub shape: Shape,
-    /// The form that the group used before.
-    pub form: Option<u32>,
-    pub accesses: Vec<AccessShape>,
-    /// Number of values that belong to accesses.
-    pub data: usize,
+    pub count: u32,
+    /// Position in [`Survey::novelties`], or [`NONE`].
+    novelty: u32,
+    cells: CellSet,
+}
+
+/// What a group does that its form does not describe.
+#[derive(Debug)]
+pub(super) struct Novelty {
+    pub group: u32,
     /// Cells of the form, followed by cells that the form lacks.
     pub cells: Vec<u16>,
-    pub count: u32,
-    /// Whether some value has no rule yet.
-    learning: bool,
-    sampled: u32,
-    raw: Vec<RawSample>,
-    pub samples: Samples,
+    /// Cells of the form.
+    pub old: usize,
+    /// First execution that did something new.
+    pub since: u32,
 }
 
-/// Position of a sample in the arena: the cells before the instruction, the
-/// values of its accesses, then its changes.
-struct RawSample {
-    start: usize,
-    changes: usize,
-}
-
-/// Positions in the vectors of a capture.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Position {
-    pub address: usize,
-    pub data: usize,
-    pub cell: usize,
-    pub event: usize,
-}
-
+#[derive(Debug, Default)]
 pub(super) struct Survey {
     pub groups: Vec<Group>,
     /// Group of every instruction.
     pub path: Vec<u32>,
-    /// Registers of every context where it first runs.
-    pub states: Vec<(u64, Registers)>,
-    /// Registers of every context that ran, at the end of the capture.
-    pub contexts: HashMap<u64, Registers>,
-    pub active: u64,
-    pub window: u64,
+    pub novelties: Vec<Novelty>,
+    /// Groups whose form should get better rules.
+    pub doubtful: Vec<u32>,
+    /// Instructions that change a cell for the first time in their group.
+    pub changes: Vec<(u32, u16)>,
 }
 
-/// What the lane was doing before the capture.
-pub(super) struct Before<'a> {
-    pub contexts: &'a HashMap<u64, Registers>,
-    pub active: u64,
-    pub window: u64,
-    pub cells: usize,
-    /// Number of static instructions that have been announced.
-    pub sites: usize,
+/// The form that a static instruction has with some shape, and its group in the
+/// capture with the number `capture`.
+#[derive(Clone, Copy, Debug)]
+struct Use {
+    shape: Shape,
+    form: u32,
+    group: u32,
+    capture: u32,
 }
 
-impl Group {
-    pub fn new(site: u32, shape: Shape, form: Option<u32>, cells: Vec<u16>) -> Self {
-        let accesses: Vec<AccessShape> = shape.accesses().collect();
-        Self {
-            site,
-            shape,
-            form,
-            data: accesses.iter().map(|access| 1 + access.lanes()).sum(),
-            accesses,
-            cells,
-            count: 0,
-            learning: form.is_none(),
-            sampled: 0,
-            raw: Vec::new(),
-            samples: Samples::default(),
+const UNUSED: Use = Use {
+    shape: Shape(0),
+    form: NONE,
+    group: NONE,
+    capture: 0,
+};
+
+/// The forms of all static instructions.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Uses {
+    /// The shape that each instruction had last.
+    latest: Vec<Use>,
+    /// All other shapes.
+    others: HashMap<(u32, Shape), Use>,
+    /// Number of the current capture, from one.
+    capture: u32,
+}
+
+impl Uses {
+    /// Starts a capture. `sites` static instructions were announced so far.
+    fn start(&mut self, sites: usize) {
+        self.latest.resize(sites, UNUSED);
+        self.capture += 1;
+    }
+
+    /// Makes `shape` the latest one of `site`.
+    #[cold]
+    fn change(&mut self, site: u32, shape: Shape) {
+        let next = self.others.remove(&(site, shape));
+        let next = next.unwrap_or(Use { shape, ..UNUSED });
+        let previous = std::mem::replace(&mut self.latest[site as usize], next);
+        if previous.group != NONE {
+            self.others.insert((site, previous.shape), previous);
         }
     }
 
-    /// Arranges the samples in the order of `self.cells`, which is final now.
-    pub fn arrange(&mut self, arena: &[u64], cells: usize) {
-        for raw in self.raw.drain(..) {
-            let (before, rest) = arena[raw.start..].split_at(cells);
-            let (data, rest) = rest.split_at(self.data);
-            let changes = &rest[..2 * raw.changes];
-            let after = self.cells.iter().map(|cell| {
-                let mut changes = changes.chunks_exact(2);
-                let change = changes.rfind(|change| change[0] == u64::from(*cell));
-                change.map_or(before[usize::from(*cell)], |change| change[1])
-            });
-            self.samples
-                .extend(before, data.iter().copied().chain(after));
+    /// Sets the form of an instruction that the capture has.
+    pub fn set(&mut self, site: u32, shape: Shape, form: u32) {
+        let latest = &mut self.latest[site as usize];
+        if latest.shape == shape {
+            latest.form = form;
+        } else if let Some(other) = self.others.get_mut(&(site, shape)) {
+            other.form = form;
         }
     }
 }
 
-/// Groups the instructions, checks the capture and takes samples of the
-/// values that have no rule. `form` finds the form of a new group.
-pub(super) fn survey(
-    capture: &Capture,
-    before: &Before<'_>,
-    arena: &mut Vec<u64>,
-    form: impl Fn(u32, Shape) -> Option<(u32, Vec<u16>)>,
-) -> Result<Survey> {
-    const NONE: u32 = u32::MAX;
-    let cells = before.cells;
-    let fresh = |context: u64| {
-        let known = before.contexts.get(&context).cloned();
-        known.unwrap_or_else(|| Registers::new(cells))
-    };
-    let registers = fresh(before.active);
-    let mut states = vec![(before.active, registers.clone())];
-    let mut contexts = Contexts::new(before.active, registers);
-    let mut window = before.window;
-    let mut groups: Vec<Group> = Vec::new();
-    let mut path = Vec::with_capacity(capture.len());
-    let mut recent = vec![(Shape::default(), NONE); before.sites];
-    let mut others: HashMap<(u32, Shape), u32> = HashMap::new();
-    let mut at = Position::default();
-    arena.clear();
-    for index in 0..=capture.len() {
-        while let Some((position, event)) = capture.events.get(at.event)
-            && *position as usize == index
-        {
-            at.event += 1;
-            match event {
-                Event::Switch { context } => contexts.switch(*context, || {
-                    let registers = fresh(*context);
-                    states.push((*context, registers.clone()));
-                    Ok(registers)
-                })?,
-                Event::Registers(changes) => {
-                    for (cell, value) in changes {
-                        if usize::from(*cell) >= cells {
-                            return Err(FormatError::Invalid("register cell"));
-                        }
-                        contexts.registers.set(*cell, *value);
-                    }
+impl Survey {
+    /// Groups the instructions of a capture. `cells` is the number of register
+    /// cells and `sites` that of the static instructions so far.
+    #[inline(never)]
+    pub fn run(
+        &mut self,
+        capture: &Capture,
+        uses: &mut Uses,
+        catalog: &Catalog,
+        cells: usize,
+        sites: usize,
+    ) -> Result<()> {
+        self.groups.clear();
+        self.path.clear();
+        self.novelties.clear();
+        self.doubtful.clear();
+        self.changes.clear();
+        self.path.reserve(capture.len());
+        uses.start(sites);
+        let mut next = 0;
+        let instructions = capture.sites.iter().zip(&capture.shapes);
+        for ((site, shape), changes) in instructions.zip(&capture.changes) {
+            let mut used = *uses
+                .latest
+                .get(*site as usize)
+                .ok_or(FormatError::Invalid("instruction that was not announced"))?;
+            if used.shape != *shape || used.capture != uses.capture {
+                if used.shape != *shape {
+                    uses.change(*site, *shape);
                 }
-                Event::Window { number } => window = *number,
-                _ => {}
+                let latest = &mut uses.latest[*site as usize];
+                if latest.capture != uses.capture {
+                    latest.capture = uses.capture;
+                    latest.group = self.add(*site, *shape, latest.form, catalog);
+                }
+                used = *latest;
             }
+            let changed = &capture.cells[next..next + usize::from(*changes)];
+            next += changed.len();
+            let group = &mut self.groups[used.group as usize];
+            let is_known = |known, cell: &u16| known & group.cells.contains(*cell);
+            if changed.iter().fold(true, is_known) {
+                group.count += 1;
+            } else {
+                self.add_cells(used.group, changed, cells, catalog)?;
+                self.groups[used.group as usize].count += 1;
+            }
+            self.path.push(used.group);
         }
-        if index == capture.len() {
-            break;
+        Ok(())
+    }
+
+    fn add(&mut self, site: u32, shape: Shape, form: u32, catalog: &Catalog) -> u32 {
+        let number = self.groups.len() as u32;
+        let cells = match form {
+            NONE => CellSet::default(),
+            _ => catalog.changed_set(form),
+        };
+        self.groups.push(Group {
+            site,
+            form,
+            shape,
+            count: 0,
+            novelty: NONE,
+            cells,
+        });
+        if form == NONE {
+            self.novelty(number, &[]);
+        } else if catalog.is_doubtful(form) {
+            self.doubtful.push(number);
         }
-        let (site, shape) = (capture.sites[index], capture.shapes[index]);
-        let slot = recent
-            .get_mut(site as usize)
-            .ok_or(FormatError::Invalid("instruction that was not announced"))?;
-        if slot.0 != shape || slot.1 == NONE {
-            let number = *others.entry((site, shape)).or_insert_with(|| {
-                let known = form(site, shape);
-                let (form, cells) =
-                    known.map_or((None, Vec::new()), |known| (Some(known.0), known.1));
-                groups.push(Group::new(site, shape, form, cells));
-                groups.len() as u32 - 1
+        number
+    }
+
+    /// Returns what is new about a group.
+    fn novelty(&mut self, number: u32, old: &[u16]) -> &mut Novelty {
+        let group = &mut self.groups[number as usize];
+        if group.novelty == NONE {
+            group.novelty = self.novelties.len() as u32;
+            self.novelties.push(Novelty {
+                group: number,
+                cells: old.to_vec(),
+                old: old.len(),
+                since: group.count,
             });
-            *slot = (shape, number);
         }
-        let number = slot.1;
-        path.push(number);
-        let group = &mut groups[number as usize];
-        group.count += 1;
-        let changed = at.cell..at.cell + usize::from(capture.changes[index]);
-        at.cell = changed.end;
-        let changes = capture.cells[changed.clone()]
-            .iter()
-            .zip(&capture.values[changed.clone()]);
-        for (cell, _) in changes.clone() {
-            if group.cells.contains(cell) {
+        &mut self.novelties[group.novelty as usize]
+    }
+
+    /// Adds the cells that the next instruction changes to its group.
+    #[cold]
+    fn add_cells(
+        &mut self,
+        number: u32,
+        changed: &[u16],
+        cells: usize,
+        catalog: &Catalog,
+    ) -> Result<()> {
+        let form = self.groups[number as usize].form;
+        let old = match form {
+            NONE => &[][..],
+            _ => catalog.cells(form).1,
+        };
+        let instruction = self.path.len() as u32;
+        for cell in changed {
+            let group = &self.groups[number as usize];
+            let is_known = match group.novelty {
+                NONE => old.contains(cell),
+                novelty => self.novelties[novelty as usize].cells.contains(cell),
+            };
+            if is_known {
                 continue;
             }
-            if usize::from(*cell) >= cells || !contexts.registers.is_known(*cell) {
+            if usize::from(*cell) >= cells {
                 return Err(FormatError::Invalid("change of a register without a state"));
             }
-            group.cells.push(*cell);
-            group.learning = true;
+            self.novelty(number, old).cells.push(*cell);
+            self.groups[number as usize].cells.insert(*cell);
+            self.changes.push((instruction, *cell));
         }
-        let words = group.data - group.accesses.len();
-        if group.learning {
-            group.sampled += 1;
-            if group.sampled.is_power_of_two() {
-                group.raw.push(RawSample {
-                    start: arena.len(),
-                    changes: changed.len(),
-                });
-                arena.extend_from_slice(&contexts.registers.cells);
-                let mut word = at.data;
-                for (index, access) in group.accesses.iter().enumerate() {
-                    arena.push(capture.addresses[at.address + index]);
-                    arena.extend_from_slice(&capture.data[word..word + access.lanes()]);
-                    word += access.lanes();
-                }
-                for (cell, value) in changes.clone() {
-                    arena.extend([u64::from(*cell), *value]);
-                }
-            }
-        }
-        at.address += group.accesses.len();
-        at.data += words;
-        for (cell, value) in changes {
-            contexts.registers.cells[usize::from(*cell)] = *value;
-        }
+        Ok(())
     }
-    let active = contexts.active;
-    Ok(Survey {
-        groups,
-        path,
-        states,
-        contexts: contexts.into_all(),
-        active,
-        window,
-    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adds an instruction with a read of `size` bytes, or without any.
+    fn run(capture: &mut Capture, site: u32, size: u8, cells: &[u16]) {
+        if size > 0 {
+            capture.access_word(false, 0, size, 0);
+        }
+        cells.iter().for_each(|cell| capture.cell(*cell, 0));
+        capture.finish(site);
+    }
+
+    #[test]
+    fn every_shape_keeps_its_form() {
+        let (mut survey, mut uses) = (Survey::default(), Uses::default());
+        let mut catalog = Catalog::default();
+        let mut capture = Capture::default();
+        for size in [1, 2, 1, 4, 2, 1] {
+            run(&mut capture, 0, size, &[]);
+        }
+        survey.run(&capture, &mut uses, &catalog, 8, 2).unwrap();
+        assert_eq!(survey.path, [0, 1, 0, 2, 1, 0]);
+        assert_eq!(
+            survey.groups.iter().map(|group| group.count).sum::<u32>(),
+            6
+        );
+        assert_eq!(survey.novelties.len(), 3);
+        for group in &survey.groups {
+            let form = catalog.add(&[], &[], std::iter::empty());
+            uses.set(group.site, group.shape, form);
+        }
+        let mut capture = Capture::default();
+        for size in [4, 0, 2, 1] {
+            run(&mut capture, 0, size, &[]);
+        }
+        survey.run(&capture, &mut uses, &catalog, 8, 2).unwrap();
+        let forms: Vec<u32> = survey.groups.iter().map(|group| group.form).collect();
+        assert_eq!(forms, [2, NONE, 1, 0]);
+        assert_eq!(survey.novelties.len(), 1);
+    }
+
+    #[test]
+    fn new_cells_follow_those_of_the_form() {
+        let (mut survey, mut uses) = (Survey::default(), Uses::default());
+        let mut catalog = Catalog::default();
+        let mut capture = Capture::default();
+        run(&mut capture, 0, 0, &[5, 200]);
+        survey.run(&capture, &mut uses, &catalog, 300, 1).unwrap();
+        assert_eq!(survey.novelties[0].cells, [5, 200]);
+        assert_eq!(survey.changes, [(0, 5), (0, 200)]);
+        let form = catalog.add(&[], &[5, 200], std::iter::empty());
+        uses.set(0, Shape(0), form);
+        let mut capture = Capture::default();
+        for cells in [&[5][..], &[200], &[], &[7, 200], &[7, 1], &[5]] {
+            run(&mut capture, 0, 0, cells);
+        }
+        survey.run(&capture, &mut uses, &catalog, 300, 1).unwrap();
+        let [novelty] = &survey.novelties[..] else {
+            panic!("{survey:?}");
+        };
+        assert_eq!((novelty.old, novelty.since), (2, 3));
+        assert_eq!(novelty.cells, [5, 200, 7, 1]);
+        assert_eq!(survey.changes, [(3, 7), (4, 1)]);
+        assert!(survey.run(&capture, &mut uses, &catalog, 7, 1).is_err());
+    }
 }

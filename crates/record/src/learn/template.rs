@@ -68,32 +68,35 @@ impl Template {
     }
 }
 
-/// Executions of one form: the cells before the instruction, then its values.
-#[derive(Clone, Debug, Default)]
-pub struct Samples {
-    stride: usize,
-    values: Vec<u64>,
+/// Executions of one form. Each has cells before the instruction, then the
+/// values of the form.
+#[derive(Clone, Copy, Debug)]
+pub struct Samples<'a> {
+    pub values: &'a [u64],
+    /// Values of each execution.
+    pub width: usize,
+    /// The cells that every execution has. Rules can use no others, so that the
+    /// hints, the flags and the changed cells have to be among them.
+    pub cells: &'a [u16],
+    /// The executions to look at.
+    pub chosen: &'a [u32],
 }
 
-impl Samples {
-    /// Adds an execution. Every one must have the same number of values.
-    pub fn extend(&mut self, cells: &[u64], values: impl Iterator<Item = u64>) {
-        let start = self.values.len();
-        self.values.extend_from_slice(cells);
-        self.values.extend(values);
-        self.stride = self.values.len() - start;
-    }
-
+impl<'a> Samples<'a> {
     pub fn len(&self) -> usize {
-        self.values.len().checked_div(self.stride).unwrap_or(0)
+        self.chosen.len()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+    pub fn iter(&self) -> impl Iterator<Item = &'a [u64]> {
+        let Self { values, width, .. } = *self;
+        let chosen = self.chosen.iter();
+        chosen.map(move |at| &values[*at as usize * width..][..width])
     }
 
-    pub fn iter(&self) -> std::slice::ChunksExact<'_, u64> {
-        self.values.chunks_exact(self.stride.max(1))
+    /// The place of a cell in each execution.
+    fn place(&self, cell: u16) -> usize {
+        let place = self.cells.iter().position(|other| *other == cell);
+        place.expect("the samples have every cell that a rule can use")
     }
 }
 
@@ -102,7 +105,7 @@ pub struct Target<'a> {
     pub hints: &'a Hints,
     /// Values of the form in their order, up to and including the target.
     pub slots: &'a [Slot],
-    pub samples: &'a Samples,
+    pub samples: Samples<'a>,
     /// Number of register cells.
     pub cells: usize,
     pub flags: Option<u16>,
@@ -116,9 +119,20 @@ impl Target<'_> {
         self.slots[self.slots.len() - 1]
     }
 
-    /// Operand index of the target.
+    /// The place of the target in a sample.
     fn index(&self) -> usize {
-        self.cells + self.slots.len() - 1
+        self.samples.cells.len() + self.slots.len() - 1
+    }
+
+    /// The same rule with the places in a sample as operands.
+    fn placed(&self, rule: &Rule) -> Rule {
+        let values = self.samples.cells.len();
+        rule.moved(
+            |operand| match usize::from(operand).checked_sub(self.cells) {
+                Some(value) => (values + value) as u16,
+                None => self.samples.place(operand) as u16,
+            },
+        )
     }
 
     /// Operand index of a role, if this form has it before the target.
@@ -150,14 +164,20 @@ impl Target<'_> {
         }
     }
 
-    /// What `rule` computes for a sample.
-    fn value(&self, rule: &Rule, sample: &[u64]) -> u64 {
+    /// Computes a rule for samples.
+    fn evaluator(&self, rule: &Rule) -> impl Fn(&[u64]) -> u64 {
+        let (rule, index, layout) = (self.placed(rule), self.index(), self.layout);
         let old = match self.slot() {
-            Slot::Cell(cell) => sample[usize::from(cell)],
-            _ => 0,
+            Slot::Cell(cell) if rule.reads_old() => Some(self.samples.place(cell)),
+            _ => None,
         };
-        let flags = self.flags.map_or(0, |cell| sample[usize::from(cell)]);
-        evaluate(rule, &sample[..self.index()], old, flags, self.layout)
+        let flags = self.flags.filter(|_| rule.reads_flags());
+        let flags = flags.map(|cell| self.samples.place(cell));
+        move |sample| {
+            let old = old.map_or(0, |at| sample[at]);
+            let flags = flags.map_or(0, |at| sample[at]);
+            evaluate(&rule, &sample[..index], old, flags, layout)
+        }
     }
 
     /// The rule that a template stands for in this form.
@@ -209,7 +229,7 @@ impl Target<'_> {
             constant: 0,
             ..*rule
         };
-        let missing = wanted.wrapping_sub(self.value(&wide, sample));
+        let missing = wanted.wrapping_sub(self.evaluator(&wide)(sample));
         Some(match rule.width {
             Width::W64 => missing,
             // Short constants for both directions.
@@ -224,9 +244,9 @@ impl Target<'_> {
         let count = self.samples.len();
         let limit = count / 2;
         let mut missed = 0;
+        let (value, target) = (self.evaluator(rule), self.index());
         for (index, sample) in self.samples.iter().enumerate() {
-            let value = self.value(rule, sample);
-            let same = (value ^ sample[self.index()]) & self.mask == 0;
+            let same = (value(sample) ^ sample[target]) & self.mask == 0;
             if !same {
                 missed += 1;
                 if missed > limit || (index == 1 && missed == 2) {
