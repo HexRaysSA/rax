@@ -191,6 +191,38 @@ fn callback_runs_with_piped_stdin() {
     assert_eq!(case.finish().code(), Some(CALLED));
 }
 
+/// A program that ends its work after an interrupt still tells its parent of it.
+#[test]
+fn a_program_can_end_as_interrupted_when_it_is_ready() {
+    if let Some(variant) = variant() {
+        let (sender, interrupted) = std::sync::mpsc::channel();
+        on_interrupt(move || sender.send(()).unwrap()).unwrap();
+        if variant == "blocked" {
+            // SAFETY: the calls initialize the set and change the mask of this
+            // thread only.
+            unsafe {
+                let mut interrupt: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut interrupt);
+                libc::sigaddset(&mut interrupt, libc::SIGINT);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &interrupt, std::ptr::null_mut());
+            }
+        }
+        report("ready");
+        interrupted.recv().unwrap();
+        report("done");
+        super::super::end_process();
+    }
+
+    for variant in ["", "blocked"] {
+        let name = "a_program_can_end_as_interrupted_when_it_is_ready";
+        let mut case = Case::start(name, variant, Stdio::null());
+        case.expect("ready");
+        case.interrupt();
+        case.expect("done");
+        assert_eq!(case.finish().signal(), Some(libc::SIGINT), "{variant}");
+    }
+}
+
 #[test]
 fn callback_runs_after_the_terminal_is_restored() {
     if let Some(order) = variant() {

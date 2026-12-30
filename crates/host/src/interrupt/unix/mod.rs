@@ -260,16 +260,17 @@ fn next_interrupt(interrupts: &mut PipeReader) -> bool {
 }
 
 /// End the process as an uncaught SIGINT would, so its parent sees the signal.
-fn end_process() -> ! {
+pub(super) fn end_process() -> ! {
     // Held until the process ends, so that no thread enters raw mode in the
     // meantime. A callback that hangs cannot hold this lock: the crate takes it
     // only inside its own calls, which return at once while a callback runs.
     let _callback = terminal::interrupt_callback();
     terminal::restore_terminal();
 
-    // SAFETY: the calls take integers. This thread does not block SIGINT.
+    // SAFETY: the calls take integers.
     unsafe {
         libc::signal(libc::SIGINT, libc::SIG_DFL);
+        accept_interrupts();
         libc::raise(libc::SIGINT);
 
         // The kernel discards the signal for the first process of a PID

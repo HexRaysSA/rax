@@ -36,7 +36,8 @@ Each guest selector enables `vm`, which adds the VM, SMIR and oracle interfaces
 and the `rax` and `rax-isa-oracle` executables. `vm` alone includes no guest,
 and every request for guest code fails with an error. Each personality enables
 the `user` marker, which adds the `rax-user` executable. `rax-user` exits with
-126 and names the missing feature when a program needs another personality.
+126 and names the missing feature when a program needs another personality. Both
+`vm` and `user` enable `recording`, which adds the `rax-recording` executable.
 
 ```sh
 cargo build -p rax --no-default-features --features guest-riscv --bin rax

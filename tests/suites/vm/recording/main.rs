@@ -6,9 +6,10 @@ mod guests;
 mod recorded;
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use guests::{End, Executed, Guest};
 use rax::config::{BackendKind, MemorySize, ThreadingMode, VmConfig};
@@ -16,6 +17,7 @@ use rax::vm::runtime::{Vmm, recording};
 use rax::vm::timing::ClockMode;
 use rax_record::chunk::Outcome;
 use rax_record::file::{EndReason, Profile};
+use rax_record::page::PageKind;
 use rax_record::session::{Place, Settings, Totals};
 use recorded::{Files, Recorded, open, read, selections};
 
@@ -440,11 +442,11 @@ fn the_command_reports_the_recording() {
     assert!(error.contains("--record-base"), "{error}");
 }
 
-#[test]
-fn quitting_the_console_cancels_the_recording() {
+/// Starts to record a guest that does not end by itself.
+fn start_endless(options: &[&str]) -> (Run, Child) {
     let guest = guests::endless();
     let run = Run::new(&guest);
-    let mut command = rax(&run, &["--backend", "emulator"]);
+    let mut command = rax(&run, &[&["--backend", "emulator"], options].concat());
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     let mut child = command.stderr(Stdio::piped()).spawn().unwrap();
     // The guest has written this before its endless loop.
@@ -452,11 +454,150 @@ fn quitting_the_console_cancels_the_recording() {
     let mut console = child.stdout.take().unwrap();
     console.read_exact(&mut byte).unwrap();
     assert_eq!(byte, *b"!");
-    child.stdin.as_mut().unwrap().write_all(b"\x01x").unwrap();
+    (run, child)
+}
+
+/// Records a guest that runs until `stop` ends it, and returns how the program
+/// has ended.
+fn stop_endless(options: &[&str], stop: impl FnOnce(&mut Child)) -> ExitStatus {
+    let (run, mut child) = start_endless(options);
+    stop(&mut child);
     let output = child.wait_with_output().unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{error}");
-    let (reason, lane) = run.lane();
-    assert_eq!(reason, EndReason::Cancelled, "{error}");
-    assert!(lane.len() >= 4);
+    assert!(error.contains("the recording was cancelled"), "{error}");
+    let lanes = run.lanes();
+    assert!(lanes.iter().any(|(.., lane)| lane.len() >= 4), "{error}");
+    for (name, reason, _) in lanes {
+        assert_eq!(reason, EndReason::Cancelled, "{name}: {error}");
+    }
+    output.status
+}
+
+const CPUS: [&[&str]; 2] = [&[], &["--vcpus", "2", "--threading-mode", "parallel"]];
+
+#[test]
+fn quitting_the_console_cancels_the_recording() {
+    for options in CPUS {
+        let status = stop_endless(options, |child| {
+            child.stdin.as_mut().unwrap().write_all(b"\x01x").unwrap();
+        });
+        assert!(status.success(), "{options:?}: {status}");
+    }
+}
+
+/// What `rax-recording` prints about a file, and its exit code.
+fn describe(command: &str, file: &Path) -> (String, String, i32) {
+    let mut tool = Command::new(env!("CARGO_BIN_EXE_rax-recording"));
+    let output = tool.arg(command).arg(file).output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    let code = output.status.code().unwrap();
+    (text(output.stdout), text(output.stderr), code)
+}
+
+/// The value after `name` in a description.
+fn value<'a>(description: &'a str, name: &str) -> &'a str {
+    let mut lines = description.lines();
+    let found = lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(": "));
+    found.unwrap_or_else(|| panic!("no {name:?} in {description}"))
+}
+
+#[test]
+fn a_killed_recorder_leaves_the_beginning() {
+    let (run, mut child) = start_endless(&[]);
+    let file = &run.files.recording;
+    // The file can be read while it grows.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut seen = 0;
+    while seen == 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        let (description, ..) = describe("info", file);
+        if !description.is_empty() {
+            seen = value(&description, "instructions").parse().unwrap();
+        }
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_ne!(seen, 0, "no chunk was written");
+
+    let check = |file: &Path| -> u64 {
+        let (description, error, code) = describe("verify", file);
+        assert_eq!((error.as_str(), code), ("", 0));
+        assert_eq!(value(&description, "valid"), "yes");
+        assert_eq!(value(&description, "complete"), "no");
+        assert!(value(&description, "interrupted").starts_with("yes, "));
+        value(&description, "instructions").parse().unwrap()
+    };
+    let rest = check(file);
+    assert!(rest >= seen);
+    let (description, ..) = describe("info", file);
+    assert_eq!(value(&description, "omitted"), "unknown");
+    let lane = format!("{rest} instructions; interrupted");
+    assert_eq!(value(&description, "lane 0 (machine)"), lane);
+
+    // The page that was being written is left out.
+    let bytes = run.files.bytes();
+    let whole = open(&bytes).directory.end as usize;
+    for (length, instructions) in [(whole, rest), (whole - 1, rest)] {
+        std::fs::write(file, &bytes[..length]).unwrap();
+        assert!(check(file) <= instructions, "{length}");
+    }
+}
+
+#[test]
+fn the_tool_describes_and_checks_a_recording() {
+    let guests = guests::all();
+    let run = Run::new(&guests[1]);
+    let options = ["--backend", "emulator", "--vcpus", "2", "--record-limit=4"];
+    assert!(rax(&run, &options).output().unwrap().status.success());
+    let file = &run.files.recording;
+    let (description, error, code) = describe("info", file);
+    assert_eq!((error.as_str(), code), ("", 0));
+    let mut bytes = run.files.bytes();
+    let size = format!("{} bytes", bytes.len());
+    for (name, expected) in [
+        ("complete", "yes"),
+        ("instructions", "4"),
+        ("omitted", "0"),
+        ("architecture", "aarch64"),
+        ("profile", "instructions"),
+        ("size", &size),
+        ("cpus", "2"),
+    ] {
+        assert_eq!(value(&description, name), expected, "{name}");
+    }
+    let end = "4 instructions, 0 omitted; the instruction limit was reached";
+    assert!(description.contains(end), "{description}");
+    let valid = "valid: yes\ncomplete: yes\ninstructions: 4\n";
+    assert_eq!(describe("verify", file), (valid.into(), String::new(), 0));
+
+    // One wrong bit in the contents of a chunk.
+    let recording = open(&bytes);
+    let mut pages = recording.directory.pages.iter();
+    let chunk = pages.find(|page| page.kind == PageKind::Chunk as u8);
+    let last = chunk.map(|page| page.offset + page.length - 1).unwrap();
+    bytes[last as usize] ^= 1;
+    std::fs::write(file, &bytes).unwrap();
+    let (description, error, code) = describe("verify", file);
+    assert_eq!((description.as_str(), code), ("", 1));
+    assert!(error.contains("digest"), "{error}");
+    std::fs::write(file, "text").unwrap();
+    assert_eq!(describe("info", file).2, 1);
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(describe("info", file).2, 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupt_cancels_the_recording() {
+    use std::os::unix::process::ExitStatusExt;
+
+    for options in CPUS {
+        let status = stop_endless(options, |child| {
+            // SAFETY: `kill` takes integers, and nobody has waited for the
+            // child yet.
+            let result = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+            assert_eq!(result, 0);
+        });
+        assert_eq!(status.signal(), Some(libc::SIGINT), "{options:?}: {status}");
+    }
 }

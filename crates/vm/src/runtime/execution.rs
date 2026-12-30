@@ -79,6 +79,11 @@ impl Vmm {
                 None => break,
             }
         }
+        if QUIT_REQUEST.swap(false, Ordering::SeqCst) {
+            info!("quit requested by the host");
+            recording::cancel();
+            return true;
+        }
         // An out-of-band request includes the input already drained above.
         if CHECKPOINT_SIGNAL.swap(false, std::sync::atomic::Ordering::SeqCst) {
             self.console_checkpoint();

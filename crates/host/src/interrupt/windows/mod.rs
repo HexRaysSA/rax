@@ -69,6 +69,12 @@ pub(super) fn register(callback: impl FnOnce() + Send + 'static) -> io::Result<(
     Ok(())
 }
 
+/// End the process with the code that the default handler gives it.
+pub(super) fn end_process() -> ! {
+    const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+    std::process::exit(STATUS_CONTROL_C_EXIT as i32)
+}
+
 /// TRUE means that the event was handled. FALSE passes it to the default
 /// handler, which ends the process with STATUS_CONTROL_C_EXIT.
 unsafe extern "system" fn on_event(event: u32) -> i32 {

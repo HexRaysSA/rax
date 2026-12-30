@@ -67,6 +67,13 @@ pub fn on_interrupt(callback: impl FnOnce() + Send + 'static) -> io::Result<()> 
     platform::register(callback)
 }
 
+/// Ends the process as an interrupt does that nobody handles, so that its parent
+/// sees the reason. A program calls this after it has finished its work because
+/// of [`on_interrupt`]. Destructors do not run.
+pub fn end_process() -> ! {
+    platform::end_process()
+}
+
 fn already_registered() -> io::Error {
     io::Error::new(
         io::ErrorKind::AlreadyExists,

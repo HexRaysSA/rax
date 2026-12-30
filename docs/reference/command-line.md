@@ -287,7 +287,7 @@ Record the executed instructions of a guest in FILE, in the `.rxt` format. An ex
 ./target/release/rax ... --backend emulator --record boot.rxt --record-limit 1000000
 ```
 
-This works for every guest on the software emulator and needs no Cargo feature. Other backends are rejected. With `--threading-mode auto`, several vCPUs take turns while they are recorded. The other `--record-*` options select what to record. See [Execution recordings](../operations/observability.md#execution-recordings).
+This works for every guest on the software emulator and needs no Cargo feature. Other backends are rejected. With `--threading-mode auto`, several vCPUs take turns while they are recorded. The other `--record-*` options select what to record. `rax-recording info boot.rxt` describes the file. See [Execution recordings](../operations/observability.md#execution-recordings).
 
 ### `--gdb <PORT>`
 

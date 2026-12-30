@@ -1,6 +1,7 @@
 //! The running virtual machine: ownership of its devices, processors and buses,
 //! and the modules that execute, stop, save and debug it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "debug")]
 use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, MutexGuard};
@@ -61,6 +62,16 @@ use devices::bus_owner::BusOwner;
 use devices::pci::PciDevices;
 use devices::{mmio, port_io};
 use interrupts::serial::publish_native_serial_irq;
+
+/// Set by [`request_quit`] until a run loop takes it.
+static QUIT_REQUEST: AtomicBool = AtomicBool::new(false);
+
+/// Asks the machine that runs in this process to stop, as `Ctrl-A x` on its
+/// console does. Its recording ends as cancelled. Any thread can call this. The
+/// machine stops when its run loop looks at the console the next time.
+pub fn request_quit() {
+    QUIT_REQUEST.store(true, Ordering::SeqCst);
+}
 
 /// The requests to a vCPU that end with the start of its next slice, of
 /// [`kick_bits::RUN_NOTIFICATIONS`].

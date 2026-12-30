@@ -198,6 +198,11 @@ path = "src/bin/rax_user.rs"
 required-features = ["user"]
 
 [[bin]]
+name = "rax-recording"
+path = "src/bin/rax_recording.rs"
+required-features = ["recording"]
+
+[[bin]]
 name = "rax-trace-map"
 path = "src/bin/rax_trace_map.rs"
 
@@ -569,6 +574,7 @@ all-personalities = ["user-linux", "user-darwin", "user-windows"]
 # enables it. Without a guest it only rejects requests, which is what the C API
 # needs to export its complete ABI.
 vm = [
+    "recording",
     "dep:rax-backend",
     "dep:rax-config",
     "dep:rax-contracts",
@@ -577,7 +583,6 @@ vm = [
     "dep:rax-model-ebpf",
     "dep:rax-model-riscv",
     "dep:rax-oracle",
-    "dep:rax-record",
     "dep:rax-smir",
     "dep:rax-smir-interpreter",
     "dep:rax-smir-x86_64",
@@ -641,8 +646,11 @@ guest-ebpf = [
     "rax-smir/guest-ebpf",
 ]
 
+# Execution recordings. It selects the `rax-recording` executable.
+recording = ["dep:rax-record"]
+
 # Enabled by each process personality. It selects the `rax-user` executable.
-user = ["dep:rax-record"]
+user = ["recording"]
 user-linux = ["user", "dep:rax-user-linux", "guest-x86_64", "guest-arm", "guest-riscv"]
 user-darwin = ["user", "dep:rax-user-darwin", "guest-x86_64", "guest-arm"]
 user-windows = ["user", "dep:rax-user-windows", "guest-x86_64", "guest-arm"]

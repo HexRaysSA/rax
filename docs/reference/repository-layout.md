@@ -110,7 +110,7 @@ The canonical source responsibility map is maintained in [`src/README.md`](../..
 | `src/{backend,devices,host,isa,observability,smir,user,vm}/` | Compatibility exports |
 | `crates/vm/src/config/` | public configuration imports, file schema, defaults, detection, validation, and precedence |
 | `src/cli/` | command-line parsing and CLI-to-runtime wiring |
-| `src/bin/` | `rax-isa-oracle`, `rax-trace-map` and `rax-user` |
+| `src/bin/` | `rax-isa-oracle`, `rax-recording`, `rax-trace-map` and `rax-user` |
 
 The collaboration graph is approximately:
 

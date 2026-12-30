@@ -88,7 +88,15 @@ instructions.
 
 - **Interrupted recordings.** When RAX is killed, the file keeps what had been
   written until then and shows that the end is missing. Instructions are written
-  in chunks of 262,144, and the last few chunks can be lost.
+  in chunks of 262,144, and the last few chunks can be lost. The file needs no
+  repair: readers use everything up to the first incomplete page. It can also be
+  read while it grows.
+- **Checking a file.** `rax-recording info FILE` shows what a recording contains,
+  how each process, thread or CPU ended, and what takes the space.
+  `rax-recording verify FILE` checks every digest and restores every
+  instruction. It exits with 1 if the file is damaged, and with 0 if the
+  recording is intact but its end is missing, which both commands report as
+  `complete: no`. Both read the whole file into memory.
 - **Speed.** Recorded instructions run one at a time, and hot code among them is
   not translated. Expect a few million instructions per second. While a recording
   waits for its start, or execution is outside of its ranges, the guest runs at
@@ -138,7 +146,11 @@ instructions the guest executes.
   timers fire after fewer instructions than usual. With `--clock-mode retired`
   time depends only on the instructions, and a recording with one CPU or with
   CPUs that take turns does not change the course of the guest.
-- **Quitting** with Ctrl-A x completes the file and marks it as cancelled.
+- **Quitting** with `Ctrl-A x` completes the file and marks it as cancelled. So
+  does `SIGINT`, for example from `timeout -s INT 60 rax ...`, after which the
+  process ends with that signal. A second one, at least a second later, ends the
+  process at once. While the console is in raw mode, `Ctrl-C` is a guest key.
+  Other signals such as `SIGTERM` leave the file interrupted.
 
 ### Process tracing and debugging
 
@@ -315,7 +327,8 @@ In a `profiling` build, an interrupt ends the run and keeps the profile:
 
 - The first `SIGINT` restores the terminal, writes the JSON file, prints the
   summary and exits with code 0. The file is also written when the reader of the
-  messages has ended or stalled, as in `rax --profile ... 2>&1 | tee log`.
+  messages has ended or stalled, as in `rax --profile ... 2>&1 | tee log`. A
+  run with `--record` completes the recording first, and ends with the signal.
 - Each vCPU thread adds its samples to the profile in batches of 256. The
   per-instruction list can therefore miss up to 255 recent samples per thread,
   which the total still counts.

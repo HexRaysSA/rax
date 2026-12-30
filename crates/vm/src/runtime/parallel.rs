@@ -1306,6 +1306,12 @@ fn coordinator_loop(vmm: &mut Vmm, console: &mut Console, state: &ParallelState)
                 None => break,
             }
         }
+        if QUIT_REQUEST.swap(false, Ordering::SeqCst) {
+            info!("quit requested by the host");
+            recording::cancel();
+            state.request_shutdown();
+            return Ok(());
+        }
         if CHECKPOINT_SIGNAL.swap(false, Ordering::SeqCst) {
             with_quiesced_vmm(vmm, state, count, |vmm| {
                 vmm.console_checkpoint();
