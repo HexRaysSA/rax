@@ -108,7 +108,7 @@ impl Mmu {
         sregs: &SystemRegisters,
     ) -> Option<AreaWindow> {
         let last = address.wrapping_add(len as u64).wrapping_sub(1);
-        let is_observed = self.mem_rec_on
+        let is_observed = self.observes_accesses()
             || matches!(access, AccessType::Write)
                 && (rax_memory::reservations::write_watches_active()
                     || self.is_code_page(address)

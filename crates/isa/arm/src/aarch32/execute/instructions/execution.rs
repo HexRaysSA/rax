@@ -767,6 +767,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             )),
             _ => None,
         };
+        self.cpu.interrupt_attempt();
         self.log_exception(&exception, hyp_entry);
         if let Some((syndrome, return_pc, vector)) = hyp_entry {
             let saved = self.cpu.cpsr.clone();

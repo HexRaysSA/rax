@@ -40,7 +40,11 @@ registers and memory accesses as plain values and knows nothing about CPUs.
 it, and the personalities report which thread runs and when a process forks. For
 machines, each software CPU describes the instruction that it attempts in an
 [`AttemptLog`](../../crates/core/src/attempt.rs), and the VM
-[passes it on](../../crates/vm/src/runtime/recording.rs).
+[passes it on](../../crates/vm/src/runtime/recording.rs). The interpreters of
+x86-64, AArch64, AArch32 and RISC-V CPUs can also copy their registers into
+[rows of cells](../../crates/core/src/registers.rs), and those of x86-64 and
+AArch64 write the data accesses of a step to an
+[`AccessLog`](../../crates/memory/src/log.rs). Recordings do not contain them yet.
 [`rax-state`](../../crates/state/src/lib.rs) depends only on Serde and owns
 register files for all five guest families and the [CPU snapshot](../../crates/state/src/snapshot.rs).
 The [software CPU records](../../crates/state/src/x86_64/emulator.rs) include

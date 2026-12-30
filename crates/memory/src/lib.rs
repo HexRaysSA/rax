@@ -5,6 +5,7 @@ pub mod atomic_ram;
 pub mod code_pages;
 pub mod guest;
 pub mod layout;
+pub mod log;
 pub mod mmio;
 pub mod ordering;
 pub mod pc;

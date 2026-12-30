@@ -42,6 +42,7 @@ use rax_devices::serial::pl011::{Pl011, Pl011MmioDevice};
 use rax_isa_arm::aarch64::cpu::Aarch64ClusterCoherency;
 use rax_isa_arm::aarch64::{AArch64Config, AArch64Cpu};
 use rax_memory::FlatTranslation;
+use rax_memory::log::AccessLog;
 use rax_model_arm::common::cpu::{AccessType, ArmCpu, ArmError, CpuExit};
 use rax_model_arm::common::memory::{ArmMemory, MemResult, MemoryError, MmioHandler};
 use rax_platform::arm_virt::{

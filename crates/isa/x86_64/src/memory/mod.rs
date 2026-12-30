@@ -14,6 +14,7 @@ use rax_memory::FlatTranslation;
 use rax_memory::access::MemWatch;
 use rax_memory::atomic_ram;
 use rax_memory::code_pages::CodePageDirectory;
+use rax_memory::log::AccessLog;
 use rax_memory::ordering::{self, HostOrdering};
 use rax_memory::reservations::MemoryDomain;
 use rax_state::snapshot::SystemRegisters;
@@ -563,6 +564,9 @@ pub struct Mmu {
     fetch_active: bool,
     /// Buffer of recorded accesses, drained at each instruction boundary.
     mem_rec: Vec<rax_contracts::MemRecord>,
+    /// Complete accesses of single instructions, for an owner that asks for
+    /// them.
+    access_log: AccessLog,
     /// User-mode linear translation. When installed it replaces paging and
     /// the TLB entirely (see `crate::user_mode`); `None` keeps
     /// system-emulation translation unchanged.
@@ -644,6 +648,7 @@ impl Mmu {
             has_watched_access: false,
             fetch_active: false,
             mem_rec: Vec::new(),
+            access_log: AccessLog::default(),
             flat: None,
             user_tables: None,
         }
@@ -826,14 +831,35 @@ impl Mmu {
         is_watched
     }
 
-    /// Records a data read/write. Gated on `mem_rec_on`; suppressed during a
-    /// fetch (the fetch is recorded separately via [`Mmu::record_fetch`]).
+    /// Records a data read/write of at most eight bytes. Gated on
+    /// [`Self::observes_accesses`]; suppressed during a fetch (the fetch is
+    /// recorded separately via [`Mmu::record_fetch`]).
     #[inline]
     fn record(&mut self, access: rax_contracts::MemAccess, addr: u64, size: u8, value: u64) {
-        if self.mem_rec_on && !self.fetch_active {
-            if !self.admits_record(access, addr) {
-                return;
+        if self.observes_accesses() && !self.fetch_active {
+            if self.access_log.is_on() {
+                let is_write = access == rax_contracts::MemAccess::Write;
+                self.access_log.word(is_write, addr, size, value);
             }
+            self.add_record(access, addr, size, value);
+        }
+    }
+
+    /// [`Self::record`] for a data read/write of any size.
+    #[inline]
+    fn record_bytes(&mut self, access: rax_contracts::MemAccess, addr: u64, bytes: &[u8]) {
+        if self.observes_accesses() && !self.fetch_active {
+            if self.access_log.is_on() {
+                let is_write = access == rax_contracts::MemAccess::Write;
+                self.access_log.add(is_write, addr, bytes);
+            }
+            let size = bytes.len().min(255) as u8;
+            self.add_record(access, addr, size, Self::le_value(bytes));
+        }
+    }
+
+    fn add_record(&mut self, access: rax_contracts::MemAccess, addr: u64, size: u8, value: u64) {
+        if self.mem_rec_on && self.admits_record(access, addr) {
             self.mem_rec.push(rax_contracts::MemRecord {
                 access,
                 addr,
@@ -859,10 +885,24 @@ impl Mmu {
         }
     }
 
-    /// Returns true when access recording is active (hot-path guard helper).
+    /// Returns true when access recording is active. Its records hold at most
+    /// eight bytes.
     #[inline]
     pub(super) fn mem_rec_on(&self) -> bool {
         self.mem_rec_on
+    }
+
+    /// Whether each access has to happen on its own because somebody observes
+    /// it (hot-path guard helper).
+    #[inline(always)]
+    pub(super) fn observes_accesses(&self) -> bool {
+        self.mem_rec_on | self.access_log.is_on()
+    }
+
+    /// The log of the accesses of single instructions.
+    #[inline(always)]
+    pub(super) fn access_log(&mut self) -> &mut AccessLog {
+        &mut self.access_log
     }
 
     /// Little-endian value of up to the low 8 bytes of `buf`.

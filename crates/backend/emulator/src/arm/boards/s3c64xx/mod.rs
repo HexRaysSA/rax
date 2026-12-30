@@ -1031,6 +1031,11 @@ impl VCpu for Armv6Vcpu {
         Some(&mut self.cpu.attempts)
     }
 
+    fn read_registers(&self, cells: &mut [u64]) -> bool {
+        self.cpu.copy_registers(cells);
+        true
+    }
+
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
         self.run_budget(budget, None)
     }

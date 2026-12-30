@@ -172,6 +172,7 @@ fn a_gsc_core_describes_the_instructions_that_it_attempts() {
     let cpu = &mut *vm.vcpus[0];
     assert_eq!(fixture::attempts(cpu, 5), expected);
     assert_eq!(cpu.instruction_count(), 6);
+    assert_eq!(fixture::cells(cpu, 2), [2, 0]);
 }
 
 #[test]

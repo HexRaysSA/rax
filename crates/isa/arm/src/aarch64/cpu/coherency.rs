@@ -218,6 +218,7 @@ impl AArch64Cpu {
             let pa = self.translate_address(address, false, false)?;
             self.memory.read_exclusive(pa, bytes)?
         };
+        self.log_bytes(false, address, &data);
         Ok(data)
     }
 

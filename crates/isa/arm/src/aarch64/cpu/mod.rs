@@ -17,6 +17,7 @@ use crate::aarch64::system::SystemCounterBinding;
 
 use rax_core::attempt::AttemptLog;
 use rax_devices_arm::gic::Gic;
+use rax_memory::log::AccessLog;
 use rax_model_arm::aarch64::aarch32_state;
 use rax_model_arm::common::cpu::{
     ArmCpu, ArmError, ArmException, ArmProfile, ArmVersion, CpuExit, ProcessorState, WatchpointKind,
@@ -220,6 +221,9 @@ pub struct AArch64Cpu {
 
     /// What the interpreter attempts, for an owner that observes execution.
     pub(super) attempts: AttemptLog,
+
+    /// What the interpreter loads and stores, for the same owner.
+    pub(super) access_log: AccessLog,
 
     /// Portable native continuation and per-instance execution policy.
     pub(super) execution: NativeExecution,

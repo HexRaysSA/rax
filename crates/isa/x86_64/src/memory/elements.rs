@@ -68,7 +68,7 @@ impl Mmu {
         until_equal: bool,
         sregs: &SystemRegisters,
     ) -> Option<ComparedElements> {
-        if self.mem_rec_on
+        if self.observes_accesses()
             || self.protection.is_implicit()
             || (self.flat.is_none() && self.user_tables.is_some())
         {

@@ -22,6 +22,7 @@ use rax_devices_core::pci::PciStub;
 use rax_devices_pc::hpet::Hpet;
 use rax_devices_pc::ioapic::IoApic;
 use rax_devices_pc::lapic::LocalApic;
+use rax_memory::log::AccessLog;
 use rax_memory::reservations::MappingReservation;
 use rax_model_arm::aarch32::jazelle::JazelleState;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
@@ -242,6 +243,21 @@ pub trait VCpu: Send {
     /// taken an interrupt instead.
     fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
         None
+    }
+
+    /// The log to which this CPU writes the data accesses of the instructions
+    /// that it attempts, with virtual addresses, if it can. The owner clears it
+    /// before each step. A CPU whose [`Self::attempt_log`] is on marks where
+    /// the instruction begins and ends.
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        None
+    }
+
+    /// Copies the registers into `cells`, as [`rax_core::registers`] describes
+    /// it for the instruction set of this CPU. Returns whether that is
+    /// possible.
+    fn read_registers(&self, _cells: &mut [u64]) -> bool {
+        false
     }
 
     /// Refresh VM-clock-driven platform outputs without executing or retiring

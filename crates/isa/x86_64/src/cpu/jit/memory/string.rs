@@ -524,14 +524,14 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
     // Fast chunked path for write string operations (`MOVS` / `STOS`):
     // - In normal mode (`!verifying`), process up to `MAX_NORMAL_WRITE_STRING_ITERS`
     //   elements in `STRING_CHUNK_ITERS`-sized validated chunks, using page-bulk
-    //   `read_phys`/`write_phys` when `forward && !mem_rec_on()`. Partial progress
+    //   `read_phys`/`write_phys` when `forward && !observes_accesses()`. Partial progress
     //   for fully completed chunks commits cleanly on cap or mid-transfer fault.
     // - Under `RAX_JIT_VERIFY=1` (`verifying`), pre-validate the entire transfer
     //   atomically up to `MAX_VERIFIED_STRING_ITERS` so any fault/deopt leaves
     //   zero mutation and matches interpreter replay bit-for-bit.
     if matches!(kind, X86StringKind::Movs | X86StringKind::Stos) {
         if !verifying {
-            let bulk_allowed = forward && !vcpu.mmu.mem_rec_on();
+            let bulk_allowed = forward && !vcpu.mmu.observes_accesses();
             let mut total_done = 0u64;
             while remaining > 0 {
                 if total_done >= MAX_NORMAL_WRITE_STRING_ITERS {

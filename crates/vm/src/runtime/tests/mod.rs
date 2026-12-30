@@ -44,6 +44,7 @@ mod native_checkpoint;
 mod native_intel_checkpoint;
 mod native_mmio;
 mod native_scheduling;
+mod observation;
 mod parallel_errors;
 mod parallel_stress;
 mod pc_firmware;

@@ -87,6 +87,19 @@ impl AArch64Cpu {
         unit: AlignedUnit,
         privileged: bool,
     ) -> Result<u64, ArmError> {
+        let value = self.load_data_part(va, width, unit, privileged)?;
+        self.log_value(false, va, width, value);
+        Ok(value)
+    }
+
+    #[inline(always)]
+    fn load_data_part(
+        &self,
+        va: u64,
+        width: usize,
+        unit: AlignedUnit,
+        privileged: bool,
+    ) -> Result<u64, ArmError> {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return Err(ArmError::Internal(
                 "unsupported scalar read width".to_string(),
@@ -218,6 +231,7 @@ impl AArch64Cpu {
         ))]
         if self.tlb_serves_access(privileged) {
             if self.tlb_write(va, value, width) {
+                self.log_value(true, va, width, value);
                 return Ok(());
             }
             self.tlb_note_miss(va, true);
@@ -233,7 +247,9 @@ impl AArch64Cpu {
         )?;
         let available = span - (va & (span - 1));
         if !self.mmu.is_enabled() || width as u64 <= available {
-            return self.write_scalar(va, mapping.pa, width, value);
+            self.write_scalar(va, mapping.pa, width, value)?;
+            self.log_value(true, va, width, value);
+            return Ok(());
         }
 
         let bytes = if self.memory.is_big_endian() {
@@ -267,6 +283,7 @@ impl AArch64Cpu {
                     self.physical_memory_error(error, current, mapping.pa, count, AccessType::Write)
                 })?;
             self.note_physical_write(mapping.pa, count);
+            self.log_bytes(true, current, &bytes[done..done + count]);
             done += count;
         }
         Ok(())

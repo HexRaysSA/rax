@@ -170,6 +170,11 @@ impl VCpu for S5L8900Vcpu {
         Some(&mut self.cpu.attempts)
     }
 
+    fn read_registers(&self, cells: &mut [u64]) -> bool {
+        self.cpu.copy_registers(cells);
+        true
+    }
+
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         self.finish_publication()?;
         if self.shutdown {

@@ -383,6 +383,7 @@ impl X86_64Vcpu {
             }));
             return Err(Error::GuestEvent { vector });
         }
+        self.interrupt_attempt();
         let original_vector = vector;
         let mut current_vector = vector;
         let mut current_error = error_code;

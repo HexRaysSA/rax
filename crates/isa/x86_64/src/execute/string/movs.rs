@@ -81,7 +81,7 @@ fn movs_common(
     let dst_base = movs_destination_segment_base(vcpu);
     if is_rep
         && !vcpu.user_single_step_enabled()
-        && !vcpu.mmu.mem_rec_on()
+        && !vcpu.mmu.observes_accesses()
         && !vcpu.jit_mem_trace_active()
         && src_base == 0
         && dst_base == 0

@@ -1,6 +1,7 @@
 //! Actual S5L factory and production coordinator retirement boundaries.
 use super::*;
 use crate::config::{CliConfig, MemorySize};
+use rax_core::registers::aarch32;
 use std::path::PathBuf;
 use vm_memory::{Bytes, GuestAddress};
 const CODE: u32 = 0x1000;
@@ -161,6 +162,11 @@ fn an_s5l_cpu_describes_the_instructions_that_it_attempts() {
     let cpu = &mut *f.vm.vcpus[0];
     assert_eq!(fixture::attempts(cpu, 5), expected);
     assert_eq!(cpu.instruction_count(), 6);
+    let registers = fixture::cells(cpu, aarch32::CELLS);
+    assert_eq!(registers[..2], [3, address + 9]);
+    // Supervisor mode, Thumb state, interrupts disabled.
+    let status = registers[usize::from(aarch32::CPSR)];
+    assert_eq!(status & 0xff, 0xf3);
 }
 
 #[test]

@@ -2,7 +2,9 @@
 //! [`rax_core::attempt`].
 
 use super::{Armv7Cpu, ProcessorMode};
-use rax_core::attempt::{Domain, JAZELLE, THUMB, Tables};
+use rax_core::attempt::{Domain, JAZELLE, Moment, THUMB, Tables};
+use rax_core::registers::aarch32::{CPSR, D0};
+use rax_core::registers::copy_vectors;
 
 /// TTBCR: the tables have long descriptors.
 const EAE: u32 = 1 << 31;
@@ -25,7 +27,36 @@ impl Armv7Cpu {
             let domain = self.domain();
             self.attempts
                 .begin(u64::from(self.regs[15]), mode, || domain);
+            self.note_registers(Moment::Before);
         }
+    }
+
+    /// The CPU takes an exception, which ends the current instruction if there
+    /// is one.
+    pub(in crate::aarch32) fn interrupt_attempt(&mut self) {
+        self.note_registers(Moment::Interrupted);
+    }
+
+    /// Give the log the registers of this moment, if it wants them.
+    #[inline(always)]
+    fn note_registers(&mut self, moment: Moment) {
+        if let Some(mut cells) = self.attempts.wants_registers(moment) {
+            self.copy_registers(&mut cells);
+            self.attempts.set_registers(moment, cells);
+        }
+    }
+
+    /// Copy the registers in the order of [`rax_core::registers::aarch32`].
+    pub fn copy_registers(&self, cells: &mut [u64]) {
+        let mut scalars = [0; D0 as usize];
+        for (cell, register) in scalars.iter_mut().zip(&self.regs[..15]) {
+            *cell = u64::from(*register);
+        }
+        scalars[usize::from(CPSR)] = u64::from(self.cpsr.to_u32());
+        let count = scalars.len().min(cells.len());
+        let (cells, vectors) = cells.split_at_mut(count);
+        cells.copy_from_slice(&scalars[..count]);
+        copy_vectors(vectors, self.vfp.dregs.iter().map(|value| [*value]));
     }
 
     /// The mode of the CPU and its translation tables.
@@ -69,6 +100,31 @@ impl Armv7Cpu {
 mod tests {
     use super::*;
     use crate::aarch32::system::cp15::Sctlr;
+    use rax_core::registers::aarch32::CELLS;
+
+    #[test]
+    fn the_registers_of_an_attempt_end_with_an_exception() {
+        let mut cpu = Armv7Cpu::new();
+        cpu.attempts.set(true);
+        cpu.attempts.watch_registers(CELLS);
+        for (register, value) in cpu.regs.iter_mut().zip(1..) {
+            *register = value;
+        }
+        for (register, value) in cpu.vfp.dregs.iter_mut().zip(101..) {
+            *register = value;
+        }
+        cpu.begin_attempt();
+        let status = u64::from(cpu.cpsr.to_u32());
+        let row = |first: u64| [first].into_iter().chain(2..=15).chain([status]);
+        let expected: Vec<u64> = row(1).chain(101..133).collect();
+        assert_eq!(cpu.attempts.registers_before(), expected);
+        cpu.regs[0] = 50;
+        cpu.interrupt_attempt();
+        // The exception uses another stack pointer.
+        cpu.regs[13] = 60;
+        let expected: Vec<u64> = row(50).chain(101..133).collect();
+        assert_eq!(cpu.attempts.registers_after(), Some(&expected[..]));
+    }
 
     #[test]
     fn the_descriptor_format_selects_the_table_and_the_asid() {

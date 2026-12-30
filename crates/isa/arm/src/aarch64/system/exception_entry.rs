@@ -39,6 +39,7 @@ impl AArch64Cpu {
             self.sysregs.id_aa64pfr0_el1,
             target_el,
         ) == Some(true);
+        self.interrupt_attempt();
         if self.attempts.is_listening() {
             let exception = self.describe_exception(target_el, exc_type, syndrome, is_aarch32);
             self.attempts.notice(Notice::Exception(exception));

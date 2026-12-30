@@ -106,6 +106,16 @@ impl Attempt {
     }
 }
 
+/// When a CPU copies its registers into an [`AttemptLog`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    /// It is about to fetch an instruction.
+    Before,
+    /// It begins to deliver an exception. The first one after an instruction
+    /// shows what the instruction has done.
+    Interrupted,
+}
+
 /// Holds the last instruction that a CPU has attempted.
 ///
 /// While the log is on, a CPU that executes a single instruction must use its
@@ -118,6 +128,11 @@ pub struct AttemptLog {
     /// Each one with whether it is newer than the last attempt.
     notices: Vec<(bool, Notice)>,
     changes: Vec<Change>,
+    /// Registers for each [`Moment`], see [`Self::watch_registers`].
+    before: Vec<u64>,
+    interrupted: Vec<u64>,
+    /// Whether an exception has followed the last attempt.
+    is_interrupted: bool,
 }
 
 impl AttemptLog {
@@ -155,7 +170,52 @@ impl AttemptLog {
                 domain: domain(),
                 ..Attempt::default()
             });
+            self.is_interrupted = false;
         }
+    }
+
+    /// The log needs the first `cells` cells of the registers with each
+    /// attempt, see [`crate::registers`].
+    pub fn watch_registers(&mut self, cells: usize) {
+        self.before.resize(cells, 0);
+        self.interrupted.resize(cells, 0);
+    }
+
+    /// The cells that a CPU has to fill at this moment and to give back with
+    /// [`Self::set_registers`].
+    #[inline(always)]
+    pub fn wants_registers(&mut self, moment: Moment) -> Option<Vec<u64>> {
+        if !self.is_on || self.before.is_empty() {
+            return None;
+        }
+        match moment {
+            Moment::Before => Some(std::mem::take(&mut self.before)),
+            Moment::Interrupted if self.last.is_none() || self.is_interrupted => None,
+            Moment::Interrupted => Some(std::mem::take(&mut self.interrupted)),
+        }
+    }
+
+    /// Stores the registers of this moment.
+    #[inline(always)]
+    pub fn set_registers(&mut self, moment: Moment, cells: Vec<u64>) {
+        match moment {
+            Moment::Before => self.before = cells,
+            Moment::Interrupted => {
+                self.interrupted = cells;
+                self.is_interrupted = true;
+            }
+        }
+    }
+
+    /// The registers before the last attempt.
+    pub fn registers_before(&self) -> &[u64] {
+        &self.before
+    }
+
+    /// The registers after the last attempt, if an exception has followed it.
+    /// Otherwise the CPU still has them.
+    pub fn registers_after(&self) -> Option<&[u64]> {
+        self.is_interrupted.then_some(&self.interrupted)
     }
 
     /// Adds something that has just happened. If an instruction is the reason,
@@ -265,6 +325,34 @@ mod tests {
         assert_eq!(log.take_notices(), expected);
         assert_eq!(log.take_notices(), []);
         assert_eq!(log.take().unwrap().domain, domain);
+    }
+
+    #[test]
+    fn the_first_exception_ends_an_instruction() {
+        let mut log = AttemptLog::default();
+        log.watch_registers(2);
+        assert_eq!(log.wants_registers(Moment::Before), None);
+        log.set(true);
+        // An interrupt before the first instruction.
+        assert_eq!(log.wants_registers(Moment::Interrupted), None);
+        log.begin(1, 0, Domain::default);
+        let set = |log: &mut AttemptLog, moment, value| {
+            let mut cells = log.wants_registers(moment).unwrap();
+            cells.fill(value);
+            log.set_registers(moment, cells);
+        };
+        set(&mut log, Moment::Before, 5);
+        assert_eq!(log.registers_before(), [5; 2]);
+        assert_eq!(log.registers_after(), None);
+        set(&mut log, Moment::Interrupted, 6);
+        // The delivery has caused another exception.
+        assert_eq!(log.wants_registers(Moment::Interrupted), None);
+        assert_eq!(log.registers_after(), Some(&[6; 2][..]));
+        log.begin(2, 0, Domain::default);
+        assert_eq!(log.registers_after(), None);
+        // Nobody watches the registers any more.
+        log.watch_registers(0);
+        assert_eq!(log.wants_registers(Moment::Before), None);
     }
 
     #[test]

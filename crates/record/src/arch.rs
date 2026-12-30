@@ -1,11 +1,13 @@
 //! Register files of the recorded architectures.
 //!
-//! A recording stores registers as 64-bit cells. The description of the cells
-//! is part of the file, so a reader does not need this table.
+//! A recording stores registers as the 64-bit cells that a CPU fills. The
+//! description of the cells is part of the file, so a reader does not need this
+//! table.
 
 use crate::rule::FlagLayout;
 use crate::wire::{Cursor, FormatError, Result, put_varint};
 use rax_core::guest::ArchKind;
+pub use rax_core::registers::{aarch32, aarch64, riscv64, x86_64};
 
 /// Instruction set of a recording.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,58 +98,6 @@ pub struct Architecture {
     pub cells: usize,
     /// Cell of the status flags.
     pub flags: Option<u16>,
-}
-
-/// Cells of [`Architecture::x86_64`].
-pub mod x86_64 {
-    pub const RAX: u16 = 0;
-    pub const RCX: u16 = 1;
-    pub const RDX: u16 = 2;
-    pub const RBX: u16 = 3;
-    pub const RSP: u16 = 4;
-    pub const RBP: u16 = 5;
-    pub const RSI: u16 = 6;
-    pub const RDI: u16 = 7;
-    pub const R11: u16 = 11;
-    pub const RFLAGS: u16 = 16;
-    pub const FS_BASE: u16 = 17;
-    pub const GS_BASE: u16 = 18;
-    /// Four cells for each of YMM0 to YMM15.
-    pub const YMM: u16 = 19;
-    pub const CELLS: usize = YMM as usize + 64;
-}
-
-/// Cells of [`Architecture::aarch64`].
-pub mod aarch64 {
-    pub const X0: u16 = 0;
-    pub const SP: u16 = 31;
-    pub const PSTATE: u16 = 32;
-    pub const TPIDR_EL0: u16 = 33;
-    /// Two cells for each of V0 to V31.
-    pub const V: u16 = 34;
-    pub const CELLS: usize = V as usize + 64;
-}
-
-/// Cells of [`Architecture::riscv64`].
-pub mod riscv64 {
-    /// X1 to X31. X0 has no cell.
-    pub const X1: u16 = 0;
-    /// F0 to F31.
-    pub const F0: u16 = 31;
-    pub const FCSR: u16 = 63;
-    pub const CELLS: usize = 64;
-}
-
-/// Cells of [`Architecture::aarch32`].
-pub mod aarch32 {
-    /// R0 to R14.
-    pub const R0: u16 = 0;
-    pub const SP: u16 = 13;
-    pub const LR: u16 = 14;
-    pub const CPSR: u16 = 15;
-    /// D0 to D31.
-    pub const D0: u16 = 16;
-    pub const CELLS: usize = 48;
 }
 
 fn register(name: impl Into<String>, class: Class, cell: u16, bits: u16) -> Register {

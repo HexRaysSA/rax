@@ -20,14 +20,7 @@ impl Mmu {
         }
         // Record the access (suppressed during instruction fetch, which is
         // reported once via record_fetch). Zero cost when recording is off.
-        if self.mem_rec_on && !self.fetch_active {
-            self.record(
-                rax_contracts::MemAccess::Read,
-                vaddr,
-                len.min(255) as u8,
-                Self::le_value(buf),
-            );
-        }
+        self.record_bytes(rax_contracts::MemAccess::Read, vaddr, buf);
         Ok(())
     }
 
@@ -135,14 +128,7 @@ impl Mmu {
             // Slow path: handle page boundary crossing
             self.write_crossing(vaddr, buf, sregs, written)?;
         }
-        if self.mem_rec_on && !self.fetch_active {
-            self.record(
-                rax_contracts::MemAccess::Write,
-                vaddr,
-                len.min(255) as u8,
-                Self::le_value(buf),
-            );
-        }
+        self.record_bytes(rax_contracts::MemAccess::Write, vaddr, buf);
         Ok(())
     }
 

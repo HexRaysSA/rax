@@ -1,6 +1,8 @@
 //! Fetch, instruction-boundary state and retirement of AArch64 attempts.
 use super::{AArch64Cpu, ArmError, CpuExit};
-use rax_core::attempt::{Domain, Tables};
+use rax_core::attempt::{Domain, Moment, Tables};
+use rax_core::registers::aarch64::V;
+use rax_core::registers::copy_vectors;
 
 /// The address in a translation table base register. Bit 0 is not part of it.
 const TABLE: u64 = 0x0000_ffff_ffff_fffe;
@@ -14,6 +16,45 @@ impl AArch64Cpu {
         if self.attempts.is_on() {
             let domain = self.domain();
             self.attempts.begin(address, mode, || domain);
+            self.note_registers(Moment::Before);
+            self.access_log().begin();
+        }
+    }
+
+    /// The CPU takes an exception, which ends the current instruction if there
+    /// is one.
+    pub(in crate::aarch64) fn interrupt_attempt(&mut self) {
+        if self.attempts.is_on() {
+            self.note_registers(Moment::Interrupted);
+            self.access_log().leave();
+        }
+    }
+
+    /// Give the log the registers of this moment, if it wants them.
+    #[inline(always)]
+    fn note_registers(&mut self, moment: Moment) {
+        if let Some(mut cells) = self.attempts.wants_registers(moment) {
+            self.copy_registers(&mut cells);
+            self.attempts.set_registers(moment, cells);
+        }
+    }
+
+    /// Copy the registers in the order of [`rax_core::registers::aarch64`].
+    pub fn copy_registers(&self, cells: &mut [u64]) {
+        let general = self.x.len();
+        let mut scalars = [0; V as usize];
+        scalars[..general].copy_from_slice(&self.x);
+        scalars[general..].copy_from_slice(&[
+            self.current_sp(),
+            self.pstate_bits(),
+            self.sysregs.tpidr_el0,
+        ]);
+        let count = scalars.len().min(cells.len());
+        let (cells, vectors) = cells.split_at_mut(count);
+        cells.copy_from_slice(&scalars[..count]);
+        if !vectors.is_empty() {
+            let halves = |value: &u128| [*value as u64, (value >> 64) as u64];
+            copy_vectors(vectors, self.v.iter().map(halves));
         }
     }
 

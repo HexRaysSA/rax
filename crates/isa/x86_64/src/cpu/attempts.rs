@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::decode::metadata;
-use rax_core::attempt::{Domain, Notice, Tables};
+use rax_core::attempt::{Domain, Moment, Notice, Tables};
+use rax_core::registers::copy_vectors;
 
 const CR0_PG: u64 = 1 << 31;
 const CR4_PAE: u64 = 1 << 5;
@@ -63,6 +64,60 @@ impl X86_64Vcpu {
                 tables: tables(&self.sregs),
             };
             self.attempts.begin(address, mode, || domain);
+            self.note_registers(Moment::Before);
+            self.mmu.access_log().begin();
+        }
+    }
+
+    /// The CPU begins to deliver an event. This ends the current instruction,
+    /// if there is one.
+    pub(crate) fn interrupt_attempt(&mut self) {
+        if self.attempts.is_on() {
+            self.note_registers(Moment::Interrupted);
+            self.mmu.access_log().leave();
+        }
+    }
+
+    /// Gives the log the registers of this moment, if it wants them.
+    #[inline(always)]
+    fn note_registers(&mut self, moment: Moment) {
+        if let Some(mut cells) = self.attempts.wants_registers(moment) {
+            self.copy_registers(&mut cells);
+            self.attempts.set_registers(moment, cells);
+        }
+    }
+
+    /// Copies the registers in the order of [`rax_core::registers::x86_64`].
+    pub(super) fn copy_registers(&self, cells: &mut [u64]) {
+        let regs = &self.regs;
+        let scalars = [
+            regs.rax,
+            regs.rcx,
+            regs.rdx,
+            regs.rbx,
+            regs.rsp,
+            regs.rbp,
+            regs.rsi,
+            regs.rdi,
+            regs.r8,
+            regs.r9,
+            regs.r10,
+            regs.r11,
+            regs.r12,
+            regs.r13,
+            regs.r14,
+            regs.r15,
+            self.compute_materialized_rflags(),
+            self.sregs.fs.base,
+            self.sregs.gs.base,
+        ];
+        let count = scalars.len().min(cells.len());
+        let (cells, vectors) = cells.split_at_mut(count);
+        cells.copy_from_slice(&scalars[..count]);
+        if !vectors.is_empty() {
+            let halves = regs.xmm.iter().zip(&regs.ymm_high);
+            let whole = halves.map(|(low, high)| [low[0], low[1], high[0], high[1]]);
+            copy_vectors(vectors, whole);
         }
     }
 

@@ -129,6 +129,7 @@ impl AArch64Cpu {
                     self.store_tag(va, data)?;
                     self.write_scalar(va, pa, 8, 0)?;
                     self.write_scalar(va + 8, pa + 8, 8, 0)?;
+                    self.log_bytes(true, va, &[0; GRANULE as usize]);
                 }
             }
             _ => {

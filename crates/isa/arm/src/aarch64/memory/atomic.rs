@@ -130,9 +130,12 @@ impl AArch64Cpu {
             return Ok(value);
         }
         let pa = self.translate_ordered(va, width, false)?;
-        self.memory
+        let value = self
+            .memory
             .atomic_load_le(pa, width, Ordering::Acquire)
-            .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Read))
+            .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Read))?;
+        self.log_value(false, va, width, value);
+        Ok(value)
     }
 
     /// Store `width` bytes with release semantics. A later load with acquire
@@ -164,7 +167,17 @@ impl AArch64Cpu {
             .atomic_store_le(pa, width, value, Ordering::SeqCst)
             .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Write))?;
         self.note_physical_write(pa, width);
+        self.log_value(true, va, width, value);
         Ok(())
+    }
+
+    /// Log a read of `old` that is one operation with a write of `new`, if it
+    /// writes.
+    fn log_update(&self, va: u64, width: usize, old: u64, new: Option<u64>) {
+        self.log_value(false, va, width, old);
+        if let Some(new) = new {
+            self.log_value(true, va, width, new);
+        }
     }
 
     /// Replace the `width` bytes at `va` by `operation` of them and `operand`.
@@ -183,6 +196,7 @@ impl AArch64Cpu {
             let old = self.read_scalar(va, pa, width)?;
             let new = operation.apply(old, operand, width);
             self.write_scalar(va, pa, width, new)?;
+            self.log_update(va, width, old, Some(new));
             fence(Ordering::SeqCst);
             return Ok(old);
         }
@@ -191,6 +205,7 @@ impl AArch64Cpu {
             .atomic_rmw_le(pa, width, operation, operand, order)
             .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Read))?;
         self.note_physical_write(pa, width);
+        self.log_update(va, width, old, Some(operation.apply(old, operand, width)));
         Ok(old)
     }
 
@@ -211,6 +226,7 @@ impl AArch64Cpu {
             if old == expected {
                 self.write_scalar(va, pa, width, replacement)?;
             }
+            self.log_update(va, width, old, (old == expected).then_some(replacement));
             fence(Ordering::SeqCst);
             return Ok(old);
         }
@@ -221,6 +237,7 @@ impl AArch64Cpu {
         if matched {
             self.note_physical_write(pa, width);
         }
+        self.log_update(va, width, old, matched.then_some(replacement));
         Ok(old)
     }
 
@@ -249,6 +266,7 @@ impl AArch64Cpu {
                 self.write_scalar(va, pa, element, replacement.0)?;
                 self.write_scalar(second_va, second_pa, element, replacement.1)?;
             }
+            self.log_pair(va, element, old, (differs == 0).then_some(replacement));
             fence(Ordering::SeqCst);
             return Ok(old);
         }
@@ -259,6 +277,20 @@ impl AArch64Cpu {
         if matched {
             self.note_physical_write(pa, width);
         }
+        self.log_pair(va, element, old, matched.then_some(replacement));
         Ok(old)
+    }
+
+    /// [`Self::log_update`] for two adjacent elements.
+    fn log_pair(&self, va: u64, element: usize, old: (u64, u64), new: Option<(u64, u64)>) {
+        let second = va.wrapping_add(element as u64);
+        let mut log = |write, pair: (u64, u64)| {
+            self.log_value(write, va, element, pair.0);
+            self.log_value(write, second, element, pair.1);
+        };
+        log(false, old);
+        if let Some(new) = new {
+            log(true, new);
+        }
     }
 }

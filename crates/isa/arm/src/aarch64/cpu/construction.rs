@@ -83,6 +83,7 @@ impl AArch64Cpu {
             el0_cycle_counter: None,
             pc_bounds: None,
             attempts: Default::default(),
+            access_log: Default::default(),
             execution: NativeExecution::default(),
             #[cfg(all(
                 feature = "smir-jit",

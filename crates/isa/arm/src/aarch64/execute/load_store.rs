@@ -385,6 +385,7 @@ impl AArch64Cpu {
             self.jit.note_store_exclusive(written);
             if written {
                 self.note_physical_write(pa, datasize);
+                self.log_bytes(true, address, &data);
             }
             self.set_w(rs, u32::from(!written));
         }

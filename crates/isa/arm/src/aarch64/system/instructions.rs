@@ -140,7 +140,8 @@ impl AArch64Cpu {
             && (matches!((crm, op2), (4, 3))
                 || (matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5)))
         {
-            let _ = self.mem_read_u8(self.get_x(rt))?;
+            let address = self.get_x(rt);
+            self.without_log(|cpu| cpu.mem_read_u8(address))?;
             return Ok(CpuExit::Continue);
         }
 

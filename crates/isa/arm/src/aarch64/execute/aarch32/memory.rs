@@ -105,6 +105,7 @@ impl<'a> Aarch32Memory<'a> {
                 let written = cpu.memory.write_exclusive(pa, data)?;
                 if written {
                     cpu.note_physical_write(pa, data.len());
+                    cpu.log_bytes(true, u64::from(access.address), data);
                 }
                 Ok(written)
             })();

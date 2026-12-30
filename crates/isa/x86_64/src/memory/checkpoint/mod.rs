@@ -90,6 +90,8 @@ impl Mmu {
             has_watched_access: _,
             fetch_active,
             mem_rec,
+            // It has the accesses of one step at most.
+            access_log: _,
             flat,
             user_tables,
         } = self;

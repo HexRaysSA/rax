@@ -1079,6 +1079,11 @@ impl VCpu for Aarch32Vcpu {
         Some(&mut self.cpu.attempts)
     }
 
+    fn read_registers(&self, cells: &mut [u64]) -> bool {
+        self.cpu.copy_registers(cells);
+        true
+    }
+
     fn current_pc(&self) -> u64 {
         u64::from(self.cpu.regs[15])
     }

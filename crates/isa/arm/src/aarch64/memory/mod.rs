@@ -7,6 +7,9 @@ mod access;
 mod alignment;
 mod atomic;
 mod fault;
+mod log;
+#[cfg(test)]
+mod log_tests;
 mod range;
 mod smir;
 #[cfg(test)]

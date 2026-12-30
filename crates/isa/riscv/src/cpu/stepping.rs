@@ -2,9 +2,31 @@
 
 use super::*;
 use crate::memory::Access;
-use rax_core::attempt::Domain;
+use rax_core::attempt::{Domain, Moment};
+use rax_core::registers::riscv64::CELLS;
 
 impl RiscVCpu {
+    /// Copy the registers in the order of [`rax_core::registers::riscv64`].
+    pub fn copy_registers(&self, cells: &mut [u64]) {
+        let mut row = [0; CELLS];
+        let (integers, others) = row.split_at_mut(31);
+        integers.copy_from_slice(&self.x[1..]);
+        others[..32].copy_from_slice(&self.f);
+        others[32] = u64::from(self.fcsr());
+        let count = row.len().min(cells.len());
+        cells[..count].copy_from_slice(&row[..count]);
+    }
+
+    /// Give the log the registers in front of an instruction, if it wants them.
+    /// A trap changes none, so nothing has to happen at that moment.
+    #[inline(always)]
+    fn note_registers(&mut self) {
+        if let Some(mut cells) = self.attempts.wants_registers(Moment::Before) {
+            self.copy_registers(&mut cells);
+            self.attempts.set_registers(Moment::Before, cells);
+        }
+    }
+
     /// The privilege and the page tables for the next fetch.
     pub(crate) fn domain(&self) -> Domain {
         let translation = self.active_translation(Access::Fetch);
@@ -51,6 +73,7 @@ impl RiscVCpu {
         if self.attempts.is_on() {
             let domain = self.domain();
             self.attempts.begin(pc, 0, || domain);
+            self.note_registers();
         }
         let insn = match self.fetch_instruction(pc) {
             Ok(i) => i,

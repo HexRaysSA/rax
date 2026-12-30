@@ -2,6 +2,7 @@
 
 use super::*;
 use rax_contracts::OwnerChanges;
+use rax_memory::log::AccessLog;
 
 impl X86_64Vcpu {
     /// Replace the registers of [`CpuState`].
@@ -339,6 +340,15 @@ impl VCpu for X86_64Vcpu {
 
     fn attempt_log(&mut self) -> Option<&mut AttemptLog> {
         Some(&mut self.attempts)
+    }
+
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(self.mmu.access_log())
+    }
+
+    fn read_registers(&self, cells: &mut [u64]) -> bool {
+        self.copy_registers(cells);
+        true
     }
 
     fn translate_addr(&mut self, vaddr: u64, access: rax_contracts::MemAccess) -> Result<u64> {

@@ -48,7 +48,7 @@ fn stos_common(
     // 64-bit linear address with no masking.
     if is_rep
         && !vcpu.user_single_step_enabled()
-        && !vcpu.mmu.mem_rec_on()
+        && !vcpu.mmu.observes_accesses()
         && !vcpu.jit_mem_trace_active()
         && addr_size == StringAddressSize::Addr64
         && (vcpu.regs.rflags & flags::bits::DF) == 0

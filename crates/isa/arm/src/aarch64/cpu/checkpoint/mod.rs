@@ -185,6 +185,7 @@ impl CoreCheckpoint {
             pc_bounds: _,
             // The owner of the target observes it, or not.
             attempts: _,
+            access_log: _,
             halted,
             wfi,
             wfe,

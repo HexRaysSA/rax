@@ -757,6 +757,15 @@ impl VCpu for Aarch64Vcpu {
         Some(self.cpu.attempt_log())
     }
 
+    fn access_log(&mut self) -> Option<&mut AccessLog> {
+        Some(self.cpu.access_log())
+    }
+
+    fn read_registers(&self, cells: &mut [u64]) -> bool {
+        self.cpu.copy_registers(cells);
+        true
+    }
+
     fn supports_mem_hooks(&self) -> bool {
         true
     }
