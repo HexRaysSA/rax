@@ -1,9 +1,12 @@
 //! Connects the CPU adapters and the personalities with an execution
 //! recording, see [`rax_record::session`].
 
+mod layout;
+
 use rax_core::guest::ArchKind;
 use rax_observability::memtrace;
 use rax_record::arch::Architecture;
+use rax_record::file::Capabilities;
 use rax_record::session::{self, Context, Here, LaneKind};
 use rax_user_core::mm::AddressSpace;
 use rax_user_core::sched::UserThreadingMode;
@@ -21,11 +24,12 @@ pub use rax_record::session::{
 
 /// Starts to record a process whose program is for `guest`.
 pub fn start(
-    settings: Settings,
+    mut settings: Settings,
     guest: ArchKind,
     threading: UserThreadingMode,
 ) -> Result<(), String> {
     let path = settings.path.clone();
+    settings.reports = Capabilities::MODULES.with(Capabilities::MAPPINGS);
     // Threads of a deterministic process take turns on one host thread, so
     // their instructions have an exact order.
     let lanes = match threading {
@@ -47,13 +51,25 @@ pub fn enter(space: &AddressSpace, process: u32, thread: u64, program: u64) {
     });
 }
 
-/// What a CPU at `address` can run at full speed, see [`session::skip`]. Traces
-/// need every instruction.
+/// Tells an active recording what `space` contains before the next instruction.
 #[inline]
-pub(crate) fn skip(address: u64, budget: u64) -> Option<Skip> {
+fn observe(space: &impl A32AddressSpace) {
+    if let Some(space) = space.a32_recorded_space() {
+        session::observe(space.number(), space.layout_epoch(), || {
+            layout::regions(space)
+        });
+    }
+}
+
+/// What a CPU at `address` of `space` can run at full speed, see
+/// [`session::skip`]. Traces need every instruction.
+#[inline]
+pub(crate) fn skip(space: &impl A32AddressSpace, address: u64, budget: u64) -> Option<Skip> {
     if !is_active() || trace::is_enabled() || memtrace::is_active() {
         return None;
     }
+    // A change can load the module that decides where the run has to end.
+    observe(space);
     session::skip(address, budget)
 }
 
@@ -68,9 +84,10 @@ pub(crate) fn bounds(skip: &Skip, address: u64, owner: Option<(u64, u64)>) -> Op
     Some((low.max(first), high.min(end)))
 }
 
-/// Describes the instruction at `address`, which runs next.
+/// Describes the instruction at `address` of `space`, which runs next.
 #[inline]
 pub(crate) fn here(isa: RecordedIsa, mode: u8, space: &impl A32AddressSpace, address: u64) -> Here {
+    observe(space);
     let has_versions = space.a32_reports_code_changes();
     Here {
         isa,

@@ -550,7 +550,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if !self.jit || !RiscVCpu::jit_cfg_globally_enabled() {
             return None;
         }
-        let skip = recording::skip(self.cpu.pc(), budget)?;
+        let skip = recording::skip(&self.space, self.cpu.pc(), budget)?;
         self.has_recording_stops = !skip.stops.is_empty();
         self.cpu.set_native_stop_ranges(&skip.stops);
         let started = self.cpu.instret();

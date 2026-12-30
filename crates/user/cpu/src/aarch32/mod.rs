@@ -674,7 +674,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         if has_other_stops || !self.jit.is_active() {
             return None;
         }
-        let skip = recording::skip(self.pc(), budget)?;
+        let skip = recording::skip(&self.mem.space, self.pc(), budget)?;
         self.set_stop_ranges(&skip.stops);
         self.has_recording_stops = !skip.stops.is_empty();
         self.is_unrecorded = true;

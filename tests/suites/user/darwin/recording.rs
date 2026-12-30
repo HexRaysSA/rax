@@ -78,6 +78,9 @@ fn check(arch: &str, program: &Path) {
     let (run, stderr) = emulated_with(program, arch, &files.options());
     assert_eq!(run.status, Some(37), "{arch}: {stderr}");
     assert_eq!(files.compare(arch), 2, "{arch}");
+    let places = files.places(arch);
+    let program = program.to_str().unwrap();
+    assert!(places.iter().eq([program]), "{arch}: {places:?}");
 }
 
 /// The programs fork. The parent waits for the child, and both exit with 37.

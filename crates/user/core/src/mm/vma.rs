@@ -8,6 +8,7 @@
 //! All operations are `O(k log n)` for `k` affected VMAs.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use super::{Perms, backing::Backing, private_copy::PrivateRanges};
@@ -62,10 +63,26 @@ impl Vma {
     }
 }
 
+/// An image that a loader has written into anonymous memory, so that no VMA
+/// tells where it comes from.
+#[derive(Clone, Debug)]
+pub struct WrittenImage {
+    /// First byte.
+    pub base: u64,
+    /// Length in bytes.
+    pub size: u64,
+    /// Path in the guest.
+    pub path: Arc<str>,
+    /// The file on the host, if the image comes from one.
+    pub file: Option<Arc<Path>>,
+}
+
 /// Ordered, non-overlapping VMA set keyed by start address.
 #[derive(Clone, Debug, Default)]
 pub struct VmaMap {
     map: BTreeMap<u64, Vma>,
+    /// Images whose first byte is still mapped.
+    images: Vec<WrittenImage>,
     private_copy: PrivateRanges,
     shared_cow: PrivateRanges,
 }
@@ -141,7 +158,20 @@ impl VmaMap {
     pub fn remove(&mut self, lo: u64, hi: u64) -> Vec<Vma> {
         self.private_copy.remove(lo, hi);
         self.shared_cow.remove(lo, hi);
+        self.images.retain(|image| !(lo..hi).contains(&image.base));
         self.remove_areas(lo, hi)
+    }
+
+    /// Notes what the mapped memory at `image.base` contains, until it is
+    /// unmapped or replaced.
+    pub fn note_image(&mut self, image: WrittenImage) {
+        self.images.retain(|other| other.base != image.base);
+        self.images.push(image);
+    }
+
+    /// The images that were noted.
+    pub fn images(&self) -> &[WrittenImage] {
+        &self.images
     }
 
     fn remove_areas(&mut self, lo: u64, hi: u64) -> Vec<Vma> {

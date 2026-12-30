@@ -1,13 +1,18 @@
 //! Recordings of Linux programs (`rax-user --record`).
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use rax_record::chunk::{Event, Outcome};
-use rax_record::file::EndReason;
+use rax_record::file::{Capabilities, EndReason};
 use rax_record::session::{Place, Plan};
+use rax_record::system::SystemEvent;
 
 use super::fixtures::{ARCHES, ARM, COMPAT, Case, I386, cases, check_case, compat_cases};
-use super::recorded::{Files, Instruction, counts, open, read, selections};
+use super::recorded::{
+    Files, Instruction, State, counts, lane_process, open, read, selections, system,
+};
+use super::sha256;
 use super::support::{Run, fixtures, run, temp_file};
 
 fn program(arch: &str, name: &str) -> String {
@@ -588,6 +593,163 @@ fn changed_code_is_recorded_as_it_ran() {
     let program = program_with_code("changed-arm", 40, 0x0500_0000, false, &code);
     let bytes = [&code[4..8], &code[64..68]];
     check_changed_code(ARM, &program, 84, 4, bytes);
+}
+
+/// Offset of the only instruction of [`library`], which returns to the caller.
+const RETURN: u64 = 120;
+
+/// A library for x86-64.
+fn library(name: &str) -> String {
+    let path = program_with_code(name, 62, 0, true, &[0xc3]);
+    let mut file = std::fs::read(&path).unwrap();
+    file[16] = 3;
+    std::fs::write(&path, file).unwrap();
+    path
+}
+
+/// A program that maps the library at `path`, calls it and unmaps it, twice.
+fn program_with_library(name: &str, path: &str) -> String {
+    let code = [
+        &[0x48, 0x8d, 0x3d, 0x54, 0, 0, 0][..], // lea rdi, [path]
+        &[0x31, 0xf6],                          // xor esi, esi, which is O_RDONLY
+        &[0xb8, 2, 0, 0, 0],                    // mov eax, 2, which is open
+        &[0x0f, 0x05],                          // syscall
+        &[0x89, 0xc3],                          // mov ebx, eax
+        &[0xbd, 2, 0, 0, 0],                    // mov ebp, 2
+        &[0x31, 0xff],                          // again: xor edi, edi
+        &[0xbe, 0, 0x10, 0, 0],                 // mov esi, 0x1000
+        &[0xba, 5, 0, 0, 0],                    // mov edx, 5, to read and execute
+        &[0x41, 0xba, 2, 0, 0, 0],              // mov r10d, 2, which is MAP_PRIVATE
+        &[0x41, 0x89, 0xd8],                    // mov r8d, ebx
+        &[0x45, 0x31, 0xc9],                    // xor r9d, r9d
+        &[0xb8, 9, 0, 0, 0],                    // mov eax, 9, which is mmap
+        &[0x0f, 0x05],                          // syscall
+        &[0x49, 0x89, 0xc4],                    // mov r12, rax
+        &[0x48, 0x8d, 0x48, RETURN as u8],      // lea rcx, [rax + RETURN]
+        &[0xff, 0xd1],                          // call rcx
+        &[0x4c, 0x89, 0xe7],                    // mov rdi, r12
+        &[0xbe, 0, 0x10, 0, 0],                 // mov esi, 0x1000
+        &[0xb8, 11, 0, 0, 0],                   // mov eax, 11, which is munmap
+        &[0x0f, 0x05],                          // syscall
+        &[0xff, 0xcd],                          // dec ebp
+        &[0x75, 0xc5],                          // jne again
+        &[0x31, 0xff],                          // xor edi, edi
+        &[0xb8, 60, 0, 0, 0],                   // mov eax, 60, which is exit
+        &[0x0f, 0x05],                          // syscall
+        path.as_bytes(),
+        &[0],
+    ];
+    program_with_code(name, 62, 0, true, &code.concat())
+}
+
+#[test]
+fn a_recording_tells_when_modules_are_loaded() {
+    let library = library("module.so");
+    let program = program_with_library("loads-a-module", &library);
+    let files = Files::new();
+    let all = [&files.options()[..], &[&program]].concat();
+    let result = run(&all, &[], None, Duration::from_secs(60));
+    assert_eq!(result.status, Some(0), "{}", result.stderr);
+    let bytes = files.bytes();
+    let recording = open(&bytes);
+    for capability in [Capabilities::MODULES, Capabilities::MAPPINGS] {
+        assert!(recording.config.capabilities.contains(capability));
+    }
+    let lane = &recording.lanes[0];
+    let events = system(&recording, lane);
+    let before = |position: u64| {
+        let events = events.iter().filter(move |(at, _)| *at <= position);
+        State::after(events.map(|(_, event)| event))
+    };
+
+    // The first instruction already has the program and its process.
+    let start = before(0);
+    let [module] = start.modules() else {
+        panic!("{start:?}");
+    };
+    assert_eq!((&*module.path, module.base), (&*program, 0x10000));
+    assert!(module.is_program);
+    assert_eq!(start.process, lane_process(lane));
+    let instructions = read(&recording, lane);
+    let mut numbers = Vec::new();
+    for (position, recorded) in instructions.iter().enumerate() {
+        let state = before(position as u64);
+        let address = recorded.instruction.0;
+        let module = state.module_at(address).unwrap();
+        if module.path == library {
+            assert_eq!(address - module.base, RETURN);
+            assert_eq!(state.modules().len(), 2);
+            assert!(!module.is_program);
+            let digest = sha256::hex(&std::fs::read(&library).unwrap());
+            assert_eq!(hexadecimal(&module.digest.unwrap()), digest);
+            numbers.push(module.number);
+        } else {
+            assert_eq!(module.path, program);
+        }
+    }
+    // The library was loaded twice, even if it had the same address again.
+    assert!(numbers.len() == 2 && numbers[0] != numbers[1]);
+    assert_eq!(before(instructions.len() as u64).modules().len(), 1);
+}
+
+fn hexadecimal(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn offsets_can_refer_to_a_library() {
+    let library = library("offsets.so");
+    let name = std::path::Path::new(&library).file_name().unwrap();
+    let program = program_with_library("uses-offsets", &library);
+    let range = format!("+{RETURN}:+{}", RETURN + 1);
+    for module in [&*library, name.to_str().unwrap()] {
+        let files = Files::new();
+        let options = ["--record-module", module, "--record-range", &range];
+        let all = [&files.options()[2..], &options, &[&program]].concat();
+        let result = run(&all, &[], None, Duration::from_secs(60));
+        assert_eq!(result.status, Some(0), "{}", result.stderr);
+        let bytes = files.bytes();
+        let recording = open(&bytes);
+        let recorded = read(&recording, &recording.lanes[0]).into_iter();
+        let code: Vec<_> = recorded.map(|recorded| recorded.instruction.1).collect();
+        assert_eq!(code, [[0xc3], [0xc3]], "{module}");
+        // Each of the two finds everything that is loaded at that time.
+        let events = system(&recording, &recording.lanes[0]);
+        let state = State::after(events.iter().map(|(_, event)| event));
+        let paths: Vec<_> = state.modules().iter().map(|module| &*module.path).collect();
+        assert_eq!(paths, [&*program, &*library]);
+    }
+    let files = Files::new();
+    let options = ["--record-module", "other.so", "--record-range", &range];
+    let all = [&files.options()[2..], &options, &[&program]].concat();
+    let result = run(&all, &[], None, Duration::from_secs(60));
+    let advice = "no module with the name `other.so` was loaded";
+    assert!(result.stderr.contains(advice), "{}", result.stderr);
+}
+
+#[test]
+fn processes_have_modules_of_their_own() {
+    for arch in ARCHES.iter().chain(&COMPAT) {
+        for case in named(arch, &["fork", "exec"]) {
+            let files = Files::new();
+            check_case(arch, &case, &files.options()[2..], &[]);
+            let label = format!("{arch}/{}", case.name);
+            let mut places = files.places(&label);
+            // Signal handlers return through code of the system.
+            places.remove("[vdso]");
+            assert!(places.contains(&program(arch, &case.name)), "{places:?}");
+            // An `execve` gives a process another address space.
+            let bytes = files.bytes();
+            let recording = open(&bytes);
+            let mut spaces = BTreeSet::new();
+            for (_, event) in recording.lanes.iter().flat_map(|l| system(&recording, l)) {
+                if let SystemEvent::Process { process, space } = event {
+                    spaces.insert((process, space));
+                }
+            }
+            assert!(spaces.len() > 1, "{label}");
+        }
+    }
 }
 
 #[test]

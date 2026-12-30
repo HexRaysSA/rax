@@ -84,7 +84,7 @@ pub use shared::SharedFileExtent;
 pub use shared::{HostMemory, SharedObject, anonymous_file};
 pub use shared_words::SharedWords;
 pub use source::{BytesSource, HostFileSource, PageSource, SourceIdentity};
-pub use vma::{Vma, VmaMap};
+pub use vma::{Vma, VmaMap, WrittenImage};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -276,6 +276,8 @@ struct Inner {
     arena: FrameArena,
     table: PageTable,
     vmas: Mutex<VmaMap>,
+    /// See [`AddressSpace::layout_epoch`].
+    layout_epoch: AtomicU64,
     code: Mutex<CodeLog>,
     epoch: AtomicU64,
     /// See [`AddressSpace::mapping_epoch`].
@@ -373,6 +375,7 @@ impl AddressSpace {
                 arena: FrameArena::new(config.arena_bytes, &config.reserved_phys)?,
                 table: PageTable::new(),
                 vmas: Mutex::new(VmaMap::new()),
+                layout_epoch: AtomicU64::new(0),
                 code: Mutex::new(CodeLog {
                     base: 0,
                     entries: VecDeque::new(),
@@ -538,6 +541,12 @@ impl AddressSpace {
         self.inner.vmas.lock().unwrap()
     }
 
+    /// Announces a change that [`Self::layout`] shows. The caller still has the
+    /// lock of the VMAs.
+    fn layout_changed(&self) {
+        self.inner.layout_epoch.fetch_add(1, Ordering::Release);
+    }
+
     // ------------------------------------------------------------------
     // Mapping changes
     // ------------------------------------------------------------------
@@ -575,6 +584,7 @@ impl AddressSpace {
             vmas.enable_shared_cow(start, end);
         }
         vmas.coalesce(start, end);
+        self.layout_changed();
         drop(vmas);
         self.complete(released);
         Ok(())
@@ -587,6 +597,7 @@ impl AddressSpace {
         let mut vmas = self.vmas();
         vmas.remove(start, end);
         let released = self.release_pages(start, end);
+        self.layout_changed();
         drop(vmas);
         self.complete(released);
         Ok(())
@@ -623,6 +634,7 @@ impl AddressSpace {
             });
         self.publish(&mut change, start, len);
         vmas.coalesce(start, end);
+        self.layout_changed();
         drop(vmas);
         self.complete(change);
         Ok(())
@@ -689,6 +701,7 @@ impl AddressSpace {
                 .store(pte, Ordering::Release);
         }
         vmas.coalesce(new, new_end);
+        self.layout_changed();
         drop(vmas);
         self.complete(change);
         Ok(())
@@ -874,6 +887,28 @@ impl AddressSpace {
     // ------------------------------------------------------------------
     // Queries
     // ------------------------------------------------------------------
+
+    /// A number that changes whenever [`Self::layout`] does. Read it before the
+    /// layout, so that a change in between is noticed the next time.
+    #[inline]
+    pub fn layout_epoch(&self) -> u64 {
+        self.inner.layout_epoch.load(Ordering::Acquire)
+    }
+
+    /// Copies of every VMA in ascending order, and the images that
+    /// [`Self::note_image`] has announced in memory that is still mapped.
+    pub fn layout(&self) -> (Vec<Vma>, Vec<WrittenImage>) {
+        let vmas = self.vmas();
+        (vmas.iter().cloned().collect(), vmas.images().to_vec())
+    }
+
+    /// Notes that a loader has written `image` into mapped memory. The note
+    /// lasts until the first byte of the image is unmapped or replaced.
+    pub fn note_image(&self, image: WrittenImage) {
+        let mut vmas = self.vmas();
+        vmas.note_image(image);
+        self.layout_changed();
+    }
 
     /// A copy of the VMA containing `addr`.
     pub fn vma_at(&self, addr: u64) -> Option<Vma> {

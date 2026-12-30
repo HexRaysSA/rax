@@ -75,6 +75,7 @@ exit status of the guest stay the same.
 | `--record-limit COUNT` | Stop after `COUNT` recorded instructions. Those that fault are in the file but do not count. |
 | `--record-range START:END` | Record only instructions from `START` up to `END`, which is not included. `+START:+END` are offsets. Several ranges form a union. |
 | `--record-base ADDRESS` | Address to which offsets refer. The default is the start of the program's image. A machine has no default. |
+| `--record-module MODULE` | Library or other module to which offsets refer (`rax-user`): the name of its file, or its path in the guest if several modules have that name. While it is not loaded, offsets match nothing. If it never was, the line at the end says so. |
 | `--record-thread ID`, `--record-process ID` | Record only these threads or processes (`rax-user`). |
 | `--record-cpu ID` | Record only these virtual CPUs, counted from 0 (`rax`). |
 | `--record-repeat` | Record again whenever execution returns to the start address. |
@@ -96,7 +97,8 @@ instructions.
   `rax-recording verify FILE` checks every digest and restores every
   instruction. It exits with 1 if the file is damaged, and with 0 if the
   recording is intact but its end is missing, which both commands report as
-  `complete: no`. Both read the whole file into memory.
+  `complete: no`. `rax-recording modules FILE` lists the programs and libraries
+  that were loaded. The commands read the whole file into memory.
 - **Speed.** Recorded instructions run one at a time, and hot code among them is
   not translated. Expect a few million instructions per second. While a recording
   waits for its start, or execution is outside of its ranges, the guest runs at
@@ -118,6 +120,14 @@ For programs:
   and a limit counts the instructions of all of them.
 - **Other programs.** The recording goes on after `execve`. It ends when a
   program for another architecture would have to be recorded.
+- **Modules and mappings.** The file tells for each instruction which program and
+  libraries were loaded and what was mapped where, with the build ID, UUID or PE
+  debug identity and the SHA-256 of image files up to 256 MiB. This makes addresses
+  comparable between runs that load at other addresses. A Linux library that is
+  only read into memory, instead of being mapped from its file, is not recognised.
+- **Built-in Windows libraries.** A call of a function that RAX provides itself is
+  one instruction with the outcome "faulted" at the address of the function. RAX
+  then carries out the function, whose own instructions do not exist.
 
 #### Recordings of machines
 

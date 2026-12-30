@@ -252,7 +252,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// the next instruction has not run.
     #[inline(always)]
     fn run_unrecorded(&mut self, budget: u64) -> Option<(X86Exit, u64)> {
-        let skip = recording::skip(self.pc(), budget)?;
+        let skip = recording::skip(&self.space, self.pc(), budget)?;
         let (exit, retired) = self.run_skip(&skip);
         (retired != 0 || !matches!(exit, X86Exit::Yield)).then_some((exit, retired))
     }

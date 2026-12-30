@@ -77,6 +77,7 @@ use rax_user_core::image::pe::imports::{self, ImportRef};
 use rax_user_core::image::pe::loadcfg::LoadConfig;
 use rax_user_core::image::pe::tls::TlsDirectory;
 use rax_user_core::image::pe::{DataDirectory, PeImage, RvaFault, RvaSource, dir, relocs};
+use rax_user_core::mm::WrittenImage;
 
 /// RAX admission profile: stable module IDs retain at most this many historical
 /// slots, including EXE, built-ins, live native/data images and tombstones.
@@ -692,6 +693,18 @@ fn setup_tls(p: &mut Proc, pe: &PeImage, base: u64) -> Result<Option<ModuleTls>,
     }))
 }
 
+/// Registers a mapped module and returns its index.
+fn register(p: &mut Proc, module: Module) -> usize {
+    p.space.note_image(WrittenImage {
+        base: module.base,
+        size: module.size,
+        path: module.path.as_str().into(),
+        file: module.host_path.as_deref().map(Arc::from),
+    });
+    p.modules.list.push(module);
+    p.modules.list.len() - 1
+}
+
 /// Loads the executable `pe` from `host_path`; its imports are bound.
 pub fn load_exe(
     p: &mut Proc,
@@ -747,9 +760,7 @@ pub fn load_exe(
         text: 0,
         stubs: HashMap::new(),
     };
-    p.modules.list.push(module);
-    let idx = p.modules.list.len() - 1;
-    Ok(idx)
+    Ok(register(p, module))
 }
 
 /// Completes the executable's load once the process heap and loader data
@@ -901,8 +912,7 @@ fn load_builtin(p: &mut Proc, dll: &'static BuiltinDll) -> Result<usize, LoadErr
         text,
         stubs: HashMap::new(),
     };
-    p.modules.list.push(module);
-    let idx = p.modules.list.len() - 1;
+    let idx = register(p, module);
     if let Err(error) = ldr::add_entry(p, idx)
         .and_then(|_| ldr::link_init_order(p, idx))
         .and_then(|_| {
@@ -1291,8 +1301,7 @@ fn load_image(
         text: 0,
         stubs: HashMap::new(),
     };
-    p.modules.list.push(module);
-    let idx = p.modules.list.len() - 1;
+    let idx = register(p, module);
     let result: Result<usize, LoadError> = (|| {
         ldr::add_entry(p, idx)?;
         if h.is_dll() {

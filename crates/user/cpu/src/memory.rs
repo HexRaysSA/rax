@@ -255,6 +255,12 @@ pub trait A32AddressSpace: Clone + std::fmt::Debug {
     #[doc(hidden)]
     fn a32_forget_held_pages(&self) {}
 
+    /// The address space whose mappings a recording can report.
+    #[doc(hidden)]
+    fn a32_recorded_space(&self) -> Option<&AddressSpace> {
+        None
+    }
+
     /// Physical backing RAM for cross-thread exclusive monitors and host atomics.
     #[doc(hidden)]
     fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
@@ -357,6 +363,10 @@ impl A32AddressSpace for AddressSpace {
     }
     fn a32_forget_held_pages(&self) {
         AddressSpace::forget_held_pages(self);
+    }
+    #[inline]
+    fn a32_recorded_space(&self) -> Option<&AddressSpace> {
+        Some(self)
     }
     fn a32_physical_memory(&self) -> Option<std::sync::Arc<vm_memory::GuestMemoryMmap>> {
         Some(AddressSpace::physical_memory(self).clone())

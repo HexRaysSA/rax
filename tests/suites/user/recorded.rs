@@ -6,13 +6,14 @@
 //! the function that fetches the bytes of an instruction.
 #![allow(dead_code, reason = "each suite that includes this uses a part of it")]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Lane, Recording};
 use rax_record::session::{Place, Plan, Range};
+use rax_record::system::{Access, Mapping, Module, SystemEvent};
 
 /// Address and bytes of an instruction.
 pub type Instruction = (u64, Vec<u8>);
@@ -128,6 +129,46 @@ impl Files {
         });
         counts(contexts).len()
     }
+
+    /// The paths of the modules in which instructions ran, and the names of
+    /// other memory in which some did. Fails if the recording does not tell the
+    /// process or the mapping of an instruction.
+    pub fn places(&self, label: &str) -> BTreeSet<String> {
+        let bytes = self.bytes();
+        let recording = open(&bytes);
+        let mut places = BTreeSet::new();
+        for lane in &recording.lanes {
+            let events = system(&recording, lane);
+            let mut events = events.iter().peekable();
+            let mut state = State::default();
+            for (position, recorded) in read(&recording, lane).iter().enumerate() {
+                let is_due = |(at, _): &&(u64, SystemEvent)| *at <= position as u64;
+                while let Some((_, event)) = events.next_if(is_due) {
+                    state.apply(event);
+                }
+                assert_eq!(state.process, lane_process(lane), "{label}");
+                let address = recorded.instruction.0;
+                let mapping = state.mapping_at(address);
+                let mapping = mapping.unwrap_or_else(|| panic!("{label}: {address:#x}"));
+                // A call of a Windows function that RAX provides does not get
+                // further than to its address.
+                assert!(
+                    mapping.access.contains(Access::EXECUTE)
+                        || recorded.outcome == Some(Outcome::Faulted),
+                    "{label}: instruction {position} at {address:#x} in {mapping:x?}"
+                );
+                let module = state.module_at(address);
+                places.insert(module.map_or(&mapping.name, |module| &module.path).clone());
+            }
+        }
+        places
+    }
+}
+
+/// The process that the name of a lane contains.
+pub fn lane_process(lane: &Lane) -> Option<u64> {
+    let digits = lane.start.name.strip_prefix("process ")?;
+    digits.split(',').next()?.parse().ok()
 }
 
 impl Drop for Files {
@@ -229,6 +270,134 @@ pub fn read(recording: &Recording<'_>, lane: &Lane) -> Vec<Recorded> {
         }
     }
     instructions
+}
+
+/// What a lane says about the system, and the instruction before which it says
+/// so. It begins with what the lane has from its origin.
+pub fn system(recording: &Recording<'_>, lane: &Lane) -> Vec<(u64, SystemEvent)> {
+    let mut events = Vec::new();
+    if let Some(origin) = &lane.start.origin {
+        let has_number = |lane: &&Lane| lane.id == origin.lane;
+        let parent = recording.lanes.iter().find(has_number).unwrap();
+        let inherited = system(recording, parent).into_iter();
+        let is_earlier = |(at, _): &(u64, _)| *at < origin.instruction;
+        events.extend(inherited.filter(is_earlier).map(|(_, event)| (0, event)));
+    }
+    for number in 0..lane.chunks() {
+        let chunk = recording.chunk(lane, number).unwrap();
+        for (position, event) in &chunk.events {
+            if let Event::Other { code, payload } = event {
+                let event = SystemEvent::decode(*code, payload).unwrap();
+                events.push((chunk.base() + u64::from(*position), event.unwrap()));
+            }
+        }
+    }
+    events
+}
+
+/// What the events of a lane add up to.
+#[derive(Debug, Default)]
+pub struct State {
+    pub process: Option<u64>,
+    space: u64,
+    /// Modules of each address space.
+    modules: BTreeMap<u64, Vec<Module>>,
+    /// Mappings of each address space.
+    mappings: BTreeMap<u64, Vec<Mapping>>,
+}
+
+/// Removes `length` bytes from `address` on from `mappings`, and returns what
+/// was there.
+fn cut(mappings: &mut Vec<Mapping>, address: u64, length: u64) -> Vec<Mapping> {
+    let mut removed = Vec::new();
+    for mapping in std::mem::take(mappings) {
+        let end = mapping.address + mapping.length;
+        let part = |from: u64, to: u64| {
+            let offset = mapping
+                .offset
+                .map(|offset| offset + (from - mapping.address));
+            let (address, length) = (from, to - from);
+            let mapping = mapping.clone();
+            (from < to).then_some(Mapping {
+                address,
+                length,
+                offset,
+                ..mapping
+            })
+        };
+        let first = address.clamp(mapping.address, end);
+        let last = (address + length).clamp(mapping.address, end);
+        mappings.extend(part(mapping.address, first));
+        removed.extend(part(first, last));
+        mappings.extend(part(last, end));
+    }
+    removed
+}
+
+impl State {
+    pub fn apply(&mut self, event: &SystemEvent) {
+        let modules = self.modules.entry(self.space).or_default();
+        let mappings = self.mappings.entry(self.space).or_default();
+        match event {
+            SystemEvent::Process { process, space } => {
+                (self.process, self.space) = (Some(*process), *space);
+            }
+            SystemEvent::Mapped(mapping) => {
+                cut(mappings, mapping.address, mapping.length);
+                mappings.push(mapping.clone());
+            }
+            SystemEvent::Unmapped { address, length } => {
+                assert!(!cut(mappings, *address, *length).is_empty());
+            }
+            SystemEvent::Protected {
+                address,
+                length,
+                access,
+            } => {
+                let mut changed = cut(mappings, *address, *length);
+                let size: u64 = changed.iter().map(|mapping| mapping.length).sum();
+                assert_eq!(size, *length, "protected memory is mapped");
+                changed
+                    .iter_mut()
+                    .for_each(|mapping| mapping.access = *access);
+                mappings.append(&mut changed);
+            }
+            SystemEvent::Loaded(module) => {
+                assert!(modules.iter().all(|other| other.number != module.number));
+                modules.push(module.clone());
+            }
+            SystemEvent::Unloaded { module } => {
+                let count = modules.len();
+                modules.retain(|other| other.number != *module);
+                assert_eq!(modules.len() + 1, count, "module {module} is not loaded");
+            }
+        }
+    }
+
+    pub fn after<'a>(events: impl IntoIterator<Item = &'a SystemEvent>) -> Self {
+        let mut state = Self::default();
+        events.into_iter().for_each(|event| state.apply(event));
+        state
+    }
+
+    /// The modules of the current address space.
+    pub fn modules(&self) -> &[Module] {
+        self.modules.get(&self.space).map_or(&[], Vec::as_slice)
+    }
+
+    /// The module to which `address` belongs.
+    pub fn module_at(&self, address: u64) -> Option<&Module> {
+        let holds = |module: &&Module| (module.base..module.base + module.size).contains(&address);
+        self.modules().iter().find(holds)
+    }
+
+    /// The memory to which `address` belongs.
+    pub fn mapping_at(&self, address: u64) -> Option<&Mapping> {
+        let holds = |mapping: &&Mapping| {
+            (mapping.address..mapping.address + mapping.length).contains(&address)
+        };
+        self.mappings.get(&self.space)?.iter().find(holds)
+    }
 }
 
 pub fn counts<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeMap<T, usize> {

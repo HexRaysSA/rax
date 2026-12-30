@@ -781,6 +781,55 @@ fn the_mapping_epoch_follows_changes_of_populated_pages() {
     drop(participant);
 }
 
+#[test]
+fn the_layout_epoch_follows_the_mappings() {
+    type Change = fn(&AddressSpace) -> Result<(), MmError>;
+    let changes: [(&str, Change); 5] = [
+        ("map", |s| s.map(0x40000, P, Mapping::anonymous(RW))),
+        ("protect", |s| s.protect(0x10000, P, Perms::READ)),
+        ("move", |s| s.remap(0x10000, P, 0x40000)),
+        ("unmap", |s| s.unmap(0x10000, P)),
+        ("image", |s| {
+            s.note_image(image(0x10000));
+            Ok(())
+        }),
+    ];
+    fn image(base: u64) -> WrittenImage {
+        WrittenImage {
+            base,
+            size: 2 * P,
+            path: "x".into(),
+            file: None,
+        }
+    }
+    for (name, change) in changes {
+        let s = space();
+        s.map(0x10000, 2 * P, Mapping::anonymous(RW)).unwrap();
+        let before = s.layout_epoch();
+        s.write(0x10000, &[1]).unwrap();
+        s.discard(0x10000, P).unwrap();
+        assert_eq!(s.layout_epoch(), before, "contents are no mapping");
+        change(&s).unwrap();
+        assert_ne!(s.layout_epoch(), before, "{name}");
+    }
+
+    // An image is known as long as its first page is still there.
+    let s = space();
+    s.map(0x10000, 4 * P, Mapping::anonymous(RW)).unwrap();
+    s.note_image(image(0x10000));
+    s.note_image(image(0x12000));
+    let images = |s: &AddressSpace| {
+        let images = s.layout().1.into_iter().map(|image| image.base);
+        images.collect::<Vec<_>>()
+    };
+    s.protect(0x10000, P, Perms::READ).unwrap();
+    s.unmap(0x11000, P).unwrap();
+    assert_eq!(images(&s), [0x10000, 0x12000]);
+    assert_eq!(images(&s.process_snapshot().unwrap()), [0x10000, 0x12000]);
+    s.map(0x10000, P, Mapping::anonymous(RW)).unwrap();
+    assert_eq!(images(&s), [0x12000]);
+}
+
 /// A thread works with its own memory most of the time, which interrupts none of
 /// the others.
 #[test]

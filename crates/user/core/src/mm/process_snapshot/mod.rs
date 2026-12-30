@@ -62,6 +62,7 @@ impl AddressSpace {
                 arena,
                 table,
                 vmas: Mutex::new(vmas.clone()),
+                layout_epoch: std::sync::atomic::AtomicU64::new(0),
                 code: Mutex::new(self.inner.code.lock().unwrap().clone()),
                 epoch: std::sync::atomic::AtomicU64::new(self.code_epoch()),
                 mapping_epoch: std::sync::atomic::AtomicU64::new(0),

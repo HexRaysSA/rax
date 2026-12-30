@@ -66,8 +66,19 @@ pub struct RecordArgs {
     pub record_range: Vec<Range>,
     /// Start of the module to which offsets refer. `rax-user` uses the program
     /// by default. `rax` cannot know the module.
-    #[arg(long, value_name = "ADDRESS", value_parser = parse_number, requires = "record")]
+    #[arg(
+        long,
+        value_name = "ADDRESS",
+        value_parser = parse_number,
+        requires = "record",
+        conflicts_with = "record_module"
+    )]
     pub record_base: Option<u64>,
+    /// Module to which offsets refer, for example a library of a program. It
+    /// is the name of the file, or its path in the guest if several modules
+    /// have that name. Offsets have no meaning while it is not loaded.
+    #[arg(long, value_name = "MODULE", requires = "record")]
+    pub record_module: Option<String>,
     /// Record only this virtual CPU of a machine. The option can occur several
     /// times.
     #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
@@ -140,6 +151,14 @@ impl RecordArgs {
                     .into(),
             );
         }
+        if self.record_module.is_some() && !plan.is_relative() {
+            return Err(
+                "--record-module selects the module to which offsets refer, but there is no \
+                 offset; use --record-start-offset, --record-end-offset or --record-range with \
+                 plus signs"
+                    .into(),
+            );
+        }
         let contexts = match guest {
             Guest::Program if !self.record_cpu.is_empty() => {
                 return Err(
@@ -154,6 +173,13 @@ impl RecordArgs {
                 return Err(
                     "--record-thread and --record-process need an operating system that RAX \
                      provides; for a machine, use --record-cpu"
+                        .into(),
+                );
+            }
+            Guest::Machine if self.record_module.is_some() => {
+                return Err(
+                    "--record-module needs an operating system that RAX provides; for a \
+                     machine, use --record-base"
                         .into(),
                 );
             }
@@ -177,6 +203,7 @@ impl RecordArgs {
             compression: self.record_compression.unwrap_or_default(),
             max_size: self.record_max_size,
             base: self.record_base,
+            module: self.record_module.clone(),
             ..Settings::new(path.clone())
         }))
     }
@@ -289,6 +316,14 @@ mod tests {
         reject(machine, "--record-process 1", "--record-cpu");
         reject(machine, "--record-start-offset 0", "--record-base");
         reject(machine, "--record-range +0:+1", "--record-base");
+        let options = "--record-module x.so --record-start-offset 0";
+        reject(machine, options, "--record-base");
+        assert_eq!(
+            settings(program, options).unwrap().module.as_deref(),
+            Some("x.so")
+        );
+        reject(program, &format!("{options} --record-base 1"), "cannot be");
+        reject(program, "--record-module x.so", "no offset");
         reject(program, "--record-repeat", "--record-start");
         reject(program, "--record-max-windows 1", "--record-repeat");
         reject(program, "--record-limit 0", "at least 1");

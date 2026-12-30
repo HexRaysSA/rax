@@ -9,16 +9,21 @@
 //! A process that forks calls [`before_fork`], and then [`forked`] in the
 //! child. Both continue the same recording, and the last process to detach
 //! completes the file.
+//!
+//! [`observe`] tells what the address space of the guest contains. A lane
+//! reports it with its first instruction, and later what has changed.
 
 mod control;
 mod file;
 mod lane;
+mod layout;
 mod plan;
 mod queue;
 #[cfg(test)]
 mod tests;
 mod track;
 
+pub use layout::{Loaded, Region, Source};
 pub use plan::{Place, Plan, Range, parse_number, parse_size};
 
 use crate::arch::{Architecture, Isa};
@@ -29,7 +34,6 @@ use crate::page::Compression;
 use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
-use plan::Points;
 use rax_core::stops::StopRanges;
 use std::cell::Cell;
 use std::fmt;
@@ -60,6 +64,8 @@ thread_local! {
     /// Whether the last instruction of this thread is recorded. The next one
     /// probably is as well.
     static IS_RECORDING: Cell<bool> = const { Cell::new(false) };
+    /// The address space, and its version, that the lane knows.
+    static OBSERVED: Cell<Option<(u64, u64)>> = const { Cell::new(None) };
 }
 
 /// The contexts to record. An empty list selects all.
@@ -87,7 +93,7 @@ pub struct Context {
     /// [`CONTEXTS`](crate::chunk::CONTEXTS).
     pub number: u64,
     /// Number of the address space. Each one has its own versions of the code,
-    /// see [`Here::code`].
+    /// see [`Here::code`], and its own contents, see [`observe`].
     pub space: u64,
     /// Start of the program that the process runs.
     pub program: Option<u64>,
@@ -118,6 +124,11 @@ pub struct Settings {
     /// Start of the module to which offsets refer, if that is not the program
     /// of each process.
     pub base: Option<u64>,
+    /// Name or path of the module to which offsets refer. They have no meaning
+    /// while it is not loaded. [`Self::base`] takes precedence.
+    pub module: Option<String>,
+    /// What this process tells about the guest apart from its instructions.
+    pub reports: Capabilities,
     /// See [`Config::properties`].
     pub properties: Vec<(String, String)>,
 }
@@ -134,12 +145,16 @@ impl Settings {
             chunk_instructions: CHUNK_INSTRUCTIONS,
             max_size: None,
             base: None,
+            module: None,
+            reports: Capabilities::default(),
             properties: Vec::new(),
         }
     }
 
     fn capabilities(&self) -> Result<Capabilities> {
-        let always = Capabilities::OUTCOMES.with(Capabilities::TRANSITIONS);
+        let always = Capabilities::OUTCOMES
+            .with(Capabilities::TRANSITIONS)
+            .with(self.reports);
         match self.profile {
             Profile::Coverage => Ok(always),
             Profile::Instructions => Ok(always.with(Capabilities::INSTRUCTION_BYTES)),
@@ -166,8 +181,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Session {
-    fn points(&self, program: Option<u64>) -> Points {
-        self.settings.plan.points(self.settings.base.or(program))
+    /// Whether contexts belong to processes of an emulated operating system.
+    fn has_processes(&self) -> bool {
+        matches!(self.lanes, LaneKind::Process | LaneKind::Thread)
     }
 
     fn lane_name(&self, context: Context) -> String {
@@ -279,9 +295,33 @@ pub fn enter(context: Context) {
             lane.enter(context);
             Some(lane)
         }
-        None => current().map(|session| Box::new(Lane::new(session, context))),
+        None => new_lane(context),
     };
     LANE.set(lane);
+}
+
+fn new_lane(context: Context) -> Option<Box<Lane>> {
+    OBSERVED.set(None);
+    current().map(|session| Box::new(Lane::new(session, context)))
+}
+
+/// The address space with this number is in the state `version` before the next
+/// instruction of this thread. `read` lists its regions in ascending order. It
+/// is only called if this thread does not know that state.
+#[inline]
+pub fn observe(space: u64, version: u64, read: impl FnOnce() -> Vec<Region>) {
+    if OBSERVED.get() != Some((space, version)) {
+        observe_now(space, version, read);
+    }
+}
+
+#[cold]
+fn observe_now(space: u64, version: u64, read: impl FnOnce() -> Vec<Region>) {
+    if let Some(mut lane) = LANE.take() {
+        lane.observe(space, version, read);
+        LANE.set(Some(lane));
+        OBSERVED.set(Some((space, version)));
+    }
 }
 
 /// An instruction that is about to run.
@@ -309,7 +349,7 @@ pub struct Step(Box<Lane>);
 pub fn begin(here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> Option<Step> {
     let mut lane = match LANE.take() {
         Some(lane) => lane,
-        None => Box::new(Lane::new(current()?, Context::default())),
+        None => new_lane(Context::default())?,
     };
     if lane.begin(here, fetch) {
         return Some(Step(lane));
@@ -432,7 +472,7 @@ pub fn cancel() {
 }
 
 /// What is known about a recording when a process detaches from it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Totals {
     /// Recorded instructions of all lanes that have ended.
     pub instructions: u64,
@@ -443,6 +483,8 @@ pub struct Totals {
     pub reason: EndReason,
     /// Other processes that still record.
     pub processes: u32,
+    /// What the user should know about the module to which offsets refer.
+    pub advice: Option<String>,
 }
 
 impl fmt::Display for Totals {
@@ -454,6 +496,9 @@ impl fmt::Display for Totals {
         write!(f, ", {} omitted; {}", self.omitted, self.reason)?;
         if self.processes != 0 {
             write!(f, "; processes that still record: {}", self.processes)?;
+        }
+        if let Some(advice) = &self.advice {
+            write!(f, "; {advice}")?;
         }
         Ok(())
     }
@@ -482,6 +527,11 @@ pub fn detach() -> Option<Result<Totals>> {
         windows: control.windows(),
         reason,
         processes,
+        advice: session
+            .settings
+            .module
+            .as_ref()
+            .and_then(|name| control.advice(name)),
     };
     Some(match error {
         Some(error) => Err(error),

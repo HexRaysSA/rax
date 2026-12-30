@@ -4,6 +4,7 @@
 //! An instruction of any selected context can begin or end a window, which
 //! then holds for all of them.
 
+use super::layout::Match;
 use super::plan::{Plan, Point, Points};
 use crate::file::EndReason;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -94,6 +95,9 @@ pub(super) struct Control {
     pub lanes: AtomicU32,
     /// Processes that can still write to the file.
     pub processes: AtomicU32,
+    /// Whether the module to which offsets refer was found, see
+    /// [`Self::found`].
+    module: AtomicU32,
 }
 
 impl Control {
@@ -231,6 +235,30 @@ impl Control {
                     .find(|reason| *reason as u8 == code)
             })
             .flatten()
+    }
+
+    /// Remembers what a process knows about the module to which offsets refer.
+    pub fn found(&self, module: Match) {
+        let known = match module {
+            Match::None => return,
+            Match::One(_) => 1,
+            Match::Several(_) => 2,
+        };
+        if self.module.load(Ordering::Relaxed) < known {
+            self.module.fetch_max(known, Ordering::Relaxed);
+        }
+    }
+
+    /// Something that the user should know about the module `name`.
+    pub fn advice(&self, name: &str) -> Option<String> {
+        match self.module.load(Ordering::Relaxed) {
+            0 => Some(format!("no module with the name `{name}` was loaded")),
+            1 => None,
+            _ => Some(format!(
+                "several modules have the name `{name}`; offsets refer to the one that was \
+                 loaded first, and a path selects another one"
+            )),
+        }
     }
 
     /// Number of windows that have begun.

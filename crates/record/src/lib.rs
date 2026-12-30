@@ -23,11 +23,13 @@ pub mod column;
 pub mod file;
 pub mod flow;
 pub mod form;
+pub mod image;
 pub mod learn;
 pub mod page;
 pub mod rule;
 pub mod session;
 pub mod shadow;
+pub mod system;
 #[cfg(test)]
 mod testing;
 pub mod transcript;

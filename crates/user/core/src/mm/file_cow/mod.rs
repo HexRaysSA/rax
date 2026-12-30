@@ -96,6 +96,7 @@ impl AddressSpace {
             });
         self.publish(&mut change, start, len);
         vmas.coalesce(start, end);
+        self.layout_changed();
         drop(vmas);
         self.complete(change);
         Ok(())

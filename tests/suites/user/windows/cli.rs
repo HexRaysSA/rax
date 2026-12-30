@@ -112,6 +112,12 @@ fn a_recording_has_the_instructions_of_a_program() {
                 .arg(&program);
             let output = run(command);
             assert!(files.compare(&label) >= threads, "{label}: {output:?}");
+            // The program runs, and libraries that RAX provides.
+            let places = files.places(&label);
+            let name = program.file_name().unwrap().to_str().unwrap();
+            let has = |end: &str| places.iter().any(|path| path.ends_with(end));
+            assert!(has(&format!("\\{name}")), "{label}: {places:?}");
+            assert!(has(".dll"), "{label}: {places:?}");
         }
     }
 }

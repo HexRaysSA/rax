@@ -586,7 +586,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         observe: &mut impl FnMut(u64, u64, &M) -> Result<(), String>,
     ) -> Option<(u64, Option<A64Exit>)> {
         let pc = self.cpu.get_pc();
-        let skip = recording::skip(pc, budget)?;
+        let skip = recording::skip(&self.space, pc, budget)?;
         let owner = self.cpu.pc_bounds();
         let bounds = recording::bounds(&skip, pc, owner);
         let started = self.cpu.instruction_count();

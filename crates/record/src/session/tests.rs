@@ -3,6 +3,8 @@
 use super::*;
 use crate::chunk::Event;
 use crate::file::{Lane as Recorded, Recording};
+use crate::image::Image;
+use crate::system::SystemEvent;
 use std::fmt::Write;
 
 /// A process has one recording, so the tests take turns.
@@ -80,6 +82,10 @@ fn describe_lane(recording: &Recording<'_>, lane: &Recorded) -> String {
                     }
                     Event::Outcome(Outcome::Faulted) => marks.push_str(" !"),
                     Event::Outcome(Outcome::Emulated) => marks.push_str(" ~"),
+                    Event::Other { code, payload } => {
+                        let event = SystemEvent::decode(*code, payload).unwrap().unwrap();
+                        marks.push_str(&describe_system(event));
+                    }
                     event => panic!("{event:?}"),
                 }
             }
@@ -103,6 +109,19 @@ fn describe_lane(recording: &Recording<'_>, lane: &Recorded) -> String {
         write!(text, " {:?} -{}", end.reason, end.omitted.unwrap()).unwrap();
     }
     text
+}
+
+/// Most tests have no address spaces, so that all of them have the number 0.
+fn describe_system(event: SystemEvent) -> String {
+    match event {
+        SystemEvent::Process { space: 0, .. } => String::new(),
+        SystemEvent::Process { process, space } => format!(" p{process}/{space}"),
+        SystemEvent::Loaded(module) => format!(" +{}@{:x}", module.number, module.base),
+        SystemEvent::Unloaded { module } => format!(" -{module}"),
+        SystemEvent::Mapped(mapping) => format!(" [{:x}", mapping.address),
+        SystemEvent::Unmapped { address, .. } => format!(" ]{address:x}"),
+        event => panic!("{event:?}"),
+    }
 }
 
 fn enter(process: u32, number: u64) {
@@ -260,6 +279,109 @@ fn offsets_follow_the_loaded_program() {
     }
     let (_, lanes) = test.end();
     assert_eq!(lanes, ["process 1 w0 c1 102 103 w1 202 203 GuestExit -7"]);
+}
+
+fn enter_space(process: u32, number: u64, space: u64) {
+    super::enter(Context {
+        process,
+        number,
+        space,
+        program: None,
+    });
+}
+
+/// The address space contains only code of these modules.
+fn observe_modules(space: u64, version: u64, modules: &[(u64, &str)]) {
+    let region = |(base, path): &(u64, &str)| {
+        let mut image = Image::default();
+        image.size = 0x100;
+        Region {
+            start: *base,
+            end: base + 0x100,
+            image: Some(Loaded {
+                base: *base,
+                image: image.into(),
+                path: (*path).into(),
+            }),
+            ..Region::default()
+        }
+    };
+    observe(space, version, || modules.iter().map(region).collect());
+}
+
+#[test]
+fn the_first_instruction_finds_the_state_of_the_system() {
+    let test = Test::new("system", |settings| {
+        settings.plan.start = Some(Place::Address(0x101));
+        settings.plan.end = Some(Place::Address(0x103));
+        settings.plan.repeat = true;
+    });
+    enter_space(1, 1, 5);
+    observe_modules(5, 0, &[(0x100, "a"), (0x200, "b")]);
+    run([0x100]);
+    observe_modules(5, 1, &[(0x100, "a")]);
+    run([0x101]);
+    observe_modules(5, 2, &[(0x100, "a"), (0x300, "c")]);
+    run([0x102]);
+    // Nothing is reported while no window is open.
+    observe_modules(5, 3, &[(0x100, "a")]);
+    run([0x103]);
+    observe_modules(5, 4, &[(0x100, "a"), (0x400, "d")]);
+    run([0x101]);
+    // Another process has other modules, and the first one still knows its own.
+    enter_space(2, 2, 6);
+    observe_modules(6, 4, &[(0x100, "a")]);
+    run([0x102]);
+    enter_space(1, 1, 5);
+    observe_modules(5, 4, &[]);
+    run([0x102]);
+    let (_, lanes) = test.end();
+    let expected = "process 1 w0 c1 p1/5 +0@100 [100 101 +1@300 [300 102 \
+                    w1 -1 +2@400 ]300 [400 101 c2 p2/6 +3@100 [100 102 c1 p1/5 102 GuestExit -2";
+    assert_eq!(lanes, [expected]);
+}
+
+#[test]
+fn offsets_can_refer_to_a_module_by_its_name() {
+    let test = Test::new("module", |settings| {
+        settings.module = Some("b.so".into());
+        settings.plan.start = Some(Place::Offset(1));
+        settings.plan.end = Some(Place::Offset(2));
+        settings.plan.repeat = true;
+    });
+    enter_space(1, 1, 5);
+    run([1, 0x201]);
+    observe_modules(5, 0, &[(0x100, "/a.so"), (0x200, "/b.so")]);
+    run([1, 0x101, 0x201, 0x202]);
+    // It is loaded somewhere else, and then unloaded.
+    observe_modules(5, 1, &[(0x300, "/b.so")]);
+    run([0x201, 0x301, 0x302]);
+    observe_modules(5, 2, &[]);
+    run([0x301]);
+    let (totals, lanes) = test.end();
+    let expected = "process 1 w0 c1 p1/5 +0@100 +1@200 [100 [200 201 \
+                    w1 -0 -1 +2@300 ]100 [300 301 GuestExit -8";
+    assert_eq!(lanes, [expected]);
+    assert_eq!(totals.advice, None);
+}
+
+#[test]
+fn a_module_that_is_missing_or_ambiguous_is_pointed_out() {
+    let run_with = |modules: &[(u64, &str)]| {
+        let test = Test::new("advice", |settings| {
+            settings.module = Some("b.so".into());
+            settings.plan.start = Some(Place::Offset(1));
+        });
+        enter_space(1, 1, 5);
+        observe_modules(5, 0, modules);
+        run([0x100]);
+        test.end().0
+    };
+    let totals = run_with(&[(0x100, "/a.so")]);
+    assert_eq!(totals.reason, EndReason::NeverTriggered);
+    assert!(totals.to_string().contains("no module"), "{totals}");
+    let totals = run_with(&[(0x100, "/a/b.so"), (0x200, "/b/b.so")]);
+    assert!(totals.to_string().contains("several modules"), "{totals}");
 }
 
 #[test]

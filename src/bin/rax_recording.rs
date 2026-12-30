@@ -7,8 +7,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
+use rax_record::chunk::Event;
 use rax_record::file::{Capabilities, Lane, Recording};
 use rax_record::page::PageKind;
+use rax_record::system::{Module, SystemEvent};
 use rax_record::wire::Result;
 
 #[derive(Parser, Debug)]
@@ -34,6 +36,12 @@ enum Command {
         #[arg(value_name = "FILE")]
         file: PathBuf,
     },
+    /// List the loaded images that recorded instructions found, with their
+    /// addresses, identity and lifetime
+    Modules {
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+    },
     /// Check every digest and restore every instruction
     Verify {
         #[arg(value_name = "FILE")]
@@ -47,6 +55,7 @@ const NOT_ACCESSIBLE: u8 = 3;
 fn main() -> ExitCode {
     let (file, run): (_, fn(&[u8]) -> Result<String>) = match Cli::parse().command {
         Command::Info { file } => (file, info),
+        Command::Modules { file } => (file, modules),
         Command::Verify { file } => (file, verify),
     };
     let fail = |path: &Path, error: &dyn std::fmt::Display, code| {
@@ -126,11 +135,8 @@ fn info(bytes: &[u8]) -> Result<String> {
     let present = known.filter(|(capability, _)| config.capabilities.contains(*capability));
     let names: Vec<_> = present.map(|(_, name)| *name).collect();
     let _ = writeln!(text, "contains: {}", names.join(", "));
-    let _ = write!(text, "identity: ");
-    for byte in recording.directory.identity {
-        let _ = write!(text, "{byte:02x}");
-    }
-    let _ = writeln!(text, "\nsize: {} bytes", bytes.len());
+    let identity = hexadecimal(&recording.directory.identity);
+    let _ = writeln!(text, "identity: {identity}\nsize: {} bytes", bytes.len());
     let count = total(&recording)?;
     if count != 0 {
         let bits = bytes.len() as f64 * 8.0 / count as f64;
@@ -173,6 +179,110 @@ fn info(bytes: &[u8]) -> Result<String> {
         text.push('\n');
     }
     Ok(text)
+}
+
+fn hexadecimal(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
+}
+
+/// A module, and the instructions of its lane during which it was loaded.
+struct Loaded {
+    module: Module,
+    /// The process and its address space.
+    place: Option<(u64, u64)>,
+    first: u64,
+    end: Option<u64>,
+}
+
+fn modules(bytes: &[u8]) -> Result<String> {
+    let recording = Recording::open(bytes)?;
+    if !recording
+        .config
+        .capabilities
+        .contains(Capabilities::MODULES)
+    {
+        return Ok("The recording does not tell which modules were loaded.\n".into());
+    }
+    let mut text = String::new();
+    for lane in &recording.lanes {
+        let _ = write!(text, "lane {}", lane.id);
+        if let Some(origin) = &lane.start.origin {
+            let (parent, at) = (origin.lane, origin.instruction);
+            let _ = write!(text, ", which also has those of lane {parent} at {at}");
+        }
+        text.push('\n');
+        for loaded in lane_modules(&recording, lane)? {
+            let module = &loaded.module;
+            let last = module.base.wrapping_add(module.size).wrapping_sub(1);
+            let path = module.path.escape_debug();
+            let _ = write!(text, "  {:#x}-{last:#x} {path}\n    ", module.base);
+            if let Some((process, _)) = loaded.place {
+                let _ = write!(text, "process {process}, ");
+            }
+            let _ = write!(text, "from instruction {}", loaded.first);
+            if let Some(end) = loaded.end {
+                let _ = write!(text, " to {end}");
+            }
+            let _ = write!(text, ", linked for {:#x}", module.preferred);
+            if module.is_program {
+                text.push_str(", the program");
+            }
+            if !module.identity.is_empty() {
+                let _ = write!(text, ", identity {}", hexadecimal(&module.identity));
+            }
+            if let Some(digest) = &module.digest {
+                let _ = write!(text, ", SHA-256 {}", hexadecimal(digest));
+            }
+            text.push('\n');
+        }
+    }
+    Ok(text)
+}
+
+/// Modules that a lane has reported itself.
+fn lane_modules(recording: &Recording<'_>, lane: &Lane) -> Result<Vec<Loaded>> {
+    let mut modules: Vec<Loaded> = Vec::new();
+    let mut place = None;
+    for number in 0..lane.chunks() {
+        let chunk = recording.chunk(lane, number)?;
+        for (position, event) in &chunk.events {
+            let Event::Other { code, payload } = event else {
+                continue;
+            };
+            let at = chunk.base() + u64::from(*position);
+            match SystemEvent::decode(*code, payload)? {
+                Some(SystemEvent::Process { process, space }) => {
+                    place = Some((process, space));
+                    // A process that runs another program has lost the modules
+                    // of the previous one.
+                    let is_gone = |loaded: &&mut Loaded| {
+                        let place = loaded.place;
+                        place.is_some_and(|place| place.0 == process && place.1 != space)
+                    };
+                    for loaded in modules.iter_mut().filter(is_gone) {
+                        loaded.end.get_or_insert(at);
+                    }
+                }
+                Some(SystemEvent::Loaded(module)) => modules.push(Loaded {
+                    module,
+                    place,
+                    first: at,
+                    end: None,
+                }),
+                Some(SystemEvent::Unloaded { module }) => {
+                    let has_number = |loaded: &&mut Loaded| loaded.module.number == module;
+                    if let Some(loaded) = modules.iter_mut().find(has_number) {
+                        loaded.end = Some(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(modules)
 }
 
 fn verify(bytes: &[u8]) -> Result<String> {

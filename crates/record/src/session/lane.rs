@@ -1,6 +1,7 @@
 //! Records what one host thread runs.
 
 use super::control::Verdict;
+use super::layout::{Layout, Match, Region};
 use super::plan::{Point, Points};
 use super::queue::{Receiver, Sender, queue};
 use super::track::Track;
@@ -9,6 +10,7 @@ use crate::chunk::{Capture, Event, Outcome};
 use crate::file::{EndReason, Profile};
 use crate::flow;
 use crate::form::Site;
+use crate::system::SystemEvent;
 use crate::wire::{FormatError, Result};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -60,8 +62,19 @@ pub(super) struct Lane {
     capture: Capture,
     sites: Sites,
     points: Points,
+    /// Start of the module to which offsets refer, if it is loaded.
+    base: Option<u64>,
     context: Context,
     is_selected: bool,
+    /// Address spaces by their number.
+    spaces: HashMap<u64, Layout>,
+    /// Number for the next module.
+    modules: u64,
+    /// Process and address space of the last recorded instruction.
+    place: Option<(u32, u64)>,
+    /// Whether the next recorded instruction finds another system than the last
+    /// one.
+    has_news: bool,
     /// Window and context of the last recorded instruction.
     last: Option<(u64, u64)>,
     /// Instructions of the window that were excluded since then.
@@ -72,19 +85,26 @@ pub(super) struct Lane {
 
 impl Lane {
     pub fn new(session: Arc<Session>, context: Context) -> Self {
-        Self {
-            points: session.points(context.program),
+        let mut lane = Self {
+            points: session.settings.plan.points(None),
+            base: None,
             is_selected: session.settings.filter.selects(context),
             encoder: Encoder::Unopened,
             capture: Capture::default(),
             sites: Sites::default(),
             context,
+            spaces: HashMap::new(),
+            modules: 0,
+            place: None,
+            has_news: session.has_processes(),
             last: None,
             gap: 0,
             omitted: 0,
             action: Action::Ignore,
             session,
-        }
+        };
+        lane.locate();
+        lane
     }
 
     pub fn session(&self) -> &Session {
@@ -98,11 +118,46 @@ impl Lane {
         }
         let previous = std::mem::replace(&mut self.context, context);
         self.is_selected = self.session.settings.filter.selects(context);
-        if previous.program != context.program {
-            self.points = self.session.points(context.program);
-        }
         if previous.space != context.space {
             self.sites.forget();
+        }
+        if (previous.space, previous.program) != (context.space, context.program) {
+            self.locate();
+        }
+        self.has_news |= self.session.has_processes()
+            && (previous.process, previous.space) != (context.process, context.space);
+    }
+
+    /// The address space `space` is in the state `version`, which `read` can
+    /// describe.
+    pub fn observe(&mut self, space: u64, version: u64, read: impl FnOnce() -> Vec<Region>) {
+        let layout = self.spaces.entry(space).or_default();
+        if layout.version() != Some(version) {
+            layout.update(version, read());
+            self.has_news = true;
+            self.locate();
+        }
+    }
+
+    /// Finds the module to which offsets refer.
+    fn locate(&mut self) {
+        let settings = &self.session.settings;
+        let base = match (settings.base, &settings.module) {
+            (Some(base), _) => Some(base),
+            (None, None) => self.context.program,
+            (None, Some(name)) => {
+                let layout = self.spaces.get(&self.context.space);
+                let found = layout.map_or(Match::None, |layout| layout.find(name));
+                self.session.control.found(found);
+                match found {
+                    Match::None => None,
+                    Match::One(base) | Match::Several(base) => Some(base),
+                }
+            }
+        };
+        if self.base != base {
+            self.base = base;
+            self.points = settings.plan.points(base);
         }
     }
 
@@ -152,7 +207,7 @@ impl Lane {
     fn connect(&mut self, window: u64) {
         let context = self.context.number;
         let now = Some((window, context));
-        if self.last == now && self.gap == 0 {
+        if self.last == now && self.gap == 0 && !self.has_news {
             return;
         }
         if self.last.map(|last| last.0) != Some(window) {
@@ -166,6 +221,24 @@ impl Lane {
         }
         self.gap = 0;
         self.last = now;
+        if std::mem::take(&mut self.has_news) {
+            self.report();
+        }
+    }
+
+    /// Reports the process and what has changed in its address space.
+    #[cold]
+    fn report(&mut self) {
+        let (process, space) = (self.context.process, self.context.space);
+        if self.place.replace((process, space)) != Some((process, space)) {
+            let process = process.into();
+            let event = SystemEvent::Process { process, space };
+            self.capture.event(event.encode());
+        }
+        if let Some(layout) = self.spaces.get_mut(&space) {
+            let tell = |event: SystemEvent| self.capture.event(event.encode());
+            layout.report(&mut self.modules, self.context.program, tell);
+        }
     }
 
     fn site(&mut self, here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> u32 {

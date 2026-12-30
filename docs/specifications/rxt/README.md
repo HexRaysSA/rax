@@ -158,14 +158,16 @@ contains; a reader must show everything else as unavailable:
 | 4, 5 | Address and contents of every read, every write. |
 | 6 | Memory that changes outside the recorded instructions is reported. |
 | 7 | Addresses of accesses are physical. |
-| 8, 9, 10, 11 | Modules, mappings, system calls, exceptions. |
+| 8, 9 | The modules and the mappings that each instruction found are reported as [system events](#system-events). |
+| 10, 11 | System calls, exceptions. |
 | 12 | The lanes ran one after the other, so epochs order them exactly. |
 | 13 | Instructions that did not simply retire have an [outcome](#events). |
 | 14 | An instruction followed the previous one of its context directly, unless a gap or a window lies between them. |
 | 15 | Registers that change outside the recorded instructions are reported. |
 
-RAX sets bits 13 and 14 in every recording. They are missing where a recording
-was made from another trace that does not tell.
+RAX sets bits 13 and 14 in every recording, and bits 8 and 9 in those of
+programs. Bits 13 and 14 are missing where a recording was made from another
+trace that does not tell.
 
 **Stream 3, properties:** pairs of names and values, each a count and UTF-8
 bytes. They are for people and do not influence reading.
@@ -468,14 +470,57 @@ instruction.
 | 11, 12 | Unknown transfer, read and write | address, length | An access, or a part of one, whose contents were not observed. After a write the shadow forgets the bytes, as with code 4. |
 
 Addresses, lengths and numbers are varints. Codes below 64 that are not listed
-are errors. Codes from 64 on do not influence how a chunk is read, so a reader may
-ignore those that it does not know.
+are errors. Codes from 64 on are [system events](#system-events). They do not
+influence how a chunk is read, so a reader may ignore those that it does not know.
 
 With capability 14, an instruction follows the previous one of the same context
 and lane directly, unless a gap or the start of a window lies between them. A window also starts
 where a chunk begins in another window than the one in which the previous chunk of
 the lane ended. A recording can be limited to some contexts. Instructions of the
 others are not in the recording and cause no gap.
+
+### System events
+
+They tell to what the instructions belong and what surrounds them. Numbers are
+varints. Bytes and text (UTF-8) follow their count. More fields can be added at the
+end of a payload, which a reader skips.
+
+| Code | Event | Payload |
+|---:|---|---|
+| 64 | Process | process, address space |
+| 67 | Loaded | module, base, size, preferred base, flags (bit 0: the program of the process), format, identity (bytes), SHA-256 of the file (no or 32 bytes), path (text) |
+| 68 | Unloaded | module |
+| 69 | Mapped | address, length, access, 0 or 1 and the position in the file, name (text) |
+| 70 | Unmapped | address, length |
+| 71 | Protected | address, length, access |
+
+What an event describes holds until another one changes it: also in the chunks
+that follow, and in lanes that separate later. The state that an instruction finds
+is thus the result of the system events from the start of its lane up to its own
+position. A lane with an origin begins with the state that the origin has after
+its events at positions before the instruction of the separation, not at it.
+
+- **Process** (64) also names the address space to which the following
+  instructions and events 67 to 71 belong. Each address space of a lane has its own
+  number, modules and mappings. They stay valid while another one is active. A
+  process that gets another address space has given up the previous one, for
+  example because it runs another program. The process is the one that the emulated
+  operating system shows to its programs.
+- **Loaded** (67) is an image file whose code is mapped. A module number is used
+  once in a lane and its origins, also when the same file is loaded again. The size
+  goes from the first to the last byte, and parts in between can belong to something
+  else. A program that runs at `address` executes what the linker has placed at
+  `address - base + preferred base`. Formats are 1 ELF, 2 Mach-O, 3 PE and 4 dyld
+  shared cache; others are unknown. The identity is the GNU build ID of ELF, the
+  UUID of Mach-O and shared caches, or for PE the GUID and age of its debug
+  information, else its time stamp and size, as they are in the file. It can be
+  empty.
+- **Mapped** (69) replaces what was in the range. The access has bits for reading
+  (1), writing (2), executing (4) and for memory that is shared (8). The name is the
+  path of the file or tells the purpose, and can be empty.
+- With bit 8 or 9 of the capabilities, the state is that of the moment when the
+  instruction ran. Changes that nothing recorded could observe are reported
+  together, and only their result.
 
 ### Memory shadow
 
