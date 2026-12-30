@@ -92,7 +92,8 @@ pub struct RecordArgs {
     /// times.
     #[arg(long, value_name = "ID", value_delimiter = ',', requires = "record")]
     pub record_process: Vec<u32>,
-    /// Record again whenever execution returns to the start address.
+    /// Record again whenever execution returns to the start address. The end
+    /// address and --record-limit then apply to each of these recordings.
     #[arg(long, requires = "record")]
     pub record_repeat: bool,
     /// Stop after COUNT recordings of a repeated range.
