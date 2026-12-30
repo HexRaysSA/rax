@@ -3,6 +3,7 @@
 use crate::chunk::{CONTEXTS, Summary};
 use crate::page::{Page, PageBuilder, PageKind};
 use crate::shadow::{READ, WRITTEN};
+use crate::spans::{Bits, SpanLists};
 use crate::wire::{Cursor, FormatError, Result, put_signed, put_varint};
 use std::collections::HashMap;
 
@@ -19,6 +20,7 @@ mod stream {
     pub const PAGE_WRITES: u16 = 7;
     pub const CONTEXTS: u16 = 8;
     pub const CONTEXT_CHUNKS: u16 = 9;
+    pub const PAGE_SPANS: u16 = 10;
 }
 
 /// A set of chunks of one index page.
@@ -76,6 +78,17 @@ impl Posting {
             bits = self.0[word];
         }
         Some(word * 64 + 63 - bits.leading_zeros() as usize)
+    }
+
+    /// How many chunks of the set come before `chunk`.
+    pub fn rank(&self, chunk: usize) -> usize {
+        let words = &self.0[..chunk / 64];
+        let last = self.0.get(chunk / 64).unwrap_or(&0) & !(u64::MAX << (chunk % 64));
+        words
+            .iter()
+            .chain([&last])
+            .map(|word| word.count_ones() as usize)
+            .sum()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
@@ -146,6 +159,26 @@ pub struct ChunkEntry {
     pub barrier: bool,
 }
 
+/// Which chunks use a memory page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageEntry {
+    pub number: u64,
+    /// Chunks that read the page, and those that changed it.
+    pub reads: Posting,
+    pub writes: Posting,
+    /// The bytes that each chunk of either set used, in the order of the
+    /// chunks.
+    pub spans: SpanLists,
+}
+
+impl PageEntry {
+    /// Whether the index says that `chunk` uses all these bytes.
+    pub fn covers(&self, chunk: usize, bits: &Bits) -> bool {
+        let chunks = self.reads.union(&self.writes);
+        chunks.contains(chunk) && self.spans.covers(chunks.rank(chunk), bits)
+    }
+}
+
 /// The index of up to [`GROUP`] consecutive chunks of a lane.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
@@ -154,8 +187,8 @@ pub struct Index {
     pub chunks: Vec<ChunkEntry>,
     /// Executions and chunks of each form, by ascending form.
     pub forms: Vec<(u32, u64, Posting)>,
-    /// Chunks that read and wrote each memory page, by ascending page.
-    pub pages: Vec<(u64, Posting, Posting)>,
+    /// Memory pages in ascending order.
+    pub pages: Vec<PageEntry>,
     /// Chunks in which each context ran, by ascending context.
     pub contexts: Vec<(u64, Posting)>,
 }
@@ -170,13 +203,23 @@ impl Index {
         Some((self.forms[at].1, &self.forms[at].2))
     }
 
-    /// The chunks that read and that wrote a memory page.
-    pub fn page(&self, page: u64) -> Option<(&Posting, &Posting)> {
+    pub fn page(&self, page: u64) -> Option<&PageEntry> {
         let at = self
             .pages
-            .binary_search_by_key(&page, |entry| entry.0)
+            .binary_search_by_key(&page, |entry| entry.number)
             .ok()?;
-        Some((&self.pages[at].1, &self.pages[at].2))
+        Some(&self.pages[at])
+    }
+
+    /// Whether both say the same, apart from the used bytes of the pages.
+    pub fn agrees(&self, other: &Self) -> bool {
+        let same = |(own, other): (&PageEntry, &PageEntry)| {
+            (own.number, own.reads, own.writes) == (other.number, other.reads, other.writes)
+        };
+        (self.first, &self.chunks) == (other.first, &other.chunks)
+            && (&self.forms, &self.contexts) == (&other.forms, &other.contexts)
+            && self.pages.len() == other.pages.len()
+            && self.pages.iter().zip(&other.pages).all(same)
     }
 
     pub fn context(&self, context: u64) -> Option<&Posting> {
@@ -218,16 +261,19 @@ impl Index {
         let mut ids = Vec::new();
         let mut reads = Vec::new();
         let mut writes = Vec::new();
+        let mut spans = Vec::new();
         let mut next = 0;
-        for (number, read, written) in &self.pages {
-            put_varint(&mut ids, number - next);
-            next = number + 1;
-            read.encode(count, &mut reads);
-            written.encode(count, &mut writes);
+        for entry in &self.pages {
+            put_varint(&mut ids, entry.number - next);
+            next = entry.number + 1;
+            entry.reads.encode(count, &mut reads);
+            entry.writes.encode(count, &mut writes);
+            entry.spans.encode(&mut spans);
         }
         page.stream(stream::PAGES, ids);
         page.stream(stream::PAGE_READS, reads);
         page.stream(stream::PAGE_WRITES, writes);
+        page.stream(stream::PAGE_SPANS, spans);
         let mut ids = Vec::new();
         let mut postings = Vec::new();
         let mut next = 0;
@@ -278,14 +324,30 @@ impl Index {
         let mut reads = Cursor::new(&reads);
         let writes = page.stream(stream::PAGE_WRITES)?;
         let mut writes = Cursor::new(&writes);
+        let spans = page.stream(stream::PAGE_SPANS)?;
+        let mut spans = Cursor::new(&spans);
+        // The first recorders did not list the used bytes.
+        let has_spans = !spans.is_empty();
         let ids = numbers(page, stream::PAGES, 1 << 52)?;
         let mut pages = Vec::with_capacity(ids.len());
         for number in ids {
-            let read = Posting::decode(&mut reads, count)?;
-            pages.push((number, read, Posting::decode(&mut writes, count)?));
+            let reads = Posting::decode(&mut reads, count)?;
+            let writes = Posting::decode(&mut writes, count)?;
+            let chunks = reads.union(&writes).len();
+            let spans = match has_spans {
+                true => SpanLists::decode(&mut spans, chunks)?,
+                false => SpanLists::unknown(chunks),
+            };
+            pages.push(PageEntry {
+                number,
+                reads,
+                writes,
+                spans,
+            });
         }
         reads.finish()?;
         writes.finish()?;
+        spans.finish()?;
 
         let postings = page.stream(stream::CONTEXT_CHUNKS)?;
         let mut postings = Cursor::new(&postings);
@@ -327,7 +389,7 @@ pub struct IndexBuilder {
     first: u64,
     chunks: Vec<ChunkEntry>,
     forms: HashMap<u32, (u64, Posting)>,
-    pages: HashMap<u64, (Posting, Posting)>,
+    pages: HashMap<u64, PageEntry>,
     contexts: HashMap<u64, Posting>,
 }
 
@@ -367,13 +429,17 @@ impl IndexBuilder {
             entry.0 += u64::from(*count);
             entry.1.insert(at);
         }
-        for (page, uses) in &summary.pages {
-            let entry = self.pages.entry(*page).or_default();
-            if uses & READ != 0 {
-                entry.0.insert(at);
+        for page in &summary.pages {
+            let entry = self.pages.entry(page.number).or_default();
+            entry.number = page.number;
+            if page.uses & READ != 0 {
+                entry.reads.insert(at);
             }
-            if uses & WRITTEN != 0 {
-                entry.1.insert(at);
+            if page.uses & WRITTEN != 0 {
+                entry.writes.insert(at);
+            }
+            if page.uses & (READ | WRITTEN) != 0 {
+                entry.spans.push(&page.spans);
             }
         }
         for context in &summary.contexts {
@@ -393,15 +459,11 @@ impl IndexBuilder {
                 .into_iter()
                 .map(|(form, entry)| (form, entry.0, entry.1))
                 .collect(),
-            pages: done
-                .pages
-                .into_iter()
-                .map(|(page, entry)| (page, entry.0, entry.1))
-                .collect(),
+            pages: done.pages.into_values().collect(),
             contexts: done.contexts.into_iter().collect(),
         };
         index.forms.sort_unstable_by_key(|entry| entry.0);
-        index.pages.sort_unstable_by_key(|entry| entry.0);
+        index.pages.sort_unstable_by_key(|entry| entry.number);
         index.contexts.sort_unstable_by_key(|entry| entry.0);
         index
     }
@@ -410,7 +472,9 @@ impl IndexBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chunk::PageUse;
     use crate::page::Compression;
+    use crate::spans::{Span, mark};
 
     fn sets() -> Vec<Posting> {
         let set = |chunks: &mut dyn Iterator<Item = usize>| {
@@ -443,6 +507,8 @@ mod tests {
             assert_eq!(set.iter().collect::<Vec<_>>(), listed);
             assert_eq!(set.len(), listed.len());
             for at in 0..=GROUP {
+                let before = listed.iter().filter(|chunk| **chunk < at).count();
+                assert_eq!(set.rank(at), before);
                 let next = listed.iter().copied().find(|chunk| *chunk >= at);
                 assert_eq!(set.next(at), next);
                 let previous = listed.iter().copied().rfind(|chunk| *chunk < at);
@@ -460,6 +526,11 @@ mod tests {
 
     #[test]
     fn an_index_round_trips() {
+        let page = |number, uses, spans: &[Span]| PageUse {
+            number,
+            uses,
+            spans: spans.to_vec(),
+        };
         let mut builder = IndexBuilder::new(512);
         for chunk in 0..200u32 {
             builder.add(&Summary {
@@ -468,7 +539,14 @@ mod tests {
                 window: u64::from(chunk / 50),
                 contexts: vec![1, CONTEXTS - 2 + u64::from(chunk / 100)],
                 forms: vec![(chunk % 7, 5), (100 + chunk, 1)],
-                pages: vec![(9, READ), (u64::from(chunk) + 40, READ | WRITTEN)],
+                pages: vec![
+                    page(
+                        9,
+                        READ,
+                        &[(chunk as u16, 300), (400, 500)][..chunk as usize % 3],
+                    ),
+                    page(u64::from(chunk) + 40, READ | WRITTEN, &[]),
+                ],
                 barrier: chunk == 60,
             });
         }
@@ -480,9 +558,30 @@ mod tests {
         let (count, chunks) = decoded.form(3).unwrap();
         assert_eq!((count, chunks.len()), (29 * 5, 29));
         assert!(decoded.form(99).is_none());
-        let (reads, writes) = decoded.page(9).unwrap();
-        assert_eq!((reads.len(), writes.len()), (200, 0));
+        let entry = decoded.page(9).unwrap();
+        assert_eq!((entry.reads.len(), entry.writes.len()), (200, 0));
+        assert_eq!(entry.spans.get(5), [(5, 300), (400, 500)]);
+        let used = |at: usize| {
+            let mut bits = [0; 64];
+            mark(&mut bits, at, at + 1);
+            bits
+        };
+        assert!(entry.covers(5, &used(400)) && !entry.covers(5, &used(4)));
+        assert!(entry.covers(6, &used(4000)) && !entry.covers(200, &used(400)));
         let last = decoded.context(CONTEXTS - 1).unwrap();
         assert_eq!(last.next(0), Some(100));
+
+        // The first recorders did not list the bytes.
+        let mut older = PageBuilder::new(PageKind::Index, 2, 512);
+        let page = Page::parse(&bytes).unwrap();
+        for (id, _, _) in page.sizes() {
+            if id != stream::PAGE_SPANS {
+                older.stream(id, page.stream(id).unwrap().into_owned());
+            }
+        }
+        let older = older.seal(Compression::Fast).unwrap();
+        let older = Index::decode(&Page::parse(&older).unwrap()).unwrap();
+        assert!(older != index && older.agrees(&index));
+        assert!(older.page(9).unwrap().covers(5, &used(4)));
     }
 }

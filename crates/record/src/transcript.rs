@@ -254,10 +254,18 @@ impl<F: FnMut(&[u8])> Transcript<F> {
             self.posting(chunks);
         }
         self.number(index.pages.len() as u64);
-        for (page, read, written) in &index.pages {
-            self.number(*page);
-            self.posting(read);
-            self.posting(written);
+        for page in &index.pages {
+            self.number(page.number);
+            self.posting(&page.reads);
+            self.posting(&page.writes);
+            for list in 0..page.reads.union(&page.writes).len() {
+                let spans = page.spans.get(list);
+                self.number(spans.len() as u64);
+                for (begin, end) in spans {
+                    self.number(*begin);
+                    self.number(*end);
+                }
+            }
         }
         self.number(index.contexts.len() as u64);
         for (context, chunks) in &index.contexts {

@@ -9,23 +9,30 @@
 //!   to one byte of a page and the digest of the page was corrected. The page
 //!   after the last one is the directory.
 //!
+//! * `state FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME`: what an instruction
+//!   finds, see [`state`].
+//!
 //! An outcome is the first 16 digits of the digest, or `error` when the
 //! recording must be rejected.
 
+mod memory;
 mod system;
 
 use crate::arch::{Architecture, Isa};
-use crate::chunk::{CONTEXTS, Capture, Event, Outcome, Registers, UNKNOWN_CONTEXT};
+use crate::chunk::{CONTEXTS, Capture, Chunk, Event, Outcome, PageUse, Registers, UNKNOWN_CONTEXT};
 use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWriter};
 use crate::file::{FOOTER, Profile, Recording, Writer};
 use crate::flow::classify;
 use crate::form::{self, AccessShape, Flow, Form, Site, Slot, UNKNOWN_MODE, slots};
-use crate::page::{Compression, PAGE_HEADER};
+use crate::page::{Compression, PAGE_HEADER, Page};
 use crate::rule::{Extend, FlagLayout, IMMEDIATE, OPS, Op, Rule, Shift, Width, evaluate};
+use crate::shadow::{READ, WRITTEN};
 use crate::testing::{Guest, Random, straight_chunk};
-use crate::transcript;
+use crate::wire::put_varint;
+use crate::{audit, transcript};
 use rax_core::guest::ArchKind;
 use rax_digest::Sha256;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -46,6 +53,35 @@ fn outcome(file: &[u8]) -> String {
         Ok(digest) => hex(&digest[..8]),
         Err(_) => "error".into(),
     }
+}
+
+/// The digest of what an instruction finds: its context, and for each cell and
+/// for each byte from an address on 0 if it is not known, and otherwise 1 and
+/// the contents.
+fn state(file: &[u8], lane: usize, instruction: u64, address: u64, length: u64) -> String {
+    let recording = Recording::open(file).unwrap();
+    let cells = recording.config.architecture.cells as u16;
+    let mut found = Vec::new();
+    audit::states(&recording, &recording.lanes[lane], |state| {
+        if state.position() != instruction {
+            return;
+        }
+        put_varint(&mut found, state.context());
+        let registers = state.registers();
+        for cell in (0..cells).map(|cell| registers.get(cell)) {
+            found.push(cell.is_some().into());
+            found.extend(cell.iter().flat_map(|value| value.to_le_bytes()));
+        }
+        for byte in (address..address + length).map(|address| state.byte(address)) {
+            found.push(byte.is_some().into());
+            found.extend(byte);
+        }
+    })
+    .unwrap();
+    assert!(!found.is_empty(), "there is no instruction {instruction}");
+    let mut digest = Sha256::new();
+    digest.update(&found);
+    hex(&digest.finalize()[..8])
 }
 
 /// Offset and length of every page, the last of which is the directory.
@@ -80,10 +116,15 @@ fn check(line: &str) {
     let found = match fields[0] {
         "whole" => {
             let recording = Recording::open(&file).unwrap();
+            recording.verify(|_| true).unwrap();
             hex(&transcript::digest(&recording).unwrap())
         }
         "cut" => outcome(&file[..number(2)]),
         "flip" => outcome(&flip(&file, number(2), number(3), number(4) as u8)),
+        "state" => {
+            let [instruction, address, length] = [3, 4, 5].map(|field| number(field) as u64);
+            state(&file, number(2), instruction, address, length)
+        }
         kind => panic!("unknown vector {kind}"),
     };
     assert_eq!(&found, fields.last().unwrap(), "{line}");
@@ -100,6 +141,23 @@ fn recordings_are_read_as_specified() {
     });
     let count = |kind: &str| lines.iter().filter(|line| line.starts_with(kind)).count();
     assert!(count("whole ") >= 7 && count("cut ") >= 40 && count("flip ") >= 1000);
+    assert!(count("state ") >= 100);
+}
+
+#[test]
+fn the_index_has_the_bytes_of_a_page() {
+    let file = std::fs::read(folder().join("memory.rxt")).unwrap();
+    let recording = Recording::open(&file).unwrap();
+    let audit = audit::audit(&recording).unwrap().unwrap();
+    assert!(audit.known > 1000 && audit.contradictions == 0, "{audit:?}");
+    let index = &recording.index(&recording.lanes[0]).unwrap()[0];
+    let lists = index.pages.iter().flat_map(|page| {
+        let chunks = page.reads.union(&page.writes).len();
+        (0..chunks).map(|chunk| page.spans.get(chunk).len())
+    });
+    let lists: Vec<usize> = lists.collect();
+    assert!(lists.iter().any(|spans| *spans > 5), "{lists:?}");
+    assert!(lists.iter().any(|spans| *spans == 4), "{lists:?}");
 }
 
 #[test]
@@ -325,6 +383,47 @@ fn rules(architecture: Architecture, seed: u64) -> Vec<u8> {
     straight(architecture, 0, &initial, &forms, &events)
 }
 
+/// The memory pages that a chunk uses, and whether memory may have changed that
+/// they leave out.
+fn used_pages(page: &[u8], forms: &[Form], architecture: &Architecture) -> (Vec<PageUse>, bool) {
+    let mut pages = BTreeMap::new();
+    let mut barrier = false;
+    let mut add = |write: bool, address: u64, length: u64| {
+        let end = address + length.saturating_sub(1);
+        for page in address >> 12..=end >> 12 {
+            *pages.entry(page).or_insert(0) |= if write { WRITTEN } else { READ };
+        }
+    };
+    let chunk = Chunk::parse(Page::parse(page).unwrap(), architecture).unwrap();
+    for (_, event) in &chunk.events {
+        match event {
+            Event::UnknownTransfer { length, .. } if *length >= 1 << 20 => barrier = true,
+            Event::UnknownTransfer {
+                write,
+                address,
+                length,
+            } => add(*write, *address, *length),
+            event => assert!(matches!(event, Event::Registers(_)), "{event:?}"),
+        }
+    }
+    let mut replay = chunk.replay(forms, architecture).unwrap();
+    while let Some(step) = replay.step().unwrap() {
+        let form = &forms[step.position as usize];
+        for (slot, value) in form.slots().iter().zip(step.values) {
+            if let Slot::Address { access } = slot {
+                let shape = form.accesses[usize::from(*access)];
+                add(shape.write, *value, shape.size.into());
+            }
+        }
+    }
+    let pages = pages.into_iter().map(|(number, uses)| PageUse {
+        number,
+        uses,
+        spans: Vec::new(),
+    });
+    (pages.collect(), barrier)
+}
+
 /// A recording that runs each form once and stores no values.
 fn straight(
     architecture: Architecture,
@@ -350,10 +449,16 @@ fn straight(
         omitted: Some(0),
         detail: String::new(),
     };
+    // Only a replay tells which memory the rules use.
+    let chunk = |pages: &[PageUse], barrier| {
+        straight_chunk(forms.len(), context, registers, events, pages, barrier)
+    };
+    let draft = chunk(&[], false).seal(compression).unwrap();
+    let (used, barrier) = used_pages(&draft, forms, &config.architecture);
     let pages = [
         LaneStart::default().encode(0),
         form::encode(0, 0, forms),
-        straight_chunk(forms.len(), context, registers, events),
+        chunk(&used, barrier),
         end.encode(0),
     ];
     for page in pages {
@@ -580,6 +685,22 @@ fn write_vectors() {
     for (name, file) in &keep(files) {
         list_file(name, file, &mut random, &mut list);
         list_changes(name, file, 50, &mut random, &mut list);
+    }
+    for (name, file) in &keep([("memory.rxt", memory::memory(11))]) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 200, &mut random, &mut list);
+        for _ in 0..200 {
+            let instruction = random.next() % 2000;
+            let place = random.pick(&[0x7fa0, 0x8000, 0x2_0400, 0x3_0000, 0x3_0fc0]);
+            let address = place + random.next() % 64;
+            let length = 1 + random.next() % 40;
+            let found = state(file, 0, instruction, address, length);
+            writeln!(
+                list,
+                "state {name} 0 {instruction} {address} {length} {found}"
+            )
+            .unwrap();
+        }
     }
     std::fs::write(folder().join("vectors.txt"), list).unwrap();
 }

@@ -1,6 +1,6 @@
 //! Reads chunks: the path alone, one column, or every register and access.
 
-use super::encode::Summary;
+use super::encode::{PageUse, Summary};
 use super::event::{Event, read_context};
 use super::state::{Contexts, Registers};
 use super::{LONG_CHOICE, MAX_INSTRUCTIONS, stream, value_class};
@@ -10,6 +10,7 @@ use crate::form::{Form, Slot};
 use crate::page::{Page, PageKind};
 use crate::rule::{Extend, FlagLayout, IMMEDIATE, Op, Rule, Width, evaluate};
 use crate::shadow::{READ, Shadow, WRITTEN};
+use crate::spans::Bits;
 use crate::wire::{Cursor, FormatError, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -208,8 +209,13 @@ impl<'a> Chunk<'a> {
     }
 
     /// What an index holds about the chunk, from the path instead of the
-    /// index.
+    /// index. All bytes of the pages count as used.
     pub fn summary(&self) -> Result<Summary> {
+        let pages = self.pages()?.into_iter().map(|(number, uses)| PageUse {
+            number,
+            uses,
+            spans: Vec::new(),
+        });
         let mut counts = vec![0u32; self.forms.len()];
         for form in self.path()? {
             counts[form as usize] += 1;
@@ -222,7 +228,7 @@ impl<'a> Chunk<'a> {
             window: self.window,
             contexts,
             forms: self.forms.iter().copied().zip(counts).collect(),
-            pages: self.pages()?,
+            pages: pages.collect(),
             barrier: self.barrier,
         })
     }
@@ -683,6 +689,12 @@ impl<'a> Replay<'a> {
     /// has shown it.
     pub fn memory(&mut self, address: u64) -> Option<u8> {
         self.shadow.byte(address)
+    }
+
+    /// The pages whose contents the chunk has shown since its last gap, and
+    /// their bytes.
+    pub fn used_pages(&self) -> impl Iterator<Item = (u64, Bits)> + '_ {
+        self.shadow.pages().map(|(page, _, bits)| (page, bits))
     }
 
     /// Checks that nothing is left over after the last instruction.

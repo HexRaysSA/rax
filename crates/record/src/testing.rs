@@ -2,27 +2,32 @@
 //! tests compare with what a recording says.
 
 use crate::arch::{Architecture, Class};
-use crate::chunk::{Capture, Event, Outcome, Registers, put_events, stream};
+use crate::chunk::{Capture, Event, Outcome, PageUse, Registers, put_events, put_pages, stream};
 use crate::form::{Flow, Site};
 use crate::page::{PageBuilder, PageKind};
 use crate::wire::put_varint;
 use std::collections::HashMap;
 
 /// A chunk that runs each of the first `count` forms once, in their order. It
-/// stores no values, so the rules of the forms have to supply them.
+/// stores no values, so the rules of the forms have to supply them. `pages` are
+/// those of the memory that it uses.
 pub fn straight_chunk(
     count: usize,
     context: u64,
     registers: &Registers,
     events: &[(u32, Event)],
+    pages: &[PageUse],
+    barrier: bool,
 ) -> PageBuilder {
     let mut page = PageBuilder::new(PageKind::Chunk, 0, 0);
     let mut meta = Vec::new();
+    let events_count = events.len() as u64;
     // Instructions, first form, epoch, window, contexts, events, barrier.
-    for value in [count as u64, 0, 0, 0, 1, events.len() as u64, 0] {
+    for value in [count as u64, 0, 0, 0, 1, events_count, barrier.into()] {
         put_varint(&mut meta, value);
     }
     page.stream(stream::META, meta);
+    page.stream(stream::PAGES, put_pages(pages));
     let mut forms = Vec::new();
     put_varint(&mut forms, count as u64);
     forms.resize(forms.len() + count, 0);

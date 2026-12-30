@@ -720,6 +720,7 @@ reader can derive from them.
 | 2, 3, 4 | Forms (ascending list), their executions (varints), and the set of chunks for each |
 | 5, 6, 7 | Memory pages (ascending list), and for each the sets of chunks that read and that changed it |
 | 8, 9 | Contexts (ascending list), and the set of chunks in which each ran |
+| 10 | For each memory page of stream 5, and each chunk that read or changed it: the [bytes](#used-bytes) that it used |
 
 Chunks in a set count from the first one of the page. A set starts with a code:
 
@@ -729,6 +730,21 @@ Chunks in a set count from the first one of the page. A set starts with a code:
 | 33 | One bit per chunk in `ceil(chunks / 8)` bytes |
 | 34 | The first chunk and the number of chunks after it, one byte each |
 | 35 | All chunks |
+
+### Used bytes
+
+A list of spans says which bytes of a memory page a chunk read or changed, or may
+have changed without telling the new contents. A reader that looks for one place in
+memory need not restore chunks whose lists do not have it. A list has the number of
+spans (varint, at most 4096), and for each of them the distance from the end of the
+last one, or from the start of the page, and the number of bytes less one (varints).
+A span that goes beyond the page is an error. No spans stand for the whole page.
+
+A list may have bytes that the chunk did not use, but it must not lack any that it
+used. RAX lists up to 64 spans as they are. Longer lists belong to pages that are
+used all over, such as tables. RAX joins their spans where the distance is shortest,
+until at most 4 are left. A reader treats a chunk as using whole pages when stream
+10 is missing, as in the first recordings, and when it derives the index.
 
 ## Directory page (kind 7) and footer
 
@@ -776,6 +792,11 @@ or damaged:
 - `flip FILE PAGE OFFSET MASK OUTCOME`: the file after an exclusive or of the mask
   to the byte at an offset of a page, with the digest of the page corrected. Pages
   count from zero, and the one after the last is the directory.
+- `state FILE LANE INSTRUCTION ADDRESS LENGTH OUTCOME`: what an instruction of a
+  lane finds, [restored](#restoring-memory) from everything before it. The digest is
+  that of its context (varint), and then for each cell of its registers, and for each
+  byte from the address on, 0 if the recording does not tell it, and otherwise 1 and
+  its contents (8 bytes for a cell). Bytes of a shared mapping count as not told.
 
 A digest is the SHA-256 of the **transcript** that a reader writes from what it
 has restored. An outcome is its first 16 hexadecimal digits, or `error` if the
@@ -801,8 +822,10 @@ number.
       instructions, epoch, window, barrier. Then the number of forms, and for
       each its number, executions and chunks. Then the number of memory pages,
       and for each its number, the chunks that read and the chunks that changed
-      it. Then the number of contexts, and for each its number and chunks. A set
-      of chunks is their number and the chunks. A reader derives missing indexes.
+      it, and for each chunk of either set the number of spans with the first
+      byte of each and the one after its last. Then the number of contexts, and
+      for each its number and chunks. A set of chunks is their number and the
+      chunks. A reader derives missing indexes.
    5. `Z`, and 0, or 1 and the end: reason, instructions, forms, chunks, optional
       omitted instructions, details (data).
 

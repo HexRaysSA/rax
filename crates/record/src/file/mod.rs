@@ -16,7 +16,7 @@ mod writer;
 
 pub use config::{Capabilities, Config, Profile};
 pub use directory::{Directory, FOOTER, PageRef};
-pub use index::{ChunkEntry, Index, IndexBuilder, Posting};
+pub use index::{ChunkEntry, Index, IndexBuilder, PageEntry, Posting};
 pub use lane::{EndReason, LaneEnd, LaneStart, Origin};
 pub use reader::{Lane, Recording};
 pub use writer::{Closing, LaneWriter, Writer, preamble};

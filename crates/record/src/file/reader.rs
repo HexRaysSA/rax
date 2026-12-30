@@ -223,6 +223,14 @@ impl<'a> Recording<'a> {
                 base += u64::from(chunk.instructions);
                 let mut replay = chunk.replay(&forms, &self.config.architecture)?;
                 while replay.step()?.is_some() {}
+                let pages = index.get(number / GROUP);
+                let covered = replay.used_pages().all(|(page, bits)| {
+                    let entry = pages.and_then(|index| index.page(page));
+                    entry.is_some_and(|entry| entry.covers(number % GROUP, &bits))
+                });
+                if !covered {
+                    return Err(FormatError::Invalid("index that does not match its chunks"));
+                }
                 replay.finish()?;
                 builder.add(&chunk.summary()?);
                 if builder.is_full() {
@@ -236,7 +244,8 @@ impl<'a> Recording<'a> {
             if !builder.is_empty() {
                 rebuilt.push(builder.finish());
             }
-            if rebuilt != index {
+            let mut pairs = index.iter().zip(&rebuilt);
+            if index.len() != rebuilt.len() || !pairs.all(|(own, other)| own.agrees(other)) {
                 return Err(FormatError::Invalid("index that does not match its chunks"));
             }
             if let Some(end) = &lane.end {

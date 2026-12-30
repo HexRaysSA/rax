@@ -3,6 +3,8 @@
 //! The shadow starts empty with every chunk. A read whose bytes are all known
 //! and unchanged costs nothing in the recording.
 
+use crate::spans::{Bits, mark};
+
 /// Bytes of a shadow page.
 const PAGE: usize = 1 << PAGE_BITS;
 const PAGE_BITS: u32 = 12;
@@ -14,7 +16,9 @@ const FREE: u64 = u64::MAX;
 struct Page {
     bytes: [u8; PAGE],
     /// One bit for every byte.
-    known: [u64; PAGE / 64],
+    known: Bits,
+    /// Bytes that were known and are not any more.
+    forgotten: Bits,
     number: u64,
     /// [`READ`] and [`WRITTEN`].
     uses: u8,
@@ -108,12 +112,14 @@ impl Shadow {
             self.pages.push(Box::new(Page {
                 bytes: [0; PAGE],
                 known: [0; PAGE / 64],
+                forgotten: [0; PAGE / 64],
                 number,
                 uses: 0,
             }));
         } else {
             let page = &mut self.pages[index];
             page.known.fill(0);
+            page.forgotten.fill(0);
             page.number = number;
             page.uses = 0;
         }
@@ -190,11 +196,13 @@ impl Shadow {
         }
     }
 
-    /// The number of every page in the shadow and what the chunk did with it.
-    pub fn pages(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
-        self.pages[..self.used]
-            .iter()
-            .map(|page| (page.number, page.uses))
+    /// The number of every page in the shadow, what the chunk did with it, and
+    /// the bytes that the chunk used since the shadow was cleared.
+    pub fn pages(&self) -> impl Iterator<Item = (u64, u8, Bits)> + '_ {
+        self.pages[..self.used].iter().map(|page| {
+            let used = std::array::from_fn(|word| page.known[word] | page.forgotten[word]);
+            (page.number, page.uses, used)
+        })
     }
 
     /// Forgets `length` bytes whose new contents were not recorded.
@@ -208,9 +216,15 @@ impl Shadow {
             let base = number << PAGE_BITS;
             let start = address.max(base);
             let end = last.min(base.saturating_add(PAGE as u64));
-            for address in start..end.max(start) {
-                let offset = (address - base) as usize;
-                self.pages[page as usize].known[offset / 64] &= !(1 << (offset % 64));
+            if start >= end {
+                continue;
+            }
+            let mut range = [0; PAGE / 64];
+            mark(&mut range, (start - base) as usize, (end - base) as usize);
+            let page = &mut self.pages[page as usize];
+            for (word, bits) in range.into_iter().enumerate() {
+                page.forgotten[word] |= page.known[word] & bits;
+                page.known[word] &= !bits;
             }
         }
     }
@@ -243,6 +257,7 @@ fn known_bits(page: &Page, offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spans::from_bits;
     use std::collections::HashMap;
 
     #[test]
@@ -281,9 +296,19 @@ mod tests {
         let mut shadow = Shadow::default();
         shadow.write(0x1ff0, &[7; 0x40], READ);
         shadow.store(0x2000, 1, 7, WRITTEN);
-        let pages: Vec<(u64, u8)> = shadow.pages().collect();
-        assert_eq!(pages, [(1, READ), (2, READ | WRITTEN)]);
+        let used = |shadow: &Shadow| {
+            let pages = shadow.pages();
+            pages
+                .map(|(page, uses, bits)| (page, uses, from_bits(&bits)))
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            (1, READ, vec![(0xff0, 0x1000)]),
+            (2, READ | WRITTEN, vec![(0, 0x30)]),
+        ];
+        assert_eq!(used(&shadow), expected);
         shadow.forget(0x1ff8, 0x10);
+        assert_eq!(used(&shadow), expected);
         assert_eq!(shadow.byte(0x1ff7), Some(7));
         assert_eq!(shadow.byte(0x1ff8), None);
         assert_eq!(shadow.byte(0x2007), None);

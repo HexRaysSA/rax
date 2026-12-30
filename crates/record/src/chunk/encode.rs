@@ -13,6 +13,7 @@ use crate::learn::{Hints, Learner, Proposal, Subject, Template};
 use crate::page::{PageBuilder, PageKind};
 use crate::rule::{FlagLayout, Op, Rule};
 use crate::shadow::Shadow;
+use crate::spans::Span;
 use crate::wire::{FormatError, Result, put_signed, put_varint};
 use std::collections::HashMap;
 
@@ -23,6 +24,16 @@ const MAX_ATTEMPTS: u8 = 4;
 const RETEST: u32 = 64;
 /// Bytes that a changed form has to save.
 const MIN_SAVING: usize = 64;
+
+/// What a chunk did with a memory page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageUse {
+    pub number: u64,
+    /// [`crate::shadow::READ`] and [`crate::shadow::WRITTEN`].
+    pub uses: u8,
+    /// The used bytes, and possibly others. None stand for all of them.
+    pub spans: Vec<Span>,
+}
 
 /// What an index needs to know about a chunk.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,9 +46,8 @@ pub struct Summary {
     pub contexts: Vec<u64>,
     /// Forms in ascending order with their number of executions.
     pub forms: Vec<(u32, u32)>,
-    /// Memory pages in ascending order with [`crate::shadow::READ`] and
-    /// [`crate::shadow::WRITTEN`].
-    pub pages: Vec<(u64, u8)>,
+    /// Memory pages in ascending order.
+    pub pages: Vec<PageUse>,
     /// Memory that the chunk did not observe may have changed.
     pub barrier: bool,
 }
@@ -170,14 +180,15 @@ impl Encoder {
         counts.sort_unstable();
         let mut contexts: Vec<u64> = survey.states.iter().map(|state| state.0).collect();
         contexts.sort_unstable();
-        chunk.stream(stream::PAGES, put_pages(&trial.pages));
+        let pages = trial.take_pages();
+        chunk.stream(stream::PAGES, put_pages(&pages));
         let summary = Summary {
             instructions: capture.len() as u32,
             epoch,
             window: self.window,
             contexts,
             forms: counts,
-            pages: trial.pages,
+            pages,
             barrier: trial.barrier,
         };
         let local = put_path(&mut chunk, &forms, &survey.path);
@@ -490,12 +501,12 @@ impl Encoder {
 }
 
 /// Gaps between page numbers, with the uses of the page in the low bits.
-fn put_pages(pages: &[(u64, u8)]) -> Vec<u8> {
+pub(crate) fn put_pages(pages: &[PageUse]) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut next = 0;
-    for (page, uses) in pages {
-        put_varint(&mut bytes, (page - next) << 2 | u64::from(*uses));
-        next = page + 1;
+    for page in pages {
+        put_varint(&mut bytes, (page.number - next) << 2 | u64::from(page.uses));
+        next = page.number + 1;
     }
     bytes
 }

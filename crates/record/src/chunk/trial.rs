@@ -1,12 +1,14 @@
 //! Second walk over a capture: which values do the rules reproduce?
 
 use super::capture::Capture;
+use super::encode::PageUse;
 use super::event::Event;
 use super::survey::{Group, Position, Survey};
 use crate::form::{AccessShape, Slot};
 use crate::learn::Template;
 use crate::rule::{FlagLayout, Op, Rule, evaluate};
 use crate::shadow::{READ, Shadow, WRITTEN};
+use crate::spans::{Bits, from_bits, mark};
 use std::collections::HashMap;
 
 /// Pages that one change of unknown extent may add to an index.
@@ -143,8 +145,9 @@ pub(super) struct Trial {
     layout: FlagLayout,
     flags: Option<usize>,
     cells: usize,
-    /// Pages that the capture used, with [`READ`] and [`WRITTEN`].
-    pub pages: Vec<(u64, u8)>,
+    /// Pages that the capture used, with [`READ`] and [`WRITTEN`] and the used
+    /// bytes. A page can occur several times.
+    pages: Vec<(u64, u8, Bits)>,
     /// Memory that was not observed may have changed.
     pub barrier: bool,
     /// Transfers that returned what the chunk already knew.
@@ -275,15 +278,29 @@ impl Trial {
         }
         if let Some(shadow) = shadow {
             self.pages.extend(shadow.pages());
-            self.pages.sort_unstable();
-            self.pages.dedup_by(|page, kept| {
-                let same = page.0 == kept.0;
-                if same {
-                    kept.1 |= page.1;
-                }
-                same
-            });
         }
+    }
+
+    /// The pages that the capture used, in ascending order.
+    pub fn take_pages(&mut self) -> Vec<PageUse> {
+        let mut pages = std::mem::take(&mut self.pages);
+        pages.sort_unstable_by_key(|page| page.0);
+        pages.dedup_by(|page, kept| {
+            let same = page.0 == kept.0;
+            if same {
+                kept.1 |= page.1;
+                for (kept, bits) in kept.2.iter_mut().zip(page.2) {
+                    *kept |= bits;
+                }
+            }
+            same
+        });
+        let pages = pages.iter().map(|(number, uses, bits)| PageUse {
+            number: *number,
+            uses: *uses,
+            spans: from_bits(bits),
+        });
+        pages.collect()
     }
 
     /// Keeps some of the executions that no rule explained.
@@ -376,10 +393,19 @@ impl Trial {
 
     /// Lists the pages of a range that the shadow does not hold.
     fn use_pages(&mut self, address: u64, length: u64, uses: u8) {
-        let first = address >> 12;
-        let last = address.saturating_add(length.saturating_sub(1)) >> 12;
+        let end = address.saturating_add(length.saturating_sub(1));
+        let (first, last) = (address >> 12, end >> 12);
         if last - first < MAX_UNKNOWN_PAGES {
-            self.pages.extend((first..=last).map(|page| (page, uses)));
+            self.pages.extend((first..=last).map(|page| {
+                let inside = |place: u64| (place.clamp(page << 12, page << 12 | 0xfff) & 0xfff);
+                let mut bits = [0; 64];
+                mark(
+                    &mut bits,
+                    inside(address) as usize,
+                    inside(end) as usize + 1,
+                );
+                (page, uses, bits)
+            }));
         } else {
             self.barrier = true;
         }

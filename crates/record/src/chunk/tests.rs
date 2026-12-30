@@ -2,7 +2,10 @@ use super::*;
 use crate::arch::Architecture;
 use crate::form::{self, Form, Slot};
 use crate::page::{Compression, Page};
+use crate::spans::{Bits, from_bits};
 use crate::testing::{Entry, Guest, Random};
+use std::collections::BTreeMap;
+use std::iter;
 
 /// Compares a chunk with the log of the guest.
 fn check(chunk: &Chunk<'_>, forms: &[Form], architecture: &Architecture, log: &[Entry]) {
@@ -65,6 +68,37 @@ fn check(chunk: &Chunk<'_>, forms: &[Form], architecture: &Architecture, log: &[
     replay.finish().unwrap();
 }
 
+/// The pages as the log and the events tell them, with the uses of `pages`.
+fn used_pages(chunk: &Chunk<'_>, log: &[Entry], pages: &[PageUse]) -> Vec<PageUse> {
+    let mut used: BTreeMap<u64, Bits> = BTreeMap::new();
+    let mut add = |address: u64, length: u64| {
+        for offset in 0..length {
+            let address = address.wrapping_add(offset);
+            let bits = used.entry(address >> 12).or_insert([0; 64]);
+            bits[address as usize % 4096 / 64] |= 1 << (address % 64);
+        }
+    };
+    for (_, address, bytes) in log.iter().flat_map(|entry| &entry.accesses) {
+        add(*address, bytes.len() as u64);
+    }
+    for (_, event) in &chunk.events {
+        match event {
+            Event::Memory { address, bytes } => add(*address, bytes.len() as u64),
+            Event::MemoryUnknown { address, length } if *length < 1 << 20 => {
+                add(*address, *length);
+            }
+            _ => {}
+        }
+    }
+    let uses = pages.iter().map(|page| page.uses).chain(iter::repeat(0));
+    let used = used.iter().zip(uses).map(|((number, bits), uses)| PageUse {
+        number: *number,
+        uses,
+        spans: from_bits(bits),
+    });
+    used.collect()
+}
+
 struct Recorded {
     architecture: Architecture,
     forms: Vec<Form>,
@@ -95,7 +129,10 @@ fn record(mut guest: Guest, lengths: &[usize]) -> Recorded {
         let page = encoded.chunk.seal(Compression::Fast).unwrap();
         let chunk = Chunk::parse(Page::parse(&page).unwrap(), &architecture).unwrap();
         assert_eq!((chunk.base(), chunk.epoch), (base, number as u64));
-        assert_eq!(chunk.summary(), Ok(encoded.summary));
+        let mut summary = encoded.summary;
+        assert_eq!(summary.pages, used_pages(&chunk, &log, &summary.pages));
+        summary.pages.iter_mut().for_each(|page| page.spans.clear());
+        assert_eq!(chunk.summary(), Ok(summary));
         check(&chunk, &forms, &architecture, &log);
         base += *length as u64;
         pages.push(page);

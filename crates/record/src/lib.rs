@@ -30,6 +30,7 @@ pub mod page;
 pub mod rule;
 pub mod session;
 pub mod shadow;
+pub mod spans;
 pub mod system;
 #[cfg(test)]
 mod testing;

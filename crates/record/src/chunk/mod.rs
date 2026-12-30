@@ -13,7 +13,7 @@ mod trial;
 
 pub use capture::Capture;
 pub use decode::{Chunk, Column, Replay, Step};
-pub use encode::{Encoded, Encoder, Summary};
+pub use encode::{Encoded, Encoder, PageUse, Summary};
 pub use event::{CONTEXTS, Event, FIRST_OPTIONAL, Outcome, UNKNOWN_CONTEXT};
 pub use state::Registers;
 
@@ -22,7 +22,7 @@ pub use state::Registers;
 pub const MAX_INSTRUCTIONS: usize = 1 << 24;
 
 #[cfg(test)]
-pub(crate) use encode::put_events;
+pub(crate) use encode::{put_events, put_pages};
 
 /// Streams of a chunk page.
 pub(crate) mod stream {
