@@ -818,10 +818,7 @@ fn the_layout_epoch_follows_the_mappings() {
     s.map(0x10000, 4 * P, Mapping::anonymous(RW)).unwrap();
     s.note_image(image(0x10000));
     s.note_image(image(0x12000));
-    let images = |s: &AddressSpace| {
-        let images = s.layout().1.into_iter().map(|image| image.base);
-        images.collect::<Vec<_>>()
-    };
+    let images = |s: &AddressSpace| s.layout().1.iter().map(|i| i.base).collect::<Vec<_>>();
     s.protect(0x10000, P, Perms::READ).unwrap();
     s.unmap(0x11000, P).unwrap();
     assert_eq!(images(&s), [0x10000, 0x12000]);

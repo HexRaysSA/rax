@@ -36,7 +36,7 @@ Neither crate has dependencies.
 [`rax-record`](../../crates/record/src/lib.rs) reads and writes
 [execution recordings](../specifications/rxt/README.md). It takes instructions,
 registers and memory accesses as plain values and knows nothing about CPUs.
-`rax-user-cpu` [reports instructions](../../crates/user/cpu/src/recording.rs) to
+`rax-user-cpu` [reports instructions](../../crates/user/cpu/src/recording/mod.rs) to
 it, and the personalities report which thread runs and when a process forks. For
 machines, each software CPU describes the instruction that it attempts in an
 [`AttemptLog`](../../crates/core/src/attempt.rs), and the VM
