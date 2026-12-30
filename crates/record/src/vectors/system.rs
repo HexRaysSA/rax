@@ -38,6 +38,7 @@ impl Script {
     }
 
     /// Runs an instruction whose bytes are those of `code`, first byte first.
+    /// Zeros at its start only fill the number, so the first byte is another.
     fn run(&mut self, address: u64, code: u32) {
         let known = self.sites.iter().position(|site| *site == (address, code));
         let number = known.unwrap_or_else(|| {
@@ -335,8 +336,8 @@ pub fn machine() -> Vec<u8> {
     const NOP: u32 = 0x1f20_03d5;
     const SVC: u32 = 0x0100_00d4;
     const ERET: u32 = 0xe003_9fd6;
-    // ldr x0, [x0]
-    const LOAD: u32 = 0x0000_40f9;
+    // ldr x0, [x1]
+    const LOAD: u32 = 0x2000_40f9;
 
     let architecture = Architecture::of(ArchKind::Aarch64);
     let compression = Compression::Balanced;
