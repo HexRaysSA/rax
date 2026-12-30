@@ -358,6 +358,7 @@ dependencies = [
  "rax-model-x86_64",
  "rax-observability",
  "rax-oracle",
+ "rax-record",
  "rax-smir",
  "rax-smir-interpreter",
  "rax-smir-x86_64",
@@ -721,6 +722,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rax-record"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "rax-core",
+ "rax-digest",
+ "zstd",
+]
+
+[[package]]
 name = "rax-smir"
 version = "0.1.0"
 dependencies = [
@@ -790,6 +802,7 @@ dependencies = [
  "rax-memory",
  "rax-model-arm",
  "rax-observability",
+ "rax-record",
  "rax-smir",
  "rax-user-core",
  "vm-memory",
@@ -878,6 +891,7 @@ dependencies = [
  "rax-model-x86_64",
  "rax-observability",
  "rax-platform",
+ "rax-record",
  "rax-smir",
  "rax-state",
  "serde",
