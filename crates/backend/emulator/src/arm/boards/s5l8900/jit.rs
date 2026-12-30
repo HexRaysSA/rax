@@ -6,7 +6,7 @@
 //! starts. The diagnostics report single instructions, so they keep the CPU
 //! in the interpreter.
 
-use rax_contracts::{RetirementRun, RetirementStop, VcpuExit};
+use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::jit::{PAGE_SIZE, system};
 use rax_model_arm::decoder::DecodedInsn;
@@ -54,9 +54,13 @@ impl S5lBridge {
 
 impl S5L8900Vcpu {
     /// Retires up to `budget` instructions, natively if the owner allows it.
-    pub(super) fn run_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+    pub(super) fn run_budget(
+        &mut self,
+        budget: u64,
+        stops: Option<&Arc<StopRanges>>,
+    ) -> Result<RetirementRun> {
         if budget <= 1 || !self.native.is_active() {
-            return native::run(self, budget);
+            return native::run(self, budget, stops);
         }
         self.finish_publication()?;
         if self.shutdown {
@@ -65,7 +69,7 @@ impl S5L8900Vcpu {
                 stop: RetirementStop::Exit(VcpuExit::Shutdown),
             });
         }
-        let run = native::run(self, budget)?;
+        let run = native::run(self, budget, stops)?;
         self.heartbeat();
         Ok(run)
     }

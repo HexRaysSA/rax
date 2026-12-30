@@ -300,6 +300,12 @@ pub struct CpuWithSpace<M: CpuAddressSpace = AddressSpace> {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     mapping_epoch: Option<u64>,
+    /// Whether native code stops where a recording needs it.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    has_recording_stops: bool,
 }
 
 impl RvUserCpu {
@@ -341,6 +347,11 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
             mapping_epoch: None,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            has_recording_stops: false,
         }
     }
 
@@ -489,8 +500,25 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     /// Runs the budget through the interpreter, recording each instruction.
     /// Traces deliberately bypass the SMIR JIT so every retired
     /// instruction produces one record in program order.
+    /// Those that a recording does not need run at full speed.
     fn step_observed(&mut self, budget: u64) -> RiscVExit {
-        for _ in 0..budget {
+        let mut left = budget;
+        while left != 0 {
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            if let Some((retired, exit)) = self.run_unrecorded(left) {
+                left = left.saturating_sub(retired.max(1));
+                if exit != RiscVExit::Continue {
+                    return exit;
+                }
+                if self.answer_calls() {
+                    break;
+                }
+                continue;
+            }
+            left -= 1;
             self.trace_at_pc();
             let recorded = self.record_at_pc();
             let exit = self.cpu.step();
@@ -510,6 +538,27 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             }
         }
         RiscVExit::Continue
+    }
+
+    /// Runs instructions that an active recording does not need, if one of them
+    /// is next. Returns how many have retired, and the exit.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    fn run_unrecorded(&mut self, budget: u64) -> Option<(u64, RiscVExit)> {
+        if !self.jit || !RiscVCpu::jit_cfg_globally_enabled() {
+            return None;
+        }
+        let skip = recording::skip(self.cpu.pc(), budget)?;
+        self.has_recording_stops = !skip.stops.is_empty();
+        self.cpu.set_native_stop_ranges(&skip.stops);
+        let started = self.cpu.instret();
+        let exit = self.cpu.run_user_jit(skip.count);
+        let retired = self.cpu.instret().wrapping_sub(started);
+        // The core does not count a system call.
+        recording::skipped(retired + u64::from(exit == RiscVExit::Ecall));
+        Some((retired, exit))
     }
 
     /// Reads the RV64 instruction at `pc` and returns its length. A compressed
@@ -550,6 +599,9 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
     ))]
     fn step_budget(&mut self, budget: u64) -> RiscVExit {
         if self.jit && RiscVCpu::jit_cfg_globally_enabled() {
+            if std::mem::take(&mut self.has_recording_stops) {
+                self.cpu.set_native_stop_ranges(&Arc::default());
+            }
             self.cpu.run_user_jit(budget)
         } else {
             self.interpret(budget)

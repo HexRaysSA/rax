@@ -901,7 +901,7 @@ impl VCpu for GscVcpu {
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
         self.prepare_slices();
-        Ok(run_steps(self, budget, Self::step_slice))
+        Ok(run_steps(self, budget, None, Self::step_slice))
     }
 
     fn get_state(&self) -> Result<CpuState> {

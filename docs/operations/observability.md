@@ -89,9 +89,14 @@ instructions.
 - **Interrupted recordings.** When RAX is killed, the file keeps what had been
   written until then and shows that the end is missing. Instructions are written
   in chunks of 262,144, and the last few chunks can be lost.
-- **Speed.** The CPU runs one instruction at a time while a recording waits for
-  its start or is active, and hot code is not translated. Expect a few million
-  instructions per second. See the
+- **Speed.** Recorded instructions run one at a time, and hot code among them is
+  not translated. Expect a few million instructions per second. While a recording
+  waits for its start, or execution is outside of its ranges, the guest runs at
+  about its usual speed. These cases are as slow as recorded instructions: a
+  trace (`--trace`, `--mem-trace`) that is active as well, a machine with
+  `--clock-mode retired`, the GSC board while it waits for an address, and a wait
+  for the start while several processes, or CPUs or threads that run at the same
+  time, could reach it. Ranges avoid the last one. See the
   [measurements](../specifications/rxt/README.md#recordings-without-registers).
 
 For programs:
@@ -126,8 +131,9 @@ instructions the guest executes.
 - **Counting.** The file has an instruction whenever RAX counts one. An x86
   string instruction that accesses a port can appear once for each part that a
   device answers. RISC-V `ECALL` and `EBREAK` are in the file, although the
-  counter of retired instructions does not include them. For Hexagon, a packet
-  counts as one instruction.
+  counter of retired instructions does not include them. The number of
+  instructions that were left out does not include them either. For Hexagon, a
+  packet counts as one instruction.
 - **Time.** With the default clock the guest sees that it runs more slowly, so
   timers fire after fewer instructions than usual. With `--clock-mode retired`
   time depends only on the instructions, and a recording with one CPU or with

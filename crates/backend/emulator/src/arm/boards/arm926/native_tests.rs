@@ -166,6 +166,19 @@ fn trial_runs_leave_the_board_as_it_was() {
 }
 
 #[test]
+fn runs_end_in_front_of_stops() {
+    for (quantum, is_in_loop) in [(97, true), (5000, true), (97, false), (5000, false)] {
+        let mut pair = versatile(&INTERRUPTED);
+        let devices = 0x1010_0000;
+        translate(&mut pair, &[(0, SECTION), (devices, devices | SECTION)]);
+        pair.check_stops(&INTERRUPTED, quantum, is_in_loop);
+        if quantum > 97 && !is_in_loop {
+            pair.assert_mostly_native();
+        }
+    }
+}
+
+#[test]
 fn interrupts_wait_for_the_end_of_a_critical_section() {
     let mut words = INTERRUPTED;
     let start = words.iter().position(|&word| word == 0xe590_3004).unwrap();

@@ -488,6 +488,10 @@ pub struct A32UserCpu<M: A32AddressSpace = AddressSpace> {
     kick: Arc<VcpuKick>,
     jit: jit::A32UserJit,
     stop_ranges: Arc<StopRanges>,
+    /// Whether `stop_ranges` are those that a recording needs.
+    has_recording_stops: bool,
+    /// Whether a recording has been told that it misses the current run.
+    is_unrecorded: bool,
 }
 
 impl<M: A32AddressSpace> A32UserCpu<M> {
@@ -519,6 +523,8 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             kick,
             jit: jit::A32UserJit::new(),
             stop_ranges: Arc::default(),
+            has_recording_stops: false,
+            is_unrecorded: false,
         }
     }
 
@@ -643,17 +649,39 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
     /// Interprets at most `budget` instructions, until one ends with an event or
     /// the CPU [is called](is_called).
     fn interpret(&mut self, budget: u64) -> Option<A32Exit> {
-        for _ in 0..budget {
-            let exit = self.step();
-            if exit.is_some() {
-                return exit;
+        let mut left = budget;
+        while left != 0 {
+            let steps = self.run_unrecorded(left).unwrap_or_else(|| A32Steps {
+                completed: 1,
+                exit: self.step(),
+            });
+            if steps.exit.is_some() {
+                return steps.exit;
             }
+            left = left.saturating_sub(steps.completed.max(1));
             self.answer_memory_changes();
             if is_called(&self.kick) {
                 break;
             }
         }
         None
+    }
+
+    /// Runs instructions that an active recording does not need, if one of them
+    /// is next and can run natively.
+    fn run_unrecorded(&mut self, budget: u64) -> Option<A32Steps> {
+        let has_other_stops = !self.has_recording_stops && !self.stop_ranges.is_empty();
+        if has_other_stops || !self.jit.is_active() {
+            return None;
+        }
+        let skip = recording::skip(self.pc(), budget)?;
+        self.set_stop_ranges(&skip.stops);
+        self.has_recording_stops = !skip.stops.is_empty();
+        self.is_unrecorded = true;
+        let steps = self.run_native(skip.count, None);
+        self.is_unrecorded = false;
+        recording::skipped(steps.completed);
+        Some(steps)
     }
 
     /// The underlying core.
@@ -838,6 +866,9 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         }
         self.advance_counter();
         let exit = if budget > 1 && self.can_run_native() {
+            if std::mem::take(&mut self.has_recording_stops) {
+                self.set_stop_ranges(&Arc::default());
+            }
             self.run_native(budget, None).exit
         } else {
             self.interpret(budget)
@@ -883,7 +914,7 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
 
     /// Announces the instruction at the PC to an active recording.
     fn record_instruction(&self) -> Option<Step> {
-        if !recording::is_active() {
+        if self.is_unrecorded || !recording::is_active() {
             return None;
         }
         let pc = self.cpu.regs[15];

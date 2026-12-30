@@ -4,7 +4,9 @@
 //! change only there and in instructions that the interpreter runs, except
 //! for console input, which a run observes when it starts.
 
-use rax_contracts::{RetirementRun, RetirementStop, VcpuExit};
+use std::sync::Arc;
+
+use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu};
 use rax_isa_arm::aarch32::jit::system;
@@ -29,9 +31,13 @@ impl S3cBridge {
 
 impl Armv6Vcpu {
     /// Retires up to `budget` instructions, natively if the owner allows it.
-    pub(super) fn run_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+    pub(super) fn run_budget(
+        &mut self,
+        budget: u64,
+        stops: Option<&Arc<StopRanges>>,
+    ) -> Result<RetirementRun> {
         if budget <= 1 || !self.native.is_active() {
-            return native::run(self, budget);
+            return native::run(self, budget, stops);
         }
         self.finish_publication()?;
         if self.shutdown || self.bridge.inner.borrow().poweroff {
@@ -41,7 +47,7 @@ impl Armv6Vcpu {
                 stop: RetirementStop::Exit(VcpuExit::Shutdown),
             });
         }
-        let run = native::run(self, budget)?;
+        let run = native::run(self, budget, stops)?;
         self.heartbeat();
         Ok(run)
     }

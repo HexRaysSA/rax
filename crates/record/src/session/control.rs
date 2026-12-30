@@ -114,7 +114,7 @@ impl Control {
                         Point::At(start) => start == address,
                         Point::Never => false,
                     };
-                    if !begins || self.waited.load(Ordering::Relaxed) < plan.start_after {
+                    if !begins || self.delay(plan) != 0 {
                         return Verdict::Outside;
                     }
                     let open = ((state >> WINDOWS) + 1) << WINDOWS | OPEN;
@@ -171,12 +171,19 @@ impl Control {
         }
     }
 
-    /// Counts an instruction that retired outside of every window.
+    /// Counts instructions that retired outside of every window.
     #[inline]
-    pub fn wait(&self, plan: &Plan) {
-        if self.waited.load(Ordering::Relaxed) < plan.start_after {
-            self.waited.fetch_add(1, Ordering::Relaxed);
+    pub fn wait(&self, plan: &Plan, count: u64) {
+        if self.delay(plan) != 0 {
+            self.waited.fetch_add(count, Ordering::Relaxed);
         }
+    }
+
+    /// Instructions that have to retire before the first window can begin.
+    #[inline]
+    pub fn delay(&self, plan: &Plan) -> u64 {
+        let waited = self.waited.load(Ordering::Relaxed);
+        plan.start_after.saturating_sub(waited)
     }
 
     /// Ends the window that is open in `state`, if that is still the state.
@@ -258,7 +265,7 @@ mod tests {
                 char::from_digit(window as u32, 36).unwrap()
             }
             Verdict::Outside => {
-                control.wait(plan);
+                control.wait(plan, 1);
                 '.'
             }
             Verdict::Excluded(_) => '-',

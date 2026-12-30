@@ -418,6 +418,7 @@ impl RiscVVcpu {
             attempted: _,
             stop_ranges: _,
             has_owner_changes: _,
+            has_run_stops: _,
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")

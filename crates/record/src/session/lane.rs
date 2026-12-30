@@ -1,9 +1,9 @@
 //! Records what one host thread runs.
 
 use super::control::Verdict;
-use super::plan::Points;
+use super::plan::{Point, Points};
 use super::track::Track;
-use super::{Context, Here, LONGEST, Session};
+use super::{Context, Here, LONGEST, Session, Skip};
 use crate::chunk::{Capture, Event, Outcome};
 use crate::file::{EndReason, Profile};
 use crate::flow;
@@ -20,6 +20,8 @@ const MAX_WEIGHT: usize = 64 << 20;
 /// Captures that wait for the encoder. A guest that runs faster than they are
 /// encoded has to wait, so that memory stays bounded.
 const WAITING: usize = 2;
+/// Fewer instructions run faster one by one than after a start of native code.
+const SHORTEST_SKIP: u64 = 16;
 
 /// An instruction and the epoch of its chunk.
 type Job = (Capture, u64);
@@ -204,12 +206,48 @@ impl Lane {
                 self.submit();
             }
         } else if has_retired {
-            self.omitted += 1;
-            match self.action {
-                Action::Wait => control.wait(plan),
-                Action::Exclude => self.gap += 1,
-                _ => {}
-            }
+            self.omit(1);
+        }
+    }
+
+    /// Whether the current instruction is recorded.
+    pub fn records(&self) -> bool {
+        matches!(self.action, Action::Record { .. })
+    }
+
+    /// What can run without [`Self::begin`], starting at `address`.
+    pub fn skip(&mut self, address: u64, budget: u64) -> Option<Skip> {
+        let (control, plan) = (&self.session.control, &self.session.settings.plan);
+        let (points, delay) = (&self.points, control.delay(plan));
+        let relevant = || points.relevant.clone();
+        let (action, count, stops) = match control.observe() {
+            Verdict::Over | Verdict::Inside(_) => return None,
+            _ if !self.is_selected => (Action::Ignore, budget, Arc::default()),
+            Verdict::Excluded(_) => (Action::Exclude, budget, relevant()?),
+            Verdict::Outside if delay == 0 && points.start == Point::Always => return None,
+            // Nobody else can begin a window in the meantime.
+            Verdict::Outside if self.session.is_alone() => match delay {
+                0 => (Action::Wait, budget, Arc::clone(&points.starts)),
+                _ => (Action::Wait, budget.min(delay), Arc::default()),
+            },
+            Verdict::Outside if delay == 0 => (Action::Wait, budget, relevant()?),
+            Verdict::Outside => return None,
+        };
+        if count < SHORTEST_SKIP || stops.contains(address) {
+            return None;
+        }
+        self.action = action;
+        Some(Skip { count, stops })
+    }
+
+    /// Accounts for instructions that have retired without being recorded.
+    pub fn omit(&mut self, count: u64) {
+        self.omitted += count;
+        let session = &self.session;
+        match self.action {
+            Action::Wait => session.control.wait(&session.settings.plan, count),
+            Action::Exclude => self.gap += count,
+            Action::Ignore | Action::Record { .. } => {}
         }
     }
 

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use rax_checkpoint::resources::PreparedResources;
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S3C64XX_CONTEXT};
-use rax_contracts::{RetirementRun, VCpu, VcpuExit};
+use rax_contracts::{RetirementRun, StopRanges, VCpu, VcpuExit};
 use rax_core::attempt::AttemptLog;
 use rax_core::guest::Aarch32Isa;
 use rax_core::time::Instant;
@@ -1032,7 +1032,15 @@ impl VCpu for Armv6Vcpu {
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
-        self.run_budget(budget)
+        self.run_budget(budget, None)
+    }
+
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<RetirementRun> {
+        self.run_budget(budget, Some(stops))
     }
 
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {

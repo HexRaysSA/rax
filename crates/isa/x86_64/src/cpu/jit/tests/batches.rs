@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use rax_contracts::{StopRanges, VCpu, VcpuExit};
+use rax_contracts::{RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_state::snapshot::CpuState;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -340,6 +340,32 @@ fn native_loops_stop_in_front_of_an_address() {
             interpreted < 2000 || repeats_native_code(),
             "{pass}: {interpreted} interpreted"
         );
+    }
+
+    // The same with a budget of retired instructions. A run that starts at a
+    // stop executes the instruction there.
+    let stops = Arc::new(StopRanges::of_addresses([behind_loop, END]));
+    for pass in 0..3u64 {
+        cpu.regs.rip = CODE;
+        (cpu.regs.rdi, cpu.regs.rdx) = (10_000, 0);
+        let interpreted = cpu.interpreted;
+        let mut retired = 0;
+        while cpu.regs.rip != behind_loop {
+            let run = cpu.run_retirement_budget_until(1 << 20, &stops).unwrap();
+            assert!(!matches!(run.stop, RetirementStop::Exit(_)), "{pass}");
+            retired += run.retired;
+        }
+        assert_eq!((cpu.regs.rdi as u32, cpu.regs.rdx), (0, 0), "{pass}");
+        assert_eq!(retired, 40_000, "{pass}");
+        assert!(cpu.jit_pc_bounds.is_none(), "{pass}");
+        let interpreted = cpu.interpreted - interpreted;
+        assert!(
+            interpreted < 2000 || repeats_native_code(),
+            "{pass}: {interpreted} interpreted with a budget"
+        );
+        let run = cpu.run_retirement_budget_until(2, &stops).unwrap();
+        assert_eq!((run.retired, cpu.regs.rip), (2, CODE), "{pass}");
+        assert_eq!(cpu.regs.rdx, 1, "{pass}");
     }
 }
 

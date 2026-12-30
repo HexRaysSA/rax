@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::{Lane, Recording};
+use rax_record::session::{Place, Plan, Range};
 
 /// Address and bytes of an instruction.
 pub type Instruction = (u64, Vec<u8>);
@@ -134,6 +135,62 @@ impl Drop for Files {
         let _ = std::fs::remove_file(&self.text);
         let _ = std::fs::remove_file(&self.recording);
     }
+}
+
+/// Plans that leave out most of a run whose instructions are `whole`, each with
+/// the instructions that it selects.
+pub fn selections(whole: &[Recorded]) -> Vec<(Plan, Vec<Recorded>)> {
+    let address = |recorded: &Recorded| recorded.instruction.0;
+    let mut first = BTreeMap::new();
+    for (position, recorded) in whole.iter().enumerate() {
+        first.entry(address(recorded)).or_insert(position);
+    }
+    // An instruction in the middle, probably of a loop, and the last one that
+    // has not run before.
+    let middle = whole.len() / 2;
+    let often = address(&whole[middle]);
+    let last = *first.values().max().unwrap();
+    let rare = address(&whole[last]);
+    let retires = |recorded: &&Recorded| recorded.outcome.is_none_or(Outcome::has_retired);
+    let start_after = whole[..middle].iter().filter(retires).count() as u64;
+    let only = |address| Range {
+        start: Place::Address(address),
+        end: Place::Address(address + 1),
+    };
+    let at = |addresses: &[u64], from: usize| -> Vec<Recorded> {
+        let is_selected = |recorded: &&Recorded| addresses.contains(&address(recorded));
+        whole[from..].iter().filter(is_selected).cloned().collect()
+    };
+    let after = Plan {
+        start_after,
+        limit: Some(2),
+        ..Plan::default()
+    };
+    let start = Plan {
+        start: Some(Place::Address(rare)),
+        ..Plan::default()
+    };
+    let until = Plan {
+        start: Some(Place::Address(often)),
+        end: Some(Place::Address(rare)),
+        ..Plan::default()
+    };
+    let one = Plan {
+        ranges: vec![only(often)],
+        ..Plan::default()
+    };
+    let both = Plan {
+        start_after,
+        ranges: vec![only(often), only(rare)],
+        ..Plan::default()
+    };
+    vec![
+        (after, whole[middle..middle + 2].to_vec()),
+        (start, whole[last..].to_vec()),
+        (until, whole[first[&often]..last].to_vec()),
+        (one, at(&[often], 0)),
+        (both, at(&[often, rare], middle)),
+    ]
 }
 
 /// Opens a recording and checks each of its pages.

@@ -5,7 +5,9 @@
 //! and the TCMs, and load from the boot ROM. The devices and stores to the
 //! boot ROM belong to the interpreter.
 
-use rax_contracts::{RetirementRun, VcpuExit};
+use std::sync::Arc;
+
+use rax_contracts::{RetirementRun, StopRanges, VcpuExit};
 use rax_core::Result;
 use rax_core::timing::{ClockMode, TimingContext};
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
@@ -115,10 +117,14 @@ impl Arm926BoardBridge {
 
 impl Arm926BoardVcpu {
     /// Retires up to `budget` instructions, natively if the owner allows it.
-    pub(super) fn run_budget(&mut self, budget: u64) -> Result<RetirementRun> {
+    pub(super) fn run_budget(
+        &mut self,
+        budget: u64,
+        stops: Option<&Arc<StopRanges>>,
+    ) -> Result<RetirementRun> {
         // The platform can have received input since the last run.
         self.bridge.platform_lines.set(None);
-        native::run(self, budget)
+        native::run(self, budget, stops)
     }
 }
 

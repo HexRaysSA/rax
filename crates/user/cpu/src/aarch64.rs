@@ -555,8 +555,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let native =
-            budget > 1 && AArch64Cpu::jit_burst_globally_enabled() && !super::is_observed();
+        let native = budget > 1 && AArch64Cpu::jit_burst_globally_enabled();
         #[cfg(not(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
@@ -573,11 +572,35 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        let native = native
-            && budget > 1
-            && AArch64Cpu::jit_burst_globally_enabled()
-            && !super::is_observed();
+        let native = native && budget > 1 && AArch64Cpu::jit_burst_globally_enabled();
         self.run_with_policy(budget, native, |_, _, _| Ok(()))
+    }
+
+    /// Runs instructions that an active recording does not need, if one of them
+    /// is next. Returns how many have retired before the exit, if there was an
+    /// exit.
+    fn run_unrecorded(
+        &mut self,
+        budget: u64,
+        native: bool,
+        observe: &mut impl FnMut(u64, u64, &M) -> Result<(), String>,
+    ) -> Option<(u64, Option<A64Exit>)> {
+        let pc = self.cpu.get_pc();
+        let skip = recording::skip(pc, budget)?;
+        let owner = self.cpu.pc_bounds();
+        let bounds = recording::bounds(&skip, pc, owner);
+        let started = self.cpu.instruction_count();
+        self.cpu.set_pc_bounds(bounds);
+        let exit = self.run_inner(skip.count, native, false, observe);
+        self.cpu.set_pc_bounds(owner);
+        let counted = self.cpu.instruction_count().wrapping_sub(started);
+        // The CPU counts a BRK, which raises an exception instead of retiring.
+        let retired = counted - u64::from(matches!(exit, A64Exit::Brk { .. }));
+        recording::skipped(retired);
+        let is_outside = |(low, high)| !(low..high).contains(&self.cpu.get_pc());
+        let is_over = retired >= skip.count || bounds.is_some_and(is_outside);
+        let has_exit = !matches!(exit, A64Exit::Yield) || !is_over || is_called(self.cpu.kick());
+        Some((retired, has_exit.then_some(exit)))
     }
 
     /// Runs with a personality-owned observation before each instruction.
@@ -627,7 +650,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         let ticks = (u128::from(host_nanos()) * u128::from(freq) / 1_000_000_000) as u64;
         self.cpu.set_generic_counter(ticks);
 
-        let exit = self.run_inner(budget, native, &mut observe);
+        let exit = self.run_inner(budget, native, super::is_observed(), &mut observe);
         let exit = self
             .space
             .fatal_error()
@@ -674,10 +697,13 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         result
     }
 
+    /// Runs at most `budget` instructions. If a trace or a recording observes
+    /// them, only those that it does not need can run in native code.
     fn run_inner(
         &mut self,
         budget: u64,
         native: bool,
+        is_observed: bool,
         observe: &mut impl FnMut(u64, u64, &M) -> Result<(), String>,
     ) -> A64Exit {
         let mut ordinal = 0;
@@ -691,6 +717,16 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 let cur_pc = self.cpu.get_pc();
                 if cur_pc < lo || cur_pc >= hi {
                     return A64Exit::Yield;
+                }
+            }
+            if is_observed
+                && let Some((retired, exit)) =
+                    self.run_unrecorded(budget - ordinal, native, observe)
+            {
+                ordinal += retired;
+                match exit {
+                    Some(exit) => return exit,
+                    None => continue,
                 }
             }
             if let Err(error) = observe(ordinal, self.cpu.get_pc(), &self.space) {
@@ -710,7 +746,7 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 feature = "smir-jit",
                 any(target_arch = "x86_64", target_arch = "aarch64")
             ))]
-            let native_exit = if native && (sampled_jump || ordinal == 0) {
+            let native_exit = if native && !is_observed && (sampled_jump || ordinal == 0) {
                 match self.cpu.run_user_jit_burst(budget - ordinal, sampled_jump) {
                     Some((retired, fb_exit)) => {
                         ordinal += retired;
@@ -745,14 +781,19 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
             if native_exit.is_none() {
                 ordinal += 1;
             }
-            match native_exit.unwrap_or_else(|| self.step_recorded(pc)) {
+            let result = match native_exit {
+                Some(result) => result,
+                None if is_observed => self.step_recorded(pc),
+                None => self.cpu.step_user_pauth(false),
+            };
+            match result {
                 Ok(CpuExit::Continue) =>
                 {
                     #[cfg(all(
                         feature = "smir-jit",
                         any(target_arch = "x86_64", target_arch = "aarch64")
                     ))]
-                    if native {
+                    if native && !is_observed {
                         self.cpu.jit_sample_multi_target(pc);
                         let after_pc = self.cpu.get_pc();
                         sampled_jump = after_pc <= pc || after_pc > pc.saturating_add(4);

@@ -781,7 +781,8 @@ impl RiscVCpu {
     }
 
     /// Run up to `budget` steps, each one an instruction or an interrupt entry,
-    /// until one of them exits or the host asks the hart to return.
+    /// until one of them exits or the host asks the hart to return. The run
+    /// also ends in front of each stop, except for the first instruction.
     pub(super) fn run_regions(&mut self, budget: u64, policy: &Policy) -> RiscVExit {
         self.with_direct_stores(|hart| hart.run_steps(budget, policy))
     }
@@ -790,7 +791,7 @@ impl RiscVCpu {
         let mut remaining = budget;
         while remaining != 0 {
             let requested = self.kick.peek() & !kick_bits::RUN_NOTIFICATIONS != 0;
-            if requested && remaining != budget {
+            if remaining != budget && (requested || self.jit.stops_at(self.pc)) {
                 break;
             }
             if self.take_pending_interrupt() {

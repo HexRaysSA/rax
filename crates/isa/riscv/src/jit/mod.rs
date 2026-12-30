@@ -126,7 +126,10 @@ impl RiscVCpu {
     }
 
     /// Execute `budget` steps or stop at the first exit other than `Continue`,
-    /// with native code for frequently reached instructions.
+    /// with native code for frequently reached instructions. The run also ends in
+    /// front of the instructions of
+    /// [`set_native_stop_ranges`](Self::set_native_stop_ranges), except for the
+    /// first one that it executes. Without native code it ignores them.
     pub fn run_user_jit(&mut self, budget: u64) -> RiscVExit {
         if !runtime::jit_enabled() {
             return self.run(budget);

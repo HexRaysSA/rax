@@ -26,10 +26,11 @@
 //! session or a [`recording`] is active, every adapter (`x86_64`/i386,
 //! `aarch64`, `riscv64`, and `arm`/Thumb) bypasses native JIT bursts and
 //! executes via single-instruction stepping so every retired instruction and
-//! guest memory access is recorded in architectural order. A recording that has
-//! ended does not slow the CPU any more. Setting `RAX_NO_JIT=1` disables native
-//! compilation globally, and setting `RAX_JIT_VERIFY=1` enables lockstep
-//! JIT-vs-interpreter verification.
+//! guest memory access is recorded in architectural order. Instructions that a
+//! recording leaves out run natively as usual if no trace needs them, and a
+//! recording that has ended does not slow the CPU any more. Setting
+//! `RAX_NO_JIT=1` disables native compilation globally, and setting
+//! `RAX_JIT_VERIFY=1` enables lockstep JIT-vs-interpreter verification.
 
 pub mod debug;
 mod execution;

@@ -273,6 +273,23 @@ fn timer_and_display_interrupts_keep_their_instruction() {
 }
 
 #[test]
+fn runs_end_in_front_of_stops() {
+    for (quantum, is_in_loop) in [(97, true), (5000, true), (97, false), (5000, false)] {
+        let mut pair = boards(&INTERRUPTED);
+        pair.each(|board| {
+            board.cpu.regs[15] = MAIN;
+            board.lcd_irq = true;
+            board.lcd_irq_armed = true;
+            board.bridge.inner.borrow_mut().lcd.tick(170_000);
+        });
+        pair.check_stops(&INTERRUPTED, quantum, is_in_loop);
+        if quantum > 97 && !is_in_loop {
+            pair.assert_mostly_native();
+        }
+    }
+}
+
+#[test]
 fn interrupts_wait_for_the_end_of_a_critical_section() {
     let mut words = INTERRUPTED;
     let start = words.iter().position(|&word| word == 0xe590_3084).unwrap();

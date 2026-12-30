@@ -45,6 +45,10 @@ impl VCpu for Script {
         self.probes.set(self.probes.get() + 1);
         self.count
     }
+    /// Each instruction has an address of its own.
+    fn current_pc(&self) -> u64 {
+        self.count
+    }
     fn supports_stepping(&self) -> bool {
         self.stepping
     }
@@ -150,6 +154,26 @@ fn zero_budget_never_probes_either_error_accounting_policy() {
         assert_eq!((cpu.calls, cpu.probes.get()), (0, 0));
         assert_eq!(cpu.count, u64::MAX);
     }
+}
+
+/// The first instruction runs even if it is a stop, because the run starts there.
+#[test]
+fn a_run_ends_in_front_of_a_stop() {
+    let stops = Arc::new(StopRanges::new([(3, 3), (7, 9)]));
+    let mut cpu = Script::new(0, 100, 0);
+    for (budget, end) in [(100, 3), (2, 5), (100, 7), (100, 8), (2, 9), (6, 15)] {
+        let before = cpu.count;
+        let run = cpu.run_retirement_budget_until(budget, &stops).unwrap();
+        assert!(matches!(run.stop, RetirementStop::BudgetExhausted));
+        assert_eq!((cpu.count, run.retired), (end, end - before));
+    }
+    let run = cpu.run_retirement_budget_until(0, &stops).unwrap();
+    assert_eq!((cpu.count, run.retired), (15, 0));
+
+    // An error keeps the instructions in front of it.
+    let mut cpu = Script::new(10, 4, 0);
+    let run = cpu.run_retirement_budget_until(100, &stops).unwrap();
+    assert_original_error(run, 4);
 }
 
 #[test]

@@ -745,6 +745,22 @@ work. Most of the time is lost because recorded code is not translated: the
 programs take 2.2 times as long as with the interpreter in the geometric mean, but
 6.9 times as long as with translated code, and up to 20 times.
 
+Instructions that a recording leaves out run in translated code. This was measured
+on 30 December 2026 on the same host and with the same build options, with the
+change after commit `25e38dfc6`, while other programs used the host as well. Each
+number is the best of three runs with eight logical performance cores: the CPU
+time of programs in user mode, and the time that passed for Linux. "Waiting" is
+the slowest of three recordings that contain nothing, because of
+`--record-start-after`, `--record-start` or `--record-range`.
+
+| Guest | Not recorded | Waiting |
+|---|---:|---:|
+| `sha256sum` | 0.54 s | 0.58 s |
+| `bzip2` | 0.29 s | 0.40 s |
+| `sort` | 0.70 s | 0.67 s |
+| Linux, AArch64 | 1.99 s | 1.93 s |
+| Linux, x86-64 | 1.33 s | 2.08 s |
+
 The threads that encode chunks had 11 % of the CPU cycles for `bzip2` and AArch64
 Linux and 14 % for x86-64 Linux, sampled in user mode over at most 40 seconds.
 

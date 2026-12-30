@@ -5,18 +5,29 @@ use super::*;
 use crate::decode::metadata;
 
 impl X86_64Vcpu {
+    /// The linear address of the instruction at CS:RIP.
+    pub(super) fn linear_rip(&self) -> u64 {
+        let cs = &self.sregs.cs;
+        let base = if cs.l { 0 } else { cs.base };
+        self.segment_linear(base, self.regs.rip)
+    }
+
+    /// Whether RIP is the linear address of the instruction.
+    pub(super) fn has_flat_code(&self) -> bool {
+        self.sregs.cs.l || self.sregs.cs.base == 0
+    }
+
     /// The CPU is about to fetch the instruction at CS:RIP.
     #[inline(always)]
     pub(super) fn begin_attempt(&mut self) {
         if self.attempts.is_on() {
             let cs = &self.sregs.cs;
-            let (base, mode) = match (cs.l, cs.db) {
-                (true, _) => (0, 64),
-                (false, true) => (cs.base, 32),
-                (false, false) => (cs.base, 16),
+            let mode = match (cs.l, cs.db) {
+                (true, _) => 64,
+                (false, true) => 32,
+                (false, false) => 16,
             };
-            let address = self.segment_linear(base, self.regs.rip);
-            self.attempts.begin(address, mode);
+            self.attempts.begin(self.linear_rip(), mode);
         }
     }
 

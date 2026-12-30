@@ -324,17 +324,17 @@ impl Vmm {
         let batch_hexagon =
             self.checkpoint_config.arch == ArchKind::Hexagon && !x86_single_step && !has_gdb;
         let mut remaining = DEFAULT_RETIREMENT_QUANTUM;
+        // An x86 CPU gets here only if the machine is recorded.
         if (batch_hexagon
             || batch_aarch64
             || batch_aarch32
-            || batch_riscv && !x86_single_step && !has_gdb)
+            || batch_riscv && !x86_single_step && !has_gdb
+            || batch_x86 && !has_gdb)
             && self.vcpus.len() == 1
             && self.timing_context.mode() == ClockMode::Wall
             && self.snapshot_config.is_none()
-            && !recording::is_active()
         {
-            // No other CPU waits for the end of the turn. A recorded turn of
-            // this length would delay the console and the clocks.
+            // No other CPU waits for the end of the turn.
             remaining = LONE_CPU_TURN;
         }
         while remaining > 0 {

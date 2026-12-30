@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use rax_contracts::budget as generic;
-use rax_contracts::{RetirementRun, RetirementStop, VCpu, VcpuExit};
+use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
 use rax_isa_arm::aarch32::jit::physical::{Backing, PhysicalPages};
@@ -71,6 +71,9 @@ pub(super) struct NativeExecution {
     /// The conditions under which the cached translations were made.
     memory_map: MemoryMap,
     has_private_stores: bool,
+    /// The addresses where the last run had to end. No region contains one of
+    /// them.
+    stops: Option<Arc<StopRanges>>,
 }
 
 impl NativeExecution {
@@ -81,6 +84,7 @@ impl NativeExecution {
             is_allowed: false,
             memory_map: MemoryMap::default(),
             has_private_stores: false,
+            stops: None,
         }
     }
 
@@ -255,14 +259,27 @@ pub(super) trait NativeBoard: VCpu {
 }
 
 /// Retires up to `budget` instructions, natively where that is possible. The
-/// result is that of [`rax_contracts::budget::run`].
-pub(super) fn run<B: NativeBoard>(board: &mut B, budget: u64) -> Result<RetirementRun> {
+/// result is that of [`rax_contracts::budget::run`], or, with `stops`, that of
+/// [`VCpu::run_retirement_budget_until`].
+pub(super) fn run<B: NativeBoard>(
+    board: &mut B,
+    budget: u64,
+    stops: Option<&Arc<StopRanges>>,
+) -> Result<RetirementRun> {
     let is_active = budget > 1 && board.native().is_active();
     let regions = is_active.then(|| board.native().regions.take()).flatten();
+    let stops = stops.filter(|stops| !stops.is_empty());
     let Some(mut regions) = regions else {
-        return generic::run(board, budget, generic::ErrorRetirement::NoRetirement);
+        return match stops {
+            Some(stops) => generic::run_until(board, budget, stops),
+            None => generic::run(board, budget, generic::ErrorRetirement::NoRetirement),
+        };
     };
 
+    if board.native().stops.as_ref() != stops {
+        board.native().stops = stops.cloned();
+        regions.clear();
+    }
     let has_private_stores = board.native().pages.has_private_stores();
     if board.native().has_private_stores != has_private_stores {
         board.native().has_private_stores = has_private_stores;
@@ -274,6 +291,8 @@ pub(super) fn run<B: NativeBoard>(board: &mut B, budget: u64) -> Result<Retireme
         board,
         allowance: 0,
         pending_interrupts: 0,
+        stops,
+        is_first: true,
         stop: None,
         last_page: None,
     };
@@ -313,6 +332,9 @@ struct BoardEnv<'a, B> {
     allowance: u64,
     /// [`Quiet::pending_interrupts`] after the last step.
     pending_interrupts: u32,
+    /// The run ends in front of these addresses, unless it begins there.
+    stops: Option<&'a Arc<StopRanges>>,
+    is_first: bool,
     /// The reason why the whole run ends.
     stop: Option<RetirementStop>,
     /// The page of the last translation.
@@ -326,8 +348,19 @@ impl<B: NativeBoard> BoardEnv<'_, B> {
         self.last_page.map(|page| page.backing)
     }
 
+    /// Whether the run has to end in front of the next instruction.
+    fn is_at_stop(&self) -> bool {
+        let is_stop = |stops: &Arc<StopRanges>| stops.contains(self.board.code_address());
+        !self.is_first && self.stops.is_some_and(is_stop)
+    }
+
     /// Runs `step`, which attempts one instruction, and accounts for it.
     fn attempt(&mut self, step: impl FnOnce(&mut B) -> Result<Option<VcpuExit>>) -> Step {
+        if self.is_at_stop() {
+            self.stop = Some(RetirementStop::BudgetExhausted);
+            return Step::Stop;
+        }
+        self.is_first = false;
         let before = self.board.instruction_count();
         let result = step(self.board);
         let retired = self.board.instruction_count().wrapping_sub(before);
@@ -379,6 +412,7 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
     }
 
     fn retire(&mut self, instructions: u32) {
+        self.is_first = false;
         self.board.retire(instructions);
         rax_core::timing::record_retirement(u64::from(instructions));
         self.allowance = self.allowance.saturating_sub(u64::from(instructions));
@@ -451,7 +485,8 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
     }
 
     fn is_hooked(&self, address: u32) -> bool {
-        self.board.is_hooked(address)
+        let is_stop = |stops: &Arc<StopRanges>| stops.contains(address.into());
+        self.board.is_hooked(address) || self.stops.is_some_and(is_stop)
     }
 
     /// The devices of a board transfer data on the thread of its CPU, during

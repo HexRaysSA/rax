@@ -21,7 +21,7 @@ use rax_contracts::backend_context::{
     ARM926_PLATFORM_CONTEXT, BackendContext, INTEGRATORCP_CONTEXT, VERSATILEPB_CONTEXT,
 };
 use rax_contracts::board::Command;
-use rax_contracts::{ClockIdle, RetirementRun, VCpu, VcpuExit};
+use rax_contracts::{ClockIdle, RetirementRun, StopRanges, VCpu, VcpuExit};
 use rax_core::attempt::AttemptLog;
 use rax_core::guest::Aarch32Isa;
 use rax_core::timing::TimingContext;
@@ -1251,7 +1251,15 @@ impl VCpu for Arm926BoardVcpu {
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
-        self.run_budget(budget)
+        self.run_budget(budget, None)
+    }
+
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<RetirementRun> {
+        self.run_budget(budget, Some(stops))
     }
 
     fn arm926_input(&mut self, event: Command) -> Result<()> {

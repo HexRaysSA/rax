@@ -152,6 +152,19 @@ pub trait VCpu: Send {
         budget::run(self, budget, budget::ErrorRetirement::NoRetirement)
     }
 
+    /// [`VCpu::run_retirement_budget`] that also ends in front of each
+    /// instruction whose [`VCpu::code_address`] is in `stops`, except for the
+    /// next one. It then returns `BudgetExhausted`, although less has retired.
+    /// A backend can return this earlier as well, but not before the first
+    /// attempt.
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<RetirementRun> {
+        budget::run_until(self, budget, stops)
+    }
+
     /// Execute exactly one guest instruction.
     ///
     /// Returns `Ok(Some(exit))` when the instruction produced a synchronous
@@ -264,6 +277,12 @@ pub trait VCpu: Send {
         Err(Error::InvalidConfig(
             "architectural reset is not supported by this backend".to_string(),
         ))
+    }
+
+    /// Address of the next instruction as an [`AttemptLog`] reports it. On x86
+    /// this is the linear address.
+    fn code_address(&self) -> u64 {
+        self.current_pc()
     }
 
     /// The current program counter / instruction pointer. Cheap fast path used

@@ -2,6 +2,7 @@
 
 use rax_core::stops::StopRanges;
 use std::str::FromStr;
+use std::sync::Arc;
 
 /// An address of the guest, or an offset from the start of a module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,10 +123,22 @@ impl Plan {
             let (start, end) = (range.start.resolve(base)?, range.end.resolve(base)?);
             Some((start, end.wrapping_sub(1)))
         });
+        let ranges = (!self.ranges.is_empty()).then(|| StopRanges::new(ranges));
+        let (start, end) = (point(self.start), point(self.end));
+        let address = |point| match point {
+            Point::At(address) => Some((address, address)),
+            Point::Always | Point::Never => None,
+        };
+        let relevant = ranges.as_ref().map(|ranges| {
+            let limits = address(start).into_iter().chain(address(end));
+            StopRanges::new(ranges.as_slice().iter().copied().chain(limits)).into()
+        });
         Points {
-            start: point(self.start),
-            end: point(self.end),
-            ranges: (!self.ranges.is_empty()).then(|| StopRanges::new(ranges)),
+            start,
+            end,
+            ranges,
+            starts: StopRanges::new(address(start)).into(),
+            relevant,
         }
     }
 }
@@ -147,6 +160,11 @@ pub struct Points {
     pub(super) start: Point,
     pub(super) end: Point,
     ranges: Option<StopRanges>,
+    /// The address that begins a window, if there is one.
+    pub(super) starts: Arc<StopRanges>,
+    /// All addresses that are recorded or that begin or end a window, unless
+    /// every address is.
+    pub(super) relevant: Option<Arc<StopRanges>>,
 }
 
 impl Points {

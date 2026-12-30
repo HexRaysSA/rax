@@ -285,6 +285,12 @@ impl RiscVJitCache {
         self.stops.clone()
     }
 
+    /// Whether a run stops in front of the instruction at `pc`.
+    #[inline]
+    pub(super) fn stops_at(&self, pc: u64) -> bool {
+        self.stops.contains(pc)
+    }
+
     /// Require a comparison with memory before a region is entered again.
     /// Native code can be running: its next exit fails to match the chain
     /// table.

@@ -6,7 +6,9 @@
 //! before the next timer interrupt of a retired-instruction clock, and leaves
 //! every device access to the interpreter.
 
-use rax_contracts::{OwnerChanges, RetirementRun, RetirementStop, VCpu, VcpuExit};
+use std::sync::Arc;
+
+use rax_contracts::{OwnerChanges, RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_core::error::{Error, GuestMemoryFault, MemoryAccessKind, Result};
 use rax_core::sync::kick_bits;
 use rax_core::timing;
@@ -51,15 +53,18 @@ pub(in crate::riscv) struct Step {
 }
 
 /// Execute steps of `cpu` until exactly `budget` instructions retired, an exit
-/// or fault occurred, or a step did not retire. Each retirement is published to
+/// or fault occurred, or a step did not retire. A run also ends in front of
+/// `stops`, except for its first instruction. Each retirement is published to
 /// the VM clock before the next step.
 pub(in crate::riscv) fn run_steps<T: VCpu>(
     cpu: &mut T,
     budget: u64,
+    stops: Option<&StopRanges>,
     mut step: impl FnMut(&mut T, u64) -> Result<Step>,
 ) -> RetirementRun {
     let mut retired = 0;
-    while retired < budget {
+    let stops_here = |cpu: &T| stops.is_some_and(|stops| stops.contains(cpu.current_pc()));
+    while retired < budget && (retired == 0 || !stops_here(cpu)) {
         let before = cpu.instruction_count();
         let result = step(cpu, budget - retired);
         let delta = cpu.instruction_count().wrapping_sub(before);
@@ -337,19 +342,38 @@ impl RiscVVcpu {
     }
 
     /// Execute steps of the hart as [`run_steps`] describes.
-    pub(super) fn run_steps(&mut self, budget: u64) -> RetirementRun {
+    pub(super) fn run_steps(
+        &mut self,
+        budget: u64,
+        stops: Option<&Arc<StopRanges>>,
+    ) -> RetirementRun {
         if self.user.is_some() {
             self.refresh_address_space();
         }
-        run_steps(self, budget, |cpu, remaining| {
-            cpu.ensure_checkpoint_active()?;
-            let (exit, steps) = cpu.step_batch(Caller::Budget, remaining)?;
-            Ok(Step {
-                exit,
-                steps,
-                yields: cpu.control_requested(),
-            })
-        })
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        if let Some(stops) = stops {
+            self.cpu.set_native_stop_ranges(stops);
+            self.has_run_stops = true;
+        } else if std::mem::take(&mut self.has_run_stops) {
+            self.cpu.set_native_stop_ranges(&Arc::default());
+        }
+        run_steps(
+            self,
+            budget,
+            stops.map(|stops| &**stops),
+            |cpu, remaining| {
+                cpu.ensure_checkpoint_active()?;
+                let (exit, steps) = cpu.step_batch(Caller::Budget, remaining)?;
+                Ok(Step {
+                    exit,
+                    steps,
+                    yields: cpu.control_requested(),
+                })
+            },
+        )
     }
 
     /// Executes up to `max_insns` U-mode instructions for a user-mode embedder.

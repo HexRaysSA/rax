@@ -116,6 +116,9 @@ pub struct RiscVVcpu {
     /// Whether the owner can have changed the memory since [`VCpu::step_insns`]
     /// compared native code with it.
     has_owner_changes: bool,
+    /// Whether native code has the stops of
+    /// [`VCpu::run_retirement_budget_until`].
+    has_run_stops: bool,
 }
 
 impl RiscVVcpu {
@@ -236,6 +239,7 @@ impl RiscVVcpu {
             attempted: 0,
             stop_ranges: Arc::default(),
             has_owner_changes: true,
+            has_run_stops: false,
         }
     }
 
@@ -289,6 +293,7 @@ impl RiscVVcpu {
             attempted: 0,
             stop_ranges: Arc::default(),
             has_owner_changes: true,
+            has_run_stops: false,
             user: Some(RvUser {
                 translation,
                 last_fault,
@@ -806,7 +811,25 @@ impl VCpu for RiscVVcpu {
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
-        let mut result = self.run_steps(budget);
+        self.run_budget(budget, None)
+    }
+
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<RetirementRun> {
+        self.run_budget(budget, Some(stops).filter(|stops| !stops.is_empty()))
+    }
+}
+
+impl RiscVVcpu {
+    fn run_budget(
+        &mut self,
+        budget: u64,
+        stops: Option<&Arc<StopRanges>>,
+    ) -> Result<RetirementRun> {
+        let mut result = self.run_steps(budget, stops);
         // Each step samples its inputs before executing. Publish again at the
         // exposed boundary, after the last completed instruction has advanced
         // the clock. The system counter records only completed retirement.

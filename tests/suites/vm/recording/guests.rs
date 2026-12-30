@@ -426,3 +426,28 @@ pub fn all() -> Vec<Guest> {
     let guests = [x86_64, aarch64, armv6, armv5, riscv, hexagon, cortex_m];
     guests.map(|guest| guest()).into()
 }
+
+/// The programs of [`all`]. Where the CPU has native code, the loops are long
+/// enough for it, so [`Guest::executed`] does not apply.
+pub fn long() -> Vec<Guest> {
+    let mov = words(&[0xe3a0_0a05]); // mov r0, #0x5000
+    let movz = words(&[0xd28a_0000]); // mov x0, #0x5000
+    let mut guests = all();
+    for guest in &mut guests {
+        let counts: &[(usize, &[u8])] = match guest.name {
+            "x86-64" => &[(0x1d, &[0xb9, 0x00, 0x50, 0x00, 0x00])], // mov $0x5000, %ecx
+            "aarch64" => &[(0x08, &movz), (0x100, &mov)],
+            "armv6" | "armv5" => &[(0, &mov)],
+            "riscv64" => &[(0x0c, &[0x15, 0x65])], // lui a0, 5
+            _ => &[],
+        };
+        for (offset, bytes) in counts {
+            guest.image[*offset..offset + bytes.len()].copy_from_slice(bytes);
+        }
+        guest.file = match guest.name {
+            "riscv64" => startup::elf(&guest.image, guest.base, guest.base),
+            _ => guest.image.clone(),
+        };
+    }
+    guests
+}

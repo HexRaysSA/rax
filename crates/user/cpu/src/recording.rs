@@ -2,17 +2,19 @@
 //! recording, see [`rax_record::session`].
 
 use rax_core::guest::ArchKind;
+use rax_observability::memtrace;
 use rax_record::arch::Architecture;
 use rax_record::session::{self, Context, Here, LaneKind};
 use rax_user_core::mm::AddressSpace;
 use rax_user_core::sched::UserThreadingMode;
+use rax_user_core::trace;
 
 use crate::memory::A32AddressSpace;
 
 pub(crate) use rax_record::arch::Isa as RecordedIsa;
 #[cfg(feature = "guest-arm")]
 pub(crate) use rax_record::flow::{JAZELLE, THUMB};
-pub(crate) use rax_record::session::{LONGEST, Outcome, Step, begin};
+pub(crate) use rax_record::session::{LONGEST, Outcome, Skip, Step, begin, skipped};
 pub use rax_record::session::{
     Settings, Totals, Worker, before_fork, detach, fork_failed, forked, is_active,
 };
@@ -43,6 +45,27 @@ pub fn enter(space: &AddressSpace, process: u32, thread: u64, program: u64) {
         space: space.number(),
         program: Some(program),
     });
+}
+
+/// What a CPU at `address` can run at full speed, see [`session::skip`]. Traces
+/// need every instruction.
+#[inline]
+pub(crate) fn skip(address: u64, budget: u64) -> Option<Skip> {
+    if !is_active() || trace::is_enabled() || memtrace::is_active() {
+        return None;
+    }
+    session::skip(address, budget)
+}
+
+/// The addresses around `address` that a run can use, as a half-open range.
+/// They are among those that `owner` allows.
+pub(crate) fn bounds(skip: &Skip, address: u64, owner: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    if skip.stops.is_empty() {
+        return owner;
+    }
+    let (low, high) = skip.stops.gap_around(address)?;
+    let (first, end) = owner.unwrap_or((0, u64::MAX));
+    Some((low.max(first), high.min(end)))
 }
 
 /// Describes the instruction at `address`, which runs next.

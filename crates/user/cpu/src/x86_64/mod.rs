@@ -27,6 +27,9 @@ pub const RESERVED_PHYS: [(u64, u64); 1] = [(0xFEE0_0000, PAGE_SIZE)];
 
 /// Time slice of the core.
 const SLICE: Duration = Duration::from_millis(1);
+/// Most instructions between two looks at the clock while a recording is active.
+/// They take a small part of a time slice.
+const OBSERVED_RUN: u64 = 1 << 16;
 
 /// Why an x86-64 user-mode run ended.
 #[derive(Debug)]
@@ -216,16 +219,25 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         // core's scheduling slice: a traced instruction is much slower,
         // but the guest-visible slicing behaviour stays bounded.
         let started = Instant::now();
-        let mut retired = 0u64;
+        let mut unchecked = 0u64;
         loop {
-            match self.step() {
+            let mut retired = 1;
+            let exit = match self.run_unrecorded(OBSERVED_RUN) {
+                Some(run) => {
+                    retired = run.1;
+                    run.0
+                }
+                None => self.step(),
+            };
+            match exit {
                 X86Exit::Yield => {
-                    retired = retired.wrapping_add(1);
-                    let is_over = retired % 256 == 0 && started.elapsed() >= SLICE;
+                    unchecked += retired;
+                    let is_over = unchecked >= 256 && started.elapsed() >= SLICE;
                     if is_over || is_called(self.vcpu.kick()) {
                         self.trace_flush();
                         return X86Exit::Yield;
                     }
+                    unchecked %= 256;
                 }
                 exit => {
                     self.trace_flush();
@@ -233,6 +245,30 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
                 }
             }
         }
+    }
+
+    /// Runs up to `budget` instructions that an active recording does not need.
+    /// Returns also how many have retired before the exit. `None` means that
+    /// the next instruction has not run.
+    #[inline(always)]
+    fn run_unrecorded(&mut self, budget: u64) -> Option<(X86Exit, u64)> {
+        let skip = recording::skip(self.pc(), budget)?;
+        let (exit, retired) = self.run_skip(&skip);
+        (retired != 0 || !matches!(exit, X86Exit::Yield)).then_some((exit, retired))
+    }
+
+    fn run_skip(&mut self, skip: &recording::Skip) -> (X86Exit, u64) {
+        let owner = self.vcpu.jit_pc_bounds();
+        let bounds = recording::bounds(skip, self.pc(), owner);
+        self.vcpu.set_jit_pc_bounds(bounds);
+        let (exit, retired) = self.run_native(skip.count);
+        self.vcpu.set_jit_pc_bounds(owner);
+        // The core counts system calls, but no instruction that raises an
+        // exception or an interrupt.
+        let is_uncounted =
+            matches!(exit, X86Exit::Event(_)) && outcome(&exit).is_none_or(Outcome::has_retired);
+        recording::skipped(retired + u64::from(is_uncounted));
+        (exit, retired)
     }
 
     /// Runs at most `budget` retired guest instructions, using bounded native
@@ -251,16 +287,34 @@ impl<M: CpuAddressSpace> CpuWithSpace<M> {
         if budget == 1 || is_observed() {
             let mut retired = 0u64;
             while retired < budget {
-                match self.step() {
-                    X86Exit::Yield => retired = retired.wrapping_add(1),
-                    exit => return (exit, retired),
+                let exit = match self.run_unrecorded(budget - retired) {
+                    Some((exit, count)) => {
+                        retired += count;
+                        exit
+                    }
+                    None => {
+                        let exit = self.step();
+                        retired += u64::from(matches!(exit, X86Exit::Yield));
+                        exit
+                    }
+                };
+                if !matches!(exit, X86Exit::Yield) {
+                    return (exit, retired);
                 }
-                if is_called(self.vcpu.kick()) {
+                let is_outside = |(low, high)| !(low..high).contains(&self.pc());
+                if is_called(self.vcpu.kick()) || self.vcpu.jit_pc_bounds().is_some_and(is_outside)
+                {
                     break;
                 }
             }
             return (X86Exit::Yield, retired);
         }
+        self.run_native(budget)
+    }
+
+    /// [`run_budget_retired`](Self::run_budget_retired) for instructions that
+    /// nobody observes.
+    fn run_native(&mut self, budget: u64) -> (X86Exit, u64) {
         if let Err(error) = self.admit() {
             return (X86Exit::Internal(Error::Emulator(error)), 0);
         }

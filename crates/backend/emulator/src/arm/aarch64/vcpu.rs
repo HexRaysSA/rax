@@ -5,6 +5,24 @@ use rax_contracts::CpuPowerRequest;
 use rax_model_arm::common::features::ArmFeatures;
 
 impl Aarch64Vcpu {
+    /// Fast wall-clock system path: sync PL011->GIC once per quantum instead
+    /// of once per instruction, and unlock `step_system_accelerated` for both
+    /// UP and SMP clusters (a `DSB` waits until the peers have applied the
+    /// `TLBI` and `IC` operations before it). Retired-clock, user-mode, fault-exit,
+    /// and memory-recording paths retain exact instruction-granular stepping.
+    fn runs_fast_slices(&self, budget: u64) -> bool {
+        budget > 1
+            && self.user.is_none()
+            && !self.fault_exits
+            && !self.recorder.enabled.load(Ordering::Relaxed)
+            && trace_reg().is_none()
+            && watch_addr().is_none()
+            && self
+                .cpu
+                .system_counter_state()
+                .is_none_or(|state| state.mode == rax_core::timing::ClockMode::Wall)
+    }
+
     pub(super) fn stopped_exit(&self) -> Option<VcpuExit> {
         if self
             .cluster
@@ -565,22 +583,7 @@ impl VCpu for Aarch64Vcpu {
                 stop: RetirementStop::BudgetExhausted,
             });
         }
-        // Fast wall-clock system path: sync PL011->GIC once per quantum instead
-        // of once per instruction, and unlock `step_system_accelerated` for both
-        // UP and SMP clusters (a `DSB` waits until the peers have applied the
-        // `TLBI` and `IC` operations before it). Retired-clock, user-mode, fault-exit,
-        // and memory-recording paths retain exact instruction-granular stepping.
-        let fast_wall_system = budget > 1
-            && self.user.is_none()
-            && !self.fault_exits
-            && !self.recorder.enabled.load(Ordering::Relaxed)
-            && trace_reg().is_none()
-            && watch_addr().is_none()
-            && self
-                .cpu
-                .system_counter_state()
-                .is_none_or(|state| state.mode == rax_core::timing::ClockMode::Wall);
-        if fast_wall_system {
+        if self.runs_fast_slices(budget) {
             self.ensure_checkpoint_active()?;
             if let Some(exit) = self.stopped_exit() {
                 return Ok(RetirementRun {
@@ -609,7 +612,12 @@ impl VCpu for Aarch64Vcpu {
             ))]
             let use_jit_burst = rax_isa_arm::aarch64::AArch64Cpu::jit_burst_globally_enabled();
 
-            while remaining > 0 {
+            let is_within = |cpu: &AArch64Cpu| {
+                let pc = cpu.get_pc();
+                cpu.pc_bounds()
+                    .is_none_or(|(low, high)| low <= pc && pc < high)
+            };
+            while remaining > 0 && is_within(&self.cpu) {
                 if let Some(exit) = self.stopped_exit() {
                     let retired = self.cpu.instruction_count().wrapping_sub(slice_start);
                     return Ok(RetirementRun {
@@ -719,6 +727,26 @@ impl VCpu for Aarch64Vcpu {
             ErrorRetirement::CounterDelta
         };
         budget::run(self, budget, policy)
+    }
+
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<rax_contracts::RetirementRun> {
+        if stops.is_empty() {
+            return self.run_retirement_budget(budget);
+        }
+        let is_native = self.runs_fast_slices(budget) && self.cpu.pc_bounds().is_none();
+        let gap = stops.gap_around(self.cpu.get_pc());
+        let Some(gap) = gap.filter(|_| is_native) else {
+            return rax_contracts::budget::run_until(self, budget, stops);
+        };
+        // The run does not leave the addresses between two stops.
+        self.cpu.set_pc_bounds(Some(gap));
+        let run = self.run_retirement_budget(budget);
+        self.cpu.set_pc_bounds(None);
+        run
     }
 
     fn supports_stepping(&self) -> bool {

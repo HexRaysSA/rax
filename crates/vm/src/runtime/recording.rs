@@ -2,10 +2,11 @@
 //!
 //! Only a software CPU can tell which instructions it executes. While a
 //! recording is active, the CPUs run single instructions here, with the same
-//! turns as without it. When it is over, they continue at full speed.
+//! turns as without it. When it is over, and where it needs no instruction,
+//! they run at full speed.
 
 use crate::config::{BackendKind, ThreadingMode, VmConfig};
-use crate::vcpu::{RetirementRun, RetirementStop, VCpu, VcpuExit};
+use crate::vcpu::{DEFAULT_RETIREMENT_QUANTUM, RetirementRun, RetirementStop, VCpu, VcpuExit};
 use rax_core::attempt::{Attempt, AttemptLog};
 use rax_core::error::{Error, Result};
 use rax_core::guest::ArchKind;
@@ -13,7 +14,7 @@ use rax_core::sync::kick_bits;
 use rax_record::arch::{Architecture, Isa};
 use rax_record::flow;
 use rax_record::form::Flow;
-use rax_record::session::{Context, Here, LaneKind, Outcome};
+use rax_record::session::{Context, Here, LaneKind, Outcome, skip, skipped};
 pub use rax_record::session::{Settings, Totals, detach};
 pub(super) use rax_record::session::{Worker, cancel, is_active};
 
@@ -107,8 +108,11 @@ fn log(cpu: &mut dyn VCpu) -> Result<&mut AttemptLog> {
 }
 
 /// Runs single instructions until a budget of `budget` would end, or until the
-/// recording is over. Returns also what is left of the budget, which is zero
-/// as long as the recording is active.
+/// recording is over. Those that the recording does not need run together.
+/// Returns also what is left of the budget, which is zero as long as the
+/// recording is active. The run ends early after [`DEFAULT_RETIREMENT_QUANTUM`]
+/// single instructions, because more of them would delay the console and the
+/// clocks.
 fn run_recorded(cpu: &mut dyn VCpu, arch: ArchKind, budget: u64) -> Result<(RetirementRun, u64)> {
     let isa = Isa::of(arch);
     let kick = cpu.kick_handle();
@@ -118,19 +122,33 @@ fn run_recorded(cpu: &mut dyn VCpu, arch: ArchKind, budget: u64) -> Result<(Reti
     };
     let mut retired = 0;
     let mut stop = RetirementStop::BudgetExhausted;
-    for attempts in 0..budget {
+    let mut left = budget;
+    let mut steps = DEFAULT_RETIREMENT_QUANTUM;
+    while left != 0 && steps != 0 {
         if !is_active() {
-            return Ok((RetirementRun { retired, stop }, budget - attempts));
+            return Ok((RetirementRun { retired, stop }, left));
         }
-        if attempts != 0 && is_called() {
+        if left != budget && is_called() {
             stop = RetirementStop::StateChange;
             break;
         }
-        let run = cpu.run_retirement_budget(1);
-        if let Some(attempt) = log(cpu)?.take() {
-            report(isa, &attempt, run.as_ref().ok());
-        }
-        let run = run?;
+        let run = if let Some(skip) = skip(cpu.code_address(), left) {
+            log(cpu)?.set(false);
+            let run = cpu.run_retirement_budget_until(skip.count, &skip.stops);
+            log(cpu)?.set(true);
+            let run = run?;
+            skipped(run.retired);
+            run
+        } else {
+            steps -= 1;
+            let run = cpu.run_retirement_budget(1);
+            if let Some(attempt) = log(cpu)?.take() {
+                report(isa, &attempt, run.as_ref().ok());
+            }
+            run?
+        };
+        // An instruction that does not retire uses the budget as well.
+        left = left.saturating_sub(run.retired.max(1));
         retired += run.retired;
         match run.stop {
             RetirementStop::BudgetExhausted => {}
@@ -178,6 +196,12 @@ fn report(isa: Isa, attempt: &Attempt, run: Option<&RetirementRun>) {
         attempt.length.into()
     });
     if let Some(step) = step {
+        let has_retired = run.is_some_and(|run| run.retired != 0);
+        // Instructions that are not recorded count as in `RetirementRun`.
+        let outcome = match step.is_recorded() || has_retired {
+            true => outcome,
+            false => Some(Outcome::Faulted),
+        };
         step.end(outcome);
     }
 }

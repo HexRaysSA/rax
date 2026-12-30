@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use rax_record::chunk::{Event, Outcome};
 use rax_record::file::EndReason;
+use rax_record::session::{Place, Plan};
 
 use super::fixtures::{ARCHES, ARM, COMPAT, Case, I386, cases, check_case, compat_cases};
-use super::recorded::{Files, Instruction, counts, open, read};
+use super::recorded::{Files, Instruction, counts, open, read, selections};
 use super::support::{Run, fixtures, run, temp_file};
 
 fn program(arch: &str, name: &str) -> String {
@@ -118,20 +119,52 @@ fn thumb_programs_can_be_recorded() {
 struct Limited {
     run: Run,
     trace: Vec<Instruction>,
+    recorded: Windows,
+}
+
+/// What a recording says about its only lane.
+#[derive(Debug, PartialEq, Eq)]
+struct Windows {
     /// The recorded instructions of each window.
     windows: Vec<Vec<Instruction>>,
     reason: EndReason,
     omitted: u64,
 }
 
+impl std::ops::Deref for Limited {
+    type Target = Windows;
+
+    fn deref(&self) -> &Windows {
+        &self.recorded
+    }
+}
+
 fn limited(arch: &str, options: &[&str]) -> Limited {
-    let files = Files::new();
     let hello = program(arch, "hello");
-    let mut all = files.options().to_vec();
-    all.extend_from_slice(options);
-    all.push(&hello);
-    let run = run(&all, &[], None, Duration::from_secs(60));
-    assert_eq!(run.status, Some(41), "{options:?}: {}", run.stderr);
+    let execute = |files: &Files, first: &[&str]| {
+        let all = [first, options, &[&hello]].concat();
+        let run = run(&all, &[], None, Duration::from_secs(60));
+        assert_eq!(run.status, Some(41), "{options:?}: {}", run.stderr);
+        (run, windows(files, options))
+    };
+    let files = Files::new();
+    let (run, recorded) = execute(&files, &files.options());
+    // The trace needs each instruction. Without it, those that the recording
+    // does not need run at full speed.
+    let alone = Files::new();
+    let (_, other) = execute(&alone, &alone.options()[2..]);
+    assert!(
+        other == recorded,
+        "{arch}: {options:?}: other without trace"
+    );
+    Limited {
+        run,
+        trace: files.trace(),
+        recorded,
+    }
+}
+
+fn windows(files: &Files, options: &[&str]) -> Windows {
     let bytes = files.bytes();
     let recording = open(&bytes);
     assert!(recording.is_complete() && recording.directory.finished);
@@ -148,9 +181,7 @@ fn limited(arch: &str, options: &[&str]) -> Limited {
         windows[window].push(recorded.instruction);
     }
     let end = lane.end.as_ref().unwrap();
-    Limited {
-        run,
-        trace: files.trace(),
+    Windows {
         windows,
         reason: end.reason,
         omitted: end.omitted.unwrap(),
@@ -293,6 +324,57 @@ fn ranges_select_instructions() {
         let from = limited(arch, &["--record-start-offset", &offset]);
         let at = positions(&from.trace, once)[0];
         assert_eq!(from.windows, [&from.trace[at..]], "{arch}");
+    }
+}
+
+/// Options for a plan with addresses.
+fn plan_options(plan: &Plan) -> Vec<String> {
+    let text = |place: Place| match place {
+        Place::Address(address) => format!("{address:#x}"),
+        Place::Offset(_) => panic!("an offset"),
+    };
+    let mut options = vec![format!("--record-start-after={}", plan.start_after)];
+    let start = plan
+        .start
+        .map(|start| format!("--record-start={}", text(start)));
+    options.extend(start);
+    let end = plan.end.map(|end| format!("--record-end={}", text(end)));
+    options.extend(end);
+    let limit = plan.limit.map(|limit| format!("--record-limit={limit}"));
+    options.extend(limit);
+    let ranges = plan.ranges.iter();
+    options.extend(
+        ranges.map(|range| format!("--record-range={}:{}", text(range.start), text(range.end))),
+    );
+    options
+}
+
+/// The program has loops that run in native code if the plan leaves them out.
+#[test]
+fn a_plan_selects_a_part_of_the_whole_recording() {
+    for arch in ARCHES.iter().chain(&COMPAT) {
+        let program = program(arch, "mman");
+        let record = |options: &[String]| {
+            let files = Files::new();
+            let mut all = files.options()[2..].to_vec();
+            all.extend(options.iter().map(String::as_str));
+            all.push(&program);
+            let run = run(&all, &[], None, Duration::from_secs(60));
+            assert_eq!(run.status, Some(0), "{options:?}: {}", run.stderr);
+            let bytes = files.bytes();
+            let recording = open(&bytes);
+            assert!(recording.is_complete(), "{arch}: {options:?}");
+            let mut recorded = read(&recording, &recording.lanes[0]);
+            // This is the number of the process on the host.
+            recorded
+                .iter_mut()
+                .for_each(|recorded| recorded.context = 0);
+            recorded
+        };
+        for (plan, expected) in selections(&record(&[])) {
+            let options = plan_options(&plan);
+            assert!(record(&options) == expected, "{arch}: {options:?}");
+        }
     }
 }
 

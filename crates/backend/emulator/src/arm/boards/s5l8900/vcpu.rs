@@ -4,7 +4,7 @@ use rax_checkpoint::capture::PreparedCheckpointCapture;
 use rax_checkpoint::resources::{CheckpointResource, PreparedResources, ResourceKey};
 use rax_checkpoint::{CheckpointPublication, CpuPublication};
 use rax_contracts::backend_context::{BackendContext, S5L8900_CONTEXT};
-use rax_contracts::{CheckpointBoundary, RetirementRun};
+use rax_contracts::{CheckpointBoundary, RetirementRun, StopRanges};
 use rax_core::attempt::AttemptLog;
 use rax_isa_arm::aarch32::adapter::{
     apply_public_state, public_state, validate_platform_checkpoint_state,
@@ -44,7 +44,15 @@ impl VCpu for S5L8900Vcpu {
     }
 
     fn run_retirement_budget(&mut self, budget: u64) -> Result<RetirementRun> {
-        self.run_budget(budget)
+        self.run_budget(budget, None)
+    }
+
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<RetirementRun> {
+        self.run_budget(budget, Some(stops))
     }
 
     fn required_private_checkpoint_kind(&self) -> Option<u32> {

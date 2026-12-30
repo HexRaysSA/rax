@@ -17,7 +17,7 @@ use rax::vm::timing::ClockMode;
 use rax_record::chunk::Outcome;
 use rax_record::file::{EndReason, Profile};
 use rax_record::session::{Place, Settings, Totals};
-use recorded::{Files, Recorded, open, read};
+use recorded::{Files, Recorded, open, read, selections};
 
 /// A process has one recording at a time.
 static PROCESS: Mutex<()> = Mutex::new(());
@@ -109,6 +109,30 @@ struct Finished {
     state: Vec<String>,
     retired: u64,
     totals: Option<Totals>,
+}
+
+impl Finished {
+    /// Fails unless the CPUs have the state of those of `other`, apart from
+    /// counters of the wall clock.
+    fn expect_state(&self, other: &Self, name: &str) {
+        let fields = |finished: &Self| -> Vec<String> {
+            let mut is_time = false;
+            let is_kept = |field: &&str| {
+                let is_clock = field.contains("cntpct_el0") || field.contains("cntvct_el0");
+                let is_value = is_time;
+                // The register `time` of a hart is the pair of 0xc01 and its
+                // value.
+                is_time = field.ends_with("(3073");
+                !is_clock && !is_value
+            };
+            let state = finished.state.join(", ");
+            let kept = state.split(", ").filter(is_kept);
+            kept.map(str::to_owned).collect()
+        };
+        let (actual, expected) = (fields(self), fields(other));
+        let different = actual.iter().zip(&expected).find(|(a, b)| a != b);
+        assert!(actual == expected, "{name}: other state {different:?}");
+    }
 }
 
 fn executed(recorded: &Recorded) -> Executed {
@@ -223,9 +247,17 @@ fn a_filter_selects_one_cpu_of_a_machine() {
         let (_, selected) = run.lane();
         assert!(selected.iter().eq(expected), "CPU {cpu}");
         let totals = one.totals.unwrap();
-        let count = totals.instructions + totals.omitted;
+        let others = lane.iter().filter(|recorded| recorded.context != cpu);
+        let uncounted = others.map(executed).filter(is_ecall).count() as u64;
+        let count = totals.instructions + totals.omitted + uncounted;
         assert_eq!(count, all.totals.as_ref().unwrap().instructions);
     }
+}
+
+/// Whether an instruction is an ECALL of RISC-V, which the counter of retired
+/// instructions does not include.
+fn is_ecall((_, bytes, ..): &Executed) -> bool {
+    *bytes == [0x73, 0, 0, 0]
 }
 
 #[test]
@@ -287,6 +319,56 @@ fn the_guest_continues_after_the_end_of_the_recording() {
         let mut settings = run.settings();
         settings.plan.start = Some(Place::Address(0x7777_0000));
         record(settings, EndReason::NeverTriggered, &[]);
+    }
+}
+
+#[test]
+fn a_plan_selects_a_part_of_the_whole_recording() {
+    let _lock = lock();
+    for guest in guests::long() {
+        let run = Run::new(&guest);
+        let mut config = run.config(&guest);
+        let path = || {
+            let (_, mut lane) = run.lane();
+            let idle = guest.idle.map(|idle| guest.base + idle);
+            let is_idle = |recorded: &Recorded| Some(recorded.instruction.0) == idle;
+            lane.truncate(lane.iter().position(is_idle).unwrap_or(lane.len()));
+            lane
+        };
+        let whole = run.execute(&guest, config.clone(), Some(run.settings()));
+        let selections = selections(&path());
+        // With this clock, a turn has more than one instruction. What the plan
+        // leaves out runs at full speed.
+        config.clock_mode = Some(ClockMode::Wall);
+        for (plan, expected) in selections {
+            let name = format!("{} with {plan:?}", guest.name);
+            let has_end = plan.end.is_some() || plan.limit.is_some();
+            let mut settings = run.settings();
+            settings.plan = plan;
+            let part = run.execute(&guest, config.clone(), Some(settings));
+            let actual = path();
+            assert!(
+                actual == expected,
+                "{name}: {} instructions instead of {}",
+                actual.len(),
+                expected.len()
+            );
+            // Other machines are idle for some time.
+            if guest.idle.is_none() {
+                part.expect_state(&whole, &name);
+                assert_eq!(part.retired, whole.retired, "{name}");
+            }
+            // Nothing is omitted behind the end of a recording.
+            if guest.idle.is_none() && !has_end {
+                let is_counted = |executed: &Executed| {
+                    executed.3 == End::Retires && !(guest.name == "riscv64" && is_ecall(executed))
+                };
+                let expected = expected.iter().map(executed);
+                let counted = expected.filter(is_counted).count() as u64;
+                let omitted = part.totals.unwrap().omitted;
+                assert_eq!(omitted + counted, whole.retired, "{name}");
+            }
+        }
     }
 }
 

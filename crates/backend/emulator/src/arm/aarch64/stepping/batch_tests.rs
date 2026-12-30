@@ -1,6 +1,6 @@
 //! [`VCpu::step_insns`] does what as many calls of [`VCpu::step_insn`] do.
 
-use rax_contracts::{StopRanges, VCpu};
+use rax_contracts::{RetirementRun, StopRanges, VCpu, budget};
 use vm_memory::Bytes;
 
 use super::super::user_tests::{Pages, R, W, X};
@@ -255,6 +255,55 @@ fn program(random: &mut Random, kind: Kind) -> Vec<u32> {
     let distance = -(words.len() as i32);
     words.push(0x1400_0000 | distance as u32 & 0x03ff_ffff);
     words
+}
+
+/// Runs with a budget end in front of stops. The other machine runs each
+/// instruction with a budget of its own.
+#[test]
+fn random_budgets_end_in_front_of_stops() {
+    let mut random = Random(0x5eed_a64b_a7c4_0002);
+    let (mut native_runs, mut reached) = (0, 0);
+    for _ in 0..40 {
+        // A loop with a system call, whose handler returns at once.
+        let mut words = vec![COUNT_PASS];
+        words.extend((0..10 + random.below(30)).map(|_| ordinary(&mut random)));
+        words.push(0xd400_0001);
+        words.push(0x1400_0000 | -(words.len() as i32) as u32 & 0x03ff_ffff);
+        let mut native = Machine::new(Kind::System, &words, true);
+        let mut stepped = Machine::new(Kind::System, &words, false);
+        for _ in 0..30 {
+            let ranges = (0..1 + random.below(3)).map(|_| {
+                let index = u64::from(random.below(words.len() as u64 + 40));
+                let first = match index {
+                    0 => SYNCHRONOUS,
+                    _ => CODE + 4 * (index - 1),
+                };
+                (first, first + u64::from(random.below(9)))
+            });
+            let stops = Arc::new(StopRanges::new(ranges));
+            for _ in 0..4 {
+                let budget = [1, 9, 63, 1000, 5000][random.below(5) as usize];
+                let pc = stepped.vcpu.current_pc();
+                let what = format!("budget {budget} from {pc:#x} stops {stops:x?}");
+                let run = native.vcpu.run_retirement_budget_until(budget, &stops);
+                let run = run.unwrap();
+                let expected = budget::run_until(&mut stepped.vcpu, budget, &stops);
+                let expected = expected.unwrap();
+                assert_eq!(run.retired, expected.retired, "{what}");
+                let stop = |run: &RetirementRun| format!("{:?}", run.stop);
+                assert_eq!(stop(&run), stop(&expected), "{what}");
+                let state = |machine: &Machine| format!("{:x?}", machine.vcpu.get_state().unwrap());
+                assert!(state(&native) == state(&stepped), "{what}: other state");
+                let counts = [&native, &stepped].map(|machine| machine.vcpu.instruction_count());
+                assert_eq!(counts[0], counts[1], "{what}");
+                reached += u32::from(stops.contains(native.vcpu.current_pc()));
+            }
+        }
+        assert!(native.ram() == stepped.ram());
+        native_runs += u32::from(native.vcpu.bounded_native_test_count() != 0);
+    }
+    assert!(reached > 500, "{reached} runs ended at a stop");
+    assert!(native_runs > 30, "{native_runs} programs had native code");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Native code while the owner of the CPU waits for RFLAGS.IF.
 
-use rax_contracts::VCpu;
+use rax_contracts::{RetirementStop, VCpu};
 use vm_memory::{Bytes, GuestAddress};
 
 use super::census::machine::{Machine, Mode};
@@ -92,6 +92,33 @@ fn critical_sections_are_native_until_the_window_opens() {
                 direct.cpu.step().unwrap();
             }
         }
+    }
+}
+
+/// The same for a run with a budget, which otherwise would keep a pending
+/// interrupt waiting until its end.
+#[test]
+fn a_budget_ends_where_the_window_opens() {
+    for mode in [Mode::Long, Mode::Protected32] {
+        let mut machine = critical_sections(mode, 2000, &[0xFB, 0x90]);
+        let mut direct = critical_sections(mode, 2000, &[0xFB, 0x90]);
+        let cpu = &mut machine.cpu;
+        let mut interpreted = 0;
+        for pass in 0..50 {
+            let before = cpu.interpreted;
+            cpu.request_interrupt_window(true);
+            let run = cpu.run_retirement_budget(1 << 20).unwrap();
+            interpreted = cpu.interpreted - before;
+            assert!(matches!(run.stop, RetirementStop::StateChange), "{run:?}");
+            assert!(!cpu.irq_window_requested && cpu.can_inject_interrupt());
+            step_to_window(&mut direct.cpu);
+            assert_eq!(cpu.regs.rip, OPENING + 2, "{mode:?} {pass}");
+            assert_eq!(state(cpu), state(&direct.cpu), "{mode:?} {pass}");
+            // Without another request, the next run would not stop here.
+            cpu.step().unwrap();
+            direct.cpu.step().unwrap();
+        }
+        assert!(interpreted < 20, "{mode:?}: {interpreted}");
     }
 }
 

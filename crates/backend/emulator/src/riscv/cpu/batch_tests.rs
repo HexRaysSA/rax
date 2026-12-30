@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rax_contracts::{StopRanges, VCpu};
+use rax_contracts::{StopRanges, VCpu, budget};
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
 use rax_isa_riscv::RiscVConfig;
 use rax_memory::FlatTranslation;
@@ -176,6 +176,47 @@ fn batches_stop_where_single_steps_do() {
             assert!(bytes(&batched_memory) == bytes(&stepped_memory));
             assert!(batched.jit_stats().native_executions != 0);
         }
+    }
+}
+
+/// The same for runs with a budget. The other hart runs each instruction with a
+/// budget of its own.
+#[test]
+fn a_budget_ends_in_front_of_a_stop() {
+    let stops: [&[(u64, u64)]; 4] = [
+        &[(at(4), at(4))],
+        &[(at(1), at(2)), (at(9), at(12))],
+        &[(at(11), at(11)), (0, PROGRAM - 1)],
+        &[(1 << 40, 1 << 41)],
+    ];
+    for ranges in stops {
+        let (mut native, native_memory) = hart(false, true);
+        let (mut stepped, stepped_memory) = hart(false, false);
+        let stops = Arc::new(StopRanges::new(ranges.iter().copied()));
+        let mut reached = 0;
+        for budget in [100, 777, 1, 12, 4099].into_iter().cycle().take(200) {
+            let step = format!("budget {budget} stops {ranges:x?}");
+            let run = native.run_retirement_budget_until(budget, &stops).unwrap();
+            let expected = budget::run_until(&mut stepped, budget, &stops).unwrap();
+            assert_eq!(run.retired, expected.retired, "{step}");
+            assert_eq!(
+                format!("{:?}", run.stop),
+                format!("{:?}", expected.stop),
+                "{step}"
+            );
+            assert_same(&native, &stepped, &step);
+            reached += u32::from(stops.contains(native.current_pc()));
+        }
+        assert_eq!(reached != 0, ranges[0].0 < 1 << 40, "{ranges:x?}");
+        let bytes = |memory: &GuestMemoryMmap| {
+            let mut bytes = vec![0; RAM_LEN];
+            memory.read_slice(&mut bytes, GuestAddress(0)).unwrap();
+            bytes
+        };
+        assert!(bytes(&native_memory) == bytes(&stepped_memory));
+        assert!(native.jit_stats().native_executions != 0, "{ranges:x?}");
+        // The stops of a budget are not those of the owner.
+        assert!(native.stop_ranges.is_empty());
     }
 }
 

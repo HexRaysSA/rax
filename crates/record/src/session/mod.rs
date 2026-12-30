@@ -2,7 +2,8 @@
 //!
 //! A process has at most one recording. [`start`] begins it and [`detach`]
 //! ends it. A CPU announces every instruction with [`begin`] and reports what
-//! became of it with [`Step::end`]. Each host thread that runs guest code
+//! became of it with [`Step::end`]. While nothing has to be recorded, [`skip`]
+//! tells how far it can run without that. Each host thread that runs guest code
 //! writes its own lane, so threads do not wait for each other.
 //!
 //! A process that forks calls [`before_fork`], and then [`forked`] in the
@@ -28,6 +29,7 @@ use crate::wire::{FormatError, Result};
 use file::{Output, Reserve, Shared};
 use lane::Lane;
 use plan::Points;
+use rax_core::stops::StopRanges;
 use std::cell::Cell;
 use std::fmt;
 use std::path::PathBuf;
@@ -54,6 +56,9 @@ thread_local! {
     /// The lane of this thread. An instruction takes it for as long as it
     /// runs.
     static LANE: Cell<Option<Box<Lane>>> = const { Cell::new(None) };
+    /// Whether the last instruction of this thread is recorded. The next one
+    /// probably is as well.
+    static IS_RECORDING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The contexts to record. An empty list selects all.
@@ -172,6 +177,13 @@ impl Session {
             LaneKind::Machine => "machine".into(),
             LaneKind::Cpu => format!("CPU {number}"),
         }
+    }
+
+    /// Whether this host thread is the only one that runs a guest. It would
+    /// have to stop to change that.
+    fn is_alone(&self) -> bool {
+        matches!(self.lanes, LaneKind::Process | LaneKind::Machine)
+            && self.control.processes.load(Ordering::Acquire) == 1
     }
 
     /// Ends the recording because of an error. The guest continues.
@@ -308,11 +320,54 @@ pub fn begin(here: Here, fetch: impl FnOnce(&mut [u8; LONGEST]) -> usize) -> Opt
     None
 }
 
+/// Instructions that can run without [`begin`].
+#[derive(Clone, Debug)]
+pub struct Skip {
+    /// The most instructions that may retire.
+    pub count: u64,
+    /// The run has to end in front of these addresses. The next instruction is
+    /// at none of them.
+    pub stops: Arc<StopRanges>,
+}
+
+/// Asks what this thread can run at full speed. The next instruction is at
+/// `address`, and at most `budget` instructions would run. The run has to be
+/// reported with [`skipped`], also if it ends early. `None` means that the next
+/// instruction has to be announced.
+#[inline]
+pub fn skip(address: u64, budget: u64) -> Option<Skip> {
+    match IS_RECORDING.get() {
+        true => None,
+        false => skip_now(address, budget),
+    }
+}
+
+fn skip_now(address: u64, budget: u64) -> Option<Skip> {
+    let mut lane = LANE.take()?;
+    let skip = lane.skip(address, budget);
+    LANE.set(Some(lane));
+    skip
+}
+
+/// `count` instructions have retired since [`skip`].
+pub fn skipped(count: u64) {
+    if let Some(mut lane) = LANE.take() {
+        lane.omit(count);
+        LANE.set(Some(lane));
+    }
+}
+
 impl Step {
+    /// Whether the instruction is recorded. The others only have to be counted.
+    pub fn is_recorded(&self) -> bool {
+        self.0.records()
+    }
+
     /// Reports how the instruction ended. Without an outcome, it retired.
     #[inline]
     pub fn end(mut self, outcome: Option<Outcome>) {
         self.0.end(outcome);
+        IS_RECORDING.set(self.is_recorded());
         LANE.set(Some(self.0));
     }
 }

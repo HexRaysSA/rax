@@ -746,6 +746,11 @@ impl X86_64Vcpu {
         self.jit_pc_bounds = bounds;
     }
 
+    /// The bounds of [`Self::set_jit_pc_bounds`].
+    pub fn jit_pc_bounds(&self) -> Option<(u64, u64)> {
+        self.jit_pc_bounds
+    }
+
     /// Enable or disable Xeon Phi-only AVX-512 subsets for semantic harnesses.
     pub fn set_xeon_phi_avx512_enabled(&mut self, enabled: bool) {
         self.xeon_phi_avx512 = enabled;

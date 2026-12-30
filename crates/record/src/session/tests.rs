@@ -410,6 +410,121 @@ fn threads_write_lanes_of_their_own() {
     assert_eq!(epochs, (0..epochs.len() as u64).collect::<Vec<_>>());
 }
 
+/// Runs instructions, and those that need no announcement at once. Returns the
+/// number of these.
+fn run_fast(addresses: &[u64]) -> u64 {
+    let (mut at, mut fast) = (0, 0);
+    while at < addresses.len() {
+        let left = &addresses[at..];
+        let Some(skip) = skip(left[0], left.len() as u64) else {
+            run([left[0]]);
+            at += 1;
+            continue;
+        };
+        let stop = left
+            .iter()
+            .position(|address| skip.stops.contains(*address));
+        let count = stop.unwrap_or(left.len()).min(skip.count as usize);
+        assert_ne!(count, 0);
+        skipped(count as u64);
+        at += count;
+        fast += count as u64;
+    }
+    fast
+}
+
+#[test]
+fn instructions_can_run_without_an_announcement() {
+    let mut state = 7u64;
+    let mut random = move |below: u64| {
+        state = state
+            .wrapping_mul(0x5851_f42d_4c95_7f2d)
+            .wrapping_add(0x1405_7b7e_f767_814f);
+        (state >> 33) % below
+    };
+    let (mut fast, mut recorded, mut windows) = (0, 0, 0);
+    for round in 0..400 {
+        let mut choose = |chance: u64, below: u64| (random(chance) == 0).then(|| random(below));
+        let plan = Plan {
+            start_after: choose(3, 700).unwrap_or(0),
+            start: choose(2, 60).map(Place::Address),
+            end: choose(3, 60).map(Place::Address),
+            limit: choose(3, 100).map(|limit| limit + 1),
+            repeat: choose(2, 1).is_some(),
+            max_windows: choose(4, 5).map(|windows| windows + 1),
+            ranges: (0..choose(2, 3).unwrap_or(0))
+                .filter_map(|_| choose(1, 60))
+                .map(|start| Range {
+                    start: Place::Address(start),
+                    end: Place::Address(start + 3),
+                })
+                .collect(),
+        };
+        let selected = choose(3, 2).into_iter().collect::<Vec<_>>();
+        // Two threads that take turns, in loops that jump now and then.
+        let mut address = 0;
+        let turns = (0..12).map(|turn| {
+            let length = random(200);
+            let addresses = (0..length).map(|_| {
+                address = match random(12) {
+                    0 => random(400),
+                    _ => address + 1,
+                };
+                address
+            });
+            (turn % 2, addresses.collect::<Vec<_>>())
+        });
+        let turns: Vec<_> = turns.collect();
+        let record = |run: &mut dyn FnMut(&[u64])| {
+            let test = Test::new("fast", |settings| {
+                settings.plan = plan.clone();
+                settings.filter.contexts = selected.clone();
+            });
+            for (thread, addresses) in &turns {
+                enter(1, *thread);
+                run(addresses);
+            }
+            test.end()
+        };
+        let expected = record(&mut |addresses| run(addresses.iter().copied()));
+        let found = record(&mut |addresses| fast += run_fast(addresses));
+        assert_eq!(found, expected, "round {round}: {plan:?}, {selected:?}");
+        recorded += found.0.instructions;
+        windows += found.0.windows;
+    }
+    // The comparison is worth something only if both kinds occur often.
+    assert!(fast > 100_000, "{fast}");
+    assert!(recorded > 20_000 && windows > 1000, "{recorded}, {windows}");
+}
+
+#[test]
+fn nothing_is_skipped_that_another_thread_could_select() {
+    let start = Plan {
+        start: Some(Place::Address(500)),
+        ..Plan::default()
+    };
+    let count = |lanes, plan: &Plan| {
+        let test = Test::with_lanes("others", lanes, |settings| settings.plan = plan.clone());
+        enter(1, 1);
+        let count = run_fast(&(0..100).collect::<Vec<_>>());
+        test.end();
+        count
+    };
+    assert_eq!(count(LaneKind::Process, &start), 100);
+    // The other thread can reach the start at any time.
+    assert_eq!(count(LaneKind::Thread, &start), 0);
+    // Then only the instructions in the range matter.
+    let range = Range {
+        start: Place::Address(20),
+        end: Place::Address(30),
+    };
+    let ranges = Plan {
+        ranges: vec![range],
+        ..start
+    };
+    assert_eq!(count(LaneKind::Thread, &ranges), 90);
+}
+
 /// Addresses that do not compress well.
 fn noise(seed: u64, count: u64) -> impl Iterator<Item = u64> {
     let next = |state: &u64| Some(state.wrapping_mul(0x5851_f42d_4c95_7f2d) + 1);

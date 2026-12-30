@@ -1,8 +1,9 @@
 //! Comparison of native regions with the interpreter on a board.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rax_contracts::RetirementRun;
+use rax_contracts::{RetirementRun, StopRanges, budget};
 use rax_core::Result;
 use rax_memory::reservations;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap, GuestRegionMmap, MmapRegion};
@@ -137,6 +138,11 @@ impl<B: NativeBoard> Pair<B> {
     ) -> (u64, String) {
         let native = run(&mut self.native).unwrap();
         let interpreted = run(&mut self.interpreted).unwrap();
+        self.compare(native, interpreted)
+    }
+
+    /// Compares the results of a run on both boards, and the boards.
+    fn compare(&mut self, native: RetirementRun, interpreted: RetirementRun) -> (u64, String) {
         let result = (native.retired, format!("{:?}", native.stop));
         assert_eq!(
             result,
@@ -162,6 +168,38 @@ impl<B: NativeBoard> Pair<B> {
         while retired < total {
             retired += self.run(quantum.min(total - retired)).0;
         }
+    }
+
+    /// Runs a program that is at address 0 and has an interrupt handler, a loop
+    /// and an SVC behind the loop. Runs end in front of the first two
+    /// instructions of the handler and of the SVC, and in front of one in the
+    /// loop if `is_in_loop`. The other board runs each instruction on its own.
+    pub(super) fn check_stops(&mut self, program: &[u32], quantum: u64, is_in_loop: bool) {
+        const TOTAL: u64 = 90_000;
+        let at = |word: u32| {
+            let index = program.iter().position(|&other| other == word);
+            4 * index.unwrap() as u64
+        };
+        let handler = at(0xe24e_e004); // sub lr, lr, #4
+        let behind_loop = at(0xef00_0000); // svc #0
+        let in_loop = at(0xe92d_0228); // push {r3, r5, r9}
+        let mut ranges = vec![(handler, handler + 4), (behind_loop, behind_loop)];
+        ranges.extend(is_in_loop.then_some((in_loop, in_loop)));
+        let stops = Arc::new(StopRanges::new(ranges));
+        let mut retired = 0;
+        let mut reached = BTreeMap::new();
+        while retired < TOTAL {
+            let budget = quantum.min(TOTAL - retired);
+            let native = self.native.run_retirement_budget_until(budget, &stops);
+            let interpreted = budget::run_until(&mut self.interpreted, budget, &stops);
+            retired += self.compare(native.unwrap(), interpreted.unwrap()).0;
+            *reached.entry(self.native.code_address()).or_insert(0u32) += 1;
+        }
+        let count = |address| reached.get(&address).copied().unwrap_or(0);
+        assert!(count(handler) > 30, "{} interrupts", count(handler));
+        assert_eq!(count(handler), count(handler + 4));
+        assert!(count(behind_loop) > 0);
+        assert_eq!(count(in_loop) > 1000, is_in_loop, "{}", count(in_loop));
     }
 
     pub(super) fn native_instructions(&mut self) -> u64 {

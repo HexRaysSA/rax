@@ -230,6 +230,19 @@ fn timer_interrupts_and_counter_reads_keep_their_instruction() {
 }
 
 #[test]
+fn runs_end_in_front_of_stops() {
+    for (quantum, is_in_loop) in [(97, true), (5000, true), (97, false), (5000, false)] {
+        let mut pair = boards(&INTERRUPTED);
+        translate(&mut pair);
+        pair.each(|cpu| cpu.cpu.regs[15] = 0);
+        pair.check_stops(&INTERRUPTED, quantum, is_in_loop);
+        if quantum > 97 && !is_in_loop {
+            pair.assert_mostly_native();
+        }
+    }
+}
+
+#[test]
 fn interrupts_wait_for_the_end_of_a_critical_section() {
     let mut words = INTERRUPTED;
     let start = words.iter().position(|&word| word == 0xe590_3040).unwrap();

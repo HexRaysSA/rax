@@ -274,6 +274,22 @@ impl VCpu for X86_64Vcpu {
         run
     }
 
+    fn run_retirement_budget_until(
+        &mut self,
+        budget: u64,
+        stops: &Arc<StopRanges>,
+    ) -> Result<rax_contracts::RetirementRun> {
+        let is_native = budget > 1 && self.has_flat_code() && self.jit_pc_bounds.is_none();
+        let Some(gap) = stops.gap_around(self.regs.rip).filter(|_| is_native) else {
+            return rax_contracts::budget::run_until(self, budget, stops);
+        };
+        // The run does not leave the addresses between two stops.
+        self.jit_pc_bounds = (!stops.is_empty()).then_some(gap);
+        let run = self.run_retirement_budget(budget);
+        self.jit_pc_bounds = None;
+        run
+    }
+
     fn step_insn(&mut self) -> Result<Option<VcpuExit>> {
         if let Some(exit) = self.jit_callout_exit.take() {
             return Ok(Some(exit));
@@ -342,6 +358,10 @@ impl VCpu for X86_64Vcpu {
 
     fn deliver_init(&mut self) -> Result<()> {
         self.deliver_init_signal()
+    }
+
+    fn code_address(&self) -> u64 {
+        self.linear_rip()
     }
 
     fn current_pc(&self) -> u64 {

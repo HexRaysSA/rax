@@ -366,6 +366,15 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Whether the next instruction is outside of `jit_pc_bounds`. These are
+    /// linear addresses, so a segment with a base is always outside.
+    #[inline]
+    fn is_outside_bounds(&self) -> bool {
+        let is_outside =
+            |(low, high)| !(low..high).contains(&self.regs.rip) || !self.has_flat_code();
+        self.jit_pc_bounds.is_some_and(is_outside)
+    }
+
     /// Runs at most `budget` instructions in the interpreter. As bounded native
     /// code, the run stays inside `jit_pc_bounds` and ends behind an access that
     /// the owner watches and in front of the next instruction when another
@@ -373,10 +382,7 @@ impl X86_64Vcpu {
     fn run_in_steps(&mut self, budget: u64) -> Result<RetirementRun> {
         let mut retired = 0;
         let stop = loop {
-            let is_outside = self
-                .jit_pc_bounds
-                .is_some_and(|(low, high)| !(low..high).contains(&self.regs.rip));
-            if retired >= budget || is_outside {
+            if retired >= budget || self.is_outside_bounds() {
                 break RetirementStop::BudgetExhausted;
             }
             // Every run makes progress.
@@ -447,11 +453,8 @@ impl X86_64Vcpu {
                 if retired >= budget {
                     break RetirementStop::BudgetExhausted;
                 }
-                if let Some((lo, hi)) = self.jit_pc_bounds {
-                    let cur_rip = self.regs.rip;
-                    if cur_rip < lo || cur_rip >= hi {
-                        break RetirementStop::BudgetExhausted;
-                    }
+                if self.is_outside_bounds() {
+                    break RetirementStop::BudgetExhausted;
                 }
                 if let Some(exit) = self.jit_callout_exit.take() {
                     break RetirementStop::Exit(exit);
@@ -460,6 +463,12 @@ impl X86_64Vcpu {
                     break RetirementStop::Exit(VcpuExit::Hlt);
                 }
                 if self.is_called_by_owner() {
+                    break RetirementStop::StateChange;
+                }
+                if self.irq_window_requested && self.can_inject_interrupt() {
+                    // The owner waits to deliver an interrupt. Until it looks
+                    // again, the CPU does not stop for it a second time.
+                    self.irq_window_requested = false;
                     break RetirementStop::StateChange;
                 }
                 if self.mmu.has_watched_access() {
@@ -490,7 +499,10 @@ impl X86_64Vcpu {
                             break;
                         }
                         if chained {
-                            if self.is_called_by_owner() || self.mmu.has_watched_access() {
+                            if self.is_called_by_owner()
+                                || self.has_open_interrupt_window()
+                                || self.mmu.has_watched_access()
+                            {
                                 break;
                             }
                             self.drain_smc();
