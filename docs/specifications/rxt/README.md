@@ -1033,6 +1033,26 @@ programs needed in user mode with `standard`, and 12.5 % in the geometric mean.
 These shares were sampled with the same build, but with the locale `en_US.UTF-8`
 for `sort`.
 
+Whole runs with the same build took this many seconds. "Native" and
+"interpreted" are without recording, the second with `RAX_NO_JIT=1`. A program had
+eight logical performance cores, and each number is the best of three runs during
+which everything else on the host used less than 1.5 CPUs. There was no such time
+for `python3`, so its runs are missing.
+
+| Program | Native | Interpreted | `coverage` | `instructions` | `standard` | `full` |
+|---|---:|---:|---:|---:|---:|---:|
+| `sha256sum` | 0.45 | 0.76 | 1.29 | 1.30 | 1.75 | 3.46 |
+| `gzip -9` | 0.09 | 1.07 | 1.76 | 1.76 | 2.40 | 5.24 |
+| `bzip2` | 0.23 | 1.58 | 2.49 | 2.47 | 3.40 | 7.15 |
+| `sort` | 0.37 | 0.42 | 0.70 | 0.71 | 0.96 | 1.78 |
+| `awk` | 0.26 | 1.31 | 2.14 | 2.13 | 2.91 | 5.64 |
+| `perl` | 0.37 | 1.68 | 3.26 | 3.33 | 4.29 | 7.55 |
+| Geometric mean against interpreted | | 1.0 | 1.7 | 1.7 | 2.3 | 4.5 |
+
+Against native code, the geometric mean is 6.6 for `coverage` and `instructions`,
+9.0 for `standard` and 18 for `full`. A recorded program always runs in the
+interpreter, except outside of the recorded range.
+
 ### Recordings without registers
 
 The numbers above are for registers and memory accesses, too. These runs recorded
