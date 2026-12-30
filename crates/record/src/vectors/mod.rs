@@ -12,6 +12,8 @@
 //! An outcome is the first 16 digits of the digest, or `error` when the
 //! recording must be rejected.
 
+mod system;
+
 use crate::arch::{Architecture, Isa};
 use crate::chunk::{CONTEXTS, Capture, Event, Outcome, Registers, UNKNOWN_CONTEXT};
 use crate::file::{Capabilities, Config, EndReason, LaneEnd, LaneStart, LaneWriter};
@@ -570,6 +572,14 @@ fn write_vectors() {
     for (name, file) in &keep([("contexts.rxt", contexts(10)), ("partial.rxt", partial())]) {
         list_file(name, file, &mut random, &mut list);
         list_changes(name, file, 200, &mut random, &mut list);
+    }
+    let files = [
+        ("programs.rxt", system::programs()),
+        ("machine.rxt", system::machine()),
+    ];
+    for (name, file) in &keep(files) {
+        list_file(name, file, &mut random, &mut list);
+        list_changes(name, file, 50, &mut random, &mut list);
     }
     std::fs::write(folder().join("vectors.txt"), list).unwrap();
 }
