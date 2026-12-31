@@ -14,6 +14,8 @@ RAX_MACHINE=s5l8900 rax \
 
 `--kernel` points at the iBoot binary; the `bootrom_s5l8900` and
 `nor_n45ap.bin` images are discovered as siblings in the same directory. The
+NAND page dump is not: it comes from the directory in `RAX_S5L_NAND`, or else
+from `docs/hardware/apple/iPodTouch1/nand` below the working directory. The
 machine is selected by the `RAX_MACHINE=s5l8900` environment variable (the
 `armv7a` arch otherwise selects the Samsung SMDK6410/Linux machine).
 
@@ -37,15 +39,16 @@ iBoot runs from reset through its full early-boot sequence:
 - Entry into its **bootdelay / recovery console wait**, polling the UART for a
   keypress
 
-### Autoboot path (RAX_S5L_TIMER_IRQ=1, work in progress)
+### Autoboot path (default)
 
 iBoot is a cooperative-scheduler firmware whose autoboot runs as a task woken by
 the system-tick **timer interrupt**. With the timer IRQ enabled the scheduler
 now runs continuously and handles ticks correctly; iBoot reaches its cooperative
 scheduler's idle/event loop (timer-callback processing around `0x18005490`)
 without crashing. The autoboot task then waits on a timer-based deadline (the
-original "auto-boot vs recovery" decision) — getting it to dispatch `fsboot`'s
-NAND read is the next step.
+original "auto-boot vs recovery" decision) and dispatches `fsboot`, which reads
+the NAND. A [later run](../../../development/debugging/ipod-touch-qemu-handoff.md)
+reached the ADM/FMC driver of the XNU kernel.
 
 **The heap-corruption panic is fixed.** It was caused by a missing
 exception-return path in `exec_pop` (see fix #4 below): the timer IRQ handler's
@@ -82,15 +85,15 @@ Four correctness fixes found along the way:
   lib + 44330 ARM tests still pass and the heap panic is gone.
 
 `RAX_S5L_FORCE_FSBOOT=1` (direct call into `do_fsboot`, bypassing the scheduler)
-is **incompatible** with `RAX_S5L_TIMER_IRQ`: fsboot then runs in the main
-context, so the timer IRQ's task context-switch has no valid current task to
-save/restore and derails into the reset handler. Use one or the other.
+is **incompatible** with the timer IRQ, which is on by default: fsboot then runs
+in the main context, so the timer IRQ's task context-switch has no valid current
+task to save/restore and derails into the reset handler. Set
+`RAX_S5L_NO_TIMER_IRQ=1` with it.
 
-Enable the scheduler path with `RAX_S5L_TIMER_IRQ=1 RAX_S5L_DET_TIMER=32
-RAX_S5L_IRQ_READY=0`. It is off by default because the heap panic is not yet
-resolved.
+The scheduler path is on by default, with `RAX_S5L_DET_TIMER=32` and
+`RAX_S5L_IRQ_READY=0` as default values. `RAX_S5L_NO_TIMER_IRQ=1` turns it off.
 
-### Where it currently stops (default, no timer IRQ)
+### Without the timer IRQ (`RAX_S5L_NO_TIMER_IRQ=1`)
 
 iBoot reaches its console input-wait and does **not** auto-boot to `fsboot`
 (it never touches the NAND/ADM MMIO). The timer has been verified to advance
@@ -100,16 +103,16 @@ serial/USB input** (the interactive recovery/DFU console), not a stuck timed
 delay. iBoot's serial *output* is gated off by `debug-uarts`/`debug-enabled`
 (a production image), so it runs silently.
 
-This iBoot image, loaded directly (bypassing the bootrom→LLB→iBoot chain),
-drops to its console rather than auto-booting. Driving it further needs either
-the USB DFU path or resolving the auto-boot/recovery decision, plus the flash
-+ crypto stack below.
+In this mode the iBoot image, loaded directly (bypassing the bootrom→LLB→iBoot
+chain), drops to its console rather than auto-booting. The default mode boots
+further.
 
 ## Implementation
 
-- `src/backend/emulator/s5l8900.rs` — the S5L8900 vCPU: memory bridge (v6 MMU +
-  device routing), per-instruction step loop, IRQ delivery, host-clock µs timer.
-- `crates/devices/src/soc/s5l8900/mod.rs` — device models: clock, timer (µs counter + system
+- `crates/backend/emulator/src/arm/boards/s5l8900/` — the S5L8900 vCPU: memory
+  bridge (v6 MMU + device routing), step loop, native regions in builds with
+  `smir-jit`, IRQ delivery, µs timer.
+- `crates/devices/src/soc/s5l8900/` — device models: clock, timer (µs counter + system
   -tick IRQ), PL192 VIC, SYSIC, GPIO, chip-ID, I2C + PCF50633 PMU, SPI
   controller, LCD panel, LCD controller, **NAND controller + ECC**, the
   **ADM (Apple Data Mover) NAND DMA** (serviced in the vCPU step, reads the
@@ -118,9 +121,9 @@ the USB DFU path or resolving the auto-boot/recovery decision, plus the flash
 - `crates/devices/src/soc/crypto.rs` — self-contained AES (key schedule + CBC decrypt) and
   SHA-1, verified against NIST/FIPS-197 vectors; used by the AES engine to
   decrypt 8900/IMG2-wrapped boot images.
-- `src/arch/arm.rs` (`load_s5l8900_firmware`) — firmware load layout (iBoot at
-  `0x18000000`, bootrom at `0x20000000`, NOR at `0x24000000`) and the
-  bootrom-call / 8900-engine patches the QEMU reference uses.
+- `crates/vm/src/machine/arm/s5l8900/boot.rs` (`load_firmware`) — firmware load
+  layout (iBoot at `0x18000000`, bootrom at `0x20000000`, NOR at `0x24000000`) and
+  the bootrom-call / 8900-engine patches the QEMU reference uses.
 
 ### Key fix: the timer
 
@@ -128,14 +131,15 @@ The S5L8900 timer is a free-running microsecond counter that firmware reads
 with a "read counter, read again, retry if it changed" atomic sequence — which
 assumes the timer is *slower* than the CPU. A naive per-instruction tick makes
 consecutive reads always differ and hangs the guest. The timer is therefore
-driven from a host monotonic clock (updated every 256 instructions, so it is
-stable across the few-instruction read) with a configurable speedup
-(`RAX_S5L_TIMER_SPEEDUP`, default 256) so multi-second firmware delays elapse
-quickly.
+derived from retired instructions, by default 32 per microsecond, so it is
+stable across the few-instruction read. `RAX_S5L_DET_TIMER=0` drives it from the
+clock of the VM instead, normally host time, with an update every 256
+instructions. `RAX_S5L_TIMER_SPEEDUP` (default 1) scales this clock.
 
 ### Debug aids (environment-gated)
 
-- `RAX_S5L_TRACE=1` — log every executed instruction (pc/raw).
+- `RAX_S5L_TRACE=1` — log executed instructions (pc/raw). It stops after
+  `RAX_S5L_TRACE_BUDGET` lines, by default 400.
 - `RAX_TRACE_PC=<hex,hex>` — dump registers when PC hits the listed addresses.
 - `RAX_S5L_DERAIL=1` — dump recent PC history when execution falls into zeros.
 - `RAX_S5L_DEVLOG=1` — log all device-register reads (with `RAX_S5L_OPENBUS_LOG`
@@ -146,15 +150,20 @@ quickly.
 - `RAX_S5L_INPUT=<str>` — inject serial input into the UART once iBoot reaches
   its console wait.
 - `RAX_S5L_TIMER_SPEEDUP=<n>` — guest-time speedup factor (host-clock timer).
-- `RAX_S5L_DET_TIMER=<n>` — deterministic timer: derive µs from `insns / n`
-  (default `n=32`) instead of the host clock, for reproducible boots.
+- `RAX_S5L_DET_TIMER=<n>` — derive µs from `insns / n`, for reproducible boots.
+  This is the default, with `n=32`; `0` selects the host clock.
 - `RAX_S5L_WATCH=<hexaddr>:<hexlen>` — log every guest write into the range
   (catch heap/free-list corruption).
 - `RAX_S5L_TRACE_BUDGET=<n>` / `RAX_S5L_TRACE_START=<insns>` — cap the number of
-  `RAX_TRACE_PC` dumps and only start logging after a given instruction count
+  `RAX_TRACE_PC` dumps and `RAX_S5L_TRACE` lines together (default 400) and only
+  start logging after a given instruction count
   (so a trace can target a late code path like the autoboot task).
 
 ## The heap-corruption blocker (root-cause analysis)
+
+> Solved: the cause was the missing exception return in `exec_pop`, fix 4 above.
+> The analysis below is from before that fix, when `RAX_S5L_TIMER_IRQ=1` turned the
+> timer IRQ on. This variable no longer exists, and the timer IRQ is on by default.
 
 With the timer IRQ enabled the autoboot task reaches `fsboot`, which then panics
 in `setenv("config_board", ...)`:
@@ -194,35 +203,30 @@ RAX_S5L_TIMER_IRQ=1`; panic at a fixed ~12.79M instructions):
 Verified *not* the cause: double-free of the same pointer (only two frees
 occur), free-list bin-head corruption (bins stay clean), the LSL shift-carry used
 by the coalesce flag tests (correct for n=30/31 — see `shift_c` in
-`src/arm/execution.rs`).
+`crates/isa/arm/src/aarch32/cpu/mod.rs`).
 
-**Next step:** pin the exact mis-emulated instruction by reference-diffing the
-allocator/scheduler path against the QEMU port (`s5l8900-qemu.diff`)
-instruction-by-instruction — the random AArch32 differential tests (44k passing)
-don't cover whatever specific case this path exercises.
+**Result:** the mis-emulated instruction was `LDM sp!, {…, pc}^`, which decodes as
+a `POP`. The random AArch32 differential tests did not cover it.
 
 ## Not yet modelled (remaining work to boot iOS)
 
-The autoboot path (`RAX_S5L_TIMER_IRQ=1`) now reaches `fsboot` in the autoboot
+The autoboot path (the default) now reaches `fsboot` in the autoboot
 task, in this order of remaining work:
 
-1. **Fix the heap free-list corruption** that panics the autoboot task. It is a
-   silent data corruption (no fault/undefined-instruction) in the
-   scheduler/fsboot path reached only once the timer-IRQ-driven task runs —
-   likely a subtly mis-emulated instruction or a scheduler context save/restore
-   issue. This is the immediate blocker.
-2. NAND read through to the kernelcache (the controller + ECC + ADM are
-   implemented; once `fsboot` runs it should exercise them against the 521 MB
-   `nand/` page dump).
+1. **Done:** the heap free-list corruption that made the autoboot task panic (fix 4
+   above).
+2. **Done:** NAND read through to the kernelcache, with the controller, ECC and ADM
+   models and the 521 MB `nand/` page dump.
 3. **Done:** the **8900 AES engine** (`S5lAes`, MMIO `0x38C00000`) does real
    AES-128/192/256-CBC decryption with the UID / Custom / GID key selectors, and
    a **SHA-1** primitive is available for image verification. Both live in
    `crates/devices/src/soc/crypto.rs` and are verified against NIST/FIPS-197 vectors plus an
-   MMIO register-protocol test. The GID key (needed for real LLB/iBoot/kernel
-   images and absent from the QEMU reference) is supplied via `RAX_S5L_GID_KEY`
-   (hex). Once `fsboot` runs, iBoot drives this engine to decrypt the
-   kernelcache.
-4. iBoot loading and jumping to the kernelcache, then **XNU kernel bring-up**
-   (more devices the kernel drives directly).
-5. USB OTG (Synopsys) is only needed for the DFU/restore path, not for booting
-   an installed OS.
+   MMIO register-protocol test. Requests with the GID key need
+   `RAX_S5L_GID_KEY` (16, 24 or 32 bytes in hex). The kernelcache does not: a hook
+   at the 8900 engine decrypts 8900 images with a built-in key.
+4. **XNU kernel bring-up** (more devices the kernel drives directly). The
+   [later run](../../../development/debugging/ipod-touch-qemu-handoff.md) reached
+   the ADM/FMC driver.
+5. More of USB OTG (Synopsys), for the DFU/restore path. iBoot and the kernel
+   initialise the controller in every boot, so a small model exists
+   (`crates/devices/src/soc/s5l8900/usb.rs`).

@@ -38,6 +38,11 @@ matching device in `s5l8900-qemu.diff`.** Earlier in the session I wrongly concl
 
 ## Current status
 
+> A [run of 14 June 2026](../../../development/debugging/ipod-touch-qemu-handoff.md)
+> went further than this page: it loaded the kernelcache and reached the ADM/FMC
+> driver of XNU. Rows 2 to 4, the active frontier and the recommended next steps
+> below describe the earlier state.
+
 | Goal item | State |
 |---|---|
 | 1. fsboot runs (autoboot/recovery decision) | ✅ DONE — `do_fsboot` (0x18004300) and the fsboot dispatch (0x18004e8c) are reached in the default boot. |
@@ -51,7 +56,7 @@ Regression baseline (keep green): `cargo test --release --lib` → **2254 pass**
 
 ---
 
-## Fixes landed this session (all in `src/backend/emulator/s5l8900.rs` unless noted)
+## Fixes landed this session (all in `crates/backend/emulator/src/arm/boards/s5l8900/` unless noted)
 
 Each was found by tracing the live boot to its exact block, then matching the QEMU
 reference. The repeating pattern: **iBoot initializes a device, then polls/blocks on
@@ -62,10 +67,11 @@ a completion bit or IRQ; wire that device's completion and the boot advances.**
    when iBoot arms TIMER_4 @0x3e2000a4), so it's safe on by default. `timer_irq =
    !RAX_S5L_NO_TIMER_IRQ`, interval 50000 insns. → got past the multitouch sleep.
 2. **PL080 DMA controller (DMAC0 @0x38200000)** — new `S5lDmac` in
-   `crates/devices/src/soc/s5l8900/mod.rs`. Channel‑enable (Config bit0) triggers a synchronous
-   transfer run by `BridgeInner::dma_run` (drains the NAND FIFO 0x38a00080 word‑wise
-   into RAM, honours increment flags), sets terminal‑count + clears active, wired to
-   VIC0 line 0x10. iBoot reads 2 KB pages (+64 B spare) this way.
+   `crates/devices/src/soc/s5l8900/core.rs`. Channel‑enable (Config bit0) triggers
+   a synchronous transfer run by `BridgeInner::dma_run` (drains the NAND FIFO
+   0x38a00080 word‑wise into RAM, honours increment flags), sets terminal‑count +
+   clears active, wired to VIC0 line 0x10. iBoot reads 2 KB pages (+64 B spare)
+   this way.
 3. **NAND_ECC IRQ** — `S5lNandEcc` already raised `irq` on START(0xC) but wasn't
    wired. NAND_ECC_IRQ=0x2B → VIC1 line 11. Added `vic1.set_line(NAND_ECC_VIC1_LINE,
    …)` in `sync_irqs`. → unblocked the post‑NAND‑read ECC poll → **fsboot runs**.
@@ -74,12 +80,14 @@ a completion bit or IRQ; wire that device's completion and the boot advances.**
    Correct per devos50, but NOTE: **iBoot does not drive the ADM in the current
    phase** (0 writes to 0x388xxxxx) — it reads NAND via direct FMC registers +
    PL080. So this is correct‑to‑have but isn't the current gate.
-5. **USB OTG + USB PHY stub** — new `S5lUsb` in `crates/devices/src/soc/s5l8900/mod.rs`, routed at
-   0x38400000 (OTG) and 0x3c400000 (PHY). Registers are read‑back; **GRSTCTL (0x10)
-   always reads `1<<31` (AHBIDLE set, all reset bits clear)** so the DWC soft‑reset
-   poll completes; GNPTXFSTS (0x1C) returns 0xFFFFFFFF. → **unblocked USB init**
-   (the boot was parked polling GRSTCTL bit31 at 0x1800c3be). devos50's blog notes
-   USB OTG is "not essential to boot," so a minimal stub is enough.
+5. **USB OTG + USB PHY stub** — new
+   `S5lUsb` in `crates/devices/src/soc/s5l8900/usb.rs`, routed at 0x38400000 (OTG)
+   and 0x3c400000 (PHY). Registers are read‑back; **GRSTCTL (0x10) reads 0 after
+   reset or a write of 0, and `1<<31` (AHBIDLE set, all reset bits clear) after
+   any other write**, so the DWC soft‑reset poll completes; GNPTXFSTS (0x2C)
+   returns 0xFFFFFFFF. → **unblocked USB init** (the boot was parked polling
+   GRSTCTL bit31 at 0x1800c3be). devos50's blog notes USB OTG is "not essential to
+   boot," so a minimal stub is enough.
 
 ---
 
@@ -131,10 +139,11 @@ iBoot is mostly **Thumb**. Watch for data/literal pools being mis‑decoded as c
 Implemented & routed in `BridgeInner::dev_read`/`dev_write`:
 CLOCK0 0x38100000 · CLOCK1 0x3C500000 · VIC0 0x38E00000 · VIC1 0x38E01000 ·
 SYSIC 0x39A00000 · TIMER1 0x3E200000 · GPIO 0x3E400000 · CHIPID 0x3E500000 ·
-UART0‑4 0x3CC00000/04000/08000/0C000/10000 · I2C0 0x3C600000 · I2C1 0x3C900000
+UART0 0x3CC00000 (UART1‑4 read as zero) · I2C0 0x3C600000 · I2C1 0x3C900000
 (PMU) · SPI0 0x3C300000 · SPI1 0x3CE00000 · SPI2 0x3D200000 · LCD 0x38900000 ·
 NAND/FMC 0x38A00000 · NAND_ECC 0x38F00000 · ADM 0x38800000 · DMAC0 0x38200000 ·
-**USB_OTG 0x38400000** · **USB_PHY 0x3C400000** · AES 0x38C00000 · 8900 0x3F000000.
+DMAC1 0x39900000 · SDIO 0x38D00000 · MBX 0x3B000000 · **USB_OTG 0x38400000** ·
+**USB_PHY 0x3C400000** · AES 0x38C00000 · 8900 0x3F000000.
 
 IRQ map (global → VIC): TIMER1=0x7, SPI0/1/2=0x9/0xA/0xB, LCD=0xD, DMAC0=0x10,
 DMAC1=0x11, I2C0=0x15, I2C1=0x16, **ADM=0x25 (VIC1 line 5)**, **NAND_ECC=0x2B
@@ -173,6 +182,9 @@ BBT page ("DEVICEINFOBBT"). Kernelcache is an HFS+ file at
 
 ## Open problem: no console output (high‑value to solve)
 
+> Solved for iBoot: `RAX_S5L_PRINTF=1` logs the format string and r1 to r3 of each
+> iBoot `printf` call at `info` level. The text below is from before that.
+
 devos50 has full iBoot console logs; **RAX does not** — iBoot only *initialises*
 UART0 (writes ULCON/UCON=0x405/UFCON/baud, never UTXH 0x3cc00020). iBoot's debug
 print is gated off (`debug-enabled`/`debug-uarts` in the NOR's binary syscfg).
@@ -192,16 +204,17 @@ Getting the console would make every remaining step trivial (you'd see exactly w
 - `RAX_S5L_DET_TIMER=1` — deterministic time (1 insn = 1 µs); use for reproducible,
   fast boots. `RAX_S5L_TIMER_MUL=N` multiplies µs (does NOT speed compute‑bound
   loops — the per‑page scan cost is `get_time` divide, insn‑bound).
-- `RUST_LOG=rax::devices::s5l8900=debug,rax::backend::emulator::s5l8900=debug` —
-  enables `dma_run`, `adm_cmd`, `nand page hit/MISS`, openbus/dev logs.
-- `RAX_S5L_DMADUMP=/path` — append every DMA transfer (header + bytes) to a file
-  (used to byte‑verify NAND reads vs the dump).
+- `RUST_LOG=rax_devices::soc::s5l8900=debug,rax_backend_emulator::arm::boards::s5l8900=debug`
+  — enables `dma_run`, `adm_cmd`, `nand page hit/MISS`, openbus/dev logs.
+- `RAX_S5L_DMADUMP=/path` — append DMA transfers (header + bytes) to a file until
+  it has 16 MiB; `RAX_S5L_DMADUMP_LIMIT` changes this size (used to byte‑verify
+  NAND reads vs the dump).
 - `RAX_S5L_WLOG=1` — log all writes to UART0‑4 and ADM ranges.
 - `RAX_TRACE_PC=0xAAA,0xBBB` + `RAX_S5L_TRACE_START=<insns>` + `RAX_S5L_TRACE_BUDGET=N`
   — log registers when PC hits the listed addresses (after START insns).
 - `RAX_S5L_TRACE=1` (+ START/BUDGET) — consecutive instruction trace (pc/raw/lr/cpsr).
 - Other: `RAX_S5L_WATCH=addr:len` (write watchpoint), `RAX_S5L_NO_TIMER_IRQ`,
-  `RAX_S5L_GID_KEY=hex` (GID key for real image decrypt; not needed until item 3).
+  `RAX_S5L_GID_KEY=hex` (GID key for AES engine requests; 8900 images use a built-in key).
 
 Heartbeat log: `RUST_LOG=…s5l8900=debug` prints `heartbeat insns=… pc=… lr=… cpsr=…`
 every ~2 s — the cheapest way to see roughly where the boot is.
@@ -219,20 +232,17 @@ every ~2 s — the cheapest way to see roughly where the boot is.
 3. Keep applying the wire‑the‑completion pattern toward: FTL mount (VFL_Open/
    FTL_Open) → HFS+ mount → read kernelcache → **8900 AES decrypt (item 3)** → jump
    (item 4) → XNU bring‑up (many more device drivers; the big multi‑session phase).
-4. For item 3 end‑to‑end you'll need the in‑ROM decrypt hook (devos50 intercepts the
-   jump to the missing bootrom decrypt routine and decrypts in emulator logic) plus
-   the S5L8900 GID key. RAX already has a correct AES/SHA1 engine
-   (`crates/devices/src/soc/crypto.rs`, `S5lAes`); wire it to whichever path iBoot actually
-   uses.
+4. Item 3 end‑to‑end uses the hook at the 8900 engine: `decrypt_8900` decrypts the
+   image in emulator logic with a built‑in key, as devos50 does.
 
 ## Key files
-- `src/backend/emulator/s5l8900.rs` — vCPU, device routing, IRQ wiring, `dma_run`,
-  `service_adm`, `step`.
-- `crates/devices/src/soc/s5l8900/mod.rs` — device models: `S5lTimer`, `S5lDmac`, `S5lUsb`,
+- `crates/backend/emulator/src/arm/boards/s5l8900/` — vCPU, device routing, IRQ
+  wiring, `dma_run`, `service_adm`, `step`.
+- `crates/devices/src/soc/s5l8900/` — device models: `S5lTimer`, `S5lDmac`, `S5lUsb`,
   `S5lNand`, `S5lNandEcc`, `S5lAes`, `S5lSpi`, `S5lLcd`, `Pl192`, etc.
 - `crates/devices/src/soc/crypto.rs` — AES‑128/192/256 + SHA‑1 (unit‑tested vs NIST/FIPS).
-- `src/arch/arm.rs` — `load_s5l8900_firmware` (iBoot@0x18000000, bootrom@0x20000000,
-  NOR@0x24000000).
+- `crates/vm/src/machine/arm/s5l8900/boot.rs` — `load_firmware` (iBoot@0x18000000,
+  bootrom@0x20000000, NOR@0x24000000).
 - `docs/hardware/apple/iPodTouch1/s5l8900-qemu.diff` — **the reference port** (diff
   against it for every device).
 - Memory: `~/.claude/projects/-Users-int-dev-rax/memory/s5l8900-ipod-touch-machine.md`
