@@ -64,7 +64,9 @@ riscv64
 
 Clap renders enum values in kebab-case on the CLI. TOML uses the snake-case spellings documented in [TOML configuration reference](configuration.md).
 
-The parser accepts `armv8a32` and `cortex-r`, but no backend can start them. The launch ends with `Unsupported architecture`.
+The parser accepts `armv8a32` and `cortex-r`, but no backend can start them. The
+launch ends with an error: without a device tree because
+`--dtb` is missing, otherwise with `Unsupported architecture`.
 
 By default, `--arch riscv64` runs bare-metal images. For
 [Linux through OpenSBI](../architecture/riscv/README.md#linux-through-opensbi),
@@ -127,7 +129,7 @@ Both retirement clocks require the software backend and reject
 |---|---|
 | `--threading-mode` | `auto` (default) and `parallel` behave the same: one host thread per vCPU when the conditions above are met. `deterministic` always uses the round-robin scheduler. Software vCPUs then run one at a time, but KVM vCPUs still run at the same time. |
 | `--clock-mode` | `wall` uses host time. `retired` advances with retired instructions or packets. `retired-with-idle` also advances to timer events while idle. |
-| `--quantum` | Instructions or Hexagon packets in one slice of a software vCPU that has its own host thread. The default is 32,768, and a value of 1,000 also selects 32,768. The round-robin scheduler ignores this option. Its software vCPUs get turns of at most 1,000 instructions or packets. The exception is a machine with one x86-64 vCPU, a wall clock, no snapshot triggers and no debugger. That vCPU runs in slices of about 1 ms, and an AArch64 or Hexagon vCPU under the same conditions gets turns of 32,768 instructions or packets. |
+| `--quantum` | Instructions or Hexagon packets in one slice of a software vCPU that has its own host thread. The default is 32,768, and a value of 1,000 also selects 32,768. The round-robin scheduler ignores this option. Its software vCPUs get turns of at most 1,000 instructions or packets. The exception is a machine with one x86-64 vCPU, a wall clock, no snapshot triggers and no debugger. That vCPU runs in slices of about 1 ms. Under the same conditions, the only vCPU of an AArch64, RISC-V or Hexagon machine or of a 32-bit Arm board with native code gets turns of 32,768 instructions or packets. |
 | `--hvf-parallel-vcpus` | Run HVF vCPUs at the same time during round-robin turns. This matters only with `--threading-mode deterministic` or with snapshot triggers, because HVF vCPUs otherwise have their own host threads. Repeat on checkpoint resume. Use `=false` to override a file setting. |
 | `--io-threads` | Host workers for the NVMe and AHCI controllers of the [optional PCI devices](#--pci-devices) (default 2). No other device uses them. I/O runs inline with a value of zero, with `--threading-mode deterministic` or with a retirement clock. |
 | `--tso-policy` | Memory ordering of x86-64 guests on AArch64 hosts. `auto` (default) keeps the order that x86 guarantees while vCPUs run on several host threads, and costs nothing otherwise. `strict` always orders accesses in software. `relaxed` never does, so a guest with several vCPUs can fail. Other guests and hosts ignore the option. |
@@ -440,6 +442,10 @@ These options select the real-firmware PC platform (`i440FX` + `PIIX3`/`PIIX4` +
 | `--debugcon <PATH>` | Write debug console port bytes to a host file instead of stderr. |
 | `--debugcon-port <PORT>` | I/O port for the debug console (decimal or `0x`-prefixed hex; default `0xE9`, use `0x402` for SeaBIOS debug output). |
 
+Without `--bios`, an x86-64 machine checks the files of `--ide-image` and
+`--cdrom` but does not attach them, and it prints no message. `--vga-bios` without
+`--bios` is an error.
+
 ## Profiling
 
 ### `--profile`
@@ -564,6 +570,38 @@ The current TOML schema covers guest/machine construction fields. These notable 
 - profiling enablement and output controls.
 
 Keep operational/debugging state outside persistent machine configuration unless the implementation schema is deliberately extended.
+
+## Instruction oracle (`rax-isa-oracle`)
+
+`rax-isa-oracle ISA BYTES` decodes an instruction or a packet and prints a JSON
+record. It starts no guest. `ISA` is `x86-64`, `x86`, `arm`, `hexagon`, `riscv`,
+`ebpf`, `sbpf` or `smir`. `BYTES` is hexadecimal, in the order in memory.
+
+```sh
+./target/release/rax-isa-oracle x86-64 4801d8c3 --pretty
+./target/release/rax-isa-oracle arm 0100a0e3 --arm-state aarch32 --arm-isa v5te
+./target/release/rax-isa-oracle riscv 13050500 --riscv-xlen rv32 --riscv-isa rv64i
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--pc <PC>` | `0x1000` | Address of the first byte, from which branch targets are computed |
+| `--bytes-file <FILE>` | none | Reads the bytes from a file. `BYTES` is still required, but ignored |
+| `--x86-code-size <BITS>` | `64` | `64`, `32` or `16`. Code of 32 and 16 bits is decoded only for its length and control flow |
+| `--arm-state <STATE>` | `aarch64` | `aarch64`, `aarch32` or `thumb` |
+| `--arm-isa <ISA>` | none | Revision or core for 32-bit Arm code, for example `v5te` |
+| `--hexagon-isa <VERSION>` | `v68` | `v4` to `v69`, as for [`rax`](#--hexagon-isa-version) |
+| `--hexagon-endian <ENDIAN>` | `little` | `little` or `big` |
+| `--riscv-xlen <XLEN>` | `rv64` | `rv32` or `rv64` |
+| `--riscv-isa <PROFILE>` | `rv64gc` | `rv64gc`, `rv64imac` or `rv64i` |
+| `--ebpf-dialect <DIALECT>`, `--ebpf-endian <ENDIAN>` | see [eBPF](../architecture/ebpf/README.md#stateless-oracle-rax-isa-oracle) | Dialect and byte order of eBPF code |
+| `--smir-source <ARCH>` | `x86-64` | Architecture of the bytes for the `smir` ISA |
+| `--no-smir` | off | Leaves the lifted SMIR out of the record |
+| `--seed-json <FILE>` | none | Executes the instruction with registers and memory from this file and adds the effects |
+| `--pretty` | off | Indents the JSON |
+
+A build contains only the guests of its [Cargo features](build-features.md). For
+another ISA, the program ends with an error that names the missing feature.
 
 ## Related pages
 

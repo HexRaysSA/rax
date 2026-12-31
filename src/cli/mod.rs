@@ -41,14 +41,22 @@ for the other guests. APX has no executing reference; LLVM checks only its encod
 emulator loads a bootable ISO through a real-mode mini-BIOS."
 )]
 struct Cli {
+    /// TOML configuration file. Command-line values override its settings.
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Guest architecture. By default, it is detected from the kernel image, or
+    /// is x86-64.
     #[arg(long, value_enum)]
     arch: Option<ArchKind>,
+    /// Execution backend. By default, x86-64 guests use kvm on Linux and hvf on
+    /// Intel macOS. Everything else uses the emulator.
     #[arg(long, value_enum)]
     backend: Option<BackendKind>,
+    /// Guest RAM in bytes or with a suffix, such as 512M or 2G (default 512M;
+    /// 128M for armv5tej and the Comet board).
     #[arg(long, value_parser = clap::value_parser!(MemorySize))]
     memory: Option<MemorySize>,
+    /// Number of vCPUs (default 1).
     #[arg(long)]
     vcpus: Option<u8>,
     /// Run HVF vCPUs at the same time during round-robin turns, which
@@ -75,24 +83,32 @@ struct Cli {
     /// VM clock source (wall, retired, retired-with-idle).
     #[arg(long, value_enum)]
     clock_mode: Option<rax::vm::timing::ClockMode>,
+    /// Guest image: a Linux kernel, a bare-metal ELF, a bootable x86 ISO or a
+    /// firmware file of the machine.
     #[arg(long)]
     kernel: Option<PathBuf>,
+    /// Initial ramdisk for the guest kernel.
     #[arg(long)]
     initrd: Option<PathBuf>,
     /// Device tree blob for 32-bit ARM Linux boot (armv7a on the s3c64xx board, armv5tej)
     #[arg(long)]
     dtb: Option<PathBuf>,
+    /// Command line of the guest kernel. The default depends on the architecture.
     #[arg(long)]
     cmdline: Option<String>,
     /// Hexagon board (flat bare metal by default, Monitor for firmware, Comet for HVM guests)
     #[arg(long, value_enum)]
     hexagon_board: Option<HexagonBoardKind>,
+    /// Hexagon ISA version (default v68).
     #[arg(long, value_enum)]
     hexagon_isa: Option<HexagonIsa>,
+    /// Hexagon byte order (default little).
     #[arg(long, value_enum)]
     hexagon_endian: Option<Endianness>,
+    /// Entry address of a Hexagon program, instead of the one in its ELF file.
     #[arg(long, value_parser = clap::value_parser!(Address))]
     hexagon_entry: Option<Address>,
+    /// Load address of a flat Hexagon image. An ELF file ignores this option.
     #[arg(long, value_parser = clap::value_parser!(Address))]
     hexagon_load_addr: Option<Address>,
     /// 32-bit ARM ISA profile (v4, v4t, v5t, v5te, v5tej, xscale, iwmmxt, iwmmxt2, v6..v8a32)
@@ -153,15 +169,19 @@ struct Cli {
     /// Raw NVMe image; defaults to an instance-local copy-on-write attachment.
     #[arg(long)]
     nvme_image: Option<PathBuf>,
+    /// Write policy of the NVMe image (default copy-on-write).
     #[arg(long, value_enum)]
     nvme_image_mode: Option<rax::config::ImageAccess>,
+    /// Largest accepted size of the NVMe image (default 4G).
     #[arg(long)]
     nvme_image_limit: Option<MemorySize>,
     /// Raw AHCI image; defaults to an instance-local copy-on-write attachment.
     #[arg(long)]
     ahci_image: Option<PathBuf>,
+    /// Write policy of the AHCI image (default copy-on-write).
     #[arg(long, value_enum)]
     ahci_image_mode: Option<rax::config::ImageAccess>,
+    /// Largest accepted size of the AHCI image (default 4G).
     #[arg(long)]
     ahci_image_limit: Option<MemorySize>,
     /// System BIOS ROM image (e.g. SeaBIOS bios-256k.bin) for real-firmware PC boot.
@@ -173,8 +193,10 @@ struct Cli {
     /// Raw disk image attached to Primary IDE Master (ide0-hd0).
     #[arg(long)]
     ide_image: Option<PathBuf>,
+    /// Write policy of the IDE image (default copy-on-write).
     #[arg(long, value_enum)]
     ide_image_mode: Option<rax::config::ImageAccess>,
+    /// Largest accepted size of the IDE image (default 4G).
     #[arg(long)]
     ide_image_limit: Option<MemorySize>,
     /// Read-only ISO-9660/UDF CD-ROM image attached to Secondary IDE Master (ide1-cd0).
