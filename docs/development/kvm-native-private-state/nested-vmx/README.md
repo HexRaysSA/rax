@@ -2,8 +2,10 @@
 
 These independent kernel and Rust SDK probes establish a required private-state
 bank for the complete native checkpoint producer. The proposed `nested.rs` image
-helper passes the recorded native experiments. It is not integrated into RAX's
-complete producer, and none of the four audit findings is closed by this work.
+helper passes the recorded native experiments. The VMM checkpoint path
+uses a later version in
+[`nested.rs`](../../../../crates/backend/src/kvm/x86_64/checkpoint/nested.rs). This
+work by itself closes none of the four audit findings.
 
 The native guest executes VMXON, optionally loads a VMCS and writes its
 GUEST_RIP field, then exposes an output. A subsequent immediate-exit entry

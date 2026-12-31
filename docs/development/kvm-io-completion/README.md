@@ -39,21 +39,21 @@ side effects. Work/storage are O(count * width); metadata checks are O(1).
 
 The complete ten-case native `kvm_host_slices` target includes all six new
 regressions plus the four earlier finite-entry/ownership controls. Against the
-unchanged complete production library it runs4 passing controls and6 failing
+unchanged complete production library it runs 4 passing controls and 6 failing
 regressions, without skips or a test-name filter. The wired complete production
-library then passes all10 cases. `baseline-native.json`, `production-native.json`
+library then passes all 10 cases. `baseline-native.json`, `production-native.json`
 and `production-identity.json` retain the actual commands and result/source
 identities. Earlier replacement-type seams remain historical supporting evidence;
 these production results use the real KvmVcpu trait wiring and Vmm loop.
 
-The actual VMM guest writes UART.SCR=0x5a, runs256 REP INSD elements, checks the
+The actual VMM guest writes UART.SCR=0x5a, runs 256 REP INSD elements, checks the
 fourth byte of every dword, publishes a RAM result and requests ACPI shutdown.
-Its baseline result is0xbad0bad0 and its corrected result is0x5a5a5a5a; the host
-also verifies all256 bytes. `uart-rep.S` and `uart-encoding.json` retain source,
+Its baseline result is 0xbad0bad0 and its corrected result is 0x5a5a5a5a; the host
+also verifies all 256 bytes. `uart-rep.S` and `uart-encoding.json` retain source,
 GNU assembler identity, exact bytes/digest and disassembly. The assembler is an
 encoding tool; the managed native guest executions establish behavior.
 
-Native CPU cases cover widths1/2/4, both DF directions, nonuniform input/output,
+Native CPU cases cover widths 1/2/4, both DF directions, nonuniform input/output,
 exact reply lengths, pending overlay rejection, repeated output before ACK,
 MMIO INC's read-to-write transition and duplicate ACK rejection. The whole
 owning target is selected by the existing native KVM CI command.
@@ -61,7 +61,7 @@ owning target is selected by the existing native KVM CI command.
 ## Assumptions and boundaries
 
 `qualification.json` records the assumptions and stress/falsification probes.
-KVM API section5 distinguishes device completion from subsequent kernel
+KVM API section 5 distinguishes device completion from subsequent kernel
 completion. The retained native completion probes also cover entry EINTR and
 followon MMIO exits. The MP API/kernel references explain why public register
 writes require preservation of native halted/startup state.
@@ -80,19 +80,19 @@ existing VCpu trait contract; the actual Vmm loop performs them.
 
 The MP overlay backup originally made public `get_state()` query native MP state
 as well. That query accepts pending INIT: the actual two-CPU probe observed an
-uncompleted input's RIP change from0x1000 to0xfff0 during a public read. Public
+uncompleted input's RIP change from 0x1000 to 0xfff0 during a public read. Public
 observation now reads register banks without MP processing. Overlays still take
 MP backup before reading banks and restore it last; a projection without that
 backup rejects before any native setter.
 
-The exact paired corrected probe keeps RIP0x1000, then completes input before
+The exact paired corrected probe keeps RIP 0x1000, then completes input before
 entering native INIT wait. All four MP values and the whole ten-case native IO
 target pass again. The earlier eleven Cargo gates passed before this correction
 and are retained as historical receipts. Final combined IO/SMP Cargo checks
 passed with the public-observation correction, as recorded below.
 
-Final combined IO/SMP qualification passed all14 gates. The actual expanded native
-public-state selection passes16 cases; IO8, port3, XSAVE15, coordinator20, native
-SMP3, nativeIO10, minimal2 and workflow12 also pass. Two compile-fail doctests
+Final combined IO/SMP qualification passed all 14 gates. The actual expanded native
+public-state selection passes 16 cases; IO8, port 3, XSAVE15, coordinator 20, native
+SMP3, nativeIO10, minimal 2 and workflow 12 also pass. Two compile-fail doctests
 pass and five pre-existing examples remain ignored. These component results do
 not replace the separate unfiltered-library result or close the full findings.

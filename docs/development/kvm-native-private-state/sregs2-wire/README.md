@@ -33,6 +33,12 @@ The exact executed [record](sregs2.rs), [probe](probe.rs),
 [assumption register](qualification.json) are retained. The record reuses
 [../fixed-bank-wire/bank.rs](../fixed-bank-wire/bank.rs).
 
+This table is from the original change. The VMM checkpoint path now uses a later
+version of this record in
+[`sregs2.rs`](../../../../crates/backend/src/kvm/x86_64/checkpoint/sregs2.rs). The
+[owner page](../../kvm-native-owner.md#public-vmm-checkpoint-records) lists what is
+still open.
+
 | Impact | Remaining boundary | Blocks full checkpoint claim |
 |---|---|---|
 | High | This component is not integrated into the product | Yes |

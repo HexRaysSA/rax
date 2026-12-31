@@ -96,9 +96,10 @@ The retained [QEMU KVM APIC source](../kvm-native-private-state/references/qemu-
 implements the documented LINT1 check for external NMI. Each primary reference
 has adjacent provenance and checksum data.
 
-High impact: complete owned timer/controller integration, native private and
-in-flight producers, coordinated rollback and first-entry clock activation
-remain required. Event-method support does not replace those components or
-close any of the four original audit findings. Physical Intel macOS HVF
-execution remains unverified. No new wire field or native checkpoint producer
-is activated by this change.
+High impact at that time: complete owned timer/controller integration, native
+private and in-flight producers, coordinated rollback and first-entry clock
+activation were still required. They exist now, except for
+[some LAPIC timer phases](../kvm-native-owner.md#remaining-full-checkpoint-work).
+Event-method support does not replace those components or close any of the four
+original audit findings. Physical Intel macOS HVF execution remains unverified. No
+new wire field or native checkpoint producer is activated by this change.

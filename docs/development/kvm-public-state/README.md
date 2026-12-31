@@ -79,6 +79,13 @@ and hashes are in references/provenance.json.
 
 ## Required remaining work
 
+This section is from the original change. Since then, the backend has gained the
+[PC RAM layout with high RAM](../kvm-native-ram/README.md),
+[finite host slices and owned raw CPU handles](../kvm-host-slices/README.md),
+[startup of secondary CPUs](../kvm-native-smp/README.md) and a
+[whole-VMM checkpoint producer](../kvm-native-owner.md#public-vmm-checkpoint-records),
+whose page lists what is still open.
+
 All four original findings remain open. Complete KVM private/shared/in-flight
 producer records, coordinated VM restoration and source-free checkpoint files
 are still required. A separate ignored native witness retains the missing
@@ -109,7 +116,7 @@ test result: FAILED. 13122 passed; 4 failed; 20 ignored; 0 measured; 0 filtered 
 
 The full owning library run completed on the061f6 upstream base, with four
 unrelated socket/netlink harness failures retained in qualification.json. Native
-public-state regressions pass14/14 in debug and default profiles. The later
+public-state regressions pass 14/14 in debug and default profiles. The later
 Windows registry and Unix socket-test changes were fast-forwarded without a
 merge and verified separately on the b80e2954 integration base, together with the
 workspace build, Clippy and formatting gates. No physical Intel macOS execution

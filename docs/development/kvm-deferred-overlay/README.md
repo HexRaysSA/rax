@@ -9,12 +9,12 @@ repeat; other deferred results are consumed once; a wake cannot consume them.
 An exclusive native-core control includes the actual production public-bank,
 XSAVE, special-register, I/O, event and native-run modules. It seeds six valid
 native result variants in independent 1/2/4-CPU graphs, with and without the
-kernel IRQ chip. The original setter lost all84 results despite successful
-register writes. The corrected setter preserves all84. The control checks
+kernel IRQ chip. The original setter lost all 84 results despite successful
+register writes. The corrected setter preserves all 84. The control checks
 exact delivery and terminal repetition, then executes a real memory/output
 canary after nonterminal delivery. Temporary executables were removed.
 
-These are **seeded deferred protocol states**, not84 independently induced
+These are **seeded deferred protocol states**, not 84 independently induced
 kernel I/O-completion faults. Actual native GET/SET and canary execution are
 used; the small exclusive FD-owner fixture does not establish managed VM-wide
 exclusion. The new production regression repeats this matrix through the real
@@ -33,4 +33,7 @@ passes; managed-wrapper and complete-library qualification remain pending.
 
 High impact: this correction does not serialize deferred results or complete
 kernel-controller/timer phase, native I/O capture, rollback, or the public
-checkpoint producer. Those C-STATE requirements remain open.
+checkpoint producer. Later changes added deferred-result records, native I/O
+capture, rollback and the
+[public checkpoint producer](../kvm-native-owner.md#public-vmm-checkpoint-records).
+Some LAPIC timer phases remain open.

@@ -49,6 +49,8 @@ this control. The exact mechanism responsible for its observations is unknown.
 | E2 | Enabled and legacy payload profiles expose distinct event representations | Future complete native producer must preserve its selected event contract | Repeat both exception classes with capability enabled; check pending/injected/payload fields | Confirmed within the four cells |
 | E3 | Retained upstream v6.8 source identifies every behavior of the installed Ubuntu kernel | Exact source attribution | Match the full distro source and patch set | Unknown; no such equivalence is claimed |
 
-High impact: complete private/shared/in-flight capture, timer phase,
-coordinated restoration and the public KVM producer remain required. This
+High impact at that time: complete private/shared/in-flight capture, timer phase,
+coordinated restoration and the public KVM producer were still required. The
+[public producer](../../kvm-native-owner.md#public-vmm-checkpoint-records) exists now, but
+some LAPIC timer phases remain open. This
 control neither repairs nor activates that producer. No audit finding is closed.

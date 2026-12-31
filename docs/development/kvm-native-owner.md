@@ -425,5 +425,6 @@ Primary sources retained in the repository include Linux v6.8
 [`irq_comm.c`](kvm-native-private-state/references/linux-irq-comm-v6.8.c).
 Their adjacent provenance records preserve URLs, versions and checksums.
 
-The archived [Rust1.98 RwLock contract](kvm-native-owner/references/rust-rwlock-1.98.html)
-explains why checkpoint admission cannot rely on an implicit writer preference.
+The archived [Rust 1.98 RwLock
+contract](kvm-native-owner/references/rust-rwlock-1.98.html) explains why
+checkpoint admission cannot rely on an implicit writer preference.

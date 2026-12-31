@@ -4,8 +4,11 @@ This candidate composes the previously qualified fixed banks, explicit SREGS2,
 kernel-sized XSAVE, migration MSRs and nested-state envelope into one owned CPU
 record. It captures actual KVM state, derives public registers from that same
 capture, validates destination compatibility and restores the stored banks.
-It is not connected to the production VMM checkpoint hooks. The retained
-[complete-producer witness](../../../../crates/backend/src/kvm/x86_64/checkpoint/backlog_tests.rs)
+This directory holds the qualified prototype. The VMM checkpoint path uses a later
+version in
+[`cpu.rs`](../../../../crates/backend/src/kvm/x86_64/checkpoint/cpu.rs). The
+retained [complete-producer
+witness](../../../../crates/backend/src/kvm/x86_64/checkpoint/backlog_tests.rs)
 remains open; this experiment does not close any complete audit finding.
 
 The exact qualified inputs are under [source/](source/). The implementation is

@@ -1,10 +1,10 @@
 # Native KVM checkpoint component evidence
 
 These are executed component experiments and candidate sources for the complete
-KVM checkpoint producer. They are not a production implementation. The current
-backend still lacks the required private/shared producer hooks; its
+KVM checkpoint producer. They are not a production implementation. The backend
+of that time lacked the required private/shared producer hooks. Its
 [retained backlog witness](../../../crates/backend/src/kvm/x86_64/checkpoint/backlog_tests.rs)
-remains open. None of these records closes the original four audit findings.
+is still ignored. None of these records closes the original four audit findings.
 
 Since `799f0f2a8b`, the backend has a whole-VMM producer, described in
 [native CPU ownership](../kvm-native-owner.md#public-vmm-checkpoint-records). The
@@ -29,9 +29,9 @@ entry. Their respective receipts distinguish those scopes. They establish no
 physical Intel macOS behavior.
 
 SDK 0.14.2 source, manifest, license and verified package provenance are under
-[references/sdk-serde-v0.14.2](references/sdk-serde-v0.14.2/). The optional SDK
-serialization feature and zerocopy dependency are enabled only by the tiny
-companion manifests; the product Cargo.toml/Cargo.lock remain unchanged. The
+[references/sdk-serde-v0.14.2](references/sdk-serde-v0.14.2/). At that time,
+only the tiny companion manifests enabled the optional SDK serialization feature
+and the zerocopy dependency. The product `kvm` feature now uses both. The
 three wire companions retain their resolved locks. The exact shared production
 codec source is archived as [references/rax-codec.rs](references/rax-codec.rs).
 The native records contain its SHA-256 identity.
@@ -44,7 +44,7 @@ CPU source destruction precedes the source-free destination controls.
 
 Each component retains its assumption register and primary sources. The common
 evidence boundary is that a successful native component does not prove a
-complete checkpoint cut. The production integration still requires:
+complete checkpoint cut. At that time, the production integration still required:
 
 1. Complete CPU membership, CPUID/capability and memory-layout association.
 2. Complete CPU/private, shared controller/timer and native in-flight records.

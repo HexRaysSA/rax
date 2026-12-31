@@ -1,11 +1,13 @@
 # Native KVM access routing with userspace interrupt controllers
 
-The current managed KVM checkpoint path has no complete public private-state
-producer. Its kernel-owned LAPIC timer also has a demonstrated
-[phase-export gap](../kvm-native-private-state/lapic-timers/README.md): identical
-register banks can require different pending/consumed restoration behavior.
-This control investigates an alternative ownership path on an unmodified host
-kernel. It does not implement that path in RAX.
+When this control was written, the managed KVM checkpoint path had no complete
+public private-state producer. It [has one
+now](../kvm-native-owner.md#public-vmm-checkpoint-records). Its kernel-owned LAPIC
+timer also has a demonstrated [phase-export
+gap](../kvm-native-private-state/lapic-timers/README.md): identical register banks
+can require different pending/consumed restoration behavior. This control
+investigates an alternative ownership path on an unmodified host kernel. It does
+not implement that path in RAX.
 
 The independent [C observer](../../../tools/backend/kvm/userspace_irq_entry.c) creates a
 VM without `KVM_CREATE_IRQCHIP` or `KVM_CREATE_PIT2`. Each live CPU's

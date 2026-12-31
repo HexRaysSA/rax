@@ -8,14 +8,17 @@ count. Actual exits retain their native data and pending input buffer.
 
 The production KVM backend now uses this entry policy and the retained native
 handle wrapper. The complete four-case native target passes on abyss with
-DEBUG/JIT enabled. Workspace, alternate-feature and API documentation gates
-remain in progress. Two published public-state CI runs had 2 passes and 12
-failures with the common XSAVE image-size/MXCSR-mask admission error. The
-corresponding suite passes 14 cases on abyss. Diagnostics in `fb6eb3f06`
-identified AMD-defined MXCSR.MM bit 17; the shared validator correction in
-`4ddd5ef91` passes all 15 portable XSAVE module tests. Native GitHub confirmation
-and final combined-source validation remain pending. This prerequisite does not
-establish complete C-SMP or C-STATE behavior.
+DEBUG/JIT enabled. The workspace, alternate-feature and API documentation gates
+passed later, as the
+[final status](#final-native-qualification-status) shows. Two published
+public-state CI runs had 2 passes and 12 failures with the common XSAVE
+image-size/MXCSR-mask admission error. The corresponding suite passes 14 cases on
+abyss. Diagnostics in
+`fb6eb3f06` identified AMD-defined MXCSR.MM bit 17; the shared validator
+correction in `4ddd5ef91` passes all 15 portable XSAVE module tests. Native GitHub
+confirmation and the final library run followed later and are in the [final
+status](#final-native-qualification-status). This prerequisite does not establish
+complete C-SMP or C-STATE behavior.
 
 ```text
 caller -> worker blocks signals -> arm timer -> KVM_RUN
@@ -26,7 +29,7 @@ caller -> worker blocks signals -> arm timer -> KVM_RUN
                                      |              |
                                    success       cleanup error
                                      |              |
-                                worker exits    poison CPU
+                                worker waits    poison CPU
                                      |              |
                                      +----> caller <-+
 ```
@@ -47,16 +50,18 @@ Pending uncompleted input also rejects before changing its buffer. Preparation
 errors release any installed timer/mask. Cleanup failure or a worker panic
 latches a failure that prohibits further managed entry.
 
-Each call uses one joined worker and at most one timer: O(1) work and storage
-outside native execution. Host scheduling can delay the observed return beyond
-the requested interval. These deadlines do not define deterministic guest time.
-Host worker IDs, signal masks and timer handles are not guest checkpoint state.
+Each managed CPU keeps one private worker and reuses it for later calls. Each call
+uses at most one timer: O(1) work and storage outside native execution. Host
+scheduling can delay the observed return beyond the requested interval. These
+deadlines do not define deterministic guest time. Host worker IDs, signal masks
+and timer handles are not guest checkpoint state.
 
 ## Evidence and validation scope
 
 The dedicated `kvm_host_slices` target is registered under
-`tests/suites/backend/kvm/host_slices.rs`. Its four tests use isolated child
-processes for signal-disposition checks and explicitly require native KVM.
+`tests/suites/backend/kvm/host_slices.rs`. The target now has more tests. Its four
+original tests use isolated child processes for signal-disposition checks and
+explicitly require native KVM.
 They cover an infinite guest loop, zero/overflow preflight, PIO and MMIO input
 completion across worker returns, output and HLT. The three host-entry tests failed against the baseline complete RAX library,
 which did not implement the host-slice contract. The original three-test binary
@@ -89,7 +94,7 @@ type seam is not the production KvmVcpu Cargo integration.
 ## Primary sources
 
 The retained Linux v6.8 KVM API in
-`../kvm-public-state/references/kvm-api-v6.8.rst`, section4.21, specifies the
+`../kvm-public-state/references/kvm-api-v6.8.rst`, section 4.21, specifies the
 entry-only signal mask, EINTR and original-mask delivery behavior. Its
 KVM_RUN/section5 documentation defines pending input/output completion.
 
@@ -117,7 +122,7 @@ whose page lists what is still open.
 
 | Impact | Requirement | Blocks full goal |
 |---|---|---|
-| High | Actual VMM INIT/SIPI startup, APIC IDs/topology and scheduler/kernel MP-state coherence for1/2/4 native CPUs | Yes |
+| High | Actual VMM INIT/SIPI startup, APIC IDs/topology and scheduler/kernel MP-state coherence for 1/2/4 native CPUs | Yes |
 | High | Complete native CPU/shared/in-flight producer, coordinated rollback, RAM/controller/clock association and source-free continuation | Yes |
 | High | Remaining A32/HVF profiles and physical Intel macOS execution | Yes |
 | Medium | Per-call thread/timer overhead has not been benchmarked as a performance claim | No correctness claim depends on throughput |
@@ -144,7 +149,7 @@ release registered RAM after dropping its public VM handles while a raw vCPU
 still exists. The regression fails at the ownership assertion before guest
 entry. `raw-owner-exact-module-green-final-v2.json` runs the identical test through
 the exact new wrapper and a VM-owner type seam: backing remains live, the native
-guest reads0x5a and halts, then backing is released after CPU destruction.
+guest reads 0x5a and halts, then backing is released after CPU destruction.
 `raw-owner-mutable-escape-negative-v1.json` records rustc E0596 for the attempted
 mutable dereference. The complete production four-case Cargo target now passes, with the original
 seam receipts retained as historical evidence. Complete broader qualification
@@ -157,14 +162,14 @@ and Clippy, the alternate no-JIT/no-debug workspace check, both API compile-fail
 doctests, all four native entry/ownership cases, all fourteen public-state cases,
 all fifteen shared XSAVE cases, twelve workflow-owner cases and both minimal
 KVM cases. The two doctests pass; five pre-existing doc examples remain ignored.
-The corrected AMD-profile GitHub run41630404578 also passed its fifteen XSAVE,
+The corrected AMD-profile GitHub run 41630404578 also passed its fifteen XSAVE,
 fourteen public-state and two minimal cases plus the release build.
 
-The complete unfiltered owning library suite finished with13132 passed,4 failed,
-20 ignored and0 filtered in6020.27 seconds. Source and immutable executable hashes
+The complete unfiltered owning library suite finished with 13132 passed, 4 failed,
+20 ignored and 0 filtered in 6020.27 seconds. Source and immutable executable hashes
 were unchanged. Every failure matches the independently reproduced native host
-baseline: two32MiB socket-buffer assumptions and two Linux6.19 netlink expectations
-on the Linux6.8 host. This is not an all-green library result. The first
+baseline: two32MiB socket-buffer assumptions and two Linux 6.19 netlink expectations
+on the Linux 6.8 host. This is not an all-green library result. The first
 final focused-test driver passed a workspace-only feature to a root-only test;
 that invocation failed before testing. The corrected root-only invocation passed
 without restarting completed build/lint checks or the full library suite.

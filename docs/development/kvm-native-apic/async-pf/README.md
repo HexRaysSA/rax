@@ -80,7 +80,8 @@ or a post-integration Linux Cargo workspace run.
 | APIC4 | Native qualification applies to this physical host | Physical Haswell Linux KVM; each other native implementation requires its own experiment | Retained host boundary |
 
 The qualification receipt explicitly records whether the candidate is applied
-to `master`. High-impact remaining requirements include the complete native
-CPU/private/shared and in-flight checkpoint producer with coordinated restore.
+to `master`. The complete native CPU/private/shared and in-flight
+checkpoint producer with coordinated restore was still missing at that time and
+[exists now](../../kvm-native-owner.md#public-vmm-checkpoint-records).
 Physical Intel macOS qualification and the remaining A32/HVF profiles also stay
 open under the full audit objective.

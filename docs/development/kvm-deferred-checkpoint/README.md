@@ -7,10 +7,11 @@ notifications do not acknowledge the result.
 
 The initial deferred-only owner envelope was version 3. The subsequent
 [terminal-state supplement](../kvm-terminal-checkpoint/README.md) uses version
-4; CPU-bank version 2 is unchanged.
+4. The CPU banks have their own version, which is now 4 as well.
 The owner stores exactly one optional result per ordered CPU bank. Version 2
-owner envelopes cannot represent these queues and are rejected; this internal
-composition has not enabled the public KVM checkpoint producer.
+owner envelopes cannot represent these queues and are rejected. The
+[public KVM checkpoint producer](../kvm-native-owner.md#public-vmm-checkpoint-records)
+now uses this composition.
 
 | Native result | Retained fields | Delivery |
 |---|---|---|

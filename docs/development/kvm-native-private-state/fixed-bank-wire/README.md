@@ -49,6 +49,12 @@ in the receipts. [bank.rs](bank.rs) and [probe.rs](probe.rs) are the executed
 prototype sources. Encoding and decoding consume O(B) time and space for B bank
 bytes, bounded above by 4096 bytes.
 
+This table is from the original change. The VMM checkpoint path now uses a later
+version of this format in
+[`bank.rs`](../../../../crates/backend/src/kvm/x86_64/checkpoint/bank.rs). The
+[owner page](../../kvm-native-owner.md#public-vmm-checkpoint-records) lists what is
+still open.
+
 | Impact | Remaining boundary | Blocks complete checkpoint claim |
 |---|---|---|
 | High | This component is not integrated into the product | Yes |

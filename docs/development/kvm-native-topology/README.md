@@ -242,8 +242,10 @@ SDM and AMD APM section/page provenance is in `references/provenance.json`.
 
 ## Concurrent KVM worker rounds
 
-For multiple x86 vCPUs with the KVM interrupt controller, the VMM posts a
-bounded entry to every online CPU before collecting results. It collects
+By default, each vCPU of a VM with several vCPUs runs on its own host thread.
+This section applies only with `--threading-mode deterministic` or with snapshot
+triggers. For multiple x86 vCPUs with the KVM interrupt controller, the VMM then
+posts a bounded entry to every online CPU before collecting results. It collects
 all posted entries before device dispatch and checkpoint capture, including
 when a later post fails. The entry allowance is capped at 1 ms. An active
 GDB session uses the serial coordinator to preserve debugger stop and step

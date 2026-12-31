@@ -12,8 +12,9 @@ that LAPIC. Raw SDK CPUs retain explicit CPUID ownership.
 | Present | Absent | Clear | Retain supplied bits |
 | Present | Present | Set | Retain supplied bits |
 
-Admission changes only these documented dependencies. Other CPUID records and
-KVM feature bits remain intact. IRQchip creation and native CPU allocation use
+Admission changes only these documented dependencies and, without a kernel LAPIC,
+clears the [asynchronous-PF and PV IPI bits](async-pf/README.md). Other CPUID
+records and KVM feature bits remain intact. IRQchip creation and native CPU allocation use
 the same profile lock: successful controller creation and its admission flag
 become visible before any CPU selects its profile. Failed/late kernel creation
 does not publish a controller flag. Projection and admission precede native
