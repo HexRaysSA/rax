@@ -19,6 +19,9 @@ use crate::process::quota;
 const PROCESS_WX86_INFORMATION: u32 = 19;
 const PROCESS_COOKIE: u32 = 36;
 const PROCESS_ENCLAVE_INFORMATION: u32 = 86;
+/// No kernel knows a class this high. PHNT's list ends at 117, but a kernel can
+/// be newer than PHNT, so the classes right after it remain unsupported.
+const NO_PROCESS_INFO_CLASS: u32 = 0x100;
 const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const PROCESS_QUERY_RIGHTS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION;
@@ -83,6 +86,7 @@ fn is_wow64_process(c: &mut Ctx) -> ApiResult {
 }
 
 mod command_line;
+mod debug_object;
 mod debug_port;
 mod device_map;
 pub(super) mod error_mode;
@@ -154,6 +158,8 @@ fn query(c: &mut Ctx) -> ApiResult {
             7 | 12
                 | PROCESS_WX86_INFORMATION
                 | 26
+                | debug_object::HANDLE_CLASS
+                | debug_object::FLAGS_CLASS
                 | 34
                 | PROCESS_COOKIE
                 | 37
@@ -187,6 +193,13 @@ fn query(c: &mut Ctx) -> ApiResult {
     if class == 7 {
         return debug_port::query(c, handle, output, length, returned);
     }
+    if matches!(
+        class,
+        debug_object::HANDLE_CLASS | debug_object::FLAGS_CLASS
+    ) && c.arch() != WinArch::X86
+    {
+        return debug_object::query(c, class, handle, output, length, returned);
+    }
     if class == 26 {
         return wow64_information::query(c, handle, output, length, returned);
     }
@@ -198,6 +211,9 @@ fn query(c: &mut Ctx) -> ApiResult {
     }
     if class == 52 {
         return super::process_mitigation::query(c, handle, output, length);
+    }
+    if class >= NO_PROCESS_INFO_CLASS {
+        return Flow::ret(STATUS_INVALID_INFO_CLASS.into());
     }
     if class != PROCESS_COOKIE {
         return Err(c.unsupported(format!("NtQueryInformationProcess class {class}")));

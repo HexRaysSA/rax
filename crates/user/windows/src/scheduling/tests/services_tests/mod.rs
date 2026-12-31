@@ -731,6 +731,27 @@ fn native_range_query_length_errors_and_unknown_classes_do_not_publish_output_al
 }
 
 #[test]
+fn kernel_debugger_query_reports_no_debugger_and_accepts_longer_buffers() {
+    for arch in [WinArch::X64, WinArch::Arm64] {
+        for length in [0, 1, 2, 4] {
+            let (mut process, mut t, scratch) = query_fixture(arch);
+            let p = process.state_mut();
+            query_arguments(p, &mut t, 35, scratch, length, scratch + 32);
+            assert_eq!(dispatch_query(p, &mut t), Outcome::Continue);
+            let mut expected = [0xA5; 64];
+            expected[32..36].copy_from_slice(&2u32.to_le_bytes());
+            if length < 2 {
+                assert_eq!(t.cpu.gpr(0), u64::from(STATUS_INFO_LENGTH_MISMATCH));
+            } else {
+                assert_eq!(t.cpu.gpr(0), 0);
+                expected[..2].copy_from_slice(&[0, 1]);
+            }
+            assert_eq!(p.space.bytes(scratch, 64).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
 fn native_basic_query_reports_guest_memory_bounds_cpu_and_preserves_wow64_padding_all_abis() {
     use crate::abi::layout::{self, kuser, offsets};
     for arch in WinArch::ALL {

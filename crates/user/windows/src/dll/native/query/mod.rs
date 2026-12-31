@@ -41,6 +41,7 @@ const SYSTEM_PROCESSOR_INFORMATION: u32 = 1;
 const SYSTEM_EMULATION_BASIC_INFORMATION: u32 = 62;
 const SYSTEM_EMULATION_PROCESSOR_INFORMATION: u32 = 63;
 const SYSTEM_NATIVE_BASIC_INFORMATION: u32 = 114;
+const SYSTEM_KERNEL_DEBUGGER_INFORMATION: u32 = 35;
 const SYSTEM_RANGE_START_INFORMATION: u32 = 50;
 const SYSTEM_NUMA_PROCESSOR_MAP: u32 = 55;
 const SYSTEM_NUMA_AVAILABLE_MEMORY: u32 = 60;
@@ -246,6 +247,9 @@ fn query(c: &mut Ctx) -> ApiResult {
         SYSTEM_PROCESSOR_INFORMATION | SYSTEM_EMULATION_PROCESSOR_INFORMATION => {
             processor::query(c, class, output, length, returned, false)
         }
+        SYSTEM_KERNEL_DEBUGGER_INFORMATION if c.arch() != WinArch::X86 => {
+            kernel_debugger(c, output, length, returned)
+        }
         SYSTEM_RANGE_START_INFORMATION => range_start(c, output, length, returned),
         SYSTEM_CURRENT_TIME_ZONE_INFORMATION => current_time_zone(c, output, length, returned),
         SYSTEM_NUMA_PROCESSOR_MAP => numa_processor_map(c, output, length, returned),
@@ -392,6 +396,23 @@ fn processor_features(c: &mut Ctx, output: u64, length: u32, returned: u64) -> A
     }
     c.mem().wr(output, &bitmap)?;
     return_length(c, returned, BYTES as u32)?;
+    Flow::ret(0)
+}
+
+/// SystemKernelDebuggerInformation of a system without a kernel debugger:
+/// `KernelDebuggerEnabled` is false and `KernelDebuggerNotPresent` is true.
+/// Lengths follow the Wine conformance test
+/// `docs/specifications/windows/native-processor-features/wine-info.c`; there is
+/// no native capture. The WoW64 length failure is unknown and unsupported.
+fn kernel_debugger(c: &mut Ctx, output: u64, length: u32, returned: u64) -> ApiResult {
+    const RECORD: [u8; 2] = [0, 1];
+    let bytes = RECORD.len() as u32;
+    if length < bytes {
+        return_length(c, returned, bytes)?;
+        return Flow::ret(STATUS_INFO_LENGTH_MISMATCH.into());
+    }
+    c.mem().wr(output, &RECORD)?;
+    return_length(c, returned, bytes)?;
     Flow::ret(0)
 }
 

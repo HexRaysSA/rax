@@ -260,7 +260,19 @@ fn native_process_cookie_checks_exact_length_alignment_and_handle_write_grants_a
             assert_eq!(t.cpu.gpr(0), u64::from(STATUS_INVALID_HANDLE));
             assert_eq!(p.space.bytes(scratch, 128).unwrap(), [0xA5; 128]);
         }
-        for class in [1, u32::MAX] {
+        for class in [0x100, 0xFFFF, u32::MAX] {
+            let (mut process, mut t, scratch) = setup(arch);
+            let p = process.state_mut();
+            let current = arch.ptr(u64::MAX);
+            arguments(p, &mut t, current, class, scratch, 4, scratch + 64);
+            assert_eq!(dispatch(p, &mut t), Outcome::Continue);
+            assert_eq!(
+                t.cpu.gpr(0),
+                u64::from(crate::nt::status::STATUS_INVALID_INFO_CLASS)
+            );
+            assert_eq!(p.space.bytes(scratch, 128).unwrap(), [0xA5; 128]);
+        }
+        for class in [1, 118, 0xFF] {
             let (mut process, mut t, scratch) = setup(arch);
             let p = process.state_mut();
             arguments(
@@ -572,6 +584,8 @@ mod process_mitigation;
 mod basic_information;
 
 mod execute_flags;
+
+mod debug_object;
 
 mod debug_port;
 
