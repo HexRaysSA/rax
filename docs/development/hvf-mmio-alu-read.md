@@ -64,11 +64,12 @@ Primary semantics are the retained Intel SDM revision 086 instruction entries,
 including CMP Vol.2A 3-179–3-180 and TEST Vol.2B 4-713–4-714. The qualification
 includes source hashes, assumption probes and explicit plane/coverage limits.
 
-Remaining high-impact work includes effective native RAM/device-hole mapping
-(the current Intel mapper and RAM classifier use backing-allocation extents),
-physical Intel execution, remaining atomic/string/vector/segment/APX profiles,
-TF/debug and exception completion, IRQ/controller coherence, full backend/private
-checkpoint state and failure recovery. The original A32-FP/C-STATE/C-SMP/C-HVF
+The Intel mapper and RAM classifier now leave out device windows and backing
+padding; see [memory layout](hvf-memory-layout.md). The
+[native context record](hvf-native-context.md) saves the private CPU state.
+Remaining high-impact work includes physical Intel execution, remaining
+atomic/string/vector/segment/APX profiles, exception completion,
+IRQ/controller coherence and failure recovery. The original A32-FP/C-STATE/C-SMP/C-HVF
 objective remains incomplete.
 
 ## Memory-source POPCNT
@@ -225,9 +226,9 @@ tested Git tree. [Hosted Intel run](https://github.com/HexRaysSA/rax/actions/run
 | The device reply is the complete right-hand operand. | Compare all four operand widths to RAM-operand observations. An index or arithmetic flag mismatch falsifies the operand or width selection. |
 | The restored read still refers to the saved scalar instruction boundary. | Restore into a fresh CPU and check the index, count, accumulator and flags before completion. Require one device access, one retirement and the following guest marker. |
 
-Repeated SCAS remains outside this profile. That path must preserve the
-original comparison flags across the whole repeat instruction so a later
-fault can restart with the specified flags. Bare-metal Intel macOS and
+Repeated SCAS is described in [its own section](#device-read-continuation). It
+preserves the original comparison flags across the whole repeat instruction so a
+later fault can restart with the specified flags. Bare-metal Intel macOS and
 compatibility-mode device exits remain open.
 
 ## Repeated SCAS native reference

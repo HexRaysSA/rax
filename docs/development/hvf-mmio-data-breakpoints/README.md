@@ -102,7 +102,7 @@ earlier frontier before that later delivery.
 | B2 | Existing pending-I/O exclusion prevents entry or state overlays before completion | Reuse the serialized pending-debug field | Re-emit without entry; source-owner destruction; pre/post-completion restore; partial SDK failures and terminal records | Confirmed in SDK-owner controls and all native restoration phases; native RAM backing is retained |
 | B3 | VMX delivers enabled data causes at the post-access frontier and updates DR6 | Actual guest-visible trap and IRQ priority | Native consumer's exact saved RIP/DR6 and subsequent IRQ/NMI delivery | Primary contract and all 192 represented nested native cases confirmed |
 
-Matching uses four watches and at most eight bytes: O(1) time and auxiliary
+Matching uses four watches and at most 32 bytes: O(1) time and auxiliary
 space. Aligned watch ranges carry architectural guarantees. Unaligned debug
 addresses use LEN masking without claiming defined architectural results.
 

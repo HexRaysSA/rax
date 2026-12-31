@@ -57,13 +57,14 @@ copied and one destination is written. Existing public CPU, IR, GuestRegs and C
 ABI shapes remain unchanged.
 
 Scope implications: high impact work remains for exact native retirement
-budgets, SMP, worker migration and complete checkpoint state. Medium impact
-validation remains for SDK write failures and partial SDK restore failures.
-Unsupported data-abort forms without a valid instruction syndrome, including
-pair and writeback loads, retain their existing explicit rejection. Big-endian
-guest MMIO and additional native instruction profiles remain outside this
-validated scalar profile. No physical
-Intel, KVM, full private-state, scheduler or formal-proof result is implied.
+budgets. SMP, permanent vCPU owner threads and native checkpoints now exist; see
+[native AArch64 checkpoints](native-arm64-checkpoints/README.md) for their limits.
+Medium impact validation remains for SDK write failures and partial SDK restore
+failures. Unsupported data-abort forms without a valid instruction syndrome,
+including pair and writeback loads, retain their existing explicit rejection.
+Big-endian guest MMIO and additional native instruction profiles remain outside
+this validated scalar profile. No physical Intel, KVM, full private-state,
+scheduler or formal-proof result is implied.
 
 The value rules follow the archived [Arm A64 Instruction Set Architecture Guide,
 102374_0102_02_en, version 1.2](../specifications/arm/learn_the_architecture_-_a64_instruction_set_architecture_guide_102374_0102_02_en.pdf):

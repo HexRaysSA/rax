@@ -96,8 +96,8 @@ partial.
 Primary source: retained Intel SDM086, December 2024,
 `docs/specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf`, SHA-256
 `6f6286056edad4ffdca8716e9039e9598e9e71ab029284facde6a786e1b65f73`.
-The address fields and qualifications are Vol.3C 29.2.1/Table29-7, PDF page4139;
-combined-mapping creation/invalidation is 30.4.2/30.4.3.1, pages4184–4185.
+The address fields and qualifications are Vol.3C 29.2.1/Table29-7, PDF page 4139;
+combined-mapping creation/invalidation is 30.4.2/30.4.3.1, pages 4184–4185.
 `exit-address-primary.json` and `primary-verification.json` retain source hashes
 and the earlier Vol.3A references.
 
@@ -127,7 +127,7 @@ This is a medium-impact wall-time validation limit, separate from the
 modified x86/HVF MMIO execution path.
 
 The [unmodified original audit](../audit-2026-10-source/audit_root_en.md),
-sections7.1–7.3, is retained with its source hash. Accepted scheduling and replay
+sections 7.1–7.3, is retained with its source hash. Accepted scheduling and replay
 decisions remain in the root remediation ledger; this MMIO component does not
 replace the original four-finding acceptance scope.
 
@@ -136,7 +136,7 @@ passes all 12,529 nonignored tests with zero failures and 36 ignored. Debug
 assertions and overflow checks remain enabled. `qualification.json` records
 both full runs and their distinct profiles, without replacing the first failure.
 
-Run42189441259 compiled the exact corrected source, then exceeded the job limit
+Run 42189441259 compiled the exact corrected source, then exceeded the job limit
 without an execution artifact. It qualifies zero guest cases. The [command
 deadline postmortem](../hvf-command-deadline/README.md) retains build-only
 evidence and the separately reproduced supervisor cleanup defect. The later runs

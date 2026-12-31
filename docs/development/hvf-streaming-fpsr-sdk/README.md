@@ -49,8 +49,8 @@ no RAX code and establish no production repair.
 
 | Control | Entries | Non-streaming status mismatches | Streaming-requested status mismatches |
 |---|---|---|---|
-| Four host-thread FPSR seeds, getter off/on, five guest boundaries | 80 | 0 of40 | 32 of40 |
-| Five public Z/P access orders, ZA off/on, getter off/on, FPSR written last | 200 | 0 of100 | 80 of100 |
+| Four host-thread FPSR seeds, getter off/on, five guest boundaries | 80 | 0 of 40 | 32 of 40 |
+| Five public Z/P access orders, ZA off/on, getter off/on, FPSR written last | 200 | 0 of 100 | 80 of 100 |
 
 The [host-seeding probe](controls-v2/host-fpsr-control.cpp) restores its original
 host-thread FPSR immediately after each entry. Every observed host before/after
@@ -65,7 +65,7 @@ partitions retains eight mismatches. The guest's own FPSR write still reads
 back correctly within that entry. Neither public vector access nor FPSR-last
 ordering repairs the observed next-entry loss.
 
-All280 expected fault PCs and scalar data-abort exception classes were verified.
+All 280 expected fault PCs and scalar data-abort exception classes were verified.
 The probes advance past the deliberately unmapped store after each observation.
 The public SME setters and Z/P calls return success; these additional probes do
 not independently sample guest SVCR or vector contents. Other host/SDK versions
@@ -77,8 +77,8 @@ current I/O work and are removed when that cache becomes idle.
 
 | ID | Assumption and dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|
-| F3 | Host-thread FPSR contamination explains the guest loss | Four seeds, before/after reads, immediate original-state restoration | Falsified on this host;32 streaming-requested mismatches remain |
-| F4 | Public Z/P access with FPSR written last repairs the guest loss | Five access orders, ZA off/on and getter off/on | Falsified on this host;80 streaming-requested mismatches remain |
+| F3 | Host-thread FPSR contamination explains the guest loss | Four seeds, before/after reads, immediate original-state restoration | Falsified on this host; 32 streaming-requested mismatches remain |
+| F4 | Public Z/P access with FPSR written last repairs the guest loss | Five access orders, ZA off/on and getter off/on | Falsified on this host; 80 streaming-requested mismatches remain |
 
 The high-impact C-STATE requirement remains open. The medium-impact limit is
 one host/SDK combination and unsampled guest mode/vector contents. No adjacent

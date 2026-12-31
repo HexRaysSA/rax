@@ -66,7 +66,7 @@ cache change. The earlier library run was explicitly superseded after the native
 timeout and is not counted as a pass. The full combined-source owner target passes 73 cases, and the unfiltered
 library target passes 12,445 with zero failures, 36 ignored and zero filtered.
 The physical-memory integration target passes all 30 cases. Clippy and full
-formatting pass. The owned build cache is removed. Native155 execution is
+formatting pass. The owned build cache is removed. Native 155 execution is
 now confirmed below for the pinned combined source.
 
 Native cases 152-154 add actual guest CPUID execution on every CPU of 1-, 2-
@@ -76,10 +76,10 @@ actual consumer's emit-only mode produces the exact 560 bytes independently
 assembled from [queries.S](queries.S) by LLVM and decoded by NDISASM. This local
 emission check runs through Rosetta without creating a VM. The native gate
 always invokes the ordinary observation mode. Run `42031432817` pins the
-155-case consumer. The current consumer retains these cases and adds
-[48 double-shift controls](../hvf-mmio-double-shifts/README.md), requiring all
-203 ordered Boolean pass records. No native topology qualification follows
-from emission.
+155-case consumer. The current consumer retains these cases and the
+[48 double-shift controls](../hvf-mmio-double-shifts/README.md) in its `mmio`
+profile, which requires all 952 ordered Boolean pass records. No native topology
+qualification follows from emission.
 
 [qualification.json](qualification.json) records exact source fingerprints,
 baseline and focused results, assembly bytes and compiler/signature checks.
@@ -107,3 +107,8 @@ controls. CPUID package capacity does not enumerate the active CPU set; these
 changes do not supply missing MP/ACPI firmware tables. Hosted Intel validation
 also does not establish bare-metal behavior (medium impact). No direct ISA,
 SMIR, KVM CPUID, public C ABI or dependency behavior changes in this group.
+
+As of December 2026, a cold direct-kernel PC on Intel HVF gets MP and ACPI
+tables; see [PC firmware discovery](../pc-firmware-discovery/README.md). The
+`vmm-startup` profile covers a guest that finds its CPUs through the firmware
+tables, with one, two and four CPUs. Discovery by an operating system is not covered.

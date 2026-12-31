@@ -9,7 +9,7 @@ guest instruction executes. The implementation submits INIT to the permanent CPU
 owner and uses complete native publication and rollback. It ran natively in run
 42014912978 below.
 
-The architectural reset set follows Intel SDM086 Vol.3A Table11-1 and note2 in
+The architectural reset set follows Intel SDM086 Vol.3A Table11-1 and note 2 in
 the [retained manual](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf).
 CR0 retains CD/NW and sets ET. General/control/debug state, segment caches,
 descriptor tables, EFER, pending vectoring and interrupt shadows are reset.

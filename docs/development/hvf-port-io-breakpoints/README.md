@@ -106,11 +106,11 @@ target, protected process identities and trace hash.
 
 | ID | Assumption and basis | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
-| P1 | Qualified scalar exits identify one successful port byte range (SDM19.2.4-19.2.6) | DR7 condition/enable/LEN matching | All fields, immediate versus distinct DX, upper address bits and boundary ranges | Portable/software-reference and represented native profiles passed; native watches are1-byte ranges |
-| P2 | Pending-I/O and retained errors exclude native entry before successful completion | Existing deferred-field/checkpoint carrier | Re-emission, source CPU/VM/RAM destruction, partial SDK failure, short/late replies | 89 debug and85 no-debug complete owner tests passed; native source-owner replacement retains RAM backing |
+| P1 | Qualified scalar exits identify one successful port byte range (SDM19.2.4-19.2.6) | DR7 condition/enable/LEN matching | All fields, immediate versus distinct DX, upper address bits and boundary ranges | Portable/software-reference and represented native profiles passed; native watches are 1-byte ranges |
+| P2 | Pending-I/O and retained errors exclude native entry before successful completion | Existing deferred-field/checkpoint carrier | Re-emission, source CPU/VM/RAM destruction, partial SDK failure, short/late replies | 89 debug and 85 no-debug complete owner tests passed; native source-owner replacement retains RAM backing |
 | P3 | VMX delivers pending enabled causes at the post-access frontier and publishes DR6 (SDM28.7.3) | Native guest trap and interrupt order | Actual handler RIP/DR6/CR4, independent TF/host step, restored owners and later IRQ/NMI | 928 exact-source native Intel cases passed within the recorded host scope |
 | P4 | Independent software matching is distinct from hardware execution | Bochs reference classification | Exact source/body hashes and retained raw KVM counterexample | Confirmed; no KVM I/O-conformance claim |
-| P5 | Forward publication reconstructs pending causes using the effective debugger session, while rollback preserves its exact image | Older pending records and current debugger ownership | Missing cause plus independent BS; source/current failed/healthy debugger combinations and host step | Local exact-rollback and debugger-state matrices passed;96 native simulated older pending cases passed |
+| P5 | Forward publication reconstructs pending causes using the effective debugger session, while rollback preserves its exact image | Older pending records and current debugger ownership | Missing cause plus independent BS; source/current failed/healthy debugger combinations and host step | Local exact-rollback and debugger-state matrices passed; 96 native simulated older pending cases passed |
 
 Matching uses four watches and at most four accessed bytes: O(1) time and
 auxiliary space. Aligned debug ranges have architectural guarantees; unaligned
@@ -125,6 +125,6 @@ and replay. All four original findings remain partial. Medium-impact reference
 limit: intercepted KVM I/O cannot serve as the matching oracle on the observed
 host. No additional low-impact change is required for this group.
 
-Architectural primary: retained Intel SDM086, December2024, SHA-256
+Architectural primary: retained Intel SDM086, December 2024, SHA-256
 6f6286056edad4ffdca8716e9039e9598e9e71ab029284facde6a786e1b65f73;
 Vol.3B19.2.3-19.2.6/19.3.1.2 and Vol.3C26.4.2/28.7.3/29.3.4.

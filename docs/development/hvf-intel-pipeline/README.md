@@ -20,10 +20,11 @@ time of 45m0s". No artifacts or usable logs were retrievable. Whether that run
 entered a guest is unknown; the timeout does not identify a compiler, backend,
 or platform failure. This change preserves that unresolved result.
 
-The new build uses the same `x86_64-suite,smir-jit,hvf,debug` feature set with
-debug assertions and overflow checks enabled. CI explicitly selects optimization
+The build uses the features
+`all-guests,all-personalities,x86_64-suite,smir-jit,hvf,debug` with debug
+assertions and overflow checks enabled. CI explicitly selects optimization
 level 0; the legacy command's default remains level 1. Compilation has a 1800 s
-deadline. Native execution has a separate 600 s deadline. Each command writes
+deadline. Native execution has a separate 900 s deadline. Each command writes
 its phase, arguments, exit status and raw output incrementally; stderr also
 streams to the workflow log. Timeouts terminate the invocation's own process
 group, including compiler descendants. Pipe drainage shares that deadline.
@@ -34,9 +35,11 @@ consumer, driver, support-module and executable SHA-256 values, a completed
 successful compilation report, strict code-signature verification, and an
 untranslated Intel host with usable Hypervisor.framework. The engine input map
 covers `src/**/*.rs`, Rust/TOML files under `vendor/vm-memory`, `Cargo.toml`,
-`Cargo.lock`, and `.cargo/config.toml`. The expected observation count must be
-positive and exact, with ordered integer case identifiers and Boolean passes.
-An empty, partial or reordered report cannot qualify execution.
+`Cargo.lock`, and `.cargo/config.toml`. It does not cover `crates/`, where most
+of the engine source is now, so a change there is not detected. The expected
+observation count must be positive and exact, with ordered integer case
+identifiers and Boolean passes. An empty, partial or reordered report cannot
+qualify execution.
 
 The artifact is trusted as output from the same workflow job. Its checksums
 establish consistency; they do not authenticate an arbitrary externally supplied
@@ -74,9 +77,9 @@ in the requested report directory for inspection and transport.
 tests in the declared `ci_actions_pinned` Cargo target, workflow validation, an
 actual signed Intel cross-build/export, and rejection on Apple Silicon before
 guest entry. These checks do not establish native Intel guest correctness. The
-original cross-build used the combined pending 130-case consumer. The current
-consumer registers 146 cases; its timer implementation is supplied by the audit
-candidate while complete source qualification continues.
+original cross-build used the combined pending 130-case consumer. The `mmio`
+profile of the consumer now has 952 cases, and the deadline timer is part of the
+backend source.
 
 | ID | Assumption | Dependent result | Stress test / falsification probe | Status |
 |---|---|---|---|---|
@@ -86,8 +89,10 @@ candidate while complete source qualification continues.
 
 High-impact unresolved scope: the original timeout's internal cause remains
 unknown; [run 42006230493](../hvf-intel-frontier/native-checkpoint-pass.md)
-passes all 130 existing native cases. The new deadline-specific cases require
-their own run. Neither the workflow restructuring nor local
-model tests close the broader HVF, checkpoint, SMP or A32-FP audit findings.
-Admission work is linear in the inspected source and executable bytes; retained
-input-map space is proportional to the number of scoped source files.
+passes all 130 existing native cases. The deadline-specific cases
+passed later in
+[run 42010491792](../hvf-tsc-deadline/implementation.md). Neither the workflow
+restructuring nor local model tests close the broader HVF, checkpoint, SMP or
+A32-FP audit findings. Admission work is linear in the inspected source and
+executable bytes; retained input-map space is proportional to the number of scoped
+source files.

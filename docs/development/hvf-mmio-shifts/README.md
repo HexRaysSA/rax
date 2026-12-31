@@ -109,7 +109,7 @@ vector forms.
 
 The first complete Cargo check failed because the software CPU deferred-exit
 codec also enumerates every bus operation. Its new shift records now use tags
-12 through18, preserving tags0 through11 and the existing record fields.
+12 through 18, preserving tags 0 through 11 and the existing record fields.
 Twelve records captured from the previous codec retain exact JSON and binary
 compatibility. New tests cover every shift count/width, both debug build modes,
 reserved fields, count overflow and invalid carry. The later complete Cargo

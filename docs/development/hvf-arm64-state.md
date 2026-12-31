@@ -44,9 +44,11 @@ per library, including exact complete public-state text comparison on rejection.
 Selection and pair preparation use O(1) time and space. Native transfer retains
 its existing register API call costs; the early mode check adds no native calls.
 
-High impact: complete native private/system-register state, thread ownership,
-IRQ/device checkpoint coordination and rollback after unrelated SDK setter failures
-remain open. Medium impact: mode validation is deliberately limited to the
-represented mode field; other hardware register constraints remain SDK-dependent.
-Low impact: public state layouts and existing software-backend semantics remain
-unchanged. This group does not implement native retirement budgets.
+High impact: rollback after unrelated SDK setter failures in `set_state` remains
+open. Thread ownership, private and system-register state and IRQ/device
+checkpoint coordination now exist; see
+[native AArch64 checkpoints](native-arm64-checkpoints/README.md) for their limits.
+Medium impact: mode validation is deliberately limited to the represented mode
+field; other hardware register constraints remain SDK-dependent. Low impact:
+public state layouts and existing software-backend semantics remain unchanged.
+This group does not implement native retirement budgets.

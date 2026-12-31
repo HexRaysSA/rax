@@ -240,19 +240,19 @@ errors propagate without manufacturing successful retirement.
 | XSAVE absent or CR4.OSXSAVE0 | #UD |
 | Protected-mode CPL1-3 or virtual8086 | #GP(0) |
 | Nonzero ECX, x870, unsupported bit, invalid component dependency | #GP with the guest-mode error-code rule |
-| Valid configured XCR0 value1,3,7 | XCR0 write, then RIP advance |
+| Valid configured XCR0 value 1,3,7 | XCR0 write, then RIP advance |
 
 Upper32 bits of RAX/RCX/RDX do not participate in XSETBV. The configured x87/SSE/
-AVX profile advertises XCR0 mask7, a576-byte base area, and a256-byte YMM_Hi128
-component at offset576. CPUID.1.OSXSAVE follows live CR4.OSXSAVE; CPUID.D.0.EBX is
-576 or832 bytes according to enabled AVX state. These layout rules do not claim
+AVX profile advertises XCR0 mask 7, a576-byte base area, and a256-byte YMM_Hi128
+component at offset 576. CPUID.1.OSXSAVE follows live CR4.OSXSAVE; CPUID.D.0.EBX is
+576 or 832 bytes according to enabled AVX state. These layout rules do not claim
 support for additional CPUID-configured state components. Dependency checks for
 MPX, AVX-512 and AMX do not advertise those extensions.
 
-The independent probe boots a Haswell-noTSX QEMU TCG guest, verifies XCR0 mask7
-and the AVX component layout, installs actual #UD/#GP handlers and executes114
-instructions. OSXSAVE0/1, three ECX selectors and19 candidate values produce
-three successful writes,57 #UD and54 #GP cases. It compares fault vector/error,
+The independent probe boots a Haswell-noTSX QEMU TCG guest, verifies XCR0 mask 7
+and the AVX component layout, installs actual #UD/#GP handlers and executes 114
+instructions. OSXSAVE0/1, three ECX selectors and 19 candidate values produce
+three successful writes, 57 #UD and 54 #GP cases. It compares fault vector/error,
 XCR0, instruction-boundary behavior, commit order and dynamic CPUID fields with
 the actual product decision/commit module. All records and completion markers
 must be present. The host-independent Cargo target additionally checks CPL,
@@ -277,11 +277,11 @@ interrupt-window, CR-access and XSETBV exits no longer recurse through `VCpu::ru
 Work is O(n) for n internal exits; driver stack and auxiliary space are O(1).
 
 Bit31 of the VM-exit reason identifies VM-entry failure. It takes priority over
-the low16-bit basic reason and returns `VcpuExit::FailEntry` with the raw32-bit
+the low16-bit basic reason and returns `VcpuExit::FailEntry` with the raw 32-bit
 reason. It cannot become an ordinary exception, shutdown or MMIO dispatch.
 
-The host-independent tests execute the actual driver. They cover all65536
-basic codes under four non-failure flag partitions,65536 entry-failure codes,
+The host-independent tests execute the actual driver. They cover all 65536
+basic codes under four non-failure flag partitions, 65536 entry-failure codes,
 every handled reason, MSR public/resume outcomes, preparation exits and all host
 error phases. One million internal exits complete on a65536-byte thread stack.
 The controlled recursive/low16-only reproducer overflows that small stack and
@@ -324,26 +324,26 @@ qualification and leave RIP unchanged. Guest writes to masked CR0 and CR4 bits a
 optional CR3/CR4 intercepts still need implementation; this bounded group does
 not claim to implement them.
 
-The six original host-independent tests cover all16 GPRs, all256 TPR byte reads,
-all16 valid CR8 writes, every one of60 reserved CR8 bits, unrepresented control
+The six original host-independent tests cover all 16 GPRs, all 256 TPR byte reads,
+all 16 valid CR8 writes, every one of 60 reserved CR8 bits, unrepresented control
 forms, every reserved qualification bit and host-failure boundaries. Seven
 additional tests execute the production priority-publication policy with an
 explicit SDK substitute, including partial-write failures and entry exclusion.
-The actual QEMU long-mode guest executes335 instructions and retains all raw
+The actual QEMU long-mode guest executes 335 instructions and retains all raw
 records.
 
 | Input class | RAX requirement | QEMU11.1.2 TCG result |
 | --- | --- | --- |
 | 272 legal transfers | Exact CR8/TPR transfer | Independent match |
-| 63 reserved-bit writes | #GP(0), no TPR/RIP commit | Masks to low4 bits and writes TPR |
+| 63 reserved-bit writes | #GP(0), no TPR/RIP commit | Masks to low 4 bits and writes TPR |
 
 The probe validates the RAX local profile against Intel for every record and
-compares legal transfers independently. It reports all63 raw disagreements;
+compares legal transfers independently. It reports all 63 raw disagreements;
 reserved-bit exception behavior is primary-source validation, not a QEMU match.
 The installed reference permits precisely this known masking behavior or the
 correct architectural fault, and rejects other unexplained reference results.
 The product consumer additionally executes actual software guest MMIO and CR8
-instructions against the same controller, comparing all272 legal records. Since
+instructions against the same controller, comparing all 272 legal records. Since
 Cargo 1.100, dependency libraries are no longer in `target/debug/deps`, so
 [cargo_artifacts.py](../../build/cargo_artifacts.py) lists the directories that
 `rustc` must search:
@@ -363,7 +363,7 @@ rustc +stable --edition=2024 tools/backend/hvf/priority_compare.rs \
 ```
 
 Expected output reports `compared_legal:272`, `retained_reserved_primary_cases:63`
-and `mismatches:0`. The63 reserved-bit records remain assessed separately by
+and `mismatches:0`. The 63 reserved-bit records remain assessed separately by
 the original driver. Generated x86 JIT execution under Rosetta and substituted
 SDK tests do not prove physical Intel VMX/exception delivery. See
 [task-priority coherence](../../../docs/development/task-priority-coherence.md)
@@ -402,8 +402,8 @@ flag. A failed advance leaves that flag unset. `wake()` clears the flag without
 advancing again. CPUID, RDMSR and WRMSR use the actual VM-exit instruction length,
 including accepted prefixes, rather than assuming two bytes.
 
-Straight-line EIP advancement uses32-bit storage outside64-bit mode; RIP uses
-64-bit storage in64-bit mode. CS.D controls decoding defaults and does not make
+Straight-line EIP advancement uses 32-bit storage outside 64-bit mode; RIP uses
+64-bit storage in 64-bit mode. CS.D controls decoding defaults and does not make
 fallthrough EIP16-bit. The arithmetic is `(current+length) mod2^32` or `mod2^64`,
 with length measured in bytes and required to be1-15. Subsequent code-segment,
 canonical-address and fetch faults are separate from this arithmetic.
@@ -413,27 +413,27 @@ canonical-address and fetch faults are separate from this arithmetic.
 | VM-exit interruption information | 0x4404 | Event causing this exit |
 | IDT-vectoring information | 0x4408 | Interrupted delivery of another event |
 
-Exception/NMI exits read0x4404 through the same shared field selector exercised
+Exception/NMI exits read 0x4404 through the same shared field selector exercised
 by the boundary tests and checked against Apple SDK headers. They preserve the
 existing vector-only public exit shape. An invalid record reports a host error;
 it does not fabricate vector0 or substitute IDT-vectoring information. The
 [interrupt-window page](../../../docs/development/hvf-interrupt-window/README.md)
 describes error codes and the replay of an event whose delivery was interrupted.
 
-The SDK probe now validates85 declared VMCS field values,29 explicit SDK-name
+The SDK probe now validates 85 declared VMCS field values, 29 explicit SDK-name
 aliases and the actual shared runtime field selector. A wrong-selector mutation
 fails both boundary tests and SDK assertions. The owning tests cover
-full32/64-bit IP arithmetic, malformed lengths, all65536 exit/IDT vector pairs,
+full 32/64-bit IP arithmetic, malformed lengths, all 65536 exit/IDT vector pairs,
 invalid/error records, a halt/wake/halt sequence and failed writes of the native
 activity state.
 
-The independent guest uses actual debug traps after CPUID in16-bit and32-bit
+The independent guest uses actual debug traps after CPUID in 16-bit and 32-bit
 protected code segments with4GiB limits. Twelve cases combine instruction lengths
 2,3,15 with ordinary offsets and64KiB boundary crossings. Every case must record
 both debug traps and its exact next EIP/CS. Full32-bit EIP is compared; only the
 16 defined CS selector bits are compared and raw stack padding is retained.
-The initial16-bit truncation hypothesis fails three cases; the legacy fixed
-length2 CPUID effect fails eight. The final helper matches all twelve.
+The initial 16-bit truncation hypothesis fails three cases; the legacy fixed
+length 2 CPUID effect fails eight. The final helper matches all twelve.
 
 These are IP/halt/event-source checks, not complete native retirement proof.
 RF handling, single-step traps and MMIO are described in the sections on host
@@ -447,6 +447,8 @@ APIC/device coherence remains open. These tests run no native Intel VMX code.
 by the Intel adapter. An occupied VM-entry event slot blocks both IRQ and NMI
 requests. IRQs require IF=1 and no STI/MOV-SS blocking; NMI blocking alone does
 not block IRQs. NMIs ignore IF and require no STI/MOV-SS/NMI blocking.
+A pending unblocked guest debug trap also blocks both requests. An NMI request
+returns a configuration error if the host does not offer virtual NMIs.
 
 A blocked request returns `Ok(false)` and remains owned by the caller, as required
 by `VCpu`. It is not privately queued for later duplicate delivery. A successful
@@ -510,7 +512,7 @@ remain separate. This change covers shadow expiration only. Native Intel VMX
 execution remains unverified on Apple Silicon.
 
 The independent shadow oracle runs six actual CPL0 `STI; CPUID` and `STI; HLT`
-sequences, using instruction lengths2/3/15 and1/2/15 respectively. It polls PIC
+sequences, using instruction lengths 2/3/15 and 1/2/15 respectively. It polls PIC
 IRR to prove IRQ0 is pending before STI. Every case records exactly one hardware
 IRQ and its full next EIP. The same product completion and event-eligibility
 boundaries must permit the IRQ after completion. The previous IP-only effect
@@ -530,7 +532,7 @@ python3 tools/backend/hvf/port_io_oracle.py --llvm-bin /path/to/llvm/bin \
   --work-dir ./target/hvf-port-io --product-rlib target/debug/librax_backend.rlib
 ```
 
-The Intel scalar port handler accepts only VMX size codes0/1/3 (1/2/4 bytes).
+The Intel scalar port handler accepts only VMX size codes 0/1/3 (1/2/4 bytes).
 String or REP-qualified forms return an explicit unsupported-form error before
 any device exit or IP advance. Undefined qualification bits are ignored. String
 INS/OUTS transfer, address translation and restart semantics remain separate.
@@ -553,10 +555,10 @@ host rollback or automatic retry is claimed.
 Eight owning tests cover every port/width/direction, invalid/string forms,
 all byte/word values, dword zero-extension, exact framing, instruction lengths,
 host failures and repeated error observation. The independent QEMU long-mode
-guest executes36 IN instructions across three widths, immediate/DX encodings
+guest executes 36 IN instructions across three widths, immediate/DX encodings
 and six initial RAX patterns. It compares full RAX and before/after flags;
 actual lower input bytes are retained, without assuming a device constant.
-The previous input effect fails20 records and six owning tests; two controls
+The previous input effect fails 20 records and six owning tests; two controls
 still pass. Scalar port input and output have run natively on hosted Intel macOS
 in the [`port-debug` cases](../../../docs/development/hvf-port-io-breakpoints/README.md).
 String port I/O is not supported and returns the explicit error above. The
@@ -578,8 +580,9 @@ python3 tools/backend/hvf/mmio_oracle.py --llvm-bin /path/to/llvm/bin --work-dir
 
 An EPT exit becomes scalar device I/O only after validating a data read XOR
 write, valid translated GLA, absence of event delivery and absence of special
-shadow-stack, paging-verification or asynchronous accesses. Guest RAM permission
-faults are not MMIO. Instructions are fetched incrementally, at most15 bytes,
+shadow-stack, paging-verification or asynchronous accesses. An exit for an RMW
+operand must report a write and may also report a read. Guest RAM permission
+faults are not MMIO. Instructions are fetched incrementally, at most 15 bytes,
 through read-only guest translation. Only required instruction bytes are read.
 Introspection preserves page-table A/D state; hardware guest permission checks
 are distinct from this inspection path.
@@ -630,22 +633,22 @@ all segment overrides. SDK GPR indices are shared with CR8 conversion.
 
 Stores return the actual low register bytes or sign-extended immediate; reads
 retain the exact GPR part, original value, width, extension and instruction
-length. High-byte and16-bit writes preserve untouched bits;32-bit writes
+length. High-byte and 16-bit writes preserve untouched bits; 32-bit writes
 zero-extend. Completion requires exact framing and commits the destination
 before retirement. EPT retirement expires STI/MOVSS blocking and clears RF.
 Malformed input or a host error remains terminal before later execution,
 CPU-state writes and external-event injection. Partial host commits are not
 rolled back. The existing void completion API is unchanged.
 
-The immutable reference fixture contains1204 direct TCG long-mode RAM
-instructions:912 loads and292 stores across all16 GPRs, high-byte aliases,
-MOVSX/MOVZX, widths1/2/4/8, immediate sign extension, two data patterns and two
-flag patterns. Every register, all8 observed data bytes and before/after flags
+The immutable reference fixture contains 1204 direct TCG long-mode RAM
+instructions: 912 loads and 292 stores across all 16 GPRs, high-byte aliases,
+MOVSX/MOVZX, widths 1/2/4/8, immediate sign extension, two data patterns and two
+flag patterns. Every register, all 8 observed data bytes and before/after flags
 are compared with the product plan. The fixture presents the operand as an
 MMIO hole to exercise planning; these records do not prove native device or
 VMX delivery. Re-running the oracle must reproduce the exact fixture bytes
-and pass the complete MMIO owning binary. Input is202272 bytes; output is
-183028 bytes including20 framing bytes; guest RAM is64MiB.
+and pass the complete MMIO owning binary. Input is 202272 bytes; output is
+183028 bytes including 20 framing bytes; guest RAM is64MiB.
 
 Atomic forms other than the RMW operations above, other string instructions,
 vector forms not described in the linked pages, segment-register, APX-only and
@@ -714,9 +717,9 @@ separate. Host capability errors include the bank and SDK error. VMCS write
 errors propagate with prior successful writes visible; constructor failure
 destroys the newly allocated vCPU. There is no atomic rollback claim.
 
-The tests cover all256 single-bit mask cells, a high requested bit,65536
-seeded valid32-bit masks, all128 inconsistent bank/bit cells, every requested
-control bit, all4 capability read failures and every write failure boundary.
+The tests cover all 256 single-bit mask cells, a high requested bit, 65536
+seeded valid 32-bit masks, all 128 inconsistent bank/bit cells, every requested
+control bit, all 4 capability read failures and every write failure boundary.
 The controlled prior behavior failed four of the seven tests that existed then.
 These are software contract and SDK compilation checks. Native Intel capability
 queries, VM entry and hardware execution require separate validation.

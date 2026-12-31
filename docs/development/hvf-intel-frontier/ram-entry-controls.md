@@ -71,8 +71,8 @@ each actual read status and a null value after a failed read. The
 [SDK header](../../specifications/apple/hypervisor-sdk-27.2/hv.h) specifies that
 the VMX flags refer to the last unsuccessful run attempt; an instruction-error
 read alone does not establish a valid current VMX failure diagnosis.
-A complete matrix may contain only failed attempts:
-failed entries: the wrapper's success flag means complete observation, and
+A complete matrix may contain only failed
+entries: the wrapper's success flag means complete observation, and
 `rax_guest_execution_qualified` always remains false. Positive SDK variants
 are reported separately.
 

@@ -20,7 +20,7 @@ python3 tools/backend/hvf/intel_mmio_native_probe.py --profile coherence --outpu
 `--compile-only --export-guest` builds and signs without guest entry. Execute the
 same source-bound artifact with `--execute-prepared <build-directory>` and the
 same profile. The default `mmio` profile retains its 952 cases. The distinct
-expected counts bind profile admission; every build also hashes all four Rust
+expected counts bind profile admission; every build also hashes all Rust
 consumer inputs, engine inputs and driver/support code.
 
 The coherence profile runs four repetitions of each control:
