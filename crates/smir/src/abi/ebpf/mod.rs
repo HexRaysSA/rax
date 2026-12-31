@@ -38,8 +38,9 @@ pub const WIDEST_ACCESS: u64 = 8;
 
 /// Host view of one guest region: an access at `address` hits when
 /// `address - guest_base` is below the limit of its direction. Each limit is
-/// beside the base, so that one AArch64 instruction loads both.
-#[repr(C)]
+/// beside the base, so that one AArch64 instruction loads both. The alignment
+/// holds for every size of the pointers in front of the rows.
+#[repr(C, align(32))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EbpfSegmentRow {
     /// Offsets that can start an 8-byte load; zero when unmapped.
