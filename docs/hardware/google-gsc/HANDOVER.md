@@ -180,23 +180,23 @@ it fully needs `acroterm.json` (referenced in the image header: a build path
 
 ## 3. What's implemented (rax source)
 
-All on branch `gsc`. Not committed (commit when ready).
+All of this is on `master`.
 
 | file | what |
 |---|---|
-| `src/riscv/mod.rs` | `Isa.xsoteria` flag; `Isa::ti50()` profile (RV32 IMC+Zicsr+Zbb+Xsoteria) |
-| `src/riscv/decode.rs` | `decode_xsoteria_custom0/1` (opcodes 0x0b/0x2b), 8 new `Op` variants |
-| `src/riscv/cpu.rs` | xsoteria execute arms; `grev32`/`fls32` helpers; permissive vendor/PMP **CSR scratch** (`ext_csr`, gated on `isa.xsoteria` so RV64GC stays strict); `RiscVCpu::reset()`; `disasm_pc()` |
-| `src/riscv/disasm.rs` | mnemonics + operand classes for the 8 ops |
+| `crates/isa/riscv/model/src/isa.rs` | `Isa.xsoteria` flag; `Isa::ti50()` profile (RV32 IMAC+Zicsr+Zifencei+Zba+Zbb+Zbs+Xsoteria) |
+| `crates/isa/riscv/model/src/decode/word/mod.rs` | `decode_xsoteria_custom0/1` (opcodes 0x0b/0x2b), 8 new `Op` variants |
+| `crates/isa/riscv/src/execute/`, `crates/isa/riscv/src/cpu/mod.rs` | xsoteria execute arms; `grev32`/`fls32` helpers; permissive vendor/PMP **CSR scratch** (`ext_csr`, gated on `isa.xsoteria` so RV64GC stays strict); `RiscVCpu::reset()`; `disasm_pc()` |
+| `crates/isa/riscv/model/src/disasm.rs` | mnemonics + operand classes for the 8 ops |
 | `crates/backend/emulator/src/riscv/boards/gsc/` | **the GSC machine** — `GscVcpu` + `GscBridge` (everything below), core-local IRQ model, UART RX wake, the `0x400C0000` free-running timer + MTIP alarm compare (`time_cell`, `timer_compare`), the `RAX_GSC_AP_ON` PLT_RST_L deassert, and the TPM command injection (`yield`/`call` modes: `plant_tpm_command`/`capture_tpm_response`/`begin_tpm_call`) |
-| `src/backend/emulator/mod.rs` | `create_vcpu`: `ArchKind::Riscv64` + `RAX_MACHINE=gsc` → `GscVcpu` |
-| `src/arch/riscv.rs` | `load_gsc` (SignedHeader loader, single- & multi-slot), `select_gsc_entry`, `rd_u32`, `env_hex` |
-| `crates/smir/src/lift/riscv/decode.rs` | `xsoteria: false` in `decoder_isa` (oracle path doesn't lift it) |
+| `crates/backend/src/emulator/` | `checkpoint_machine.rs`: `ArchKind::Riscv64` + `RAX_MACHINE=gsc` → `MachineFamily::Gsc`; `riscv.rs`: `create_riscv_vcpu` → `GscVcpu` |
+| `crates/vm/src/machine/riscv/gsc/image.rs` | `load` (SignedHeader loader, single- & multi-slot), `select_entry`, `rd_u32`, `env_hex` |
+| `crates/smir/src/lift/riscv/vendor.rs` | `lift_vendor` lifts Xsoteria when the extension is on, so native code covers it |
 
 Focused verification for this state:
 - `cargo test gsc --lib`
 - `cargo test ap_ro_crypto_stub --lib`
-- `cargo test machine_interrupt_ --lib`
+- `cargo test -p rax-isa-riscv --lib exception::`
 - `cargo test system_ecall_ebreak_fence --lib`
 - `cargo build`
 - bounded Ti50 run with
@@ -210,7 +210,7 @@ GLOBALSEC windows, synthetic cryptolib, USB status, flash DOUT lanes, INFO flash
 separation, RBOX, GSC FIFO, AP SPI status, AP RO cached INFO behavior, and the
 AP RO crypto digest hooks.
 
-### `GscBridge` models (in `src/backend/emulator/gsc.rs`)
+### `GscBridge` models (in `crates/backend/emulator/src/riscv/boards/gsc/`)
 - **Console UART** at `0x404d0000`: RDATA `+0x00`, WDATA `+0x04` → stdout +
   capture, STATE `+0x14`. TX is ready when bit0 is clear; RX data is available
   when bit7 is clear. `RAX_GSC_UART_RX` seeds an initial RX byte queue. The
@@ -300,7 +300,7 @@ Fields: `funct7=w[31:25]`, `imm5/rs2=w[24:20]`, `rs1=w[19:15]`, `funct3=w[14:12]
   self-contained slot (`image_size@0x328 == file size`).
 - **ti50.bin.prod**: `VA = file + 0x80000`. Whole 1 MB XIP-mapped at 0x80000.
   4 slots (RO_A@0x0, RW_A@0x15000, RO_B@0x80000, RW_B@0x95000). Run **RW_A**:
-  entry `0x956b2` (file 0x156b2), mtvec `0x95582`. The loader (`select_gsc_entry`)
+  entry `0x956b2` (file 0x156b2), mtvec `0x95582`. The loader (`select_entry`)
   picks the first RW-sized slot (image_size ≥ 0x30000).
 - SRAM at `~0x10000` (sp/gp/.bss live there). MMIO aperture `0x40000000+`,
   intercepted by the bridge.
@@ -589,14 +589,23 @@ task yield (`0xd3cca`); the parse/dispatch/response all run the firmware's code.
 | `RAX_GSC_CRYPTO_TRACE` | log accesses to the crypto/DRBG windows (and all MMIO during a TPM command) | off |
 | `RAX_GSC_TPM_MODE` | `yield` (default) plants the command in the firmware task's own scheduler context via its command-wait `ecall` (`0xd3cca`) → real `ExecuteCommand`; `call` does an out-of-context synthetic call to `sub_E06BE` (runs the TPM stack deeply but derails on unregistered upcalls — diagnostic only) | `yield` |
 | `RAX_GSC_TPM_TRACE` | bounded per-instruction trace of the in-flight TPM command processing | off |
-| `RAX_GSC_TIMER_DIV` | retired-instructions-per-timer-tick divisor for the `0x400C0000` free-running counter (affects the `[ N.NNN]` timestamp scale) | `24` |
+| `RAX_GSC_TIMER_DIV` | retired-instructions-per-timer-tick divisor for the `0x400C0000` free-running counter (affects the `[ N.NNN]` timestamp scale), parsed as hex | `18` (24 decimal) |
 | `RAX_GSC_GPIO_TRACE` | log every GPIO pin sample (`sub_A2F30` @`0xa2f38`: bank base + bit index) — used to find plt_rst/ccd bits | off |
 | `RAX_GSC_BREAK` | breakpoint PC: on first hit, dump regs + stack call-chain + ASCII strings pointed to by regs/stack | — |
 | `RAX_GSC_BREAK_HIT` | 1-based breakpoint hit to dump, parsed as hex like other knobs | `1` |
+| `RAX_GSC_BREAK_RA` | count and dump only hits with this `ra` value (hex) | off |
+| `RAX_GSC_BREAK_SAVED_RA` | count and dump only hits whose word at `sp+0x11c` has this value (hex) | off |
+| `RAX_GSC_BREAK_STACK` | bytes of stack words to dump, at most `400` (hex) | `0` |
+| `RAX_GSC_BREAK_STOP` | end the run after the breakpoint dump | off |
+| `RAX_GSC_SYSCALL_TRACE` | log the arguments of userspace `ecall`s | off |
+| `RAX_GSC_PRINT_TRACE` | log the pointer and length of firmware debug-print calls | off |
+| `RAX_GSC_CONSOLE_TRACE` | log PC and byte of visible UART console writes | off |
+| `RAX_GSC_RSTSRC_WARM` | RSTSRC value after a warm reset (hex) | `22` |
+| `RAX_GSC_TPM_TRIGGER` | PC at which `RAX_GSC_TPM_MODE=call` injects the command and `RAX_GSC_PLT_RST_EVENT` releases `PLT_RST_L` (hex) | `a2d3c` |
 
 The `RAX_GSC_BREAK` dump is the workhorse for diagnosing panics: it prints
-ra/sp/a0-a5/s0-s4, a heuristic call-stack (stack words in 0x80000-0x180000), and
-any image strings the registers/stack point at.
+ra/sp/a0-a5/s0-s11, the machine trap CSRs, a heuristic call-stack (stack words in
+0x80000-0x180000), and any image strings the registers/stack point at.
 
 Disassembly: `python3` + `capstone` (`CS_ARCH_RISCV, CS_MODE_RISCV32 |
 CS_MODE_RISCVC`); `VA→file = VA - load_base`. **Caveat: RVC misalignment** — if
@@ -656,10 +665,16 @@ alongside `acroterm.json` for log detokenization. Remaining realism work:
 ## 7. Key code anchors
 
 ### rax
-- `create_vcpu` gate: `src/backend/emulator/mod.rs` (`ArchKind::Riscv64` arm)
+- vCPU gate:
+  `crates/backend/src/emulator/checkpoint_machine.rs` (`MachineFamily::from_env`)
+  and `riscv.rs` (`create_riscv_vcpu`)
 - machine: `crates/backend/emulator/src/riscv/boards/gsc/` (`GscBridge::read`/`write`, `GscVcpu::run`/`take_reset`)
-- loader: `src/arch/riscv.rs` (`load_gsc`, `select_gsc_entry`, header consts `HDR_*`)
-- xsoteria decode/exec: `src/riscv/decode.rs` (`decode_xsoteria_custom0/1`), `src/riscv/cpu.rs` (`grev32`/`fls32`, execute arms, `ext_csr`)
+- loader: `crates/vm/src/machine/riscv/gsc/image.rs` (`load`,
+  `select_entry`, header consts `HDR_*`)
+- xsoteria decode/exec:
+  `crates/isa/riscv/model/src/decode/word/mod.rs` (`decode_xsoteria_custom0/1`),
+  `crates/isa/riscv/src/execute/` (`grev32`/`fls32`, execute arms),
+  `crates/isa/riscv/src/cpu/mod.rs` (`ext_csr`)
 
 ### firmware VAs (fw.bin / ti50, see which)
 - fw.bin reset-source classifier: `0xabdb0` (reads PMU+0x00); reboot routines

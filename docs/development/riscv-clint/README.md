@@ -409,8 +409,11 @@ The table assumes the instruction's extensions are present.
 `HINVAL.VVMA` and `HINVAL.GVMA` require both H and Svinval. For the
 standard flat-memory core, `satp` is fixed at Bare with zero ASID and
 PPN. Admitted fences need no translation-cache work in the interpreter. In a
-build with the JIT, `SFENCE.VMA`, `SINVAL.VMA`, `HFENCE.GVMA` and `HINVAL.GVMA`
-drop the hart's native code. An admitted `WFI`
+build with the JIT, `SFENCE.VMA` and `SINVAL.VMA` drop translations that native
+code cached: those of the address in rs1 and the address space in rs2, and of
+all addresses or address spaces if the register is x0. Native code itself
+stays. `HFENCE.GVMA` and `HINVAL.GVMA` drop none, because the hart has no
+guest-physical translations. An admitted `WFI`
 still completes as a hint, and locally enabled pending interrupts can
 resume it while global delivery is masked. TVM and TW already travel in
 the hart's `mstatus` checkpoint field. Xsoteria preserves the sparse
@@ -480,10 +483,11 @@ unchanged. Translated data accesses still route through the physical
 memory map. LR/SC reservations use the translated physical address.
 [RISC-V Privileged Architecture 20250508, §§3.1.6.4, 12.1.11, 12.3.2 and 12.4](../../specifications/riscv/riscv/riscv-privileged.txt)
 
-The native JIT entry uses the interpreter for instructions with active
-fetch or data translation. Sv39 walks are not cached. In a build with the JIT,
-`SFENCE.VMA` drops the hart's native code and the fast TLB that native code
-uses for untranslated addresses. Hart record `RAXRV007` and shared virt platform record v4
+Native code also runs with active fetch or data translation. The interpreter
+caches no Sv39 walks. Native code caches the translations of its code pages and,
+in a fast TLB, of data pages for several address spaces. A fence
+[drops these translations](#privileged-instruction-admission) and keeps the
+native code. Hart record `RAXRV007` and shared virt platform record v4
 identify Sv39 support. Restore validates the capability across the
 platform and every hart before publishing replacement CPUs. Older virt
 records retain Bare behavior. RV32, GSC and process memory bindings keep
@@ -675,7 +679,11 @@ each hart runs by default [on its own host thread](../../../crates/vm/src/runtim
 and polls only its own inputs.
 
 The coordinator gives a generic RV64 hart a bounded retirement batch.
-The executing hart samples CLINT and PLIC inputs at every instruction.
+The executing hart samples CLINT and PLIC inputs before every step. In a build
+with the JIT, a step can be a native slice of many instructions. On a retired
+clock the slice ends before the next timer interrupt, and on the wall clock
+after at most 32,768 instructions. Other input changes end it early. The
+platform also samples its inputs after each device access of a slice.
 The coordinator refreshes the entire online cohort at entry and when the
 batch ends. An I/O exit or a zero-retirement trap still yields immediately.
 An automatic checkpoint or retirement-counter wrap limits the batch
@@ -724,12 +732,13 @@ not qualified by these runs. It
 
 #### Timer publication at the end of a retirement budget
 
-The RV64 adapter samples its platform inputs before every instruction in a
-retirement budget. It publishes the executing hart's time and pending inputs
-again at the return boundary, after charging the final retirement to the
-clock. A completed batch of Q ordinary instructions on that hart uses Q+1
-samples, with constant extra space. The coordinator still publishes peer
-inputs before selecting the next hart.
+The RV64 adapter samples its platform inputs before every step in a
+[retirement budget](#rv64-retirement-batches). It publishes the executing hart's
+time and pending inputs again at the return boundary, after charging the final
+retirement to the clock. In the interpreter, a completed batch of Q ordinary
+instructions on that hart uses Q+1 samples, with constant extra space. Native code
+needs fewer. The coordinator still publishes peer inputs before selecting the next
+hart.
 
 | Assumption | Impact | Falsification probe |
 | --- | --- | --- |

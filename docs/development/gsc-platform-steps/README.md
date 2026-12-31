@@ -10,10 +10,13 @@ Their production implementation was byte-equal to the recorded parent.
 
 `run` and `step_insn` now share one platform-aware operation. Each operation
 synchronizes timer/UART IRQ sources and PC/time observations, retains existing
-bring-up hooks, attempts at most one guest instruction and drains its reset
-request. State-only hooks return control without retiring an instruction or
-executing the replacement PC. A PLT reset event drains its reset before any
-additional guest instruction. Zero-budget calls still perform no work.
+bring-up hooks, executes guest instructions and drains its reset request.
+`step_insn` attempts at most one instruction. Since December 2026, `run` and
+retirement budgets can execute a native slice of several instructions, which
+ends before the next platform action. State-only hooks return control without
+retiring an instruction or executing the replacement PC. A PLT reset event drains
+its reset before any additional guest instruction. Zero-budget calls still perform
+no work.
 
 The represented RISC-V core **preserves** its diagnostic counters across warm
 reset. An initial test incorrectly assumed it cleared them, and observed 4
@@ -58,8 +61,9 @@ No global setting or new worktree is needed.
 | High | The independent native streaming-FPSR failure remains unresolved. |
 | Medium | Physical GSC conformance and complete real firmware/TPM hook behavior were not qualified. |
 
-Each operation performs at most one core attempt or a state-only transition;
-existing MMIO/memory and optional diagnostics retain their own costs. No hard
+Each operation performs one core attempt, one native slice within the budget
+or a state-only transition; existing MMIO/memory and optional diagnostics
+retain their own costs. No hard
 host-time scheduling bound or physical multicore GSC claim is made. Native
 HVF/KVM, C ABI layout, context framing, ISA/SMIR and native admission did not
 change. Native and extra C/C++ execution are outside this group's affected
