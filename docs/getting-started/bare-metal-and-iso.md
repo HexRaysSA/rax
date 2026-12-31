@@ -231,7 +231,9 @@ cortex-r
 ```
 
 The command line accepts all five names, but only `armv5tej`, `armv7a` and
-`cortex-m` can run. `armv8a32` and `cortex-r` stop with `Unsupported architecture`.
+`cortex-m` can run. `armv8a32` and `cortex-r` stop
+with an error: without a device tree because `--dtb` is missing, otherwise with
+`Unsupported architecture`.
 
 For 32-bit Arm, select the board with `--arm-board` and the ISA profile
 with `--aarch32-isa`. Use `--dtb` for an external device tree. See the

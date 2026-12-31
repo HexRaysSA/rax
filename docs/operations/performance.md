@@ -23,7 +23,18 @@ The Makefile’s `bench` target runs the project-selected benchmark set. Read th
 
 `bench_loop` is a tight register-oriented guest workload and is useful for interpreter dispatch overhead. It is not representative of a kernel, MMU-heavy program, device workload, or mixed unsupported JIT region.
 
-`bench_loop` and `bench_mem` call the CPU's `step()`, which is the interpreter. `bench_jit` runs small AArch64 kernels through the `rax-user` CPU adapter with native code enabled, and prints the native and interpreted MIPS of each. Its kernels cover scalar and vector loads and stores, `LDP`/`STP` copies, a `strlen` loop, and a vector store right after two narrower writes of the same register. It first checks that both paths produce the same registers, memory, and instruction count. An optional argument sets the milliseconds per sample, and a second selects kernels by name. The caches and the inline TLB are warm, so the figures are upper bounds for a loop of that shape and say nothing about compilation time or a whole program.
+`bench_loop` and `bench_mem` call the CPU's
+`step()`, which is the interpreter. `bench_jit` runs small AArch64 kernels through
+the
+`rax-user` CPU adapter with native code enabled, and prints the native and
+interpreted MIPS of each. Its kernels cover scalar and vector loads and stores,
+`LDP`/`STP` copies, a `strlen` loop, a vector store right after two narrower
+writes of the same register, compare and select, scalar floating point, atomic and
+exclusive additions, and calls. It first checks that both paths produce the same
+registers, memory, and instruction count. An optional argument sets the
+milliseconds per sample, and a second selects kernels by name. The caches and the
+inline TLB are warm, so the figures are upper bounds for a loop of that shape and
+say nothing about compilation time or a whole program.
 
 The RISC-V crate has an example that times single instructions and round trips between privilege modes in native code. It needs no board or program:
 

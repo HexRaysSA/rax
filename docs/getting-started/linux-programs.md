@@ -58,7 +58,8 @@ and error are the host's. The exit status is the guest's:
 | `0`–`255` | The program called `exit`/`exit_group` with this value (mod 256). |
 | `128 + N` | Signal `N` killed the program with a core-dumping default action (for example 139 for `SIGSEGV`, 134 for `SIGABRT`), or any signal with `--no-signal-forwarding`. A diagnostic line with the signal, `si_code`, the fault address or sending PID, and the PC goes to standard error. `rax-user` exits instead of re-raising the signal, so the host records no crash of the emulator. |
 | killed by `N` | Any other signal `N` killed the program: after the same diagnostic line, `rax-user` dies of the host's `N`, so its parent sees a signal death. A shell reports `128` plus the host's signal number, which on macOS differs from Linux's for some signals (`SIGUSR1` is 30, `SIGTSTP` 18). `SIGSTKFLT`, `SIGPWR` and real-time signals are the exception on every host, Linux included: `rax-user` exits with `128 + N` instead. |
-| `125` | The emulator could not continue (for example a deadlock with no runnable thread). |
+| `2` | The options of `rax-user` are wrong; the program did not start. |
+| `125` | The emulator could not start or continue (for example invalid recording settings, a trace file that cannot be created, or a deadlock with no runnable thread). |
 | `126` | The file is not an executable for a supported ABI, or loading it failed. |
 | `127` | The file does not exist. |
 
@@ -75,7 +76,7 @@ The table lists the options that affect Linux programs. The
 | Option | Effect |
 |---|---|
 | `--os OS` | Personality: `auto` (default) selects it from the file format, `linux` or `windows` forces it. |
-| `-L`, `--sysroot DIR` | Guest root overlay: an absolute guest path that exists under `DIR` resolves there, anything else resolves on the host (QEMU `-L` semantics). Symbolic links inside `DIR` resolve inside `DIR`. `/dev`, `/proc`, and `/sys` always resolve on the host or are synthesized. |
+| `-L`, `--sysroot DIR` | Guest root overlay: an absolute guest path that exists under `DIR` resolves there, anything else resolves on the host (QEMU `-L` semantics). Symbolic links inside `DIR` resolve inside `DIR`. `/dev`, `/proc`, and `/sys` always resolve on the host or are synthesized. `PROGRAM` itself is a host path: a program that exists only under `DIR` is not found (status 127). |
 | `-E`, `--env VAR=VALUE` | Set a guest environment variable (repeatable). |
 | `-U`, `--unset-env VAR` | Remove a guest environment variable (repeatable). |
 | `--clear-env` | Start from an empty environment instead of `rax-user`'s own. |

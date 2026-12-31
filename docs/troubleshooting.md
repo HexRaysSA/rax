@@ -140,7 +140,7 @@ Also check the required cross-compiler or assembler. APX comparison remains spec
 First confirm that `smir-jit` was compiled and `RAX_NO_JIT` is not set. Then consider admission boundaries:
 
 - unsupported SMIR operation (x86 guests on AArch64 hosts call its interpreter function within the region);
-- replay-sensitive, fence, memory, or control-flow boundaries on RV64;
+- an RV64 entry that is not hot yet, by default before 16 arrivals. Every RV64 instruction can be part of a region;
 - a frontier-less spin loop;
 - a region previously memoized as ineligible;
 - self-modifying code invalidation;

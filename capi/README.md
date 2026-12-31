@@ -574,8 +574,10 @@ semantics are checked against QEMU's Cortex‑M4 (`tools/differential/isa/arm/co
 
 An `rax_engine` handle is **not** thread‑safe: drive a single handle from one
 thread at a time. The exception is `rax_emu_stop`, which any thread may call
-during a run. Distinct handles are independent and may run concurrently on
-different threads.
+during a run. A run ignores a request from before its start, so a watchdog that
+can be early must repeat the request until the run has ended. The same applies
+to `rax_vm_stop` and `rax_vm_run`. Distinct handles are independent and may run
+concurrently on different threads.
 
 An `rax_engine` starts no threads. The library starts one thread for each
 process handle, one for each vCPU in a parallel `rax_vm_run`, and the workers of
@@ -601,6 +603,15 @@ See `examples/`:
 - `cpp_registers.cpp` — scalar/byte-buffer register agreement across host byte orders.
 - `cpp_fault_recovery.cpp` — typed sparse fetch recovery with retirement checks.
 - `cpp_user_arm64.cpp` — AArch64 EL0 with `hookSyscall`, `TPIDR_EL0`, `BRK` via `lastException()`, and `rax::decode`/`rax::analyze`.
+- `cpp_user_arm.cpp` — AArch32 user mode with TLS, a system call, and a context
+  restored in another engine.
+- `cpp_process.cpp` — full processes from images in memory.
+- `decode_flow.c` — control‑flow classes and targets from `rax_decode`.
+- `cpp_instruction_info.cpp` — `rax::instructionInfo` in 16‑, 32‑, and 64‑bit code.
+- `x86_64_smir.c`, `x86_64_vector_smir.c`, `arm_smir.c`, `cpp_arm_smir.cpp` — SMIR
+  lifting.
+- `pauth.c`, `arm64_fp.cpp` — AArch64 pointer authentication and optional FP/SIMD
+  features.
 
 ## License
 

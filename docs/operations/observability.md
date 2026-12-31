@@ -73,7 +73,7 @@ run. The output and the exit status of the guest stay the same.
 |---|---|
 | `--record-profile PROFILE` | `standard` (default) stores the order of execution, the bytes of each instruction, registers, and memory accesses with their contents. `full` adds vector registers and checkpoints, see [registers and memory](#registers-and-memory-in-recordings). `instructions` leaves out registers and memory, and `coverage` also the bytes. |
 | `--record-with FEATURE`, `--record-without FEATURE` | Add something to the profile or leave it out: `bytes`, `registers`, `vectors` (with the other registers), `memory`, or `checkpoints` (with `memory`). Several features are separated by commas. |
-| `--record-checkpoint COUNT` | Store all registers again after `COUNT` instructions instead of 262144. With checkpoints, compare and store the whole memory at the same time, see [below](#registers-and-memory-in-recordings). |
+| `--record-checkpoint COUNT` | Store all registers again after `COUNT` instructions instead of 262144. `COUNT` is from 1024 to 16777215. With checkpoints, compare and store the whole memory at the same time, see [below](#registers-and-memory-in-recordings). |
 | `--record-start ADDRESS`, `--record-start-offset OFFSET` | Begin at this instruction, which belongs to the recording. |
 | `--record-start-after COUNT` | Begin after `COUNT` instructions. A start address applies from then on. |
 | `--record-end ADDRESS`, `--record-end-offset OFFSET` | Stop before this instruction. If it is also the start, stop when the program reaches it again. |
@@ -320,7 +320,11 @@ The x86 trace format is intended to be comparable with Intel SDE-style instructi
 - the changed values of RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI and RFLAGS;
 - the changed registers of XMM0 to XMM15, one per line.
 
-Changes of R8 to R15, memory accesses, upper YMM and ZMM state and opmasks are not written. Before diffing against another tool, normalize:
+Changes of R8 to R15, memory accesses, upper YMM and ZMM state and opmasks are not
+written. When vCPUs run on their own host threads, each line begins with
+`[vcpu=N] `. Each thread writes its lines in blocks of about 16 KiB, so the lines
+of different vCPUs are not in the order of execution. Before diffing against
+another tool, normalize:
 
 - address-space relocation;
 - undefined flags;

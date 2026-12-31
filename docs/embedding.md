@@ -163,6 +163,7 @@ Artifacts are written to the normal Cargo target directory and include:
 librax.a
 librax.so       # Linux
 librax.dylib    # macOS
+rax.lib, rax.dll, rax.dll.lib    # Windows MSVC, instead of librax.a
 ```
 
 The dynamic library is the simplest direct link because it carries its Rust/system dependency linkage:
@@ -459,7 +460,12 @@ Query at runtime. Do not compile an architecture table into downstream logic wit
 
 ## Threading and lifetime
 
-One `rax_engine` handle is not thread-safe. Drive it from one thread at a time; only `rax_emu_stop` may be called from another thread during a run. Distinct handles have independent state and may run concurrently on different threads. Use `rax_vm_*` to run several vCPUs in parallel.
+One
+`rax_engine` handle is not thread-safe. Drive it from one thread at a time; only
+`rax_emu_stop` may be called from another thread during a run. A request from
+before the start of the run has no effect. Distinct handles have independent state
+and may run concurrently on different threads. Use `rax_vm_*` to run several vCPUs
+in parallel.
 
 The library:
 
@@ -528,8 +534,9 @@ retains the loader, threads, pending callbacks, and scheduler position between
 calls. Each turn polls waits and runs at most one CPU slice; `slice_insns` in
 `WindowsConfig` limits that slice (zero is clamped to one). This is a scheduling
 bound, not a retired-instruction count or a wall-clock deadline. Host-backed DLL
-services can still block: this API alone does not isolate filesystem or console
-access and is not yet a closed-host process embedding API.
+services can still block, and this API alone does not isolate filesystem or
+console access. For a process without host files and with a captured console, use
+[`WindowsConfig::embedded`](#supplied-pe-images-and-captured-console).
 
 `RunStatus` distinguishes budget exhaustion, blocked guest threads, caller
 cancellation, and a terminal `ExitStatus`. A blocked result performs no host

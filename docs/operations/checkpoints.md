@@ -81,7 +81,9 @@ An exact-count capture restarts the interval. `0` disables interval snapshots.
 
 requests snapshots at the listed positive software retirement counts. The
 coordinator completes any device exit from the triggering instruction before
-capture. A trigger can shorten a CPU's turn in a multi-CPU guest. Live
+capture. A trigger can shorten a CPU's turn in a multi-CPU guest. With
+these options, the software vCPUs of such a guest take turns on one host thread,
+also with `--threading-mode parallel`. Live
 execution and restore both use the recorded next-CPU cursor.
 
 If a due automatic checkpoint write fails after the guest powers off, a
@@ -108,9 +110,16 @@ sets the path used by manual triggers such as `Ctrl-A s` and `SIGUSR1`. The docu
 --snapshot-dir snapshots
 ```
 
-sets the directory for interval/exact-count snapshots. Automatic names should carry enough count/context to avoid overwriting distinct captures.
+sets the directory for interval/exact-count snapshots. The files are named
+`snapshot_<count>.rxc`, with the retirement count in at least 12 digits, for
+example `snapshot_000001000000.rxc`. A file of the same name is replaced. The
+default is the working directory.
 
-Create the directory and ensure the process has sufficient disk space and permissions. RAM compression reduces size but a sequence of snapshots can still be large.
+Create the directory and ensure the process has sufficient disk space and
+permissions. `rax` does not create the directory. If an automatic checkpoint
+cannot be written, the run ends with an error. A failed manual checkpoint only
+prints a message, and the guest goes on. RAM compression reduces size but a
+sequence of snapshots can still be large.
 
 ## Configuration precedence on restore
 
@@ -126,7 +135,12 @@ For whole-machine checkpoint restore:
 explicit CLI options > configuration saved in the checkpoint
 ```
 
-An override must not silently create an incompatible machine. Output/logging controls are safer overrides than architecture, memory map, device set, or image identity. A restore fails if the architecture, RAM size, vCPU count, PCI device set or attached disk images differ from the saved machine.
+`--kernel`, `--initrd`, `--cmdline` and `--clock-mode` have no effect on restore.
+A `--config` file is parsed, but its settings are ignored. An override must not
+silently create an incompatible machine. Output/logging controls are safer
+overrides than architecture, memory map, device set, or image identity. A restore
+fails if the architecture, RAM size, vCPU count, PCI device set or attached disk
+images differ from the saved machine.
 
 A checkpoint can be restored only on the backend that wrote it. For example, a KVM checkpoint does not load in the software emulator, and a software checkpoint does not load in KVM. To debug a guest in the emulator, take the checkpoint there.
 
