@@ -51,7 +51,7 @@ CPUID and implement x2APIC mode and its MSRs `0x800` to `0x83f`. Standalone CPUs
 and Intel HVF reject the switch to x2APIC mode. Clearing the global enable bit
 and relocating the APIC are not implemented. Such writes raise #GP(0) before
 retirement instead of reporting an inert success. A direct change from x2APIC to
-xAPIC mode also raises #GP(0) in the interpreter, but native x86 code accepts it.
+xAPIC mode also raises #GP(0).
 A checkpoint of a software CPU in x2APIC mode is refused.
 
 Intel HVF derives its [topology leaves](../hvf-cpuid-topology/README.md) from the

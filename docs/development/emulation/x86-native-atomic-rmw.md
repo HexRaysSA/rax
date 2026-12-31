@@ -3,7 +3,9 @@
 ## Contract
 
 An admitted SMIR `AtomicRmw` executes through one
-`GuestRegs.atomic_rmw_fn` callback. Ordinary scalar load/store callbacks are
+`GuestRegs.atomic_rmw_fn` callback. A staged block instead runs a locked host
+instruction on guest RAM if the inline write TLB has the page, and uses the
+callback otherwise. Ordinary scalar load/store callbacks are
 not a fallback for that transaction. A null callback or `ok == 0` exits at
 the current guest instruction PC without committing arithmetic flags or the
 optional register writeback.
@@ -15,9 +17,8 @@ recognition, exact virtual-use closure, and the existing `INC`/`DEC` flag
 replays and `XADD`/`XCHG` writeback tails. Ordinary unlocked ALU RMW sequences
 retain their separate checked load and store callbacks.
 
-The existing architectural writeback restriction is unchanged: 2-, 4-, or
-8-byte identity-mapped GPR destinations, excluding RSP/RBP. Byte writeback
-and state-backed destinations are not newly admitted by this callback.
+The writeback can go to any of the 32 GPRs, with 1, 2, 4 or 8 bytes. `XCHG`
+with AH, CH, DH or BH is admitted too.
 
 The callback ABI is defined by
 [`X86AtomicRmwFn`](../../../crates/smir/src/abi/x86_64/atomic.rs):
@@ -29,7 +30,8 @@ fn(ctx, address: u64, operand: u64, size_bytes: u32, operation: u32)
 
 On supported SysV x86-64 hosts, the five arguments use RDI, RSI, RDX, ECX,
 and R8D; the two 8-byte return fields use RAX and RDX. Operation numbers are
-explicit: Add=0, Or=1, And=2, Sub=3, Xor=4, Swap=5. They do not depend on
+explicit: Add=0, Or=1, And=2, Sub=3, Xor=4, Swap=5, Neg=6, Nand=7, Max=8,
+Min=9, Umax=10, Umin=11. They do not depend on
 Rust's `AtomicOp` enum layout. Successful return values are zero-extended
 from the selected width. The operand matches the SMIR source value: a folded
 immediate materializer is truncated to its declared width, whereas an
@@ -47,17 +49,19 @@ The relevant semantic sources are the
 
 ## Canonical CPU and fault behavior
 
-The canonical CPU callback retains the existing serial MMU execution
-contract. It validates the operation, byte width, complete address range,
+The canonical CPU callback runs the transaction with `Mmu::atomic_rmw_mem`.
+It validates the operation, byte width, complete address range,
 code-page exclusions, and read/write plain-RAM permissions before reading
 guest data. MMIO and self-modifying-code frontiers defer to direct execution.
-It then performs exactly one `read_mem` and one `write_mem`. Verification
+An aligned access to plain RAM then uses one sequentially consistent host
+atomic. Any other access reads and writes once under split locks. Verification
 records the original value once and publishes one read plus one write trace
 only after success; no bookkeeping reread is required.
 
-This is not an SMP/MMU redesign. The VM execution loop currently schedules
-vCPU 0; the canonical MMU's raw RAM accesses do not gain cross-thread
-synchronization from this callback. Custom memory backends can provide an
+Several vCPUs can run on their own host threads. Aligned atomics on guest RAM
+are host atomics, so they are indivisible to each other. Unaligned accesses use
+split locks, which serialize them with each other but not with a host atomic on
+the same bytes. Custom memory backends can provide an
 indivisible transaction, as they already can through `SmirMemory`.
 
 The native emitter snapshots all architectural GPRs before computing the
@@ -130,7 +134,7 @@ cargo +stable test --no-default-features --features all-guests,all-personalities
 
 | ID | Assumption | Basis | Dependent result | Stress test | Falsification probe | Status |
 |---|---|---|---|---|---|---|
-| A1 | Canonical CPU/MMU execution remains serial for overlapping guest memory and mapping changes. | Direct atomic handlers and VM vCPU-0 execution loop. | Canonical callback's preflight-to-store guarantee. | Cross-page permissions and noncontiguous physical mappings. | Introduce a supported concurrent canonical RAM/mapping writer without a shared synchronization protocol. | Retained; no SMP claim. |
+| A1 | Canonical CPU/MMU execution remains serial for overlapping guest memory and mapping changes. | Direct atomic handlers and VM vCPU-0 execution loop. | Canonical callback's preflight-to-store guarantee. | Cross-page permissions and noncontiguous physical mappings. | Introduce a supported concurrent canonical RAM/mapping writer without a shared synchronization protocol. | Superseded: vCPUs can run in parallel, and the callback uses host atomics for aligned accesses. |
 | A2 | A custom callback implements the documented indivisible SeqCst and no-write-on-failure contract. | Unsafe callback ABI and SMIR atomic-memory interface. | Native equivalence for concurrent custom backends. | Two synchronized host threads, narrow and full-width arithmetic, all six operations, callback failure. | Return two identical original values for nonzero additive updates from the same starting value, or mutate memory on `ok == 0`. | Confirmed for the regression backend; retained for arbitrary callbacks. |
 | A3 | Existing GuestRegs helper marshalling remains the authoritative live-state mapping. | Shared GPR/state helpers and append-only field layout. | Alias, flags, MMX, and fault-frontier preservation. | All 32 GPRs, source/address aliases, INC/DEC CF, XADD/XCHG writeback, null callback, MMX clobber. | Full GuestRegs comparison or offset assertions fail. | Confirmed by focused execution and ABI tests. |
 
@@ -146,17 +150,10 @@ cargo +stable test --no-default-features --features all-guests,all-personalities
 | Oracle/analysis/C ABI/snapshots | Unchanged; GuestRegs callback is internal execution metadata, not serialized architectural state. |
 | Tests/docs | New transaction/ABI/concurrency tests; existing scalar matrix adapted without reducing cases. |
 
-- High, non-blocking for this transaction-boundary repair: concurrent canonical
-  MMU access remains unsupported without a shared RAM/mapping synchronization
-  contract. Running two canonical CPUs against raw shared RAM is not a valid
-  data-race-free reproduction.
+- High: an unaligned atomic takes split locks. It is not indivisible to an
+  aligned host atomic of another vCPU on the same bytes.
 - High, non-blocking: `CmpXchg`/`CmpXchgPair` and `CMPccXADD` have separate native
   paths. This callback does not establish their concurrent-backend semantics.
-- High, pre-existing and unchanged: the direct memory `XCHG` handlers write
-  the source GPR before the checked memory store in
-  [`execute/data/xchg.rs`](../../../crates/isa/x86_64/src/execute/data/xchg.rs).
-  Direct execution is therefore used here only as a successful-transaction
-  oracle; native failure/refusal checks require the original entry state.
 - High, pre-existing and unchanged: generic scalar ALU/XADD direct and lifted
   paths do not uniformly implement the optional x86 `#AC` policy. The separate
   CMPccXADD path has its own live-state alignment guard. This repair neither
@@ -167,12 +164,5 @@ cargo +stable test --no-default-features --features all-guests,all-personalities
   (for example, W32 `-1` versus `0xFFFF_FFFF`). The existing matcher compares
   those literals exactly and rejects the sequence. This repair preserves
   that fallback boundary; width-equivalent replay admission is separate work.
-- Medium, pre-existing and non-blocking: byte `INC`/`DEC` reuse the atomic
-  result virtual as the flag-result destination, violating the native
-  matcher's single-definition requirement. Byte `XCHG` retains unsupported
-  byte writeback even before a later full-register overwrite. Saved register
-  sources for `XADD` also remain outside its immediate/architectural-source
-  grammar unless optimization exposes a supported materializer; the CPU
-  regression uses a tracked `MOV ECX,imm32` prelude. These lifter/optimizer
-  boundaries remain unchanged; the callback-level tests exercise the
-  supported IR shapes directly.
+- Fixed since: byte `INC`/`DEC`, byte `XCHG` and saved register sources of `XADD`
+  now match the native sequence.

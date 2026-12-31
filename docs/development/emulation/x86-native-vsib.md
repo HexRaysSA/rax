@@ -114,8 +114,9 @@ cargo +stable test --locked --no-default-features --features guest-x86_64,x86_64
 
 Native tests must run on a supporting x86-64 host. A cfg-empty target or an
 explicit host-feature skip is compilation evidence, not native execution
-evidence. The existing all-masked-MXCSR region policy remains a conservative
-admission restriction even for integer-only VSIB regions.
+evidence. Gathers and scatters raise no SIMD floating-point
+exceptions, so they also run natively while MXCSR leaves exceptions unmasked,
+except under Rosetta.
 
 ## Architectural sources
 

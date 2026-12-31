@@ -275,7 +275,8 @@ if (rex != -1) {
 
 ### 3.4 Register Selection with REX.B
 
-For R13 access in `ADD R13, [mem]`:
+For R13 as the r/m operand, as in `ADD R13, RAX` (in `ADD R13, [mem]`, R13 is
+the reg operand and REX.R extends it):
 
 ```c
 // ModRM r/m field provides bits [2:0]
@@ -595,7 +596,7 @@ Instruction bytes: 4C 03 2D 33 CC 7F 01
                    │  │  │  └──────────── disp32 = 0x017fcc33
                    │  │  └─────────────── ModRM = 0x2D (mod=00, reg=5, rm=5)
                    │  └────────────────── Opcode = 0x03 (ADD Gv, Ev)
-                   └───────────────────── REX.W + REX.B = 0x4C
+                   └───────────────────── REX.W + REX.R = 0x4C
 
 Instruction length: 7 bytes
 Next RIP = 0xffffffff812ac776 + 7 = 0xffffffff812ac77d
@@ -1255,7 +1256,7 @@ For `ADD R13, [RIP+0x017fcc33]` at `RIP=0xffffffff812ac776`:
 | Value | Expected |
 |-------|----------|
 | Instruction bytes | `4C 03 2D 33 CC 7F 01` |
-| REX prefix | `0x4C` (W=1, R=0, X=0, B=1) |
+| REX prefix | `0x4C` (W=1, R=1, X=0, B=0) |
 | Opcode | `0x03` (ADD Gv, Ev) |
 | ModRM | `0x2D` (mod=00, reg=5, rm=5) |
 | Displacement | `0x017fcc33` |
@@ -1320,21 +1321,21 @@ For `ADD R13, [RIP+0x017fcc33]` at `RIP=0xffffffff812ac776`:
 │  │  │  └──────────── disp32 = 0x017fcc33 (little-endian)
 │  │  └─────────────── ModRM = 0x2D
 │  │                   ├── mod = 00 (memory, no base displacement)
-│  │                   ├── reg = 101 (5 → with REX.R=0: R13)
+│  │                   ├── reg = 101 (5 → with REX.R=1: R13)
 │  │                   └── r/m = 101 (5 → RIP-relative in 64-bit)
 │  └────────────────── Opcode = 0x03 (ADD Gv, Ev)
 └───────────────────── REX = 0x4C
                        ├── W = 1 (64-bit operand)
-                       ├── R = 0 (reg field not extended)
+                       ├── R = 1 (reg field extended → selects R8-R15)
                        ├── X = 0 (no SIB index extension)
-                       └── B = 1 (r/m extended → selects R8-R15)
+                       └── B = 0 (r/m field not extended)
 ```
 
 ### A.2 REX Prefix Quick Reference
 
 | REX Byte | W | R | X | B | Effect |
 |----------|---|---|---|---|--------|
-| 0x40 | 0 | 0 | 0 | 0 | Access R8-R15 in some encodings |
+| 0x40 | 0 | 0 | 0 | 0 | Byte operands 4-7 are SPL, BPL, SIL and DIL |
 | 0x41 | 0 | 0 | 0 | 1 | r/m or base → R8-R15 |
 | 0x42 | 0 | 0 | 1 | 0 | SIB index → R8-R15 |
 | 0x44 | 0 | 1 | 0 | 0 | reg → R8-R15 |

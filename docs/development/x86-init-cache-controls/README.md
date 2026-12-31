@@ -13,11 +13,11 @@ change qualifies CR0 defaults, not every power-on register or reset-vector field
 | `10` | `0x40000010` |
 | `11` | `0x60000010` |
 
-The source is Intel SDM revision086, Vol3A Table11-1, note2, in the retained
+The source is Intel SDM revision 086, Vol3A Table11-1, note 2, in the retained
 [combined manual](../../specifications/x86_64/325462-sdm-vol-1-2abcd-3abcd-4-1.pdf).
 The note specifies: "The CD and NW flags are unchanged, bit 4 is set to 1,
 all other bits are cleared."
-The retained [Linux6.8 source](../kvm-native-private-state/references/linux-x86-v6.8.c)
+The retained [Linux 6.8 source](../kvm-native-private-state/references/linux-x86-v6.8.c)
 also explicitly preserves these bits in `kvm_vcpu_reset(..., true)`.
 
 `native-control.c` creates independent KVM graphs with 1, 2 and 4 CPUs, seeds
@@ -25,11 +25,11 @@ the three cache settings, delivers broadcast INIT, and requires the exact
 recipient count. `GET_MP_STATE` accepts the pending reset; RAX is not linked.
 Every CPU must show reset RIP/GPR state and the expected CR0. An explicitly
 prepared native entry then executes `MOV EAX,CR0` and writes its value to an
-output port. All21 observations matched. This is not a SIPI startup control
+output port. All 21 observations matched. This is not a SIPI startup control
 or physical bare-metal INIT qualification.
 
 `software-control.rs` repeats the same cache-setting matrix through the public
-RAX CPU API. The unchanged library produced14 mismatches out of21 observations.
+RAX CPU API. The unchanged library produced 14 mismatches out of 21 observations.
 The baseline source, library hash, commands and outputs are recorded in
 [qualification.json](qualification.json). Two earlier unicast fixture attempts
 reported no recipient and stopped before any comparison. Their raw records are
@@ -48,5 +48,5 @@ unit tests: the new reset assertion observed zero CR0, and the older INIT
 assertion expected cache flags which the zero-CR0 constructor had never set.
 Those failures are retained. Constructor and reset now establish the specified
 CR0 flags; the corrected public probe compares both initial and reset CR0 as
-well as all21 INIT observations. The subsequent corrected execution passes;
+well as all 21 INIT observations. The subsequent corrected execution passes;
 the initial failed attempts remain recorded as failures.

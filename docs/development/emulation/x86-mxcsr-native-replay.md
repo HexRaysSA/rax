@@ -3,11 +3,13 @@
 ## Contract
 
 The x86-64 JIT admits a region with any of MXCSR exception-mask bits 7 through
-12 clear only when every executed native vector operation is covered by an
-exact validated replay span whose instruction cannot raise a SIMD
-floating-point exception for any operand bits. Missing instruction provenance,
-memory operands, unsupported vector forms, and replay families that can raise
-such exceptions retain the interpreter frontier. The existing host-feature,
+12 clear only when no executed native vector operation can raise a SIMD
+floating-point exception for any operand bits. Each operation must be an exact
+validated replay span, a gather or scatter, a legacy SSE instruction with a
+memory operand, an opmask instruction or a split block. Missing instruction
+provenance, other vector operations with memory operands, unsupported vector
+forms, and operations that can raise such exceptions retain the interpreter
+frontier. The existing host-feature,
 control-state, and state-marshalling gates still apply.
 
 The positive replay classifier covers integer, bitwise, transfer, shuffle,

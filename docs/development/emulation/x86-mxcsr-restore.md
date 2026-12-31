@@ -68,8 +68,8 @@ This validation is O(1) time and O(1) auxiliary space. Accesses retain checked
 guest-MMU behavior. Invalid selected MXCSR or malformed headers raise
 `#GP(0)` at the restore instruction; a genuine selected memory fault retains
 its memory-fault classification. No payload is committed by this preflight.
-This is not a claim of all-or-none hardware restoration for faults in later
-payload reads; the existing payload-transfer behavior is otherwise retained.
+XRSTOR and XRSTORS then check that the memory of every component to load is
+readable, so a page fault leaves all components unchanged.
 
 ## Snapshot and SMIR behavior
 
@@ -121,7 +121,6 @@ These existing issues do not block the selected-MXCSR validation contract:
 | --- | --- |
 | High | Standalone lifted restore operations do not yet reproduce all CR0/CR4/CPL guards; SMIR has no precise `#NM` exit variant. Parity here explicitly uses enabled controls. |
 | High | Arbitrary low-level native frames or callbacks can bypass direct/snapshot validation. Entry/callout host-LDMXCSR defenses and unmasked-integer native admission are separate work; this patch does not establish those invariants. |
-| High | Compacted extended-component restoration still omits initialization when a requested component is in XCOMP_BV but absent from XSTATE_BV; the extraction preserves that existing behavior. MXCSR/SSE initialization is covered here. |
 | High | Save-side AVX-only MXCSR selection and other save-side checks are unchanged; extracted save helper bodies are preserved. |
 | High | Existing raw-x87 layout/tag differences and non-64-bit high-XMM behavior are excluded from parity; XMM0-XMM7 and MXCSR are compared exactly. |
 
