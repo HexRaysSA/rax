@@ -64,9 +64,10 @@ concurrently outside that mutex.
 
 Compiled code reads and writes guest pages through host pointers. A mapping
 change that takes a populated page or one of its accesses away advances the
-mapping epoch of the address space and kicks the running workers, which drop
-their pointers at the next block. RV64 and x86 workers keep their pointers
-between system calls and time slices while the epoch stays the same.
+mapping epoch and kicks the running workers that can have used the page, or all
+of them if the page held code. They drop their pointers at the next block. The
+other workers are not disturbed. The workers of every ISA keep their pointers
+between system calls and time slices while their epoch stays the same.
 
 **Code invalidation.** CPU cores cache decoded instructions and compiled
 regions. The address space logs, with an epoch, every event that can make

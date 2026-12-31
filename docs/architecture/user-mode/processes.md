@@ -14,10 +14,10 @@ qualifications remain in [Status and limitations](../../reference/status-and-lim
 Implementation: `scheduling`.
 
 The local scheduler runs threads round-robin until each exhausts its slice,
-blocks, yields or exits. Deterministic mode stays on this path. In `auto`
-and `parallel` modes, an unbounded run can assign a host thread to each
-guest thread when more than one exists. Fork quiescence, tracked children
-or orphans, and active `ptrace` links keep execution local.
+makes 64 system calls, blocks, yields or exits. Deterministic mode stays on this
+path. In `auto` and `parallel` modes, an unbounded run can assign a host thread to
+each guest thread when more than one exists. Fork quiescence, tracked children or
+orphans, and active `ptrace` links keep execution local.
 
 `--cpus` sets the virtual CPU count visible to the guest. The worker count
 depends on the guest threads and scheduler state.

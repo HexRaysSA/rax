@@ -125,7 +125,7 @@ directory gets the mode that umask leaves even where the host's stripped more bi
 
 ## Extended attributes
 
-Implementation: `xattr`.
+Implementation: `filesystem::xattr`, `syscall::xattr`.
 
 The `*xattr` calls and the `*xattrat` calls check in `fs/xattr.c`'s order (flags,
 name, value, object, then the namespace's permission) and give host files the
@@ -139,7 +139,7 @@ pipes, anonymous inodes, and synthesized `/proc` files have none.
 
 ## File locks
 
-Implementation: `locks`.
+Implementation: `filesystem::locks`, `syscall::locks`.
 
 With host services, guest processes are host processes and each open file
 description owns one host descriptor, so guest locks are host locks with Linux's

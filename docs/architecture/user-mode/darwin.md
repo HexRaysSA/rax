@@ -302,7 +302,7 @@ another process is not supported.
 | `kqueue`, `kevent`, `kevent64`, `kevent_qos` on kqueue descriptors: registration with receipts and errors as events, activation-order delivery, `EV_ONESHOT`, `EV_CLEAR`, `EV_DISPATCH`, deferred deletes, `EV_UDATA_SPECIFIC`, `EV_VANISHED`, timeouts, interrupted waits, one interface per kqueue | `kevent` | `kern_event.c` |
 | `EVFILT_TIMER` (units, absolute, repeating counts), `EVFILT_USER` (triggers, filter-flag operations), `EVFILT_SIGNAL` (counts of process-directed signals, ignored ones included), `EVFILT_READ` on a kqueue | `kevent::filters` | `kern_event.c`, `kern_sig.c` |
 | `EVFILT_MACHPORT` on receive rights and port sets, reporting the port or receiving the message into the knote's buffer or the call's data area (`MACH_RCV_MSG`): message, trailer, and auxiliary data in one piece (a message they do not fit left queued with its size, trailer excluded), from the area's start or, for `KEVENT_FLAG_STACK_DATA`, down from its end | `kevent::filters`, `syscall::mach::msg` | `ipc_pset.c` (`filt_machportprocess`), `ipc_kmsg.c` (`ipc_kmsg_put_to_user`), `ipc_mqueue.c` (`ipc_mqueue_msg_too_large`), `mach_msg.c` |
-| Descriptor filters (`EVFILT_READ`, `EVFILT_WRITE`, `EVFILT_VNODE`, `EVFILT_EXCEPT`, ...) and `EVFILT_PROC`: carried by a host kqueue per guest kqueue on a macOS host, whose events give the data, flags, and `EV_EOF`; elsewhere reads and writes are emulated with `poll` | `kevent::host` | `kern_event.c` |
+| Descriptor filters (`EVFILT_READ`, `EVFILT_WRITE`, `EVFILT_VNODE`, `EVFILT_EXCEPT`, ...) and `EVFILT_PROC`: carried by a host kqueue per guest kqueue on a macOS host, whose events give the data, flags, and `EV_EOF`; elsewhere reads and writes are emulated with `poll`, and the other filters fail with `ENOTSUP` | `kevent::host` | `kern_event.c` |
 
 Closing a descriptor drops its knotes (or reports `EV_VANISHED` for those
 that asked); closing a kqueue's last descriptor drops the kqueue.
@@ -553,7 +553,7 @@ source baseline rather than a claim about that host's exact kernel binary.
 | REG9 | A stopped peer can be awakened without targeting a reused host PID by using the socket audit token. | /tmp/rax-registry-wake-audit-current.json and /tmp/rax-registry-wake-stage-current.json; SDK LOCAL_PEERTOKEN/proc_signal_with_audittoken and pinned XNU proc_info.c validate exact process identity. | Discovery of independently launched targets that were stopped before connecting. | Stale pidversion, running peer, false hello claim, peer death before wake and ordinary native SIGCONT. | A stale audit token wakes a replacement process, a running target receives an unsolicited SIGCONT, or an unauthenticated hello claims an internal wake. | Stale audit-token API probe and native/RAX self-stopped, externally stopped and caught-CONT fixtures pass. |
 | REG10 | Guest exit ownership follows p_oppid before physical host reaping, including when tracer and original parent coincide. | Pinned XNU kern_exit.c:2849-2918 and native double-wait/EFAULT probes on macOS 27.2 arm64 and Rosetta. | Reap acknowledgement protocol, current-parent shared snapshot, wait eligibility and zombie metadata. | Two successive WNOHANG waits, status/rusage EFAULT, foreign controller ack, original parent waits concurrently, tracer EOF, SA_NOCLDWAIT. | Native/RAX ptrace_reap or ptrace_reparent fixture differs, or a nonowner controller can advance a zombie. | Native/RAX EFAULT, WNOWAIT, double-wait, reparent and parent-ownership fixtures pass; new process-event assertions also pass on both architectures. |
 | REG11 | On the observed macOS 27.2 profile, MATTR_CACHE preserves tested input values; code-range invalidation supplies the flat guest map cache synchronization effect. | Pinned XNU vm_user.c/vm_map.c; native /tmp/rax-vm-attribute-native-arm64.log; LLVM MachVMMemory.cpp explains SDK post-write RPC. | Local and remote RPC 4812/3813 and successful debugger breakpoint/memory write acknowledgement. | Zero size with invalid attributes/address, integer overflow, unmapped/cross-page ranges, arbitrary signed values, read-only maps, both RPC variants and guest architectures. | Native/RAX vm_attribute output differs, code log lacks affected pages, or actual SDK breakpoint insertion still reports E09 after memory write. | Both cache RPC variants, range/error and code-log units, native/RAX cache fixtures, and actual SDK breakpoint/memory writes pass. |
-| REG12 | A cooperative guest zombie must publish its process knote exit before physical engine exit; proc_find excludes that zombie from new registrations. | Pinned XNU kern_event.c:filt_procattach/filt_procevent; native arm64 and Rosetta ptrace_registry_event comparisons; v4 SDK timeout at final continuation. | EVFILT_PROC guest exit/status, NOTE_REAP retention, physical-event suppression, and zombie registration ESRCH. | Disabled knote, wrong PID/filter, missing NOTE_EXITSTATUS, NOTE_REAP retained, p_oppid handoff, duplicate host exit, and new registration after guest exit. | The native/RAX event fixture differs, or SDK debugserver cannot observe target exit42 after successful continue. | Confirmed for covered units and both native/RAX guest architectures; final debug and optimized SDK workflows complete attach, software breakpoint, PC+4 step, memory write and exit42. |
+| REG12 | A cooperative guest zombie must publish its process knote exit before physical engine exit; proc_find excludes that zombie from new registrations. | Pinned XNU kern_event.c:filt_procattach/filt_procevent; native arm64 and Rosetta ptrace_registry_event comparisons; v4 SDK timeout at final continuation. | EVFILT_PROC guest exit/status, NOTE_REAP retention, physical-event suppression, and zombie registration ESRCH. | Disabled knote, wrong PID/filter, missing NOTE_EXITSTATUS, NOTE_REAP retained, p_oppid handoff, duplicate host exit, and new registration after guest exit. | The native/RAX event fixture differs, or SDK debugserver cannot observe target exit 42 after successful continue. | Confirmed for covered units and both native/RAX guest architectures; final debug and optimized SDK workflows complete attach, software breakpoint, PC+4 step, memory write and exit 42. |
 | REG13 | Native task/thread and resume rights become dead independently of BSD zombie reaping; task-port death can follow the process knote asynchronously. | Pinned XNU ipc_task_terminate/ipc_thread_terminate and task_deallocate; native macOS 27.2 probe /tmp/rax-process-exit-rights-poll-current.json observes a live initial send then a dead name before waitpid. | Retire all controller exports at cooperative guest exit while retaining PID lease and BSD reap transport. | Family and independent registry links, task and thread exports, multiple controllers, queued calls, task death observed before a reap acknowledgement. | cooperative_zombie_retires_task_and_thread_rights_before_any_reap_ack fails, or native/RAX event fixture cannot observe a dead task name without reaping. | Task/thread and resume-token baseline defects reproduced; final units and native/RAX pre-reap port-death fixtures pass on both guest architectures. |
 | REG14 | A request delivered after guest exit must complete with a terminal failure rather than wait for BSD zombie reaping. | Native macOS 27.2 probe returns KERN_FAILURE and MACH_PORT_NULL when reacquiring an unreaped zombie task; baseline unit retained Mach RESTART indefinitely. | Dying-frontier grant, Mach/callback, token and ptrace replies; resume-right retirement without closing the reap transport. | Request queued before exit but received afterwards, retained send-once token, fresh task acquisition after port death, no reap acknowledgement. | cooperative_zombie_rejects_an_inflight_task_grant_without_waiting_for_reap returns Mach RESTART, or ptrace_registry_event reacquisition differs from native. | Final 417-test Darwin unit gate and both-architecture native/RAX lifecycle comparisons pass, including token death and task reacquisition failure before reap. |
 
@@ -1491,9 +1491,9 @@ wait returns any reserved permit. The limit of 1024 live objects includes
 unlinked semaphores held by descriptors or entered calls. Guest names
 stay inside the family.
 
-Host-services mode forwards these operations to native named semaphores,
-with millisecond polling for waits so the emulator's thread can run
-other guest threads.
+On a macOS host, host-services mode forwards these operations to native named
+semaphores, with millisecond polling for waits so the emulator's thread can run
+other guest threads. On a Linux host they fail with `ENOSYS`.
 
 The direct System V message calls share a queue namespace among members of
 a closed process family. Queue IDs encode an index and a generation. Forked
@@ -1615,7 +1615,8 @@ boot identifiers.
   macOS's links of `/tmp`, `/etc`, and `/var` into `/private`: `realpath` fails
   on them.
 - Paths that `DIR` lacks are the Linux host's, `/bin` and `/usr/bin` included.
-  Give the path of a macOS tool, or copy the tool into `DIR`.
+  Give the path of a macOS tool, or copy the tool into `DIR`. `PROGRAM` itself
+  is always a host path: start a copied tool as `DIR/bin/ls`, not `/bin/ls`.
 
 What a macOS host's kernel would answer comes from these sources:
 
@@ -1634,7 +1635,14 @@ Not available on a Linux host:
 - system services, such as directory and preference lookups through `launchd`;
 - `kern.proc`, which `ps` needs, and `fsgetpath`;
 - the Mac's identity in an arm64 guest's `hw` and `machdep` nodes (`hw.model`, `hw.target`, `machdep.cpu.brand_string`), which the script does not record (`ENOENT`);
-- extended attributes, access control lists, `setattrlist`, clones, and the persona and audit calls.
+- extended attributes, access control lists,
+  `setattrlist`, clones, `exchangedata`, and the persona and audit calls;
+- terminals: `ioctl` on a host descriptor fails with `ENOTTY` for every request
+  except `FIOCLEX` and `FIONCLEX`, so `isatty` is false and there is no window
+  size;
+- named POSIX semaphores (`ENOSYS`), and opens with a data-protection class (`ENOTSUP`);
+- kqueue filters for host descriptors other than `EVFILT_READ` and `EVFILT_WRITE`,
+  and `EVFILT_PROC` (`ENOTSUP`).
 
 On 2026-12-31, with a guest root from macOS 27.3 (26C5047e) on an x86-64 Linux
 host, these arm64 tools of that release ran: `awk`, `cat`, `date`, `df`, `echo`,
@@ -2082,13 +2090,14 @@ selection applies to macOS and Linux; it is not compiled on Windows.
 ### Sampled same-host reclaim pressure
 
 The host-services profile reads the fixed read-only dispatch-pressure sysctl for
-reclaim deadlines and accounting. Normal1 selects10s/10percent,warning2 selects
-1s/5percent and critical4 selects0s/1percent. A zero period drains current bytes
-before WMA division. Embedded profiles never query that host node and retain
-the normal model; unavailable/malformed reads also retain that fallback. Active
-swapping overrides,custom tunables and asynchronous guest-ring pressure walks
-remain separate limitations. See the native-reclaim-pressure corpus for native
-timestamp brackets,Apple source provenance and completed validation records.
+reclaim deadlines and accounting. Normal (1) selects 10 s and 10 percent,
+warning (2) 1 s and 5 percent, and critical (4) 0 s and 1 percent. A zero
+period drains current bytes before WMA division. Embedded profiles never query
+that host node and retain the normal model; unavailable/malformed reads also
+retain that fallback. Active swapping overrides, custom tunables and asynchronous
+guest-ring pressure walks remain separate limitations. See the
+native-reclaim-pressure corpus for native timestamp brackets, Apple source
+provenance and completed validation records.
 
 ### Entered pipe reads and descriptor close
 

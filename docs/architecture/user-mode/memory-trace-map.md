@@ -30,6 +30,11 @@ those handlers share as distinct access patterns.
 ./target/debug/rax-trace-map program.raxtrace --progress
 ```
 
+`--no-progress` never prints the progress. The region table shows 40 regions;
+`--top N` changes this number, `--all` shows every region, and `--min-writes N`
+hides regions with fewer writes. `--no-map` leaves out the character map of the
+address space.
+
 `rax-user --mem-trace` prints a progress line every 5 seconds when stderr is a
 terminal, and a final summary when the capture stops. `RAX_MEMTRACE_PROGRESS=0`
 turns the periodic lines off, and `RAX_MEMTRACE_PROGRESS=1` prints them when
