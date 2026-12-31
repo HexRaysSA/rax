@@ -4,11 +4,13 @@
 
 The software AArch64 adapter runs hot instructions from a separate native cache
 when it must stop after every instruction. This applies to retired clocks,
-embedders that request fault exits, instruction stepping and a retirement budget
-of one. Each compiled entry contains one original instruction. Every branch
-target, including a self-branch, is a dispatcher exit stub. Such an entry
-therefore returns before a second guest instruction, timer poll, interrupt
-check, or platform request can be skipped.
+instruction stepping, a retirement budget of one, and `run` for embedders that
+request fault exits. Such embedders and user-mode CPUs can also step in batches
+(`step_insns` and `continue_insns`). From 24 and 8 instructions on, respectively,
+these batches run multi-block native regions. Each compiled entry contains one
+original instruction. Every branch target, including a self-branch, is a
+dispatcher exit stub. Such an entry therefore returns before a second guest
+instruction, timer poll, interrupt check, or platform request can be skipped.
 
 On the default wall clock, `run_retirement_budget` with a larger budget runs
 [multi-block native regions](../../architecture/smir.md#aarch64-guest-execution)
@@ -31,11 +33,13 @@ quiescence, and physical Intel HVF validation remain separate requirements.
   and code-byte/mapping revalidation precede entry. PAuth retains its existing
   checked single-instruction helper path. Unsupported native forms remain at
   the interpreter frontier; no guest-controlled address becomes a host branch.
-- WFE/WFI, timed waits and SEV/SEVL stay at the CPU interpreter boundary in
-  every native tier. Generic NOP or register state cannot replace their modeled
-  wait or event effects. Original-word admission also leaves CLREX to the
-  interpreter for one-instruction entries. Multi-block regions can run CLREX
-  natively through a helper that clears the reservation.
+- WFE/WFI, timed waits and SEV/SEVL stay at the CPU interpreter boundary for
+  one-instruction entries. In multi-block regions, SEV, SEVL and a WFE that finds
+  an event only use the event register, and the region continues. Generic NOP or
+  register state cannot replace their modeled wait or event effects. Original-word
+  admission also leaves CLREX to the interpreter for one-instruction entries.
+  Multi-block regions can run CLREX natively through a helper that clears the
+  reservation.
 - Optimization sees only one source instruction. A dead operation cannot erase
   the original word's feature/access requirement or its successful retirement.
 - Success publishes the native register image, advances instruction and cycle

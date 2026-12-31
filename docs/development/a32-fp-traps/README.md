@@ -78,9 +78,10 @@ The mixed-width state bridge preserves enables and unenabled cumulative status.
 On an AArch64 CPU, including a mixed-width one, native compilation and every
 cached/native entry reject execution while the selected profile has active
 enables; interpretation supplies the trap semantics. This deliberately also
-rejects integer-only regions in that selected context. The native tiers for
-AArch32 CPUs still run integer and memory instructions while trap enables are
-set. They leave FP instructions to the interpreter.
+rejects integer-only regions in that selected context. The native regions of
+AArch32 CPUs still run integer, memory and Advanced SIMD instructions while trap
+enables are set. Advanced SIMD never traps. They leave scalar VFP arithmetic to
+the interpreter, which a helper calls.
 No native optional-trap execution claim follows from this fallback.
 
 The Linux personality models arm64 and its A32 CONFIG_COMPAT ABI. Both adapters

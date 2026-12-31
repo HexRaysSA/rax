@@ -19,7 +19,7 @@ The widened integer calculation avoids intermediate u64 overflow. One tick is 16
 
 ## Checkpoint contract
 
-Earlier subgroup qualifications describe tags produced at their recorded commits. The new shared-clock profile changes bound system-adapter records; unbound producers still write schema 03.
+Earlier subgroup qualifications describe tags produced at their recorded commits. The new shared-clock profile changes bound system-adapter records; unbound producers write schema 03, or `RAXA6409` if the CPU owns a GIC. A bound CPU that owns a GIC writes `RAXA6410`, which has the same clock header.
 
 | Record | Counter domain | Prefix before unchanged context body |
 | --- | --- | --- |

@@ -21,11 +21,13 @@ special case; callers that used direct stepping to obtain implicit FP vectoring
 must select full system stepping instead. No public enum, ABI declaration or
 checkpoint wire layout changes.
 
-The existing modeled generic timer advances 16 ticks per system instruction
-attempt, including this fault. It is separate from the caller-owned retirement
-clock. This change does not redefine its rate or make it a physical elapsed-time
-measurement. Checks cover the zero retirement at counter values zero and
-`u64::MAX`, avoiding an increment/decrement correction that could overflow.
+On a CPU without a VM clock, the modeled generic timer advances 16 ticks per
+system instruction attempt, including this fault. The CPUs of a VM use the
+[shared counter](a64-system-counter/README.md) instead. It is separate from the
+caller-owned retirement clock. This change does not redefine its rate or make it a
+physical elapsed-time measurement. Checks cover the zero retirement at counter
+values zero and `u64::MAX`, avoiding an increment/decrement correction that could
+overflow.
 
 The C API preserves its existing distinction: user exceptions produce an
 `RAX_OK` stop with `RAX_STOP_EXCEPTION` and exception number 7; diagnostic

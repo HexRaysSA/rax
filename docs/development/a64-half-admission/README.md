@@ -71,8 +71,10 @@ admission. PAuth regions have no guest FP instruction dependency merely because
 their host implementation may use FP/SIMD helpers.
 
 The parent sampled 64 original half-precision encoding descriptions and rejected
-all sampled native region shapes. This is an existing interpreter boundary,
-not proof that native FP16 execution occurred. Guard tests execute real integer
+all sampled native region shapes. That was an interpreter boundary, not proof that
+native FP16 execution occurred. One-instruction native entries still have it, but
+[multi-block regions](../../architecture/smir.md#aarch64-guest-execution) now
+execute FP16 natively. Guard tests execute real integer
 native code with explicitly synthetic feature metadata and preserve that
 distinction. The change does not introduce native FP16 instruction support.
 Stateless SMIR operations remain abstract operations; the CPU builder owns the

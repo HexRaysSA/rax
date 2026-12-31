@@ -67,5 +67,8 @@ cargo +stable test --locked --no-default-features \
 ```
 
 The ARM and Thumb SMIR lifters each reported Unsupported for all 15
-instruction forms. The added AArch32 execution path is the software
-interpreter. Physical AArch32 execution remains unverified.
+instruction forms. The execution path added here is the software interpreter.
+Native [A32 and Thumb regions](../../architecture/smir.md#aarch32-and-thumb-regions)
+now also have host code for all 15 forms if the host has the necessary
+instructions, and otherwise call the interpreter through a helper. Physical
+AArch32 execution remains unverified.

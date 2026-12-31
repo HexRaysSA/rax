@@ -24,7 +24,8 @@ Darwin behavior, or native lowering. The direct engine now uses these primitives
 with configured guest keys and controls. Backend state, VM checkpoints, and C API
 contexts persist the selected configuration and keys. Feature-configured SMIR
 and opt-in native helper execution now use the shared architectural planner;
-the AArch64 CPU JIT admits exact one-instruction PAuth regions. Those execution-plane results
+the AArch64 CPU JIT compiles PAuth instructions as part of its
+[regions](../../../../docs/architecture/smir.md). Those execution-plane results
 are covered by separate tests, not established by this primitive comparison.
 
 `verify_architecture.py` also compiles the pinned QEMU `pauth_addpac`,

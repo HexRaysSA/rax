@@ -337,11 +337,11 @@ or QEMU GIC oracle, native Intel VM execution, or C/C++ consumer rebuild is clai
 
 Selection remains O(P(32+S)) time for P PEs and S SPI storage entries, with
 O(P) participation selection and constant additional target storage. Per-word
-state reads inspect at most32 interrupts. No throughput benchmark is claimed.
+state reads inspect at most 32 interrupts. No throughput benchmark is claimed.
 Public C ABI identifiers/layouts and instruction encodings are unchanged.
 
 Primary rules are retained in [Arm IHI0069H, ID020922](../../specifications/arm/gic-ihi0069.pdf),
-sections2.2.1,2.3.2,4.1,4.6.2,12.1.10,12.2.11-14 and the GICD/GICR state-register
+sections 2.2.1,2.3.2,4.1,4.6.2,12.1.10,12.2.11-14 and the GICD/GICR state-register
 descriptions; [DDI0487B.a](../../specifications/arm/aarch32-fp-profile/armv8a-ddi0487ba.pdf),
 D1.14 and D1.17, supplies interrupt mask/wakeup rules. The retained
 [Arm XML2025-12](../../specifications/arm/pauth/shared_pseudocode-2025-12.xml)

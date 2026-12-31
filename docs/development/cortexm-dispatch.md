@@ -31,8 +31,10 @@ Dispatch adds O(1) selection work. CPU creation and instruction execution retain
 the existing adapter's costs. The fixture/model storage is linear in the seven
 observation rows. No native latency or complete instruction-set bound follows.
 
-High impact: peripheral/UART and IRQ routing, complete private Cortex-M/FPU/lazy
-exception state, CPU-model configuration and full machine validation remain open.
+High impact: peripheral/UART and IRQ routing, FPU and lazy exception state,
+CPU-model configuration and full machine validation remain open.
+[Private checkpoints](cortex-m-checkpoints/README.md) now save the modeled core and
+controller state.
 ARMv8 AArch32 and Cortex-R selection are separate unresolved work. Medium impact:
 the current generic Cortex-M selection uses the existing M4 profile. Low impact:
 future profile selectors must carry explicit capabilities and checkpoint identity.

@@ -3,7 +3,9 @@
 # Software AArch64 event delivery and checkpoint publication
 
 `SEV` synchronously sets the event latch of every configured processing element
-in a software ARM cluster. `SEVL` sets only the executing PE's latch. Repeated
+in a software ARM cluster. `SEVL` sets only the executing PE's latch. A store that
+clears the exclusive reservation of another PE in the
+[reservation domain](../aarch64-reservations.md) also sets the latch of that PE. Repeated
 signals coalesce into one bit, and `WFE` atomically tests and consumes that bit.
 The ARM and Thumb bridges publish these effects only when their instruction
 predicate succeeds. ARM and 16-bit Thumb now recognize their existing `SEVL`
@@ -89,8 +91,11 @@ Typed native PAuth instructions cannot consume an event. Their return path
 therefore merges a set event without clearing a new signal received during a
 memory helper. The native regression injects a signal during an actual LDRAA
 helper after frame export and checks the loaded value, retirement and native
-entry count. SEV, SEVL, WFE and WFI continue to reject ordinary native admission and
-execute at the CPU boundary. No new standalone SMIR event topology is claimed.
+entry count. SEV, SEVL, WFE and WFI reject admission to one-instruction native
+entries and execute at the CPU boundary there. In multi-block regions, SEV, SEVL
+and a WFE that finds an event use the latches directly, and the region continues.
+A WFE without an event runs in the interpreter, and WFI ends the region. No new
+standalone SMIR event topology is claimed.
 
 ## Primary provenance
 

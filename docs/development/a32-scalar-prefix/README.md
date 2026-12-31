@@ -72,8 +72,9 @@ LDC2/STC2 mnemonic classification is outside this scalar FP correction.
 A separate diagnostic found unconditional core/system-transfer words
 `fc410b10`, `fe000a10` and `fef10a10` still selecting VMOV or VMRS,
 and `fd900b00` selecting SVC. QEMU rejects all eight A32/T32 cases; eight
-legal controls pass. These earlier/other decode paths require a separate
-correction. This scalar data group does not claim those cases are repaired.
+legal controls pass. These earlier/other decode paths were outside this scalar
+data group. The later [coprocessor prefix group](../a32-coprocessor-prefix/README.md)
+corrected them.
 
 The first complete C API run passed 245 tests and failed the installed-runtime
 functional check at its 30 s host deadline. That result remains a failure;

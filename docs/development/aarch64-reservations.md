@@ -69,7 +69,9 @@ store.
 
 [CPU checkpoints](aarch64-checkpoints/README.md) save the outstanding
 reservation and restore it after RAM, so a guest between `LDXR` and `STXR`
-continues correctly. Whole-VM capture includes the private CPU state. Restoring
+continues correctly. A reservation that only native code holds is not in the
+checkpoint. The `STXR` of the restored CPU then fails, and the guest repeats the
+sequence. Whole-VM capture includes the private CPU state. Restoring
 such a record on the software backend publishes RAM, controllers and CPUs
 together.
 
@@ -80,14 +82,17 @@ this domain does not establish all-writer quiescence. Independent process
 address spaces remain separate domains even when their virtual addresses match.
 This component does not close C-STATE, C-SMP, A32-FP or C-HVF.
 
-Native code runs exclusives through the same monitor. It writes ordinary RAM
-directly through cached page addresses, and `LDXR` drops the cached write
-address of its page. In a VM, no new write address is cached while the page has
-a reservation. In `rax-user`, none is cached while threads run in parallel.
-Otherwise a later store can cache the address again, and native code then writes
-directly to a page that still has a reservation. Only one thread of the process
-runs at a time in that case, and a thread does not keep its reservation across a
-switch to another thread.
+Native code mostly keeps its own record of a reservation. On a CPU without
+others on the same memory, it records the address and the value that `LDXR`
+loaded, and `STXR` compares the memory with them. With other CPUs or threads, an
+AArch64 host uses its own exclusive monitor. After 256 failed `STXR` in a row,
+this domain decides until one has succeeded. An x86-64 host with other CPUs or
+threads calls this domain for every exclusive access.
+
+Native code writes ordinary RAM directly through cached page addresses. The
+first reservation of a page in this domain takes the cached write addresses of
+the page from all CPUs and threads. Their stores to it then go through the domain
+at least until no reservation is left there.
 
 ## Validation and assumptions
 

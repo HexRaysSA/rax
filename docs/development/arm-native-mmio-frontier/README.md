@@ -58,9 +58,9 @@ exception path, not a completed waiting test. Existing input/register/PC
 assertions are retained.
 
 Final complete owning root: 11548 passed, 34 ignored; C API225 passed.
-Complete debug/no-debug state targets each passed16 cases, MMIO policy targets
-each passed15. Workspace format/check/build/clippy passed. Complete native
-checkpoint module:26 passed, one existing streaming-FPSR failure retained.
+Complete debug/no-debug state targets each passed 16 cases, MMIO policy targets
+each passed 15. Workspace format/check/build/clippy passed. Complete native
+checkpoint module: 26 passed, one existing streaming-FPSR failure retained.
 The corrected park fixtures preserve every input/register/PC assertion.
 No full four-finding completion is claimed. Exact receipts and feature scopes
 are in qualification.json.

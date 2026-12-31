@@ -11,8 +11,11 @@ redirected SVE access trap retains EC=0x19.
 For the common instruction shapes listed below, an SME-only profile checks
 SMEN and FPEN, then raises the non-streaming SME
 exception with EC=0x1d and ISS=2. Absence of both SVE and SME produces an
-undefined instruction before permission checks. This does not introduce SME
-streaming execution or architectural streaming state.
+undefined instruction before permission checks. This group did not introduce SME
+streaming execution or architectural streaming state. The CPU has since got
+PSTATE.SM, PSTATE.ZA, the rows of ZA for an SVL of 128 bits and the outer products
+of bytes. The check for SME-only profiles does not read PSTATE.SM and raises the
+same exception in streaming mode.
 The [selected instruction profile](../a64-sve-profile/README.md) now derives
 allocation and capability alternatives from the 2025-12 primary XML and adds
 the distinct scalar-SME and conditional-predicate access policies. Its focused
@@ -23,9 +26,11 @@ Denied instructions retain their original PC, register and memory state, and
 retire zero instructions. System stepping delivers the architectural exception;
 backend retirement-budget execution reports the state change before executing
 the handler. Original native requirements and cache keys retain scalable
-capability and permission dependencies. SME-only and represented reserved
-encodings are rejected before native execution. The existing unsupported native
-SVE frontier remains visible through interpreter fallback.
+capability and permission dependencies. One-instruction native entries reject
+SME-only and represented reserved encodings and leave SVE to the interpreter.
+[Multi-block regions](../../architecture/smir.md#aarch64-guest-execution) execute
+many SVE instructions natively on a CPU with SVE, and call the interpreter for
+the others.
 
 Generated ARM test helpers explicitly select SVE and enable CPTR_EL3.EZ.
 Their owning generator templates produce the same checked-in helper; no

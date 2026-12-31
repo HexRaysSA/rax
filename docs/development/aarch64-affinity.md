@@ -42,7 +42,8 @@ the guest MRS encoding.
 | Existing low native IDs retain their representation. | Existing VM/device-tree indices remain compatible. | Exact encoding equality for all 0..254; changed bytes falsify it. |
 | Separate objects are not scheduler evidence. | Claims remain limited to identity. | Any SMP scheduling/startup/IRQ/native high-affinity claim from these fixtures falsifies the boundary. |
 
-Scope expansion: high impact, all-vCPU coordination and shared GIC/PSCI remain
-open; medium impact, large native affinities still require host admission proof;
-low impact, existing guest system-register access and public wire layouts remain
-unchanged. The retained remediation ledger records validation and commit gates.
+Scope expansion: all-vCPU coordination and a shared GIC and PSCI now exist for the
+[software cluster](aarch64-cluster.md); medium impact, large native affinities
+still require host admission proof; low impact, existing guest system-register
+access and public wire layouts remain unchanged. The retained remediation ledger
+records validation and commit gates.

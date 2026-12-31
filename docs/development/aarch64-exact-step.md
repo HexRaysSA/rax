@@ -12,13 +12,17 @@ exact source, matching libraries and `compiled` promotion receipt are retained.
 An initial loop without an exit was ineligible for compilation; its source and
 negative control output are also retained.
 
-The adapter now requests an interpreted system attempt for `step_insn`, including
-the diagnostic micro-engine path. The same system routine handles timers, IRQs,
-wait states, exceptions and faults; the bounded entry bypasses region lookup and
-promotion. An attempt may still return a zero-retirement state transition. User
-mode retains its existing single-instruction path, including framed one-instruction
-PAuth regions. Unbounded `run` retains its existing JIT policy. No persistent JIT
-flag is toggled and no cache is discarded for this boundary.
+The adapter requests one system attempt for `step_insn`, including the diagnostic
+micro-engine path. This change always interpreted the instruction. The attempt can
+now also run a hot instruction from the
+[one-instruction native cache](a64-bounded-native/README.md); it is interpreted
+only while accesses or attempts are recorded. The same system routine handles
+timers, IRQs, wait states, exceptions and faults; the entry never uses
+multi-instruction regions. An attempt may still return a zero-retirement state
+transition. User mode retains its existing single-instruction path, including
+framed one-instruction PAuth regions. Unbounded `run` retains its existing JIT
+policy. No persistent JIT flag is toggled and no cache is discarded for this
+boundary.
 
 The adapter's diagnostic stepping and exit translation live in
 `crates/backend/emulator/src/arm/aarch64/stepping/mod.rs`.
@@ -49,6 +53,6 @@ changes its performance characteristics; no throughput bound is claimed.
 
 High impact: deterministic default coordination, exact native-hypervisor budgets,
 unbounded-region retirement accounting and complete platform/checkpoint/replay
-state remain open. Medium impact: bounded calls execute interpretation even when
-a compiled region is available. Low impact: the diagnostic helper split isolates
+state remain open. Medium impact: bounded calls do not use multi-instruction
+regions, even when one is available. Low impact: the diagnostic helper split isolates
 fault translation and stepping from adapter construction and state transfer.

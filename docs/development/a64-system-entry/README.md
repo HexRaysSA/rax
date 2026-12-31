@@ -12,8 +12,10 @@ takes an instruction budget and can run multi-block native regions within it.
 
 On the wall clock, `VCpu::run` of the software adapter uses
 `step_system_accelerated` when native code is available and the embedder does
-not request fault exits. Instruction stepping, fault exits and the other paths
-use the one-instruction functions. Both routes publish retirement in the same
+not request fault exits. Batches of `step_insns` and `continue_insns` use the
+accelerated functions too, for user-mode CPUs and for embedders that request
+fault exits. Single steps, `run` with fault exits and the other paths use the
+one-instruction functions. Both routes publish retirement in the same
 way. A system batch permits at most 65,536 attempts; an exit can return earlier.
 Waits, exceptions and other nonretiring transitions need not consume a
 retirement, so attempts and retired instructions are different quantities.

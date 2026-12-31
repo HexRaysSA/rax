@@ -58,8 +58,9 @@ admission. No arithmetic helper or serialized layout changes.
 
 The bounded decoder and control-field checks use O(1) work and auxiliary
 storage. A full-control or Advanced SIMD fast path avoids the extra decode.
-AArch32 FP remains outside native SMIR admission; the fixture also verifies the
-scalar and FPSID-query interpreter frontiers.
+AArch32 FP remains outside the A32 and T32 SMIR lifters; the fixture also verifies
+their scalar and FPSID-query interpreter frontiers. Native A32 and Thumb regions
+do not use these lifters. They run the FP instructions that the same checks admit.
 
 ## Evidence and reproduction
 

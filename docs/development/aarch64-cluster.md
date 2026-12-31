@@ -103,11 +103,15 @@ audit scope; see [AArch64 private checkpoints](aarch64-checkpoints/README.md) fo
 remaining checkpoint work. This change does not establish full C-STATE or C-SMP
 completion.
 
-With the default wall clock, this coordinator runs compiled
+With the default wall clock, each CPU of the cluster has its own host thread. The
+CPUs take turns under the [coordinator](execution-coordinator.md) with a retired
+clock, with a checkpoint schedule or with `--threading-mode deterministic`. On the
+wall clock, they run compiled
 [multi-block regions](../architecture/smir.md#aarch64-guest-execution) that
 retire many instructions per native entry. The
 [one-instruction native tier](a64-bounded-native/README.md) serves retired
-clocks, a budget of one and embedders that request fault exits. Its actual
+clocks, a budget of one, single steps, and `run` for embedders that request fault
+exits. Its actual
 2/4-CPU VMM test checks fair quanta, native entry on
 every CPU, cold-cache file restoration, and continuation against uninterrupted
 execution. This is software scheduling with native JIT execution on Apple

@@ -47,14 +47,16 @@ The pre-existing primary PDF is
 `docs/specifications/arm/DDI0568A_b_armv8_r_supplement.pdf`.
 The capability-boundary test additionally uses adversarial independently varied
 fields and reserved values; these combinations are not claims of valid ARMv8-A
-configurations. A35 section 3.3's FPSCR diagram (PDF page32) and A55
-section3.3, FZ16 description (PDF page33), distinguish the reserved bit from
+configurations. A35 section 3.3's FPSCR diagram (PDF page 32) and A55
+section 3.3, FZ16 description (PDF page 33), distinguish the reserved bit from
 the half data-processing control.
 
 Full A32-FP closure additionally requires profile/control consistency,
 including AArch64 ID-register views and non-half capability fields, and the
-remaining security/virtualization cases. SBZ encodings retain their separately
-recorded permitted canonical-execution disposition.
+remaining security/virtualization cases. Nonzero SBZ fields of `VMRS`, `VMSR` and
+single-register `VMOV` now
+[select Undefined](../../a32-fp-controls.md#vmrs-and-vmsr-reserved-fields), which
+is also a permitted outcome.
 
 Assumption F1 is that the enclosing configuration's FP16 flag denotes an
 implemented capability, as documented by `AArch64Config.features`. Stress it

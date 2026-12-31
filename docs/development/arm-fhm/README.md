@@ -45,7 +45,10 @@ ESR_EL2. The zero-ID trap is the selected RAX profile behavior.
 
 The actual stateless SMIR lifter declines all 16 A64 FHM forms with empty
 Undefined frontiers. This change preserves that boundary; it does not add
-native FHM admission. The CPU falls back to its profile-aware interpreter.
+native FHM admission. One-instruction native entries fall back to the
+profile-aware interpreter. Multi-block regions do not need the lifter for these
+forms: they run in their original encoding on an AArch64 host with FEAT_FHM and
+as translated code on an x86-64 host with the necessary extensions.
 Tests cover an integer instruction before that frontier so it is neither
 skipped nor executed twice. The Linux raw native-reference helper explicitly
 selects FP16/FHM for the guest interpreter; its raw host programs retain their
@@ -135,11 +138,12 @@ instructions through the common non-retiring fault path. The subsequent
 represented CPTR/security/VHE controls, and native permission requirements
 before optimization. The subsequent [half-admission group](../a64-half-admission/README.md)
 adds optional FP16 and represented reserved-field admission, including original
-native feature requirements; native FP16 execution support remains a separate
-interpreter boundary. High-impact remaining work includes non-half capability/profile coherence,
-unrepresented FP control states, complete checkpoint/in-flight and
-publication coverage, SMP/native/debug/clock/replay closure, and physical
-Intel Mac HVF qualification. All four full audit findings remain partial.
-The whole Linux raw native-reference suite and physical A32 behavior are
-separate runtime boundaries; Apple Silicon or Rosetta evidence cannot establish
-them. The S3C synthetic FP profile is not a complete ARM1176 identity claim.
+native feature requirements; one-instruction native entries still leave FP16 to
+the interpreter, and only multi-block regions execute it natively. High-impact
+remaining work includes non-half capability/profile coherence, unrepresented FP
+control states, complete checkpoint/in-flight and publication coverage,
+SMP/native/debug/clock/replay closure, and physical Intel Mac HVF qualification.
+All four full audit findings remain partial. The whole Linux raw native-reference
+suite and physical A32 behavior are separate runtime boundaries; Apple Silicon or
+Rosetta evidence cannot establish them. The S3C synthetic FP profile is not a
+complete ARM1176 identity claim.

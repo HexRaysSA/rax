@@ -109,7 +109,7 @@ exception delivery, and permission-enable retry.
 | --- | --- | --- | --- | --- |
 | FC1 | Original guest accesses carry permission effects even when their results are dead | Arm access pseudocode; actual parent native bypass | MRS XZR before/after optimization, enabled native execution, disabled native refusal; any denied native side effect falsifies the guard | Confirmed for tested native shapes |
 | FC2 | The existing EL2 security predicate selects higher control applicability | Existing represented SCR/implemented-EL/VHE state | Secure/non-secure oracle profiles and optional-VHE unit controls; disagreement in selected target/EC falsifies it | Confirmed within represented profiles |
-| FC3 | The selected tests describe normal execution | Existing CPU has no architectural halting-debug or SME streaming state | Separate those architectural states before extending this policy; do not substitute HLT/CPU.halted for halting debug | Retained boundary |
+| FC3 | The selected tests describe normal execution | The CPU has no architectural halting-debug state. It has PSTATE.SM and PSTATE.ZA, but these access checks do not read them | Separate those architectural states before extending this policy; do not substitute HLT/CPU.halted for halting debug | Retained boundary |
 | FC4 | Checkpoint capture occurs between execution calls | Existing stopped-CPU ownership; requirements are derived caches | Restore higher controls, deliver zero-retirement fault, resume once; duplicate or missing execution falsifies it | Confirmed at tested boundaries |
 
 The subsequent [half-admission group](../a64-half-admission/README.md) adds

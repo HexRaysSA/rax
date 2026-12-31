@@ -9,6 +9,12 @@ The enclosing PE supplies exception-level presence, security state, execution
 widths, and its actual controls. Standalone reset state is not substituted for
 mixed-width guest state.
 
+The native [A32 and Thumb regions](../architecture/smir.md#aarch32-and-thumb-regions)
+run VFP and Advanced SIMD instructions as host code or through a helper that calls
+the interpreter. They do so only for instructions that pass these checks in the
+state that the region is compiled for. They do not use the A32 and T32 SMIR
+lifters, which sections below report as unsupported for FP.
+
 The policy implements the represented controls below. This component does not
 close the broader A32-FP finding.
 
@@ -1335,7 +1341,10 @@ The Linux-only `arm_diff32` target executed zero tests on macOS. LLVM MC
 the signed 8-bit saturating add.
 
 On macOS Arm64, the native JIT suites passed all 26 A32 cases and all
-25 T32 cases. The shared FP system-register transfers use the interpreter.
+25 T32 cases. These suites test the SMIR lifters, which leave the shared FP
+system-register transfers to the interpreter. Native A32 and Thumb regions have
+host code for `VMRS` and `VMSR`. A `VMSR` that changes a control in `FPSCR` for
+which the region was compiled calls the runtime.
 
 ### FPSCR for pure FP16 Advanced SIMD
 

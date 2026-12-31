@@ -21,9 +21,9 @@ are dimensionless and bounded by the 32-register extension bank:
 | Single lane | first + (streams - 1) * stride |
 | All lanes | first + (streams - 1) * stride + registers_per_stream - 1 |
 
-`first` is D:Vd, `streams` is1-4, the register stride is1 or2, and the represented
+`first` is D:Vd, `streams` is1-4, the register stride is 1 or 2, and the represented
 per-stream count is1-4. Every intermediate fits in `u32`; the result must be less
-than32 and the base must differ from15. Classification uses O(1) time and space.
+than 32 and the base must differ from 15. Classification uses O(1) time and space.
 Existing size/alignment allocation checks remain in the decoder, and execution
 handlers retain defensive validation. No register state or checkpoint layout
 changes are introduced.
@@ -56,7 +56,7 @@ qualification. See `qualification.json` for the command receipts and scope. This
 ## Primary sources and assumptions
 
 `provenance.json` pins the existing Arm A32/T32 Instruction Set for A-profile
-architecture, DDI0597 ID032025 (2025-03), and all20 relevant instruction sections
+architecture, DDI0597 ID032025 (2025-03), and all 20 relevant instruction sections
 in the existing Arm ASL source. The ASL revision is unknown; its exact digest is
 retained. Decode operand checks precede execute-stage `CheckAdvSIMDEnabled` in
 both sources. The retained primary files remain unchanged under `docs/`.
@@ -75,15 +75,16 @@ both sources. The retained primary files remain unchanged under `docs/`.
 
 The complete changed production library compiles on native Linux x86-64 using
 the pinned stable compiler and existing Cargo dependency artifacts. The complete
-expanded FP-controls binary passes84 tests, the pair binary passes5, and the VFP
-binary passes487:576 passed,0 failed,0 ignored,0 filtered. The extra cases include
+expanded FP-controls binary passes 84 tests, the pair binary passes 5, and the VFP
+binary passes 487:576 passed, 0 failed, 0 ignored, 0 filtered. The extra cases include
 64-bit VLD1/VST1 elements and all three writeback/addressing forms. The first
 84-case run also passed before that test-data expansion.
 
 These are software-executor results on native Linux x86-64. They do not provide
-physical A32 or Intel HVF execution proof. Canonical Cargo runs also pass the same576 cases without filters. Workspace
-formatting, Clippy, all-target build, alternate-feature checking and doctests pass;
-two compile-fail examples pass and five pre-existing doc examples remain ignored.
-The qualified source includes separately pending native entry/ownership work;
-A32 code/test hashes are checked independently. Physical execution scope and the
-full four-finding status remain unchanged. Publication is recorded separately.
+physical A32 or Intel HVF execution proof. Canonical Cargo runs also pass the same
+576 cases without filters. Workspace formatting, Clippy, all-target build,
+alternate-feature checking and doctests pass; two compile-fail examples pass and
+five pre-existing doc examples remain ignored. The qualified source includes
+separately pending native entry/ownership work; A32 code/test hashes are checked
+independently. Physical execution scope and the full four-finding status remain
+unchanged. Publication is recorded separately.

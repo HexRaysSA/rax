@@ -109,7 +109,7 @@ push and cleanup receipts are in [qualification.json](qualification.json).
 
 At the user's request, the initial integration merge 179707fcc was removed from
 master. The eight incoming commits were replayed after the original audit tip,
-preserving all130 audit commit IDs and the incoming author/message/date metadata.
+preserving all 130 audit commit IDs and the incoming author/message/date metadata.
 The resulting a41169a43 tree is byte-identical to the integration merge tree.
 The replacement used an explicit lease for the old published tip; subsequent
 semantic commits use normal pushes to origin/master.
@@ -173,5 +173,5 @@ The [group-forwarding followup](../a64-gic-forwarding/README.md) replaces the
 coalesced distributor enable with independent group controls. It introduced
 the RAXA6407/08 and RAXEXE07/08 frames, which RAX now also only reads. The 05/06
 frames qualified above retain explicit source-bearing readers; their boolean
-control imports as its recorded readback,0 or3. Historical qualification records continue to describe their
-captured source revisions.
+control imports as its recorded readback, 0 or 3. Historical qualification records
+continue to describe their captured source revisions.

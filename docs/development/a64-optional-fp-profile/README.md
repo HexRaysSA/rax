@@ -163,8 +163,9 @@ regenerate architectural expectations from RAX itself.
   flags/IDs, unsupported levels, projection conflicts and post-restore execution.
 - OP2: AArch64 extension implementation does not establish AArch32 instruction
   support. Arm separates AA32BF16/AA32I8MM; unsupported AArch32 aliases are not
-  newly advertised. AArch32 FCMA/JSCVT/DotProd implementation and complete
-  cross-state capability consistency remain part of the full audit goal.
+  newly advertised. AArch32 FCMA, JSCVT and DotProd have since been
+  [implemented](../a32-fp-controls.md#aarch32-feat_fcma); complete
+  cross-state capability consistency remains part of the full audit goal.
 - OP3: changing host capability selection must preserve an already pending
   execution event. Stress tests reject an unrelated flag without changing any
   checkpoint field, preserve the injected event across a valid change and

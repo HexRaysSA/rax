@@ -10,13 +10,16 @@ the Cortex-R82 processor.
 
 A retained bare-metal QEMU Cortex-A15 control executes canonical `0xeef10a10`
 and takes Undefined Instruction for `0xeef10a11`, `0xeef10a30`, `0xeee10a11`,
-and `0xeee10a30`. Current RAX executes the latter four as canonical VMRS/VMSR.
+and `0xeee10a30`. RAX executed the latter four as canonical VMRS/VMSR when this
+was written. It now also
+[selects Undefined](../../a32-fp-controls.md#vmrs-and-vmsr-reserved-fields).
 These observed outcomes establish a profile difference. They do not establish
 an architecture defect: executing the canonical operation is permitted here.
 The access-control and condition checks still apply to that operation.
 
 The preliminary hypothesis that these four encodings must be rejected is
-withdrawn. No production encoding mask was changed on that basis. Other
+withdrawn. No production encoding mask was changed on that basis; the later mask
+is a choice among the permitted outcomes. Other
 reserved, unallocated and obligatory-bit cases require separate admission
 checks; this disposition does not close A32-FP.
 
