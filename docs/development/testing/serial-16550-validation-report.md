@@ -186,8 +186,8 @@ fn get_pending_interrupt(&self) -> Option<u8> {
     }
     // Priority 2: Received Data Available / Timeout
     if (self.ier & IER_RDA) != 0 {
-        if self.timeout_active { return Some(IIR_CTI); }
         if trigger_met { return Some(IIR_RDA); }
+        if self.fifo_enabled && !self.rx_fifo.is_empty() { return Some(IIR_CTI); }
     }
     // Priority 3: THR Empty
     if (self.ier & IER_THRE) != 0 && self.thre_interrupt {
@@ -262,7 +262,8 @@ The following are intentional simplifications appropriate for emulation:
 1. **Immediate transmit**: No shift register timing; bytes transmit instantly
 2. **No baud rate timing**: Divisor stored but not used for timing
 3. **No actual parity/framing**: Error flags can be set via `receive_byte_with_errors()` for testing
-4. **Timeout not auto-triggered**: Timeout flag can be manually set; no timer
+4. **Immediate timeout**: Received bytes below the trigger level raise the
+   character timeout at once; no timer
 5. **DMA mode stored only**: FCR bit 3 accepted but no DMA behavior
 
 These simplifications do not affect guest software compatibility, as real UART timing is abstracted away in typical OS drivers.

@@ -20,7 +20,7 @@ tests/
     ├── machine/        # boot and platform integration
     ├── smir/           # lift, lower, JIT, and round trip
     ├── user/           # Linux, Darwin and Windows programs, ABI tables, CLI, recordings
-    ├── vm/             # checkpoint, restore, storage and timing configuration
+    ├── vm/             # checkpoint, restore, storage, timing and recordings of machines
     └── tooling/        # repository/build invariants
 ```
 
@@ -444,7 +444,7 @@ still differs.
 The tests in `crates/isa/x86_64/src/execute/simd/` run on both hosts and need no
 native code:
 
-- `lifted/reference.rs` compares `VGETEXP`, `VGETMANT`, `VRANGE`, `VFIXUPIMM`,
+- `lifted/reference/mod.rs` compares `VGETEXP`, `VGETMANT`, `VRANGE`, `VFIXUPIMM`,
   `VSCALEF`, `VRNDSCALE`, `VREDUCE` and the FP16 complex products with models that
   follow the pseudocode of the Intel SDM. It covers every rounding, DAZ and FTZ
   mode, static rounding and the exception flags. It also checks that forms that

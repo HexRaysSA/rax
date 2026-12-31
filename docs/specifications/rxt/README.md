@@ -173,13 +173,14 @@ contains; a reader must show everything else as unavailable:
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
 programs, and bits 16 and 17 in those of machines. Bit 11 is also set for machines
 other than Hexagon. Bits 1 to 6, 15, 18 and 19 depend on the profile and on the CPU
-of the guest. Bit 19 comes only with bits 4 to 6. Programs have registers and
-memory accesses for every CPU. Machines have both, the accesses with bit 18,
-except that Hexagon and Cortex-M have neither, and the GSC board has no accesses.
-Bit 6 is missing when several threads or processors run at the same time. A machine
-can have an event 67 without bit 8: the user has named this image, and nothing is
-known about others. Bits 13 and 14 are missing where a recording was made from
-another trace that does not tell.
+of the guest. Bit 0 is missing if the instruction bytes were left out, as the
+`coverage` profile does. RAX never sets bits 7 and 12. Bit 19 comes only with bits
+4 to 6. Programs have registers and memory accesses for every CPU. Machines have
+both, the accesses with bit 18, except that Hexagon and Cortex-M have neither, and
+the GSC board has no accesses. Bit 6 is missing when several threads or processors
+run at the same time. A machine can have an event 67 without bit 8: the user has
+named this image, and nothing is known about others. Bits 13 and 14 are missing
+where a recording was made from another trace that does not tell.
 
 **Stream 3, properties:** pairs of names and values, each a count and UTF-8
 bytes. They are for people and do not influence reading.
@@ -376,7 +377,8 @@ Condition `c[3:0]` is the low nibble of the x86 `Jcc` opcodes, or the condition
 field of Arm, where 14 and 15 always hold. No condition holds without a layout.
 
 Flag operations reduce `x` and `y` to the width and return `old` with changed
-status bits. The width does not affect how their result joins `old`.
+status bits. The width does not affect how their result joins `old`. Without a
+layout they change the flags of the x86 layout.
 
 | Code | Operation | Result `r` from which the flags follow |
 |---:|---|---|
@@ -386,7 +388,7 @@ status bits. The width does not affect how their result joins `old`.
 | 48, 49 | `FlagsAddCarry`, `FlagsSubBorrow` | `x + y + carry`, `x - y - borrow`, with the carry flag of `old` |
 | 50, 51, 52 | `FlagsShiftLeft`, `FlagsShiftRight`, `FlagsShiftRightSigned` | shifts of `x` |
 | 53, 54 | `FlagsRotateLeft`, `FlagsRotateRight` | rotations of `x` |
-| 55 | `FlagsMul` | carry and overflow are set if the signed product does not fit in the width; the other flags stay |
+| 55 | `FlagsMul` | carry and overflow of the x86 layout, also for Arm, are set if the signed product does not fit in the width; the other flags stay |
 | 56 | `FlagsConditional` | see below |
 
 - Zero, sign, and for x86 the parity of the lowest byte (1 for an even number of
@@ -774,8 +776,8 @@ entry = (h >> 32) mod size
 ```
 
 A set bit means that the entry holds the difference. Otherwise the difference is
-the next stored one and replaces the entry. Set bits after the last value are an
-error when there are more of them than values. A plain column has its width byte
+the next stored one and replaces the entry. A set bit after the last value is an
+error. A plain column has its width byte
 even if it holds no values.
 
 ### Replay

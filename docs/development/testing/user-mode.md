@@ -94,13 +94,13 @@ overlapping
 
 ### x86-64 user-mode contract
 
-`crates/isa/x86_64/src/user_mode_tests/` (72 tests; the JIT-invalidation test is
+`crates/isa/x86_64/src/user_mode_tests/` (92 tests; the JIT-invalidation test is
 discriminating on x86-64 hosts; the XSAVE-image tests compare with the
 `XSAVE`/`XRSTOR` instructions, which also keep x87 tags across `FXRSTOR`/`XRSTOR`)
 
 ### Adapter contracts
 
-`crates/user/cpu/src/tests/` (78 declared tests across the three ISAs, including
+`crates/user/cpu/src/tests/` (102 declared tests across the three ISAs, including
 JIT/interpreter agreement on RISC-V and single-instruction adapter exits)
 
 ### AArch64 identification registers

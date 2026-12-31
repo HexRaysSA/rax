@@ -19,7 +19,7 @@ tests/
     ├── machine/    # Boot and platform integration
     ├── smir/       # Component, lift, lower, JIT, and round-trip validation
     ├── user/       # Linux, Darwin and Windows program, ABI, memory, and process checks
-    ├── vm/         # Checkpoint, restore, storage and timing configuration
+    ├── vm/         # Checkpoint, restore, storage, timing and recordings of machines
     └── tooling/    # Repository and build-tool invariants
 ```
 
@@ -138,6 +138,11 @@ between crates.
 | `storage_images` | `suites/devices/storage_images.rs` |
 | `storage_config` | `suites/vm/storage_config.rs` |
 | `controller_checkpoint` | `suites/devices/controller_checkpoint.rs` |
+
+The remaining targets, with what they check:
+
+| Cargo target | Source | Checks |
+|---|---|---|
 | `pci_checkpoint` | `suites/devices/pci_checkpoint.rs` | Host-bridge latch, config, BAR routing, topology and malformed checkpoint restore |
 | `pci_endpoint_checkpoint` | `suites/devices/pci_endpoint_checkpoint.rs` | Network/USB/audio private checkpoint state, bounded queues and continuation |
 | `runtime_pci_checkpoint` | `suites/vm/runtime_pci_checkpoint.rs` | Actual PCI typed ownership, atomic whole-device-set restore, media and DMA continuation |
@@ -181,7 +186,7 @@ between crates.
   with a direct CPU. Its modules follow the SMIR stages. Tests that need one
   engine crate belong in that crate.
 - A module with children is `<module>/mod.rs`. Only the root source of a target
-  in the table above may sit beside the directory of its modules, such as
+  in the tables above may sit beside the directory of its modules, such as
   `suites/backend/hvf_mmio.rs`, because `Cargo.toml` names it by path.
 - External-oracle suites self-gate according to their existing host/tool
   checks; directory placement does not imply that an oracle is installed.
@@ -211,7 +216,7 @@ or on another release, the comparisons report themselves skipped, and
 Add behavioral cases beneath the matching suite domain. Add generated material
 under `generated/` and record its provenance in `generated/manifest.toml`.
 If a new executable runner is needed, add one explicit Cargo target and update
-the table above.
+the tables above.
 
 `user_windows` reaches freestanding PE32 x86 and PE32+ x64/ARM64 programs
 through `suites/user/windows/main.rs`. It validates process startup, TEB/PEB
@@ -360,7 +365,7 @@ ownership and platform limits.
 ## Backend and storage remediation targets
 
 The backend, device and VM targets from `hvf_sdk_abi` to `x86_fault_retirement`
-in the table above execute in the core CI matrix's
+in the tables above execute in the core CI matrix's
 `backend and storage regressions` step. The scheduled suite's `backend-devices`
 shard runs them too, except `hvf_native_debug`, `hvf_owner` and
 `hvf_intel_owner`. Both enable `hvf`, compiling the native adapter on

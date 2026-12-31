@@ -110,7 +110,7 @@ not reproduced.
 | `rax_smir_lift_arm` accepts every architecture value together with `RAX_MODE_THUMB`. | `capi/src/smir/arm/mod.rs` | Run |
 | `rax_instruction_info` does not reduce the displacement to the address size in 16-bit and 32-bit code. | `crates/isa/x86_64/src/decode/metadata/mod.rs` | Run |
 | The decoder does not truncate the target of LOOP, LOOPcc and JCXZ to 16 bits with prefix 66h in 32-bit code. | `crates/isa/x86_64/src/decode/metadata/mod.rs` | Run |
-| The RISC-V CSRs `stvec`, `sscratch`, `scause`, `stval` and `satp` return `RAX_ERR_REG` until the guest has written them. | `capi/src/reg/mod.rs`, `crates/isa/riscv/src/execute/csr.rs` | Run |
+| The RISC-V CSRs `stvec`, `sscratch`, `scause`, `stval` and `satp` return `RAX_ERR_REG` until the guest has written them. (Partly fixed on 26 December 2026: only `satp` still does this, and only while it does not select Sv39.) | `capi/src/reg/mod.rs`, `crates/isa/riscv/src/execute/csr.rs` | Run |
 | `rax_nmi` returns `RAX_OK` on Arm and RISC-V engines and delivers nothing. | `capi/src/run.rs` | Run (AArch64) |
 | `rax_mem_translate` and the `_virt` accessors ignore the guest MMU on AArch64 and RV64. | `crates/backend/emulator/src/arm/aarch64/vcpu.rs`, `riscv/cpu/mod.rs` | Source |
 | Block hooks miss blocks entered through a short forward jump, an untaken branch or a jump to the same address. | `capi/src/run.rs` | Run |
