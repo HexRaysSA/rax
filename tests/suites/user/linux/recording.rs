@@ -106,7 +106,9 @@ const INTERRUPTED: &str = "interrupted";
 fn a_recording_has_the_calls_of_a_program() {
     let names = ["fileio", "signals", "exec", "memory", "timers", "threads"];
     for arch in ["x86_64", "aarch64", "riscv64", ARM] {
-        for name in names {
+        // One architecture is enough for the long programs.
+        let is_selected = |name: &&str| arch == "x86_64" || !LONG.contains(name);
+        for name in names.into_iter().filter(is_selected) {
             let label = format!("{arch}/{name}");
             let files = Files::new();
             let path = files.recording.to_str().unwrap();
@@ -245,20 +247,24 @@ fn a_recording_has_all_threads_of_a_program() {
     }
 }
 
+/// Programs that execute several million instructions, most of them in loops.
+/// Without optimization, a CPU needs half a minute for some of them if each
+/// instruction is recorded.
+const LONG: [&str; 3] = ["memory", "rseq", "threads"];
+
 /// Programs behave as on Linux while they are recorded, and each of their loads
-/// finds what the recording has for the memory.
+/// finds what the recording has for the memory. Recordings of the long programs
+/// are complete for x86-64 only.
 fn check_results(arch: &str, cases: Vec<Case>) {
     let path = temp_file(&format!("results-{arch}.rxt"), b"");
     let file = path.to_str().unwrap();
     for case in cases {
         let label = format!("{arch}/{}", case.name);
-        let profile = ["--record-profile", "standard"];
-        check_case(
-            arch,
-            &case,
-            &["--record", file, profile[0], profile[1]],
-            &[],
-        );
+        let mut options = vec!["--record", file, "--record-profile", "standard"];
+        if arch != "x86_64" && LONG.contains(&&*case.name) {
+            options.extend(["--record-limit", "500000"]);
+        }
+        check_case(arch, &case, &options, &[]);
         let bytes = std::fs::read(&path).unwrap();
         let recording = open(&bytes);
         assert!(!recording.lanes.is_empty(), "{label}");

@@ -997,6 +997,13 @@ opt-level = 3
 debug-assertions = true
 overflow-checks = true
 
+# The tests of recordings encode and restore millions of instructions. Without
+# optimization, that needs most of an hour on a CI runner. The checks stay.
+[profile.dev.package.rax-record]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
 [[test]]
 name="runtime_checkpoint_bundle"
 required-features = ["all-guests"]
