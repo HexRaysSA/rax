@@ -171,7 +171,7 @@ impl Config {
         let profile = Profile::ALL.into_iter().find(|known| *known as u8 == code);
         let profile = profile.ok_or(FormatError::Invalid("recording profile"))?;
         let capabilities = Capabilities(capture.varint()?);
-        let chunk_instructions = capture.below(1 << 32, "size of a chunk")? as u32;
+        let chunk_instructions = capture.number32("size of a chunk")?;
         capture.finish()?;
         let bytes = page.stream(stream::PROPERTIES)?;
         let mut cursor = Cursor::new(&bytes);

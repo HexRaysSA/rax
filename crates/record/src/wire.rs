@@ -179,6 +179,11 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Reads a varint that must fit in 32 bits.
+    pub fn number32(&mut self, what: &'static str) -> Result<u32> {
+        u32::try_from(self.varint()?).map_err(|_| FormatError::Invalid(what))
+    }
+
     /// Fails when bytes are left over.
     pub fn finish(self) -> Result<()> {
         if self.is_empty() {

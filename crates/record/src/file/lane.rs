@@ -49,7 +49,7 @@ impl LaneStart {
         let origin = match fields.is_empty() {
             true => None,
             false => Some(Origin {
-                lane: fields.below(1 << 32, "lane")? as u32,
+                lane: fields.number32("lane")?,
                 instruction: fields.varint()?,
                 forms: fields.varint()?,
             }),

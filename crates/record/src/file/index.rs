@@ -294,7 +294,7 @@ impl Index {
         let mut last = ChunkEntry::default();
         while !cursor.is_empty() {
             last = ChunkEntry {
-                instructions: cursor.below(1 << 32, "number of instructions")? as u32,
+                instructions: cursor.number32("number of instructions")?,
                 epoch: last.epoch.wrapping_add(cursor.signed()? as u64),
                 window: last.window.wrapping_add(cursor.signed()? as u64),
                 barrier: cursor.below(2, "barrier")? != 0,

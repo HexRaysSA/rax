@@ -198,7 +198,7 @@ impl Directory {
                 offset: end,
                 length: lengths.varint()?,
                 kind: *kind,
-                lane: lanes.below(1 << 32, "lane")? as u32,
+                lane: lanes.number32("lane")?,
                 base: bases.varint()?,
             };
             end = end

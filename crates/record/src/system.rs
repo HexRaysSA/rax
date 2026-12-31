@@ -607,10 +607,10 @@ impl SystemEvent {
             code::CONTENTS => Self::Contents {
                 address: cursor.varint()?,
                 length: cursor.varint()?,
-                kept: match cursor.below(1 << 32 | 1, "lane")? {
+                kept: match cursor.varint()? {
                     0 => None,
                     lane => Some(Kept {
-                        lane: (lane - 1) as u32,
+                        lane: u32::try_from(lane - 1).map_err(|_| FormatError::Invalid("lane"))?,
                         offset: cursor.varint()?,
                     }),
                 },
