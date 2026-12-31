@@ -1,12 +1,22 @@
 //! The host kernel's sysctl nodes, for the operating-system subtrees the
 //! guest shares with the host (it runs on the host's user space): a
 //! request goes to the host with the guest's buffer size, so the host's
-//! own copy-out rules apply. Only a macOS host has them.
+//! own copy-out rules apply. Only a macOS host has them; another host
+//! answers from the recording in the guest root ([`super::snapshot`]).
 
 use crate::abi::Errno;
 
-/// Whether the host has the nodes (a macOS host).
-pub const AVAILABLE: bool = cfg!(target_os = "macos");
+/// Whether the host has the nodes (a macOS host, or a recording of one).
+pub fn available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        super::snapshot::loaded().is_some()
+    }
+}
 
 /// A host request's outcome: the result, the bytes the host wrote into the
 /// buffer, and the length it reported.
@@ -55,8 +65,7 @@ pub fn sysctl(oid: &[i32], room: Option<u64>, new: Option<&[u8]>) -> Option<Repl
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (oid, room, new);
-        None
+        super::snapshot::loaded().map(|nodes| nodes.sysctl(oid, room, new))
     }
 }
 

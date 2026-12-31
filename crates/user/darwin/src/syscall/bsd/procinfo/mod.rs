@@ -12,14 +12,21 @@
 //! terminal, start time, unique identifier, task-policy flags) taken from
 //! the host's own answer. A thread's name is the guest thread's, and
 //! dyld's image-info registration is the guest task's.
+//!
+//! On a host other than macOS, `/proc` stands in for the host's `proc_info`
+//! (`procfs`).
 
 mod fdinfo;
 mod pidinfo;
+#[cfg(not(target_os = "macos"))]
+mod procfs;
 mod selfctl;
 
+#[cfg(target_os = "macos")]
 pub(super) use pidinfo::{allowed_closed_own, own as own_pidinfo};
 
 use crate::abi::Errno;
+use crate::abi::types::Stat;
 use crate::arch::{Rv, SysResult};
 use crate::syscall::Ctx;
 
@@ -43,7 +50,9 @@ pub mod pif {
 }
 
 /// The host's `SYS_proc_info` and `SYS_proc_info_extended_id`.
+#[cfg(target_os = "macos")]
 const SYS_PROC_INFO: libc::c_int = 336;
+#[cfg(target_os = "macos")]
 const SYS_PROC_INFO_EXTENDED_ID: libc::c_int = 545;
 
 /// The largest buffer a host call is given: every answer fits (the
@@ -153,6 +162,9 @@ fn dispatch(ctx: &mut Ctx<'_>, a: Args) -> SysResult {
         call::SET_DYLD_IMAGES => selfctl::set_dyld_images(ctx, &a),
         call::PIDFILEPORTINFO if own => selfctl::fileportinfo(ctx, &a),
         call::PIDDYNKQUEUEINFO if own => selfctl::dynkqueueinfo(ctx, &a),
+        #[cfg(not(target_os = "macos"))]
+        call::PIDRUSAGE if own => pidinfo::rusage(ctx, &a),
+        #[cfg(target_os = "macos")]
         call::PIDRUSAGE if own => {
             let uuid = ctx.proc.program.main.uuid.unwrap_or_default();
             passthrough(ctx, &a, |buf| {
@@ -166,7 +178,21 @@ fn dispatch(ctx: &mut Ctx<'_>, a: Args) -> SysResult {
     }
 }
 
+/// The host's side of the call with `buf`, which is NULL or has `size` bytes.
+#[cfg(not(target_os = "macos"))]
+fn host_call(a: &Args, buf: *mut u8, size: u32) -> Result<i32, Errno> {
+    let room = if buf.is_null() { 0 } else { size as usize };
+    let (record, result) = procfs::answer(a, room)?;
+    // SAFETY: a non-NULL `buf` is valid for `size` bytes, at most which are
+    // copied from a separate buffer.
+    if room != 0 {
+        unsafe { std::ptr::copy_nonoverlapping(record.as_ptr(), buf, record.len().min(room)) };
+    }
+    Ok(result)
+}
+
 /// The host's `proc_info` (or `proc_info_extended_id`) with `buf`.
+#[cfg(target_os = "macos")]
 fn host_call(a: &Args, buf: *mut u8, size: u32) -> Result<i32, Errno> {
     // SAFETY: `buf` is NULL or valid for `size` bytes the host may write;
     // the other arguments are integers.
@@ -331,58 +357,51 @@ fn vnode_info(path: &std::path::Path, nofollow: bool) -> Option<Out> {
     } else {
         0
     };
-    let st = crate::host::fstatat(libc::AT_FDCWD, &c, flag).ok()?;
-    let mut o = Out::new(152);
-    put_vinfo_stat(&mut o, 0, &st);
-    o.u32(136, vtype(st.st_mode as u32));
-    // SAFETY: an all-zero statfs is valid to overwrite; `c` is
-    // NUL-terminated.
-    let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
-    // SAFETY: as above.
-    if unsafe { libc::statfs(c.as_ptr(), &mut sfs) } == 0 {
-        // SAFETY: fsid_t is two 32-bit integers.
-        let fsid: [i32; 2] = unsafe { std::mem::transmute(sfs.f_fsid) };
-        o.u32(144, fsid[0] as u32).u32(148, fsid[1] as u32);
+    let st = Stat::from_host(&crate::host::fstatat(libc::AT_FDCWD, &c, flag).ok()?);
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut o = stat_vnode_info(&st);
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: an all-zero statfs is valid to overwrite; `c` is
+        // NUL-terminated.
+        let mut sfs: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        if unsafe { libc::statfs(c.as_ptr(), &mut sfs) } == 0 {
+            // SAFETY: fsid_t is two 32-bit integers.
+            let fsid: [i32; 2] = unsafe { std::mem::transmute(sfs.f_fsid) };
+            o.u32(144, fsid[0] as u32).u32(148, fsid[1] as u32);
+        }
     }
     Some(o)
 }
 
-/// `munge_vinfo_stat` of a host status.
-fn put_vinfo_stat(o: &mut Out, at: usize, st: &libc::stat) {
-    o.u32(at, st.st_dev as u32)
-        .u16(at + 4, st.st_mode as u16)
-        .u16(at + 6, st.st_nlink as u16)
-        .u64(at + 8, st.st_ino as u64)
-        .u32(at + 16, st.st_uid)
-        .u32(at + 20, st.st_gid)
-        .u64(at + 24, st.st_atime as u64)
-        .u64(at + 32, st.st_atime_nsec as u64)
-        .u64(at + 40, st.st_mtime as u64)
-        .u64(at + 48, st.st_mtime_nsec as u64)
-        .u64(at + 56, st.st_ctime as u64)
-        .u64(at + 64, st.st_ctime_nsec as u64);
-    o.u64(at + 72, st.st_birthtime as u64)
-        .u64(at + 80, st.st_birthtime_nsec as u64)
-        .u32(at + 108, st.st_flags)
-        .u32(at + 112, st.st_gen);
-    o.u64(at + 88, st.st_size as u64)
-        .u64(at + 96, st.st_blocks as u64)
-        .u32(at + 104, st.st_blksize as u32)
-        .u32(at + 116, st.st_rdev as u32);
+/// `struct vnode_info` from a file's status, its volume named by the device
+/// alone.
+fn stat_vnode_info(st: &Stat) -> Out {
+    let mut o = Out::new(152);
+    put_vinfo_stat(&mut o, 0, st);
+    o.u32(136, st.vnode_type()).u32(144, st.dev as u32);
+    o
 }
 
-/// `enum vtype` of a file mode.
-fn vtype(mode: u32) -> u32 {
-    match mode & 0o170000 {
-        0o100000 => 1, // VREG
-        0o040000 => 2, // VDIR
-        0o060000 => 3, // VBLK
-        0o020000 => 4, // VCHR
-        0o120000 => 5, // VLNK
-        0o140000 => 6, // VSOCK
-        0o010000 => 7, // VFIFO
-        _ => 0,
-    }
+/// `munge_vinfo_stat` of a status.
+fn put_vinfo_stat(o: &mut Out, at: usize, st: &Stat) {
+    o.u32(at, st.dev as u32)
+        .u16(at + 4, st.mode)
+        .u16(at + 6, st.nlink)
+        .u64(at + 8, st.ino)
+        .u32(at + 16, st.uid)
+        .u32(at + 20, st.gid)
+        .bytes(at + 24, &st.atime.bytes())
+        .bytes(at + 40, &st.mtime.bytes())
+        .bytes(at + 56, &st.ctime.bytes())
+        .bytes(at + 72, &st.birthtime.bytes())
+        .u64(at + 88, st.size as u64)
+        .u64(at + 96, st.blocks as u64)
+        .u32(at + 104, st.blksize as u32)
+        .u32(at + 108, st.flags)
+        .u32(at + 112, st.generation)
+        .u32(at + 116, st.rdev as u32);
 }
 
 /// The canonical guest path of a host path (`vn_getpath`: symbolic links
@@ -437,8 +456,25 @@ mod tests {
         assert_eq!(written(&a(call::PIDINFO, 3), 136, 4096), 136);
         assert_eq!(written(&a(call::PIDINFO, 26), 3, 4096), 24);
         assert_eq!(written(&a(call::PIDRUSAGE, 6), 0, 4096), 464);
-        assert_eq!(vtype(0o100644), 1);
-        assert_eq!(vtype(0o040755), 2);
-        assert_eq!(vtype(0o010600), 7);
+    }
+
+    #[test]
+    fn vnode_records_hold_the_status_and_type() {
+        for (mode, kind) in [(0o100644, 1u32), (0o040755, 2), (0o010600, 7)] {
+            let st = Stat {
+                dev: 5,
+                mode,
+                size: 9,
+                rdev: 3,
+                ..Stat::default()
+            };
+            let info = stat_vnode_info(&st).0;
+            assert_eq!(info[..4], 5u32.to_le_bytes());
+            assert_eq!(info[4..6], mode.to_le_bytes());
+            assert_eq!(info[88..96], 9u64.to_le_bytes());
+            assert_eq!(info[116..120], 3u32.to_le_bytes());
+            assert_eq!(info[136..140], kind.to_le_bytes());
+            assert_eq!(info[144..152], 5u64.to_le_bytes());
+        }
     }
 }

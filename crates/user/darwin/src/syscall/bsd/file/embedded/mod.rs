@@ -10,6 +10,8 @@ use rax_user_core::supplied_fs::Kind;
 
 mod bulk;
 pub(in crate::syscall::bsd) use bulk::getattrlistbulk;
+#[cfg(target_os = "linux")]
+pub(in crate::syscall::bsd) use bulk::getattrlistbulk_host;
 
 const EXTENDED_DIRECTORY_BUFFER: u64 = 1024;
 const END_OF_DIRECTORY: u64 = i32::MAX as u64;

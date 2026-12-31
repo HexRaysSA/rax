@@ -3,8 +3,51 @@
 use super::harness::{ENTRY, finish, process_with_profile};
 use crate::abi::{DarwinAbi, Errno, tables::nr};
 use crate::arch::Rv;
-use crate::signal::{SIGKILL, SIGUSR1, bit};
+use crate::signal::{SIGABRT, SIGKILL, SIGUSR1, bit};
 use crate::syscall::{Ctx, bsd};
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_ends_itself_with_a_payload_gets_the_signal() {
+    for abi in [DarwinAbi::X86_64, DarwinAbi::Arm64] {
+        let mut p = process_with_profile(abi, false);
+        let (_, mut thread) = p.proc.threads.pop_first().unwrap();
+        let pid = p.proc.pid as u64;
+        let mut ctx = Ctx {
+            proc: &mut p.proc,
+            thread: &mut thread,
+            nr: 0,
+            pc: ENTRY,
+        };
+        // The reason string is only for the report: a bad one changes nothing.
+        assert_eq!(
+            bsd::call(&mut ctx, nr::ABORT_WITH_PAYLOAD, &[6, 1, 0, 0, 1, 0, 0, 0]),
+            Ok(Rv::one(0))
+        );
+        assert_eq!(ctx.thread.sig.pending, bit(SIGABRT));
+        ctx.thread.sig.pending = 0;
+        for none in [0, -1i32 as u64] {
+            assert_eq!(
+                bsd::call(
+                    &mut ctx,
+                    nr::TERMINATE_WITH_PAYLOAD,
+                    &[none, 6, 1, 0, 0, 0, 0, 0]
+                ),
+                Err(Errno::EINVAL)
+            );
+        }
+        assert_eq!(ctx.thread.sig.pending, 0);
+        assert_eq!(
+            bsd::call(
+                &mut ctx,
+                nr::TERMINATE_WITH_PAYLOAD,
+                &[pid, 6, 1, 0, 0, 1, 0, 0]
+            ),
+            Ok(Rv::one(0))
+        );
+        assert_eq!(ctx.thread.sig.pending, bit(SIGKILL));
+    }
+}
 
 #[test]
 fn embedded_signals_and_creation_mask_are_process_local() {

@@ -5,8 +5,13 @@
 //
 //   xcrun clang -O1 -o sysctl_dump tools/user/darwin/sysctl_dump.c
 //   ./sysctl_dump hw machdep > hw-machdep-arm64.tsv
+//
+// With -v first, a sixth field holds each leaf's value in hexadecimal ("-"
+// for an interior node or a value the kernel refuses). rax-user on a host
+// other than macOS reads such a dump from its --sysroot (make_sysroot.sh).
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
 
@@ -26,7 +31,30 @@ static void field(const char *s) {
     }
 }
 
+static int values;
+
+// The value of the leaf `oid`: at most 64 KiB, which leaves out the process
+// and file tables.
+static void value(const int *oid, int n) {
+    size_t len = 0;
+    int q[CTL_MAXNAME];
+    memcpy(q, oid, n * sizeof(int));
+    printf("\t");
+    if (sysctl(q, n, 0, &len, 0, 0) || len > 65536) {
+        printf("-");
+        return;
+    }
+    len += 64;
+    unsigned char *b = calloc(1, len);
+    if (b && sysctl(q, n, b, &len, 0, 0) == 0)
+        for (size_t i = 0; i < len; i++) printf("%02x", b[i]);
+    else
+        printf("-");
+    free(b);
+}
+
 static void show(const int *oid, int n) {
+    unsigned type = CTLTYPE_NODE;
     int q[CTL_MAXNAME + 2] = {0, 1};
     char buf[1024];
     size_t len = sizeof buf;
@@ -41,6 +69,7 @@ static void show(const int *oid, int n) {
     if (sysctl(q, n + 2, f, &len, 0, 0) == 0) {
         unsigned kind;
         memcpy(&kind, f, 4);
+        type = kind & CTLTYPE;
         printf("\t%#x\t", kind);
         field(f + 4);
     } else {
@@ -51,11 +80,19 @@ static void show(const int *oid, int n) {
     len = sizeof d;
     printf("\t");
     if (sysctl(q, n + 2, d, &len, 0, 0) == 0) field(d); else printf("-");
+    if (values) {
+        if (type == CTLTYPE_NODE) printf("\t-"); else value(oid, n);
+    }
     printf("\n");
 }
 
 int main(int argc, char **argv) {
-    for (int a = 1; a < argc; a++) {
+    int first = 1;
+    if (argc > 1 && strcmp(argv[1], "-v") == 0) {
+        values = 1;
+        first = 2;
+    }
+    for (int a = first; a < argc; a++) {
         int oid[CTL_MAXNAME];
         int n = name2oid(argv[a], oid);
         if (n < 0) continue;

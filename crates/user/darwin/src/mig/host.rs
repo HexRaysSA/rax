@@ -232,8 +232,8 @@ pub fn clock_port(ctx: &mut Ctx<'_>, id: u32) -> std::sync::Arc<Port> {
 }
 
 /// The host's `kern.version` string (the userland the process runs is the
-/// host's; on a host without one, a Darwin identity built from the
-/// vendored kernel).
+/// host's; on another host the kernel recorded in the guest root, else a
+/// Darwin identity built from the vendored kernel).
 fn kernel_version(_host_services: bool) -> Vec<u8> {
     #[cfg(target_os = "macos")]
     if _host_services {
@@ -258,6 +258,11 @@ fn kernel_version(_host_services: bool) -> Vec<u8> {
             }
             return buf;
         }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if _host_services && let Some(version) = crate::syscall::bsd::sysctl::recorded_kernel_version()
+    {
+        return version;
     }
     crate::abi::CLOSED_KERNEL_VERSION.to_vec()
 }

@@ -185,7 +185,9 @@ partial ELF32 i386 and ARM EABI compatibility tasks, on Linux or macOS hosts ([u
 [architecture](../architecture/user-mode.md)).
 
 It also runs macOS Mach-O programs for x86-64 and arm64
-([status](../architecture/user-mode/darwin.md#status)) and Windows PE programs
+([status](../architecture/user-mode/darwin.md#status); arm64 only and with
+fewer services on [Linux hosts](../architecture/user-mode/darwin.md#linux-hosts))
+and Windows PE programs
 for x86, x64 and ARM64
 ([status](../architecture/user-mode/windows.md#bounded-findings-and-completion-boundary)).
 The rest of this section covers Linux programs only.

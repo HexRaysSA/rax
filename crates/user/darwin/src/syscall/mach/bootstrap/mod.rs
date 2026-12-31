@@ -1,7 +1,9 @@
-//! Name registration and lookup for the installed Darwin runtime's bootstrap port.
+//! Name registration, check-in and lookup for the emulator's own bootstrap port.
 //!
-//! Modern libxpc sends CPX dictionaries to this message-queue endpoint. The
-//! endpoint and its send rights are local to the closed guest process family.
+//! Modern libxpc sends CPX dictionaries to this message-queue endpoint. In the
+//! closed profile the endpoint and its send rights are local to the guest
+//! process family. With host services on a host without launchd each process
+//! has its own ([`crate::bridge`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ mod xpc_service;
 const XPC_REQUEST: i32 = 0x4000_0000;
 const XPC_REPLY: i32 = 0x2000_0000;
 const REGISTER: i32 = XPC_REQUEST | 204;
+const CHECK_IN: i32 = XPC_REQUEST | 206;
 const LOOK_UP: i32 = XPC_REQUEST | 207;
 const XPC_HEADER: [u8; 8] = *b"CPX@\x05\0\0\0";
 const DICTIONARY: u32 = 0xf000;
@@ -35,6 +38,7 @@ const MACH_SEND: u32 = 0xd000;
 const BOOTSTRAP_DOMAIN: u64 = 7;
 const SERVICE_NOT_FOUND: i64 = 124; // libxpc maps this to BOOTSTRAP_UNKNOWN_SERVICE.
 const NAME_IN_USE: i64 = 1101;
+const SERVICE_ACTIVE: i64 = 1103;
 const MAX_SERVICES: usize = 1024;
 const MAX_NAME_BYTES: usize = 127;
 
@@ -51,13 +55,21 @@ pub(crate) struct Namespace {
     pub(super) fsevents: fsevents::Service,
 }
 
+impl std::fmt::Debug for Namespace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.services.keys()).finish()
+    }
+}
+
 struct Registration {
     pid: i32,
     port: Arc<Port>,
 }
 
 impl Namespace {
-    fn register(&mut self, pid: i32, name: &str, port: &Arc<Port>) -> Result<(), i64> {
+    /// Makes room for service `name`; `taken` is the error for a name that
+    /// has a live port.
+    fn vacate(&mut self, name: &str, taken: i64) -> Result<(), i64> {
         self.services.retain(|_, existing| {
             let mut state = existing.port.state.lock().unwrap();
             if state.dead {
@@ -67,11 +79,36 @@ impl Namespace {
             !state.dead
         });
         if name == fsevents::NAME || self.services.contains_key(name) {
-            return Err(NAME_IN_USE);
+            return Err(taken);
         }
         if self.services.len() == MAX_SERVICES {
             return Err(i64::from(Errno::ENOSPC.0));
         }
+        Ok(())
+    }
+
+    /// Makes service `name` and gives its receive right to the caller, as
+    /// launchd does also for a name that no job declares.
+    fn check_in(&mut self, pid: i32, name: &str) -> Result<Right, i64> {
+        self.vacate(name, SERVICE_ACTIVE)?;
+        let port = Port::new(KObject::None);
+        {
+            let mut state = port.state.lock().unwrap();
+            state.srights = 1;
+            state.guest_service = true;
+        }
+        self.services.insert(
+            name.to_owned(),
+            Registration {
+                pid,
+                port: port.clone(),
+            },
+        );
+        Ok(Right::Receive(port))
+    }
+
+    fn register(&mut self, pid: i32, name: &str, port: &Arc<Port>) -> Result<(), i64> {
+        self.vacate(name, NAME_IN_USE)?;
         let mut state = port.state.lock().unwrap();
         if state.dead || state.host.is_some() || port.kobject != KObject::None {
             return Err(i64::from(Errno::EINVAL.0));
@@ -102,6 +139,18 @@ impl Namespace {
         }
         state.srights += 1;
         Ok(Right::Send(port.clone()))
+    }
+}
+
+/// Runs `f` on the names the process's bootstrap port serves: its closed
+/// family's, or its own when it is a process of a host without launchd.
+fn with_namespace<T>(proc: &Proc, f: impl FnOnce(&mut Namespace) -> T) -> Option<T> {
+    match &proc.family {
+        Some(family) => Some(family.bootstrap(f)),
+        None => proc
+            .bridge
+            .names()
+            .map(|names| f(&mut names.lock().unwrap())),
     }
 }
 
@@ -518,22 +567,34 @@ pub(super) fn deliver(ctx: &mut Ctx<'_>, port: &Arc<Port>, mut message: Message)
         return;
     }
     let dest = message.reply.take().unwrap();
-    let (id, body, items) = if matches!(message.id, REGISTER | LOOK_UP) {
-        let result = match (proc.family.as_ref(), request(&message)) {
-            (Some(family), Some(request)) if Arc::ptr_eq(port, request.domain) => {
-                family.bootstrap(|namespace| match (message.id, request.service) {
+    let (id, body, items) = if message.id == CHECK_IN {
+        let result = request(&message)
+            .filter(|request| Arc::ptr_eq(port, request.domain))
+            .and_then(|request| {
+                with_namespace(proc, |namespace| namespace.check_in(proc.pid, request.name))
+            })
+            .unwrap_or(Err(i64::from(Errno::EINVAL.0)))
+            .map(|right| xpc_service::Reply::Endpoint(right, disp::MOVE_RECEIVE));
+        let (body, items) = application_reply(message.sender, result);
+        (XPC_REPLY, body, items)
+    } else if matches!(message.id, REGISTER | LOOK_UP) {
+        let closed = proc.family.is_some();
+        let result = request(&message)
+            .filter(|request| Arc::ptr_eq(port, request.domain))
+            .and_then(|request| {
+                with_namespace(proc, |namespace| match (message.id, request.service) {
                     (REGISTER, Some(service)) => namespace
                         .register(proc.pid, request.name, service)
                         .map(|()| None),
-                    (LOOK_UP, None) if request.name == fsevents::NAME => {
+                    // The event service reads the closed file system.
+                    (LOOK_UP, None) if closed && request.name == fsevents::NAME => {
                         Ok(Some(namespace.fsevents.endpoint()))
                     }
                     (LOOK_UP, None) => namespace.lookup(request.name).map(Some),
                     _ => Err(i64::from(Errno::EINVAL.0)),
                 })
-            }
-            _ => Err(i64::from(Errno::EINVAL.0)),
-        };
+            })
+            .unwrap_or(Err(i64::from(Errno::EINVAL.0)));
         let (body, items) = reply_payload(message.sender, result);
         (XPC_REPLY, body, items)
     } else if (message.id as u32) >> 24 == (XPC_REQUEST as u32) >> 24 {
@@ -686,6 +747,34 @@ mod tests {
         assert!(request(&message).is_some());
         message.items[0].0 += 4;
         assert!(request(&message).is_none());
+    }
+
+    #[test]
+    fn bootstrap_check_in_makes_a_service_until_its_port_dies() {
+        let mut namespace = Namespace::default();
+        let Ok(Right::Receive(port)) = namespace.check_in(1000, "rax") else {
+            panic!("no receive right");
+        };
+        assert!(port.state.lock().unwrap().guest_service);
+        assert_eq!(port.state.lock().unwrap().srights, 1);
+        // The codes launchd answers with.
+        assert!(matches!(
+            namespace.check_in(1000, "rax"),
+            Err(SERVICE_ACTIVE)
+        ));
+        let other = Port::new(KObject::None);
+        assert_eq!(namespace.register(1000, "rax", &other), Err(NAME_IN_USE));
+        assert!(matches!(namespace.lookup("rax"), Ok(Right::Send(p)) if Arc::ptr_eq(&p, &port)));
+        port.state.lock().unwrap().dead = true;
+        assert!(matches!(namespace.lookup("rax"), Err(SERVICE_NOT_FOUND)));
+        assert!(matches!(
+            namespace.check_in(1000, "rax"),
+            Ok(Right::Receive(p)) if !Arc::ptr_eq(&p, &port)
+        ));
+        // A check-in names the service and the domain, as a lookup does.
+        let mut message = lookup_message();
+        message.id = CHECK_IN;
+        assert_eq!(request(&message).unwrap().name, "rax");
     }
 
     #[test]

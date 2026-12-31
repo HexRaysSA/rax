@@ -7,6 +7,8 @@
 //! with the host (it runs on the host's user space): on a macOS host their
 //! requests go to the host ([`host`]), except for the few nodes the
 //! emulation decides (the boot time, the stack, the argument limit, ...).
+//! Another host answers them from the recording of a macOS kernel in the
+//! guest root ([`snapshot`]), or has only the emulation's nodes without one.
 //! Writes are refused (`EPERM`) once the node is found: the emulated
 //! machine's settings are fixed and the host's are not the guest's to
 //! change.
@@ -27,6 +29,8 @@ mod ipcs;
 mod kern_proc;
 mod machine;
 mod procargs;
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) mod snapshot;
 pub mod tree;
 
 use crate::abi::Errno;
@@ -37,7 +41,7 @@ use crate::syscall::Ctx;
 /// Only the reclaim host-services selector calls this; embedded selection never
 /// invokes it. Missing or malformed host data has no valid advertised level.
 pub(crate) fn vm_pressure_level() -> Option<u32> {
-    if !host::AVAILABLE {
+    if !host::available() {
         return None;
     }
     let oid = host::oid_of("kern.memorystatus_vm_pressure_level").ok()?;
@@ -47,6 +51,16 @@ pub(crate) fn vm_pressure_level() -> Option<u32> {
         return None;
     }
     Some(u32::from_ne_bytes(reply.data.try_into().ok()?))
+}
+
+/// The recorded kernel's `kern.version`, without its NUL.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn recorded_kernel_version() -> Option<Vec<u8>> {
+    let mut version = host::sysctl(&[1, 4], Some(512), None)?.data;
+    while version.last() == Some(&0) {
+        version.pop();
+    }
+    (!version.is_empty()).then_some(version)
 }
 
 /// `CTL_MAXNAME`.
@@ -476,7 +490,7 @@ fn meta_next(ctx: &Ctx<'_>, args: &[i32], req: &mut Req) -> Result<(), Errno> {
 
 /// The operating system's leaf after `oid`, past the emulated subtrees.
 fn system_next(ctx: &Ctx<'_>, oid: &[i32]) -> Option<Vec<i32>> {
-    if !ctx.proc.config.host_services || !host::AVAILABLE {
+    if !ctx.proc.config.host_services || !host::available() {
         return system_rows(ctx)
             .filter(|row| !row.is_node())
             .map(|row| row.oid)
@@ -560,7 +574,9 @@ impl Override {
 
 fn system_overrides(ctx: &Ctx<'_>) -> impl Iterator<Item = &'static Override> + use<> {
     let config = &ctx.proc.config;
-    let closed = !config.host_services;
+    // Without the nodes of a macOS kernel the guest is as closed as an
+    // embedded one here.
+    let closed = !config.host_services || !host::available();
     let installed = closed && config.native_kernel_info.is_some();
     OVERRIDES
         .iter()
@@ -607,7 +623,7 @@ static OVERRIDES: &[Override] = &[
         Value::string(b"Darwin")
     }),
     Override::new("kern.version", &[1, 4], 0x81e0_0003, "A", "", |ctx| {
-        if ctx.proc.config.host_services {
+        if ctx.proc.config.host_services && host::available() {
             Value::Host
         } else {
             let version = ctx

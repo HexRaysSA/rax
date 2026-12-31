@@ -729,7 +729,7 @@ impl DarwinProcess {
 /// program), or with `carried`, the process that execs `image`.
 /// A closed exec reuses its validated `supplied_vfs`.
 pub(crate) fn start(
-    config: DarwinConfig,
+    mut config: DarwinConfig,
     mut image: ImageFile,
     carried: Option<Carried>,
     supplied_vfs: Option<&Vfs>,
@@ -738,6 +738,16 @@ pub(crate) fn start(
         Some(vfs) => vfs.clone(),
         None => super::embedding::prepare(&config, &mut image)?,
     };
+    // An exec after a `chdir` resolves the same root.
+    config.root.clone_from(&vfs.root);
+    #[cfg(not(target_os = "macos"))]
+    if config.host_services
+        && let Some(root) = &config.root
+    {
+        use syscall::bsd::sysctl::snapshot;
+        snapshot::load(root)
+            .map_err(|e| SpawnError::Io(root.join(snapshot::PATH).display().to_string(), e))?;
+    }
     let abi = loader::choose_abi(&image.bytes, config.abi)
         .map_err(|e| SpawnError::Load(LoadError::Image(e)))?;
     let reserved = match abi {

@@ -9,7 +9,7 @@ use crate::syscall::Ctx;
 use rax_user_core::mm::{Backing, Vma};
 
 /// `PROC_PID*` flavors.
-mod f {
+pub(super) mod f {
     pub const LISTFDS: i32 = 1;
     pub const TASKALLINFO: i32 = 2;
     pub const TBSDINFO: i32 = 3;
@@ -46,6 +46,7 @@ mod f {
 }
 
 /// These projections use the guest's task and threads without querying host PIDs.
+#[cfg(target_os = "macos")]
 pub(in crate::syscall::bsd) fn allowed_closed_own(flavor: i32) -> bool {
     matches!(
         flavor,
@@ -144,7 +145,7 @@ const PROC_REGION_SHARED: u32 = 2;
 
 /// The size a flavor's buffer must have (`proc_pidinfo`'s size switch);
 /// `None` for an unknown flavor.
-fn min_size(flavor: i32, null: bool) -> Option<u32> {
+pub(super) fn min_size(flavor: i32, null: bool) -> Option<u32> {
     Some(match flavor {
         f::LISTFDS | f::LISTFILEPORTS | f::LISTUPTRS | f::LISTDYNKQUEUES if null => 0,
         f::VMRTFAULTINFO if null => 0,
@@ -451,10 +452,14 @@ fn bsdinfo(ctx: &Ctx<'_>) -> Result<Out, Errno> {
     Ok(o)
 }
 
-/// `PROC_PIDT_SHORTBSDINFO`: as the full record's, without the session
-/// flags.
+/// `PROC_PIDT_SHORTBSDINFO` of the calling process.
 fn shortbsdinfo(ctx: &Ctx<'_>) -> Result<Out, Errno> {
-    let b = bsdinfo(ctx)?;
+    Ok(shorten(&bsdinfo(ctx)?))
+}
+
+/// `struct proc_bsdshortinfo` from the full record: as the full record's,
+/// without the session flags.
+pub(super) fn shorten(b: &Out) -> Out {
     let w = |off: usize| u32::from_le_bytes(b.0[off..off + 4].try_into().expect("4 bytes"));
     let mut o = Out::new(64);
     o.u32(0, w(12))
@@ -469,7 +474,25 @@ fn shortbsdinfo(ctx: &Ctx<'_>) -> Result<Out, Errno> {
         .u32(48, w(32))
         .u32(52, w(36))
         .u32(56, w(40));
-    Ok(o)
+    o
+}
+
+/// `proc_pid_rusage` of the calling process: the executable's UUID with the
+/// task's processor time and memory. The other counters are not kept.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn rusage(ctx: &mut Ctx<'_>, a: &Args) -> SysResult {
+    let size = super::rusage_size(a.flavor);
+    if size == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let task = taskinfo(ctx).0;
+    let mut o = Out::new(size);
+    o.bytes(0, &ctx.proc.program.main.uuid.unwrap_or_default())
+        .bytes(16, &task[16..32]) // User and system time.
+        .bytes(64, &task[8..16]) // Resident size.
+        .bytes(72, &task[8..16]); // Physical footprint.
+    ctx.write(a.buffer, &o.0)?;
+    Ok(Rv::one(0))
 }
 
 /// The host's unique identifier of this process.

@@ -53,7 +53,7 @@ command analyzes eBPF and SBPF instruction bytes, but it does not load programs.
 ### User-mode programs
 
 - [Linux ELF](docs/getting-started/linux-programs.md) on Linux and macOS supports x86-64, AArch64 and RV64, with partial i386 and Arm EABI compatibility. Guest threads can run in parallel or use `--threading-mode deterministic` for single-threaded execution.
-- [macOS Mach-O](docs/architecture/user-mode/darwin.md) supports x86-64 and arm64 guests using macOS system libraries.
+- [macOS Mach-O](docs/architecture/user-mode/darwin.md) supports x86-64 and arm64 guests using macOS system libraries. On Linux hosts, arm64 programs run from a [guest root made from a Mac](docs/architecture/user-mode/darwin.md#linux-hosts), without sockets, IOKit or system services.
 - [Windows PE](docs/architecture/user-mode/windows.md) runs on Windows and Unix hosts. Windows uses installed system DLLs by default. Select `--windows-libraries builtin` for portable DLL services.
 
 ## Documentation

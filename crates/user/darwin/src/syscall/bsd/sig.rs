@@ -370,6 +370,51 @@ pub fn kill(ctx: &mut Ctx<'_>, pid: i32, sig: i32, posix: i32) -> SysResult {
     Err(Errno::ENOTSUP)
 }
 
+/// Shows the reason a process gives for its end, where the kernel would write
+/// a crash report.
+fn report_reason(ctx: &Ctx<'_>, namespace: u32, code: u64, string: u64) {
+    /// `EXIT_REASON_USER_DESC_MAX_LEN`.
+    const DESCRIPTION_MAX: usize = 1024;
+    if ctx.proc.config.warn_unhandled() {
+        let text = (string != 0)
+            .then(|| ctx.cstr(string, DESCRIPTION_MAX).ok())
+            .flatten()
+            .unwrap_or_default();
+        eprintln!(
+            "rax-user: the program ends itself: namespace {namespace}, code {code:#x}: {}",
+            String::from_utf8_lossy(&text)
+        );
+    }
+}
+
+/// `abort_with_payload(reason_namespace, reason_code, payload, payload_size,
+/// reason_string, reason_flags)`: `SIGABRT` for the calling thread. The call
+/// returns when the thread blocks or handles the signal.
+pub fn abort_with_payload(ctx: &mut Ctx<'_>, namespace: u32, code: u64, string: u64) -> SysResult {
+    report_reason(ctx, namespace, code, string);
+    let (own, tid) = (Origin::own(ctx.proc), ctx.thread.tid);
+    signal::psignal_thread(ctx.proc, Some(ctx.thread), tid, signal::SIGABRT, own);
+    Ok(Rv::one(0))
+}
+
+/// `terminate_with_payload(pid, reason_namespace, reason_code, payload,
+/// payload_size, reason_string, reason_flags)`: `SIGKILL` for the process.
+pub fn terminate_with_payload(
+    ctx: &mut Ctx<'_>,
+    pid: i32,
+    namespace: u32,
+    code: u64,
+    string: u64,
+) -> SysResult {
+    if pid <= 0 {
+        return Err(Errno::EINVAL);
+    }
+    if pid == ctx.proc.pid {
+        report_reason(ctx, namespace, code, string);
+    }
+    kill(ctx, pid, SIGKILL, 1)
+}
+
 /// `__pthread_kill(thread_port, sig)`.
 pub fn pthread_kill(ctx: &mut Ctx<'_>, port: u32, sig: i32) -> SysResult {
     let tid = if port == ctx.thread.port {

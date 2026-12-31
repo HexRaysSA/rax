@@ -1,4 +1,5 @@
-//! Bulk attribute records for directories in the closed Darwin filesystem.
+//! Bulk attribute records for directories in the closed Darwin filesystem, and
+//! of a Linux host.
 use super::{
     Ctx, END_OF_DIRECTORY, EmbeddedFile, Errno, FileKind, Rv, SysResult, read_descriptor_slots,
 };
@@ -77,7 +78,7 @@ impl Request {
         Ok(Self { common, file })
     }
 
-    fn append_record(&self, out: &mut Vec<u8>, name: &str, stat: Stat) {
+    fn append_record(&self, out: &mut Vec<u8>, name: impl AsRef<[u8]>, stat: Stat) {
         let object_type = stat.vnode_type();
         // Native directory records omit the file group even with
         // FSOPT_PACK_INVAL_ATTRS.
@@ -89,11 +90,12 @@ impl Request {
     fn pack_record(
         &self,
         out: &mut Vec<u8>,
-        name: &str,
+        name: impl AsRef<[u8]>,
         stat: Stat,
         object_type: u32,
         file: u32,
     ) -> usize {
+        let name = name.as_ref();
         let start = out.len();
         out.extend_from_slice(&0u32.to_le_bytes()); // Overall record length.
         for mask in [self.common, 0, 0, file, 0] {
@@ -136,7 +138,7 @@ impl Request {
         let name_len = (name.len() + 1) as u32;
         out[reference..reference + 4].copy_from_slice(&offset.to_le_bytes());
         out[reference + 4..reference + 8].copy_from_slice(&name_len.to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(name);
         out.resize((out.len() + 1).next_multiple_of(4), 0);
         start
     }
@@ -259,6 +261,102 @@ pub(in crate::syscall::bsd) fn getattrlistbulk(
         next as u64
     };
     Ok(Rv::one((next - first) as u64))
+}
+
+/// `getattrlistbulk` for a host directory: records from the descriptor's
+/// position on, which moves past the entries that fit.
+#[cfg(target_os = "linux")]
+pub(in crate::syscall::bsd) fn getattrlistbulk_host(
+    ctx: &Ctx<'_>,
+    fd: i32,
+    attrlist: u64,
+    buffer: u64,
+    size: u64,
+    options: u64,
+) -> SysResult {
+    use crate::host;
+    let dir = ctx.proc.fds.file(fd)?.host_fd().ok_or(Errno::EBADF)?;
+    if size == 0 {
+        return Err(Errno::EINVAL);
+    }
+    if Stat::from_host(&host::fstat(dir)?).vnode_type() != 2 {
+        return Err(Errno::ENOTDIR);
+    }
+    let limit = size.min(MAX_BUFFER) as usize;
+    let request = if options & FSOPT_ATTR_CMN_EXTENDED != 0 {
+        SuppliedRequest::Extended(attributes::Request::read_bulk(ctx, attrlist, options)?)
+    } else {
+        SuppliedRequest::Basic(Request::read(ctx, attrlist, options)?)
+    };
+    let volume = host::linux::statfs(&ctx.proc.vfs, dir)?;
+    let path = host::fd_path(dir).map(|path| ctx.proc.vfs.guest_path(&path));
+    let (mut output, mut count) = (Vec::new(), 0);
+    // A batch is read ahead of the entries that turn out to fit.
+    // SAFETY: lseek takes no pointers.
+    let rewind = |position| unsafe { libc::lseek(dir, position, libc::SEEK_SET) };
+    'fill: loop {
+        let (records, mut position) = host::linux::dirents(dir, 32 << 10)?;
+        if records.is_empty() {
+            break;
+        }
+        let mut rest = records.as_slice();
+        while !rest.is_empty() {
+            let (record, following) =
+                rest.split_at(usize::from(u16::from_le_bytes([rest[16], rest[17]])));
+            rest = following;
+            let next = i64::from_le_bytes(record[8..16].try_into().expect("8 bytes"));
+            let name = &record[21..21 + usize::from(u16::from_le_bytes([record[18], record[19]]))];
+            if matches!(name, b"." | b"..") {
+                position = next;
+                continue;
+            }
+            let host_name = std::ffi::CString::new(name).map_err(|_| Errno::EIO)?;
+            let stat = match host::fstatat(dir, &host_name, libc::AT_SYMLINK_NOFOLLOW) {
+                Ok(stat) => Stat::from_host(&stat),
+                // Removed since the directory was read.
+                Err(Errno::ENOENT) => {
+                    position = next;
+                    continue;
+                }
+                Err(error) => {
+                    rewind(position);
+                    return Err(error);
+                }
+            };
+            let start = output.len();
+            match &request {
+                SuppliedRequest::Basic(request) => request.append_record(&mut output, name, stat),
+                SuppliedRequest::Extended(request) => {
+                    let mut child = path.clone().ok_or(Errno::ENOENT)?;
+                    if child.last() != Some(&b'/') {
+                        child.push(b'/');
+                    }
+                    child.extend_from_slice(name);
+                    output.extend(attributes::pack(
+                        request,
+                        &child,
+                        stat,
+                        &volume,
+                        false,
+                        attributes::ForkSizes::default(),
+                    ));
+                    Request::finish_record(&mut output, start, limit);
+                }
+            }
+            if output.len() > limit {
+                output.truncate(start);
+                rewind(position);
+                if count == 0 {
+                    return Err(Errno::ERANGE);
+                }
+                break 'fill;
+            }
+            position = next;
+            count += 1;
+        }
+    }
+    ctx.write(buffer, &output)?;
+    Ok(Rv::one(count))
 }
 
 fn descriptor_bulk_records(

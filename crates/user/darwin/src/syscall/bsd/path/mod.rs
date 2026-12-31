@@ -946,7 +946,13 @@ pub fn statfs64(ctx: &mut Ctx<'_>, path: u64, buf: u64) -> SysResult {
             ctx.write(buf, &crate::abi::types::Statfs::from_host(&s).bytes())?;
             Ok(Rv::one(0))
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let volume = host::linux::statfs_path(&ctx.proc.vfs, &cpath)?;
+            ctx.write(buf, &volume.bytes())?;
+            Ok(Rv::one(0))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (cpath, buf);
             Err(Errno::ENOSYS)

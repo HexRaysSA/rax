@@ -145,8 +145,10 @@ See [Embedding](../embedding.md).
 The behavior reference is the vendored
 [XNU 12377.121.6 source](../specifications/darwin/xnu-12377.121.6.provenance.md).
 With host services, programs use the host's macOS libraries or a guest root given
-with `--sysroot`. The closed profile uses supplied files and also runs on Windows
-and Linux hosts. The
+with `--sysroot`. A Linux host needs such a root, made from a Mac, and has no
+sockets or system services for the guest
+([Linux hosts](user-mode/darwin.md#linux-hosts)). The closed profile uses
+supplied files and also runs on Windows and Linux hosts. The
 [Darwin reference](user-mode/darwin.md) describes process construction,
 `fork`, `execve`, and `posix_spawn`, kernel entry, Mach IPC and the MIG
 servers, the shared region, sockets, process information, the emulated

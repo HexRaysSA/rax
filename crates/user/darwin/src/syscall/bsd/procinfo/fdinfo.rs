@@ -16,7 +16,7 @@ use crate::syscall::Ctx;
 use crate::wait::WaitKey;
 
 /// `PROC_PIDFD*` flavors.
-mod f {
+pub(super) mod f {
     pub const VNODEINFO: i32 = 1;
     pub const VNODEPATHINFO: i32 = 2;
     pub const SOCKETINFO: i32 = 3;

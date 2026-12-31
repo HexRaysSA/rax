@@ -26,7 +26,7 @@ pub mod path;
 #[cfg(target_os = "macos")]
 pub mod persona;
 pub mod proc;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 pub mod procinfo;
 pub mod pthread;
 pub mod ptrace;
@@ -391,6 +391,20 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
         nr::FGETATTRLIST => path::getattrlistat(ctx, Some(i(0)), None, a[1], a[2], a[3], a[4]),
         #[cfg(target_os = "macos")]
         nr::GETATTRLISTBULK => attr::getattrlistbulk(ctx, i(0), a[1], a[2], a[3], a[4]),
+        #[cfg(target_os = "linux")]
+        nr::GETATTRLIST => {
+            path::attributes::get_host(ctx, AT_FDCWD, Some(a[0]), a[1], a[2], a[3], a[4])
+        }
+        #[cfg(target_os = "linux")]
+        nr::GETATTRLISTAT => {
+            path::attributes::get_host(ctx, i(0), Some(a[1]), a[2], a[3], a[4], a[5])
+        }
+        #[cfg(target_os = "linux")]
+        nr::FGETATTRLIST => {
+            path::attributes::get_host(ctx, i(0), None, a[1], a[2], a[3], u64::from(u(4)))
+        }
+        #[cfg(target_os = "linux")]
+        nr::GETATTRLISTBULK => file::getattrlistbulk_host(ctx, i(0), a[1], a[2], a[3], a[4]),
         #[cfg(target_os = "macos")]
         nr::SETATTRLIST => attr::setattrlist(ctx, a[0], a[1], a[2], a[3], a[4]),
         #[cfg(target_os = "macos")]
@@ -487,9 +501,9 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
         nr::SETTID => proc::settid(ctx, u(0), u(1)),
         nr::SETTID_WITH_PID => proc::settid_with_pid(ctx, i(0), i(1)),
         nr::UMASK => misc::umask(ctx, u(0)),
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         nr::PROC_INFO => procinfo::proc_info(ctx, i(0), i(1), u(2), a[3], a[4], i(5)),
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         nr::PROC_INFO_EXTENDED_ID => {
             procinfo::proc_info_extended_id(ctx, i(0), i(1), u(2), u(3), a[4], a[5], a[6], i(7))
         }
@@ -624,6 +638,8 @@ pub fn call(ctx: &mut Ctx<'_>, number: u32, a: &[u64; 8]) -> SysResult {
         nr::SIGRETURN => sig::sigreturn(ctx, a[0], u(1), a[2]),
         nr::KILL => sig::kill(ctx, i(0), i(1), i(2)),
         nr::PTHREAD_KILL => sig::pthread_kill(ctx, u(0), i(1)),
+        nr::ABORT_WITH_PAYLOAD => sig::abort_with_payload(ctx, u(0), a[1], a[4]),
+        nr::TERMINATE_WITH_PAYLOAD => sig::terminate_with_payload(ctx, i(0), u(1), a[2], a[5]),
         nr::SETITIMER => sig::setitimer(ctx, u(0), a[1], a[2]),
         nr::GETITIMER => sig::getitimer(ctx, u(0), a[1]),
         nr::DISABLE_THREADSIGNAL => pthread::disable_threadsignal(ctx),

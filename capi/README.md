@@ -977,6 +977,8 @@ manifest and executable must come from the installed read-only mounts.
 The service runs as a separate guest process and receives its Mach endpoint
 through the guest bootstrap server. The service's subsequent startup still
 depends on the guest support for its sandbox and other OS facilities.
+A guest process can also check in a service name of its own, which the other
+processes of its session can look up.
 
 The installed macOS runtime exposes system sandbox profile files directly
 under `/System/Library/Sandbox/Profiles` as read-only data. This lets guest

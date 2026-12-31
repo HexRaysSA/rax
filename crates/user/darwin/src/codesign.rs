@@ -398,6 +398,17 @@ fn embedded_signature(program: &super::loader::LoadedProgram) -> Option<Embedded
 struct EmbeddedSignature {
     has_entitlements: bool,
     restricts_environment: bool,
+    /// The end of the pages its code directory covers (`csb_end_offset`).
+    #[cfg_attr(any(target_os = "macos", not(unix)), allow(dead_code))]
+    signed_end: u64,
+}
+
+/// The end of the file range that the signature `bytes` covers, from the
+/// start of the signed image; `None` for a malformed signature. The hashes
+/// are not checked against the file.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn signed_end(bytes: &[u8]) -> Option<u64> {
+    parse_signature(bytes).map(|signature| signature.signed_end)
 }
 
 /// Inspect the selected Mach-O slice's embedded SuperBlob. The index and
@@ -422,6 +433,7 @@ fn parse_signature(bytes: &[u8]) -> Option<EmbeddedSignature> {
     let index_end = 12usize.checked_add(count.checked_mul(8)?)?;
     let index = bytes.get(12..index_end)?;
     let mut restriction = None;
+    let mut signed_end = 0;
     let mut has_entitlements = false;
     for entry in index.chunks_exact(8) {
         let slot = word(entry, 0)?;
@@ -436,6 +448,9 @@ fn parse_signature(bytes: &[u8]) -> Option<EmbeddedSignature> {
             let flags = word(blob, 12)?;
             let platform = blob[38];
             restriction = Some(flags & cs::RESTRICT != 0 || platform != 0);
+            // codeLimit, rounded up to the hashed page size.
+            let page = 1u64.checked_shl(u32::from(blob[39]))?;
+            signed_end = u64::from(word(blob, 32)?).next_multiple_of(page);
         }
         has_entitlements |=
             matches!(slot, 5 | 7) || matches!(magic, ENTITLEMENTS | DER_ENTITLEMENTS);
@@ -443,6 +458,7 @@ fn parse_signature(bytes: &[u8]) -> Option<EmbeddedSignature> {
     Some(EmbeddedSignature {
         has_entitlements,
         restricts_environment: restriction?,
+        signed_end,
     })
 }
 
@@ -868,6 +884,32 @@ fn ask(pid: i32) -> Option<Signature> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signature_covers_whole_hashed_pages_up_to_its_code_limit() {
+        // A SuperBlob with one code directory of 44 bytes in slot 0.
+        let signature = |code_limit: u32, page_shift: u8| {
+            let mut directory = [0u8; 44];
+            directory[..4].copy_from_slice(&0xfade_0c02u32.to_be_bytes());
+            directory[4..8].copy_from_slice(&44u32.to_be_bytes());
+            directory[32..36].copy_from_slice(&code_limit.to_be_bytes());
+            directory[39] = page_shift;
+            let head = [0xfade_0cc0u32, 20 + 44, 1, 0, 20];
+            let mut bytes: Vec<u8> = head.iter().flat_map(|w| w.to_be_bytes()).collect();
+            bytes.extend(directory);
+            bytes
+        };
+        let end = |bytes: &[u8]| parse_signature(bytes).map(|signature| signature.signed_end);
+        assert_eq!(end(&signature(0x1_0001, 12)), Some(0x1_1000));
+        assert_eq!(end(&signature(0x1_0000, 12)), Some(0x1_0000));
+        assert_eq!(end(&signature(0x1_0001, 14)), Some(0x1_4000));
+        assert_eq!(end(&signature(u32::MAX, 12)), Some(1 << 32));
+        // A shift no page has, a blob cut short, and another magic number.
+        assert_eq!(end(&signature(1, 64)), None);
+        let whole = signature(0x1000, 12);
+        assert_eq!(end(&whole[..whole.len() - 1]), None);
+        assert_eq!(end(&[0; 64]), None);
+    }
 
     #[test]
     fn closed_trace_preparation_does_not_spawn_a_host_image() {

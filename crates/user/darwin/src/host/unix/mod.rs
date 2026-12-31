@@ -8,6 +8,9 @@ use crate::abi::Errno;
 use crate::fd::FdTable;
 use crate::filesystem::Vfs;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 /// A host call's result: `Err` with the translated `errno` when negative.
 pub fn check(r: libc::c_int) -> Result<libc::c_int, Errno> {
     if r < 0 { Err(Errno::last()) } else { Ok(r) }
@@ -84,9 +87,17 @@ pub fn fd_path(fd: i32) -> Option<Vec<u8>> {
             let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
             return Some(buf[..n].to_vec());
         }
+        None
     }
-    let _ = fd;
-    None
+    #[cfg(target_os = "linux")]
+    {
+        linux::fd_path(fd)
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+    {
+        let _ = fd;
+        None
+    }
 }
 
 /// `fstat` on a host descriptor.

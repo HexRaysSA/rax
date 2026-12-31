@@ -28,6 +28,8 @@ use rax_user_core::supplied_fs::Kind;
 mod closed_pipe;
 mod embedded;
 pub(super) use embedded::getattrlistbulk;
+#[cfg(target_os = "linux")]
+pub(super) use embedded::getattrlistbulk_host;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod fifo_io;
 #[cfg(target_os = "linux")]
@@ -1148,6 +1150,17 @@ pub fn fcntl(ctx: &mut Ctx<'_>, fd: i32, c: i32, arg: u64) -> SysResult {
                 ctx.write(arg, &buf)?;
                 Ok(Rv::one(0))
             }
+            #[cfg(not(target_os = "macos"))]
+            F_GETPATH | F_GETPATH_NOFIRMLINK => {
+                let path = crate::host::fd_path(h).ok_or(Errno::ENOENT)?;
+                let mut buf = ctx.proc.vfs.guest_path(&path);
+                if buf.len() >= super::super::util::MAXPATHLEN {
+                    return Err(Errno::ENOSPC);
+                }
+                buf.resize(super::super::util::MAXPATHLEN, 0);
+                ctx.write(arg, &buf)?;
+                Ok(Rv::one(0))
+            }
             F_NOCACHE | F_RDAHEAD | F_FULLFSYNC | F_BARRIERFSYNC | F_SETNOSIGPIPE
             | F_GETNOSIGPIPE | F_GETPROTECTIONCLASS | F_FLUSH_DATA => {
                 #[cfg(target_os = "macos")]
@@ -1262,7 +1275,8 @@ fn flock_cmd(ctx: &mut Ctx<'_>, h: i32, c: i32, arg: u64) -> SysResult {
 /// `F_ADDFILESIGS*`: registers the code signature at `fs_blob_start`
 /// (an offset into the file, relative to `fs_file_start`). On a macOS host
 /// the host kernel registers it for the file and reports the signed
-/// range's end, which `F_ADDFILESIGS_RETURN` copies out.
+/// range's end, which `F_ADDFILESIGS_RETURN` copies out. On another host the
+/// emulator reads that end from the signature.
 #[cfg(unix)]
 fn addfilesigs(ctx: &mut Ctx<'_>, h: i32, c: i32, arg: u64) -> SysResult {
     let raw = ctx.read(arg, 32)?;
@@ -1280,8 +1294,28 @@ fn addfilesigs(ctx: &mut Ctx<'_>, h: i32, c: i32, arg: u64) -> SysResult {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (h, c, raw);
-        Err(Errno::ENOTSUP)
+        // CS_MAX_BLOB_SIZE.
+        const MAX_BLOB: u64 = 40 << 20;
+        let field = |at: usize| u64::from_le_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
+        let (file_start, blob_start, blob_size) = (field(0), field(8), field(16));
+        if blob_size > MAX_BLOB {
+            return Err(Errno::E2BIG);
+        }
+        let offset = file_start
+            .checked_add(blob_start)
+            .and_then(|offset| libc::off_t::try_from(offset).ok())
+            .ok_or(Errno::EINVAL)?;
+        let mut blob = vec![0u8; blob_size as usize];
+        // SAFETY: pread writes at most `blob.len()` bytes into `blob`.
+        let n = unsafe { libc::pread(h, blob.as_mut_ptr().cast(), blob.len(), offset) };
+        // What the file does not have reads as zeros.
+        crate::host::check_size(n)?;
+        // The host does not enforce signatures: only their form is checked.
+        let end = crate::codesign::signed_end(&blob).ok_or(Errno::EBADEXEC)?;
+        if c == cmd::F_ADDFILESIGS_RETURN {
+            ctx.write(arg, &end.to_le_bytes())?;
+        }
+        Ok(Rv::one(0))
     }
 }
 
@@ -1410,7 +1444,24 @@ pub fn getdirentries64(ctx: &mut Ctx<'_>, fd: i32, buf: u64, size: u64, pos: u64
         }
         Ok(Rv::one(n as u64))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // A large buffer ends with flags (getdirentries64_ex). Without
+        // GETDIRENTRIES64_EOF the caller asks again and gets no records.
+        const EXTENDED_BUFFER: u64 = 1024;
+        let extended = size >= EXTENDED_BUFFER;
+        let room = size - if extended { 4 } else { 0 };
+        let (records, position) = crate::host::linux::dirents(h, room.min(1 << 20) as usize)?;
+        ctx.write(buf, &records)?;
+        if pos != 0 {
+            ctx.write(pos, &position.to_le_bytes())?;
+        }
+        if extended {
+            ctx.write(buf + room, &0u32.to_le_bytes())?;
+        }
+        Ok(Rv::one(records.len() as u64))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (h, buf, size, pos);
         Err(Errno::ENOSYS)
@@ -1658,7 +1709,13 @@ pub fn fstatfs64(ctx: &mut Ctx<'_>, fd: i32, buf: u64) -> SysResult {
         ctx.write(buf, &crate::abi::types::Statfs::from_host(&s).bytes())?;
         Ok(Rv::one(0))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        let volume = crate::host::linux::statfs(&ctx.proc.vfs, h)?;
+        ctx.write(buf, &volume.bytes())?;
+        Ok(Rv::one(0))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (h, buf);
         Err(Errno::ENOSYS)
@@ -1727,7 +1784,23 @@ pub fn getfsstat64(ctx: &mut Ctx<'_>, buf: u64, bufsize: i32, flags: i32) -> Sys
         }
         Ok(Rv::one(n as u64))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // The guest has one volume, its root; the host has no cached
+        // statistics to refresh.
+        let _ = flags;
+        if buf == 0 {
+            return Ok(Rv::one(1));
+        }
+        if usize::try_from(bufsize).unwrap_or(0) < STATFS64_SIZE {
+            return Ok(Rv::one(0));
+        }
+        let root = crate::host::path(&ctx.proc.vfs, b"/")?;
+        let volume = crate::host::linux::statfs_path(&ctx.proc.vfs, &root)?;
+        ctx.write(buf, &volume.bytes())?;
+        Ok(Rv::one(1))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = flags;
         Err(Errno::ENOSYS)

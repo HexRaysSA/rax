@@ -22,10 +22,13 @@
 //!
 //! Host rights belong to the host process that holds them: a forked or
 //! spawned child (a host fork) starts over, with the host's bootstrap port
-//! again and no other proxy alive. Without a macOS host, or with
-//! `RAX_DARWIN_NO_HOST_SERVICES` set, there is no bridge and no bootstrap
-//! port. An isolated bridge also refuses host services per instance, without
-//! changing the environment or another emulated process's bridge.
+//! again and no other proxy alive. With `RAX_DARWIN_NO_HOST_SERVICES` set,
+//! there is no bridge and no bootstrap port. A host other than macOS has no
+//! launchd: the bootstrap port is then the emulator's own
+//! ([`super::syscall::mach::bootstrap`]), which knows only the names this
+//! process registers. An isolated bridge also refuses host services per
+//! instance, without changing the environment or another emulated process's
+//! bridge.
 
 #[cfg(target_os = "macos")]
 pub mod host;
@@ -40,12 +43,13 @@ use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::mach::exception::Handler;
 use super::mach::ipc::{KObject, Port};
 use super::mach::task::{TaskState, special};
 use super::process::Proc;
+use super::syscall::mach::bootstrap::Namespace;
 
 /// Bumped in every host child: host rights of earlier processes are not
 /// this process's to release.
@@ -172,9 +176,18 @@ pub struct Bridge {
     mirror: mirror::Mirror,
     /// The receive buffer.
     buf: Vec<u8>,
+    /// The names behind the emulator's own bootstrap port, on a host
+    /// without launchd.
+    names: Option<Arc<Mutex<Namespace>>>,
 }
 
 impl Bridge {
+    /// The names behind the emulator's own bootstrap port, if it is the
+    /// process's.
+    pub(crate) fn names(&self) -> Option<&Mutex<Namespace>> {
+        self.names.as_deref()
+    }
+
     /// A bridge that never imports bootstrap/IOKit rights or exports guest
     /// ports to host services. Reset and exec preserve this per-instance choice.
     pub fn isolated() -> Self {
@@ -351,21 +364,31 @@ impl Bridge {
         {
             self.mirror = mirror::Mirror::default();
         }
+        // The old image's receive rights are gone.
+        if let Some(names) = &mut self.names {
+            *names = Arc::default();
+        }
     }
+}
+
+/// Whether the user turned host services off.
+fn refused() -> bool {
+    std::env::var_os("RAX_DARWIN_NO_HOST_SERVICES").is_some()
 }
 
 /// Whether the process may reach the host's services.
 fn enabled() -> bool {
-    cfg!(target_os = "macos") && std::env::var_os("RAX_DARWIN_NO_HOST_SERVICES").is_none()
+    cfg!(target_os = "macos") && !refused()
 }
 
-/// The proxy of the host's bootstrap port for a new process, if any.
+/// The bootstrap port for a new process, if any: the proxy of the host's,
+/// or on a host without launchd the emulator's own.
 fn bootstrap(bridge: &mut Bridge) -> Option<Arc<Port>> {
-    if !bridge.allows_host_services() {
-        return None;
-    }
     #[cfg(target_os = "macos")]
     {
+        if !bridge.allows_host_services() {
+            return None;
+        }
         let name = host::special_port(special::BOOTSTRAP);
         if name == host::NULL || name == host::DEAD {
             return None;
@@ -374,13 +397,16 @@ fn bootstrap(bridge: &mut Bridge) -> Option<Arc<Port>> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = bridge;
-        None
+        if bridge.isolated || refused() {
+            return None;
+        }
+        bridge.names = Some(Arc::default());
+        Some(Port::new(KObject::Bootstrap))
     }
 }
 
-/// The first process's task ports: the bootstrap port is the host's, and
-/// is registered first (as launchd registers it).
+/// The first process's task ports: the bootstrap port is the host's (or
+/// stands for it), and is registered first (as launchd registers it).
 pub fn start(bridge: &mut Bridge, task: &mut TaskState) {
     bridge.reset();
     if let Some(p) = bootstrap(bridge) {

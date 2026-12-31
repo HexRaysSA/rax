@@ -1,4 +1,5 @@
-//! Single-object attribute records in the closed guest namespace.
+//! Single-object attribute records in the closed guest namespace, and of host
+//! files on a Linux host.
 use super::{Ctx, Errno, Rv, SysResult, embedded};
 use crate::abi::types::Stat;
 use crate::fd::FileKind;
@@ -213,15 +214,126 @@ pub(in crate::syscall::bsd) fn get(
     Ok(Rv::one(0))
 }
 
+/// What a record says about the object's volume.
+#[derive(Clone, Copy)]
+pub(in crate::syscall::bsd) struct Volume {
+    fsid: [i32; 2],
+    mount_flags: u32,
+}
+
+impl From<ClosedVolume> for Volume {
+    fn from(volume: ClosedVolume) -> Self {
+        Self {
+            fsid: volume.fsid(),
+            mount_flags: volume.mount_flags(),
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl From<&crate::abi::types::Statfs> for Volume {
+    fn from(volume: &crate::abi::types::Statfs) -> Self {
+        Self {
+            fsid: volume.fsid,
+            mount_flags: volume.flags,
+        }
+    }
+}
+
+/// The record for an attribute list `data` that asks for the sizes of a
+/// volume and nothing else.
+#[cfg(target_os = "linux")]
+fn volume_space(data: &[u8], volume: &crate::abi::types::Statfs) -> Option<Vec<u8>> {
+    let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().expect("4 bytes"));
+    let sizes = [
+        (0x04, volume.blocks),                                   // ATTR_VOL_SIZE
+        (0x08, volume.bfree),                                    // ATTR_VOL_SPACEFREE
+        (0x10, volume.bavail),                                   // ATTR_VOL_SPACEAVAIL
+        (0x80_0000, volume.blocks.saturating_sub(volume.bfree)), // ATTR_VOL_SPACEUSED
+    ];
+    let known = sizes.iter().fold(VOL_INFO, |known, (bit, _)| known | bit);
+    let wanted = word(8);
+    if data[..2] != 5u16.to_le_bytes()
+        || [4, 12, 16, 20].iter().any(|&at| word(at) != 0)
+        || wanted & VOL_INFO == 0
+        || wanted & !known != 0
+    {
+        return None;
+    }
+    let mut record = vec![0; 4];
+    for (bit, blocks) in sizes {
+        if wanted & bit != 0 {
+            record.extend_from_slice(&(blocks * u64::from(volume.bsize)).to_le_bytes());
+        }
+    }
+    Some(finish(record))
+}
+
+/// `getattrlistat` for a host file: `path` relative to `dirfd`, or the file
+/// open at `dirfd`.
+#[cfg(target_os = "linux")]
+pub(in crate::syscall::bsd) fn get_host(
+    ctx: &Ctx<'_>,
+    dirfd: i32,
+    path: Option<u64>,
+    attrlist: u64,
+    buffer: u64,
+    size: u64,
+    options: u64,
+) -> SysResult {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let attributes = ctx.read(attrlist, 24)?;
+    let opened;
+    let fd = if let Some(addr) = path {
+        let (_, path) = super::guest_path(ctx, addr)?;
+        let dir = crate::host::dirfd(&ctx.proc.fds, dirfd)?;
+        let nofollow = if options & (FSOPT_NOFOLLOW | FSOPT_NOFOLLOW_ANY) != 0 {
+            libc::O_NOFOLLOW
+        } else {
+            0
+        };
+        let flags = libc::O_PATH | libc::O_CLOEXEC | nofollow;
+        // SAFETY: `path` is NUL-terminated; O_PATH opens without access rights.
+        let fd = crate::host::check(unsafe { libc::openat(dir, path.as_ptr(), flags) })?;
+        // SAFETY: `fd` is new and has no other owner.
+        opened = unsafe { OwnedFd::from_raw_fd(fd) };
+        opened.as_raw_fd()
+    } else {
+        ctx.proc.fds.file(dirfd)?.host_fd().ok_or(Errno::EBADF)?
+    };
+    let stat = Stat::from_host(&crate::host::fstat(fd)?);
+    let volume = crate::host::linux::statfs(&ctx.proc.vfs, fd)?;
+    if size < 4 {
+        return Err(Errno::ERANGE);
+    }
+    let record = if let Some(record) = volume_space(&attributes, &volume) {
+        record
+    } else {
+        let request = Request::read(&attributes, options)?;
+        let path = crate::host::fd_path(fd).map(|path| ctx.proc.vfs.guest_path(&path));
+        if request.common & (NAME | FULLPATH) != 0 && path.is_none() {
+            return Err(Errno::ENOTSUP);
+        }
+        let path = path.unwrap_or_default();
+        let forks = ForkSizes::read(request.file, stat, None)?;
+        let mountpoint = path == volume.mntonname;
+        pack(&request, &path, stat, &volume, mountpoint, forks)
+    };
+    let copied = size.min(record.len() as u64) as usize;
+    ctx.write(buffer, &record[..copied])?;
+    Ok(Rv::one(0))
+}
+
 pub(in crate::syscall::bsd) fn pack(
     request: &Request,
     path: &[u8],
     stat: Stat,
-    volume: ClosedVolume,
+    volume: impl Into<Volume>,
     mountpoint: bool,
     forks: ForkSizes,
 ) -> Vec<u8> {
-    let fsid = volume.fsid();
+    let Volume { fsid, mount_flags } = volume.into();
     let requested = request.common;
     let report_mask = requested & RETURNED != 0;
     let pack_error = requested & ERROR != 0 && (!report_mask || request.pack_invalid);
@@ -254,7 +366,7 @@ pub(in crate::syscall::bsd) fn pack(
         const CASE_PRESERVING: u32 = 0x200;
         const ATTRLIST: u32 = 0x2;
         if request.volume & VOL_MOUNTFLAGS != 0 {
-            record.extend_from_slice(&volume.mount_flags().to_le_bytes());
+            record.extend_from_slice(&mount_flags.to_le_bytes());
         }
         if request.volume & VOL_CAPABILITIES != 0 {
             let supported = [CASE_SENSITIVE | CASE_PRESERVING, ATTRLIST, 0, 0];
@@ -436,6 +548,41 @@ mod tests {
 
     fn word(bytes: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn volume_sizes_are_in_bytes_and_in_bit_order() {
+        let volume = crate::abi::types::Statfs {
+            bsize: 4096,
+            blocks: 10,
+            bfree: 4,
+            bavail: 3,
+            ..Default::default()
+        };
+        let list = |common: u32, volume: u32| {
+            let mut data = vec![5, 0, 0, 0];
+            for mask in [common, volume, 0, 0, 0] {
+                data.extend_from_slice(&mask.to_le_bytes());
+            }
+            data
+        };
+        // What df asks for.
+        let record = volume_space(&list(0, VOL_INFO | 0x80_0000), &volume).unwrap();
+        assert_eq!(
+            record,
+            [&12u32.to_le_bytes()[..], &24576u64.to_le_bytes()].concat()
+        );
+        let record = volume_space(&list(0, VOL_INFO | 0x80_001c), &volume).unwrap();
+        assert_eq!(word(&record, 0), 36);
+        assert_eq!(
+            [4, 12, 20, 28].map(|at| word(&record, at) / 4096),
+            [10, 4, 3, 6]
+        );
+        // Anything else is for the general packer.
+        assert!(volume_space(&list(NAME, VOL_INFO | 0x04), &volume).is_none());
+        assert!(volume_space(&list(0, 0x04), &volume).is_none());
+        assert!(volume_space(&list(0, VOL_INFO | VOL_CAPABILITIES), &volume).is_none());
     }
 
     #[test]

@@ -2,8 +2,9 @@
 //!
 //! The legacy host profile sees the host's file system, optionally overlaid by a
 //! guest root (`rax-user --sysroot`, QEMU's `-L`): an absolute guest path
-//! that exists under the root resolves there, anything else resolves on
-//! the host. Programs on a macOS host normally use no root, so `dyld` and
+//! that exists under the root resolves there, and so does a missing one whose
+//! directory only the root has (a file the guest makes); anything else
+//! resolves on the host. Programs on a macOS host normally use no root, so `dyld` and
 //! the shared cache are the host's own; on another host the root must hold
 //! them. A supplied resolver instead owns an immutable guest namespace and
 //! refuses all host-path resolution, including paths missing from its inputs.
@@ -80,10 +81,11 @@ pub struct Vfs {
 }
 
 impl Vfs {
-    /// A resolver with an optional root overlay.
+    /// A resolver with an optional root overlay. The guest's `chdir` moves the
+    /// host process, so a relative root is taken against the directory now.
     pub fn new(root: Option<PathBuf>) -> Self {
         Vfs {
-            root,
+            root: root.map(|root| std::path::absolute(&root).unwrap_or(root)),
             supplied: None,
         }
     }
@@ -176,7 +178,12 @@ impl Vfs {
                 && path.first() == Some(&b'/')
             {
                 let under = root.join(Path::new(OsStr::from_bytes(&guest[1..])));
-                if std::fs::symlink_metadata(&under).is_ok() {
+                // A file to make in a directory that only the root has.
+                let new_under = || {
+                    let has_parent = |path: &Path| path.parent().is_some_and(Path::is_dir);
+                    !has_parent(&host) && has_parent(&under)
+                };
+                if std::fs::symlink_metadata(&under).is_ok() || new_under() {
                     return Ok(under);
                 }
             }
@@ -403,6 +410,26 @@ mod tests {
         assert_eq!(
             v.host_path(b"/nonexistent-rax", b"/").unwrap(),
             PathBuf::from("/nonexistent-rax")
+        );
+        // A new file goes where its directory is: in the root when only the
+        // root has it, else on the host.
+        std::fs::create_dir_all(dir.join("rax-only")).unwrap();
+        assert_eq!(
+            v.host_path(b"/rax-only/new", b"/").unwrap(),
+            dir.join("rax-only/new")
+        );
+        assert_eq!(
+            v.host_path(b"/rax-only/missing/new", b"/").unwrap(),
+            PathBuf::from("/rax-only/missing/new")
+        );
+        assert_eq!(
+            v.host_path(b"/usr/lib/rax-new", b"/").unwrap(),
+            PathBuf::from("/usr/lib/rax-new")
+        );
+        // The root stays where it was when the process changes directory.
+        assert_eq!(
+            Vfs::new(Some("root".into())).root.unwrap(),
+            std::env::current_dir().unwrap().join("root")
         );
         assert_eq!(
             v.system_path("/usr/lib/dyld").unwrap(),

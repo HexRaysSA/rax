@@ -24,6 +24,7 @@ Additional tasks add their own requirements:
 | Microkernel | nightly Rust, `rust-src`, and `llvm-objcopy` or `objcopy` |
 | Tracing, GDB, profiling | the matching Cargo feature |
 | Linux program execution with `rax-user` | Linux or macOS, a supported guest ELF, and its interpreter/libraries for dynamic linking |
+| macOS program execution with `rax-user` | macOS, or Linux with a [guest root made from a Mac](../architecture/user-mode/darwin.md#linux-hosts) (about 7 GB, arm64 programs only) |
 
 Check the local toolchain before diagnosing the repository:
 

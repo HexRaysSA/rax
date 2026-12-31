@@ -6,7 +6,8 @@
 software CPUs. `rax-user` selects it for a Mach-O or fat executable; the
 program runs against the host's `dyld`, dyld shared cache, and system
 libraries (or a guest root given with `--sysroot`), so its user space is
-the host's macOS release.
+the host's macOS release. A Linux host has none of these files and needs a
+guest root: see [Linux hosts](#linux-hosts).
 
 The closed runtime exposes the installed Command Line Tools package and
 standard Xcode bundle at their fixed paths, with read-only backing inside
@@ -47,6 +48,11 @@ initial thread after exec use default QoS. Own-thread queries and lists
 use guest state. A service started by guest bootstrap PID 1 starts with
 nice zero.
 The guest scheduler uses fixed execution slices.
+
+The closed bootstrap port registers, checks in, and looks up service names
+within the guest family. A check-in makes a service for a name that no live
+port has and moves its receive right to the caller; a name in use fails
+(1103). The name is free again when its port dies.
 
 Closed guests use the emulated process's `psynch` queues for private pthread
 mutexes, condition variables, and read-write locks. Requests for process-shared
@@ -254,7 +260,8 @@ guest would guard), thread ports, and other kernel objects but the task
 `MACH_SEND_INVALID_RIGHT`. A send-once right to a moved port travels as a
 send right, and a send the host must wait to queue holds the whole
 process. `RAX_DARWIN_NO_HOST_SERVICES` turns the bridge off: the process
-then has no bootstrap port and its registered ports are null.
+then has no bootstrap port and its registered ports are null. This section
+describes macOS hosts; for others see [Linux hosts](#linux-hosts).
 
 What a service maps into the task is found by looking at the emulator's
 regions, so a shared mapping the emulator's own libraries make meanwhile
@@ -1418,6 +1425,7 @@ on an arm64 kernel, whose workqueue stacks carry the 12 KiB offset.
 | Signal frames: `siginfo_t`, `ucontext_t`, and the machine context (arm64 `mcontext64`, 816 bytes; x86-64 `mcontext_avx64`, 1032 bytes), alternate stacks, and `sigreturn` with its token | `signal::frame`, `thread_state` | `unix_signal.c`, `status.c`, `fpu.c`, `pcb.c` |
 | Interrupted sleeps: `EINTR`, or a restart after the handler for `SA_RESTART` (never for `select`, `poll`, `sigsuspend`, `__semwait_signal`); `MACH_RCV_INTERRUPTED`, `MACH_SEND_INTERRUPTED`, `KERN_ABORTED` | `syscall`, `syscall::mach` | `kern_synch.c`, `sys_generic.c`, `ipc_mqueue.c` |
 | `SIGPIPE` for a write to a broken pipe (unless `F_SETNOSIGPIPE`) | `syscall::bsd::file` | `dofilewrite` |
+| A process that ends with a reason: `abort_with_payload` (`SIGABRT` for the calling thread) and `terminate_with_payload` (`SIGKILL`; `EINVAL` for a process ID below 1). The payload is not kept. `--strace` and `RAX_DARWIN_WARN` show the caller's reason, where macOS would write a crash report. The closed profile refuses both (`EPERM`) | `syscall::bsd::sig` | `abort_with_payload`, `terminate_with_payload` |
 | Interval timers: `ITIMER_REAL` deadlines, `ITIMER_VIRTUAL` and `ITIMER_PROF` charged per time slice | `signal::timer` | `realitexpire`, `itimerdecr`, `bsd_ast` |
 | Host signals: asynchronous host signals are the guest's (`rax-user` forwards them), and the state inherited across `exec` (ignored signals, action flags, mask) is the host process's. A stop signal's default action stops the host process only when the guest has no emulated parent or tracer; a connected process is suspended inside its emulator, which then also catches the host's `SIGCONT`. Otherwise the host catches `SIGCONT` only while the guest does, and else takes its default action as the guest would: a kernel need not report the continue of a process that catches `SIGCONT` to its parent's `waitid(WCONTINUED)` (macOS 27.0 reports none), so a handler the guest never installed would hide its continues; a guest at the default then keeps a blocked stop signal still pending across a continue | `signal::host` | `execsigs`, `psignal_internal` |
 
@@ -1584,10 +1592,69 @@ ring's oldest entries when an idle minimum persists, as the kernel does,
 against the task's peak resident size as seen at the samples. The ring's mapping is not permanent: a program
 that unmaps it frees the addresses, where XNU keeps an inaccessible region.
 
+## Linux hosts
+
+A Linux host runs arm64 programs from a guest root copied from a Mac that
+`ssh` reaches. The Mac needs the Command Line Tools:
+
+```sh
+tools/user/darwin/make_sysroot.sh user@mac DIR
+rax-user --sysroot DIR --arch arm64 ./program
+```
+
+`DIR` receives `dyld`, the arm64e shared cache, `SystemVersion.plist`, and
+`.rax/sysctl.tsv`, about 7 GB. These files are Apple's: do not distribute
+them. The recording of the sysctl nodes also holds the Mac's host name and
+boot identifiers.
+
+- `--arch arm64` is needed for a universal file on an x86-64 host, which
+  otherwise runs the x86_64 slice. The script copies no x86_64 shared cache.
+- For a program that creates files in a directory that Linux lacks, make a
+  plain directory in `DIR` (`mkdir -p DIR/var/db/example`); see
+  [Files and volumes](#files-and-volumes) for how paths resolve. Do not copy
+  macOS's links of `/tmp`, `/etc`, and `/var` into `/private`: `realpath` fails
+  on them.
+- Paths that `DIR` lacks are the Linux host's, `/bin` and `/usr/bin` included.
+  Give the path of a macOS tool, or copy the tool into `DIR`.
+
+What a macOS host's kernel would answer comes from these sources:
+
+| Area | Module | Source |
+|---|---|---|
+| Kernel version and `sysctl` nodes the emulator does not model | `syscall::bsd::sysctl::snapshot` | `.rax/sysctl.tsv`, read when the process starts |
+| `proc_info` about the calling process and others | `syscall::bsd::procinfo::procfs` | `/proc` and the host descriptors |
+| Directory records, volume statistics, and attribute lists (`getdirentries64`, `statfs64`, `getattrlist`, `getattrlistbulk`) | `host::unix::linux`, `syscall::bsd::path::attributes`, `syscall::bsd::file::embedded::bulk` | The host's calls, in the guest's layouts |
+| Signatures attached to a file (`F_ADDFILESIGS_RETURN`) | `codesign` | The form of the signature in the file; its hashes are not checked |
+| The bootstrap port | `syscall::mach::bootstrap` | A name space of the emulator's own: a program can check in and look up its services, and no system service exists. Each guest process has its own, so a child does not find its parent's names. `RAX_DARWIN_NO_HOST_SERVICES` removes this port too |
+
+Not available on a Linux host:
+
+- sockets: every call of [Sockets](#sockets) is answered with `ENOSYS`, so there is no networking;
+- IOKit: `host_get_io_main` fails, so a program that needs a driver does not find it;
+- system services, such as directory and preference lookups through `launchd`;
+- `kern.proc`, which `ps` needs, and `fsgetpath`;
+- the Mac's identity in an arm64 guest's `hw` and `machdep` nodes (`hw.model`, `hw.target`, `machdep.cpu.brand_string`), which the script does not record (`ENOENT`);
+- extended attributes, access control lists, `setattrlist`, clones, and the persona and audit calls.
+
+On 2026-12-31, with a guest root from macOS 27.3 (26C5047e) on an x86-64 Linux
+host, these arm64 tools of that release ran: `awk`, `cat`, `date`, `df`, `echo`,
+`find`, `grep`, `id`, `ls`, `plutil`, `sort`, `stat`, `sw_vers`, `uname`, `xxd`,
+and `zsh` with pipes. `ps` and `nc` failed for the reasons above, and `file`
+read the Linux host's database of file types, whose format it does not support.
+This is a demonstration: the output of the tools was not compared with native
+runs, and CI has no guest root to repeat it.
+
 ## Files and volumes
 
 Paths resolve through the root overlay (`filesystem`) and the host performs the
-calls; results in guest layouts come from the host's.
+calls; results in guest layouts come from the host's. An absolute path that
+the root has resolves there. A path that exists nowhere resolves there too when
+only the root has its directory, so that is where a program creates the file.
+Every other path is the host's. A relative `--sysroot` is taken against the
+directory `rax-user` starts in, whatever directory the guest changes to.
+
+The calls that [Linux hosts](#linux-hosts) lists as not available need a macOS
+host.
 
 | Area | Module | Counterpart |
 |---|---|---|
@@ -1675,7 +1742,8 @@ the old `OSIOCGIFCONF`) are refused with `EOPNOTSUPP`, and
 The `proc_info` rows describe the host-services profile. The closed profile
 answers process lists, executable paths, the caller's unique identifier and,
 on macOS hosts, the caller's task and thread information. Its other `proc_info`
-requests return `EPERM`.
+requests return `EPERM`. On a Linux host, `/proc` and the host descriptors
+stand in for the host kernel's answers in these rows (`procinfo::procfs`).
 
 | Area | Module | Counterpart |
 |---|---|---|
@@ -1763,7 +1831,10 @@ guest's memory as it is now, with its buffer rules, the zeros a short
 buffer gets, and the path `procargs` appends), and a few constants the
 emulation decides. The metadata nodes (`sysctl.name`,
 `.next`, `.name2oid`, `.oidfmt`, `.oiddescr`) cover both, `next` merging
-the two walks. Writes are refused (`EPERM`) once the node is found.
+the two walks. Writes are refused (`EPERM`) once the node is found. On a Linux
+host the other subtrees are those recorded in the guest root
+([Linux hosts](#linux-hosts)); without a recording only the nodes that the
+emulation decides exist.
 
 Numeric `KERN_PROCARGS` and `KERN_PROCARGS2` queries in a closed session
 can also name a live guest process in the same family. The process entry
@@ -1837,6 +1908,9 @@ Calls not implemented are answered with `ENOSYS` (or `KERN_FAILURE` /
 `MIG_BAD_ID` for Mach) with a warning under `--strace` or
 `RAX_DARWIN_WARN`; among them are `map_with_linking_np` (dyld then applies
 its fixups itself) and `work_interval_ctl`.
+
+This is the state on a macOS host. A Linux host runs arm64 programs without
+sockets, IOKit, and the system's services: see [Linux hosts](#linux-hosts).
 
 With host services and signal forwarding, `kill` of the process group signals
 the host group and reaches this process through forwarding. Without forwarding

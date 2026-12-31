@@ -189,6 +189,17 @@ even when the 64-bit handler exists. `INT 0x80` from a 64-bit process remains `E
 checked-in fixture using the same ELF, inputs, and execution mode; see
 [Linux programs](getting-started/linux-programs.md) for the ABI boundary.
 
+## macOS program execution fails on Linux
+
+- `cannot read dynamic linker /usr/lib/dyld`: the host has no macOS files. Make
+  a guest root and give it with `--sysroot`; see
+  [Linux hosts](architecture/user-mode/darwin.md#linux-hosts).
+- `Library not loaded: ... (no such file, no dyld cache)`: on an x86-64 host, a
+  universal file runs its x86_64 slice, for which the guest root has no shared
+  cache. Add `--arch arm64`.
+- Otherwise use `--strace` to find the failing call, and compare it with the
+  calls that section lists as not available.
+
 ## Documentation and source disagree
 
 Treat the source, tests, Cargo configuration, and workflows as authoritative for the repository interface. Record the conflict in [Status and limitations](reference/status-and-limitations.md) or the owning architecture page. Do not silently rewrite one side around an assumption.
