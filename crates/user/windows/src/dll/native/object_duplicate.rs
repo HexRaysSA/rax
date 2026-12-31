@@ -137,17 +137,22 @@ fn selected_nonclosing(c: &Ctx, r: &Request) -> bool {
             && r.output != 0
             && matches!(r.desired, 0 | 1 | 0x100000 | 0x100001);
     }
-    c.p.native.as_ref().is_some_and(|native| {
-        matches!(
-            (
-                native.version.major,
-                native.version.minor,
-                native.version.build,
-            ),
-            (10, 0, 29704 | 29708)
-        ) && native.object_namespace.native_machine == Some(0xaa64)
-    }) && matches!(r.options, 0 | 2 | 4 | 6 | 0x10)
-        && r.attributes & !0x203 == 0
+    // Without installed libraries there is no other kernel to imitate than the
+    // measured one.
+    let measured = match c.p.native.as_ref() {
+        None => true,
+        Some(native) => {
+            matches!(
+                (
+                    native.version.major,
+                    native.version.minor,
+                    native.version.build,
+                ),
+                (10, 0, 29704 | 29708)
+            ) && native.object_namespace.native_machine == Some(0xaa64)
+        }
+    };
+    measured && matches!(r.options, 0 | 2 | 4 | 6 | 0x10) && r.attributes & !0x203 == 0
 }
 
 fn source(c: &Ctx, handle: u64) -> Candidate {
@@ -311,7 +316,11 @@ fn same_access(c: &mut Ctx, r: Request) -> ApiResult {
         ..
     } = r;
     if options != 2 || attributes & !2 != 0 || output == 0 {
-        return Err(c.unsupported("NtDuplicateObject options are not selected"));
+        return Err(c.unsupported(format!(
+            "NtDuplicateObject options are not selected: options {options:#x}, \
+             attributes {attributes:#x}, access {:#x}, source {source:#x}, output {output:#x}",
+            r.desired
+        )));
     }
     for handle in [source_process, target_process] {
         if let Err(status) = process(c, handle) {
