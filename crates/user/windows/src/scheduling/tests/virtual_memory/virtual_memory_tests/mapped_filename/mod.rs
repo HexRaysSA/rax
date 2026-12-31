@@ -4,6 +4,8 @@ use crate::mapped_filename::Filename;
 use crate::memory::AllocKind;
 use crate::objects::Object;
 
+mod builtin;
+
 mod profile_26200;
 
 mod profile_26200_wow64;

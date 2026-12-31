@@ -81,11 +81,14 @@ pub(super) fn query(
     if !matches!(allocation.kind, AllocKind::Image | AllocKind::Mapped) {
         return finish(c, STATUS_INVALID_ADDRESS, unchanged);
     }
-    let Some(name) =
-        c.p.vm
-            .mapped_filename(address)
-            .map_err(|error| c.unsupported(format!("mapped filename: {error}")))?
-    else {
+    let name = match c.p.vm.mapped_filename(address) {
+        Err(error) => Some(
+            module_name(c, address)
+                .ok_or_else(|| c.unsupported(format!("mapped filename: {error}")))?,
+        ),
+        Ok(name) => name,
+    };
+    let Some(name) = name else {
         return finish(c, STATUS_FILE_INVALID, unchanged);
     };
     if profile == Profile::Arm64Paired26200 && !local_disk_name(&name) {
@@ -123,6 +126,23 @@ pub(super) fn query(
         write_inline(c, output, &name)?;
     }
     finish(c, STATUS_SUCCESS, Some(required))
+}
+
+/// Without installed libraries a module has no native file behind it. Its name
+/// is then the guest's own path on the volume of the drive letter, numbered as
+/// in `GetFinalPathNameByHandle`.
+fn module_name(c: &Ctx, address: u64) -> Option<Vec<u16>> {
+    if c.p.native.is_some() {
+        return None;
+    }
+    let (_, module) = c.p.modules.by_address(address)?;
+    let (drive, path) = module.path.split_once(':')?;
+    let &[letter @ (b'A'..=b'Z' | b'a'..=b'z')] = drive.as_bytes() else {
+        return None;
+    };
+    let number = letter.to_ascii_uppercase() - b'A' + 1;
+    let name = format!(r"\Device\HarddiskVolume{number}{path}");
+    Some(name.encode_utf16().collect())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
