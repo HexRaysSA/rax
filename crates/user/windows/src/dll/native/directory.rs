@@ -4,7 +4,7 @@ use crate::arch::WinArch;
 use crate::hle::{ApiErr, ApiResult, Ctx, Flow};
 use crate::memory::{Mem, MemFault};
 use crate::nt::status::*;
-use crate::object_namespace::{Directory, LookupError};
+use crate::object_namespace::{Directory, ImageSection, LookupError, SelectedSection};
 use crate::objects::Object;
 use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +39,37 @@ impl From<ApiErr> for Failure {
 }
 fn status<T>(s: u32) -> Checked<T> {
     Err(Failure::Status(s))
+}
+/// `\KnownDlls\<name>` without installed libraries: the image of a loaded
+/// built-in DLL. Object names are matched without regard to case, as Windows
+/// does by default. WoW64 redirects this directory and stays unsupported.
+/// An open section is shared, so equal names give the same object.
+fn builtin_section(c: &Ctx, rooted: bool, units: &[u16]) -> Checked<Option<Arc<ImageSection>>> {
+    if rooted || c.p.native.is_some() || c.arch() == WinArch::X86 {
+        return Ok(None);
+    }
+    let Ok(path) = String::from_utf16(units) else {
+        return Ok(None);
+    };
+    let Some((directory, name)) = path.rsplit_once('\\') else {
+        return Ok(None);
+    };
+    if !directory.eq_ignore_ascii_case("\\KnownDlls") {
+        return Ok(None);
+    }
+    let same = |section: &ImageSection| {
+        String::from_utf16_lossy(&section.path).eq_ignore_ascii_case(&path)
+    };
+    let open = c.p.objects.iter().find_map(|(_, object)| match object {
+        Object::ImageSection(section) if same(section) => Some(section.clone()),
+        _ => None,
+    });
+    if open.is_some() {
+        return Ok(open);
+    }
+    crate::loader::builtin_known_dll(c.p, name)
+        .transpose()
+        .map_err(|error| Failure::Api(c.unsupported(format!("built-in KnownDlls image: {error}"))))
 }
 fn finish(c: &mut Ctx, result: Checked<u32>) -> ApiResult {
     finish_with(c, result, false)
@@ -266,18 +297,21 @@ fn open_object(c: &mut Ctx, access: u32, attrs: Option<Attributes>, kind: Kind) 
             return Ok(handle);
         }
         let section = match c.p.object_namespace.lookup_installed_section(
-            root,
+            root.clone(),
             &units,
             attrs.flags,
             c.arch() == WinArch::X86,
         ) {
             Ok(s) => s,
             Err(LookupError::Status(s)) => return status(s),
-            Err(LookupError::Unselected) => {
-                return Err(c
-                    .unsupported("NT section outside selected installed namespace")
-                    .into());
-            }
+            Err(LookupError::Unselected) => match builtin_section(c, root.is_some(), &units)? {
+                Some(section) => SelectedSection::Image(section),
+                None => {
+                    return Err(c
+                        .unsupported("NT section outside selected installed namespace")
+                        .into());
+                }
+            },
         };
         // OPENLINK rejection precedes authorization, while EXCLUSIVE rejection
         // follows it. Directory/link ordering remains independently captured.

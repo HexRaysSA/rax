@@ -84,6 +84,43 @@ impl ImageSection {
         section.image.set(Ok(image)).unwrap();
         section
     }
+    /// A `\KnownDlls` section over a synthesized built-in DLL. `layout` lists
+    /// the size and protection of consecutive ranges. The grant is that of an
+    /// ordinary user: query, map for reading and executing, `READ_CONTROL`.
+    pub(crate) fn builtin(
+        path: Vec<u16>,
+        bytes: Vec<u8>,
+        layout: &[(u64, u32)],
+    ) -> io::Result<Arc<Self>> {
+        let size = bytes.len() as u64;
+        let mut offset = 0;
+        let regions = layout
+            .iter()
+            .map(|&(size, protection)| {
+                let region = ImageRegion {
+                    offset,
+                    size,
+                    state: crate::memory::mem::COMMIT,
+                    protection,
+                };
+                offset += size;
+                region
+            })
+            .collect();
+        let template = ImageTemplate::selected(bytes, regions)?;
+        let section = Self::selected(
+            path,
+            CapturedSection {
+                maximum_access: 0x0002_000D,
+                system_security_status: STATUS_PRIVILEGE_NOT_HELD,
+                attributes: 0x0180_0000,
+                size,
+                force_case_insensitive: true,
+            },
+        );
+        section.image.set(Ok(template)).expect("new image slot");
+        Ok(section)
+    }
     pub(super) fn selected(path: Vec<u16>, access: CapturedSection) -> Arc<Self> {
         Arc::new(Self {
             path,

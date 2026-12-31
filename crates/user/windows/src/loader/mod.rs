@@ -798,10 +798,9 @@ fn builtin_base(p: &mut Proc, size: u64) -> Result<u64, LoadError> {
     ))
 }
 
-/// Maps built-in DLL `dll`.
-fn load_builtin(p: &mut Proc, dll: &'static BuiltinDll) -> Result<usize, LoadError> {
-    admit_new_module(p)?;
-    let specials: &[SlotKind] = if dll.name == "ntdll.dll" {
+/// Private trap slots that precede the exports of a built-in DLL.
+fn builtin_specials(dll: &BuiltinDll) -> &'static [SlotKind] {
+    if dll.name == "ntdll.dll" {
         &[
             SlotKind::CallbackReturn,
             SlotKind::ThreadStart,
@@ -810,7 +809,41 @@ fn load_builtin(p: &mut Proc, dll: &'static BuiltinDll) -> Result<usize, LoadErr
         ]
     } else {
         &[]
-    };
+    }
+}
+
+/// The `\KnownDlls` image of a loaded built-in DLL. The bytes are synthesized
+/// again for the module's base, so guest writes to the loaded module do not
+/// show up in them. `None` if no such built-in DLL is loaded.
+pub(crate) fn builtin_known_dll(
+    p: &Proc,
+    name: &str,
+) -> Option<std::io::Result<Arc<crate::object_namespace::ImageSection>>> {
+    if !known_dll(&name.to_ascii_lowercase()) {
+        return None;
+    }
+    let (dll, base) = p.modules.list.iter().find_map(|module| match module.kind {
+        ModuleKind::Builtin(dll) if dll.name.eq_ignore_ascii_case(name) => Some((dll, module.base)),
+        _ => None,
+    })?;
+    let image = builtin::build(dll, p.arch, base, builtin_specials(dll));
+    let path = format!("\\KnownDlls\\{}", dll.name);
+    Some(crate::object_namespace::ImageSection::builtin(
+        path.encode_utf16().collect(),
+        image.bytes,
+        &[
+            (u64::from(image.text_rva), prot::READONLY),
+            (u64::from(image.text_size), prot::EXECUTE_READ),
+            (u64::from(image.rdata.1), prot::READONLY),
+            (u64::from(image.data.1), prot::WRITECOPY),
+        ],
+    ))
+}
+
+/// Maps built-in DLL `dll`.
+fn load_builtin(p: &mut Proc, dll: &'static BuiltinDll) -> Result<usize, LoadError> {
+    admit_new_module(p)?;
+    let specials = builtin_specials(dll);
     // Build once to learn the size, then at the chosen base.
     let probe = builtin::build(dll, p.arch, 0, specials);
     let size = probe.bytes.len() as u64;

@@ -12,6 +12,7 @@ macro_rules! corpus {
         ))
     };
 }
+mod builtin;
 mod duplicate;
 #[cfg(windows)]
 mod leaf;
