@@ -93,6 +93,10 @@ implementation path:
 | [`crates/vm/src/debug/`](../crates/vm/src/debug/) | Interactive debugger protocols, exposed as `rax::debug` |
 | `observability/` | Re-exports [memory tracing, execution tracing and profiling](../crates/observability/src/) |
 | `host/` | Compatibility imports for [board control](../crates/vm/src/host/), [console and terminal](../crates/host/src/) exports and the host clock (`host::time`) |
+| `cli/` | Command line of the `rax` binary: its options, their conversion to a machine configuration, and Ctrl+C |
+| `bin/` | The `rax-user`, `rax-recording`, `rax-trace-map` and `rax-isa-oracle` binaries |
+| [rax-record](../crates/record/src/) | Reading and writing of [execution recordings](../docs/specifications/rxt/README.md) |
+| [rax-digest](../crates/digest/src/), [rax-elf](../crates/elf/src/) | SHA-256 for checkpoints, storage configurations and recordings, and ELF decoding for machine loaders and `rax-user-core` |
 
 The primary collaboration graph is:
 

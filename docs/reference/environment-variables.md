@@ -10,8 +10,12 @@ This page lists the variables for common tasks. Other pages describe these speci
 |---|---|
 | `RAX_MEMTRACE_PROGRESS` | [Memory trace map](../architecture/user-mode/memory-trace-map.md) |
 | `RAX_DARWIN_WARN`, `RAX_DARWIN_NO_HOST_SERVICES` | [Darwin programs](../architecture/user-mode/darwin.md) |
-| `RAX_S5L_NAND` and other S5L8900 controls | [iPod touch QEMU handoff](../development/debugging/ipod-touch-qemu-handoff.md) |
+| `RAX_S5L_NAND` and other S5L8900 controls | [iPod touch boot](../hardware/apple/iPodTouch1/RAX_BOOT.md), [iPod touch QEMU handoff](../development/debugging/ipod-touch-qemu-handoff.md) |
 | `RAX_GSC_AP_FLASH` and other GSC controls | [GSC handover](../hardware/google-gsc/HANDOVER.md) |
+
+The S5L8900 pages describe only the controls that their procedures use. The board
+reads more diagnostic variables: search for `RAX_S5L_` in
+`crates/backend/emulator/src/arm/boards/s5l8900/` and `crates/devices/src/soc/s5l8900/`.
 
 ## Runtime logging
 
@@ -181,6 +185,28 @@ For x86 guests on an AArch64 host, the report gives the instructions that ran in
 For AArch64 guests, the report gives the instructions that ran in native code, how many of them called the interpreter's implementation, and those that were interpreted, by cause; the instruction words that most often kept code from being compiled or called the interpreter's implementation; the addresses where native code most often returned, with the exit reason; the loads and stores that most often went to another page than the last one through the same base register; the compiled, reused, and rejected regions; the inline TLB fills and flushes; and the host time spent waiting, compiling, in native code, between regions, and interpreting. A run with counters is slower than one without, so do not time it.
 
 These controls are not equivalent to Cargo features. `RAX_NO_JIT=1` changes runtime promotion; `--no-default-features --features all-guests,all-personalities` omits the native tier from the build.
+
+### Diagnostic switches
+
+These variables serve the development of the emulator. Their names and output can change without notice. A switch without a value in the table takes effect whenever it is set.
+
+| Variable | Effect |
+|---|---|
+| `RAX_JIT_BAIL` | Prints to stderr why a hot entry of an x86 guest did not become a native region |
+| `RAX_JIT_TRACE` | On x86-64 Unix hosts, names the guest region and the fault address when native code of an x86 guest crashes. Each region then runs alone |
+| `RAX_JIT_DUMP=<hex address>` | Together with `RAX_JIT_TRACE`, prints the SMIR and the host code of the region that starts at this guest address, once |
+| `RAX_JIT_NOMEMO` | Examines an x86 region again each time it gets hot, even if it was rejected before and its code is the same |
+| `RAX_JIT_NO_OPT` | Compiles regions of AArch64, RISC-V and x86 guests without the SMIR optimizer |
+| `RAX_JIT_STRICT_HOST` | Ends regions of AArch64 guests, and of x86 guests on x86-64 hosts, where native code would otherwise call the interpreter |
+| `RAX_A64_JIT_SLICE_HOT_THRESHOLD=<count>` | The threshold of [`RAX_A64_JIT_HOT_THRESHOLD`](#rax_a64_jit_hot_threshold) for bounded slices only. Regions use it if the other variable is unset |
+| `RAX_MIPS` | Prints the rate of retired x86 instructions once a second. x86-64 hosts only |
+| `RAX_RM_TRACE` | Prints the disk reads, memory map queries, `INT 1Ah` calls and unhandled interrupts that x86 real-mode guests send to the built-in BIOS services |
+| `RAX_TRACE_FORK` | Prints the 64-bit Linux system calls `clone`, `fork`, `vfork` and `clone3` that an x86-64 guest kernel receives |
+| `RAX_TRACE_PC=<hex,...>` | Logs the registers at these addresses on the S3C64xx (`debug` level) and S5L8900 (`info` level) boards |
+| `RAX_WATCH_WRITE=<hex address>` | Logs accesses to the aligned word at this virtual address on the S3C64xx board (`debug` level) |
+| `RAX_DUMP_PHYS=<hex address>:<hex length>:<path>` | Writes this range of guest physical memory to a file about every two seconds. S3C64xx board only |
+| `RAX_ARM926_TRACE` | Prints device accesses and exceptions of ARM926 machines with [external devices](../development/gt-b2710.md) |
+| `RAX_SEH_TRACE` | Prints the exception dispatch of [Windows programs](../architecture/user-mode/windows.md) |
 
 ## AArch64 store watch
 

@@ -190,7 +190,11 @@ Machine work belongs under `crates/vm/src/machine/` when it defines:
 - interrupt topology;
 - machine-specific configuration interpretation.
 
-Current machine files/directories include PC, Arm virtual/SoC work, Cortex-M/S3C64xx/S5L8900-oriented paths, Hexagon bare-metal, and RISC-V bare-metal.
+The current directories are
+`x86_64/pc/`, `arm/{virt,versatile_pb,integrator_cp,arm926,s3c64xx,s5l8900,gt_b2710}/`,
+`riscv/{virt,gsc}/`, and `hexagon/baremetal/` with the Comet board in
+`hexagon/comet.rs`. `arm/reset.rs` holds the entry registers of 32-bit Arm images,
+and `common/` the ELF loader and the ATAG list.
 
 If a change modifies a generic device’s internal behavior, implement it under `crates/devices/src/` and wire it from the machine. Shared guest memory lives in `crates/memory/`, restore publication in `crates/checkpoint/` and snapshot framing in `crates/vm/src/snapshot/`.
 

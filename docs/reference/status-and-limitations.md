@@ -25,7 +25,7 @@ This page consolidates the current project boundary. It is intentionally conserv
 | x86-64 | interpreter plus admitted SMIR native regions | KVM on Linux x86-64; HVF on appropriate Intel macOS path | direct Linux boot, legacy real-mode/ISO path, real-firmware PC (`--bios`, SeaBIOS/WinPE), PC platform | direct ISA tests, KVM/QEMU differential targets, generated inventories, JIT equivalence tests, machine tests (`pc_seabios_boot`, `realmode_boot`) | software Linux, real-firmware PC (`--backend emulator` only), and JIT coverage are narrower than the architecture as a whole |
 | AArch64 | interpreter plus native-lowering paths | HVF on Apple Silicon | AArch64 Linux virtual machine | native EL0 or QEMU differential tests, generated Arm data, machine boot, SMIR tests | advanced extension breadth is not equivalent to full system/profile conformance |
 | AArch32/Thumb | software cores and profile-specific machines, with native regions on x86-64 and AArch64 hosts in `rax-user`, on the S3C64xx, ARM926 and S5L8900 boards, and for Cortex-M guests | none | Armv6 Linux on the S3C6410 board, and machine-specific paths including Cortex-M and SoC work | direct ISA tests, QEMU/ASL-derived cases, microkernel | the checked-in Armv6 Linux image reaches a BusyBox shell; no other 32-bit Linux image has a recorded shell result |
-| Hexagon | packet-aware software emulator plus native packets on x86-64 and AArch64 hosts | none | bare-metal ELF and Comet HVM Linux | scalar/control/float/memory/HVX differential targets plus bare-metal test | Comet uses one virtual processor |
+| Hexagon | packet-aware software emulator plus native packets and [regions of packets](../architecture/hexagon/README.md#native-regions) on x86-64 and AArch64 hosts | none | bare-metal ELF and Comet HVM Linux | scalar/control/float/memory/HVX differential targets plus bare-metal test | Comet uses one virtual processor |
 | RV64 | software emulator plus selected SMIR/native paths | none | bare-metal ELF and Linux via OpenSBI | scalar/vector QEMU comparisons, lift/JIT tests, bare-metal and Debian SMP boots | Linux tested with a prepared firmware ELF |
 | eBPF / Solana SBPF | software emulator (`EbpfCpu`, `EbpfVcpu`), native programs on x86-64 and AArch64 hosts (`EbpfJit`), and SMIR lift/interpret (`EbpfLifter`) | none | standalone VM/contract and static oracle execution | `ebpf_diff` (reference evaluator, `llvm-mc` encodings when it is installed, and recorded Linux kernel, `bpf_conformance` and Anza SBPF results), `ebpf_smir_lift`, `isa_oracle`, library unit tests | no loader and no board: programs run through the Rust library only |
 
@@ -97,7 +97,7 @@ cortex-m
 cortex-r
 ```
 
-The parser accepts `armv8a32` and `cortex-r`, but no backend can start them. The launch ends with `Unsupported architecture`.
+The parser accepts `armv8a32` and `cortex-r`, but no backend can start them. The launch ends with an error: without a device tree because `--dtb` is missing, otherwise with `Unsupported architecture`.
 
 TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `aarch32_isa` changes the emulated CPU. `aarch64_isa`, `cortexm_isa` and `cortexr_isa` are parsed and saved in checkpoints, but do not affect execution. A profile name does not prove that every optional feature of an Arm revision is implemented.
 
@@ -133,6 +133,8 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 - packet decode/execute state and `.new`-style packet dependencies are modeled;
 - scalar, control-flow, floating-point, memory, HVX, and HVX-memory test domains are separate registered targets;
 - a bare-metal ELF machine with UART/halt behavior exists;
+- a [Monitor board](../architecture/hexagon/monitor.md) runs one to six hardware threads, and the Comet board boots HVM Linux;
+- hot packets and regions of packets run as [native code](../architecture/hexagon/README.md#native-regions) on x86-64 and AArch64 hosts;
 - Hexagon-to-SMIR lifting has a registered test target.
 
 ### Required Hexagon qualifications
