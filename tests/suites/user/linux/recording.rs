@@ -17,6 +17,10 @@ use super::recorded::{
 use super::sha256;
 use super::support::{Run, fixtures, run, temp_file};
 
+/// How long a program may run. One with several threads and a printed trace
+/// needs more than a minute on a slow computer.
+const PATIENCE: Duration = Duration::from_secs(600);
+
 fn program(arch: &str, name: &str) -> String {
     let path = fixtures().join("bin").join(arch).join(name);
     path.to_str().unwrap().into()
@@ -109,7 +113,8 @@ fn a_recording_has_the_calls_of_a_program() {
             let program = program(arch, name);
             let mode = ["--threading-mode", "deterministic"];
             let options = ["--strace", mode[0], mode[1], "--record", path, &program];
-            let run = run(&options, &[], None, Duration::from_secs(60));
+            let run = run(&options, &[], None, PATIENCE);
+            assert!(run.status.is_some(), "{label} did not end in time");
             let history = files.history(&label);
             let traced = traced_calls(&run.stderr);
             assert!(traced.len() > 5, "{label}: {}", run.stderr);
@@ -202,7 +207,7 @@ fn a_recording_tells_how_a_process_ends() {
                 let options = ["--threading-mode", mode, "--record"];
                 let path = files.recording.to_str().unwrap();
                 let options = [&options[..], &[path, &program]].concat();
-                let run = run(&options, &[], None, Duration::from_secs(60));
+                let run = run(&options, &[], None, PATIENCE);
                 let ends: Vec<_> = files.history(&label).processes.into_values().collect();
                 let [End::Killed(signal)] = *ends else {
                     panic!("{label}: {ends:?}");
@@ -323,7 +328,7 @@ fn limited(arch: &str, options: &[&str]) -> Limited {
     let hello = program(arch, "hello");
     let execute = |files: &Files, first: &[&str]| {
         let all = [first, options, &[&hello]].concat();
-        let run = run(&all, &[], None, Duration::from_secs(60));
+        let run = run(&all, &[], None, PATIENCE);
         assert_eq!(run.status, Some(41), "{options:?}: {}", run.stderr);
         (run, windows(files, options))
     };
@@ -539,7 +544,7 @@ fn a_plan_selects_a_part_of_the_whole_recording() {
             let mut all = files.options()[2..].to_vec();
             all.extend(options.iter().map(String::as_str));
             all.push(&program);
-            let run = run(&all, &[], None, Duration::from_secs(60));
+            let run = run(&all, &[], None, PATIENCE);
             assert_eq!(run.status, Some(0), "{options:?}: {}", run.stderr);
             let bytes = files.bytes();
             let recording = open(&bytes);
@@ -564,7 +569,7 @@ fn a_limit_applies_to_all_processes_together() {
     let fork = program("x86_64", "fork");
     let limit = ["--record-limit", "50000", &fork];
     let options = [&files.options()[..], &limit].concat();
-    let result = run(&options, &[], None, Duration::from_secs(60));
+    let result = run(&options, &[], None, PATIENCE);
     assert_eq!(result.status, Some(0), "{}", result.stderr);
     let bytes = files.bytes();
     let recording = open(&bytes);
@@ -594,14 +599,14 @@ fn a_file_does_not_exceed_its_limit() {
             &[&files.options()[..], &[&fork]].concat(),
             &[],
             None,
-            Duration::from_secs(60),
+            PATIENCE,
         );
         assert!(files.bytes().len() > 100_000, "{arch}: {}", full.stderr);
 
         let files = Files::new();
         let limit = ["--record-max-size", "64K", &fork];
         let options = [&files.options()[..], &limit].concat();
-        let result = run(&options, &[], None, Duration::from_secs(60));
+        let result = run(&options, &[], None, PATIENCE);
         assert_eq!((result.status, &result.stdout), (full.status, &full.stdout));
         let message = "the size limit was reached";
         assert!(result.stderr.contains(message), "{}", result.stderr);
@@ -667,7 +672,7 @@ fn check_changed_code(name: &str, program: &str, header: u64, patched: u64, byte
     for options in [&[][..], &["--record-profile", "coverage"]] {
         let files = Files::new();
         let all = [&files.options()[..], options, &[program]].concat();
-        let result = run(&all, &[], None, Duration::from_secs(60));
+        let result = run(&all, &[], None, PATIENCE);
         assert_eq!(result.status, Some(11), "{name}: {}", result.stderr);
         let file = files.bytes();
         let recording = open(&file);
@@ -825,7 +830,7 @@ fn a_recording_tells_when_modules_are_loaded() {
     let program = program_with_library("loads-a-module", &library);
     let files = Files::new();
     let all = [&files.options()[..], &[&program]].concat();
-    let result = run(&all, &[], None, Duration::from_secs(60));
+    let result = run(&all, &[], None, PATIENCE);
     assert_eq!(result.status, Some(0), "{}", result.stderr);
     let bytes = files.bytes();
     let recording = open(&bytes);
@@ -883,7 +888,7 @@ fn offsets_can_refer_to_a_library() {
         let files = Files::new();
         let options = ["--record-module", module, "--record-range", &range];
         let all = [&files.options()[2..], &options, &[&program]].concat();
-        let result = run(&all, &[], None, Duration::from_secs(60));
+        let result = run(&all, &[], None, PATIENCE);
         assert_eq!(result.status, Some(0), "{}", result.stderr);
         let bytes = files.bytes();
         let recording = open(&bytes);
@@ -899,7 +904,7 @@ fn offsets_can_refer_to_a_library() {
     let files = Files::new();
     let options = ["--record-module", "other.so", "--record-range", &range];
     let all = [&files.options()[2..], &options, &[&program]].concat();
-    let result = run(&all, &[], None, Duration::from_secs(60));
+    let result = run(&all, &[], None, PATIENCE);
     let advice = "no module with the name `other.so` was loaded";
     assert!(result.stderr.contains(advice), "{}", result.stderr);
 }
@@ -938,7 +943,7 @@ fn a_file_describes_its_recording() {
         &["--record", path, "--record-profile", "coverage", &hello],
         &[],
         None,
-        Duration::from_secs(60),
+        PATIENCE,
     );
     assert_eq!(result.status, Some(41), "{}", result.stderr);
     let bytes = files.bytes();
@@ -963,7 +968,7 @@ fn unusable_options_are_rejected_before_the_program_runs() {
     let hello = program("x86_64", "hello");
     let check = |options: &[&str], status, reason: &str| {
         let options = [options, &[&*hello]].concat();
-        let result = run(&options, &[], None, Duration::from_secs(60));
+        let result = run(&options, &[], None, PATIENCE);
         assert_eq!(result.status, Some(status), "{options:?}");
         assert!(result.stderr.contains(reason), "{}", result.stderr);
         assert!(result.stdout.is_empty(), "{options:?}");
@@ -989,7 +994,7 @@ fn a_recording_has_the_features_that_somebody_selects() {
     let record = |arch: &str, options: &[&str]| {
         let hello = program(arch, "hello");
         let options = [options, &[&*hello]].concat();
-        run(&options, &[], None, Duration::from_secs(60))
+        run(&options, &[], None, PATIENCE)
     };
     let (registers, reads) = (Capabilities::REGISTERS, Capabilities::READS);
     let has = |capability| {

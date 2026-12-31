@@ -479,6 +479,7 @@ It is less useful when the failure depends on nondeterministic host input or an 
 |---|---:|---:|---:|
 | Per-instruction trace (`--trace`) | x86-64 guests only | no | no |
 | Per-mnemonic profiler (`--profile`) | x86-64 guests only | no | no |
+| Execution recording (`--record`) | yes; [registers and memory](#registers-and-memory-in-recordings) depend on the guest | no | no |
 | GDB attach, stop, continue, registers and memory | yes | yes | yes; the recorded runs are on Intel macOS |
 | GDB single-step | x86-64 and Hexagon guests only; Hexagon steps one packet | no | x86-64 guests on Intel macOS only |
 | GDB breakpoints | x86-64 and Hexagon guests only | no | no |

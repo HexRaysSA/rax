@@ -522,13 +522,20 @@ fn a_recording_restores_every_state_of_an_armv5_machine() {
 
 /// Checks files that somebody has made with the command line:
 /// `RAX_TEST_RECORDING` is a recording, and `RAX_TEST_SNAPSHOTS` is the
-/// directory that has exactly its snapshots.
+/// directory that has exactly its snapshots. Without them there is nothing to
+/// check, also when somebody runs all ignored tests.
 #[test]
 #[ignore = "needs a recording and its snapshots"]
 fn a_recording_restores_the_state_of_its_snapshots() {
-    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
-    let bytes = std::fs::read(path("RAX_TEST_RECORDING")).unwrap();
-    let files = std::fs::read_dir(path("RAX_TEST_SNAPSHOTS")).unwrap();
+    let path = |name| std::env::var_os(name).map(PathBuf::from);
+    let (Some(recording), Some(snapshots)) =
+        (path("RAX_TEST_RECORDING"), path("RAX_TEST_SNAPSHOTS"))
+    else {
+        eprintln!("skipping: RAX_TEST_RECORDING and RAX_TEST_SNAPSHOTS are not set");
+        return;
+    };
+    let bytes = std::fs::read(recording).unwrap();
+    let files = std::fs::read_dir(snapshots).unwrap();
     let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
     files.sort();
     let mut files = files.iter();
