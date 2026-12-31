@@ -29,6 +29,8 @@ stores u64 uncompressed bytes, readonly byte and 32 SHA-256 digest bytes. Digest
 verification occurs during bounded decompression before device import.
 
 The runtime profile has one bridge-only function or six functions/six windows.
+A `--bios` machine has five functions/three windows, or ten functions/nine windows
+with the optional endpoints.
 Bridge controls are limited to 4096 bytes, e1000 to 64 MiB and the complete
 control section to 65 MiB. Other controller records retain their fixed sizes.
 RAM plus both uncompressed media are limited to 64 GiB in this bundle profile;

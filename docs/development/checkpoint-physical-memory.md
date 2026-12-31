@@ -50,9 +50,10 @@ base, the typed PCI/device/media set when registered, and every mapped physical
 region. `PhysicalMemorySnapshot::restore` also provides a standalone physical
 operation. `Vmm::restore_snapshot_bundle` coordinates the represented CPU contexts,
 private, legacy, PCI/media and physical components; its admission/publication
-contract is documented in `runtime-checkpoint-bundles.md`. Additional backend-private state and
-platform state remain separate. Console/periodic capture and `--checkpoint` now use represented bundles and
-typed detached construction; see `checkpoint-resume.md`.
+contract is documented in `runtime-checkpoint-bundles.md`. Complete bundles also carry
+backend-private and platform state. Console/periodic capture and
+`--checkpoint` now use represented bundles and typed detached construction; see
+`checkpoint-resume.md`.
 
 For N physical bytes in R regions, capture, verification and each restore pass
 are O(N) time. The projection shares the capture read pass. Restore uses a full

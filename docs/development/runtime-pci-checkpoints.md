@@ -34,9 +34,9 @@ identities remain registered across restoration.
 | R4 | Restored backing must not repeat external writes. | Actual persistent images, restored changed media, subsequent guest writes and source-file byte comparison. | Locally tested. |
 | R5 | BAR-relative origins and registration topology are runtime invariants. | Nonzero endpoint origins, missing/extra endpoints and untracked registrations must reject before mutation. | Locally tested. |
 
-High impact: container sections, all CPU/private/platform state, complete VM
-quiescence, replay policy and native/boot validation remain open. Image-backed
-`Vmm` checkpoint capture/restore guards remain until that integration is complete.
+High impact: quiescence of external writers, replay policy and native/boot
+validation remain open. Complete bundles save image-backed machines; only the
+base-only `take_snapshot` and `restore_snapshot` calls reject them.
 Medium impact: all media are resident and captured with fallible copies; aggregate
 RAM/media admission is separate. Low impact: adding another endpoint requires
 explicit typed ownership and a corresponding record.

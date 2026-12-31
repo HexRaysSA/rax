@@ -58,7 +58,7 @@ These are algorithmic bounds, not measured performance claims.
 | --- | --- |
 | High | All four original full findings remain open, including native in-flight/IRQ/clock/replay, SMP and physical Intel requirements |
 | High | Preserving modeled state does not implement the absent FPE, MPU enforcement, external SCS MMIO wiring or additional interrupt execution semantics |
-| High | Cortex-M keeps its existing local-only exclusive monitor; shared-writer invalidation/coherence is not established |
+| High | Cortex-M CPUs now use the [reservation domain](../aarch64-reservations.md) of their memory, so stores of other CPUs clear a reservation; raw writes of the host that bypass the domain do not |
 | Medium | Legacy files cannot recover execution state they never recorded; raw independent RAM writers require caller quiescence |
 
 Primary provenance is the represented core/controller implementation and actual

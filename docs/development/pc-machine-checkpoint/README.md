@@ -61,10 +61,11 @@ before publication; immutable CD Arcs are retained without mutating source owner
 
 Real-firmware (`--bios`) PC machines emit `RAXPCD06` in place of `RAXPCD05`
 while keeping `RAXPCD05` byte-for-byte unchanged for non-firmware machines.
-`RAXPCD06` prefixes the standard `RAXPCD05` body with the software PIC input
-levels and appends a length-prefixed `FirmwareExt` payload containing:
+`RAXPCD06` starts with the S5 flag, the software PIC input levels and the RTC
+timing, as `RAXPCD05` does. A length-prefixed `FirmwareExt` payload follows, then
+the device state. The payload contains:
 
-- i440FX `PAM0..PAM6` raw shadow registers (`[u8; 7]`) and A20 gate state;
+- the i440FX PAM modes (`u32`, two bits for each of 13 regions) and A20 gate state;
 - PIIX3 `PIRQRC[A..D]` route latch (`u32`) and PIC ELCR (`[u8; 2]`, ports `0x4D0`/`0x4D1`);
 - `HpetCheckpoint`, `Piix4PmCheckpoint`, `[BmdmaChannelState; 2]`, and `VgaCheckpoint`;
 - kind-2 (`PC_DEVICE_BYTES_RESOURCE`) resource keys for StdVGA VRAM, the system BIOS ROM, and the optional VGA Option ROM.
@@ -73,14 +74,14 @@ On `--checkpoint` resume, `Vmm::new_resume_bundle` extracts the embedded BIOS an
 optional VGA Option ROM bytes directly from the checkpoint resource dictionary
 so resume succeeds after the host ROM files are moved or deleted. Real-firmware
 captures also pair with config section schema 4 (`PcFirmwareCheckpointConfig`)
-and PCI control tag `RAXPCI02` (312 bytes/function, adding the Expansion ROM
-register and size to `RAXPCI01`'s 307-byte function record).
+and PCI control tag `RAXPCI02` (312 bytes/function, adding an Expansion ROM
+presence byte and size to `RAXPCI01`'s 307-byte function record).
 
 ## Assumptions and falsification
 
 | ID | Assumption | Stress/falsification probe | Status |
 | --- | --- | --- | --- |
-| PC-1 | Complete resume recovers the state of the nine devices in the PC image. The HPET is not captured. | Mutate CMOS, FW cursor and IOAPIC after capture; restore same VM and actual file into a fresh VM. Retained target/default values falsify it. | Confirmed within the recorded model and host scope. |
+| PC-1 | Complete resume recovers the state of the nine devices in the PC image. The HPET is captured only with `--bios`. | Mutate CMOS, FW cursor and IOAPIC after capture; restore same VM and actual file into a fresh VM. Retained target/default values falsify it. | Confirmed within the recorded model and host scope. |
 | PC-2 | Aliased windows refer to one logical target device. | Continue DMA byte latch, keyboard command and floppy parameters through their aliases; check Arc identity and failed/poisoned publication. Divergence or prefix mutation falsifies it. | Confirmed within the recorded model and host scope. |
 | PC-3 | Media and transfer cursors are independent of source paths and mutable owners. | Resume partial ATA/ATAPI/floppy transfers; empty/missing CDs, shared immutable CDs, large buffers, separate writable disks and deleted source kernel. Cross-owner mutation or missing continuation falsifies it. | Confirmed within the recorded model and host scope. |
 
@@ -109,8 +110,8 @@ for commands, counts, feature selections, source hashes and limitations.
 - High: full C-STATE/C-SMP/C-HVF/A32-FP closure remains tracked in the audit ledger.
 - High: uncontrolled raw memory aliases and host mapping changes still require
   external coordination; this group does not supply that exclusion.
-- High: the HPET is not saved, so a guest loses its HPET timers after a resume into
-  a new VM.
+- High: without `--bios`, the HPET is not saved, so a guest loses its HPET timers
+  after a resume into a new VM.
 - Medium: Wall RTC reads retain host UTC. Retired calendars now follow the owning VM
   clock from UTC2000. Periodic IRQ8 follows the VM clock, and its phase is saved
   from RAXPCD03 on. Idle time advancement for the PC and full replay remain

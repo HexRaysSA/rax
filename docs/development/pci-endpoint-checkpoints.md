@@ -53,4 +53,6 @@ incorrect LVI restriction; its failed run is retained. DMA indices that the
 models internally wrap, frame alignment, EEPROM serial phases, strict booleans
 and all truncated prefixes are checked before live replacement.
 
-The [runtime-owned PCI set](runtime-pci-checkpoints.md) now coordinates bridge and endpoint capture and atomic replacement. Full VM/container and CPU/RAM quiescence remain separate.
+The [runtime-owned PCI set](runtime-pci-checkpoints.md) now coordinates bridge and
+endpoint capture and atomic replacement. Complete bundles store these records with
+the CPUs and RAM, see [the PCI section](checkpoint-pci-format.md).

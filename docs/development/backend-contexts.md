@@ -109,6 +109,9 @@ fields, without padding:
 | Payloads, in CPU order | Explicit lengths |
 
 Producer kind 1 identifies standalone AArch32; kind 2 identifies S3C64xx.
+Sections below describe kinds 3 to 5 and 8 to 10. Kinds 6 and 7 identify AArch64 and
+Intel HVF, 11 S5L8900, 12 x86-64 KVM, 13 `versatilepb`, 14 `integratorcp` and 15 an
+injected ARM926 platform.
 Kind/length zero denotes an absent record. Every other record has nonzero kind
 and length. The count equals the configuration's 1–255 CPUs, each payload is at
 most 16 MiB, and the section is at most 1 GiB. The whole length table must agree
@@ -155,7 +158,7 @@ they do not establish secondary startup or scheduler execution for ARM.
 | High | Other software/native/platform backends still require complete private and in-flight contexts |
 | High | Shared-controller ownership and all independent writers require coordinated quiescence |
 | High | Late native/model publication failures require complete transactional recovery |
-| High | SMP scheduling, architectural secondary startup, bounded JIT/native execution, and physical Intel HVF validation remain required |
+| High | Physical Intel HVF validation remains required |
 | Medium | Legacy projection-only files cannot reconstruct state they never recorded |
 
 Architectural CP15/exception expectations use the pinned ARM references listed

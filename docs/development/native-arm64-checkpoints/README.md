@@ -212,11 +212,13 @@ retried without performing another device read. Short replies retain the request
 
 ## Parallel VMM scheduling
 
-`--hvf-parallel-vcpus` or `hvf_parallel_vcpus = true` opts into parallel
-AArch64 HVF rounds. Supply the option again on checkpoint resume. The VMM
-posts a slice to each online owner and collects every posted reply before
-dispatching MMIO or applying queued PSCI transitions. With a debugger
-transport attached, the VMM uses serial entry.
+By default, each vCPU of a VM with several vCPUs runs on its own host thread.
+With `--threading-mode deterministic` or with snapshot triggers, the VMM uses
+round-robin turns instead. There, `--hvf-parallel-vcpus` or
+`hvf_parallel_vcpus = true` opts into parallel AArch64 HVF rounds. Supply the
+option again on checkpoint resume. The VMM posts a slice to each online owner and
+collects every posted reply before dispatching MMIO or applying queued PSCI
+transitions. With a debugger transport attached, the VMM uses serial entry.
 
 Each ARM owner uses the existing 10 ms requested slice and its nominal 5 ms
 SDK cancellation period. Host and SDK scheduling affect elapsed time.
@@ -378,7 +380,7 @@ passed; the streaming ZA-enabled fourth mode was not reached after the third
 mode failed. Complete workspace/all-target checking passed, including C API
 compilation. The complete unfiltered archived v12 root library test binary finished with
 11376 passed, zero failed and 11 ignored in 4652.04 s. This qualifies the frozen
-v12 source, not the later schema04 changes. No completed semantic-group commit has
+v12 source, not the later schema 04 changes. No completed semantic-group commit has
 been made, and all four audit findings remain open.
 
 ## Native register-overlay correction
@@ -447,7 +449,7 @@ The portable selection passed nine tests and failed one stale fixture that
 used version 4 as its unknown tag. That literal is now invalid `?`. The v18
 format/snapshot/configuration selections passed 10/65/11 tests, and workspace
 formatting passed. The actual active UART/GIC VMM/file continuation also passed
-again with schema04. Only the portable fixture differs between v17 and v18 Rust
+again with schema 04. Only the portable fixture differs between v17 and v18 Rust
 inputs; the four-case native terminal test was not redundantly re-executed. No complete-group or
 full-library v17 passing claim follows from the native result. The independently assembled
 [HVC/SMC streams](terminal-psci.s) and their [provenance](terminal-psci-provenance.json)

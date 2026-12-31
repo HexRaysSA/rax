@@ -98,9 +98,8 @@ The new checkpoint format separately validates the 4096 admin and 256 I/O bounds
 | S5 | Admin and I/O queue size limits are different. | Primary Figure 81/4.1.3; all AQA sizes, actual old controller and 4096-entry checkpoint. Initial contrary hypothesis and its failed tests are retained. | Corrected; no admin-enable product change. |
 | S6 | Media readonly protection survives detachment; live persistent rebinding is separate. | RO guest writes, actual source-file bytes and restored COW behavior. | Locally tested; VM storage rebinding/replay integration remains open. |
 
-High impact: runtime/container capture of all controllers/media, other PCI models,
-PCI configuration, full multi-CPU/private/platform state, consistent quiescence,
-replay and native/boot validation remain integration requirements. Medium impact:
+High impact: quiescence of external writers, replay and native/boot validation
+remain integration requirements. Medium impact:
 media copies are bounded but fully resident; persistent rebinding must check the
 intended source identity before enabling host writes. Low impact: future queue or
 port profile changes require a new explicit record revision.

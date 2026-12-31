@@ -16,7 +16,9 @@ It also reads the older tags `RAXA6401`, `RAXA6402` and `RAXA6405` to `RAXA6408`
 The core record retains raw integer/SP banks, modeled PSTATE and mixed-width
 state, SIMD/FP/SVE state, complete system-register and MMU configuration, counters,
 wait/event/pending-exception state, debug state, and pending native faults and
-JIT policy/history. Host memory, translation, UART, controller and IRQ-line
+JIT policy/history. It has no fields for PSTATE.SM, PSTATE.ZA, the rows of ZA and
+the upper halves of 256-bit vectors, and capture fails while one of them is not
+zero. Host memory, translation, UART, controller and IRQ-line
 identities remain target bindings. Compiled code, hot counters and code-page
 bindings are rebuilt cold; pending faults survive cache invalidation and are
 delivered before another instruction, clock advance or interrupt poll.

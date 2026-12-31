@@ -18,6 +18,13 @@ these software producers:
 | RISC-V | 3 |
 | Software x86 | 4 |
 | Software AArch64 | 5 |
+| Cortex-M | 8 |
+| Hexagon | 9 |
+| GSC RV32 | 10 |
+| S5L8900 | 11 |
+| Versatile/PB | 13 |
+| Integrator/CP | 14 |
+| Injected ARM926 platform | 15 |
 
 Existing public/private state validation still runs first. The new presence
 check precedes all restoration setters. It adds O(C) time and O(1) auxiliary
@@ -27,6 +34,8 @@ framing remains readable for producers that do not require opaque records.
 
 Files with no private-context section retain documented projection-only
 compatibility. Such files cannot recover private state they never recorded.
+A software x86-64 file with saved scheduler state but no private-context section
+is rejected.
 Standalone per-CPU APIs also keep their existing contracts. Native backends'
 shared graph admission remains independent and may be stricter. Wrappers must
 forward the producer declaration to preserve their wrapped admission contract.

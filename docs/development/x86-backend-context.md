@@ -13,6 +13,7 @@ user-mode state. Its tag names the state that was live at capture:
 | `RAXX8607` / `RAXX8608` | NMIs are blocked |
 | `RAXX8609` / `RAXX8610` | A port input has been issued |
 | `RAXX8611` / `RAXX8612` | A port input reply has been received but not yet fully written to memory |
+| `RAXX8613` / `RAXX8614` | An MTRR differs from its reset value |
 
 If several states are live, the last matching row applies. The record still
 contains the other states. `RAXX8601` and `RAXX8602` are only read. Version 2

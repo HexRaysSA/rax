@@ -12,7 +12,7 @@ Required tagged-v8 section 12/schema 1 is exactly 44 bytes:
 |---|---|---|
 | 0 / 8 | `RAXCLK01` | Component tag |
 | 8 / 8 | little-endian u64 | 3,000,000,000 retirement units/s |
-| 16 / 1 | u8 | 0 wall, 1 retired |
+| 16 / 1 | u8 | 0 wall, 1 retired, 2 retired with idle |
 | 17 / 1 | u8 | Phase in {0,1,2} retirement units |
 | 18 / 1 | u8 | Pending flag, 0 or 1 |
 | 19 / 1 | u8 | Reserved, zero |
@@ -70,4 +70,7 @@ replay remain open. Medium impact: unsupported timing modes fail explicitly
 before construction. Low impact: future rates or clock layouts require an
 explicit compatible format identity.
 
-The [LAPIC selected-clock group](lapic-selected-clock/README.md) qualifies retained device clock identity and relative-age preparation against the incoming epoch. VMM retired-mode construction and deterministic default scheduling remain incomplete.
+The [LAPIC selected-clock group](lapic-selected-clock/README.md) qualifies
+retained device clock identity and relative-age preparation against the incoming
+epoch. `Vmm::new_with_clock` and `--clock-mode` select a retired clock; the
+default clock stays wall time.

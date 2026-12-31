@@ -15,6 +15,9 @@ records (presence, u32 size, I/O, prefetchable and 64-bit flags). Each endpoint 
 Functions are sorted by key; endpoints retain insertion order because overlapping
 BAR windows resolve by that order. Absent BAR metadata is canonical zero.
 
+If a function has an Expansion ROM BAR, the tag is `RAXPCI02` and each function is
+312 bytes: a ROM presence byte and a u32 ROM size follow the BAR records.
+
 The routing base is preserved explicitly. `add_function` can replace raw config
 without recomputing an already attached endpoint; capture must retain that
 observable state, including a pending sizing probe, rather than silently repair
@@ -35,10 +38,14 @@ record neither creates handlers nor changes their identity.
 | P3 | Malformed input never partially changes live state or calls handlers. | Every prefix, trailing bytes, count overflow, noncanonical keys/booleans, profile/type/size mismatch; compare before/after and handler calls. | Locally tested. |
 | P4 | Hash-map insertion order is not observable configuration state. | Equivalent maps with reversed insertion order must emit identical records. | Locally tested. |
 
-High impact: endpoint-private state, full VM/container integration, all CPUs,
-quiescence and replay remain open. Medium impact: raw public registration permits
-keys/profile combinations beyond standard PCI topology; capture preserves
-existing represented values within explicit resource bounds. Low impact: future
-bridge fields require a new wire revision. The complete `pci_checkpoint` owner has 17 tests; direct owning-source execution also runs the 11 existing bridge tests. An independent parser checks seven actual source/restored fixtures, all 9,826 control bytes and 112 routing-trace bytes. The whole library, translated owners, and other final gates remain required before commit.
+High impact: quiescence of external writers and replay remain open. Medium impact:
+raw public registration permits keys/profile combinations beyond standard PCI
+topology; capture preserves existing represented values within explicit resource
+bounds. Low impact: future bridge fields require a new wire revision. The complete
+`pci_checkpoint` owner has 17 tests; direct owning-source execution also runs the
+11 existing bridge tests. An independent parser checks seven actual
+source/restored fixtures, all 9,826 control bytes and 112 routing-trace bytes. The
+whole library, translated owners, and other final gates remain required before
+commit.
 
 The [endpoint state APIs](pci-endpoint-checkpoints.md) independently capture e1000, UHCI and AC'97 private state; the runtime must coordinate their capture with the bridge and guest RAM.

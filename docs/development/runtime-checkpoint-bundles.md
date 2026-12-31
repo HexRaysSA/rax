@@ -335,8 +335,8 @@ backing; dirty bytes are restored, including zero source bytes.
 | R6 | Native setters/resource failures can fail after admission. | Native KVM/HVF transaction evidence is separate; tests do not claim failure rollback for those operations. | Unknown outside tested emulator domain. |
 | R7 | A legacy RV64 projection carries no issued UART write. | Restore a clock-only file while a guest store to UART IER awaits dispatch. Rejection must preserve the queue and the live owners. Retry after dispatch must succeed. | RV64 runtime regression. |
 
-High impact: additional backend-private/platform/scheduler state, per-VM clocks,
-quiescence, replay and native transactions remain open. Medium impact: all media must fit admitted byte budgets in detached memory.
+High impact: quiescence of external writers, replay and native transactions remain
+open. Medium impact: all media must fit admitted byte budgets in detached memory.
 Low impact: future required components must extend explicit preparation and
 publication rather than be silently dropped.
 

@@ -60,8 +60,8 @@ format. Independent comparison uses at most 1 MiB output chunks plus compressed
 input and ELF segment data. Resident compressed snapshots and detached candidate
 media still consume their admitted byte budgets.
 
-High impact: additional backend-private/platform/scheduler state, full quiescence,
-per-VM clocks, replay, Linux boot and native KVM/HVF transactions remain open.
+High impact: full quiescence, replay, Linux boot and native KVM/HVF transactions
+remain open.
 Medium impact: legacy base files retain their represented-projection semantics;
 restored writable images are detached. Low impact: future required sections must
 extend typed admission and explicit publication.

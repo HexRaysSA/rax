@@ -2,8 +2,9 @@
 
 Restore admission must validate machine geometry, decompressed reported RAM,
 backend state and required device locks before changing live CPU/RAM/device
-state. The base checkpoint still represents CPU 0 and four legacy devices; full
-SMP/private/platform/PCI closure and VM-wide quiescence remain separate work.
+state. The base checkpoint still represents CPU 0 and four legacy devices; complete
+bundles carry the other CPUs and the private, platform and PCI state. VM-wide
+quiescence of external writers remains separate work.
 
 The identical predecessor/current public-API probe covers five nonexact RAM
 buffers and eleven VM inputs. The predecessor accepted all five nonexact buffers;
