@@ -3,10 +3,10 @@
 use super::super::*;
 use super::float::FloatCode;
 use super::machine::{Label, Labels, Machine, Operand, Phys, Place, Recent, Test, replay};
-use super::values::Micro;
+use super::values::{Id, Micro};
 use super::{
     BUDGET, LINES, LINK_CHARGE, LINK_CODE, LINK_ENTRIES, LINK_LOADER, LINK_PC, LINK_STRIDE, LINKS,
-    MISS, PAGE, Probe, TABLE, TABLE_ENTRIES, TABLE_HOST,
+    MISS, PAGE, Probe, REQUEST, TABLE, TABLE_ENTRIES, TABLE_HOST,
 };
 use OpWidth::W64;
 
@@ -661,8 +661,19 @@ impl Machine for Emitter<'_> {
         )
     }
 
-    fn vectors(&mut self, kernel: &simd::Kernel) -> Option<()> {
-        kernel.emit(self.code)
+    fn vectors(&mut self, kernel: &simd::Kernel, hosts: &[(Id, Phys)]) -> Option<()> {
+        if kernel.reads_guest() {
+            self.begin_loads();
+        }
+        let hosts = simd::Hosts {
+            registers: hosts,
+            ordered: self.ordered,
+        };
+        kernel.emit(self.code, hosts)?;
+        if kernel.writes_guest() {
+            self.end_stores();
+        }
+        Some(())
     }
 
     fn copy_line(&mut self, to: usize, from: usize) {
@@ -686,8 +697,16 @@ impl Machine for Emitter<'_> {
         self.emit_float_slow(code, function);
     }
 
-    fn float_function(&mut self) {
-        self.emit_float_function();
+    fn request(&mut self, dst: Phys, number: u32, operands: [Phys; 2], function: Label) {
+        for (cell, operand) in (REQUEST + 1..).zip(operands) {
+            self.store_cell(cell, operand);
+        }
+        self.emit_call(number, function);
+        self.copy(dst, X16 as Phys);
+    }
+
+    fn function(&mut self, arguments: usize, callee: *const ()) {
+        self.emit_function(arguments, callee);
     }
 
     fn find_page(&mut self, scratch: Phys, address: Phys, probe: Probe, miss: Label) -> Phys {
@@ -738,6 +757,9 @@ impl Machine for Emitter<'_> {
                 Place::Register(register) => self.copy(register, value),
                 Place::Cell(cell) => self.store_cell(cell, value),
             }
+        }
+        if let Some(cell) = recent.second_place() {
+            self.store_cell(cell, distance);
         }
     }
 

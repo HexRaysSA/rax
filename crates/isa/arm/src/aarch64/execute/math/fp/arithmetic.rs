@@ -17,16 +17,6 @@ pub(crate) fn fp32_nan2(a: u32, b: u32) -> Option<u32> {
     }
 }
 
-pub(crate) fn fp32_ah_nan2(a: u32, b: u32) -> Option<u32> {
-    if is_nan32(a) {
-        Some(if is_snan32(a) { a | 0x0040_0000 } else { a })
-    } else if is_nan32(b) {
-        Some(if is_snan32(b) { b | 0x0040_0000 } else { b })
-    } else {
-        None
-    }
-}
-
 /// FPProcessNaNs over three f32 operands (for the fused multiply-add forms),
 /// processed in (addend, op1, op2) order as ARM FPMulAdd does.
 pub(crate) fn fp32_nan3(a: u32, b: u32, c: u32) -> Option<u32> {
@@ -38,15 +28,6 @@ pub(crate) fn fp32_nan3(a: u32, b: u32, c: u32) -> Option<u32> {
     for &x in &[a, b, c] {
         if is_nan32(x) {
             return Some(x);
-        }
-    }
-    None
-}
-
-pub(crate) fn fp32_ah_nan3(a: u32, b: u32, c: u32) -> Option<u32> {
-    for &x in &[a, b, c] {
-        if is_nan32(x) {
-            return Some(if is_snan32(x) { x | 0x0040_0000 } else { x });
         }
     }
     None
@@ -110,24 +91,6 @@ pub(crate) fn fp64_nan2(a: u64, b: u64) -> Option<u64> {
     }
 }
 
-pub(crate) fn fp64_ah_nan2(a: u64, b: u64) -> Option<u64> {
-    if is_nan64(a) {
-        Some(if is_snan64(a) {
-            a | 0x0008_0000_0000_0000
-        } else {
-            a
-        })
-    } else if is_nan64(b) {
-        Some(if is_snan64(b) {
-            b | 0x0008_0000_0000_0000
-        } else {
-            b
-        })
-    } else {
-        None
-    }
-}
-
 pub(crate) fn fp64_nan3(a: u64, b: u64, c: u64) -> Option<u64> {
     for &x in &[a, b, c] {
         if is_snan64(x) {
@@ -137,19 +100,6 @@ pub(crate) fn fp64_nan3(a: u64, b: u64, c: u64) -> Option<u64> {
     for &x in &[a, b, c] {
         if is_nan64(x) {
             return Some(x);
-        }
-    }
-    None
-}
-
-pub(crate) fn fp64_ah_nan3(a: u64, b: u64, c: u64) -> Option<u64> {
-    for &x in &[a, b, c] {
-        if is_nan64(x) {
-            return Some(if is_snan64(x) {
-                x | 0x0008_0000_0000_0000
-            } else {
-                x
-            });
         }
     }
     None
@@ -268,11 +218,14 @@ pub(crate) fn fp_three_same_f32_with_fpcr(kind: FpKind, a: u32, b: u32, d: u32, 
 fn three_same_f32_with_operand_nan(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u32) -> u32 {
     use FpKind::*;
     let operands = [a, b, d].map(u64::from);
+    if alternate::is_alternate(fpcr) {
+        return alternate::three_same(4, kind, operands, fpcr).0 as u32;
+    }
     if let Some(result) = controlled_arithmetic(4, kind, operands, fpcr) {
         return result as u32;
     }
     let flush_output = |r| fp32_flush_output_with_fpcr(r, fpcr);
-    let (a, b, d) = if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 {
+    let (a, b, d) = if fpcr & FPCR_FZ != 0 {
         match kind {
             Add | Addp | Sub | Mul | Div | Mulx | Abd | Max | Maxp | MaxNm | MaxNmp | Min
             | Minp | MinNm | MinNmp | Recps | Rsqrts | CmEq | CmGe | CmGt | AcGe | AcGt => (
@@ -290,36 +243,13 @@ fn three_same_f32_with_operand_nan(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u
     } else {
         (a, b, d)
     };
-    if fpcr & FPCR_AH != 0 && matches!(kind, Mla | Mls) {
-        if let Some(n) = fp32_ah_nan3(d, a, b) {
-            return flush_output(n);
-        }
-    }
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            Add | Addp | Sub | Mul | Div | Mulx | Abd | Recps | Rsqrts
-        )
-    {
-        if let Some(n) = fp32_ah_nan2(a, b) {
-            return flush_output(n);
-        }
-    }
-    if fpcr & FPCR_AH != 0 && matches!(kind, Max | Min) {
-        if let Some(n) = fp32_ah_nan_number(a, b) {
-            return flush_output(n);
-        }
-    }
     if (fpcr >> 22) & 0x3 == 0
         || !matches!(
             kind,
             Add | Addp | Sub | Mul | Div | Mulx | Mla | Mls | Recps | Rsqrts
         )
     {
-        return flush_output(fp32_ah_invalid_default_nan(
-            fp_three_same_f32(kind, a, b, d),
-            fpcr,
-        ));
+        return flush_output(fp_three_same_f32(kind, a, b, d));
     }
 
     let x = f32::from_bits(a);
@@ -327,10 +257,7 @@ fn three_same_f32_with_operand_nan(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u
     let acc = f32::from_bits(d);
     if matches!(kind, Mla | Mls) {
         if !x.is_finite() || !y.is_finite() || !acc.is_finite() {
-            return flush_output(fp32_ah_invalid_default_nan(
-                fp_three_same_f32(kind, a, b, d),
-                fpcr,
-            ));
+            return flush_output(fp_three_same_f32(kind, a, b, d));
         }
         let lhs = if matches!(kind, Mls) { -x } else { x };
         return flush_output(f64_to_f32_bits_with_fpcr(
@@ -346,10 +273,7 @@ fn three_same_f32_with_operand_nan(kind: FpKind, a: u32, b: u32, d: u32, fpcr: u
         return flush_output(fp_narrow_step(4, rsqrt, a.into(), b.into(), fpcr) as u32);
     }
     if !x.is_finite() || !y.is_finite() {
-        return flush_output(fp32_ah_invalid_default_nan(
-            fp_three_same_f32(kind, a, b, d),
-            fpcr,
-        ));
+        return flush_output(fp_three_same_f32(kind, a, b, d));
     }
 
     let exact = match kind {
@@ -444,11 +368,14 @@ pub(crate) fn fp_three_same_f64_with_fpcr(kind: FpKind, a: u64, b: u64, d: u64, 
 /// The result with the NaN of an operand if FPCR.DN is clear.
 fn three_same_f64_with_operand_nan(kind: FpKind, a: u64, b: u64, d: u64, fpcr: u32) -> u64 {
     use FpKind::*;
+    if alternate::is_alternate(fpcr) {
+        return alternate::three_same(8, kind, [a, b, d], fpcr).0;
+    }
     if let Some(result) = controlled_arithmetic(8, kind, [a, b, d], fpcr) {
         return result;
     }
     let flush_output = |r| fp64_flush_output_with_fpcr(r, fpcr);
-    let (a, b, d) = if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 {
+    let (a, b, d) = if fpcr & FPCR_FZ != 0 {
         match kind {
             Add | Addp | Sub | Mul | Div | Mulx | Abd | Max | Maxp | MaxNm | MaxNmp | Min
             | Minp | MinNm | MinNmp | Recps | Rsqrts | CmEq | CmGe | CmGt | AcGe | AcGt => (
@@ -466,31 +393,7 @@ fn three_same_f64_with_operand_nan(kind: FpKind, a: u64, b: u64, d: u64, fpcr: u
     } else {
         (a, b, d)
     };
-    let nearest = if fpcr & FPCR_AH != 0 && matches!(kind, Mla | Mls) {
-        fp64_ah_nan3(d, a, b).unwrap_or_else(|| fp_three_same_f64(kind, a, b, d))
-    } else {
-        fp_three_same_f64(kind, a, b, d)
-    };
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            Add | Addp | Sub | Mul | Div | Mulx | Abd | Recps | Rsqrts
-        )
-    {
-        if let Some(n) = fp64_ah_nan2(a, b) {
-            return flush_output(n);
-        }
-    }
-    if fpcr & FPCR_AH != 0 && matches!(kind, Max | Min) {
-        if let Some(n) = fp64_ah_nan_number(a, b) {
-            return flush_output(n);
-        }
-    }
-    let nearest = if fpcr & FPCR_AH != 0 && fp_invalid_binop_f64(kind, a, b) {
-        fp_ah_invalid_default_nan(8, nearest, fpcr)
-    } else {
-        nearest
-    };
+    let nearest = fp_three_same_f64(kind, a, b, d);
     if (fpcr >> 22) & 0x3 == 0
         || !matches!(
             kind,

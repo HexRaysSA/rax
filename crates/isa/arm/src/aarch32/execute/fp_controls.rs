@@ -153,6 +153,7 @@ impl FpAccessContext {
             cpacr: u64::from(self.cpacr),
             cptr_el2: self.cptr_el2,
             cptr_el3: self.cptr_el3,
+            streaming: false,
         };
         controls
             .higher_el2_fault()

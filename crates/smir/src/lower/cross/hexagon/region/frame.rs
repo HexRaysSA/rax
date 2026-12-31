@@ -5,6 +5,7 @@ use crate::abi::hexagon::frame::PRED;
 use crate::abi::hexagon::vectors::{
     load_predicate, load_vector, publish_predicate, publish_vector,
 };
+use rax_model_hexagon::hardware::Hardware;
 use std::ops::RangeInclusive;
 
 /// Bytes of one entry of the translation table.
@@ -15,13 +16,26 @@ const INVALID: u64 = u64::MAX;
 
 /// GP, whose low bits read as zero.
 const GP: usize = 11;
+/// Control registers that the frame gets together with the others. The next
+/// ones are counters.
+const LOADED_CONTROLS: usize = 18;
 
 /// Numbers of the set bits.
-pub(super) fn bits(mut set: u32) -> impl Iterator<Item = usize> {
+#[inline]
+pub(super) fn bits(set: u128) -> impl Iterator<Item = usize> {
+    let [mut low, mut high] = [set as u64, (set >> 64) as u64];
     std::iter::from_fn(move || {
-        let index = set.trailing_zeros();
-        set &= set.wrapping_sub(1);
-        (index < u32::BITS).then_some(index as usize)
+        if low != 0 {
+            let index = low.trailing_zeros();
+            low &= low - 1;
+            return Some(index as usize);
+        }
+        if high == 0 {
+            return None;
+        }
+        let index = high.trailing_zeros();
+        high &= high - 1;
+        Some(64 + index as usize)
     })
 }
 
@@ -100,13 +114,18 @@ impl RegionFrame {
     #[inline]
     pub fn load(&mut self, registers: &HexagonRegisters) {
         // Nothing reads the cells of C4 and C9, because packets take C4 from the
-        // predicates and know their PC. Those from C18 on are counters.
-        const CONTROLS: usize = 18;
-        let controls = registers.c.first_chunk::<CONTROLS>();
+        // predicates and know their PC.
+        let controls = registers.c.first_chunk::<LOADED_CONTROLS>();
         fill(&mut self.cells, &registers.r);
         fill(&mut self.cells[PRED..], &registers.p);
         fill(&mut self.cells[CONTROL..], controls.expect("registers"));
         self.cells[CONTROL + GP] &= !0x3f;
+    }
+
+    /// Take the same registers from another frame that has them.
+    pub fn copy_registers(&mut self, other: &Self) {
+        let registers = 0..CONTROL + LOADED_CONTROLS;
+        self.cells[registers.clone()].copy_from_slice(&other.cells[registers]);
     }
 
     /// Copy the registers back that code with these results may have changed.
@@ -126,7 +145,7 @@ impl RegionFrame {
             }
             registers.set_control(4, u32::from_le_bytes(bytes));
         }
-        for index in bits(changed.controls) {
+        for index in bits(changed.controls.into()) {
             registers.set_control(index, self.cells[CONTROL + index] as u32);
         }
     }
@@ -138,6 +157,15 @@ impl RegionFrame {
         self.cells[GUEST_DENIED] = u64::from(!guest);
         self.cells[SUPERVISOR_DENIED] = u64::from(!supervisor);
         self.cells[SERVICES_DENIED] = u64::from(!services);
+    }
+
+    /// Let packets send requests to the translation buffer of a Monitor.
+    ///
+    /// # Safety
+    /// Whenever a region runs on the frame, the hardware is still alive at the
+    /// same address, and nothing changes it in the meantime.
+    pub unsafe fn set_hardware(&mut self, hardware: *const Hardware) {
+        self.cells[REQUEST] = hardware as usize as u64;
     }
 
     /// Note whether the virtual processor takes an interrupt when it enables
@@ -162,6 +190,17 @@ impl RegionFrame {
         self.cells[counter.step()] = step.into();
     }
 
+    /// Let packets write PKTCOUNT. The writes have no effect otherwise.
+    pub fn permit_count_writes(&mut self, permitted: bool) {
+        self.cells[PACKETS_WRITABLE] = if permitted { u64::MAX } else { 0 };
+    }
+
+    /// PKTCOUNT without the packets of the last run, for a run with regions
+    /// that can write it. None if it did not change.
+    pub fn written_count(&self) -> Option<u64> {
+        (self.cells[PACKETS_WRITABLE] != 0).then(|| self.cells[Counter::PktCount.first()])
+    }
+
     /// The same for the timer.
     pub fn set_timer(&mut self, timer: Timer) {
         let [step, phase] = timer.fractions();
@@ -181,7 +220,7 @@ impl RegionFrame {
 
     /// Copy the selected vector registers into their lines.
     pub fn load_vectors(&mut self, registers: &HexagonRegisters, selected: Registers) {
-        for index in bits(selected.vectors) {
+        for index in bits(selected.vectors.into()) {
             let start = VECTORS + index * VECTOR_CELLS;
             load_vector(
                 &registers.v[index],
@@ -198,7 +237,7 @@ impl RegionFrame {
     }
 
     pub fn store_vectors(&self, registers: &mut HexagonRegisters, selected: Registers) {
-        for index in bits(selected.vectors) {
+        for index in bits(selected.vectors.into()) {
             let start = VECTORS + index * VECTOR_CELLS;
             publish_vector(
                 &self.cells[start..start + VECTOR_CELLS],

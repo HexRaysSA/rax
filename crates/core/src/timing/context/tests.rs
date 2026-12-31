@@ -108,6 +108,30 @@ fn a_counter_read_ahead_equals_the_counter_after_the_retirement() {
 }
 
 #[test]
+fn cycles_count_units_or_nanoseconds_of_the_innermost_scope() {
+    use crate::timing::{counts_retirement, cycles, elapsed_nanos};
+
+    let wall = Arc::new(TimingContext::new());
+    let outer = wall.enter();
+    assert!(!counts_retirement());
+    let before = wall.elapsed_nanos();
+    let observed = cycles(3);
+    assert!((before * 3..=wall.elapsed_nanos() * 3).contains(&observed));
+    {
+        let retired = Arc::new(TimingContext::with_mode(ClockMode::Retired));
+        retired.advance_retired(17).unwrap();
+        let _inner = retired.enter();
+        assert!(counts_retirement());
+        assert_eq!(cycles(3), 17);
+    }
+    // A rebased clock has a base that the anchor alone does not tell.
+    wall.set_resume_base(1 << 60);
+    assert!(elapsed_nanos() >= 1 << 60 && cycles(3) >= 3 << 60);
+    drop(outer);
+    assert!(!counts_retirement());
+}
+
+#[test]
 fn wall_counter_readers_follow_rebase_and_stopped_restore() {
     let clock = TimingContext::new();
     let mut saved = clock.checkpoint_state();

@@ -82,15 +82,13 @@ impl CortexMCpu {
                 && let Some(native) = self.run_native(limit - steps, poll)
             {
                 steps += native.steps;
-                if native.stop.is_some() || (poll && steps != 0) {
+                if native.stop.is_some() || poll {
                     return Progress {
                         steps,
                         stop: native.stop,
                     };
                 }
-                if !native.interpret || steps == limit {
-                    continue;
-                }
+                continue;
             }
             #[cfg(all(
                 feature = "smir-jit",
@@ -99,16 +97,13 @@ impl CortexMCpu {
             let pc = self.pc;
             let stop = self.execute_next();
             steps += 1;
-            if stop.is_some() {
-                return Progress { steps, stop };
-            }
             #[cfg(all(
                 feature = "smir-jit",
                 any(target_arch = "aarch64", target_arch = "x86_64")
             ))]
-            self.note_interpreted(pc);
-            if poll {
-                break;
+            self.note_interpreted(pc, stop.as_ref());
+            if stop.is_some() || poll {
+                return Progress { steps, stop };
             }
         }
         Progress { steps, stop: None }
@@ -119,8 +114,19 @@ impl CortexMCpu {
     /// processor has taken.
     pub(in crate::cortex_m) fn execute_next(&mut self) -> Option<Stop> {
         let before = self.snapshot();
-        let pc = self.pc;
         let result = self.execute_from(before);
+        self.finish_instruction(before, result)
+    }
+
+    /// Gives what [`Self::execute_next`] returns after an instruction that
+    /// started from `before` and had the effect `result`.
+    #[inline]
+    pub(in crate::cortex_m) fn finish_instruction(
+        &mut self,
+        before: Snapshot,
+        result: Result<CpuExit, Fault>,
+    ) -> Option<Stop> {
+        let pc = before.pc();
         let goes_on = match result {
             Ok(CpuExit::Continue) => true,
             // The PC is past the SVC, the preferred return address. The caller

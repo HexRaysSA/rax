@@ -37,7 +37,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
                 self.cpu.xscale.wcasf = pack_wcasf_h(nibs);
                 self.cpu.xscale.wr[wrd] = out;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_data_and_flags();
                 ExecResult::Continue
             }
 
@@ -60,7 +60,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     base.wrapping_add(sum)
                 };
                 self.cpu.xscale.wr[wrd] = res;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -92,7 +92,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     set_u32(&mut out, w, val);
                 }
                 self.cpu.xscale.wr[wrd] = out;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -138,7 +138,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 };
                 // Intel 251793-002: WSAD accumulates in the low 32-bit word and zeroes the high 32 bits.
                 self.cpu.xscale.wr[wrd] = u64::from(acc.wrapping_add(diff_sum));
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -156,7 +156,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 } else {
                     cur.wrapping_add(prod as u64)
                 };
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -190,7 +190,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wcasf = pack_wcasf_h(nibs);
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -220,7 +220,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wcasf = pack_wcasf_w(nibs);
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -257,7 +257,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         self.cpu.xscale.wcasf = pack_wcasf_w(nibs);
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -296,9 +296,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 set_u32(&mut out, w, r);
             }
         }
-        self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_mup();
+        if q15 {
+            self.cpu.xscale.wcssf |= sat_mask;
+            self.cpu.xscale.mark_cup();
+        }
         ExecResult::Continue
     }
 }

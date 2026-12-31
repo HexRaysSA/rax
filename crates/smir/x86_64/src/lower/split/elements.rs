@@ -157,7 +157,7 @@ impl<'a> Elements<'_, 'a> {
 
     /// `value` where `mask` is set, or else `other`.
     pub(super) fn select(&mut self, target: u8, mask: u8, value: Operand, other: u8) {
-        self.op_imm(VPBLENDVB, target, other, value, mask << 4);
+        self.op_imm(VPBLENDVB, target, other, value, Split::field(mask));
     }
 
     /// Add integers with 32 bits, or with 16 for elements of two bytes.

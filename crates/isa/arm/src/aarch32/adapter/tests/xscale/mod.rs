@@ -257,7 +257,7 @@ fn iwmmxt_and_iwmmxt2_instructions_match_reference_semantics_and_v1_v2_gates() {
             "tmrc r15, wcasf",              // 6: transfer top nibble of wCASF to CPSR!
             "wsllw wr6, wr2, #32",          // 7: iwMMXt2 immediate shift by #32!
             "wrorh wr7, wr2, #16",          // 8: iwMMXt2 immediate rotate by #16!
-            "tmcr wcgr2, r6",               // 9: write wCGR2 (sets wCon.MUP)
+            "tmcr wcgr2, r6",               // 9: write wCGR2 (sets wCon.CUP)
             "wsrahg wr8, wr2, wcgr2",       // 10: shift right arithmetic by wCGR2
             "wpackhus wr9, wr2, wr3",       // 11: pack 16->8 unsigned sat
             "wunpckihb wr10, wr2, wr3",     // 12: interleave high bytes
@@ -328,7 +328,7 @@ fn iwmmxt_and_iwmmxt2_instructions_match_reference_semantics_and_v1_v2_gates() {
     exec_word(&mut v2, &mut mem, words[2]);
     assert_eq!(v2.xscale.wr[2], a);
     assert_eq!(v2.xscale.wr[3], b);
-    assert_eq!(v2.xscale.wcon & WCON_CUP, WCON_CUP);
+    assert_eq!(v2.xscale.wcon, WCON_MUP);
 
     // 3: waddbss wr1, wr2, wr3:
     // byte 0: 0x7F (127) + 0x10 (16) -> saturates to 0x7F (127), sets wCSSF bit 0!
@@ -359,8 +359,9 @@ fn iwmmxt_and_iwmmxt2_instructions_match_reference_semantics_and_v1_v2_gates() {
 
     // 9 & 10: tmcr wcgr2, r6 (=4); wsrahg wr8, wr2, wcgr2
     v2.regs[6] = 4;
+    v2.xscale.wcon = 0;
     exec_word(&mut v2, &mut mem, words[9]);
-    assert_eq!(v2.xscale.wcon & WCON_MUP, WCON_MUP);
+    assert_eq!(v2.xscale.wcon, WCON_CUP);
     exec_word(&mut v2, &mut mem, words[10]);
     assert_eq!((v2.xscale.wr[8] >> 48) as u16, 0xF800); // (-32768i16 >> 4) == -2048 (0xF800)
 
@@ -420,6 +421,87 @@ fn iwmmxt_and_iwmmxt2_instructions_match_reference_semantics_and_v1_v2_gates() {
     exec_word(&mut v2, &mut mem, words[29]); // tmrrc r0, r1, wr0
     assert_eq!(v2.regs[0], 0xCAFE_CAFE);
     assert_eq!(v2.regs[1], 0xCAFE_CAFE);
+}
+
+/// `wCon` tells which registers a kernel has to save. Linux tests bit 0 for
+/// `wCSSF`, `wCASF` and `wCGR0..wCGR3`, and bit 1 for `wR0..wR15`.
+#[test]
+fn wcon_tells_which_registers_have_changed() {
+    assert_eq!((WCON_CUP, WCON_MUP), (1, 2));
+    const BOTH: u32 = WCON_CUP | WCON_MUP;
+    let cases = [
+        (0xec45_4003, WCON_MUP), // tmcrr wr3, r4, r5
+        (0xee20_4195, WCON_MUP), // tmia wr12, r5, r4
+        (0xee41_4050, WCON_MUP), // tbcsth wr1, r4
+        (0xee61_4010, WCON_MUP), // tinsrb wr1, r4, #0
+        (0xedd1_5100, WCON_MUP), // wldrd wr5, [r1]
+        (0xed91_5100, WCON_MUP), // wldrw wr5, [r1]
+        (0xedd1_5000, WCON_MUP), // wldrh wr5, [r1]
+        (0xed91_5000, WCON_MUP), // wldrb wr5, [r1]
+        (0xee42_1103, WCON_MUP), // wmacu wr1, wr2, wr3
+        (0xeec2_1103, WCON_MUP), // wmaddun wr1, wr2, wr3
+        (0xee02_1123, WCON_MUP), // wsadb wr1, wr2, wr3
+        (0xee82_1123, WCON_MUP), // wmiawbb wr1, wr2, wr3
+        (0xee02_10a3, WCON_MUP), // wmiabb wr1, wr2, wr3
+        (0xee82_10a3, BOTH),     // wqmiabb wr1, wr2, wr3
+        (0xee52_1023, WCON_MUP), // waligni wr1, wr2, wr3, #5
+        (0xeea2_1083, WCON_MUP), // wmerge wr1, wr2, wr3, #5
+        (0xee02_11c0, WCON_MUP), // waccb wr1, wr2
+        (0xee22_11c0, BOTH),     // wabsb wr1, wr2
+        (0xee02_1003, BOTH),     // wor wr1, wr2, wr3
+        (0xee02_1183, BOTH),     // waddb wr1, wr2, wr3
+        (0xee02_1063, BOTH),     // wcmpeqb wr1, wr2, wr3
+        (0xee02_1103, BOTH),     // wmulul wr1, wr2, wr3
+        (0xeea2_11e3, BOTH),     // wshufh wr1, wr2, #0xa3
+        (0xee02_4110, WCON_CUP), // tmcr wcssf, r4
+        (0xee03_4110, WCON_CUP), // tmcr wcasf, r4
+        (0xee0b_4110, WCON_CUP), // tmcr wcgr3, r4
+        (0xfd91_2120, WCON_CUP), // wldrw wcssf, [r1, #0x80]
+        (0xfd91_3121, WCON_CUP), // wldrw wcasf, [r1, #0x84]
+        (0xfd91_8122, WCON_CUP), // wldrw wcgr0, [r1, #0x88]
+        (0xee01_6110, 0),        // tmcr wcon, r6
+        (0xedc1_5100, 0),        // wstrd wr5, [r1]
+        (0xfd81_2120, 0),        // wstrw wcssf, [r1, #0x80]
+        (0xfd81_3121, 0),        // wstrw wcasf, [r1, #0x84]
+        (0xec54_5003, 0),        // tmrrc r5, r4, wr3
+        (0xee11_4110, 0),        // tmrc r4, wcon
+    ];
+    let mut mem = FlatMemory::new(0x1000, 0);
+    for (word, expected) in cases {
+        let mut cpu = Armv7Cpu::new();
+        cpu.configure_isa(Aarch32Isa::Iwmmxt2);
+        cpu.xscale.cpar = CPAR_CP0 | CPAR_CP1;
+        cpu.regs[1] = 0x100;
+        cpu.regs[4] = 0x1234_5678;
+        cpu.regs[5] = 0x9abc_def0;
+        exec_word(&mut cpu, &mut mem, word);
+        assert_eq!(cpu.xscale.wcon, expected, "{word:#010x}");
+    }
+}
+
+/// `WSTRW` and `WLDRW` move every control register that `TMRC` and `TMCR` do.
+#[test]
+fn control_registers_are_stored_and_loaded() {
+    let mut mem = FlatMemory::new(0x1000, 0);
+    let mut cpu = Armv7Cpu::new();
+    cpu.configure_isa(Aarch32Isa::Iwmmxt);
+    cpu.xscale.cpar = CPAR_CP0 | CPAR_CP1;
+    cpu.xscale.wcssf = 0xa5;
+    cpu.xscale.wcasf = 0x8421_1248;
+    cpu.xscale.wcgr = [0x11, 0x2222, 0x33_3333, 0x4444_4444];
+    let expected = cpu.xscale;
+    let words = |number: u32| [0xfd81_0100, 0xfd91_0100].map(|word| word | number << 12 | number);
+    for number in 0..16 {
+        let [store, load] = words(number);
+        cpu.regs[1] = 0x100;
+        let is_stored = matches!(exec_word(&mut cpu, &mut mem, store), ExecResult::Continue);
+        assert_eq!(is_stored, matches!(number, 0..=3 | 8..=11), "{number}");
+        cpu.xscale.set_control(number as usize, 0);
+        let is_loaded = matches!(exec_word(&mut cpu, &mut mem, load), ExecResult::Continue);
+        assert_eq!(is_loaded, matches!(number, 1..=3 | 8..=11), "{number}");
+    }
+    cpu.xscale.wcon = expected.wcon;
+    assert_eq!(cpu.xscale, expected);
 }
 
 #[test]

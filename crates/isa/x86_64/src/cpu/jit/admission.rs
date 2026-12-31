@@ -33,7 +33,7 @@ use rax_smir_x86_64::admission::{
     x86_native_vector_mode_features_supported_excluding, x86_native_vector_state_mode_excluding,
 };
 #[cfg(target_arch = "x86_64")]
-use rax_smir_x86_64::lower::{X86BlockAnalyses, X86FallbackBlock};
+use rax_smir_x86_64::lower::{X86_64Lowerer, X86BlockAnalyses, X86FallbackBlock};
 #[cfg(target_arch = "x86_64")]
 use std::collections::{HashMap, HashSet};
 
@@ -264,8 +264,7 @@ impl X86_64Vcpu {
         run_immediately: bool,
         allow_call: bool,
     ) {
-        // Defer when interrupts are inhibited or the debugger is active.
-        if self.interrupt_inhibit || self.jit_disabled_for_debugger() {
+        if self.has_open_interrupt_window() || self.jit_disabled_for_debugger() {
             return;
         }
 
@@ -610,8 +609,13 @@ impl X86_64Vcpu {
             .jit_evaluate_native(graph, &effective_exits, self.jit_mem)
             .and_then(|mut native| {
                 if !split.is_empty() {
-                    // Split blocks work on YMM0 to YMM15 in the host registers.
-                    let mode = X86VectorStateMode::AvxYmm16;
+                    // Split blocks work on YMM0 to YMM15 in the host registers,
+                    // or on XMM0 to XMM15 of a host without AVX2.
+                    let mode = if X86_64Lowerer::split_blocks_use_ymm() {
+                        X86VectorStateMode::AvxYmm16
+                    } else {
+                        native.vector_mode.max(X86VectorStateMode::SseXmm16)
+                    };
                     if !matches!(
                         native.vector_mode,
                         X86VectorStateMode::Inactive

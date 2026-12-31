@@ -60,8 +60,8 @@ impl<M: ArmMemory> Executor<'_, M> {
     }
 
     /// Whether the access rules stop an MCR or MRC of a cache operation, a
-    /// barrier, a thread ID register or SCTLR. Native code has no other CP15
-    /// transfers.
+    /// barrier, a thread ID register or SCTLR. Native code has other CP15
+    /// transfers only where no rule stops them.
     fn is_trapped_cp15(&self, insn: &DecodedInsn) -> bool {
         let is_read = match insn.mnemonic {
             Mnemonic::MCR => false,

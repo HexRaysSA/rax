@@ -13,7 +13,7 @@
 use super::super::super::{X86_64Lowerer, X86Emitter};
 use super::super::access_helper::AccessHelper;
 use super::super::shared::SharedCode;
-use super::super::status_flags::AccessFlags;
+use super::super::status_flags::{AccessFlags, KnownFlags};
 use super::HostAccess;
 use super::probe::{HostProbe, HostTranslation, Miss};
 use crate::regalloc::PhysReg;
@@ -65,6 +65,7 @@ impl X86_64Lowerer {
         match miss.probe.miss {
             Miss::Jump { field, hit } => {
                 self.patch_rel32_to_current(field)?;
+                self.emit_missed_flags(&miss.probe.known, &translation.registers);
                 self.emit_shared_call(SharedCode::HostElement(translation));
                 self.unpublished_retirement = miss.retired;
                 self.record_access_site(miss.access.guest_pc);
@@ -137,11 +138,13 @@ impl X86_64Lowerer {
             }
         }
         emitter.emit_lea(registers.address, rbp, slots.element);
+        // The flags are in the slot.
+        let known = KnownFlags::default();
         if is_called {
-            self.emit_host_release(&translation);
+            self.emit_host_release(&translation, &known);
         } else if element.writes() {
             X86Emitter::new(&mut self.code).emit_lea(rsp, rsp, 8);
-            self.emit_host_release(&translation);
+            self.emit_host_release(&translation, &known);
             self.emit_push_frame_word(slots.site);
         }
         self.code.emit_u8(0xC3); // ret

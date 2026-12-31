@@ -1,10 +1,16 @@
-//! Atomic accesses, and loads and stores with acquire or release semantics.
+//! Atomic and exclusive accesses, and loads and stores with acquire or release
+//! semantics.
 //!
 //! The interpreter and the callbacks of native code use the same functions, so
 //! both have the same alignment faults and access guest RAM in the same way.
+//! Comparing the allocation tags is the last check of each access.
 //!
-//! `ArmMemory::check_tags` covers ordinary accesses, `LDAPUR` and `STLUR`. The
-//! other accesses of this module do not call it.
+//! The rules for misaligned addresses are those of
+//! `AArch64_UnalignedAccessFaults()` in
+//! `docs/specifications/arm/pauth/shared_pseudocode-2025-12.xml`. Unlike the
+//! older `AArch64.ExclusiveMonitorsPass()` in
+//! `docs/architecture/arm/asl/arm_defs.asl`, it treats a store-exclusive like
+//! other atomic accesses.
 
 use std::sync::atomic::{Ordering, fence};
 
@@ -23,19 +29,12 @@ const ATOMIC_BLOCK: u64 = 16;
 /// What an access of this module promises to other observers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Guarantee {
-    /// The read and the write are one operation (`AccType_ATOMICRW`).
+    /// The access is one operation, with the read and the write of an atomic
+    /// instruction or with the other access of an exclusive pair.
     Atomic,
     /// Acquire or release semantics (`AccType_ORDERED`). `SCTLR_ELx.nAA` permits
     /// such an access to leave the block, and it is not atomic then.
     Ordered,
-}
-
-/// Who compares the tag of an address with the allocation tags.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::aarch64) enum TagCheck {
-    None,
-    /// `ArmMemory::check_tags`
-    Memory,
 }
 
 fn is_aligned(va: u64, width: usize) -> bool {
@@ -83,8 +82,71 @@ impl AArch64Cpu {
         }
     }
 
-    /// The physical address of a load or store with acquire or release
-    /// semantics that is a single access.
+    /// The faults of two loads or stores of `width` bytes with acquire or release
+    /// semantics, from `va` on, that precede both of them.
+    pub(in crate::aarch64) fn check_ordered_pair(
+        &self,
+        va: u64,
+        width: usize,
+        access: AccessType,
+    ) -> Result<(), ArmError> {
+        let second = va.wrapping_add(width as u64);
+        let checked = [va, second].map(|address| {
+            self.check_guaranteed_alignment(address, width, access, Guarantee::Ordered)
+        });
+        if checked.iter().any(Result::is_err) {
+            return Err(alignment_fault(va, access));
+        }
+        Ok(())
+    }
+
+    /// The faults of a load or store of a quadword with acquire or release
+    /// semantics that precede it. It is one access to 16 bytes.
+    pub(in crate::aarch64) fn check_ordered_quadword(
+        &self,
+        va: u64,
+        access: AccessType,
+    ) -> Result<(), ArmError> {
+        const QUADWORD: usize = 16;
+
+        self.check_guaranteed_alignment(va, QUADWORD, access, Guarantee::Ordered)?;
+        if !is_aligned(va, QUADWORD) {
+            self.translate_ordered(va, QUADWORD, access == AccessType::Write)?;
+        }
+        Ok(())
+    }
+
+    /// The faults of a load-exclusive of `width` bytes.
+    pub(in crate::aarch64) fn check_exclusive_load(
+        &self,
+        va: u64,
+        width: usize,
+    ) -> Result<(), ArmError> {
+        self.check_guaranteed_alignment(va, width, AccessType::Read, Guarantee::Atomic)?;
+        // The caller translates the address as well, so that this is only for an
+        // access that has to be aligned in some memory or needs a tag.
+        if self.compares_tags() || !is_aligned(va, width) {
+            let pa = self.translate_ordered(va, width, false)?;
+            self.check_tags(va, pa, width, false)?;
+        }
+        Ok(())
+    }
+
+    /// The physical address of a store-exclusive of `width` bytes. As permitted,
+    /// its faults do not depend on the monitor.
+    pub(in crate::aarch64) fn translate_exclusive_store(
+        &self,
+        va: u64,
+        width: usize,
+    ) -> Result<u64, ArmError> {
+        self.check_guaranteed_alignment(va, width, AccessType::Write, Guarantee::Atomic)?;
+        let pa = self.translate_ordered(va, width, true)?;
+        self.check_tags(va, pa, width, true)?;
+        Ok(pa)
+    }
+
+    /// The physical address of a single access, which device memory needs to be
+    /// aligned.
     fn translate_ordered(&self, va: u64, width: usize, is_write: bool) -> Result<u64, ArmError> {
         let privileged = self.current_el > 0;
         let (mapping, _) = self.translate_address_span(va, is_write, false, privileged)?;
@@ -97,28 +159,24 @@ impl AArch64Cpu {
     ///
     /// It reads first. A fault that the read alone would have is reported as the
     /// fault of a read, and the fault of a write needs a page that is readable
-    /// (`failedread` in `AArch64.CheckPermission`).
+    /// (`failedread` in `AArch64.CheckPermission`). A wrong tag is a fault of the
+    /// read as well (`AArch64_CheckTag()`).
     fn translate_atomic(&self, va: u64, width: usize) -> Result<u64, ArmError> {
-        let write = self.translate_ordered(va, width, true);
-        if write.is_ok() {
-            return write;
+        let mut write = self.translate_ordered(va, width, true);
+        if write.is_err() {
+            self.translate_ordered(va, width, false)?;
+            // Translate again, because the read has replaced the recorded fault
+            // level.
+            write = self.translate_ordered(va, width, true);
         }
-        self.translate_ordered(va, width, false)?;
-        // Translate again, because the read has replaced the recorded fault level.
-        self.translate_ordered(va, width, true)
+        let pa = write?;
+        self.check_tags(va, pa, width, false)?;
+        Ok(pa)
     }
 
     /// Load `width` bytes with acquire semantics.
-    pub(in crate::aarch64) fn read_ordered(
-        &self,
-        va: u64,
-        width: usize,
-        tags: TagCheck,
-    ) -> Result<u64, ArmError> {
+    pub(in crate::aarch64) fn read_ordered(&self, va: u64, width: usize) -> Result<u64, ArmError> {
         self.check_guaranteed_alignment(va, width, AccessType::Read, Guarantee::Ordered)?;
-        if tags == TagCheck::Memory {
-            self.memory.check_tags(va, width, false)?;
-        }
         if self.memory.is_big_endian() || !is_aligned(va, width) && leaves_block(va, width) {
             let value = match width {
                 1 => self.mem_read_u8(va)?.into(),
@@ -130,6 +188,7 @@ impl AArch64Cpu {
             return Ok(value);
         }
         let pa = self.translate_ordered(va, width, false)?;
+        self.check_tags(va, pa, width, false)?;
         let value = self
             .memory
             .atomic_load_le(pa, width, Ordering::Acquire)
@@ -145,12 +204,8 @@ impl AArch64Cpu {
         va: u64,
         width: usize,
         value: u64,
-        tags: TagCheck,
     ) -> Result<(), ArmError> {
         self.check_guaranteed_alignment(va, width, AccessType::Write, Guarantee::Ordered)?;
-        if tags == TagCheck::Memory {
-            self.memory.check_tags(va, width, true)?;
-        }
         if self.memory.is_big_endian() || !is_aligned(va, width) && leaves_block(va, width) {
             fence(Ordering::Release);
             match width {
@@ -163,6 +218,7 @@ impl AArch64Cpu {
             return Ok(());
         }
         let pa = self.translate_ordered(va, width, true)?;
+        self.check_tags(va, pa, width, true)?;
         self.memory
             .atomic_store_le(pa, width, value, Ordering::SeqCst)
             .map_err(|error| self.physical_memory_error(error, va, pa, width, AccessType::Write))?;

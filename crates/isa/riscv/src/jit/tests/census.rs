@@ -40,21 +40,9 @@ const EXITS: &[(&str, &str)] = &[
 /// Prefixes of instructions that call the runtime in every state.
 const HELPERS: &[(&str, &str)] = &[
     ("Lr", "reserves in the runtime without a matching SC"),
-    ("Mret", "changes privilege, translation and interrupts"),
-    ("Sret", "changes privilege, translation and interrupts"),
-    ("Csr satp", "replaces the translation"),
-    ("Csr mstatus", "a write can change privilege or translation"),
-    ("Csr sstatus", "a write can change the translation"),
-    ("Pause", "gives the host thread away in a long wait"),
-    ("Wrs", "gives the host thread away in a long wait"),
-    ("FenceI", "invalidates native code"),
-    ("Sfence", "invalidates translations"),
-    ("SinvalVma", "invalidates translations"),
-    ("Hfence", "invalidates translations"),
-    ("Hinval", "invalidates translations"),
-    ("ThIcache", "invalidates native code"),
-    ("ThSyncI", "invalidates native code"),
-    ("ThSfence", "invalidates translations"),
+    ("SfenceVma", "drops translations in the runtime"),
+    ("SinvalVma", "drops translations in the runtime"),
+    ("ThSfence", "drops translations in the runtime"),
 ];
 
 /// Whether direct execution decodes the instruction but always raises an
@@ -150,14 +138,22 @@ fn classify(xlen: Xlen) -> BTreeMap<&'static str, (Class, bool)> {
     classes
 }
 
-/// Whether generated code can use every extension it has a form for. An x86-64
-/// host without them, or with `RAX_JIT_HOST_BASELINE` set, calls helpers for
-/// most FP, vector and AES instructions.
+/// Whether generated code has a form for the instruction `raw`. Scalar
+/// floating-point instructions need no extension of the host.
+pub(super) fn host_has_form(raw: u32) -> bool {
+    matches!(raw & 0x7f, 0x43 | 0x47 | 0x4b | 0x4f | 0x53) || host_has_all_extensions()
+}
+
+/// Whether generated code can use every extension it has a form for. Without them,
+/// or with `RAX_JIT_HOST_BASELINE` set, it calls helpers for vector and AES
+/// instructions.
 pub(super) fn host_has_all_extensions() -> bool {
+    if std::env::var_os("RAX_JIT_HOST_BASELINE").is_some() {
+        return false;
+    }
     #[cfg(target_arch = "x86_64")]
     {
-        std::env::var_os("RAX_JIT_HOST_BASELINE").is_none()
-            && std::arch::is_x86_feature_detected!("avx2")
+        std::arch::is_x86_feature_detected!("avx2")
             && std::arch::is_x86_feature_detected!("fma")
             && std::arch::is_x86_feature_detected!("bmi1")
             && std::arch::is_x86_feature_detected!("bmi2")
@@ -174,8 +170,8 @@ pub(super) fn host_has_all_extensions() -> bool {
 }
 
 /// Every other instruction has generated code that calls nothing in the states
-/// that compiled programs produce. On an x86-64 host without all extensions the
-/// test only counts these instructions.
+/// that compiled programs produce. On a host without all extensions this holds for
+/// the instructions that need none.
 #[test]
 fn ordinary_states_need_no_helper() {
     /// States for each encoding.
@@ -225,8 +221,9 @@ fn ordinary_states_need_no_helper() {
             println!("{name}: {native} of {retirements} states without a call");
         }
         native_count += usize::from(native != 0);
-        let expected =
-            [EXITS, HELPERS].into_iter().any(|list| listed(list, name)) || is_unimplemented(name);
+        let expected = [EXITS, HELPERS].into_iter().any(|list| listed(list, name))
+            || is_unimplemented(name)
+            || !samples.iter().any(|sample| host_has_form(sample.insn.raw));
         if native == 0 && !expected {
             unexpected.push(format!("{name}: {retirements} states"));
         }
@@ -237,7 +234,7 @@ fn ordinary_states_need_no_helper() {
         instructions(Xlen::Rv64).len(),
     );
     assert!(native_count > 0);
-    if host_has_all_extensions() && !verify_enabled() {
+    if !verify_enabled() {
         assert!(unexpected.is_empty(), "{unexpected:#?}");
     }
 }

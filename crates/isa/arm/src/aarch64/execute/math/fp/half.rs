@@ -44,16 +44,6 @@ pub(crate) fn fp16_nan2(a: u16, b: u16) -> Option<u16> {
     }
 }
 
-pub(crate) fn fp16_ah_nan2(a: u16, b: u16) -> Option<u16> {
-    if fp16_is_nan(a) {
-        Some(if (a & 0x0200) == 0 { a | 0x0200 } else { a })
-    } else if fp16_is_nan(b) {
-        Some(if (b & 0x0200) == 0 { b | 0x0200 } else { b })
-    } else {
-        None
-    }
-}
-
 /// FPProcessNaNs over three operands (for the fused multiply-add forms).
 pub(crate) fn fp16_nan3(a: u16, b: u16, c: u16) -> Option<u16> {
     for &x in &[a, b, c] {
@@ -64,15 +54,6 @@ pub(crate) fn fp16_nan3(a: u16, b: u16, c: u16) -> Option<u16> {
     for &x in &[a, b, c] {
         if fp16_is_nan(x) {
             return Some(x);
-        }
-    }
-    None
-}
-
-pub(crate) fn fp16_ah_nan3(a: u16, b: u16, c: u16) -> Option<u16> {
-    for &x in &[a, b, c] {
-        if fp16_is_nan(x) {
-            return Some(if (x & 0x0200) == 0 { x | 0x0200 } else { x });
         }
     }
     None
@@ -264,14 +245,20 @@ pub(crate) fn fp16_recps_with_fpcr(a: u16, b: u16, fpcr: u32) -> u16 {
 
 /// `FRECPS`, or `FRSQRTS` with `rsqrt`, under the controls of `fpcr`.
 fn fp16_step_with_fpcr(rsqrt: bool, a: u16, b: u16, fpcr: u32) -> u16 {
+    if alternate::is_alternate(fpcr) {
+        let kind = if rsqrt { FpKind::Rsqrts } else { FpKind::Recps };
+        return alternate::three_same(2, kind, [a.into(), b.into(), 0], fpcr).0 as u16;
+    }
+    let result = fp16_unflushed_step(rsqrt, a, b, fpcr);
+    fp16_flush_output_with_fpcr(result, fpcr)
+}
+
+/// [`fp16_step_with_fpcr`] before FZ16 replaces a denormal result, which is exact, by
+/// a zero.
+pub(super) fn fp16_unflushed_step(rsqrt: bool, a: u16, b: u16, fpcr: u32) -> u16 {
     let a = fp16_flush_input_with_fpcr(a, fpcr);
     let b = fp16_flush_input_with_fpcr(b, fpcr);
-    let operand_nan = if fpcr & FPCR_AH != 0 {
-        fp16_ah_nan2(a, b)
-    } else {
-        fp16_nan2(a ^ 0x8000, b)
-    };
-    if let Some(nan) = operand_nan {
+    if let Some(nan) = fp16_nan2(a ^ 0x8000, b) {
         return fp_default_nan_with_fpcr(2, nan.into(), fpcr) as u16;
     }
     if (fpcr >> 22) & 0x3 == 0 || fp16_is_inf(a) || fp16_is_inf(b) {

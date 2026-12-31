@@ -19,17 +19,26 @@ use crate::ir::types::DispSize;
 use crate::lower::cross::ebpf::plan::{Access, Address, Atomic, Located, Place, Value};
 use crate::lower::x86_64::BitTestRegOp;
 
-const ROW_GUEST_BASE: i32 =
-    State::SEGMENTS + core::mem::offset_of!(EbpfSegmentRow, guest_base) as i32;
-const ROW_LOAD_LIMIT: i32 =
-    State::SEGMENTS + core::mem::offset_of!(EbpfSegmentRow, load_limit) as i32;
-const ROW_STORE_LIMIT: i32 =
-    State::SEGMENTS + core::mem::offset_of!(EbpfSegmentRow, store_limit) as i32;
-const ROW_HOST_BASE: i32 =
-    State::SEGMENTS + core::mem::offset_of!(EbpfSegmentRow, host_base) as i32;
+const ROW_LOAD_LIMIT: i32 = core::mem::offset_of!(EbpfSegmentRow, load_limit) as i32;
+const ROW_GUEST_BASE: i32 = core::mem::offset_of!(EbpfSegmentRow, guest_base) as i32;
+const ROW_STORE_LIMIT: i32 = core::mem::offset_of!(EbpfSegmentRow, store_limit) as i32;
+const ROW_HOST_BASE: i32 = core::mem::offset_of!(EbpfSegmentRow, host_base) as i32;
+
+/// Scratch registers of the code that keeps a row, which saves them.
+const KEPT_LIMIT: PhysReg = Rsi;
+const KEPT_ROW: PhysReg = Rdx;
 
 /// Lowest address bit that selects a segment.
 const SEGMENT_SHIFT: u32 = 32;
+
+/// Field of a row with the limit for one direction.
+const fn limit_field(store: bool) -> i32 {
+    if store {
+        ROW_STORE_LIMIT
+    } else {
+        ROW_LOAD_LIMIT
+    }
+}
 
 /// What the out-of-line path passes to the runtime and does with its result.
 #[derive(Clone, Copy)]
@@ -151,7 +160,7 @@ impl Lowerer<'_> {
             return (offset, cold);
         }
         self.guest_address(address);
-        self.check_extent(access.bytes, transfer.stores(), cold.entry);
+        self.check_extent(access.bytes, transfer.stores(), address.recent, cold.entry);
         let translated = self.asm.new_label();
         self.asm.bind(translated);
         cold.translated = Some(translated);
@@ -160,11 +169,14 @@ impl Lowerer<'_> {
 
     /// Turn the guest address in the accumulator into the host address when
     /// the inline check finds `bytes` bytes there, using the counter.
-    fn check_extent(&mut self, bytes: u32, store: bool, outside: Label) {
+    fn check_extent(&mut self, bytes: u32, store: bool, recent: Option<u8>, outside: Label) {
         // The limits are for starts of the widest access.
         let excess = bytes.saturating_sub(WIDEST_ACCESS as u32) as i32;
         if let EbpfMemoryModel::Segmented { .. } = self.options.memory {
-            self.check_segment(excess, store, outside);
+            match recent {
+                Some(row) => self.check_recent(row, excess, store, outside),
+                None => self.check_segment(excess, store, outside),
+            }
             return;
         }
         let (base, limit) = if store {
@@ -200,17 +212,15 @@ impl Lowerer<'_> {
     fn check_segment(&mut self, excess: i32, store: bool, outside: Label) {
         const ROW_SHIFT: u32 = SEGMENT_ROW_BYTES.trailing_zeros();
         const ROW_MASK: i32 = ((SEGMENT_ROWS - 1) * SEGMENT_ROW_BYTES) as i32;
-        let limit = if store {
-            ROW_STORE_LIMIT
-        } else {
-            ROW_LOAD_LIMIT
-        };
+        const GUEST_BASE: i32 = State::SEGMENTS + ROW_GUEST_BASE;
+        const HOST_BASE: i32 = State::SEGMENTS + ROW_HOST_BASE;
+        let limit = State::SEGMENTS + limit_field(store);
         let asm = &mut self.asm;
         asm.mov(COUNTER, ACCUMULATOR, Width::W64);
         let shift = (SEGMENT_SHIFT - ROW_SHIFT) as u8;
         asm.emit().emit_shr_ri(COUNTER, shift, OpWidth::W64);
         asm.alu(Alu::And, COUNTER, Operand::Immediate(ROW_MASK), Width::W32);
-        asm.alu_indexed_field(Alu::Subtract, ACCUMULATOR, COUNTER, ROW_GUEST_BASE);
+        asm.alu_indexed_field(Alu::Subtract, ACCUMULATOR, COUNTER, GUEST_BASE);
         asm.alu_indexed_field(Alu::Compare, ACCUMULATOR, COUNTER, limit);
         asm.jump_if(X86Cond::Ae, outside);
         if excess != 0 {
@@ -219,10 +229,30 @@ impl Lowerer<'_> {
             asm.alu_indexed_field(Alu::Compare, ACCUMULATOR, COUNTER, limit);
             asm.jump_if(X86Cond::Ae, outside);
         }
-        asm.alu_indexed_field(Alu::Add, ACCUMULATOR, COUNTER, ROW_HOST_BASE);
+        asm.alu_indexed_field(Alu::Add, ACCUMULATOR, COUNTER, HOST_BASE);
         if excess != 0 {
             asm.lea(ACCUMULATOR, ACCUMULATOR, -excess);
         }
+    }
+
+    /// [`Self::check_segment`] with a recent row instead of the one that the
+    /// address selects.
+    fn check_recent(&mut self, row: u8, excess: i32, store: bool, outside: Label) {
+        let row = State::recent(row);
+        let limit = Operand::Field(row + limit_field(store));
+        let guest_base = Operand::Field(row + ROW_GUEST_BASE);
+        let host_base = Operand::Field(row + ROW_HOST_BASE);
+        let asm = &mut self.asm;
+        asm.alu(Alu::Subtract, ACCUMULATOR, guest_base, Width::W64);
+        asm.alu(Alu::Compare, ACCUMULATOR, limit, Width::W64);
+        asm.jump_if(X86Cond::Ae, outside);
+        if excess != 0 {
+            // The offset is below a limit, so the sum cannot wrap.
+            asm.lea(COUNTER, ACCUMULATOR, excess);
+            asm.alu(Alu::Compare, COUNTER, limit, Width::W64);
+            asm.jump_if(X86Cond::Ae, outside);
+        }
+        asm.alu(Alu::Add, ACCUMULATOR, host_base, Width::W64);
     }
 
     /// Check the object of `bytes` bytes at `address` and put its host address
@@ -231,7 +261,7 @@ impl Lowerer<'_> {
         let entry = self.asm.new_label();
         let done = self.asm.new_label();
         self.guest_address(address);
-        self.check_extent(bytes, store, entry);
+        self.check_extent(bytes, store, address.recent, entry);
         self.asm.store_field(State::location(slot), ACCUMULATOR);
         self.asm.bind(done);
         self.held_location = Some(slot);
@@ -251,8 +281,7 @@ impl Lowerer<'_> {
         self.guest_address(cold.address);
         self.asm
             .store_field_immediate(State::EXPECTED, cold.bytes as i32);
-        let thunk = self.translation(cold.store, Extent::Object);
-        self.asm.call(thunk);
+        self.translate(cold.store, Extent::Object, cold.address.recent);
         let located = self.asm.new_label();
         self.asm.jump_if(X86Cond::B, located);
         self.asm.mov_constant(ACCUMULATOR, 0);
@@ -267,8 +296,7 @@ impl Lowerer<'_> {
         self.asm.bind(cold.entry);
         self.guest_address(cold.address);
         let extent = Extent::Access(cold.access.bytes);
-        let thunk = self.translation(cold.transfer.stores(), extent);
-        self.asm.call(thunk);
+        self.translate(cold.transfer.stores(), extent, cold.address.recent);
         if let Some(translated) = cold.translated {
             self.asm.jump_if(X86Cond::B, translated);
             self.call_runtime(cold.transfer, cold.site);
@@ -369,7 +397,7 @@ impl Lowerer<'_> {
         let signed = access.signed && !access.swap;
         self.asm.load(target, base, offset, access.bytes, signed);
         if access.swap {
-            self.asm.reverse_bytes(target, target, access.bytes);
+            self.asm.reverse_extended(target, target, access.bytes);
             if access.signed && access.bytes < 8 {
                 let from = super::assembler::access_width(access.bytes);
                 self.asm
@@ -648,39 +676,110 @@ impl Lowerer<'_> {
     // Translation out of line
     // ------------------------------------------------------------------
 
-    /// The thunk that translates the guest address in the accumulator for one
+    /// Translate the guest address in the accumulator in a thunk for the
     /// direction and extent; [`State::EXPECTED`] holds the length of an object.
-    /// It returns with the carry flag set and the host address, or with the
-    /// flag clear and the guest address when no region holds the whole extent.
-    /// It uses the counter and [`State::SCRATCH`].
-    fn translation(&mut self, store: bool, extent: Extent) -> Label {
-        let slot = &mut self.translations[usize::from(store)][extent.index()];
-        *slot.get_or_insert_with(|| self.asm.new_label())
+    /// The result is the carry flag with the host address, or no carry flag
+    /// with the guest address when no region holds the whole extent. The region
+    /// that the address is in replaces the `recent` row. This uses the counter
+    /// and [`State::SCRATCH`].
+    fn translate(&mut self, store: bool, extent: Extent, recent: Option<u8>) {
+        if let Some(row) = recent {
+            self.asm
+                .store_field_immediate(State::RECENT_ROW, State::recent(row));
+        }
+        let translation = Translation {
+            store,
+            extent,
+            keeps_row: recent.is_some(),
+        };
+        let thunk = match self.translations[translation.index()] {
+            Some(thunk) => thunk,
+            None => self.asm.new_label(),
+        };
+        self.translations[translation.index()] = Some(thunk);
+        self.asm.call(thunk);
     }
 
     /// Emit the translation thunks that the program uses.
     pub(super) fn emit_translations(&mut self) {
-        for (store, thunks) in [false, true].into_iter().zip(self.translations) {
-            for (extent, thunk) in Extent::ALL.into_iter().zip(thunks) {
-                let Some(thunk) = thunk else {
-                    continue;
-                };
-                self.asm.bind(thunk);
-                self.asm.store_field(State::SCRATCH, ACCUMULATOR);
-                if let EbpfMemoryModel::Segmented {
-                    stack_gap: Some(frame_bits),
-                } = self.options.memory
-                {
-                    self.translate_gapped_address(extent, frame_bits);
-                }
-                self.search_regions(store, extent);
+        for translation in Translation::all() {
+            let Some(thunk) = self.translations[translation.index()] else {
+                continue;
+            };
+            self.asm.bind(thunk);
+            self.asm.store_field(State::SCRATCH, ACCUMULATOR);
+            if let EbpfMemoryModel::Segmented {
+                stack_gap: Some(frame_bits),
+            } = self.options.memory
+            {
+                self.translate_gapped_address(translation, frame_bits);
             }
+            self.search_regions(translation);
         }
+    }
+
+    /// Return the host address in the accumulator.
+    fn return_translated(&mut self) {
+        self.asm.emit().emit_stc();
+        self.asm.emit().emit_ret();
+    }
+
+    /// Save the registers that [`Self::keep_row`] uses.
+    fn save_for_row(&mut self) {
+        self.asm.emit().emit_push(KEPT_LIMIT);
+        self.asm.emit().emit_push(KEPT_ROW);
+    }
+
+    /// Write the recent row that [`State::RECENT_ROW`] names and restore the
+    /// registers. The host address of [`State::SCRATCH`] is in the accumulator
+    /// and that of its region in the counter.
+    fn keep_row(&mut self, writable: bool) {
+        let asm = &mut self.asm;
+        asm.load_field(KEPT_ROW, State::RECENT_ROW);
+        asm.alu(Alu::Add, KEPT_ROW, Operand::Register(STATE), Width::W64);
+        let field = |field: i32| field - STATE_BIAS;
+        asm.store(KEPT_ROW, field(ROW_LOAD_LIMIT), KEPT_LIMIT, 8);
+        if writable {
+            asm.store(KEPT_ROW, field(ROW_STORE_LIMIT), KEPT_LIMIT, 8);
+        } else {
+            asm.store_immediate(KEPT_ROW, field(ROW_STORE_LIMIT), 0, 8);
+        }
+        asm.store(KEPT_ROW, field(ROW_HOST_BASE), COUNTER, 8);
+        // Guest address minus the offset in the region.
+        asm.alu(
+            Alu::Subtract,
+            COUNTER,
+            Operand::Register(ACCUMULATOR),
+            Width::W64,
+        );
+        asm.alu(
+            Alu::Add,
+            COUNTER,
+            Operand::Field(State::SCRATCH),
+            Width::W64,
+        );
+        asm.store(KEPT_ROW, field(ROW_GUEST_BASE), COUNTER, 8);
+        asm.emit().emit_pop(KEPT_ROW);
+        asm.emit().emit_pop(KEPT_LIMIT);
+    }
+
+    /// Subtract `operand` from the limit, with zero as the smallest result.
+    fn reduce_limit(&mut self, operand: Operand) {
+        let positive = self.asm.new_label();
+        self.asm.alu(Alu::Subtract, KEPT_LIMIT, operand, Width::W64);
+        self.asm.jump_if(X86Cond::Ae, positive);
+        self.asm.mov_constant(KEPT_LIMIT, 0);
+        self.asm.bind(positive);
     }
 
     /// Look for a region that holds the whole extent and return. The counter
     /// is the offset of the row behind the current one.
-    fn search_regions(&mut self, store: bool, extent: Extent) {
+    fn search_regions(&mut self, translation: Translation) {
+        let Translation {
+            store,
+            extent,
+            keeps_row,
+        } = translation;
         const STEP: i32 = REGION_ROW_BYTES as i32;
         const GUEST_BASE: i32 = core::mem::offset_of!(EbpfRegionRow, guest_base) as i32;
         const LENGTH: i32 = core::mem::offset_of!(EbpfRegionRow, len) as i32;
@@ -722,9 +821,20 @@ impl Lowerer<'_> {
             }
         }
         asm.alu_indexed_field(Alu::Add, ACCUMULATOR, COUNTER, row + HOST_BASE - STEP);
-        asm.emit().emit_stc();
-        asm.emit().emit_ret();
+        if keeps_row {
+            self.save_for_row();
+            let asm = &mut self.asm;
+            let found = row - STEP - STATE_BIAS;
+            asm.alu(Alu::Add, COUNTER, Operand::Register(STATE), Width::W64);
+            asm.load(KEPT_LIMIT, COUNTER, found + LENGTH, 8, false);
+            asm.load(COUNTER, COUNTER, found + HOST_BASE, 8, false);
+            self.reduce_limit(Operand::Immediate(WIDEST_ACCESS as i32 - 1));
+            // Every region of the store table can also be loaded from.
+            self.keep_row(store);
+        }
+        self.return_translated();
 
+        let asm = &mut self.asm;
         asm.bind(test);
         asm.alu(Alu::Compare, COUNTER, Operand::Field(table), Width::W64);
         asm.jump_if(X86Cond::B, next);
@@ -740,7 +850,10 @@ impl Lowerer<'_> {
     /// its frame in the backing; the fields of an object have to be in one
     /// frame, because each is translated on its own. Continues behind this
     /// code when the extent is outside the stack.
-    fn translate_gapped_address(&mut self, extent: Extent, frame_bits: u32) {
+    fn translate_gapped_address(&mut self, translation: Translation, frame_bits: u32) {
+        let Translation {
+            extent, keeps_row, ..
+        } = translation;
         let outside = self.asm.new_label();
         self.asm.mov(COUNTER, ACCUMULATOR, Width::W64);
         self.asm.alu(
@@ -820,8 +933,32 @@ impl Lowerer<'_> {
             Operand::Register(COUNTER),
             Width::W64,
         );
-        self.asm.emit().emit_stc();
-        self.asm.emit().emit_ret();
+        if keeps_row {
+            self.keep_frame(frame_bits);
+        }
+        self.return_translated();
         self.asm.bind(outside);
+    }
+
+    /// Keep the frame of a gapped stack as a recent row. The offset in the
+    /// backing is in the counter, and its host address in the accumulator.
+    fn keep_frame(&mut self, frame_bits: u32) {
+        self.save_for_row();
+        // Start of the frame in the backing.
+        let frame_mask = Operand::Immediate((u32::MAX << frame_bits) as i32);
+        self.asm.alu(Alu::And, COUNTER, frame_mask, Width::W64);
+        // The backing can end within the frame.
+        self.asm.load_field(KEPT_LIMIT, State::STACK_LIMIT);
+        self.reduce_limit(Operand::Register(COUNTER));
+        let limit = (1u64 << frame_bits) - (WIDEST_ACCESS - 1);
+        let whole = Operand::Immediate(limit as i32);
+        let is_shorter = self.asm.new_label();
+        self.asm.alu(Alu::Compare, KEPT_LIMIT, whole, Width::W64);
+        self.asm.jump_if(X86Cond::Be, is_shorter);
+        self.asm.mov_constant(KEPT_LIMIT, limit);
+        self.asm.bind(is_shorter);
+        let host = Operand::Field(State::STACK_HOST);
+        self.asm.alu(Alu::Add, COUNTER, host, Width::W64);
+        self.keep_row(true);
     }
 }

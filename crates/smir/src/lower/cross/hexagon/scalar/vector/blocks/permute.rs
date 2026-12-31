@@ -10,6 +10,92 @@ struct Network {
     deal: bool,
 }
 
+impl Network {
+    /// The operation for each block of both results, if the network with these
+    /// distances only needs one for every block.
+    fn moves(&self, distances: u32) -> Option<Vec<Move>> {
+        let mut steps: Vec<u32> = (0..7).filter(|bit| distances >> bit & 1 != 0).collect();
+        if self.deal {
+            steps.reverse();
+        }
+        // The position of each byte of the results among those of both sources.
+        let mut order = [0, 1].map(|line| std::array::from_fn::<_, 128, _>(|n| 128 * line + n));
+        for bit in steps {
+            let distance = 1 << bit;
+            for n in (0..128).filter(|n| n & distance == 0) {
+                let [first, second] = &mut order;
+                std::mem::swap(&mut first[n + distance], &mut second[n]);
+            }
+        }
+        let blocks = order.as_flattened().chunks_exact(16);
+        blocks.map(Move::find).collect()
+    }
+}
+
+/// One operation that puts the bytes of up to two blocks in another order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Block(usize),
+    /// Lanes of this width from the low or the high halves in turn.
+    Zip(u8, bool, [usize; 2]),
+    /// Even or odd lanes of the first block and then of the second.
+    Gather(u8, bool, [usize; 2]),
+}
+
+impl Move {
+    /// The operation for a block with the given bytes of the sources.
+    fn find(bytes: &[usize]) -> Option<Self> {
+        let first = bytes[0] / 16;
+        let last = bytes[15] / 16;
+        let is = |from: &dyn Fn(usize) -> usize| (0..16).all(|n| bytes[n] == from(n));
+        if is(&|n| 16 * first + n) {
+            return Some(Self::Block(first));
+        }
+        for width in [1, 2, 4, 8] {
+            let (bits, lanes) = (8 * width as u8, 16 / width);
+            // Block and lane that a lane of the result comes from.
+            for high in [false, true] {
+                let start = if high { lanes / 2 } else { 0 };
+                let sources = [first, last];
+                if is(&|n| {
+                    let (lane, byte) = (n / width, n % width);
+                    16 * sources[lane % 2] + (start + lane / 2) * width + byte
+                }) {
+                    return Some(Self::Zip(bits, high, sources));
+                }
+                if width < 8
+                    && is(&|n| {
+                        let (lane, byte) = (n / width, n % width);
+                        let from = 2 * (lane % (lanes / 2)) + usize::from(high);
+                        16 * sources[2 * lane / lanes] + from * width + byte
+                    })
+                {
+                    return Some(Self::Gather(bits, high, sources));
+                }
+            }
+        }
+        None
+    }
+
+    fn emit(self, k: &mut Kernel, source: impl Fn(&mut Kernel, usize) -> V) -> V {
+        match self {
+            Self::Block(block) => source(k, block),
+            Self::Zip(bits, high, blocks) => {
+                let [a, b] = blocks.map(|block| source(k, block));
+                if high {
+                    k.zip_high(bits, a, b)
+                } else {
+                    k.zip_low(bits, a, b)
+                }
+            }
+            Self::Gather(bits, odd, blocks) => {
+                let [a, b] = blocks.map(|block| source(k, block));
+                k.gather(bits, odd, a, b)
+            }
+        }
+    }
+}
+
 /// One block of 64 bytes that start at byte 0 or 64 of a line.
 fn half_line(k: &mut Kernel, table: usize, start: Scalar, block: usize) -> V {
     match start {
@@ -28,7 +114,7 @@ impl<H: Host> Compiler<'_, H> {
         dst: [VReg; 2],
         src: VReg,
         elem: VecElementType,
-        extend: impl Fn(&mut Kernel, u8, V) -> [V; 2],
+        widen: impl Fn(&mut Kernel, u8, bool, V) -> V,
         acc: bool,
     ) -> Option<()> {
         if dst[0] == dst[1] {
@@ -40,12 +126,7 @@ impl<H: Host> Compiler<'_, H> {
         self.crossing(dst, |k, block| {
             let mut half = |side: usize| {
                 let lanes = k.load(input, 4 * side + block / 2);
-                let [first, second] = extend(k, bits, lanes);
-                let wide = if block % 2 == 0 {
-                    k.zip_low(bits, first, second)
-                } else {
-                    k.zip_high(bits, first, second)
-                };
+                let wide = widen(k, bits, block % 2 != 0, lanes);
                 match old[side] {
                     Some(old) => {
                         let old = k.load(old, block);
@@ -58,6 +139,41 @@ impl<H: Host> Compiler<'_, H> {
         })
     }
 
+    /// The lanes of a line with twice the width, in the pair `dst`.
+    fn extend_line(
+        &mut self,
+        dst: [VReg; 2],
+        src: VReg,
+        elem: VecElementType,
+        signed: bool,
+    ) -> Option<()> {
+        let machine = self.host.vector_machine()?;
+        if machine == Machine::Neon {
+            let extend =
+                |k: &mut Kernel, bits, high, lanes| k.extend_half(bits, signed, high, lanes);
+            return self.unpack(dst, src, elem, extend, false);
+        }
+        if dst[0] == dst[1] {
+            return None;
+        }
+        let bits = narrow(elem)?;
+        let input = self.vector(src)?;
+        let spans = [
+            self.vectors.allocate(Vector)?,
+            self.vectors.allocate(Vector)?,
+        ];
+        // The host extends lanes when it loads them, in blocks of any size.
+        let mut kernel = Kernel::new(machine, true);
+        let blocks = kernel.blocks();
+        for block in 0..blocks {
+            for (side, &span) in spans.iter().enumerate() {
+                let value = kernel.load_extended(bits, signed, input, side * blocks + block);
+                kernel.store(cell(span)?, block, value);
+            }
+        }
+        self.finish_blocks(kernel, [(dst[0], spans[0]), (dst[1], spans[1])])
+    }
+
     /// Bytes `start` to `start + 127` of the pair with `low` in front.
     fn align_blocks(
         &mut self,
@@ -68,7 +184,7 @@ impl<H: Host> Compiler<'_, H> {
         left: bool,
     ) -> Option<()> {
         let inputs = [self.vector(low)?, self.vector(high)?];
-        let amount: Value = match *amount {
+        let amount: Value = match self.settled(amount, true)? {
             SrcOperand::Reg(source) => source.into(),
             SrcOperand::Imm(value) | SrcOperand::Imm64(value) => {
                 let offset = value as usize & 127;
@@ -118,31 +234,30 @@ impl<H: Host> Compiler<'_, H> {
 
     fn delta_blocks(&mut self, dst: VReg, src: VReg, control: VReg, ascending: bool) -> Option<()> {
         let inputs = [self.vector(src)?, self.vector(control)?];
-        let mut kernel = Kernel::new(self.host.vector_machine()?, false);
+        let mut kernel = Kernel::new(self.host.vector_machine()?, true);
         let k = &mut kernel;
-        let mut values: [V; BLOCKS] = std::array::from_fn(|block| k.load(inputs[0], block));
+        let blocks = 0..k.blocks();
+        let mut values: Vec<V> = blocks
+            .clone()
+            .map(|block| k.load(inputs[0], block))
+            .collect();
         for step in 0..7u32 {
             let bit = if ascending { step } else { 6 - step };
-            let previous = values;
+            let previous = values.clone();
             // Bytes that take the value at the distance 1 << bit.
             let mut taken = |k: &mut Kernel, block: usize, neighbor| {
                 let control = k.load(inputs[1], block);
-                let one = k.fill(8, 1 << bit);
-                let test = k.and(control, one);
-                let mask = k.equal(8, test, one);
-                values[block] = k.select(mask, neighbor, previous[block]);
+                values[block] = k.choose_by_bit(control, bit, neighbor, previous[block]);
             };
-            if bit < 4 {
-                let order = std::array::from_fn(|byte| byte as u8 ^ 1 << bit);
-                for block in 0..BLOCKS {
-                    let order = k.table(order);
-                    let neighbor = k.shuffle(previous[block], order);
+            let distance = (1 << bit) / (8 * k.cells());
+            if distance == 0 {
+                for block in blocks.clone() {
+                    let neighbor = k.exchange_lanes(8 << bit, previous[block]);
                     taken(k, block, neighbor);
                 }
             } else {
-                let distance = 1 << (bit - 4);
                 // Both blocks of a pair are only needed for each other.
-                for block in (0..BLOCKS).filter(|block| block & distance == 0) {
+                for block in blocks.clone().filter(|block| block & distance == 0) {
                     taken(k, block, previous[block + distance]);
                     taken(k, block + distance, previous[block]);
                 }
@@ -164,7 +279,32 @@ impl<H: Host> Compiler<'_, H> {
         distance: usize,
         enabled: Scalar,
     ) -> Option<()> {
-        let mut kernel = Kernel::new(self.host.vector_machine()?, false);
+        let machine = self.host.vector_machine()?;
+        let mut kernel = Kernel::new(machine, false);
+        let k = &mut kernel;
+        // Longer blocks need the same operations for all blocks of a line.
+        let mut results = Vec::with_capacity(2 * BLOCKS);
+        for block in 0..BLOCKS {
+            let own = from.map(|line| k.load(line, block));
+            let mask = k.splat(64, enabled);
+            let other = [
+                (block & distance != 0).then(|| k.load(from[1], block - distance)),
+                (block & distance == 0).then(|| k.load(from[0], block + distance)),
+            ];
+            for side in [0, 1] {
+                let other = other[side].unwrap_or(own[side]);
+                results.push((to[side], block, k.select(mask, other, own[side])));
+            }
+        }
+        for (line, block, value) in results {
+            k.store(line, block, value);
+        }
+        let kernel = kernel.widened();
+        if kernel.blocks() < BLOCKS {
+            return self.finish_blocks(kernel, []);
+        }
+
+        let mut kernel = Kernel::new(machine, false);
         let k = &mut kernel;
         for block in (0..BLOCKS).filter(|block| block & distance == 0) {
             let a = k.load(from[0], block + distance);
@@ -184,21 +324,42 @@ impl<H: Host> Compiler<'_, H> {
         self.finish_blocks(kernel, [])
     }
 
+    /// Compute each block of the results of a network with one operation.
+    fn move_blocks(&mut self, network: &Network, from: [usize; 2], moves: Vec<Move>) -> Option<()> {
+        let mut kernel = Kernel::new(self.host.vector_machine()?, false);
+        let mut spans = [self.vectors.allocate(Vector)?; 2];
+        spans[1] = self.vectors.allocate(Vector)?;
+        for (block, step) in moves.into_iter().enumerate() {
+            let source =
+                |k: &mut Kernel, block: usize| k.load(from[block / BLOCKS], block % BLOCKS);
+            let value = step.emit(&mut kernel, source);
+            kernel.store(cell(spans[block / BLOCKS])?, block % BLOCKS, value);
+        }
+        self.finish_blocks(
+            kernel,
+            [(network.to[0], spans[0]), (network.to[1], spans[1])],
+        )
+    }
+
     fn network_blocks(&mut self, network: Network, amount: &SrcOperand) -> Option<()> {
         if network.to[0] == network.to[1] {
             return None;
         }
         let from = [self.vector(network.from[0])?, self.vector(network.from[1])?];
         // A mask for each distance from one byte to 64 bytes.
-        let masks = match *amount {
+        let masks = match self.settled(amount, true)? {
             SrcOperand::Reg(source) => {
                 let e = Expr::default();
                 let masks = std::array::from_fn(|bit| e.negate(e.bit(source.into(), bit as u32)));
                 self.scalars::<7>(e, masks)?
             }
-            SrcOperand::Imm(value) | SrcOperand::Imm64(value) => std::array::from_fn(|bit| {
-                Scalar::Constant(0u64.wrapping_sub(value as u64 >> bit & 1))
-            }),
+            SrcOperand::Imm(value) | SrcOperand::Imm64(value) => {
+                if let Some(moves) = network.moves(value as u32) {
+                    return self.move_blocks(&network, from, moves);
+                }
+                let mask = |bit| 0u64.wrapping_sub(value as u64 >> bit & 1);
+                std::array::from_fn(|bit| Scalar::Constant(mask(bit)))
+            }
             _ => return None,
         };
         let spans = [
@@ -269,7 +430,7 @@ impl<H: Host> Compiler<'_, H> {
         let (row_bits, width) = if second.is_some() { (4u8, 32) } else { (5, 16) };
         let limit = (1u64 << (8 - row_bits)) - 1;
         let e = Expr::default();
-        let selector = match *selector {
+        let selector = match self.settled(selector, false)? {
             SrcOperand::Reg(source) => e.bin(And, source, limit),
             SrcOperand::Imm(value) | SrcOperand::Imm64(value) => (value as u64 & limit).into(),
             _ => return None,
@@ -353,16 +514,7 @@ impl<H: Host> Compiler<'_, H> {
                 interleave,
             } => {
                 if !interleave {
-                    let extend = |k: &mut Kernel, bits, lanes| {
-                        let zero = k.fill(bits, 0);
-                        let upper = if signed {
-                            k.greater(bits, true, zero, lanes)
-                        } else {
-                            zero
-                        };
-                        [lanes, upper]
-                    };
-                    return self.unpack([dst_lo, dst_hi], src, src_elem, extend, false);
+                    return self.extend_line([dst_lo, dst_hi], src, src_elem, signed);
                 }
                 if dst_lo == dst_hi {
                     return None;
@@ -380,7 +532,14 @@ impl<H: Host> Compiler<'_, H> {
                 src,
                 src_elem,
             } => {
-                let insert = |k: &mut Kernel, bits, lanes| [k.fill(bits, 0), lanes];
+                let insert = |k: &mut Kernel, bits, high, lanes| {
+                    let zero = k.fill(bits, 0);
+                    if high {
+                        k.zip_high(bits, zero, lanes)
+                    } else {
+                        k.zip_low(bits, zero, lanes)
+                    }
+                };
                 self.unpack([dst_lo, dst_hi], src, src_elem, insert, true)
             }
             K::VPack {
@@ -475,14 +634,13 @@ impl<H: Host> Compiler<'_, H> {
             K::VInsertWordR { dst, scalar } => {
                 let input = self.vector(dst)?;
                 let [scalar] = self.scalars(Expr::default(), [scalar.into()])?;
-                self.crossing([dst], |k, block| {
-                    let old = k.load(input, block);
-                    if block != 0 {
+                let mut block = 0;
+                self.vertical([input], [(dst, Vector)], |k, [old]| {
+                    block += 1;
+                    if block != 1 {
                         return Some([old]);
                     }
-                    let first = k.table(std::array::from_fn(|n| if n < 4 { 0xff } else { 0 }));
-                    let word = k.splat(32, scalar);
-                    Some([k.select(first, word, old)])
+                    Some([k.with_first_word(old, scalar)])
                 })
             }
             K::VAlign {

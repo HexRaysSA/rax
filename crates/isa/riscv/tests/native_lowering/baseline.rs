@@ -1,9 +1,9 @@
 //! The other tests with code that uses no optional extension of the host.
 //!
-//! An x86-64 host without AVX2 and the extensions of its generation calls
-//! helpers for floating-point, vector and AES instructions and needs other
-//! sequences for bit operations. `RAX_JIT_HOST_BASELINE` selects this code. A
-//! process reads the variable once, so another one runs the tests with it.
+//! Such a host needs other sequences for bit operations and floating-point
+//! numbers and calls helpers for vector and AES instructions.
+//! `RAX_JIT_HOST_BASELINE` selects this code. A process reads the variable once,
+//! so another one runs the tests with it.
 
 use std::process::Command;
 

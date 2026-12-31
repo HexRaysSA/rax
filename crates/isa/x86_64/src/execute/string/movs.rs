@@ -3,23 +3,13 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use super::super::super::mmu::AccessType;
+use super::blocks::{RepeatedString, StringSource};
 use super::{
     StringAddressSize, address_size, advance_index, dec_count, index, normalize_count,
     normalize_index, rep_count,
 };
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
-
-/// Page size used by the MMU.
-const PAGE_SIZE: u64 = 0x1000;
-const PAGE_MASK: u64 = PAGE_SIZE - 1;
-
-#[inline(always)]
-fn forward_propagating_overlap(src: u64, dst: u64, bytes: u64) -> bool {
-    let distance = dst.wrapping_sub(src);
-    distance != 0 && distance < bytes
-}
 
 #[inline(always)]
 fn movs_source_segment_base(vcpu: &X86_64Vcpu, segment_override: Option<u8>) -> u64 {
@@ -56,7 +46,7 @@ pub fn movs(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
 
 /// Shared MOVS implementation for all operand sizes (1/2/4/8).
 ///
-/// Tries a bulk, page-wise fast path for forward `REP MOVS`; otherwise falls
+/// Runs forward `REP MOVS` in [`blocks`](super::blocks) if it can; otherwise falls
 /// back to the element-by-element loop. Both paths produce identical
 /// architectural state (RSI/RDI/RCX and memory) and fault behavior.
 #[inline]
@@ -74,9 +64,9 @@ fn movs_common(
     // mode).
     let src_base = movs_source_segment_base(vcpu, ctx.segment_override);
 
-    // Fast path: REP-prefixed, forward (DF==0), count > 1. Only usable when there
-    // is no source segment base and the address size is 64-bit, since the bulk
-    // path translates RSI/RDI directly as full 64-bit linear addresses.
+    // Fast path: REP-prefixed, forward (DF==0), count > 1, with 64-bit addresses
+    // and without a source segment base. The slow loop defines what the blocks
+    // of native code have to leave in all other cases.
     // Destination is always ES:[RDI] (not overridable); long mode ignores ES.base.
     let dst_base = movs_destination_segment_base(vcpu);
     if is_rep
@@ -89,11 +79,15 @@ fn movs_common(
         && (vcpu.regs.rflags & flags::bits::DF) == 0
         && vcpu.regs.rcx > 1
     {
-        movs_fast_path(vcpu, op_size)?;
-        // The fast path advances RSI/RDI/RCX as far as it safely can. Any
-        // remaining count (page-straddling element, code/MMIO page) is handled
-        // by falling through to the slow loop below, which resumes from the
-        // current register state.
+        vcpu.run_string_in_registers(&RepeatedString {
+            size: op_size,
+            addresses: addr_size,
+            is_down: false,
+            source: StringSource::Segment(src_base),
+            destination_base: dst_base,
+        })?;
+        // The blocks end in front of an element in a page with code or a
+        // device. The slow loop below resumes from the current registers.
     }
 
     // Slow path: element-by-element, bit-for-bit identical to the original loop.
@@ -129,93 +123,6 @@ fn movs_common(
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
-}
-
-/// Bulk, page-wise copy for forward `REP MOVS`.
-///
-/// Advances RSI/RDI/RCX by whole page-bounded chunks for as long as it is safe
-/// to do so. It stops (leaving RCX > 0 for the slow loop to finish) when:
-///   * the next element would straddle a page boundary, or
-///   * the destination page has code, also through another mapping, or the
-///     source/destination resolves to an MMIO region.
-/// A page fault is propagated unchanged; because chunks are processed strictly
-/// in address order, the fault fires at exactly the element the slow path would
-/// fault on, and RSI/RDI/RCX reflect all fully-copied prior elements.
-///
-/// Preconditions (guaranteed by the caller): 64-bit address size without segment
-/// bases, forward direction, RCX > 1.
-pub(crate) fn movs_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
-    let delta = op_size as u64;
-    debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
-    if (vcpu.regs.rsi | vcpu.regs.rdi) & (delta - 1) != 0 && vcpu.alignment_checks_enabled() {
-        // The slow path raises #AC.
-        return Ok(());
-    }
-
-    // Scratch buffer sized for the largest possible single-page chunk.
-    let mut buf = [0u8; PAGE_SIZE as usize];
-
-    while vcpu.regs.rcx > 0 {
-        let src = vcpu.regs.rsi;
-        let dst = vcpu.regs.rdi;
-        let src_off = src & PAGE_MASK;
-        let dst_off = dst & PAGE_MASK;
-
-        // A single element straddling a page boundary cannot be handled with a
-        // single page translation - defer to the slow per-element path.
-        if src_off + delta > PAGE_SIZE || dst_off + delta > PAGE_SIZE {
-            return Ok(());
-        }
-
-        // Largest whole-element run staying within BOTH pages and the count.
-        let src_room = (PAGE_SIZE - src_off) / delta;
-        let dst_room = (PAGE_SIZE - dst_off) / delta;
-        let elems = vcpu.regs.rcx.min(src_room).min(dst_room);
-        debug_assert!(elems >= 1);
-        let bytes = (elems * delta) as usize;
-
-        // Overlap with forward propagation: real `REP MOVS` reads each element
-        // AFTER the previous element's write, so when the destination overlaps
-        // ahead of the source within the chunk the copied bytes propagate
-        // (e.g. "ABCD" with dst=src+2 yields "ABAB..."). A bulk read-then-write
-        // cannot reproduce that, so defer to the element-by-element path.
-        if forward_propagating_overlap(src, dst, bytes as u64) {
-            return Ok(());
-        }
-
-        // Translate both pages once (also performs bounds/permission checks and
-        // raises #PF at the correct element on failure).
-        let src_paddr = vcpu.mmu.translate(src, AccessType::Read, &vcpu.sregs)?;
-        let dst_paddr = vcpu.mmu.translate(dst, AccessType::Write, &vcpu.sregs)?;
-
-        if forward_propagating_overlap(src_paddr, dst_paddr, bytes as u64) {
-            return Ok(());
-        }
-
-        // Code page (SMC) or MMIO: defer the rest to the slow path so writes go
-        // through the decode-cache invalidation and device emulation. Native
-        // code that copies also relies on this to keep its own instructions
-        // until the interpreter has decoded the string instruction.
-        if vcpu.mmu.page_has_code(dst, dst_paddr)
-            || vcpu.mmu.page_has_device(dst_paddr)
-            || vcpu.mmu.page_has_device(src_paddr)
-        {
-            return Ok(());
-        }
-
-        // Bulk copy.
-        vcpu.mmu.read_phys(src_paddr, &mut buf[..bytes])?;
-        vcpu.mmu.write_phys(dst_paddr, &buf[..bytes])?;
-        vcpu.mmu.log_block(false, src, &buf[..bytes]);
-        vcpu.mmu.log_block(true, dst, &buf[..bytes]);
-
-        // Advance by the whole chunk.
-        vcpu.regs.rsi = vcpu.regs.rsi.wrapping_add(bytes as u64);
-        vcpu.regs.rdi = vcpu.regs.rdi.wrapping_add(bytes as u64);
-        vcpu.regs.rcx -= elems;
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]

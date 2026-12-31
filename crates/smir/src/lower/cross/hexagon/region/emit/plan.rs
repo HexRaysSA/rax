@@ -112,6 +112,9 @@ impl<M: Machine> Emission<'_, M> {
                 Store::Elements { .. } => {}
             }
         }
+        for host in packet.kernels.iter().flat_map(simd::Kernel::hosts) {
+            uses[host as usize] += 1;
+        }
         for &(_, id) in &packet.registers {
             uses[id as usize] += 1;
         }

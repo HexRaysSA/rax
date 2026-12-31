@@ -126,6 +126,22 @@ fn code_behind_system_calls_becomes_native() {
     }
 }
 
+/// The frame of a signal for a fault has RF set. The first instruction behind the
+/// return from the signal handler clears it (Intel SDM Vol. 3B, 19.3.1.1).
+#[test]
+fn native_code_clears_the_resume_flag() {
+    for (name, run) in WAYS {
+        let mut program = Program::new(run, true);
+        program.system_calls(WARM_UP);
+        let interpreted = program.cpu.interpreted;
+        program.cpu.regs.rflags |= crate::flags::bits::RF;
+        program.system_calls(1);
+        assert_eq!(program.cpu.interpreted, interpreted, "{name}");
+        let flags = program.cpu.regs.rflags;
+        assert_eq!(flags & crate::flags::bits::RF, 0, "{name}");
+    }
+}
+
 /// An owner that reports changes of the address space keeps the translations of
 /// the CPU valid. Others can change it during each system call.
 #[test]

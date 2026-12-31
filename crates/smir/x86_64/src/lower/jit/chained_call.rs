@@ -145,9 +145,12 @@ impl X86_64Lowerer {
             (MemWidth::B4, OpWidth::W32)
         };
         if let CallTarget::GuestAddr(target) = *target
-            && self.has_stack_transfers(width, stack_width)
+            && self.has_stack_links(width, stack_width)
         {
-            self.emit_call_transfer(target, return_pc, call_pc);
+            let pin = self.take_transfer_pin();
+            if !self.emit_local_call(target, return_pc, width.bytes() as u8, pin) {
+                self.emit_call_link(target, return_pc, call_pc, pin);
+            }
             return Ok(());
         }
         let size = width.bytes() as i32;
@@ -232,6 +235,10 @@ impl X86_64Lowerer {
             self.continuation_entries
                 .push((return_pc, self.code.position()));
             frames.push(self.emit_region_prologue());
+            if self.has_links() && !self.parked_entries.contains(&continuation) {
+                self.begin_parked_code();
+                self.emit_unpark_flags();
+            }
             self.code.emit_u8(0xE9); // jmp .continuation
             let field = self.code.position();
             self.code.emit_u32(0);

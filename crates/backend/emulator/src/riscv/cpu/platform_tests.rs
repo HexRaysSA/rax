@@ -220,6 +220,7 @@ fn bridge(mem: Arc<GuestMemoryMmap>, platform: Option<Arc<Platform>>) -> GuestBr
         Arc::new(Mutex::new(None)),
         true,
         platform,
+        0,
     )
 }
 #[test]

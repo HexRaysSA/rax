@@ -2,31 +2,117 @@
 
 use std::mem::offset_of;
 
-use rax_model_riscv::csr::{MTINST, MTVAL2};
+use rax_model_riscv::csr::{MTINST, MTVAL2, SATP};
 use rax_model_riscv::{Csr, Insn, Op, RiscVConfig, Xlen};
 use rax_smir::lower::cross::riscv::region::{
     RiscVCounter, RiscVCsrAccess, RiscVCsrChange, RiscVCsrOperand, RiscVCsrOperation,
-    RiscVHartLayout, RiscVHartRegister,
+    RiscVHartLayout, RiscVHartRegister, RiscVModeChange, RiscVTrapLayout, RiscVWaitLayout,
 };
 
-use crate::cpu::RiscVCpu;
+use crate::cpu::{RiscVCpu, spin_wait};
 use crate::exception::{DELEGATABLE_EXCEPTION_MASK, S_INTERRUPT_MASK};
 use crate::execute::{misa, sstatus_mask};
 
-pub(super) const HART_LAYOUT: RiscVHartLayout = RiscVHartLayout {
-    mstatus: offset_of!(RiscVCpu, mstatus) as i32,
-    mie: offset_of!(RiscVCpu, mie) as i32,
-    mip: offset_of!(RiscVCpu, mip) as i32,
-    external_seip: offset_of!(RiscVCpu, external_seip) as i32,
-    mideleg: offset_of!(RiscVCpu, mideleg) as i32,
-    time: offset_of!(RiscVCpu, time) as i32,
-    supervisor_interrupts: S_INTERRUPT_MASK,
-};
+pub(super) fn hart_layout(config: &RiscVConfig) -> RiscVHartLayout {
+    RiscVHartLayout {
+        privilege: offset_of!(RiscVCpu, priv_) as i32,
+        mstatus: offset_of!(RiscVCpu, mstatus) as i32,
+        mie: offset_of!(RiscVCpu, mie) as i32,
+        mip: offset_of!(RiscVCpu, mip) as i32,
+        external_seip: offset_of!(RiscVCpu, external_seip) as i32,
+        medeleg: offset_of!(RiscVCpu, medeleg) as i32,
+        mideleg: offset_of!(RiscVCpu, mideleg) as i32,
+        mcounteren: offset_of!(RiscVCpu, mcounteren) as i32,
+        scounteren: offset_of!(RiscVCpu, scounteren) as i32,
+        satp: offset_of!(RiscVCpu, satp) as i32,
+        time: offset_of!(RiscVCpu, time) as i32,
+        waits: RiscVWaitLayout {
+            last: offset_of!(RiscVCpu, spin_wait.last) as i32,
+            hints: offset_of!(RiscVCpu, spin_wait.hints) as i32,
+            limit: spin_wait::HINTS,
+            loop_length: spin_wait::LOOP_LENGTH as u32,
+        },
+        supervisor_traps: RiscVTrapLayout {
+            vector: offset_of!(RiscVCpu, stvec) as i32,
+            pc: offset_of!(RiscVCpu, sepc) as i32,
+            cause: offset_of!(RiscVCpu, scause) as i32,
+            value: offset_of!(RiscVCpu, stval) as i32,
+        },
+        machine_traps: RiscVTrapLayout {
+            vector: offset_of!(RiscVCpu, mtvec) as i32,
+            pc: offset_of!(RiscVCpu, mepc) as i32,
+            cause: offset_of!(RiscVCpu, mcause) as i32,
+            value: offset_of!(RiscVCpu, mtval) as i32,
+        },
+        supervisor_interrupts: S_INTERRUPT_MASK,
+        return_mask: epc_mask(config),
+    }
+}
 
-/// How generated code executes `insn`, if it is a CSR instruction that usually
-/// needs no runtime.
-pub(super) fn access(insn: &Insn, config: &RiscVConfig) -> Option<RiscVCsrAccess> {
+/// Bits that an exception PC can have.
+fn epc_mask(config: &RiscVConfig) -> u64 {
+    config.xlen.mask() & if config.isa.c { !0b1 } else { !0b11 }
+}
+
+/// How generated code changes the mode for `insn`, if it is an environment call
+/// or a trap return.
+pub(super) fn mode_change(insn: &Insn) -> Option<RiscVModeChange> {
+    Some(match insn.op {
+        Op::Ecall => RiscVModeChange::Call,
+        Op::Sret => RiscVModeChange::SupervisorReturn,
+        Op::Mret => RiscVModeChange::MachineReturn,
+        _ => return None,
+    })
+}
+
+/// How generated code executes `insn`, if it is a CSR instruction, a fence or a
+/// hint that usually needs no runtime. The hart can use page tables if it
+/// `translates`.
+pub(super) fn access(
+    insn: &Insn,
+    config: &RiscVConfig,
+    translates: bool,
+) -> Option<RiscVCsrAccess> {
+    let without_result = |register: RiscVHartRegister, privilege: u8| RiscVCsrAccess {
+        register,
+        change: None,
+        rd: 0,
+        privilege,
+    };
     let (operation, immediate) = match insn.op {
+        // The invalidations between the Svinval fences take effect at once, and
+        // no guest address is translated twice.
+        Op::SfenceWInval | Op::SfenceInvalIr | Op::HfenceVvma | Op::HinvalVvma => {
+            let nothing = RiscVHartRegister::Constant { value: 0 };
+            return Some(without_result(nothing, 1));
+        }
+        // Only TVM distinguishes these from the above.
+        Op::HfenceGvma | Op::HinvalGvma => {
+            let permission = RiscVHartRegister::VirtualMemoryPermission;
+            return Some(without_result(permission, 1));
+        }
+        // Neither the user mode of the hart nor TVM refuses th.sfence.vmas.
+        Op::SfenceVma | Op::SinvalVma | Op::ThSfenceVmas => {
+            let fence = RiscVHartRegister::TranslationFence {
+                address: insn.rs1,
+                asid: insn.rs2,
+            };
+            let privilege = u8::from(insn.op != Op::ThSfenceVmas);
+            return Some(without_result(fence, privilege));
+        }
+        // The operands of the T-Head instructions name a part of the memory.
+        Op::FenceI
+        | Op::ThIcacheIall
+        | Op::ThIcacheIalls
+        | Op::ThIcacheIpa
+        | Op::ThIcacheIva
+        | Op::ThSyncI
+        | Op::ThSyncIS => {
+            return Some(without_result(RiscVHartRegister::InstructionFence, 0));
+        }
+        Op::Pause | Op::WrsNto | Op::WrsSto => {
+            return Some(without_result(RiscVHartRegister::WaitHint, 0));
+        }
         Op::Csrrw => (RiscVCsrOperation::Swap, false),
         Op::Csrrs => (RiscVCsrOperation::Set, false),
         Op::Csrrc => (RiscVCsrOperation::Clear, false),
@@ -47,7 +133,7 @@ pub(super) fn access(insn: &Insn, config: &RiscVConfig) -> Option<RiscVCsrAccess
     Some(RiscVCsrAccess {
         register: match Csr::from_addr(insn.csr) {
             Some(csr) => register(csr, writes, config)?,
-            None => unnamed_register(insn.csr, config)?,
+            None => unnamed_register(insn.csr, config, translates)?,
         },
         change,
         rd: insn.rd,
@@ -55,11 +141,21 @@ pub(super) fn access(insn: &Insn, config: &RiscVConfig) -> Option<RiscVCsrAccess
     })
 }
 
-/// CSRs that the hart does not store.
-fn unnamed_register(address: u16, config: &RiscVConfig) -> Option<RiscVHartRegister> {
-    let is_trap_detail = config.isa.h && matches!(address, MTINST | MTVAL2);
+/// CSRs that the model does not name.
+fn unnamed_register(
+    address: u16,
+    config: &RiscVConfig,
+    translates: bool,
+) -> Option<RiscVHartRegister> {
     // Xsoteria stores every CSR that has no other meaning.
-    (is_trap_detail && !config.isa.xsoteria).then_some(RiscVHartRegister::Constant { value: 0 })
+    if config.isa.xsoteria {
+        return None;
+    }
+    match address {
+        MTINST | MTVAL2 if config.isa.h => Some(RiscVHartRegister::Constant { value: 0 }),
+        SATP => Some(RiscVHartRegister::AddressSpace { translates }),
+        _ => None,
+    }
 }
 
 fn register(csr: Csr, writes: bool, config: &RiscVConfig) -> Option<RiscVHartRegister> {
@@ -67,7 +163,7 @@ fn register(csr: Csr, writes: bool, config: &RiscVConfig) -> Option<RiscVHartReg
     /// that may write them, so a write never changes what the hart may read.
     const COUNTER_ENABLES: u64 = 0xffff_ffff;
     let word = config.xlen.mask();
-    let address = word & if config.isa.c { !0b1 } else { !0b11 };
+    let address = epc_mask(config);
     let summary = 1u64 << (config.xlen.bits() - 1);
     let value = |offset: usize, mask: u64| RiscVHartRegister::Value {
         offset: offset as i32,
@@ -113,8 +209,14 @@ fn register(csr: Csr, writes: bool, config: &RiscVConfig) -> Option<RiscVHartReg
         Csr::Mideleg => RiscVHartRegister::Delegation {
             mask: S_INTERRUPT_MASK,
         },
-        Csr::Mcounteren => value(offset_of!(RiscVCpu, mcounteren), COUNTER_ENABLES),
-        Csr::Scounteren => value(offset_of!(RiscVCpu, scounteren), COUNTER_ENABLES),
+        Csr::Mcounteren => RiscVHartRegister::CounterEnables {
+            offset: offset_of!(RiscVCpu, mcounteren) as i32,
+            mask: COUNTER_ENABLES,
+        },
+        Csr::Scounteren => RiscVHartRegister::CounterEnables {
+            offset: offset_of!(RiscVCpu, scounteren) as i32,
+            mask: COUNTER_ENABLES,
+        },
         Csr::Stvec => vector(offset_of!(RiscVCpu, stvec)),
         Csr::Mtvec => vector(offset_of!(RiscVCpu, mtvec)),
         Csr::Mip => RiscVHartRegister::PendingInterrupts { delegated: false },

@@ -104,8 +104,13 @@ impl Aarch64Lowerer {
             });
         };
         // The host zeroes the block that contains the address, so only the page
-        // of the address matters.
-        let bytes = if access.clears_block() { 1 } else { bytes };
+        // of the address matters. The comparison of tags needs all granules, which
+        // the lookup finds from the address of the block.
+        let bytes = if access.clears_block() && !self.has_tagged_memory() {
+            1
+        } else {
+            bytes
+        };
         let interpreted =
             self.interpreted_access(guest_pc, bytes, access.stores(), access.unprivileged);
         if !self.wide_fast_tlb_supported(&access.address) {
@@ -115,25 +120,37 @@ impl Aarch64Lowerer {
             return self.lower_exclusive_access(guest_pc, access, bytes, interpreted);
         }
 
-        let table_offset = Self::host_access_table(access);
         let operands: Vec<VReg> = access
             .general_fields()
             .flat_map(|field| field.registers(access.host))
             .collect();
-        let probe = self.emit_fast_tlb_probe_in(
-            table_offset,
-            &access.address,
-            &operands,
-            bytes,
-            access.needs_alignment(),
-        )?;
-        self.emit_host_transfer(access, &probe)?;
-        self.finish_fast_tlb_access(
-            guest_pc,
-            &access.address,
-            probe,
-            FastTlbAccess::Host(interpreted),
-        );
+        let probe = if access.is_ordinary() {
+            let elements = access.elements().unwrap_or(1);
+            let is_load = !access.stores();
+            self.emit_fast_tlb_probe(
+                guest_pc,
+                &access.address,
+                &operands,
+                bytes,
+                elements,
+                is_load,
+            )?
+        } else {
+            self.emit_fast_tlb_probe_in(
+                guest_pc,
+                Self::host_access_table(access),
+                &access.address,
+                &operands,
+                bytes,
+                access.needs_alignment() || access.clears_block(),
+            )?
+        };
+        self.emit_host_transfer(access, &probe, bytes)?;
+        let access_after_miss = FastTlbAccess::Transfer {
+            host: access.host,
+            interpreted,
+        };
+        self.finish_fast_tlb_access(guest_pc, &access.address, probe, access_after_miss);
         if let Some(writeback) = &access.writeback {
             let update = OpKind::Add {
                 dst: writeback.register,
@@ -148,14 +165,52 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    /// The word of `access`, which transfers `bytes` bytes, at the host address of
+    /// `probe`.
+    fn emit_host_operand(
+        &mut self,
+        access: &ArmHostAccess,
+        probe: &FastTlbProbe,
+        bytes: u32,
+    ) -> Result<u32, LowerError> {
+        let (base, offset) = (probe.host_addr(), probe.offset());
+        match (access.elements(), probe.index) {
+            (Some(_), None) => return Ok(access.with_offset(base, offset)),
+            (Some(_), Some(index)) => {
+                return Ok(access.with_index(base, index, probe.index_is_scaled));
+            }
+            (None, None) if offset == 0 => return Ok(access.with_base(base)),
+            _ => {}
+        }
+        // The encoding has no field for a distance, and no general-purpose
+        // register that needs the free ones.
+        let [own, _] = probe.free();
+        if let Some(index) = probe.index {
+            let shift = if probe.index_is_scaled {
+                bytes.trailing_zeros()
+            } else {
+                0
+            };
+            self.emit_addsub_shifted(own, base, index, false, false, 0, shift, OpWidth::W64)?;
+        } else {
+            let distance = i64::from(offset) * i64::from(bytes);
+            self.emit_addsub_imm(own, base, distance, false, false, OpWidth::W64)?;
+        }
+        Ok(access.with_base(own))
+    }
+
     /// Emit the transfer of `access` at the host address of `probe`. A guest
     /// register that is in no host register passes through a free one.
     fn emit_host_transfer(
         &mut self,
         access: &ArmHostAccess,
         probe: &FastTlbProbe,
+        bytes: u32,
     ) -> Result<(), LowerError> {
-        let mut word = access.with_base(probe.host_addr());
+        let mut word = self.emit_host_operand(access, probe, bytes)?;
+        if access.general_fields().any(|field| field.pair) {
+            return self.emit_swap_of_pairs(word, access, probe.stack_bytes());
+        }
         let mut results = Vec::new();
         for (field, scratch) in access.general_fields().zip(probe.free()) {
             let renamed = field.registers(access.host).find_map(|register| {
@@ -171,11 +226,6 @@ impl Aarch64Lowerer {
             let Some((backing, register)) = renamed else {
                 continue;
             };
-            if field.pair {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("AArch64 host access to a pair with {register:?}"),
-                });
-            }
             let host = match backing {
                 Some(A64OperandBacking::Phys(host)) => host,
                 _ => scratch,
@@ -194,6 +244,71 @@ impl Aarch64Lowerer {
         self.emit(word);
         for (scratch, register) in results {
             self.emit_deliver_loaded(scratch, register, probe.stack_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// Emit `word`, a `CASP` with the operands of `access` at a host address.
+    ///
+    /// It takes an even register and the next one. If one of the two guest
+    /// registers is not in the host register of its name, the pair passes through
+    /// two others, whose values are on the host stack meanwhile, on top of
+    /// `stack_bytes` bytes.
+    fn emit_swap_of_pairs(
+        &mut self,
+        mut word: u32,
+        access: &ArmHostAccess,
+        stack_bytes: u32,
+    ) -> Result<(), LowerError> {
+        /// Two operands name up to four registers, the address is in another one.
+        const CANDIDATES: std::ops::Range<u8> = 0..8;
+        let named = |register: VReg| match register {
+            VReg::Arch(ArchReg::Arm(ArmReg::X(number))) => Some(number),
+            _ => None,
+        };
+
+        let operands = access
+            .general_fields()
+            .flat_map(|field| field.registers(access.host));
+        let mut used = self.physical_registers(operands);
+        used.push((word >> 5 & 31) as u8);
+        let mut moved = Vec::new();
+        for field in access.general_fields() {
+            let is_in_place = field
+                .registers(access.host)
+                .all(|register| self.host_register(register) == named(register));
+            if is_in_place {
+                continue;
+            }
+            let pair = CANDIDATES
+                .map(|number| [2 * number, 2 * number + 1])
+                .find(|pair| !pair.iter().any(|register| used.contains(register)));
+            let Some(pair) = pair else {
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("AArch64 host access to pairs {access:x?}"),
+                });
+            };
+            used.extend(pair);
+            self.emit_push_pair(pair[0], pair[1]);
+            word = word & !(31 << field.shift) | u32::from(pair[0]) << field.shift;
+            moved.push((field, pair));
+        }
+
+        let stack_bytes = stack_bytes + 16 * moved.len() as u32;
+        for &(field, pair) in &moved {
+            let values = field.registers(access.host).chain([VReg::Imm(0)]);
+            for (host, value) in pair.into_iter().zip(values) {
+                self.emit_fetch_stored(host, value, stack_bytes)?;
+            }
+        }
+        self.emit(word);
+        for &(field, pair) in moved.iter().rev() {
+            if field.usage != GeneralUse::Read {
+                for (host, register) in pair.into_iter().zip(field.registers(access.host)) {
+                    self.emit_deliver_loaded(host, register, stack_bytes)?;
+                }
+            }
+            self.emit_pop_pair(pair[0], pair[1]);
         }
         Ok(())
     }

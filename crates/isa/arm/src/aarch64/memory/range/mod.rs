@@ -117,7 +117,6 @@ impl AArch64Cpu {
         }
         // SCTLR.A applies before address translation (AArch64.CheckAlignment).
         self.check_data_alignment(unit.va, unit.width, false, false)?;
-        self.memory.check_tags(va, width, false)?;
         let (mut mapping, mut span) = self.translate_address_span(va, false, false, privileged)?;
         self.check_data_alignment(
             unit.va,
@@ -127,6 +126,7 @@ impl AArch64Cpu {
         )?;
         let available = span - (va & (span - 1));
         if !self.mmu.is_enabled() || width as u64 <= available {
+            self.check_tags(va, mapping.pa, width, false)?;
             return self.read_scalar(va, mapping.pa, width);
         }
 
@@ -144,6 +144,7 @@ impl AArch64Cpu {
                 )?;
             }
             let count = (width - done).min((span - (current & (span - 1))) as usize);
+            self.check_tags(current, mapping.pa, count, false)?;
             self.memory
                 .read(mapping.pa, &mut bytes[done..done + count])
                 .map_err(|error| {
@@ -237,7 +238,6 @@ impl AArch64Cpu {
             self.tlb_note_miss(va, true);
         }
         self.check_data_alignment(unit.va, unit.width, false, true)?;
-        self.memory.check_tags(va, width, true)?;
         let (mut mapping, mut span) = self.translate_address_span(va, true, false, privileged)?;
         self.check_data_alignment(
             unit.va,
@@ -247,6 +247,7 @@ impl AArch64Cpu {
         )?;
         let available = span - (va & (span - 1));
         if !self.mmu.is_enabled() || width as u64 <= available {
+            self.check_tags(va, mapping.pa, width, true)?;
             self.write_scalar(va, mapping.pa, width, value)?;
             self.log_value(true, va, width, value);
             return Ok(());
@@ -275,6 +276,7 @@ impl AArch64Cpu {
                 )?;
             }
             let count = (width - done).min((span - (current & (span - 1))) as usize);
+            self.check_tags(current, mapping.pa, count, true)?;
             // Ordinary unaligned stores can complete an earlier range before a
             // later range faults. This is not an atomic transaction primitive.
             self.memory

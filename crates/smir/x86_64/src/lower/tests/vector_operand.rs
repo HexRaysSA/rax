@@ -1,6 +1,6 @@
 //! Vector instructions that use the host address of their memory operand.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::SmirLowerer;
@@ -18,7 +18,15 @@ fn lower(bytes: &[u8]) -> (Vec<u8>, usize) {
 
 /// As [`lower`]. The code transfers its vector registers itself with `framed`.
 fn lower_with(bytes: &[u8], framed: bool) -> (Vec<u8>, usize) {
+    lower_in(bytes, framed, false)
+}
+
+/// As [`lower_with`]. With `lends`, the instruction is in a region that lends the
+/// registers of the guest which it does not name to its probes. Two more
+/// instructions behind it do not execute.
+fn lower_in(bytes: &[u8], framed: bool, lends: bool) -> (Vec<u8>, usize) {
     let mut lifter = X86_64Lifter::strict();
+    lifter.set_sse_alignment_checks(true);
     let mut context = LiftContext::new(SourceArch::X86_64);
     let lifted = lifter
         .lift_insn(PC, bytes, &mut context)
@@ -29,19 +37,24 @@ fn lower_with(bytes: &[u8], framed: bool) -> (Vec<u8>, usize) {
     block.ops = lifted.ops;
     block.set_terminator(Terminator::Return { values: vec![] });
     let mut function = SmirFunction::new(FunctionId(0), block.id, PC);
-    function.add_block(block);
     let instruction = X86InstructionBytes::new(bytes).expect("an x86 instruction");
-    function
-        .x86_instruction_bytes
-        .insert((BlockId(0), PC), instruction);
+    let copies = if lends { 3 } else { 1 };
+    for id in (0..copies).map(BlockId) {
+        let mut copy = block.clone();
+        copy.id = id;
+        function.add_block(copy);
+        function.x86_instruction_bytes.insert((id, PC), instruction);
+    }
 
     let mut lowerer = X86_64Lowerer::new();
     lowerer.set_mem_helpers(true);
     lowerer.set_preserve_vector_mem_helpers(true);
     lowerer.set_avx_ymm16_vector_state(true);
+    lowerer.set_borrowed_registers(lends);
     if framed {
         let is_scalar = |kind: &OpKind| matches!(kind, OpKind::Load { .. } | OpKind::Store { .. });
-        let frame = X86VectorFrame::of(&function, &HashMap::new(), is_scalar, false);
+        let (exits, split_blocks) = (HashMap::new(), HashSet::new());
+        let frame = X86VectorFrame::of(&function, &exits, &split_blocks, is_scalar, false);
         lowerer.set_vector_frame(Some(frame.expect("a frame")));
     }
     let result = lowerer
@@ -146,6 +159,12 @@ mod execution {
         if register != crate::X86_JIT_VECTOR_SCRATCH_INDEX {
             return 0;
         }
+        if size == 4 {
+            const LOW: u64 = 0xFFFF_FFFF;
+            let word = &mut memory.words[first];
+            *word = *word & !LOW | state.vector_scratch[0] & LOW;
+            return 1;
+        }
         memory.words[first..first + words].copy_from_slice(&state.vector_scratch[..words]);
         1
     }
@@ -168,6 +187,8 @@ mod execution {
         borrowed: bool,
         /// The code transfers the vector registers that the instruction names.
         framed: bool,
+        /// The address is 8 bytes too high for an operand of 16.
+        misaligned: bool,
     }
 
     fn cases() -> [(&'static str, &'static [u8], Change); 11] {
@@ -251,8 +272,101 @@ mod execution {
                 mapped,
                 borrowed,
                 framed,
+                misaligned: false,
             };
             run(what, &exec, entry, access, change);
+        }
+    }
+
+    /// Moves of registers, and instructions that need an aligned operand.
+    fn moves() -> [(&'static str, &'static [u8], Change); 9] {
+        let bits = f64::to_bits;
+        let (first, second) = (bits(2.25), bits(-2.0));
+        let quarter = [first, second, bits(0.5), bits(0.25), 0, 0, 0, 0];
+        let low = first & !0xFFFF_FFFF | 9;
+        [
+            (
+                "movups xmm2, [rbx]",
+                &[0x0F, 0x10, 0x13],
+                Change::Vector(2, [first, second, 2, 2, 0, 0, 0, 0]),
+            ),
+            (
+                "movapd xmm9, [rbx]",
+                &[0x66, 0x44, 0x0F, 0x28, 0x0B],
+                Change::Vector(9, [first, second, 9, 9, 0, 0, 0, 0]),
+            ),
+            (
+                "vmovupd ymm9, [rbx]",
+                &[0xC5, 0x7D, 0x10, 0x0B],
+                Change::Vector(9, quarter),
+            ),
+            (
+                "movsd xmm1, [rbx]",
+                &[0xF2, 0x0F, 0x10, 0x0B],
+                Change::Vector(1, [first, 0, bits(16.0), bits(32.0), 0, 0, 0, 0]),
+            ),
+            (
+                "mulpd xmm1, [rbx]",
+                &[0x66, 0x0F, 0x59, 0x0B],
+                Change::Vector(
+                    1,
+                    [bits(3.375), bits(-16.0), bits(16.0), bits(32.0), 0, 0, 0, 0],
+                ),
+            ),
+            (
+                "movaps [rbx], xmm1",
+                &[0x0F, 0x29, 0x0B],
+                Change::Operand([bits(1.5), bits(8.0)]),
+            ),
+            (
+                "movupd [rbx], xmm9",
+                &[0x66, 0x44, 0x0F, 0x11, 0x0B],
+                Change::Operand([9, 9]),
+            ),
+            (
+                "movsd [rbx], xmm1",
+                &[0xF2, 0x0F, 0x11, 0x0B],
+                Change::Operand([bits(1.5), second]),
+            ),
+            (
+                "movss [rbx], xmm9",
+                &[0xF3, 0x44, 0x0F, 0x11, 0x0B],
+                Change::Operand([low, second]),
+            ),
+        ]
+    }
+
+    /// The probe and the state pointer have registers that the region does not
+    /// use, so the instruction needs no frame. A misaligned operand leaves in
+    /// front of the instruction.
+    #[test]
+    fn a_region_with_lent_registers_needs_no_frame() {
+        if !std::is_x86_feature_detected!("avx") {
+            return;
+        }
+        for (what, bytes, change) in cases().into_iter().chain(moves()) {
+            let (code, entry) = lower_in(bytes, false, true);
+            let exec = ExecMem::new(&code).expect("executable memory");
+            let is_test = what.starts_with("vptest");
+            // PUSH RAX; PUSH RSI; PUSH RDI; LAHF
+            let old_frame = [0x50, 0x56, 0x57, 0x9F];
+            assert_eq!(contains(&code, &old_frame), is_test, "{what}");
+            let needs_alignment = ["movapd", "movaps", "mulpd"]
+                .iter()
+                .any(|name| what.starts_with(name));
+            for (mapped, misaligned) in [(true, false), (false, false), (true, true), (false, true)]
+            {
+                if misaligned && !needs_alignment {
+                    continue;
+                }
+                let access = Access {
+                    mapped,
+                    borrowed: false,
+                    framed: false,
+                    misaligned,
+                };
+                run(what, &exec, entry, access, change);
+            }
         }
     }
 
@@ -323,7 +437,7 @@ mod execution {
             vec_store_fn: store as usize as u64,
             ..GuestRegs::default()
         };
-        state.gpr[3] = PAGE + OPERAND as u64;
+        state.gpr[3] = PAGE + OPERAND as u64 + 8 * u64::from(access.misaligned);
         for register in 0..16 {
             state.zmm[register][..4].fill(register as u64);
         }
@@ -332,6 +446,7 @@ mod execution {
         let mut expected = state;
         let mut words = memory.words;
         match change {
+            _ if access.misaligned => {}
             Change::Vector(register, value) => expected.zmm[register] = value,
             Change::Register(register, value) => expected.gpr[register] = value,
             Change::Flags(flags) => expected.rflags = 2 | flags,
@@ -340,9 +455,12 @@ mod execution {
 
         exec.run(entry, &mut state);
 
-        assert_eq!(state.exit_pc, 0x55, "{what}: the instruction has completed");
-        assert_eq!(memory.accesses, u32::from(!mapped), "{what}: helper calls");
-        let direct = mapped && !access.borrowed;
+        // The instruction has completed, or the region has left in front of it.
+        let exit_pc = if access.misaligned { PC } else { 0x55 };
+        assert_eq!(state.exit_pc, exit_pc, "{what}: exit");
+        let calls = u32::from(!mapped && !access.misaligned);
+        assert_eq!(memory.accesses, calls, "{what}: helper calls");
+        let direct = (mapped || access.misaligned) && !access.borrowed;
         assert_eq!(state.vector_scratch == UNUSED, direct, "{what}: scratch");
         assert_eq!(state.gpr, expected.gpr, "{what}");
         assert_eq!(state.rflags, expected.rflags, "{what}");

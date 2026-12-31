@@ -20,6 +20,7 @@ const MAX_TEMPORARIES: usize = 6;
 
 impl RegionHost for Aarch64Host {
     const NAME: &'static str = "aarch64";
+    const REMEMBERS_CALLS: bool = true;
 
     fn compile(
         func: &SmirFunction,
@@ -27,9 +28,9 @@ impl RegionHost for Aarch64Host {
     ) -> Result<(Vec<u8>, LowerResult), LowerError> {
         let features = Features::detect();
         let inline = Inline {
-            float: true,
             half: features.half,
             fma: true,
+            integral: true,
         };
         engine::compile(
             Assembler::new(features),

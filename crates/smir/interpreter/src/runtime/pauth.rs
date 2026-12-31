@@ -1,6 +1,6 @@
 //! Scoped keyed-state helpers for either native host ISA.
 
-use crate::interpret::arm_pauth::{
+use crate::interpret::arm::pauth::{
     begin_instruction, commit_instruction, execute_pauth, unsupported,
 };
 use rax_smir::abi::aarch64::Aarch64GuestRegs;

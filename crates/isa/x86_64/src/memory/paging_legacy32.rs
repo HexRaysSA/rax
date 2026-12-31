@@ -1,5 +1,6 @@
 //! Non-PAE 32-bit paging, Intel SDM086 Vol.3A 5.3, tables 5-3 through 5-6.
 //! The deterministic CPUID profile advertises PAT (bit 16) and does not advertise PSE-36.
+use super::address_spaces::Walk;
 use super::{AccessType, Mmu, SystemRegisters, TlbEntry, flags};
 use rax_core::error::{Error, Result};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -7,7 +8,7 @@ use vm_memory::bitmap::Bitmap;
 use vm_memory::{GuestAddress, GuestMemory, VolatileMemory};
 impl Mmu {
     #[inline(always)]
-    fn read_legacy_entry(&self, address: u64) -> Result<u32> {
+    pub(super) fn read_legacy_entry(&self, address: u64) -> Result<u32> {
         if let Some(ptr) = self.ram_ptr::<4>(address)
             && (ptr & 3) == 0
         {
@@ -93,6 +94,7 @@ impl Mmu {
         let mut writable = true;
         let mut user = true;
         let pse = sregs.cr4 & (1 << 4) != 0;
+        let mut walk = Walk::default();
         for (directory, shift) in [(true, 22), (false, 12)] {
             let address = table + ((vaddr >> shift) & 1023) * 4;
             let entry = u64::from(self.read_legacy_entry(address)?);
@@ -141,8 +143,14 @@ impl Mmu {
                     self.large_pages.insert(vaddr, page_shift);
                 }
                 self.tlb[tlb_index] = TlbEntry { dirty, ..mapping };
+                if mapping.generation == self.tlb_generation {
+                    let status = flags::ACCESSED | if dirty { flags::DIRTY } else { 0 };
+                    walk.push(address, entry | status);
+                    self.address_spaces.record(&walk);
+                }
                 return Ok(mapping.phys_base | (vaddr & offset));
             }
+            walk.push(address, entry | flags::ACCESSED);
             table = entry & 0xfffff000;
         }
         unreachable!("32-bit walk always terminates at its PTE")

@@ -19,6 +19,40 @@ pub fn thumb_restores_cpsr(insn: &DecodedInsn) -> bool {
             || thumb_subs_exception_return(insn))
 }
 
+/// The stores among the instructions whose alignment the executor checks. An
+/// alignment fault of any other instruction is one of a load.
+pub fn is_store(mnemonic: Mnemonic) -> bool {
+    matches!(
+        mnemonic,
+        Mnemonic::STXR
+            | Mnemonic::STXRB
+            | Mnemonic::STXRH
+            | Mnemonic::STXP
+            | Mnemonic::STLXR
+            | Mnemonic::STLXRB
+            | Mnemonic::STLXRH
+            | Mnemonic::STLXP
+            | Mnemonic::STLR
+            | Mnemonic::STLRB
+            | Mnemonic::STLRH
+            | Mnemonic::STP
+            | Mnemonic::STM
+            | Mnemonic::STMIA
+            | Mnemonic::STMIB
+            | Mnemonic::STMDA
+            | Mnemonic::STMDB
+            | Mnemonic::PUSH
+            | Mnemonic::SRS
+            | Mnemonic::VSTR
+            | Mnemonic::VSTM
+            | Mnemonic::VPUSH
+            | Mnemonic::VST1
+            | Mnemonic::VST2
+            | Mnemonic::VST3
+            | Mnemonic::VST4
+    )
+}
+
 impl<'a, M: ArmMemory> Executor<'a, M> {
     pub(crate) fn is_a32_state(state: ExecutionState) -> bool {
         matches!(state, ExecutionState::Arm | ExecutionState::Aarch32)

@@ -204,8 +204,9 @@ impl Emitter {
     }
 
     fn load_multiple(&mut self, transfer: &Multiple, pc: Option<PcWrite>, site: u32) {
-        let (start, resume) =
-            self.multiple_access(transfer, A32NativeState::READ_TABLE_OFFSET, site);
+        let is_return = pc == Some(PcWrite::Return);
+        let table = A32NativeState::READ_TABLE_OFFSET;
+        let (start, resume) = self.multiple_access(transfer, table, is_return, site);
         for (index, register) in listed(transfer.list).enumerate() {
             let source = mem(RAX, start + 4 * index as u32);
             if register == 15 {
@@ -228,14 +229,18 @@ impl Emitter {
         self.write_back_multiple(transfer);
         if let Some(write) = pc {
             self.asm.mov(RAX, Rm::Reg(RDX));
-            self.leave_to_value(write);
+            if is_return {
+                self.finish_return();
+            } else {
+                self.leave_to_value(write);
+            }
         }
         self.bind(resume);
     }
 
     fn store_multiple(&mut self, transfer: &Multiple, pc: u32, site: u32) {
-        let (start, resume) =
-            self.multiple_access(transfer, A32NativeState::WRITE_TABLE_OFFSET, site);
+        let table = A32NativeState::WRITE_TABLE_OFFSET;
+        let (start, resume) = self.multiple_access(transfer, table, false, site);
         for (index, register) in listed(transfer.list).enumerate() {
             let destination = mem(RAX, start + 4 * index as u32);
             if register == 15 {
@@ -269,10 +274,18 @@ impl Emitter {
     }
 
     /// Checks a block transfer. Every core faults on a misaligned address
-    /// or, before ARMv6, ignores its low bits; the runtime handles both.
-    /// Returns the distance of the first word from the host address in RAX
-    /// and the label after the instruction.
-    fn multiple_access(&mut self, transfer: &Multiple, table: u32, site: u32) -> (u32, Label) {
+    /// or, before ARMv6, ignores its low bits; the runtime handles both. It also
+    /// runs an exception return that has no link, and such a transfer has no
+    /// window. Returns the distance of the first word from the host address in
+    /// RAX and the label after the instruction.
+    fn multiple_access(
+        &mut self,
+        transfer: &Multiple,
+        table: u32,
+        is_return: bool,
+        site: u32,
+    ) -> (u32, Label) {
+        debug_assert!(!is_return || self.route.window.is_none());
         if let Some(window) = self.route.window {
             self.load_window(window);
             return (window.offset, self.asm.new_label());
@@ -283,6 +296,9 @@ impl Emitter {
         if transfer.first != 0 {
             self.asm
                 .arith_imm(Arith::Add, Rm::Reg(RAX), transfer.first as u32);
+        }
+        if is_return {
+            self.prepare_return(service.slow);
         }
         self.probe(transfer.size(), 3, table, service.slow);
         (0, service.resume)
@@ -300,13 +316,28 @@ impl Emitter {
         if window.offset != 0 {
             self.asm.arith_imm(Arith::Add, Rm::Reg(RAX), window.offset);
         }
-        let table = if window.write {
-            A32NativeState::WRITE_TABLE_OFFSET
-        } else {
-            A32NativeState::READ_TABLE_OFFSET
-        };
+        let table = self.data_table(window.write, window.as_user, miss);
         self.probe(window.size, u32::from(window.align_mask), table, miss);
         self.asm.store_64(window_field(window.slot), RAX);
+    }
+
+    /// The offset of the pointer to the table for an access. A store with the
+    /// permissions of User mode goes to `slow` while native code has a
+    /// reservation, which it can end.
+    fn data_table(&mut self, write: bool, as_user: bool, slow: Label) -> u32 {
+        if !as_user {
+            return if write {
+                A32NativeState::WRITE_TABLE_OFFSET
+            } else {
+                A32NativeState::READ_TABLE_OFFSET
+            };
+        }
+        if write {
+            let reserved_size = state(A32NativeState::RESERVATION_OFFSET + 4);
+            self.asm.arith_imm(Arith::Cmp, reserved_size, 0);
+            self.asm.jcc(Cond::NotEqual, slow);
+        }
+        A32NativeState::USER_TABLES_OFFSET + 8 * u32::from(write)
     }
 
     /// Emits the address computation and the translation of an access.
@@ -328,11 +359,7 @@ impl Emitter {
         let service = self.service_stub(site);
         self.bind(service.retry);
         self.transfer_address(address);
-        let table = if write {
-            A32NativeState::WRITE_TABLE_OFFSET
-        } else {
-            A32NativeState::READ_TABLE_OFFSET
-        };
+        let table = self.data_table(write, address.as_user, service.slow);
         self.probe(size, u32::from(address.align_mask), table, service.slow);
         Access {
             offset: 0,

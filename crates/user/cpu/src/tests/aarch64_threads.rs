@@ -148,7 +148,9 @@ fn replacements() -> [(&'static str, fn(&AddressSpace)); 5] {
 }
 
 /// A thread that stays in one run uses the new page, and so does the next run
-/// of a thread that keeps its host pointers.
+/// of a thread that keeps its host pointers. The thread that replaces the page
+/// has a CPU as well: `RAX_JIT_VERIFY` compares a run only while no other CPU
+/// can change the memory.
 #[test]
 fn threads_notice_replaced_pages() {
     // Loads and stores until the first word is zero.
@@ -166,6 +168,7 @@ fn threads_notice_replaced_pages() {
                 .write(STORAGE + PAGE_SIZE, &0u32.to_le_bytes())
                 .unwrap();
             let mut cpu = thread(&space);
+            let _caller = thread(&space);
             cpu.core_mut().set_x(13, STORAGE);
             cpu.core_mut().set_x(14, stored);
             let participant = space.ebr_domain().register();

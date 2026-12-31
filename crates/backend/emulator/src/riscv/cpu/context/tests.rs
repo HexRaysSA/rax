@@ -245,6 +245,33 @@ fn malformed_contexts_and_binding_changes_preserve_live_context() {
     }
 }
 
+/// LR.W at 0x800 made the reservation. The encoded context holds its address in the
+/// hart and in the physical record, each behind the tag of an `Option`.
+#[test]
+fn misaligned_reservations_are_rejected() {
+    let address = |value: u64| [&[1][..], &value.to_le_bytes()].concat();
+    let (aligned, misaligned) = (address(0x800), address(0x802));
+
+    for mode in 0..3 {
+        let mut source = fixture(mode, RiscVConfig::rv64gc(), &[0x1005_22af]);
+        source.step_insn().unwrap();
+        let mut raw = source.save_context().unwrap();
+        let mut target = fixture(mode, RiscVConfig::rv64gc(), &[]);
+        target.restore_context(&raw).unwrap();
+
+        let mut replaced = 0;
+        for start in 0..raw.len() - aligned.len() {
+            let field = &mut raw[start..start + aligned.len()];
+            if field == aligned {
+                field.copy_from_slice(&misaligned);
+                replaced += 1;
+            }
+        }
+        assert_eq!(replaced, 2, "mode {mode}");
+        assert!(target.restore_context(&raw).is_err(), "mode {mode}");
+    }
+}
+
 #[test]
 fn hardware_seip_and_software_injection_survive_adapter_restore_independently() {
     const SEIP: u64 = 1 << 9;

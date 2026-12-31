@@ -3,6 +3,7 @@
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_core::attempt::Notice;
 use rax_model_arm::aarch64::aarch32_state;
+use rax_model_arm::aarch64::control::spsr;
 use rax_model_arm::aarch64::exception_return::{
     ExceptionReturnMode, aarch64_return_pstate, classify_exception_return, exception_return_ss,
 };
@@ -61,6 +62,7 @@ impl AArch64Cpu {
             _ => aarch64_return_pstate(self.pstate_bits(), saved, mode, ss),
         }
         .ok_or_else(|| ArmError::Internal("invalid exception-return state".into()))?;
+        let restored = restored & !self.absent_state(mode);
         if mode == ExceptionReturnMode::Illegal && saved & 16 != 0 {
             // Arm permits arbitrary PC[63:32,1:0] on an illegal AArch32 return.
             target &= 0xffff_fffc;
@@ -77,5 +79,23 @@ impl AArch64Cpu {
         };
         self.attempts.notice(Notice::Return);
         Ok(CpuExit::Continue)
+    }
+
+    /// The bits of SPSR that a return with `mode` ignores, because the CPU does not
+    /// have the field of PSTATE.
+    fn absent_state(&self, mode: ExceptionReturnMode) -> u64 {
+        let pan = if self.has_pan_ext() { 0 } else { spsr::PAN };
+        if matches!(mode, ExceptionReturnMode::Aarch32 { .. }) {
+            // The others are the IT state there, and a reserved bit.
+            return pan;
+        }
+        let uao = if self.has_uao_ext() { 0 } else { spsr::UAO };
+        let has_branch_types = self.config.features.contains(ArmFeatures::BTI);
+        let branch_type = if has_branch_types {
+            0
+        } else {
+            spsr::BTYPE_MASK
+        };
+        pan | uao | branch_type
     }
 }

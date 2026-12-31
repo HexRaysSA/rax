@@ -5,6 +5,14 @@ use crate::cpu::X86_64Vcpu;
 use crate::cpu::jit::state::JitRegion;
 use crate::flags;
 use rax_smir::ir::X86InstructionBytes;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Count a run that is not compared. Returns whether to report it, which is so for
+/// the first ones of the process.
+fn incomplete_replays() -> bool {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    COUNT.fetch_add(1, Ordering::Relaxed) < 8
+}
 
 impl X86_64Vcpu {
     /// Replay only the successful prefix of one terminal VSIB instruction.
@@ -118,6 +126,7 @@ impl X86_64Vcpu {
         let snap_umwait_control = self.umwait_control;
         let snap_mtrr = self.mtrr;
         let snap_pkru = self.pkru;
+        let snap_xcr0 = self.xcr0;
         let snap_cr0 = self.sregs.cr0;
         let snap_cr2 = self.sregs.cr2;
         let snap_cr3 = self.sregs.cr3;
@@ -144,8 +153,8 @@ impl X86_64Vcpu {
 
         // 1) Run natively with store-logging (to UNDO writes) and an access
         //    trace (to diff against the interpreter's access sequence).
-        //    Verify single-iteration backedge slices (`loop_budget = 1`) so
-        //    backward-edge replay matches `expects_backward_exit` exactly.
+        //    Verify one slice at a time so that backward-edge replay matches
+        //    `expects_backward_exit` exactly.
         self.jit_mem_log = Some(Vec::new());
         self.jit_mem_trace = Some(Vec::new());
         let (vsib_frontier, vsib_ordinal) = self.jit_run_region_native_with_budget(region, 1);
@@ -164,6 +173,7 @@ impl X86_64Vcpu {
         let jit_umwait_control = self.umwait_control;
         let jit_mtrr = self.mtrr;
         let jit_pkru = self.pkru;
+        let jit_xcr0 = self.xcr0;
         let jit_cr0 = self.sregs.cr0;
         let jit_cr2 = self.sregs.cr2;
         let jit_cr3 = self.sregs.cr3;
@@ -188,6 +198,7 @@ impl X86_64Vcpu {
         let jit_interrupt_inhibit = self.interrupt_inhibit;
         let jit_halted = self.halted;
         let jit_rflags = self.regs.rflags; // already materialized by the native bridge
+        let jit_lf = self.lazy_flags;
         let exit_pc = self.regs.rip;
         // Take the native trace NOW, before the undo/re-read loops add to it.
         let jit_trace = self.jit_mem_trace.take();
@@ -210,25 +221,33 @@ impl X86_64Vcpu {
                 return;
             }
         };
-        // Capture the native final value at each written address, then UNDO the
-        // region's writes (reverse order handles overlapping stores) so the
-        // interpreter re-runs from the original memory image. Temporarily lift
-        // SMAP/PKRU data restrictions so writes made under an earlier STAC or
-        // WRPKRU can still be observed and rolled back after CLAC/WRPKRU.
-        self.mmu
-            .set_data_access_state(self.regs.rflags | flags::bits::AC, 0);
-        let mut native_writes: Vec<(u64, u8, u64)> = Vec::with_capacity(log.len());
-        for &(addr, size, _old) in &log {
-            if let Ok(v) = self.read_mem(addr, size) {
-                native_writes.push((addr, size, v));
+        // Capture the native final value of each store, then UNDO the region's
+        // writes (reverse order handles overlapping stores) so the interpreter
+        // re-runs from the original memory image. The places are physical, because
+        // the region can have changed the translations or the access rights
+        // behind a store.
+        let places = std::mem::take(&mut self.jit_mem_log_places);
+        let stores: Vec<_> = log.iter().zip(&places).collect();
+        let mut native_writes = Vec::with_capacity(log.len());
+        for &(&(addr, size, _), place) in &stores {
+            let value = place.and_then(|place| self.read_stored(&place, size));
+            if let (Some(place), Some(value)) = (place, value) {
+                native_writes.push((addr, size, place, value));
             }
         }
-        for &(addr, size, old) in log.iter().rev() {
-            let _ = self.write_mem(addr, old, size);
+        for &(&(_, size, old), place) in stores.iter().rev() {
+            if let Some(place) = place {
+                self.restore_stored(&place, size, old);
+            }
         }
 
         // 2) Re-run the interpreter from the same entry up to the exit PC,
         //    restoring the LAZY flag state (the interpreter's source of truth).
+        //    An observer of the memory has the accesses of the native run.
+        let recorded = self.mmu.mem_record_checkpoint();
+        // A port input with which the region has ended waits for its data. The
+        // interpreter executes no other instruction meanwhile.
+        let jit_io_pending = self.io_pending.take();
         self.insn_count = snap_insn_count;
         self.regs = snap.clone();
         self.fpu = snap_fpu;
@@ -245,6 +264,7 @@ impl X86_64Vcpu {
         self.umwait_control = snap_umwait_control;
         self.mtrr = snap_mtrr;
         self.pkru = snap_pkru;
+        self.xcr0 = snap_xcr0;
         self.sregs.cr0 = snap_cr0;
         self.sregs.cr2 = snap_cr2;
         self.sregs.cr3 = snap_cr3;
@@ -329,7 +349,17 @@ impl X86_64Vcpu {
             });
             match self.step() {
                 Ok(None) => {}
-                _ => {
+                // The native run has ended with the same port access.
+                Ok(Some(_)) if self.jit_callout_exit.is_some() && is_at_handoff(self) => {
+                    steps += 1;
+                    break;
+                }
+                other => {
+                    if incomplete_replays() {
+                        eprintln!(
+                            "[JIT-VERIFY] not compared: entry={entry_pc:#x} exit={exit_pc:#x}, the interpreter stopped at {rip_before:#x}: {other:?}"
+                        );
+                    }
                     reached = false;
                     break;
                 }
@@ -363,6 +393,18 @@ impl X86_64Vcpu {
             None
         };
         let interp_trace = self.jit_mem_trace.take();
+        if let (true, Some(native), Some(interpreted)) = (reached, &jit_trace, &interp_trace) {
+            let unfinished = self.stores_of_unfinished_instruction(native, interpreted);
+            let finished = native_writes.len().saturating_sub(unfinished);
+            for (first, size, ..) in native_writes.split_off(finished) {
+                let is_apart = |address: u64, length: u8| {
+                    address.wrapping_sub(first) >= u64::from(size)
+                        && first.wrapping_sub(address) >= u64::from(length)
+                };
+                native_writes.retain(|&(address, length, ..)| is_apart(address, length));
+            }
+        }
+        self.mmu.restore_mem_record_checkpoint(recorded);
 
         if reached || frontier_error.is_some() {
             // Retain the first per-access mismatch for a possible architectural
@@ -468,6 +510,7 @@ impl X86_64Vcpu {
                 ("pat", self.pat, jit_pat),
                 ("umwait_control", self.umwait_control, jit_umwait_control),
                 ("pkru", u64::from(self.pkru), u64::from(jit_pkru)),
+                ("xcr0", self.xcr0, jit_xcr0),
                 ("cr0", self.sregs.cr0, jit_cr0),
                 ("cr2", self.sregs.cr2, jit_cr2),
                 ("cr3", self.sregs.cr3, jit_cr3),
@@ -581,21 +624,17 @@ impl X86_64Vcpu {
                     diffs.push(difference.clone());
                 }
             }
-            // Memory: compare the interpreter's final value at each address the
-            // native region wrote. Temporarily allow supervisor/PKU reads so
-            // post-CLAC / post-WRPKRU writes remain observable for diffing.
-            self.mmu
-                .set_data_access_state(self.regs.rflags | flags::bits::AC, 0);
-            for &(addr, size, native_v) in &native_writes {
-                if let Ok(interp_v) = self.read_mem(addr, size) {
-                    if interp_v != native_v {
+            // Memory: compare the interpreter's final value at each place that the
+            // native region wrote.
+            for (addr, size, place, native_v) in &native_writes {
+                if let Some(interp_v) = self.read_stored(place, *size) {
+                    if interp_v != *native_v {
                         diffs.push(format!(
                             "mem[{addr:#x}/{size}B]: interp={interp_v:#x} jit={native_v:#x}"
                         ));
                     }
                 }
             }
-            self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
             if !diffs.is_empty() {
                 let code = self.read_bytes(entry_pc, 256).unwrap_or_default();
                 eprintln!(
@@ -686,9 +725,17 @@ impl X86_64Vcpu {
             }
         }
 
-        // Matched (or unverifiable within the cap): adopt the native result.
+        // Matched (or unverifiable within the cap): adopt the native result. A
+        // replay that has not reached the exit has neither its flags nor all of
+        // its stores.
+        if !reached {
+            for (_, size, place, value) in &native_writes {
+                self.restore_stored(place, *size, *value);
+            }
+        }
         self.insn_count = jit_insn_count;
         self.regs = jit;
+        self.lazy_flags = jit_lf;
         self.fpu = jit_fpu;
         self.mxcsr = jit_mxcsr;
         self.sregs.fs.base = jit_fs_base;
@@ -700,7 +747,9 @@ impl X86_64Vcpu {
         self.misc_enable = jit_misc_enable;
         self.pat = jit_pat;
         self.umwait_control = jit_umwait_control;
+        self.mtrr = jit_mtrr;
         self.pkru = jit_pkru;
+        self.xcr0 = jit_xcr0;
         self.sregs.cr0 = jit_cr0;
         self.sregs.cr2 = jit_cr2;
         self.sregs.cr3 = jit_cr3;
@@ -727,6 +776,7 @@ impl X86_64Vcpu {
         self.sregs.dr7 = jit_dr7;
         self.interrupt_inhibit = jit_interrupt_inhibit;
         self.halted = jit_halted;
+        self.io_pending = jit_io_pending;
         jit_descriptor_state.restore(self);
         self.mmu.flush_tlb();
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);

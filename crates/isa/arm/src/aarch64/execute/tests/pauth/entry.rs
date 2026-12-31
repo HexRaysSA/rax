@@ -64,6 +64,10 @@ fn pauth_entry_bti_and_implicit_pac_landing_matrix() {
                         (0xd420_0000, true),       // BRK
                         (0xd440_0000, true),       // HLT
                     ] {
+                        // It is UNDEFINED at EL0, whatever the branch type is.
+                        if el == 0 && word == 0xd440_0000 {
+                            continue;
+                        }
                         let mut cpu = guarded_cpu(word, el, pauth, control);
                         cpu.btype = btype;
                         let before = cpu.x;

@@ -3,6 +3,7 @@
 
 mod loops;
 mod mixtures;
+mod recursion;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,7 +18,9 @@ use super::super::runtime::{NativeOutcome, Policy, TimeSource};
 use super::asm::*;
 use super::board::{Board, Controls, DEVICE};
 use super::config;
-use super::walker::{DATA, RAM, RAM_LEN, Random, State, WINDOW, WINDOW_LEN, instructions};
+use super::walker::{
+    DATA, RAM, RAM_LEN, Random, State, WINDOW, WINDOW_LEN, instructions, seed_or, setting,
+};
 use crate::cpu::RiscVCpu;
 use crate::cpu::checkpoint::CoreContext;
 use crate::memory::SATP_MODE_SV39;
@@ -135,9 +138,11 @@ struct Pool {
     common: Vec<(u32, u8)>,
     /// Start with floating-point numbers around one in registers and memory.
     typical: bool,
-    /// Generate programs of loops for this XLEN instead.
-    loops: Option<Xlen>,
+    /// Where the programs come from instead, and the XLEN that they are for.
+    generator: Option<(Generator, Xlen)>,
 }
+
+type Generator = fn(&mut Random, Xlen) -> Vec<u8>;
 
 impl Pool {
     fn new(config: &RiscVConfig) -> Self {
@@ -150,7 +155,7 @@ impl Pool {
             all: Vec::new(),
             common: Vec::new(),
             typical: false,
-            loops: None,
+            generator: None,
         };
         for (name, samples) in instructions(config.xlen) {
             if is_excluded(name) {
@@ -205,17 +210,17 @@ impl Pool {
             all: words.clone(),
             common: words,
             typical: false,
-            loops: None,
+            generator: None,
         }
     }
 
-    /// Loops over the data window.
-    fn loops(xlen: Xlen) -> Self {
+    /// Programs that `generator` makes for `xlen`. They use the data window.
+    fn programs(generator: Generator, xlen: Xlen) -> Self {
         Self {
             all: Vec::new(),
             common: Vec::new(),
             typical: false,
-            loops: Some(xlen),
+            generator: Some((generator, xlen)),
         }
     }
 
@@ -242,8 +247,8 @@ impl Pool {
 
     /// A program that continues at its start.
     fn program(&self, random: &mut Random, modifies_code: bool) -> Vec<u8> {
-        if let Some(xlen) = self.loops {
-            return loops::program(random, xlen);
+        if let Some((generate, xlen)) = self.generator {
+            return generate(random, xlen);
         }
         let mut code = Vec::new();
         let mut starts = Vec::new();
@@ -505,6 +510,9 @@ impl Hart {
             };
             return self.cpu.run_regions(budget, &policy);
         }
+        self.controls
+            .admits
+            .store(budget % 2 == 0, Ordering::Relaxed);
         let mut remaining = budget;
         while remaining != 0 {
             let run = self
@@ -513,7 +521,7 @@ impl Hart {
             assert!(run.consumed <= remaining);
             remaining -= run.consumed;
             match run.outcome {
-                NativeOutcome::Boundary => {}
+                NativeOutcome::Boundary | NativeOutcome::Device(_) => {}
                 NativeOutcome::Exit(exit) => return exit,
                 NativeOutcome::Interpret if remaining == 0 => break,
                 NativeOutcome::Interpret => {
@@ -644,16 +652,6 @@ fn explain(
     "the slice alone does not differ".to_string()
 }
 
-/// The number in the environment variable `name`, or `default`.
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name).map_or(default, |value| value.parse().unwrap())
-}
-
-/// `RAX_RISCV_JIT_SEED` selects other programs than the default ones.
-fn seed_or(default: u64) -> u64 {
-    setting("RAX_RISCV_JIT_SEED", default)
-}
-
 fn compare_programs(setup: Setup, seed: u64, programs: usize) {
     compare_programs_of(&Pool::new(&setup.config), setup, seed_or(seed), programs);
 }
@@ -663,7 +661,7 @@ fn compare_programs(setup: Setup, seed: u64, programs: usize) {
 fn compare_programs_of(pool: &Pool, setup: Setup, seed: u64, programs: usize) {
     let programs = setting("RAX_RISCV_JIT_PROGRAMS", programs as u64) as usize;
     // A slice of a loop reaches the end of a page.
-    let longest = if pool.loops.is_some() { 8000 } else { 400 };
+    let longest = if pool.generator.is_some() { 8000 } else { 400 };
     let mut random = Random::new(seed);
     let mut native = Hart::new(&setup);
     let mut direct = Hart::new(&setup);

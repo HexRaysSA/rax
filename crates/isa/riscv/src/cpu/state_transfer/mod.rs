@@ -4,6 +4,7 @@
 use super::{Priv, RiscVCpu};
 use crate::exception::IMPLEMENTED_INTERRUPT_MASK;
 use rax_model_riscv::Csr;
+use rax_model_riscv::csr::SATP;
 use rax_state::snapshot::RiscVVectorState;
 
 /// The CSRs exported by number: machine trap setup and handling, the
@@ -63,6 +64,7 @@ impl RiscVCpu {
             .iter()
             .map(|(&n, &v)| (n, v & self.xmask()))
             .chain(supervisor)
+            .chain((self.satp != 0).then_some((SATP, self.satp)))
             .collect();
         sparse.sort_unstable();
         csrs.extend(sparse);

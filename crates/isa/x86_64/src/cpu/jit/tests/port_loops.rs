@@ -109,6 +109,58 @@ fn loops_with_ports_stay_in_native_code() {
     }
 }
 
+/// The function that a region calls ends its run with a port access. The stores in
+/// front of it stay behind the comparison.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn verified_regions_end_with_the_port_access_of_a_function() {
+    const STORED: u32 = 0x5EED_CAFE;
+    for mode in [Mode::Long, Mode::Protected32] {
+        for (name, instruction) in TRANSFERS {
+            let label = format!("{name} {}", mode.name());
+            // STOSD; CALL of the function behind NOP and HLT, which is STOSD, the
+            // transfer and RET
+            let code = [0xAB, 0xE8, 2, 0, 0, 0, 0x90, 0xF4, 0xAB, instruction, 0xC3];
+            let [mut native, mut direct] = [(); 2].map(|()| {
+                let mut machine = Machine::new(mode);
+                machine.load(&code);
+                let regs = &mut machine.cpu.regs;
+                (regs.rax, regs.rdx) = (STORED.into(), PORT.into());
+                (regs.rsi, regs.rdi) = (mode.data() + 0x20, mode.data());
+                machine
+            });
+            for _ in 0..3 {
+                assert!(direct.cpu.step().unwrap().is_none(), "{label}");
+            }
+            let expected = direct.cpu.step().unwrap();
+            assert!(expected.is_some(), "{label}");
+
+            // The region calls the function instead of ending with the CALL.
+            native.cpu.set_jit_chained_calls(false);
+            let region = native.cpu.jit_compile_region().unwrap().unwrap();
+            // A region that accesses a port itself is not compared.
+            assert!(!region.uses_io, "{label}");
+            native.cpu.jit_run_region_verified(&region);
+            let exit = native.cpu.jit_callout_exit.take();
+            assert_eq!(format!("{exit:?}"), format!("{expected:?}"), "{label}");
+            assert_eq!(native.data(8), direct.data(8), "{label}");
+            assert_eq!(native.data(4), STORED.to_le_bytes(), "{label}");
+            for machine in [&mut native, &mut direct] {
+                if instruction & 2 == 0 {
+                    machine.cpu.complete_io_in(&[0x77]);
+                } else {
+                    machine.cpu.complete_io_out().unwrap();
+                }
+                machine.cpu.materialize_flags();
+            }
+            assert_eq!(native.data(0x40), direct.data(0x40), "{label}");
+            let registers = |machine: &Machine| format!("{:?}", machine.cpu.regs);
+            assert_eq!(registers(&native), registers(&direct), "{label}");
+            assert_eq!(native.cpu.insn_count, direct.cpu.insn_count, "{label}");
+        }
+    }
+}
+
 /// Time of one pass, which contains one exit.
 #[test]
 #[ignore = "measurement"]

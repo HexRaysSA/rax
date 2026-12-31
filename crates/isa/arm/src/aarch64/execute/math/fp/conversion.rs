@@ -253,13 +253,19 @@ pub(crate) fn int_to_fp64_bits_with_fpcr(abs_int: u128, negative: bool, fpcr: u3
     round_int_to_fp_bits(abs_int, negative, 53, 11, 52, 1023, fpcr)
 }
 
-pub(crate) fn scaled_int_to_fp16_bits_with_fpcr(
+/// FixedToFP for half precision, with its status. Unlike the wider formats, it can
+/// have a denormal result.
+pub(crate) fn scaled_int_to_fp16_with_status(
     abs_int: u128,
     negative: bool,
     fbits: u32,
     fpcr: u32,
-) -> u16 {
-    round_scaled_int_to_fp_bits(abs_int, negative, fbits, 11, 5, 10, 15, fpcr) as u16
+) -> (u16, u32) {
+    use crate::aarch64::execute::fp_traps::collect_underflow;
+
+    let (result, status) = alternate::from_fixed(2, negative, abs_int, fbits, fpcr);
+    let status = collect_underflow(2, result, status, fpcr);
+    (result as u16, status)
 }
 
 pub(crate) fn scaled_int_to_fp32_bits_with_fpcr(
@@ -291,6 +297,9 @@ pub(crate) fn fixed_point_convert(
     fbits: u32,
     fpcr: u32,
 ) -> (u64, u32) {
+    if alternate::is_alternate(fpcr) && opcode != 0b11100 {
+        return alternate::to_fixed(bits as usize / 8, fbits, u == 0, a, fpcr);
+    }
     if bits == 16 {
         // FP16 variants (FEAT_FP16).
         if opcode == 0b11100 {
@@ -300,9 +309,7 @@ pub(crate) fn fixed_point_convert(
             } else {
                 (false, a as u16 as u128)
             };
-            let raw_r = scaled_int_to_fp16_bits_with_fpcr(raw, negative, fbits, fpcr);
-            let status = fp_status_scaled_int_to_fp(raw, fbits, 2, raw_r as u64);
-            let (r, status) = fp16_int_to_fp_output_status_with_fpcr(raw, raw_r, status, fpcr);
+            let (r, status) = scaled_int_to_fp16_with_status(raw, negative, fbits, fpcr);
             (r as u64, status)
         } else {
             let scale = (2.0f64).powi(fbits as i32);
@@ -405,65 +412,9 @@ pub(crate) fn fp_three_same_decode(u: u32, a: u32, opcode: u32) -> Option<FpKind
     })
 }
 
-/// One element of an FP precision conversion before any FPCR output flushing.
-/// `src_prec`/`dst_prec` are byte widths (2=f16, 4=f32, 8=f64). NaN goes through
-/// FPConvertNaN; `round_odd` selects FCVTX (f64->f32 round-to-odd, which carries
-/// its own NaN handling). Other narrowing conversions use FPCR rounding. FPCR.AHP
-/// selects the alternative half-precision format, which has neither NaNs nor
-/// infinities.
-pub(crate) fn fp_cvt_elem_raw(
-    bits: u64,
-    src_prec: usize,
-    dst_prec: usize,
-    round_odd: bool,
-    fpcr: u32,
-) -> u64 {
-    let bits = fp_cvt_input_bits_with_fpcr(bits, src_prec, dst_prec, fpcr);
-    if round_odd {
-        let result = round_odd_f64_to_f32(f64::from_bits(bits));
-        return fp_default_nan_with_fpcr(4, result.into(), fpcr);
-    }
-    if alternative_half_conversion(src_prec, dst_prec, fpcr) {
-        let (result, _) = shared_conversion(bits, src_prec, dst_prec, fpcr & !FPCR_FZ);
-        // The shared code does not take the sign of the default NaN from FPCR.AH.
-        return if dst_prec == 2 {
-            result
-        } else {
-            fp_default_nan_with_fpcr(dst_prec, result, fpcr)
-        };
-    }
-    if fp_is_nan_bits(src_prec, bits) {
-        let nan = fp_convert_nan(bits, src_prec, dst_prec);
-        return fp_default_nan_with_fpcr(dst_prec, nan, fpcr);
-    }
-    let val = match src_prec {
-        4 => f32::from_bits(bits as u32) as f64,
-        8 => f64::from_bits(bits),
-        _ => fp16_to_f64(bits as u16),
-    };
-    match dst_prec {
-        4 if src_prec == 8 => f64_to_f32_bits_with_fpcr(val, fpcr) as u64,
-        4 => (val as f32).to_bits() as u64,
-        8 => val.to_bits(),
-        _ => f64_to_fp16_bits_with_fpcr(val, fpcr) as u64,
-    }
-}
-
-#[inline]
-pub(crate) fn fp_cvt_input_bits_with_fpcr(
-    bits: u64,
-    src_prec: usize,
-    dst_prec: usize,
-    fpcr: u32,
-) -> u64 {
-    if src_prec == 2 && dst_prec > src_prec {
-        bits
-    } else {
-        fp_flush_input_bits_with_fpcr(bits, (src_prec * 8) as u32, fpcr)
-    }
-}
-
-/// One element of an FP precision conversion (FCVTL/FCVTN and the scalar FCVT).
+/// One element of a precision conversion (FCVT, FCVTL, FCVTN and FCVTXN). The
+/// precisions are in bytes, and `round_odd` selects the rounding of FCVTXN. FPRound
+/// decides flushing from the exact value, which the rounded result does not tell.
 pub(crate) fn fp_cvt_elem(
     bits: u64,
     src_prec: usize,
@@ -471,8 +422,7 @@ pub(crate) fn fp_cvt_elem(
     round_odd: bool,
     fpcr: u32,
 ) -> u64 {
-    let result = fp_cvt_elem_raw(bits, src_prec, dst_prec, round_odd, fpcr);
-    fp_flush_output_bits_with_fpcr(result, (dst_prec * 8) as u32, fpcr)
+    alternate::conversion(src_prec, dst_prec, round_odd, bits, fpcr).0
 }
 
 /// Round to an integral value: towards zero for FRINT32Z and FRINT64Z (`z`), and
@@ -609,33 +559,6 @@ pub(crate) fn fp_min_f64(a: f64, b: f64) -> f64 {
     }
 }
 
-#[inline]
-pub(crate) fn fp16_ah_nan_number(a: u16, b: u16) -> Option<u16> {
-    if fp16_is_nan(a) || fp16_is_nan(b) {
-        Some(b)
-    } else {
-        None
-    }
-}
-
-#[inline]
-pub(crate) fn fp32_ah_nan_number(a: u32, b: u32) -> Option<u32> {
-    if is_nan32(a) || is_nan32(b) {
-        Some(b)
-    } else {
-        None
-    }
-}
-
-#[inline]
-pub(crate) fn fp64_ah_nan_number(a: u64, b: u64) -> Option<u64> {
-    if is_nan64(a) || is_nan64(b) {
-        Some(b)
-    } else {
-        None
-    }
-}
-
 /// Apply a two-reg-misc FP op to one f32 element (raw bits in/out).
 pub(crate) fn fp_two_reg_f32(kind: TwoRegFp, bits: u32) -> u32 {
     use TwoRegFp::*;
@@ -686,6 +609,9 @@ pub(crate) fn fp_two_reg_f32(kind: TwoRegFp, bits: u32) -> u32 {
 
 pub(crate) fn fp_two_reg_f32_with_fpcr(kind: TwoRegFp, bits: u32, fpcr: u32) -> u32 {
     use TwoRegFp::*;
+    if alternate::is_alternate(fpcr) {
+        return alternate::two_reg(4, kind, bits.into(), fpcr).0 as u32;
+    }
     let bits = match kind {
         Fabs | Fneg | Fsqrt => bits, // the square root flushes its own operand
         _ => fp32_flush_input_with_fpcr(bits, fpcr),
@@ -715,9 +641,6 @@ pub(crate) fn fp_two_reg_f32_with_fpcr(kind: TwoRegFp, bits: u32, fpcr: u32) -> 
 pub(crate) fn fp32_sqrt_with_fpcr(bits: u32, fpcr: u32) -> u32 {
     let bits = fp32_flush_input_with_fpcr(bits, fpcr);
     let nearest = fp_two_reg_f32(TwoRegFp::Fsqrt, bits);
-    if (bits >> 31) != 0 && !fp32_is_zero(bits) && !is_nan32(bits) {
-        return fp32_ah_invalid_default_nan(nearest, fpcr);
-    }
     if (fpcr >> 22) & 0x3 == 0 || fp32_abs(bits) == 0 || fp32_abs(bits) >= 0x7f80_0000 {
         return nearest;
     }
@@ -787,6 +710,9 @@ pub(crate) fn fp_two_reg_f64(kind: TwoRegFp, bits: u64) -> u64 {
 
 pub(crate) fn fp_two_reg_f64_with_fpcr(kind: TwoRegFp, bits: u64, fpcr: u32) -> u64 {
     use TwoRegFp::*;
+    if alternate::is_alternate(fpcr) {
+        return alternate::two_reg(8, kind, bits, fpcr).0;
+    }
     let bits = match kind {
         Fabs | Fneg | Fsqrt => bits, // the square root flushes its own operand
         _ => fp64_flush_input_with_fpcr(bits, fpcr),
@@ -815,9 +741,6 @@ pub(crate) fn fp_two_reg_f64_with_fpcr(kind: TwoRegFp, bits: u64, fpcr: u32) -> 
 pub(crate) fn fp64_sqrt_with_fpcr(bits: u64, fpcr: u32) -> u64 {
     let bits = fp64_flush_input_with_fpcr(bits, fpcr);
     let nearest = fp_two_reg_f64(TwoRegFp::Fsqrt, bits);
-    if (bits >> 63) != 0 && !fp64_is_zero(bits) && !is_nan64(bits) {
-        return fp_ah_invalid_default_nan(8, nearest, fpcr);
-    }
     if (fpcr >> 22) & 0x3 == 0 || fp64_abs(bits) == 0 || fp64_abs(bits) >= 0x7ff0_0000_0000_0000 {
         return nearest;
     }

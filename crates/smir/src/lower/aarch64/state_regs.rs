@@ -17,7 +17,8 @@
 //! without disturbing `NZCV`.
 //!
 //! A linked region keeps the slots that it uses often, and its scratch values, in
-//! host registers that its guest code does not name; see `linked`.
+//! host registers that its guest code does not name. If the code names too many, the
+//! least used of them are accessed like `X18`; see `linked`.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::hash::FastHashSet;
@@ -26,6 +27,7 @@ use crate::ir::types::{Address, ArchReg, ArmReg, OpWidth, SrcOperand, VReg, Virt
 use crate::ir::{SmirFunction, Terminator};
 use crate::lower::LowerError;
 
+use super::kept_values::PlacedOperand;
 use super::operand_table::OperandTable;
 use super::{A64_GUEST_SP_OFFSET, A64_STATE_REG, Aarch64Lowerer};
 
@@ -51,7 +53,7 @@ impl Aarch64Lowerer {
 
     /// Guest registers whose physical names belong to the host trampoline.
     #[inline]
-    pub(super) fn is_state_backed_gpr(vreg: VReg) -> bool {
+    pub(super) fn is_reserved_gpr(vreg: VReg) -> bool {
         matches!(
             vreg,
             VReg::Arch(ArchReg::Arm(
@@ -60,10 +62,38 @@ impl Aarch64Lowerer {
         )
     }
 
+    /// Whether `vreg` is in guest state: a reserved register, or one that a linked
+    /// region leaves there.
+    #[inline]
+    pub(super) fn is_state_backed_gpr(&self, vreg: VReg) -> bool {
+        Self::is_reserved_gpr(vreg)
+            || matches!(vreg, VReg::Arch(ArchReg::Arm(ArmReg::X(n))) if self.is_left_in_file(n))
+    }
+
     /// True if `vreg` requires backing in guest state or the virtual stack frame.
     #[inline]
-    pub(super) fn is_non_physical_gpr(vreg: VReg) -> bool {
-        Self::is_state_backed_gpr(vreg) || matches!(vreg, VReg::Virtual(_))
+    pub(super) fn is_non_physical_gpr(&self, vreg: VReg) -> bool {
+        self.is_state_backed_gpr(vreg) || matches!(vreg, VReg::Virtual(_))
+    }
+
+    /// The low half of a product of 128 bits if nothing reads it, as for `UMULH`. It
+    /// needs no storage.
+    pub(super) fn unread_product(&self, kind: &OpKind) -> Option<VReg> {
+        match *kind {
+            OpKind::MulU {
+                dst_lo,
+                dst_hi: Some(_),
+                width: OpWidth::W64,
+                ..
+            }
+            | OpKind::MulS {
+                dst_lo,
+                dst_hi: Some(_),
+                width: OpWidth::W64,
+                ..
+            } => self.is_unread(dst_lo).then_some(dst_lo),
+            _ => None,
+        }
     }
 
     /// Resolve a GPR or virtual `VReg` to its hybrid backing storage.
@@ -72,11 +102,12 @@ impl Aarch64Lowerer {
             return Some(A64OperandBacking::Phys(home));
         }
         match vreg {
-            VReg::Arch(ArchReg::Arm(ArmReg::X(n))) if n < 31 && !matches!(n, 18 | 28 | 30) => {
-                Some(A64OperandBacking::Phys(n))
-            }
-            VReg::Arch(ArchReg::Arm(ArmReg::X(n @ (18 | 28 | 30)))) => {
-                Some(A64OperandBacking::StateSlot(u32::from(n) * 8))
+            VReg::Arch(ArchReg::Arm(ArmReg::X(n @ 0..=30))) => {
+                Some(if self.is_state_backed_gpr(vreg) {
+                    A64OperandBacking::StateSlot(u32::from(n) * 8)
+                } else {
+                    A64OperandBacking::Phys(n)
+                })
             }
             VReg::Arch(ArchReg::Arm(ArmReg::Sp)) => {
                 Some(A64OperandBacking::StateSlot(A64_GUEST_SP_OFFSET))
@@ -220,6 +251,7 @@ impl Aarch64Lowerer {
         backing: A64OperandBacking,
         sp_delta: u32,
     ) -> Result<(), LowerError> {
+        self.drop_kept_place(backing);
         match backing {
             A64OperandBacking::Phys(dst) => {
                 if dst != src_phys {
@@ -306,9 +338,11 @@ impl Aarch64Lowerer {
 
         let sources = op.kind.source_vregs();
         let dests = op.kind.dests();
+        // The physical lowerer does not compute a low half that is a temporary value.
+        let unread = self.unread_product(&op.kind);
         let mut non_phys: Vec<VReg> = Vec::new();
         for v in sources.iter().chain(dests.iter()) {
-            if Self::is_non_physical_gpr(*v) && !non_phys.contains(v) {
+            if self.is_non_physical_gpr(*v) && !non_phys.contains(v) && Some(*v) != unread {
                 non_phys.push(*v);
             }
         }
@@ -331,7 +365,9 @@ impl Aarch64Lowerer {
         let mut avoid: Vec<u8> = Vec::new();
         for v in sources.iter().chain(dests.iter()) {
             match v {
-                VReg::Arch(ArchReg::Arm(ArmReg::X(n))) if *n < 31 && !matches!(n, 18 | 28 | 30) => {
+                VReg::Arch(ArchReg::Arm(ArmReg::X(n @ 0..=30)))
+                    if !self.is_state_backed_gpr(*v) =>
+                {
                     avoid.push(*n);
                 }
                 VReg::Arch(ArchReg::X86(reg)) => {
@@ -347,50 +383,41 @@ impl Aarch64Lowerer {
 
         // Only the operand kinds that can be replaced need registers.
         if !rewrite_a64_scalar_op_vregs(&mut op.kind.clone(), &|v| v) {
+            let is_reserved = |&v: &VReg| Self::is_reserved_gpr(v) || matches!(v, VReg::Virtual(_));
+            if !non_phys.iter().all(is_reserved) {
+                // The region is lowered again with these registers in the host.
+                return Err(LowerError::UnsupportedOp {
+                    op: format!("registers in the file for {:?}", op.kind),
+                });
+            }
             return Ok(false);
         }
 
         // Take scratch registers for the operands that have no home, load
         // source operands (flag-neutral), run exact physical lowering, store
         // destination operands (flag-neutral), and release the scratches.
-        let homeless = backings
+        let operands: Vec<PlacedOperand> = non_phys
             .iter()
-            .filter(|backing| !matches!(backing, A64OperandBacking::Phys(_)))
-            .count();
-        let scratches = self.take_scratches(&avoid, homeless, false)?;
-        let mut unused = scratches.registers.iter().copied();
-        let registers: Vec<u8> = backings
-            .iter()
-            .map(|&backing| match backing {
-                A64OperandBacking::Phys(home) => Some(home),
-                _ => unused.next(),
+            .zip(backings)
+            .map(|(register, place)| PlacedOperand {
+                place,
+                is_source: sources.contains(register),
+                is_result: dests.contains(register),
             })
-            .collect::<Option<_>>()
-            .ok_or_else(|| LowerError::UnsupportedOp {
-                op: format!("AArch64 hybrid operands of {:?}", op.kind),
-            })?;
+            .collect();
+        let results = dests.iter().filter(|&&dst| Some(dst) != unread).count();
+        let can_replace = results == 1 && can_replace_a_source(&op.kind);
+        let placement = self.place_operands(&operands, &avoid, can_replace)?;
         let mut rewritten = op.clone();
         rewrite_a64_scalar_op_vregs(&mut rewritten.kind, &|v| {
             if let Some(pos) = non_phys.iter().position(|&item| item == v) {
-                VReg::Arch(ArchReg::Arm(ArmReg::X(registers[pos])))
+                VReg::Arch(ArchReg::Arm(ArmReg::X(placement.registers[pos])))
             } else {
                 v
             }
         });
-
-        let sp_delta = scratches.stack_bytes();
-        for (idx, &v) in non_phys.iter().enumerate() {
-            if sources.contains(&v) {
-                self.emit_load_backing(registers[idx], backings[idx], sp_delta)?;
-            }
-        }
-        self.lower_op_phys(&rewritten)?;
-        for (idx, &v) in non_phys.iter().enumerate() {
-            if dests.contains(&v) {
-                self.emit_store_backing(registers[idx], backings[idx], sp_delta)?;
-            }
-        }
-        self.release_scratches(&scratches);
+        self.with_host_names(|this| this.lower_op_phys(&rewritten))?;
+        self.release_operands(&operands, &placement)?;
         Ok(true)
     }
 
@@ -404,60 +431,38 @@ impl Aarch64Lowerer {
         emit: impl FnOnce(&mut Self, VReg, [VReg; 2]) -> Result<(), LowerError>,
     ) -> Result<(), LowerError> {
         let operands = [dst, sources[0], sources[1]];
-        if !self.hybrid_state_regs || !operands.into_iter().any(Self::is_non_physical_gpr) {
+        let is_loaded = |operand| self.is_non_physical_gpr(operand);
+        if !self.hybrid_state_regs || !operands.into_iter().any(is_loaded) {
             return emit(self, dst, sources);
         }
 
         let mut avoid = Vec::new();
-        let mut moved: Vec<(VReg, A64OperandBacking)> = Vec::new();
+        let mut moved: Vec<VReg> = Vec::new();
+        let mut placed: Vec<PlacedOperand> = Vec::new();
         for operand in operands {
-            if !Self::is_non_physical_gpr(operand) {
+            if !self.is_non_physical_gpr(operand) {
                 avoid.push(Self::gpr_arm_or_x86(operand)?);
-            } else if !moved.iter().any(|&(other, _)| other == operand) {
-                let backing = self.resolve_hybrid_backing(operand).ok_or_else(|| {
+            } else if !moved.contains(&operand) {
+                let place = self.resolve_hybrid_backing(operand).ok_or_else(|| {
                     LowerError::InvalidRegister(format!("{operand:?} has no storage"))
                 })?;
-                moved.push((operand, backing));
+                moved.push(operand);
+                placed.push(PlacedOperand {
+                    place,
+                    is_source: sources.contains(&operand),
+                    is_result: operand == dst,
+                });
             }
         }
-        let homeless = |backing: &A64OperandBacking| !matches!(backing, A64OperandBacking::Phys(_));
-        let count = moved
-            .iter()
-            .filter(|(_, backing)| homeless(backing))
-            .count();
-        let scratches = self.take_scratches(&avoid, count, false)?;
-        let mut unused = scratches.registers.iter().copied();
-        let mut registers = Vec::with_capacity(moved.len());
-        for &(operand, backing) in &moved {
-            let register = match backing {
-                A64OperandBacking::Phys(home) => home,
-                _ => unused.next().ok_or_else(|| {
-                    LowerError::InvalidRegister(format!("no scratch register for {operand:?}"))
-                })?,
-            };
-            registers.push(register);
-        }
-
-        let sp_delta = scratches.stack_bytes();
-        for (&(operand, backing), &register) in moved.iter().zip(&registers) {
-            if sources.contains(&operand) {
-                self.emit_load_backing(register, backing, sp_delta)?;
-            }
-        }
+        let placement = self.place_operands(&placed, &avoid, false)?;
         let replaced = |operand: VReg| {
-            let position = moved.iter().position(|&(other, _)| other == operand);
+            let position = moved.iter().position(|&other| other == operand);
             position.map_or(operand, |position| {
-                VReg::Arch(ArchReg::Arm(ArmReg::X(registers[position])))
+                VReg::Arch(ArchReg::Arm(ArmReg::X(placement.registers[position])))
             })
         };
-        emit(self, replaced(dst), sources.map(replaced))?;
-        for (&(operand, backing), &register) in moved.iter().zip(&registers) {
-            if operand == dst {
-                self.emit_store_backing(register, backing, sp_delta)?;
-            }
-        }
-        self.release_scratches(&scratches);
-        Ok(())
+        self.with_host_names(|this| emit(this, replaced(dst), sources.map(replaced)))?;
+        self.release_operands(&placed, &placement)
     }
 
     /// Resolve a memory-helper register slot (for `Address` base/index, `Store`
@@ -644,6 +649,26 @@ impl Aarch64Lowerer {
         self.emit(0xd65f_03c0); // ret
         Ok(())
     }
+}
+
+/// Whether the code for `kind` permits a result in the register of any source. Guest
+/// instructions for these operations name the same register twice in every way.
+fn can_replace_a_source(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::Add { .. }
+            | OpKind::Sub { .. }
+            | OpKind::Adc { .. }
+            | OpKind::Sbb { .. }
+            | OpKind::And { .. }
+            | OpKind::AndNot { .. }
+            | OpKind::Or { .. }
+            | OpKind::Xor { .. }
+            | OpKind::MulU { .. }
+            | OpKind::MulS { .. }
+            | OpKind::MulAdd { .. }
+            | OpKind::MulSub { .. }
+    )
 }
 
 fn map_src_operand(src: &mut SrcOperand, f: &impl Fn(VReg) -> VReg) {

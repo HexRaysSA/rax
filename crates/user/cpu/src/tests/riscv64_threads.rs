@@ -220,7 +220,9 @@ fn replacements() -> [(&'static str, fn(&AddressSpace)); 4] {
 }
 
 /// A thread that stays in one run uses the new page, and so does the next run
-/// of a thread that keeps its host pointers.
+/// of a thread that keeps its host pointers. The thread that replaces the page
+/// has a CPU as well: `RAX_JIT_VERIFY` compares a run only while no other CPU
+/// can change the memory.
 #[test]
 fn threads_notice_replaced_pages() {
     // Loads and stores until the first word is zero.
@@ -233,6 +235,7 @@ fn threads_notice_replaced_pages() {
             space.write(DATA, &1u32.to_le_bytes()).unwrap();
             space.write(DATA + PAGE, &0u32.to_le_bytes()).unwrap();
             let mut cpu = thread(&space);
+            let _caller = thread(&space);
             cpu.core_mut().set_x(13, DATA);
             cpu.core_mut().set_x(14, stored);
             let participant = space.ebr_domain().register();
@@ -327,6 +330,119 @@ fn a_system_call_makes_code_written_through_another_mapping_visible() {
     }
 }
 
+/// A code generator writes a function and calls it behind FENCE.I. The fence
+/// needs the runtime only when the function has changed.
+#[test]
+fn a_fence_finds_the_code_that_the_thread_has_written() {
+    const FUNCTION: u64 = CODE + 0x800;
+    const ROUNDS: u64 = 1000;
+    const FENCE_I: u32 = 0x0000_100f;
+    // xor x16, x16, x17
+    const OTHER: u32 = 0x0118_4833;
+    let jalr = |rd, rs1| i_type(0x67, 0, rd, rs1, 0);
+    let program = [
+        sw(16, 21),
+        FENCE_I,
+        jalr(1, 20),
+        OTHER,
+        addi(12, 12, -1),
+        bnez(12, -20),
+        ECALL,
+    ];
+    let words = [addi(5, 5, 1), addi(5, 5, 9)];
+    for (stores_to, sum) in [(FUNCTION, ROUNDS / 2 * (1 + 9)), (DATA, ROUNDS)] {
+        let space = space(&program, 1);
+        for (address, word) in [(FUNCTION, words[0]), (FUNCTION + 4, jalr(0, 1))] {
+            space.write(address, &word.to_le_bytes()).unwrap();
+        }
+        let mut cpu = thread(&space);
+        for (register, value) in [
+            (12, ROUNDS),
+            (16, u64::from(words[1])),
+            (17, u64::from(words[0] ^ words[1])),
+            (20, FUNCTION),
+            (21, stores_to),
+        ] {
+            cpu.core_mut().set_x(register, value);
+        }
+        assert_eq!(cpu.run(u64::MAX), RvExit::Ecall { pc: CODE + 24 });
+        assert_eq!(cpu.core().x(5), sum, "{stores_to:#x}");
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            let stats = cpu.core().jit_stats();
+            // `RAX_JIT_VERIFY` leaves fences to the interpreter.
+            assert!(
+                stores_to == FUNCTION
+                    || stats.runtime_instructions <= 40
+                    || std::env::var_os("RAX_JIT_VERIFY").is_some(),
+                "{stats:?}"
+            );
+        }
+    }
+}
+
+/// A loop reads a private page of an object. One iteration writes the page, which
+/// gives the process a copy, and later ones read what it wrote.
+#[test]
+fn a_loop_reads_the_copy_that_its_own_store_makes() {
+    const WORDS: u64 = 512;
+    const STORED: u64 = 1000;
+    const PRIVATE: u64 = DATA + 2 * PAGE;
+    // add x15, x15, x5
+    const ADD: u32 = 0x0057_87b3;
+    // bne x10, x14, 8
+    const SKIP: u32 = 0x00e5_1463;
+    // bne x10, x11, -20
+    const REPEAT: u32 = 0xfeb5_16e3;
+    let program = [
+        lw(5, 10),
+        ADD,
+        SKIP,
+        sw(13, 12),
+        addi(10, 10, 4),
+        REPEAT,
+        ECALL,
+    ];
+    let space = space(&program, 1);
+    let object = Arc::new(SharedObject::anonymous(PAGE).unwrap());
+    let mut cpu = thread(&space);
+    let mut run = |base: u64, expected: u64| {
+        for (register, value) in [
+            (10, base),
+            (11, base + 4 * WORDS),
+            (12, base + 4 * (WORDS - 1)),
+            (13, STORED),
+            (14, base + 4 * (WORDS / 2)),
+            (15, 0),
+        ] {
+            cpu.core_mut().set_x(register, value);
+        }
+        cpu.core_mut().set_pc(CODE);
+        assert_eq!(cpu.run(u64::MAX), RvExit::Ecall { pc: CODE + 24 });
+        assert_eq!(cpu.core().x(15), expected, "{base:#x}");
+    };
+    // The loop is native code before the page is used.
+    for _ in 0..200 {
+        run(DATA, STORED);
+        space.write(DATA + 4 * (WORDS - 1), &[0; 4]).unwrap();
+    }
+    for round in 0..4 {
+        let mut mapping = Mapping::anonymous(Perms::READ | Perms::WRITE);
+        mapping.backing = Backing::Shared {
+            object: object.clone(),
+            offset: 0,
+        };
+        space.map_copy_on_write(PRIVATE, PAGE, mapping).unwrap();
+        run(PRIVATE, STORED);
+        assert_eq!(word(&space, PRIVATE + 4 * (WORDS - 1)), STORED as u32);
+        space.unmap(PRIVATE, PAGE).unwrap();
+        assert!(round < 4);
+    }
+}
+
 /// Time of a run that ends with a system call after it has read and written
 /// some pages. Run with `--ignored --nocapture --test-threads=1`.
 #[test]
@@ -371,13 +487,15 @@ fn measure_system_calls() {
     );
 }
 
-/// A thread that stays in one run notices that another one removed a mapping.
+/// A thread that stays in one run notices that another one, which has a CPU as
+/// well, removed a mapping.
 #[test]
 fn a_running_thread_notices_removed_mappings() {
     let load_loop = [lw(5, 13), sw(5, 14), addi(6, 6, 1), bnez(13, -12), ECALL];
     for removed in [DATA, DATA + PAGE] {
         let space = space(&load_loop, 2);
         let mut cpu = thread(&space);
+        let _caller = thread(&space);
         cpu.core_mut().set_x(13, DATA);
         cpu.core_mut().set_x(14, DATA + PAGE);
         let participant = space.ebr_domain().register();

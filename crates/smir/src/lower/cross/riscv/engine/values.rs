@@ -299,17 +299,28 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
     }
 
-    /// Set the upper 32 bits of the pinned registers in `set`.
-    pub(super) fn box_singles(&mut self, mut set: u32) {
-        while set != 0 {
-            let n = set.trailing_zeros() as usize;
-            set &= set - 1;
-            if let Some(host) = self.regions.float_pins[n] {
+    /// Set the upper 32 bits of the pinned registers in `set`. Changes `T0`.
+    pub(super) fn box_singles(&mut self, set: u32) {
+        let pins = &self.regions.float_pins;
+        let registers: Vec<(usize, Simd)> = (0..32)
+            .filter(|n| set & (1 << n) != 0)
+            .filter_map(|n| Some((n, pins[n]?)))
+            .collect();
+        // The next reader of the value would wait for its way through a
+        // general-purpose register and back.
+        let has_lanes = self.m.has_vectors();
+        if has_lanes && !registers.is_empty() {
+            self.m.imm(M::T0, u64::MAX);
+        }
+        for (n, host) in registers {
+            if has_lanes {
+                self.m.insert_lane(32, host, 1, M::T0);
+            } else {
                 self.m.fmov_to_gpr(false, M::T0, host);
                 self.m.alu_imm(Alu::Or, true, M::T0, M::T0, BOX_SINGLE);
                 self.m.fmov_from_gpr(true, host, M::T0);
-                self.state.unboxed &= !(1 << n);
             }
+            self.state.unboxed &= !(1 << n);
         }
     }
 

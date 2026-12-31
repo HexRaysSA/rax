@@ -226,6 +226,52 @@ fn waitpkg_metadata_tracks_memory_inputs_deadlines_flags_and_observability() {
     }
 }
 
+/// The operand of UMONITOR is an offset in DS for each register (Intel SDM
+/// Vol. 2B, UMONITOR). A memory operand with ESP or EBP as base would use SS.
+#[test]
+fn umonitor_of_segmented_code_uses_ds_for_every_register() {
+    for (mode, address_size) in [(X86LiftMode::Mode16, 16), (X86LiftMode::Mode32, 32)] {
+        for rm in 0..8u8 {
+            for (prefix, segment) in [
+                (None, X86Reg::DsBase),
+                (Some(0x26), X86Reg::EsBase),
+                (Some(0x2E), X86Reg::CsBase),
+                (Some(0x36), X86Reg::SsBase),
+                (Some(0x64), X86Reg::FsBase),
+            ] {
+                let mut bytes = Vec::from_iter(prefix);
+                bytes.extend([0xF3, 0x0F, 0xAE, 0xF0 | rm]);
+                let mut lifter = X86_64Lifter::strict();
+                lifter.set_mode(mode);
+                lifter.set_segmented_addressing(true);
+                let mut context = LiftContext::new(SourceArch::X86_64);
+                let lifted = lifter.lift_insn(0x1000, &bytes, &mut context).unwrap();
+                let offset = Address::SegmentRel {
+                    segment: x86(segment),
+                    base: Some(x86(X86Reg::gpr(rm))),
+                    index: None,
+                    scale: 1,
+                    disp: 0,
+                };
+                let expected = if address_size == 16 {
+                    Address::X86Addr16(Box::new(offset))
+                } else {
+                    Address::X86Addr32(Box::new(offset))
+                };
+                let X86WaitPkgOp::Umonitor {
+                    addr,
+                    stack_segment,
+                } = exact_waitpkg(&lifted)
+                else {
+                    panic!("{bytes:02X?}: expected UMONITOR");
+                };
+                assert_eq!(*addr, expected, "{bytes:02X?}");
+                assert_eq!(*stack_segment, segment == X86Reg::SsBase, "{bytes:02X?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn waitpkg_interpreter_success_probes_memory_and_clears_only_status_flags() {
     let initial_flags = MaterializedFlags {

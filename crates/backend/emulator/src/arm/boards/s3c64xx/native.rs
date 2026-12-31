@@ -6,7 +6,10 @@ use rax_contracts::{RetirementStop, VCpu, VcpuExit};
 use rax_core::guest::Aarch32Isa;
 use rax_isa_arm::aarch32::system::cp15::Sctlr;
 
-use super::super::native_pair::{ACROSS_PAGES, Pair};
+use super::super::native_pair::{
+    ACROSS_PAGES, DRIVER, POLLING, Pair, USER_ACCESSES, measure_transfers,
+};
+use super::super::transfers;
 use super::{Armv6Vcpu, POWEROFF_BASE, POWEROFF_MAGIC, ProcessorMode, S3C_RAM_BASE, S3cUart};
 
 const RAM_SIZE: usize = 0x10000;
@@ -369,6 +372,66 @@ fn big_endian_data_accesses_match() {
     assert_eq!(pair.native.cpu.regs[4], 0x090a_0b0c);
     assert_eq!(pair.native.cpu.regs[6], 64);
     assert!(pair.native.bounded_native_test_count() > 0);
+}
+
+#[test]
+fn device_accesses_run_without_the_interpreter() {
+    const PWM: u32 = 0x7f00_6000;
+    const NOWHERE: u32 = 0x3000_0000;
+    let mut pair = boards(&DRIVER);
+    translate(&mut pair);
+    pair.each(|cpu| {
+        let mut inner = cpu.bridge.inner.borrow_mut();
+        inner.pwm.write(0x3c, 0x9_8765); // TCNTB4
+        inner.pwm.write(0x08, 1 << 21); // Copy it to the counter of timer 4.
+        inner.pwm.write(0x08, 1 << 22 | 1 << 20); // Start it, periodic.
+    });
+    // The counter of timer 4, and the reload value of timer 0.
+    pair.check_device_accesses(PWM + 0x40, PWM + 0x0c, NOWHERE);
+}
+
+#[test]
+fn transfers_run_without_the_interpreter() {
+    let build = |words: &[u32]| {
+        let mut pair = boards(words);
+        translate(&mut pair);
+        pair
+    };
+    let registers = transfers::Registers {
+        counter: 0x7f00_6040,
+        // The period of a timer that does not run. The interrupt controller of
+        // the board has no registers for vectors.
+        stored: 0x7f00_6018,
+        vector: 0x7f00_6018,
+    };
+    transfers::check(build, registers, true);
+}
+
+#[test]
+#[ignore = "measurement"]
+fn driver_loop_time() {
+    const TIMER: u32 = 0x7f00_6040;
+    const UART_STATUS: u32 = super::UART0_BASE + 0x10;
+    const NOWHERE: u32 = 0x3000_0000;
+    /// The period of a timer that does not run.
+    const PERIOD: u32 = 0x7f00_6018;
+    let build = |words: &[u32]| {
+        let mut pair = boards(words);
+        translate(&mut pair);
+        pair.each(|cpu| cpu.attach_s3c_uart(Arc::new(Mutex::new(S3cUart::new()))));
+        pair
+    };
+    for (name, first) in [("s3c64xx polling", TIMER), ("s3c64xx faults", NOWHERE)] {
+        build(&POLLING).measure_polling(name, first, UART_STATUS);
+    }
+    measure_transfers("s3c64xx", build, [TIMER, PERIOD, UART_STATUS]);
+}
+
+#[test]
+fn unprivileged_accesses_of_the_kernel_have_the_permissions_of_user_mode() {
+    let mut pair = boards(&USER_ACCESSES);
+    translate(&mut pair);
+    pair.check_user_accesses(TABLE, [0x32, 0x12, 0x22]);
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! CPU-level native x86-64 JIT differentials for MXCSR memory operations.
 
 use super::census::machine::{Machine, Mode};
+use super::host::{HostLevel, REDUCED};
+use super::random_operands::on_level;
 use super::*;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
@@ -744,6 +746,65 @@ fn jit_mxcsr_store_fault_is_precise_and_noncommitting() {
         "direct replay must deliver the guest memory fault"
     );
     assert_eq!(native.regs.rip, 0);
+}
+
+#[test]
+fn a_load_that_unmasks_exceptions_behind_a_vector_instruction_keeps_its_value() {
+    let vectors = [
+        &[0x66, 0x0F, 0xFE, 0xF7][..], // PADDD XMM6, XMM7
+        &[0xC5, 0xCD, 0xFE, 0xF7],     // VPADDD YMM6, YMM6, YMM7
+    ];
+    let loads = [&[0x0F, 0xAE, 0x13][..], &[0xC5, 0xF8, 0xAE, 0x13]];
+    for (vector, load) in vectors
+        .into_iter()
+        .flat_map(|vector| loads.map(|load| (vector, load)))
+    {
+        for value in [0, 0x1F00, 0x3F80] {
+            for level in [None, Some(REDUCED)] {
+                // Without native accesses, the interpreter executes the load.
+                for has_native_accesses in [true, false] {
+                    check_load_behind(vector, load, value, level, has_native_accesses);
+                }
+            }
+        }
+    }
+}
+
+fn check_load_behind(
+    vector: &[u8],
+    load: &[u8],
+    value: u32,
+    level: Option<HostLevel>,
+    has_native_accesses: bool,
+) {
+    let code = [vector, load, &[0xEB, 0x00, 0xF4]].concat();
+    let [mut direct, mut native] = std::array::from_fn(|_| {
+        let memory = memory_with_code(&code);
+        memory
+            .write_slice(&value.to_le_bytes(), GuestAddress(DEST))
+            .unwrap();
+        let mut cpu = test_vcpu(memory);
+        cpu.sregs.cr4 |= 1 << 18;
+        cpu.xcr0 = 7;
+        cpu.mxcsr = 0x1F80;
+        cpu.set_jit_mem(has_native_accesses);
+        cpu
+    });
+    let end = code.len() as u64 - 1;
+    run_direct_to(&mut direct, end);
+    let name = format!("{level:?} {code:02X?} {value:#X} native accesses {has_native_accesses}");
+    on_level(level, || {
+        let region = native.jit_compile_region().unwrap().expect(&name);
+        assert!(region.uses_vector, "{name}");
+        assert_eq!(region.uses_mxcsr_state, has_native_accesses, "{name}");
+        native.jit_run_region_native(&region);
+    });
+    let left = native.regs.rip;
+    assert_ne!(left, 0, "{name}");
+    run_direct_to(&mut native, end);
+    assert_eq!(native.mxcsr, direct.mxcsr, "{name}: left at {left:#X}");
+    assert_eq!(native.regs.xmm, direct.regs.xmm, "{name}");
+    assert_eq!(native.insn_count, direct.insn_count, "{name}");
 }
 
 #[test]

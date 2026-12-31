@@ -351,7 +351,8 @@ impl Split<'_> {
             self.half_op_imm(vex(1, 1, 0x72), 6, choice, source, 31 - bit); // vpslld
             for pair in 0..selected.len() / 2 {
                 let (low, high) = (selected[2 * pair], selected[2 * pair + 1]);
-                self.half_op_imm(VBLENDVPS, low, low, Operand::Register(high), choice << 4);
+                let selection = Self::field(choice);
+                self.half_op_imm(VBLENDVPS, low, low, Operand::Register(high), selection);
                 selected[pair] = low;
             }
             selected.truncate(selected.len() / 2);

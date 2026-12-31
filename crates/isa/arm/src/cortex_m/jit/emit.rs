@@ -31,10 +31,9 @@ use rax_smir::ir::types::{
 use rax_smir::ir::{SmirBlock, Terminator};
 
 use super::KeyMap;
-use super::call::Call;
 use super::exclusive::Reserved;
 use super::exit::{Carry, ExitInfo, InstructionKey, Place, Result32};
-use super::kind::Features;
+use super::kind::{Features, Kind};
 use super::plan::{Loc, Mode, Plan, condition_flags, flag};
 
 pub(super) const SP: u8 = 13;
@@ -133,6 +132,9 @@ pub(super) struct Emitter<'a> {
     /// The edges where native code checks the instruction limit, with the PC
     /// it reports when it leaves the region there.
     pub limit_checks: HashMap<(BlockId, BlockId), u64>,
+    /// The blocks that end with an ISB. The checks behind them look for requests
+    /// of other processors.
+    pub request_checks: HashSet<BlockId>,
     pub counts: HashMap<BlockId, u64>,
     /// The edges that make a reservation, whose blocks are not translated yet.
     pub reserving_edges: Vec<ReservingEdge>,
@@ -179,6 +181,7 @@ impl<'a> Emitter<'a> {
             exit_blocks: BTreeMap::new(),
             exits: KeyMap::default(),
             limit_checks: HashMap::new(),
+            request_checks: HashSet::new(),
             counts: HashMap::new(),
             reserving_edges: Vec::new(),
         }
@@ -283,6 +286,11 @@ impl<'a> Emitter<'a> {
         id
     }
 
+    /// Lets the current block, which an ISB ends, look for requests at its end.
+    pub fn check_requests(&mut self) {
+        self.request_checks.insert(self.block.id);
+    }
+
     /// The exit blocks with the guest PCs they report, and those of them at
     /// which no other region can continue.
     pub fn take_exits(&mut self) -> (HashMap<BlockId, u64>, HashSet<BlockId>) {
@@ -302,13 +310,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// Ends the current block and the region in front of the current
-    /// instruction, which the interpreter has to execute.
+    /// instruction, which the runtime has to execute.
     pub fn replay(&mut self) {
         let target = self.replay_block();
         self.end_uncounted(Terminator::Branch { target });
     }
 
-    /// Leaves the region for the interpreter to execute the current
+    /// Leaves the region for the runtime to execute the current
     /// instruction unless `condition` is nonzero.
     pub fn replay_unless(&mut self, condition: u8) {
         let exit = self.replay_block();
@@ -323,8 +331,7 @@ impl<'a> Emitter<'a> {
 
     fn replay_block(&mut self) -> BlockId {
         let pc = self.key().replay();
-        let call = Call::of(&self.plan.insns[&self.loc].kind);
-        self.note_exit(pc, self.uncounted, call);
+        self.note_exit(pc, self.uncounted);
         self.exit_block(pc)
     }
 
@@ -333,16 +340,18 @@ impl<'a> Emitter<'a> {
     pub fn record_exit(&mut self) {
         let key = self.key();
         let uncounted = self.uncounted - key.since(self.block_start);
-        self.note_exit(key.refused(), uncounted, None);
+        self.note_exit(key.refused(), uncounted);
     }
 
-    fn note_exit(&mut self, pc: u64, uncounted: i64, call: Option<Call>) {
+    fn note_exit(&mut self, pc: u64, uncounted: i64) {
+        let decoded = self.plan.insns[&self.loc].decoded;
         let info = ExitInfo {
             loc: self.loc,
             uncounted,
             nz: self.nz,
             carry: self.carry,
-            call,
+            decoded,
+            is_unpredictable_unaligned: matches!(decoded.kind, Kind::LoadPc { .. }),
         };
         let previous = self.exits.insert(pc, info);
         debug_assert!(

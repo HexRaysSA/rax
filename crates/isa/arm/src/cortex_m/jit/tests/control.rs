@@ -37,10 +37,11 @@ fn a_loop_stays_in_one_region() {
         stats(&pair.native),
         Stats {
             compiled: 1,
-            failed: 0,
             native: 302,
             entries: 1,
-            calls: 0,
+            // The BKPT.
+            performed: 1,
+            ..Stats::default()
         }
     );
 }
@@ -125,10 +126,11 @@ fn recursive_calls_return() {
         stats(&pair.native),
         Stats {
             compiled: 1,
-            failed: 0,
             native: progress.steps - 1,
             entries: 1,
-            calls: 0,
+            // The BKPT.
+            performed: 1,
+            ..Stats::default()
         }
     );
 

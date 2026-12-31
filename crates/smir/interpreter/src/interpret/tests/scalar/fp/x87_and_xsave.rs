@@ -208,6 +208,56 @@ fn lifted_xgetbv_xsetbv_roundtrip_dependencies_and_faults() {
     ctx.flags.materialize_all();
     assert_eq!(ctx.flags.materialized.to_rflags(), 0xCD7);
 
+    // Intel SDM Vol. 1, 13.6: the initial state of each component.
+    type Change = fn(&mut crate::context::X86RegState);
+    let changes: [(&str, u64, Change); 19] = [
+        ("initial state", 0, |_| {}),
+        ("FCW", 1 << 0, |x86| x86.x87.control_word = 0x027F),
+        ("FSW", 1 << 0, |x86| x86.x87.status_word = 1),
+        ("an empty x87 register", 1 << 0, |x86| {
+            x86.x87.regs[5][9] = 1
+        }),
+        ("XMM0", 1 << 1, |x86| x86.xmm[0][1] = 1),
+        ("XMM15", 1 << 1, |x86| x86.xmm[15][0] = 1),
+        ("XMM15 of 32-bit code", 0, |x86| {
+            (x86.cs_l, x86.xmm[15][0]) = (false, 1)
+        }),
+        ("MXCSR", 1 << 1, |x86| x86.mxcsr = 0x1F81),
+        ("YMM15", 1 << 2, |x86| x86.xmm[15][3] = 1),
+        ("YMM8 of 32-bit code", 0, |x86| {
+            (x86.cs_l, x86.xmm[8][2]) = (false, 1)
+        }),
+        ("K7", 1 << 5, |x86| x86.k[7] = 1),
+        ("ZMM15", 1 << 6, |x86| x86.xmm[15][7] = 1),
+        ("ZMM16", 1 << 7, |x86| x86.xmm[16][0] = 1),
+        ("ZMM31 of 32-bit code", 0, |x86| {
+            (x86.cs_l, x86.xmm[31][7]) = (false, 1)
+        }),
+        ("PKRU", 1 << 9, |x86| x86.pkru = 1),
+        ("R31", 1 << 19, |x86| x86.gpr[31] = 1),
+        ("a disabled component", 0, |x86| {
+            (x86.xcr0, x86.k[0]) = (7, 1)
+        }),
+        ("a selected component", 1 << 2, |x86| x86.xgetbv1 = 1 << 2),
+        ("a selected and disabled component", 0, |x86| {
+            (x86.xcr0, x86.xgetbv1) = (3, 1 << 2)
+        }),
+    ];
+    for (name, in_use, change) in changes {
+        let mut ctx = SmirContext::new_x86_64();
+        ctx.write_vreg(rcx, 1);
+        ctx.write_vreg(rax, u64::MAX);
+        ctx.write_vreg(rdx, u64::MAX);
+        if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
+            x86.cs_l = true;
+            x86.xcr0 = 0x0008_02E7;
+            change(x86);
+        }
+        execute_lifted_x86(&[0x0F, 0x01, 0xD0], &mut ctx, &mut memory);
+        assert_eq!(ctx.read_vreg(rax), in_use, "{name}");
+        assert_eq!(ctx.read_vreg(rdx), 0, "{name}");
+    }
+
     for value in [1u64, 3, 7, 0xE7, 0x2E7, 0x0008_0001, 0x0008_02E7] {
         let mut ctx = SmirContext::new_x86_64();
         ctx.write_vreg(rcx, 0);

@@ -7,8 +7,9 @@
 //!
 //! `RAX_CENSUS_LIST=exit,reject,callout` prints the instructions of the named
 //! classes, grouped by prefix, map and opcode. The name `missing` prints the
-//! encodings that stop the interpreter with an error. `RAX_CENSUS_OPS` adds the
-//! names of the SMIR operations.
+//! encodings that stop the interpreter with an error, and `unchained` those with
+//! which a region on an x86-64 host cannot follow others. `RAX_CENSUS_OPS` adds
+//! the names of the SMIR operations.
 
 mod alignment;
 mod decode_cache;
@@ -64,8 +65,13 @@ impl Class {
 /// an x86-64 host, the chain of regions gives it the decoded instruction.
 const HANDLER: &str = " (handler of the interpreter)";
 
+/// Remark for an instruction whose region cannot follow others without the run
+/// loop.
+#[cfg(target_arch = "x86_64")]
+const UNCHAINED: &str = " (outside of chains)";
+
 /// CLC, so that every region contains native work around the instruction.
-const LEAD: &[u8] = &[0xF8];
+pub(super) const LEAD: &[u8] = &[0xF8];
 const THREADS: usize = 4;
 
 fn lift_mode(mode: Mode) -> X86LiftMode {
@@ -123,6 +129,10 @@ pub(super) fn classify(machine: &mut Machine, insn: &[u8]) -> (Class, String) {
         .to_string();
     if region.runs_handler_at(pc + 1) {
         refusal.push_str(HANDLER);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if !region.fast_chainable {
+        refusal.push_str(UNCHAINED);
     }
     if std::env::var_os("RAX_CENSUS_OPS").is_some() {
         refusal.push_str(&operation_names(machine.mode, insn));
@@ -327,11 +337,20 @@ impl Census {
     }
 
     /// Number of helpers that are handlers of the interpreter.
-    fn handlers(&self) -> usize {
+    pub(super) fn handlers(&self) -> usize {
         self.classes
             .values()
             .filter(|(class, remark)| *class == Class::Helper && remark.contains(HANDLER))
             .count()
+    }
+
+    /// Encodings with one of which a region cannot follow others.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn unchained(&self) -> impl Iterator<Item = (Map, &[u8], &str)> {
+        self.classes
+            .iter()
+            .filter(|(_, (_, remark))| remark.contains(UNCHAINED))
+            .map(|((map, bytes), (_, remark))| (*map, bytes.as_slice(), remark.as_str()))
     }
 
     /// Encodings of one class.
@@ -369,6 +388,13 @@ impl Census {
             self.host,
             self.handlers()
         );
+        #[cfg(target_arch = "x86_64")]
+        println!(
+            "[census] guest=x86/{} host={} instructions outside of chains: {}",
+            self.mode.name(),
+            self.host,
+            self.unchained().count()
+        );
         if !self.missing.is_empty() {
             println!(
                 "[census] guest=x86/{} not counted, because their faults cannot be delivered: {}",
@@ -380,6 +406,16 @@ impl Census {
             return;
         };
         let wanted = wanted.to_string_lossy().into_owned();
+        #[cfg(target_arch = "x86_64")]
+        if wanted.split(',').any(|name| name == "unchained") {
+            let mut groups: BTreeMap<_, usize> = BTreeMap::new();
+            for (map, bytes, remark) in self.unchained() {
+                *groups.entry((group(map, bytes), remark)).or_default() += 1;
+            }
+            for ((name, remark), count) in groups {
+                println!("{} unchained {name} x{count} {remark}", self.mode.name());
+            }
+        }
         if wanted.split(',').any(|name| name == "missing") {
             let mut groups = BTreeMap::new();
             for ((map, bytes), text) in &self.missing {

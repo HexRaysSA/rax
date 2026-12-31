@@ -23,9 +23,12 @@ pub const CPAR_CP0: u32 = 1 << 0;
 /// `CPAR` bit 1: enables `CP1` (`iwMMXt` control registers and word/doubleword memory plane).
 pub const CPAR_CP1: u32 = 1 << 1;
 
-/// `wCon` bit 0 (`CUP`): Co-processor Update — set whenever `wR0..wR15`, `wCASF`, or `wCSSF` changes.
+/// `wCon` bit 0 (`CUP`): `wCSSF`, `wCASF` or one of `wCGR0..wCGR3` has changed.
+///
+/// Linux saves those six registers of a task if this bit is set, and the data
+/// registers if [`WCON_MUP`] is set (`concan_save` in arch/arm/kernel/iwmmxt.S).
 pub const WCON_CUP: u32 = 1 << 0;
-/// `wCon` bit 1 (`MUP`): Mask/Control Update — set whenever `wCGR0..wCGR3` changes.
+/// `wCon` bit 1 (`MUP`): one of `wR0..wR15` has changed.
 pub const WCON_MUP: u32 = 1 << 1;
 
 /// XScale and Wireless MMX (`iwMMXt` / `iwMMXt2`) architectural state.
@@ -125,14 +128,56 @@ impl XscaleState {
         (self.cpar & (CPAR_CP0 | CPAR_CP1)) == (CPAR_CP0 | CPAR_CP1)
     }
 
+    /// Notes in `wCon` that a control register other than `wCon` has changed.
     #[inline]
     pub fn mark_cup(&mut self) {
         self.wcon |= WCON_CUP;
     }
 
+    /// Notes in `wCon` that a data register has changed.
     #[inline]
     pub fn mark_mup(&mut self) {
         self.wcon |= WCON_MUP;
+    }
+
+    /// Notes in `wCon` that a data register and flags have changed.
+    #[inline]
+    pub fn mark_data_and_flags(&mut self) {
+        self.wcon |= WCON_MUP | WCON_CUP;
+    }
+
+    /// The control register with this number, as `TMRC` and `WSTRW` read it.
+    pub fn control(&self, number: usize) -> Option<u32> {
+        match number {
+            0 => Some(self.wcid),
+            1 => Some(self.wcon),
+            2 => Some(self.wcssf),
+            3 => Some(self.wcasf),
+            8..=11 => Some(self.wcgr[number - 8]),
+            _ => None,
+        }
+    }
+
+    /// Whether `TMCR` and `WLDRW` can write the control register with this
+    /// number. `wCID` is read-only.
+    pub const fn can_write_control(number: usize) -> bool {
+        matches!(number, 1..=3 | 8..=11)
+    }
+
+    /// Writes a control register as `TMCR` and `WLDRW` do. Numbers for which
+    /// [`Self::can_write_control`] is `false` change nothing.
+    pub fn set_control(&mut self, number: usize, value: u32) {
+        match number {
+            1 => {
+                self.wcon = value & (WCON_CUP | WCON_MUP);
+                return;
+            }
+            2 => self.wcssf = value & 0xff,
+            3 => self.wcasf = value,
+            8..=11 => self.wcgr[number - 8] = value,
+            _ => return,
+        }
+        self.mark_cup();
     }
 }
 

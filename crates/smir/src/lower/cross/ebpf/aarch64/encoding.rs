@@ -240,7 +240,8 @@ impl Assembler {
     }
 
     /// Load a constant with the fewest MOVZ, MOVN and MOVK instructions, or
-    /// one ORR when the value is a logical immediate.
+    /// with ORR when the value is a logical immediate, but for one halfword
+    /// that MOVK replaces. Reciprocals of small numbers are such values.
     pub fn mov_constant(&mut self, dst: u8, value: u64) {
         let halves = |value: u64| (0..4).map(move |index| (value >> (16 * index)) as u16);
         let nonzero = halves(value).filter(|&half| half != 0).count();
@@ -251,6 +252,19 @@ impl Assembler {
         {
             self.logic_fields(Logic::Or, dst, ZERO, fields, Width::W64);
             return;
+        }
+        if nonzero > 2 && nonones > 2 {
+            for (index, half) in halves(value).enumerate() {
+                let shift = 16 * index;
+                let rest = value & !(0xffff << shift);
+                // The pattern repeats, so another halfword continues it.
+                let pattern = rest | ((value.rotate_right(32) >> shift) & 0xffff) << shift;
+                if let Some(fields) = logical_immediate(pattern, Width::W64) {
+                    self.logic_fields(Logic::Or, dst, ZERO, fields, Width::W64);
+                    self.move_halfword(0xf280_0000, dst, index, half);
+                    return;
+                }
+            }
         }
         let inverted = nonones < nonzero;
         let skipped = if inverted { 0xffff } else { 0 };
@@ -264,13 +278,18 @@ impl Assembler {
                 (false, true) => (0x9280_0000, !half),
                 (false, false) => (0xd280_0000, half),
             };
-            self.emit(opcode | ((index as u32) << 21) | (u32::from(field) << 5) | u32::from(dst));
+            self.move_halfword(opcode, dst, index, field);
             started = true;
         }
         if !started {
             let opcode = if inverted { 0x9280_0000 } else { 0xd280_0000 };
             self.emit(opcode | u32::from(dst));
         }
+    }
+
+    /// MOVZ, MOVN or MOVK for the halfword `index` of `dst`.
+    fn move_halfword(&mut self, opcode: u32, dst: u8, index: usize, half: u16) {
+        self.emit(opcode | ((index as u32) << 21) | (u32::from(half) << 5) | u32::from(dst));
     }
 
     fn add_sub(&mut self, opcode: u32, dst: u8, left: u8, right: u8, width: Width) {
@@ -452,6 +471,16 @@ impl Assembler {
                 | (u32::from(left) << 5)
                 | u32::from(dst),
         );
+    }
+
+    /// The 64-bit product of the low halves, without a sign.
+    pub fn multiply_long(&mut self, dst: u8, left: u8, right: u8) {
+        self.emit(0x9ba0_7c00 | (u32::from(right) << 16) | (u32::from(left) << 5) | u32::from(dst));
+    }
+
+    /// `dst = left + (right >> amount)`.
+    pub fn add_shifted_right(&mut self, dst: u8, left: u8, right: u8, amount: u32, width: Width) {
+        self.add_sub(0x0b40_0000 | (amount << 10), dst, left, right, width);
     }
 
     pub fn multiply_high(&mut self, signed: bool, dst: u8, left: u8, right: u8) {
@@ -805,7 +834,7 @@ mod tests {
             build(&mut assembler);
             assembler.words
         };
-        let cases: [(fn(&mut Assembler), u32); 26] = [
+        let cases: [(fn(&mut Assembler), u32); 28] = [
             (|a| a.mov(1, 2, Width::W64), 0xaa02_03e1),
             (|a| a.mov(1, 2, Width::W32), 0x2a02_03e1),
             (|a| a.add(3, 4, 5, Width::W64), 0x8b05_0083),
@@ -819,6 +848,13 @@ mod tests {
             (|a| a.extract(1, 2, 32, 3, Width::W64), 0xd360_8841),
             (|a| a.multiply_high(false, 1, 2, 3), 0x9bc3_7c41),
             (|a| a.multiply_high(true, 1, 2, 3), 0x9b43_7c41),
+            // umull x1, w2, w3
+            (|a| a.multiply_long(1, 2, 3), 0x9ba3_7c41),
+            // add x1, x2, x3, lsr #63
+            (
+                |a| a.add_shifted_right(1, 2, 3, 63, Width::W64),
+                0x8b43_fc41,
+            ),
             (|a| a.multiply_subtract(1, 2, 3, 4, Width::W64), 0x9b03_9041),
             (|a| a.reverse(1, 2, Width::W64), 0xdac0_0c41),
             (|a| a.set_if(1, Condition::Lower), 0x1a9f_27e1),
@@ -840,11 +876,15 @@ mod tests {
 
     #[test]
     fn constants_use_short_sequences() {
-        let length = |value| {
+        let words = |value| {
             let mut assembler = Assembler::default();
             assembler.mov_constant(3, value);
-            assembler.words.len()
+            assembler.words
         };
+        // ORR with the pattern and MOVK for the halfword that differs.
+        assert_eq!(words(0xcccc_cccc_cccc_cccd), [0xb202_e7e3, 0xf299_99a3]);
+        assert_eq!(words(0x3333_1234_3333_3333), [0xb200_e7e3, 0xf2c2_4683]);
+        let length = |value| words(value).len();
         assert_eq!(length(0), 1);
         assert_eq!(length(u64::MAX), 1);
         assert_eq!(length(0x1234), 1);

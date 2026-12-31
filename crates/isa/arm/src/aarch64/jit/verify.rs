@@ -6,7 +6,7 @@
 //! pre-image in `verify_mem_undo`), captures post-native state and exact retired
 //! instruction count `K`, undoes memory writes, restores pre-state, steps the
 //! direct interpreter `K` instructions, and asserts bit-exact parity across
-//! `X0..X30`, `SP`, `PC`, `NZCV`, `FPCR`, `FPSR`, and `V0..V31`.
+//! `X0..X30`, `SP`, `PC`, `NZCV`, `BTYPE`, `FPCR`, `FPSR`, and `V0..V31`.
 
 use std::sync::{Arc, OnceLock};
 
@@ -22,6 +22,8 @@ struct A64VerifySnapshot {
     sp: u64,
     pc: u64,
     nzcv: u8,
+    /// PSTATE.BTYPE.
+    btype: u8,
     fpcr: u32,
     fpsr: u32,
     v: [u128; NUM_SIMD_REGS],
@@ -34,6 +36,7 @@ impl A64VerifySnapshot {
             sp: cpu.current_sp(),
             pc: cpu.pc,
             nzcv: cpu.nzcv,
+            btype: cpu.btype,
             fpcr: mask_fpcr(cpu.fpcr),
             fpsr: mask_fpsr(cpu.fpsr),
             v: cpu.v,
@@ -45,6 +48,7 @@ impl A64VerifySnapshot {
         cpu.set_current_sp(self.sp);
         cpu.pc = self.pc;
         cpu.nzcv = self.nzcv;
+        cpu.btype = self.btype;
         cpu.fpcr = self.fpcr;
         cpu.fpsr = self.fpsr;
         cpu.v = self.v;
@@ -82,7 +86,13 @@ impl AArch64Cpu {
         self.jit.verify_earlier_reservation = true;
         let native_res =
             self.jit_run_single_region_native(region, 1, region.max_slice_insns, user_mode, false);
+        let has_reserved = !self.jit.verify_earlier_reservation;
         self.jit.verify_earlier_reservation = false;
+        self.jit_count(|stats| {
+            stats.native_instructions += native_res.attempts;
+            stats.bursts += 1;
+            stats.hops += 1;
+        });
         let undo_log = self.jit.verify_mem_undo.take().unwrap_or_default();
         let fallback_dirty = self.jit.verify_fallback_dirty || region.writes_cpu;
 
@@ -94,8 +104,10 @@ impl AArch64Cpu {
         if native_res.attempts == 0 || native_res.fallback_exit.is_some() || fallback_dirty {
             // Note: fallback blocks already ran through the direct interpreter
             // directly, so if a region contains fallbacks and exited cleanly we
-            // still keep the exact native result without double-stepping.
-            if native_res.attempts == 0 {
+            // still keep the exact native result without double-stepping. The first
+            // instruction can also end with an exit or a fault, which leaves the
+            // registers as the interpreter does. Otherwise the CPU executes it.
+            if native_res.attempts == 0 && native_res.fallback_exit.is_none() {
                 for (addr, size, old_bytes) in undo_log.into_iter().rev() {
                     for (i, &b) in old_bytes[..usize::from(size)].iter().enumerate() {
                         let _ = self.mem_write_u8(addr.wrapping_add(i as u64), b);
@@ -120,7 +132,11 @@ impl AArch64Cpu {
         pre.restore(self);
         self.insn_count = pre_insn_count;
         self.cycle_count = pre_cycle_count;
-        self.memory.clear_exclusive();
+        // A reservation from before the run is still there for the code behind the
+        // region, unless a store of the region ended it.
+        if has_reserved {
+            self.memory.clear_exclusive();
+        }
 
         // Step the direct interpreter strictly K instructions.
         for step_idx in 0..k {
@@ -160,6 +176,12 @@ impl AArch64Cpu {
                 diffs.push(format!(
                     "NZCV: native={:#x} interp={:#x}",
                     post_native.nzcv, post_interp.nzcv
+                ));
+            }
+            if post_native.btype != post_interp.btype {
+                diffs.push(format!(
+                    "BTYPE: native={:#x} interp={:#x}",
+                    post_native.btype, post_interp.btype
                 ));
             }
             if post_native.fpcr != post_interp.fpcr {

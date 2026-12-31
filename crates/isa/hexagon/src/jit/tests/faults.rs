@@ -21,7 +21,7 @@ const REFUSED: [u32; 9] = [0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x70, 0x71]
 /// transaction. Behind an access that fails, an enabled second write of a
 /// register would be the exception of the packet. The last instruction only
 /// accesses memory with a reservation, which it has too rarely.
-const PACKETS: [(&str, &[u32], bool); 38] = [
+const PACKETS: [(&str, &[u32], bool); 40] = [
     ("{ r4 = memw(r0+#0) }", &[0x9180_c004], true),
     (
         "{ r5:4 = memd(r0+#8) ; r12 = add(r12,#1) }",
@@ -52,6 +52,16 @@ const PACKETS: [(&str, &[u32], bool); 38] = [
     (
         "{ memw(r0+#0) = r7 ; r4 = memw(r1+#0) }",
         &[0x8014_0007],
+        true,
+    ),
+    (
+        "{ if (p0) memh(r0+#2) = r7 ; r5:4 = memd(r0+#0) }",
+        &[0x4040_4708, 0x91c0_c004],
+        true,
+    ),
+    (
+        "{ memd(r1+#0) = r9:8 ; if (p1) r4 = memub(r1+#5) }",
+        &[0xa1c1_4800, 0x4121_c8a4],
         true,
     ),
     ("{ r5:4 = membh(r0+#0) }", &[0x90e0_c004], true),

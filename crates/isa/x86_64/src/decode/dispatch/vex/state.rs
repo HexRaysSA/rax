@@ -6,26 +6,21 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 impl X86_64Vcpu {
-    /// VEX zero: VZEROUPPER, VZEROALL
+    /// VZEROUPPER clears bits MAXVL-1:128 of the first 16 vector registers, and
+    /// VZEROALL clears these registers. In other modes than 64-bit mode, both
+    /// change only the first eight (Intel SDM Vol. 2C).
     pub(crate) fn execute_vex_vzero(
         &mut self,
         ctx: &mut InsnContext,
         vex_l: u8,
     ) -> Result<Option<VcpuExit>> {
-        if vex_l == 0 {
-            // VZEROUPPER: zero upper 128 bits of all YMM registers
-            for i in 0..16 {
-                self.regs.ymm_high[i][0] = 0;
-                self.regs.ymm_high[i][1] = 0;
+        let count = if self.sregs.cs.l { 16 } else { 8 };
+        for register in 0..count {
+            if vex_l != 0 {
+                self.regs.xmm[register] = [0; 2];
             }
-        } else {
-            // VZEROALL: zero all YMM registers
-            for i in 0..16 {
-                self.regs.xmm[i][0] = 0;
-                self.regs.xmm[i][1] = 0;
-                self.regs.ymm_high[i][0] = 0;
-                self.regs.ymm_high[i][1] = 0;
-            }
+            self.regs.ymm_high[register] = [0; 2];
+            self.regs.zmm_high[register] = [0; 4];
         }
 
         self.regs.rip += ctx.cursor as u64;

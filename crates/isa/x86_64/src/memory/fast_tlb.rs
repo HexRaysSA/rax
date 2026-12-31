@@ -6,6 +6,7 @@
 
 use rax_smir::abi::aarch64::A64FastTlbEntry;
 
+use super::address_spaces::SPACES;
 use super::*;
 
 pub(super) const JIT_FAST_TLB_SIZE: usize = 1024;
@@ -53,7 +54,8 @@ enum Scope {
 }
 
 /// Indices of the entries that have received a page of one scope. An entry can
-/// be there more than once, and can hold a page of the other scope by now.
+/// be there more than once, and can hold a page of the other scope by now, see
+/// [`Table::is_global`].
 #[derive(Default)]
 struct Filled(Vec<u16>);
 
@@ -77,6 +79,8 @@ impl Filled {
 /// Pages that one kind of access reaches.
 struct Table {
     entries: Box<[JitFastTlbEntry; JIT_FAST_TLB_SIZE]>,
+    /// Bits of the entries that received a global page last.
+    global: [u64; JIT_FAST_TLB_SIZE / 64],
     filled: [Filled; 2],
 }
 
@@ -86,6 +90,7 @@ impl Default for Table {
         let entries = entries.try_into();
         Self {
             entries: entries.unwrap_or_else(|_| unreachable!("the vector has the table's size")),
+            global: [0; JIT_FAST_TLB_SIZE / 64],
             filled: Default::default(),
         }
     }
@@ -104,11 +109,30 @@ impl Table {
 
     #[inline(always)]
     fn insert(&mut self, page_vaddr: u64, host_page: u64, scope: Scope) {
-        *self.entry(page_vaddr) = JitFastTlbEntry {
+        let entry = JitFastTlbEntry {
             tag: page_vaddr,
             addend: host_page.wrapping_sub(page_vaddr),
         };
-        self.filled[scope as usize].push(Self::index(page_vaddr));
+        self.put(entry, scope);
+    }
+
+    #[inline(always)]
+    fn put(&mut self, entry: JitFastTlbEntry, scope: Scope) {
+        let index = Self::index(entry.tag);
+        self.entries[index] = entry;
+        let bit = 1 << (index % 64);
+        let global = &mut self.global[index / 64];
+        *global = match scope {
+            Scope::Local => *global & !bit,
+            Scope::Global => *global | bit,
+        };
+        self.filled[scope as usize].push(index);
+    }
+
+    /// Whether the last page that the entry at `index` has received is global.
+    #[inline(always)]
+    fn is_global(&self, index: usize) -> bool {
+        self.global[index / 64] >> (index % 64) & 1 != 0
     }
 
     fn remove(&mut self, page_vaddr: u64) {
@@ -144,9 +168,33 @@ impl Table {
     }
 
     fn clear_scope(&mut self, scope: Scope) {
-        for index in self.filled[scope as usize].0.drain(..) {
-            let index = usize::from(index);
-            self.entries[index] = JitFastTlbEntry::empty(index);
+        self.take_scope(scope, |_| ());
+    }
+
+    /// Remove the pages of one scope, whose list has to be complete, and hand
+    /// each of them to `receive`.
+    fn take_scope(&mut self, scope: Scope, mut receive: impl FnMut(JitFastTlbEntry)) {
+        let mut filled = std::mem::take(&mut self.filled[scope as usize].0);
+        for index in filled.drain(..).map(usize::from) {
+            let empty = JitFastTlbEntry::empty(index);
+            let has_scope = self.is_global(index) == (scope == Scope::Global);
+            let entry = &mut self.entries[index];
+            if has_scope && entry.tag != empty.tag {
+                receive(std::mem::replace(entry, empty));
+            }
+        }
+        // Its allocation is used again.
+        self.filled[scope as usize].0 = filled;
+    }
+
+    /// Move the pages of the current address space to `saved`, unless there are
+    /// too many. None of them stays here.
+    fn save_local(&mut self, saved: &mut Vec<JitFastTlbEntry>) {
+        saved.clear();
+        if self.filled[Scope::Local as usize].is_incomplete() {
+            self.clear();
+        } else {
+            self.take_scope(Scope::Local, |entry| saved.push(entry));
         }
     }
 }
@@ -184,6 +232,11 @@ impl ContextTables {
         if self.context != context {
             self.change(context);
         }
+        self.addresses()
+    }
+
+    #[inline(always)]
+    fn addresses(&self) -> [u64; 2] {
         [&self.read, &self.write].map(|table| table.entries.as_ptr() as u64)
     }
 
@@ -200,11 +253,22 @@ impl ContextTables {
     }
 }
 
+/// Pages of an address space that is not the current one, in one context.
+#[derive(Default)]
+struct SavedTables {
+    read: Vec<JitFastTlbEntry>,
+    write: Vec<JitFastTlbEntry>,
+    /// The protection controls under which the entries are valid.
+    protection: u64,
+}
+
 #[derive(Default)]
 pub(super) struct FastTlb {
     contexts: [ContextTables; CONTEXTS],
     /// Index of the context in which the CPU runs.
     current: usize,
+    /// Pages of the address spaces to which the guest can return.
+    saved: [[SavedTables; CONTEXTS]; SPACES],
 }
 
 impl FastTlb {
@@ -213,7 +277,69 @@ impl FastTlb {
         &mut self.contexts[self.current]
     }
 
-    /// Forget a page that has a different translation now.
+    /// Save the pages of the current address space as those of `space` and
+    /// continue with the one of `cr3`, which has none yet.
+    pub(super) fn leave_address_space(&mut self, space: usize, cr3: u64) {
+        for (tables, saved) in self.contexts.iter_mut().zip(&mut self.saved[space]) {
+            tables.read.save_local(&mut saved.read);
+            tables.write.save_local(&mut saved.write);
+            saved.protection = tables.context.1;
+            tables.context.0 = cr3;
+        }
+    }
+
+    /// Take back the pages of `space`, which is the current one now and whose
+    /// translations are still the same.
+    pub(super) fn return_to_address_space(&mut self, space: usize) {
+        for (tables, saved) in self.contexts.iter_mut().zip(&mut self.saved[space]) {
+            if tables.context.1 == saved.protection {
+                for entry in saved.read.drain(..) {
+                    tables.read.put(entry, Scope::Local);
+                }
+                for entry in saved.write.drain(..) {
+                    tables.write.put(entry, Scope::Local);
+                }
+            }
+        }
+        self.forget_address_space(space);
+    }
+
+    pub(super) fn forget_address_space(&mut self, space: usize) {
+        for saved in &mut self.saved[space] {
+            saved.read.clear();
+            saved.write.clear();
+        }
+    }
+
+    /// Remove the pages of the current address space.
+    pub(super) fn clear_local(&mut self) {
+        for tables in &mut self.contexts {
+            tables.read.clear_local();
+            tables.write.clear_local();
+        }
+    }
+
+    /// Remove every page of every address space.
+    pub(super) fn clear(&mut self) {
+        for tables in &mut self.contexts {
+            tables.read.clear();
+            tables.write.clear();
+        }
+        for space in 0..SPACES {
+            self.forget_address_space(space);
+        }
+    }
+
+    /// Stores of every address space for which `matches` is true go to the
+    /// runtime when the guest returns to it.
+    fn remove_saved_writes(&mut self, matches: impl Fn(&JitFastTlbEntry) -> bool) {
+        for saved in self.saved.iter_mut().flatten() {
+            saved.write.retain(|entry| !matches(entry));
+        }
+    }
+
+    /// Forget a page that has a different translation now. Other address spaces
+    /// compare theirs with the paging structures before they use it again.
     pub(super) fn remove(&mut self, page_vaddr: u64) {
         for tables in &mut self.contexts {
             tables.read.remove(page_vaddr);
@@ -222,15 +348,16 @@ impl FastTlb {
     }
 
     /// Make stores to a linear page reach the runtime.
-    #[inline(always)]
     pub(super) fn remove_writes_at(&mut self, page_vaddr: u64) {
         for tables in &mut self.contexts {
             tables.write.remove(page_vaddr);
         }
+        self.remove_saved_writes(|entry| entry.tag == page_vaddr);
     }
 
     /// Make stores to a host page reach the runtime.
     pub(super) fn remove_writes_to(&mut self, host_page: u64) {
+        self.remove_saved_writes(|entry| entry.tag.wrapping_add(entry.addend) == host_page);
         for tables in &mut self.contexts {
             if tables.write.is_empty() {
                 continue;
@@ -245,26 +372,24 @@ impl FastTlb {
 
     #[cfg(test)]
     pub(super) fn holds(&mut self, page_vaddr: u64) -> [bool; 2] {
+        self.host_pages(page_vaddr).map(|page| page.is_some())
+    }
+
+    /// Host addresses at which native code would read and write a page now.
+    #[cfg(test)]
+    pub(super) fn host_pages(&mut self, page_vaddr: u64) -> [Option<u64>; 2] {
         let tables = self.current();
-        [&mut tables.read, &mut tables.write].map(|table| table.entry(page_vaddr).tag == page_vaddr)
+        [&mut tables.read, &mut tables.write].map(|table| {
+            let entry = table.entry(page_vaddr);
+            (entry.tag == page_vaddr).then(|| page_vaddr.wrapping_add(entry.addend))
+        })
     }
 }
 
 impl Mmu {
     /// Clear populated inline JIT read/write fast-TLB tables.
     pub(crate) fn flush_jit_fast_tlb(&mut self) {
-        for tables in &mut self.jit_fast_tlb.contexts {
-            tables.read.clear();
-            tables.write.clear();
-        }
-    }
-
-    /// Like [`Self::flush_jit_fast_tlb`], but keep the global pages.
-    pub(super) fn flush_jit_fast_tlb_of_address_space(&mut self) {
-        for tables in &mut self.jit_fast_tlb.contexts {
-            tables.read.clear_local();
-            tables.write.clear_local();
-        }
+        self.jit_fast_tlb.clear();
     }
 
     /// Scope of the translation for `vaddr` that the TLB holds.
@@ -349,7 +474,9 @@ impl Mmu {
         let (cr3, protection) =
             Self::compute_jit_fast_tlb_context(sregs, rflags, pkru, self.flat.is_some());
         self.select_jit_fast_tlb(sregs, rflags);
-        let FastTlb { contexts, current } = &mut self.jit_fast_tlb;
+        let FastTlb {
+            contexts, current, ..
+        } = &mut self.jit_fast_tlb;
         let depends_on_ac = protection & CONTEXT_SMAP != 0 && !privilege::is_user(sregs);
         if !depends_on_ac {
             return [contexts[*current].enter((cr3, protection)); 2];
@@ -359,6 +486,33 @@ impl Mmu {
             contexts[0].enter((cr3, without_ac)),
             contexts[1].enter((cr3, without_ac | CONTEXT_AC)),
         ]
+    }
+
+    /// What [`Self::sync_jit_fast_tlb_context`] would return at CPL 0 and at
+    /// CPL 3 with the current controls. `None` for a level whose tables still
+    /// have the pages of other controls or another address space.
+    #[cfg(target_arch = "aarch64")]
+    pub(crate) fn jit_fast_tlbs_by_level(&self) -> [Option<[[u64; 2]; 2]>; 2] {
+        const CPL: u64 = 0b11;
+        let FastTlb {
+            contexts, current, ..
+        } = &self.jit_fast_tlb;
+        let (cr3, protection) = contexts[*current].context;
+        let common = protection & !(CPL | CONTEXT_AC);
+        let tables = |index: usize, protection: u64| {
+            let tables = &contexts[index];
+            (tables.context == (cr3, protection)).then(|| tables.addresses())
+        };
+        let supervisor = tables(0, common).and_then(|without_ac| {
+            let with_ac = if common & CONTEXT_SMAP == 0 {
+                without_ac
+            } else {
+                tables(1, common | CONTEXT_AC)?
+            };
+            Some([without_ac, with_ac])
+        });
+        let user = tables(2, common | CPL).map(|tables| [tables; 2]);
+        [supervisor, user]
     }
 
     /// Populate one 4 KiB plain-RAM page into the read table after a verified

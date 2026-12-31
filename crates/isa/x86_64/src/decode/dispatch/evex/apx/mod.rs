@@ -550,20 +550,28 @@ impl X86_64Vcpu {
         if b_reg == 4 || v_reg == 4 {
             return self.inject_invalid_opcode();
         }
+        self.push_pair(v_reg, b_reg, ctx.cursor as u64)
+    }
+
+    /// PUSH2 with `length` bytes: push `first` and then `second`, which is at the
+    /// lower address, with one store.
+    pub(crate) fn push_pair(
+        &mut self,
+        first: u8,
+        second: u8,
+        length: u64,
+    ) -> Result<Option<VcpuExit>> {
         if self.regs.rsp & 0xF != 0 {
             self.inject_exception(13, Some(0))?;
             return Ok(None);
         }
-
-        // PUSH2 is equivalent to PUSH V followed by PUSH B, hence B occupies
-        // the lower-address qword in the final 16-byte stack image.
-        let low = self.get_reg(b_reg, 8);
-        let high = self.get_reg(v_reg, 8);
+        let low = self.get_reg(second, 8);
+        let high = self.get_reg(first, 8);
         let new_rsp = self.regs.rsp.wrapping_sub(16);
 
         self.write_mem_pair(new_rsp, low, high)?;
         self.regs.rsp = new_rsp;
-        self.regs.rip += ctx.cursor as u64;
+        self.regs.rip += length;
         Ok(None)
     }
 

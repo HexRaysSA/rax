@@ -68,7 +68,8 @@ use crate::lower::LowerError;
 use super::Aarch64Lowerer;
 use build::Builder;
 pub use classify::is_x86_vector_op;
-use helper::{DeferredHelper, Thunk, vectors_written};
+pub(super) use helper::vectors_written;
+use helper::{DeferredHelper, Thunk};
 pub(super) use kept::{KeptLoads, KeptUse, KeptValues, LoopValues};
 use memory::DeferredAccess;
 pub(super) use zero::ZeroParts;
@@ -94,6 +95,19 @@ pub struct X86SimdStats {
     pub helper: usize,
 }
 
+/// A translation that code in front of the instruction has looked up for its memory
+/// operand. The operand has the alignment that the instruction needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pin {
+    /// Offset in the state of the distance from guest to host addresses, plus the
+    /// parts of the address below.
+    pub(super) slot: usize,
+    /// The value there contains the base register of the operand.
+    pub(super) has_base: bool,
+    /// The value there contains this part of the displacement.
+    pub(super) displacement: i64,
+}
+
 /// What the region emitter provides for one vector instruction.
 #[derive(Clone, Debug, Default)]
 pub(super) struct X86VectorSite {
@@ -104,6 +118,8 @@ pub(super) struct X86VectorSite {
     pub(super) zero: ZeroParts,
     /// What V16 to V31 hold in front of the instruction.
     pub(super) kept: KeptValues,
+    /// The translation for the memory operand, if there is one.
+    pub(super) pin: Option<Pin>,
     /// Identifies the instruction in [`X86VectorExit::id`].
     pub(super) id: u64,
 }
@@ -157,6 +173,8 @@ pub(super) struct X86SimdState {
 #[derive(Default)]
 struct Instruction {
     id: u64,
+    /// See [`X86VectorSite::pin`].
+    pin: Option<Pin>,
     /// What V16 to V31 hold in front of the instruction and at the current
     /// position, and a bit mask of the V registers written since the former.
     kept_before: KeptValues,
@@ -400,6 +418,7 @@ impl Aarch64Lowerer {
         let mark = self.x86_mark();
         self.x86_simd.insn = Instruction {
             id: site.id,
+            pin: site.pin,
             kept_before: site.kept.clone(),
             kept: site.kept,
             ..Instruction::default()
@@ -451,7 +470,8 @@ impl Aarch64Lowerer {
         live_flags: FlagSet,
         zero: ZeroParts,
     ) -> Result<ZeroParts, LowerError> {
-        let builder = Builder::new(self.x86_simd.settings, live_flags, zero);
+        let mut builder = Builder::new(self.x86_simd.settings, live_flags, zero);
+        builder.pin = self.x86_simd.insn.pin;
         let program = builder.build(ops).map_err(|_| LowerError::UnsupportedOp {
             op: "x86 vector instruction without an inline sequence".to_string(),
         })?;

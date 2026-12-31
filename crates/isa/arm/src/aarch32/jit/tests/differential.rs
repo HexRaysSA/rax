@@ -8,11 +8,13 @@
 
 use super::env::{CODE, RAM_BASE, RAM_SIZE, READ_ONLY, TestEnv};
 use crate::aarch32::cpu::ProcessorMode;
+use crate::aarch32::jit::cache::Start;
 use crate::aarch32::jit::config::region_config;
 use crate::aarch32::jit::discover::{KnownCode, discover};
 use crate::aarch32::jit::{RegionEnv, RegionJit, RegionStats, RunExit, Step};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
+use rax_model_arm::aarch32::xscale::sign_extend_40;
 use rax_model_arm::common::vfp::Fpscr;
 use rax_model_arm::decoder::{Decoder, ThumbDecoder};
 use rax_smir::lower::cross::arm::aarch32::region::op::Op;
@@ -150,8 +152,27 @@ pub(super) fn randomize(env: &mut TestEnv, random: &mut Random) {
     env.cpu.vfp.write_fpscr(control | status);
     env.cpu.cp15.tpidrurw = random.word();
     env.cpu.cp15.tpidruro = random.word();
+    randomize_accumulators(env, random);
     for chunk in env.memory.bytes[0x1000..].chunks_exact_mut(8) {
         chunk.copy_from_slice(&random.vector().to_le_bytes());
+    }
+}
+
+/// Enables and fills the registers of the XScale coprocessors on a core that
+/// has them.
+fn randomize_accumulators(env: &mut TestEnv, random: &mut Random) {
+    let profile = env.cpu.core_profile();
+    if !profile.has_xscale_acc0() {
+        return;
+    }
+    let xscale = &mut env.cpu.xscale;
+    xscale.cpar = 3;
+    if profile.has_iwmmxt() {
+        xscale.wr = std::array::from_fn(|_| random.next());
+        xscale.wcgr = std::array::from_fn(|_| random.operand());
+        xscale.wcon = random.below(4);
+    } else {
+        xscale.wr[0] = sign_extend_40(random.next());
     }
 }
 
@@ -414,10 +435,11 @@ fn operations_name_every_register_they_change() {
         env.load(CODE, &bytes);
         let config = region_config(&mut env);
         let known = KnownCode {
-            is_compiled: |_| false,
+            is_compiled: |_, _| false,
             is_unpairable: |_| false,
         };
-        let Some(discovery) = discover(&mut env, &config, CODE, thumb, known) else {
+        let start = Start::of_jump(u64::from(CODE | u32::from(thumb)));
+        let Some(discovery) = discover(&mut env, &config, start, known) else {
             continue;
         };
         let op = discovery.region.blocks[0].insns[0].op.clone();

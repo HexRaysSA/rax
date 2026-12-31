@@ -1,9 +1,11 @@
 //! Selection of the packets of a region and of the registers it keeps in
 //! host registers.
 use super::*;
-use crate::abi::hexagon::frame::{PRED, SYSTEM_IN, SYSTEM_OUT};
-use decode::{GuestTransfer, SupervisorOperation, SupervisorTransfer};
+use crate::abi::hexagon::frame::PRED;
+use counters::PACKETS;
+use loops::{Copied, Premise};
 use place::place_results;
+use system::Transfer;
 use values::{Id, Lock, Micro, Store};
 
 pub(super) struct Node {
@@ -11,8 +13,6 @@ pub(super) struct Node {
     pub(super) words: [Option<u32>; 4],
     /// None if the vCPU has to execute the packet.
     pub(super) packet: Option<Packet>,
-    /// Predicted targets of its indirect branch, all of them in the region.
-    pub(super) candidates: Vec<u32>,
     /// The packet has HVX instructions.
     pub(super) vector: bool,
     /// The frame can hold a native reservation when the packet starts.
@@ -30,9 +30,10 @@ impl Node {
     }
 }
 
-const SA0: usize = CONTROL;
+pub(super) const SA0: usize = CONTROL;
+pub(super) const LC0: usize = CONTROL + 1;
 const SA1: usize = CONTROL + 2;
-const USR: usize = CONTROL + 8;
+pub(super) const USR: usize = CONTROL + 8;
 const GP: usize = CONTROL + 11;
 const LINK: usize = 31;
 /// Fields of USR that decide how the vCPU runs and counts packets: the
@@ -98,177 +99,69 @@ fn flow(recorder: &mut Recorder, id: Id, depth: u32) -> Option<Flow> {
             Box::new(flow(recorder, b, depth + 1)?),
         ));
     }
-    Some(Flow::Value(recorder.word(id)))
-}
-
-/// Supervisor registers without an effect on the execution of packets, SGP0,
-/// SGP1 and ELR.
-const PLAIN: u32 = 0b1011;
-const ELR: usize = SUPERVISOR + 3;
-/// First half of PCYCLE.
-const PCYCLE: usize = SUPERVISOR + 30;
-
-/// Transfer of one or two guest or supervisor registers.
-struct SystemTransfer {
-    /// Home of the first register, which has the number `index`.
-    home: usize,
-    index: u8,
-    pair: bool,
-    writes: bool,
-    denied: usize,
-}
-
-impl SystemTransfer {
-    /// None if the vCPU has to do it.
-    fn new(guest: Option<GuestTransfer>, supervisor: Option<SupervisorTransfer>) -> Option<Self> {
-        if let Some(access) = guest {
-            let last = access.guest + u8::from(access.pair);
-            return (supervisor.is_none() && usize::from(last) < EVENT_REGISTERS).then(|| Self {
-                home: GUEST + usize::from(access.guest),
-                index: access.guest,
-                pair: access.pair,
-                writes: access.to_guest,
-                denied: GUEST_DENIED,
-            });
-        }
-        let access = supervisor?;
-        let permitted = match access.operation {
-            SupervisorOperation::Read => u32::MAX,
-            SupervisorOperation::Write | SupervisorOperation::Swap => PLAIN,
-            _ => return None,
-        };
-        let registers = if access.pair { 3u32 } else { 1 }.checked_shl(access.system.into())?;
-        (registers & !permitted == 0).then(|| Self {
-            home: SUPERVISOR + usize::from(access.system),
-            index: access.system,
-            pair: access.pair,
-            writes: access.writes_system(),
-            denied: SUPERVISOR_DENIED,
-        })
-    }
-
-    /// Homes of the registers, and the cell of each among the system cells of
-    /// a packet.
-    fn cells(&self) -> impl Iterator<Item = (usize, usize)> {
-        let (home, index) = (self.home, usize::from(self.index));
-        (0..=usize::from(self.pair)).map(move |half| (home + half, (index + half) & 1))
-    }
-
-    /// Leave the packet to the vCPU without the privilege, and supply the
-    /// old values.
-    fn begin(&self, recorder: &mut Recorder) {
-        let denied = recorder.value(Value::Home(self.denied));
-        recorder.step(Step::Guard(denied), 0);
-        for (home, cell) in self.cells() {
-            let value = if home >= PCYCLE && !self.writes {
-                let cycles = recorder.counter(Counter::PCycle);
-                recorder.field(cycles, 32 * (home - PCYCLE) as u32, 32, false)
-            } else {
-                recorder.value(Value::Home(home))
-            };
-            recorder.cells.insert(SYSTEM_IN + cell, value);
-        }
-    }
-
-    fn results(&self, recorder: &mut Recorder) -> Vec<(usize, Id)> {
-        if !self.writes {
-            return Vec::new();
-        }
-        self.cells()
-            .map(|(home, cell)| {
-                let value = recorder.cell(SYSTEM_OUT + cell);
-                let mut value = recorder.word(value);
-                if home == ELR {
-                    // Writes clear the low bits.
-                    let mask = recorder.constant(0xffff_fffc);
-                    value = recorder.value(Value::Binary(And, OpWidth::W32, value, mask));
-                }
-                (home, value)
-            })
-            .collect()
-    }
-}
-
-/// Record a service of the virtual machine that only moves registers or reads
-/// the time. The others change the memory map, the controller or the clocks,
-/// or leave the instruction stream.
-fn service(pc: u32, word: u32) -> Option<Packet> {
-    let Some((0, number)) = rax_model_hexagon::hvm::trap_operands(word) else {
-        return None;
-    };
-    let mut recorder = Recorder::new(cfg!(target_arch = "aarch64"), false, None);
-    let denied = recorder.value(Value::Home(SERVICES_DENIED));
-    recorder.step(Step::Guard(denied), 0);
-    let mut registers = Vec::new();
-    match number {
-        // vmsetie, which returns the old enable.
-        3 => {
-            let argument = recorder.value(Value::Home(0));
-            let enable = recorder.field(argument, 0, 1, false);
-            let ready = recorder.value(Value::Home(READY));
-            let interrupt = recorder.value(Value::Binary(And, OpWidth::W64, enable, ready));
-            recorder.step(Step::Guard(interrupt), 0);
-            let old = recorder.value(Value::Home(ENABLE));
-            registers.push((0, old));
-            registers.push((ENABLE, enable));
-        }
-        // vmgetie
-        4 => registers.push((0, recorder.value(Value::Home(ENABLE)))),
-        // vmgettime
-        14 => {
-            let time = recorder.counter(Counter::Time);
-            registers.push((0, recorder.field(time, 0, 32, false)));
-            registers.push((1, recorder.field(time, 32, 32, false)));
-        }
-        // vmsetregs
-        21 => {
-            for index in 0..EVENT_REGISTERS {
-                let value = recorder.value(Value::Home(index));
-                registers.push((GUEST + index, recorder.word(value)));
-            }
-        }
-        // vmgetregs
-        22 => {
-            for index in 0..EVENT_REGISTERS {
-                registers.push((index, recorder.value(Value::Home(GUEST + index))));
-            }
-        }
-        _ => return None,
-    }
-    Some(Packet {
-        steps: recorder.steps,
-        stores: Vec::new(),
-        registers,
-        kernels: Vec::new(),
-        lines: Vec::new(),
-        placed: Vec::new(),
-        flow: Flow::Constant(pc.wrapping_add(4)),
-        lock: None,
-        single: false,
+    Some(Flow::Value {
+        target: recorder.word(id),
+        predicted: Vec::new(),
     })
 }
 
+/// Record a packet for the copy of its loop, with the registers that have a
+/// `given` value there. The packet at the end of the loop has a premise. None
+/// if the packet can write LPCFG.
+pub(super) fn record_again(
+    isa: HexagonIsa,
+    node: &Node,
+    options: Options,
+    given: &HashMap<usize, u64>,
+    premise: Option<Premise>,
+) -> Option<Packet> {
+    let (rules, status) = admit(isa, &node.words)?;
+    if status {
+        return None;
+    }
+    let mut recorder = recorder(options);
+    recorder.given.clone_from(given);
+    if let Some(premise) = premise {
+        recorder.begin_end(premise);
+    }
+    record(
+        isa,
+        node.pc,
+        &node.words,
+        options,
+        (&rules, status),
+        recorder,
+    )
+}
+
+fn recorder(options: Options) -> Recorder {
+    let direct_bit_reverse = cfg!(target_arch = "aarch64");
+    let vectors = options.machine();
+    let mut recorder = Recorder::new(direct_bit_reverse, options.big_endian, vectors);
+    recorder.single = options.single;
+    recorder
+}
+
 /// Record one packet. None if only the vCPU can execute it.
-pub(super) fn record(
+fn record(
     isa: HexagonIsa,
     pc: u32,
     words: &[Option<u32>; 4],
     options: Options,
     (rules, status): (&PacketRules, bool),
-    vectors: Option<simd::Machine>,
+    mut recorder: Recorder,
 ) -> Option<Packet> {
-    if rules.rte || rules.machine.is_some() {
-        return None;
-    }
-    // These instructions are alone in their packet.
     if let [Some(word), None, None, None] = *words
-        && let Some(packet) = service(pc, word)
+        && let Some(packet) = system::solo(isa, pc, word, options.system)
     {
         return Some(packet);
     }
+    if rules.rte || rules.machine.is_some() {
+        return None;
+    }
     let transfer = match (rules.guest, rules.supervisor) {
         (None, None) => None,
-        (guest, supervisor) => Some(SystemTransfer::new(guest, supervisor)?),
+        (guest, supervisor) => Some(Transfer::new(guest, supervisor, options.system)?),
     };
     let function = lift(isa, pc, words, options.level)?;
     let block = function.entry_block()?;
@@ -278,8 +171,6 @@ pub(super) fn record(
     if function.blocks.len() != 1 {
         return None;
     }
-    let mut recorder = Recorder::new(cfg!(target_arch = "aarch64"), options.big_endian, vectors);
-    recorder.single = options.single;
     if let Some(transfer) = &transfer {
         transfer.begin(&mut recorder);
     }
@@ -327,7 +218,7 @@ pub(super) fn record(
         }
     }
     for cell in (0..32)
-        .filter(|index| controls & 1 << index != 0)
+        .filter(|index| controls & !PACKETS & 1 << index != 0)
         .map(|index| CONTROL + index)
         .filter(|&cell| cell != USR)
     {
@@ -339,6 +230,10 @@ pub(super) fn record(
             id = recorder.value(Value::Binary(And, OpWidth::W32, id, mask));
         }
         commit(&mut recorder, cell, id);
+    }
+    if controls & PACKETS != 0 {
+        let first = recorder.write_count(controls);
+        commit(&mut recorder, Counter::PktCount.first(), first);
     }
     if let Some(transfer) = &transfer {
         for (cell, id) in transfer.results(&mut recorder) {
@@ -414,34 +309,42 @@ pub(super) fn record(
         kernels: Vec::new(),
         lines,
         placed: Vec::new(),
+        amounts: recorder.amounts,
         flow,
         lock,
         single: options.single,
     })
 }
 
-/// Visit the direct targets of a packet.
-pub(super) fn targets(flow: &Flow, visit: &mut impl FnMut(u32)) {
-    match flow {
-        Flow::Constant(pc) => visit(*pc),
-        Flow::Value(_) => {}
-        Flow::Select(_, a, b) => {
-            targets(a, visit);
-            targets(b, visit);
+impl Flow {
+    /// Visit the direct targets, and the predicted ones with a flag.
+    pub(super) fn targets(&self, visit: &mut impl FnMut(u32, bool)) {
+        match self {
+            Flow::Constant(pc) => visit(*pc, false),
+            Flow::Value { predicted, .. } => predicted.iter().for_each(|&pc| visit(pc, true)),
+            Flow::Switch { .. } => {}
+            Flow::Select(_, a, b) => {
+                a.targets(visit);
+                b.targets(visit);
+            }
+        }
+    }
+
+    /// Visit the targets in registers.
+    pub(super) fn values(&mut self, visit: &mut impl FnMut(Id, &mut Vec<u32>)) {
+        match self {
+            Flow::Value { target, predicted } => visit(*target, predicted),
+            Flow::Constant(_) | Flow::Switch { .. } => {}
+            Flow::Select(_, a, b) => {
+                a.values(visit);
+                b.values(visit);
+            }
         }
     }
 }
 
-fn indirect(flow: &Flow) -> Option<Id> {
-    match flow {
-        Flow::Constant(_) => None,
-        Flow::Value(id) => Some(*id),
-        Flow::Select(_, a, b) => indirect(a).or_else(|| indirect(b)),
-    }
-}
-
 /// Values that packets of the region give to a register cell.
-fn assigned(nodes: &[Node], cell: usize) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn assigned(nodes: &[Node], cell: usize) -> impl Iterator<Item = u32> + '_ {
     nodes.iter().filter_map(move |node| {
         let packet = node.packet.as_ref()?;
         let &(_, id) = packet.registers.iter().find(|&&(to, _)| to == cell)?;
@@ -452,31 +355,27 @@ fn assigned(nodes: &[Node], cell: usize) -> impl Iterator<Item = u32> + '_ {
     })
 }
 
-fn predict(nodes: &[Node], node: usize, registers: &HexagonRegisters) -> Vec<u32> {
-    let mut candidates = Vec::new();
-    let Some(packet) = &nodes[node].packet else {
-        return candidates;
-    };
-    let Some(id) = indirect(&packet.flow) else {
-        return candidates;
-    };
+/// Addresses at which a packet can continue when the target is in a register.
+fn predict(nodes: &[Node], target: &Step, registers: &HexagonRegisters) -> Vec<u32> {
+    let mut predicted = Vec::new();
     let mut add = |pc: u32| {
-        if pc != 0 && !candidates.contains(&pc) && candidates.len() < MAX_CANDIDATES {
-            candidates.push(pc);
+        if pc != 0 && !predicted.contains(&pc) && predicted.len() < MAX_PREDICTED {
+            predicted.push(pc);
         }
     };
-    match packet.steps[id as usize] {
+    match *target {
         Step::Value(Value::Home(cell @ (SA0 | SA1))) => {
             assigned(nodes, cell).for_each(&mut add);
             add(registers.control(cell - CONTROL));
         }
-        Step::Value(Value::Home(cell)) if cell < PRED && cell != LINK => {
+        // Also ELR, whose value usually comes from an exception.
+        Step::Value(Value::Home(cell)) if cell != LINK => {
             assigned(nodes, cell).for_each(&mut add);
         }
         // Returns, also with a link register from the stack.
         _ => assigned(nodes, LINK).for_each(&mut add),
     }
-    candidates
+    predicted
 }
 
 /// Collect the packets that are reachable from `entry`, in an order that
@@ -489,7 +388,6 @@ pub(super) fn form(
     fetch: Fetch<'_>,
 ) -> Vec<Node> {
     let limit = options.packets;
-    let vectors = simd::Machine::detect().filter(|_| options.simd);
     let mut nodes: Vec<Node> = Vec::new();
     let mut known = std::collections::HashSet::new();
     let mut pending = std::collections::VecDeque::from([entry]);
@@ -502,11 +400,18 @@ pub(super) fn form(
                     break;
                 };
                 let rules_and_status = (&rules, status);
-                let packet = record(isa, pc, &words, options, rules_and_status, vectors);
+                let packet = record(
+                    isa,
+                    pc,
+                    &words,
+                    options,
+                    rules_and_status,
+                    recorder(options),
+                );
                 let end = end(pc, &words);
                 let mut next = None;
                 match &packet {
-                    Some(packet) => targets(&packet.flow, &mut |target| {
+                    Some(packet) => packet.flow.targets(&mut |target, _| {
                         if target == end {
                             next = Some(end);
                         } else if !known.contains(&target) {
@@ -519,7 +424,6 @@ pub(super) fn form(
                     pc,
                     words,
                     packet,
-                    candidates: Vec::new(),
                     vector: rules.uses_hvx(),
                     reserved: false,
                 });
@@ -538,12 +442,18 @@ pub(super) fn form(
             }
         }
         for index in 0..nodes.len() {
-            nodes[index].candidates = predict(&nodes, index, registers);
-        }
-        if nodes.len() < limit {
-            for node in &nodes {
-                let new = node.candidates.iter().filter(|&pc| !known.contains(pc));
-                pending.extend(new);
+            let Some(packet) = &nodes[index].packet else {
+                continue;
+            };
+            let mut flow = packet.flow.clone();
+            flow.values(&mut |target, predicted| {
+                *predicted = predict(&nodes, &packet.steps[target as usize], registers);
+                if nodes.len() < limit {
+                    pending.extend(predicted.iter().filter(|&pc| !known.contains(pc)));
+                }
+            });
+            if let Some(packet) = &mut nodes[index].packet {
+                packet.flow = flow;
             }
         }
         if pending.is_empty() {
@@ -551,8 +461,9 @@ pub(super) fn form(
         }
     }
     let included: std::collections::HashSet<_> = nodes.iter().map(|node| node.pc).collect();
-    for node in &mut nodes {
-        node.candidates.retain(|pc| included.contains(pc));
+    for packet in nodes.iter_mut().filter_map(|node| node.packet.as_mut()) {
+        let within = |pc: &u32| included.contains(pc);
+        (packet.flow).values(&mut |_, predicted| predicted.retain(within));
     }
     let index: HashMap<u32, usize> = nodes
         .iter()
@@ -561,7 +472,7 @@ pub(super) fn form(
         .collect();
     guard_reservations(&mut nodes, &index);
     for packet in nodes.iter_mut().filter_map(|node| node.packet.as_mut()) {
-        place_results(packet);
+        place_results(packet, options);
     }
     // A packet alone in its run has no use for the pages of others.
     if !options.single {
@@ -579,9 +490,9 @@ fn guard_reservations(nodes: &mut [Node], index: &HashMap<u32, usize>) {
         if !nodes[source].reserves() {
             continue;
         }
-        let mut next = nodes[source].candidates.clone();
+        let mut next = Vec::new();
         if let Some(packet) = &nodes[source].packet {
-            targets(&packet.flow, &mut |pc| next.push(pc));
+            packet.flow.targets(&mut |pc, _| next.push(pc));
         }
         for target in next.iter().filter_map(|pc| index.get(pc)) {
             if !std::mem::replace(&mut nodes[*target].reserved, true) {
@@ -602,6 +513,9 @@ fn mark(registers: &mut Registers, cell: usize) {
         CONTROL..P3_SELECTED => registers.controls |= 1 << (cell - CONTROL),
         GUEST..SUPERVISOR => registers.guest |= 1 << (cell - GUEST),
         SUPERVISOR..GUEST_DENIED => registers.supervisor |= 1 << (cell - SUPERVISOR),
+        // The owner of the frame sets these together with the mode.
+        GUEST_DENIED | SERVICES_DENIED => registers.guest |= 1 << (USER - GUEST),
+        SUPERVISOR_DENIED => registers.supervisor |= system::STATUS,
         COUNTERS..TIMER_PHASE => registers.counters |= 1 << ((cell - COUNTERS) / 2),
         VECTORS..PREDICATES => registers.vectors |= 1 << ((cell - VECTORS) / VECTOR_CELLS),
         PREDICATES..MAX_CELLS => {
@@ -667,6 +581,7 @@ pub(super) fn registers(nodes: &[Node]) -> (Registers, Registers) {
     used.vector_predicates |= changed.vector_predicates;
     used.guest |= changed.guest;
     used.supervisor |= changed.supervisor;
+    used.counters |= changed.counters;
     (used, changed)
 }
 
@@ -690,15 +605,13 @@ pub(super) fn loops(nodes: &[Node], index: &HashMap<u32, usize>) -> Vec<Range<us
         let Some(packet) = &node.packet else {
             continue;
         };
-        let mut add = |pc: u32| {
+        packet.flow.targets(&mut |pc, _| {
             if let Some(&target) = index.get(&pc)
                 && target <= source
             {
                 loops.push(target..source + 1);
             }
-        };
-        targets(&packet.flow, &mut add);
-        node.candidates.iter().copied().for_each(add);
+        });
     }
     loops
 }
@@ -714,56 +627,84 @@ pub(super) fn weights(packets: usize, loops: &[Range<usize>]) -> Vec<u32> {
     weights
 }
 
-/// Assign host registers to the most used register cells and streams. Exits do
-/// not store the registers of a stream. Its cells then keep an earlier page
-/// with its distance, so a stream has either two registers or none.
-pub(super) fn pins(
-    nodes: &[Node],
-    index: &HashMap<u32, usize>,
-    available: &[Phys],
-) -> HashMap<usize, Phys> {
-    let weights = weights(nodes.len(), &loops(nodes, index));
-    // The state of reservations is only used around locked accesses.
-    let pinnable = |cell: usize| cell < P3_SELECTED;
-    let mut score: HashMap<usize, u32> = HashMap::new();
-    for (node, weight) in nodes.iter().zip(weights) {
-        let Some(packet) = &node.packet else {
-            continue;
-        };
+/// Uses of register cells and streams, weighted by the loops around them.
+#[derive(Default)]
+struct Uses {
+    cells: HashMap<usize, u32>,
+    /// By the cells of the stream: accesses that compare its page, and those
+    /// that only need its distance.
+    streams: HashMap<[usize; 2], [u32; 2]>,
+}
+
+impl Uses {
+    fn add(&mut self, packet: &Packet, weight: u32) {
+        // The state of reservations is only used around locked accesses.
+        let pinnable = |cell: &usize| *cell < P3_SELECTED || *cell == LOOP_STOP;
         // The recorder reads registers that some packets do not need.
         let steps = packet.steps.iter().zip(packet.live());
         for (step, _) in steps.filter(|(_, live)| *live) {
             match step {
-                Step::Value(Value::Home(cell)) if pinnable(*cell) => {
-                    *score.entry(*cell).or_default() += weight;
+                Step::Value(Value::Home(cell)) if pinnable(cell) => {
+                    *self.cells.entry(*cell).or_default() += weight;
                 }
                 // A leading access writes the page to either place.
                 Step::Translate {
                     stream: Some(stream),
                     ..
                 } if !stream.leads => {
-                    let [first, _] = stream.cells();
-                    *score.entry(first).or_default() += weight;
+                    let uses = self.streams.entry(stream.cells()).or_default();
+                    uses[usize::from(stream.known.is_some())] += weight;
                 }
                 _ => {}
             }
         }
-        for &(cell, _) in packet.registers.iter().filter(|(cell, _)| pinnable(*cell)) {
-            *score.entry(cell).or_default() += weight;
+        for &(cell, _) in packet.registers.iter().filter(|(cell, _)| pinnable(cell)) {
+            *self.cells.entry(cell).or_default() += weight;
         }
     }
-    let mut order: Vec<_> = score.into_iter().filter(|&(_, score)| score > 1).collect();
-    order.sort_unstable_by_key(|&(cell, score)| (std::cmp::Reverse(score), cell));
+
+    /// Cells that get registers together, the most used ones first.
+    fn order(self) -> Vec<Range<usize>> {
+        let cells = self.cells.into_iter();
+        let mut order: Vec<_> = cells.map(|(cell, uses)| (uses, cell..cell + 1)).collect();
+        for ([page, distance], [compared, known]) in self.streams {
+            let first = if known > compared { distance } else { page };
+            order.push((compared + known, first..distance + 1));
+        }
+        order.retain(|&(uses, _)| uses > 1);
+        order.sort_unstable_by_key(|(uses, cells)| (std::cmp::Reverse(*uses), cells.start));
+        order.into_iter().map(|(_, cells)| cells).collect()
+    }
+}
+
+/// Assign host registers to the most used register cells and streams. Exits do
+/// not store the registers of a stream. Its cells then keep an earlier page
+/// with its distance, so the page never has a register without the distance.
+pub(super) fn pins(
+    nodes: &[Node],
+    copies: &[Copied],
+    index: &HashMap<u32, usize>,
+    available: &[Phys],
+) -> HashMap<usize, Phys> {
+    let mut weights = weights(nodes.len(), &loops(nodes, index));
+    let mut uses = Uses::default();
+    for copied in copies {
+        for (packet, node) in copied.copy.iter().zip(copied.packets.clone()) {
+            // The loop itself only runs for a few iterations.
+            uses.add(packet, weights[node]);
+            weights[node] = (weights[node] / LOOP_WEIGHT).max(1);
+        }
+    }
+    for (node, weight) in nodes.iter().zip(weights) {
+        if let Some(packet) = &node.packet {
+            uses.add(packet, weight);
+        }
+    }
     let mut free = available;
     let mut pins = HashMap::new();
-    for (first, _) in order {
-        let cells = if pinnable(first) {
-            1
-        } else {
-            streams::STREAM_STRIDE
-        };
-        if let Some((registers, rest)) = free.split_at_checked(cells) {
-            pins.extend((first..).zip(registers.iter().copied()));
+    for cells in uses.order() {
+        if let Some((registers, rest)) = free.split_at_checked(cells.len()) {
+            pins.extend(cells.zip(registers.iter().copied()));
             free = rest;
         }
     }

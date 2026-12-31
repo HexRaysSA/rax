@@ -4,8 +4,9 @@
 //! interrupt lines before each instruction. Native code does neither, so
 //! [`run`] enters it only for as many instructions as no interrupt can reach
 //! ([`NativeBoard::quiet`]) and moves the clocks by the number that native
-//! code completed. An instruction that native code leaves to the
-//! interpreter runs with all effects of a board step, at its exact time.
+//! code completed. An instruction that native code leaves to the board, such
+//! as an access to a device, runs with all effects of a board step, at its
+//! exact time.
 
 use std::sync::Arc;
 
@@ -14,10 +15,11 @@ use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VCpu, VcpuExit};
 use rax_core::Result;
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
 use rax_isa_arm::aarch32::jit::physical::{Backing, PhysicalPages};
+use rax_isa_arm::aarch32::jit::system::Outcome;
 use rax_isa_arm::aarch32::jit::{
-    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, Step, TranslationScope,
+    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, SingleAccess, Step, TranslationScope,
 };
-use rax_isa_arm::aarch32::memory::mmu_v6::V6Translation;
+use rax_isa_arm::aarch32::memory::mmu_v6::{V6Access, V6Translation};
 use rax_model_arm::decoder::DecodedInsn;
 use vm_memory::GuestMemoryMmap;
 
@@ -25,13 +27,23 @@ use vm_memory::GuestMemoryMmap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PageUse {
     Fetch,
-    Read,
-    Write,
+    Data(DataUse),
 }
 
 impl PageUse {
-    fn of_data(write: bool) -> Self {
-        if write { PageUse::Write } else { PageUse::Read }
+    /// Whether the access has the permissions of User mode although the
+    /// current mode is another one.
+    pub(super) fn is_as_user(self) -> bool {
+        matches!(self, PageUse::Data(usage) if usage.as_user)
+    }
+
+    /// The access whose permission an ARMv6 board checks. Instruction fetches
+    /// take the read permission.
+    pub(super) fn of_v6(self) -> V6Access {
+        match self {
+            PageUse::Data(usage) if usage.is_store => V6Access::Write,
+            PageUse::Fetch | PageUse::Data(_) => V6Access::Read,
+        }
     }
 }
 
@@ -204,26 +216,60 @@ pub(super) trait NativeBoard: VCpu {
     /// the PC, whose decoding is `insn`.
     fn step_board_decoded(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>>;
 
+    /// Does what [`step_board_decoded`](Self::step_board_decoded) does for an
+    /// instruction that does `access` and changes only core registers besides.
+    /// If the access is done, the result of [`SingleAccess::run`] is in
+    /// `result`, and the caller writes the core registers.
+    fn step_board_access(
+        &mut self,
+        insn: &DecodedInsn,
+        access: SingleAccess,
+        result: &mut Option<u32>,
+    ) -> Result<Option<VcpuExit>>;
+
+    /// Does what [`step_board_decoded`](Self::step_board_decoded) does for a
+    /// load or store that the core has in its current state, with
+    /// [`transfer`](rax_isa_arm::aarch32::jit::system::transfer).
+    fn step_board_transfer(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>>;
+
+    /// Does what [`step_board_decoded`](Self::step_board_decoded) does for an
+    /// instruction whose condition holds and that the core does not have in its
+    /// current state. It raises the exception.
+    fn step_board_undefined(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>>;
+
     /// Does what [`RegionEnv::execute_system`] describes. The instruction
     /// touches no device, and [`retire`](Self::retire) counts it.
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool;
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome;
 
     /// Moves the board's clocks and counters by completed instructions that
     /// touched only registers and RAM.
     fn retire(&mut self, instructions: u32);
 
+    /// Whether the CPU has changed something that a device outside the board
+    /// sees, so that its lines are not known until [`sample`](Self::sample).
+    fn needs_sample(&self) -> bool {
+        false
+    }
+
+    /// Shows such a device the state of the CPU at the time of the next
+    /// instruction, as [`step_board`](Self::step_board) does before it.
+    fn sample(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// How far native code can go in the current state.
     fn quiet(&mut self) -> Quiet;
 
     /// The physical page behind the guest page at `page`, if the current mode
-    /// may access all of it in this way and that has no effect outside the
-    /// page. The query has no architectural effect.
+    /// may access all of it in this way, with the permissions that `access`
+    /// asks for, and that has no effect outside the page. The query has no
+    /// architectural effect.
     fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage>;
 
     /// Whether loads at `page` read the page `code`, which is the one that
     /// instructions there are fetched from.
     fn reads_code(&mut self, page: u32, code: PhysicalPage) -> bool {
-        self.physical_page(page, PageUse::Read) == Some(code)
+        self.physical_page(page, PageUse::Data(DataUse::LOAD)) == Some(code)
     }
 
     /// The address of the CPU's exclusive reservation, if it has one.
@@ -309,6 +355,9 @@ pub(super) fn run<B: NativeBoard>(
             env.board.native().memory_map = memory_map;
             regions.flush_translations();
         }
+        if let Err(error) = env.sample() {
+            break (retired, RetirementStop::Fault(error));
+        }
         // The last instruction is a step, so that a device which keeps the
         // time of its last clock event ends as in the interpreter.
         let quiet = env.board.quiet();
@@ -354,6 +403,16 @@ impl<B: NativeBoard> BoardEnv<'_, B> {
         !self.is_first && self.stops.is_some_and(is_stop)
     }
 
+    /// Does what [`NativeBoard::sample`] describes if it is necessary. A run
+    /// that ends here leaves it to the next one, as it does with a step.
+    fn sample(&mut self) -> Result<()> {
+        if self.board.needs_sample() && !self.is_at_stop() {
+            self.board.sample()
+        } else {
+            Ok(())
+        }
+    }
+
     /// Runs `step`, which attempts one instruction, and accounts for it.
     fn attempt(&mut self, step: impl FnOnce(&mut B) -> Result<Option<VcpuExit>>) -> Step {
         if self.is_at_stop() {
@@ -376,12 +435,21 @@ impl<B: NativeBoard> BoardEnv<'_, B> {
         if self.stop.is_some() {
             return Step::Stop;
         }
+        self.look_ahead()
+    }
+
+    /// Whether the run can go on within its allowance after an instruction
+    /// that can have unmasked an interrupt, raised one, moved a deadline or
+    /// changed the memory map.
+    fn look_ahead(&mut self) -> Step {
         // After the last instruction, `run` asks the board.
         if self.allowance == 0 {
             return Step::Continue;
         }
-        // The instruction can have unmasked an interrupt, raised one, moved a
-        // deadline or changed the memory map.
+        if let Err(error) = self.sample() {
+            self.stop = Some(RetirementStop::Fault(error));
+            return Step::Stop;
+        }
         let quiet = self.board.quiet();
         self.pending_interrupts = quiet.pending_interrupts;
         let is_unchanged = quiet.instructions >= self.allowance
@@ -407,8 +475,34 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
         self.attempt(|board| board.step_board_decoded(insn))
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+    fn step_access(&mut self, insn: &DecodedInsn, access: SingleAccess) -> (Step, Option<u32>) {
+        let mut result = None;
+        let step = self.attempt(|board| board.step_board_access(insn, access, &mut result));
+        (step, result)
+    }
+
+    fn step_transfer(&mut self, insn: &DecodedInsn) -> Step {
+        self.attempt(|board| board.step_board_transfer(insn))
+    }
+
+    fn step_undefined(&mut self, insn: &DecodedInsn) -> Step {
+        self.attempt(|board| board.step_board_undefined(insn))
+    }
+
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         self.board.execute_system(insn)
+    }
+
+    fn allows_native_state_changes(&self) -> bool {
+        true
+    }
+
+    fn has_unseen_output(&self) -> bool {
+        self.board.needs_sample()
+    }
+
+    fn sample_inputs(&mut self) -> Step {
+        self.look_ahead()
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -435,14 +529,14 @@ impl<B: NativeBoard> RegionEnv for BoardEnv<'_, B> {
         code.is_some_and(|code| self.board.reads_code(page, code))
     }
 
-    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        let page = self.translate(page, PageUse::of_data(write))?;
-        self.board.native().pages.host(page, write)
+    fn ram_page(&mut self, page: u32, usage: DataUse) -> Option<*mut u8> {
+        let page = self.translate(page, PageUse::Data(usage))?;
+        self.board.native().pages.host(page, usage.is_store)
     }
 
-    fn is_ram(&mut self, page: u32, write: bool) -> bool {
-        self.translate(page, PageUse::of_data(write))
-            .is_some_and(|page| self.board.native().pages.is_ram(page, write))
+    fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
+        self.translate(page, PageUse::Data(usage))
+            .is_some_and(|page| self.board.native().pages.is_ram(page, usage.is_store))
     }
 
     fn last_translation(&self) -> TranslationScope {

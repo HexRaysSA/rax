@@ -10,8 +10,10 @@ mod asm;
 mod byte_order;
 mod copies;
 mod exceptions;
+mod jumps;
 mod media;
 mod memory;
+mod modes;
 mod multiply;
 mod scalar;
 mod simd;
@@ -27,12 +29,10 @@ use super::simd::SimdOp;
 use super::windows::Window;
 use super::{Class, RegionConfig, RuntimeCode};
 use crate::abi::aarch32::region::{
-    A32_FAR_JUMP_ENTRIES, A32_FAR_JUMP_FOLD, A32_JUMP_ENTRIES, A32_JUMP_FOLD, A32_JUMP_SHIFT,
     A32_SERVICE_JUMP, A32_SITE_FIND, A32_WINDOWS, A32JumpTable, A32NativeState,
 };
 use asm::{
     AddImmediate, Assembler, Pair, Reg, SP, Shift, Shifted, System, Transfer, ZR, add_immediate,
-    logical_immediate,
 };
 use copies::Copies;
 use rax_model_arm::decoder::Condition;
@@ -41,7 +41,7 @@ pub(super) use exceptions::take_exceptions;
 
 /// Scratch registers, free between instructions.
 const T0: Reg = 15;
-/// The address of an access, or the PC when the region ends.
+/// The address of an access, or the jump target when the region ends.
 const T1: Reg = 16;
 const T2: Reg = 17;
 const T3: Reg = 25;
@@ -68,7 +68,7 @@ enum Stub {
     Budget {
         entry: Label,
         instructions: u32,
-        address: u32,
+        start: u64,
     },
     /// Calls the runtime with the address in [`T1`].
     Service {
@@ -142,6 +142,8 @@ pub(super) struct Emitter {
     falls_through: bool,
     copies: Copies,
     route: Route,
+    /// The number for the service call of the current instruction.
+    site: u32,
 }
 
 /// Every AArch64 host runs regions.
@@ -169,6 +171,7 @@ impl HostEmitter for Emitter {
             falls_through: false,
             copies: Copies::new(),
             route: Route::default(),
+            site: 0,
         }
     }
 
@@ -197,7 +200,7 @@ impl HostEmitter for Emitter {
         self.asm.position()
     }
 
-    fn enter_block(&mut self, instructions: u32, reserve: u32, address: u32) {
+    fn enter_block(&mut self, instructions: u32, reserve: u32, start: u64) {
         let entry = self.asm.new_label();
         self.charge(instructions);
         let left = if reserve == 0 {
@@ -211,7 +214,7 @@ impl HostEmitter for Emitter {
         self.push_stub(Stub::Budget {
             entry,
             instructions,
-            address,
+            start,
         });
     }
 
@@ -254,10 +257,10 @@ impl HostEmitter for Emitter {
         }
     }
 
-    fn leave(&mut self, address: u32) {
+    fn leave(&mut self, target: u64) {
         self.use_guest_fp();
-        let slot = A32JumpTable::index(address) as u32 * 16;
-        self.asm.constant(T1, address);
+        let slot = A32JumpTable::index(target as u32) as u32 * 16;
+        self.asm.constant_x(T1, target);
         self.asm.transfer(Transfer::LdrX, T0, JUMP_TABLE, slot);
         self.asm.transfer(Transfer::LdrX, T2, JUMP_TABLE, slot + 8);
         self.jump_to_match(self.miss);
@@ -276,6 +279,7 @@ impl HostEmitter for Emitter {
     }
 
     fn instruction(&mut self, insn: &Insn, site: u32, live: u8) -> Class {
+        self.site = site;
         if insn.op.is_control() {
             self.use_guest_fp();
         }
@@ -396,6 +400,25 @@ impl Emitter {
                 let offset = A32NativeState::SYSTEM_CONTROL_OFFSET;
                 self.asm.transfer(Transfer::Ldr, *rd, STATE, offset);
             }
+            Op::ReadSystemRegister { rd, source } => self.read_system_register(*rd, *source),
+            &Op::WriteSystemRegister { rt, offset, mask } => {
+                self.write_system_register(rt, offset, mask);
+            }
+            &Op::SelectTranslation {
+                rt,
+                change,
+                offset,
+                mask,
+                next,
+            } => self.select_translation(rt, change, (offset, mask), next, site),
+            &Op::KeepSystemRegister {
+                rt,
+                offset,
+                mask,
+                ones,
+                kept,
+            } => self.keep_system_register(rt, offset, (mask, ones, kept), site),
+            Op::SupervisorCall { link } => self.supervisor_call(*link, site),
             Op::BranchRegister {
                 target,
                 link,
@@ -420,7 +443,7 @@ impl Emitter {
                     super::op::PcWrite::Thumb
                 });
             }
-            Op::System(_) => {
+            Op::System(_) | Op::Raise => {
                 self.serve(site);
                 return Class::Helper;
             }
@@ -448,12 +471,12 @@ impl Emitter {
             Stub::Budget {
                 entry,
                 instructions,
-                address,
+                start,
             } => {
                 self.asm.bind(entry);
                 self.asm
                     .add_immediate(AddImmediate::Add, BUDGET, BUDGET, instructions);
-                self.asm.constant(T1, address);
+                self.asm.constant_x(T1, start);
                 self.asm.b(self.exit);
             }
             Stub::Service {
@@ -574,32 +597,14 @@ impl Emitter {
     /// Jumps to the code in [`T2`] if the jump cache entry in [`T0`] is for
     /// the address in [`T1`], and to `miss` otherwise.
     fn jump_to_match(&mut self, miss: Label) {
-        self.asm.shifted_x(Shifted::Sub, T0, T0, T1, Shift::Lsl, 0);
-        self.asm.cbnz_x(T0, miss);
-        self.asm.br(T2);
+        jumps::jump_to_match(&mut self.asm, miss);
         self.falls_through = false;
     }
 
     /// Goes on at the guest address in [`T1`], with the T bit in bit 0.
     fn leave_to_register(&mut self) {
-        self.load_jump_entry(A32_JUMP_FOLD, A32_JUMP_ENTRIES, 0);
-        self.jump_to_match(self.miss);
-    }
-
-    /// Loads the entry for the guest address in [`T1`] from the part of the
-    /// jump cache that starts at the entry `first`. The address goes to
-    /// [`T0`] and the code to [`T2`].
-    fn load_jump_entry(&mut self, fold: u32, entries: usize, first: usize) {
-        self.asm
-            .shifted(Shifted::Eor, T2, T1, T1, Shift::Lsr, fold as u8);
-        self.asm.ubfx(T2, T2, A32_JUMP_SHIFT, entries.ilog2());
-        if first != 0 {
-            self.asm
-                .add_immediate(AddImmediate::Add, T2, T2, first as u32);
-        }
-        self.asm
-            .shifted_x(Shifted::Add, T2, JUMP_TABLE, T2, Shift::Lsl, 4);
-        self.asm.pair(Pair::LdpX, T0, T2, T2, 0);
+        jumps::jump_near(&mut self.asm, self.miss);
+        self.falls_through = false;
     }
 
     /// The code at [`Self::miss`], for a target that another one has replaced
@@ -607,8 +612,7 @@ impl Emitter {
     fn find_target(&mut self) {
         let unknown = self.asm.new_label();
         self.asm.bind(self.miss);
-        self.load_jump_entry(A32_FAR_JUMP_FOLD, A32_FAR_JUMP_ENTRIES, A32_JUMP_ENTRIES);
-        self.jump_to_match(unknown);
+        jumps::jump_far(&mut self.asm, unknown);
         self.asm.bind(unknown);
         self.call_service(A32_SITE_FIND);
     }
@@ -620,14 +624,14 @@ impl Emitter {
             PcWrite::Interwork => {}
             PcWrite::Arm => self.logical_constant(asm::LogicalImmediate::And, T1, T1, !3),
             PcWrite::Thumb => self.logical_constant(asm::LogicalImmediate::Orr, T1, T1, 1),
+            PcWrite::Return => return self.exception_return(),
         }
         self.leave_to_register();
     }
 
     /// A logical operation with a constant that has an immediate form.
     fn logical_constant(&mut self, op: asm::LogicalImmediate, rd: Reg, rn: Reg, value: u32) {
-        let field = logical_immediate(value).expect("the constant is a rotated run of ones");
-        self.asm.logical_immediate(op, rd, rn, field);
+        self.asm.logical_constant(op, rd, rn, value);
     }
 
     /// The register that holds `value`, loading a constant into `scratch`.
@@ -664,14 +668,6 @@ impl Emitter {
             self.asm.constant(T2, value);
             self.asm.rrr(Shifted::Add, rd, rn, T2);
         }
-    }
-
-    /// Multiplies the low bit of each byte of `bits` by 0xff.
-    fn expand_byte_mask(&mut self, bits: Reg, scratch: Reg) {
-        self.asm
-            .shifted(Shifted::Sub, scratch, ZR, bits, Shift::Lsl, 0);
-        self.asm
-            .shifted(Shifted::Add, bits, scratch, bits, Shift::Lsl, 8);
     }
 }
 
@@ -784,6 +780,8 @@ pub(super) fn compile_runtime() -> RuntimeCode {
 
     let exit = asm.position();
     asm.transfer(Transfer::Str, T1, STATE, A32NativeState::EXIT_PC_OFFSET);
+    asm.lsr_x(T1, T1, 32);
+    asm.transfer(Transfer::Str, T1, STATE, A32NativeState::EXIT_IT_OFFSET);
     store_guest_registers(&mut asm);
     collect_exceptions(&mut asm, T0, T2);
     store_guest_status(&mut asm, T0, T2);
@@ -795,6 +793,8 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.ret();
 
     let service = asm.position();
+    let service_label = asm.new_label();
+    asm.bind(service_label);
     store_guest_registers(&mut asm);
     store_guest_status(&mut asm, 0, 1);
     // X25 is a scratch register of single instructions, so it is free here
@@ -802,7 +802,7 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     asm.mov_x(T3, 30);
     asm.mov_x(0, STATE);
     asm.mov(1, T2);
-    asm.mov(2, T1);
+    asm.mov_x(2, T1);
     asm.transfer(Transfer::LdrX, T0, STATE, A32NativeState::SERVICE_OFFSET);
     asm.blr(T0);
     asm.cbz(0, restore_host);
@@ -816,10 +816,12 @@ pub(super) fn compile_runtime() -> RuntimeCode {
     load_guest_registers(&mut asm);
     asm.br(T3);
 
+    let modes = modes::compile_modes(&mut asm, service_label);
     RuntimeCode {
         code: asm.finish(),
         enter,
         exit,
         service,
+        modes,
     }
 }

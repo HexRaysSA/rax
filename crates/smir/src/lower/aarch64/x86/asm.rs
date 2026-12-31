@@ -250,6 +250,12 @@ impl Asm {
         self.branch_to(word, label, FixupKind::Imm14);
     }
 
+    /// Branch to a target within 32 KiB when bit `bit` of `rt` is set.
+    pub(super) fn tbnz_near(&mut self, rt: u8, bit: u32, label: Label) {
+        let word = 0x3700_0000 | ((bit >> 5) << 31) | ((bit & 31) << 19) | u32::from(rt);
+        self.branch_to(word, label, FixupKind::Imm14);
+    }
+
     /// Host address of `label`.
     pub(super) fn adr(&mut self, rd: u8, label: Label) {
         self.branch_to(0x1000_0000 | u32::from(rd), label, FixupKind::Address);
@@ -809,24 +815,35 @@ impl Asm {
         );
     }
 
-    /// Load from `[rn + rm]`, sign-extending to 64 bits when `signed` is set.
-    pub(super) fn ldr_index(&mut self, size: u32, signed: bool, rt: u8, rn: u8, rm: u8) {
+    /// Load from `[rn + (rm << shift)]`, sign-extending to 64 bits when `signed`
+    /// is set. The shift is 0 or `size`.
+    pub(super) fn ldr_index(
+        &mut self,
+        size: u32,
+        signed: bool,
+        rt: u8,
+        rn: u8,
+        (rm, shift): (u8, u32),
+    ) {
         let opc = if signed && size < 3 { 2 } else { 1 };
         self.word(
             0x3820_6800
                 | (size << 30)
                 | (opc << 22)
+                | (u32::from(shift != 0) << 12)
                 | (u32::from(rm) << 16)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),
         );
     }
 
-    /// Store `1 << size` bytes to `[rn + rm]`.
-    pub(super) fn str_index(&mut self, size: u32, rt: u8, rn: u8, rm: u8) {
+    /// Store `1 << size` bytes to `[rn + (rm << shift)]`. The shift is 0 or
+    /// `size`.
+    pub(super) fn str_index(&mut self, size: u32, rt: u8, rn: u8, (rm, shift): (u8, u32)) {
         self.word(
             0x3820_6800
                 | (size << 30)
+                | (u32::from(shift != 0) << 12)
                 | (u32::from(rm) << 16)
                 | (u32::from(rn) << 5)
                 | u32::from(rt),

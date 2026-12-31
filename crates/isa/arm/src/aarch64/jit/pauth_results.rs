@@ -49,7 +49,15 @@ impl PauthResults {
         self.environments[0].1
     }
 
-    /// The result of the instruction `word` at `pc` in the current environment
+    /// The environment with `number`. Native code changes between those of two
+    /// exception levels, so it need not be the first one.
+    fn environment(&self, number: u64) -> Option<&PauthEnvironment> {
+        let mut known = self.environments.iter();
+        let (environment, _) = known.find(|(_, known)| *known == number)?;
+        Some(environment)
+    }
+
+    /// The result of the instruction `word` at `pc` in the environment with `number`
     /// for the general-purpose registers and SP in `registers`. It is recorded
     /// afterwards. Returns `None` for an exception.
     fn value(
@@ -58,18 +66,19 @@ impl PauthResults {
         word: u32,
         registers: (&[u64; 31], u64),
         pc: u64,
+        number: u64,
     ) -> Option<u64> {
         let (x, sp) = registers;
-        let (environment, number) = self.environments.first()?;
         let operand = |operand| match operand {
             PauthModifier::Zero => 0,
             PauthModifier::Register(number) => x.get(usize::from(number)).copied().unwrap_or(0),
             PauthModifier::Sp => sp,
         };
         let operands = (operand(lookup.pointer), operand(lookup.modifier));
-        if let Some(value) = self.table.find(lookup, *number, operands) {
+        if let Some(value) = self.table.find(lookup, number, operands) {
             return Some(value);
         }
+        let environment = self.environment(number)?;
         let inputs = PauthInputs {
             x,
             sp,
@@ -91,7 +100,7 @@ impl PauthResults {
             },
             _ => return None,
         };
-        self.table.record(lookup, *number, operands, value);
+        self.table.record(lookup, number, operands, value);
         Some(value)
     }
 }
@@ -157,22 +166,33 @@ pub(super) fn is_authenticated_load(word: u32) -> bool {
         .is_some_and(|lookup| lookup.destination == A64PauthDestination::Address)
 }
 
-/// Whether `word` is an `MSR` that can change the environment.
-pub(super) fn may_change_pauth_environment(word: u32) -> bool {
+/// Whether `word` is an `MSR` that writes a register. Only these can change the
+/// environment of an exception level, or which address space it uses.
+pub(super) fn writes_system_register(word: u32) -> bool {
     word & 0xfff0_0000 == 0xd510_0000
 }
 
 impl AArch64Cpu {
     /// Let native code use the results for the current environment.
     pub(super) fn jit_select_pauth_results(&mut self, registers: &mut Aarch64GuestRegs) {
-        if !self.config.features.contains(ArmFeatures::PACA) {
+        let Some(number) = self.jit_pauth_environment() else {
             registers.pauth_results_ptr = 0;
             return;
+        };
+        let results = self.jit.pauth_results.get_or_insert_default();
+        registers.pauth_environment = number;
+        registers.pauth_results_ptr = results.table.address();
+    }
+
+    /// The number of the current environment, or `None` if the CPU has no
+    /// authentication codes.
+    pub(super) fn jit_pauth_environment(&mut self) -> Option<u64> {
+        if !self.config.features.contains(ArmFeatures::PACA) {
+            return None;
         }
         let environment = self.pauth_environment();
         let results = self.jit.pauth_results.get_or_insert_default();
-        registers.pauth_environment = results.select(environment);
-        registers.pauth_results_ptr = results.table.address();
+        Some(results.select(environment))
     }
 
     /// Execute the instruction `word` at `guest_pc` with the registers of native
@@ -196,9 +216,11 @@ impl AArch64Cpu {
         if lookup.destination == A64PauthDestination::Address && self.pauth_load_swaps_bytes() {
             return false;
         }
-        debug_assert!(self.selected_pauth_environment_is_current());
+        let number = registers.pauth_environment;
+        debug_assert!(self.pauth_environment_is_current(number));
         let Some(value) = self.jit.pauth_results.as_mut().and_then(|results| {
-            results.value(lookup, word, (&registers.x, registers.sp), guest_pc)
+            let operands = (&registers.x, registers.sp);
+            results.value(lookup, word, operands, guest_pc, number)
         }) else {
             return false;
         };
@@ -217,10 +239,11 @@ impl AArch64Cpu {
         true
     }
 
-    fn selected_pauth_environment_is_current(&self) -> bool {
+    /// Whether the CPU is in the environment with `number`, if that is known.
+    fn pauth_environment_is_current(&self, number: u64) -> bool {
         let results = self.jit.pauth_results.as_ref();
-        let selected = results.and_then(|results| results.environments.first());
-        selected.is_none_or(|(environment, _)| *environment == self.pauth_environment())
+        let selected = results.and_then(|results| results.environment(number));
+        selected.is_none_or(|environment| *environment == self.pauth_environment())
     }
 }
 
@@ -256,9 +279,9 @@ mod tests {
 
     #[test]
     fn only_register_writes_change_the_environment() {
-        assert!(may_change_pauth_environment(0xd518_2100)); // msr apiakeylo_el1, x0
-        assert!(may_change_pauth_environment(0xd518_1000)); // msr sctlr_el1, x0
-        assert!(!may_change_pauth_environment(0xd538_2100)); // mrs x0, apiakeylo_el1
-        assert!(!may_change_pauth_environment(0xd508_871f)); // tlbi vmalle1
+        assert!(writes_system_register(0xd518_2100)); // msr apiakeylo_el1, x0
+        assert!(writes_system_register(0xd518_1000)); // msr sctlr_el1, x0
+        assert!(!writes_system_register(0xd538_2100)); // mrs x0, apiakeylo_el1
+        assert!(!writes_system_register(0xd508_871f)); // tlbi vmalle1
     }
 }

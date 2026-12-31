@@ -88,15 +88,10 @@ impl Controls {
     }
 
     /// Control registers written by a packet that has no other contact with
-    /// the vCPU than transfers of guest and supervisor registers and reads of
-    /// counters. A write of PKTCOUNT changes the next value of it.
+    /// the vCPU than accesses to guest and supervisor registers, also to those
+    /// of other threads, and to counters. PKTCOUNT is among them.
     pub(crate) fn ordinary_writes(&self) -> Option<u32> {
-        const PACKETS: u32 = 3 << 18;
-        let special = self.rte
-            || self.thread.is_some()
-            || self.thread_bank.is_some()
-            || self.isync
-            || self.writes & PACKETS != 0;
+        let special = self.rte || self.thread.is_some() || self.isync;
         (!special).then_some(self.writes)
     }
 

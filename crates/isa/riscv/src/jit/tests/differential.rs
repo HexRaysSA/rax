@@ -4,7 +4,7 @@ use rax_model_riscv::{Insn, Op, Priv, RiscVExit, Xlen};
 use rax_smir::optimize::OptLevel;
 
 use super::walker::{
-    CODE, DATA, Random, Sample, State, WINDOW, WINDOW_LEN, hart, instructions, place,
+    CODE, DATA, Random, Sample, State, WINDOW, WINDOW_LEN, hart, instructions, place, seed_or,
 };
 use crate::cpu::RiscVCpu;
 use crate::cpu::checkpoint::CoreContext;
@@ -95,7 +95,8 @@ impl Pair {
 }
 
 fn compare_all(xlen: Xlen, level: OptLevel) {
-    let mut random = Random::new(SEED);
+    let seed = seed_or(SEED);
+    let mut random = Random::new(seed);
     let mut retired = 0u64;
     let mut trapped = 0u64;
     let mut failures = Vec::new();
@@ -154,10 +155,10 @@ fn compare_all(xlen: Xlen, level: OptLevel) {
         }
         failures.extend(failure);
     }
-    println!("{xlen:?} {level:?} seed {SEED:#x}: {retired} retired, {trapped} trapped");
+    println!("{xlen:?} {level:?} seed {seed:#x}:{retired} retired, {trapped} trapped");
     assert!(
         failures.is_empty(),
-        "{} instructions differ on {xlen:?} at {level:?}, seed {SEED:#x}:\n{}",
+        "{} instructions differ on {xlen:?} at {level:?}, seed {seed:#x}:\n{}",
         failures.len(),
         failures.join("\n")
     );

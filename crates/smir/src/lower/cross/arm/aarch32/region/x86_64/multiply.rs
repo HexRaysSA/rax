@@ -3,9 +3,15 @@
 //! Sums of products are formed in 64 bits, where they cannot overflow, and
 //! compared with their low half to find Q.
 
-use super::super::op::{HalfMultiply, Insn, LongAccumulate, Op, flags};
-use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp};
-use super::{Class, Emitter, HostFlags, guest};
+use super::super::op::{Accumulator, HalfMultiply, Insn, LongAccumulate, LongProduct, Op, flags};
+use super::asm::{Arith, Cond, RAX, RCX, RDX, Reg, Rm, ShiftOp, mem};
+use super::{Class, Emitter, HostFlags, guest, state};
+use crate::abi::aarch32::region::A32NativeState;
+use core::mem::offset_of;
+use rax_model_arm::aarch32::xscale::{WCON_MUP, XscaleState};
+
+/// The address of the registers of the XScale coprocessors.
+const XSCALE: Rm = state(A32NativeState::XSCALE_OFFSET);
 
 impl Emitter {
     pub(super) fn multiply(&mut self, insn: &Insn, live: u8) -> Option<Class> {
@@ -137,6 +143,51 @@ impl Emitter {
                 self.asm.shift_imm_64(ShiftOp::Shr, LOW, 32);
                 self.asm.store(guest(rd), RAX);
             }
+            Op::Accumulate {
+                accumulator,
+                rn,
+                rm,
+                product,
+            } => {
+                match product {
+                    LongProduct::Words => {
+                        self.widen(RAX, rn, true);
+                        self.widen(RCX, rm, true);
+                        self.asm.imul_64(RAX, Rm::Reg(RCX));
+                    }
+                    LongProduct::Pairs => self.dual_products(rn, rm, false, false),
+                    LongProduct::Halves { n_top, m_top } => {
+                        self.half(RAX, rn, n_top);
+                        self.half(RCX, rm, m_top);
+                        self.asm.imul_64(RAX, Rm::Reg(RCX));
+                    }
+                }
+                self.asm.mov_64(RCX, XSCALE);
+                self.asm
+                    .arith_64(Arith::Add, RAX, mem(RCX, accumulator.offset()));
+                self.store_accumulator(accumulator);
+            }
+            Op::ReadAccumulator {
+                accumulator,
+                lo,
+                hi,
+            } => {
+                self.asm.mov_64(RCX, XSCALE);
+                self.asm.mov_64(RAX, mem(RCX, accumulator.offset()));
+                self.split(lo, hi);
+            }
+            Op::WriteAccumulator {
+                accumulator,
+                lo,
+                hi,
+            } => {
+                self.asm.mov(RAX, guest(hi));
+                self.asm.shift_imm_64(ShiftOp::Shl, LOW, 32);
+                self.asm.mov(RCX, guest(lo));
+                self.asm.arith_64(Arith::Or, RAX, Rm::Reg(RCX));
+                self.asm.mov_64(RCX, XSCALE);
+                self.store_accumulator(accumulator);
+            }
             _ => return None,
         }
         Some(Class::Native)
@@ -196,6 +247,21 @@ impl Emitter {
         self.asm.imul_64(RCX, Rm::Reg(RDX));
         let op = if subtract { Arith::Sub } else { Arith::Add };
         self.asm.arith_64(op, RAX, Rm::Reg(RCX));
+    }
+
+    /// Stores RAX to a register of the state at RCX.
+    fn store_accumulator(&mut self, accumulator: Accumulator) {
+        const SUM: Rm = Rm::Reg(RAX);
+        if accumulator == Accumulator::Acc0 {
+            // The register has 40 bits.
+            self.asm.shift_imm_64(ShiftOp::Shl, SUM, 24);
+            self.asm.shift_imm_64(ShiftOp::Sar, SUM, 24);
+        } else {
+            // wCon.MUP tells that a data register has changed.
+            let control = mem(RCX, offset_of!(XscaleState, wcon) as u32);
+            self.asm.arith_imm(Arith::Or, control, WCON_MUP);
+        }
+        self.asm.store_64(mem(RCX, accumulator.offset()), RAX);
     }
 
     /// Extends a guest register to 64 bits.

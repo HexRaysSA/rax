@@ -161,6 +161,7 @@ fn an_operation_loads_and_stores_only_what_it_uses() {
 mod native {
     use super::*;
     use crate::admission::{ExecMem, GuestRegs};
+    use rax_smir::ir::types::OpId;
 
     const CF: u64 = 1 << 0;
     const PF: u64 = 1 << 2;
@@ -179,42 +180,111 @@ mod native {
         defined: u64,
     }
 
-    /// Operations with one mapping, because each of them is small.
+    /// Operations with one mapping, because each of them is small. Each has an
+    /// entry for a region that saves guest registers for it, and one for each
+    /// of two regions that lend registers.
     #[derive(Default)]
     struct Cases {
         code: Vec<u8>,
-        cases: Vec<(usize, u64, Expected)>,
+        cases: Vec<([usize; 3], u64, Expected)>,
     }
 
     impl Cases {
         fn add(&mut self, kind: OpKind, flags: u64, expected: Expected) {
-            let mut lowerer = X86_64Lowerer::new();
-            let lowered = lowerer
-                .lower_function(&single(kind))
-                .unwrap_or_else(|error| panic!("{}: {error:?}", expected.name));
-            assert!(lowered.relocations.is_empty(), "{}", expected.name);
-            let entry = self.code.len() + lowered.entry_offset;
-            self.code.extend(lowerer.finalize().expect("finalize"));
-            self.cases.push((entry, flags, expected));
+            let forms = [
+                (X86_64Lowerer::new(), single(kind.clone())),
+                lending(kind.clone(), &[31, 31, 31]),
+                // The state pointer is in R13 here, or in R12 if the operation
+                // names R13. Both have their own encodings as a base register.
+                lending(kind, &[8, 9, 10, 31, 31, 31]),
+            ];
+            let entries = forms.map(|(mut lowerer, function)| {
+                let lowered = lowerer
+                    .lower_function(&function)
+                    .unwrap_or_else(|error| panic!("{}: {error:?}", expected.name));
+                assert!(lowered.relocations.is_empty(), "{}", expected.name);
+                let entry = self.code.len() + lowered.entry_offset;
+                self.code.extend(lowerer.finalize().expect("finalize"));
+                entry
+            });
+            self.cases.push((entries, flags, expected));
         }
 
         fn run(self) -> usize {
             let exec = ExecMem::new(&self.code).expect("executable memory");
-            for (entry, flags, expected) in &self.cases {
-                let mut state = GuestRegs::default();
-                state.gpr = registers();
-                state.rflags = 2 | flags;
-                exec.run(*entry, &mut state);
-                assert_eq!(state.gpr, expected.gpr, "{}", expected.name);
-                assert_eq!(
-                    state.rflags & expected.defined,
-                    expected.flags & expected.defined,
-                    "{}: flags",
-                    expected.name
-                );
+            for (entries, flags, expected) in &self.cases {
+                for (entry, form) in entries.iter().zip(["saved", "lent", "other lent"]) {
+                    let mut state = GuestRegs::default();
+                    state.gpr = registers();
+                    state.rflags = 2 | flags;
+                    exec.run(*entry, &mut state);
+                    let context = format!("{}, {form} registers", expected.name);
+                    assert_eq!(state.gpr, expected.gpr, "{context}");
+                    assert_eq!(
+                        state.rflags & expected.defined,
+                        expected.flags & expected.defined,
+                        "{context}: flags"
+                    );
+                }
             }
             self.cases.len()
         }
+    }
+
+    /// A region that lends registers, with the operation and a move of each
+    /// `named` register to itself. It lends none of those, and it needs three
+    /// instructions that use the state.
+    fn lending(kind: OpKind, named: &[u8]) -> (X86_64Lowerer, SmirFunction) {
+        let filler = |&register: &u8| OpKind::Mov {
+            dst: gpr(register),
+            src: SrcOperand::Reg(gpr(register)),
+            width: OpWidth::W64,
+        };
+        let operations: Vec<_> = [kind].into_iter().chain(named.iter().map(filler)).collect();
+        let mut function = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
+        let exit = BlockId(operations.len() as u32);
+        for (index, kind) in operations.into_iter().enumerate() {
+            let pc = 0x1000 + index as u64;
+            let mut block = SmirBlock::new(BlockId(index as u32), pc);
+            block.push_op(SmirOp::new(OpId(0), pc, kind));
+            block.set_terminator(Terminator::Branch {
+                target: BlockId(index as u32 + 1),
+            });
+            function.add_block(block);
+        }
+        let mut last = SmirBlock::new(exit, 0x2000);
+        last.set_terminator(Terminator::Return { values: vec![] });
+        function.add_block(last);
+
+        let mut lowerer = X86_64Lowerer::new();
+        lowerer.set_mem_helpers(true);
+        lowerer.set_borrowed_registers(true);
+        lowerer.set_native_exits(HashMap::from([(exit, 0x2000)]));
+        (lowerer, function)
+    }
+
+    #[test]
+    fn a_region_that_lends_registers_saves_none_of_the_guest() {
+        // `add rbp, rax`, which needs the state pointer and copies the result.
+        let kind = OpKind::Add {
+            dst: gpr(5),
+            src1: gpr(5),
+            src2: SrcOperand::Reg(gpr(0)),
+            width: OpWidth::W64,
+            flags: FlagUpdate::All,
+        };
+        let expected = [
+            0x49, 0x01, 0x43, 0x28, // add [r11+28h], rax
+            0x4D, 0x8B, 0x43, 0x28, // mov r8, [r11+28h]
+            0x4C, 0x89, 0x45, 0x00, // mov [rbp], r8
+        ];
+        let (mut lowerer, function) = lending(kind.clone(), &[31, 31, 31]);
+        lowerer.lower_function(&function).expect("lowered code");
+        assert_eq!(lowerer.borrowed_registers(), 4);
+        let code = lowerer.finalize().expect("finalize");
+        let finds = |code: &[u8]| code.windows(expected.len()).any(|bytes| bytes == expected);
+        assert!(finds(&code), "{code:02X?}");
+        assert!(!finds(&lower_single_op(kind)));
     }
 
     /// Values with a carry out of bit 31, out of bit 63 and out of neither.

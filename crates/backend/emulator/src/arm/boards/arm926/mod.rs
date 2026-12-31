@@ -57,6 +57,12 @@ use serde::{Deserialize, Serialize};
 use vm_memory::{Address, Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
 mod checkpoint;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod debug_channel_tests;
 mod jit;
 #[cfg(all(
     test,
@@ -475,7 +481,8 @@ struct Arm926BoardBridge {
     inner: RefCell<BoardBridgeState>,
     platform: Option<Instance>,
     /// The lines of the external platform at its last tick and the time of
-    /// that tick, until an access to its devices can change them.
+    /// that tick, until an access to its devices or a word of the debug
+    /// channel can change them.
     platform_lines: std::cell::Cell<Option<(Lines, u64)>>,
 }
 
@@ -687,6 +694,10 @@ impl Arm926BoardBridge {
 }
 
 impl ArmMemory for Arm926BoardBridge {
+    fn set_user_access(&mut self, user: bool) {
+        self.inner.borrow_mut().privileged = !user;
+    }
+
     fn access_log(&self) -> Option<&AccessLog> {
         Some(&self.log)
     }
@@ -1042,21 +1053,17 @@ impl Arm926BoardVcpu {
     fn begin_step(&mut self) -> Result<StepStart> {
         self.poll_console();
         // 1. Advance board timers/clocks and evaluate pending FIQ / IRQ lines:
-        let (mut fiq_line, mut irq_line, shutdown) =
-            if let (Some(platform), Some(clock)) = (&mut self.bridge.platform, &self.clock) {
-                let now = clock.elapsed_nanos();
-                let lines = platform.devices.tick(now, &mut self.cpu.dcc)?;
-                self.bridge.platform_lines.set(Some((lines, now)));
-                (lines.fiq, lines.irq, lines.shutdown)
-            } else {
-                let mut st = self.bridge.inner.borrow_mut();
-                st.devices.tick(1);
-                (
-                    st.devices.fiq_pending(),
-                    st.devices.irq_pending(),
-                    st.devices.shutdown_requested(),
-                )
-            };
+        let (mut fiq_line, mut irq_line, shutdown) = if let Some(lines) = self.sample_platform()? {
+            (lines.fiq, lines.irq, lines.shutdown)
+        } else {
+            let mut st = self.bridge.inner.borrow_mut();
+            st.devices.tick(1);
+            (
+                st.devices.fiq_pending(),
+                st.devices.irq_pending(),
+                st.devices.shutdown_requested(),
+            )
+        };
         if shutdown {
             return Ok(StepStart::Finished(Some(VcpuExit::Shutdown)));
         }
@@ -1103,6 +1110,18 @@ impl Arm926BoardVcpu {
             self.bridge.trace_pc.set(Some(self.cpu.regs[15]));
         }
         Ok(StepStart::Execute)
+    }
+
+    /// Lets an external platform serve its clocks and the debug channel, and
+    /// samples its lines. Returns `None` if the devices are built in.
+    fn sample_platform(&mut self) -> Result<Option<Lines>> {
+        let (Some(platform), Some(clock)) = (&mut self.bridge.platform, &self.clock) else {
+            return Ok(None);
+        };
+        let now = clock.elapsed_nanos();
+        let lines = platform.devices.tick(now, &mut self.cpu.dcc)?;
+        self.bridge.platform_lines.set(Some((lines, now)));
+        Ok(Some(lines))
     }
 
     /// Gives the TCMs to the bridge for accesses, or takes them back.
@@ -1183,10 +1202,8 @@ impl Arm926BoardVcpu {
             decoded.mnemonic,
             Mnemonic::MCR | Mnemonic::MRC | Mnemonic::MCR2 | Mnemonic::MRC2
         );
-        if coproc_reg_xfer {
-            // The platform can answer a transfer through the DCC.
-            self.bridge.platform_lines.set(None);
-        } else {
+        let channel = self.cpu.dcc;
+        if !coproc_reg_xfer {
             self.swap_tcm();
         }
 
@@ -1202,6 +1219,7 @@ impl Arm926BoardVcpu {
         if !coproc_reg_xfer {
             self.swap_tcm();
         }
+        self.note_transfer(channel);
 
         match result {
             ExecResult::Continue => {
@@ -1233,14 +1251,7 @@ impl Arm926BoardVcpu {
             }
             ExecResult::MemoryFault(err) => {
                 (self.cpu.regs, self.cpu.cpsr) = snapshot;
-                self.cpu.regs[15] = pc;
-                let fault_va = match err {
-                    MemoryError::Unaligned(a)
-                    | MemoryError::OutOfBounds(a)
-                    | MemoryError::PermissionDenied(a)
-                    | MemoryError::BusError(a) => a,
-                };
-                self.latch_and_deliver_abort(fault_va, false);
+                self.data_abort(err);
                 return Ok(None);
             }
             ExecResult::FpAccessTrap { .. } => {
@@ -1250,11 +1261,24 @@ impl Arm926BoardVcpu {
             }
         }
 
+        Ok(self.count_instruction())
+    }
+
+    /// Takes the exception for a data access of the instruction at the PC that
+    /// failed with `error`.
+    fn data_abort(&mut self, error: MemoryError) {
+        let (MemoryError::Unaligned(address)
+        | MemoryError::OutOfBounds(address)
+        | MemoryError::PermissionDenied(address)
+        | MemoryError::BusError(address)) = error;
+        self.latch_and_deliver_abort(address, false);
+    }
+
+    /// Counts a completed instruction, which can have shut down the machine.
+    fn count_instruction(&mut self) -> Option<VcpuExit> {
         self.insn_count = self.insn_count.wrapping_add(1);
-        if self.bridge.inner.borrow().devices.shutdown_requested() {
-            return Ok(Some(VcpuExit::Shutdown));
-        }
-        Ok(None)
+        let is_shut_down = self.bridge.inner.borrow().devices.shutdown_requested();
+        is_shut_down.then_some(VcpuExit::Shutdown)
     }
 }
 

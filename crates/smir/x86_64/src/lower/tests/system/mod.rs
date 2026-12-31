@@ -41,4 +41,5 @@ mod waitpkg;
 mod write_control;
 mod write_debug;
 mod x87_control;
+mod xgetbv;
 mod xsetbv;

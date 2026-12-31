@@ -273,8 +273,7 @@ impl X86_64Vcpu {
     /// Linear address of the lift window at `pc` outside 64-bit mode, if no
     /// segment base or limit of the address space changes it.
     fn jit_flat_code_window(&self, pc: u64) -> Option<u64> {
-        // The x86-64 host compiles code with a known source differently, which
-        // is only established for 64-bit mode.
+        // An x86-64 host keeps translations of 64-bit code only.
         let flat = cfg!(target_arch = "aarch64")
             && self.jit_execution_mode() == rax_smir::lift::x86_64::X86LiftMode::Mode32
             && self.sregs.cs.base == 0;

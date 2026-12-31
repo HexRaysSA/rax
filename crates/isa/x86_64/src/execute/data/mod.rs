@@ -8,6 +8,7 @@ mod mov;
 mod movdir;
 mod movrs;
 mod movx;
+mod segment;
 mod stack;
 mod xchg;
 
@@ -20,5 +21,6 @@ pub use mov::*;
 pub use movdir::*;
 pub use movrs::*;
 pub use movx::*;
+pub use segment::*;
 pub use stack::*;
 pub use xchg::*;

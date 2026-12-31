@@ -12,16 +12,21 @@ mod calls;
 mod crypto;
 mod csr;
 mod directed;
+mod distances;
 mod environment;
 mod exits;
 mod fp;
+mod host_calls;
 mod integer;
+mod integral;
 pub(in crate::lower::cross::riscv) mod masm;
 mod memory;
+mod modes;
 mod page_loops;
 mod reservations;
 mod runs;
 mod shifted;
+mod significand;
 mod values;
 mod vector;
 mod vector_elements;
@@ -39,15 +44,19 @@ mod vector_underflow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use self::analysis::{Analysis, HostRegisters, RegSet};
+use self::host_calls::HostCalls;
 use self::masm::{Cc, Gpr, Label, Masm};
 use self::page_loops::PageLoops;
 use self::values::state_offset;
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
+use crate::hash::FastHashSet;
 use crate::ir::ops::OpKind;
 use crate::ir::types::{BlockId, VReg, VirtualId};
 use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator, TrapKind};
 use crate::lower::cross::riscv::lowerer::RegionOptions;
+use crate::lower::positions::{self, Position};
 use crate::lower::{LowerError, LowerResult};
+use crate::optimize::deciding_loads::deciding_loads;
 
 pub(in crate::lower::cross::riscv) use self::fp::Inline;
 pub(in crate::lower::cross::riscv) use self::vector::is_vector_type;
@@ -108,7 +117,8 @@ mod frame {
     /// Stack arguments of a call.
     pub const OUTGOING: i32 = 0;
     pub const ENVIRONMENT: i32 = 32;
-    /// Result a callback stores through a pointer.
+    /// Result a callback stores through a pointer, or values of a floating-point
+    /// operation.
     pub const RESULT: i32 = 40;
     /// Operands of a comparison whose flags are lost before their last use.
     pub const COMPARISON: i32 = 48;
@@ -135,6 +145,8 @@ pub(in crate::lower::cross::riscv) struct Engine<'a, M: Masm> {
     options: &'a RegionOptions,
     /// The loops of `func` with two copies.
     pages: Option<&'a PageLoops>,
+    /// Loads that expect the last distance of their base register.
+    deciding: FastHashSet<(BlockId, usize)>,
     regions: Analysis,
     inline: Inline,
     exact_budget: bool,
@@ -142,6 +154,7 @@ pub(in crate::lower::cross::riscv) struct Engine<'a, M: Masm> {
     writes_fcsr: bool,
     state: State,
     labels: HashMap<BlockId, Label>,
+    host_calls: HostCalls,
     cold: VecDeque<Cold<'a, M>>,
     tails: HashMap<exits::TailKey, Label>,
     leave: Label,
@@ -201,6 +214,7 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
     let mut m = m;
     let leave = m.new_label();
     let dispatch = m.new_label();
+    let host_calls = HostCalls::new(&mut m, func, options);
     let writes_fcsr = func.blocks.iter().flat_map(|block| &block.ops).any(|op| {
         !matches!(op.kind, OpKind::RvFp { .. } | OpKind::RvVector { .. })
             && op.kind.dests().iter().any(|&reg| {
@@ -212,12 +226,18 @@ pub(in crate::lower::cross::riscv) fn compile<M: Masm>(
         func,
         options,
         pages,
+        deciding: if options.expects_distances {
+            deciding_loads(func)
+        } else {
+            FastHashSet::default()
+        },
         regions,
         inline,
         exact_budget,
         writes_fcsr,
         state: State::default(),
         labels: HashMap::new(),
+        host_calls,
         cold: VecDeque::new(),
         tails: HashMap::new(),
         leave,
@@ -267,6 +287,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             let next = order.get(position + 1).map(|&i| self.func.blocks[i].id);
             self.lower_block(index, next)?;
         }
+        self.note_position(Position::Cold);
         self.emit_cold()?;
         if self.dispatch_used {
             // Its call has code out of line as well.
@@ -302,6 +323,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             stack_size: size + M::SAVED_BYTES,
         };
         Ok((code, result))
+    }
+
+    fn note_position(&mut self, position: Position) {
+        let here = self.m.new_label();
+        self.m.bind(here);
+        positions::note(self.m.offset_of(here), position);
     }
 
     /// Emit the code that [`Self::cold`] collected.
@@ -408,6 +435,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.saved_comparison = None;
         self.skip = None;
         self.block = index;
+        self.note_position(Position::Instruction(block.guest_pc));
         if let Some(role) = self.pages.and_then(|pages| pages.role(block.id)) {
             self.prepare_successors(index)?;
             return self.lower_page_block(role, next);
@@ -423,9 +451,13 @@ impl<'a, M: Masm> Engine<'a, M> {
         }
         let mut count_at_end = !self.exact_budget;
         if let Some(callout) = self.options.exits.callouts.get(&block.id).copied() {
-            match self.options.exits.csr_accesses.get(&block.id) {
-                Some(&access) => self.emit_csr_access(index, callout, access, count)?,
-                None => self.emit_callout(index, callout, count)?,
+            let exits = &self.options.exits;
+            let access = exits.csr_accesses.get(&block.id).copied();
+            let change = exits.mode_changes.get(&block.id).copied();
+            match (access, change) {
+                (Some(access), _) => self.emit_csr_access(index, callout, access, count)?,
+                (None, Some(change)) => self.emit_mode_change(index, callout, change, count)?,
+                (None, None) => self.emit_callout(index, callout, count)?,
             }
             count_at_end = false;
         }
@@ -435,6 +467,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let mut lowered = 0;
         for (position, op) in block.ops.iter().enumerate() {
             self.state.pc = op.guest_pc;
+            self.note_position(Position::Instruction(op.guest_pc));
             if position >= lowered
                 && let Some(length) = self.lower_rounding_access(block, position)?
             {
@@ -571,7 +604,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.prepare_successors(index)?;
         }
         match &block.terminator {
-            Terminator::Branch { target } => self.branch_to(block.id, *target, next),
+            Terminator::Branch { target } => {
+                if self.lower_host_call(block, *target, next)? {
+                    return Ok(());
+                }
+                self.branch_to(block.id, *target, next)
+            }
             Terminator::CondBranch {
                 cond,
                 true_target,
@@ -611,8 +649,12 @@ impl<'a, M: Masm> Engine<'a, M> {
                 if let Some(address) = self.constant(*target)
                     && let Some(known) = self.block_at(address, possible_targets)
                 {
+                    if self.lower_host_call(block, known, next)? {
+                        return Ok(());
+                    }
                     return self.branch_to(block.id, known, next);
                 }
+                self.emit_host_return(block.id, *target, possible_targets)?;
                 self.emit_likely_targets(block.id, *target, possible_targets)?;
                 if let Some(&pc) = self.options.exits.observed_jumps.get(&block.id) {
                     self.record_jump(pc, *target)?;

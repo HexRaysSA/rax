@@ -7,10 +7,10 @@
 //! class of a form is the worst class of its encodings in several modes of the
 //! processor:
 //! - `native`: native code. A slow path may call a helper.
-//! - `helper`: native code that always calls a helper.
-//! - `callout`: the interpreter runs the instruction and the region continues.
-//!   Regions have no means to do that.
-//! - `exit`: the region ends at the instruction.
+//! - `helper`: native code that always calls a helper, or that ends for a
+//!   function of the runtime and goes on behind it.
+//! - `callout`: the interpreter runs the instruction. There is none.
+//! - `exit`: the runtime executes the instruction, which stops the processor.
 //! - `reject`: a region with this instruction does not compile.
 
 use std::collections::BTreeMap;
@@ -56,25 +56,22 @@ const MODES: [Mode; 3] = [
     },
 ];
 
-/// The forms at which a region ends.
-const EXITS: [(&str, &str); 4] = [
+/// The forms that stop the processor.
+const EXITS: [(&str, &str); 2] = [
     (
         "Exit(Breakpoint)",
         "stops the processor or enters DebugMonitor",
     ),
     ("Exit(Sleep)", "suspends the processor"),
-    ("Exit(Supervisor)", "enters the SVCall exception"),
-    (
-        "Exit(Unaligned)",
-        "always faults: a misaligned constant address",
-    ),
 ];
 
-/// The forms that can need the exclusive monitor of the memory, which a helper
-/// uses. An LDREX and the STREX that follows it on the usual paths do not, and
-/// neither does a CLREX without a reservation.
-const HELPERS: [&str; 7] = [
+/// SVC, for which the runtime enters the exception, and the forms that can need
+/// the exclusive monitor of the memory, which a helper uses. An LDREX and the
+/// STREX that follows it on the usual paths do not, and neither does a CLREX
+/// without a reservation.
+const HELPERS: [&str; 8] = [
     "ClearExclusive",
+    "Exit(Supervisor)",
     "LoadExclusive1",
     "LoadExclusive2",
     "LoadExclusive4",
@@ -228,9 +225,6 @@ fn form(kind: &Kind) -> String {
 
 /// The class of `encoding`, in a region of it and `adds r0, #1` on both sides.
 fn classify(cpu: &mut CortexMCpu, encoding: Encoding, kind: &Kind) -> Class {
-    if matches!(kind, Kind::Exit(_)) {
-        return Class::Exit;
-    }
     let mut code = vec![0x3001];
     code.extend(encoding.halfwords());
     code.extend([0x3001, BKPT]);
@@ -245,9 +239,11 @@ fn classify(cpu: &mut CortexMCpu, encoding: Encoding, kind: &Kind) -> Class {
         }
     }
     match kind {
-        Kind::LoadExclusive { .. } | Kind::StoreExclusive { .. } | Kind::ClearExclusive => {
-            Class::Helper
-        }
+        Kind::LoadExclusive { .. }
+        | Kind::StoreExclusive { .. }
+        | Kind::ClearExclusive
+        | Kind::Exit(Exit::Supervisor) => Class::Helper,
+        Kind::Exit(_) => Class::Exit,
         _ => Class::Native,
     }
 }
@@ -320,7 +316,7 @@ fn every_instruction_runs_inside_a_region() {
     assert_eq!(names(Class::Helper), HELPERS);
 
     // Random encodings have no other forms.
-    let mut random = Random::new(0xCE2505);
+    let mut random = Random::fixed(0xCE2505);
     for encoding in wide_encodings(&mut random, 128) {
         let kind = encoding.kind(CODE + 2, 0, CortexMVariant::CortexM4);
         assert!(

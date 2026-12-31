@@ -35,4 +35,5 @@ vm-memory = { workspace = true, optional = true }
 
 [dev-dependencies]
 rax-elf.workspace = true
+rax-smir = { workspace = true, features = ["test-instrumentation"] }
 serde_json.workspace = true

@@ -176,15 +176,19 @@ impl X86_64Vcpu {
         self.mmu.serialize_native_code();
     }
 
-    /// The owner of the CPU gets control or has had it, and can store to code
-    /// without a report.
+    /// The owner of the CPU gets control or has had it. It can store to code
+    /// without a report, and remove the cause of a fault that the run loop has
+    /// not reported yet.
     #[inline]
     pub(super) fn owner_may_store(&mut self) {
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
-        self.mmu.owner_may_store();
+        {
+            self.jit_fault = None;
+            self.mmu.owner_may_store();
+        }
     }
 
     /// Apply one architectural INVLPG invalidation to every translation-

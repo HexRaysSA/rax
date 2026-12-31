@@ -1,9 +1,9 @@
 //! Operations on elements that raise exceptions or have a predicate, and that a
 //! host may lack.
 //!
-//! x86-64 neither rounds to odd nor converts to BF16 with exceptions, and has no
-//! reciprocal exponent and no estimates for unsigned numbers. Few AArch64 hosts
-//! have the BF16 arithmetic of SVE. As for the functions in
+//! x86-64 neither rounds to odd nor converts to BF16 with exceptions, and few AArch64
+//! hosts have the BF16 arithmetic of SVE. Host code computes them with other
+//! instructions and leaves the special operands to these functions. As for those in
 //! [`vector_functions`](super::vector_functions),
 //! [`rax_a64_instruction_helper`](super::helper::rax_a64_instruction_helper)
 //! computes them from the registers of the region, and from the predicates in the
@@ -13,11 +13,12 @@ use super::words::is_scalable;
 use super::*;
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::{
-    FPCR_AH, FPCR_ALTERNATE, FPSR_IOC, FpKind, bf16_binop, bf16_fma, f32_to_bf16_with_fpcr,
-    fp_cvt_elem, fp_flush_input_bits_with_fpcr, fp_fz_input_status, fp_is_snan_bits,
-    fp_status_bfcvt_with_fpcr, fp_status_cvt_precision_with_fpcr_rounding, sve_fp_recpx,
-    unsigned_recip_estimate, unsigned_rsqrt_estimate,
+    FPCR_NEP, FpKind, bf16_binop, bf16_clamp, bf16_fma, f16_dotadd, f32_to_bf16_with_fpcr,
+    fp_cvt_elem, fp_flush_input_bits_with_fpcr, fp_recpx_status, fp_status_bfcvt_with_fpcr,
+    fp_status_cvt_precision_with_fpcr_rounding, sve_fp_recpx, unsigned_recip_estimate,
+    unsigned_rsqrt_estimate,
 };
+use rax_model_arm::aarch64::scalar_float::upper_elements;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 /// The predicate whose lanes are all active.
@@ -34,6 +35,8 @@ enum Operation {
     },
     /// `BFCLAMP`.
     Clamp,
+    /// `FDOT` of two pairs of half-precision numbers.
+    HalfDot,
     /// A double-precision number in single precision, rounded to odd.
     RoundToOdd,
     /// A single-precision number as BF16.
@@ -45,13 +48,15 @@ enum Operation {
 impl Operation {
     /// The result for elements of `bytes` bytes and what it adds to FPSR.
     fn apply(self, bytes: usize, [d, n, m]: [u64; 3], fpcr: u32) -> (u64, u32) {
-        let number = |result: u16| (u64::from(result), 0);
+        let number = |(result, status): (u16, u32)| (u64::from(result), status);
+        let [bf_d, bf_n, bf_m] = [d, n, m].map(|element| element as u16);
         match self {
-            Self::Binary(kind) => number(bf16_binop(kind, n as u16, m as u16)),
-            Self::Fused { negated } => number(bf16_fma(d as u16, n as u16, m as u16, negated)),
-            Self::Clamp => {
-                let lower = bf16_binop(FpKind::MaxNm, n as u16, d as u16);
-                number(bf16_binop(FpKind::MinNm, lower, m as u16))
+            Self::Binary(kind) => number(bf16_binop(kind, bf_n, bf_m, fpcr)),
+            Self::Fused { negated } => number(bf16_fma(bf_d, bf_n, bf_m, negated, fpcr)),
+            Self::Clamp => number(bf16_clamp(bf_d, bf_n, bf_m, fpcr)),
+            Self::HalfDot => {
+                let (result, status) = f16_dotadd(d as u32, n as u32, m as u32, fpcr);
+                (u64::from(result), status)
             }
             Self::RoundToOdd => {
                 let result = fp_cvt_elem(n, 8, 4, true, fpcr);
@@ -66,10 +71,7 @@ impl Operation {
             }
             Self::ReciprocalExponent => {
                 let input = fp_flush_input_bits_with_fpcr(n, 8 * bytes as u32, fpcr);
-                let mut status = u32::from(fp_is_snan_bits(bytes, input)) * FPSR_IOC;
-                if fpcr & FPCR_AH == 0 {
-                    status |= fp_fz_input_status(bytes, n, fpcr);
-                }
+                let status = fp_recpx_status(bytes, n, fpcr);
                 (sve_fp_recpx(bytes, input, fpcr), status)
             }
             Self::UnsignedEstimate(estimate) => (u64::from(estimate(n as u32)), 0),
@@ -200,12 +202,34 @@ impl ElementFunction {
             0x4481_a000 if needs(ArmFeatures::SVE2) => {
                 unary(Operation::UnsignedEstimate(unsigned_rsqrt_estimate), 4)
             }
-            _ if needs(ArmFeatures::SVE_B16B16) => {
-                return Self::bf16_arithmetic(word, predicate, elements);
+            _ => {
+                let has_dot = needs(ArmFeatures::SVE2P1);
+                let has_arithmetic = needs(ArmFeatures::SVE_B16B16);
+                let dot = has_dot.then(|| Self::half_dot(word, elements)).flatten();
+                return dot.or_else(|| {
+                    let arithmetic = || Self::bf16_arithmetic(word, predicate, elements);
+                    has_arithmetic.then(arithmetic).flatten()
+                });
             }
-            _ => return None,
         };
         Some(function)
+    }
+
+    /// `FDOT` from half to single precision, whose elements are pairs of numbers.
+    /// `elements` is that of [`Self::bf16_arithmetic`].
+    fn half_dot(
+        word: u32,
+        elements: impl Fn(Operation, usize, Option<usize>, [u32; 2]) -> Self,
+    ) -> Option<Self> {
+        let [zn, zm] = [5, 16].map(|field| word >> field & 31);
+        match word & 0xffe0_fc00 {
+            0x6420_8000 => Some(elements(Operation::HalfDot, 4, None, [zn, zm])),
+            0x6420_4000 => Some(Self {
+                index: Some((zm >> 3) as usize),
+                ..elements(Operation::HalfDot, 4, None, [zn, zm & 7])
+            }),
+            _ => None,
+        }
     }
 
     /// The arithmetic of FEAT_SVE_B16B16. `elements` makes a function of its
@@ -306,8 +330,8 @@ impl ElementFunction {
     }
 }
 
-/// Whether the helper computes `word` without the CPU, as long as FPCR selects no
-/// alternate behavior.
+/// Whether the helper computes `word` without the CPU, as long as FPCR.NEP is
+/// clear.
 #[cfg(test)]
 pub(super) fn is_float_function(word: u32, features: ArmFeatures) -> bool {
     ElementFunction::decode(word, features).is_some()
@@ -324,11 +348,11 @@ impl AArch64Cpu {
         // A region without floating point leaves the registers in the CPU, and
         // none runs while exceptions are trapped. The functions of SVE are for
         // vectors of 128 bits.
-        let fpcr = registers.fpcr as u32;
-        if !self.jit.native_fp
-            || self.sve_vl != 128 && is_scalable(word)
-            || fpcr & FPCR_ALTERNATE != 0
-        {
+        if !self.jit.native_fp || self.sve_vl != 128 && is_scalable(word) {
+            return false;
+        }
+        let fpcr = self.guest_fpcr(registers.fpcr);
+        if fpcr & FPCR_NEP != 0 && upper_elements(word).is_some() {
             return false;
         }
         let Some(function) = ElementFunction::decode(word, self.config.features) else {
@@ -358,7 +382,7 @@ mod tests {
 
     /// The instructions here, and the features that each needs besides SVE for
     /// an instruction of SVE.
-    const WORDS: [(u32, ArmFeatures); 28] = [
+    const WORDS: [(u32, ArmFeatures); 31] = [
         (0x7e61_6841, ArmFeatures::empty()), // fcvtxn s1, d2
         (0x2e61_6841, ArmFeatures::empty()), // fcvtxn v1.2s, v2.2d
         (0x6e61_6841, ArmFeatures::empty()), // fcvtxn2 v1.4s, v2.2d
@@ -387,6 +411,9 @@ mod tests {
         (0x642b_0841, BF16_ARITHMETIC),      // bfmla z1.h, z2.h, z3.h[1]
         (0x6473_0c41, BF16_ARITHMETIC),      // bfmls z1.h, z2.h, z3.h[6]
         (0x6504_8441, BF16_ARITHMETIC),      // bfmaxnm z1.h, p1/m, z1.h, z2.h
+        (0x6423_8041, ArmFeatures::SVE2P1),  // fdot z1.s, z2.h, z3.h
+        (0x6423_4041, ArmFeatures::SVE2P1),  // fdot z1.s, z2.h, z3.h[0]
+        (0x643f_4041, ArmFeatures::SVE2P1),  // fdot z1.s, z2.h, z7.h[3]
     ];
     const BF16_ARITHMETIC: ArmFeatures = ArmFeatures::SVE_B16B16;
 
@@ -398,6 +425,7 @@ mod tests {
             ArmFeatures::SVE,
             ArmFeatures::SVE2,
             ArmFeatures::SVE_B16B16,
+            ArmFeatures::SVE2P1,
         ];
         for (word, needed) in WORDS {
             for subset in 0..1_u32 << optional.len() {
@@ -433,7 +461,8 @@ mod tests {
             0x6503_0c41, // ftsmul with size 0
             0x6503_8441, // unallocated
             0x6543_0041, // fadd z1.h, z2.h, z3.h
-            0x6420_4041, // unallocated
+            0x6463_8041, // bfdot z1.s, z2.h, z3.h
+            0x6463_4041, // bfdot z1.s, z2.h, z3.h[0]
             0x6463_2041, // fmul z1.h, z2.h, z3.h[4]
         ] {
             assert!(!is_float_function(word, ArmFeatures::all()), "{word:#010x}");

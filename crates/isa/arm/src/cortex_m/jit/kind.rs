@@ -154,7 +154,8 @@ pub(super) enum Exit {
     Breakpoint,
     /// WFI puts the processor to sleep.
     Sleep,
-    /// A constant address that must be aligned and is not.
+    /// The access of an instruction that [`Kind::is_misaligned`]. The decoder
+    /// gives its kind.
     Unaligned,
 }
 
@@ -464,17 +465,23 @@ impl Kind {
         )
     }
 
-    /// Whether this is an access of more than one byte to a constant address
-    /// that is not a multiple of its size.
-    pub fn is_misaligned_constant(&self) -> bool {
-        matches!(
-            *self,
+    /// Whether the instruction never completes because of its constant address,
+    /// which is not a multiple of the access size. A load of the PC is
+    /// UNPREDICTABLE then. `traps` is CCR.UNALIGN_TRP, with which other
+    /// accesses fault.
+    pub fn is_misaligned(&self, traps: bool) -> bool {
+        match *self {
             Kind::Load {
                 addr: Addr::Const(address),
                 size,
                 ..
-            } if address & (u32::from(size) - 1) != 0
-        )
+            } => traps && address & (u32::from(size) - 1) != 0,
+            Kind::LoadPc {
+                addr: Addr::Const(address),
+                ..
+            } => address & 3 != 0,
+            _ => false,
+        }
     }
 }
 
@@ -484,4 +491,6 @@ pub(super) struct Decoded {
     pub kind: Kind,
     /// Whether the encoding has two halfwords.
     pub wide: bool,
+    /// The halfword, or `hw1 << 16 | hw2`.
+    pub insn: u32,
 }

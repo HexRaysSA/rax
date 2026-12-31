@@ -106,7 +106,7 @@ impl RiscVCpu {
                     return Ok(self.ext_csr.get(&addr).copied().unwrap_or(0) & self.xmask());
                 }
                 if addr == SATP {
-                    return Ok(self.satp());
+                    return Ok(self.satp);
                 }
                 // The standard profile supplies zero for both optional H trap
                 // details. Their WARL domain can consist solely of zero.
@@ -295,13 +295,13 @@ impl RiscVCpu {
             Csr::Instret | Csr::InstretH => 2,
             _ => return true,
         };
-        self.readable_counters() & (1 << bit) != 0
+        self.readable_counters(self.priv_) & (1 << bit) != 0
     }
 
-    /// Counters that the current privilege may read, as the bits of
+    /// Counters that the mode `privilege` may read, as the bits of
     /// `mcounteren`.
-    pub(crate) fn readable_counters(&self) -> u64 {
-        match self.priv_ {
+    pub(crate) fn readable_counters(&self, privilege: Priv) -> u64 {
+        match privilege {
             Priv::Machine => 0b111,
             Priv::Supervisor => self.mcounteren & 0b111,
             Priv::User => self.mcounteren & self.scounteren & 0b111,

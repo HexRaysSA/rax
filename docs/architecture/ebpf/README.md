@@ -59,10 +59,13 @@ A program runs in the interpreter for its first 1000 instructions. `EbpfLifter` 
 |---|---|
 | Instruction meter | A basic block charges its instructions when it is entered. A trap, a fault or a host exit undoes the charge of those that did not run. The interpreter runs a block that the remaining budget does not cover, so exhaustion has the exact PC and count. |
 | Memory | Native code checks the bounds and accesses host memory for [flat SMIR memory](../../../crates/isa/ebpf/src/memory/smir/), shared RAM and the SBPF segments, with the V0 frame gaps. The check inside a block covers the largest region of the memory or of the segment. An access outside of it searches a table of up to 12 regions. One that is in none of them calls the `EbpfMemory` method, which completes it or reports the fault. An `EbpfMemory` implementation without `native_view` runs in the interpreter. |
+| Accesses in loops | Each access to a segment in a loop keeps the bounds of the region that it used last, and compares with them first. Another region in the same segment replaces them after a miss, for example the next account of an input. A loop has up to 16 such [rows](../../../crates/smir/src/lower/cross/ebpf/plan/recent.rs); all accesses at fixed distances from one register value share one. When the memory changes between two runs, the rows start again with the regions of the new layout. |
 | Several fields of an object | Loads and stores of a block at fixed distances from the same register value share one bounds check when they span at most 4096 bytes. When the whole span is not in one region, each access is checked alone, so a fault has the exact address and program counter. AArch64 does this for the SBPF segments, x86-64 for all memories. |
+| Division | A division by a constant is a [multiplication](../../../crates/smir/src/lower/cross/ebpf/plan/reciprocal.rs) by its reciprocal, a shift or a mask. A division by a register tests for zero and, if it is signed, for the overflow. SBPF then traps, and RFC 9669 has a defined result. |
 | Stores to shared RAM | Native code stores directly while it holds a permission from the [reservation domain](../../../crates/memory/src/reservations/direct.rs) of the RAM. A thread that registers an exclusive monitor, a write watch or compiled code on that RAM waits until native code gives the permission back, at the latest after 2^16 instructions and before each helper call. While such an observer exists, native code gets no permission and its stores call the runtime. On Windows every access to shared RAM calls the runtime. |
 | Atomics | Host atomics on shared RAM and ordinary loads and stores on private memory, with the byte order of the program. |
-| Helper calls | Registered handlers run through a callback, and native code continues after it. An unregistered helper leaves with `EbpfExit::Syscall` or `EbpfExit::BtfHelper`. |
+| Helper calls | Registered handlers are Rust functions of the program that embeds the CPU. They run through a callback, and native code continues after it. These calls are the only instructions that need one: `CALL` with a static helper or syscall in every dialect, and with a BTF identifier in RFC 9669. An unregistered helper leaves with `EbpfExit::Syscall` or `EbpfExit::BtfHelper`. |
+| Start of a run | Each `run_bounded` compares the memory layout, the helpers and the configuration with those of the run before, and keeps the state of native code if nothing has changed. |
 | Changed code | Each `run_bounded` compares the program bytes with those that were compiled. A store to compiled instructions repeats the comparison. On shared RAM it is also repeated after helper calls and after at most 2^16 native instructions, because other handles and threads can write to the RAM. For a program with 4,107 instructions, it costs about 0.09 ns per instruction on an Apple Silicon host, also there with x86-64 code under Rosetta. |
 | Instructions that cannot execute | An unreadable slot, a malformed encoding or an unbound pseudo-load leaves native code before it runs, and the interpreter raises the trap. |
 | Failed compilations | When a function does not compile, for example because the host provides no more executable memory, the interpreter runs the next 2^20 instructions before native code runs or compiles again. |
@@ -103,11 +106,24 @@ layout. They also run every form with every register pair and boundary operands,
 accesses at every address near the ends of memory and of its regions, and objects whose
 fields share a check at the same addresses. A census runs every opcode and checks
 how many of them native code executes; with `--nocapture` each dialect prints one
-`[census]` line. Three ignored tests measure time and need an optimized build:
-[`speed.rs`](../../../crates/isa/ebpf/src/jit/tests/speed.rs) compares a loop, a memory, a
-record and a call-heavy program with the interpreter, and
-[`overhead.rs`](../../../crates/isa/ebpf/src/jit/tests/overhead.rs) measures short runs and
-helper calls.
+`[census]` line. An ignored test, `programs_of_other_seeds`, runs other random programs:
+`RAX_EBPF_SEED=5000,200` gives it the seeds 5000 to 5199, and the default is `1000,20`.
+Four ignored tests measure time or instructions and need an optimized build:
+
+| File in [`jit/tests/`](../../../crates/isa/ebpf/src/jit/tests/) | Measurement |
+|---|---|
+| [`speed.rs`](../../../crates/isa/ebpf/src/jit/tests/speed.rs) | A loop, a memory, a record and a call-heavy program, compared with the interpreter |
+| [`overhead.rs`](../../../crates/isa/ebpf/src/jit/tests/overhead.rs) | Short runs and helper calls |
+| [`lengths.rs`](../../../crates/isa/ebpf/src/jit/tests/lengths.rs) | Host instructions and cycles of each `bpf_conformance` program on macOS. `RAX_EBPF_PROGRAMS` can name another file in the same format, and `RAX_EBPF_REPETITIONS` sets the number of measurements. With `RAX_JIT_DUMP`, the test also prints how often each guest instruction runs, so the length of the executed code can be counted without a processor of the host |
+
+For 16 programs in C, such as checksums, a sort, SHA-256 and a decimal conversion, each compiled
+by LLVM for `-mcpu=v2` and `-mcpu=v3`, the executed native code has these host instructions per
+guest instruction. The runtime around the native code and slow paths are not counted:
+
+| Host | RFC 9669, one memory | SBPF V0 | SBPF V3 |
+|---|---|---|---|
+| AArch64 | 1.44 | 1.53 | 1.64 |
+| x86-64 | 1.66 | 1.64 | 1.76 |
 
 The live oracles run outside the engine workspace and do not cover native code:
 `python3 tools/verification/ebpf/conformance/run.py` (conformance suite and both kernels; see

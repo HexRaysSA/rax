@@ -1,5 +1,6 @@
 //! String instructions: MOVS, STOS, LODS, SCAS, CMPS with REP prefix support.
 
+pub(crate) mod blocks;
 mod cmps;
 mod lods;
 mod movs;
@@ -29,8 +30,8 @@ pub use stos::*;
 // SI/DI/CX and preserve the rest of the host-visible 64-bit register value.
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum StringAddressSize {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StringAddressSize {
     Addr16,
     Addr32,
     Addr64,
@@ -140,13 +141,19 @@ pub(super) fn normalize_count(rcx: u64, addr_size: StringAddressSize) -> u64 {
 /// Decrement the REP counter using the selected address-size width.
 #[inline(always)]
 pub(super) fn dec_count(rcx: u64, addr_size: StringAddressSize) -> u64 {
+    reduce_count(rcx, 1, addr_size)
+}
+
+/// Subtract `elements` from the REP counter using the selected address-size width.
+#[inline(always)]
+fn reduce_count(rcx: u64, elements: u64, addr_size: StringAddressSize) -> u64 {
     match addr_size {
         StringAddressSize::Addr16 => {
-            let next = (rcx as u16).wrapping_sub(1);
+            let next = (rcx as u16).wrapping_sub(elements as u16);
             (rcx & !0xffff) | u64::from(next)
         }
-        StringAddressSize::Addr32 => u64::from((rcx as u32).wrapping_sub(1)),
-        StringAddressSize::Addr64 => rcx.wrapping_sub(1),
+        StringAddressSize::Addr32 => u64::from((rcx as u32).wrapping_sub(elements as u32)),
+        StringAddressSize::Addr64 => rcx.wrapping_sub(elements),
     }
 }
 

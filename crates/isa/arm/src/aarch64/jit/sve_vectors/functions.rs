@@ -5,7 +5,7 @@ use super::builder::*;
 use super::float::{FMLA, FMUL, number, sign_bit};
 use super::*;
 use crate::aarch64::execute::math::{
-    FEXPA_D, FEXPA_H, FEXPA_S, FTMAD_COEFF_D, FTMAD_COEFF_H, FTMAD_COEFF_S,
+    FEXPA_D, FEXPA_H, FEXPA_S, FPCR_AH, FPCR_FIZ, FTMAD_COEFF_D, FTMAD_COEFF_H, FTMAD_COEFF_S,
 };
 
 /// Bits of the fraction of an element of `1 << size` bytes.
@@ -52,6 +52,9 @@ impl Builder {
     /// the smallest normal number, and is rounded to the same one of zero and the
     /// smallest number. Larger ones only round a result that is too large.
     pub(super) fn scale(&mut self) -> Option<()> {
+        if self.alternates(FPCR_FIZ | FPCR_AH) {
+            return self.scale_normal();
+        }
         let size = self.size();
         let multiply = FMUL.sized(size)?;
         let sized = size << 22;
@@ -81,6 +84,75 @@ impl Builder {
             self.three(multiply, product, product, exponent);
         }
         self.merge_with(product, mask);
+        Some(())
+    }
+
+    /// `FSCALE` while FIZ flushes denormal operands or AH reports them. Only the
+    /// first multiplication may have one, that of the instruction.
+    ///
+    /// That multiplication makes the operand a normal number. The last one rounds.
+    /// Its factors have the significand of the operand and 1.0, and each has half
+    /// of the exponent of the result. So both are normal numbers for every result
+    /// that is neither rounded to zero or the smallest number nor too large.
+    fn scale_normal(&mut self) -> Option<()> {
+        let size = self.size();
+        let multiply = FMUL.sized(size)?;
+        let sized = size << 22;
+        let bias = BIASES[size as usize];
+        let fraction_bits = FRACTION_BITS[size as usize];
+        // A denormal number is normal after this many doublings.
+        let doublings = fraction_bits + 1;
+        let splat_signed = |value: i64| splat(size, value as u64);
+
+        let mask = self.mask(size);
+        let value = self.active(self.zd(), mask);
+        // Without the sign, and with a bit for the end of its fraction.
+        let magnitude = self.temporary();
+        self.shift_left(SHL, size, magnitude, value, 1);
+        let least_normal = self.constant(splat(size, 1 << doublings));
+        let denormal = self.binary(CMHI | sized, least_normal, magnitude);
+        let one = self.constant(splat(size, number(size, 1.0)));
+        let factor = self.constant(splat(size, number(size, 2f64.powi(doublings as i32))));
+        self.three(BIF, factor, one, denormal);
+        self.three(multiply, value, value, factor);
+
+        // The exponent of the result, without a limit to that of its format.
+        let (scratch, lower, upper) = (one, factor, self.temporary());
+        let mut clamp = |builder: &mut Self, exponent: u32, limits: [i64; 2]| {
+            builder.constant_in(lower, splat_signed(limits[0]));
+            builder.constant_in(upper, splat_signed(limits[1]));
+            builder.clamp(size, exponent, [lower, upper], scratch);
+        };
+        let exponent = self.copied(self.zn());
+        clamp(self, exponent, [-4 * bias, 4 * bias]);
+        self.constant_in(scratch, splat(size, doublings.into()));
+        self.three(AND, denormal, denormal, scratch);
+        self.three(SUB | sized, exponent, exponent, denormal);
+        self.shift_left(SHL, size, magnitude, value, 1);
+        let own = denormal;
+        self.shift_right(USHR, size, own, magnitude, doublings);
+        self.three(ADD | sized, exponent, exponent, own);
+        self.constant_in(scratch, splat_signed(bias));
+        self.three(SUB | sized, exponent, exponent, scratch);
+        clamp(self, exponent, [2 - 2 * bias, 2 * bias]);
+        let half = own;
+        self.shift_right(SSHR, size, half, exponent, 1);
+        self.three(SUB | sized, exponent, exponent, half);
+        self.constant_in(scratch, splat_signed(bias));
+        for part in [half, exponent] {
+            self.three(ADD | sized, part, part, scratch);
+            self.shift_left(SHL, size, part, part, fraction_bits);
+        }
+
+        // Zeros, infinities and NaNs keep their exponent.
+        self.three(ADD | sized, magnitude, magnitude, least_normal);
+        self.three(ADD | sized, least_normal, least_normal, least_normal);
+        self.three(CMHS | sized, magnitude, magnitude, least_normal);
+        self.constant_in(scratch, splat(size, infinity(size)));
+        self.three(AND, magnitude, magnitude, scratch);
+        self.three(BIT, value, half, magnitude);
+        self.three(multiply, value, value, exponent);
+        self.merge_with(value, mask);
         Some(())
     }
 

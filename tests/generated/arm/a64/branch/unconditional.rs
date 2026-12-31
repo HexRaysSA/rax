@@ -3490,9 +3490,9 @@ fn test_aarch64_branch_unconditional_eret_field_a_0_min_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3534,9 +3534,9 @@ fn test_aarch64_branch_unconditional_eret_field_m_0_min_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3578,9 +3578,9 @@ fn test_aarch64_branch_unconditional_eret_field_rn_0_min_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3600,9 +3600,9 @@ fn test_aarch64_branch_unconditional_eret_field_rn_1_poweroftwo_0_d69f0020() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3622,9 +3622,9 @@ fn test_aarch64_branch_unconditional_eret_field_rn_30_poweroftwominusone_0_d69f0
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3666,9 +3666,9 @@ fn test_aarch64_branch_unconditional_eret_field_op4_0_min_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3754,9 +3754,9 @@ fn test_aarch64_branch_unconditional_eret_combo_0_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3798,9 +3798,9 @@ fn test_aarch64_branch_unconditional_eret_combo_2_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3842,9 +3842,9 @@ fn test_aarch64_branch_unconditional_eret_combo_4_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3864,9 +3864,9 @@ fn test_aarch64_branch_unconditional_eret_combo_5_0_d69f0020() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3886,9 +3886,9 @@ fn test_aarch64_branch_unconditional_eret_combo_6_0_d69f03c0() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -3930,9 +3930,9 @@ fn test_aarch64_branch_unconditional_eret_combo_8_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4041,9 +4041,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_0_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4063,9 +4063,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_1_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4085,9 +4085,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_2_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4107,9 +4107,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_3_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4129,9 +4129,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_4_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4151,9 +4151,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_5_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4173,9 +4173,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_6_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4195,9 +4195,9 @@ fn test_aarch64_branch_unconditional_eret_invalid_7_0_d69f0000() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4299,9 +4299,9 @@ fn test_aarch64_branch_unconditional_dret_basic_encoding_d6bf03e0() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4320,9 +4320,9 @@ fn test_aarch64_branch_unconditional_dret_invalid_0_3e0_d6bf03e0() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );
@@ -4341,9 +4341,9 @@ fn test_aarch64_branch_unconditional_dret_invalid_1_3e0_d6bf03e0() {
     write_insn(&mut cpu, 0, encoding);
     let exit = cpu.step();
     assert!(
-        !matches!(exit, Ok(CpuExit::Undefined(_)))
-            && !matches!(exit, Err(ArmError::UndefinedInstruction(_))),
-        "expected allocated encoding for 0x{:08X}: {:?}",
+        matches!(exit, Ok(CpuExit::Undefined(_)))
+            || matches!(exit, Err(ArmError::UndefinedInstruction(_))),
+        "expected Undefined for 0x{:08X}: {:?}",
         encoding,
         exit
     );

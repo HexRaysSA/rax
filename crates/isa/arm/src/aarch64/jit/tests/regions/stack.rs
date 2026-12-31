@@ -70,7 +70,7 @@ fn an_exception_vector_that_calculates_with_sp_stays_native() {
         0xcb20_63e0, // sub x0, sp, x0
         0xcb20_63ff, // sub sp, sp, x0
         0x1400_0002, // b .+8
-        BRK,
+        UDF,
         0xa900_07e0, // stp x0, x1, [sp]
         ADD_X0_1,
     ];

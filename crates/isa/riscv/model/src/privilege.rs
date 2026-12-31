@@ -1,7 +1,8 @@
-/// Privilege level of the hart.
+/// Privilege level of the hart. Native code stores its number as a byte.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
+#[repr(u8)]
 pub enum Priv {
     /// User mode.
     User = 0,

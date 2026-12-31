@@ -1,10 +1,10 @@
 use super::*;
 use rax_model_arm::common::cpu::ArmCpu;
-use rax_user_cpu::CpuAddressSpace;
 use rax_user_cpu::aarch32::{A32AddressSpace, A32Exit, A32UserCpu};
 use rax_user_cpu::aarch64::{A64Exit, CpuWithSpace as A64UserCpu};
 use rax_user_cpu::riscv64::{CpuWithSpace as RvUserCpu, RvExit};
 use rax_user_cpu::x86_64::{CpuWithSpace as X86UserCpu, X86Exit};
+use rax_user_cpu::{AccessFaultKind, CpuAddressSpace};
 
 fn words(code: &[u32]) -> Vec<u8> {
     code.iter().flat_map(|word| word.to_le_bytes()).collect()
@@ -371,6 +371,121 @@ fn native_private_code_changes_are_reported_and_code_ahead_is_not_populated() {
     broker
         .register_backing(worker_id, Backing::Shared { object, offset: 0 })
         .unwrap();
+    let mut worker = spawn(client, &lease, NAME, "root");
+    assert_eq!(drive(&mut broker, &mut worker), 0);
+}
+
+/// Loads and stores of A32 code are done from native code. The owner refuses an
+/// access before the instruction has an effect, also at a page that an earlier
+/// run has used.
+#[test]
+fn native_a32_code_accesses_the_owners_pages() {
+    const NAME: &str =
+        "memory::owner::broker::tests::cpu::native_a32_code_accesses_the_owners_pages";
+    const ROUNDS: u32 = 2000;
+    const NATIVE: u64 = BASE + PAGE_SIZE;
+    const DIRECT: u64 = BASE + 2 * PAGE_SIZE;
+    const READ_ONLY: u64 = BASE + 3 * PAGE_SIZE;
+    const UNMAPPED: u64 = BASE + 4 * PAGE_SIZE;
+    const LOAD: u64 = BASE;
+    const STORE: u64 = BASE + 8;
+    rpc_if_requested(NAME, |lease, stream| {
+        let mut client = Client::new(Channel::new(stream).unwrap());
+        client
+            .with(lease, |session| {
+                let Operation::Map { mut mapping } = map(BASE, 4 * PAGE_SIZE, None, false) else {
+                    unreachable!()
+                };
+                mapping.perms = RW.union(Perms::EXEC).bits();
+                session.call(Operation::Map { mapping })?;
+                session.call(Operation::Protect {
+                    start: READ_ONLY,
+                    len: PAGE_SIZE,
+                    perms: Perms::READ.bits(),
+                })?;
+                let memory = session.cpu_memory()?;
+                let code = words(&[
+                    0xe590_1000, // loop: LDR R1, [R0]
+                    0xe281_1001, // ADD R1, R1, #1
+                    0xe580_1000, // STR R1, [R0]
+                    0xe990_000c, // LDMIB R0, {R2, R3}
+                    0xe082_2001, // ADD R2, R2, R1
+                    0xe980_000c, // STMIB R0, {R2, R3}
+                    0xe254_4001, // SUBS R4, R4, #1
+                    0x1aff_fff7, // BNE loop
+                    0xef00_0000, // SVC #0
+                ]);
+                A32AddressSpace::write(&memory, BASE, &code).unwrap();
+                let start = |cpu: &mut A32UserCpu<_>, data: u64| {
+                    cpu.set_pc(BASE);
+                    cpu.core_mut().regs[0] = data as u32;
+                    cpu.core_mut().regs[1] = 7;
+                    cpu.core_mut().regs[4] = ROUNDS;
+                    cpu.run(u64::MAX)
+                };
+                let mut cpu = A32UserCpu::new(&memory);
+                let mut interpreter = A32UserCpu::new(&memory);
+                interpreter.set_jit(false);
+                for data in [NATIVE, DIRECT] {
+                    A32AddressSpace::write(&memory, data + 8, &0x1234_5678_u32.to_le_bytes())
+                        .unwrap();
+                }
+                assert!(matches!(start(&mut cpu, NATIVE), A32Exit::Svc { .. }));
+                assert!(matches!(
+                    start(&mut interpreter, DIRECT),
+                    A32Exit::Svc { .. }
+                ));
+                assert_eq!(cpu.core().regs[1..5], interpreter.core().regs[1..5]);
+                let mut pages = [[0; 16]; 2];
+                for (data, bytes) in [NATIVE, DIRECT].into_iter().zip(&mut pages) {
+                    A32AddressSpace::read(&memory, data, bytes).unwrap();
+                }
+                assert_eq!(pages[0], pages[1]);
+                assert_eq!(pages[0][..4], ROUNDS.to_le_bytes());
+
+                // Verification has the interpreter repeat each access.
+                let stats = cpu.jit_stats().unwrap();
+                if cpu.jit() && stats.verified_instructions == 0 {
+                    assert!(stats.callouts < 10, "{stats:?}");
+                    assert!(stats.system > 4 * 1900, "{stats:?}");
+                }
+
+                let mut refuses = |data, access, kind, pc| {
+                    for cpu in [&mut cpu, &mut interpreter] {
+                        let A32Exit::Fault(fault) = start(cpu, data) else {
+                            panic!("no fault at {data:#x}")
+                        };
+                        let found = (fault.addr, fault.access, fault.kind, fault.pc);
+                        assert_eq!(found, (data, access, kind, pc));
+                        assert_eq!(cpu.pc(), pc);
+                        assert_eq!(cpu.core().regs[4], ROUNDS);
+                    }
+                };
+                let write = MemoryAccessKind::Write;
+                let permission = AccessFaultKind::Permission;
+                refuses(READ_ONLY, write, permission, STORE);
+                refuses(
+                    UNMAPPED,
+                    MemoryAccessKind::Read,
+                    AccessFaultKind::Unmapped,
+                    LOAD,
+                );
+                session.call(Operation::Protect {
+                    start: NATIVE,
+                    len: PAGE_SIZE,
+                    perms: Perms::READ.bits(),
+                })?;
+                refuses(NATIVE, write, permission, STORE);
+                assert!(memory.take_error().is_none());
+                Ok(())
+            })
+            .unwrap();
+    });
+    let lease = Arc::new(ProcessLease::new().unwrap());
+    let metadata = Metadata {
+        fail_private: false,
+    };
+    let (mut broker, client, _) = Broker::new(lease.clone(), &space(), metadata).unwrap();
     let mut worker = spawn(client, &lease, NAME, "root");
     assert_eq!(drive(&mut broker, &mut worker), 0);
 }

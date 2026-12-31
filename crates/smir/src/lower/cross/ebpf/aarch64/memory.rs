@@ -16,13 +16,16 @@ use crate::abi::ebpf::{
 };
 use crate::lower::cross::ebpf::plan::{Access, Address, Atomic, Located, Place, Value};
 
+const ROW_LOAD_LIMIT: i32 = core::mem::offset_of!(EbpfSegmentRow, load_limit) as i32;
 const ROW_GUEST_BASE: i32 = core::mem::offset_of!(EbpfSegmentRow, guest_base) as i32;
 const ROW_STORE_LIMIT: i32 = core::mem::offset_of!(EbpfSegmentRow, store_limit) as i32;
 const ROW_HOST_BASE: i32 = core::mem::offset_of!(EbpfSegmentRow, host_base) as i32;
 
 const _: () = {
-    // The load path fetches the base and the load limit as a pair.
-    assert!(core::mem::offset_of!(EbpfSegmentRow, load_limit) == ROW_GUEST_BASE as usize + 8);
+    // The base and either limit are a pair, and so are the last two fields.
+    assert!(ROW_GUEST_BASE == ROW_LOAD_LIMIT + 8);
+    assert!(ROW_STORE_LIMIT == ROW_GUEST_BASE + 8);
+    assert!(ROW_HOST_BASE == ROW_STORE_LIMIT + 8);
     assert!(SEGMENT_ROW_BYTES == 1 << ROW_SHIFT);
     // The search fetches the base and the length of a region as a pair.
     assert!(core::mem::offset_of!(EbpfRegionRow, guest_base) == 0);
@@ -59,6 +62,8 @@ pub(super) struct ColdAccess {
     /// Inline code after the access.
     done: Label,
     address: GuestAddress,
+    /// Recent row of the check.
+    recent: Option<u8>,
     access: Access,
     transfer: Transfer,
     site: u32,
@@ -71,6 +76,8 @@ pub(super) struct ColdLocation {
     done: Label,
     /// Register holding the guest address.
     address: u8,
+    /// Recent row of the check.
+    recent: Option<u8>,
     /// Register for the host address.
     location: u8,
     bytes: u32,
@@ -183,6 +190,7 @@ impl Lowerer<'_> {
             translated: None,
             done,
             address: GuestAddress::Pending(address),
+            recent: address.recent,
             access,
             transfer,
             site,
@@ -192,13 +200,14 @@ impl Lowerer<'_> {
             self.asm.cbz(location, entry, Width::W64);
             return (self.displaced(location, offset, access.bytes), cold);
         }
+        let recent = address.recent;
         let address = self.guest_address(address);
         cold.address = GuestAddress::Held(address);
         if let EbpfMemoryModel::Segmented { .. } = self.options.memory {
-            self.find_segment(address, transfer.stores());
+            self.find_row(address, recent, transfer.stores());
             self.asm.cmp(EXPECTED, OPERAND, Width::W64);
             self.asm.b_cond(Condition::HigherOrSame, entry);
-            self.asm.load_field(OPERAND, SITE, ROW_HOST_BASE);
+            self.load_host_base(recent);
             let translated = self.asm.new_label();
             self.asm.bind(translated);
             cold.translated = Some(translated);
@@ -225,20 +234,43 @@ impl Lowerer<'_> {
         (host, cold)
     }
 
-    /// Look up the segment row of the guest address in `address`: the row goes
-    /// to `SITE`, the offset in the segment to `EXPECTED` and the limit to
-    /// `OPERAND`.
-    fn find_segment(&mut self, address: u8, store: bool) {
+    /// Offset of a recent row from the segment table, which `LOAD_BASE` holds.
+    fn recent_offset(row: u8) -> i32 {
+        State::recent(row) - State::SEGMENTS
+    }
+
+    /// Put the offset of the guest address in `address` in the region of a row
+    /// into `EXPECTED` and the limit into `OPERAND`. Without a recent row, the
+    /// address selects the segment, whose row goes to `SITE`.
+    fn find_row(&mut self, address: u8, recent: Option<u8>, store: bool) {
         let asm = &mut self.asm;
-        asm.extract(SITE, address, 32, 3, Width::W64);
-        asm.add_shifted(SITE, LOAD_BASE, SITE, ROW_SHIFT);
+        let (row, offset) = match recent {
+            Some(row) => (LOAD_BASE, Self::recent_offset(row)),
+            None => {
+                asm.extract(SITE, address, 32, 3, Width::W64);
+                asm.add_shifted(SITE, LOAD_BASE, SITE, ROW_SHIFT);
+                (SITE, 0)
+            }
+        };
         if store {
-            asm.load_field(EXPECTED, SITE, ROW_GUEST_BASE);
-            asm.load_field(OPERAND, SITE, ROW_STORE_LIMIT);
+            asm.load_pair(EXPECTED, OPERAND, row, offset + ROW_GUEST_BASE);
         } else {
-            asm.load_pair(EXPECTED, OPERAND, SITE, ROW_GUEST_BASE);
+            asm.load_pair(OPERAND, EXPECTED, row, offset + ROW_LOAD_LIMIT);
         }
         asm.sub(EXPECTED, address, EXPECTED, Width::W64);
+    }
+
+    /// Put the host address of the region that [`Self::find_row`] found into
+    /// `OPERAND`.
+    fn load_host_base(&mut self, recent: Option<u8>) {
+        match recent {
+            // A single load does not reach all rows.
+            Some(row) => {
+                let offset = Self::recent_offset(row) + ROW_STORE_LIMIT;
+                self.asm.load_pair(ZERO, OPERAND, LOAD_BASE, offset);
+            }
+            None => self.asm.load_field(OPERAND, SITE, ROW_HOST_BASE),
+        }
     }
 
     /// Check the object of `bytes` bytes at `address` and put its host address
@@ -247,8 +279,9 @@ impl Lowerer<'_> {
         /// Condition flags of `HS`.
         const CARRY: u32 = 0b0010;
         let location = LOCATIONS[usize::from(slot)];
+        let recent = address.recent;
         let address = self.guest_address(address);
-        self.find_segment(address, store);
+        self.find_row(address, recent, store);
         // The limit is for starts of the widest access.
         let excess = bytes.saturating_sub(WIDEST_ACCESS as u32);
         if excess == 0 {
@@ -268,13 +301,14 @@ impl Lowerer<'_> {
         let done = self.asm.new_label();
         self.mark_cold();
         self.asm.b_cond(Condition::HigherOrSame, entry);
-        self.asm.load_field(OPERAND, SITE, ROW_HOST_BASE);
+        self.load_host_base(recent);
         self.asm.add(location, OPERAND, EXPECTED, Width::W64);
         self.asm.bind(done);
         self.cold_locations.push(ColdLocation {
             entry,
             done,
             address,
+            recent,
             location,
             bytes,
             store,
@@ -286,8 +320,7 @@ impl Lowerer<'_> {
         self.asm.bind(cold.entry);
         self.pass_address(GuestAddress::Held(cold.address));
         self.asm.mov_constant(TEMP1, u64::from(cold.bytes));
-        let thunk = self.translation(cold.store, Extent::Object);
-        self.call_thunk(thunk);
+        self.translate(cold.store, Extent::Object, cold.recent);
         self.asm.add(cold.location, OPERAND, EXPECTED, Width::W64);
         self.asm.select(
             cold.location,
@@ -304,8 +337,7 @@ impl Lowerer<'_> {
         self.asm.bind(cold.entry);
         self.pass_address(cold.address);
         let extent = Extent::Access(cold.access.bytes);
-        let thunk = self.translation(cold.transfer.stores(), extent);
-        self.call_thunk(thunk);
+        self.translate(cold.transfer.stores(), extent, cold.recent);
         if let Some(translated) = cold.translated {
             self.asm.b_cond(Condition::Lower, translated);
         } else {
@@ -399,7 +431,7 @@ impl Lowerer<'_> {
             }
         }
         if access.swap {
-            self.reverse_bytes(target, target, bytes);
+            self.reverse_low_bytes(target, target, bytes);
             if access.signed && bytes < 8 {
                 self.asm.sign_extend(target, target, bytes * 8, Width::W64);
             }
@@ -426,7 +458,7 @@ impl Lowerer<'_> {
             _ => self.operand(src, TEMP2),
         };
         let stored = if access.swap {
-            self.reverse_bytes(TEMP1, value, bytes);
+            self.reverse_low_bytes(TEMP1, value, bytes);
             TEMP1
         } else {
             value
@@ -632,33 +664,59 @@ impl Lowerer<'_> {
     // Translation out of line
     // ------------------------------------------------------------------
 
-    /// The thunk that translates the guest address in `ADDRESS` for one
-    /// direction and extent; `TEMP1` holds the length of an object. It returns
-    /// `LO` with the host address in [`TRANSLATED`], or `HS` when no region
-    /// holds the whole extent. It keeps `ADDRESS`, `TEMP1`, `TEMP2` and the
-    /// guest registers.
-    fn translation(&mut self, store: bool, extent: Extent) -> Label {
-        let slot = &mut self.translations[usize::from(store)][extent.index()];
-        *slot.get_or_insert_with(|| self.asm.new_label())
+    /// Translate the guest address in `ADDRESS` in a thunk for the direction
+    /// and extent; `TEMP1` holds the length of an object. The result is `LO`
+    /// with the host address in [`TRANSLATED`], or `HS` when no region holds
+    /// the whole extent. `ADDRESS`, `TEMP1`, `TEMP2` and the guest registers
+    /// stay. The region that the address is in replaces the `recent` row.
+    fn translate(&mut self, store: bool, extent: Extent, recent: Option<u8>) {
+        if let Some(row) = recent {
+            self.asm.mov_constant(SITE, State::recent(row) as u64);
+            self.asm.store_field(SITE, STATE, State::RECENT_ROW);
+        }
+        let translation = Translation {
+            store,
+            extent,
+            keeps_row: recent.is_some(),
+        };
+        let thunk = match self.translations[translation.index()] {
+            Some(thunk) => thunk,
+            None => self.asm.new_label(),
+        };
+        self.translations[translation.index()] = Some(thunk);
+        self.call_thunk(thunk);
     }
 
     /// Emit the translation thunks that the program uses.
     pub(super) fn emit_translations(&mut self) {
-        for (store, thunks) in [false, true].into_iter().zip(self.translations) {
-            for (extent, thunk) in Extent::ALL.into_iter().zip(thunks) {
-                let Some(thunk) = thunk else {
-                    continue;
-                };
-                self.asm.bind(thunk);
-                if let EbpfMemoryModel::Segmented {
-                    stack_gap: Some(frame_bits),
-                } = self.options.memory
-                {
-                    self.translate_gapped_address(extent, frame_bits);
-                }
-                self.search_regions(store, extent);
+        for translation in Translation::all() {
+            let Some(thunk) = self.translations[translation.index()] else {
+                continue;
+            };
+            self.asm.bind(thunk);
+            if let EbpfMemoryModel::Segmented {
+                stack_gap: Some(frame_bits),
+            } = self.options.memory
+            {
+                self.translate_gapped_address(translation, frame_bits);
             }
+            self.search_regions(translation);
         }
+    }
+
+    /// Write the recent row that [`State::RECENT_ROW`] names. The address in
+    /// `ADDRESS` is at the offset in `EXPECTED` of its region, whose host
+    /// address is in `OPERAND` and whose limit in `SITE`. Uses `TEMP0`.
+    fn keep_row(&mut self, writable: bool) {
+        let asm = &mut self.asm;
+        asm.load_field(TEMP0, STATE, State::RECENT_ROW);
+        asm.add(TEMP0, STATE, TEMP0, Width::W64);
+        asm.store_field(SITE, TEMP0, ROW_LOAD_LIMIT);
+        let store_limit = if writable { SITE } else { ZERO };
+        asm.store_field(store_limit, TEMP0, ROW_STORE_LIMIT);
+        asm.sub(SITE, ADDRESS, EXPECTED, Width::W64);
+        asm.store_field(SITE, TEMP0, ROW_GUEST_BASE);
+        asm.store_field(OPERAND, TEMP0, ROW_HOST_BASE);
     }
 
     /// Return `LO`.
@@ -669,7 +727,16 @@ impl Lowerer<'_> {
     }
 
     /// Look for a region that holds the whole extent and return.
-    fn search_regions(&mut self, store: bool, extent: Extent) {
+    fn search_regions(&mut self, translation: Translation) {
+        /// Distance of a field from the end of its row.
+        const fn before_end(field: usize) -> i32 {
+            field as i32 - REGION_ROW_BYTES as i32
+        }
+        let Translation {
+            store,
+            extent,
+            keeps_row,
+        } = translation;
         let table = if store {
             State::STORE_REGIONS
         } else {
@@ -698,8 +765,16 @@ impl Lowerer<'_> {
             }
             asm.b_cond(Condition::Lower, test);
         }
-        let host_base = core::mem::offset_of!(EbpfRegionRow, host_base) as i32;
-        asm.load(OPERAND, SITE, host_base - REGION_ROW_BYTES as i32, 8, false);
+        let host_base = before_end(core::mem::offset_of!(EbpfRegionRow, host_base));
+        asm.load(OPERAND, SITE, host_base, 8, false);
+        if keeps_row {
+            let len = before_end(core::mem::offset_of!(EbpfRegionRow, len));
+            asm.load(SITE, SITE, len, 8, false);
+            asm.subs_immediate(SITE, SITE, WIDEST_ACCESS as u32 - 1, Width::W64);
+            asm.select(SITE, SITE, ZERO, Condition::HigherOrSame, Width::W64);
+            // Every region of the store table can also be loaded from.
+            self.keep_row(store);
+        }
         self.return_translated();
 
         let asm = &mut self.asm;
@@ -715,7 +790,10 @@ impl Lowerer<'_> {
     /// the end of its frame in the backing; the fields of an object have to be
     /// in one frame, because each is translated on its own. Continues behind
     /// this code when the extent is outside the stack.
-    fn translate_gapped_address(&mut self, extent: Extent, frame_bits: u32) {
+    fn translate_gapped_address(&mut self, translation: Translation, frame_bits: u32) {
+        let Translation {
+            extent, keeps_row, ..
+        } = translation;
         let asm = &mut self.asm;
         let outside = asm.new_label();
         asm.load_field(OPERAND, STATE, State::STACK_BASE);
@@ -750,8 +828,35 @@ impl Lowerer<'_> {
                 asm.cbnz(OPERAND, outside, Width::W64);
             }
         }
-        asm.load_field(OPERAND, STATE, State::STACK_HOST);
+        if keeps_row {
+            self.keep_frame(frame_bits);
+        } else {
+            asm.load_field(OPERAND, STATE, State::STACK_HOST);
+        }
         self.return_translated();
         self.asm.bind(outside);
+    }
+
+    /// Keep the frame of a gapped stack as a recent row. The offset in the
+    /// backing is in `EXPECTED`; the host address goes to [`TRANSLATED`].
+    fn keep_frame(&mut self, frame_bits: u32) {
+        let asm = &mut self.asm;
+        let last = (1u64 << frame_bits) - (WIDEST_ACCESS - 1);
+        // Offset in the frame, and start of the frame in the backing.
+        asm.extract(SITE, EXPECTED, 0, frame_bits, Width::W64);
+        asm.sub(EXPECTED, EXPECTED, SITE, Width::W64);
+        // The backing can end within the frame.
+        asm.load_field(OPERAND, STATE, State::STACK_LIMIT);
+        asm.subs(OPERAND, OPERAND, EXPECTED, Width::W64);
+        asm.select(OPERAND, OPERAND, ZERO, Condition::HigherOrSame, Width::W64);
+        asm.mov_constant(TEMP0, last);
+        asm.cmp(OPERAND, TEMP0, Width::W64);
+        asm.select(TEMP0, OPERAND, TEMP0, Condition::Lower, Width::W64);
+
+        asm.load_field(OPERAND, STATE, State::STACK_HOST);
+        asm.add(OPERAND, OPERAND, EXPECTED, Width::W64);
+        asm.mov(EXPECTED, SITE, Width::W64);
+        asm.mov(SITE, TEMP0, Width::W64);
+        self.keep_row(true);
     }
 }

@@ -82,8 +82,9 @@ impl Aarch64Lowerer {
         } else {
             (Self::host_access_table(access), interpreted)
         };
+        let address = &access.address;
         let mut probe =
-            self.emit_fast_tlb_probe_in(table, &access.address, &operands, bytes, true)?;
+            self.emit_fast_tlb_probe_in(guest_pc, table, address, &operands, bytes, true)?;
         if !access.stores() {
             self.emit_exclusive_load(access.host, base, bytes, &mut probe)?;
         } else {

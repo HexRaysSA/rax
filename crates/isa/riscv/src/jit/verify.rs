@@ -51,6 +51,7 @@ impl RiscVCpu {
         if left_in_instruction {
             // The effects of its first accesses belong to no complete
             // instruction. With this budget native code ends before it.
+            self.jit.left = None;
             if run.consumed < entry_instructions {
                 return NativeRun::INTERPRET;
             }
@@ -61,7 +62,7 @@ impl RiscVCpu {
             && self.vstart == 0
             && self.skips_elements_before(native_vstart)
         {
-            // The interpreter will resume the access where native code waits.
+            // The runtime will resume the access where native code waits.
             self.vstart = native_vstart;
         }
 

@@ -226,7 +226,22 @@ fn escape(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, opcode: u8) -> Result<Op
     };
     let default_16 = !vcpu.sregs.cs.l && !vcpu.sregs.cs.db;
     let operand_16 = ctx.operand_size_override != default_16;
-    match x87_form(opcode, is_memory, modrm, operand_16) {
+    let form = x87_form(opcode, is_memory, modrm, operand_16);
+    execute_escape(vcpu, [opcode, modrm], form, addr, ctx.cursor as u64)
+}
+
+/// Execute the x87 instruction with the opcode and ModRM byte `encoding`. A
+/// memory operand is at the linear address `addr`, which is in the stack segment
+/// if the flag is set. `length` is that of the instruction.
+pub(crate) fn execute_escape(
+    vcpu: &mut X86_64Vcpu,
+    encoding: [u8; 2],
+    form: X87Form,
+    addr: Option<(u64, bool)>,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let [opcode, modrm] = encoding;
+    match form {
         X87Form::Invalid => {
             vcpu.inject_exception(6, None)?;
             return Ok(None);
@@ -320,7 +335,7 @@ fn escape(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, opcode: u8) -> Result<Op
             }
         }
     }
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }
 

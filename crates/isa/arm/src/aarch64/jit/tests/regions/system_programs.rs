@@ -242,7 +242,7 @@ fn prepare(side: &mut Side, words: &[u32], seed: u64) -> u64 {
             .write_u64(level3 + (page >> 12) * 8, descriptor)
             .unwrap();
     }
-    for (index, word) in words.iter().chain([&BRK]).enumerate() {
+    for (index, word) in words.iter().chain([&UDF]).enumerate() {
         let address = PHYSICAL + CODE + 4 * index as u64;
         memory.write_u32(address, *word).unwrap();
     }
@@ -395,12 +395,15 @@ fn kernel_programs_match_the_interpreter() {
     let mut sides = new_sides();
     let mut executed = 0;
     let mut interrupts = 0;
+    let mut level_changes = 0;
     let mut failures = Vec::new();
     for seed in first..first + programs {
         let words = program(&mut Random(seed));
+        let level_changes_before = sides[0].cpu.jit_native_level_changes();
         let (attempts, failure) = compare_programs(&mut sides, &words, seed);
         executed += attempts;
         interrupts += sides[1].cpu.get_x(INTERRUPTS);
+        level_changes += sides[0].cpu.jit_native_level_changes() - level_changes_before;
         if let Some(failure) = failure {
             let (words, failure) = reduce(&mut sides, &words, seed, failure);
             failures.push(format!("seed {seed}: {words:#010x?}: {failure}"));
@@ -413,9 +416,13 @@ fn kernel_programs_match_the_interpreter() {
     let native = native_instructions(&sides[0].cpu);
     println!(
         "{executed} instructions of {programs} programs, {native} in native code, \
-         {interrupts} interrupts"
+         {interrupts} interrupts, {level_changes} level changes in native code"
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(native > 40 * programs, "only {native} native instructions");
     assert!(interrupts > programs / 2, "only {interrupts} interrupts");
+    assert!(
+        level_changes > programs,
+        "only {level_changes} level changes in native code"
+    );
 }

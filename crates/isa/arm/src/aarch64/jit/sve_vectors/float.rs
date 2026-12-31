@@ -6,6 +6,7 @@
 
 use super::builder::*;
 use super::*;
+use crate::aarch64::execute::math::{FPCR_AH, FPCR_NEP};
 
 /// The Advanced SIMD opcodes for halfwords and for words. That for doublewords
 /// is the one for words with bit 22 set.
@@ -20,6 +21,10 @@ const fn forms(half: u32, single: u32) -> Forms {
 }
 
 impl Forms {
+    pub(super) fn single(self) -> u32 {
+        self.single
+    }
+
     /// `None` for BF16, which has the element size 0.
     pub(super) fn sized(self, size: u32) -> Option<u32> {
         match size {
@@ -344,13 +349,17 @@ impl Builder {
     fn scalar_elements(&mut self, size: u32, opcode: u32, rn: u32) -> u32 {
         let result = self.temporary();
         let element = self.temporary();
+        let other = if self.alternates(FPCR_NEP) {
+            self.temporary()
+        } else {
+            element
+        };
         for index in 0..16 >> size {
             self.element_to_scalar(size, element, rn, index);
-            if index == 0 {
-                self.two(opcode, result, element);
-            } else {
-                self.two(opcode, element, element);
-                self.insert(size, result, index, element, 0);
+            let register = if index == 0 { result } else { other };
+            self.scalar_result(register, |builder| builder.two(opcode, register, element));
+            if index != 0 {
+                self.insert(size, result, index, register, 0);
             }
         }
         result
@@ -410,6 +419,11 @@ impl Builder {
             0b01_011010 | 0b01_011011 => self.unary(FCVTZS.half | u, source),
             0b10_011100 | 0b10_011101 => self.unary(FCVTZS.single | u, source),
             0b11_011110 | 0b11_011111 => self.unary(FCVTZS.sized(3)? | u, source),
+            // A conversion to integers does not report a denormal operand with AH,
+            // but one to doubles does.
+            0b11_011100 | 0b11_011101 if self.alternates(FPCR_AH) => {
+                self.to_integers(3, 0x9e38_0000, source)
+            }
             0b11_011100 | 0b11_011101 => {
                 let wide = self.widened(2, UZP1, source);
                 self.two(FCVTZS.sized(3)? | u, wide, wide);
@@ -448,8 +462,10 @@ impl Builder {
         for index in 0..16 >> size {
             let register = if index == 0 { result } else { element };
             self.element_to_general(size, G0, rn, index);
-            self.writes(register);
-            self.vector_word(opcode | G0 << 5 | register, RN);
+            self.scalar_result(register, |builder| {
+                builder.writes(register);
+                builder.vector_word(opcode | G0 << 5 | register, RN);
+            });
             if index != 0 {
                 self.insert(size, result, index, element, 0);
             }
@@ -542,12 +558,23 @@ impl Builder {
         // Real results subtract with rotations by 90 and 180 degrees, imaginary
         // ones with 180 and 270 degrees.
         let negative = [matches!(rotation, 1 | 2), rotation >= 2];
-        let signs = elements(size, |index| {
-            u64::from(negative[index as usize & 1]) * sign_bit(size)
-        });
-        let signs = self.constant(signs);
+        let selected = |value: u64| {
+            elements(size, |index| {
+                u64::from(negative[index as usize & 1]) * value
+            })
+        };
+        // With AH, a NaN keeps its sign.
+        let keeps_nans = self.alternates(FPCR_AH) && rotation != 0;
         let mask = self.mask(size);
-        let factor = self.binary(EOR, m, signs);
+        let factor = if keeps_nans {
+            let negated = self.unary(FNEG.sized(size)?, m);
+            let negative = self.constant(selected(u64::MAX));
+            self.three(BSL, negative, negated, m);
+            negative
+        } else {
+            let signs = self.constant(selected(sign_bit(size)));
+            self.binary(EOR, m, signs)
+        };
         self.three(AND, factor, factor, mask);
         self.three(AND, n, n, mask);
         let result = self.active(zd, mask);

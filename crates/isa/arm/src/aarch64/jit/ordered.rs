@@ -156,18 +156,22 @@ impl Transfer {
     fn sequence(self) -> OpKind {
         const AND: u32 = 0x9240_0000; // and x0, x0, #1
         const LAST_ONE: u32 = 10;
+        let is_vector = self.raw >> 26 & 1 != 0;
+        // A quadword needs the alignment of all its bytes, unlike a pair of
+        // registers (AArch64_UnalignedAccessFaults()).
+        let is_quadword = is_vector && self.accesses == 2;
+        let zero_bits = self.size + u32::from(is_quadword);
         let mut checks = Vec::new();
-        if self.size != 0 {
+        if zero_bits != 0 {
             checks.push(ArmStep::Fetch {
                 general: 0,
                 register: self.address,
             });
             checks.push(ArmStep::Instruction {
-                word: AND | (self.size - 1) << LAST_ONE,
+                word: AND | (zero_bits - 1) << LAST_ONE,
                 general: 1 << RN | 1 << RT,
             });
         }
-        let is_vector = self.raw >> 26 & 1 != 0;
         let vectors = u32::from(is_vector) << self.vector;
         let (sources, destinations) = if self.loads {
             (0, vectors)
@@ -182,6 +186,7 @@ impl Transfer {
                 address: Address::Direct(self.address),
                 bytes: self.accesses * self.bytes(),
                 stores: !self.loads,
+                tags: false,
             }),
             steps: self.steps,
             elements: None,

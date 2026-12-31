@@ -146,6 +146,8 @@ impl Recorder {
                     enabled == condition
                 }
             }),
+            // Only bytes of a load that takes place come from a store.
+            Step::Forward { data, .. } => self.is_disabled(data, condition, holds),
             Step::Value(
                 Value::Field { source, .. }
                 | Value::ByteReverse(_, source)

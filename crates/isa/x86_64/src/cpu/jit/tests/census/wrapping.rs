@@ -104,9 +104,11 @@ fn write_page_tables(mode: Mode, memory: &GuestMemoryMmap, is_present: bool) {
     }
 }
 
-/// A machine with the page tables of [`write_page_tables`].
+/// A machine with the page tables of [`write_page_tables`]. An operand in front of
+/// the boundary is at the end of guest RAM, with a guard page of the host behind
+/// it.
 pub(super) fn machine(mode: Mode, is_present: bool) -> Machine {
-    let machine = Machine::new(mode);
+    let machine = Machine::in_front_of_a_guard_page(mode);
     write_page_tables(mode, &machine.memory, is_present);
     machine
 }

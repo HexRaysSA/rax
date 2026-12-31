@@ -12,8 +12,11 @@ use crate::lower::x86_64::X86Cond;
 use super::asm::{X0, X2};
 use super::encoded_arithmetic::ArithmeticInstruction;
 use super::encoded_crypto::CryptoInstruction;
+use super::encoded_estimate::UnsignedEstimate;
 use super::encoded_float::{FloatInstruction, SCALAR_DOUBLE};
 use super::encoded_half::HalfInstruction;
+use super::encoded_narrow::NarrowInstruction;
+use super::encoded_products::ProductInstruction;
 use super::encoded_vector::VectorInstruction;
 use super::float_convert::CONVERT_TRUNCATE;
 use super::float_environment::FloatControls;
@@ -126,6 +129,12 @@ enum FlagInstruction {
         /// NZCV if the condition does not hold, with N in bit 3.
         otherwise: u32,
     },
+    /// `FCMP` and, if `signaling`, `FCMPE`.
+    Compare {
+        precision: FpPrecision,
+        signaling: bool,
+        with_zero: bool,
+    },
     /// `FJCVTZS`: convert to a word and set Z if the number is that word.
     ToWord,
     /// `RMIF`: replace the flags in `mask` by bits of a register.
@@ -136,18 +145,25 @@ enum FlagInstruction {
 
 impl FlagInstruction {
     fn decode(word: Word) -> Option<Self> {
+        let precision = match word.field(22, 2) {
+            0 => Some(FpPrecision::F32),
+            1 => Some(FpPrecision::F64),
+            3 => Some(FpPrecision::F16),
+            _ => None,
+        };
         if word.matches(0xff20_0c00, 0x1e20_0400) {
-            let precision = match word.field(22, 2) {
-                0 => FpPrecision::F32,
-                1 => FpPrecision::F64,
-                3 => FpPrecision::F16,
-                _ => return None,
-            };
             return Some(Self::ConditionalCompare {
                 condition: condition(word.field(12, 4)),
-                precision,
+                precision: precision?,
                 signaling: word.bit(4),
                 otherwise: word.field(0, 4),
+            });
+        }
+        if word.matches(0xff20_fc07, 0x1e20_2000) {
+            return Some(Self::Compare {
+                precision: precision?,
+                signaling: word.bit(4),
+                with_zero: word.bit(3),
             });
         }
         if word.matches(0xffff_fc00, 0x1e7e_0000) {
@@ -170,6 +186,9 @@ impl FlagInstruction {
             Self::ConditionalCompare {
                 precision: FpPrecision::F16,
                 ..
+            } | Self::Compare {
+                precision: FpPrecision::F16,
+                ..
             }
         );
         !half || host.f16c && controls.has_ieee_halves()
@@ -183,6 +202,11 @@ enum Instruction {
     Arithmetic(ArithmeticInstruction),
     Float(FloatInstruction),
     Half(HalfInstruction),
+    Narrow(NarrowInstruction),
+    /// `URECPE` and `URSQRTE`.
+    UnsignedEstimate(UnsignedEstimate),
+    /// It sets and restores the host's floating-point environment itself.
+    Product(ProductInstruction),
     Crypto(CryptoInstruction),
     Flags(FlagInstruction),
 }
@@ -194,6 +218,9 @@ impl Instruction {
             .or_else(|| ArithmeticInstruction::decode(word).map(Self::Arithmetic))
             .or_else(|| FloatInstruction::decode(word).map(Self::Float))
             .or_else(|| HalfInstruction::decode(word).map(Self::Half))
+            .or_else(|| NarrowInstruction::decode(word).map(Self::Narrow))
+            .or_else(|| UnsignedEstimate::decode(word).map(Self::UnsignedEstimate))
+            .or_else(|| ProductInstruction::decode(word).map(Self::Product))
             .or_else(|| CryptoInstruction::decode(word).map(Self::Crypto))
             .or_else(|| FlagInstruction::decode(word).map(Self::Flags))
     }
@@ -211,7 +238,11 @@ impl Aarch64X86_64Lowerer {
     /// The instruction `raw` if this host has inline code for it.
     fn inline_instruction(&self, raw: u32) -> Option<Instruction> {
         Instruction::decode(Word(raw)).filter(|instruction| match instruction {
-            Instruction::Vector(_) | Instruction::Arithmetic(_) => true,
+            Instruction::Vector(_)
+            | Instruction::Arithmetic(_)
+            | Instruction::Narrow(_)
+            | Instruction::UnsignedEstimate(_)
+            | Instruction::Product(_) => true,
             Instruction::Float(instruction) => instruction.is_inline(&self.host, self.controls),
             Instruction::Half(instruction) => instruction.is_inline(&self.host, self.controls),
             Instruction::Crypto(instruction) => instruction.is_inline(&self.host),
@@ -231,8 +262,11 @@ impl Aarch64X86_64Lowerer {
             Some(
                 Instruction::Float(_)
                     | Instruction::Half(_)
+                    | Instruction::Narrow(_)
                     | Instruction::Flags(
-                        FlagInstruction::ConditionalCompare { .. } | FlagInstruction::ToWord
+                        FlagInstruction::ConditionalCompare { .. }
+                            | FlagInstruction::Compare { .. }
+                            | FlagInstruction::ToWord
                     )
             )
         )
@@ -274,6 +308,14 @@ impl Aarch64X86_64Lowerer {
             }
             Some(Instruction::Float(instruction)) => self.lower_encoded_float(word, instruction),
             Some(Instruction::Half(instruction)) => self.lower_encoded_half(word, instruction),
+            Some(Instruction::Narrow(instruction)) => self.lower_encoded_narrow(word, instruction),
+            Some(Instruction::UnsignedEstimate(estimate)) => {
+                self.lower_unsigned_estimate(word, estimate)?;
+                Ok(Vec::new())
+            }
+            Some(Instruction::Product(instruction)) => {
+                self.lower_encoded_product(word, instruction)
+            }
             Some(Instruction::Crypto(instruction)) => {
                 self.lower_encoded_crypto(word, instruction)?;
                 Ok(Vec::new())
@@ -302,7 +344,7 @@ impl Aarch64X86_64Lowerer {
                 let holds = self.emit_condition(condition)?;
                 let skips = self.emit_jump_unless(holds)?;
                 let mut slow = self.begin_float();
-                self.emit_encoded_compare(word, precision, signaling, &mut slow)?;
+                self.emit_encoded_compare(word, precision, signaling, false, &mut slow)?;
                 self.store_host_nzcv();
                 self.set_stored_nzcv();
                 if !skips.is_empty() {
@@ -311,6 +353,17 @@ impl Aarch64X86_64Lowerer {
                     self.emit_store_constant_nzcv(i64::from(otherwise) << 28);
                     self.patch_rel32_to_current(done)?;
                 }
+                return Ok(slow);
+            }
+            FlagInstruction::Compare {
+                precision,
+                signaling,
+                with_zero,
+            } => {
+                let mut slow = self.begin_float();
+                self.emit_encoded_compare(word, precision, signaling, with_zero, &mut slow)?;
+                self.store_host_nzcv();
+                self.set_stored_nzcv();
                 return Ok(slow);
             }
             FlagInstruction::ToWord => {
@@ -405,8 +458,8 @@ mod tests {
             ..operation
         };
         assert!(!lowers_encoded_instruction(&renamed));
-        // urecpe v0.4s, v1.4s
-        let estimate = ArmHostOp::decode(0x4ea1_c820).unwrap();
-        assert!(!lowers_encoded_instruction(&estimate));
+        // tbl v0.8b, { v1.16b }, v0.8b is a table lookup of the IR.
+        let table = ArmHostOp::decode(0x0e00_0020).unwrap();
+        assert!(!lowers_encoded_instruction(&table));
     }
 }

@@ -1466,6 +1466,10 @@ impl Aarch64Lowerer {
             } if self.pauth_helpers => self.emit_pauth_control_exit(),
             Terminator::Branch { target } => {
                 self.emit_typed_link()?;
+                if self.lower_linked_call(block.id, *target)? {
+                    return Ok(());
+                }
+                self.emit_linked_return(block)?;
                 self.lower_branch_edge(block.id, *target)
             }
             Terminator::CondBranch {

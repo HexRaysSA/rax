@@ -194,6 +194,12 @@ impl CoreContext {
         let mut supervisor = |csr: Csr| cpu.ext_csr.remove(&(csr as u16)).unwrap_or(0);
         [cpu.stvec, cpu.sscratch, cpu.scause, cpu.stval] =
             [Csr::Stvec, Csr::Sscratch, Csr::Scause, Csr::Stval].map(&mut supervisor);
+        // Xsoteria has a register of its own at this address.
+        cpu.satp = if cpu.cfg.isa.xsoteria {
+            0
+        } else {
+            cpu.ext_csr.remove(&SATP).unwrap_or(0)
+        };
     }
 }
 
@@ -228,6 +234,7 @@ impl RiscVCpu {
             stvec,
             scause,
             stval,
+            satp,
             cycle,
             time,
             instret,
@@ -254,12 +261,13 @@ impl RiscVCpu {
         // The format keeps these registers in the sparse table, where an absent
         // row means zero.
         let supervisor = [
-            (Csr::Stvec, stvec),
-            (Csr::Sscratch, sscratch),
-            (Csr::Scause, scause),
-            (Csr::Stval, stval),
+            (Csr::Stvec as u16, stvec),
+            (Csr::Sscratch as u16, sscratch),
+            (Csr::Scause as u16, scause),
+            (Csr::Stval as u16, stval),
+            (SATP, satp),
         ];
-        let supervisor = supervisor.map(|(csr, &value)| (csr as u16, value));
+        let supervisor = supervisor.map(|(csr, &value)| (csr, value));
         let mut vendor: Vec<_> = ext_csr.iter().map(|(&n, &value)| (n, value)).collect();
         vendor.extend(supervisor.into_iter().filter(|&(_, value)| value != 0));
         vendor.sort_unstable_by_key(|row| row.0);

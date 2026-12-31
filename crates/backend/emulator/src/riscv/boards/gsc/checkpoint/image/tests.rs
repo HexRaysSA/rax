@@ -588,6 +588,34 @@ fn gsc_physical_reservations_capture_validity_and_publish_after_ram() {
     }
 }
 
+/// The image holds the address in the core and in the physical record, each behind the
+/// tag of an `Option`.
+#[test]
+fn gsc_misaligned_reservations_are_rejected() {
+    let address = |value: u64| [&[1][..], &value.to_le_bytes()].concat();
+    let (aligned, misaligned) = (address(0x800), address(0x802));
+    let mut src = source();
+    src.bridge
+        .mem
+        .write_slice(&0x1005_22afu32.to_le_bytes(), GuestAddress(CODE))
+        .unwrap();
+    src.cpu.set_x(10, 0x800);
+    src.step_insn().unwrap();
+    let mut raw = Image::capture(&src).unwrap().encode().unwrap();
+    assert!(Image::decode(&raw).is_ok());
+
+    let mut replaced = 0;
+    for start in 0..raw.len() - aligned.len() {
+        let field = &mut raw[start..start + aligned.len()];
+        if field == aligned {
+            field.copy_from_slice(&misaligned);
+            replaced += 1;
+        }
+    }
+    assert_eq!(replaced, 2);
+    assert!(Image::decode(&raw).is_err());
+}
+
 #[test]
 fn gsc_legacy_active_reservations_reject_without_invented_width() {
     for active in [false, true] {

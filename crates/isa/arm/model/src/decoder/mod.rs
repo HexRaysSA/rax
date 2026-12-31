@@ -275,6 +275,35 @@ impl DecodedInsn {
         self.operands.extend(ops);
         self
     }
+
+    /// Whether an AArch32 instruction has the permissions of User mode for its
+    /// access in every mode: LDRT, STRT and their byte and halfword forms.
+    ///
+    /// A32 has the encodings of a post-indexed form with W set. The halfword
+    /// and signed ones are UNPREDICTABLE before ARMv6T2 (ARM DDI 0100I, A5.3),
+    /// and this includes them. T32 has forms with an offset, whose encodings
+    /// belong to a literal load if the base is the PC.
+    pub fn accesses_as_user(&self) -> bool {
+        const A32_INDEXING: u32 = 1 << 24 | 1 << 21;
+        const T32_BASE: u32 = 0xf << 16;
+        let is_form = if self.state.is_thumb() {
+            self.raw & 0xfe80_0f00 == 0xf800_0e00 && self.raw & T32_BASE != T32_BASE
+        } else {
+            self.raw & A32_INDEXING == 1 << 21
+        };
+        is_form
+            && matches!(
+                self.mnemonic,
+                Mnemonic::LDR
+                    | Mnemonic::LDRB
+                    | Mnemonic::LDRH
+                    | Mnemonic::LDRSB
+                    | Mnemonic::LDRSH
+                    | Mnemonic::STR
+                    | Mnemonic::STRB
+                    | Mnemonic::STRH
+            )
+    }
 }
 
 /// Instruction mnemonic enumeration.

@@ -14,8 +14,9 @@ use std::ops::Range;
 /// A gather or a scatter has 64 elements and one range.
 const TRIAL_MISSES: u32 = MISSES + 65;
 
-/// RAM before native code could write to it. Images can overlap.
-struct Image {
+/// RAM before native code or a function of the vCPU could write to it. Images
+/// can overlap.
+pub(super) struct Image {
     host: *mut u8,
     before: Vec<u8>,
     native: Vec<u8>,
@@ -25,13 +26,18 @@ impl Image {
     /// The caller has found the bytes in readable and writable RAM. The vCPU
     /// keeps it alive, and no other CPU runs on it.
     fn take(host: *mut u8, bytes: usize) -> Self {
-        let mut image = Self {
-            host,
-            before: vec![0; bytes],
-            native: Vec::new(),
-        };
+        let mut image = Self::replaced(host, vec![0; bytes]);
         image.before = image.read();
         image
+    }
+
+    /// The same for bytes that a store has replaced since then.
+    pub(super) fn replaced(host: *mut u8, before: Vec<u8>) -> Self {
+        Self {
+            host,
+            before,
+            native: Vec::new(),
+        }
     }
 
     fn read(&self) -> Vec<u8> {
@@ -41,8 +47,25 @@ impl Image {
         bytes
     }
 
+    /// Compare what native code left with the bytes that are there now.
+    pub(super) fn compare(&self, label: impl Fn() -> String) {
+        let interpreted = self.read();
+        let count = interpreted.len();
+        if let Some(index) = (0..count).find(|&i| self.native[i] != interpreted[i]) {
+            let offset = (self.host as usize + index) % PAGE as usize;
+            let shown = index..(index + 16).min(count);
+            panic!(
+                "{} left different memory at page offset {offset:#x}: native {:02x?}, \
+                 interpreter {:02x?}",
+                label(),
+                &self.native[shown.clone()],
+                &interpreted[shown],
+            );
+        }
+    }
+
     /// Restore all bytes and keep what native code left in them.
-    fn swap_all(images: &mut [Self]) {
+    pub(super) fn swap_all(images: &mut [Self]) {
         for image in images.iter_mut() {
             image.native = image.read();
         }
@@ -65,7 +88,7 @@ struct Trial {
 
 impl HexagonVcpu {
     /// Do the access that the packet has just stopped at, like for one that
-    /// runs alone.
+    /// runs alone. The error says why the packet needs the vCPU.
     fn try_access(
         &mut self,
         regions: &mut Regions,
@@ -73,15 +96,19 @@ impl HexagonVcpu {
         miss: Miss,
         supplies: &mut Supplies,
         trial: &mut Trial,
-    ) -> Option<()> {
-        let Served::Yes = self.supply(regions, at, miss, supplies)? else {
-            return None;
-        };
+    ) -> std::result::Result<(), Stop> {
+        match self.supply(regions, at, miss, supplies) {
+            Some(Served::Yes) => {}
+            Some(Served::Refused(error)) => return Err(Stop::Fault(at, error)),
+            Some(Served::No) => return Err(Stop::Access(at, miss)),
+            None => return Err(Stop::Packet(at)),
+        }
         if let Some((logical, bytes)) = supplies.accesses.last().and_then(Access::direct) {
-            let host = atomic_ram::contiguous_host_ptr(&self.mem, logical, bytes)?;
+            let host = atomic_ram::contiguous_host_ptr(&self.mem, logical, bytes);
+            let host = host.ok_or(Stop::Packet(at))?;
             trial.images.push(Image::take(host, bytes));
         }
-        Some(())
+        Ok(())
     }
 
     /// Store what a packet has left for the vCPU, without a report.
@@ -111,17 +138,17 @@ impl HexagonVcpu {
         }
     }
 
-    /// Run one packet in native code from the current registers. None if it
-    /// needs the vCPU. No memory changed in that case.
+    /// Run one packet in native code from the current registers. The error says
+    /// why it needs the vCPU. No memory changed in that case.
     fn trial(
         &mut self,
         regions: &mut Regions,
         at: Position,
         trial: &mut Trial,
-    ) -> Option<HexagonRegisters> {
+    ) -> std::result::Result<HexagonRegisters, Stop> {
         let mut supplies = None;
         let registers = self.trial_packet(regions, at, trial, &mut supplies);
-        if registers.is_some()
+        if registers.is_ok()
             && let Some(supplies) = &supplies
         {
             self.finish_stores(regions, supplies, trial);
@@ -136,20 +163,24 @@ impl HexagonVcpu {
         at: Position,
         trial: &mut Trial,
         supplies: &mut Option<Supplies>,
-    ) -> Option<HexagonRegisters> {
+    ) -> std::result::Result<HexagonRegisters, Stop> {
         regions.space.frame.clear_pages();
         self.stage(regions, at.region);
         let mut misses = 0;
-        let pc = loop {
-            let (_, retired, exit) = regions.run(at, 1)?;
+        let (pc, trapped) = loop {
+            let (_, retired, exit) = regions.run(at, 1).ok_or(Stop::Packet(at))?;
             match (retired, exit) {
-                (1, RegionExit::Leave { pc } | RegionExit::Budget { pc }) => break pc,
-                (1, RegionExit::Packet { index, .. }) => break regions.region(at.region).pc(index),
+                (1, RegionExit::Leave { pc } | RegionExit::Budget { pc }) => break (pc, false),
+                (1, RegionExit::Packet { index, .. }) => {
+                    break (regions.region(at.region).pc(index), false);
+                }
+                (1, RegionExit::Switch { pc, trap }) => break (pc, trap),
                 (0, RegionExit::Packet { miss, .. }) => {
-                    let miss: Miss = miss?;
+                    let miss: Miss = miss.ok_or(Stop::Packet(at))?;
                     misses += 1;
                     if misses > TRIAL_MISSES {
-                        return None;
+                        // Its range does not fit into one mapping.
+                        return Err(Stop::Access(at, miss));
                     }
                     let is_page = matches!(miss.need, Need::Page(_));
                     if let Some(supplies) = supplies.as_mut().filter(|_| is_page) {
@@ -164,7 +195,7 @@ impl HexagonVcpu {
                             }
                         }
                         Some(_) => {}
-                        None if supplies.is_some() => return None,
+                        None if supplies.is_some() => return Err(Stop::Access(at, miss)),
                         None => {
                             // The packet starts again, without the table.
                             images.clear();
@@ -182,8 +213,14 @@ impl HexagonVcpu {
         let frame = &regions.space.frame;
         frame.store(&mut registers, regions.changed);
         frame.store_vectors(&mut registers, regions.changed);
+        // The packet counts itself, as in `retire_native`.
+        let packets = regions.written_count().unwrap_or(self.packet_count());
+        let counted = self.packet_count_step() * u64::from(!trapped);
+        let packets = packets.wrapping_add(counted);
+        registers.c[18] = packets as u32;
+        registers.c[19] = (packets >> 32) as u32;
         registers.set_pc(pc);
-        Some(registers)
+        Ok(registers)
     }
 
     /// Execute the packet at `at` in both engines. The interpreter's result
@@ -223,10 +260,23 @@ impl HexagonVcpu {
         if let Some(reservation) = monitor {
             self.monitor.mark(reservation.address, reservation.size);
         }
-        // The frame is ahead of the vCPU, which executes the packet again.
+        // The frame is ahead of the vCPU, which executes the packet again. A
+        // timer can raise a line behind it.
+        let expires = self.packets_until_event() <= 1;
+        let events = Registers {
+            supervisor: if expires {
+                regions.events.supervisor & !Registers::VOLATILE
+            } else {
+                regions.events.supervisor
+            },
+            ..Registers::default()
+        };
         let system: Vec<_> = regions
             .changed
             .system()
+            .chain(events.system())
+            // IAD shows the same.
+            .filter(|&register| register != SystemRegister::Answered)
             .map(|register| (register, regions.space.frame.system(register)))
             .collect();
         regions.loaded = false;
@@ -234,8 +284,9 @@ impl HexagonVcpu {
         regions.vectors = Registers::default();
         regions.system = Registers::default();
         regions.space.frame.clear_pages();
-        let Some(mut native) = native else {
-            return Stop::Packet(at);
+        let mut native = match native {
+            Ok(native) => native,
+            Err(stop) => return stop,
         };
         Image::swap_all(&mut images);
         let pc = self.regs.pc();
@@ -254,24 +305,24 @@ impl HexagonVcpu {
             "{} retired in native code, but the interpreter returned {result:?}",
             label()
         );
-        // Regions do not touch the counters. The vCPU advances them.
-        for index in [14, 15, 18, 19, 30, 31] {
+        // Regions do not touch the clocks. The vCPU advances them.
+        for index in [14, 15, 30, 31] {
             native.c[index] = self.regs.c[index];
         }
-        let mut differences = differences(&native, &self.regs);
+        let mut found = differences(&native, &self.regs);
         for (register, value) in system {
             let expected = self.system_register(register);
             if value != expected {
-                differences.push(format!(
+                found.push(format!(
                     "{register:?}: native {value:#x}, interpreter {expected:#x}"
                 ));
             }
         }
         assert!(
-            differences.is_empty(),
+            found.is_empty(),
             "{} has different results:\n  {}",
             label(),
-            differences.join("\n  ")
+            found.join("\n  ")
         );
         if reserves {
             let native = reserved.map(|bytes| (bytes.host, bytes.bytes as usize));
@@ -279,19 +330,7 @@ impl HexagonVcpu {
             assert_eq!(native, interpreted, "reservation of {}", label());
         }
         for image in &images {
-            let interpreted = image.read();
-            let count = interpreted.len();
-            if let Some(index) = (0..count).find(|&i| image.native[i] != interpreted[i]) {
-                let offset = (image.host as usize + index) % PAGE as usize;
-                let shown = index..(index + 16).min(count);
-                panic!(
-                    "{} left different memory at page offset {offset:#x}: native {:02x?}, \
-                     interpreter {:02x?}",
-                    label(),
-                    &image.native[shown.clone()],
-                    &interpreted[shown],
-                );
-            }
+            image.compare(label);
         }
         self.jit.stats.verified_packets += 1;
         *steps += 1;
@@ -299,7 +338,10 @@ impl HexagonVcpu {
     }
 }
 
-fn differences(native: &HexagonRegisters, interpreter: &HexagonRegisters) -> Vec<String> {
+pub(super) fn differences(
+    native: &HexagonRegisters,
+    interpreter: &HexagonRegisters,
+) -> Vec<String> {
     fn compare<T: PartialEq + std::fmt::LowerHex>(
         result: &mut Vec<String>,
         name: &str,

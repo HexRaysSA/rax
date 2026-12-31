@@ -1,8 +1,31 @@
 //! Single-instruction execution and precise exception boundaries.
+use rax_model_arm::decoder::DecodedInsn;
+
 use super::*;
+
+/// The interrupt inputs of the CPU while it executes an instruction.
+#[derive(Clone, Copy)]
+pub(super) struct InterruptInputs {
+    is_pending: bool,
+    is_unmasked: bool,
+}
 
 impl S5L8900Vcpu {
     pub(super) fn step(&mut self) -> StepOutcome {
+        let interrupt = match self.begin_step() {
+            Ok(interrupt) => interrupt,
+            Err(outcome) => return outcome,
+        };
+        match self.fetch() {
+            Ok(insn) => self.execute(&insn, interrupt),
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Moves the board's clocks by one instruction, takes a pending interrupt
+    /// and applies the patches at the PC. Returns the interrupt inputs for the
+    /// next instruction, or the outcome of the step if none runs in it.
+    pub(super) fn begin_step(&mut self) -> std::result::Result<InterruptInputs, StepOutcome> {
         self.sync_mmu();
         let pc = self.cpu.regs[15];
         if self.lcd_irq && !self.lcd_irq_armed && pc == KERNEL_BSD_INIT_AFTER_VFS_MOUNTROOT {
@@ -54,14 +77,17 @@ impl S5L8900Vcpu {
         // would walk off into low memory. The real vector instruction is
         // `LDR pc, [pc, #0x18]` (0xe59ff018), so gate on seeing it. This
         // replaces the fragile fixed-instruction-count readiness heuristic.
-        let irq_vector_ready = {
+        // Without an exception to deliver, only the traces want to know.
+        let is_traced = self.i2c_irq_trace_budget != 0 || self.fiq_trace_budget != 0;
+        let needs_vectors = interrupt_unmasked || is_traced;
+        let irq_vector_ready = needs_vectors && {
             let vbar = self.cpu.cp15.sctlr.vector_base();
             matches!(
                 self.bridge.fetch_word(vbar.wrapping_add(0x18)),
                 Ok(ARM_LDR_PC_PC_0X18)
             )
         };
-        let fiq_vector_ready = self.fiq_vector_ready(irq_vector_ready);
+        let fiq_vector_ready = needs_vectors && self.fiq_vector_ready(irq_vector_ready);
         self.trace_i2c1_irq_handoff(irq_pending, irq_vector_ready);
         self.trace_fiq_gate(fiq_pending, irq_vector_ready, fiq_vector_ready);
         self.advance_irq_samples();
@@ -83,7 +109,7 @@ impl S5L8900Vcpu {
                     "fiq delivered"
                 );
             }
-            return StepOutcome::Progress;
+            return Err(StepOutcome::Progress);
         }
 
         if irq_pending && !self.cpu.cpsr.i && irq_vector_ready {
@@ -104,7 +130,7 @@ impl S5L8900Vcpu {
                     "irq delivered"
                 );
             }
-            return StepOutcome::Progress;
+            return Err(StepOutcome::Progress);
         }
 
         if self.cpu.is_halted {
@@ -168,12 +194,12 @@ impl S5L8900Vcpu {
             // progress. Keep it able to wake the guest once the kernel blocks
             // waiting for post-root work.
             self.tick_lcd_refresh(200_000);
-            return StepOutcome::Idle;
+            return Err(StepOutcome::Idle);
         }
 
         if let Some(exception) = ExceptionType::for_illegal_aarch32_state(&self.cpu) {
             self.take_exception(exception);
-            return StepOutcome::Progress;
+            return Err(StepOutcome::Progress);
         }
 
         // Debug aid: once iBoot has reached its console wait, inject serial
@@ -190,11 +216,10 @@ impl S5L8900Vcpu {
             }
         }
 
-        if self.fix_usb_wrangler_phy_registered_race(pc) {
-            return StepOutcome::Progress;
-        }
-        if self.force_iomedia_bsd_resource_check(pc) {
-            return StepOutcome::Progress;
+        if self.fix_usb_wrangler_phy_registered_race(pc)
+            || self.force_iomedia_bsd_resource_check(pc)
+        {
+            return Err(StepOutcome::Progress);
         }
         if self.printf_trace && pc == IBOOT_PRINTF {
             self.trace_iboot_printf();
@@ -213,6 +238,22 @@ impl S5L8900Vcpu {
         }
         self.pc_ring[self.pc_ring_idx] = pc;
         self.pc_ring_idx = (self.pc_ring_idx + 1) % self.pc_ring.len();
+        {
+            let mut inner = self.bridge.inner.borrow_mut();
+            inner.cur_pc = pc;
+            inner.cur_insn = self.insn_count;
+        }
+        Ok(InterruptInputs {
+            is_pending: interrupt_pending,
+            is_unmasked: interrupt_unmasked,
+        })
+    }
+
+    /// Fetches and decodes the instruction at the PC for the diagnostics and
+    /// for [`execute`](Self::execute), or delivers the exception that prevents
+    /// it.
+    fn fetch(&mut self) -> std::result::Result<DecodedInsn, StepOutcome> {
+        let pc = self.cpu.regs[15];
         self.cpu.begin_attempt();
         let is_thumb = self.cpu.cpsr.t;
 
@@ -224,14 +265,14 @@ impl S5L8900Vcpu {
         let raw = if is_thumb {
             let hw1 = match self.bridge.fetch_halfword(pc) {
                 Ok(v) => v,
-                Err(_) => return self.prefetch_abort(pc),
+                Err(_) => return Err(self.prefetch_abort(pc)),
             };
             decode_bytes[0..2].copy_from_slice(&hw1.to_le_bytes());
             // Without Thumb-2 the halves of a BL pair are two instructions.
             if self.cpu.core_profile().has_thumb2() && (hw1 >> 11) >= 0x1D {
                 let hw2 = match self.bridge.fetch_halfword(pc.wrapping_add(2)) {
                     Ok(v) => v,
-                    Err(_) => return self.prefetch_abort(pc),
+                    Err(_) => return Err(self.prefetch_abort(pc)),
                 };
                 decode_bytes[2..4].copy_from_slice(&hw2.to_le_bytes());
                 ((hw1 as u32) << 16) | hw2 as u32
@@ -242,7 +283,7 @@ impl S5L8900Vcpu {
         } else {
             let w = match self.bridge.fetch_word(pc) {
                 Ok(v) => v,
-                Err(_) => return self.prefetch_abort(pc),
+                Err(_) => return Err(self.prefetch_abort(pc)),
             };
             decode_bytes.copy_from_slice(&w.to_le_bytes());
             w
@@ -271,7 +312,7 @@ impl S5L8900Vcpu {
                     "derail trail"
                 );
                 self.shutdown = true;
-                return StepOutcome::Idle;
+                return Err(StepOutcome::Idle);
             }
         } else {
             self.zero_slide = 0;
@@ -347,26 +388,28 @@ impl S5L8900Vcpu {
         };
         self.decoder.set_state(state);
         let isa = self.cpu.core_profile().isa;
-        let insn = match self.decoder.decode_for_isa(slice, isa) {
-            Ok(i) => i,
-            Err(_) => {
-                self.log_undefined_instruction("decode", pc, raw, insn_len, None);
-                self.take_exception(ExceptionType::UndefinedInstruction);
-                return StepOutcome::Progress;
-            }
-        };
+        self.decoder.decode_for_isa(slice, isa).map_err(|_| {
+            self.log_undefined_instruction("decode", pc, raw, insn_len, None);
+            self.take_exception(ExceptionType::UndefinedInstruction);
+            StepOutcome::Progress
+        })
+    }
 
-        {
-            let mut inner = self.bridge.inner.borrow_mut();
-            inner.cur_pc = pc;
-            inner.cur_insn = self.insn_count;
-        }
+    /// Executes the instruction at the PC, whose decoding is `insn`.
+    pub(super) fn execute(
+        &mut self,
+        insn: &DecodedInsn,
+        interrupt: InterruptInputs,
+    ) -> StepOutcome {
+        let pc = self.cpu.regs[15];
+        let raw = insn.raw;
+        let insn_len = u32::from(insn.size);
         let vbar = self.cpu.cp15.sctlr.vector_base();
-        let advance_it = is_thumb && self.cpu.cpsr.in_it_block();
+        let advance_it = insn.state.is_thumb() && self.cpu.cpsr.in_it_block();
         let mut exec = Executor::with_vbar(&mut self.cpu, &mut self.bridge, vbar);
         exec.exclusive_monitor = self.excl.clone();
         let result =
-            exec.execute_with_interrupt_wakeup(&insn, interrupt_pending, interrupt_unmasked);
+            exec.execute_with_interrupt_wakeup(insn, interrupt.is_pending, interrupt.is_unmasked);
         self.excl = exec.exclusive_monitor.clone();
         if !matches!(
             result,
@@ -382,22 +425,11 @@ impl S5L8900Vcpu {
             self.insn_count = self.insn_count.wrapping_add(1);
         }
 
-        // Service any decryption request the just-executed store triggered.
-        if self.bridge.inner.borrow().engine_8900_req.is_some() {
-            self.service_engine_8900();
-        }
-        // Service an AES-engine GO the just-executed store triggered.
-        if self.bridge.inner.borrow().aes.pending_go {
-            self.service_aes();
-        }
-        // Service any ADM/NAND DMA command the just-executed store triggered.
-        if self.bridge.inner.borrow().adm_req.is_some() {
-            self.service_adm();
-        }
+        self.serve_requests();
 
         match result {
             ExecResult::Continue => {
-                self.cpu.regs[15] = self.cpu.regs[15].wrapping_add(insn_len);
+                self.cpu.regs[15] = pc.wrapping_add(insn_len);
                 if advance_it {
                     self.cpu.cpsr.advance_it_state();
                 }
@@ -414,7 +446,7 @@ impl S5L8900Vcpu {
                     self.cpu.regs[15] = target;
                 }
                 if advance_it
-                    && !rax_isa_arm::aarch32::execute::instructions::thumb_restores_cpsr(&insn)
+                    && !rax_isa_arm::aarch32::execute::instructions::thumb_restores_cpsr(insn)
                 {
                     self.cpu.cpsr.advance_it_state();
                 }
@@ -454,51 +486,79 @@ impl S5L8900Vcpu {
                 self.take_exception(ExceptionType::UndefinedInstruction);
                 StepOutcome::Progress
             }
-            ExecResult::MemoryFault(_) => {
-                let f = self.bridge.inner.borrow().last_fault;
-                if self.should_log_kernel_fault(self.cpu.regs[15]) {
-                    info!(
-                        pc = format!("{:#x}", self.cpu.regs[15]),
-                        raw = format!("{raw:#010x}"),
-                        addr = format!("{:#x}", f.addr),
-                        fsr = format!("{:#x}", f.fsr),
-                        domain = f.domain,
-                        access = format!("{:#x}", f.access),
-                        r0 = format!("{:#x}", self.cpu.regs[0]),
-                        r1 = format!("{:#x}", self.cpu.regs[1]),
-                        r2 = format!("{:#x}", self.cpu.regs[2]),
-                        r3 = format!("{:#x}", self.cpu.regs[3]),
-                        r4 = format!("{:#x}", self.cpu.regs[4]),
-                        r5 = format!("{:#x}", self.cpu.regs[5]),
-                        r6 = format!("{:#x}", self.cpu.regs[6]),
-                        r7 = format!("{:#x}", self.cpu.regs[7]),
-                        sp = format!("{:#x}", self.cpu.regs[13]),
-                        lr = format!("{:#x}", self.cpu.regs[14]),
-                        cpsr = format!("{:#x}", self.cpu.cpsr.to_u32()),
-                        spsr_abt = format!("{:#x}", self.cpu.spsr_abt.to_u32()),
-                        sp_abt = format!("{:#x}", self.cpu.regs_abt[0]),
-                        lr_abt = format!("{:#x}", self.cpu.regs_abt[1]),
-                        trail = self.recent_pc_trail(24),
-                        insns = self.insn_count,
-                        "kernel data abort"
-                    );
-                }
-                if self.fault_log_budget > 0 {
-                    self.fault_log_budget -= 1;
-                    debug!(
-                        pc = format!("{:#x}", self.cpu.regs[15]),
-                        addr = format!("{:#x}", f.addr),
-                        fsr = format!("{:#x}", f.fsr),
-                        insns = self.insn_count,
-                        "data abort"
-                    );
-                }
-                self.cpu.cp15.dfsr =
-                    f.fsr | (f.domain << 4) | if f.access & 3 == 1 { 1 << 11 } else { 0 };
-                self.cpu.cp15.dfar = f.addr;
-                self.take_exception(ExceptionType::DataAbort(f.addr));
+            ExecResult::MemoryFault(error) => {
+                self.data_abort(error, insn);
                 StepOutcome::Progress
             }
         }
+    }
+
+    /// Does what the last store has asked an engine or a DMA controller for.
+    pub(super) fn serve_requests(&mut self) {
+        if self.bridge.inner.borrow().engine_8900_req.is_some() {
+            self.service_engine_8900();
+        }
+        if self.bridge.inner.borrow().aes.pending_go {
+            self.service_aes();
+        }
+        if self.bridge.inner.borrow().adm_req.is_some() {
+            self.service_adm();
+        }
+    }
+
+    /// Takes the exception for `error`, which a data access of the
+    /// instruction at the PC has caused. The bridge has kept the fault, unless
+    /// the instruction has refused its address before any access.
+    pub(super) fn data_abort(&mut self, error: MemoryError, insn: &DecodedInsn) {
+        if let MemoryError::Unaligned(address) = error {
+            let access = if is_store(insn.mnemonic) {
+                V6Access::Write
+            } else {
+                V6Access::Read
+            };
+            let mut inner = self.bridge.inner.borrow_mut();
+            inner.record_fault(address, access, V6Fault::ALIGNMENT);
+        }
+        let f = self.bridge.inner.borrow().last_fault;
+        if self.should_log_kernel_fault(self.cpu.regs[15]) {
+            info!(
+                pc = format!("{:#x}", self.cpu.regs[15]),
+                raw = format!("{:#010x}", insn.raw),
+                addr = format!("{:#x}", f.addr),
+                fsr = format!("{:#x}", f.fsr),
+                domain = f.domain,
+                access = format!("{:#x}", f.access),
+                r0 = format!("{:#x}", self.cpu.regs[0]),
+                r1 = format!("{:#x}", self.cpu.regs[1]),
+                r2 = format!("{:#x}", self.cpu.regs[2]),
+                r3 = format!("{:#x}", self.cpu.regs[3]),
+                r4 = format!("{:#x}", self.cpu.regs[4]),
+                r5 = format!("{:#x}", self.cpu.regs[5]),
+                r6 = format!("{:#x}", self.cpu.regs[6]),
+                r7 = format!("{:#x}", self.cpu.regs[7]),
+                sp = format!("{:#x}", self.cpu.regs[13]),
+                lr = format!("{:#x}", self.cpu.regs[14]),
+                cpsr = format!("{:#x}", self.cpu.cpsr.to_u32()),
+                spsr_abt = format!("{:#x}", self.cpu.spsr_abt.to_u32()),
+                sp_abt = format!("{:#x}", self.cpu.regs_abt[0]),
+                lr_abt = format!("{:#x}", self.cpu.regs_abt[1]),
+                trail = self.recent_pc_trail(24),
+                insns = self.insn_count,
+                "kernel data abort"
+            );
+        }
+        if self.fault_log_budget > 0 {
+            self.fault_log_budget -= 1;
+            debug!(
+                pc = format!("{:#x}", self.cpu.regs[15]),
+                addr = format!("{:#x}", f.addr),
+                fsr = format!("{:#x}", f.fsr),
+                insns = self.insn_count,
+                "data abort"
+            );
+        }
+        self.cpu.cp15.dfsr = f.fsr | (f.domain << 4) | if f.access & 3 == 1 { 1 << 11 } else { 0 };
+        self.cpu.cp15.dfar = f.addr;
+        self.take_exception(ExceptionType::DataAbort(f.addr));
     }
 }

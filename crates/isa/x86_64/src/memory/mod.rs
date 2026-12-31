@@ -23,6 +23,7 @@ use super::linear::crossing_next;
 use super::privilege;
 
 mod access;
+mod address_spaces;
 pub(crate) mod area;
 mod atomic;
 pub(super) mod checkpoint;
@@ -459,8 +460,13 @@ pub struct Mmu {
     memory: Arc<GuestMemoryMmap>,
     /// Direct-mapped TLB for 4KB pages (heap-allocated to keep `Mmu` compact).
     tlb: Box<[TlbEntry; TLB_SIZE]>,
-    /// Monotonic TLB generation (`>= 1`) enabling O(1) `flush_tlb()`.
+    /// Generation (`>= 1`) of the valid entries, which makes `flush_tlb()` O(1).
+    /// An address space can get back the one of its last visit.
     tlb_generation: u64,
+    /// Largest value that `tlb_generation` has had.
+    last_generation: u64,
+    /// Address spaces to which the guest can return.
+    address_spaces: address_spaces::AddressSpaces,
     /// Generation of the entries for global pages, which a load of CR3 keeps.
     /// It differs from every value of `tlb_generation`.
     global_generation: u64,
@@ -557,6 +563,9 @@ pub struct Mmu {
     mem_watch: Option<Arc<MemWatch>>,
     /// Whether `mem_rec` has got an access in `mem_watch`.
     has_watched_access: bool,
+    /// Whether a translation has failed, or a native access has met something
+    /// other than plain RAM, since the last call of [`Self::take_refusal`].
+    has_refused: bool,
     /// True while servicing an instruction fetch: data-access recording is
     /// suppressed so the fetch is reported once (as a single `Exec` record with
     /// the decoded length) instead of as one or more `Read`s of the fetch
@@ -606,6 +615,8 @@ impl Mmu {
                 .try_into()
                 .unwrap_or_else(|_| unreachable!("Vec length matches TLB_SIZE")),
             tlb_generation: 1,
+            last_generation: 1,
+            address_spaces: Default::default(),
             global_generation: tlb::GLOBAL_PAGE | 1,
             large_pages: Default::default(),
             #[cfg(feature = "smir-jit")]
@@ -646,6 +657,7 @@ impl Mmu {
             mem_rec_on: false,
             mem_watch: None,
             has_watched_access: false,
+            has_refused: false,
             fetch_active: false,
             mem_rec: Vec::new(),
             access_log: AccessLog::default(),
@@ -732,6 +744,14 @@ impl Mmu {
     #[inline(always)]
     pub(super) fn has_watched_access(&self) -> bool {
         self.has_watched_access
+    }
+
+    /// Whether native code has probably ended because of an access that a helper
+    /// has refused since the last call.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    #[inline(always)]
+    pub(super) fn take_refusal(&mut self) -> bool {
+        std::mem::take(&mut self.has_refused)
     }
 
     /// Whether every access has to be recorded.
@@ -1027,6 +1047,13 @@ impl Mmu {
         Some((self.tlb_generation, sregs.cr3, ctx))
     }
 
+    /// The last value of [`Self::jit_exec_validation_key`] for another CPL.
+    #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+    #[inline(always)]
+    pub(super) fn jit_exec_context_at(context: u64, cpl: u8) -> u64 {
+        (context & !(0b11 << 1)) | (u64::from(cpl) << 1)
+    }
+
     /// Check if paging is enabled.
     #[inline(always)]
     fn paging_enabled(&self, sregs: &SystemRegisters) -> bool {
@@ -1097,8 +1124,7 @@ impl Mmu {
             self.cached_paging_mode = mode;
             self.cached_cr3 = sregs.cr3;
         } else if sregs.cr3 != self.cached_cr3 {
-            self.flush_tlb_of_address_space();
-            self.cached_cr3 = sregs.cr3;
+            self.enter_address_space(sregs.cr3);
         }
 
         // If paging is disabled, virtual = physical
@@ -1121,6 +1147,7 @@ impl Mmu {
         // walk never runs on a bogus address and callers surface the correct
         // fault. (Intel SDM Vol. 1 §3.3.7.1 "Canonical Addressing".)
         if self.long_mode(sregs) && !Self::is_canonical(vaddr) {
+            self.has_refused = true;
             return Err(Error::GeneralProtection { error_code: 0 });
         }
 
@@ -1149,7 +1176,9 @@ impl Mmu {
         }
 
         // TLB miss, first write to a clean page, or cached permission denial.
-        self.translate_slow(vaddr, access, sregs, index, vpn)
+        let result = self.translate_slow(vaddr, access, sregs, index, vpn);
+        self.has_refused |= result.is_err();
+        result
     }
 
     /// Preflight every translated chunk of a write without modifying guest
@@ -1218,77 +1247,6 @@ impl Mmu {
         Ok(())
     }
 
-    /// Check that an entire translated access resolves to ordinary RAM without
-    /// performing the data access. Native helpers that may subsequently deopt
-    /// use this fail-closed probe to avoid speculatively touching MMIO and then
-    /// repeating a device access during direct replay. Handlers that can leave
-    /// an instruction to the evaluation of its lifted operations use it for the
-    /// same reason.
-    ///
-    /// An access that might raise #AC is refused too. The size does not tell the
-    /// alignment of every operand, so the strictest one with that size decides.
-    fn range_is_plain_ram(
-        &mut self,
-        vaddr: u64,
-        len: usize,
-        access: AccessType,
-        sregs: &SystemRegisters,
-    ) -> bool {
-        if len == 0 {
-            return true;
-        }
-        if vaddr.checked_add(len as u64 - 1).is_none() {
-            return false;
-        }
-        #[cfg(feature = "smir-jit")]
-        if self.is_watched(vaddr, len as u64) {
-            return false;
-        }
-        let alignment = len.min(8).next_power_of_two() as u64;
-        let kind = MemoryAccessKind::Read;
-        if self.check_alignment(vaddr, alignment, kind, sregs).is_err() {
-            return false;
-        }
-
-        let mut current = vaddr;
-        let mut remaining = len;
-        while remaining != 0 {
-            let page_remaining = (0x1000 - (current & 0xFFF)) as usize;
-            let chunk = remaining.min(page_remaining);
-            let Ok(paddr) = self.translate(current, access, sregs) else {
-                return false;
-            };
-            let Some(physical_end) = paddr.checked_add(chunk as u64) else {
-                return false;
-            };
-            let overlaps_lapic = paddr < LAPIC_BASE + LAPIC_SIZE && physical_end > LAPIC_BASE;
-            let overlaps_pci = paddr < self.pci_ap_hi && physical_end > self.pci_ap_lo;
-            if !self.in_ram(paddr, chunk)
-                || overlaps_lapic
-                || overlaps_pci
-                || self.overlaps_ioapic(paddr, chunk as u64)
-                || self.overlaps_hpet(paddr, chunk as u64)
-            {
-                return false;
-            }
-            #[cfg(feature = "smir-jit")]
-            if matches!(access, AccessType::Write)
-                && self.has_own_code(self.ram_host_base + paddr as usize)
-            {
-                return false;
-            }
-
-            remaining -= chunk;
-            if remaining != 0 {
-                let Some(next) = current.checked_add(chunk as u64) else {
-                    return false;
-                };
-                current = next;
-            }
-        }
-        true
-    }
-
     /// Read-specific wrapper for speculative-access admission.
     pub(super) fn read_range_is_plain_ram(
         &mut self,
@@ -1296,7 +1254,9 @@ impl Mmu {
         len: usize,
         sregs: &SystemRegisters,
     ) -> bool {
-        self.range_is_plain_ram(vaddr, len, AccessType::Read, sregs)
+        let is_plain = self.range_is_plain_ram(vaddr, len, AccessType::Read, sregs);
+        self.has_refused |= !is_plain;
+        is_plain
     }
 
     /// Fused single-translation plain-RAM scalar read for `rax_jit_mem_load`.
@@ -1439,6 +1399,8 @@ impl Mmu {
         len: usize,
         sregs: &SystemRegisters,
     ) -> bool {
-        self.range_is_plain_ram(vaddr, len, AccessType::Write, sregs)
+        let is_plain = self.range_is_plain_ram(vaddr, len, AccessType::Write, sregs);
+        self.has_refused |= !is_plain;
+        is_plain
     }
 }

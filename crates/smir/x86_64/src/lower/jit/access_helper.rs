@@ -51,8 +51,9 @@ const CALLER_SAVED: [PhysReg; 6] = [
 
 impl X86_64Lowerer {
     /// Body of [`SharedCode::Access`]. ZF is set behind it if the helper has
-    /// refused the access.
-    pub(super) fn emit_access_helper_call(&mut self, helper: AccessHelper) {
+    /// refused the access. `has_vectors` says whether the host can have guest
+    /// vector registers at a scalar access.
+    pub(super) fn emit_access_helper_call(&mut self, helper: AccessHelper, has_vectors: bool) {
         let (rax, rcx, rdx) = (PhysReg::Rax, PhysReg::Rcx, PhysReg::Rdx);
         // The frame of the probe leaves RSP a multiple of 16. The return
         // address, six registers and the flags with DF are 64 bytes.
@@ -63,22 +64,22 @@ impl X86_64Lowerer {
         emitter.code.emit_u8(0x9C); // pushfq
 
         let vectors = match helper {
-            AccessHelper::Load { .. } => self.preserve_vector_mem_helpers,
+            AccessHelper::Load { .. } => has_vectors,
             AccessHelper::Store { .. } => {
                 emitter.emit_mov_rr(rdx, rax, OpWidth::W64);
-                self.preserve_vector_mem_helpers
+                has_vectors
             }
             AccessHelper::ReadModifyWrite { operation, size } => {
                 emitter.emit_mov_rr(rdx, rax, OpWidth::W64);
                 emitter.emit_mov_ri(rcx, i64::from(size), OpWidth::W32);
                 emitter.emit_mov_ri(PhysReg::R8, operation as i64, OpWidth::W32);
-                self.preserve_vector_mem_helpers
+                has_vectors
             }
             AccessHelper::CompareExchange { size } => {
                 emitter.emit_mov_rr(rdx, rax, OpWidth::W64);
                 emitter.emit_mov_rr(rcx, PhysReg::Rdi, OpWidth::W64);
                 emitter.emit_mov_ri(PhysReg::R8, i64::from(size), OpWidth::W32);
-                self.preserve_vector_mem_helpers
+                has_vectors
             }
             AccessHelper::Vector { is_load, vectors } => {
                 emitter.code.emit_bytes(&[0x0F, 0xB6, 0xD0]); // movzx edx, al

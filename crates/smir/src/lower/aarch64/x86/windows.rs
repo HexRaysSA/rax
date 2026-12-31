@@ -20,11 +20,13 @@ use crate::ir::ops::OpKind;
 use crate::ir::types::BlockId;
 use crate::ir::{SmirFunction, Terminator};
 use crate::lower::LowerError;
-use crate::optimize::{AccessRun, access_runs_of};
+use crate::optimize::{AccessRun, RunAccess, access_runs};
 
+use super::super::x86_simd::Pin;
 use super::control::region_successors;
-use super::liveness::{may_exit, plan};
+use super::liveness::{Completing, is_ordinary_access, may_exit, plan};
 use super::memory::EffectiveAddress;
+use super::page_loops::PageCopies;
 use super::state::StaticState;
 use super::{RegionEmitter, X86A64RegionOptions};
 
@@ -112,6 +114,8 @@ pub(super) enum Lookup {
     /// With a lookup for its own bytes.
     Separate,
     Window(WindowLookup),
+    /// With the translation from the guard of its loop.
+    Page(Pin),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -134,13 +138,14 @@ impl WindowLookup {
 
 impl Runs {
     /// The runs of the blocks in `order`. `predecessors` has the number of edges
-    /// to each block.
+    /// to each block. Accesses with a translation from `pages` need no window.
     pub(super) fn new(
         function: &SmirFunction,
         order: &[BlockId],
         predecessors: &HashMap<BlockId, usize>,
         options: &X86A64RegionOptions,
         callouts: &HashSet<BlockId>,
+        pages: Option<&PageCopies>,
     ) -> Self {
         let mut result = Self::default();
         // Linear addresses outside 64-bit mode wrap at 32 bits, so that the
@@ -159,23 +164,28 @@ impl Runs {
                 .is_some_and(|block| region_successors(&block.terminator).contains(id))
                 && predecessors.get(id) == Some(&1);
             if !follows || !is_emitted(id) {
-                result.add_chain(function, &chain);
+                result.add_chain(function, &chain, pages);
                 chain.clear();
             }
             if is_emitted(id) {
                 chain.push(*id);
             }
         }
-        result.add_chain(function, &chain);
+        result.add_chain(function, &chain, pages);
         result
     }
 
     /// Add the runs of blocks that execute one after the other.
-    fn add_chain(&mut self, function: &SmirFunction, chain: &[BlockId]) {
+    fn add_chain(
+        &mut self,
+        function: &SmirFunction,
+        chain: &[BlockId],
+        pages: Option<&PageCopies>,
+    ) {
         let plans: Vec<_> = chain
             .iter()
             .filter_map(|id| function.get_block(*id))
-            .map(|block| (block.id, plan(block)))
+            .map(|block| (block.id, plan(block, &Completing::default())))
             .collect();
         let mut kinds = Vec::new();
         let mut places = Vec::new();
@@ -194,7 +204,12 @@ impl Runs {
             }
         }
         let ends = |kind: &OpKind| !is_ordinary_access(kind) && may_exit(kind);
-        for run in access_runs_of(kinds, MAX_SPAN, ends) {
+        for mut run in access_runs(kinds, MAX_SPAN, ends, |_| true) {
+            if let Some(pages) = pages {
+                let needs_window =
+                    |access: &RunAccess| pages.pin(places[access.position].block).is_none();
+                run.accesses.retain(needs_window);
+            }
             if run.accesses.len() > 1 {
                 self.add_run(&run, &places);
             }
@@ -240,10 +255,6 @@ struct Place {
     is_written: bool,
 }
 
-fn is_ordinary_access(kind: &OpKind) -> bool {
-    matches!(kind, OpKind::Load { .. } | OpKind::Store { .. })
-}
-
 impl RegionEmitter<'_> {
     /// Decide how the access at operation `index` of the current instruction
     /// finds its host address. The state then has the window that it opens. The
@@ -254,6 +265,9 @@ impl RegionEmitter<'_> {
         index: usize,
         address: &EffectiveAddress,
     ) -> Result<Lookup, LowerError> {
+        if let Some(pin) = self.insn.block.and_then(|block| self.page_pin(block)) {
+            return Ok(Lookup::Page(pin));
+        }
         let member = self
             .insn
             .block
@@ -303,6 +317,17 @@ impl RegionEmitter<'_> {
         {
             self.state.windows.end(|window| window == lookup.window);
         }
+    }
+
+    /// Release the windows whose last access is in the current instruction, which
+    /// has a lookup of its own.
+    pub(super) fn release_windows(&mut self) {
+        let is_finished = |window: Window| {
+            self.runs.members.iter().any(|((block, _), member)| {
+                Some(*block) == self.insn.block && member.run == window.run && !member.continues
+            })
+        };
+        self.state.windows.end(is_finished);
     }
 }
 

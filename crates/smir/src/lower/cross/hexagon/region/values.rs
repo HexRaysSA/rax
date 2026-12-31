@@ -5,10 +5,11 @@
 use super::super::float::{FloatOp, Kind, STATUS};
 use super::super::memory::{ADDRESS, Action, ENABLED, GUARD_ADDRESS, VALUE};
 use super::super::*;
+use super::loops::Premise;
 use super::streams::Stream;
 use super::{
     ACCESSES, COUNTERS, Counter, FLOAT_FLAGS, LOCKED, PageAccess, Probe, Purpose, RANGES,
-    RESERVED_BYTES, RESERVED_HOST, START, TIMER_MASK, TIMER_PHASE, VECTOR_CELLS, timer,
+    RESERVED_BYTES, RESERVED_HOST, VECTOR_CELLS,
 };
 use OpWidth::{W32, W64};
 use rax_model_hexagon::memory_access::width_bytes;
@@ -95,6 +96,12 @@ pub(super) enum Step {
         operands: [Id; 3],
         status: Option<Id>,
     },
+    /// Answer to a request to the translation buffer of a Monitor. See
+    /// `system::request`.
+    Request {
+        number: u32,
+        operands: [Id; 2],
+    },
     /// Leave the packet before any architectural effect if not zero.
     Guard(Id),
     /// The same for two enabled writes of one register. Their exception
@@ -113,6 +120,21 @@ pub(super) enum Step {
         host: Id,
         enabled: Option<Id>,
         bytes: u32,
+    },
+    /// Fetched data with the bytes that the store in front of the load changes,
+    /// if the two have some in common. See `overlaps`.
+    Forward {
+        data: Id,
+        /// Host addresses.
+        load: Id,
+        store: Id,
+        /// Value of the store with its bytes in the order of memory.
+        stored: Id,
+        /// Bytes of the load and of the store.
+        bytes: u32,
+        size: u32,
+        /// Both can be disabled, and then have the same host address.
+        optional: bool,
     },
     FetchLine {
         host: Id,
@@ -182,11 +204,13 @@ struct Loop {
 }
 
 /// The second access is prepared with the first one already issued.
-struct Issued {
-    host: Id,
-    enabled: Option<Id>,
+#[derive(Clone, Copy)]
+pub(super) struct Issued {
+    pub(super) address: Id,
+    pub(super) host: Id,
+    pub(super) enabled: Option<Id>,
+    pub(super) bytes: u32,
     write: bool,
-    bytes: u32,
 }
 
 pub(super) struct Recorder {
@@ -214,6 +238,13 @@ pub(super) struct Recorder {
     vectors: Option<simd::Machine>,
     /// A run can end behind every packet (`Options::single`).
     pub(super) single: bool,
+    /// The packet ends the copy of a loop.
+    pub(super) premise: Option<Premise>,
+    /// Registers with a value that the copy of a loop takes as given.
+    pub(super) given: HashMap<usize, u64>,
+    /// Registers that count shifts of vectors or select lanes, and whether they
+    /// select their order.
+    pub(super) amounts: Vec<(usize, bool)>,
     pub(super) supported: bool,
 }
 
@@ -363,6 +394,9 @@ impl Recorder {
             big_endian,
             vectors,
             single: false,
+            premise: None,
+            given: HashMap::new(),
+            amounts: Vec::new(),
             supported: true,
         }
     }
@@ -411,6 +445,9 @@ impl Recorder {
 
     /// Return an existing or simplified value where that is possible.
     pub(super) fn value(&mut self, value: Value) -> Id {
+        if let Some(constant) = self.established(value) {
+            return self.constant(constant);
+        }
         if let Some(id) = self.simplify(value) {
             return id;
         }
@@ -651,29 +688,6 @@ impl Recorder {
         self.registers[scratch(A)] = Some(id);
     }
 
-    /// Value of a counter at packet entry. Its cells only change when a run
-    /// starts, so the packets that retired since then are missing in them.
-    pub(super) fn counter(&mut self, counter: Counter) -> Id {
-        let start = self.value(Value::Home(START));
-        let budget = self.value(Value::Budget);
-        let retired = self.value(Value::Binary(Sub, W64, start, budget));
-        let step = self.value(Value::Home(counter.step()));
-        let mut advance = self.value(Value::Binary(Mul, W64, retired, step));
-        if counter == Counter::Timer {
-            let phase = self.value(Value::Home(TIMER_PHASE));
-            let sum = self.value(Value::Binary(Add, W64, phase, advance));
-            let fraction = self.constant(timer::FRACTION.into());
-            advance = self.value(Value::Binary(Shr, W64, sum, fraction));
-        }
-        let first = self.value(Value::Home(counter.first()));
-        let value = self.value(Value::Binary(Add, W64, first, advance));
-        if counter == Counter::Timer {
-            let mask = self.value(Value::Home(TIMER_MASK));
-            return self.value(Value::Binary(And, W64, value, mask));
-        }
-        value
-    }
-
     /// Current value of a cell, which is its entry value at first.
     pub(super) fn cell(&mut self, cell: usize) -> Id {
         if let Some(&id) = self.cells.get(&cell) {
@@ -882,6 +896,17 @@ impl Recorder {
         if slot == ACCESSES {
             return false;
         }
+        // A scalar load sees the store in front of it. No packet has another
+        // access that reads memory behind a store.
+        let earlier = self.issued.iter().copied().find(|access| access.write);
+        let reads = !write || purpose == Purpose::Modify;
+        let loads = matches!(
+            kind,
+            TransferKind::Scalar(Action::Load | Action::LoadBytes, _)
+        );
+        if earlier.is_some() && reads && !loads {
+            return false;
+        }
         if aligned && !locked && !matches!(kind, TransferKind::Vector(_)) {
             // The lifter guards the same address that it accesses.
             let guard = self.cell(GUARD_ADDRESS);
@@ -905,29 +930,14 @@ impl Recorder {
             },
             64,
         );
-        // A slot 0 load sees the slot 1 store of its packet. Let the vCPU
-        // merge the two if they overlap in host memory.
-        if !write {
-            for index in 0..self.issued.len() {
-                let earlier = &self.issued[index];
-                if !earlier.write {
-                    continue;
-                }
-                let (other, size) = (earlier.host, earlier.bytes);
-                for (a, b, size) in [(host, other, size), (other, host, bytes)] {
-                    let distance = self.value(Value::Binary(Sub, W64, a, b));
-                    let size = self.constant(size.into());
-                    let overlap = self.value(Value::Compare(Condition::Ult, W64, distance, size));
-                    self.step(Step::Guard(overlap), 0);
-                }
-            }
-        }
-        self.issued.push(Issued {
+        let issued = Issued {
+            address,
             host,
             enabled,
-            write,
             bytes,
-        });
+            write,
+        };
+        self.issued.push(issued);
         match kind {
             TransferKind::Scalar(action @ (Action::Load | Action::LoadBytes), _) => {
                 let mut data = self.step(
@@ -938,6 +948,12 @@ impl Recorder {
                     },
                     (bytes * 8) as u8,
                 );
+                if let Some(store) = earlier {
+                    let Some(&Store::Scalar { value, .. }) = self.stores.last() else {
+                        return false;
+                    };
+                    data = self.forward(&issued, &store, value, data);
+                }
                 // The first byte of a sequence of bytes is always the lowest.
                 if action == Action::Load {
                     data = self.ordered(data, bytes);
@@ -1321,6 +1337,17 @@ impl Host for Recorder {
         self.vectors
     }
 
+    fn constant_amount(&mut self, cell: usize, order: bool) -> Option<u64> {
+        if self.active.is_some() {
+            return None;
+        }
+        let id = self.cell(cell);
+        if let Some(Value::Home(cell)) = self.as_value(id) {
+            self.amounts.push((cell, order));
+        }
+        self.as_constant(id)
+    }
+
     fn vectors(&mut self, mut kernel: simd::Kernel) -> bool {
         if self.active.is_some() || !kernel.fits() {
             return false;
@@ -1392,15 +1419,26 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
         Step::Row { index, .. } => visit(index),
         Step::Put(_, a) | Step::Guard(a) | Step::Exclude(a) => visit(a),
         Step::Translate {
-            address, enabled, ..
+            address,
+            enabled,
+            stream,
+            ..
         } => {
             visit(address);
-            enabled.into_iter().for_each(visit);
+            let distance = stream.and_then(|stream| stream.known);
+            distance.into_iter().chain(enabled).for_each(visit);
         }
         Step::Fetch { host, enabled, .. } | Step::FetchLine { host, enabled, .. } => {
             visit(host);
             enabled.into_iter().for_each(visit);
         }
+        Step::Forward {
+            data,
+            load,
+            store,
+            stored,
+            ..
+        } => [data, load, store, stored].into_iter().for_each(visit),
         Step::Confine {
             outside, address, ..
         } => {
@@ -1413,6 +1451,7 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
             operands.into_iter().for_each(&mut visit);
             status.into_iter().for_each(visit);
         }
+        Step::Request { operands, .. } => operands.into_iter().for_each(visit),
         Step::Cell(_)
         | Step::Loop { .. }
         | Step::Vectors(_)
@@ -1426,7 +1465,12 @@ pub(super) fn inputs(step: &Step, mut visit: impl FnMut(Id)) {
 /// Steps with an effect besides their value.
 pub(super) fn effect(step: &Step) -> bool {
     match step {
-        Step::Value(_) | Step::Cell(_) | Step::Row { .. } | Step::Fetch { .. } => false,
+        Step::Value(_)
+        | Step::Cell(_)
+        | Step::Row { .. }
+        | Step::Fetch { .. }
+        | Step::Request { .. }
+        | Step::Forward { .. } => false,
         // The flags of a wide result are in a cell.
         Step::Float { op, .. } => op.wide() && op.raises(),
         _ => true,

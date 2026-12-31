@@ -540,12 +540,16 @@ impl VCpu for X86_64Vcpu {
         self.io_pending.as_ref()?.reply.as_ref()?;
         let mut input = self.io_pending.take().expect("validated port input");
         let reply = input.reply.as_mut().expect("received port reply");
-        if let IoInTarget::Mem { .. } = input.target {
+        if let IoInTarget::Mem { addr } = input.target {
             // Host/DMA or a peer CPU may have updated page tables while the port
-            // input exit was pending; invalidate the O(1) generation-tagged TLB
-            // so destination stores re-verify live PTEs. IN has no such store,
-            // and a flush would cost native code all of its checked pages.
-            self.mmu.flush_tlb();
+            // input exit was pending, so the destination stores have to verify
+            // live PTEs again. A flush of the other pages would cost native code
+            // all of its checked pages.
+            if (addr & 0xFFF) + reply.bytes.len() as u64 <= 0x1000 {
+                self.mmu.forget_translation(addr);
+            } else {
+                self.mmu.flush_tlb();
+            }
         }
         let result = self.install_port_input(&input.target, input.size, reply);
         if let Err(error) = &result {

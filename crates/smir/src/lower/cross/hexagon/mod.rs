@@ -123,6 +123,11 @@ trait Host {
     fn vector_machine(&self) -> Option<simd::Machine> {
         None
     }
+    /// Constant in a cell that counts shifts of a vector or selects lanes. The
+    /// flag tells whether it selects their order.
+    fn constant_amount(&mut self, _cell: usize, _order: bool) -> Option<u64> {
+        None
+    }
     /// Emit a kernel. False if the operation has to use chunk loops.
     fn vectors(&mut self, _kernel: simd::Kernel) -> bool {
         false

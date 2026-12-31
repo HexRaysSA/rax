@@ -200,6 +200,8 @@ impl Side {
         cpu.sp_sel = el != 0;
         cpu.update_mmu_config();
         cpu.btype = 0;
+        // An exception sets it.
+        cpu.tco = false;
         cpu.nzcv = random.below(16) as u8;
         for index in 0..31 {
             cpu.set_x(index, general_register(random));
@@ -211,13 +213,11 @@ impl Side {
             let bits = random.next();
             *predicate = random.pick(&[0, 0xffff, 0x1111, bits & 0xffff]) as u32;
         }
-        // FZ, FZ16, the rounding mode, DN and AHP. The interpreter does not follow
-        // FIZ, AH and NEP exactly, but an AArch64 host with FEAT_AFP does. On
-        // x86-64, the CPU executes every instruction that they may change.
+        // FZ, FZ16, the rounding mode, DN and AHP, and now and then FIZ, AH and NEP.
         let flush = random.pick(&[0, 1 << 19, 1 << 24, 1 << 24 | 1 << 19]);
         let rounding = random.below(4) << 22;
         let special_values = random.below(4) << 25;
-        let alternate = if cfg!(target_arch = "x86_64") && random.below(4) == 0 {
+        let alternate = if random.below(4) == 0 {
             random.below(8)
         } else {
             0
@@ -225,11 +225,32 @@ impl Side {
         // Streaming mode and ZA are on or off.
         let rows = std::array::from_fn(|_| vector_register(random));
         cpu.restore_streaming_state(random.pick(&[0, 1, 2, 3, 3, 3]), rows);
+        // An instruction that is illegal in streaming mode seldom faults.
+        if cpu.forbids_while_streaming(word) && random.below(8) != 0 {
+            cpu.svcr &= 2;
+        }
         cpu.fpcr = mask_fpcr((flush | rounding | special_values | alternate) as u32);
         // QC and the condition flags of AArch32.
         cpu.fpsr = random.pick(&[0, 1 << 27, 0x6000_0000, 0xa800_0000u32]);
         cpu.set_current_sp(STACK + 0x800);
         cpu.set_pc(CODE);
+    }
+
+    /// [`Self::prepare`] for a CPU with vectors of 256 bits, which is not in
+    /// streaming mode.
+    pub(super) fn prepare_wide(&mut self, word: u32, el: u8, seed: u64) {
+        self.prepare(word, el, seed);
+        let cpu = &mut self.cpu;
+        cpu.restore_streaming_state(0, [0; 16]);
+        let random = &mut Random(!seed);
+        for index in 0..32 {
+            let halves = [random.next(), random.next()].map(u128::from);
+            cpu.set_z_upper(index, halves[0] << 64 | halves[1]);
+        }
+        for predicate in cpu.sve_p.iter_mut().chain([&mut cpu.sve_ffr]) {
+            let bits = random.next() as u32;
+            *predicate = random.pick(&[0, u32::MAX, 0x1111_1111, bits]);
+        }
     }
 
     fn state(&self) -> Vec<(String, u128)> {
@@ -274,6 +295,18 @@ impl Side {
             .unwrap();
         bytes
     }
+
+    /// The allocation tags of the data pages, if the memory has some.
+    fn allocation_tags(&self) -> Vec<u8> {
+        const GRANULE: usize = 16;
+        if !self.cpu.memory.has_allocation_tags() {
+            return Vec::new();
+        }
+        let granules = (USER_DATA..VECTORS + 0x1000).step_by(GRANULE);
+        granules
+            .map(|address| self.cpu.memory.allocation_tag(PHYSICAL + address).unwrap())
+            .collect()
+    }
 }
 
 /// What differs between the two CPUs, or `None` if nothing does.
@@ -297,6 +330,12 @@ pub(super) fn difference(native: &Side, direct: &Side) -> Option<String> {
             changed.collect::<Vec<_>>()
         ));
     }
+    let tags = [native, direct].map(Side::allocation_tags);
+    if let Some(granule) = (0..tags[0].len()).find(|&at| tags[0][at] != tags[1][at]) {
+        let address = USER_DATA + 16 * granule as u64;
+        let [native, direct] = tags.map(|tags| tags[granule]);
+        parts.push(format!("tag {native} instead of {direct} at {address:#x}"));
+    }
     let (native, direct) = (native.memory(), direct.memory());
     if let Some(offset) = (0..native.len()).find(|&at| native[at] != direct[at]) {
         parts.push(format!("memory at {:#x}", USER_DATA + offset as u64));
@@ -304,7 +343,7 @@ pub(super) fn difference(native: &Side, direct: &Side) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
-fn setting(name: &str, default: u64) -> u64 {
+pub(super) fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().unwrap())
 }
 
@@ -337,6 +376,19 @@ fn native_code_matches_the_interpreter_for_every_encoding() {
 #[test]
 fn unoptimized_native_code_matches_the_interpreter_for_every_encoding() {
     let covered = without_optimization(|| sweep(Setup::at(1).sctlr, run_region));
+    assert!(
+        covered >= 1200 || parts_of_names().is_some(),
+        "only {covered} encodings ran in regions"
+    );
+}
+
+/// The CPU of the guest has FIZ, AH and NEP whatever the host has.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn a_host_without_alternate_handling_matches_the_interpreter_for_every_encoding() {
+    use rax_smir::lower::aarch64::without_afp_for_test;
+
+    let covered = without_afp_for_test(|| sweep(Setup::at(1).sctlr, run_region));
     assert!(
         covered >= 1200 || parts_of_names().is_some(),
         "only {covered} encodings ran in regions"

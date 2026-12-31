@@ -49,10 +49,14 @@ pub struct HexagonJitStats {
     pub region_packets: u64,
     /// Packets of a region that the vCPU executed.
     pub region_callouts: u64,
-    /// Those of them that did not need a packet transaction.
+    /// Those of them that did not need a packet transaction. `RAX_JIT_VERIFY`
+    /// repeats them with one.
     pub short_callouts: u64,
     /// Packets that `RAX_JIT_VERIFY` compared with the interpreter.
     pub verified_packets: u64,
+    /// Packets for which it compared a function of the vCPU with their packet
+    /// transaction. Those that native code can also do are in both numbers.
+    pub verified_callouts: u64,
     /// Transfers between regions that were linked, so later ones do not
     /// return to the vCPU.
     pub region_links: u64,

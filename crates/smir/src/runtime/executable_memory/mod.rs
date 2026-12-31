@@ -1,5 +1,6 @@
 //! Executable-code allocation and platform mapping ownership.
 
+mod dump;
 #[cfg(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos")))]
 mod slab;
 
@@ -67,6 +68,7 @@ impl ExecutableMemory {
         }
         #[cfg(any(target_os = "linux", all(target_arch = "aarch64", target_os = "macos")))]
         if let Some(slot) = slab::ExecSlabPool::try_alloc(code) {
+            dump::record(slot.rx_ptr, code);
             return Ok(ExecutableMemory {
                 ptr: slot.rx_ptr,
                 len: slot.slot_len,
@@ -75,6 +77,7 @@ impl ExecutableMemory {
         }
         let len = (code.len() + 0xFFF) & !0xFFF;
         let ptr = Self::map_code(code, len)?;
+        dump::record(ptr, code);
         Ok(ExecutableMemory {
             ptr,
             len,

@@ -99,6 +99,7 @@ impl Decoder<'_> {
                 }),
                 index: Index::Offset,
                 align_mask: scale as u8 - 1,
+                as_user: false,
             }
         };
         match self.field(8, 2) {
@@ -148,6 +149,7 @@ impl Decoder<'_> {
                 offset: Offset::Const(offset),
                 index,
                 align_mask: 3,
+                as_user: false,
             },
         )
     }
@@ -185,6 +187,7 @@ impl Decoder<'_> {
             offset,
             index,
             align_mask: alignment as u8 - 1,
+            as_user: false,
         })
     }
 

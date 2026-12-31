@@ -2,6 +2,7 @@
 //! complete guest state that its callbacks need.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::level_tables::A64LevelTables;
 use crate::ir::ops::{ArmCpuField, ArmRuntimeOp};
 use crate::ir::types::{OpWidth, VReg};
 use crate::lower::LowerError;
@@ -133,7 +134,44 @@ impl Aarch64Lowerer {
                 Ok(())
             }
             ArmRuntimeOp::Sequence(ref sequence) => self.lower_sequence(guest_pc, sequence),
+            ArmRuntimeOp::SelectLevel { offset, sets_event } => {
+                self.lower_level_selection(offset, sets_event)
+            }
+            ArmRuntimeOp::SelectRegions { offset } => {
+                let field = ArmCpuField { offset, bytes: 8 };
+                let scratches = self.take_scratches(&[], 1, true)?;
+                let value = scratches.registers[0];
+                self.emit_ldst_unsigned(value, A64_STATE_REG, 3, 0b01, A64_GUEST_CTX_OFFSET / 8);
+                self.emit_cpu_field_access(value, value, field, true)?;
+                let slot = Aarch64GuestRegs::JUMP_TABLE_PTR_OFFSET as u32 / 8;
+                self.emit_ldst_unsigned(value, A64_STATE_REG, 3, 0b00, slot);
+                self.release_scratches(&scratches);
+                Ok(())
+            }
         }
+    }
+
+    /// Copy the [`A64LevelTables`] at `offset` in the CPU to the register file, and
+    /// set the event register if `sets_event`.
+    fn lower_level_selection(&mut self, offset: u32, sets_event: bool) -> Result<(), LowerError> {
+        let scratches = self.take_scratches(&[], 2, true)?;
+        let [tables, value] = [scratches.registers[0], scratches.registers[1]];
+        self.emit_ldst_unsigned(tables, A64_STATE_REG, 3, 0b01, A64_GUEST_CTX_OFFSET / 8);
+        let last = (offset + A64LevelTables::BYTES as u32) / 8 - 1;
+        let first = self.emit_reachable(tables, offset, last)?;
+        let within = |offset: i32| (first + offset as u32) / 8;
+        for (field, slot) in A64LevelTables::COPIES {
+            self.emit_ldst_unsigned(value, tables, 3, 0b01, within(field));
+            self.emit_ldst_unsigned(value, A64_STATE_REG, 3, 0b00, slot as u32 / 8);
+        }
+        if sets_event {
+            let register = within(A64LevelTables::EVENT_REGISTER_OFFSET);
+            self.emit_ldst_unsigned(tables, tables, 3, 0b01, register);
+            self.emit_mov_imm(value, 1, OpWidth::W64)?;
+            self.emit_ldst_unsigned(value, tables, 0, 0b00, 0); // strb
+        }
+        self.release_scratches(&scratches);
+        Ok(())
     }
 
     /// Load or store `register` at `field` of the CPU at the address in `cpu`,
@@ -145,22 +183,54 @@ impl Aarch64Lowerer {
         field: ArmCpuField,
         is_load: bool,
     ) -> Result<(), LowerError> {
-        const REACH: u32 = 1 << 12;
         let size = u32::from(field.bytes).trailing_zeros();
-        let mut offset = field.offset;
-        if offset >> size >= REACH {
-            let pages = offset / REACH;
-            if pages >= REACH {
-                return Err(LowerError::UnsupportedOp {
-                    op: format!("AArch64 CPU field at {:#x}", field.offset),
-                });
-            }
-            // add cpu, cpu, #pages, lsl #12
-            self.emit(0x9140_0000 | pages << 10 | u32::from(cpu) << 5 | u32::from(cpu));
-            offset %= REACH;
-        }
-        self.emit_ldst_unsigned(register, cpu, size, u32::from(is_load), offset >> size);
+        let scaled_offset = self.emit_reachable_field(cpu, field)?;
+        self.emit_ldst_unsigned(register, cpu, size, u32::from(is_load), scaled_offset);
         Ok(())
+    }
+
+    /// As [`Self::emit_cpu_field_access`] for a vector register and a field of 16
+    /// bytes.
+    pub(super) fn emit_cpu_vector_access(
+        &mut self,
+        vector: u8,
+        cpu: u8,
+        field: ArmCpuField,
+        is_load: bool,
+    ) -> Result<(), LowerError> {
+        // LDR and STR of a Q register with an unsigned offset.
+        const LDR: u32 = 0x3dc0_0000;
+        const STR: u32 = 0x3d80_0000;
+        let scaled_offset = self.emit_reachable_field(cpu, field)?;
+        let opcode = if is_load { LDR } else { STR };
+        self.emit(opcode | scaled_offset << 10 | u32::from(cpu) << 5 | u32::from(vector));
+        Ok(())
+    }
+
+    /// Add to the address in `cpu` what the offset of a load or store cannot
+    /// hold. Returns the offset that it needs, in multiples of the size.
+    fn emit_reachable_field(&mut self, cpu: u8, field: ArmCpuField) -> Result<u32, LowerError> {
+        let size = u32::from(field.bytes).trailing_zeros();
+        Ok(self.emit_reachable(cpu, field.offset, field.offset >> size)? >> size)
+    }
+
+    /// Add to the address in `cpu` what the offset of a load or store cannot
+    /// hold, if it cannot hold `scaled`, the largest one. Returns the rest of
+    /// `offset`, in bytes.
+    fn emit_reachable(&mut self, cpu: u8, offset: u32, scaled: u32) -> Result<u32, LowerError> {
+        const REACH: u32 = 1 << 12;
+        if scaled < REACH {
+            return Ok(offset);
+        }
+        let pages = offset / REACH;
+        if pages >= REACH {
+            return Err(LowerError::UnsupportedOp {
+                op: format!("AArch64 CPU field at {offset:#x}"),
+            });
+        }
+        // add cpu, cpu, #pages, lsl #12
+        self.emit(0x9140_0000 | pages << 10 | u32::from(cpu) << 5 | u32::from(cpu));
+        Ok(offset % REACH)
     }
 
     /// Call `instruction_helper_fn(state, guest_pc, completed, raw)`.

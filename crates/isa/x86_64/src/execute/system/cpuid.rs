@@ -9,6 +9,12 @@ pub(crate) use rax_model_x86_64::system::cpuid::{X86CpuidState, evaluate_cpuid};
 
 /// CPUID (0x0F 0xA2)
 pub fn cpuid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_cpuid(vcpu, ctx.cursor as u64)
+}
+
+/// CPUID with `length` bytes: EAX, EBX, ECX and EDX of the leaf in EAX and the
+/// subleaf in ECX.
+pub(crate) fn execute_cpuid(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
     let (eax, ebx, ecx, edx) = evaluate_cpuid(
         vcpu.regs.rax as u32,
         vcpu.regs.rcx as u32,
@@ -30,7 +36,7 @@ pub fn cpuid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
     vcpu.regs.rbx = ebx as u64;
     vcpu.regs.rcx = ecx as u64;
     vcpu.regs.rdx = edx as u64;
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     vcpu.serialize_instructions();
     Ok(None)
 }

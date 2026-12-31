@@ -32,7 +32,7 @@ cargo run --release -p rax-isa-riscv --features smir-jit \
     --example instruction_time
 ```
 
-Each line has the time of one pass through a loop with the named instructions, the number of entries into native code and the number of instructions that the interpreter executed. `empty` is the loop alone. The optional arguments are the number of passes and a name.
+Each line has the time of one pass through a loop with the named instructions, the number of entries into native code and the number of instructions that the interpreter executed. `empty` is the loop alone. A pass of `switch` is an environment call to a kernel that returns to the next of several tasks, each with its own `satp`. A name such as `fadd.d rne/rtz` has the rounding mode of the instruction and the one in `frm`. With [`RAX_JIT_HOST_BASELINE`](../reference/environment-variables.md#rax_jit_host_baseline), the example times the code for older processors. The optional arguments are the number of passes and a name.
 
 ## AArch64 Linux boot
 

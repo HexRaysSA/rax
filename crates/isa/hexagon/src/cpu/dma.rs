@@ -47,6 +47,7 @@ impl Port for Ram<'_> {
     }
     fn write(&mut self, address: u32, bytes: &[u8]) -> Result<()> {
         let physical = self.map(address, bytes.len(), true)?;
+        self.0.note_store(physical, bytes.len());
         self.0
             .monitor
             .write(&self.0.mem, physical, bytes)

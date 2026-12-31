@@ -28,6 +28,11 @@ impl EventState {
     pub fn has_handlers(&self) -> bool {
         self.base.is_some()
     }
+
+    /// Address of these handlers, a multiple of four.
+    pub fn handlers(&self) -> Option<u32> {
+        self.base
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -801,6 +801,28 @@ fn simd_fmulx_flushes_before_and_after_the_multiplication() {
         );
     }
 }
+/// FPRound of the Arm ASL flushes a denormal result with FZ16, also an exact one.
+#[test]
+fn simd_steps_of_halves_flush_denormal_results() {
+    const FZ16: u32 = 1 << 19;
+    const FRECPS: u32 = 0x5e41_3c00; // frecps h0, h0, h1
+    const FRSQRTS: u32 = 0x5ec1_3c00; // frsqrts h0, h0, h1
+    for (insn, first, second, unflushed) in [
+        (FRECPS, 0x3401, 0x47fe, 0x20),
+        (FRSQRTS, 0x3e03, 0x3ffc, 0x60),
+    ] {
+        for (fpcr, expected, status) in [(0, unflushed, 0), (FZ16, 0, FPSR_UFC)] {
+            let mut cpu = create_fp16_cpu_with_insn(insn);
+            cpu.sysregs.el1.cpacr |= 0b11 << 20; // FPEN
+            cpu.fpcr = fpcr;
+            cpu.v[0] = first;
+            cpu.v[1] = second;
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue);
+            let state = (cpu.v[0], cpu.fpsr);
+            assert_eq!(state, (expected, status), "{insn:#x}, FPCR {fpcr:#x}");
+        }
+    }
+}
 #[test]
 fn simd_two_reg_scalar_narrowing_writes_low_lane() {
     let cases = [

@@ -12,7 +12,7 @@ use rax_model_arm::common::cpu::CpuExit;
 
 use super::code_map::LoggedWrite;
 use super::plan::Mode;
-use super::{Jit, Leave, Native, Skip, registers};
+use super::{Jit, Leave, Left, Native, registers};
 use crate::cortex_m::cpu::CortexMCpu;
 use crate::cortex_m::cpu::run::Stop;
 
@@ -80,26 +80,33 @@ impl Jit {
         limit: u64,
         mode: Mode,
     ) -> Native {
+        // A processor that is created now waits for the end of the session. One
+        // that is there already can change the memory between the two runs.
+        let session = self.begin_session(cpu);
+        let cpu = &mut *session.cpu;
+        if self.has_peers() {
+            return self.run_regions(cpu, index, limit, mode);
+        }
         let mut state = self.registers.take().unwrap_or_else(Self::new_registers);
         registers::load(cpu, &mut state, mode);
-        let limit = limit.min(self.regions[index].longest_path * MAX_PASSES);
+        // A region can consist of an instruction that it leaves.
+        let longest_path = self.regions[index].longest_path.max(1);
+        let limit = limit.min(longest_path * MAX_PASSES);
         let before = cpu.snapshot();
         cpu.code.log = Some(Vec::new());
         let (retired, leave) = self.enter(cpu, index, &mut state, limit, true);
-        self.skip = Skip::No;
+        self.cold = None;
         let native = match leave {
             Leave::Before { loc, fault, .. } => {
                 registers::store(cpu, &state, mode, loc, true);
-                self.skip = Skip::Refused(loc.pc);
-                Native::before_instruction(cpu, retired, fault)
+                Native::before_instruction(cpu, retired, fault, Left::Interpret)
             }
             Leave::After { loc, thumb, .. } => {
                 registers::store(cpu, &state, mode, loc, thumb);
                 Native {
                     steps: retired,
                     stop: None,
-                    interpret: false,
-                    call: None,
+                    left: None,
                 }
             }
         };
@@ -123,7 +130,7 @@ impl Jit {
         let stop = self.repeat(cpu, retired, &native);
         let interpreted_state = cpu.snapshot();
         let repeated = cpu.code.log.take().unwrap_or_default();
-        if native.interpret {
+        if native.left.is_some() {
             // Native code can have written a part of a register list before it
             // left the instruction to the interpreter.
             let finished = repeated.iter().map(|write| write.old.len()).sum();

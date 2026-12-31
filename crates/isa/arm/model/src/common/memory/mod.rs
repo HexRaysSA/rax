@@ -11,6 +11,7 @@
 pub mod mpu;
 mod page_aligned;
 pub mod regions;
+mod tags;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -23,6 +24,7 @@ use crate::common::cpu::{AccessType, ArmError, MemoryFaultInfo, MemoryFaultType}
 pub use mpu::{Mpu, MpuRegion, MpuRegionAttr, MpuType};
 use page_aligned::PageAlignedBytes;
 pub use regions::{AccessPermission, MemoryAttributes, MemoryRegion, MemoryRegionType};
+pub use tags::TagPage;
 
 /// Memory access result.
 pub type MemResult<T> = Result<T, MemoryError>;
@@ -208,6 +210,11 @@ impl ExclusiveMonitor {
         let aligned_addr = addr & !((size as u64) - 1);
         self.address == Some(aligned_addr) && self.size == size
     }
+
+    /// Whether the monitored address is in the 4 KiB page at `page`.
+    fn is_in_page(&self, page: u64) -> bool {
+        self.address.is_some_and(|address| address & !0xFFF == page)
+    }
 }
 
 /// Memory barrier types.
@@ -242,8 +249,8 @@ pub trait ArmMemory: Send + Sync + Debug {
         true
     }
 
-    /// Allocation tags of a flat address space. Untagged backends read zero
-    /// and discard tag stores. The address identifies a 16-byte granule.
+    /// The allocation tag of the granule of 16 bytes at the physical address
+    /// `address`. Untagged backends read zero and discard tag stores.
     fn allocation_tag(&self, _address: u64) -> Result<u8, ArmError> {
         Ok(0)
     }
@@ -252,15 +259,36 @@ pub trait ArmMemory: Send + Sync + Debug {
         Ok(())
     }
 
-    /// Called with the original logical address before the data accesses of
-    /// AArch64, a vector register being one or two of them. Atomic and exclusive
-    /// accesses, `LDAR`, `STLR` and `LDAPR` do not call it.
+    /// Called before the data accesses of AArch64, a vector register being one or
+    /// two of them. `address` is the original logical address with its tag, and
+    /// `physical` the one of the same bytes in memory. The access is permitted. An
+    /// atomic access reports a wrong tag as that of its read. Accesses with a
+    /// constant offset from SP or the PC and instructions that store tags do not
+    /// call it.
     ///
     /// The CPU caches the host pointers that [`Self::jit_ram_page_host_ptr`]
-    /// returns and accesses such a page without this call. A memory that
-    /// compares tags returns no pointers for the pages it checks.
-    fn check_tags(&self, _address: u64, _bytes: usize, _write: bool) -> Result<(), ArmError> {
+    /// returns and accesses such a page without this call. If a page of a memory
+    /// that compares tags has a host pointer, [`Self::jit_tag_page`] tells the CPU to
+    /// compare them.
+    fn check_tags(
+        &self,
+        _address: u64,
+        _physical: u64,
+        _bytes: usize,
+        _write: bool,
+    ) -> Result<(), ArmError> {
         Ok(())
+    }
+
+    /// The allocation tags of the page at the physical address `page`, for native
+    /// code that loads, stores and compares them like [`Self::allocation_tag`],
+    /// [`Self::set_allocation_tag`] and [`Self::check_tags`]. The CPU keeps them as
+    /// long as the host pointer from [`Self::jit_ram_page_host_ptr`]. With `None`, it
+    /// calls these functions, and accesses to the data in the page need no tag if it
+    /// has a host pointer.
+    #[doc(hidden)]
+    fn jit_tag_page(&self, _page: u64) -> Option<TagPage> {
+        None
     }
 
     /// Signal event latches on the other PEs in this memory's platform. The CPU
@@ -461,8 +489,8 @@ pub trait ArmMemory: Send + Sync + Debug {
     /// 4 KiB page is contiguous host RAM with no MMIO overlap, no access
     /// recording, no COW/copy-tracking (for `write == true`), and no side
     /// effects. Accesses through the pointer skip [`Self::check_tags`], so a
-    /// memory with tag checks returns `None`. Returns `None` by default
-    /// (fail-closed).
+    /// memory with tag checks returns `None` or a [`Self::jit_tag_page`] that
+    /// is checked. Returns `None` by default (fail-closed).
     ///
     /// The host page should start at a multiple of 4096 as well. Native data
     /// accesses do not use other ones, because instructions like `DC ZVA` align
@@ -1118,6 +1146,10 @@ impl ArmMemory for FlatMemory {
         self.exclusive.clear();
     }
 
+    fn has_page_reservation(&self, page: u64) -> bool {
+        self.exclusive.is_in_page(page)
+    }
+
     fn requires_alignment(&self) -> bool {
         false // Flat memory allows unaligned access
     }
@@ -1204,9 +1236,11 @@ mod tests {
         // LDREX/STREX pattern
         let data = mem.read_exclusive(0x100, 4).unwrap();
         assert_eq!(data, vec![0, 0, 0, 0]);
+        assert!(mem.has_page_reservation(0) && !mem.has_page_reservation(0x1000));
 
         // STREX should succeed
         assert!(mem.write_exclusive(0x100, &[1, 2, 3, 4]).unwrap());
+        assert!(!mem.has_page_reservation(0));
 
         // Second STREX should fail
         assert!(!mem.write_exclusive(0x100, &[5, 6, 7, 8]).unwrap());

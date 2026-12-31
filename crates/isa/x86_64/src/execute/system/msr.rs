@@ -72,6 +72,11 @@ fn msr_access_allowed(vcpu: &X86_64Vcpu) -> bool {
 
 /// WRMSR (`0F 30`).
 pub fn wrmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_wrmsr(vcpu, ctx.cursor as u64)
+}
+
+/// WRMSR with `length` bytes: write EDX:EAX to the MSR that ECX selects.
+pub(crate) fn execute_wrmsr(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
     if !msr_access_allowed(vcpu) {
         return raise_gp0(vcpu);
     }
@@ -82,7 +87,7 @@ pub fn wrmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         Ok(state) => commit_vcpu_msr_state(vcpu, state),
         Err(X86MsrFault::GeneralProtection) => return raise_gp0(vcpu),
     }
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }
 
@@ -132,6 +137,11 @@ pub(crate) fn read_msr(
 
 /// RDMSR (`0F 32`).
 pub fn rdmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_rdmsr(vcpu, ctx.cursor as u64)
+}
+
+/// RDMSR with `length` bytes: read the MSR that ECX selects into EDX:EAX.
+pub(crate) fn execute_rdmsr(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
     if !msr_access_allowed(vcpu) {
         return raise_gp0(vcpu);
     }
@@ -143,6 +153,6 @@ pub fn rdmsr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
 
     vcpu.regs.rax = u64::from(value as u32);
     vcpu.regs.rdx = u64::from((value >> 32) as u32);
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }

@@ -111,6 +111,7 @@ fn vector_arithmetic(word: u32) -> Option<u32> {
         0x4500_9800 => 0x4e80_a400, // SMMLA
         0x4580_9800 => 0x4e80_ac00, // USMMLA
         0x45c0_9800 => 0x6e80_a400, // UMMLA
+        0x4520_f000 => 0xce60_c800, // SM4EKEY
         0x4520_f400 => 0xce60_8c00, // RAX1
         // The operands of these are Zdn, Zm in Rm and Zk in Rn. BIF keeps the
         // bits of Vd where Vm is 1 and takes the others from Vn.
@@ -121,6 +122,7 @@ fn vector_arithmetic(word: u32) -> Option<u32> {
             let opcode = match word & 0xffff_fc00 {
                 0x4522_e000 => 0x4e28_4800,                                 // AESE
                 0x4522_e400 => 0x4e28_5800,                                 // AESD
+                0x4523_e000 => 0xcec0_8400,                                 // SM4E
                 0x4520_e000 => return Some(vector(0x4e28_6800, rd, rd, 0)), // AESMC
                 0x4520_e400 => return Some(vector(0x4e28_7800, rd, rd, 0)), // AESIMC
                 _ => return None,

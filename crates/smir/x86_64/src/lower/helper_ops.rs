@@ -35,6 +35,9 @@ pub const X86_XSAVE_TAG_XSAVEC: u64 = 5;
 pub const X86_XSAVE_TAG_XSAVES: u64 = 6;
 pub const X86_XSAVE_TAG_XRSTOR: u64 = 7;
 pub const X86_XSAVE_TAG_XRSTORS: u64 = 8;
+/// XGETBV for ECX = 1, which has no memory operand. The helper stores the
+/// result in the slots of RAX and RDX.
+pub const X86_XSAVE_TAG_XGETBV: u64 = 9;
 pub const X86_XSAVE_TAG_REX_W_BIT: u64 = 1 << 8;
 
 /// Decoded x87 operation passed across `x87_op_fn(state, addr, op_tag, st_fop, guest_pc)`.
@@ -727,13 +730,29 @@ impl X86_64Lowerer {
             }
             _ => unreachable!("validated X86XSaveFamily shape"),
         };
+        self.emit_x86_xsave_helper_call(Some(addr), op_tag, op.guest_pc)
+    }
 
+    /// Call `xsave_fn(state, addr, op_tag)`, where the address is 0 for an
+    /// instruction without a memory operand. If the helper refuses the
+    /// instruction, the region ends in front of it at `guest_pc`.
+    pub(crate) fn emit_x86_xsave_helper_call(
+        &mut self,
+        addr: Option<&Address>,
+        op_tag: u64,
+        guest_pc: u64,
+    ) -> Result<(), LowerError> {
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq
         self.emit_spill_legacy_gprs_to_state_from_rax(8);
         self.emit_helper_call_state(PhysReg::Rax, true, self.preserve_vector_mem_helpers);
-        self.emit_jit_mem_effective_address(addr, false)?;
+        if let Some(addr) = addr {
+            self.emit_jit_mem_effective_address(addr, false)?;
+        } else {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_ri(PhysReg::Rsi, 0, OpWidth::W32);
+        }
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
@@ -760,7 +779,7 @@ impl X86_64Lowerer {
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D);
         self.emit_flag_preserving_stack_pop8();
-        self.emit_native_exit(op.guest_pc);
+        self.emit_native_exit(guest_pc);
 
         self.patch_rel32_to_current(done)?;
         Ok(())

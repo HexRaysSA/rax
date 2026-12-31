@@ -11,17 +11,20 @@ use crate::ir::types::{ArchReg, OpWidth, ShiftOp, SrcOperand, VReg, X86Reg};
 mod analysis;
 mod cfg;
 mod dead_code;
+pub mod deciding_loads;
 mod global;
 mod liveness;
 mod local;
 mod memory;
+pub mod page_loops;
 mod pipeline;
 mod registry;
+pub mod shared_pages;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use analysis::accesses::{AccessRun, RunAccess, access_runs, access_runs_of};
+pub(crate) use analysis::accesses::{AccessRun, RunAccess, access_runs};
 pub use cfg::{block_merging, branch_folding};
 pub use dead_code::{
     dead_code_elimination, dead_code_elimination_with, dead_flag_elimination,

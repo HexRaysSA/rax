@@ -68,6 +68,7 @@ pub(in super::super) struct DeferredMemSlowPath {
 }
 
 /// Pre-validated addressing shape eligible for the inline fast-TLB path.
+#[derive(Clone, Copy)]
 pub(super) enum FastTlbAddr {
     Direct(u8),
     BaseOffset(u8, i64),
@@ -377,7 +378,8 @@ impl X86_64Lowerer {
                 emitter.emit_mov_rm(dst, PhysReg::Rsp, 8, OpWidth::W64);
             }
             4 | 5 | 16..=31 => {
-                self.emit_struct_mov(state_base, dst.encoding(), (enc as i32) * 8, false);
+                let mut emitter = X86Emitter::new(&mut self.code);
+                emitter.emit_mov_rm(dst, state_base, i32::from(enc) * 8, OpWidth::W64);
             }
             _ => {
                 let src =
@@ -594,19 +596,9 @@ impl X86_64Lowerer {
         self.emit_tlb_tag_check(alignment)
     }
 
-    /// [`Self::emit_tlb_lookup`] for RCX elements of `1 << shift` bytes from
-    /// RSI upwards. RCX is at least 1, and all of them fit into a page.
-    pub(super) fn emit_tlb_lookup_elements(&mut self, tlb_off: i32, shift: u8) -> usize {
-        self.emit_tlb_entry(tlb_off);
-        // lea rax, [rsi + rcx * size - 1]
-        self.code
-            .emit_bytes(&[0x48, 0x8D, 0x44, shift << 6 | 0x0E, 0xFF]);
-        self.emit_tlb_tag_check(1)
-    }
-
     /// Point RDI to the entry of the address in RSI. RAX holds the state
     /// pointer.
-    fn emit_tlb_entry(&mut self, tlb_off: i32) {
+    pub(super) fn emit_tlb_entry(&mut self, tlb_off: i32) {
         // The slot is in bits 21:12 of the address.
         self.code.emit_bytes(&[0x89, 0xF7]); // mov edi, esi
         self.code.emit_bytes(&[0xC1, 0xEF, 0x08]); // shr edi, 8
@@ -616,9 +608,10 @@ impl X86_64Lowerer {
         self.code.emit_u32(tlb_off as u32);
     }
 
-    /// Compare the address in RAX with the tag of the entry at RDI and add the
-    /// distance to host memory to RSI. Returns the jump of a miss.
-    fn emit_tlb_tag_check(&mut self, alignment: i32) -> usize {
+    /// Compare the page of the last byte in RAX, which is less than a page
+    /// behind RSI, with the tag of the entry at RDI and add the distance to host
+    /// memory to RSI. Returns the jump of a miss.
+    pub(super) fn emit_tlb_tag_check(&mut self, alignment: i32) -> usize {
         self.code.emit_bytes(&[0x48, 0x25]); // and rax, imm32
         self.code.emit_i32(-0x1000 | (alignment - 1));
         self.code.emit_bytes(&[0x48, 0x3B, 0x07]); // cmp rax, [rdi]

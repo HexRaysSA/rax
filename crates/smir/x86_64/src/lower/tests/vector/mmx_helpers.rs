@@ -4,7 +4,7 @@ use super::*;
 use crate::X86_GUEST_MM_OFFSET;
 use crate::lower::test_support::host_c_call_opcode;
 
-fn mm_state_encoding(index: u8, base: PhysReg, store: bool) -> Vec<u8> {
+pub(super) fn mm_state_encoding(index: u8, base: PhysReg, store: bool) -> Vec<u8> {
     let mut bytes = vec![0x0F, if store { 0x7F } else { 0x6F }];
     bytes.push(0x80 | ((index & 7) << 3) | base.low3());
     bytes.extend_from_slice(&(X86_GUEST_MM_OFFSET + i32::from(index) * 8).to_le_bytes());

@@ -1,6 +1,5 @@
 //! State classes of the operations in a region.
 
-use rax_smir::ir::SmirBlock;
 use rax_smir::ir::ops::{OpKind, X86SystemSelector, X86SystemSelectorLoadOp};
 use rax_smir::ir::types::FenceKind;
 
@@ -23,11 +22,7 @@ pub(in crate::cpu::jit) fn is_serializing(kind: &OpKind) -> bool {
 }
 
 /// Whether the operation loads ES, SS, DS, FS or GS.
-///
-/// Its helper, or the callout for it, leaves the bases of the segments in the
-/// register file. A region with such an operation can follow others: 64-bit code
-/// does not depend on the descriptors, and a callout compares the mode.
-pub(in crate::cpu::jit) fn is_segment_load(kind: &OpKind) -> bool {
+fn is_segment_load(kind: &OpKind) -> bool {
     matches!(
         kind,
         OpKind::X86SystemSelectorLoad(X86SystemSelectorLoadOp {
@@ -41,40 +36,12 @@ pub(in crate::cpu::jit) fn is_segment_load(kind: &OpKind) -> bool {
     )
 }
 
-/// Whether the operation is a far JMP, CALL or RET, SYSENTER or SYSEXIT of 64-bit
-/// code.
-///
-/// Its helper loads CS and possibly SS into the CPU, and the region ends behind
-/// it. A region with such an operation can follow others, and the chain goes on
-/// in the state that the helper leaves.
-pub(in crate::cpu::jit) fn is_far_transfer(kind: &OpKind) -> bool {
-    matches!(
-        kind,
-        OpKind::X86FarJump(..)
-            | OpKind::X86FarCall(..)
-            | OpKind::X86FarReturn(..)
-            | OpKind::X86FastSystemTransfer(..)
-    )
-}
-
-/// Whether the chain can run `block` in the interpreter. The instruction finds
-/// the general registers, the flags and the system registers in the CPU then,
-/// but not the vector registers and the x87 state.
-pub(in crate::cpu::jit) fn can_call_out_of_chain(block: &SmirBlock) -> bool {
-    block.ops.iter().all(|op| {
-        is_segment_load(&op.kind)
-            || is_kernel_control(&op.kind)
-            || is_integer_computation(&op.kind) && !is_serializing(&op.kind)
-    })
-}
-
 /// Whether the operation reads and changes only guest memory, the flags, the
 /// general, vector and mask registers, MXCSR and the x87 state.
 ///
 /// A region of such operations needs none of the control, debug and model
-/// specific registers in `GuestRegs`, and it cannot change how the CPU
-/// translates addresses. Every operation that is not named here counts as one
-/// that does.
+/// specific registers in `GuestRegs`. Every operation that is not named here
+/// counts as one that does.
 pub(in crate::cpu::jit) fn is_computation(kind: &OpKind) -> bool {
     is_scalar_computation(kind) || is_vector_computation(kind) || is_evex_computation(kind)
 }
@@ -83,8 +50,7 @@ pub(in crate::cpu::jit) fn is_computation(kind: &OpKind) -> bool {
 ///
 /// These instructions change the flags of the system and the base of GS, which
 /// every entry into native code loads. The inline TLBs for both values of
-/// RFLAGS.AC are ready there as well. A region with such an operation can
-/// follow others without the run loop.
+/// RFLAGS.AC are ready there as well.
 pub(in crate::cpu::jit) fn is_kernel_control(kind: &OpKind) -> bool {
     matches!(
         kind,
@@ -97,11 +63,7 @@ pub(in crate::cpu::jit) fn is_kernel_control(kind: &OpKind) -> bool {
 }
 
 /// Whether the operation only reads registers of the system, or writes the base
-/// of FS or GS.
-///
-/// It needs the registers of `load_system_registers`, and changes nothing that
-/// the selection of a region or the translation of an address depends on. A
-/// region with such an operation can follow others without the run loop.
+/// of FS or GS. It needs the registers of `load_system_registers`.
 pub(in crate::cpu::jit) fn is_system_query(kind: &OpKind) -> bool {
     matches!(
         kind,
@@ -109,7 +71,6 @@ pub(in crate::cpu::jit) fn is_system_query(kind: &OpKind) -> bool {
             | OpKind::X86ReadPmc(..)
             | OpKind::X86ReadPid { .. }
             | OpKind::X86Random { .. }
-            | OpKind::X86XGetBv { .. }
             | OpKind::X86XTest { .. }
             | OpKind::X86Smsw(..)
             | OpKind::X86SystemSelectorStore(..)
@@ -361,6 +322,11 @@ fn is_evex_computation(kind: &OpKind) -> bool {
             | OpKind::X86RsqrtFp16 { .. }
             | OpKind::X86ScaleF { .. }
             | OpKind::X86TernaryLogic { .. }
+            | OpKind::X86Exp2 { .. }
+            | OpKind::X86Recip28 { .. }
+            | OpKind::X86Rsqrt28 { .. }
+            | OpKind::X86FourFma { .. }
+            | OpKind::X86FourDotProduct { .. }
     )
 }
 

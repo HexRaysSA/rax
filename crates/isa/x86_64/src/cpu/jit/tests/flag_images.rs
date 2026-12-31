@@ -121,7 +121,6 @@ fn a_region_with_an_image_of_the_flags_follows_others() {
             let region = machine.cpu.jit_compile_region_with_edge_exits(true);
             let region = region.unwrap().expect("the function is a region");
             assert!(region.fast_chainable, "{name} {}", mode.name());
-            assert!(!region.mutates_paging_controls, "{name} {}", mode.name());
         }
     }
 }

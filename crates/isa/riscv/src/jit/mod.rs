@@ -24,12 +24,15 @@
 //! | `shared` | Compiled code that harts take from each other |
 //! | `runtime` | Lookup, entry, exit and the run loops |
 //! | `context`, `helpers`, `atomic` | Functions called by generated code |
+//! | `devices` | Device accesses, and other memory instructions that native code leaves |
 //! | `tlb` | Host pointers for inline loads and stores |
+//! | `hash` | Maps by addresses and numbers |
 //! | `verify` | Comparison with the interpreter |
 //!
-//! The code of direct execution stays the only implementation of traps, of
-//! privileged state that generated code does not change itself, and of devices.
-//! Registers, counters and the PC are exact at every return.
+//! The code of direct execution stays the only implementation of traps and of
+//! privileged state that generated code does not change itself. The memory of the
+//! hart performs the accesses of devices, for both ways of execution. Registers,
+//! counters and the PC are exact at every return.
 
 mod atomic;
 mod cache;
@@ -37,13 +40,16 @@ mod calls;
 mod chains;
 mod context;
 mod csr;
+mod devices;
 mod executed;
+mod hash;
 mod helpers;
 mod plan;
 mod region;
 mod runtime;
 mod shared;
 mod source;
+mod spaces;
 #[cfg(test)]
 mod tests;
 mod tlb;
@@ -148,12 +154,18 @@ impl RiscVCpu {
 
     /// Execute native code from the PC for at most `budget` instructions.
     ///
-    /// For embedders with devices: an instruction that accesses a device or
-    /// reads a [`Sampled`](SliceTime::Sampled) time is not executed but reported
-    /// as [`NativeOutcome::Interpret`] with the earlier instructions retired, so
-    /// the embedder can publish them first. The same outcome reports code that
-    /// is not compiled and an interrupt that has to be taken. The caller then
-    /// executes one step with [`step`](Self::step).
+    /// For embedders with devices: the memory decides with
+    /// [`begin_device_access`](rax_model_riscv::Memory::begin_device_access)
+    /// whether an instruction can access a device during the slice.
+    /// [`NativeOutcome::Device`] is the result when the embedder then has to act.
+    ///
+    /// The slice ends before an instruction that the memory refuses, with the
+    /// earlier ones retired. The embedder can then publish them and sample the
+    /// inputs before the next slice. [`NativeOutcome::Interpret`] is the result
+    /// when it has to execute one step with [`step`](Self::step): for an
+    /// instruction that the memory refuses at the start of a slice or that reads
+    /// a [`Sampled`](SliceTime::Sampled) time, for code that is not compiled and
+    /// for an interrupt that has to be taken.
     pub fn run_native_slice(&mut self, budget: u64, options: &SliceOptions) -> NativeRun {
         let interpret = self.jit.interpret_next.take() == Some(self.pc);
         if budget == 0
@@ -230,7 +242,7 @@ impl RiscVCpu {
     }
 
     /// Forget the translations of data and instruction pages, as an SFENCE.VMA
-    /// for all addresses does.
+    /// for all addresses does, and where the memory has untranslated addresses.
     pub fn forget_jit_translations(&mut self) {
         self.jit.invalidate_translations();
     }

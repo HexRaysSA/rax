@@ -25,6 +25,6 @@ impl X86_64Vcpu {
         {
             return self.inject_invalid_opcode();
         }
-        execute::system::invpcid_apx(self, ctx)
+        execute::system::invpcid_modrm(self, ctx)
     }
 }

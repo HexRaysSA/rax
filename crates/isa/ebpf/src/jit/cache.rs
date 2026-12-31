@@ -1,6 +1,7 @@
 //! Compiled programs and the parameters they were compiled for.
 
 use rax_model_ebpf::EbpfConfig;
+use rax_model_ebpf::platform::EbpfPlatform;
 use rax_smir::abi::ebpf::{CALL_TABLE_ENTRIES, EbpfCallTarget, EbpfNativeEntry};
 use rax_smir::hash::{FastHashMap, FastHashSet};
 use rax_smir::ir::SmirFunction;
@@ -70,18 +71,22 @@ impl Names {
         }
     }
 
+    #[inline]
     fn versions(cpu: &EbpfCpu) -> (u64, Option<u64>) {
         let syscalls = resolves_twice(&cpu.config).then(|| cpu.syscall_handlers.version());
         (cpu.function_registry.version(), syscalls)
     }
 
-    /// Whether `cpu` uses the same names. A new CPU with the same names has
-    /// other versions, which are kept for the next time.
+    /// Whether `cpu` uses the same names.
+    #[inline]
     fn match_cpu(&mut self, cpu: &EbpfCpu) -> bool {
+        self.versions == Self::versions(cpu) || self.match_entries(cpu)
+    }
+
+    /// Compare the names one by one. A new CPU with the same names has other
+    /// versions, which are kept for the next time.
+    fn match_entries(&mut self, cpu: &EbpfCpu) -> bool {
         let versions = Self::versions(cpu);
-        if self.versions == versions {
-            return true;
-        }
         let (functions, syscalls) = (&cpu.function_registry, &cpu.syscall_handlers);
         let same = self.functions.len() == functions.len()
             && functions
@@ -119,24 +124,28 @@ impl Environment {
         lifter
     }
 
-    fn matches(
-        &mut self,
-        cpu: &EbpfCpu,
-        memory: EbpfMemoryModel,
-        window: Option<EbpfFrameWindow>,
-    ) -> bool {
+    fn matches(&mut self, cpu: &EbpfCpu) -> bool {
         // The limits on instructions and calls are state of an activation.
         let (ours, theirs) = (&self.config, &cpu.config);
-        self.memory == memory
-            && self.window == window
-            && ours.dialect == theirs.dialect
+        ours.dialect == theirs.dialect
             && ours.endian == theirs.endian
             && ours.stack_frame_size == theirs.stack_frame_size
             && ours.enable_stack_frame_gaps == theirs.enable_stack_frame_gaps
             && ours.text_range == theirs.text_range
-            && ours.platform == theirs.platform
+            && same_objects(&ours.platform, &theirs.platform)
             && self.names.match_cpu(cpu)
     }
+}
+
+/// Whether both platforms bind the same maps and variables. Most programs
+/// have none, and every run asks.
+fn same_objects(ours: &EbpfPlatform, theirs: &EbpfPlatform) -> bool {
+    let binds_nothing = |platform: &EbpfPlatform| {
+        platform.maps_by_fd.is_empty()
+            && platform.maps_by_idx.is_empty()
+            && platform.variables.is_empty()
+    };
+    binds_nothing(ours) && binds_nothing(theirs) || ours == theirs
 }
 
 /// Native code of one compilation.
@@ -170,6 +179,8 @@ struct Variant {
     ranges: Vec<(u64, u64)>,
     /// Guest address of every compiled block.
     blocks: FastHashMap<u64, Entry>,
+    /// Block of the last activation. Runs of a program start with the same.
+    recent: Option<(u64, Entry)>,
     /// Native call targets by guest address.
     functions: FastHashMap<u64, u64>,
     call_table: Box<[EbpfCallTarget; CALL_TABLE_ENTRIES]>,
@@ -184,6 +195,7 @@ impl Default for Variant {
             sites: Vec::new(),
             ranges: Vec::new(),
             blocks: FastHashMap::default(),
+            recent: None,
             functions: FastHashMap::default(),
             call_table: Box::new([EbpfCallTarget::VACANT; CALL_TABLE_ENTRIES]),
             rejected: FastHashSet::default(),
@@ -197,6 +209,7 @@ impl Variant {
         self.sites.clear();
         self.ranges.clear();
         self.blocks.clear();
+        self.recent = None;
         self.functions.clear();
         self.call_table.fill(EbpfCallTarget::VACANT);
         self.rejected.clear();
@@ -236,6 +249,14 @@ impl CodeCache {
         }
     }
 
+    /// Whether the code was compiled for the configuration and the names of
+    /// `cpu`. The frame window depends on nothing else but the memory.
+    pub fn serves(&mut self, cpu: &EbpfCpu) -> bool {
+        self.environment
+            .as_mut()
+            .is_some_and(|environment| environment.matches(cpu))
+    }
+
     /// Drop the code unless it was compiled for these parameters.
     pub fn prepare(
         &mut self,
@@ -243,10 +264,9 @@ impl CodeCache {
         memory: EbpfMemoryModel,
         window: Option<EbpfFrameWindow>,
     ) {
-        let current = self
-            .environment
-            .as_mut()
-            .is_some_and(|environment| environment.matches(cpu, memory, window));
+        let current = self.environment.as_mut().is_some_and(|environment| {
+            environment.memory == memory && environment.window == window && environment.matches(cpu)
+        });
         if !current {
             self.clear();
             self.environment = Some(Environment::new(cpu, memory, window));
@@ -294,11 +314,16 @@ impl CodeCache {
         self.cold = self.cold.saturating_sub(instructions);
     }
 
-    pub fn block(&self, pc: u64, windowed: bool) -> Option<Entry> {
-        self.variants[usize::from(windowed)]
-            .blocks
-            .get(&pc)
-            .copied()
+    pub fn block(&mut self, pc: u64, windowed: bool) -> Option<Entry> {
+        let variant = &mut self.variants[usize::from(windowed)];
+        if let Some((recent, entry)) = variant.recent
+            && recent == pc
+        {
+            return Some(entry);
+        }
+        let entry = *variant.blocks.get(&pc)?;
+        variant.recent = Some((pc, entry));
+        Some(entry)
     }
 
     /// Whether a compilation at `pc` is missing: of the function for a call,

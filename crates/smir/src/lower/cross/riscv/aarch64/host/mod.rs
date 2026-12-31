@@ -1,7 +1,7 @@
 //! AArch64 instruction selection for the RISC-V region compiler.
 //!
-//! `x16`, `x17` and `v4` to `v7` belong to this module. `x18` is reserved by
-//! the platform and never used.
+//! `x16`, `x17`, `x30` and `v4` to `v7` belong to this module. `x18` is reserved
+//! by the platform and never used.
 
 mod encoding;
 mod simd;
@@ -12,11 +12,15 @@ use crate::lower::cross::riscv::engine::masm::{
     AesRound, Alu, Amo, Cc, DivResults, Farith, Fcmp, Fsz, Gpr, Label, Lane, Masm, Round,
     STACK_PROBE_BYTES, Shift, Simd, Unary, lane_weights, repeated_lane,
 };
+use crate::lower::return_table::{ENTRY_BYTES, TableIndex};
 
 const A: Gpr = 16;
 const B: Gpr = 17;
 const SP: Gpr = 31;
 const FP: Gpr = 29;
+/// The link register, which `save_host` saves. Its value has no meaning between
+/// two operations.
+const LINK: Gpr = 30;
 /// Sticky underflow flag of FPSR.
 const UFC: i64 = 1 << 3;
 /// `DN` of FPCR: Operations return the default NaN, which is the canonical one
@@ -36,18 +40,24 @@ pub(super) struct Features {
 }
 
 impl Features {
-    /// Features of the running host, or none when another architecture lowers
-    /// code it cannot run.
+    /// Features of the running host. There are none when another architecture
+    /// lowers code it cannot run, and while `RAX_JIT_HOST_BASELINE` is set.
     pub fn detect() -> Self {
         #[cfg(target_arch = "aarch64")]
         {
-            Self {
-                atomics: std::arch::is_aarch64_feature_detected!("lse"),
-                half: std::arch::is_aarch64_feature_detected!("fp16"),
-                aes: std::arch::is_aarch64_feature_detected!("aes"),
-                pmull: std::arch::is_aarch64_feature_detected!("pmull"),
-                modular: std::arch::is_aarch64_feature_detected!("jsconv"),
-            }
+            static DETECTED: std::sync::OnceLock<Features> = std::sync::OnceLock::new();
+            *DETECTED.get_or_init(|| {
+                if std::env::var_os("RAX_JIT_HOST_BASELINE").is_some() {
+                    return Self::default();
+                }
+                Self {
+                    atomics: std::arch::is_aarch64_feature_detected!("lse"),
+                    half: std::arch::is_aarch64_feature_detected!("fp16"),
+                    aes: std::arch::is_aarch64_feature_detected!("aes"),
+                    pmull: std::arch::is_aarch64_feature_detected!("pmull"),
+                    modular: std::arch::is_aarch64_feature_detected!("jsconv"),
+                }
+            })
         }
         #[cfg(not(target_arch = "aarch64"))]
         {
@@ -59,9 +69,9 @@ impl Features {
 /// Branch displacement field of an instruction that refers to a label.
 #[derive(Clone, Copy, Debug)]
 enum Reach {
-    /// `imm26` of `B`.
+    /// `imm26` of `B` and `BL`.
     Far,
-    /// `imm19` of `B.cond`, `CBNZ` and `LDR (literal)`.
+    /// `imm19` of `B.cond`, `CBNZ` and `LDR (literal)`, and `immhi` of `ADR`.
     Near,
 }
 
@@ -86,14 +96,22 @@ fn register_opcode(op: Alu) -> u32 {
     }
 }
 
-/// Instruction words with symbolic branch targets, and constants that follow
-/// them.
+/// Where [`Masm::return_to`] looks for its target.
+struct ReturnTable {
+    label: Label,
+    index: TableIndex,
+    places: Vec<(u64, Label)>,
+}
+
+/// Instruction words with symbolic branch targets, and constants and tables that
+/// follow them.
 #[derive(Default)]
 pub(super) struct Assembler {
     words: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
     constants: Vec<(u128, Label)>,
+    return_tables: Vec<ReturnTable>,
     features: Features,
 }
 
@@ -138,7 +156,8 @@ impl Assembler {
 
     fn place_constants(&mut self) {
         let constants = std::mem::take(&mut self.constants);
-        if constants.is_empty() {
+        let tables = std::mem::take(&mut self.return_tables);
+        if constants.is_empty() && tables.is_empty() {
             return;
         }
         while !self.words.len().is_multiple_of(4) {
@@ -148,6 +167,17 @@ impl Assembler {
             self.bind(label);
             self.words
                 .extend((0..4).map(|word| (value >> (32 * word)) as u32));
+        }
+        for table in tables {
+            self.bind(table.label);
+            let places = table.places.iter().filter_map(|&(address, label)| {
+                let word = self.labels[label.0]?;
+                Some((address, 4 * word))
+            });
+            let entries = table.index.entries(4 * self.words.len(), places);
+            for value in entries.concat() {
+                self.words.extend([value as u32, (value >> 32) as u32]);
+            }
         }
     }
 
@@ -331,6 +361,46 @@ impl Masm for Assembler {
 
     fn jump(&mut self, target: Label) {
         self.branch(0x1400_0000, target, Reach::Far);
+    }
+
+    fn call(&mut self, target: Label) {
+        self.branch(BL, target, Reach::Far);
+    }
+
+    fn return_to(&mut self, address: Gpr, places: &[(u64, Label)]) {
+        let addresses: Vec<u64> = places.iter().map(|&(address, _)| address).collect();
+        let Some(index) = TableIndex::of(&addresses) else {
+            return;
+        };
+        let known = self
+            .return_tables
+            .iter()
+            .find(|table| table.places == places);
+        let table = match known {
+            Some(table) => table.label,
+            None => {
+                let label = self.new_label();
+                self.return_tables.push(ReturnTable {
+                    label,
+                    index,
+                    places: places.to_vec(),
+                });
+                label
+            }
+        };
+
+        let other = self.new_label();
+        self.branch(ADR | u32::from(B), table, Reach::Near);
+        let last_bit = index.shift + index.bits - 1;
+        self.emit(bitfield(false, true, A, address, index.shift, last_bit));
+        let scale = ENTRY_BYTES.trailing_zeros();
+        self.emit(three_registers(ADD, true, B, B, A, scale));
+        self.emit(pair(true, false, A, LINK, B, 0));
+        self.three(EOR, true, A, A, address);
+        self.branch(compare_and_branch(true, A), other, Reach::Near);
+        self.three(ADD, true, B, B, LINK);
+        self.emit(return_through(B));
+        self.bind(other);
     }
 
     fn jump_if(&mut self, cc: Cc, target: Label) {
@@ -647,6 +717,10 @@ impl Masm for Assembler {
             // Two barriers cost more than a full one.
             (true, true) => self.fence(),
         }
+    }
+
+    fn spin_hint(&mut self) {
+        self.emit(INSTRUCTION_BARRIER);
     }
 
     fn has_atomics(&self) -> bool {

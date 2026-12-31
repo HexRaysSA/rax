@@ -25,15 +25,15 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x58); // pop rax
     }
 
-    /// Clear the state-backed ZMM[511:256] halves of registers 0-15 after an
-    /// operandless VEX zero instruction executes through the AVX-only
+    /// Clear the state-backed ZMM[511:256] halves of the first `count` registers
+    /// after an operandless VEX zero instruction executes through the AVX-only
     /// YMM0-YMM15 bridge. `VZEROUPPER` and `VZEROALL` both clear this range
     /// architecturally; the native instruction supplies the low-256-bit
-    /// effect, while this 16-iteration loop supplies the state-backed part.
+    /// effect, while this loop supplies the state-backed part.
     ///
-    /// The loop is O(16) time, O(1) space, and preserves guest RAX, RCX, and
-    /// RFLAGS. It deliberately leaves registers 16-31 and opmask state intact.
-    pub(crate) fn emit_avx_ymm16_state_backed_all_upper_clear(&mut self) {
+    /// The loop preserves guest RAX, RCX, and RFLAGS. It deliberately leaves
+    /// registers 16-31 and opmask state intact.
+    pub(crate) fn emit_avx_ymm16_state_backed_all_upper_clear(&mut self, count: u32) {
         self.code.emit_u8(0x9C); // pushfq
         self.code.emit_u8(0x50); // push rax
         self.code.emit_u8(0x51); // push rcx
@@ -41,8 +41,8 @@ impl X86_64Lowerer {
         self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rax,[rbp+state]
         self.code.emit_bytes(&[0x48, 0x8D, 0x80]); // lea rax,[rax+zmm0.upper]
         self.code.emit_u32((X86_GUEST_ZMM_OFFSET + 32) as u32);
-        self.code.emit_u8(0xB9); // mov ecx,16
-        self.code.emit_u32(16);
+        self.code.emit_u8(0xB9); // mov ecx,count
+        self.code.emit_u32(count);
 
         let loop_start = self.code.position();
         for offset in [0u8, 8, 16, 24] {

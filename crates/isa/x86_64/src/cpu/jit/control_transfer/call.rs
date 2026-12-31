@@ -1,8 +1,10 @@
 //! Interpreter callout used by x86-64 lift-through-call JIT regions.
 
-use crate::cpu::jit::JIT_DEFAULT_LOOP_BUDGET;
 use crate::cpu::jit::admission::jit_default_enabled;
-use crate::cpu::jit::state::{jit_mxcsr_masks_all_exceptions, merge_native_rflags};
+use crate::cpu::jit::state::{
+    has_vector_registers, jit_mxcsr_masks_all_exceptions, merge_native_rflags,
+};
+use crate::cpu::jit::{JIT_DEFAULT_LOOP_BUDGET, JIT_LOOP_INSTRUCTIONS};
 use crate::cpu::{LAPIC_POLL_STRIDE, X86_64Vcpu};
 use crate::execute::control::near_branch_target;
 use crate::flags;
@@ -146,6 +148,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
                 let mut cur_pin = first_pin;
                 let mut cur_rip = target_pc;
                 let mut fast_steps = 0u64;
+                let caller_loop_end = gr.loop_end;
                 vcpu.jit_call_depth += 1;
                 for hop in 0..128usize {
                     let had_callouts = cur_pin.is_some();
@@ -155,13 +158,16 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
                     let region = unsafe { &*cur_ptr };
                     vcpu.jit_enter_region(region);
                     gr.exit_pc = cur_rip;
-                    gr.loop_budget = JIT_DEFAULT_LOOP_BUDGET;
+                    gr.permit_loops(JIT_LOOP_INSTRUCTIONS, vcpu.kick.is_pending());
                     let before_insns = gr.retired_count;
                     // SAFETY: `gr_ptr` is the uniquely-owned live `GuestRegs`.
                     unsafe {
                         region.exec.run_ptr(region.entry_offset_at(cur_rip), gr_ptr);
                     }
                     vcpu.jit_leave_region();
+                    // The caller looks for a request at its next loop edge.
+                    gr.loop_limit = gr.retired_count;
+                    gr.loop_end = caller_loop_end;
                     drop(cur_pin);
                     let delta = gr.retired_count.wrapping_sub(before_insns);
                     fast_steps = fast_steps.saturating_add(delta);
@@ -405,7 +411,7 @@ pub(in crate::cpu) unsafe extern "C" fn rax_jit_call(
     // MXCSR into native execution. The state synchronization below publishes
     // the callee's complete result and records the exact continuation in
     // `exit_pc`.
-    if ok != 0 && gr.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr) {
+    if ok != 0 && has_vector_registers(gr) && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr) {
         ok = 0;
     }
     // Native MMX instructions after the CALL do not check for an x87 exception

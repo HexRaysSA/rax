@@ -79,6 +79,9 @@ impl Aarch64X86_64Lowerer {
             let Some(plan) = self.region.blocks.get(&block.id) else {
                 continue;
             };
+            if self.page_role(block.id).is_some() {
+                continue;
+            }
             let successors = block.terminator.successors();
             let adds = successors.is_empty()
                 || successors.iter().any(|successor| !self.carries(*successor));
@@ -138,7 +141,10 @@ impl Aarch64X86_64Lowerer {
                 continue;
             }
             for target in block.terminator.successors() {
-                let leaves = self.native_exits.contains_key(&target)
+                // The guard of a loop reads the count.
+                let leaves = self.page_role(block.id).is_some()
+                    || self.page_role(target).is_some()
+                    || self.native_exits.contains_key(&target)
                     || self.fallback_blocks.contains_key(&target)
                     || self.native_exit_edges.contains_key(&(block.id, target));
                 let edge = if leaves || !self.leaves_count(block) {

@@ -775,17 +775,20 @@ impl StagedBlock<'_> {
             X86CountKind::Tzcnt => (caps.bmi1, COUNT_FLAGS),
             X86CountKind::Lzcnt => (caps.lzcnt, COUNT_FLAGS),
         };
-        if !available {
-            return Err(unsupported(format!("{kind:?} on this host")));
-        }
         let flags = FlagUpdate::Specific(flags.as_set().intersection(defined));
         self.before_flags(flags, FlagSet::ALL_X86, false);
         self.read(PhysReg::Rcx, src)?;
-        let mut emitter = self.emit();
-        match kind {
-            X86CountKind::Popcnt => emitter.emit_popcnt(PhysReg::Rax, PhysReg::Rcx, width),
-            X86CountKind::Tzcnt => emitter.emit_tzcnt(PhysReg::Rax, PhysReg::Rcx, width),
-            X86CountKind::Lzcnt => emitter.emit_lzcnt(PhysReg::Rax, PhysReg::Rcx, width),
+        let (result, value) = (PhysReg::Rax, PhysReg::Rcx);
+        if available {
+            let mut emitter = self.emit();
+            match kind {
+                X86CountKind::Popcnt => emitter.emit_popcnt(result, value, width),
+                X86CountKind::Tzcnt => emitter.emit_tzcnt(result, value, width),
+                X86CountKind::Lzcnt => emitter.emit_lzcnt(result, value, width),
+            }
+        } else {
+            self.lowerer
+                .emit_sw_x86_count(result, value, width, kind, flags)?;
         }
         self.write(dst, width)?;
         self.after_flags(flags, FlagSet::ALL_X86);

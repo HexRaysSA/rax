@@ -55,6 +55,11 @@ mod execution;
 mod extensions;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod fallback;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod fault_delivery;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod frontier;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -102,14 +107,19 @@ mod verify;
 ))]
 mod tests;
 
-/// Default per-invocation backward-edge iteration budget for free-running loops
-/// in `run_loop` and `rax_jit_call`. Bounds each native slice so housekeeping,
-/// interrupts, and SMC drains remain responsive while amortizing trampoline cost.
+/// Default number of slices of free-running loops in `run_loop` and
+/// `rax_jit_call`. Bounds each native slice so housekeeping, interrupts, and SMC
+/// drains remain responsive while amortizing trampoline cost.
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 pub(crate) const JIT_DEFAULT_LOOP_BUDGET: u64 = 4096;
+
+/// Instructions after which a region of a chain without an exact limit starts no
+/// other pass of a loop. A request of another thread ends it earlier.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+const JIT_LOOP_INSTRUCTIONS: u64 = 1 << 18;
 
 #[cfg(all(
     feature = "smir-jit",
@@ -143,6 +153,8 @@ pub(super) use aarch64::{NativeHost, native_calls_enabled, native_memory_enabled
 
 #[cfg(any(test, all(feature = "smir-jit", target_arch = "x86_64")))]
 pub(crate) use verify::JitVerifyVsibStop;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(crate) use verify::StoredPlace;
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 use {
@@ -155,7 +167,7 @@ use {
         rax_jit_pair_load, rax_jit_pair_store, rax_jit_string_op, rax_jit_vec_load,
         rax_jit_vec_store, rax_jit_x87_op, rax_jit_xsave,
     },
-    state::load_native_rflags,
+    state::{load_native_rflags, native_rflags},
     system::{
         rax_jit_cli, rax_jit_cpuid, rax_jit_descriptor_table_load, rax_jit_descriptor_table_store,
         rax_jit_invlpg, rax_jit_invpcid, rax_jit_io, rax_jit_msr, rax_jit_pmc, rax_jit_stack_flags,

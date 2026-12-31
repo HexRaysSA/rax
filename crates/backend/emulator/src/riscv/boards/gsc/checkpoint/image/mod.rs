@@ -427,7 +427,10 @@ impl Image {
         if self.cpu.external_seip() {
             return Err(invalid("the GSC interrupt controller does not drive SEIP"));
         }
-        if self.reservation.is_some_and(|r| !r.valid() || r.size != 4)
+        // LR.W needs an aligned address, which `Reservation::valid` does not ask for.
+        if self
+            .reservation
+            .is_some_and(|r| !r.valid() || r.size != 4 || r.address % 4 != 0)
             || self.reservation.is_some() != self.cpu.reservation_address().is_some()
             || self
                 .reservation

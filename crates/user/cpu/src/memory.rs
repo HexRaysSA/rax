@@ -1,6 +1,7 @@
 //! Storage contract shared by the user-mode CPU adapters.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use vm_memory::GuestMemoryMmap;
 
@@ -55,6 +56,13 @@ pub trait CpuAddressSpace: A32AddressSpace + FlatTranslation + Send + Sync + 'st
         false
     }
 
+    /// The word with [`Self::code_epoch`], while
+    /// [`Self::reports_code_changes`]. It stays where it is as long as the
+    /// storage exists.
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        None
+    }
+
     /// Whether a fetch from `address` leaves the page as it is. The first
     /// access to other pages gives them memory.
     fn is_resident(&self, _address: u64) -> bool {
@@ -98,6 +106,10 @@ impl CpuAddressSpace for AddressSpace {
 
     fn reports_code_changes(&self) -> bool {
         !self.has_shared_code()
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        CpuAddressSpace::reports_code_changes(self).then(|| AddressSpace::code_epoch_counter(self))
     }
 
     fn is_resident(&self, address: u64) -> bool {

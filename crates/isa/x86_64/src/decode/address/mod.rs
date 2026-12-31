@@ -4,6 +4,9 @@ use super::Decoder;
 
 #[cfg(test)]
 mod fpu_addr_tests;
+mod operand;
+
+pub(crate) use operand::{MemoryOperand, Operand};
 
 use crate::apx::rex2_reserved_opcode_len;
 use crate::cpu::{InsnContext, X86_64Vcpu};

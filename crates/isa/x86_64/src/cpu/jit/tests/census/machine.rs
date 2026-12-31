@@ -196,8 +196,49 @@ fn registers(mode: Mode) -> Registers {
     regs
 }
 
+/// Memory of [`MEMORY_SIZE`] bytes with host pages without access behind it. The
+/// mapping lasts until the program ends.
+#[cfg(unix)]
+fn guarded_memory() -> GuestMemoryMmap {
+    use vm_memory::{GuestRegionMmap, MmapRegion};
+
+    /// A multiple of the page size of every host.
+    const GUARD: usize = 0x1_0000;
+    const PROTECTION: i32 = libc::PROT_READ | libc::PROT_WRITE;
+    const FLAGS: i32 = libc::MAP_ANON | libc::MAP_PRIVATE;
+
+    let length = MEMORY_SIZE + GUARD;
+    // SAFETY: this is a new anonymous mapping at an address that the system
+    // selects, so it replaces no other one.
+    let start = unsafe { libc::mmap(std::ptr::null_mut(), length, PROTECTION, FLAGS, -1, 0) };
+    assert_ne!(start, libc::MAP_FAILED);
+    let start = start.cast::<u8>();
+    // SAFETY: the pages are the end of the mapping above. Nothing uses them, and
+    // `MEMORY_SIZE` is a multiple of the page size.
+    let status = unsafe { libc::mprotect(start.add(MEMORY_SIZE).cast(), GUARD, libc::PROT_NONE) };
+    assert_eq!(status, 0);
+    // SAFETY: the first `MEMORY_SIZE` bytes of the mapping are readable and
+    // writable, belong to this region alone and are never unmapped.
+    let region = unsafe { MmapRegion::build_raw(start, MEMORY_SIZE, PROTECTION, FLAGS) }.unwrap();
+    let region = GuestRegionMmap::new(region, GuestAddress(0)).unwrap();
+    GuestMemoryMmap::from_regions(vec![region]).unwrap()
+}
+
 impl Machine {
     pub(in super::super) fn new(mode: Mode) -> Self {
+        let memory = Arc::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MEMORY_SIZE)]).unwrap(),
+        );
+        Self::fill_memory(mode, &memory);
+        Self::with_memory(mode, memory)
+    }
+
+    /// A machine whose memory ends in front of a host page without access. Code
+    /// that reads behind the last operand ends the test program there.
+    pub(super) fn in_front_of_a_guard_page(mode: Mode) -> Self {
+        #[cfg(unix)]
+        let memory = Arc::new(guarded_memory());
+        #[cfg(not(unix))]
         let memory = Arc::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), MEMORY_SIZE)]).unwrap(),
         );

@@ -50,8 +50,19 @@ impl BlockRuns {
     /// The runs of `block`. No run has accesses on both sides of an operation
     /// for which `ends` holds; see [`access_runs`].
     pub fn new(block: &SmirBlock, ends: impl Fn(&OpKind) -> bool) -> Self {
+        Self::of_accesses(block, ends, |_| true)
+    }
+
+    /// [`Self::new`] for the accesses at the positions for which `joins` holds. The
+    /// others have a translation already.
+    pub fn of_accesses(
+        block: &SmirBlock,
+        ends: impl Fn(&OpKind) -> bool,
+        joins: impl Fn(usize) -> bool,
+    ) -> Self {
         let mut result = Self::default();
-        for run in access_runs(block, MAX_SPAN, ends) {
+        let kinds = block.ops.iter().map(|op| &op.kind);
+        for run in access_runs(kinds, MAX_SPAN, ends, joins) {
             let [_, .., last] = run.accesses[..] else {
                 continue;
             };
@@ -81,6 +92,12 @@ impl BlockRuns {
     /// Accesses of all runs by position.
     pub fn members(&self) -> &[Member] {
         &self.members
+    }
+
+    /// Positions of the accesses of run `run`.
+    pub fn positions(&self, run: usize) -> impl Iterator<Item = usize> + '_ {
+        let members = self.members.iter().filter(move |member| member.run == run);
+        members.map(|member| member.position)
     }
 
     pub fn member(&self, position: usize) -> Option<Member> {

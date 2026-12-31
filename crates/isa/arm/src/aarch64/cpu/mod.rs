@@ -225,6 +225,9 @@ pub struct AArch64Cpu {
     /// What the interpreter loads and stores, for the same owner.
     pub(super) access_log: AccessLog,
 
+    /// The accesses of the current instruction compare no allocation tags.
+    pub(super) skips_tag_checks: bool,
+
     /// Portable native continuation and per-instance execution policy.
     pub(super) execution: NativeExecution,
 

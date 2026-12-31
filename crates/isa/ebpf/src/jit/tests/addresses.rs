@@ -35,7 +35,7 @@ pub(super) struct Access {
 
 /// Loads, stores and atomics of every width through `base`, each of the last
 /// two followed by a load that sees whether the store arrived.
-fn accesses(config: &EbpfConfig, base: u8, offset: i16) -> Vec<Access> {
+pub(super) fn accesses(config: &EbpfConfig, base: u8, offset: i16) -> Vec<Access> {
     let moved = config.dialect == EbpfDialect::Solana(SbpfVersion::V2);
     let (loads, stores) = if moved {
         ([0x2c, 0x3c, 0x8c, 0x9c], [0x2f, 0x3f, 0x8f, 0x9f])

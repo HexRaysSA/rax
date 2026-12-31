@@ -8,6 +8,7 @@
 //! permissions, including execute permission on instruction fetch, and
 //! records the precise first inaccessible byte of a failed access.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use super::CpuAddressSpace;
@@ -238,6 +239,12 @@ impl<M: CpuAddressSpace> Memory for MemoryWithSpace<M> {
     /// [`CpuAddressSpace::reports_code_changes`] excludes.
     fn code_epoch(&self) -> u64 {
         self.space.code_epoch()
+    }
+
+    /// A page gets into the space as code before the hart can fetch from it, so
+    /// the answer stays right while native code runs.
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.space.code_epoch_counter()
     }
 
     fn shared_with_harts(&self) -> bool {

@@ -1,6 +1,6 @@
 //! Precise AArch64 instruction entry, retirement and resumable frontiers.
 
-use super::arm_pauth::unsupported;
+use super::arm::pauth::unsupported;
 use super::{BlockResult, SmirInterpreter};
 use crate::context::{ArchRegState, ExitReason, SmirContext};
 use rax_smir::ir::memory::SmirMemory;
@@ -35,7 +35,7 @@ impl SmirInterpreter {
                     if ctx.debug.has_breakpoint(op.guest_pc) {
                         return BlockResult::Exit(ExitReason::Breakpoint { addr: op.guest_pc });
                     }
-                    if let Err(reason) = super::arm_pauth::begin_instruction(
+                    if let Err(reason) = super::arm::pauth::begin_instruction(
                         state,
                         memory,
                         raw,
@@ -49,7 +49,7 @@ impl SmirInterpreter {
                     let ArchRegState::Aarch64(state) = &mut ctx.arch_regs else {
                         unreachable!()
                     };
-                    super::arm_pauth::commit_instruction(state, raw, op.guest_pc);
+                    super::arm::pauth::commit_instruction(state, raw, op.guest_pc);
                     ctx.pc = state.pc;
                     ctx.insn_count = ctx.insn_count.saturating_add(1);
                 }

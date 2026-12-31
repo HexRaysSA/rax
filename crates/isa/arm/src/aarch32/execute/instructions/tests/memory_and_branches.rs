@@ -369,6 +369,41 @@ fn multi_word_accesses_need_word_alignment() {
     assert!(mem.read_word(0x100).unwrap() == 0 && mem.read_word(0x104).unwrap() == 0x1111_1111);
 }
 
+/// A data abort restores the base, also if the instruction loads it. The kernel
+/// maps the page and runs the instruction again. Another register that the
+/// instruction loaded before the abort has its new value.
+#[test]
+fn a_faulting_load_of_several_registers_keeps_its_base() {
+    const END: u32 = 0x1_0000;
+    let mut cpu = make_cpu();
+    let mut mem = make_mem();
+    cpu.cpsr.mode = ProcessorMode::Supervisor as u8;
+    mem.write_word(END - 4, 0x5555_5555).unwrap();
+    // ldm r1, {r1, r2}; ldmib r1, {r0, r1}; ldm r1, {r1, r2, pc};
+    // ldm r1, {r1, r2}^; pop {r1, r2, sp}
+    for (raw, base, loaded) in [
+        (0xe891_0006, END - 4, None),
+        (0xe991_0003, END - 8, Some(0usize)),
+        (0xe891_8006, END - 4, None),
+        (0xe8d1_0006, END - 4, None),
+        (0xe8bd_2006, END - 4, Some(1)),
+    ] {
+        cpu.regs = std::array::from_fn(|register| 0x100 + register as u32);
+        cpu.regs[1] = base;
+        cpu.regs[13] = base;
+        let mut expected = (cpu.regs, cpu.regs_usr);
+        if let Some(register) = loaded {
+            expected.0[register] = 0x5555_5555;
+        }
+        let result = Executor::new(&mut cpu, &mut mem).execute(&a32(raw));
+        assert!(
+            matches!(result, ExecResult::MemoryFault(_)),
+            "{raw:#010x}: {result:?}"
+        );
+        assert_eq!((cpu.regs, cpu.regs_usr), expected, "{raw:#010x}");
+    }
+}
+
 /// MRRC and MCRR (not LDC/STC): CNTPCT and CNTVCT (CNTPCT less CNTVOFF)
 /// through MRRC, which PL0 reaches as CNTKCTL's PL0PCTEN and PL0VCTEN
 /// allow, as it reaches CNTFRQ with either; CNTKCTL and MCRR need PL1; an

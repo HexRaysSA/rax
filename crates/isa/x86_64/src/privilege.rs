@@ -7,6 +7,8 @@
 //! mode and 3 in virtual-8086 mode (Intel SDM 086 Vol. 3C, 28.3.1.2, "Checks on
 //! Guest Segment Registers").
 
+use std::borrow::Cow;
+
 use rax_state::snapshot::SystemRegisters;
 
 use crate::cpu::X86_64Vcpu;
@@ -54,13 +56,17 @@ pub(crate) fn set_cpl(sregs: &mut SystemRegisters, level: u8) {
     }
 }
 
-/// A copy of `sregs` for an implicit access of the processor to a system
-/// structure, which has supervisor privilege at every CPL.
+/// `sregs` for an implicit access of the processor to a system structure, which
+/// has supervisor privilege at every CPL. This is a copy unless the CPL is 0. A
+/// caller with several accesses passes one copy to all of them.
 #[inline]
-pub(crate) fn supervisor(sregs: &SystemRegisters) -> SystemRegisters {
+pub(crate) fn supervisor(sregs: &SystemRegisters) -> Cow<'_, SystemRegisters> {
+    if cpl(sregs) == 0 {
+        return Cow::Borrowed(sregs);
+    }
     let mut sregs = sregs.clone();
     set_cpl(&mut sregs, 0);
-    sregs
+    Cow::Owned(sregs)
 }
 
 impl X86_64Vcpu {

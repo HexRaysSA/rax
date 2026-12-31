@@ -21,8 +21,10 @@ use vm_memory::GuestMemoryMmap;
 use super::Aarch32Vcpu;
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu};
 use crate::aarch32::jit::physical::{Backing, PhysicalPages, PrivatePage};
+use crate::aarch32::jit::system::Outcome;
 use crate::aarch32::jit::{
-    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, StaleAddresses, Step, system,
+    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, StaleAddresses, Step,
+    system,
 };
 
 /// Most instructions of one [`RegionJit::run`].
@@ -246,10 +248,34 @@ impl EmbedEnv<'_> {
         state.v5_fault = None;
     }
 
-    /// The memory behind the guest page at `page`, if the current mode may
+    /// The memory behind the guest page at `page`, if instruction fetches may
     /// access all of it.
-    fn backing(&mut self, page: u32, access: MemoryAccessKind) -> Option<Backing> {
+    fn code(&mut self, page: u32) -> Option<Backing> {
         self.vcpu.sync_mmu();
+        self.backing(page, MemoryAccessKind::Fetch)
+    }
+
+    /// The memory behind the guest page at `page`, if data accesses with
+    /// `usage` may reach all of it.
+    fn data(&mut self, page: u32, usage: DataUse) -> Option<Backing> {
+        self.vcpu.sync_mmu();
+        let access = if usage.is_store {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        if !usage.as_user {
+            return self.backing(page, access);
+        }
+        self.vcpu.bridge.set_user_access(true);
+        let backing = self.backing(page, access);
+        self.vcpu.bridge.set_user_access(false);
+        backing
+    }
+
+    /// The memory behind the guest page at `page` with the permissions that
+    /// the bridge has now.
+    fn backing(&mut self, page: u32, access: MemoryAccessKind) -> Option<Backing> {
         let mut first = None;
         let mut is_contiguous = true;
         for offset in (0..PAGE_SIZE as u32).step_by(SUBPAGE_SIZE) {
@@ -270,14 +296,6 @@ impl EmbedEnv<'_> {
         }
         let is_page = is_contiguous && physical % PAGE_SIZE as u32 == 0;
         is_page.then(|| Backing::Ram(u64::from(physical)))
-    }
-}
-
-fn data_access(write: bool) -> MemoryAccessKind {
-    if write {
-        MemoryAccessKind::Write
-    } else {
-        MemoryAccessKind::Read
     }
 }
 
@@ -305,7 +323,7 @@ impl RegionEnv for EmbedEnv<'_> {
         self.finish(result)
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         let vcpu = &mut *self.vcpu;
         vcpu.sync_mmu();
         // The bridge serves the TCMs. Transfers of coprocessor registers are
@@ -315,17 +333,21 @@ impl RegionEnv for EmbedEnv<'_> {
         if lends_tcm {
             std::mem::swap(&mut vcpu.cpu.tcm, &mut *vcpu.bridge.tcm.borrow_mut());
         }
-        let is_done = system::execute(&mut vcpu.cpu, &mut vcpu.bridge, &mut vcpu.excl, insn);
+        let outcome = system::execute(&mut vcpu.cpu, &mut vcpu.bridge, &mut vcpu.excl, insn);
         if lends_tcm {
             std::mem::swap(&mut vcpu.cpu.tcm, &mut *vcpu.bridge.tcm.borrow_mut());
         }
-        if is_done {
+        if outcome == Outcome::Complete {
             vcpu.follow_tlb_maintenance(insn);
         } else {
             // The interpreter reports the fault of the access.
             self.forget_fault();
         }
-        is_done
+        outcome
+    }
+
+    fn allows_native_state_changes(&self) -> bool {
+        true
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -334,25 +356,25 @@ impl RegionEnv for EmbedEnv<'_> {
     }
 
     fn code_identity(&mut self, page: u32) -> Option<u64> {
-        let page = self.backing(page, MemoryAccessKind::Fetch)?;
+        let page = self.code(page)?;
         self.vcpu.native.pages.host(page, false)?;
         Some(page.identity())
     }
 
     fn code_page(&mut self, page: u32, bytes: &mut [u8; PAGE_SIZE]) -> Option<u64> {
-        let page = self.backing(page, MemoryAccessKind::Fetch)?;
+        let page = self.code(page)?;
         let is_read = self.vcpu.native.pages.read(page, bytes);
         is_read.then_some(page.identity())
     }
 
-    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        let page = self.backing(page, data_access(write))?;
-        self.vcpu.native.pages.host(page, write)
+    fn ram_page(&mut self, page: u32, usage: DataUse) -> Option<*mut u8> {
+        let page = self.data(page, usage)?;
+        self.vcpu.native.pages.host(page, usage.is_store)
     }
 
-    fn is_ram(&mut self, page: u32, write: bool) -> bool {
-        self.backing(page, data_access(write))
-            .is_some_and(|page| self.vcpu.native.pages.is_ram(page, write))
+    fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
+        self.data(page, usage)
+            .is_some_and(|page| self.vcpu.native.pages.is_ram(page, usage.is_store))
     }
 
     fn code_changes(&mut self) -> CodeChanges {

@@ -43,7 +43,7 @@ impl X86_64Vcpu {
 
     /// Execute the instruction at RIP with `execute`, as [`Self::step`] describes.
     #[inline(always)]
-    fn attempt(
+    pub(super) fn attempt(
         &mut self,
         execute: impl FnOnce(&mut Self) -> Result<Option<VcpuExit>>,
     ) -> Result<Option<VcpuExit>> {
@@ -132,7 +132,10 @@ impl X86_64Vcpu {
     /// attempt the instruction at RIP, return the fault of that attempt: another
     /// one would repeat its device accesses.
     pub(super) fn step_or_take_fault(&mut self) -> Result<Option<VcpuExit>> {
-        #[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+        #[cfg(all(
+            feature = "smir-jit",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         if let Some(fault) = self.jit_report_fault() {
             return Err(fault);
         }

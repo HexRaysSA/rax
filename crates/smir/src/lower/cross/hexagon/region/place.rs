@@ -9,7 +9,7 @@
 use super::super::simd::{self, LINE};
 use super::emit::{Packet, can_exit};
 use super::values::{Elements, Step, Store, Value};
-use super::{PREDICATES, VECTORS};
+use super::{Options, PREDICATES, VECTORS};
 use std::ops::Range;
 
 /// Lines of V0..V31 and Q0..Q3.
@@ -44,7 +44,9 @@ impl Cells {
             | Step::Exclude(_)
             | Step::Translate { .. }
             | Step::Fetch { .. }
+            | Step::Forward { .. }
             | Step::Float { .. }
+            | Step::Request { .. }
             | Step::Confine { .. } => {}
             Step::Cell(cell) => self.read.push(*cell..cell + 1),
             Step::Row { base, mask, .. } => self.read.push(*base..base + *mask as usize + 1),
@@ -93,16 +95,37 @@ impl Cells {
     }
 }
 
-/// Move the vector operations behind the other steps, unless one of these
-/// needs a result or changes an operand.
-fn defer(packet: &mut Packet) {
+/// Move the vector operations and the loads of lines behind the other steps,
+/// unless one of these needs a result or changes an operand.
+fn defer(packet: &mut Packet, options: Options) {
+    let machine = options.machine();
     let mut kept = Cells::default();
+    let mut loads = false;
     for step in packet.steps.iter_mut().rev() {
-        let Step::Vectors(kernel) = step else {
-            if !kept.add(step) {
-                break;
+        let transfer = match *step {
+            // Other processors see the loads of a packet in its order.
+            Step::FetchLine {
+                host,
+                enabled: None,
+                to,
+            } if !(loads && options.ordered) => {
+                machine.map(|machine| simd::Kernel::fetch_line(machine, host, to))
             }
-            continue;
+            Step::Fetch { .. } => {
+                loads = true;
+                None
+            }
+            _ => None,
+        };
+        let kernel = match (&transfer, &*step) {
+            (Some(kernel), _) | (None, Step::Vectors(kernel)) => kernel,
+            _ => {
+                loads |= matches!(step, Step::FetchLine { .. });
+                if !kept.add(step) {
+                    break;
+                }
+                continue;
+            }
         };
         let mut own = Cells::default();
         own.add_kernel(kernel);
@@ -112,17 +135,52 @@ fn defer(packet: &mut Packet) {
             .any(|cells| overlaps(&kept.read, cells) || overlaps(&kept.written, cells))
             || own.read.iter().any(|cells| overlaps(&kept.written, cells));
         if fixed {
+            loads |= transfer.is_some();
             kept.read.append(&mut own.read);
             kept.written.append(&mut own.written);
             continue;
         }
         // Later steps keep their numbers.
         let unused = Step::Value(Value::Constant(0));
-        if let Step::Vectors(kernel) = std::mem::replace(step, unused) {
-            packet.kernels.push(kernel);
+        match (transfer, std::mem::replace(step, unused)) {
+            (Some(kernel), _) | (None, Step::Vectors(kernel)) => packet.kernels.push(kernel),
+            _ => {}
         }
     }
     packet.kernels.reverse();
+    if let Some(machine) = machine {
+        write_lines(packet, machine);
+    }
+}
+
+/// Let the vector operations store the lines that they compute, as long as no
+/// other store has to be in front of these.
+fn write_lines(packet: &mut Packet, machine: simd::Machine) {
+    let kernels = &mut packet.kernels;
+    let reads = |kernel: &simd::Kernel| kernel.reads_guest();
+    let mut behind = kernels.iter().rposition(reads).map_or(0, |last| last + 1);
+    let whole = packet.stores.iter().map_while(|store| match *store {
+        Store::Line {
+            host,
+            from,
+            mask: None,
+            enabled: None,
+        } => Some((host, from)),
+        _ => None,
+    });
+    let whole: Vec<_> = whole.collect();
+    packet.stores.drain(..whole.len());
+    for (host, from) in whole {
+        // A line of a register has its old contents until the commit.
+        let writes = |kernel: &simd::Kernel| {
+            let mut cells = kernel.writes();
+            cells.any(|cells| overlap(&cells, &line(from)))
+        };
+        let producer = kernels.iter().rposition(writes);
+        behind = producer.map_or(behind, |last| behind.max(last + 1));
+        kernels.insert(behind, simd::Kernel::write_line(machine, host, from));
+        behind += 1;
+    }
 }
 
 /// The operation that computes a line, by its position among the steps or
@@ -171,7 +229,15 @@ fn place(packet: &mut Packet, to: usize, from: usize, behind: usize) -> Option<(
     let (steps, kernels) = match producer {
         Producer::Step(index) => (index + 1, 0),
         Producer::Kernel(index) => {
-            if !packet.kernels[index].can_store_to(from, to) {
+            let kernel = &packet.kernels[index];
+            if !kernel.can_store_to(from, to) {
+                return None;
+            }
+            // An operand in the register of the result cannot be loaded again
+            // behind the store, so the code can need more host registers.
+            let mut placed = kernel.clone();
+            placed.rename(from, to);
+            if !placed.fits() {
                 return None;
             }
             (packet.steps.len(), index + 1)
@@ -231,11 +297,11 @@ fn place(packet: &mut Packet, to: usize, from: usize, behind: usize) -> Option<(
 
 /// Compute the vector results of a packet in their registers where possible.
 /// No step may follow that can leave the packet.
-pub(super) fn place_results(packet: &mut Packet) {
+pub(super) fn place_results(packet: &mut Packet, options: Options) {
     if packet.lines.is_empty() {
         return;
     }
-    defer(packet);
+    defer(packet, options);
     let last_exit = packet.steps.iter().rposition(can_exit);
     let behind = last_exit.map_or(0, |index| index + 1);
     for index in (0..packet.lines.len()).rev() {
@@ -245,6 +311,36 @@ pub(super) fn place_results(packet: &mut Packet) {
             packet.placed.push(to);
         }
     }
+    join(packet);
+}
+
+/// Join the vector operations behind the last exit, and drop the lines that
+/// only they use.
+fn join(packet: &mut Packet) {
+    let mut joined: Vec<simd::Kernel> = Vec::with_capacity(packet.kernels.len());
+    for kernel in packet.kernels.drain(..) {
+        match joined.last_mut() {
+            Some(last) => match last.join(&kernel) {
+                Some(both) => *last = both,
+                None => joined.push(kernel),
+            },
+            None => joined.push(kernel),
+        }
+    }
+    let mut read: Vec<_> = packet.lines.iter().map(|&(_, from)| line(from)).collect();
+    for store in &packet.stores {
+        read.append(&mut Cells::of_store(store).read);
+    }
+    for kernel in joined.iter_mut().rev() {
+        read.extend(kernel.reads());
+        let mut shorter = kernel.clone();
+        shorter.drop_stores(|cells| !REGISTERS.contains(&cells.start) && !overlaps(&read, &cells));
+        // A value without a line has to stay in its register.
+        if shorter.fits() {
+            *kernel = shorter;
+        }
+    }
+    packet.kernels = joined;
 }
 
 #[cfg(test)]
@@ -252,7 +348,7 @@ mod tests {
     use super::super::{HexagonIsa, HexagonRegisters, Options, form};
     use super::*;
 
-    /// Record the only packet of a program.
+    /// Record the only packet of a program, with the shortest blocks.
     fn packet(words: &[u32]) -> Packet {
         let mut fetch = |pc| {
             let mut packet = [None; 4];
@@ -262,7 +358,10 @@ mod tests {
             (pc == 0x1000).then_some(packet)
         };
         let registers = HexagonRegisters::default();
-        let options = Options::default();
+        let options = Options {
+            blocks: Some(128),
+            ..Options::default()
+        };
         let nodes = form::form(HexagonIsa::V69, 0x1000, &registers, options, &mut fetch);
         let node = nodes.into_iter().next().expect("packet");
         node.packet.expect("native packet")
@@ -281,9 +380,12 @@ mod tests {
             (&[0x1f84_4714, 0x1c46_ca0a], 0),
             // { v1.w = vadd(v1.w,v2.w) ; vmem(r0+#0) = v1.new }
             (&[0x1c42_4101, 0x2820_c022], 0),
-            // The store writes the old register.
+            // The store takes the old register first.
             // { v1.w = vadd(v1.w,v2.w) ; vmem(r0+#0) = v1 }
-            (&[0x1c42_4101, 0x2820_c001], 1),
+            (&[0x1c42_4101, 0x2820_c001], 0),
+            // A store with byte enables is behind all operations.
+            // { v1.w = vadd(v1.w,v2.w) ; if (q0) vmem(r0+#0) = v1 }
+            (&[0x1c42_4101, 0x2880_c001], 1),
             // { v1 = v2 ; v2 = v1 }
             (&[0x1e03_62e1, 0x1e03_e1e2], 1),
             // { v2.w = vadd(v1.w,v2.w) ; v1 = v2 }
@@ -297,6 +399,40 @@ mod tests {
         ] {
             let packet = packet(words);
             assert_eq!(packet.lines.len(), copies, "{words:#x?}");
+        }
+    }
+
+    /// Kernels, line loads and line stores of a packet.
+    fn accesses(packet: &Packet) -> [usize; 3] {
+        let loads = |step: &&Step| matches!(step, Step::FetchLine { .. });
+        let stores = |store: &&Store| matches!(store, Store::Line { .. });
+        [
+            packet.kernels.len(),
+            packet.steps.iter().filter(loads).count(),
+            packet.stores.iter().filter(stores).count(),
+        ]
+    }
+
+    #[test]
+    fn vector_operations_access_guest_memory_themselves() {
+        for (words, expected) in [
+            // { v28.h = vadd(v3.h,v2.h) ; v14 = vmem(r5+#-1)
+            //   vmem(r4+#-7) = v28.new }
+            (&[0x1fa2_43fc, 0x2805_670e, 0x2824_e124][..], [1, 0, 0]),
+            // { v0.h = vadd(v1.h,v0.h) ; v1.cur = vmem(r6+#-8)
+            //   vmem(r4+#-8) = v0.new }
+            (&[0x1fa0_41e0, 0x2806_6021, 0x2824_e024], [1, 0, 0]),
+            // { v1 = vmem(r0+#0) ; memw(r1+#0) = r2 }
+            (&[0x2800_4001, 0xa181_c200], [1, 0, 0]),
+            // { v1.w = vadd(v1.w,v2.w) ; if (q0) vmem(r0+#0) = v1 }
+            (&[0x1c42_4101, 0x2880_c001], [1, 0, 1]),
+            // The operation copies the old register in front of the load.
+            // { if (p0) v1 = vmem(r0+#0) }
+            (&[0x2880_c041], [1, 1, 0]),
+        ] {
+            let packet = packet(words);
+            assert_eq!(accesses(&packet), expected, "{words:#x?}");
+            assert!(packet.lines.len() <= 1, "{words:#x?}");
         }
     }
 

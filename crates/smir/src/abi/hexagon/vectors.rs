@@ -7,12 +7,16 @@
 /// Cells of one V or expanded Q value.
 pub(crate) const VECTOR_CELLS: usize = 16;
 
+// Every entry to a region and every exit calls these for all of its registers.
+
+#[inline]
 pub(crate) fn load_vector(words: &[u32; 32], cells: &mut [u64]) {
     for (cell, pair) in cells.iter_mut().zip(words.chunks_exact(2)) {
         *cell = u64::from(pair[0]) | (u64::from(pair[1]) << 32);
     }
 }
 
+#[inline]
 pub(crate) fn publish_vector(cells: &[u64], words: &mut [u32; 32]) {
     for (pair, &value) in words.chunks_exact_mut(2).zip(cells) {
         pair[0] = value as u32;
@@ -20,6 +24,7 @@ pub(crate) fn publish_vector(cells: &[u64], words: &mut [u32; 32]) {
     }
 }
 
+#[inline]
 pub(crate) fn load_predicate(words: &[u32; 4], cells: &mut [u64]) {
     let bytes = words.iter().copied().flat_map(u32::to_le_bytes);
     for (cell, byte) in cells.iter_mut().zip(bytes) {
@@ -27,6 +32,7 @@ pub(crate) fn load_predicate(words: &[u32; 4], cells: &mut [u64]) {
     }
 }
 
+#[inline]
 pub(crate) fn publish_predicate(cells: &[u64], words: &mut [u32; 4]) {
     for (word, group) in words.iter_mut().zip(cells.chunks_exact(4)) {
         *word = u32::from_le_bytes(std::array::from_fn(|i| pack_mask(group[i])));

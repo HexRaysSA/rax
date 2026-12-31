@@ -56,11 +56,12 @@
 | `crates/smir/x86_64/src/lower/` | x86-64 lowerer. |
 | `src/smir/lower/x86_64.rs` | x86-64 lowerer and emitter re-exports. |
 | `crates/smir/src/lower/aarch64/` | native AArch64 lowerer. `linked.rs` has regions that branch to each other, `fast_tlb.rs`, `shared_probes.rs` and `fast_atomic.rs` the inline TLB, and `host.rs` and `runtime.rs` the operations of AArch64 guests that keep their encoding or use the CPU. `exclusive.rs` has exclusive accesses of one CPU, `sequence.rs` single instructions as several A64 instructions, and `operand_table.rs` the register uses of a function. |
-| `crates/smir/src/abi/aarch64/{jump_table,pauth_results,exclusive_monitor}.rs` | Tables of the regions that a linked AArch64 region can branch to and of results of pointer authentication, and the exclusive monitor of native code. |
+| `crates/smir/src/abi/aarch64/{jump_table,pauth_results,exclusive_monitor,level_tables}.rs` | Tables of the regions that a linked AArch64 region can branch to and of results of pointer authentication, the exclusive monitor of native code, and what native code uses at one exception level. |
 | `crates/smir/src/lower/aarch64/x86/` | Regions of x86 guests on AArch64: integer, memory, atomic, string and control-flow instructions, flags, and calls of the interpreter. The runtime is in `crates/isa/x86_64/src/cpu/jit/aarch64/`. |
 | `crates/smir/src/lower/aarch64/x86_simd/` | Vector, floating-point, MMX and x87 instructions of x86 guests on AArch64. `build/` turns the operations of an instruction into a graph, `select.rs` and `emit/` produce the host instructions, `zero.rs` and `kept.rs` describe what an instruction knows from the ones before it, `helper.rs` has the helper calls, and `x87/` the integer routines for x87 arithmetic. |
 | `crates/smir/src/abi/aarch64/x86_guest.rs` | `X86A64ExtState` with the vector, opmask, MXCSR, MMX, x87 and segment base state of x86 guests on AArch64, and the arguments of the helper. |
 | `crates/smir/interpreter/src/runtime/x86_guest/` | Helper that executes the SMIR operations of one x86 instruction for native code on AArch64. |
+| `crates/smir/interpreter/src/runtime/x86_estimates.rs` | Quadratic functions of the approximations with 23 and 28 bits, for native code on both hosts. |
 | `crates/smir/src/lower/cross/riscv/` | RISC-V guest lowering for AArch64 and x86-64. `engine/` compiles a region with register assignment, scalar FP, vectors, atomics and exits; `aarch64/host/` and `x86_64/host/` emit the host instructions. |
 | `crates/smir/src/lower/cross/hexagon/` | Hexagon packet lowering for AArch64 and x86-64, and transfers between its native leaves. `region/` compiles several packets with their branches and loops, and its `emit/elements.rs` the accesses of gathers and scatters. `simd/` emits HVX operations in host vector registers, and `scalar/vector/blocks/` selects them. |
 | `crates/smir/src/abi/ebpf/` | State that native eBPF code shares with its runtime: registers, frames, instruction budget, memory ranges, callbacks and exit record. |
@@ -69,8 +70,8 @@
 | `crates/smir/src/lower/cross/arm/aarch32/region/` | Compiler of A32 and Thumb regions for AArch64 and x86-64: `decode/` turns decoded instructions into operations of the region form, `emit.rs` follows blocks, conditions and flags, and `aarch64/` and `x86_64/` emit host code. The runtime is in `crates/isa/arm/src/aarch32/jit/`. |
 | `crates/smir/x86_64/src/lower/avx10/` | EVEX/AVX10 lowering component. |
 | `crates/smir/x86_64/src/lower/staged/` | Instructions that use a stack frame for their temporary values and commit registers and flags at the end. |
-| `crates/smir/x86_64/src/lower/split/` | EVEX instructions as VEX instructions for processors with AVX2 and without AVX-512, and the helper for those without such a sequence. |
-| `crates/smir/x86_64/src/host.rs` | Extensions of the host processor, which a test can limit to examine the code for another one. |
+| `crates/smir/x86_64/src/lower/split/` | EVEX instructions as VEX instructions for processors with AVX2 and without AVX-512. Sequences for legacy SHA and GFNI instructions on processors without these extensions, also without AVX2. In `sse/`, SSE instructions for each VEX instruction on processors that lack AVX2, FMA or F16C. |
+| `crates/smir/x86_64/src/host.rs` | Extensions of the host processor, which a test or `RAX_JIT_HOST_BASELINE` can limit to those of another one. AVX, AVX2, FMA and F16C count as absent if one of them is. |
 | `crates/smir/src/runtime/executable_memory/` | Executable mappings and slab allocation. |
 | `crates/smir/src/runtime/` | Native entry points, trampolines and code caches. |
 | `crates/smir/src/runtime/admission/` | Safety gates for Arm guests on both hosts and x86-64 guests on AArch64. |

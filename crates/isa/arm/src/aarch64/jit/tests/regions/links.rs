@@ -4,8 +4,10 @@
 //! Every program also runs in the interpreter and has to end in the same state.
 
 use super::*;
-use rax_core::sync::kick::kick_bits;
+use rax_core::sync::kick::{VcpuKick, kick_bits};
 use rax_model_arm::common::cpu::CpuExit;
+use rax_model_arm::common::memory::{MemResult, MmioHandler};
+use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::abi::aarch64::jump_table::A64_JUMP_TABLE_SIZE;
 
 const RET_X7: u32 = 0xd65f_00e0;
@@ -211,7 +213,17 @@ fn every_number_of_free_registers_keeps_all_guest_registers() {
 #[test]
 fn linked_regions_retire_exactly_what_the_budget_allows() {
     let program = repeated(&[ADD_X0_1, BLR_X6, ADD_X0_X0]);
-    stop_for_every_budget("calls", &program, 80);
+    stop_for_budgets("calls", &program, 1..=80);
+}
+
+/// Native code asks after every slice whether it may go on. A budget that ends
+/// with a slice, or close to its end, is used up as any other.
+#[test]
+fn budgets_of_several_slices_end_at_the_same_instruction() {
+    let slice = Aarch64GuestRegs::RETIREMENT_SLICE;
+    let budgets = || (1..=3).flat_map(|slices| slices * slice - 4..=slices * slice + 4);
+    stop_for_budgets("loop", &repeated(&[ADD_X0_1]), budgets());
+    stop_for_budgets("calls", &repeated(&[ADD_X0_1, BLR_X6]), budgets());
 }
 
 /// The branch at the end of a loop can continue it or end it, and the region may
@@ -238,22 +250,22 @@ fn every_form_of_a_loop_stops_where_the_budget_ends() {
         ("all registers", &all_registers),
     ];
     for (name, program) in loops {
-        stop_for_every_budget(name, program, 3 * program.len() as u64 + 4);
+        stop_for_budgets(name, program, 1..=3 * program.len() as u64 + 4);
     }
 }
 
-/// Run `program` with every budget up to `last` and compare the state at each
-/// return to the dispatcher.
-fn stop_for_every_budget(name: &str, program: &[u32], last: u64) {
+/// Run `program` with each of `budgets` and compare the state at each return to the
+/// dispatcher. The program ends in the second run, or after `ROUNDS`.
+fn stop_for_budgets(name: &str, program: &[u32], budgets: impl IntoIterator<Item = u64>) {
     let stop = CODE + 4 * program.len() as u64;
-    let new_cpu = |jit| {
-        let mut cpu = Setup::at(1).cpu(program, jit);
-        cpu.set_x(0, 0);
-        cpu.set_x(3, ROUNDS);
-        cpu.set_x(6, TARGET);
-        cpu
-    };
-    for budget in 1..=last {
+    for budget in budgets {
+        let new_cpu = |jit| {
+            let mut cpu = Setup::at(1).cpu(program, jit);
+            cpu.set_x(0, 0);
+            cpu.set_x(3, ROUNDS.max(budget / 2));
+            cpu.set_x(6, TARGET);
+            cpu
+        };
         let [mut native, mut direct] = [true, false].map(new_cpu);
         for step in 0.. {
             let context = format!("{name}, budget {budget}, step {step}");
@@ -300,6 +312,83 @@ fn a_request_from_another_thread_stops_linked_regions() {
     // Native code would need minutes for the budget.
     assert!(retired < budget, "{retired} retired");
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// RAM that requests the return of native code when a callback writes to it.
+#[derive(Debug)]
+struct RequestingMemory {
+    ram: Box<dyn ArmMemory>,
+    kick: Arc<VcpuKick>,
+}
+
+impl ArmMemory for RequestingMemory {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
+        self.ram.read(address, bytes)
+    }
+
+    fn write(&mut self, address: u64, bytes: &[u8]) -> MemResult<()> {
+        self.kick.raise(kick_bits::STOP);
+        self.ram.write(address, bytes)
+    }
+
+    fn mark_exclusive(&mut self, address: u64, size: u8) {
+        self.ram.mark_exclusive(address, size);
+    }
+
+    fn check_exclusive(&mut self, address: u64, size: u8) -> bool {
+        self.ram.check_exclusive(address, size)
+    }
+
+    fn clear_exclusive(&mut self) {
+        self.ram.clear_exclusive();
+    }
+
+    fn requires_alignment(&self) -> bool {
+        self.ram.requires_alignment()
+    }
+
+    fn jit_ram_snapshot(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.ram.jit_ram_snapshot(address, bytes)
+    }
+
+    fn jit_ram_page_host_ptr(&self, page: u64, write: bool) -> Option<*mut u8> {
+        self.ram.jit_ram_page_host_ptr(page, write)
+    }
+
+    fn register_mmio(&mut self, base: u64, size: u64, handler: Box<dyn MmioHandler>) {
+        self.ram.register_mmio(base, size, handler);
+    }
+
+    fn unregister_mmio(&mut self, base: u64) {
+        self.ram.unregister_mmio(base);
+    }
+}
+
+/// Such a request is seen at the end of the pass, not of the slice.
+#[test]
+fn a_request_during_a_callback_stops_the_loop_at_its_next_edge() {
+    let program = repeated(&[
+        0xf900_0020, // str x0, [x1]
+        ADD_X0_1,
+    ]);
+    let mut cpu = Setup::at(1).cpu(&program, true);
+    map_page(cpu.memory.as_mut(), KERNEL_DATA, {
+        (PHYSICAL + KERNEL_DATA) | PAGE | READ_WRITE
+    });
+    // An access that crosses a page takes the callback.
+    cpu.set_x(1, KERNEL_DATA - 4);
+    cpu.set_x(3, u64::MAX);
+    compile_here(&mut cpu);
+    cpu.jit.next_entry = NextEntry::At(CODE);
+    let ram = std::mem::replace(&mut cpu.memory, Box::new(FlatMemory::new(0, 0)));
+    let kick = Arc::clone(cpu.kick());
+    cpu.memory = Box::new(RequestingMemory { ram, kick });
+
+    let budget = 4 * Aarch64GuestRegs::RETIREMENT_SLICE;
+    let (result, attempts) = cpu.step_system_accelerated(budget);
+    result.unwrap();
+    assert_eq!(attempts, program.len() as u64, "{:?}", cpu.jit.stats);
+    assert_eq!(native_instructions(&cpu), attempts);
 }
 
 #[test]

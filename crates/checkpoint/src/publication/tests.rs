@@ -76,10 +76,11 @@ fn foreign_domain_and_unmapped_rights_fail_before_publication() {
                 size: 4,
             }),
         ),
+        // No CPU can reserve bytes of two blocks of 16 bytes.
         (
             monitor.clone(),
             Some(Reservation {
-                address: 3,
+                address: 14,
                 size: 4,
             }),
         ),

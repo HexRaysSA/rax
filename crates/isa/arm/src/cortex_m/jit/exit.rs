@@ -12,7 +12,7 @@
 
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
-use super::call::Call;
+use super::kind::Decoded;
 use super::plan::Loc;
 
 /// The run ends here: the caller may have to take an exception, or the state
@@ -20,7 +20,7 @@ use super::plan::Loc;
 const ENDED: u64 = 1 << 40;
 /// The rest of the PC identifies an instruction of a region.
 const INSIDE: u64 = 1 << 41;
-/// The interpreter has to execute the instruction. Without this bit one of its
+/// Native code has done nothing of the instruction. Without this bit one of its
 /// accesses was refused.
 const REPLAY: u64 = 1 << 42;
 const REGION_SHIFT: u32 = 44;
@@ -55,8 +55,12 @@ pub(super) struct ExitInfo {
     pub uncounted: i64,
     pub nz: Result32,
     pub carry: Carry,
-    /// What the instruction does if the exit replaces it.
-    pub call: Option<Call>,
+    /// The instruction, which the runtime executes unless an access of it has
+    /// faulted.
+    pub decoded: Decoded,
+    /// Whether an access that is not aligned makes the instruction
+    /// UNPREDICTABLE instead of a fault.
+    pub is_unpredictable_unaligned: bool,
 }
 
 impl ExitInfo {
@@ -98,7 +102,7 @@ impl InstructionKey {
         self.0
     }
 
-    /// What native code reports when the interpreter has to execute the
+    /// What native code reports when the runtime has to execute the
     /// instruction.
     pub fn replay(self) -> u64 {
         self.0 | REPLAY

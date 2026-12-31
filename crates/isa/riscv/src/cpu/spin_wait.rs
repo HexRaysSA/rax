@@ -7,16 +7,16 @@
 use super::RiscVCpu;
 
 /// Hints of one loop before other threads get the host CPU.
-const HINTS: u32 = 64;
+pub(crate) const HINTS: u32 = 64;
 /// Retired instructions between two hints of one loop.
-const LOOP_LENGTH: u64 = 64;
+pub(crate) const LOOP_LENGTH: u64 = 64;
 
-/// The wait loop that the hart is in.
+/// The wait loop that the hart is in. Native code counts the hints itself.
 #[derive(Debug, Default)]
 pub(crate) struct SpinWait {
     /// `instret` at the last hint.
-    last: u64,
-    hints: u32,
+    pub last: u64,
+    pub hints: u32,
 }
 
 impl SpinWait {

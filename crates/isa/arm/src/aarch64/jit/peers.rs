@@ -415,10 +415,31 @@ impl AArch64Cpu {
         }
     }
 
+    /// Native code has called the CPU for a store to `address`, whose page has been added
+    /// to the TLB. If it is not there, a CPU had a reservation in the page once. Every few
+    /// such stores admit a page again, so that a program that keeps reserving in it does
+    /// not wait for its peers all the time.
+    pub(super) fn jit_note_missed_store(&mut self, address: u64) {
+        const MISSES_PER_PAGE: u32 = 64;
+
+        let el = self.current_el;
+        if self.jit.verify_mem_undo.is_some()
+            || self.jit.fast_tlb.has_native_store(el, address, 1)
+            || !self.jit_has_peers()
+        {
+            return;
+        }
+        self.jit.repeated_misses += 1;
+        if self.jit.repeated_misses == MISSES_PER_PAGE {
+            self.jit.repeated_misses = 0;
+            self.jit_readmit_stores(address);
+        }
+    }
+
     /// Let stores to the page of `address` use cached translations again, if no
     /// CPU has a reservation in it.
     pub(super) fn jit_readmit_stores(&mut self, address: u64) {
-        let page = address & !0xfff;
+        let page = self.effective_data_address(address, self.current_el) & !0xfff;
         let Some(physical) = self.jit_translate_normal_page(page, true) else {
             return;
         };

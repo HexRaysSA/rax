@@ -71,6 +71,18 @@ fn stats(vcpu: &CortexMVcpu) -> Option<Stats> {
     vcpu.cpu.jit.as_ref().map(|jit| jit.stats)
 }
 
+/// The instructions of native code. If code is compiled after no `arrivals`, the
+/// interpreter executed only the first instructions of the `starts` that are
+/// also stops, which no region contains.
+fn count_native(vcpu: &CortexMVcpu, arrivals: u32, starts: u64) -> u64 {
+    let Some(stats) = stats(vcpu) else {
+        return 0;
+    };
+    assert_eq!(stats.interpreted, 0);
+    assert!(arrivals != 0 || stats.cold == starts, "{starts}: {stats:?}");
+    stats.native
+}
+
 /// Whether every run of a region ends after a few passes and is repeated.
 fn is_verifying() -> bool {
     std::env::var_os("RAX_JIT_VERIFY").is_some()
@@ -210,7 +222,8 @@ fn random_programs_agree_with_single_steps() {
             };
             let (mut native, native_memory) = prepare();
             let (mut stepped, stepped_memory) = prepare();
-            compile_after(&mut native.cpu, 1 + random.below(8));
+            let arrivals = random.below(8);
+            compile_after(&mut native.cpu, arrivals);
             let mut running = false;
             for round in 0..40 {
                 if !running {
@@ -252,7 +265,7 @@ fn random_programs_agree_with_single_steps() {
                     context()
                 );
             }
-            native_instructions += stats(&native).map_or(0, |stats| stats.native);
+            native_instructions += count_native(&native, arrivals, 0);
         }
         println!("{variant:?}: {native_instructions} native instructions");
         if std::env::var_os("RAX_NO_JIT").is_none() {
@@ -326,11 +339,13 @@ fn random_batches_agree_with_single_steps() {
         };
         let (mut native, native_memory) = prepare();
         let (mut stepped, stepped_memory) = prepare();
-        compile_after(&mut native.cpu, 1 + random.below(4));
+        let arrivals = random.below(4);
+        compile_after(&mut native.cpu, arrivals);
         let mut visited = vec![u64::from(CODE)];
         let mut running = false;
         // The last half of the rounds has other stops from time to time.
         let mut ranges = Arc::new(StopRanges::default());
+        let mut starts_at_stops = 0;
         for round in 0..40 {
             if !running {
                 randomize(&mut native.cpu, &mut random.clone());
@@ -362,6 +377,7 @@ fn random_batches_agree_with_single_steps() {
                     stops += 1;
                     break;
                 }
+                starts_at_stops += u64::from(ranges.contains(expected.0));
                 visited.push(expected.0);
                 expected.1 = stepped.step_insn();
                 if !matches!(expected.1, Ok(None)) {
@@ -398,7 +414,7 @@ fn random_batches_agree_with_single_steps() {
                 context()
             );
         }
-        native_instructions += stats(&native).map_or(0, |stats| stats.native);
+        native_instructions += count_native(&native, arrivals, starts_at_stops);
     }
     println!("{native_instructions} native instructions, {stops} stops");
     assert!(stops > PROGRAMS);
@@ -432,7 +448,7 @@ fn processors_that_take_turns_agree_with_single_steps() {
         };
         let (mut native, native_memory) = prepare();
         let (mut stepped, stepped_memory) = prepare();
-        let arrivals = 1 + random.below(4);
+        let arrivals = random.below(4);
         for vcpu in &mut native {
             compile_after(&mut vcpu.cpu, arrivals);
         }
@@ -482,8 +498,9 @@ fn processors_that_take_turns_agree_with_single_steps() {
                 context()
             );
         }
-        let counts = native.iter().filter_map(stats).map(|stats| stats.native);
-        native_instructions += counts.sum::<u64>();
+        for vcpu in &native {
+            native_instructions += count_native(vcpu, arrivals, 0);
+        }
     }
     println!("{native_instructions} native instructions");
     if std::env::var_os("RAX_NO_JIT").is_none() {
@@ -780,10 +797,6 @@ fn a_new_processor_waits_for_direct_stores() {
 /// directly.
 #[test]
 fn direct_stores_end_the_reservations_of_new_processors() {
-    if is_verifying() {
-        // This thread changes memory between the two runs that are compared.
-        return;
-    }
     let memory = memory();
     write_code(&memory, CODE, &COUNTING);
     let stop = u64::from(DATA) + 0x1000;
@@ -971,16 +984,19 @@ fn stores_beside_code_do_not_leave_native_code() {
         0xD1F6, // bne loop
         0xBF30, // wfi
     ];
-    let memory = memory();
-    write_code(&memory, CODE, &code);
-    let registers = [(0, CODE + 0x900), (1, CODE + 0x800), (2, ROUNDS)];
-    let mut vcpu = vcpu(0, &memory, &registers);
-    assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
-    assert_eq!(word(&memory, CODE + 0x800), ROUNDS - 1);
-    assert_eq!(word(&memory, CODE + 0x900), ROUNDS);
-    if let Some(stats) = stats(&vcpu) {
-        assert!(stats.native > 6 * u64::from(ROUNDS), "{stats:?}");
-        assert!(stats.entries < 100 || is_verifying(), "{stats:?}");
+    // In the page of the code, and in the words behind it.
+    for [exclusive, plain] in [[0x900, 0x800], [0x18, 0x1C]] {
+        let memory = memory();
+        write_code(&memory, CODE, &code);
+        let registers = [(0, CODE + exclusive), (1, CODE + plain), (2, ROUNDS)];
+        let mut vcpu = vcpu(0, &memory, &registers);
+        assert!(matches!(vcpu.run().unwrap(), VcpuExit::Hlt));
+        assert_eq!(word(&memory, CODE + plain), ROUNDS - 1);
+        assert_eq!(word(&memory, CODE + exclusive), ROUNDS);
+        if let Some(stats) = stats(&vcpu) {
+            assert!(stats.native > 6 * u64::from(ROUNDS), "{stats:?}");
+            assert!(stats.entries < 100 || is_verifying(), "{stats:?}");
+        }
     }
 }
 

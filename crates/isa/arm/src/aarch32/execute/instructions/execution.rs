@@ -191,17 +191,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             Mnemonic::TBB => self.exec_tbb(insn),
             Mnemonic::TBH => self.exec_tbh(insn),
 
-            // Load/Store Word/Byte
-            Mnemonic::LDR => self.exec_ldr(insn),
-            Mnemonic::LDRB => self.exec_ldrb(insn),
-            Mnemonic::STR => self.exec_str(insn),
-            Mnemonic::STRB => self.exec_strb(insn),
-
-            // Load/Store Halfword/Signed
-            Mnemonic::LDRH => self.exec_ldrh(insn),
-            Mnemonic::LDRSH => self.exec_ldrsh(insn),
-            Mnemonic::LDRSB => self.exec_ldrsb(insn),
-            Mnemonic::STRH => self.exec_strh(insn),
+            // Load/Store of one register
+            Mnemonic::LDR
+            | Mnemonic::LDRB
+            | Mnemonic::LDRH
+            | Mnemonic::LDRSB
+            | Mnemonic::LDRSH
+            | Mnemonic::STR
+            | Mnemonic::STRB
+            | Mnemonic::STRH => self.exec_single_transfer(insn),
 
             // Load/Store Double (LDP/STP are the AArch64 names; A32/T32 LDRD/STRD)
             Mnemonic::LDP => self.exec_ldrd(insn),
@@ -769,6 +767,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         };
         self.cpu.interrupt_attempt();
         self.log_exception(&exception, hyp_entry);
+        let is_call = matches!(
+            exception,
+            ExceptionType::SupervisorCall(_) | ExceptionType::HypervisorCall(_)
+        );
+        if is_call && self.cpu.cpsr.t {
+            // AArch32.TakeSVCException and AArch32.TakeHVCException: the saved
+            // state is that of the instruction to return to.
+            self.cpu.cpsr.advance_it_state();
+        }
         if let Some((syndrome, return_pc, vector)) = hyp_entry {
             let saved = self.cpu.cpsr.clone();
             self.cpu.change_mode(ProcessorMode::Hyp);
@@ -894,7 +901,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 // cpsr.mode to save the outgoing SP/LR, so the full CPSR
                 // restore must happen after it.
                 self.cpu.change_mode(mode);
-                self.cpu.cpsr = Psr::from_u32(spsr_value);
+                self.cpu.cpsr = Psr::restored(spsr_value);
             }
         }
     }

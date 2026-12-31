@@ -169,6 +169,25 @@ impl Hardware {
         );
     }
 
+    /// Locks, by their bits in SYSCFG, that this thread cannot release by a
+    /// change of the bit alone: another thread owns the lock or waits for it.
+    pub fn shared_locks(&self) -> u32 {
+        let id = self.read(8) as u8;
+        let Some(file) = self.threads.as_deref() else {
+            return 0;
+        };
+        let is_shared = |queue: &Queue| {
+            let owned = queue.owner.is_none_or(|owner| owner == id);
+            !owned || queue.offered || queue.waiting != 0
+        };
+        file.locks
+            .queues
+            .iter()
+            .zip(MASKS)
+            .filter(|(queue, _)| is_shared(queue))
+            .fold(0, |locks, (_, mask)| locks | mask)
+    }
+
     /// A redirect cancels an unretired acquire. It cannot grant an
     /// already owned lock to another thread.
     pub(super) fn cancel_wait(&mut self) {

@@ -168,7 +168,7 @@ impl StagedBlock<'_> {
         match block.terminator {
             Terminator::Branch { target } => {
                 self.retire(self.lowerer.edge_count(target, 1));
-                self.lowerer.lower_terminator(block.id, &block.terminator)
+                self.lowerer.emit_final_branch_edge(block.id, target, 0)
             }
             Terminator::CondBranch {
                 cond,

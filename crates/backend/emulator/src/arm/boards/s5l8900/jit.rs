@@ -1,14 +1,14 @@
 //! The board as native A32 and T32 regions need it.
 //!
 //! Regions run between two events of the system timer and of the display.
-//! The interrupt inputs change only there and in instructions that the
-//! interpreter runs, except for console input, which a run observes when it
-//! starts. The diagnostics report single instructions, so they keep the CPU
-//! in the interpreter.
+//! The interrupt inputs change only there and in steps of the board, except
+//! for console input, which a run observes when it starts. The diagnostics
+//! report single instructions, so they keep the CPU in the interpreter.
 
 use rax_contracts::{RetirementRun, RetirementStop, StopRanges, VcpuExit};
 use rax_core::Result;
-use rax_isa_arm::aarch32::jit::{PAGE_SIZE, system};
+use rax_isa_arm::aarch32::jit::system::{self, NoTransfer, Outcome};
+use rax_isa_arm::aarch32::jit::{PAGE_SIZE, SingleAccess};
 use rax_model_arm::decoder::DecodedInsn;
 
 use super::super::native::{self, MemoryMap, NativeBoard, PageUse, PhysicalPage, Quiet};
@@ -36,12 +36,14 @@ const INPUT_DELAY: u64 = 50_000_000;
 impl S5lBridge {
     /// The physical page behind the page at `page` if it is plain RAM or, for
     /// loads, the array of the NOR flash. The query leaves no trace.
-    fn probe_memory_page(&self, page: u32, access: V6Access) -> Option<PhysicalPage> {
+    fn probe_memory_page(&self, page: u32, usage: PageUse) -> Option<PhysicalPage> {
         const LAST_BYTE: u32 = PAGE_SIZE as u32 - 1;
+        let access = usage.of_v6();
         let inner = self.inner.borrow();
+        let is_privileged = inner.privileged && !usage.is_as_user();
         let walk = |address| read_descriptor(&self.mem, u64::from(address));
         let translation =
-            mmu_v6::translate_v6(&inner.mmu, page, inner.privileged, access, walk).ok()?;
+            mmu_v6::translate_v6(&inner.mmu, page, is_privileged, access, walk).ok()?;
         let physical = translation.pa;
         // Stores to the NOR window are commands, after some of which loads
         // return identification data.
@@ -184,12 +186,67 @@ impl NativeBoard for S5L8900Vcpu {
         self.step_platform()
     }
 
-    fn step_board_decoded(&mut self, _insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
-        // The step has to see the instruction word.
-        self.step_platform()
+    // The diagnostics that report the instruction words keep the CPU out of
+    // native code, so these steps leave them out.
+    fn step_board_decoded(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        let outcome = match self.begin_step() {
+            Ok(interrupt) => self.execute(insn, interrupt),
+            Err(outcome) => outcome,
+        };
+        self.settle(outcome)
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+    fn step_board_access(
+        &mut self,
+        insn: &DecodedInsn,
+        access: SingleAccess,
+        result: &mut Option<u32>,
+    ) -> Result<Option<VcpuExit>> {
+        if let Err(outcome) = self.begin_step() {
+            return self.settle(outcome);
+        }
+        match access.run(&mut self.bridge) {
+            Ok(value) => {
+                *result = Some(value);
+                system::pass(&mut self.cpu, insn);
+                self.insn_count = self.insn_count.wrapping_add(1);
+                self.serve_requests();
+            }
+            Err(error) => self.data_abort(error, insn),
+        }
+        self.settle(StepOutcome::Progress)
+    }
+
+    fn step_board_transfer(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        if let Err(outcome) = self.begin_step() {
+            return self.settle(outcome);
+        }
+        let result = system::transfer(&mut self.cpu, &mut self.bridge, &mut self.excl, insn);
+        self.insn_count = self.insn_count.wrapping_add(u64::from(result.is_ok()));
+        // Stores before the one that failed can have asked for something.
+        self.serve_requests();
+        match result {
+            Ok(()) => {}
+            Err(NoTransfer::Fault(error)) => self.data_abort(error, insn),
+            Err(NoTransfer::Undefined) => {
+                self.take_exception(ExceptionType::UndefinedInstruction);
+            }
+        }
+        self.settle(StepOutcome::Progress)
+    }
+
+    fn step_board_undefined(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        if let Err(outcome) = self.begin_step() {
+            return self.settle(outcome);
+        }
+        self.cpu.instruction_size = insn.size;
+        let (pc, size) = (self.cpu.regs[15], u32::from(insn.size));
+        self.log_undefined_instruction("execute", pc, insn.raw, size, Some(insn.mnemonic));
+        self.take_exception(ExceptionType::UndefinedInstruction);
+        self.settle(StepOutcome::Progress)
+    }
+
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         self.sync_mmu();
         system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn)
     }
@@ -218,11 +275,6 @@ impl NativeBoard for S5L8900Vcpu {
 
     fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage> {
         self.sync_mmu();
-        let access = match access {
-            // Instruction fetches take the read permission.
-            PageUse::Fetch | PageUse::Read => V6Access::Read,
-            PageUse::Write => V6Access::Write,
-        };
         self.bridge.probe_memory_page(page, access)
     }
 

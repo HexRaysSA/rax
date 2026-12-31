@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::masm::{Gpr, Simd};
-use super::page_loops::{MAX_STREAMS, PageLoops, Role};
+use super::page_loops::{MAX_STREAMS, PageLoops};
 use super::reservations::Reservations;
 use super::runs::block_runs;
 use super::{csr, fp, vector};
@@ -13,6 +13,7 @@ use crate::ir::types::{ArchReg, BlockId, RiscVReg, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::cross::riscv::lowerer::RegionOptions;
 use crate::lower::runs::BlockRuns;
+use crate::optimize::page_loops::Role;
 
 /// Integer-class state registers follow the 32 integer registers.
 pub(super) const FCSR: usize = 32;

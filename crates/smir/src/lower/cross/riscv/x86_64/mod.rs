@@ -20,6 +20,7 @@ const MAX_TEMPORARIES: usize = 3;
 
 impl RegionHost for X86_64Host {
     const NAME: &'static str = "x86_64";
+    const REMEMBERS_CALLS: bool = false;
 
     fn compile(
         func: &SmirFunction,
@@ -27,9 +28,9 @@ impl RegionHost for X86_64Host {
     ) -> Result<(Vec<u8>, LowerResult), LowerError> {
         let features = Features::detect();
         let inline = Inline {
-            float: features.modern,
             half: features.f16c,
             fma: features.modern,
+            integral: features.modern,
         };
         engine::compile(
             Assembler::new(features),

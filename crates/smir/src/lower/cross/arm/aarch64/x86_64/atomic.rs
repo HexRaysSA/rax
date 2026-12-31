@@ -53,7 +53,7 @@ impl Aarch64X86_64Lowerer {
             self.emit_load_call(guest_pc, address, size, false)?;
             return self.write_gpr(dst, ACC);
         }
-        let misses = self.emit_aligned_tlb_lookup(address, size, false, B0);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, false, B0)?;
         let work = self.dst_gpr(dst, ACC);
         self.emit_host_load(work, Mem::at(B0, 0), size, false);
         self.write_gpr(dst, work)?;
@@ -79,7 +79,7 @@ impl Aarch64X86_64Lowerer {
         if !self.fast_tlb_enabled {
             return self.emit_checked_ordered_store(guest_pc, src, address, size, fenced);
         }
-        let misses = self.emit_aligned_tlb_lookup(address, size, true, B0);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, true, B0)?;
         if fenced {
             self.load_vreg_to(src, HI, OpWidth::W64)?;
             self.asm()
@@ -156,7 +156,7 @@ impl Aarch64X86_64Lowerer {
         if !self.fast_tlb_enabled {
             return checked(self);
         }
-        let misses = self.emit_aligned_tlb_lookup(address, size, true, ADDR);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, true, ADDR)?;
         self.emit_host_rmw(dst, src, op, op_width)?;
         self.emit_cold_path(misses, checked);
         Ok(())
@@ -293,7 +293,7 @@ impl Aarch64X86_64Lowerer {
         if !self.fast_tlb_enabled {
             return checked(self);
         }
-        let misses = self.emit_aligned_tlb_lookup(address, size, true, ADDR);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, true, ADDR)?;
         self.load_vreg_to(expected, ACC, OpWidth::W64)?;
         let value = self.read_gpr(new, RHS)?;
         {
@@ -359,7 +359,7 @@ impl Aarch64X86_64Lowerer {
         if !self.fast_tlb_enabled || !self.host.cmpxchg16b {
             return checked(self);
         }
-        let misses = self.emit_aligned_tlb_lookup(address, 16, true, ADDR);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, 16, true, ADDR)?;
         self.emit_load_new_pair(new)?;
         self.load_vreg_to(expected[0], ACC, OpWidth::W64)?;
         self.load_vreg_to(expected[1], HI, OpWidth::W64)?;

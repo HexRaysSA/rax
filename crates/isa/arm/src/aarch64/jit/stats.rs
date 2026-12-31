@@ -119,6 +119,9 @@ pub struct Aarch64JitStats {
     /// How often native code returned to the runtime at each guest PC, with the
     /// reason that it gave.
     returns: FastHashMap<(u64, u64), u64>,
+    /// Changes of the page of a base register. Each report counts for the guest PC
+    /// of the access that caused the last of them.
+    page_changes: FastHashMap<u64, u64>,
     /// Instructions run by the one-instruction native tier.
     pub bounded_instructions: u64,
     /// Interpreted instruction attempts by [`InterpretCause`].
@@ -129,7 +132,8 @@ pub struct Aarch64JitStats {
     uncompiled_words: FastHashMap<u32, u64>,
     pub(super) bursts: u64,
     pub(super) hops: u64,
-    /// `SVC` and `ERET` that a burst went on after. They count as native.
+    /// Calls, breakpoints and exception returns that a burst went on after. They
+    /// count as native.
     pub(super) level_changes: u64,
     pub(super) compiled_regions: u64,
     /// Instructions of the compiled regions. One that belongs to several of them
@@ -173,6 +177,7 @@ impl Aarch64JitStats {
             helped_instructions: 0,
             helped_words: FastHashMap::default(),
             returns: FastHashMap::default(),
+            page_changes: FastHashMap::default(),
             bounded_instructions: 0,
             interpreted: [0; InterpretCause::NAMES.len()],
             cause: InterpretCause::Cold,
@@ -215,6 +220,11 @@ impl Aarch64JitStats {
     /// Count a return of native code to the runtime.
     pub(super) fn count_return(&mut self, pc: u64, reason: u64) {
         *self.returns.entry((pc, reason)).or_default() += 1;
+    }
+
+    /// Count `changes` of a page that were reported for the access at `pc`.
+    pub(super) fn count_page_changes(&mut self, pc: u64, changes: u64) {
+        *self.page_changes.entry(pc).or_default() += changes;
     }
 
     fn count_interpreted(&mut self, raw: Option<u32>) {
@@ -272,6 +282,11 @@ impl fmt::Display for Aarch64JitStats {
                 f,
                 "jit-stats: returned at {pc:#x} for reason {reason}: {count}"
             )?;
+        }
+        let mut changes: Vec<_> = self.page_changes.iter().collect();
+        changes.sort_unstable_by_key(|&(&pc, &count)| (Reverse(count), pc));
+        for (pc, count) in changes.into_iter().take(REPORTED_WORDS) {
+            writeln!(f, "jit-stats: page changed at {pc:#x}: {count}")?;
         }
         writeln!(
             f,

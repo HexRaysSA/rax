@@ -14,8 +14,8 @@ const SELF: u32 = 0xeaff_fffe; // b .
 const IRQ: u32 = 1 << 7;
 
 /// Where the program of [`calling_supervisor`] and the handler start.
-const PROGRAM: u32 = 0x100;
-const HANDLER: u32 = 0x200;
+pub(super) const PROGRAM: u32 = 0x100;
+pub(super) const HANDLER: u32 = 0x200;
 const SUPERVISOR_STACK: u32 = 0x3000;
 
 fn native() -> RegionJit {
@@ -28,7 +28,7 @@ fn native() -> RegionJit {
 
 /// A User mode program at [`PROGRAM`] that makes 100 supervisor calls, with
 /// the vectors at address zero.
-fn calling_supervisor(profile: Aarch32CoreProfile, handler: &[u32]) -> TestEnv {
+pub(super) fn calling_supervisor(profile: Aarch32CoreProfile, handler: &[u32]) -> TestEnv {
     let mut env = TestEnv::with_profile(profile);
     randomize(&mut env, &mut Random::new(0x5c));
     env.move_ram(0);
@@ -105,6 +105,16 @@ fn handlers() -> [(&'static str, Aarch32Isa, Vec<u32>); 4] {
     ]
 }
 
+/// Checks that native code has made the calls and returns of 90 rounds with the
+/// handler `name`. The runtime makes the first ones, from which native code gets
+/// its links, and executes SRS and RFE.
+fn assert_only_native_changes(stats: &RegionStats, name: &str, label: &dyn Fn() -> String) {
+    assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
+    let by_runtime = if name == "srs and rfe" { 180 } else { 0 };
+    let range = by_runtime..by_runtime + 8;
+    assert!(range.contains(&stats.system), "{}: {stats:?}", label());
+}
+
 #[test]
 fn supervisor_calls_and_returns_run_without_the_interpreter() {
     for profile in profiles() {
@@ -116,10 +126,7 @@ fn supervisor_calls_and_returns_run_without_the_interpreter() {
             let env = calling_supervisor(profile, &handler);
             let budget = 90 * (handler.len() as u32 + 4);
             let stats = check(&env, budget, &label);
-            assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
-            assert!(stats.system >= 160, "{}: {stats:?}", label());
-            // The calls and the returns lead to other blocks.
-            assert!(stats.links >= 160, "{}: {stats:?}", label());
+            assert_only_native_changes(&stats, name, &label);
             assert!(stats.entries < 24, "{}: {stats:?}", label());
             let native_part = stats.native_instructions * 100 / u64::from(budget);
             assert!(native_part >= 90, "{}: {stats:?}", label());
@@ -149,8 +156,7 @@ fn transfers_next_to_unmapped_memory_run_without_the_interpreter() {
         env.cpu.regs_svc[0] = stack;
         let budget = 90 * (handler.len() as u32 + 4);
         let stats = check(&env, budget, &|| name.into());
-        assert_eq!(stats.callouts, 0, "{name}: {stats:?}");
-        assert!(stats.system >= 160, "{name}: {stats:?}");
+        assert_only_native_changes(&stats, name, &|| name.into());
     }
 }
 
@@ -200,6 +206,8 @@ fn stats_when_warm(env: &mut TestEnv, budget: u32) -> RegionStats {
         native_instructions: after.native_instructions - before.native_instructions,
         interpreted_instructions: after.interpreted_instructions - before.interpreted_instructions,
         callouts: after.callouts - before.callouts,
+        accesses: after.accesses - before.accesses,
+        exceptions: after.exceptions - before.exceptions,
         links: after.links - before.links,
         finds: after.finds - before.finds,
         helpers: after.helpers - before.helpers,
@@ -233,6 +241,7 @@ fn switches_of_the_address_space_keep_translations_and_code() {
                 0xe024_4263, // eor r4, r4, r3, ror #4
             ];
             let mut env = looping(*profile, &body);
+            env.takes_exceptions = true;
             env.set_mode(ProcessorMode::Supervisor);
             env.cpu.cpsr.e = false;
             env.cpu.regs[1] = 0x0002_4001;
@@ -245,7 +254,9 @@ fn switches_of_the_address_space_keep_translations_and_code() {
             assert_eq!(stats.fills, 0, "{}: {stats:?}", label());
             assert_eq!(stats.compiled, 0, "{}: {stats:?}", label());
             assert_eq!(stats.callouts, 0, "{}: {stats:?}", label());
-            assert!(stats.system >= 70, "{}: {stats:?}", label());
+            // Only the runtime writes TTBR1, twice in each of the 40 rounds.
+            let calls = if name == "TTBR1" { 79..=81 } else { 0..=0 };
+            assert!(calls.contains(&stats.system), "{}: {stats:?}", label());
             assert!(stats.entries <= 4, "{}: {stats:?}", label());
         }
     }
@@ -305,8 +316,8 @@ fn system_register_reads_go_on_in_the_block() {
         check(&env, budget, &|| "reads".to_string());
     }
     let stats = stats_when_warm(&mut env, 500);
-    assert_eq!((stats.callouts, stats.links), (0, 0), "{stats:?}");
-    assert!(stats.system >= 180, "{stats:?}");
+    let calls = (stats.callouts, stats.links, stats.system);
+    assert_eq!(calls, (0, 0, 0), "{stats:?}");
 }
 
 /// LDM and STM with `^` use SP and LR of User mode. These are in the native
@@ -365,28 +376,36 @@ fn user_registers_are_transferred_by_native_code() {
 /// the instruction can change the condition of the next one.
 #[test]
 fn native_code_checks_the_condition_of_a_system_instruction() {
-    let body = [
-        0xe130_0000, // teq r0, r0
-        0x1e01_1f10, // mcrne p15, 0, r1, c1, c0, 0
-        0x1f00_0000, // svcne #0
-        0x0284_4001, // addeq r4, r4, #1
-        0xe370_0000, // cmn r0, #0
-        0x1e15_ff10, // mrcne p15, 0, apsr_nzcv, c5, c0, 0
-        0x1284_4010, // addne r4, r4, #16
-        0x0284_4c01, // addeq r4, r4, #256
+    // Native code reads DFSR, and the runtime reads SCR, once in each of the 50
+    // rounds.
+    let reads = [
+        (0x1e15_ff10, 0..=0),   // mrcne p15, 0, apsr_nzcv, c5, c0, 0
+        (0x1e11_ff11, 49..=51), // mrcne p15, 0, apsr_nzcv, c1, c1, 0
     ];
-    for has_zero in [false, true] {
-        let mut env = looping(v7(), &body);
-        env.set_mode(ProcessorMode::Supervisor);
-        env.cpu.regs[0] = 1;
-        env.cpu.cp15.dfsr = u32::from(has_zero) << 30;
-        for budget in (1..24).chain([1000]) {
-            check(&env, budget, &|| format!("Z after the read: {has_zero}"));
+    for (read, calls) in reads {
+        let body = [
+            0xe130_0000, // teq r0, r0
+            0x1e01_1f10, // mcrne p15, 0, r1, c1, c0, 0
+            0x1f00_0000, // svcne #0
+            0x0284_4001, // addeq r4, r4, #1
+            0xe370_0000, // cmn r0, #0
+            read,
+            0x1284_4010, // addne r4, r4, #16
+            0x0284_4c01, // addeq r4, r4, #256
+        ];
+        for has_zero in [false, true] {
+            let mut env = looping(v7(), &body);
+            env.set_mode(ProcessorMode::Supervisor);
+            env.cpu.regs[0] = 1;
+            env.cpu.cp15.dfsr = u32::from(has_zero) << 30;
+            env.cpu.cp15.scr = u32::from(has_zero) << 30;
+            for budget in (1..24).chain([1000]) {
+                check(&env, budget, &|| format!("{read:#x}, Z: {has_zero}"));
+            }
+            let stats = stats_when_warm(&mut env, 500);
+            assert!(calls.contains(&stats.system), "{read:#x}: {stats:?}");
+            assert_eq!(stats.callouts, 0, "{read:#x}: {stats:?}");
         }
-        let stats = stats_when_warm(&mut env, 500);
-        // One call for each of the 50 rounds.
-        assert!((49..=51).contains(&stats.system), "{stats:?}");
-        assert_eq!(stats.callouts, 0, "{stats:?}");
     }
 }
 

@@ -16,20 +16,27 @@ fn x86_waitpkg_gpr(reg: &VReg) -> Option<u8> {
 
 fn x86_waitpkg_monitor_address_shape_valid(addr: &Address, stack_segment: bool) -> bool {
     let inner = match addr {
-        Address::X86Addr32(inner) if !matches!(inner.as_ref(), Address::X86Addr32(_)) => {
-            inner.as_ref()
-        }
+        Address::X86Addr16(inner) | Address::X86Addr32(inner) => inner.as_ref(),
         other => other,
     };
     match inner {
         Address::Direct(base) => x86_waitpkg_gpr(base).is_some(),
         Address::SegmentRel {
-            segment: VReg::Arch(ArchReg::X86(X86Reg::FsBase | X86Reg::GsBase)),
+            segment: VReg::Arch(ArchReg::X86(segment)),
             base: Some(base),
             index: None,
             scale: 1,
             disp: 0,
-        } => !stack_segment && x86_waitpkg_gpr(base).is_some(),
+        } => {
+            // Code with segment bases has the size of the offset in the address.
+            let has_base = match segment {
+                X86Reg::FsBase | X86Reg::GsBase => !stack_segment,
+                X86Reg::CsBase | X86Reg::DsBase | X86Reg::EsBase => !stack_segment && addr != inner,
+                X86Reg::SsBase => stack_segment && addr != inner,
+                _ => false,
+            };
+            has_base && x86_waitpkg_gpr(base).is_some()
+        }
         _ => false,
     }
 }

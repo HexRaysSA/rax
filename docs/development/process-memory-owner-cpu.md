@@ -71,6 +71,12 @@ The generic internal `clone_to_space` methods copy the existing architectural
 thread state into a CPU over the selected storage type. Cached code,
 translations and local exclusive monitors start fresh in the destination.
 
+Native code has no host addresses of the owner's pages. Each load and store
+asks the owner for its translation, and the runtime of native code then does the
+access. For A32 and Thumb code, `A32AddressSpace::a32_is_ram` tells the runtime
+that it can do so without the interpreter, which decodes the instruction from
+memory again. The answer holds for the page until the owner changes a mapping.
+
 `Session::cpu_memory` imports storage inside an acknowledged native lease and
 reuses one shared `OwnerMemory` per endpoint/MM. Its weak endpoint reference
 does not prolong the client's descriptor lifetime. An endpoint that changes MM

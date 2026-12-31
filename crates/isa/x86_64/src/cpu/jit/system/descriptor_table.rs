@@ -489,7 +489,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_system_selector_load(
     if loaded {
         state.fs_base = vcpu.sregs.fs.base;
         state.gs_base = vcpu.sregs.gs.base;
-        state.interrupt_inhibit = u64::from(vcpu.interrupt_inhibit);
+        // Only this instruction can have set it.
+        state.interrupt_inhibit = std::mem::take(&mut vcpu.interrupt_inhibit).into();
+        state.tr_type = u64::from(vcpu.sregs.tr.type_ & 0x0F);
         1
     } else {
         vcpu.jit_mem_trace = saved_trace;

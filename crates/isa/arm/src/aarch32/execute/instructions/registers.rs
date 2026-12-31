@@ -247,7 +247,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             self.cpu.change_mode(mode);
         }
-        self.cpu.cpsr = Psr::from_u32(value);
+        self.cpu.cpsr = Psr::restored(value);
     }
 
     // =========================================================================

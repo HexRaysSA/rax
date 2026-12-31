@@ -301,7 +301,7 @@ impl X86_64Vcpu {
                 u64::from(gate.offset),
                 old_flags & flags::bits::IF != 0,
                 false,
-                &format!("LEGACY_INT_GATE(vec={vector})"),
+                format_args!("LEGACY_INT_GATE(vec={vector})"),
             );
         }
         self.interrupt_inhibit = false;
@@ -345,7 +345,7 @@ impl X86_64Vcpu {
             u64::from(offset),
             old_if,
             false,
-            &format!("REAL_MODE_INT(vec={vector})"),
+            format_args!("REAL_MODE_INT(vec={vector})"),
         );
         self.sregs.cs = x86_real_mode_segment(selector, false);
         self.regs.rip = u64::from(offset);

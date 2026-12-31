@@ -205,17 +205,21 @@ impl Emitter<'_> {
         if let Some(status) = code.status {
             self.store_cell(FLOAT_FLAGS, status);
         }
-        let number = code.op.number().expect("operation of a region");
-        self.x.emit_mov_ri(Rax, number.into(), W32);
-        self.x.emit_call_rel32(0);
-        self.labels.branch(self.x.code.position() - 4, function);
+        self.emit_call(code.op.number().expect("operation of a region"), function);
         self.jump(code.done);
     }
 
-    /// Call `evaluate` with the number of the operation in RAX, where the
+    /// Call a function of `emit_function`, which leaves its result in RAX.
+    pub(in super::super) fn emit_call(&mut self, number: u32, function: Label) {
+        self.x.emit_mov_ri(Rax, number.into(), W32);
+        self.x.emit_call_rel32(0);
+        self.labels.branch(self.x.code.position() - 4, function);
+    }
+
+    /// A function that calls `callee` with the number in RAX, where the
     /// result returns. The XMM registers hold no values between the steps of
     /// a packet, and the callee keeps the other registers.
-    pub(in super::super) fn emit_float_function(&mut self) {
+    pub(in super::super) fn emit_function(&mut self, arguments: usize, callee: *const ()) {
         const SAVED: [PhysReg; 7] = [Rdi, Rsi, Rdx, R8, R9, R10, R11];
         for register in SAVED {
             self.x.emit_push(register);
@@ -224,10 +228,9 @@ impl Emitter<'_> {
         // and this call has another one. Together with the seven registers
         // above, one more cell aligns the stack to 16 bytes.
         self.x.emit_sub_ri(Rsp, 8, W64);
-        self.x.emit_add_ri(Rdi, (FLOAT * 8) as i64, W64);
+        self.x.emit_add_ri(Rdi, (arguments * 8) as i64, W64);
         self.x.emit_mov_rr(Rsi, Rax, W32);
-        self.x
-            .emit_mov_ri(Rax, evaluate as *const () as usize as i64, W64);
+        self.x.emit_mov_ri(Rax, callee as usize as i64, W64);
         self.x.emit_call_reg(Rax);
         self.x.emit_add_ri(Rsp, 8, W64);
         for register in SAVED.into_iter().rev() {

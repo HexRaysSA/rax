@@ -4,6 +4,7 @@
 
 use crate::aarch32::cpu::ArmMemory;
 use crate::aarch32::execute::instructions::{ExecResult, Executor};
+use rax_model_arm::aarch32::xscale::XscaleState;
 use rax_model_arm::decoder::DecodedInsn;
 
 impl<'a, M: ArmMemory> Executor<'a, M> {
@@ -63,7 +64,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     _ => return ExecResult::Undefined,
                 };
                 self.cpu.xscale.wr[crn] = val64;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -100,7 +101,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     _ => return ExecResult::Undefined,
                 };
                 self.cpu.xscale.wr[crn] = updated;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -109,33 +110,12 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 if opc2 != 0 || crm != 0 {
                     return ExecResult::Undefined;
                 }
-                let val = self.reg(rt);
-                match crn {
-                    // wCID is Read-Only!
-                    0 => ExecResult::Undefined,
-                    // wCon (CUP, MUP)
-                    1 => {
-                        self.cpu.xscale.wcon = val & 0x3;
-                        ExecResult::Continue
-                    }
-                    // wCSSF
-                    2 => {
-                        self.cpu.xscale.wcssf = val & 0xFF;
-                        ExecResult::Continue
-                    }
-                    // wCASF
-                    3 => {
-                        self.cpu.xscale.wcasf = val;
-                        ExecResult::Continue
-                    }
-                    // wCGR0..wCGR3
-                    8..=11 => {
-                        self.cpu.xscale.wcgr[crn - 8] = val;
-                        self.cpu.xscale.mark_mup();
-                        ExecResult::Continue
-                    }
-                    _ => ExecResult::Undefined,
+                if !XscaleState::can_write_control(crn) {
+                    return ExecResult::Undefined;
                 }
+                let val = self.reg(rt);
+                self.cpu.xscale.set_control(crn, val);
+                ExecResult::Continue
             }
 
             _ => ExecResult::Undefined,
@@ -260,13 +240,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             1 => {
                 // TMRC Rd, wCx (`opc1 == 0, opc2 == 0, CRm == 0`)
                 if opc1 == 0 && opc2 == 0 && crm == 0 {
-                    let val = match crn {
-                        0 => self.cpu.xscale.wcid,
-                        1 => self.cpu.xscale.wcon,
-                        2 => self.cpu.xscale.wcssf,
-                        3 => self.cpu.xscale.wcasf,
-                        8..=11 => self.cpu.xscale.wcgr[crn - 8],
-                        _ => return ExecResult::Undefined,
+                    let Some(val) = self.cpu.xscale.control(crn) else {
+                        return ExecResult::Undefined;
                     };
                     if rt == 15 {
                         self.cpu.cpsr.n = (val & (1 << 31)) != 0;

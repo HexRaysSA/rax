@@ -20,6 +20,11 @@ impl S5L8900Vcpu {
             return Ok(Some(VcpuExit::Shutdown));
         }
         let outcome = self.step();
+        self.settle(outcome)
+    }
+
+    /// The result of a step for the owner of the CPU.
+    pub(super) fn settle(&self, outcome: StepOutcome) -> Result<Option<VcpuExit>> {
         if self.shutdown {
             return Ok(Some(VcpuExit::Shutdown));
         }

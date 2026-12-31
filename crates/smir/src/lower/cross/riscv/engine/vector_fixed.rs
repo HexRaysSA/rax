@@ -226,6 +226,7 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.note_saturated_lanes(work.most(), bits, first, M::V2, M::V0);
                 self.m.vmov(out, M::V3);
             }
+            Kind::FractionalMul if bits == 64 => self.fractional_products(work, i, out),
             Kind::Clip(_) | Kind::FractionalMul => self.compute_clipped(work, i, out)?,
             Kind::DotBytes(first_signed, second_signed) => {
                 let mut b = self.vector_operand(vs2, M::V0);
@@ -244,6 +245,79 @@ impl<'a, M: Masm> Engine<'a, M> {
             other => return unsupported(format_args!("fixed-point form of {other:?}")),
         }
         Ok(())
+    }
+
+    /// Products of 64-bit fractions, for which the host has no lanes of twice the
+    /// width. The upper 65 of the 128 bits are the result.
+    fn fractional_products(&mut self, work: &Work<'a>, i: u32, out: Simd) {
+        const LANES: u32 = 2;
+        let bits = work.bits();
+        let a = self.vector_operand(work.insn.rs2 + i as u8, M::V0);
+        let b = self.second_operand(work, i);
+        // Only the product of -1 and -1 is no fraction.
+        self.m.splat_constant(bits, M::V3, 1 << 63);
+        self.m.lanes(Lane::CmpEq, bits, M::V2, a, M::V3);
+        self.m.lanes(Lane::CmpEq, bits, M::V3, b, M::V3);
+        self.m.lanes(Lane::And, 64, M::V2, M::V2, M::V3);
+
+        // These can hold the active and the saturated elements.
+        let kept = [(M::T0, frame::OUTGOING), (M::T2, frame::OUTGOING + 8)];
+        for (register, slot) in kept {
+            self.m.store(register, M::FRAME, slot, 8);
+        }
+        for lane in 0..LANES {
+            self.m.extract_lane(bits, M::T0, a, lane);
+            self.m.extract_lane(bits, M::T1, b, lane);
+            self.m.mul_high(true, M::T2, M::T0, M::T1);
+            self.m.mul(true, M::T0, M::T0, M::T1);
+            self.m.shift_imm(Shift::Shl, true, M::T2, M::T2, 1);
+            self.m.shift_imm(Shift::Shr, true, M::T1, M::T0, 63);
+            self.m.alu(Alu::Or, true, M::T2, M::T2, M::T1);
+            self.round_fraction(work.rounding);
+            self.m.insert_lane(bits, M::V3, lane, M::T2);
+        }
+        for (register, slot) in kept {
+            self.m.load(register, M::FRAME, slot, 8, false);
+        }
+
+        // The product of -1 and -1 became the smallest number. Less one it is
+        // the largest one.
+        self.m.lanes(Lane::Add, bits, M::V3, M::V3, M::V2);
+        self.m.vzero(M::V0);
+        self.m.lanes(Lane::CmpEq, bits, M::V2, M::V2, M::V0);
+        self.note_saturated_lanes(work.most(), bits, i * LANES, M::V2, M::V0);
+        self.m.vmov(out, M::V3);
+    }
+
+    /// Round the upper 65 bits of a product in `T2`, whose lower 64 bits are in
+    /// `T0`. Bit 63 of these belongs to both. Changes `T0`, `T1` and `SPARE`.
+    fn round_fraction(&mut self, rounding: FixedRounding) {
+        match rounding {
+            FixedRounding::Down => {}
+            FixedRounding::NearestUp => {
+                self.m.shift_imm(Shift::Shr, true, M::T1, M::T0, 62);
+                self.m.alu_imm(Alu::And, true, M::T1, M::T1, 1);
+                self.m.alu(Alu::Add, true, M::T2, M::T2, M::T1);
+            }
+            FixedRounding::NearestEven => {
+                // The bits that are dropped, plus one for an odd result, exceed
+                // half of the last place if this sum has its highest bit.
+                self.m.shift_imm(Shift::Shl, true, M::T0, M::T0, 1);
+                self.m.shift_imm(Shift::Shr, true, M::T0, M::T0, 1);
+                self.m.alu_imm(Alu::And, true, M::T1, M::T2, 1);
+                self.m.alu(Alu::Add, true, M::T0, M::T0, M::T1);
+                self.m.imm(M::T1, (1 << 62) - 1);
+                self.m.alu(Alu::Add, true, M::T0, M::T0, M::T1);
+                self.m.shift_imm(Shift::Shr, true, M::T0, M::T0, 63);
+                self.m.alu(Alu::Add, true, M::T2, M::T2, M::T0);
+            }
+            FixedRounding::Odd => {
+                self.m.shift_imm(Shift::Shl, true, M::T0, M::T0, 1);
+                self.m.cmp_imm(true, M::T0, 0);
+                self.m.set(Cc::Ne, M::T1);
+                self.m.alu(Alu::Or, true, M::T2, M::T2, M::T1);
+            }
+        }
     }
 
     /// Upper halves of the products. Changes `V3`.

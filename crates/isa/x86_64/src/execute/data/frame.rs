@@ -5,9 +5,11 @@ use rax_core::error::Result;
 use rax_model_x86_64::simd::register_fields::{evex_rm_is_general, evex_vvvv_is_unused};
 
 use crate::cpu::{EvexPrefix, InsnContext, X86_64Vcpu};
+use crate::decode::{MemoryOperand, Operand};
 use crate::linear::is_canonical_range;
 
-fn frame_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
+/// Size of a stack element of ENTER and LEAVE.
+pub(crate) fn frame_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
     let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
 
@@ -47,9 +49,36 @@ fn long_mode_stack_range_is_canonical(vcpu: &X86_64Vcpu, address: u64, size: u8)
 
 /// ENTER imm16, imm8 (0xC8) - Create stack frame
 pub fn enter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let alloc_size = ctx.consume_u16()? as u64;
-    let nesting_level = ctx.consume_u8()? & 0x1F;
-    let op_size = frame_op_size(vcpu, ctx);
+    let frame = FrameSize {
+        bytes: ctx.consume_u16()?,
+        nesting_level: ctx.consume_u8()? & 0x1F,
+        op_size: frame_op_size(vcpu, ctx),
+    };
+    enter_frame(vcpu, frame, ctx.cursor as u64)
+}
+
+/// Operands of ENTER.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FrameSize {
+    /// Bytes for the variables of the procedure.
+    pub(crate) bytes: u16,
+    /// Number of frame pointers in the new frame, below 32.
+    pub(crate) nesting_level: u8,
+    /// Size of a frame pointer in bytes.
+    pub(crate) op_size: u8,
+}
+
+/// ENTER with `length` bytes.
+pub(crate) fn enter_frame(
+    vcpu: &mut X86_64Vcpu,
+    frame: FrameSize,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let FrameSize {
+        bytes,
+        nesting_level,
+        op_size,
+    } = frame;
     let delta = op_size as u64;
     let stack_address_size = if vcpu.sregs.cs.l {
         8
@@ -108,7 +137,7 @@ pub fn enter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
         vcpu.write_mem(stack_address, frame_ptr, op_size)?;
     }
 
-    let final_sp = wrapping_stack_sub(stack_pointer, alloc_size, stack_address_size);
+    let final_sp = wrapping_stack_sub(stack_pointer, u64::from(bytes), stack_address_size);
     let final_address = stack_linear_address(vcpu, final_sp);
     if !long_mode_stack_range_is_canonical(vcpu, final_address, 1) {
         vcpu.inject_exception(12, Some(0))?;
@@ -121,7 +150,7 @@ pub fn enter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
 
     vcpu.set_reg(5, frame_ptr, op_size);
     vcpu.set_stack_pointer_offset(final_sp);
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }
 
@@ -218,187 +247,188 @@ fn looks_like_evex_prefix(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> bool {
         && ((p1 & 0x04) != 0 || apx_mode || vsib_memory_extensions)
 }
 
+/// Whether the opcode 62 in front of the cursor begins an EVEX prefix. Otherwise it
+/// is BOUND.
+///
+/// In 64-bit mode BOUND is invalid and 0x62 is always an EVEX/APX prefix.
+/// In protected and compatibility mode, valid EVEX payloads still decode as
+/// EVEX; otherwise 0x62 remains the legacy BOUND opcode.
+pub(crate) fn has_evex_prefix(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> bool {
+    is_64_bit_mode(vcpu) || (vcpu.has_vector_prefixes() && looks_like_evex_prefix(vcpu, ctx))
+}
+
+fn is_64_bit_mode(vcpu: &X86_64Vcpu) -> bool {
+    vcpu.is_ia32e_mode() && vcpu.sregs.cs.l
+}
+
+/// Move the three bytes of an EVEX prefix behind 62 into `ctx`. Returns false if
+/// the instruction raises #UD.
+pub(crate) fn consume_evex_prefix(vcpu: &X86_64Vcpu, ctx: &mut InsnContext) -> Result<bool> {
+    let in_64bit_mode = is_64_bit_mode(vcpu);
+
+    // Address-size and segment overrides are the only legacy prefixes that
+    // may precede VEX/EVEX (including APX extended EVEX). Inspect the raw
+    // prefix bytes: the generic scanner intentionally applies x86's
+    // last-REX rule, so a later 67H or segment override can clear ctx.rex and
+    // must not hide an earlier forbidden REX. Reject every other legacy byte
+    // before decoding the EVEX payload or allowing stale extension state to
+    // reach decode_modrm().
+    let opcode_offset = ctx.cursor.saturating_sub(1).min(ctx.bytes_len);
+    let has_forbidden_legacy_prefix = ctx.bytes[..opcode_offset]
+        .iter()
+        .any(|byte| !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67));
+    if has_forbidden_legacy_prefix || ctx.has_any_rex() {
+        return Ok(false);
+    }
+
+    // Decode 3-byte EVEX payload.
+    let p0 = ctx.consume_u8()?;
+    let p1 = ctx.consume_u8()?;
+    let p2 = ctx.consume_u8()?;
+
+    let mm = p0 & 0x07; // mm field (opcode map)
+    let promoted_cmpccxadd = mm == 2
+        && ctx
+            .bytes
+            .get(ctx.cursor)
+            .copied()
+            .is_some_and(|opcode| matches!(opcode, 0xE0..=0xEF));
+    let apx_mode = mm == 4 || promoted_cmpccxadd;
+    let vsib_memory_extensions = evex_vsib_memory_extensions(ctx, mm, p1 & 3, ctx.cursor);
+
+    // Validate EVEX format:
+    // P0 bit 3 is fixed zero for standard EVEX, but APX MAP4 and promoted
+    // CMPccXADD reuse it as B4. P1 bit 2 is fixed one for standard EVEX,
+    // but those APX encodings reuse it as X4. Existing EVEX VSIB gather/
+    // scatter memory forms also accept B4; their unused X4 is ignored.
+    // The VSIB handler checks APX enablement only for an actual EGPR base.
+    // The other vector instructions accept both bits on a CPU with APX.
+    let (opcode, modrm) = evex_opcode_and_modrm(ctx);
+    let b4 = (p0 & 0x08) != 0;
+    let x4 = (p1 & 0x04) != 0; // inverted
+    let accepts_extensions = apx_mode
+        || vsib_memory_extensions
+        || (in_64bit_mode
+            && vcpu.apx_enabled()
+            && evex_extends_general_register(mm, p1, opcode, modrm));
+    if (b4 || !x4) && !accepts_extensions {
+        return Ok(false);
+    }
+
+    // Outside 64-bit mode, B and R' have no effect, R and X are 1 by the
+    // BOUND check, and V' has to be 1. The highest vvvv bit has no effect
+    // if vvvv selects a register; otherwise the form check sees it (Intel
+    // SDM Vol. 2, Table 2-41). All of these fields are inverted.
+    let ignored = |field: u8| if in_64bit_mode { 0 } else { field };
+    let vvvv_high = if evex_vvvv_is_unused(mm, p1 & 3, opcode, modrm) {
+        0
+    } else {
+        ignored(0x40)
+    };
+    if !in_64bit_mode && p2 & 0x08 == 0 {
+        return Ok(false);
+    }
+
+    // Decode P0: R X B R' 0 m m m
+    let r = (p0 & 0x80) != 0; // R bit (inverted)
+    let x = (p0 & 0x40) != 0; // X bit (inverted)
+    let b = (p0 | ignored(0x20)) & 0x20 != 0; // B bit (inverted)
+    let r_prime = (p0 | ignored(0x10)) & 0x10 != 0; // R' bit (inverted)
+
+    // Decode P1: W v v v v 1 p p
+    let w = (p1 & 0x80) != 0; // W bit
+    let vvvv = ((p1 | vvvv_high) >> 3) & 0x0F; // vvvv field (inverted)
+    let pp = p1 & 0x03; // pp field (implied prefix)
+
+    // Decode P2: z L' L b V' a a a
+    let z = (p2 & 0x80) != 0; // z bit (zeroing)
+    let ll = (p2 >> 5) & 0x03; // L'L field
+    let broadcast = (p2 & 0x10) != 0; // b bit
+    let v_prime = (p2 & 0x08) != 0; // V' bit (inverted)
+    let aaa = p2 & 0x07; // aaa field (opmask)
+
+    // For APX mode, including promoted CMPccXADD in map 2, P2[2] is NF (No
+    // Flags) and P2[4], the broadcast bit, is ND (New Data Destination).
+    // Vector instructions keep the ordinary EVEX opmask and broadcast
+    // meanings.
+    let nf = apx_mode && (p2 & 0x04) != 0;
+    let nd = apx_mode && broadcast;
+
+    // Store EVEX prefix in context
+    ctx.evex = Some(EvexPrefix {
+        r,
+        x,
+        b,
+        r_prime,
+        mm,
+        w,
+        vvvv,
+        pp,
+        z,
+        ll,
+        broadcast,
+        v_prime,
+        aaa,
+        // APX-specific fields
+        b4,
+        x4,
+        nd,
+        nf,
+        apx_mode,
+    });
+
+    // Set operand size based on W bit
+    ctx.op_size = if w { 8 } else { 4 };
+
+    // Set implied prefix flags based on pp
+    match pp {
+        1 => ctx.operand_size_override = true, // 66
+        2 => ctx.rep_prefix = Some(0xF3),      // F3
+        3 => ctx.rep_prefix = Some(0xF2),      // F2
+        _ => {}
+    }
+    Ok(true)
+}
+
 /// BOUND (legacy/compatibility) or EVEX prefix (0x62)
 pub fn bound_or_evex(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    // Check if we're in 64-bit mode by looking at EFER.LMA AND CS.L.
-    // In 64-bit mode BOUND is invalid and 0x62 is always an EVEX/APX prefix.
-    // In protected and compatibility mode, valid EVEX payloads still decode as
-    // EVEX; otherwise 0x62 remains the legacy BOUND opcode.
-    let in_long_mode = (vcpu.sregs.efer & 0x400) != 0; // EFER.LMA = bit 10
-    let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
-
-    if in_64bit_mode || (vcpu.has_vector_prefixes() && looks_like_evex_prefix(vcpu, ctx)) {
-        // Address-size and segment overrides are the only legacy prefixes that
-        // may precede VEX/EVEX (including APX extended EVEX). Inspect the raw
-        // prefix bytes: the generic scanner intentionally applies x86's
-        // last-REX rule, so a later 67H or segment override can clear ctx.rex and
-        // must not hide an earlier forbidden REX. Reject every other legacy byte
-        // before decoding the EVEX payload or allowing stale extension state to
-        // reach decode_modrm().
-        // RIP is left on the faulting instruction (advanced only on retire), so the
-        // fault points at it.
-        let opcode_offset = ctx.cursor.saturating_sub(1).min(ctx.bytes_len);
-        let has_forbidden_legacy_prefix = ctx.bytes[..opcode_offset]
-            .iter()
-            .any(|byte| !matches!(byte, 0x26 | 0x2E | 0x36 | 0x3E | 0x64 | 0x65 | 0x67));
-        if has_forbidden_legacy_prefix || ctx.has_any_rex() {
-            vcpu.inject_exception(6, None)?; // #UD = vector 6
-            return Ok(None);
-        }
-
-        // Decode 3-byte EVEX payload.
-        let p0 = ctx.consume_u8()?;
-        let p1 = ctx.consume_u8()?;
-        let p2 = ctx.consume_u8()?;
-
-        let mm = p0 & 0x07; // mm field (opcode map)
-        let promoted_cmpccxadd = mm == 2
-            && ctx
-                .bytes
-                .get(ctx.cursor)
-                .copied()
-                .is_some_and(|opcode| matches!(opcode, 0xE0..=0xEF));
-        let apx_mode = mm == 4 || promoted_cmpccxadd;
-        let vsib_memory_extensions = evex_vsib_memory_extensions(ctx, mm, p1 & 3, ctx.cursor);
-
-        // Validate EVEX format:
-        // P0 bit 3 is fixed zero for standard EVEX, but APX MAP4 and promoted
-        // CMPccXADD reuse it as B4. P1 bit 2 is fixed one for standard EVEX,
-        // but those APX encodings reuse it as X4. Existing EVEX VSIB gather/
-        // scatter memory forms also accept B4; their unused X4 is ignored.
-        // The VSIB handler checks APX enablement only for an actual EGPR base.
-        // The other vector instructions accept both bits on a CPU with APX.
-        let (opcode, modrm) = evex_opcode_and_modrm(ctx);
-        let b4 = (p0 & 0x08) != 0;
-        let x4 = (p1 & 0x04) != 0; // inverted
-        let accepts_extensions = apx_mode
-            || vsib_memory_extensions
-            || (in_64bit_mode
-                && vcpu.apx_enabled()
-                && evex_extends_general_register(mm, p1, opcode, modrm));
-        if (b4 || !x4) && !accepts_extensions {
+    if has_evex_prefix(vcpu, ctx) {
+        if !consume_evex_prefix(vcpu, ctx)? {
             return vcpu.inject_undefined_instruction();
         }
-
-        // Outside 64-bit mode, B and R' have no effect, R and X are 1 by the
-        // BOUND check, and V' has to be 1. The highest vvvv bit has no effect
-        // if vvvv selects a register; otherwise the form check sees it (Intel
-        // SDM Vol. 2, Table 2-41). All of these fields are inverted.
-        let ignored = |field: u8| if in_64bit_mode { 0 } else { field };
-        let vvvv_high = if evex_vvvv_is_unused(mm, p1 & 3, opcode, modrm) {
-            0
-        } else {
-            ignored(0x40)
-        };
-        if !in_64bit_mode && p2 & 0x08 == 0 {
-            return vcpu.inject_undefined_instruction();
-        }
-
-        // Decode P0: R X B R' 0 m m m
-        let r = (p0 & 0x80) != 0; // R bit (inverted)
-        let x = (p0 & 0x40) != 0; // X bit (inverted)
-        let b = (p0 | ignored(0x20)) & 0x20 != 0; // B bit (inverted)
-        let r_prime = (p0 | ignored(0x10)) & 0x10 != 0; // R' bit (inverted)
-
-        // Decode P1: W v v v v 1 p p
-        let w = (p1 & 0x80) != 0; // W bit
-        let vvvv = ((p1 | vvvv_high) >> 3) & 0x0F; // vvvv field (inverted)
-        let pp = p1 & 0x03; // pp field (implied prefix)
-
-        // Decode P2: z L' L b V' a a a
-        let z = (p2 & 0x80) != 0; // z bit (zeroing)
-        let ll = (p2 >> 5) & 0x03; // L'L field
-        let broadcast = (p2 & 0x10) != 0; // b bit
-        let v_prime = (p2 & 0x08) != 0; // V' bit (inverted)
-        let aaa = p2 & 0x07; // aaa field (opmask)
-
-        // For APX mode, including promoted CMPccXADD in map 2, P2[2] is NF (No
-        // Flags) and P2[4], the broadcast bit, is ND (New Data Destination).
-        // Vector instructions keep the ordinary EVEX opmask and broadcast
-        // meanings.
-        let nf = apx_mode && (p2 & 0x04) != 0;
-        let nd = apx_mode && broadcast;
-
-        // Store EVEX prefix in context
-        ctx.evex = Some(EvexPrefix {
-            r,
-            x,
-            b,
-            r_prime,
-            mm,
-            w,
-            vvvv,
-            pp,
-            z,
-            ll,
-            broadcast,
-            v_prime,
-            aaa,
-            // APX-specific fields
-            b4,
-            x4,
-            nd,
-            nf,
-            apx_mode,
-        });
-
-        // Set operand size based on W bit
-        ctx.op_size = if w { 8 } else { 4 };
-
-        // Set implied prefix flags based on pp
-        match pp {
-            1 => ctx.operand_size_override = true, // 66
-            2 => ctx.rep_prefix = Some(0xF3),      // F3
-            3 => ctx.rep_prefix = Some(0xF2),      // F2
-            _ => {}
-        }
-
-        // Dispatch to EVEX instruction handler
-        return vcpu.execute_evex(ctx, mm);
-    } else {
-        // In 32-bit/compatibility mode, this is BOUND (bounds check)
-        let modrm_start = ctx.cursor;
-        let modrm = ctx.consume_u8()?;
-        let reg = (modrm >> 3) & 7;
-
-        // BOUND requires memory operand (mod != 11)
-        if modrm >> 6 == 3 {
-            return vcpu.inject_undefined_instruction();
-        }
-
-        let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
-        ctx.cursor = modrm_start + 1 + extra;
-
-        // Determine operand size (16-bit or 32-bit)
-        // CS.D (db flag) determines default: D=0 means 16-bit default, D=1 means 32-bit default
-        let default_16bit = !vcpu.sregs.cs.db;
-        let is_16bit = default_16bit ^ ctx.operand_size_override;
-
-        // Read the index from the register
-        // Read bounds from memory: [addr] = lower, [addr+size] = upper
-        if is_16bit {
-            let index = vcpu.get_reg(reg, 2) as i16;
-            let lower = vcpu.read_mem16(addr)? as i16;
-            let upper = vcpu.read_mem16(vcpu.segment_linear(addr, 2))? as i16;
-
-            // Check: lower <= index <= upper
-            if index < lower || index > upper {
-                vcpu.inject_exception(5, None)?;
-                return Ok(None);
-            }
-        } else {
-            let index = vcpu.get_reg(reg, 4) as i32;
-            let lower = vcpu.read_mem32(addr)? as i32;
-            let upper = vcpu.read_mem32(vcpu.segment_linear(addr, 4))? as i32;
-
-            // Check: lower <= index <= upper
-            if index < lower || index > upper {
-                vcpu.inject_exception(5, None)?;
-                return Ok(None);
-            }
-        }
-
-        vcpu.regs.rip += ctx.cursor as u64;
+        let map = ctx.evex.map_or(0, |evex| evex.mm);
+        return vcpu.execute_evex(ctx, map);
     }
+    let (register, Operand::Memory(operand)) = ctx.parse_modrm(vcpu)? else {
+        return vcpu.inject_undefined_instruction();
+    };
+    let is_16_bit = !vcpu.sregs.cs.db ^ ctx.operand_size_override;
+    let op_size = if is_16_bit { 2 } else { 4 };
+    check_bounds(vcpu, register, &operand, op_size, ctx.cursor as u64)
+}
+
+/// BOUND with `length` bytes: compare the signed index in `register` with the
+/// lower and upper bound at `operand`, which have `op_size` bytes each.
+pub(crate) fn check_bounds(
+    vcpu: &mut X86_64Vcpu,
+    register: u8,
+    operand: &MemoryOperand,
+    op_size: u8,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let signed = |value: u64| match op_size {
+        2 => i32::from(value as i16),
+        _ => value as i32,
+    };
+    let address = operand.linear_address(vcpu);
+    let index = signed(vcpu.get_reg(register, op_size));
+    let lower = signed(vcpu.read_mem(address, op_size)?);
+    let upper_address = vcpu.segment_linear(address, u64::from(op_size));
+    let upper = signed(vcpu.read_mem(upper_address, op_size)?);
+    if index < lower || index > upper {
+        vcpu.inject_exception(5, None)?;
+        return Ok(None);
+    }
+    vcpu.regs.rip += length;
     Ok(None)
 }

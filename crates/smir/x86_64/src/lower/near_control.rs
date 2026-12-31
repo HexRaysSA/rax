@@ -290,7 +290,9 @@ impl X86_64Lowerer {
     // Stack slots from RSP upwards are RDX, RCX, status flags, guest RAX.
     pub(super) fn save_near_control_scratch(&mut self) {
         self.code.emit_u8(0x50); // push rax
-        if super::jit::host_supports_lahf_lm() {
+        if self.take_parked_flags() {
+            self.emit_push_parked_flags();
+        } else if super::jit::host_supports_lahf_lm() {
             self.code.emit_bytes(&[0x9f, 0x0f, 0x90, 0xc0, 0x50]); // lahf; seto al; push rax
         } else {
             self.code.emit_u8(0x9c); // pushfq
@@ -373,9 +375,11 @@ impl X86_64Lowerer {
             self.emit_x86_require_apx_guard(shape.guest_pc)?;
         }
         if shape.pop_total as u32 == shape.width.bytes()
-            && self.has_stack_transfers(shape.width, shape.stack_width)
+            && self.has_stack_links(shape.width, shape.stack_width)
         {
-            self.emit_return_transfer(shape.guest_pc);
+            let pin = self.take_transfer_pin();
+            self.emit_local_return(shape.width.bytes() as u8, pin);
+            self.emit_return_link(shape.guest_pc, pin);
             return Ok(());
         }
 
@@ -458,7 +462,7 @@ impl X86_64Lowerer {
     /// holds the state pointer. The near control scratch is on the stack, with
     /// `popped` bytes of the transfer above it.
     pub(super) fn emit_leave_at_near_target(&mut self, popped: i32) {
-        if self.emit_jump_transfer(self.unpublished_retirement + 1) {
+        if self.emit_jump_link(self.unpublished_retirement + 1) {
             return;
         }
         X86Emitter::new(&mut self.code).emit_mov_mr(
@@ -550,10 +554,14 @@ impl X86_64Lowerer {
         target: VReg,
     ) -> Result<(), LowerError> {
         let guest_pc = self.near_branch_pc(source);
+        let width = self.near_branch_width(source, guest_pc);
+        if self.has_links() {
+            return self.emit_register_jump_link(guest_pc, target, width);
+        }
         self.save_near_control_scratch();
         self.emit_load_state_ptr_rax();
         self.emit_load_near_target_register(target)?;
-        match self.near_branch_width(source, guest_pc) {
+        match width {
             MemWidth::B2 => self.code.emit_bytes(&[0x0F, 0xB7, 0xD2]), // movzx edx, dx
             MemWidth::B4 => self.code.emit_bytes(&[0x89, 0xD2]),       // mov edx, edx
             _ => {}
@@ -579,6 +587,12 @@ impl X86_64Lowerer {
             });
         }
         let width = self.near_branch_width(source, guest_pc);
+        if self.has_links() {
+            let pin = self.take_transfer_pin();
+            if self.emit_lent_jump_link(guest_pc, addr, width, pin) {
+                return Ok(());
+            }
+        }
 
         {
             let mut emitter = X86Emitter::new(&mut self.code);
@@ -597,6 +611,10 @@ impl X86_64Lowerer {
             SignExtend::Zero,
             16,
         )?;
+        if self.has_links() {
+            self.emit_held_jump_link(guest_pc);
+            return Ok(());
+        }
 
         self.save_near_control_scratch();
         self.emit_load_state_ptr_rax();

@@ -431,7 +431,7 @@ impl Emitter<'_> {
         self.write(d, value);
     }
 
-    fn extend_field(&mut self, d: u8, n: u8, lsb: u8, width: u8, signed: bool) {
+    pub(super) fn extend_field(&mut self, d: u8, n: u8, lsb: u8, width: u8, signed: bool) {
         self.op(OpKind::Bfx {
             dst: x(d),
             src: x(n),

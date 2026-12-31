@@ -1,18 +1,24 @@
-//! `SVC`, `ERET`, faults and accesses of devices within a burst of native code.
+//! Calls, exception returns, faults and accesses of devices within a burst of native
+//! code.
 //!
-//! `SVC` and `ERET` end a region, because the exception level selects the TLBs,
-//! the linked regions and the permissions. They need nothing else from the
-//! dispatcher: the general-purpose and vector registers keep their values, and
-//! the burst ends at the next timer deadline in any case. So the CPU changes the
-//! level, and the burst goes on in the region at the target. A system call then
-//! costs two returns of native code instead of four steps of the dispatcher.
+//! An instruction that [changes the exception level](changes_level) ends a region,
+//! because the level selects the TLBs, the linked regions and the permissions.
+//! Native code changes between EL0 and EL1 itself where it can, see
+//! [`super::levels`]. The other changes need nothing from the dispatcher either: the
+//! general-purpose and vector registers keep their values, and the burst ends at the
+//! next timer deadline in any case. So a region lets the CPU change the level
+//! ([`AArch64Cpu::jit_change_level_of_region`]), which provides what the regions at
+//! the new level use, and branches to the target. If the code at the instruction has
+//! no region, the burst does the same without it. A call that the embedder answers,
+//! such as one of PSCI, ends the burst.
 //!
 //! Native code also leaves at an access that it cannot make, because the page is
 //! that of a device or not mapped. The interpreter makes it, and the burst goes
 //! on after it or in the handler of its fault.
 
+use super::callout::{CONTINUE, LEAVE};
+use super::levels::{changes_level, is_call};
 use super::*;
-use crate::aarch64::system::exceptions::SyndromeRegister;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
 /// What a burst does with an instruction that native code left to others.
@@ -27,32 +33,21 @@ pub(super) enum Refusal {
     IsExecutedExceptFaults,
 }
 
-/// `ERET`. The forms that authenticate the address use the registers.
-const ERET: u32 = 0xd69f_03e0;
-
-/// `SVC`, for every immediate.
-fn is_supervisor_call(word: u32) -> bool {
-    word & 0xffe0_001f == 0xd400_0001
-}
-
 impl AArch64Cpu {
-    /// Execute the instruction at the PC of `registers`, which is where native
-    /// code stopped, if it is an `SVC` or `ERET` that stays in AArch64 state.
+    /// Execute the instruction `word` at `pc`, which changes the exception level, and
+    /// take the exception that it calls for. Of `registers`, it only uses and changes
+    /// those that PSTATE selects, the flags and the PC.
     ///
-    /// Returns `None` with nothing changed if the dispatcher has to execute the
-    /// instruction. Otherwise it has retired, and the result tells whether the
-    /// burst may go on at the new PC.
-    pub(super) fn jit_change_level(&mut self, registers: &mut Aarch64GuestRegs) -> Option<bool> {
+    /// The result is another exit than [`CpuExit::Continue`] if the embedder has to
+    /// answer the call. After an error, the state is that before the instruction.
+    fn change_level(
+        &mut self,
+        registers: &mut Aarch64GuestRegs,
+        word: u32,
+        pc: u64,
+    ) -> Result<CpuExit, ArmError> {
         use std::sync::atomic::Ordering;
 
-        let pc = registers.pc;
-        let word = self.jit_peek_word(pc)?;
-        if !is_supervisor_call(word) && !(word == ERET && self.returns_to_a64()) {
-            return None;
-        }
-        self.check_instruction_entry(word).ok()?;
-
-        // Of the registers, an exception only uses those that PSTATE selects.
         self.set_current_sp(registers.sp);
         self.nzcv = (registers.nzcv >> 28 & 0xf) as u8;
         self.pc = pc;
@@ -60,23 +55,101 @@ impl AArch64Cpu {
         self.tbi_tag.store(0, Ordering::Relaxed);
         self.last_fault_level.store(0, Ordering::Relaxed);
         self.jit.multi_block_active = false;
-        let outcome = self.execute_fetched_instruction(word, true);
-        let outcome = match outcome {
-            Ok(CpuExit::Svc(immediate)) => {
-                self.enter_sync_exception(SyndromeRegister::svc(immediate as u16), None)
+        let executed = self.complete_instruction(|cpu| {
+            if is_call(word) {
+                cpu.exec_exception_system(word)
+            } else {
+                cpu.exec_br_reg(word)
             }
-            Ok(_) => Ok(()),
-            // The PC and PSTATE are those before the instruction.
-            Err(error) => Err(error),
-        };
+        });
+        let outcome = executed.and_then(|exit| self.enter_called_level(exit));
         self.jit.multi_block_active = true;
-        outcome.ok()?;
-
-        self.jit_count(|stats| stats.level_changes += 1);
-        registers.sp = self.current_sp();
+        registers.sp = match self.aarch32 {
+            // R13 is one of the general-purpose registers, which are current here
+            // and not in the CPU.
+            Some(state) => registers.x[usize::from(state.sp_register())] & 0xffff_ffff,
+            None => self.current_sp(),
+        };
         registers.nzcv = u64::from(self.nzcv & 0xf) << 28;
         registers.pc = self.pc;
+        outcome
+    }
+
+    /// Execute the instruction at the PC of `registers`, which is where native
+    /// code stopped, if it changes the exception level.
+    ///
+    /// Returns `None` with nothing changed if the dispatcher has to execute the
+    /// instruction. Otherwise it has retired, and the result tells whether the
+    /// burst may go on at the new PC. An exit for the embedder is in
+    /// `jit.fallback_exit`.
+    pub(super) fn jit_change_level(&mut self, registers: &mut Aarch64GuestRegs) -> Option<bool> {
+        let pc = registers.pc;
+        let word = self.jit_peek_word(pc).filter(|&word| changes_level(word))?;
+        self.check_instruction_entry(word).ok()?;
+        let exit = self.change_level(registers, word, pc).ok()?;
+        self.jit_want_levels();
+        self.jit_count(|stats| stats.level_changes += 1);
+        if !matches!(exit, CpuExit::Continue) {
+            self.jit.fallback_exit = Some(Ok(exit));
+            self.jit.exit_pc = pc;
+            return Some(false);
+        }
         Some(!self.jit_poll_interrupts() && self.jit_state_allows_entry())
+    }
+
+    /// Execute the instruction `word` at `pc`, which changes the exception level, at
+    /// the end of a region that has retired `retired` instructions before it.
+    ///
+    /// Returns what [`super::helper::rax_a64_instruction_helper`] returns. If native
+    /// code continues, `registers` has what the regions at the new level use.
+    pub(super) fn jit_change_level_of_region(
+        &mut self,
+        registers: &mut Aarch64GuestRegs,
+        word: u32,
+        pc: u64,
+        retired: u64,
+    ) -> u64 {
+        // Native code that continues adds the instructions of the block itself.
+        let counted = std::mem::replace(&mut registers.retired_count, retired);
+        if self.jit.multi_block_user_mode || !self.jit.takes_exceptions {
+            // An embedder handles the exceptions of its program. It gets the
+            // instruction from the interpreter.
+            registers.pc = pc;
+            registers.exit_reason = Aarch64GuestRegs::EXIT_REASON_FRONTIER;
+            return LEAVE;
+        }
+
+        self.jit_count(|stats| stats.count_helped(word));
+        // The burst counts the instructions of the region when it ends.
+        let counts = (self.insn_count, self.cycle_count);
+        let outcome = self.change_level(registers, word, pc);
+        (self.insn_count, self.cycle_count) = counts;
+        let completes = !matches!(outcome, Err(_) | Ok(CpuExit::Undefined(_)));
+        registers.retired_count = retired.saturating_add(u64::from(completes));
+        registers.exit_reason = Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL;
+        if !matches!(outcome, Ok(CpuExit::Continue)) {
+            self.jit.fallback_exit = Some(outcome);
+            self.jit.exit_pc = pc;
+            return LEAVE;
+        }
+
+        self.jit_help_level_change();
+        if !self.region_may_continue(false) || !self.jit_state_allows_entry() {
+            return LEAVE;
+        }
+        self.jit_provide_for_level(registers);
+        self.jit_open_levels();
+        if self.btype != 0 {
+            // Native code only branches to regions for no branch type here. The burst
+            // finds the one for this type.
+            registers.exit_reason = Aarch64GuestRegs::EXIT_REASON_FRONTIER;
+            return LEAVE;
+        }
+        let mode = self.jit_mode_tag();
+        let (el, with_fp) = (self.current_el, self.jit.native_fp);
+        registers.jump_table_ptr = self.jit.links.address(el, with_fp, mode, self.pc_bounds);
+        registers.retired_count = counted;
+        CONTINUE
     }
 
     /// Finish the instruction at the PC of `registers`, at which native code
@@ -127,31 +200,5 @@ impl AArch64Cpu {
                 && self.region_may_continue(false)
                 && self.jit_state_allows_entry(),
         )
-    }
-
-    /// Whether `ERET` is permitted and returns to AArch64 state.
-    fn returns_to_a64(&self) -> bool {
-        const AARCH32: u64 = 1 << 4;
-        self.current_el != 0
-            && self.sysregs.bank(self.current_el).spsr & AARCH32 == 0
-            && self.check_exception_return_trap(false, false).is_ok()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_supervisor_calls_are_found() {
-        for (word, is_call) in [
-            (0xd400_0001, true),  // svc #0
-            (0xd41f_ffe1, true),  // svc #0xffff
-            (0xd400_0002, false), // hvc #0
-            (0xd400_0003, false), // smc #0
-            (0xd420_0000, false), // brk #0
-        ] {
-            assert_eq!(is_supervisor_call(word), is_call, "{word:#010x}");
-        }
     }
 }

@@ -80,6 +80,7 @@ fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
         tso: ResolvedTsoStrategy::default(),
         jump_cache: true,
         exact_fp: false,
+        expects_distances: false,
     };
     let region = lower_x86_region(&function, &options, &|_| None).expect("the region has code");
     assert!(region.refusals.is_empty(), "{:?}", region.refusals);
@@ -89,26 +90,46 @@ fn region(instructions: &[&[u8]], is_loop: bool) -> Vec<u32> {
         .collect()
 }
 
-/// Number of host instructions that `next` adds to a region.
+/// Number of host instructions that `next` adds to a region, without those whose
+/// number depends on addresses.
 fn added(first: &[&[u8]], next: &[u8]) -> usize {
     // They align the constants behind the code.
     const NOP: u32 = 0xD503_201F;
     let count = |instructions: &[&[u8]]| {
         let code = region(instructions, false);
-        code.iter().filter(|word| **word != NOP).count()
+        code.iter()
+            .filter(|word| **word != NOP && !is_movk(**word))
+            .count()
     };
     count(&[first, &[next]].concat()) - count(first)
+}
+
+/// Whether the instruction is a MOVK. The address of the descriptor for a helper
+/// takes one MOVZ, and a MOVK for each other halfword that is not zero, so their
+/// number differs between two runs of the program.
+fn is_movk(word: u32) -> bool {
+    word & 0x7F80_0000 == 0x7280_0000
 }
 
 /// The host instructions from the target of the branch that ends an iteration
 /// up to this branch.
 fn iteration(instructions: &[&[u8]]) -> Vec<u32> {
+    // TBZ X27, #63 if the next iteration finds each value in its register, and
+    // otherwise B behind the moves.
+    let distance = |word: u32| {
+        if word & 0xfff8_001f == 0xb6f8_001b {
+            Some(((word << 13) as i32 >> 18) as isize)
+        } else if word & 0xfc00_0000 == 0x1400_0000 {
+            Some(((word << 6) as i32 >> 6) as isize)
+        } else {
+            None
+        }
+    };
     let code = region(instructions, true);
     let (end, distance) = code
         .iter()
         .enumerate()
-        .filter(|(_, word)| *word & 0xfc00_0000 == 0x1400_0000)
-        .map(|(index, word)| (index, ((word << 6) as i32 >> 6) as isize))
+        .filter_map(|(index, word)| Some((index, distance(*word)?)))
         .find(|(_, distance)| *distance < 0)
         .expect("the loop has a branch to its head");
     code[end.checked_add_signed(distance).unwrap()..end].to_vec()

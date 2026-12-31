@@ -8,8 +8,6 @@ use rax_smir::ir::X86InstructionBytes;
 /// reserved fields are not checked again.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Evex {
-    /// Legacy prefixes in front of the EVEX prefix.
-    pub(super) lead: usize,
     /// Opcode map: 1 is 0F, 2 is 0F38, 3 is 0F3A.
     pub(super) map: u8,
     /// Mandatory prefix: 0 none, 1 is 66, 2 is F3, 3 is F2.
@@ -71,7 +69,6 @@ impl Evex {
         }
         let numbers = if mode64 { 0x1F } else { 0x07 };
         Some(Self {
-            lead,
             map: p0 & 7,
             pp: p1 & 3,
             w: p1 & 0x80 != 0,
@@ -95,7 +92,6 @@ impl Evex {
     /// register operands.
     pub(super) fn without_operands(bytes: u32) -> Self {
         Self {
-            lead: 0,
             map: 0,
             pp: 0,
             w: false,

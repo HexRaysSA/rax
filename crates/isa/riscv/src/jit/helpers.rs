@@ -12,6 +12,7 @@ use super::atomic::{
     jit_load_exclusive, jit_settle_reservation, jit_store_exclusive,
 };
 use super::context::{ContextMemory, JitContext};
+use super::devices::Accessor;
 use crate::cpu::{RiscVCpu, RiscVExit};
 use crate::execute::{mask_bytes, sign_extend};
 
@@ -112,6 +113,24 @@ unsafe fn time(ctx: u64, retired: u64) -> RiscVLoadResult {
     }
 }
 
+/// SFENCE.VMA with the operands that `operands` names. Returns 1 if the region
+/// after it must be looked up again, and otherwise 0.
+unsafe fn fence(ctx: u64, address: u64, asid: u64, operands: u64) -> u64 {
+    // The stores to page tables come before the accesses that use them.
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: Generated code passes the context of the running burst.
+    let Some(context) = (unsafe { JitContext::from_abi(ctx) }) else {
+        return 0;
+    };
+    let address = address & context.address_mask();
+    let has = |operand: u64| operands & operand != 0;
+    let changed = context.fence_translations(
+        has(RiscVGuestRegs::FENCE_ADDRESS).then_some(address),
+        has(RiscVGuestRegs::FENCE_ASID).then_some(asid as u16),
+    );
+    u64::from(changed)
+}
+
 /// Chain table entry for a region exit that the table does not serve, or 0. No
 /// instruction needs this call, so `calls` does not count it.
 unsafe fn resolve(state: *mut RiscVGuestRegs) -> u64 {
@@ -135,7 +154,14 @@ unsafe extern "C" fn jit_resolve(state: *mut RiscVGuestRegs) -> u64 {
     unsafe { resolve(state) }
 }
 
-unsafe fn load(ctx: u64, address: u64, size: u64, signed: u64) -> RiscVLoadResult {
+unsafe fn load(
+    ctx: u64,
+    address: u64,
+    size: u64,
+    signed: u64,
+    block_retired: u64,
+    pc: u64,
+) -> RiscVLoadResult {
     // SAFETY: Generated code passes the context of the running burst.
     let Some(context) = (unsafe { JitContext::from_abi(ctx) }) else {
         return RiscVLoadResult::default();
@@ -146,10 +172,12 @@ unsafe fn load(ctx: u64, address: u64, size: u64, signed: u64) -> RiscVLoadResul
         return RiscVLoadResult::default();
     };
     let mut bytes = [0u8; 8];
-    if let Err(trap) = context.load(address, &mut bytes[..size]) {
+    let accessor = Some(Accessor { block_retired, pc });
+    if let Err(trap) = context.load(address, &mut bytes[..size], accessor) {
         context.record_failure(trap);
         return RiscVLoadResult::default();
     }
+    context.leave_after_load();
     let raw = u64::from_le_bytes(bytes);
     RiscVLoadResult {
         value: if signed != 0 {
@@ -161,7 +189,7 @@ unsafe fn load(ctx: u64, address: u64, size: u64, signed: u64) -> RiscVLoadResul
     }
 }
 
-unsafe fn store(ctx: u64, address: u64, value: u64, size: u64) -> u64 {
+unsafe fn store(ctx: u64, address: u64, value: u64, size: u64, block_retired: u64, pc: u64) -> u64 {
     // SAFETY: Generated code passes the context of the running burst.
     let Some(context) = (unsafe { JitContext::from_abi(ctx) }) else {
         return 0;
@@ -172,7 +200,10 @@ unsafe fn store(ctx: u64, address: u64, value: u64, size: u64) -> u64 {
         return 0;
     };
     let mark = context.undo_mark();
-    match context.store(address, &value.to_le_bytes()[..size]) {
+    let accessor = Some(Accessor { block_retired, pc });
+    match context.store(address, &value.to_le_bytes()[..size], accessor) {
+        // `finish_native` retires the instruction.
+        Ok(()) if context.ends_slice => 0,
         Ok(()) => 1,
         Err(trap) => {
             context.record_failure(trap);
@@ -399,7 +430,7 @@ impl Registers {
         }
     }
 
-    fn accesses_memory(self) -> bool {
+    pub fn accesses_memory(self) -> bool {
         matches!(self, Self::Scalar | Self::All)
     }
 }
@@ -510,10 +541,11 @@ unsafe fn callout(state: *mut RiscVGuestRegs, guest_pc: u64, token: u64) -> u64 
     }
 }
 
-define_jit_abi!(jit_load, load, (ctx: u64, address: u64, size: u64, signed: u64) -> RiscVLoadResult);
-define_jit_abi!(jit_store, store, (ctx: u64, address: u64, value: u64, size: u64) -> u64);
+define_jit_abi!(jit_load, load, (ctx: u64, address: u64, size: u64, signed: u64, block_retired: u64, pc: u64) -> RiscVLoadResult);
+define_jit_abi!(jit_store, store, (ctx: u64, address: u64, value: u64, size: u64, block_retired: u64, pc: u64) -> u64);
 define_jit_abi!(jit_cbo_zero, cbo_zero, (ctx: u64, address: u64) -> u64);
 define_jit_abi!(jit_time, time, (ctx: u64, retired: u64) -> RiscVLoadResult);
+define_jit_abi!(jit_fence, fence, (ctx: u64, address: u64, asid: u64, operands: u64) -> u64);
 define_jit_abi!(jit_int_crypto, int_crypto, (op_code: u64, src1: u64, src2: u64, imm: u64, xlen: u64) -> u64);
 define_jit_abi!(jit_scalar_fp, scalar_fp, (op_code: u64, rm_field: u64, fcsr: u64, a: u64, b: u64, c: u64) -> RiscVFpResult);
 define_jit_abi!(jit_vector, vector, (state: *mut RiscVGuestRegs, raw: u64, xlen: u64) -> u64);

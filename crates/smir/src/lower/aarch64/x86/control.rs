@@ -3,15 +3,16 @@
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::ops::{OpKind, SmirOp};
 use crate::ir::types::{ArchReg, BlockId, Condition, OpWidth, VReg, X86Reg};
-use crate::ir::{CallTarget, SmirBlock, Terminator};
+use crate::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 use crate::lower::LowerError;
+use crate::optimize::page_loops::Role;
 
-use super::asm::{Label, Logic, SP, Shift};
+use super::asm::{Label, Logic, SP};
 use super::memory::Source;
 use super::state::{ALL, HostCondition, StaticState};
 use super::system::RSP;
 use super::thunks::TransferPc;
-use super::{ColdKind, REMAINING, RegionEmitter, S0, S1, S2, STATE, TEMPS, frame, unsupported};
+use super::{ColdKind, RegionEmitter, S0, S1, S2, STATE, TEMPS, frame, unsupported};
 
 const STACK_POINTER: VReg = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
 
@@ -123,7 +124,7 @@ impl RegionEmitter<'_> {
                 self.state.retired += 1;
                 match self.insn.return_address {
                     Some(host) => {
-                        self.settle(ALL);
+                        self.settle_for_transfer();
                         self.asm.ret_to(host);
                     }
                     None => self.emit_indirect_exit(
@@ -354,18 +355,31 @@ impl RegionEmitter<'_> {
     // Edges
     // ---------------------------------------------------------------------
 
-    /// Whether an edge can close a loop. Every cycle has at least one edge
-    /// that does not increase the address.
+    /// Whether an edge can close a loop, so that it has to look at the budget. The
+    /// blocks that end an iteration of a page loop do that themselves.
     pub(super) fn is_backward(&self, block: &SmirBlock, target: BlockId) -> bool {
+        let ends_iteration = matches!(self.page_role(target), Some(Role::Step(_) | Role::Wait(_)));
+        !ends_iteration
+            && self.page_role(block.id).is_none()
+            && self.is_backward_in(self.function, block, target)
+    }
+
+    /// Every cycle of `function`, a region without page loops, has at least one
+    /// edge that does not increase the address.
+    pub(super) fn is_backward_in(
+        &self,
+        function: &SmirFunction,
+        block: &SmirBlock,
+        target: BlockId,
+    ) -> bool {
         !self.options.exits.contains_key(&target)
-            && self
-                .function
+            && function
                 .get_block(target)
                 .is_none_or(|target| target.guest_pc <= block.guest_pc)
     }
 
     /// Whether the head of a block has not been emitted yet.
-    fn is_pending(&self, target: BlockId) -> bool {
+    pub(super) fn is_pending(&self, target: BlockId) -> bool {
         self.heads
             .get(&target)
             .is_none_or(|head| self.asm.offset_of(*head).is_none())
@@ -379,6 +393,11 @@ impl RegionEmitter<'_> {
         next: Option<BlockId>,
     ) -> Result<bool, LowerError> {
         if self.is_backward(block, target) {
+            let has_reserve = self.state.has_reserve || self.needs_reserve(target);
+            if !has_reserve && let Some(head) = self.near_head(target) {
+                self.emit_closing_edge(target, head)?;
+                return Ok(false);
+            }
             self.emit_safepoint(self.block_pc(target)?);
         }
         if next == Some(target)
@@ -423,10 +442,7 @@ impl RegionEmitter<'_> {
             // Keep the loop on the hot path.
             let skip = self.asm.label();
             self.branch_if(&test, !condition, skip);
-            self.emit_safepoint(self.block_pc(target)?);
-            if !self.emit_vector_loop_edge(target) {
-                self.emit_edge_transfer(target)?;
-            }
+            self.emit_edge(block, target, None)?;
             self.asm.bind(skip);
             self.state = state;
         } else if self.is_vector_loop(target) {
@@ -447,32 +463,13 @@ impl RegionEmitter<'_> {
         self.emit_edge(block, other, next)
     }
 
-    /// Leave the region in front of `guest_pc` if another iteration could
-    /// exceed the budget or if the vCPU has been asked to stop.
-    pub(super) fn emit_safepoint(&mut self, guest_pc: u64) {
-        self.flush_retired();
-        let leave = self.cold_stub(ColdKind::Exit {
-            guest_pc,
-            reason: Aarch64GuestRegs::EXIT_REASON_BUDGET,
-        });
-        let slice = u64::from(self.slice);
-        let asm = &mut self.asm;
-        let request = Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as usize;
-        asm.ldr(3, S0, STATE, request);
-        asm.ldr(2, S0, S0, 0);
-        let encoded = asm.try_addsub_imm(true, true, false, S1, REMAINING, slice);
-        debug_assert!(encoded, "region size fits an immediate");
-        asm.logic(true, Logic::Orr, false, S0, S0, S1, Shift::Lsr, 63);
-        asm.cbnz(true, S0, leave);
-    }
-
     // ---------------------------------------------------------------------
     // Leaving the region
     // ---------------------------------------------------------------------
 
     /// Continue at a guest address that is not known to belong to this region.
     fn emit_indirect_exit(&mut self, target: Source, reason: u64) {
-        self.settle(ALL);
+        self.settle_for_transfer();
         match target {
             Source::Reg(reg) if self.options.mode32 => self.asm.mov(false, S0, reg),
             Source::Reg(reg) => self.asm.mov(true, S0, reg),
@@ -483,7 +480,7 @@ impl RegionEmitter<'_> {
 
     /// Continue at the host address that [`Self::find_near_target`] has found.
     fn emit_known_transfer(&mut self, host: u8) {
-        self.settle(ALL);
+        self.settle_for_transfer();
         self.asm.br(host);
     }
 
@@ -555,7 +552,7 @@ impl RegionEmitter<'_> {
         self.emit_store(&stack.address, size, Source::Reg(link))?;
         self.commit_push(stack);
         self.state.retired += 1;
-        self.settle(ALL);
+        self.settle_for_transfer();
         let behind = self.asm.label();
         self.emit_record_return(link, behind);
         let host = match (host, target) {
@@ -575,6 +572,7 @@ impl RegionEmitter<'_> {
         };
         self.asm.blr(host);
         self.asm.bind(behind);
+        self.emit_take_pass();
         self.state = StaticState::CANONICAL;
         self.vectors.forget_registers();
         Ok(true)

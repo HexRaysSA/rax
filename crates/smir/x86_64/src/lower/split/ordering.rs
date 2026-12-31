@@ -322,7 +322,7 @@ impl Elements<'_, '_> {
         split.op(VPERMD, true, other, index, table(upper, high_shift), None);
         // The sign bit becomes bit 3 of the response.
         split.op(VPSLLD, true, 6, token, register(index), Some(28));
-        let select = Some(token << 4);
+        let select = Some(Split::field(token));
         split.op(VBLENDVPS, true, target, target, register(other), select);
         if format.bytes == 8 {
             // Only responses from 8 on have bits in the lower half.

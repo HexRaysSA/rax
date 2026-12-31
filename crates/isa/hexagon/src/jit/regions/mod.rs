@@ -9,7 +9,8 @@
 //! packet `alone`. It also raises the exception of an access and executes a
 //! system instruction by itself. Any other packet runs through the ordinary
 //! packet transaction, which owns devices, debugger stops and all other
-//! exceptions.
+//! exceptions. For `RAX_JIT_VERIFY`, `verify` compares native code with the
+//! transaction, and `rehearsal` the work of the vCPU.
 use super::Cache;
 use crate::cpu::{HexagonVcpu, Service};
 use crate::decode::MemWidth;
@@ -34,7 +35,9 @@ mod code;
 mod elements;
 mod faults;
 mod group;
+mod rehearsal;
 mod space;
+mod system;
 mod verify;
 
 use alone::Alone;
@@ -61,10 +64,6 @@ const MISSES: u32 = 4;
 /// run, which takes some microseconds.
 const QUANTUM: u64 = 1 << 14;
 const _: () = assert!(QUANTUM <= MAX_RUN as u64);
-/// USR.PCGME, which lets PKTCOUNT count the packets of guest mode.
-const PCGME: u32 = 1 << 11;
-/// S20 among the supervisor registers. It has the pending interrupts.
-const IPENDAD: u32 = 1 << 20;
 
 /// Position of a packet in the compiled regions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +127,11 @@ pub(super) struct Regions {
     vectors: Registers,
     /// The same for guest and supervisor registers.
     system: Registers,
+    /// Registers that differ from the vCPU's until it takes them over.
     changed: Registers,
+    /// Supervisor registers that the last run can have changed and that the
+    /// vCPU takes over behind it.
+    events: Registers,
     /// This CPU marked a page since the flag was taken.
     marked: bool,
     turn: Turn,
@@ -181,6 +184,7 @@ impl Regions {
             vectors: Registers::default(),
             system: Registers::default(),
             changed: Registers::default(),
+            events: Registers::default(),
             marked: false,
             turn: Turn::default(),
         };
@@ -357,6 +361,12 @@ impl Regions {
                 }
             };
             std::mem::swap(&mut self.space, &mut self.others[index]);
+            if self.loaded {
+                // See `switch_mode`. The vCPU has the other registers.
+                let last = &self.others[index].frame;
+                self.space.frame.copy_registers(last);
+                self.system = Registers::default();
+            }
         }
         self.space.follow(mapping, cpu.hardware());
     }
@@ -573,13 +583,26 @@ impl Regions {
         self.changed.controls |= changed.controls | linked.controls;
         self.changed.predicates |= changed.predicates | linked.predicates;
         self.changed.guest |= changed.guest | linked.guest;
-        self.changed.supervisor |= changed.supervisor | linked.supervisor;
+        let supervisor = changed.supervisor | linked.supervisor;
+        self.changed.supervisor |= supervisor & !Registers::EVENTS;
+        // The vCPU gets these behind every run.
+        self.events.supervisor = supervisor & Registers::EVENTS;
+        self.changed.counters = changed.counters | linked.counters;
         let vectors = self.space.frame.take_changed_vectors();
         self.changed.vectors |= vectors.vectors;
         self.changed.vector_predicates |= vectors.vector_predicates;
         let last = usize::from(stopped.identity);
         let (retired, exit) = (self.region(last)).result(&self.space.frame, stopped, budget);
         Some((last, retired, exit))
+    }
+
+    /// PKTCOUNT without the packets of the last run if one of them could
+    /// write it.
+    fn written_count(&self) -> Option<u64> {
+        if self.changed.counters == 0 {
+            return None;
+        }
+        self.space.frame.written_count()
     }
 
     /// Copy the results back to the vCPU.
@@ -729,12 +752,12 @@ impl HexagonVcpu {
             let attempted = self.regs.pc();
             let short = if event_due {
                 None
+            } else if self.jit.verify {
+                self.verify_callout(regions, fault, service)
             } else if let Some(outcome) = fault.filter(|fault| self.handles(fault)) {
                 Some(self.raise(outcome))
             } else {
-                service
-                    .filter(|_| !self.jit.verify)
-                    .map(|service| self.execute_service(service))
+                service.map(|service| self.execute_service(service))
             };
             let exit = if let Some(result) = short {
                 self.jit.attempted = attempted;
@@ -764,110 +787,10 @@ impl HexagonVcpu {
     fn publish_region(&mut self, regions: &mut Regions) {
         self.keep_reservation(regions);
         let changed = regions.changed;
-        if changed.guest != 0 || changed.supervisor != 0 {
-            for register in changed.system() {
-                // The region may have ended in front of its packet that writes
-                // the register. An exception can leave a value in ELR that no
-                // write has, so an old value must not be written again.
-                let value = regions.space.frame.system(register);
-                if value != self.system_register(register) {
-                    self.set_system_register(register, value);
-                }
-            }
-        }
+        self.take_over(regions, changed);
         regions.publish(&mut self.regs);
         if changed.vectors != 0 || changed.vector_predicates != 0 {
             self.retire_region_vectors();
-        }
-    }
-
-    /// Copy the registers into the frame that `region` uses. Regions that it
-    /// links to need their guest and supervisor registers as well. Counters
-    /// have to be copied before every run.
-    fn stage(&self, regions: &mut Regions, region: usize) {
-        regions.stage(&self.regs, region);
-        let used = regions.region(region).used();
-        let linked = regions.space.linked_uses;
-        let missing = Registers {
-            guest: (used.guest | linked.guest) & !regions.system.guest,
-            supervisor: (used.supervisor | linked.supervisor) & !regions.system.supervisor,
-            counters: used.counters | linked.counters,
-            ..Registers::default()
-        };
-        if missing == Registers::default() {
-            return;
-        }
-        let (guest, supervisor, services) = match (self.hardware(), &self.hvm) {
-            (Some(hw), _) => (hw.check_guest_register(0).is_ok(), hw.monitor(), false),
-            (None, Some(vm)) => {
-                let guest = vm.check_guest_register(0).is_ok();
-                // PKTCOUNT does not count these packets, and regions count
-                // all of theirs.
-                let counts = self.regs.usr() & PCGME != 0;
-                (guest, false, guest && !counts)
-            }
-            (None, None) => (false, false, false),
-        };
-        let frame = &mut regions.space.frame;
-        frame.permit_system(guest, supervisor, services);
-        frame.set_interrupt_ready(self.interrupt_ready());
-        for register in missing.system() {
-            let value = self.system_register(register);
-            regions.space.frame.set_system(register, value);
-        }
-        for counter in missing.counters() {
-            let frame = &mut regions.space.frame;
-            if counter == Counter::Timer {
-                frame.set_timer(self.region_timer());
-            } else {
-                let (value, step) = self.region_counter(counter);
-                frame.set_counter(counter, value, step);
-            }
-        }
-        regions.system.guest |= missing.guest;
-        // A timer can raise its line at the end of the run.
-        regions.system.supervisor |= missing.supervisor & !IPENDAD;
-    }
-
-    /// Value of a guest or supervisor register, or zero in a profile without
-    /// it. No packet reads that value.
-    fn system_register(&self, register: SystemRegister) -> u32 {
-        match (register, self.hardware(), &self.hvm) {
-            (SystemRegister::Guest(index), Some(hw), _) => hw.read_guest(index),
-            (SystemRegister::Guest(index), None, Some(vm)) => vm.events.record[usize::from(index)],
-            (SystemRegister::Enable, _, Some(vm)) => vm.interrupts_enabled().into(),
-            (SystemRegister::Supervisor(index), Some(hw), _) => hw.read(index),
-            _ => 0,
-        }
-    }
-
-    fn interrupt_ready(&self) -> bool {
-        self.hvm.as_ref().is_some_and(|vm| vm.interrupt_ready())
-    }
-
-    /// Exchange the interrupt state with the frame after native code ran and
-    /// its packets retired. The timer may have raised its line.
-    fn exchange_interrupts(&mut self, regions: &mut Regions) {
-        if !regions.system.interrupt_enable() {
-            return;
-        }
-        if regions.changed.interrupt_enable() {
-            let enable = regions.space.frame.system(SystemRegister::Enable);
-            self.set_system_register(SystemRegister::Enable, enable);
-        }
-        let ready = self.interrupt_ready();
-        regions.space.frame.set_interrupt_ready(ready);
-    }
-
-    fn set_system_register(&mut self, register: SystemRegister, value: u32) {
-        match (register, self.hardware.as_deref_mut(), &mut self.hvm) {
-            (SystemRegister::Guest(index), Some(hw), _) => hw.write_guest(index, value),
-            (SystemRegister::Guest(index), None, Some(vm)) => {
-                vm.events.record[usize::from(index)] = value;
-            }
-            (SystemRegister::Enable, _, Some(vm)) => vm.enable_interrupts(value != 0),
-            (SystemRegister::Supervisor(index), Some(hw), _) => hw.write(index, value),
-            _ => {}
         }
     }
 
@@ -935,7 +858,13 @@ impl HexagonVcpu {
         if block.len() == 1 {
             return None;
         }
-        let start = place(block.start);
+        // The tail of another block can have the first packets of this one.
+        let cold = |index: &usize| {
+            let slot = regions.tails.get(&place(*index));
+            !matches!(slot, Some(Slot::Compiled(_)))
+        };
+        let first = (block.start..=at.packet).find(cold)?;
+        let start = place(first);
         let Slot::Cold(count) = regions.tails.entry(start).or_insert(Slot::Cold(0)) else {
             return None;
         };
@@ -945,7 +874,7 @@ impl HexagonVcpu {
         }
         *count = 0;
         // The budget never covers the last packet.
-        let tail = self.compile_region(regions, start.0, Some(block.len() - 1))?;
+        let tail = self.compile_region(regions, start.0, Some(block.end - 1 - first))?;
         self.jit.stats.tails += 1;
         let first = regions.insert(self, tail);
         let index = regions.region(first.region).index(self.regs.pc())?;
@@ -1003,15 +932,21 @@ impl HexagonVcpu {
                 Check::Absent => return Stop::Fetch(at),
                 Check::Changed => return Stop::Again,
             }
-            if regions.region(at.region).callout(at.packet)
+            // Another CPU could store between the two executions of a packet.
+            let verify = self.jit.verify && !regions.shared;
+            let region = regions.region(at.region);
+            // A run of the region for one packet would take longer than the
+            // function of the vCPU.
+            let served = !verify && region.switches(at.packet) && regions.service(at).is_some();
+            if region.callout(at.packet)
+                || served
                 || regions.has_vectors(at.region) && !self.vectors_enabled()
             {
                 return Stop::Packet(at);
             }
-            // Another CPU could store between the two executions of a packet.
-            if self.jit.verify && !regions.shared {
+            if verify {
                 self.publish_region(regions);
-                return self.verify_packet(regions, at, steps);
+                return self.verify_both(regions, at, steps);
             }
             self.stage(regions, at.region);
             if std::mem::take(&mut left) {
@@ -1038,7 +973,8 @@ impl HexagonVcpu {
                 continue;
             };
             self.jit.stats.region_entries += 1;
-            self.retire_native(retired.into());
+            let trapped = matches!(exit, RegionExit::Switch { trap: true, .. });
+            self.retire_native(regions, retired.into(), trapped);
             self.exchange_interrupts(regions);
             *steps += u64::from(retired);
             if retired != 0 {
@@ -1077,6 +1013,17 @@ impl HexagonVcpu {
                     pc
                 }
                 RegionExit::Budget { pc } => pc,
+                RegionExit::Switch { pc, trap } => {
+                    self.keep_reservation(regions);
+                    if trap && self.hardware.is_some() {
+                        self.end_reservation();
+                    }
+                    if !self.switch_mode(regions) {
+                        self.regs.set_pc(pc);
+                        return Stop::Again;
+                    }
+                    pc
+                }
             };
             // Another region would not test its stores against it.
             self.keep_reservation(regions);
@@ -1092,12 +1039,6 @@ impl HexagonVcpu {
                 None => return Stop::Again,
             }
         }
-    }
-
-    pub(super) fn retire_native(&mut self, count: u64) {
-        self.retire_region_packets(count);
-        self.jit.stats.native_packets = self.jit.stats.native_packets.wrapping_add(count);
-        self.jit.stats.region_packets = self.jit.stats.region_packets.wrapping_add(count);
     }
 }
 

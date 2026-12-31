@@ -95,6 +95,7 @@ impl HexagonVcpu {
         }
         self.require_ram_span(address, usize::from(size))?;
         reservations::preflight_write(&self.mem, address, usize::from(size))?;
+        self.note_store(address, usize::from(size));
         // write_exclusive rechecks and consumes the reservation under the
         // same allocation locks as invalidation and publication. Comparing
         // loaded bytes would miss identical writes and ABA sequences.

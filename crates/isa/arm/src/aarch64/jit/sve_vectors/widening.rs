@@ -115,6 +115,7 @@ impl Builder {
                 return Some(());
             }
             0b1010 => return self.shift_left_long(odd, u),
+            0b1011 => return self.bit_permutation(size, operation & 3),
             0b1100 => {
                 let (first, second) = self.halves(size.checked_sub(1)?, [odd, odd]);
                 self.accumulate(SABAL | u | narrow << 22, zd, first, second);

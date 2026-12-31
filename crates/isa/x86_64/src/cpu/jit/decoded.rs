@@ -1,22 +1,30 @@
-//! Instructions without a native form, decoded when their region is compiled.
+//! Instructions that the runtime completes for native code, decoded when their
+//! region is compiled.
 //!
-//! Native code passes one of them to its callout, which runs the handler of the
-//! instruction without fetching and decoding it again. This is as correct as
-//! native code itself: the region ends or is dropped when its code or mode
-//! changes.
+//! Native code passes one of them to its callout, which executes the function of
+//! the instruction with the operands without fetching and decoding it again.
+//! This is as correct as native code itself: the region ends or is dropped when
+//! its code or mode changes.
 
 use std::cell::RefCell;
 
+use rax_contracts::VcpuExit;
+use rax_core::error::Result;
+
+use crate::cpu::operation::Operation;
 use crate::cpu::{DecodeCacheEntry, MAX_INSN_LEN, X86_64Vcpu};
 
-/// What an instruction concerns besides general-purpose registers, flags and
-/// memory.
-#[cfg(target_arch = "aarch64")]
+/// What an instruction concerns besides general-purpose registers, flags,
+/// memory and address translations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Scope {
-    /// Nothing that native code keeps in registers or relies on, except address
-    /// translations.
+    /// Nothing that native code keeps in registers or relies on.
     General,
+    /// Vector, mask, MMX and x87 registers, MXCSR and PKRU.
+    Extended,
+    /// Segments, control registers, privilege and the state of the system, but
+    /// no register of [`Self::Extended`].
+    Environment,
     /// Any state of the CPU.
     Everything,
 }
@@ -24,17 +32,103 @@ pub(super) enum Scope {
 /// Instruction that native code hands to the runtime.
 #[derive(Debug)]
 pub(in crate::cpu) struct DecodedCall {
-    pub(super) instruction: DecodeCacheEntry,
-    #[cfg(target_arch = "aarch64")]
-    pub(super) scope: Scope,
+    guest_pc: u64,
+    instruction: Instruction,
+}
+
+#[derive(Debug)]
+enum Instruction {
+    /// An operation and the length of the instruction in bytes.
+    Operation(Operation, u64),
+    /// The handler of the interpreter, which decodes the operands.
+    Handler(Box<DecodeCacheEntry>),
 }
 
 impl DecodedCall {
-    fn new(instruction: DecodeCacheEntry) -> Self {
+    fn new(cpu: &X86_64Vcpu, entry: DecodeCacheEntry) -> Self {
         Self {
-            #[cfg(target_arch = "aarch64")]
-            scope: scope(&instruction),
-            instruction,
+            guest_pc: entry.rip,
+            instruction: match Operation::decode(cpu, &entry) {
+                Some((operation, length)) => Instruction::Operation(operation, length),
+                None => Instruction::Handler(Box::new(entry)),
+            },
+        }
+    }
+
+    /// Execute the instruction like [`X86_64Vcpu::step`]. RIP is at it, and
+    /// nothing has changed the code or the mode since it was decoded.
+    pub(super) fn step(&self, cpu: &mut X86_64Vcpu) -> Result<Option<VcpuExit>> {
+        match &self.instruction {
+            Instruction::Operation(operation, length) => cpu.step_operation(operation, *length),
+            Instruction::Handler(entry) => cpu.step_decoded(entry),
+        }
+    }
+
+    pub(super) fn scope(&self) -> Scope {
+        match &self.instruction {
+            Instruction::Operation(operation, _) => operation.scope(),
+            Instruction::Handler(_) => Scope::Everything,
+        }
+    }
+}
+
+impl Operation {
+    fn scope(&self) -> Scope {
+        match self {
+            // INTO is with the instructions that take the guest elsewhere.
+            Self::Input { .. }
+            | Self::Output { .. }
+            | Self::StringInput(_)
+            | Self::StringOutput(_)
+            | Self::StoreSystemSelector { .. }
+            | Self::VerifySelector { .. }
+            | Self::QuerySelector { .. }
+            | Self::StoreDescriptorTable { .. }
+            | Self::AdjustPrivilegeLevel { .. }
+            | Self::StoreStatusWord { .. }
+            | Self::ReadControl { .. }
+            | Self::ReadDebug { .. }
+            | Self::InvalidatePage(_)
+            | Self::InvalidateProcessContext { .. }
+            | Self::MaintainCaches
+            | Self::FlushCacheLine(_)
+            | Self::MonitorAddress(_)
+            | Self::WaitForDeadline { .. }
+            | Self::Serialize
+            | Self::EndTransaction
+            | Self::ReadTimeStamp { .. }
+            | Self::ReadPerformanceCounter
+            | Self::Identify
+            | Self::ReadModelSpecific
+            | Self::ReadRandom { .. }
+            | Self::EnterFrame(_)
+            | Self::CheckBounds { .. } => Scope::General,
+            // XGETBV can report which components are in use.
+            Self::TransferState { .. } | Self::X87 { .. } | Self::ReadExtendedControl => {
+                Scope::Extended
+            }
+            Self::MoveToSegment { .. }
+            | Self::LoadFarPointer { .. }
+            | Self::PopSegment { .. }
+            | Self::LoadSystemSelector { .. }
+            | Self::LoadDescriptorTable { .. }
+            | Self::LoadStatusWord { .. }
+            | Self::ClearTaskSwitched
+            | Self::WriteControl { .. }
+            | Self::WriteDebug { .. }
+            | Self::WriteExtendedControl
+            | Self::WriteModelSpecific
+            | Self::TransferFar { .. }
+            | Self::ReturnFar { .. }
+            | Self::ReturnFromInterrupt { .. }
+            | Self::Interrupt { .. }
+            | Self::Breakpoint
+            | Self::DebugTrap
+            | Self::InterruptOnOverflow
+            | Self::SystemCall
+            | Self::SystemReturn { .. }
+            | Self::SystemEnter
+            | Self::SystemExit { .. } => Scope::Environment,
         }
     }
 }
@@ -43,37 +137,10 @@ impl DecodedCall {
 impl super::JitRegion {
     /// Whether the instruction at `pc` runs in the handler of the interpreter.
     pub(in crate::cpu::jit) fn runs_handler_at(&self, pc: u64) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        if self.profile.region_ends.contains(&pc) {
-            return true;
-        }
+        let runs_handler = |call: &DecodedCall| matches!(call.instruction, Instruction::Handler(_));
         self._decoded_calls
             .iter()
-            .any(|call| call.instruction.rip == pc)
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-fn scope(instruction: &DecodeCacheEntry) -> Scope {
-    let from_opcode = &instruction.bytes[instruction.cursor..instruction.bytes_len];
-    let is_general = match *from_opcode {
-        // SLDT, STR, VERR and VERW.
-        [0x0F, 0x00, modrm, ..] => matches!(modrm >> 3 & 7, 0 | 1 | 4 | 5),
-        [0x0F, 0x01, modrm, ..] => match (modrm >> 6, modrm >> 3 & 7) {
-            // SGDT, SIDT, SMSW and INVLPG.
-            (0..=2, 0 | 1 | 4 | 7) | (3, 4) => true,
-            // XGETBV and RDTSCP.
-            _ => matches!(modrm, 0xD0 | 0xF9),
-        },
-        // LAR, LSL, MOV from control and debug registers, RDTSC, RDMSR, RDPMC and
-        // CPUID.
-        [0x0F, 0x02 | 0x03 | 0x20 | 0x21 | 0x31..=0x33 | 0xA2, ..] => true,
-        _ => false,
-    };
-    if is_general {
-        Scope::General
-    } else {
-        Scope::Everything
+            .any(|call| call.guest_pc == pc && runs_handler(call))
     }
 }
 
@@ -102,14 +169,12 @@ impl<'a> Decoder<'a> {
     /// hide a part of the instruction.
     pub(super) fn address(&self, guest_pc: u64) -> Option<u64> {
         let mut calls = self.calls.borrow_mut();
-        let known = calls
-            .iter()
-            .position(|call| call.instruction.rip == guest_pc);
+        let known = calls.iter().position(|call| call.guest_pc == guest_pc);
         let index = match known {
             Some(index) => index,
             None => {
                 let instruction = self.decode(guest_pc)?;
-                calls.push(Box::new(DecodedCall::new(instruction)));
+                calls.push(Box::new(DecodedCall::new(self.cpu, instruction)));
                 calls.len() - 1
             }
         };
@@ -130,7 +195,8 @@ impl<'a> Decoder<'a> {
     #[cfg(all(test, target_arch = "x86_64"))]
     pub(super) fn runs_between_regions(&self, guest_pc: u64) -> bool {
         self.decode(guest_pc)
-            .is_some_and(|instruction| super::region_end::runs_between_regions(&instruction))
+            .and_then(|instruction| Operation::decode(self.cpu, &instruction))
+            .is_some_and(|(operation, _)| operation.runs_between_regions())
     }
 
     /// The instructions, which must live as long as the code of the region.

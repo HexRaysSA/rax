@@ -5,6 +5,7 @@ use super::alignment::{
 };
 use super::encodings::Side;
 use super::*;
+use rax_model_arm::aarch64::control::sctlr;
 
 const PAGE_BYTES: u64 = 0x1000;
 /// Level 1 may write the page before this address and only read the one after it.
@@ -44,7 +45,12 @@ const TRANSFERS: [(u32, u64, u64, bool, i64, &str); 18] = [
 /// faults. A store with writeback starts at the higher address.
 #[test]
 fn a_faulting_second_access_leaves_the_effect_of_the_first_one() {
-    let mut sides = [true, false].map(|jit| Side::new(rcpc3_setup(), jit));
+    // A transfer of a Q register may only cross 16 bytes with SCTLR_EL1.nAA.
+    let setup = Setup {
+        sctlr: SCTLR_M | sctlr::NAA,
+        ..rcpc3_setup()
+    };
+    let mut sides = [true, false].map(|jit| Side::new(setup, jit));
     for (tier, run_native) in TIERS {
         for (word, bytes, accesses, loads, moves, name) in TRANSFERS {
             // The last access is at the start of a page that does not permit it.

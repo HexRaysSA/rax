@@ -1,11 +1,12 @@
 //! Wireless MMX (`iwMMXt` / `iwMMXt2`) memory load/store instructions:
-//! `WLDRB`, `WSTRB`, `WLDRH`, `WSTRH`, `WLDRW` (`wRd` and `cond=0xF` `wCGR0..3`),
-//! `WSTRW` (`wRd` and `cond=0xF` `wCGR0..3`), `WLDRD`, `WSTRD`, and `iwMMXt2`
+//! `WLDRB`, `WSTRB`, `WLDRH`, `WSTRH`, `WLDRW` (`wRd` and `cond=0xF` `wCx`),
+//! `WSTRW` (`wRd` and `cond=0xF` `wCx`), `WLDRD`, `WSTRD`, and `iwMMXt2`
 //! `cond=0xF` register-offset `[Rn, +/-Rm, LSL #shift]` `WLDRD` / `WSTRD`.
 
 use crate::aarch32::cpu::{ArmMemory, MemoryError};
 use crate::aarch32::execute::instructions::{ExecResult, Executor};
 use crate::aarch32::profile::UnalignedModel;
+use rax_model_arm::aarch32::xscale::XscaleState;
 use rax_model_arm::decoder::DecodedInsn;
 
 impl<'a, M: ArmMemory> Executor<'a, M> {
@@ -48,7 +49,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             WrHalf(usize),
             WrWord(usize),
             WrDword(usize),
-            WcgrWord(usize),
+            ControlWord(usize),
         }
 
         let (target, offset): (Target, u32) = if is_uncond {
@@ -56,11 +57,17 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::Undefined;
             }
             if !n {
-                // `cond == 0xF, cp == 1, N == 0`: `WLDRW` / `WSTRW` on `wCGR0..wCGR3` (`CRd = 8..=11`)!
-                if !(8..=11).contains(&crd) {
+                // `cond == 0xF, cp == 1, N == 0`: `WLDRW` / `WSTRW` of a control register.
+                // Linux saves `wCSSF`, `wCASF` and `wCGR0..wCGR3` with them.
+                let exists = if load {
+                    XscaleState::can_write_control(crd)
+                } else {
+                    self.cpu.xscale.control(crd).is_some()
+                };
+                if !exists {
                     return ExecResult::Undefined;
                 }
-                (Target::WcgrWord(crd - 8), imm8 * 4)
+                (Target::ControlWord(crd), imm8 * 4)
             } else {
                 // `cond == 0xF, cp == 1, N == 1`: `iwMMXt2` register-offset `WLDRD` / `WSTRD`!
                 if !profile.has_iwmmxt2() || (imm8 & 0xC0) != 0 {
@@ -94,7 +101,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let align_mask = match target {
             Target::WrByte(_) => 0,
             Target::WrHalf(_) => 1,
-            Target::WrWord(_) | Target::WcgrWord(_) => 3,
+            Target::WrWord(_) | Target::ControlWord(_) => 3,
             // Intel 251793-002: WLDRD/WSTRD require word (4-byte) alignment (or 8-byte when strict,
             // word-aligned 32-bit pairs in EABI/OABI structs — enforce word alignment & 3 != 0!).
             Target::WrDword(_) => 3,
@@ -120,7 +127,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 Target::WrByte(d) => match self.mem.read_byte(addr) {
                     Ok(b) => {
                         self.cpu.xscale.wr[d] = u64::from(b);
-                        self.cpu.xscale.mark_cup();
+                        self.cpu.xscale.mark_mup();
                     }
                     Err(e) => return ExecResult::MemoryFault(e),
                 },
@@ -129,7 +136,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     match self.mem.read_halfword(read_addr) {
                         Ok(h) => {
                             self.cpu.xscale.wr[d] = u64::from(h);
-                            self.cpu.xscale.mark_cup();
+                            self.cpu.xscale.mark_mup();
                         }
                         Err(e) => return ExecResult::MemoryFault(e),
                     }
@@ -139,18 +146,15 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     match self.mem.read_word(read_addr) {
                         Ok(val) => {
                             self.cpu.xscale.wr[d] = u64::from(val);
-                            self.cpu.xscale.mark_cup();
+                            self.cpu.xscale.mark_mup();
                         }
                         Err(e) => return ExecResult::MemoryFault(e),
                     }
                 }
-                Target::WcgrWord(idx) => {
+                Target::ControlWord(number) => {
                     let read_addr = if hw_unaligned { addr & !3 } else { addr };
                     match self.mem.read_word(read_addr) {
-                        Ok(val) => {
-                            self.cpu.xscale.wcgr[idx] = val;
-                            self.cpu.xscale.mark_mup();
-                        }
+                        Ok(val) => self.cpu.xscale.set_control(number, val),
                         Err(e) => return ExecResult::MemoryFault(e),
                     }
                 }
@@ -165,7 +169,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                         Err(e) => return ExecResult::MemoryFault(e),
                     };
                     self.cpu.xscale.wr[d] = (u64::from(hi) << 32) | u64::from(lo);
-                    self.cpu.xscale.mark_cup();
+                    self.cpu.xscale.mark_mup();
                 }
             }
         } else {
@@ -193,9 +197,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                         return ExecResult::MemoryFault(e);
                     }
                 }
-                Target::WcgrWord(idx) => {
+                Target::ControlWord(number) => {
                     let write_addr = if hw_unaligned { addr & !3 } else { addr };
-                    if let Err(e) = self.mem.write_word(write_addr, self.cpu.xscale.wcgr[idx]) {
+                    let val = self.cpu.xscale.control(number).unwrap_or_default();
+                    if let Err(e) = self.mem.write_word(write_addr, val) {
                         return ExecResult::MemoryFault(e);
                     }
                 }

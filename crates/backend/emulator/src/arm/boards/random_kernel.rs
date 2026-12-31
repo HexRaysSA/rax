@@ -4,7 +4,9 @@
 //! a board map them in other ways, with the TLB maintenance that the
 //! architecture asks for. Many accesses and calls fault. The interpreter has
 //! no TLB, so each translation or jump target that native code keeps for too
-//! long shows up as a difference.
+//! long shows up as a difference. The same instructions reach memory, devices
+//! and addresses without either, and others are undefined or depend on the
+//! mode. Loads of a running timer show whether an access has the right time.
 
 /// Function pages, and data pages that programs access.
 pub(super) const PAGES: u32 = 8;
@@ -158,6 +160,13 @@ pub(super) struct Program {
     pub(super) data_page: fn(&mut Random) -> u32,
     /// Returns the address of a page that has functions if it is mapped.
     pub(super) function_page: fn(&mut Random) -> u32,
+    /// Returns the address of a device or one behind which there is nothing.
+    /// Programs only load from it if the argument is set. Otherwise they also
+    /// store to the 20 bytes from there.
+    pub(super) device: fn(&mut Random, bool) -> u32,
+    /// Instructions that access the system or are undefined, at least in some
+    /// modes. They can change R1.
+    pub(super) special: &'static [u32],
 }
 
 impl Program {
@@ -178,6 +187,8 @@ impl Program {
         let reads_code = register == READ_POINTER && self.random.one_in(3);
         let address = if reads_code {
             (self.function_page)(&mut self.random) + self.random.below(0x40) * 4
+        } else if self.random.one_in(5) {
+            (self.device)(&mut self.random, register == READ_POINTER)
         } else {
             let offset = match self.random.below(8) {
                 0 => 0xff8 + self.random.below(8),
@@ -190,20 +201,35 @@ impl Program {
         self.set(register, address);
     }
 
+    /// The condition field of the next instruction. A part of them runs or
+    /// not, depending on a bit of R4.
+    fn condition(&mut self) -> u32 {
+        const ALWAYS: u32 = 0xe000_0000;
+        if !self.random.one_in(5) {
+            return ALWAYS;
+        }
+        // tst r4, #bit
+        let bit = 1 << self.random.below(8);
+        self.words.push(0xe314_0000 | bit);
+        // EQ or NE.
+        self.random.below(2) << 28
+    }
+
     fn load(&mut self) {
         let base = (8 + self.random.below(4)) << 16;
         let offset = self.random.pick(&[0, 0, 4, 12]);
         let word = match self.random.below(9) {
-            0..=2 => 0xe590_1000 | offset,
-            3 => 0xe5d0_1000 | offset,
-            4 => 0xe1d0_10b0 | offset,
-            5 => 0xe1d0_10f0 | offset,
-            6 => 0xe890_000b, // ldm {r0, r1, r3}
-            7 => 0xe1c0_00d0 | offset,
-            _ => 0xe4b0_1000, // ldrt
+            0..=2 => 0x0590_1000 | offset,
+            3 => 0x05d0_1000 | offset,
+            4 => 0x01d0_10b0 | offset,
+            5 => 0x01d0_10f0 | offset,
+            6 => 0x0890_000b, // ldm {r0, r1, r3}
+            7 => 0x01c0_00d0 | offset,
+            _ => 0x04b0_1000, // ldrt
         };
         let (rd, rotation) = (4 + self.random.below(3), 1 + self.random.below(31));
-        self.words.push(word | base);
+        let condition = self.condition();
+        self.words.push(condition | word | base);
         // eor rd, rd, r1, ror #rotation
         self.words
             .push(0xe020_0061 | rd << 16 | rd << 12 | rotation << 7);
@@ -213,16 +239,89 @@ impl Program {
         let base = (8 + self.random.below(3)) << 16;
         let rt = (4 + self.random.below(4)) << 12;
         let offset = self.random.pick(&[0, 0, 4, 12]);
-        self.words.push(
-            base | match self.random.below(8) {
-                0..=2 => 0xe580_0000 | rt | offset,
-                3 => 0xe5c0_0000 | rt | offset,
-                4 => 0xe1c0_00b0 | rt | offset,
-                5 => 0xe880_00f0, // stm {r4-r7}
-                6 => 0xe1c0_40f0 | offset,
-                _ => 0xe4a0_0000 | rt, // strt
-            },
-        );
+        let word = match self.random.below(8) {
+            0..=2 => 0x0580_0000 | rt | offset,
+            3 => 0x05c0_0000 | rt | offset,
+            4 => 0x01c0_00b0 | rt | offset,
+            5 => 0x0880_00f0, // stm {r4-r7}
+            6 => 0x01c0_40f0 | offset,
+            _ => 0x04a0_0000 | rt, // strt
+        };
+        let condition = self.condition();
+        self.words.push(condition | word | base);
+    }
+
+    /// An access with the permissions of User mode. It moves a copy of its
+    /// pointer up or down, by a constant or by R6.
+    fn unprivileged(&mut self) {
+        let pointer = 8 + self.random.below(4);
+        let is_load = pointer == READ_POINTER || self.random.one_in(2);
+        let register = if is_load { 1 } else { 4 + self.random.below(4) };
+        let offset = if self.random.one_in(3) {
+            1 << 25 | self.random.below(32) << 7 | 6
+        } else {
+            self.random.below(0x1000)
+        };
+        let is_up = self.random.below(2) << 23;
+        let is_byte = self.random.below(2) << 22;
+        self.words.push(0xe1a0_0000 | pointer); // mov r0, pointer
+        let condition = self.condition();
+        self.words.extend([
+            condition
+                | 0x0420_0000 // strt or ldrt, with the base R0
+                | u32::from(is_load) << 20
+                | is_up
+                | is_byte
+                | register << 12
+                | offset,
+            0xe024_44e0, // eor r4, r4, r0, ror #9
+            0xe085_51e1, // add r5, r5, r1, ror #3
+        ]);
+    }
+
+    /// A transfer through a copy of a pointer in R0 that moves the copy, loads
+    /// it, has several registers or uses R6 as its offset.
+    fn transfer(&mut self) {
+        let pointer = 8 + self.random.below(4);
+        let is_load = pointer == READ_POINTER || self.random.one_in(2);
+        let shift = (1 + self.random.below(31)) << 7;
+        let word = if is_load {
+            self.random.pick(&[
+                0x08b0_000a,         // ldm r0!, {r1, r3}
+                0x0930_000a,         // ldmdb r0!, {r1, r3}
+                0x0990_000b,         // ldmib r0, {r0, r1, r3}
+                0x0810_0003,         // ldmda r0, {r0, r1}
+                0x0690_1026 | shift, // ldr r1, [r0], r6, lsr #shift
+                0x0730_1026 | shift, // ldr r1, [r0, -r6, lsr #shift]!
+                0x0090_10b6,         // ldrh r1, [r0], r6
+                0x01c0_00d8,         // ldrd r0, r1, [r0, #8]
+            ])
+        } else {
+            // Devices expect stores to their first words only.
+            self.random.pick(&[
+                0x08a0_0070,         // stm r0!, {r4, r5, r6}
+                0x0980_0070,         // stmib r0, {r4, r5, r6}
+                0x0680_5026 | shift, // str r5, [r0], r6, lsr #shift
+                0x00c0_40f8,         // strd r4, r5, [r0], #8
+                0x0080_50b6,         // strh r5, [r0], r6
+            ])
+        };
+        self.words.push(0xe1a0_0000 | pointer); // mov r0, pointer
+        let condition = self.condition();
+        self.words.extend([
+            condition | word,
+            0xe024_44e0, // eor r4, r4, r0, ror #9
+            0xe085_51e1, // add r5, r5, r1, ror #3
+            0xe026_6663, // eor r6, r6, r3, ror #12
+        ]);
+    }
+
+    fn special(&mut self) {
+        let word = self.random.pick(self.special);
+        let condition = self.condition();
+        // The instruction, and eor r4, r4, r1, ror #7.
+        self.words
+            .extend([condition | word & 0x0fff_ffff, 0xe024_43e1]);
     }
 
     /// An exclusive pair, or a part of one, with an access in between.
@@ -259,12 +358,15 @@ impl Program {
 
     pub(super) fn accesses(&mut self) {
         for _ in 0..1 + self.random.below(5) {
-            match self.random.below(8) {
+            match self.random.below(12) {
                 0..=2 => self.load(),
                 3 | 4 => self.store(),
                 5 if self.is_v6 => self.exclusive(),
                 5 => self.swap(),
                 6 => self.set_pointer(),
+                7 => self.unprivileged(),
+                8 => self.special(),
+                9 | 10 => self.transfer(),
                 _ => self.call(),
             }
         }
@@ -293,6 +395,20 @@ impl Program {
         let distance = -(self.words.len() as i32) - 2;
         self.words.push(0xea00_0000 | distance as u32 & 0x00ff_ffff);
     }
+}
+
+/// The random numbers of a test and the number of its programs.
+/// `RAX_A32_JIT_SEED` and `RAX_A32_JIT_PROGRAMS` replace `seed` and `programs`.
+pub(super) fn settings(seed: u64, programs: u32) -> (Random, u32) {
+    let setting = |name: &str, default: u64| {
+        std::env::var(name).map_or(default, |value| value.parse().expect("a decimal number"))
+    };
+    let seed = setting("RAX_A32_JIT_SEED", seed);
+    let programs = setting("RAX_A32_JIT_PROGRAMS", programs.into()) as u32;
+    println!("seed {seed}, {programs} programs");
+    // Near seeds have different numbers from the start.
+    let random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    (random, programs)
 }
 
 /// Budgets of one instruction up to several rounds of a loop.

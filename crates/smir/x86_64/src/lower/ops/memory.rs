@@ -12,10 +12,7 @@ use rax_smir::ir::types::{
 };
 
 use crate::regalloc::PhysReg;
-use crate::{
-    LowerError, RelocKind, RelocTarget, Relocation, X86_GUEST_CR4_OFFSET, X86_GUEST_XCR0_OFFSET,
-    X86_GUEST_XGETBV1_OFFSET, X86_STATE_PTR_AT_RBP,
-};
+use crate::{LowerError, RelocKind, RelocTarget, Relocation};
 
 impl X86_64Lowerer {
     pub(crate) fn lower_op_memory(
@@ -3273,107 +3270,7 @@ impl X86_64Lowerer {
 
             OpKind::X86ReadPid { dst } => self.lower_x86_read_pid(*dst)?,
 
-            OpKind::X86XGetBv {
-                dst_low,
-                dst_high,
-                selector,
-            } => {
-                let low = self.get_dst_reg(*dst_low)?;
-                let high = self.get_dst_reg(*dst_high)?;
-                let selector = self.get_reg(*selector)?;
-                if low != PhysReg::Rax || high != PhysReg::Rdx || selector != PhysReg::Rcx {
-                    return Err(LowerError::InvalidOperand {
-                        op: "X86XGetBv".to_string(),
-                        operand: "requires EAX/EDX destinations and ECX selector".to_string(),
-                    });
-                }
-
-                // Preserve all architectural flags and the old RAX until both
-                // fault conditions have been ruled out. A deoptimization must
-                // restart XGETBV in the interpreter with byte-exact input state.
-                self.code.emit_u8(0x9C); // pushfq
-                self.code.emit_u8(0x50); // push rax
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0x8B);
-                self.code.emit_u8(0x45);
-                self.code.emit_u8(X86_STATE_PTR_AT_RBP as u8); // mov rax,[rbp+state]
-
-                // test dword [rax+cr4], CR4.OSXSAVE
-                self.code.emit_u8(0xF7);
-                self.code.emit_u8(0x80);
-                self.code.emit_u32(X86_GUEST_CR4_OFFSET as u32);
-                self.code.emit_u32(1 << 18);
-                // jz .fault (#UD in the interpreter)
-                self.code.emit_u8(0x0F);
-                self.code.emit_u8(0x84);
-                let osxsave_fault = self.code.position();
-                self.code.emit_u32(0);
-
-                // Only XCR0 (ECX=0) and XINUSE (ECX=1) exist in this model.
-                self.code.emit_u8(0x83);
-                self.code.emit_u8(0xF9);
-                self.code.emit_u8(0x01); // cmp ecx,1
-                // ja .fault (#GP(0) in the interpreter)
-                self.code.emit_u8(0x0F);
-                self.code.emit_u8(0x87);
-                let selector_fault = self.code.position();
-                self.code.emit_u32(0);
-
-                // rdx = XCR0; ECX=1 selects XINUSE & XCR0.
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0x8B);
-                self.code.emit_u8(0x90);
-                self.code.emit_u32(X86_GUEST_XCR0_OFFSET as u32);
-                self.code.emit_u8(0x85);
-                self.code.emit_u8(0xC9); // test ecx,ecx
-                self.code.emit_u8(0x0F);
-                self.code.emit_u8(0x84); // jz .selected
-                let xcr0_selected = self.code.position();
-                self.code.emit_u32(0);
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0x23);
-                self.code.emit_u8(0x90);
-                self.code.emit_u32(X86_GUEST_XGETBV1_OFFSET as u32); // and rdx,[rax+xgetbv1]
-                let selected = self.code.position();
-                self.code.patch_i32(
-                    xcr0_selected,
-                    (selected as i64 - (xcr0_selected as i64 + 4)) as i32,
-                );
-
-                // Split the selected 64-bit value into zero-extended EDX:EAX.
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0x89);
-                self.code.emit_u8(0xD0); // mov rax,rdx
-                self.code.emit_u8(0x48);
-                self.code.emit_u8(0xC1);
-                self.code.emit_u8(0xEA);
-                self.code.emit_u8(0x20); // shr rdx,32
-                self.code.emit_u8(0x89);
-                self.code.emit_u8(0xC0); // mov eax,eax (zero-extend low half)
-                {
-                    let mut emitter = X86Emitter::new(&mut self.code);
-                    emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 8); // discard saved RAX
-                }
-                self.code.emit_u8(0x9D); // popfq
-                self.code.emit_u8(0xE9); // jmp .done
-                let success_done = self.code.position();
-                self.code.emit_u32(0);
-
-                let fault = self.code.position();
-                for branch in [osxsave_fault, selector_fault] {
-                    self.code
-                        .patch_i32(branch, (fault as i64 - (branch as i64 + 4)) as i32);
-                }
-                self.code.emit_u8(0x58); // restore old RAX
-                self.code.emit_u8(0x9D); // restore flags
-                self.emit_native_exit(op.guest_pc);
-
-                let done = self.code.position();
-                self.code.patch_i32(
-                    success_done,
-                    (done as i64 - (success_done as i64 + 4)) as i32,
-                );
-            }
+            OpKind::X86XGetBv { .. } => self.emit_x86_xgetbv(op)?,
 
             OpKind::IoIn { .. } | OpKind::IoOut { .. } => {
                 return Err(LowerError::UnsupportedOp {

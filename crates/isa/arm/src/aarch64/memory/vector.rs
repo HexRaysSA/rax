@@ -56,4 +56,45 @@ impl AArch64Cpu {
         self.write_data_part(va, first_half, DOUBLEWORD, unit, privileged)?;
         self.write_data_part(second, second_half, DOUBLEWORD, unit, privileged)
     }
+
+    /// Load the bytes of a scalable register one after the other. If alignment
+    /// is checked, `va` has to be a multiple of `alignment`, which is 16 bytes for
+    /// a vector and 2 for a predicate (`LDR_Z.BI__` and `LDR_P.BI__`,
+    /// `docs/architecture/arm/asl/arm_instrs.asl`).
+    pub(in crate::aarch64) fn read_register_bytes(
+        &self,
+        va: u64,
+        alignment: usize,
+        bytes: &mut [u8],
+    ) -> Result<(), ArmError> {
+        let unit = AlignedUnit {
+            va,
+            width: alignment,
+        };
+        let privileged = self.current_el > 0;
+        for (offset, byte) in bytes.iter_mut().enumerate() {
+            let va = va.wrapping_add(offset as u64);
+            *byte = self.read_data_part(va, 1, unit, privileged)? as u8;
+        }
+        Ok(())
+    }
+
+    /// Store the bytes of a scalable register; see [`Self::read_register_bytes`].
+    pub(in crate::aarch64) fn write_register_bytes(
+        &mut self,
+        va: u64,
+        alignment: usize,
+        bytes: &[u8],
+    ) -> Result<(), ArmError> {
+        let unit = AlignedUnit {
+            va,
+            width: alignment,
+        };
+        let privileged = self.current_el > 0;
+        for (offset, &byte) in bytes.iter().enumerate() {
+            let va = va.wrapping_add(offset as u64);
+            self.write_data_part(va, byte.into(), 1, unit, privileged)?;
+        }
+        Ok(())
+    }
 }

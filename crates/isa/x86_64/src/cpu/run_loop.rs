@@ -20,25 +20,11 @@ const MAX_BOUNDED_CHAIN_HOPS: usize = 128;
 impl X86_64Vcpu {
     /// Whether RFLAGS.IF is set while the owner of the CPU waits for an
     /// interrupt window. The run loop has to look at it in front of the next
-    /// instruction.
+    /// instruction, so that no native code can run. Native code that sets IF
+    /// leaves its region while there is a request.
     #[cfg(feature = "smir-jit")]
     pub(crate) fn has_open_interrupt_window(&self) -> bool {
         self.irq_window_requested && self.regs.rflags & crate::flags::bits::IF != 0
-    }
-
-    /// Whether no native code can run because of a request for an interrupt
-    /// window. On an x86-64 host, native code that sets RFLAGS.IF leaves its
-    /// region while there is a request, so that code with IF clear can run.
-    #[cfg(all(
-        feature = "smir-jit",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    fn jit_waits_for_interrupt_window(&self) -> bool {
-        if cfg!(target_arch = "x86_64") {
-            self.has_open_interrupt_window()
-        } else {
-            self.irq_window_requested
-        }
     }
 
     pub(super) fn run_loop(&mut self) -> Result<VcpuExit> {
@@ -138,8 +124,7 @@ impl X86_64Vcpu {
                 let is_resumed = std::mem::take(&mut is_first);
                 for _hop in 0..MAX_JIT_CHAIN_HOPS {
                     if self.halted
-                        || self.interrupt_inhibit
-                        || self.jit_waits_for_interrupt_window()
+                        || self.has_open_interrupt_window()
                         || self.jit_disabled_for_debugger()
                     {
                         break;
@@ -189,7 +174,7 @@ impl X86_64Vcpu {
                             key.1,
                             &mut batch,
                             MAX_JIT_CHAIN_HOPS,
-                            ChainLimit::Poll(JIT_CHAIN_POLL_STRIDE),
+                            ChainLimit::Poll(4 * JIT_CHAIN_POLL_STRIDE),
                         )
                     } else {
                         None
@@ -203,8 +188,7 @@ impl X86_64Vcpu {
                         self.jit_run_cached_region(&region, 4 * JIT_CHAIN_POLL_STRIDE);
                         batch = batch.saturating_add(self.insn_count.wrapping_sub(before_insns));
                     }
-                    #[cfg(target_arch = "aarch64")]
-                    if self.jit_host.has_fault() {
+                    if self.jit_has_fault() {
                         deopted_at_current_rip = true;
                         break;
                     }
@@ -263,9 +247,7 @@ impl X86_64Vcpu {
                         any(target_arch = "x86_64", target_arch = "aarch64")
                     ))]
                     {
-                        if !self.jit_waits_for_interrupt_window()
-                            && !self.jit_disabled_for_debugger()
-                        {
+                        if !self.has_open_interrupt_window() && !self.jit_disabled_for_debugger() {
                             self.jit_sample_backedge(_jit_rip_before);
                         }
                         // A region run on promotion may have bailed a call-out exit.
@@ -480,12 +462,11 @@ impl X86_64Vcpu {
                 // Bounded native JIT fast path: chain across cached regions whose
                 // exact acyclic slice bound `max_slice_insns` fits within
                 // `remaining`. `ChainLimit::Exact` keeps native transfers within
-                // it. A region that runs alone gets a `loop_budget` of
-                // `remaining / max_slice_insns`, so that no invocation can ever
-                // overshoot `budget`.
+                // it. A region that runs alone gets `remaining / max_slice_insns`
+                // slices, so that no invocation can ever overshoot `budget`.
                 if budget > 1
                     && !debug_stepping
-                    && !self.interrupt_inhibit
+                    && !self.has_open_interrupt_window()
                     && !self.jit_disabled_for_debugger()
                     && !self.mmu.records_everything()
                     && (is_first || !self.jit_cache.is_empty())
@@ -495,7 +476,7 @@ impl X86_64Vcpu {
                     let mut missed_chain_target = false;
                     let is_resumed = std::mem::take(&mut is_first);
                     for _hop in 0..16 {
-                        if retired >= budget || self.halted || self.interrupt_inhibit {
+                        if retired >= budget || self.halted {
                             break;
                         }
                         if chained {
@@ -583,8 +564,7 @@ impl X86_64Vcpu {
                             self.jit_publish_retirement(delta);
                             retired += delta;
                         }
-                        #[cfg(target_arch = "aarch64")]
-                        if self.jit_host.has_fault() {
+                        if self.jit_has_fault() {
                             deopted_at_current_rip = true;
                             break;
                         }
@@ -623,11 +603,7 @@ impl X86_64Vcpu {
                     // Exceptions that native code has delivered can use up the
                     // budget and end at the address of the first instruction. An
                     // attempt whose fault is not delivered yet was part of it.
-                    #[cfg(target_arch = "aarch64")]
-                    let has_attempt = self.jit_host.has_fault();
-                    #[cfg(target_arch = "x86_64")]
-                    let has_attempt = false;
-                    if retired >= budget && !has_attempt {
+                    if retired >= budget && !self.jit_has_fault() {
                         break RetirementStop::BudgetExhausted;
                     }
                 }

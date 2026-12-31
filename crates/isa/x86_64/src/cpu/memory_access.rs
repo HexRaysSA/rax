@@ -1,7 +1,6 @@
 //! Guest data accesses issued by direct instruction handlers.
 
 use super::*;
-use crate::memory::AccessType;
 
 /// Quadwords of the largest component in an XSAVE area, which are ZMM16 to ZMM31.
 const MAX_QUADWORDS: usize = 128;
@@ -199,40 +198,6 @@ impl X86_64Vcpu {
             *bytes = word.to_le_bytes();
         }
         self.write_bytes(addr, block)
-    }
-
-    /// Write `parts`, which have the given offsets in the `length` bytes at
-    /// `addr`, at most one page. The bytes between them keep their values. RAM is
-    /// translated once for all of them.
-    pub(crate) fn write_parts(
-        &mut self,
-        addr: u64,
-        length: usize,
-        parts: &[(usize, &[u8])],
-    ) -> Result<()> {
-        #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-        let is_recorded = self.jit_step_undo_log && self.jit_mem_log.is_some();
-        #[cfg(not(all(feature = "smir-jit", target_arch = "x86_64")))]
-        let is_recorded = false;
-        let wraps = self.segment_linear(addr, length as u64 - 1) < addr;
-        if !is_recorded
-            && !wraps
-            && let Some(window) = self
-                .mmu
-                .area_window(addr, length, AccessType::Write, &self.sregs)
-        {
-            for &(offset, bytes) in parts {
-                // SAFETY: the window is open for writes, and nothing changes
-                // the memory map of the guest in between.
-                unsafe { window.write(offset, bytes) };
-            }
-            self.mmu.report_area_store(&window);
-            return Ok(());
-        }
-        for &(offset, bytes) in parts {
-            self.write_bytes(self.segment_linear(addr, offset as u64), bytes)?;
-        }
-        Ok(())
     }
 
     #[inline]

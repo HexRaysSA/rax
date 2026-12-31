@@ -292,10 +292,14 @@ pub struct Reservation {
     pub size: u8,
 }
 impl Reservation {
+    /// Whether an access can make this reservation. Most are aligned. An AArch64
+    /// CPU with `FEAT_LSE2` permits others in a block of 16 bytes, which is part
+    /// of one granule and one page.
     pub fn valid(self) -> bool {
+        const BLOCK: u64 = 16;
+
         matches!(self.size, 1 | 2 | 4 | 8 | 16)
-            && self.address & (u64::from(self.size) - 1) == 0
-            && self.address.checked_add(u64::from(self.size) - 1).is_some()
+            && self.address % BLOCK + u64::from(self.size) <= BLOCK
     }
 }
 

@@ -129,6 +129,24 @@ impl Fsz {
         self.infinity() & self.infinity().wrapping_neg()
     }
 
+    /// Digits of the significand of a normal number.
+    pub fn digits(self) -> u32 {
+        match self {
+            Self::H => 11,
+            Self::S => 24,
+            Self::D => 53,
+        }
+    }
+
+    /// The smallest normal number and the smallest power of two above all
+    /// numbers, as the bits of a binary64 number.
+    pub fn range_in_double(self) -> [u64; 2] {
+        // Both exponent fields have the bias of their format.
+        let field = |exponent: i64| ((exponent + 1023) as u64) << 52;
+        let largest = 1 << (self.bits() - self.digits() - 1);
+        [field(2 - largest), field(largest)]
+    }
+
     /// Bits of the canonical NaN.
     pub fn canonical_nan(self) -> u64 {
         match self {
@@ -283,6 +301,14 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     fn jump_register(&mut self, target: Gpr);
 
     fn jump(&mut self, target: Label);
+    /// Jump to `target` so that the host expects a return to the next instruction.
+    fn call(&mut self, target: Label) {
+        self.jump(target);
+    }
+    /// Return to the place behind a [`Self::call`] that `places` has for the guest
+    /// address in `address`, which is not a private register. Falls through when
+    /// it has none or its label is not bound in the end.
+    fn return_to(&mut self, _address: Gpr, _places: &[(u64, Label)]) {}
     fn jump_if(&mut self, cc: Cc, target: Label);
     /// Branch when the low 32 bits of `[address]` are not zero.
     fn jump_if_word(&mut self, address: Gpr, target: Label);
@@ -362,7 +388,8 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// `table`. Branches to `miss` when the page is absent or the access
     /// crosses it. Returns the register holding the host addend; it is a
     /// private scratch register that stays valid until the next operation
-    /// other than an indexed access. Changes `T1`, which may be the table.
+    /// other than an indexed access, a move, a comparison or an access to
+    /// `STATE`. Changes `T1`, which may be the table.
     fn probe_tlb(&mut self, table: Gpr, address: Gpr, size: u32, miss: Label) -> Gpr;
 
     /// Full barrier.
@@ -370,6 +397,9 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     /// Order the loads before this point before every later access if `loads`,
     /// and the stores before this point before every later store if `stores`.
     fn partial_fence(&mut self, loads: bool, stores: bool);
+    /// Tell the host that the thread waits in a loop, as `std::hint::spin_loop`
+    /// does.
+    fn spin_hint(&mut self);
     /// Whether the host has `amo` and `compare_and_swap`.
     fn has_atomics(&self) -> bool;
     /// Atomically update the naturally aligned value at `address`, returning
@@ -509,7 +539,7 @@ pub(in crate::lower::cross::riscv) trait Masm: Sized {
     // to the host. None of them carries a sticky underflow flag of a host with
     // `EARLY_UNDERFLOW` into `fflags` or across a call.
 
-    /// Round to nearest, as host code expects.
+    /// Round to nearest, as host code expects. The sticky flags remain.
     fn float_leave(&mut self);
     /// Store the rounding mode and the sticky flags in 8 bytes of the frame and
     /// select the environment host code expects.

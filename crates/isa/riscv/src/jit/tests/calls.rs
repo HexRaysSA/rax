@@ -3,8 +3,10 @@
 use rax_model_riscv::{Isa, RiscVConfig, RiscVExit, Xlen};
 
 use super::asm::*;
+#[cfg(target_arch = "aarch64")]
+use super::profile::region_at;
 use super::regions::compare;
-use super::walker::Random;
+use super::walker::{Random, seed_or};
 use super::{CODE, DATA, MEMORY_LEN, config};
 use crate::jit::verify_enabled;
 
@@ -54,6 +56,37 @@ fn recursive_procedures_stay_in_one_region() {
         assert_eq!(stats.native_executions, 1, "{stats:?}");
         assert_eq!(stats.cache_misses, 1, "{stats:?}");
     }
+}
+
+/// The instructions `RET Xn` of the region at the first instruction with another
+/// register than `X30`.
+#[cfg(target_arch = "aarch64")]
+fn host_returns(cpu: &mut crate::cpu::RiscVCpu) -> usize {
+    let region = region_at(cpu, 0).expect("the program has run");
+    let code = region.code.executable().as_ptr().cast::<u32>();
+    // SAFETY: the region owns its code, which has this size and can be read.
+    let words = unsafe { std::slice::from_raw_parts(code, region.code.size() / 4) };
+    words
+        .iter()
+        .filter(|&&word| word & 0xffff_fc1f == 0xd65f_0000 && word >> 5 & 31 != 30)
+        .count()
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn only_recursive_procedures_return_with_the_host() {
+    let prepare = |cpu: &mut crate::cpu::RiscVCpu| cpu.set_x(SP as u8, STACK);
+    let program = fibonacci(9);
+    let (mut cpu, _) = compare(RiscVConfig::rv64gc(), &program, u64::MAX, prepare);
+    // A leaf, and the end of a procedure that calls.
+    assert_eq!(host_returns(&mut cpu), 2);
+
+    // The inner calls now enter another procedure.
+    let mut program = [&program[..], &[addi(A0, A0, 1), jalr(0, RA, 0)]].concat();
+    program[10] = jal(RA, 40);
+    program[14] = jal(RA, 24);
+    let (mut cpu, _) = compare(RiscVConfig::rv64gc(), &program, u64::MAX, prepare);
+    assert_eq!(host_returns(&mut cpu), 0);
 }
 
 #[test]
@@ -205,7 +238,7 @@ fn random_procedures(random: &mut Random) -> Vec<u32> {
 
 #[test]
 fn random_call_graphs_match_direct_execution() {
-    let mut random = Random::new(0x5ca1_ab1e_0dd5_eed5);
+    let mut random = Random::new(seed_or(0x5ca1_ab1e_0dd5_eed5));
     for round in 0..200 {
         let words = random_procedures(&mut random);
         assert!(CODE as usize + 4 * words.len() < DATA as usize);

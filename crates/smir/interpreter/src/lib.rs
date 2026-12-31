@@ -2,5 +2,4 @@
 
 pub mod context;
 pub mod interpret;
-#[cfg(feature = "jit")]
 pub mod runtime;

@@ -28,15 +28,19 @@ pub(super) const UNDERFLOW: i64 = 1 << 1;
 pub(super) const OVERFLOW: i64 = 1 << 2;
 pub(super) const INVALID: i64 = 1 << 4;
 
-/// Optional host capabilities that decide which operations are compiled
-/// inline.
+/// Rounding-mode field of an instruction that uses the mode in `frm`.
+pub(super) const DYNAMIC: u8 = 7;
+
+/// Optional host instructions. Integers compute the results of scalar
+/// operations for which the host has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::lower::cross::riscv) struct Inline {
-    /// Binary32 and binary64 operations. The other fields imply it.
-    pub float: bool,
-    /// Scalar binary16 arithmetic.
+    /// Binary16 arithmetic, comparisons and conversions of results to that
+    /// format. Every host converts its numbers to the larger formats.
     pub half: bool,
     pub fma: bool,
+    /// Rounding to an integral value.
+    pub integral: bool,
 }
 
 /// Host operation that implements a scalar floating-point instruction.
@@ -224,9 +228,29 @@ impl Plan {
         )
     }
 
-    /// The operation and the sizes of its result and operands if generated code
-    /// can compute it in the rounding mode `rm` while the host uses another one.
+    /// The operation and the sizes of its result and operands if the module
+    /// `directed` or `significand` computes it in the rounding mode `rm`.
     fn rounded(self, rm: u8, inline: Inline) -> Option<(Rounded, [Fsz; 2])> {
+        let in_integers = self.needs_integers(inline);
+        self.form()
+            .filter(|(form, sizes)| in_integers || form.is_supported(*sizes, rm))
+    }
+
+    /// The host has no instruction for an operation that rounds.
+    fn needs_integers(self, inline: Inline) -> bool {
+        match self {
+            Self::Fused(size, ..) => !inline.fma || (size == Fsz::H && !inline.half),
+            Self::Arithmetic(_, Fsz::H)
+            | Self::SquareRoot(Fsz::H)
+            | Self::Convert(Fsz::H, _)
+            | Self::FromInteger(_, _, Fsz::H) => !inline.half,
+            _ => false,
+        }
+    }
+
+    /// An operation that rounds and is no conversion from an integer, and the
+    /// sizes of its result and operands.
+    fn form(self) -> Option<(Rounded, [Fsz; 2])> {
         let form = match self {
             Self::Arithmetic(Farith::Add, _) => Rounded::Sum,
             Self::Arithmetic(Farith::Sub, _) => Rounded::Difference,
@@ -237,18 +261,7 @@ impl Plan {
             Self::Convert(..) => Rounded::Convert,
             _ => return None,
         };
-        let sizes = [self.result_size()?, self.source_size()?];
-        form.is_supported(sizes, rm, inline.fma)
-            .then_some((form, sizes))
-    }
-
-    /// Whether generated code can compute the operation in the rounding mode `rm`
-    /// while the host uses another one.
-    fn has_form_in(self, rm: u8, inline: Inline) -> bool {
-        self.names_rounding_mode()
-            || matches!(self, Self::FromInteger(..))
-            || !self.rounds()
-            || self.rounded(rm, inline).is_some()
+        Some((form, [self.result_size()?, self.source_size()?]))
     }
 
     /// The instruction uses its rounding-mode field.
@@ -287,9 +300,12 @@ struct Operation {
     dst: VReg,
     sources: [VReg; 3],
     rm: u8,
-    /// The host rounds to nearest, and generated code derives the result in the
-    /// mode that the instruction names.
+    /// The module `directed` computes the result in the mode that the instruction
+    /// names while the host rounds to nearest, or the module `significand` does
+    /// if `in_integers` is set.
     rounded: Option<(Rounded, [Fsz; 2])>,
+    /// Integers compute the result, so the host can round in any mode.
+    in_integers: bool,
     xlen: u8,
 }
 
@@ -317,9 +333,6 @@ fn inline_operation(kind: &OpKind, inline: Inline) -> Option<Operation> {
     else {
         return None;
     };
-    if !inline.float {
-        return None;
-    }
     let plan = Plan::new(*op)?;
     let fcsr = Some(Guest::Int(FCSR));
     if guest_register(*fcsr_dst) != fcsr || guest_register(*fcsr_src) != fcsr {
@@ -333,16 +346,7 @@ fn inline_operation(kind: &OpKind, inline: Inline) -> Option<Operation> {
     {
         return None;
     }
-    let half = [plan.source_size(), plan.result_size()].contains(&Some(Fsz::H));
-    if (half && !inline.half) || (matches!(plan, Plan::Fused(..)) && !inline.fma) {
-        return None;
-    }
-    let supported_mode = match rm_field {
-        _ if !plan.has_rounding_mode() => true,
-        0 | 7 => true,
-        1..=4 => plan.has_form_in(*rm_field, inline),
-        _ => false,
-    };
+    let supported_mode = !plan.has_rounding_mode() || matches!(rm_field, 0..=AWAY | &DYNAMIC);
     if !supported_mode || !matches!(xlen, 32 | 64) {
         return None;
     }
@@ -352,6 +356,7 @@ fn inline_operation(kind: &OpKind, inline: Inline) -> Option<Operation> {
         sources,
         rm: *rm_field,
         rounded: plan.rounded(*rm_field, inline),
+        in_integers: plan.needs_integers(inline),
         xlen: *xlen,
     })
 }
@@ -371,20 +376,23 @@ impl Operation {
     /// value with a pair of conversions in one directed mode, whose second
     /// conversion is always exact.
     fn requires_exact(&self) -> bool {
-        matches!(self.plan, Plan::FromInteger(..)) && self.plan.rounds() && matches!(self.rm, 1..=4)
+        matches!(self.plan, Plan::FromInteger(..))
+            && self.plan.rounds()
+            && !self.in_integers
+            && matches!(self.rm, 1..=AWAY)
     }
 
     /// The instruction needs the guest's rounding mode or inexact flag in the
     /// host environment.
     fn needs_environment(&self) -> bool {
-        let dynamic = self.plan.has_rounding_mode() && self.rm == 7;
+        let dynamic = self.plan.has_rounding_mode() && self.rm == DYNAMIC;
         dynamic || self.plan.rounds()
     }
 
     /// The host operation rounds in the mode the environment selects.
     fn uses_host_rounding(&self) -> bool {
-        if self.plan.names_rounding_mode() {
-            self.rm == 7
+        if self.plan.names_rounding_mode() || self.in_integers {
+            self.rm == DYNAMIC
         } else {
             self.plan.rounds() && !self.requires_exact()
         }
@@ -502,8 +510,12 @@ impl<'a, M: Masm> Engine<'a, M> {
         let Some(mut operation) = inline_operation(kind, self.inline) else {
             return self.lower_fp_call(kind);
         };
-        let known = self.state.rounding.known.filter(|_| operation.rm == 7);
-        if let Some(mode @ 0..=4) = known
+        let known = self
+            .state
+            .rounding
+            .known
+            .filter(|_| operation.rm == DYNAMIC);
+        if let Some(mode @ 0..=AWAY) = known
             && operation.plan.names_rounding_mode()
         {
             operation.rm = mode;
@@ -511,10 +523,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         if operation.uses_host_rounding() {
             self.settle_rounding();
         }
-        if known == Some(AWAY)
-            && operation.plan.has_rounding_mode()
-            && operation.plan.has_form_in(AWAY, self.inline)
-        {
+        if known == Some(AWAY) && operation.plan.has_rounding_mode() {
             operation = operation.in_mode(AWAY, self.inline);
         }
         let done = self.m.new_label();
@@ -525,9 +534,39 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.box_singles(self.state.unboxed & used);
         }
         self.check_rounding_mode(kind, &operation, done)?;
-        self.compute_checked(kind, operation, done)?;
+        let has_flags = self.regions.int_pins[FCSR].is_some() && self.state.environment;
+        if operation.in_integers && !has_flags {
+            self.finish_fp_call(kind, true, done)?;
+        } else {
+            self.compute_checked(kind, operation, done)?;
+        }
         self.m.bind(done);
         self.define_scalar(&operation)
+    }
+
+    /// [`Self::compute_checked`] in the rounding mode that the instruction names
+    /// while the host rounds in the one that `frm` selects.
+    fn compute_in_named_mode(
+        &mut self,
+        kind: &'a OpKind,
+        operation: Operation,
+        done: Label,
+    ) -> Result<(), LowerError> {
+        if self.regions.int_pins[FCSR].is_none() || !self.state.environment {
+            return self.finish_fp_call(kind, true, done);
+        }
+        let operation = Operation {
+            rounded: operation.plan.form(),
+            in_integers: true,
+            ..operation
+        };
+        if operation.rounded.is_some() {
+            self.compute_checked(kind, operation, done)?;
+        } else {
+            self.round_from_integer(operation)?;
+        }
+        self.m.jump(done);
+        Ok(())
     }
 
     /// [`Self::compute_scalar`] with operands in the registers of the guest, some
@@ -634,8 +673,10 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// Check `frm` before anything is computed. The host rounds to nearest if
     /// `frm` is no mode of the host, which suits an instruction that names its
-    /// mode. An instruction without a mode then rounds ties away from zero, and
-    /// the runtime computes the other ones.
+    /// mode. If `frm` is another mode of the host, the host changes its mode for
+    /// such an instruction. An instruction without a mode rounds ties away from
+    /// zero if `frm` is no mode of the host, and the runtime raises the exception
+    /// for a reserved one.
     fn check_rounding_mode(
         &mut self,
         kind: &'a OpKind,
@@ -647,21 +688,22 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         };
         let names_mode = operation.rm == 0 || operation.rounded.is_some();
-        let nearest = names_mode && plan.rounds() && !plan.names_rounding_mode();
-        let dynamic = operation.rm == 7 && plan.has_rounding_mode() && !self.rounding_is_usable(3);
+        let nearest =
+            names_mode && !operation.in_integers && plan.rounds() && !plan.names_rounding_mode();
+        let dynamic =
+            operation.rm == DYNAMIC && plan.has_rounding_mode() && !self.rounding_is_usable(3);
         let host_is_nearest = matches!(self.state.rounding.known, Some(0 | AWAY));
         if (!nearest && !dynamic) || (nearest && host_is_nearest) {
             return Ok(());
         }
         if nearest {
             let ready = self.m.new_label();
+            let named = *operation;
             let other = self.cold(move |e| {
-                let runtime = e.cold(move |e| e.finish_fp_call(kind, true, done));
                 e.extract_mode(M::T0, fcsr);
                 e.m.cmp_imm(false, M::T0, i64::from(AWAY));
-                e.m.jump_if(Cc::Ult, runtime);
-                e.m.jump(ready);
-                Ok(())
+                e.m.jump_if(Cc::Uge, ready);
+                e.compute_in_named_mode(kind, named, done)
             });
             self.m.test_imm(fcsr, 0xe0);
             self.m.jump_if(Cc::Ne, other);
@@ -669,11 +711,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         }
         let away = operation.in_mode(AWAY, self.inline);
-        let has_form = plan.has_form_in(AWAY, self.inline);
         let other = self.cold(move |e| {
-            if !has_form {
-                return e.finish_fp_call(kind, true, done);
-            }
             let runtime = e.cold(move |e| e.finish_fp_call(kind, true, done));
             e.extract_mode(M::T0, fcsr);
             e.m.cmp_imm(false, M::T0, i64::from(AWAY));
@@ -730,8 +768,29 @@ impl<'a, M: Masm> Engine<'a, M> {
         let plan = operation.plan;
         let home = self.result_register(operation);
         if let Some((form, sizes)) = operation.rounded {
-            let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
-            return self.round_in_mode(form, sizes, operation.rm, home, operands, slow);
+            if !operation.in_integers {
+                return self.round_in_mode(form, sizes, operation.rm, home, operands);
+            }
+            self.round_from_integers(form, sizes, operation.rm, operands)?;
+            self.move_rounded(size, home);
+            return Ok(());
+        }
+        if operation.in_integers {
+            return self.round_from_integer(*operation);
+        }
+        let lacks_half = size == Fsz::H && !self.inline.half;
+        match plan {
+            Plan::Extremum(op, _, keeps_nan) if lacks_half => {
+                self.find_half_extremum(op == Farith::Max, keeps_nan, a, b);
+                self.move_rounded(size, home);
+                return Ok(());
+            }
+            Plan::Integral(_, inexact) if lacks_half || !self.inline.integral => {
+                self.round_to_integral_from_bits(operation.rm, inexact, size, a);
+                self.move_rounded(size, home);
+                return Ok(());
+            }
+            _ => {}
         }
         let used = &operands[..plan.operands()];
         // The check of an underflow can repeat the operation and needs its
@@ -821,9 +880,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             Plan::FromInteger(signed, wide, _) => {
                 let value = self.value(operation.sources[0], M::T0)?;
                 if operation.requires_exact() {
-                    let (operation, home) = (*operation, home);
+                    let operation = *operation;
                     let inexact = self.cold(move |e| {
-                        e.convert_inexact(kind, &operation, size, home, done)?;
+                        e.convert_inexact(operation, done)?;
                         e.m.jump(done);
                         Ok(())
                     });
@@ -848,39 +907,57 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Convert an integer that the result cannot hold, in the rounding mode that
-    /// the instruction names. The runtime does it if the host does not round to
-    /// nearest or if the region does not collect the flags of the host.
-    fn convert_inexact(
-        &mut self,
-        kind: &'a OpKind,
-        operation: &Operation,
-        size: Fsz,
-        home: Simd,
-        done: Label,
-    ) -> Result<(), LowerError> {
-        let Plan::FromInteger(signed, wide, _) = operation.plan else {
-            return unsupported("conversion of an integer");
+    /// the instruction names.
+    fn convert_inexact(&mut self, operation: Operation, done: Label) -> Result<(), LowerError> {
+        // Two conversions of the host are faster for a small result, but not two
+        // conversions and a sum for a binary64 one.
+        let uses_host =
+            !matches!(operation.plan, Plan::FromInteger(_, _, Fsz::D)) && self.state.environment;
+        let Some(fcsr) = self.regions.int_pins[FCSR].filter(|_| uses_host) else {
+            let operation = Operation {
+                in_integers: true,
+                ..operation
+            };
+            return self.round_from_integer(operation);
         };
-        let fcsr = self.regions.int_pins[FCSR].filter(|_| self.state.environment);
-        let Some(fcsr) = fcsr else {
-            return self.finish_fp_call(kind, false, done);
-        };
-        let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
         self.settle_rounding();
         if !matches!(self.state.rounding.known, Some(0 | AWAY)) {
             // The modes from 1 to 3 are the others that the host has.
+            let other = self.cold(move |e| {
+                let operation = Operation {
+                    in_integers: true,
+                    ..operation
+                };
+                e.round_from_integer(operation)?;
+                e.m.jump(done);
+                Ok(())
+            });
             self.extract_mode(M::T0, fcsr);
             self.m.alu_imm(Alu::Sub, false, M::T0, M::T0, 1);
             self.m.cmp_imm(false, M::T0, 2);
-            self.m.jump_if(Cc::Ule, slow);
+            self.m.jump_if(Cc::Ule, other);
         }
+        self.round_from_integer(operation)
+    }
+
+    /// Convert an integer in the rounding mode of the operation.
+    fn round_from_integer(&mut self, operation: Operation) -> Result<(), LowerError> {
+        let Plan::FromInteger(signed, wide, size) = operation.plan else {
+            return unsupported("conversion of an integer");
+        };
+        let home = self.result_register(&operation);
         let value = self.value(operation.sources[0], M::T0)?;
         if wide {
             self.m.mov(M::T0, value);
         } else {
             self.m.extend(M::T0, value, 32, signed);
         }
-        self.round_integer(signed, size, operation.rm, home, slow)
+        if !operation.in_integers {
+            return self.round_integer(signed, size, operation.rm, home);
+        }
+        self.round_integer_in_any_mode(signed, size, operation.rm);
+        self.move_rounded(size, home);
+        Ok(())
     }
 
     /// Replace a NaN by the canonical one. Changes `T0`.
@@ -1080,11 +1157,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         value: Gpr,
         slow: Label,
     ) {
-        let significand = match size {
-            Fsz::H => 11,
-            Fsz::S => 24,
-            Fsz::D => 53,
-        };
+        let significand = size.digits();
         if signed {
             // Only the sign remains of a value in range.
             self.m
@@ -1107,21 +1180,43 @@ impl<'a, M: Masm> Engine<'a, M> {
         operands: [Simd; 3],
         done: Label,
     ) -> Result<(), LowerError> {
-        let [a, b, _] = operands;
+        let [mut a, mut b, _] = operands;
         let round = operation.round();
+        let mut size = operation.plan.source_size().unwrap_or(Fsz::D);
+        if size == Fsz::H && !self.inline.half {
+            // A signaling NaN raises invalid in every instruction that reads it.
+            for (operand, wide) in [(&mut a, M::V0), (&mut b, M::V1)]
+                .into_iter()
+                .take(operation.plan.operands())
+            {
+                self.m.fconvert(Fsz::D, wide, size, *operand);
+                *operand = wide;
+            }
+            size = Fsz::D;
+        }
         match operation.plan {
-            Plan::Compare(op, size, signaling) => {
+            Plan::Compare(op, _, signaling) => {
                 self.m.fcmp_set(op, signaling, size, M::T0, a, b);
             }
-            Plan::ToInteger(signed, wide, size) => {
+            Plan::ToInteger(signed, wide, _) => {
                 let ready = self.m.new_label();
+                let lacks_integral = !self.inline.integral;
+                let mode = operation.rm;
                 let special = self.cold(move |e| {
-                    e.m.special_float_to_int(round, signed, wide, M::T0, size, a);
+                    if lacks_integral {
+                        e.convert_to_integer(mode, signed, wide, size, a);
+                    } else {
+                        e.m.special_float_to_int(round, signed, wide, M::T0, size, a);
+                    }
                     e.m.jump(ready);
                     Ok(())
                 });
-                self.m
-                    .float_to_int(round, signed, wide, M::T0, size, a, special);
+                if lacks_integral && !matches!(round, Round::Zero | Round::Current) {
+                    self.m.jump(special);
+                } else {
+                    self.m
+                        .float_to_int(round, signed, wide, M::T0, size, a, special);
+                }
                 self.m.bind(ready);
                 if !wide && operation.xlen == 64 {
                     // FCVT.WU also sign-extends its 32-bit result.
@@ -1132,9 +1227,17 @@ impl<'a, M: Masm> Engine<'a, M> {
                 if self.m.has_modular_conversion() {
                     self.m.double_to_word(M::T0, a);
                 } else {
-                    let slow = self.cold(move |e| e.finish_fp_call(kind, false, done));
+                    let ready = self.m.new_label();
+                    let special = self.cold(move |e| {
+                        e.convert_to_low_word(a);
+                        e.m.jump(ready);
+                        Ok(())
+                    });
+                    // The conversion of the host saturates.
+                    self.require_exponent(a, false, -1023..31, special);
                     self.m
-                        .float_to_int(round, true, false, M::T0, Fsz::D, a, slow);
+                        .float_to_int(round, true, false, M::T0, Fsz::D, a, special);
+                    self.m.bind(ready);
                 }
                 if operation.xlen == 64 {
                     self.m.extend(M::T0, M::T0, 32, true);

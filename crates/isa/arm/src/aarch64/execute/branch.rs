@@ -80,7 +80,7 @@ impl AArch64Cpu {
         let offset = ((imm19 << 45) >> 43) as i64; // Sign extend and multiply by 4
 
         if self.condition_holds(cond) {
-            self.pc = ((self.pc as i64).wrapping_sub(4).wrapping_add(offset)) as u64;
+            self.branch_by(offset);
         }
 
         Ok(CpuExit::Continue)
@@ -102,7 +102,7 @@ impl AArch64Cpu {
         let take_branch = if op == 0 { operand == 0 } else { operand != 0 };
 
         if take_branch {
-            self.pc = ((self.pc as i64).wrapping_sub(4).wrapping_add(offset)) as u64;
+            self.branch_by(offset);
         }
 
         Ok(CpuExit::Continue)
@@ -123,10 +123,23 @@ impl AArch64Cpu {
         let take_branch = if op == 0 { !bit_set } else { bit_set };
 
         if take_branch {
-            self.pc = ((self.pc as i64).wrapping_sub(4).wrapping_add(offset)) as u64;
+            self.branch_by(offset);
         }
 
         Ok(CpuExit::Continue)
+    }
+
+    /// Branch to the address `offset` bytes from the current instruction, whose
+    /// successor is in the PC. Without an ignored top byte
+    /// (`AArch64.BranchAddr()`), which only another half of the address space can
+    /// have.
+    fn branch_by(&mut self, offset: i64) {
+        let target = self.pc.wrapping_sub(4).wrapping_add_signed(offset);
+        self.pc = if (target ^ self.pc) >> 55 == 0 {
+            target
+        } else {
+            self.pauth_controls().branch_address(target)
+        };
     }
 
     pub(crate) fn exec_b_bl(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
@@ -140,7 +153,7 @@ impl AArch64Cpu {
             self.set_x(30, self.pc);
         }
 
-        self.pc = ((self.pc as i64).wrapping_sub(4).wrapping_add(offset)) as u64;
+        self.branch_by(offset);
 
         Ok(CpuExit::Continue)
     }
@@ -188,22 +201,14 @@ impl AArch64Cpu {
                 // RET
                 self.pc = target;
             }
-            (0b0100, 0) => {
+            (0b0100, 0) if rn == 31 => {
                 // ERET
                 if self.current_el == 0 {
                     return Err(ArmError::InvalidExceptionLevel(0));
                 }
                 return self.exception_return();
             }
-            (0b0101, 0) => {
-                // DRPS: debug restore process state. Outside real debug state
-                // this behaves as a NOP in our privileged model, but EL0 must
-                // not execute it.
-                if self.current_el == 0 {
-                    return Err(ArmError::InvalidExceptionLevel(0));
-                }
-                return Ok(CpuExit::Continue);
-            }
+            // DRPS is UNDEFINED outside of debug state, which this CPU has not.
             _ => return Err(ArmError::UndefinedInstruction(insn)),
         }
 

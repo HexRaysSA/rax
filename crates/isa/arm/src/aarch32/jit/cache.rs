@@ -2,13 +2,18 @@
 
 use super::config::{Fingerprint, TranslationState, region_config};
 use super::discover::{SITE_CAPACITY, Source};
-use super::views::Views;
-use super::{PAGE_SIZE, RegionEnv, RegionStats, StaleAddresses};
+use super::links::{ClosedTable, LinkedState, Links};
+use super::views::{Translations, Views};
+use super::{DataUse, PAGE_SIZE, RegionEnv, RegionStats, StaleAddresses};
+use crate::aarch32::memory::tlb::EndedTranslations;
 use rax_model_arm::decoder::DecodedInsn;
+use rax_smir::abi::aarch32::links::{A32LinkTable, A32StateLink};
+use rax_smir::abi::aarch32::region::{A32TranslationTable, a32_jump_target};
+use rax_smir::lower::cross::arm::aarch32::region::op::ItState;
 use rax_smir::lower::cross::arm::aarch32::region::{RegionConfig, ServiceSite};
 use rax_smir::runtime::executable_memory::ExecutableMemory;
 use std::collections::{HashMap, HashSet};
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 /// Regions kept before everything is dropped.
 const REGION_COUNT_LIMIT: usize = 8192;
@@ -61,13 +66,44 @@ impl Hasher for AddressHasher {
 
 type AddressMap<K, V> = HashMap<K, V, BuildHasherDefault<AddressHasher>>;
 
+/// Where a block starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Start {
+    /// The address with the T bit in bit 0.
+    pub(super) target: u32,
+    /// CPSR.IT. An exception can return into an IT block, a branch that is not
+    /// the last instruction of one leads into it, and a region can end there.
+    pub(super) it: ItState,
+}
+
+impl Start {
+    /// The block that native code reaches with the jump target `target`.
+    pub(super) fn of_jump(target: u64) -> Self {
+        Start {
+            target: target as u32,
+            it: ItState::of_status((target >> 32) as u32),
+        }
+    }
+
+    /// What native code jumps to for this block.
+    pub(super) fn jump_target(self) -> u64 {
+        a32_jump_target(self.target, self.it.status())
+    }
+}
+
+impl Hash for Start {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(u64::from(self.it.0) << 32 | u64::from(self.target));
+    }
+}
+
 /// Regions of one CPU configuration.
 pub(super) struct Context {
     pub(super) config: RegionConfig,
-    /// Blocks by guest address with the T bit, and [`Source::key`] of the page.
-    entries: AddressMap<(u32, u64), Entry>,
-    /// Entries seen at addresses without code.
-    heat: AddressMap<u32, i32>,
+    /// Blocks by their start and [`Source::key`] of the page.
+    entries: AddressMap<(Start, u64), Entry>,
+    /// Entries seen where no code starts.
+    heat: AddressMap<Start, i32>,
 }
 
 impl Context {
@@ -79,24 +115,24 @@ impl Context {
         }
     }
 
-    pub(super) fn contains(&self, target: u32, key: u64) -> bool {
-        self.entries.contains_key(&(target, key))
+    pub(super) fn contains(&self, start: Start, key: u64) -> bool {
+        self.entries.contains_key(&(start, key))
     }
 
-    /// Counts an entry at `target` and tells whether it has reached the
+    /// Counts an entry at `start` and tells whether it has reached the
     /// threshold.
-    pub(super) fn heat(&mut self, target: u32, threshold: u32) -> bool {
+    pub(super) fn heat(&mut self, start: Start, threshold: u32) -> bool {
         if self.heat.len() >= HEAT_LIMIT {
             self.heat.clear();
         }
-        let heat = self.heat.entry(target).or_insert(0);
+        let heat = self.heat.entry(start).or_insert(0);
         *heat += 1;
         *heat >= threshold as i32
     }
 
-    /// Records that no region can start at `target` now.
-    pub(super) fn cannot_compile(&mut self, target: u32) {
-        self.heat.insert(target, -RETRY_AFTER);
+    /// Records that no region can start at `start` now.
+    pub(super) fn cannot_compile(&mut self, start: Start) {
+        self.heat.insert(start, -RETRY_AFTER);
     }
 }
 
@@ -115,8 +151,8 @@ pub(super) struct Entry {
 /// A service site with what the runtime needs to serve it.
 pub(super) struct Site {
     pub(super) site: ServiceSite,
-    /// The decoding, for the floating-point helper and callouts. A word that
-    /// does not decode has none.
+    /// The decoding, from which the runtime executes the instruction. Thumb
+    /// code has none on a core without Thumb.
     pub(super) decoded: Option<DecodedInsn>,
 }
 
@@ -125,18 +161,18 @@ pub(super) struct RegionRecord {
     pub(super) context: usize,
     pub(super) code: ExecutableMemory,
     pub(super) code_size: usize,
-    /// Address with the T bit, code offset and needed budget of each block.
-    pub(super) blocks: Vec<(u32, usize, u32)>,
+    /// Start, code offset and needed budget of each block.
+    pub(super) blocks: Vec<(Start, usize, u32)>,
     pub(super) sites: Vec<Site>,
     pub(super) sources: Vec<Source>,
 }
 
 impl RegionRecord {
-    /// The key of the page the block at `target` starts in.
-    fn key(&self, target: u32) -> u64 {
+    /// The key of the page in which the block at `start` starts.
+    fn key(&self, start: Start) -> u64 {
         self.sources
             .iter()
-            .find(|source| source.page == page_of(target))
+            .find(|source| source.page == page_of(start.target))
             .map_or(u64::MAX, Source::key)
     }
 }
@@ -147,6 +183,7 @@ pub(super) fn page_of(target: u32) -> u32 {
 }
 
 /// The state of the CPU for which code is looked up.
+#[derive(Clone, Copy)]
 struct Selection {
     fingerprint: Fingerprint,
     context: usize,
@@ -174,6 +211,8 @@ pub(super) struct Cache {
     code_size: usize,
     /// The inline translations and jump targets.
     pub(super) views: Views,
+    links: Links,
+    pub(super) closed: ClosedTable,
     /// Exclusive loads, by address with the T bit, that always use the shared
     /// monitor when other CPUs share the memory.
     pub(super) unpairable: HashSet<u32>,
@@ -206,7 +245,126 @@ impl Cache {
             }
         };
         self.views.select(context, translation);
+        self.learn_link(fingerprint, context, translation, env);
         context
+    }
+
+    /// Selects the state with the `origin` that native code has gone to by a
+    /// link. The CPU is in this state.
+    pub(super) fn select_linked<E: RegionEnv>(&mut self, origin: u32, env: &mut E) {
+        let LinkedState {
+            fingerprint,
+            context,
+            view,
+            translation,
+        } = self
+            .links
+            .follow(origin)
+            .expect("the links of an epoch lead to its states");
+        debug_assert_eq!(env.cpu().ended_translations, EndedTranslations::None);
+        debug_assert_eq!(translation, TranslationState::of(env.cpu()));
+        debug_assert_eq!(fingerprint, Fingerprint::of(env));
+        self.selection = Some(Selection {
+            fingerprint,
+            context,
+        });
+        self.views.select_linked(view);
+    }
+
+    /// Makes the selected state one that native code can leave by a link, and
+    /// gives native code the link that leads here from the state selected before,
+    /// if there can be one.
+    fn learn_link<E: RegionEnv>(
+        &mut self,
+        fingerprint: Fingerprint,
+        context: usize,
+        translation: TranslationState,
+        env: &mut E,
+    ) {
+        if !self.contexts[context].config.changes_state {
+            self.links.forget_current();
+            return;
+        }
+        let state = LinkedState {
+            fingerprint,
+            context,
+            view: self.views.current_index(),
+            translation,
+        };
+        let generation = self.views.generation();
+        if self.links.is_current(&state, generation) {
+            return;
+        }
+        let status = env.cpu().cpsr.to_u32();
+        let key = self.links.select(state, generation, status);
+        let (Some(key), Some(origin)) = (key, self.links.origin()) else {
+            return;
+        };
+        self.views.note_link();
+        let view = self.views.current();
+        let writes = view.writes.table();
+        self.links.install(A32StateLink {
+            key,
+            read_table: view.reads.table(),
+            write_table: writes,
+            jump_table: view.jumps.table(),
+            exclusive_table: self.exclusive_table(writes, env.is_shared()),
+            user_tables: self.user_tables(),
+            origin,
+            reserved: 0,
+        });
+    }
+
+    /// The selected state as the origin of the links that native code follows.
+    pub(super) fn link_origin<E: RegionEnv>(&mut self, env: &mut E) -> u32 {
+        const WITHOUT_LINKS: u32 = 0;
+        let is_current = self.links.generation() == self.views.generation();
+        if let Some(origin) = self.links.origin().filter(|_| is_current) {
+            return origin;
+        }
+        let Some(selection) = &self.selection else {
+            return WITHOUT_LINKS;
+        };
+        let context = selection.context;
+        if !self.contexts[context].config.changes_state {
+            return WITHOUT_LINKS;
+        }
+        let fingerprint = selection.fingerprint;
+        let translation = self.views.current().translation();
+        self.learn_link(fingerprint, context, translation, env);
+        self.links.origin().unwrap_or(WITHOUT_LINKS)
+    }
+
+    pub(super) fn links(&self) -> *const A32LinkTable {
+        self.links.table()
+    }
+
+    /// The translations for exclusive accesses, where `writes` has those for
+    /// stores. Native code makes no reservation in shared memory.
+    pub(super) fn exclusive_table(
+        &self,
+        writes: *const A32TranslationTable,
+        is_shared: bool,
+    ) -> *const A32TranslationTable {
+        if is_shared {
+            self.closed.table()
+        } else {
+            writes
+        }
+    }
+
+    /// The selected translations for loads and for stores with the permissions
+    /// of User mode. A view that has had no such access gives none.
+    pub(super) fn user_tables(&self) -> [*const A32TranslationTable; 2] {
+        let view = self.views.current();
+        [false, true].map(|is_store| {
+            let usage = DataUse {
+                is_store,
+                as_user: true,
+            };
+            view.table(usage)
+                .map_or(self.closed.table(), Translations::table)
+        })
     }
 
     /// The context of a CPU with `fingerprint`, which is that of `env`.
@@ -331,29 +489,38 @@ impl Cache {
         region.as_ref()?.sites.get(number as usize % SITE_CAPACITY)
     }
 
-    /// Whether native code can jump to `target` in the state that was
-    /// selected last.
-    pub(super) fn has_jump(&self, target: u32) -> bool {
-        self.selection.is_some() && self.views.current().jumps.code(target).is_some()
+    /// The decoding of the instruction at a [site](Self::site).
+    pub(super) fn decoding(&self, number: u32) -> Option<&DecodedInsn> {
+        self.site(number)?.decoded.as_ref()
     }
 
-    /// Whether an attempt to compile a region at `target` in the state that
+    /// Whether native code can jump to `start` in the state that was selected
+    /// last.
+    pub(super) fn has_jump(&self, start: Start) -> bool {
+        // There is no view before the first selection.
+        self.selection.is_some() && {
+            let jumps = &self.views.current().jumps;
+            jumps.code(start.jump_target()).is_some()
+        }
+    }
+
+    /// Whether an attempt to compile a region at `start` in the state that
     /// was selected last has failed.
-    pub(super) fn cannot_start(&self, target: u32) -> bool {
+    pub(super) fn cannot_start(&self, start: Start) -> bool {
         self.selection.as_ref().is_some_and(|selection| {
             let heat = &self.contexts[selection.context].heat;
-            heat.get(&target).is_some_and(|&heat| heat < 0)
+            heat.get(&start).is_some_and(|&heat| heat < 0)
         })
     }
 
-    /// Finds the block at `target` in the state that was selected last and
+    /// Finds the block at `start` in the state that was selected last and
     /// enters it in the jump cache. The caller passes [`Self::tracking`] on,
     /// because a region that is not at its address any more is removed.
-    pub(super) fn find<E: RegionEnv>(&mut self, target: u32, env: &mut E) -> Option<Entry> {
+    pub(super) fn find<E: RegionEnv>(&mut self, start: Start, env: &mut E) -> Option<Entry> {
         let context = self.selection.as_ref()?.context;
         let view = self.views.current_mut();
-        let key = view.code(page_of(target), env)?;
-        let entry = *self.contexts[context].entries.get(&(target, key))?;
+        let key = view.code(page_of(start.target), env)?;
+        let entry = *self.contexts[context].entries.get(&(start, key))?;
         // The record of a region is not in the caches of the host as a rule.
         let sources = if entry.is_spread {
             if !self.validate(entry.region, env) {
@@ -367,7 +534,7 @@ impl Cache {
         };
         let pages = sources.iter().map(|source| source.page);
         let jumps = &mut self.views.current_mut().jumps;
-        jumps.insert(target, entry.code, pages);
+        jumps.insert(start.jump_target(), entry.code, pages);
         Some(entry)
     }
 
@@ -391,8 +558,8 @@ impl Cache {
     pub(super) fn insert(&mut self, slot: usize, record: RegionRecord) {
         let base = record.code.as_ptr() as u64;
         let context = &mut self.contexts[record.context];
-        for &(target, offset, budget) in &record.blocks {
-            let key = (target, record.key(target));
+        for &(start, offset, budget) in &record.blocks {
+            let key = (start, record.key(start));
             context.entries.insert(
                 key,
                 Entry {
@@ -402,7 +569,7 @@ impl Cache {
                     is_spread: record.sources.len() > 1,
                 },
             );
-            context.heat.remove(&target);
+            context.heat.remove(&start);
         }
         for source in &record.sources {
             let regions = self.pages.entry(source.identity).or_default();
@@ -423,8 +590,8 @@ impl Cache {
             return;
         };
         let context = &mut self.contexts[record.context];
-        for &(target, _, _) in &record.blocks {
-            let key = (target, record.key(target));
+        for &(start, _, _) in &record.blocks {
+            let key = (start, record.key(start));
             if context
                 .entries
                 .get(&key)
@@ -432,7 +599,7 @@ impl Cache {
             {
                 context.entries.remove(&key);
             }
-            self.views.remove_jump(record.context, target);
+            self.views.remove_jump(record.context, start.jump_target());
         }
         for source in &record.sources {
             if let Some(regions) = self.pages.get_mut(&source.identity) {

@@ -14,31 +14,42 @@ use rax_model_arm::common::memory::{ArmMemory, FlatMemory};
 
 mod address_spaces;
 mod alignment;
+mod alternate_floats;
 mod byte_order;
 mod cached_translations;
+mod calls;
 mod census;
+mod compat;
 mod conditions;
+mod crowded_registers;
+mod digests;
 mod elements;
 mod encodings;
 mod entries;
 mod exceptions;
 mod exclusives;
+#[cfg(target_arch = "aarch64")]
+mod expected_distances;
 mod float_controls;
 mod formation;
 mod functions;
 mod general_accesses;
 mod helped;
 mod host_addresses;
+mod levels;
 mod links;
 mod listing;
 mod page_ends;
+mod page_loops;
 mod pauth;
 mod predictions;
 mod programs;
+mod recursion;
 mod release_consistency;
 mod scalars;
 mod scattered_accesses;
 mod shared_code;
+mod shared_tags;
 mod stack;
 mod streaming;
 mod sve;
@@ -46,6 +57,7 @@ mod system_functions;
 mod system_programs;
 mod tags;
 mod vectors;
+mod verification;
 mod wide_vectors;
 
 // Virtual pages. Each maps to `PHYSICAL` plus its own address, except ALIAS.
@@ -90,7 +102,8 @@ const EC_DATA_ABORT_SAME: u64 = 0x25;
 const EC_SP_ALIGNMENT: u64 = 0x26;
 
 const NOP: u32 = 0xd503_201f;
-const BRK: u32 = 0xd420_0000;
+/// `UDF #0`, at which native code always ends.
+const UDF: u32 = 0;
 const RET: u32 = 0xd65f_03c0;
 const BLR_X6: u32 = 0xd63f_00c0;
 const ADD_X0_1: u32 = 0x9100_0400;
@@ -141,7 +154,7 @@ impl Setup {
             let byte = (address.wrapping_mul(0x9e37_79b9) >> 11) as u8;
             memory.write_u8(address, byte).unwrap();
         }
-        for (index, &word) in program.iter().chain([&BRK]).enumerate() {
+        for (index, &word) in program.iter().chain([&UDF]).enumerate() {
             let address = PHYSICAL + CODE + 4 * index as u64;
             memory.write_u32(address, word).unwrap();
         }

@@ -50,41 +50,40 @@ impl Mmu {
     }
 
     fn drop_translations(&mut self) {
-        self.drop_private_translations();
+        self.address_spaces.clear();
+        self.begin_generation();
         self.global_generation = GLOBAL_PAGE | self.tlb_generation;
         self.large_pages.clear();
         #[cfg(feature = "smir-jit")]
         self.flush_jit_fast_tlb();
     }
 
-    /// Flush everything except global pages, as a load of CR3 does while
-    /// CR4.PGE is set (Intel SDM Vol. 3A 4.10.4.1).
-    #[inline]
-    pub(super) fn flush_tlb_of_address_space(&mut self) {
-        self.access_log.flush(Flush::Private);
-        self.drop_private_translations();
+    /// Drop everything except global pages.
+    pub(super) fn drop_private_translations(&mut self) {
+        self.begin_generation();
+        #[cfg(feature = "smir-jit")]
+        self.jit_fast_tlb.clear_local();
     }
 
-    #[inline]
-    fn drop_private_translations(&mut self) {
-        self.tlb_generation += 1;
-        if self.tlb_generation & GLOBAL_PAGE != 0 {
+    /// Give new translations a generation that none had before.
+    pub(super) fn begin_generation(&mut self) {
+        self.last_generation += 1;
+        if self.last_generation & GLOBAL_PAGE != 0 {
             self.tlb.fill(TlbEntry::default());
             #[cfg(feature = "smir-jit")]
             {
                 self.fetch_page = Default::default();
             }
-            self.tlb_generation = 1;
+            self.address_spaces.clear();
+            self.last_generation = 1;
         }
-        #[cfg(feature = "smir-jit")]
-        self.flush_jit_fast_tlb_of_address_space();
+        self.tlb_generation = self.last_generation;
     }
 
     /// Invalidate what a MOV of `value` to a control register does.
     pub(crate) fn flush_tlb_after_control_write(&mut self, control: u8, value: u64) {
         if control == 3 {
-            self.flush_tlb_of_address_space();
-            self.cached_cr3 = value;
+            self.enter_address_space(value);
         } else {
             self.flush_tlb();
         }
@@ -128,15 +127,22 @@ impl Mmu {
 
     /// Invalidate the translation of the page that contains `vaddr`.
     ///
-    /// The checked source pages of native regions depend on the generation of
-    /// the TLB, so the whole TLB goes if the page contains code or if it is a
-    /// large page. Intel SDM Vol. 3A 4.10.4.1 permits INVLPG to invalidate more
-    /// than one page.
+    /// The whole TLB goes if it is a large page. Intel SDM Vol. 3A 4.10.4.1
+    /// permits INVLPG to invalidate more than one page.
     pub fn invlpg(&mut self, vaddr: u64) {
         if self.large_pages.contains(vaddr) {
             self.flush_tlb();
-            return;
+        } else {
+            self.forget_translation(vaddr);
         }
+    }
+
+    /// Let the next access to the 4 KiB around `vaddr` read the paging
+    /// structures again. The other parts of a large page keep their translation.
+    ///
+    /// The checked source pages of native regions depend on the generation of
+    /// the TLB, so the whole TLB goes if there is code.
+    pub(crate) fn forget_translation(&mut self, vaddr: u64) {
         self.access_log.flush(Flush::Page(vaddr));
         if self.is_code_page(vaddr) {
             self.drop_translations();
@@ -404,12 +410,13 @@ mod tests {
         fill(&mut mmu, &sregs);
         assert_eq!(held(&mut mmu, &sregs), [[true; 2]; 3]);
 
-        // The same address space again, and another one.
-        for cr3 in [PML4, OTHER_PML4] {
+        // The same address space again, whose tables have not changed, and another
+        // one.
+        for (cr3, keeps_all) in [(PML4, true), (OTHER_PML4, false)] {
             fill(&mut mmu, &sregs);
             mmu.flush_tlb_after_control_write(3, cr3);
             sregs.cr3 = cr3;
-            let expected = [[true; 2], [true; 2], [false; 2]];
+            let expected = [[true; 2], [true; 2], [keeps_all; 2]];
             assert_eq!(held(&mut mmu, &sregs), expected, "{cr3:#x}");
         }
 

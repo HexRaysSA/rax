@@ -27,9 +27,11 @@ fn is_halt(bytes: &[u8]) -> bool {
 }
 
 /// Every encoding that the interpreter executes has to run in native code or in
-/// a function of the runtime, and only HLT may end a region.
+/// a function of the runtime that gets its operands, and only HLT may end a
+/// region.
 pub(in crate::cpu::jit) fn assert_limits(census: &Census) {
     let mode = census.mode;
+    assert_eq!(census.handlers(), 0, "{}", mode.name());
     for class in [Class::Reject, Class::Exit, Class::Callout] {
         let encodings: Vec<_> = census
             .instructions(class)
@@ -83,7 +85,7 @@ fn runs_natively(machine: &mut Machine, insn: &[u8]) -> Option<bool> {
         // Native code can also stop in front of the instruction. A function of
         // the runtime can find a fault, for example with a selector from the
         // stack.
-        let has_run = cpu.regs.rip != pc + 1 || cpu.jit_host.take_fault().is_some();
+        let has_run = cpu.regs.rip != pc + 1 || cpu.jit_take_fault().is_some();
         native = cpu.jit_host.interpreter_calls == before && has_run;
     }
     Some(native)
@@ -156,7 +158,7 @@ fn assert_native_encodings_stay_native(mode: Mode) {
 
 /// The census does not count encodings whose fault the machine cannot deliver,
 /// for example INT3, IRET and far returns, because it has no descriptor tables.
-/// They have to be part of regions, too.
+/// They have to be part of regions, too, and need no decoder.
 #[test]
 fn faulting_encodings_are_part_of_regions() {
     for mode in [
@@ -182,8 +184,12 @@ fn faulting_encodings_are_part_of_regions() {
                     .cpu
                     .jit_compile_region_with_options(true, true, None)
                     .expect("compilation reads only mapped code");
+                let runs_handler = region
+                    .as_ref()
+                    .is_some_and(|region| region.runs_handler_at(pc + 1));
                 let class = region.and_then(|region| region.profile.class_at(pc + 1));
-                let admitted = matches!(class, Some(InsnClass::Native | InsnClass::Helper));
+                let admitted =
+                    matches!(class, Some(InsnClass::Native | InsnClass::Helper)) && !runs_handler;
                 if !admitted && !is_halt(&bytes) {
                     let example = (bytes.clone(), class, reason);
                     rejected.entry(group(map, &bytes)).or_insert(example);

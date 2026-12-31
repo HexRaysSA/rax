@@ -1,6 +1,7 @@
 //! The properties of a CPU that compiled code depends on.
 
 use super::RegionEnv;
+use super::coprocessor::fp_system;
 use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
 use crate::aarch32::execute::fp_controls::FpAccessContext;
 use crate::aarch32::execute::instructions::Executor;
@@ -9,7 +10,7 @@ use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::decoder::{DecodedInsn, Decoder};
 use rax_smir::lower::cross::arm::aarch32::region::{
-    FPSCR_MODES, FpConfig, RegionConfig, SavedStatus,
+    Accumulators, FPSCR_MODES, FpConfig, RegionConfig, SavedStatus,
 };
 
 /// AHP, DN, FZ, RMode and FZ16.
@@ -34,6 +35,11 @@ pub(super) struct Fingerprint {
     shared: bool,
     foreign_code_changes: bool,
     jazelle: bool,
+    /// CPAR of an XScale.
+    coprocessor_access: u32,
+    /// Somebody wants to know the exceptions and the memory accesses.
+    is_recorded: bool,
+    changes_state: bool,
 }
 
 impl Fingerprint {
@@ -42,7 +48,34 @@ impl Fingerprint {
         let foreign_code_changes = env.has_foreign_stores();
         let unaligned_fixup = env.unaligned_fixup();
         let big_endian = env.big_endian_data();
-        let cpu = env.cpu();
+        let changes_state = changes_state(env);
+        Fingerprint {
+            unaligned_fixup,
+            shared,
+            foreign_code_changes,
+            changes_state,
+            ..Self::of_cpu(env.cpu(), big_endian)
+        }
+    }
+
+    /// Whether `other` is the same CPU in another mode or with another data
+    /// order, both of which an exception entry or return changes.
+    pub(super) fn differs_in_mode_only(&self, other: &Self) -> bool {
+        let same_mode = Fingerprint {
+            mode: other.mode,
+            big_endian: other.big_endian,
+            fp_access: FpAccessContext {
+                current_el: other.fp_access.current_el,
+                ..self.fp_access
+            },
+            ..*self
+        };
+        same_mode == *other
+    }
+
+    /// The properties of `cpu` without those of its environment, which are
+    /// false.
+    pub(super) fn of_cpu(cpu: &Armv7Cpu, big_endian: bool) -> Self {
         Fingerprint {
             configured_profile: cpu.configured_profile,
             configured_fp_isa: cpu.configured_fp_isa,
@@ -55,12 +88,45 @@ impl Fingerprint {
             sctlr: cpu.cp15.sctlr.bits(),
             mode: cpu.cpsr.mode,
             big_endian,
-            unaligned_fixup,
-            shared,
-            foreign_code_changes,
+            unaligned_fixup: false,
+            shared: false,
+            foreign_code_changes: false,
             jazelle: cpu.jazelle.enabled(),
+            coprocessor_access: cpu.xscale.cpar,
+            is_recorded: cpu.attempts.is_listening(),
+            changes_state: false,
         }
     }
+}
+
+/// [`RegionConfig::changes_state`]: whether native code can go between the
+/// current mode and the others that bank no registers but SP and LR. The
+/// architectural exception levels of an AArch64 CPU have other rules, and a log
+/// of exceptions wants to know each one.
+///
+/// On ARMv8, HCR.TGE makes a return to Supervisor mode illegal. The other
+/// illegal returns have a status for which there is no link.
+fn changes_state<E: RegionEnv>(env: &mut E) -> bool {
+    const HCR_TGE: u64 = 1 << 27;
+    if !env.allows_native_state_changes() {
+        return false;
+    }
+    let cpu = env.cpu();
+    let context = cpu.fp_control_context();
+    let has_plain_mode = matches!(
+        ProcessorMode::from_bits(cpu.cpsr.mode),
+        Some(
+            ProcessorMode::User
+                | ProcessorMode::Irq
+                | ProcessorMode::Supervisor
+                | ProcessorMode::Abort
+                | ProcessorMode::Undefined
+        )
+    );
+    has_plain_mode
+        && cpu.fp_access_context.is_none()
+        && !(context.el2_enabled && context.hcr & HCR_TGE != 0)
+        && !cpu.attempts.is_listening()
 }
 
 /// The registers that select a translation of each address. Cached
@@ -143,6 +209,7 @@ pub(super) fn region_config<E: RegionEnv>(env: &mut E) -> RegionConfig {
     let foreign_code_changes = env.has_foreign_stores();
     let unaligned_fixup = env.unaligned_fixup();
     let big_endian = env.big_endian_data();
+    let changes_state = changes_state(env);
     let cpu = env.cpu();
     let fp = fp_config(cpu);
     let saved_status = cpu.get_current_spsr().map(|_| SavedStatus {
@@ -160,12 +227,48 @@ pub(super) fn region_config<E: RegionEnv>(env: &mut E) -> RegionConfig {
         hypervisor: cpu.cpsr.mode == ProcessorMode::Hyp as u8,
         banks_stack: banks_stack(cpu.cpsr.mode),
         saved_status,
+        changes_state,
+        eret_keeps_masks: eret_keeps_masks(cpu),
         plain_status: cpu.pstate_features.is_empty(),
         shared,
         foreign_code_changes,
         jazelle: cpu.core_profile().has_jazelle_dbx() && cpu.jazelle.enabled(),
+        accumulators: accumulators(cpu),
+        plain_system_registers: has_plain_system_registers(cpu),
         baseline_host: false,
         fp,
+    }
+}
+
+/// [`RegionConfig::eret_keeps_masks`].
+fn eret_keeps_masks(cpu: &Armv7Cpu) -> bool {
+    const SCTLR_NMFI: u32 = 1 << 27;
+    let context = cpu.fp_control_context();
+    let is_nonsecure = context.have_el3 && !context.secure;
+    let has_nonmaskable_fiq = cpu.cp15.sctlr.bits() & SCTLR_NMFI != 0;
+    !context.have_el2 && (is_nonsecure || has_nonmaskable_fiq)
+}
+
+/// [`RegionConfig::plain_system_registers`]. A log of memory accesses wants to
+/// know the writes of the registers that select translations.
+fn has_plain_system_registers(cpu: &Armv7Cpu) -> bool {
+    let context = cpu.fp_control_context();
+    let has_hyp_traps =
+        context.current_el <= 1 && context.el2_enabled && (context.hcr != 0 || context.hstr != 0);
+    context.current_el != 0
+        && !has_hyp_traps
+        && cpu.fp_access_context.is_none()
+        && !cpu.attempts.is_listening()
+}
+
+fn accumulators(cpu: &Armv7Cpu) -> Accumulators {
+    let profile = cpu.core_profile();
+    if profile.has_iwmmxt() && cpu.xscale.iwmmxt_enabled() {
+        Accumulators::DataRegisters
+    } else if profile.has_xscale_acc0() && !profile.has_iwmmxt() && cpu.xscale.cp0_enabled() {
+        Accumulators::Acc0
+    } else {
+        Accumulators::None
     }
 }
 
@@ -190,6 +293,7 @@ fn fp_config(cpu: &mut Armv7Cpu) -> FpConfig {
     const VADD_F32: u32 = 0xee30_0a00;
     const VLDR_D16: u32 = 0xedd0_0b00;
     const VAND_Q0: u32 = 0xf200_0150;
+    const VMRS_FPEXC: u32 = 0xeef8_0a10;
     let mut admitted = |word: u32| {
         Decoder::new_arm()
             .decode(&word.to_le_bytes())
@@ -198,6 +302,7 @@ fn fp_config(cpu: &mut Armv7Cpu) -> FpConfig {
     let enabled = admitted(VADD_F32);
     let double_bank = admitted(VLDR_D16);
     let simd = admitted(VAND_Q0);
+    let has_system = admitted(VMRS_FPEXC);
     let fpscr = cpu.vfp.fpscr.bits();
     FpConfig {
         enabled,
@@ -207,5 +312,6 @@ fn fp_config(cpu: &mut Armv7Cpu) -> FpConfig {
         writable: cpu.vfp.fpscr_mask(),
         scalar: enabled && fpscr & FPSCR_MODES & !FPSCR_CONTROL == 0,
         vfp11: cpu.vfp.is_arm11() || cpu.vfp.is_vfp9_s(),
+        system: has_system.then(|| fp_system(&cpu.vfp)),
     }
 }

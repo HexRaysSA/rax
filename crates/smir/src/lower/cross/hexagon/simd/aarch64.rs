@@ -1,5 +1,5 @@
 //! AdvSIMD code of a kernel. X0 holds the frame, X16 and X17 are scratch.
-use super::{Instruction, Op};
+use super::{Hosts, Instruction, Op};
 use crate::lower::CodeBuffer;
 
 /// V8 to V15 keep values of the caller. V31 is scratch.
@@ -10,6 +10,8 @@ const SCRATCH: u32 = 31;
 const FRAME: u32 = 0;
 const X16: u32 = 16;
 const X17: u32 = 17;
+const DMB_ISHST: u32 = 0xd503_3abf;
+const DMB_ISHLD: u32 = 0xd503_39bf;
 /// Set for unsigned lanes and for the second operation of a pair.
 const U: u32 = 1 << 29;
 
@@ -57,6 +59,13 @@ impl Emitter<'_> {
         self.word(base | m << 16 | n << 5 | d);
     }
 
+    /// Keep the loads from guest memory in front of all later accesses.
+    fn order_loads(&mut self, loads: bool) {
+        if loads {
+            self.word(DMB_ISHLD);
+        }
+    }
+
     fn copy(&mut self, d: u32, n: u32) {
         self.three(0x4ea0_1c00, d, n, n); // ORR
     }
@@ -95,9 +104,25 @@ impl Emitter<'_> {
         }
     }
 
+    /// An instruction that changes the register in `old`.
+    fn modify(&mut self, d: u32, old: u32, from: &[u32], emit: impl Fn(&mut Self, u32)) {
+        let to = if d != old && from.contains(&d) {
+            SCRATCH
+        } else {
+            d
+        };
+        if to != old {
+            self.copy(to, old);
+        }
+        emit(self, to);
+        if to != d {
+            self.copy(d, to);
+        }
+    }
+
     fn instruction(&mut self, instruction: &Instruction) {
         let d = u32::from(instruction.to);
-        let [n, m, k] = instruction.from.map(u32::from);
+        let [n, m, k] = instruction.registers().map(u32::from);
         match instruction.op {
             Op::Load(cell) => {
                 debug_assert!(cell.is_multiple_of(2));
@@ -154,6 +179,11 @@ impl Emitter<'_> {
                 self.three(same(0b00101, bits) | unsigned(signed), d, n, m);
             }
             Op::Mul(bits) => self.three(same(0b10011, bits), d, n, m),
+            Op::Accumulate(bits) => {
+                self.modify(d, k, &[n, m], |e, d| {
+                    e.three(same(0b10010, bits), d, n, m); // MLA
+                });
+            }
             Op::Max(bits, signed) => self.three(same(0b01100, bits) | unsigned(signed), d, n, m),
             Op::Min(bits, signed) => self.three(same(0b01101, bits) | unsigned(signed), d, n, m),
             Op::Average {
@@ -171,6 +201,7 @@ impl Emitter<'_> {
                 self.three(same(0b01110, bits) | unsigned(signed), d, n, m);
             }
             Op::Equal(bits) => self.three(same(0b10001, bits) | U, d, n, m),
+            Op::Common(bits) => self.three(same(0b10001, bits), d, n, m), // CMTST
             Op::Greater(bits, signed) => {
                 self.three(same(0b00110, bits) | unsigned(signed), d, n, m);
             }
@@ -195,6 +226,15 @@ impl Emitter<'_> {
             Op::Odd(bits) => self.three(permute(0b101, bits), d, n, m),
             Op::OddPairs(bits) => self.three(permute(0b110, bits), d, n, m),
             Op::ZipHigh(bits) => self.three(permute(0b111, bits), d, n, m),
+            Op::Exchange(8) => self.two(unary(0b00001, 8), d, n), // REV16 Vd.16B
+            Op::Exchange(16) => self.two(unary(0b00000, 16) | U, d, n), // REV32 Vd.8H
+            Op::Exchange(32) => self.two(unary(0b00000, 32), d, n), // REV64 Vd.4S
+            Op::Exchange(_) => self.three(0x6e00_4000, d, n, n),  // EXT #8
+            Op::FirstWord => {
+                self.modify(d, m, &[n], |e, d| {
+                    e.two(0x6e04_0400, d, n); // INS Vd.S[0],Vn.S[0]
+                });
+            }
             Op::Shuffle => self.three(0x4e00_0000, d, n, m), // TBL
             Op::Extract(first) => {
                 self.three(0x6e00_0000 | u32::from(first) << 11, d, n, m);
@@ -209,6 +249,19 @@ impl Emitter<'_> {
             }
             Op::PairSums(bits, signed) => {
                 self.two(unary(0b00010, bits) | unsigned(signed), d, n);
+            }
+            Op::Extend { bits, signed, high } => {
+                // SSHLL and SSHLL2, or USHLL and USHLL2, with a count of zero
+                let base = 0x0f00_a400 | u32::from(bits) << 16 | u32::from(high) << 30;
+                self.two(base | unsigned(signed), d, n);
+            }
+            Op::Narrow { bits, from, to } => {
+                let base = match (from, to) {
+                    (true, true) => 0x0e21_4800,  // SQXTN
+                    (true, false) => 0x2e21_2800, // SQXTUN
+                    (false, _) => 0x2e21_4800,    // UQXTN
+                };
+                self.two(base | size(bits), d, n);
             }
             Op::PackSat { bits, signed } => {
                 // SQXTN or SQXTUN, with the second operand in the high half.
@@ -234,15 +287,56 @@ impl Emitter<'_> {
             | Op::EvenProducts(_)
             | Op::MulAdd
             | Op::HighProducts(_)
-            | Op::RoundedProducts => unreachable!("the builder replaces these operations"),
+            | Op::RoundedProducts
+            | Op::LoadPart(_)
+            | Op::WindowPart { .. }
+            | Op::LoadExtended { .. }
+            | Op::Parts(_)
+            | Op::Deal
+            | Op::Permute
+            | Op::Numbers(_) => unreachable!("the builder replaces these operations"),
+            Op::Fetch(_) | Op::Write(_) => unreachable!("the caller knows the host address"),
         }
     }
 }
 
-pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], wide: bool) {
-    debug_assert!(!wide);
+/// Every operand is in a register.
+pub(super) fn memory_operand(_: Op, _: usize) -> Option<usize> {
+    None
+}
+
+pub(super) fn commutes(_: Op) -> bool {
+    false
+}
+
+pub(super) fn emit(code: &mut CodeBuffer, instructions: &[Instruction], size: usize, hosts: Hosts) {
+    debug_assert_eq!(size, 2);
     let mut emitter = Emitter(code);
+    // The loads from guest memory are in front of the stores to it.
+    let (mut loads, mut stores) = (false, false);
     for instruction in instructions {
-        emitter.instruction(instruction);
+        let (base, register, guest) = match instruction.op {
+            Op::Fetch(guest) => {
+                loads = true;
+                (0x3dc0_0000, instruction.to, guest)
+            }
+            Op::Write(guest) => {
+                if hosts.ordered && !stores {
+                    emitter.order_loads(loads);
+                    emitter.word(DMB_ISHST);
+                }
+                stores = true;
+                (0x3d80_0000, instruction.registers()[0], guest)
+            }
+            _ => {
+                emitter.instruction(instruction);
+                continue;
+            }
+        };
+        let host = u32::from(hosts.register(guest.host));
+        emitter.word(base | u32::from(guest.cell / 2) << 10 | host << 5 | u32::from(register));
+    }
+    if hosts.ordered && !stores {
+        emitter.order_loads(loads);
     }
 }

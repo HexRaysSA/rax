@@ -16,7 +16,7 @@ use super::super::runtime::{NativeOutcome, Policy, TimeSource};
 use super::super::{SliceOptions, SliceTime};
 use super::asm::*;
 use super::board::Board;
-use super::walker::Random;
+use super::walker::{Random, seed_or, setting};
 use crate::cpu::RiscVCpu;
 use crate::cpu::checkpoint::CoreContext;
 use crate::memory::SATP_MODE_SV39;
@@ -1014,15 +1014,11 @@ fn compare(system: &System, driver: Driver, seed: u64, coverage: &mut Coverage) 
     }
 }
 
-fn setting(name: &str, default: u64) -> u64 {
-    std::env::var(name).map_or(default, |value| value.parse().unwrap())
-}
-
 /// `RAX_RISCV_JIT_SEED` and `RAX_RISCV_JIT_PROGRAMS` replace the first seed and
 /// the number of programs. Each program has a seed of its own.
 #[test]
 fn programs_that_change_the_system_match_direct_execution() {
-    let first = setting("RAX_RISCV_JIT_SEED", SEED);
+    let first = seed_or(SEED);
     let mut coverage = Coverage::new();
     for index in 0..setting("RAX_RISCV_JIT_PROGRAMS", PROGRAMS) {
         let seed = first

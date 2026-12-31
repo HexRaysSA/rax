@@ -26,6 +26,16 @@ const FENCE_I: u32 = 0x0000_100f;
 const SAMPLES: usize = 8;
 const WALK_SEED: u64 = 0x3a1_7e5;
 
+/// The number in the environment variable `name`, or `default`.
+pub fn setting(name: &str, default: u64) -> u64 {
+    std::env::var(name).map_or(default, |value| value.parse().unwrap())
+}
+
+/// `RAX_RISCV_JIT_SEED` selects other random numbers than the default ones.
+pub fn seed_or(default: u64) -> u64 {
+    setting("RAX_RISCV_JIT_SEED", default)
+}
+
 /// Xorshift generator, so that a failure can be repeated from its seed.
 #[derive(Clone)]
 pub struct Random(u64);
@@ -244,7 +254,7 @@ pub fn instructions(xlen: Xlen) -> &'static Instructions {
 }
 
 fn walk(xlen: Xlen) -> Instructions {
-    let mut random = Random::new(WALK_SEED);
+    let mut random = Random::new(seed_or(WALK_SEED));
     let mut found: BTreeMap<Identity, Samples> = BTreeMap::new();
     for (config, opcodes) in configurations(xlen) {
         let mut added: BTreeMap<Identity, Samples> = BTreeMap::new();

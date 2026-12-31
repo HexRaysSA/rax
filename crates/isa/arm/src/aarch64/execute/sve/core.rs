@@ -3,12 +3,12 @@
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::*;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
-use rax_model_arm::common::features::ArmFeatures;
 
 impl AArch64Cpu {
+    /// Execute an instruction that [`Self::exec_sve`] has admitted: the CPU has an
+    /// extension with it, and may access that extension.
     pub(super) fn exec_sve_inner(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
         let top = (insn >> 24) & 0xff;
-        let has_sve2p1 = self.config.features.contains(ArmFeatures::SVE2P1);
 
         // Extract primary classification bits
         let op0 = (insn >> 29) & 0x7;
@@ -61,9 +61,6 @@ impl AArch64Cpu {
                     && (insn >> 21) & 1 == 1
                     && (insn >> 10) & 0x3F == 0b001001 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let tsz = (insn >> 16) & 0x1F;
                 if tsz == 0 {
                     return Ok(CpuExit::Undefined(insn));
@@ -100,9 +97,6 @@ impl AArch64Cpu {
                     && (insn >> 20) & 0xF == 0b0110
                     && (insn >> 10) & 0x3F == 0b001001 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let imm = ((insn >> 16) & 0xF) as usize; // bytes
                 let low = self.v[zd]; // Zdn
                 let high = self.v[zn]; // Zm
@@ -125,9 +119,6 @@ impl AArch64Cpu {
                     && (insn >> 16) & 0xFF == 0b00101110
                     && (insn >> 13) & 0x7 == 0b100 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let pg = ((insn >> 10) & 0x7) as usize;
                 let pred = self.sve_p[pg];
                 if pred & 1 == 1 {
@@ -150,9 +141,6 @@ impl AArch64Cpu {
                     && (insn >> 19) & 0x7 == 0b101
                     && (insn >> 10) & 0x3F == 0b001110 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let sh = (insn >> 22) & 0x3;
                 let sl = (insn >> 17) & 0x3;
                 let (esz, idx): (usize, usize) = if sh == 0b00 && sl == 0b01 {
@@ -230,9 +218,6 @@ impl AArch64Cpu {
                     && (insn >> 21) & 1 == 1
                     && (insn >> 10) & 0x3F == 0b001101 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 self.exec_sve_tbx(zd, zn, zm, esize)
             }
 
@@ -1023,9 +1008,6 @@ impl AArch64Cpu {
                     && (insn >> 13) & 0x7 == 0b001
                     && (insn >> 18) & 1 == 1 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 self.exec_sve_qv_reduce_int(insn, esize)
             }
 
@@ -1202,9 +1184,6 @@ impl AArch64Cpu {
                     && (insn >> 9) & 1 == 0
                     && (insn >> 4) & 1 == 0 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let b2322 = (insn >> 22) & 0x3;
                 let b20 = (insn >> 20) & 1;
                 let b19 = (insn >> 19) & 1;
@@ -1246,9 +1225,6 @@ impl AArch64Cpu {
                     && (insn >> 12) & 0xF == 0b0111
                     && (insn >> 4) & 1 == 1 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let v_esz = ((insn >> 22) & 0x3) as usize;
                 let (n, imm) = if (insn >> 10) & 0x3 == 0b00 {
                     (1usize, ((insn >> 8) & 0x3) as usize) // PEXT_1
@@ -1425,9 +1401,6 @@ impl AArch64Cpu {
                     && (insn >> 21) & 1 == 0
                     && (insn >> 11) & 0x1F == 0b11000 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let unsigned = (insn >> 10) & 1 == 1;
                 let bits = (esize * 8) as u32;
                 let mask = elem_mask(bits);
@@ -1468,9 +1441,6 @@ impl AArch64Cpu {
                     && (insn >> 21) & 1 == 0
                     && (insn >> 13) & 0x7 == 0b111 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let opc = (insn >> 10) & 0x7;
                 let n = self.v[zn].to_le_bytes();
                 let m = self.v[zm].to_le_bytes();
@@ -1957,9 +1927,6 @@ impl AArch64Cpu {
                     && (insn >> 16) & 0x1F == 0b10001
                     && (insn >> 13) & 0x7 == 0b010 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let (signed_in, signed_out) = match (insn >> 10) & 0x7 {
                     0b000 => (true, true),   // SQCVTN
                     0b010 => (false, false), // UQCVTN
@@ -2509,9 +2476,6 @@ impl AArch64Cpu {
                     && (insn >> 21) & 1 == 0
                     && (insn >> 11) & 0x1F == 0b11001 =>
             {
-                if !has_sve2p1 {
-                    return Ok(CpuExit::Undefined(insn));
-                }
                 let signed = (insn >> 10) & 1 == 0;
                 let indexed = (insn >> 22) & 0x3 == 0b10;
                 let zd = (insn & 0x1F) as usize;

@@ -205,6 +205,12 @@ impl CodePageDirectory {
         self.smc_epoch.load(Ordering::Acquire)
     }
 
+    /// The word with [`Self::smc_epoch`], for generated code that compares it.
+    #[inline]
+    pub fn smc_epoch_counter(&self) -> &AtomicU64 {
+        &self.smc_epoch
+    }
+
     /// Current write epoch of the 4 KiB physical page containing `host_addr`.
     #[inline]
     pub fn page_write_epoch(&self, host_addr: usize) -> u64 {

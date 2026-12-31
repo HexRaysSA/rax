@@ -61,19 +61,15 @@ impl Emitter<'_> {
     }
 
     /// Loads [`EXPECTED`] and leaves the monitor clear. If it may hold another
-    /// reservation, the tagged address makes the slow path clear it. A signed
-    /// load is refused unless it reads plain memory, in which case the
-    /// interpreter executes the LDREX.
+    /// reservation, the tagged address makes the slow path clear it. The
+    /// STREX loads again, so the runtime executes the LDREX of a device.
     fn load_expected(&mut self, reserved: Reserved) {
         let address = self.aligned_address(reserved);
         let tag = self.temp();
         self.extract(tag, SPECIAL, special::RESERVED, 1, false);
         let addr = self.tag_address(address, tag);
         self.record_exit();
-        self.load_op(EXPECTED, addr, reserved.size, true);
-        if reserved.size < 4 {
-            self.extract(EXPECTED, EXPECTED, 0, 8 * reserved.size, false);
-        }
+        self.load_plain(EXPECTED, addr, reserved.size);
         self.and(SPECIAL, SPECIAL, imm(!RESERVED), W32);
     }
 

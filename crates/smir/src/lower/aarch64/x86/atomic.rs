@@ -1,7 +1,7 @@
 //! LOCK-prefixed operations and XCHG with memory.
 //!
-//! Host atomics need FEAT_LSE and natural alignment. An operand without it, or
-//! one whose page misses the fast TLB, goes to the interpreter.
+//! Host atomics need FEAT_LSE and natural alignment. An operand without it goes
+//! to the interpreter.
 
 use crate::ir::flags::{FlagState, FlagUpdate};
 use crate::ir::ops::{OpKind, SmirOp};
@@ -10,7 +10,7 @@ use crate::lower::LowerError;
 
 use super::alu::Operand;
 use super::asm::{Logic, LseOp, ZR, cond, dp1};
-use super::memory::access_size;
+use super::memory::{AddressMiss, access_size};
 use super::{RegionEmitter, ResolvedTsoStrategy, S0, S1, S2, unsupported};
 
 const RAX: u8 = 0;
@@ -109,7 +109,7 @@ impl RegionEmitter<'_> {
     fn emit_atomic_address(&mut self, addr: &Address, size: u32) -> Result<u8, LowerError> {
         let address = self.effective_address(addr)?;
         let host = self.alloc_temp()?;
-        self.emit_writable_address(&address, size, host)?;
+        self.emit_writable_address(&address, size, AddressMiss::TranslateAligned, host)?;
         if size != 0 {
             let unaligned = self.cold_callout(None);
             let encoded = self

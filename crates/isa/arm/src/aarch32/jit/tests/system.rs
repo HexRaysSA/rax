@@ -112,6 +112,49 @@ fn fpscr_writes_run_natively_unless_they_change_a_mode() {
     }
 }
 
+/// Native code goes from A32 to T32 code and back without the runtime. MRS
+/// reads the bit for the instruction set as zero in both, and those of an IT
+/// block.
+#[test]
+fn status_reads_do_not_tell_the_instruction_set() {
+    let a32 = [
+        0xe10f_0000, // main: mrs r0, cpsr
+        0xe084_41e0, // add r4, r4, r0, ror #3
+        0xfa00_0004, // blx function
+        0xe10f_1000, // mrs r1, cpsr
+        0xe025_5261, // eor r5, r5, r1, ror #4
+        0xe256_6001, // subs r6, r6, #1
+        0x1aff_fff8, // bne main
+        0xeaff_fffe, // b .
+    ];
+    let function = [
+        0xf3ef, 0x8200, // mrs r2, cpsr
+        0x18ad, // adds r5, r5, r2
+        0xbf08, // it eq
+        0xf3ef, 0x8300, // mrseq r3, cpsr
+        0x18ed, // adds r5, r5, r3
+        0x4770, // bx lr
+    ];
+    for profile in &profiles()[..2] {
+        for starts_in_function in [false, true] {
+            let mut env = TestEnv::with_profile(*profile);
+            randomize(&mut env, &mut Random::new(0x5c));
+            env.set_mode(ProcessorMode::Supervisor);
+            env.load_words(CODE, &a32);
+            env.load_halfwords(CODE + 0x20, &function);
+            env.cpu.regs[6] = 100;
+            env.cpu.regs[14] = CODE;
+            env.cpu.cpsr.t = starts_in_function;
+            env.cpu.regs[15] = CODE + if starts_in_function { 0x20 } else { 0 };
+            let label = || format!("{:?}, in the function: {starts_in_function}", profile.isa);
+            for budget in 1..20 {
+                check(&env, budget, &label);
+            }
+            check_native(&env, 1000, &label);
+        }
+    }
+}
+
 /// A critical section as kernels write it: before CPS existed, and with it.
 const MASKED_BY_MSR: [u32; 6] = [
     0xe10f_0000, // mrs r0, cpsr
@@ -196,6 +239,34 @@ fn a_pending_interrupt_ends_the_run_where_it_is_unmasked() {
     env.cpu.cpsr.f = true;
     env.interrupts = FIQ;
     check_native(&env, 400, &|| "a masked fast interrupt".to_string());
+}
+
+/// The wait of a spinlock ends at once if another CPU has sent an event.
+#[test]
+fn a_wait_for_an_event_that_is_there_stays_native() {
+    let with_event = [
+        0xe320_f004, // sev
+        0xe320_f002, // wfe
+    ];
+    let env = looping(v7(), &with_event);
+    let stats = check(&env, 400, &|| "sev, wfe".to_string());
+    assert_eq!(stats.callouts, 0, "{stats:?}");
+    assert!(stats.system > 190, "{stats:?}");
+
+    // Only the first WFE finds an event.
+    let mut env = looping(v7(), &with_event[1..]);
+    env.cpu.send_event(true);
+    for budget in 1..12 {
+        check(&env, budget, &|| "wfe".to_string());
+    }
+
+    // The hints do nothing before ARMv6.
+    let hints = [0xe320_f002, 0xe320_f003, 0xe320_f004, 0xe320_f005];
+    for isa in [Aarch32Isa::V4T, Aarch32Isa::V5TE] {
+        let env = looping(Aarch32CoreProfile::for_isa(isa), &hints);
+        let stats = check_native(&env, 600, &|| format!("{isa:?}"));
+        assert_eq!(stats.system, 0, "{stats:?}");
+    }
 }
 
 #[test]

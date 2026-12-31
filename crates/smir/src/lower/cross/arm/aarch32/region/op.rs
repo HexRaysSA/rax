@@ -8,11 +8,15 @@
 //!
 //! The reference semantics are those of the direct interpreter in
 //! `rax-isa-arm`. An instruction that has no operation here is an
-//! [`Op::System`], which the runtime executes from its decoding, or an
-//! [`Op::Callout`], which runs in the interpreter.
+//! [`Op::System`], which the runtime executes from its decoding, an
+//! [`Op::Raise`], whose exception the runtime raises, or an [`Op::Callout`],
+//! which runs in the interpreter.
 
 use super::simd::SimdOp;
+use crate::abi::aarch32::links::A32Change;
 use crate::abi::aarch32::region::A32NativeState;
+use core::mem::offset_of;
+use rax_model_arm::aarch32::xscale::XscaleState;
 use rax_model_arm::decoder::Condition;
 
 /// Sets of condition flags, with the bit order of NZCV.
@@ -136,6 +140,9 @@ pub enum PcWrite {
     Arm,
     /// Stay in T32; bit 0 is ignored.
     Thumb,
+    /// Return from an exception: the SPSR becomes the CPSR, and its T bit
+    /// selects the instruction set.
+    Return,
 }
 
 /// The destination of a data-processing instruction or word load.
@@ -246,6 +253,9 @@ pub struct Address {
     /// Address bits that must be zero for the inline access. Any other
     /// address takes the slow path, which rotates, splits or faults.
     pub align_mask: u8,
+    /// Whether the access has the permissions of User mode although the
+    /// current mode is another one.
+    pub as_user: bool,
 }
 
 /// The size and extension of a single-register load.
@@ -549,6 +559,62 @@ pub enum Op {
     ReadSystemControl {
         rd: u8,
     },
+    /// MRC or VMRS of a register that only the runtime knows. Without `rd`,
+    /// the top four bits become the condition flags.
+    ReadSystemRegister {
+        rd: Option<u8>,
+        source: SystemValue,
+    },
+    /// MCR of the bits in `mask` to the word at `offset` in the CPU. The others
+    /// become zero. The value decides nothing about how code executes.
+    WriteSystemRegister {
+        rt: u8,
+        offset: u32,
+        mask: u32,
+    },
+    /// The same for a register that selects translations. The code goes on with
+    /// the translations of the new state, or with those that it has if the
+    /// value stays the same. TTBR0 has 64 bits, of which the upper ones become
+    /// zero.
+    SelectTranslation {
+        rt: u8,
+        change: A32Change,
+        offset: u32,
+        mask: u32,
+        /// The [target](crate::abi::aarch32::region::a32_jump_target) of the next
+        /// instruction.
+        next: u64,
+    },
+    /// MCR or VMSR of a register that decides how code executes. The register at
+    /// `offset` in the CPU takes the bits of `rt` in `mask`, keeps its own in
+    /// `kept`, and has those in `ones` always. The runtime makes a change. If
+    /// the value stays the same, nothing happens.
+    KeepSystemRegister {
+        rt: u8,
+        offset: u32,
+        mask: u32,
+        ones: u32,
+        kept: u32,
+    },
+    /// MIA, MIAPH and MIAxy: adds a signed product to the accumulator.
+    Accumulate {
+        accumulator: Accumulator,
+        rn: u8,
+        rm: u8,
+        product: LongProduct,
+    },
+    /// MRA: `hi:lo` becomes the sign-extended value of the accumulator.
+    ReadAccumulator {
+        accumulator: Accumulator,
+        lo: u8,
+        hi: u8,
+    },
+    /// MAR: the accumulator becomes `hi:lo`, of which acc0 takes 40 bits.
+    WriteAccumulator {
+        accumulator: Accumulator,
+        lo: u8,
+        hi: u8,
+    },
     Load {
         dest: Dest,
         kind: LoadKind,
@@ -648,13 +714,68 @@ pub enum Op {
         /// The PC the scaled table entry is added to.
         origin: u32,
     },
+    /// SVC in User mode. `link` is the
+    /// [target](crate::abi::aarch32::region::a32_jump_target) of a return from
+    /// it.
+    SupervisorCall {
+        link: u64,
+    },
     /// An instruction of the system level (a transfer of a coprocessor
     /// register, a change of the mode, or an entry to or a return from an
     /// exception) or one with UNPREDICTABLE operands. The runtime executes its
     /// decoding.
     System(CalloutFlow),
+    /// An instruction that the CPU does not have or cannot access. The runtime
+    /// raises its exception. If the instruction has a condition, the CPU decides
+    /// whether a failed one prevents the exception.
+    Raise,
     /// The interpreter runs the instruction.
     Callout(CalloutFlow),
+}
+
+/// What a system register reads as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemValue {
+    Constant(u32),
+    /// The bits in `mask` of the word at `offset` in the CPU, and those in
+    /// `ones`.
+    Register {
+        offset: u32,
+        mask: u32,
+        ones: u32,
+    },
+}
+
+/// A register of the XScale coprocessor 0 that sums products.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accumulator {
+    /// acc0, which has 40 bits.
+    Acc0,
+    /// One of the 64-bit registers wR0-wR15 of Wireless MMX.
+    Data(u8),
+}
+
+impl Accumulator {
+    /// The offset of its 64 bits in the state. The CPU keeps acc0
+    /// sign-extended.
+    pub fn offset(self) -> u32 {
+        let number = match self {
+            Accumulator::Acc0 => 0,
+            Accumulator::Data(number) => u32::from(number),
+        };
+        offset_of!(XscaleState, wr) as u32 + 8 * number
+    }
+}
+
+/// The value of 64 bits that two core registers contribute to a sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LongProduct {
+    /// The product of the words.
+    Words,
+    /// The product of the low halves plus that of the high halves.
+    Pairs,
+    /// The product of one half of each.
+    Halves { n_top: bool, m_top: bool },
 }
 
 /// Software thread ID registers.
@@ -691,8 +812,41 @@ impl Op {
             | Op::BranchRegister { .. }
             | Op::BranchLinkSuffix { .. }
             | Op::TableBranch { .. }
+            | Op::SelectTranslation { .. }
+            | Op::SupervisorCall { .. }
             | Op::System(CalloutFlow::Ends)
+            | Op::Raise
             | Op::Callout(CalloutFlow::Ends) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether an instruction that [ends its block](Self::is_control) goes on
+    /// with the next one unless it leads elsewhere.
+    pub fn falls_through(&self) -> bool {
+        matches!(
+            self,
+            Op::CompareBranch { .. } | Op::SelectTranslation { .. }
+        )
+    }
+
+    /// Whether the instruction ends its block also before the end of an IT block.
+    /// Its operation has the state of the IT block for the code after it.
+    pub fn splits_it_block(&self) -> bool {
+        matches!(
+            self,
+            Op::SelectTranslation { .. } | Op::SupervisorCall { .. }
+        )
+    }
+
+    /// Whether the instruction changes the mode or the address translation. Its
+    /// code calls the runtime for a change that native code has no
+    /// [link](crate::abi::aarch32::links) for.
+    pub fn changes_state(&self) -> bool {
+        match self {
+            Op::Alu { dest, .. } => *dest == Dest::Pc(PcWrite::Return),
+            Op::LoadMultiple { pc, .. } => *pc == Some(PcWrite::Return),
+            Op::SelectTranslation { .. } | Op::SupervisorCall { .. } => true,
             _ => false,
         }
     }
@@ -700,7 +854,7 @@ impl Op {
     /// Whether the runtime or the interpreter always runs the instruction. It
     /// can change any flag.
     pub fn is_served(&self) -> bool {
-        matches!(self, Op::System(_) | Op::Callout(_))
+        matches!(self, Op::System(_) | Op::Raise | Op::Callout(_))
     }
 
     /// Whether the operation is an exclusive, acquiring or releasing access,
@@ -745,7 +899,8 @@ impl Op {
                 Offset::Reg { rrx: true, .. } => flags::C,
                 _ => 0,
             },
-            Op::ReadStatus { .. } | Op::System(_) | Op::Callout(_) => flags::ALL,
+            Op::ReadStatus { .. } => flags::ALL,
+            op if op.is_served() => flags::ALL,
             Op::Simd(op) => op.condition().map_or(0, flags::read_by),
             _ => 0,
         }
@@ -776,6 +931,7 @@ impl Op {
                 flags::N | flags::Z
             }
             Op::WriteFlags { nzcvq: true, .. } | Op::WriteStatus { nzcvq: true, .. } => flags::ALL,
+            Op::ReadSystemRegister { rd: None, .. } => flags::ALL,
             Op::Simd(op) if op.writes_flags() => flags::ALL,
             _ => 0,
         }
@@ -806,6 +962,20 @@ impl ItState {
     /// The condition of the next instruction.
     pub fn condition(self) -> Condition {
         Condition::from_bits(self.0 >> 4)
+    }
+
+    /// The bits [`A32_IT_STATUS`](crate::abi::aarch32::region::A32_IT_STATUS) of
+    /// a CPSR with this state.
+    pub fn status(self) -> u32 {
+        let bits = u32::from(self.0);
+        bits >> 2 << 10 | (bits & 3) << 25
+    }
+
+    /// The state in a CPSR.
+    pub fn of_status(status: u32) -> Self {
+        let upper = status >> 10 & 0x3f;
+        let lower = status >> 25 & 3;
+        ItState((upper << 2 | lower) as u8)
     }
 
     /// The state after the next instruction.

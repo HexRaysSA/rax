@@ -98,10 +98,8 @@ mod tests {
         }
     }
 
-    /// The barriers in the code of both hosts for consecutive instructions:
-    /// words for AArch64 and the number of locked instructions for x86-64.
-    fn barriers(instructions: &[u32]) -> (Vec<u32>, usize) {
-        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+    /// Add the operations of consecutive instructions.
+    fn push_instructions(builder: &mut FunctionBuilder, instructions: &[u32]) {
         let mut context = LiftContext::new(SourceArch::RiscV64);
         for (pc, instruction) in (0x1000..).step_by(4).zip(instructions) {
             let lifted = RiscVLifter::rv64gc()
@@ -111,6 +109,58 @@ mod tests {
                 builder.push_op(pc, op.kind);
             }
         }
+    }
+
+    /// The code of a loop does not know whether its registers contain
+    /// single-precision values when it starts, so it sets their upper halves at
+    /// the end of each iteration. They stay in their registers meanwhile.
+    #[test]
+    fn values_get_their_upper_halves_in_place() {
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        // fadd.s fa0, fa0, fa1; fadd.s fa2, fa2, fa1
+        push_instructions(&mut builder, &[0x00B5_7553, 0x00B6_7653]);
+        let head = builder.current_block();
+        let end = builder.create_block(0x100C);
+        builder.set_terminator(Terminator::CondBranch {
+            cond: VReg::Arch(ArchReg::RiscV(RiscVReg::X(5))),
+            true_target: head,
+            false_target: end,
+        });
+        builder.switch_to_block(end);
+        builder.set_terminator(Terminator::Trap {
+            kind: TrapKind::Breakpoint,
+        });
+        let function = builder.finish();
+
+        let mut lowerer = RiscVAarch64Lowerer::new();
+        lowerer.set_unknown_floats(true);
+        lowerer.lower_function(&function).unwrap();
+        let code = lowerer.finalize().unwrap();
+        let words = code.as_chunks().0.iter().copied().map(u32::from_le_bytes);
+        // INS Vd.S[1], Wn
+        let insertions = words.filter(|word| word & 0xFFFF_FC00 == 0x4E0C_1C00);
+        assert_eq!(insertions.count(), 2);
+
+        // VPINSRD xmm, xmm, r32, 1 needs AVX.
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
+        {
+            let mut lowerer = RiscVX86_64Lowerer::new();
+            lowerer.set_unknown_floats(true);
+            lowerer.lower_function(&function).unwrap();
+            let code = lowerer.finalize().unwrap();
+            let insertions = code
+                .windows(6)
+                .filter(|bytes| matches!(bytes, [0xC4, _, _, 0x22, _, 1]));
+            assert_eq!(insertions.count(), 2);
+        }
+    }
+
+    /// The barriers in the code of both hosts for consecutive instructions:
+    /// words for AArch64 and the number of locked instructions for x86-64.
+    fn barriers(instructions: &[u32]) -> (Vec<u32>, usize) {
+        let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+        push_instructions(&mut builder, instructions);
         builder.set_terminator(Terminator::Trap {
             kind: TrapKind::Breakpoint,
         });

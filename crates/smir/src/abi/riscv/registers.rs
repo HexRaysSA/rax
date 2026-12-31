@@ -2,6 +2,12 @@
 
 use std::mem::offset_of;
 
+use super::address_space::{NO_ADDRESS_SPACES, RiscVModeFields};
+
+/// Word for [`RiscVGuestRegs::code_epoch_ptr`] of a runtime that has to look for
+/// changed pages itself. The value differs from the initial `code_epoch`.
+pub static NO_EPOCH: u64 = 1;
+
 /// Two-register SysV result of [`RiscVGuestRegs::cas_fn`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,10 +75,12 @@ pub struct RiscVGuestRegs {
     pub exit_reason: u64,
     /// Opaque memory-helper context.
     pub ctx: u64,
-    /// Address of `extern "sysv64" fn(ctx, addr, size, signed) -> {value, success}`.
+    /// Address of `extern "sysv64" fn(ctx, addr, size, signed, block_retired, pc)
+    /// -> {value, success}`. `block_retired` is what `retired_count` was at the
+    /// start of the block with the instruction at `pc`.
     pub load_fn: u64,
-    /// Address of `extern "sysv64" fn(ctx, addr, value, size) -> success`.
-    /// Returning zero must leave guest memory unchanged.
+    /// Address of `extern "sysv64" fn(ctx, addr, value, size, block_retired, pc)
+    /// -> success`. After zero, generated code leaves at `pc` with a trap.
     pub store_fn: u64,
     /// `extern "sysv64" fn(ctx, addr, operand, size, op_code, order_code) ->
     /// {old, access_success}`.
@@ -140,7 +148,10 @@ pub struct RiscVGuestRegs {
     /// searches for its target, or 0 to return to the runtime instead.
     pub chain_table_ptr: u64,
     /// Address space, privilege and code generation in force. A chained exit
-    /// only enters an entry recorded for the same value.
+    /// only enters an entry recorded for the same value or for
+    /// `global_context`. The bits from
+    /// [`RV_CHAIN_INDEX_SHIFT`](super::RV_CHAIN_INDEX_SHIFT) on select the entry
+    /// together with the PC.
     pub chain_context: u64,
     /// `RvChainEntry::region` of the region executing now. The runtime sets it
     /// for the region it enters and every chained exit replaces it.
@@ -174,9 +185,9 @@ pub struct RiscVGuestRegs {
     /// to the runtime.
     pub other_read_tlb_ptr: u64,
     pub other_write_tlb_ptr: u64,
-    /// Not 0 after native code changed SUM and exchanged the fast TLBs. The
-    /// next callback then derives its translation from the hart again and
-    /// clears the field.
+    /// Not 0 after native code changed SUM or the mode and exchanged the fast
+    /// TLBs. The next callback then derives its translation from the hart again
+    /// and clears the field.
     pub sum_changed: u64,
     /// PC of the last indirect jump that left a region and is in
     /// `RiscVRegionExits::observed_jumps`, or [`Self::NO_JUMP`].
@@ -208,6 +219,41 @@ pub struct RiscVGuestRegs {
     /// of a run. From then on the sticky flags of the host are flags of the
     /// guest. The entry function adds them to `fcsr` and clears this field.
     pub floats_active: u64,
+    /// Fields for machine mode, which translates no addresses. The runtime takes
+    /// every environment call while their chain context is 0.
+    pub machine_fields: RiscVModeFields,
+    /// Address of the [`RvAddressSpace`](super::address_space::RvAddressSpace)
+    /// with the fields for user and supervisor mode and the `satp` of the hart.
+    pub space: u64,
+    /// Address of the table of address spaces, in which generated code finds the
+    /// one for a new value of `satp`.
+    pub spaces: u64,
+    /// Chain context, without the kind in its low bits, of the regions whose
+    /// pages every address space has. An exit may enter them as well.
+    pub global_context: u64,
+    /// Values of `readable_counters` in user, supervisor and machine mode.
+    pub mode_counters: [u64; 3],
+    /// Members of `readable_counters` that native code can provide in this run
+    /// to a mode that may read them.
+    pub provided_counters: u64,
+    /// Address of a word that is `code_epoch` as long as compiled instructions
+    /// are those in memory. FENCE.I then has no effect.
+    pub code_epoch_ptr: u64,
+    pub code_epoch: u64,
+    /// The last distances between guest and host addresses that loads have found,
+    /// one for each base register. Generated code expects them again, and compares
+    /// them with the entry of the TLB before a load takes effect. Only generated
+    /// code uses them.
+    pub distances: [u64; 32],
+    /// Loads that expected another distance than they found, since the runtime has
+    /// set this to 0.
+    pub distance_mistakes: u64,
+    /// `extern "sysv64" fn(ctx, address, asid, operands) -> changed`; SFENCE.VMA
+    /// with the operands that `operands`, a set of `FENCE_ADDRESS` and
+    /// `FENCE_ASID`, names. The result is 1 when the region after the instruction
+    /// must be looked up again, and otherwise 0. The field is 0 while only the
+    /// runtime executes fences.
+    pub fence_fn: u64,
 }
 
 impl Default for RiscVGuestRegs {
@@ -265,6 +311,17 @@ impl Default for RiscVGuestRegs {
             time_fn: 0,
             resolve_fn: 0,
             floats_active: 0,
+            machine_fields: RiscVModeFields::default(),
+            space: &raw const NO_ADDRESS_SPACES as usize as u64,
+            spaces: &raw const NO_ADDRESS_SPACES as usize as u64,
+            global_context: 0,
+            mode_counters: [0; 3],
+            provided_counters: 0,
+            code_epoch_ptr: &raw const NO_EPOCH as usize as u64,
+            code_epoch: 0,
+            distances: [0; 32],
+            distance_mistakes: 0,
+            fence_fn: 0,
         }
     }
 }
@@ -322,6 +379,21 @@ impl RiscVGuestRegs {
     pub const TIME_FN_OFFSET: i32 = offset_of!(Self, time_fn) as i32;
     pub const RESOLVE_FN_OFFSET: i32 = offset_of!(Self, resolve_fn) as i32;
     pub const FLOATS_ACTIVE_OFFSET: i32 = offset_of!(Self, floats_active) as i32;
+    pub const MACHINE_FIELDS_OFFSET: i32 = offset_of!(Self, machine_fields) as i32;
+    pub const SPACE_OFFSET: i32 = offset_of!(Self, space) as i32;
+    pub const SPACES_OFFSET: i32 = offset_of!(Self, spaces) as i32;
+    pub const GLOBAL_CONTEXT_OFFSET: i32 = offset_of!(Self, global_context) as i32;
+    pub const MODE_COUNTERS_OFFSET: i32 = offset_of!(Self, mode_counters) as i32;
+    pub const PROVIDED_COUNTERS_OFFSET: i32 = offset_of!(Self, provided_counters) as i32;
+    pub const CODE_EPOCH_PTR_OFFSET: i32 = offset_of!(Self, code_epoch_ptr) as i32;
+    pub const CODE_EPOCH_OFFSET: i32 = offset_of!(Self, code_epoch) as i32;
+    pub const DISTANCES_OFFSET: i32 = offset_of!(Self, distances) as i32;
+    pub const DISTANCE_MISTAKES_OFFSET: i32 = offset_of!(Self, distance_mistakes) as i32;
+    pub const FENCE_FN_OFFSET: i32 = offset_of!(Self, fence_fn) as i32;
+
+    /// Members of the last argument of [`Self::fence_fn`].
+    pub const FENCE_ADDRESS: u64 = 1 << 0;
+    pub const FENCE_ASID: u64 = 1 << 1;
 
     /// Value of [`Self::jump_pc`] that is no address of an instruction.
     pub const NO_JUMP: u64 = u64::MAX;
@@ -356,7 +428,7 @@ mod tests {
 
     #[test]
     fn native_register_layout_preserves_the_original_offsets() {
-        assert_eq!(size_of::<RiscVGuestRegs>(), 1416);
+        assert_eq!(size_of::<RiscVGuestRegs>(), 1800);
         assert_eq!(RiscVGuestRegs::X_OFFSET, 0);
         assert_eq!(RiscVGuestRegs::F_OFFSET, 256);
         assert_eq!(RiscVGuestRegs::PC_OFFSET, 512);
@@ -384,5 +456,16 @@ mod tests {
         assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 1392);
         assert_eq!(RiscVGuestRegs::RESOLVE_FN_OFFSET, 1400);
         assert_eq!(RiscVGuestRegs::FLOATS_ACTIVE_OFFSET, 1408);
+        assert_eq!(RiscVGuestRegs::MACHINE_FIELDS_OFFSET, 1416);
+        assert_eq!(RiscVGuestRegs::SPACE_OFFSET, 1456);
+        assert_eq!(RiscVGuestRegs::SPACES_OFFSET, 1464);
+        assert_eq!(RiscVGuestRegs::GLOBAL_CONTEXT_OFFSET, 1472);
+        assert_eq!(RiscVGuestRegs::MODE_COUNTERS_OFFSET, 1480);
+        assert_eq!(RiscVGuestRegs::PROVIDED_COUNTERS_OFFSET, 1504);
+        assert_eq!(RiscVGuestRegs::CODE_EPOCH_PTR_OFFSET, 1512);
+        assert_eq!(RiscVGuestRegs::CODE_EPOCH_OFFSET, 1520);
+        assert_eq!(RiscVGuestRegs::DISTANCES_OFFSET, 1528);
+        assert_eq!(RiscVGuestRegs::DISTANCE_MISTAKES_OFFSET, 1784);
+        assert_eq!(RiscVGuestRegs::FENCE_FN_OFFSET, 1792);
     }
 }

@@ -744,7 +744,7 @@ impl SmirInterpreter {
                 let value = match &ctx.arch_regs {
                     ArchRegState::X86_64(x86) => match selector {
                         0 => Some(x86.xcr0),
-                        1 => Some(x86.xgetbv1 & x86.xcr0),
+                        1 => Some(Self::x86_enabled_components_in_use(x86)),
                         _ => None,
                     },
                     _ => None,

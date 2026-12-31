@@ -5,14 +5,17 @@
 //! YMM15 live in the host registers. The upper halves, registers 16 to 31 and
 //! the opmasks live in the guest state.
 //!
+//! A host without AVX2 executes SSE instructions in the place of each VEX
+//! instruction, see [`sse`]. Its registers hold guest XMM0 to XMM15.
+//!
 //! The lowerer works from the instruction bytes. The planner chooses a split
 //! block after [`X86_64Lowerer::check_split_block`] has emitted it once. The
 //! bytes describe the complete instruction only in a graph that the optimizer
 //! has not changed.
 //!
-//! An instruction without such a sequence calls a helper that evaluates its
-//! SMIR operations, see [`evaluate`]. VEX and legacy instructions that the
-//! other lowerers refuse on these hosts use the same code, see [`narrow`].
+//! VEX and legacy instructions that the other lowerers refuse on these hosts use
+//! the same code, see [`narrow`]. Without AVX2, these are almost all VEX
+//! instructions on vectors.
 
 mod bf16;
 mod bytes;
@@ -24,7 +27,6 @@ mod elements;
 mod emit;
 mod encoding;
 mod estimate;
-mod evaluate;
 mod four;
 mod fp16;
 mod integer;
@@ -35,8 +37,11 @@ mod number;
 mod ordering;
 mod permute;
 mod products;
+mod quadratic;
 mod scalar;
+mod software;
 mod special;
+mod sse;
 
 use super::X86_64Lowerer;
 use super::jit::VectorMemAccess;
@@ -50,7 +55,6 @@ use convert::Conversion;
 pub(super) use emit::PoolConstant;
 use emit::{Split, VMOVDQU_LOAD, memory_operand};
 use encoding::Evex;
-use evaluate::Evaluation;
 use four::FourSteps;
 use fp16::Half;
 use integer::Integer;
@@ -69,7 +73,9 @@ use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Address, BlockId};
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
 use scalar::Scalar;
+use software::Software;
 use special::Special;
+use sse::VexOnly;
 use std::collections::HashSet;
 
 fn unsupported(what: &str) -> LowerError {
@@ -114,10 +120,12 @@ enum Plan {
     Word {
         store: bool,
     },
-    /// Call of the helper that evaluates the instruction.
-    Evaluate(&'static Evaluation),
     /// VEX or legacy SSE instruction that the host executes.
     Direct(Direct),
+    /// Legacy instruction for SHA or GF(2^8) arithmetic that the host lacks.
+    Software(Software),
+    /// VEX instruction without an EVEX form, on a host without AVX2.
+    VexOnly(VexOnly),
 }
 
 impl Plan {
@@ -198,7 +206,6 @@ impl Plan {
             Self::Comparison(comparison) => comparison.raises_exceptions(),
             Self::Conversion(conversion) => conversion.raises_exceptions(),
             Self::Scalar(scalar) => scalar.raises_exceptions(),
-            Self::Evaluate(evaluation) => evaluation.raises_exceptions(),
             Self::Direct(direct) => direct.raises_exceptions,
             Self::Half(half) => half.raises_exceptions(),
             Self::Complex(_) => true,
@@ -218,7 +225,6 @@ impl Plan {
             Self::Scalar(scalar) => scalar.writes_operand(),
             Self::Store(_) => true,
             Self::Word { store } => *store,
-            Self::Evaluate(evaluation) => evaluation.stores(),
             _ => false,
         }
     }
@@ -241,8 +247,9 @@ impl Plan {
             Self::Special(special) => special.memory_bytes(insn),
             Self::FourSteps(_) => FourSteps::MEMORY_BYTES,
             Self::PairIntersection(intersection) => intersection.memory_bytes(insn),
-            Self::Evaluate(evaluation) => evaluation.memory_bytes(),
             Self::Direct(direct) => direct.memory_bytes(),
+            Self::Software(_) => Software::MEMORY_BYTES,
+            Self::VexOnly(operation) => operation.memory_bytes(insn),
             Self::Word { .. } => 2,
             Self::Blend(element) | Self::TernaryLogic(element) if insn.b => *element,
             _ => insn.vector_bytes(),
@@ -293,7 +300,8 @@ impl Split<'_> {
                 Ok(value)
             }),
             Plan::Direct(direct) => self.direct(direct),
-            Plan::Evaluate(_) => Err(unsupported("evaluation of an open instruction")),
+            Plan::Software(operation) => self.software_operation(operation),
+            Plan::VexOnly(operation) => self.vex_only(operation),
         }
     }
 }
@@ -337,20 +345,29 @@ fn operand_address(block: &SmirBlock) -> Option<&Address> {
 
 impl X86_64Lowerer {
     /// Whether native code consists of split blocks for EVEX instructions: this
-    /// host has the VEX instructions that they use, and its vector registers do
-    /// not hold AVX-512 state, see [`crate::host::WithoutAvx512`].
+    /// host has the instructions that they use, and its vector registers do not
+    /// hold AVX-512 state, see [`crate::host::WithoutAvx512`].
     pub fn host_splits_evex() -> bool {
         #[cfg(target_arch = "x86_64")]
         {
-            crate::host_feature_detected!("avx2")
-                && crate::host_feature_detected!("fma")
-                && crate::host_feature_detected!("f16c")
+            // AVX2 comes with FMA and F16C, see [`crate::host`].
+            let has_replacements = crate::host_feature_detected!("ssse3")
+                && crate::host_feature_detected!("sse4.1")
+                && crate::host_feature_detected!("sse4.2")
+                && crate::host_feature_detected!("popcnt");
+            (crate::host_feature_detected!("avx2") || has_replacements)
                 && !crate::host_feature_detected!("avx512f")
         }
         #[cfg(not(target_arch = "x86_64"))]
         {
             false
         }
+    }
+
+    /// Whether split blocks expect YMM0 to YMM15 in the host registers. Those for
+    /// a host without AVX2 expect XMM0 to XMM15 there.
+    pub fn split_blocks_use_ymm() -> bool {
+        !sse::is_needed()
     }
 
     /// Whether the usual lowerer calls the software bridge for `block` of the
@@ -363,6 +380,11 @@ impl X86_64Lowerer {
         {
             return false;
         }
+        Self::for_split_plan(func, block).split_plan(block).is_ok()
+    }
+
+    /// Lowerer that knows the mode and the instruction of `block`.
+    fn for_split_plan(func: &SmirFunction, block: &SmirBlock) -> Self {
         let mut lowerer = Self::new();
         lowerer.x86_mode32 = func.attrs.x86_mode32;
         lowerer.x86_mode16 = func.attrs.x86_mode16;
@@ -370,7 +392,7 @@ impl X86_64Lowerer {
         if let Some(&insn) = func.x86_instruction_bytes.get(&key) {
             lowerer.x86_instruction_bytes.insert(key, insn);
         }
-        matches!(lowerer.split_plan(block), Ok((plan, _)) if !matches!(plan, Plan::Evaluate(_)))
+        lowerer
     }
 
     /// Whether AVX-512 code is the better code for the unoptimized `func` on a
@@ -402,14 +424,15 @@ impl X86_64Lowerer {
                 .any(is_missing)
     }
 
-    /// Lower `blocks` with VEX instructions. Each must have passed
+    /// Lower `blocks` from the bytes of their instructions. Each must have passed
     /// [`Self::check_split_block`].
     pub fn set_split_blocks(&mut self, blocks: HashSet<BlockId>) {
         self.split_blocks = blocks;
     }
 
     /// Check that `block` of the unoptimized `func` has a split form on a host
-    /// with AVX2, FMA and F16C. Returns whether the block accesses memory.
+    /// for which [`Self::host_splits_evex`] holds. Returns whether the block
+    /// accesses memory.
     ///
     /// `exceptions_masked` states that the guest masks all SIMD floating-point
     /// exceptions.
@@ -418,21 +441,16 @@ impl X86_64Lowerer {
         block: &SmirBlock,
         exceptions_masked: bool,
     ) -> Result<bool, LowerError> {
-        let mut lowerer = Self::new();
+        let mut lowerer = Self::for_split_plan(func, block);
         lowerer.jit_fault_deopt_guards = true;
         lowerer.mem_helpers = true;
         lowerer.preserve_vector_mem_helpers = true;
         lowerer.native_vector_state_active = true;
-        lowerer.avx_ymm16_vector_state = true;
+        lowerer.avx_ymm16_vector_state = Self::split_blocks_use_ymm();
+        lowerer.sse_xmm16_vector_state = !Self::split_blocks_use_ymm();
         lowerer.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
-        lowerer.x86_mode32 = func.attrs.x86_mode32;
-        lowerer.x86_mode16 = func.attrs.x86_mode16;
         lowerer.x86_stack16 = func.attrs.x86_stack16;
         lowerer.x86_segmented = func.attrs.x86_segmented;
-        let key = (block.id, block.guest_pc);
-        if let Some(&insn) = func.x86_instruction_bytes.get(&key) {
-            lowerer.x86_instruction_bytes.insert(key, insn);
-        }
         let (plan, insn) = lowerer.split_plan(block)?;
         if plan.raises_exceptions() && !exceptions_masked {
             return Err(unsupported("unmasked floating-point exceptions"));
@@ -455,7 +473,7 @@ impl X86_64Lowerer {
             .get(&(block.id, block.guest_pc))
             .ok_or_else(|| unsupported("no instruction bytes"))?;
         if let Some(insn) = Evex::parse(bytes, mode64) {
-            return Self::evex_plan(insn, &bytes.as_slice()[insn.lead..], mode64);
+            return Self::evex_plan(insn, mode64);
         }
 
         let narrow =
@@ -463,27 +481,37 @@ impl X86_64Lowerer {
         if let Some(direct) = narrow.direct() {
             return Ok((Plan::Direct(direct), narrow.insn));
         }
-        if let Some((insn, bytes)) = narrow.evex() {
-            let length = if insn.map == 3 { 7 } else { 6 };
-            return Self::evex_plan(insn, &bytes[..length], mode64);
+        if let Some(insn) = narrow.evex() {
+            return Self::evex_plan(insn, mode64);
         }
-        let evaluation = evaluate::legacy_evaluation(&narrow.insn, mode64)?;
-        Ok((Plan::Evaluate(evaluation), narrow.insn))
+        if narrow.legacy
+            && let Some(operation) = software::software(&narrow.insn)
+        {
+            return Ok((Plan::Software(operation), narrow.insn));
+        }
+        if !narrow.legacy
+            && let Some(operation) = sse::vex_only(&narrow.insn)
+        {
+            let insn = narrow.insn;
+            Self::check_general_operand(&insn, mode64)?;
+            return Ok((Plan::VexOnly(operation), insn));
+        }
+        Err(unsupported("no split form"))
     }
 
-    /// Plan for the EVEX instruction `insn` with the encoding `bytes`.
-    ///
+    /// Plan for the EVEX instruction `insn`.
+    fn evex_plan(insn: Evex, mode64: bool) -> Result<(Plan, Evex), LowerError> {
+        Self::check_general_operand(&insn, mode64)?;
+        Plan::new(insn).ok_or_else(|| unsupported("no split form"))
+    }
+
     /// Outside 64-bit mode, W is clear where it would select a 64-bit general
     /// register, see [`X86InstructionBytes::simd_canonical`].
-    fn evex_plan(insn: Evex, bytes: &[u8], mode64: bool) -> Result<(Plan, Evex), LowerError> {
+    fn check_general_operand(insn: &Evex, mode64: bool) -> Result<(), LowerError> {
         if insn.w && !mode64 && w_sizes_general_operand(insn.map, insn.pp, insn.opcode) {
             return Err(unsupported("W outside 64-bit mode"));
         }
-        if let Some(plan) = Plan::new(insn) {
-            return Ok(plan);
-        }
-        let evaluation = evaluate::evaluation(bytes, &insn, mode64)?;
-        Ok((Plan::Evaluate(evaluation), insn))
+        Ok(())
     }
 
     pub(super) fn lower_split_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
@@ -526,6 +554,9 @@ impl X86_64Lowerer {
             _ => &Address::Absolute(0),
         };
         let stores = insn.memory && plan.writes_operand();
+        if let Plan::VexOnly(VexOnly::MaskedMove(masked)) = plan {
+            return self.emit_split_masked_move(insn, masked, block.guest_pc, address);
+        }
 
         // Moves of a complete register need no other instruction.
         if insn.memory && insn.mask == 0 && !insn.b {
@@ -551,18 +582,6 @@ impl X86_64Lowerer {
         if insn.memory && !stores {
             self.emit_vector_mem_access(transfer, address)?;
         }
-        if let Plan::Evaluate(evaluation) = plan {
-            self.emit_evaluation(evaluation);
-            if stores {
-                let access = VectorMemAccess {
-                    index: compressed_store_index(&insn),
-                    is_load: false,
-                    ..transfer
-                };
-                self.emit_vector_mem_access(access, address)?;
-            }
-            return Ok(());
-        }
         let mut split = Split::new(self, insn);
         split.open();
         if stores && plan.raises_exceptions() {
@@ -570,6 +589,7 @@ impl X86_64Lowerer {
         } else {
             split.execute(plan)?;
         }
+        split.check_replacements()?;
         split.close();
         if !stores {
             return Ok(());

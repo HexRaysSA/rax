@@ -148,12 +148,16 @@ pub(crate) fn fp_three_same_status_with_fpcr(
     fpcr: u32,
 ) -> u32 {
     use FpKind::*;
+    if alternate::is_alternate(fpcr) {
+        let (_, status) = alternate::three_same(esize, kind, [a, b, d], fpcr);
+        return crate::aarch64::execute::fp_traps::collect_underflow(esize, result, status, fpcr);
+    }
     match kind {
         Mla => fp_status_fma_with_fpcr(esize, d, a, b, result, fpcr),
         Mls => fp_status_fma_with_fpcr(
             esize,
             d,
-            fp_neg_bits_with_fpcr(a, (esize * 8) as u32, fpcr),
+            fp_neg_bits(a, (esize * 8) as u32),
             b,
             result,
             fpcr,
@@ -162,12 +166,7 @@ pub(crate) fn fp_three_same_status_with_fpcr(
         Recps => fp_status_recps_rsqrts_with_fpcr(esize, false, a, b, result, fpcr),
         Rsqrts => fp_status_recps_rsqrts_with_fpcr(esize, true, a, b, result, fpcr),
         CmEq => {
-            let status =
-                if fpcr & FPCR_AH != 0 && (fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b)) {
-                    0
-                } else {
-                    fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr)
-                };
+            let status = fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr);
             if fp_is_snan_bits(esize, a) || fp_is_snan_bits(esize, b) {
                 status | FPSR_IOC
             } else {
@@ -175,12 +174,7 @@ pub(crate) fn fp_three_same_status_with_fpcr(
             }
         }
         CmGe | CmGt | AcGe | AcGt => {
-            let status =
-                if fpcr & FPCR_AH != 0 && (fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b)) {
-                    0
-                } else {
-                    fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr)
-                };
+            let status = fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr);
             if fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b) {
                 status | FPSR_IOC
             } else {
@@ -191,61 +185,44 @@ pub(crate) fn fp_three_same_status_with_fpcr(
     }
 }
 
-pub(crate) fn fp16_three_same_status(
+/// The status of an element of the `Advanced SIMD three same (FP16)` instructions
+/// with the fields U, a and opcode, except for FMLA and FMLS.
+pub(crate) fn fp16_three_same_status_with_fpcr(
     u: u32,
     a_bit: u32,
     opcode: u32,
     n: u16,
     m: u16,
     r: u16,
+    fpcr: u32,
 ) -> u32 {
     use FpKind::*;
     let kind = match (u, a_bit, opcode) {
-        (0, 0, 0b000) => Some(MaxNm),
-        (0, 1, 0b000) => Some(MinNm),
-        (0, 0, 0b010) => Some(Add),
-        (0, 1, 0b010) => Some(Sub),
-        (0, 0, 0b011) => return fp_status_mulx(2, n as u64, m as u64, r as u64),
-        (0, 0, 0b100) => {
-            return if fp16_is_snan(n) || fp16_is_snan(m) {
-                FPSR_IOC
-            } else {
-                0
-            };
-        }
-        (1, 0, 0b100) | (1, 1, 0b100) => {
-            return if fp16_is_nan(n) || fp16_is_nan(m) {
-                FPSR_IOC
-            } else {
-                0
-            };
-        }
-        (1, 0, 0b101) | (1, 1, 0b101) => {
-            return if fp16_is_nan(n) || fp16_is_nan(m) {
-                FPSR_IOC
-            } else {
-                0
-            };
-        }
-        (0, 0, 0b110) => Some(Max),
-        (0, 1, 0b110) => Some(Min),
-        (0, 0, 0b111) => {
-            return fp_status_recps_rsqrts(2, false, n as u64, m as u64, r as u64);
-        }
-        (0, 1, 0b111) => {
-            return fp_status_recps_rsqrts(2, true, n as u64, m as u64, r as u64);
-        }
-        (1, 0, 0b000) => Some(MaxNmp),
-        (1, 1, 0b000) => Some(MinNmp),
-        (1, 0, 0b010) => Some(Addp),
-        (1, 1, 0b010) => Some(Abd),
-        (1, 0, 0b011) => Some(Mul),
-        (1, 0, 0b110) => Some(Maxp),
-        (1, 1, 0b110) => Some(Minp),
-        (1, 0, 0b111) => Some(Div),
-        _ => None,
+        (0, 0, 0b000) => MaxNm,
+        (0, 1, 0b000) => MinNm,
+        (0, 0, 0b010) => Add,
+        (0, 1, 0b010) => Sub,
+        (0, 0, 0b011) => Mulx,
+        (0, 0, 0b100) => CmEq,
+        (0, 0, 0b110) => Max,
+        (0, 1, 0b110) => Min,
+        (0, 0, 0b111) => Recps,
+        (0, 1, 0b111) => Rsqrts,
+        (1, 0, 0b000) => MaxNmp,
+        (1, 1, 0b000) => MinNmp,
+        (1, 0, 0b010) => Addp,
+        (1, 1, 0b010) => Abd,
+        (1, 0, 0b011) => Mul,
+        (1, 0, 0b100) => CmGe,
+        (1, 1, 0b100) => CmGt,
+        (1, 0, 0b101) => AcGe,
+        (1, 1, 0b101) => AcGt,
+        (1, 0, 0b110) => Maxp,
+        (1, 1, 0b110) => Minp,
+        (1, 0, 0b111) => Div,
+        _ => return 0,
     };
-    kind.map_or(0, |k| fp_status_binop(2, k, n as u64, m as u64, r as u64))
+    fp_three_same_status_with_fpcr(2, kind, n.into(), m.into(), 0, r.into(), fpcr)
 }
 
 pub(crate) fn fp_status_estimate(esize: usize, rsqrt: bool, a: u64, result: u64) -> u32 {
@@ -281,8 +258,8 @@ pub(crate) fn fp_status_estimate_with_fpcr(
     result: u64,
     fpcr: u32,
 ) -> u32 {
-    if fpcr & FPCR_AH != 0 {
-        return 0;
+    if alternate::is_alternate(fpcr) {
+        return alternate::estimate(esize, rsqrt, a, fpcr).1;
     }
     let a_flushed = fp_flush_input_bits_with_fpcr(a, (esize * 8) as u32, fpcr);
     fp_status_estimate(esize, rsqrt, a_flushed, result) | fp_fz_input_status(esize, a, fpcr)
@@ -349,6 +326,9 @@ pub(crate) fn fp16_two_reg_status_with_fpcr(
     if fpcr & FPCR_AH != 0 && matches!((u, a_bit, opcode), (0, 1, 0b11101) | (1, 1, 0b11101)) {
         return 0;
     }
+    if (u, a_bit, opcode) == (0, 1, 0b11111) {
+        return fp_recpx_status(2, s.into(), fpcr);
+    }
     if fpcr & FPCR_FZ16 == 0 {
         return fp16_two_reg_status(u, a_bit, opcode, s, r);
     }
@@ -398,60 +378,6 @@ pub(crate) fn fp16_two_reg_status_with_fpcr(
         }
         _ => fp16_two_reg_status(u, a_bit, opcode, sf, r),
     }
-}
-
-pub(crate) fn fp_status_cvt_precision(
-    src: u64,
-    src_prec: usize,
-    dst_prec: usize,
-    result: u64,
-) -> u32 {
-    let snan = match src_prec {
-        2 => fp16_is_snan(src as u16),
-        4 => is_snan32(src as u32),
-        _ => is_snan64(src),
-    };
-    if snan {
-        return FPSR_IOC;
-    }
-    let is_nan = match src_prec {
-        2 => fp16_is_nan(src as u16),
-        4 => is_nan32(src as u32),
-        _ => is_nan64(src),
-    };
-    if is_nan {
-        return 0;
-    }
-    let exact = match src_prec {
-        2 => fp16_to_f64(src as u16),
-        4 => f32::from_bits(src as u32) as f64,
-        _ => f64::from_bits(src),
-    };
-    if dst_prec == 8 {
-        0
-    } else {
-        fp_status_from_exact_f64(dst_prec, exact, result)
-    }
-}
-
-pub(crate) fn fp_fz_cvt_output(
-    src: u64,
-    src_prec: usize,
-    dst_prec: usize,
-    result: u64,
-    round_odd: bool,
-    fpcr: u32,
-) -> Option<(u64, u32)> {
-    if fpcr & FPCR_FZ == 0 || !matches!(dst_prec, 4 | 8) || !fp_is_zero_bits(dst_prec, result) {
-        return None;
-    }
-
-    let raw = fp_cvt_elem_raw(src, src_prec, dst_prec, round_odd, fpcr);
-    if !fp_is_tiny_bits(dst_prec, raw) {
-        return None;
-    }
-
-    Some((raw, FPSR_UFC))
 }
 
 pub(crate) fn fp_status_cvt_precision_with_fpcr(
@@ -974,20 +900,14 @@ pub(crate) fn fp_status_unop_with_fpcr(
     result: u64,
     fpcr: u32,
 ) -> u32 {
+    if let (Some(kind), true) = (kind, alternate::is_alternate(fpcr)) {
+        return alternate::two_reg(esize, kind, a, fpcr).1;
+    }
     if matches!(
         kind,
         Some(TwoRegFp::CmGt | TwoRegFp::CmGe | TwoRegFp::CmEq | TwoRegFp::CmLe | TwoRegFp::CmLt)
     ) {
         return fp_status_unop(esize, kind, a, result) | fp_fz_input_status(esize, a, fpcr);
-    }
-    if fpcr & FPCR_AH != 0 && matches!(kind, Some(TwoRegFp::Fsqrt)) {
-        let status = fp_status_unop(esize, kind, a, result);
-        let input_status = fp_fz_input_status(esize, a, fpcr);
-        return if status & FPSR_IOC != 0 {
-            status
-        } else {
-            status | input_status
-        };
     }
     if fp_input_flush_enabled(esize, fpcr)
         && matches!(
@@ -1054,6 +974,9 @@ pub(crate) fn fp_status_fp_to_int_unop_with_fpcr(
     fpcr: u32,
 ) -> u32 {
     use TwoRegFp::*;
+    if alternate::is_alternate(fpcr) {
+        return alternate::two_reg(esize, kind, a, fpcr).1;
+    }
     if fp_input_flush_enabled(esize, fpcr)
         && matches!(
             kind,

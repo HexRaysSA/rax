@@ -31,9 +31,11 @@ mod bextr;
 mod bit;
 mod blocks;
 mod branch;
+mod calls;
 mod carry_rotate;
 mod comparisons;
 mod constant;
+mod distances;
 mod encoding;
 mod exclusive;
 mod fast_atomic;
@@ -46,6 +48,7 @@ mod host;
 mod insn_fallback;
 mod integer;
 mod jit;
+mod kept_values;
 mod lanes;
 mod linked;
 mod logic;
@@ -54,6 +57,7 @@ mod memory;
 mod mov;
 mod operand_table;
 mod ops;
+pub(in crate::lower) mod page_loops;
 mod pauth;
 mod permute;
 mod recent_pages;
@@ -69,6 +73,7 @@ mod shift;
 mod simd;
 mod state_regs;
 mod sysreg;
+mod tagged_pages;
 pub mod tso;
 mod vector_memory;
 mod x86;
@@ -78,6 +83,7 @@ mod x86_simd;
 #[cfg(test)]
 mod address_tests;
 
+pub use calls::{A64Call, A64Return};
 pub use comparisons::aarch64_cmn_shape_valid;
 #[cfg(all(feature = "jit", feature = "guest-arm"))]
 pub(crate) use comparisons::aarch64_hybrid_cmn_shape_valid;
@@ -93,11 +99,12 @@ pub use saturating::aarch64_saturating_shape_valid;
 pub use scalar_simd::integer_scalar_provenance_valid;
 pub use tso::ResolvedTsoStrategy;
 pub use x86::{
-    X86_CALLOUT_DECODED, X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_IRET, X86_CALLOUT_MOVS,
-    X86_CALLOUT_NO_SUCCESSOR, X86_CALLOUT_PLANNED, X86_CALLOUT_READ_MISS, X86_CALLOUT_SIZE_SHIFT,
-    X86_CALLOUT_STOS, X86_CALLOUT_SYSCALL, X86_CALLOUT_SYSRET, X86_CALLOUT_WRITE_MISS,
-    X86A64Callout, X86A64Decode, X86A64InstructionClass, X86A64RegionCode, X86A64RegionOptions,
-    lower_x86_region,
+    X86_CALLOUT_ADDRESS_SHIFT, X86_CALLOUT_DECODED, X86_CALLOUT_HAS_ALTERNATIVE, X86_CALLOUT_IRET,
+    X86_CALLOUT_MOVS, X86_CALLOUT_NO_SUCCESSOR, X86_CALLOUT_PLANNED, X86_CALLOUT_RDTSC,
+    X86_CALLOUT_RDTSCP, X86_CALLOUT_READ_MISS, X86_CALLOUT_SEGMENT_FS, X86_CALLOUT_SEGMENT_GS,
+    X86_CALLOUT_SEGMENT_SHIFT, X86_CALLOUT_SIZE_SHIFT, X86_CALLOUT_STOS, X86_CALLOUT_SYSCALL,
+    X86_CALLOUT_SYSRET, X86_CALLOUT_WRITE_MISS, X86A64Callout, X86A64Decode,
+    X86A64InstructionClass, X86A64RegionCode, X86A64RegionOptions, lower_x86_region,
 };
 #[cfg(any(test, feature = "test-instrumentation"))]
 pub use x86_simd::without_afp_for_test;
@@ -232,6 +239,10 @@ pub struct Aarch64Lowerer {
     recent_pages: bool,
     /// Guest PCs of the accesses that do not.
     scattered_accesses: FastHashSet<u64>,
+    /// Guest PCs of the accesses that compare no tags, if the memory has some.
+    tagged_memory: Option<FastHashSet<u64>>,
+    /// Those of them that expect their host address.
+    expecting: distances::ExpectingLoads,
     /// Use the exclusive monitor of the host for guest exclusives.
     host_monitor: bool,
     /// Cold helper slow paths emitted at the tail of `lower_function`.
@@ -279,6 +290,7 @@ struct BranchFixup {
 #[derive(Clone, Copy)]
 enum BranchFixupKind {
     Uncond,
+    Call,
     Cond { cond: u32 },
     CompareAndBranch { rt: u8, nonzero: bool },
 }
@@ -422,15 +434,48 @@ impl SmirLowerer for Aarch64Lowerer {
         self.mem_helper_fp_state = has_fallbacks || (self.mem_helpers && uses_fp);
         self.pauth_fp_helpers = self.pauth_helpers && uses_fp;
         let operands = operand_table::OperandTable::of(func);
-        self.assign_linked_registers(func, &operands);
-        self.allocate_virtual_frame(func, &operands);
-        self.count_value_readers(func, &operands);
+        loop {
+            let result = self.lower_checked(func, &operands);
+            match &result {
+                Err(error) if self.try_distant_leaves(error) || self.try_named_registers() => {}
+                _ => return result,
+            }
+        }
+    }
+
+    fn code_buffer(&self) -> &CodeBuffer {
+        &self.code
+    }
+
+    fn finalize(&mut self) -> Result<Vec<u8>, LowerError> {
+        Ok(self.code.as_slice().to_vec())
+    }
+}
+
+impl Aarch64Lowerer {
+    /// Lower `func`, which the lowerer accepts.
+    fn lower_checked(
+        &mut self,
+        func: &SmirFunction,
+        operands: &operand_table::OperandTable,
+    ) -> Result<LowerResult, LowerError> {
+        self.count_value_readers(func, operands);
+        let pages = self.assign_linked_registers(func, operands);
+        self.allocate_virtual_frame(func, operands);
+        let result = self.lower_blocks(pages.as_ref().map_or(func, |pages| &pages.func));
+        self.end_page_loops();
+        result
+    }
+
+    /// Emit the code of `func`, whose registers and temporary values have places.
+    fn lower_blocks(&mut self, func: &SmirFunction) -> Result<LowerResult, LowerError> {
         self.code.clear();
         self.block_offsets.clear();
         self.branch_fixups.clear();
         self.relocations.clear();
         self.deferred_mem_slow_paths.clear();
         self.vector_constants.clear();
+        self.find_expecting_loads(func);
 
         let mut entry_offset = self.code.position();
         let has_prologue = self.virtual_frame_size != 0 || self.linked.is_some();
@@ -444,7 +489,10 @@ impl SmirLowerer for Aarch64Lowerer {
         // directly from the prologue into the entry block, while internal
         // backedges targeting `func.entry` jump to `block_offsets[func.entry]`
         // AFTER the prologue without re-allocating stack space.
-        let mut blocks: Vec<&SmirBlock> = func.blocks.iter().collect();
+        let blocks = func.blocks.iter();
+        let mut blocks: Vec<&SmirBlock> = blocks
+            .filter(|block| !self.is_counted_edge(block.id))
+            .collect();
         if has_prologue {
             blocks.sort_by_key(|block| block.id != func.entry);
         }
@@ -457,12 +505,18 @@ impl SmirLowerer for Aarch64Lowerer {
                 })?;
             }
             self.next_block = blocks.get(index + 1).map(|next| next.id);
-            self.lower_block(block)?;
+            if !self.lower_page_block(block)? {
+                self.lower_block(block)?;
+            }
             self.drop_branch_to_next_block();
         }
+        super::positions::note(self.code.position(), super::positions::Position::Cold);
         self.emit_deferred_mem_slow_paths()?;
+        // The accesses of a shared lookup have one of their own out of line.
+        self.emit_other_distances()?;
         self.emit_state_transfer_routines()?;
         self.emit_exit_routines()?;
+        self.emit_return_tables()?;
         self.emit_vector_constants()?;
         self.fixup_branches()?;
 
@@ -479,13 +533,5 @@ impl SmirLowerer for Aarch64Lowerer {
             relocations: self.relocations.clone(),
             stack_size: self.virtual_frame_size as usize,
         })
-    }
-
-    fn code_buffer(&self) -> &CodeBuffer {
-        &self.code
-    }
-
-    fn finalize(&mut self) -> Result<Vec<u8>, LowerError> {
-        Ok(self.code.as_slice().to_vec())
     }
 }

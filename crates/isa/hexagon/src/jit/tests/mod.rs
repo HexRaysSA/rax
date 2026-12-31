@@ -6,6 +6,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
 mod accesses;
 mod batches;
+mod blocks;
 mod census;
 mod clusters;
 mod counters;
@@ -15,6 +16,9 @@ mod encodings;
 mod events;
 mod faults;
 mod floats;
+mod forwarding;
+mod kernels;
+mod loops;
 mod programs;
 mod reservations;
 mod runs;
@@ -23,6 +27,7 @@ mod services;
 mod speed;
 mod stores;
 mod streams;
+mod system;
 mod threads;
 mod unusual;
 mod windows;
@@ -67,6 +72,17 @@ impl Random {
             _ => self.next() as u32,
         }
     }
+}
+
+/// The seed and the number of programs in `RAX_HEXAGON_SEED`, like in `12,40`.
+/// The ignored tests that take them also run without the variable.
+fn chosen_seed() -> (u64, u64) {
+    let text = std::env::var("RAX_HEXAGON_SEED").unwrap_or_else(|_| "1,20".to_owned());
+    let (seed, count) = text.split_once(',').unwrap_or((&text, "1"));
+    let seed: u64 = seed.parse().expect("seed");
+    let count = count.parse().expect("number of programs");
+    // `Random` never leaves zero.
+    (seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1), count)
 }
 
 fn memory() -> Arc<GuestMemoryMmap> {
@@ -125,6 +141,13 @@ fn registers(random: &mut Random, addresses: bool) -> HexagonRegisters {
     }
     regs.set_pc(CODE);
     regs
+}
+
+/// Packets that a CPU has executed in regions, also if the environment lets
+/// `RAX_JIT_VERIFY` repeat them.
+fn native_packets(cpu: &HexagonVcpu) -> u64 {
+    let stats = cpu.jit_stats();
+    stats.region_packets + stats.verified_packets
 }
 
 fn cpu(ram: &Arc<GuestMemoryMmap>, isa: HexagonIsa, regs: &HexagonRegisters) -> HexagonVcpu {

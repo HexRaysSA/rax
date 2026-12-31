@@ -12,6 +12,7 @@
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::fast_tlb::host_supports_lahf_lm;
+use super::host_operand::VectorHostAccess;
 use super::masked_store::MaskedStore;
 use crate::regalloc::PhysReg;
 use crate::{
@@ -96,7 +97,7 @@ impl X86_64Lowerer {
         }
         if index > X86_JIT_VECTOR_SCRATCH_INDEX {
             // The helper also publishes the registers for some lowerings.
-            let is_inline = resident == 32 && !access.publish && Self::host_splits_evex();
+            let is_inline = resident != 0 && !access.publish && Self::host_splits_evex();
             return MaskedStore::from_tag(index)
                 .filter(|_| is_inline)
                 .map(VectorOperand::Masked);
@@ -104,9 +105,8 @@ impl X86_64Lowerer {
         if index < 16 && resident != 0 {
             let direct = match access.size {
                 4 | 8 => !access.is_load,
-                16 | 32 => access.size <= resident,
-                // The state backs the upper half.
-                64 => resident == 32,
+                // The state backs the upper parts.
+                16 | 32 | 64 => true,
                 _ => false,
             };
             return direct.then_some(VectorOperand::Register { resident });
@@ -128,6 +128,13 @@ impl X86_64Lowerer {
         let Some(operand) = self.inline_vector_operand(&access) else {
             return Ok(false);
         };
+        if let VectorOperand::Register { resident } = operand
+            && access.size <= resident
+            && self
+                .try_emit_vector_host_access(&VectorHostAccess::of_move(access, resident), addr)?
+        {
+            return Ok(true);
+        }
         let Some(fast_addr) = self.classify_fast_tlb_addr(addr) else {
             return Ok(false);
         };
@@ -202,13 +209,29 @@ impl X86_64Lowerer {
     /// Transfer `[RSI]` directly from or to a host-resident register. RDI
     /// holds the state pointer.
     fn emit_resident_vector_access(&mut self, access: &VectorMemAccess, resident: u32) {
-        let (rsi, store) = (PhysReg::Rsi, !access.is_load);
-        if access.size < 16 {
-            self.emit_low_element_store(access.index, access.size);
-            return;
+        if access.size > resident {
+            self.emit_split_vector_access(access, resident);
+        } else {
+            self.emit_resident_vector_move(access, resident, PhysReg::Rsi);
         }
-        if access.size == 64 {
-            self.emit_split_vector_access(access);
+        if access.is_load && access.zero_upper {
+            let slot = X86_GUEST_ZMM_OFFSET + i32::from(access.index) * 64;
+            let written = resident.max(access.size) as i32;
+            self.emit_clear_state_words(slot + written, slot + 64);
+        }
+    }
+
+    /// Transfer at most `resident` bytes between `[base]` and a register. This
+    /// does not clear the part of a loaded register that is in the state.
+    pub(super) fn emit_resident_vector_move(
+        &mut self,
+        access: &VectorMemAccess,
+        resident: u32,
+        base: PhysReg,
+    ) {
+        let store = !access.is_load;
+        if access.size < 16 {
+            self.emit_low_element_store(access.index, access.size, base);
             return;
         }
         let width = vector_width(access.size);
@@ -217,26 +240,24 @@ impl X86_64Lowerer {
         // clears.
         let merges = access.is_load && !access.zero_upper && access.size < resident;
         if self.sse_xmm16_vector_state || merges {
-            self.emit_sse2_unaligned_xmm_mem(register, rsi, 0, DispSize::Auto, store);
+            self.emit_sse2_unaligned_xmm_mem(register, base, 0, DispSize::Auto, store);
         } else {
-            self.emit_vex_unaligned_vector_mem(register, rsi, 0, width, store);
-        }
-        if access.is_load && access.zero_upper {
-            let slot = X86_GUEST_ZMM_OFFSET + i32::from(access.index) * 64;
-            self.emit_clear_state_words(slot + resident as i32, slot + 64);
+            self.emit_vex_unaligned_vector_mem(register, base, 0, width, store);
         }
     }
 
-    /// `MOVD` or `MOVQ` from register `index` to `[RSI]`.
-    fn emit_low_element_store(&mut self, index: u8, size: u32) {
+    /// `MOVD` or `MOVQ` from register `index` to `[base]`.
+    fn emit_low_element_store(&mut self, index: u8, size: u32, base: PhysReg) {
         let register = PhysReg::Xmm(index);
-        let extension = register.vec_ext();
+        let (extension, base_extension) = (register.vec_ext(), base.vec_ext());
         let opcode = if size == 4 { 0x7E } else { 0xD6 };
         let mut emitter = X86Emitter::new(&mut self.code);
         if self.sse_xmm16_vector_state {
             emitter.code.emit_u8(0x66);
-            if extension != 0 {
-                emitter.code.emit_u8(0x40 | (extension << 2));
+            if extension | base_extension != 0 {
+                emitter
+                    .code
+                    .emit_u8(0x40 | (extension << 2) | base_extension);
             }
             emitter.code.emit_u8(0x0F);
         } else {
@@ -247,32 +268,54 @@ impl X86_64Lowerer {
                 false,
                 extension,
                 0,
-                0,
+                base_extension,
                 0,
             );
         }
         emitter.code.emit_u8(opcode);
-        emitter.emit_modrm_mem_disp(register, PhysReg::Rsi, 0, DispSize::Auto);
+        emitter.emit_modrm_mem_disp(register, base, 0, DispSize::Auto);
     }
 
-    /// Transfer 64 bytes between `[RSI]` and a register whose low half is in a
-    /// host register. RDI holds the state pointer.
-    fn emit_split_vector_access(&mut self, access: &VectorMemAccess) {
-        const HALF: i32 = 32;
+    /// Transfer 32 or 64 bytes between `[RSI]` and a register of which the first
+    /// `resident` bytes are in a host register. RDI holds the state pointer.
+    fn emit_split_vector_access(&mut self, access: &VectorMemAccess, resident: u32) {
         let (rsi, rdi) = (PhysReg::Rsi, PhysReg::Rdi);
-        let upper = X86_GUEST_ZMM_OFFSET + i32::from(access.index) * 64 + HALF;
-        let register = PhysReg::Ymm(access.index);
-        let width = VecWidth::V256;
+        let slot = X86_GUEST_ZMM_OFFSET + i32::from(access.index) * 64;
+        let upper_parts = (resident as i32..access.size as i32).step_by(resident as usize);
         if access.is_load {
-            self.emit_vex_unaligned_vector_mem(register, rsi, HALF, width, false);
-            self.emit_vex_unaligned_vector_mem(register, rdi, upper, width, true);
-            self.emit_vex_unaligned_vector_mem(register, rsi, 0, width, false);
+            for part in upper_parts {
+                self.emit_full_register_move(access.index, rsi, part, false);
+                self.emit_full_register_move(access.index, rdi, slot + part, true);
+            }
+            self.emit_full_register_move(access.index, rsi, 0, false);
         } else {
-            self.emit_vex_unaligned_vector_mem(register, rsi, 0, width, true);
-            self.emit_borrowed_vector(true);
-            self.emit_vex_unaligned_vector_mem(PhysReg::Ymm(0), rdi, upper, width, false);
-            self.emit_vex_unaligned_vector_mem(PhysReg::Ymm(0), rsi, HALF, width, true);
-            self.emit_borrowed_vector(false);
+            self.emit_full_register_move(access.index, rsi, 0, true);
+            let free = self.free_vector();
+            self.emit_borrowed_vector(free, true);
+            let copy = free.unwrap_or(0);
+            for part in upper_parts {
+                self.emit_full_register_move(copy, rdi, slot + part, false);
+                self.emit_full_register_move(copy, rsi, part, true);
+            }
+            self.emit_borrowed_vector(free, false);
+        }
+    }
+
+    /// Copy between `[base + displacement]` and all resident bytes of host
+    /// register `index`.
+    fn emit_full_register_move(
+        &mut self,
+        index: u8,
+        base: PhysReg,
+        displacement: i32,
+        store: bool,
+    ) {
+        if self.avx_ymm16_vector_state {
+            let (register, width) = (PhysReg::Ymm(index), VecWidth::V256);
+            self.emit_vex_unaligned_vector_mem(register, base, displacement, width, store);
+        } else {
+            let register = PhysReg::Xmm(index);
+            self.emit_sse2_unaligned_xmm_mem(register, base, displacement, DispSize::Auto, store);
         }
     }
 
@@ -325,17 +368,23 @@ impl X86_64Lowerer {
                 let resident = access.preserve_vectors;
                 let avx = resident && self.avx_ymm16_vector_state;
                 let piece = if avx && access.size >= 32 { 32 } else { 16 };
-                if resident && !published {
-                    self.emit_borrowed_vector(true);
+                // Without a guest value in the host, every register is free.
+                let free = if resident {
+                    self.free_vector()
+                } else {
+                    Some(0)
+                };
+                let copy = free.unwrap_or(0);
+                if !published {
+                    self.emit_borrowed_vector(free, true);
                 }
                 for start in (0..size).step_by(piece) {
                     for ((base, displacement), store) in [(source, false), (destination, true)] {
                         let displacement = displacement + start;
                         if avx {
                             let width = vector_width(piece as u32);
-                            let register = vector_register(0, width);
                             self.emit_vex_unaligned_vector_mem(
-                                register,
+                                vector_register(copy, width),
                                 base,
                                 displacement,
                                 width,
@@ -343,7 +392,7 @@ impl X86_64Lowerer {
                             );
                         } else {
                             self.emit_sse2_unaligned_xmm_mem(
-                                PhysReg::Xmm(0),
+                                PhysReg::Xmm(copy),
                                 base,
                                 displacement,
                                 DispSize::Auto,
@@ -352,9 +401,7 @@ impl X86_64Lowerer {
                         }
                     }
                 }
-                if resident {
-                    self.emit_borrowed_vector(false);
-                }
+                self.emit_borrowed_vector(free, false);
             }
         }
         if access.is_load && access.zero_upper {
@@ -362,30 +409,18 @@ impl X86_64Lowerer {
         }
     }
 
-    /// Save or restore guest vector register 0 through its own state slot,
-    /// which holds no architectural value while the register is resident.
-    fn emit_borrowed_vector(&mut self, store: bool) {
-        // Only the lowerings of EVEX instructions get here with a value to save.
-        // A region with a vector frame has none of them, or it has ZMM registers
-        // and no inline access.
-        debug_assert!(!store || self.exits_with_vectors());
-        let rdi = PhysReg::Rdi;
-        if self.avx_ymm16_vector_state {
-            self.emit_vex_unaligned_vector_mem(
-                PhysReg::Ymm(0),
-                rdi,
-                X86_GUEST_ZMM_OFFSET,
-                VecWidth::V256,
-                store,
-            );
-        } else {
-            self.emit_sse2_unaligned_xmm_mem(
-                PhysReg::Xmm(0),
-                rdi,
-                X86_GUEST_ZMM_OFFSET,
-                DispSize::Auto,
-                store,
-            );
+    /// Host vector register without a guest value.
+    fn free_vector(&self) -> Option<u8> {
+        let unused = self.unused_vector_registers();
+        unused.checked_ilog2().map(|register| register as u8)
+    }
+
+    /// Without a `free` register, save or restore guest vector register 0
+    /// through its own state slot. While the register is in the host, the slot
+    /// may change to its current value.
+    fn emit_borrowed_vector(&mut self, free: Option<u8>, store: bool) {
+        if free.is_none() {
+            self.emit_full_register_move(0, PhysReg::Rdi, X86_GUEST_ZMM_OFFSET, store);
         }
     }
 

@@ -66,10 +66,8 @@ impl AArch64Cpu {
     /// Execute SVE FP predicated operations.
     /// FEAT_SVE_B16B16 bf16 data-processing. Returns `Some(result)` if `insn` is
     /// a recognised bf16 op, else `None` (so the caller continues its normal
-    /// f16/f32/f64 dispatch). All forms are 8-bit-exponent bf16 with FPCR-default
-    /// (round-to-nearest, no flush, propagate-NaN) handling via `bf16_binop` /
-    /// `bf16_fma`. The bf16 ops occupy the size==00 encoding slots (and, for the
-    /// indexed forms, use bit22 as the high index bit).
+    /// f16/f32/f64 dispatch). The bf16 ops occupy the size==00 encoding slots
+    /// (and, for the indexed forms, use bit22 as the high index bit).
     pub(crate) fn try_exec_sve_bf16(&mut self, insn: u32) -> Option<Result<CpuExit, ArmError>> {
         let top = (insn >> 24) & 0xFF;
         let zd = (insn & 0x1F) as usize;
@@ -93,11 +91,13 @@ impl AArch64Cpu {
                 let m = self.v[((insn >> 16) & 0x1F) as usize].to_le_bytes();
                 let mut dst = [0u8; 16];
                 for e in 0..8 {
-                    let r = bf16_binop(
+                    let (r, status) = bf16_binop(
                         kind,
                         read_elem(&n, e * 2, 2) as u16,
                         read_elem(&m, e * 2, 2) as u16,
+                        self.fpcr,
                     );
+                    self.fpsr |= status;
                     write_elem(&mut dst, e * 2, 2, r as u64);
                 }
                 self.v[zd] = u128::from_le_bytes(dst);
@@ -127,11 +127,13 @@ impl AArch64Cpu {
                     if (pred >> (e * 2)) & 1 == 0 {
                         continue;
                     }
-                    let r = bf16_binop(
+                    let (r, status) = bf16_binop(
                         kind,
                         read_elem(&dn, e * 2, 2) as u16,
                         read_elem(&m, e * 2, 2) as u16,
+                        self.fpcr,
                     );
+                    self.fpsr |= status;
                     write_elem(&mut dst, e * 2, 2, r as u64);
                 }
                 self.v[zd] = u128::from_le_bytes(dst);
@@ -153,12 +155,14 @@ impl AArch64Cpu {
                     if (pred >> (e * 2)) & 1 == 0 {
                         continue;
                     }
-                    let r = bf16_fma(
+                    let (r, status) = bf16_fma(
                         read_elem(&a, e * 2, 2) as u16,
                         read_elem(&n, e * 2, 2) as u16,
                         read_elem(&m, e * 2, 2) as u16,
                         sub,
+                        self.fpcr,
                     );
+                    self.fpsr |= status;
                     write_elem(&mut dst, e * 2, 2, r as u64);
                 }
                 self.v[zd] = u128::from_le_bytes(dst);
@@ -179,12 +183,13 @@ impl AArch64Cpu {
                 let d = self.v[zd].to_le_bytes();
                 let mut dst = [0u8; 16];
                 for e in 0..8 {
-                    let lo = bf16_binop(
-                        FpKind::MaxNm,
-                        read_elem(&n, e * 2, 2) as u16,
+                    let (r, status) = bf16_clamp(
                         read_elem(&d, e * 2, 2) as u16,
+                        read_elem(&n, e * 2, 2) as u16,
+                        read_elem(&m, e * 2, 2) as u16,
+                        self.fpcr,
                     );
-                    let r = bf16_binop(FpKind::MinNm, lo, read_elem(&m, e * 2, 2) as u16);
+                    self.fpsr |= status;
                     write_elem(&mut dst, e * 2, 2, r as u64);
                 }
                 self.v[zd] = u128::from_le_bytes(dst);
@@ -210,11 +215,13 @@ impl AArch64Cpu {
             let mut dst = [0u8; 16];
             for e in 0..8 {
                 let ne = read_elem(&n, e * 2, 2) as u16;
-                let r = if mul {
-                    bf16_binop(FpKind::Mul, ne, mb)
+                let (r, status) = if mul {
+                    bf16_binop(FpKind::Mul, ne, mb, self.fpcr)
                 } else {
-                    bf16_fma(read_elem(&a, e * 2, 2) as u16, ne, mb, sub)
+                    let addend = read_elem(&a, e * 2, 2) as u16;
+                    bf16_fma(addend, ne, mb, sub, self.fpcr)
                 };
+                self.fpsr |= status;
                 write_elem(&mut dst, e * 2, 2, r as u64);
             }
             self.v[zd] = u128::from_le_bytes(dst);

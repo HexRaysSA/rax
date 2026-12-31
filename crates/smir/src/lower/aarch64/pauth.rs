@@ -172,56 +172,14 @@ impl Aarch64Lowerer {
     fn pauth_spill(&mut self) -> Result<(), LowerError> {
         self.emit_mem_helper_spill()?;
         if self.pauth_fp_helpers && !self.mem_helper_fp_state {
-            self.emit_simd_spill_all();
-            self.emit_sysreg(9, ArmReg::Fpcr, true)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0,
-                Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpsr, true)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                0,
-                Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
-            );
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                1,
-                Aarch64GuestRegs::HOST_FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
-            self.emit_mov_imm(9, 0, OpWidth::W64)?;
-            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+            self.emit_vector_state_spill()?;
         }
         Ok(())
     }
 
     fn pauth_reload(&mut self) -> Result<(), LowerError> {
         if self.pauth_fp_helpers && !self.mem_helper_fp_state {
-            self.emit_simd_reload_all();
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                1,
-                Aarch64GuestRegs::FPCR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpcr, false)?;
-            self.emit_ldst_unsigned(
-                9,
-                A64_STATE_REG,
-                3,
-                1,
-                Aarch64GuestRegs::FPSR_OFFSET as u32 / 8,
-            );
-            self.emit_sysreg(9, ArmReg::Fpsr, false)?;
+            self.emit_vector_state_reload()?;
         }
         self.emit_mem_helper_reload()
     }

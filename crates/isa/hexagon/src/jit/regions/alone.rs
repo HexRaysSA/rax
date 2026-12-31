@@ -67,7 +67,7 @@ impl HexagonVcpu {
             // `serve_elements` has tested the same bytes in the same map.
             changed |= stored.expect("writable elements");
         }
-        self.retire_native(1);
+        self.retire_native(regions, 1, false);
         self.exchange_interrupts(regions);
         let stats = &mut self.jit.stats;
         stats.marked_stores += u64::from(marked);
@@ -103,6 +103,7 @@ impl HexagonVcpu {
             let (index, miss) = match exit {
                 RegionExit::Leave { pc } | RegionExit::Budget { pc } => return Some(Ok(pc)),
                 RegionExit::Packet { index, miss } => (index, miss),
+                RegionExit::Switch { .. } => unreachable!("traps and returns have no access"),
             };
             if retired != 0 {
                 return Some(Ok(regions.region(last).pc(index)));

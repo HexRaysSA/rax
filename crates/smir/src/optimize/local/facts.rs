@@ -95,6 +95,11 @@ impl Facts {
         }
     }
 
+    /// Let `known` hold for `register` at the start of the block.
+    pub(in crate::optimize) fn assume(&mut self, register: VReg, known: KnownBits) {
+        self.registers.get_or_default(register).known = known;
+    }
+
     /// Record `op`, the next operation of the block. `exits` tells whether the
     /// interpreter can take over at `op` and observe the registers before it.
     pub(in crate::optimize) fn record(&mut self, op: &SmirOp, guest: Guest, exits: bool) {

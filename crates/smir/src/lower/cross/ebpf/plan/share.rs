@@ -57,13 +57,14 @@ impl Object {
 }
 
 /// The values of the guest registers at one point of a block.
-struct Symbols {
+pub(super) struct Symbols {
     registers: [Symbol; 11],
     origins: u32,
 }
 
 impl Symbols {
-    fn new() -> Self {
+    /// Unknown values, as at the start of a block.
+    pub fn new() -> Self {
         let unknown = Symbol {
             origin: 0,
             distance: 0,
@@ -74,6 +75,11 @@ impl Symbols {
         };
         symbols.forget_all();
         symbols
+    }
+
+    /// Number of the unknown value that `register` has a constant distance to.
+    pub fn origin(&self, register: u8) -> u32 {
+        self.registers[usize::from(register)].origin
     }
 
     fn forget(&mut self, register: u8) {
@@ -102,7 +108,7 @@ impl Symbols {
     }
 
     /// Follow the writes of `operation`.
-    fn update(&mut self, operation: &Operation) {
+    pub fn update(&mut self, operation: &Operation) {
         match *operation {
             Operation::Move {
                 dst: Place::Register(dst),
@@ -199,12 +205,22 @@ impl Plan {
             .iter_mut()
             .flat_map(|function| &mut function.blocks);
         for block in blocks {
-            share_checks(&mut block.operations, window, least);
+            let checked = share_checks(&mut block.operations, window, least);
+            for (start, _) in &mut block.starts {
+                // The check belongs to the instruction of its first access.
+                *start += checked.partition_point(|&first| first < *start);
+            }
         }
     }
 }
 
-fn share_checks(operations: &mut Vec<Operation>, window: Option<EbpfFrameWindow>, least: usize) {
+/// Returns the former positions of the accesses that got a check in front of
+/// them, in ascending order.
+fn share_checks(
+    operations: &mut Vec<Operation>,
+    window: Option<EbpfFrameWindow>,
+    least: usize,
+) -> Vec<usize> {
     let mut objects = find_objects(operations, window);
     objects.retain(|object| object.fields.len() >= least);
 
@@ -226,11 +242,8 @@ fn share_checks(operations: &mut Vec<Operation>, window: Option<EbpfFrameWindow>
                     slot,
                     offset: (field.start - object.start) as i32,
                 });
-                address.get_or_insert(Address {
-                    base: field_address.base,
-                    offset: field_address.offset - (field.start - object.start),
-                    located: None,
-                });
+                let start = field_address.offset - (field.start - object.start);
+                address.get_or_insert(Address::new(field_address.base, start));
             }
         }
         if let Some(address) = address {
@@ -243,8 +256,9 @@ fn share_checks(operations: &mut Vec<Operation>, window: Option<EbpfFrameWindow>
             checks.push((first, check));
         }
     }
-    if checks.is_empty() {
-        return;
+    let checked: Vec<usize> = checks.iter().map(|&(first, _)| first).collect();
+    if checked.is_empty() {
+        return checked;
     }
 
     let mut checks = checks.into_iter().peekable();
@@ -255,6 +269,7 @@ fn share_checks(operations: &mut Vec<Operation>, window: Option<EbpfFrameWindow>
         }
         operations.push(operation);
     }
+    checked
 }
 
 #[cfg(test)]
@@ -272,11 +287,7 @@ mod tests {
     }
 
     fn address(base: u8, offset: i64) -> Address {
-        Address {
-            base: Value::Register(base),
-            offset,
-            located: None,
-        }
+        Address::new(Value::Register(base), offset)
     }
 
     fn load(dst: u8, base: u8, offset: i64, bytes: u32) -> Operation {

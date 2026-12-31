@@ -12,11 +12,12 @@ const LOAD_X5_X1_OTHER: u32 = 0xf960_0025;
 const LOAD_X5_X4: u32 = 0xf940_0085; // ldr x5, [x4]
 /// `eor x1, x1, #0x4000`, which changes between `USER_DATA` and `OTHER_DATA`.
 const EOR_X1_PAGES: u32 = 0xd272_0021;
+const UDIV_X1_X7: u32 = 0x9ac7_0821; // udiv x1, x1, x7
 const ADD_X0_X5: u32 = 0x8b05_0000;
 const SUBS_X3_1: u32 = 0xf100_0463;
 
 /// Rounds in which one changing access is reported twice.
-const ROUNDS: u64 = 2 * CHANGES_PER_REPORT + 2000;
+pub(super) const ROUNDS: u64 = 2 * CHANGES_PER_REPORT + 2000;
 
 /// A load whose address is in two pages by turns.
 const ALTERNATING: [u32; 5] = [
@@ -60,28 +61,28 @@ fn data(cpu: &AArch64Cpu, page: u64) -> u64 {
 }
 
 /// The region at the start.
-fn region(cpu: &AArch64Cpu) -> &Arc<MultiBlockRegion> {
+pub(super) fn region(cpu: &AArch64Cpu) -> &Arc<MultiBlockRegion> {
     let key = (CODE, cpu.jit_mode_tag());
     &cpu.jit.multi_cache[&key]
 }
 
 /// The scattered accesses that the region at the start knows.
-fn known(cpu: &AArch64Cpu) -> &FastHashSet<u64> {
+pub(super) fn known(cpu: &AArch64Cpu) -> &FastHashSet<u64> {
     &region(cpu).code.scattered
 }
 
-fn accesses<const N: usize>(pcs: [u64; N]) -> FastHashSet<u64> {
+pub(super) fn accesses<const N: usize>(pcs: [u64; N]) -> FastHashSet<u64> {
     pcs.into_iter().collect()
 }
 
 /// Regions that the CPU has compiled and that it has got from others.
-fn regions(cpu: &AArch64Cpu) -> [u64; 2] {
+pub(super) fn regions(cpu: &AArch64Cpu) -> [u64; 2] {
     let stats = cpu.jit.stats.as_ref().unwrap();
     [stats.compiled_regions, stats.reused_regions]
 }
 
 /// Changes of a page until the next report.
-fn changes_left(cpu: &AArch64Cpu) -> u64 {
+pub(super) fn changes_left(cpu: &AArch64Cpu) -> u64 {
     let registers = cpu.jit.guest_regs_pool.as_ref();
     registers.map_or(CHANGES_PER_REPORT, |registers| registers.page_changes_left)
 }
@@ -132,14 +133,17 @@ fn accesses_that_stay_in_their_pages_keep_the_comparison() {
 
 #[test]
 fn one_of_two_accesses_through_a_register_keeps_the_comparison() {
+    // The division keeps the loop from translating both addresses only once.
     let program = [
         LOAD_X5_X1,
         LOAD_X5_X1_OTHER,
         ADD_X0_X5,
+        UDIV_X1_X7,
         SUBS_X3_1,
-        0x54ff_ff81, // b.ne .-16
+        0x54ff_ff61, // b.ne .-20
     ];
     let mut cpu = cpu(&program);
+    cpu.set_x(7, 1);
     let addends = [OTHER_DATA; 2].map(|page| data(&cpu, page));
     run(&mut cpu, &program, 2 * ROUNDS, addends);
     let scattered = known(&cpu);

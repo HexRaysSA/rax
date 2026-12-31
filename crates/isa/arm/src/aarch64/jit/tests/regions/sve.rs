@@ -109,6 +109,36 @@ fn floating_point_loops_only_compute_active_elements() {
 }
 
 #[test]
+fn whole_vectors_of_small_elements_are_stored_in_native_code() {
+    const INCB_X3: u32 = 0x0430_e3e3;
+    const INCH_X3: u32 = 0x0470_e3e3;
+    // for (i = 0; i < n; i++) y[i] = x[i];
+    for (load, store, increment, name) in [
+        // ld1b {z0.b}, p0/z, [x0, x3]; st1b {z0.b}, p0, [x1, x3]
+        (0xa403_4000, 0xe403_4020, INCB_X3, "bytes"),
+        // ld1h {z0.h}, p0/z, [x0, x3, lsl #1]; st1h {z0.h}, p0, [x1, x3, lsl #1]
+        (0xa4a3_4000, 0xe4a3_4020, INCH_X3, "halfwords"),
+        // ld1b {z0.h}, p0/z, [x0, x3]; st1b {z0.h}, p0, [x1, x3]
+        (0xa423_4000, 0xe423_4020, INCH_X3, "bytes in halfwords"),
+    ] {
+        let program = [
+            PTRUE_P0,
+            load, // loop
+            store,
+            increment,
+            0xeb02_007f, // cmp x3, x2
+            0x54ff_ff83, // b.lo loop
+        ];
+        let context = format!("copy of {name}");
+        let cpu = compare_loop(&context, &program, |cpu| cpu.set_x(2, 0x200));
+        for (index, expected) in initial_words(SOURCE, 0x80).into_iter().enumerate() {
+            let stored = word(&cpu, DESTINATION + 4 * index as u64);
+            assert_eq!(stored, expected, "{context}, word {index}");
+        }
+    }
+}
+
+#[test]
 fn a_conditional_sum_stays_in_native_code() {
     // for (i = 0; i < n; i++) if (x[i] > 0) sum += x[i];
     let program = [

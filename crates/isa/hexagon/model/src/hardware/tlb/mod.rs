@@ -1,9 +1,11 @@
 //! Software-managed JTLB shared by all processor threads. V69 PRM pp.318–319,344–345.
 //! The sim configuration has 128 entries. Its index wrap and physical
 //! page descriptor follow Qualcomm hex_mmu.c and hexagon_tlb.c.
+mod keys;
 mod translation;
 use super::{Hardware, version::Version};
 use crate::decode::TlbCommand;
+use keys::Keys;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
@@ -18,10 +20,31 @@ pub(super) const LOCK_MASK: u32 = TLB_LOCK | K0_LOCK;
 pub(super) const COUNT: u32 = 128;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Banks")]
 pub(super) struct Tlb {
     banks: [[u64; 32]; 4],
-    #[serde(skip, default = "Version::next")]
+    #[serde(skip)]
     pub(super) version: Version,
+    /// Follows from the entries.
+    #[serde(skip)]
+    keys: Keys,
+}
+
+/// What a checkpoint has of the translation buffer.
+#[derive(Deserialize)]
+#[serde(rename = "Tlb")]
+struct Banks {
+    banks: [[u64; 32]; 4],
+}
+
+impl From<Banks> for Tlb {
+    fn from(Banks { banks }: Banks) -> Self {
+        Self {
+            banks,
+            version: Version::next(),
+            keys: Keys::new(banks.iter().flatten().copied().map(Entry)),
+        }
+    }
 }
 
 /// The entries at the time when something was derived from translations.
@@ -88,8 +111,12 @@ impl Entry {
         ((self.key() ^ key) & VPN) >> (shift - 12) == 0
     }
 
-    fn matches(self, key: u32) -> bool {
-        self.accepts(key) && self.contains(key, self.page_shift())
+    /// Bits of a key that have to equal the ones of this entry. None if it
+    /// translates nothing.
+    fn compared(self) -> Option<u32> {
+        let pages = VPN >> (self.page_shift() - 12) << (self.page_shift() - 12);
+        let space = if self.global() { 0 } else { 0x7f << 20 };
+        self.valid().then_some(space | pages)
     }
 
     /// First and last address of its page.
@@ -113,14 +140,16 @@ impl Entry {
 impl Tlb {
     fn write(&mut self, slot: u8, value: u64) {
         self.banks[usize::from(slot >> 5)][usize::from(slot & 31)] = value;
+        self.keys.set(slot.into(), Entry(value));
         self.version = Version::next();
     }
 
     fn invalidate(&mut self, asid: u8) {
-        for raw in self.banks.iter_mut().flatten() {
+        for (index, raw) in self.banks.iter_mut().flatten().enumerate() {
             let entry = Entry(*raw);
             if !entry.global() && entry.asid() == asid {
                 *raw &= !VALID;
+                self.keys.set(index, Entry(*raw));
             }
         }
         self.version = Version::next();
@@ -135,10 +164,15 @@ impl Tlb {
         self.banks.iter().flatten().copied().map(Entry)
     }
 
+    /// Entries that translate the page of the key.
+    fn matching(&self, key: u32) -> impl Iterator<Item = Entry> + '_ {
+        let entries = self.banks.as_flattened();
+        self.keys.matching(key).map(|index| Entry(entries[index]))
+    }
+
     fn probe(&self, key: u32) -> u32 {
-        self.entries()
-            .position(|e| e.matches(key))
-            .map_or(MISS, |n| n as u32)
+        let first = self.keys.matching(key).next();
+        first.map_or(MISS, |index| index as u32)
     }
 
     fn overlap(&self, value: u64) -> u32 {
@@ -244,6 +278,51 @@ mod tests {
     /// An entry for 4 KiB, or 4 KiB times a power of four.
     fn entry(page: u64, power: u32, asid: u64) -> u64 {
         VALID_ENTRY | asid << 52 | page << 32 | 1 << power
+    }
+
+    /// The entries that translate a page, by the definition of their fields.
+    fn searched(tlb: &Tlb, key: u32) -> Vec<usize> {
+        let is_match = |(index, entry): (usize, Entry)| {
+            let page = entry.contains(key, entry.page_shift());
+            (entry.accepts(key) && page).then_some(index)
+        };
+        tlb.entries().enumerate().filter_map(is_match).collect()
+    }
+
+    #[test]
+    fn the_search_finds_every_entry_of_a_page_in_order() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut tlb = Tlb::default();
+        assert_eq!(tlb.probe(0), MISS);
+        let mut found = [0; 3];
+        for turn in 0..4000 {
+            // Few pages and address spaces, so that several entries match.
+            // Others have no marker of their size, or are not valid.
+            let raw = random();
+            let markers = [raw & 0x3ff, 1 << (raw % 10), 1, 0][(raw >> 12) as usize & 3];
+            let key = (raw >> 20 & 3) << 52 | (raw >> 24 & 0xf_0033) << 32;
+            let value = raw & 0xc000_0000_ff00_0000 | key | markers;
+            tlb.write((raw >> 56) as u8 & 127, value);
+            if turn % 500 == 499 {
+                tlb.invalidate((raw >> 20 & 3) as u8);
+            }
+            // A guest can set the other bits of the operand of TLBP.
+            let key = random() as u32 & 0xf83f_0033;
+            let expected = searched(&tlb, key);
+            assert_eq!(tlb.keys.matching(key).collect::<Vec<_>>(), expected);
+            let first = expected.first().map_or(MISS, |&index| index as u32);
+            assert_eq!(tlb.probe(key), first);
+            found[expected.len().min(2)] += 1;
+        }
+        assert!(found.iter().all(|&count| count > 100), "{found:?}");
+        let banks = tlb.banks;
+        assert_eq!(Tlb::from(Banks { banks }).keys, tlb.keys);
     }
 
     #[test]

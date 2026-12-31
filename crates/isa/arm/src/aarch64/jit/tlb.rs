@@ -13,10 +13,14 @@
 //!
 //! Soundness invariants:
 //! - Entries are only populated when `AArch64Cpu` has no active watchpoints,
-//!   little-endian data access (`!is_big_endian()`), no alignment checking
-//!   (`SCTLR.A == 0`), no MTE tag checking, and no TBI tag stripping mismatch
-//!   (TBI-enabled ranges only cache untagged `top_byte == 0` pages where VA
-//!   bits `[63:56] == 0` match `vpage_tag` directly).
+//!   little-endian data access (`!is_big_endian()`) and no alignment checking
+//!   (`SCTLR.A == 0`).
+//! - Ordinary entries hold whole addresses, so an address with a tag in a top byte
+//!   that TBI ignores misses them. In a memory with allocation tags, such an address
+//!   finds an [`A64TaggedPage`] in the same table, which only native code uses. A
+//!   page whose accesses have to have a matching tag has no ordinary entry: native
+//!   code compares the tags, and all other accesses go through
+//!   `ArmMemory::check_tags`.
 //! - An access does not check the alignment of SP. While `SCTLR.SA` or `SA0`
 //!   applies, a region is only entered with an aligned SP if it accesses memory
 //!   through that SP, and it checks SP itself after instructions that could
@@ -59,6 +63,7 @@ use rax_core::sync::kick_bits;
 use rax_memory::atomic_ram::{atomic_load_le_ptr, atomic_store_le_ptr};
 use rax_model_arm::aarch64::control::sctlr;
 use rax_smir::abi::aarch64::recent_pages::A64FastTlbTable;
+use rax_smir::abi::aarch64::tagged_pages::{A64_TAG_GRANULE, A64TaggedPage};
 use rax_smir::abi::aarch64::{A64FastTlbEntry, Aarch64GuestRegs};
 
 /// The table of native code that must not access memory inline.
@@ -67,6 +72,9 @@ static EMPTY_TABLE: A64FastTlbTable = A64FastTlbTable::EMPTY;
 /// Marks a `MissedPages` slot as empty. No instruction accesses its last byte
 /// through a mapping, because the byte after it has no address.
 const NO_MISS: u64 = u64::MAX;
+
+/// The bits of an address that TBI excludes from the translation.
+const TOP_BYTE: u64 = 0xff << 56;
 
 /// Removing this many pages from a table takes less time than writing all of its
 /// entries. An embedder can require that for every few instructions.
@@ -99,6 +107,7 @@ impl Table {
         self.inserted.clear();
     }
 
+    /// Drop the entries for the page of `va`, an address without a tag.
     fn remove(&mut self, va: u64) {
         self.native.remove(va & !0xfff);
     }
@@ -111,14 +120,65 @@ impl Table {
     /// Map `va_page` to the page at `target`, a host address or, in the table of
     /// observed pages, a physical one.
     fn insert(&mut self, va_page: u64, target: u64) {
-        debug_assert_eq!(va_page & 0xfff, 0);
-        if self.inserted.len() <= FEW_PAGES && !self.inserted.contains(&va_page) {
-            self.inserted.push(va_page);
-        }
+        self.note_inserted(va_page);
         self.native.insert(A64FastTlbEntry {
             vpage_tag: va_page,
             host_addend: target.wrapping_sub(va_page),
         });
+    }
+
+    /// Add the entry that a page of a memory with tags has next to its other one, or
+    /// in its place if accesses to it are checked.
+    fn insert_tagged(&mut self, page: A64TaggedPage) {
+        self.note_inserted(page.page);
+        self.native.insert_tagged(page);
+    }
+
+    fn note_inserted(&mut self, va_page: u64) {
+        debug_assert_eq!(va_page & 0xfff, 0);
+        if self.inserted.len() <= FEW_PAGES && !self.inserted.contains(&va_page) {
+            self.inserted.push(va_page);
+        }
+    }
+
+    /// Whether the table already has every entry that an access to `va` can use.
+    /// `is_canonical` tells whether the address has no tag.
+    fn is_complete(&self, va: u64, is_canonical: bool, has_tags: bool) -> bool {
+        let has_ordinary = self.address(va, 1).is_some();
+        if !has_tags {
+            return has_ordinary;
+        }
+        self.native.tagged_page(va).is_some_and(|page| {
+            has_ordinary || !is_canonical || page.host & A64TaggedPage::CHECKED != 0
+        })
+    }
+
+    /// The host address of the `bytes` bytes at `va` for an access of native code
+    /// that compares tags where the page needs it.
+    fn checked_address(&self, va: u64, bytes: usize) -> Option<u64> {
+        if let Some(host) = self.address(va, bytes) {
+            return Some(host);
+        }
+        let page = self.native.tagged_page(va)?;
+        let offset = va & 0xfff;
+        let end = offset + bytes as u64;
+        if end > 4096 {
+            return None;
+        }
+        let granules = offset / A64_TAG_GRANULE..end.div_ceil(A64_TAG_GRANULE);
+        let logical = (va >> 56) as u8 & 0xf;
+        let matches = page.host & A64TaggedPage::CHECKED == 0
+            || granules.into_iter().all(|granule| {
+                // SAFETY: a valid entry has the address of the 256 tags of its page,
+                // which live as long as the page. Other threads write them only as
+                // bytes or atomically.
+                let tag = unsafe {
+                    let address = (page.tags + granule) as *const u8;
+                    atomic_load_le_ptr(address, 1, Ordering::Relaxed)
+                };
+                tag as u8 == logical
+            });
+        matches.then_some((page.host & !A64TaggedPage::CHECKED) + offset)
     }
 
     /// The address that the `width` bytes at `va` map to if one entry covers
@@ -238,12 +298,18 @@ impl A64FastTlb {
         level
     }
 
-    /// Host address of the byte at `va` for an access of native code at `el`.
+    /// Host address of the byte at `va` for an access of native code at `el` that
+    /// compares no tag. `None` if the address has a tag or needs one.
     #[inline]
     pub(super) fn native_address(&self, el: u8, va: u64, write: bool) -> Option<u64> {
         let level = self.level(el);
         let table = if write { &level.write } else { &level.read };
         table.address(va, 1)
+    }
+
+    /// Whether native code at `el` can store to the `bytes` bytes at `va` itself.
+    pub(super) fn has_native_store(&self, el: u8, va: u64, bytes: usize) -> bool {
+        self.level(el).write.checked_address(va, bytes).is_some()
     }
 
     /// Drop the entries of the current address space. This and the following
@@ -373,7 +439,7 @@ impl AArch64Cpu {
     }
 
     /// The tables of `level` for loads and stores of native code.
-    fn native_tables(&self, level: Option<u8>) -> (u64, u64) {
+    pub(super) fn native_tables(&self, level: Option<u8>) -> (u64, u64) {
         match level.filter(|_| self.jit.fast_tlb.armed) {
             Some(el) => {
                 let level = self.jit.fast_tlb.level(el);
@@ -387,7 +453,7 @@ impl AArch64Cpu {
     /// The exception level whose TLB has the permissions of unprivileged loads
     /// and stores. EL0 shares the translation regime of EL1. `None` if there is
     /// no such TLB, in which case every such access is interpreted.
-    fn unprivileged_tlb_level(&self) -> Option<u8> {
+    pub(super) fn unprivileged_tlb_level(&self) -> Option<u8> {
         if self.uao && self.has_uao_ext() {
             Some(self.current_el)
         } else {
@@ -491,6 +557,9 @@ impl AArch64Cpu {
         if va >> 12 != last >> 12 {
             self.populate_jit_fast_tlb(last, write);
         }
+        if write {
+            self.jit_note_missed_store(va);
+        }
     }
 
     /// Populate the page of `va` for later accesses of native code that are
@@ -509,26 +578,30 @@ impl AArch64Cpu {
     /// Add the page of `va` to the TLB of `el`, whose translation regime is the
     /// current one. The caller has established [`Self::tlb_covers_data`].
     fn tlb_insert_data(&mut self, el: u8, va: u64, write: bool) {
-        // Reject tagged addresses whose top byte is ignored by TBI: the inline
-        // fast-TLB matches raw VAs directly without stripping bits [63:56] or
-        // recording `tbi_tag` for fault reporting.
-        if self.effective_data_address(va, self.current_el) != va {
+        // An address with a tag in its ignored top byte misses the ordinary entries,
+        // which hold whole addresses.
+        let address = self.effective_data_address(va, self.current_el);
+        let is_canonical = address == va;
+        let has_tags = self.memory.has_allocation_tags();
+        if !is_canonical && !has_tags {
             return;
         }
         let level = self.jit.fast_tlb.level(el);
-        let tables = if write {
-            [&level.write, &level.observed]
-        } else {
-            [&level.read; 2]
-        };
-        if tables.iter().any(|table| table.address(va, 1).is_some()) {
+        let table = if write { &level.write } else { &level.read };
+        if table.is_complete(va, is_canonical, has_tags)
+            || write && level.observed.address(va, 1).is_some()
+        {
             return;
         }
-        let va_page = va & !0xFFF;
+        let va_page = address & !0xFFF;
         // Only cache a page when translating its page base succeeds cleanly to
         // Normal memory and the underlying ArmMemory confirms a contiguous
         // 4 KiB plain-RAM host pointer for that page.
-        let Some(pa_page) = self.translate_normal_page_at(el, va_page, write) else {
+        // The address of the access may still have to be reported with its tag.
+        let tag = self.tbi_tag.load(Ordering::Relaxed);
+        let translation = self.translate_normal_page_at(el, va_page, write);
+        self.tbi_tag.store(tag, Ordering::Relaxed);
+        let Some(pa_page) = translation else {
             return;
         };
         if pa_page & 0xFFF != 0 {
@@ -547,6 +620,14 @@ impl AArch64Cpu {
         else {
             return;
         };
+        let tag_page = if has_tags {
+            self.memory.jit_tag_page(pa_page)
+        } else {
+            None
+        };
+        // The ordinary entries of a page let accesses pass without a tag.
+        let is_checked = tag_page.is_some_and(|tags| tags.is_checked());
+        let other_top_byte = self.effective_data_address(va ^ TOP_BYTE, self.current_el);
         let level = self.jit.fast_tlb.level_mut(el, va_page);
         let (table, target) = if observed {
             (&mut level.observed, pa_page)
@@ -555,7 +636,23 @@ impl AArch64Cpu {
         } else {
             (&mut level.read, host_ptr as u64)
         };
-        table.insert(va_page, target);
+        if let Some(tags) = tag_page.filter(|_| !observed) {
+            let ignored = if other_top_byte == address {
+                TOP_BYTE
+            } else {
+                0
+            };
+            let checked = u64::from(is_checked) * A64TaggedPage::CHECKED;
+            table.insert_tagged(A64TaggedPage {
+                page: va_page,
+                compared: !(ignored | 0xfff),
+                host: host_ptr as u64 | checked,
+                tags: tags.address(),
+            });
+        }
+        if is_canonical && !is_checked {
+            table.insert(va_page, target);
+        }
         self.jit_count(|stats| stats.tlb_fills += 1);
     }
 
@@ -779,6 +876,68 @@ mod tests {
         assert!(cpu.jit.fast_tlb.lookup_read(0, 0x2000).is_some());
     }
 
+    /// The entry for a page whose top byte is ignored and whose tags are not compared.
+    fn unchecked_page(page: u64) -> A64TaggedPage {
+        A64TaggedPage {
+            page,
+            compared: !(TOP_BYTE | 0xfff),
+            host: 0x5000,
+            tags: 0x100,
+        }
+    }
+
+    /// A page of 256 bytes with tags, aligned as an entry needs it.
+    #[repr(align(256))]
+    struct Tags([u8; 256]);
+
+    #[test]
+    fn a_checked_page_needs_the_tag_of_each_granule() {
+        let mut tags = Tags([5; 256]);
+        tags.0[3] = 6;
+        let mut table = Table::new();
+        table.insert_tagged(A64TaggedPage {
+            page: 0x7000,
+            compared: !(TOP_BYTE | 0xfff),
+            host: 0x9000 | A64TaggedPage::CHECKED,
+            tags: tags.0.as_ptr() as u64,
+        });
+        for (va, bytes, expected) in [
+            (0x7000, 48, Some(0x9000)),
+            (0x7001, 47, Some(0x9001)),
+            (0x7001, 48, None),
+            (0x7030, 1, None),
+            (0x703f, 2, None),
+            (0x7040, 16, Some(0x9040)),
+            (0x7fff, 1, Some(0x9fff)),
+            (0x7fff, 2, None),
+            (0x8000, 1, None),
+        ] {
+            let logical = 0xa5 << 56;
+            assert_eq!(table.checked_address(va | logical, bytes), expected);
+            assert_eq!(table.checked_address(va, bytes), None, "{va:#x}: tag 0");
+        }
+        assert_eq!(table.checked_address(0x7030 | 0x6 << 56, 16), Some(0x9030));
+        // Accesses to the page do not need an ordinary entry, and must not have one.
+        assert!(table.is_complete(0x7000, true, true));
+        assert_eq!(table.address(0x7000, 1), None);
+    }
+
+    #[test]
+    fn a_page_with_tags_can_need_two_entries() {
+        let mut table = Table::new();
+        let address = 0x7000;
+        let tagged = address | 5 << 56;
+        table.insert(address, 0x5000);
+        assert!(table.is_complete(address, true, false));
+        assert!(!table.is_complete(address, true, true), "without tags");
+        table.clear();
+        table.insert_tagged(unchecked_page(address));
+        assert!(table.is_complete(tagged, false, true));
+        assert!(!table.is_complete(address, true, true), "no address yet");
+        table.insert(address, 0x5000);
+        assert!(table.is_complete(address, true, true));
+    }
+
     #[test]
     fn every_way_to_drop_entries_reaches_all_tables() {
         const USER: (u8, u64) = (0, 0x0000_0000_0040_2000);
@@ -830,6 +989,7 @@ mod tests {
             for (el, va) in [USER, KERNEL, IDENTITY] {
                 for table in tlb.level_mut(el, va).tables() {
                     table.insert(va, 0x5000);
+                    table.insert_tagged(unchecked_page(va));
                 }
             }
             drop(&mut tlb);
@@ -837,6 +997,11 @@ mod tests {
                 for (index, table) in tlb.levels[usize::from(el)].tables().iter().enumerate() {
                     let hit = table.address(va, 8).is_some();
                     assert_eq!(hit, kept, "{name}: EL{el} table {index} {va:#x}");
+                    // Only the entry of a page with tags ignores the top byte.
+                    let tagged = va ^ 5 << 56;
+                    assert_eq!(table.address(tagged, 8), None, "{name}");
+                    let hit = table.checked_address(tagged, 8).is_some();
+                    assert_eq!(hit, kept, "{name}: EL{el} table {index} {tagged:#x}");
                     assert_eq!(table.address(last_page, 8), None, "{name}");
                 }
             }
@@ -850,7 +1015,9 @@ mod tests {
             for number in 0..count as u64 {
                 // Every third page takes the entry of an earlier one.
                 let conflict = number % 3 / 2 * A64_FAST_TLB_SIZE as u64;
-                table.insert((number / 3 + conflict) << 12, number << 12);
+                let page = (number / 3 + conflict) << 12;
+                table.insert(page, number << 12);
+                table.insert_tagged(unchecked_page(page));
             }
             table.clear();
             assert!(*table.native == A64FastTlbTable::EMPTY, "{count} pages");

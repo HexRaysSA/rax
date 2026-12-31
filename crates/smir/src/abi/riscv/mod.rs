@@ -1,5 +1,6 @@
 //! RISC-V state, helper operations and fast address translation.
 
+pub mod address_space;
 pub mod helpers;
 pub mod registers;
 
@@ -51,9 +52,15 @@ pub const RV_CALLOUT_NEXT: u64 = 1;
 /// instruction, so the exit may enter the next region directly.
 pub const RV_CALLOUT_CHAIN: u64 = 2;
 
-/// Number of positions (`2^12 = 4096`) that the PC selects in the table of
-/// regions a chained exit can enter. Bits 12:1 of the PC are the position.
+/// Number of positions (`2^12 = 4096`) that the PC and the context select in the
+/// table of regions a chained exit can enter. The position is the exclusive or
+/// of bits 12:1 of the PC and the bits of the context from
+/// [`RV_CHAIN_INDEX_SHIFT`] on.
 pub const RV_CHAIN_BITS: u32 = 12;
+/// Lowest of the bits of a context that change the position of its regions.
+/// Address spaces whose programs have the same addresses then keep their
+/// regions apart.
+pub const RV_CHAIN_INDEX_SHIFT: u32 = u64::BITS - RV_CHAIN_BITS;
 pub const RV_CHAIN_SIZE: usize = 1 << RV_CHAIN_BITS;
 pub const RV_CHAIN_MASK: u64 = (RV_CHAIN_SIZE as u64) - 1;
 /// Length of that table. An exit searches the entry at the position of its PC
@@ -66,7 +73,8 @@ pub const RV_CHAIN_ENTRIES: usize = RV_CHAIN_SIZE + 1;
 pub struct RvChainEntry {
     /// Guest PC of the region entry.
     pub pc: u64,
-    /// [`registers::RiscVGuestRegs::chain_context`] the entry is valid for.
+    /// [`registers::RiscVGuestRegs::chain_context`] the entry is valid for, or
+    /// [`registers::RiscVGuestRegs::global_context`] with the kind of a context.
     pub context: u64,
     /// Host address of the first byte of the region's code. A chained exit
     /// continues there; the function for the runtime is at the entry offset.
@@ -84,10 +92,11 @@ impl RvChainEntry {
         region: 0,
     };
 
-    /// First of the two table entries that can hold the region at `pc`.
+    /// First of the two table entries that can hold the region at `pc` for
+    /// `context`.
     #[inline]
-    pub const fn index(pc: u64) -> usize {
-        ((pc >> 1) & RV_CHAIN_MASK) as usize
+    pub const fn index(pc: u64, context: u64) -> usize {
+        (((pc >> 1) ^ (context >> RV_CHAIN_INDEX_SHIFT)) & RV_CHAIN_MASK) as usize
     }
 }
 
@@ -103,9 +112,10 @@ mod tests {
         assert_eq!(offset_of!(RvChainEntry, context), 8);
         assert_eq!(offset_of!(RvChainEntry, code), 16);
         assert_eq!(offset_of!(RvChainEntry, region), 24);
-        assert_eq!(RvChainEntry::index(0x8000_0002), 1);
-        assert_eq!(RvChainEntry::index(0x8000_1fff), 0xfff);
-        assert_eq!(RvChainEntry::index(0x8000_2002), 1);
+        assert_eq!(RvChainEntry::index(0x8000_0002, 7), 1);
+        assert_eq!(RvChainEntry::index(0x8000_1fff, 0), 0xfff);
+        assert_eq!(RvChainEntry::index(0x8000_2002, 0), 1);
+        assert_eq!(RvChainEntry::index(0x8000_1fff, 0x8030 << 48), 0x7fc);
         assert_eq!(RV_CHAIN_ENTRIES, 4097);
     }
 

@@ -62,7 +62,10 @@ fn pauth_eret_mode_classifier_covers_every_spsr_m_encoding() {
 
 #[test]
 fn pauth_eret_illegal_return_sets_il_and_restores_unconditional_flags() {
+    const HAS_PAN: u64 = 1 << 20;
+
     let mut cpu = create_cpu_with_insn(0xd69f_03e0);
+    cpu.sysregs.id_aa64mmfr1_el1 |= HAS_PAN;
     cpu.sysregs.el1.elr = 0x100;
     cpu.sysregs.el1.spsr = (10 << 28) | (1 << 22) | (1 << 23) | (3 << 10) | (5 << 6) | 9;
     cpu.set_x(0, 0x1234);

@@ -112,10 +112,17 @@ fn called_procedures(
     }
 }
 
-/// Returns of the procedure at `start` that use the link register `link`.
+/// Instructions of a procedure that connect it with others.
+#[derive(Default)]
+struct Procedure {
+    returns: Vec<u64>,
+    calls: Vec<u64>,
+}
+
+/// Follow the procedure at `start`, which returns through the register `link`.
 /// Calls inside the procedure are assumed to return.
-fn returns(graph: &Graph, executed: Option<&Executed>, start: u64, link: u8) -> Vec<u64> {
-    let mut found = Vec::new();
+fn procedure(graph: &Graph, executed: Option<&Executed>, start: u64, link: u8) -> Procedure {
+    let mut found = Procedure::default();
     let mut visited = BTreeSet::new();
     let mut pending = vec![start];
     while let Some(pc) = pending.pop() {
@@ -127,8 +134,11 @@ fn returns(graph: &Graph, executed: Option<&Executed>, start: u64, link: u8) -> 
         }
         let next = graph.next(pc, &planned.insn);
         if return_register(&planned.insn) == Some(link) {
-            found.push(pc);
+            found.returns.push(pc);
             continue;
+        }
+        if is_call(&planned.insn) {
+            found.calls.push(pc);
         }
         let Some(flow) = control_flow(planned) else {
             if matches!(
@@ -194,7 +204,7 @@ pub(super) fn jump_targets(graph: &Graph, executed: Option<&Executed>) -> BTreeM
         for procedure in called_procedures(graph, executed, pc, planned) {
             for &jump in procedures
                 .entry((procedure, link))
-                .or_insert_with(|| returns(graph, executed, procedure, link))
+                .or_insert_with(|| self::procedure(graph, executed, procedure, link).returns)
                 .iter()
             {
                 add(jump, return_address);
@@ -202,4 +212,65 @@ pub(super) fn jump_targets(graph: &Graph, executed: Option<&Executed>) -> BTreeM
         }
     }
     targets
+}
+
+/// The procedure that the call at `pc` enters if the code computes its address.
+fn certain_procedure(graph: &Graph, pc: u64) -> Option<u64> {
+    let planned = graph.instructions.get(&pc)?;
+    match control_flow(planned)? {
+        ControlFlow::Branch { target } | ControlFlow::DirectBranch(target) => {
+            Some(target & graph.mask)
+        }
+        ControlFlow::IndirectBranch { .. } => far_target(graph, pc),
+        _ => None,
+    }
+}
+
+/// The calls of procedures that call themselves inside the region, also through
+/// others: the PC of each call and its return address. O(P * C) for `P`
+/// procedures with `C` calls.
+pub(super) fn recursive_calls(graph: &Graph, executed: Option<&Executed>) -> HashMap<u64, u64> {
+    let calls: Vec<(u64, u64)> = graph
+        .instructions
+        .iter()
+        .filter(|(_, planned)| is_call(&planned.insn))
+        .filter_map(|(&pc, _)| Some((pc, certain_procedure(graph, pc)?)))
+        .collect();
+    let mut callees: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for &(pc, start) in &calls {
+        let link = call_register(&graph.instructions[&pc].insn);
+        callees.entry(start).or_insert_with(|| {
+            let found = procedure(graph, executed, start, link.unwrap_or(1));
+            let inner = found.calls.into_iter();
+            inner
+                .filter_map(|pc| certain_procedure(graph, pc))
+                .collect()
+        });
+    }
+
+    let calls_itself = |start: u64| {
+        let mut reached = BTreeSet::new();
+        let mut pending = vec![start];
+        while let Some(caller) = pending.pop() {
+            for &callee in callees.get(&caller).into_iter().flatten() {
+                if callee == start {
+                    return true;
+                }
+                if reached.insert(callee) {
+                    pending.push(callee);
+                }
+            }
+        }
+        false
+    };
+    let recursive: BTreeSet<u64> = callees
+        .keys()
+        .copied()
+        .filter(|&start| calls_itself(start))
+        .collect();
+    calls
+        .into_iter()
+        .filter(|(_, start)| recursive.contains(start))
+        .map(|(pc, _)| (pc, graph.next(pc, &graph.instructions[&pc].insn)))
+        .collect()
 }

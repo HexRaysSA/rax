@@ -371,8 +371,7 @@ fn both_pages_of_an_access_are_translated() {
                     stats.native_instructions * 10 > instructions * 9,
                     "{name}: {stats:?} of {instructions}"
                 );
-                // Only the last instruction of a run is interpreted: a wait
-                // or the access that faults.
+                // Only a wait at the end of a run is interpreted.
                 assert!(stats.callouts <= 1, "{name}: {stats:?}");
                 let crossings = (case.size as u64 - 1) / u64::from(case.step);
                 let served = stats.system + stats.callouts;

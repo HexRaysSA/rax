@@ -1,6 +1,6 @@
 //! The core registers that an operation changes.
 
-use super::op::{Address, Dest, Index, Op, Value};
+use super::op::{Address, Dest, Index, Op, PcWrite, Value};
 use super::simd::SimdOp;
 
 /// Sets of R0-R14, with the number of the register as the bit position.
@@ -110,13 +110,22 @@ impl Op {
                 link.map_or(0, |_| one(14))
             }
             Op::BranchLinkSuffix { .. } => one(14),
-            Op::System(_) | Op::Callout(_) => ALL,
+            Op::ReadAccumulator { lo, hi, .. } => one(*lo) | one(*hi),
+            Op::ReadSystemRegister { rd, .. } => optional(*rd),
+            // SP and LR become those of the new mode.
+            Op::SupervisorCall { .. } => one(13) | one(14),
+            Op::System(_) | Op::Raise | Op::Callout(_) => ALL,
             Op::Nop
+            | Op::Accumulate { .. }
+            | Op::WriteAccumulator { .. }
             | Op::Barrier
             | Op::WriteFlags { .. }
             | Op::WriteStatus { .. }
             | Op::WriteSavedStatus { .. }
             | Op::WriteThreadId { .. }
+            | Op::WriteSystemRegister { .. }
+            | Op::SelectTranslation { .. }
+            | Op::KeepSystemRegister { .. }
             | Op::ClearExclusive
             | Op::StoreRelease { .. }
             | Op::CompareBranch { .. }
@@ -128,6 +137,7 @@ impl Op {
 fn written_by(dest: Dest) -> Registers {
     match dest {
         Dest::Reg(rd) => one(rd),
+        Dest::Pc(PcWrite::Return) => one(13) | one(14),
         Dest::None | Dest::Pc(_) => 0,
     }
 }

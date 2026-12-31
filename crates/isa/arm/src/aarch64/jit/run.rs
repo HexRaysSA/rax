@@ -27,7 +27,7 @@ use super::vector_memory::{
     rax_a64_vec_load, rax_a64_vec_pair_load, rax_a64_vec_pair_store, rax_a64_vec_store,
 };
 use super::*;
-use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
+use crate::aarch64::execute::math::mask_fpsr;
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -234,8 +234,11 @@ impl AArch64Cpu {
         gr.ctx = (self as *mut AArch64Cpu) as u64;
         gr.loop_budget = loop_budget.max(1);
         gr.exit_request_ptr = self.kick.bits_ptr() as u64;
-        gr.retired_count = 0;
-        gr.retirement_budget = retirement_budget;
+        gr.allow_retirement(
+            retirement_budget,
+            region.max_slice_insns,
+            self.kick.is_pending(),
+        );
         gr.jump_table_ptr = self.jit.links.no_links();
         gr.exit_flags = 0;
         gr.exit_reason = 0;
@@ -248,6 +251,8 @@ impl AArch64Cpu {
         // The interpreter repeats this run with the monitor of the memory system.
         gr.exclusive_monitor_ptr = 0;
         self.jit_select_pauth_results(&mut gr);
+        self.jit_close_levels();
+        self.jit_provide_mode_links(false);
         let branch_type = std::mem::take(&mut self.btype);
 
         region.enter(&mut gr, region.uses_fp);
@@ -290,7 +295,7 @@ impl AArch64Cpu {
         gr.pc = self.pc;
         gr.nzcv = ((self.nzcv as u64) & 0xF) << 28;
         if include_fp {
-            gr.fpcr = mask_fpcr(self.fpcr) as u64;
+            gr.fpcr = self.native_fpcr();
             gr.fpsr = mask_fpsr(self.fpsr) as u64;
             for i in 0..NUM_SIMD_REGS {
                 gr.v[2 * i] = self.v[i] as u64;
@@ -312,7 +317,7 @@ impl AArch64Cpu {
     /// Provide what native code needs besides the registers and what depends on
     /// the exception level: the TLBs, the exclusive monitor and the results of
     /// pointer authentication.
-    fn jit_provide_for_level(&mut self, gr: &mut Aarch64GuestRegs) {
+    pub(super) fn jit_provide_for_level(&mut self, gr: &mut Aarch64GuestRegs) {
         self.jit_arm_fast_tlb(gr, true);
         self.jit_provide_monitor(gr);
         self.jit_select_pauth_results(gr);
@@ -381,13 +386,16 @@ impl AArch64Cpu {
         let mut attempts = 0u64;
         let mut hops = 0u32;
         let mut gave_up = false;
+        let mut has_changed_level = false;
+        let mut levels_are_prepared = false;
 
         loop {
             if remaining < region.max_slice_insns {
                 break;
             }
             if region.uses_fp && !fp_marshalled {
-                gr.fpcr = mask_fpcr(self.fpcr) as u64;
+                levels_are_prepared = false;
+                gr.fpcr = self.native_fpcr();
                 gr.fpsr = mask_fpsr(self.fpsr) as u64;
                 for i in 0..NUM_SIMD_REGS {
                     gr.v[2 * i] = self.v[i] as u64;
@@ -396,12 +404,15 @@ impl AArch64Cpu {
                 fp_marshalled = true;
             }
             self.jit.native_fp = fp_marshalled;
+            if !levels_are_prepared {
+                self.jit_open_levels();
+                levels_are_prepared = true;
+            }
             let loop_budget =
                 (remaining / region.max_slice_insns).clamp(1, A64_JIT_MAX_LOOP_BUDGET);
             gr.loop_budget = loop_budget;
             gr.exit_request_ptr = self.kick.bits_ptr() as u64;
-            gr.retired_count = 0;
-            gr.retirement_budget = remaining;
+            gr.allow_retirement(remaining, region.max_slice_insns, self.kick.is_pending());
             // Regions without FP or SIMD instructions preserve that state, so
             // they may branch to those with some once it is there.
             gr.jump_table_ptr = self.jit_link_region(&region, fp_marshalled, mode);
@@ -411,13 +422,25 @@ impl AArch64Cpu {
             // A region starts where the branch type permits it. Native code sets
             // a new one when it leaves by `BR` or `BLR`.
             let branch_type = std::mem::take(&mut self.btype);
+            let level_changes = self.jit_level_changes();
 
             let entered = self.jit_timer();
             region.enter(&mut gr, fp_marshalled);
             self.jit.lose_host_monitor();
+            if gr.exit_flags & Aarch64GuestRegs::EXIT_MONITOR_LOST != 0 {
+                self.set_event();
+            }
             self.jit_charge(JitActivity::Native, entered);
             self.jit_remove_branch_tag(&region, &mut gr);
             self.jit_count(|stats| stats.count_return(gr.pc, gr.exit_reason));
+            let level_changes = self.jit_level_changes() - level_changes;
+            if level_changes != 0 || self.is_streaming() != mode.streaming {
+                has_changed_level |= level_changes != 0;
+                self.pc = gr.pc;
+                mode = self.jit_mode_tag();
+                fp_ctrls = self.fp_access_controls();
+                self.jit_count(|stats| stats.level_changes += level_changes);
+            }
 
             let mut retired = gr.retired_count;
             if gr.exit_reason == Aarch64GuestRegs::EXIT_REASON_FAULT {
@@ -480,11 +503,13 @@ impl AArch64Cpu {
                 break;
             } else {
                 found = self.jit.multi_cache.get(&(gr.pc, mode)).cloned();
-                if found.is_none() && !user_mode {
+                let changed = if found.is_none() && !user_mode {
                     self.jit_change_level(&mut gr)
                 } else {
                     None
-                }
+                };
+                has_changed_level |= changed.is_some();
+                changed
             };
             if let Some(continues) = interpreted {
                 attempts += 1;
@@ -498,6 +523,7 @@ impl AArch64Cpu {
                 mode = self.jit_mode_tag();
                 fp_ctrls = self.fp_access_controls();
                 self.jit_provide_for_level(&mut gr);
+                levels_are_prepared = false;
                 if !self.jit_burst_may_reach(gr.pc) {
                     break;
                 }
@@ -522,6 +548,7 @@ impl AArch64Cpu {
         }
 
         self.jit.multi_block_active = false;
+        self.jit_end_levels(has_changed_level);
         let fallback_exit = self.jit.fallback_exit.take();
         self.jit_publish_with_fp(&gr, fp_marshalled);
         if attempts > 0 {

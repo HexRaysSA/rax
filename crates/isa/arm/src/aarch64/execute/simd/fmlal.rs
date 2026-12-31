@@ -55,34 +55,9 @@ impl AArch64Cpu {
                 Some(ix) => (vm >> (16 * ix)) as u16,
                 None => (vm >> (16 * lane)) as u16,
             };
-            let h1 = fp16_flush_input_with_fpcr(h1, self.fpcr);
-            let h2 = fp16_flush_input_with_fpcr(h2, self.fpcr);
-            let nn = Self::fp16_to_f32(h1).to_bits();
-            let mm = Self::fp16_to_f32(h2).to_bits();
-            let acc_raw = (vd >> (32 * e)) as u64;
-            let acc = fp_flush_input_bits_with_fpcr(acc_raw, 32, self.fpcr) as u32;
-            let ah_nan_result = if self.fpcr & FPCR_AH != 0 && fp16_is_nan(h1) {
-                Some(nn | 0x0040_0000)
-            } else if self.fpcr & FPCR_AH != 0 && fp16_is_nan(h2) {
-                Some(mm | 0x0040_0000)
-            } else if self.fpcr & FPCR_AH != 0 && is_nan32(acc) {
-                Some(if is_snan32(acc) {
-                    acc | 0x0040_0000
-                } else {
-                    acc
-                })
-            } else {
-                None
-            };
-            let r = ah_nan_result.unwrap_or_else(|| {
-                fp_muladd_bits_with_fpcr(acc as u64, nn as u64, mm as u64, 32, self.fpcr) as u32
-            });
-            self.fpsr |= fp_status_fma(4, acc as u64, nn as u64, mm as u64, r as u64)
-                | if ah_nan_result.is_some() {
-                    0
-                } else {
-                    fp_fz_input_status(4, acc_raw, self.fpcr)
-                };
+            let acc = (vd >> (32 * e)) as u32;
+            let (r, status) = alternate::fused_half_factors(acc, h1, h2, self.fpcr);
+            self.fpsr |= status;
             result |= (r as u128) << (32 * e);
         }
         // Q==0 leaves the upper 64 bits zero.

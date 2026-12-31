@@ -1,6 +1,7 @@
 //! Unit tests of native RISC-V execution.
 
 mod asm;
+mod baseline;
 mod board;
 mod calls;
 mod census;
@@ -8,7 +9,11 @@ mod changes;
 mod csrs;
 mod devices;
 mod differential;
+#[cfg(target_arch = "aarch64")]
+mod expected_distances;
 mod inline;
+mod kernels;
+mod modes;
 mod profile;
 mod programs;
 mod regions;

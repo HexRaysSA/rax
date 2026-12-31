@@ -31,7 +31,7 @@ use rax_isa_arm::aarch32::adapter::{
 use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode, Psr};
 use rax_isa_arm::aarch32::execute::instructions::{
-    ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor, is_store, thumb_restores_cpsr,
 };
 use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::log::AccessLog;
@@ -143,17 +143,8 @@ impl S3cBridge {
         let walk = |pa: u32| read_descriptor(mem, u64::from(pa));
         match mmu_v6::translate_v6(&inner.mmu, va, inner.privileged, access, walk) {
             Ok(t) => Ok(t.pa),
-            Err(V6Fault { fsr, domain }) => {
-                inner.last_fault = LastFault {
-                    addr: va,
-                    fsr,
-                    domain,
-                    access: match access {
-                        V6Access::Read => 0,
-                        V6Access::Write => 1,
-                        V6Access::Execute => 2,
-                    } | if inner.privileged { 4 } else { 0 },
-                };
+            Err(fault) => {
+                inner.record_fault(va, access, fault);
                 Err(MemoryError::PermissionDenied(va))
             }
         }
@@ -161,6 +152,35 @@ impl S3cBridge {
 }
 
 impl BridgeInner {
+    /// Keeps the fault of an access to `va` for the status and the address
+    /// register of the exception.
+    fn record_fault(&mut self, va: u32, access: V6Access, fault: V6Fault) {
+        self.last_fault = LastFault {
+            addr: va,
+            fsr: fault.fsr,
+            domain: fault.domain,
+            access: match access {
+                V6Access::Read => 0,
+                V6Access::Write => 1,
+                V6Access::Execute => 2,
+            } | if self.privileged { 4 } else { 0 },
+        };
+    }
+
+    /// Keeps the fault of an access to `va`, which has a translation, but at
+    /// whose physical address nothing answers.
+    fn record_external_abort<T>(
+        &mut self,
+        va: u32,
+        access: V6Access,
+        result: std::result::Result<T, MemoryError>,
+    ) -> std::result::Result<T, MemoryError> {
+        if matches!(result, Err(MemoryError::BusError(_))) {
+            self.record_fault(va, access, V6Fault::EXTERNAL_ABORT);
+        }
+        result
+    }
+
     /// Device window read at a PHYSICAL address. Returns None for RAM.
     fn dev_read(&mut self, pa: u32) -> Option<u32> {
         match pa {
@@ -285,20 +305,27 @@ impl S3cBridge {
                 Self::translate(&self.mem, &mut inner, va, access)
             })
         };
+        let end_of = |offset: usize| addr.wrapping_add(offset as u32);
         if let Some(buf) = out {
             let Some(second) = second_part(buf.len())? else {
-                return inner.read_pa(&self.mem, pa, buf);
+                let result = inner.read_pa(&self.mem, pa, buf);
+                return inner.record_external_abort(addr, access, result);
             };
             let (start, end) = buf.split_at_mut(second.offset);
-            inner.read_pa(&self.mem, pa, start)?;
-            inner.read_pa(&self.mem, second.pa, end)
+            let result = inner.read_pa(&self.mem, pa, start);
+            inner.record_external_abort(addr, access, result)?;
+            let result = inner.read_pa(&self.mem, second.pa, end);
+            inner.record_external_abort(end_of(second.offset), access, result)
         } else if let Some(data) = data {
             let Some(second) = second_part(data.len())? else {
-                return inner.write_pa(&self.mem, pa, data);
+                let result = inner.write_pa(&self.mem, pa, data);
+                return inner.record_external_abort(addr, access, result);
             };
             let (start, end) = data.split_at(second.offset);
-            inner.write_pa(&self.mem, pa, start)?;
-            inner.write_pa(&self.mem, second.pa, end)
+            let result = inner.write_pa(&self.mem, pa, start);
+            inner.record_external_abort(addr, access, result)?;
+            let result = inner.write_pa(&self.mem, second.pa, end);
+            inner.record_external_abort(end_of(second.offset), access, result)
         } else {
             Ok(())
         }
@@ -358,6 +385,10 @@ impl S3cBridge {
 }
 
 impl ArmMemory for S3cBridge {
+    fn set_user_access(&mut self, user: bool) {
+        self.inner.borrow_mut().privileged = !user;
+    }
+
     fn access_log(&self) -> Option<&AccessLog> {
         Some(&self.log)
     }
@@ -379,7 +410,8 @@ impl ArmMemory for S3cBridge {
         if result.is_err() {
             self.exclusive.clear();
         }
-        Some(result)
+        let mut inner = self.inner.borrow_mut();
+        Some(inner.record_external_abort(addr, V6Access::Read, result))
     }
 
     fn store_exclusive(
@@ -398,7 +430,8 @@ impl ArmMemory for S3cBridge {
         if result.is_err() {
             self.exclusive.clear();
         }
-        Some(result)
+        let mut inner = self.inner.borrow_mut();
+        Some(inner.record_external_abort(addr, V6Access::Write, result))
     }
 
     fn clear_exclusive(&mut self) {
@@ -786,7 +819,7 @@ impl Armv6Vcpu {
 
         match result {
             ExecResult::Continue => {
-                self.cpu.regs[15] = self.cpu.regs[15].wrapping_add(insn_len);
+                self.cpu.regs[15] = pc.wrapping_add(insn_len);
                 if advance_it {
                     self.cpu.cpsr.advance_it_state();
                 }
@@ -842,43 +875,58 @@ impl Armv6Vcpu {
                 self.take_exception(ExceptionType::UndefinedInstruction);
                 StepOutcome::Progress
             }
-            ExecResult::MemoryFault(_) => {
-                let f = self.bridge.inner.borrow().last_fault;
-                if self.fault_log_budget > 0 {
-                    self.fault_log_budget -= 1;
-                    debug!(
-                        pc = format!("{:#x}", self.cpu.regs[15]),
-                        addr = format!("{:#x}", f.addr),
-                        fsr = format!("{:#x}", f.fsr),
-                        insns = self.insn_count,
-                        "data abort"
-                    );
-                    if f.addr < 0x1000 {
-                        let mut trace = Vec::with_capacity(self.pc_ring.len());
-                        for i in 0..self.pc_ring.len() {
-                            let idx = (self.pc_ring_idx + i) % self.pc_ring.len();
-                            trace.push(format!("{:#x}", self.pc_ring[idx]));
-                        }
-                        let regs: Vec<String> = (0..16)
-                            .map(|i| format!("r{i}={:#x}", self.cpu.regs[i]))
-                            .collect();
-                        debug!(
-                            trace = trace.join(" "),
-                            regs = regs.join(" "),
-                            "pc trace before data abort"
-                        );
-                    }
-                }
-                // DFSR: FS[3:0] | domain[7:4] | WnR (bit 11). The kernel's
-                // fault handler tests WnR to raise FAULT_FLAG_WRITE (COW and
-                // dirty-bit emulation depend on it).
-                self.cpu.cp15.dfsr =
-                    f.fsr | (f.domain << 4) | if f.access & 3 == 1 { 1 << 11 } else { 0 };
-                self.cpu.cp15.dfar = f.addr;
-                self.take_exception(ExceptionType::DataAbort(f.addr));
+            ExecResult::MemoryFault(error) => {
+                self.data_abort(error, insn);
                 StepOutcome::Progress
             }
         }
+    }
+
+    /// Takes the exception for `error`, which a data access of the
+    /// instruction at the PC has caused. The bridge has kept the fault, unless
+    /// the instruction has refused its address before any access.
+    fn data_abort(&mut self, error: MemoryError, insn: &DecodedInsn) {
+        if let MemoryError::Unaligned(address) = error {
+            let access = if is_store(insn.mnemonic) {
+                V6Access::Write
+            } else {
+                V6Access::Read
+            };
+            let mut inner = self.bridge.inner.borrow_mut();
+            inner.record_fault(address, access, V6Fault::ALIGNMENT);
+        }
+        let f = self.bridge.inner.borrow().last_fault;
+        if self.fault_log_budget > 0 {
+            self.fault_log_budget -= 1;
+            debug!(
+                pc = format!("{:#x}", self.cpu.regs[15]),
+                addr = format!("{:#x}", f.addr),
+                fsr = format!("{:#x}", f.fsr),
+                insns = self.insn_count,
+                "data abort"
+            );
+            if f.addr < 0x1000 {
+                let mut trace = Vec::with_capacity(self.pc_ring.len());
+                for i in 0..self.pc_ring.len() {
+                    let idx = (self.pc_ring_idx + i) % self.pc_ring.len();
+                    trace.push(format!("{:#x}", self.pc_ring[idx]));
+                }
+                let regs: Vec<String> = (0..16)
+                    .map(|i| format!("r{i}={:#x}", self.cpu.regs[i]))
+                    .collect();
+                debug!(
+                    trace = trace.join(" "),
+                    regs = regs.join(" "),
+                    "pc trace before data abort"
+                );
+            }
+        }
+        // DFSR: FS[3:0] | domain[7:4] | WnR (bit 11). The kernel's fault
+        // handler tests WnR to raise FAULT_FLAG_WRITE (COW and dirty-bit
+        // emulation depend on it).
+        self.cpu.cp15.dfsr = f.fsr | (f.domain << 4) | if f.access & 3 == 1 { 1 << 11 } else { 0 };
+        self.cpu.cp15.dfar = f.addr;
+        self.take_exception(ExceptionType::DataAbort(f.addr));
     }
 
     fn prefetch_abort(&mut self, pc: u32) -> StepOutcome {

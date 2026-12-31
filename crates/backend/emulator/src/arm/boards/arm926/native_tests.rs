@@ -9,7 +9,10 @@ use rax_isa_arm::aarch32::system::cp15::Sctlr;
 use rax_isa_arm::aarch32::system::dcc::Dcc;
 
 use super::super::native::NativeBoard;
-use super::super::native_pair::Pair;
+use super::super::native_pair::{
+    DRIVER, POLLING, Pair, UNDEFINED, USER_ACCESSES, measure_transfers,
+};
+use super::super::transfers;
 use super::platform::{Arm926Platform, DmaMemory, Lines};
 use super::*;
 
@@ -151,6 +154,82 @@ fn timer_interrupts_and_counter_reads_keep_their_instruction() {
 }
 
 #[test]
+#[ignore = "measurement"]
+fn driver_loop_time() {
+    const TIMER: u32 = 0x101e_2004;
+    const UART_FLAGS: u32 = 0x101f_1018;
+    const NOWHERE: u32 = 0x3000_0000;
+    versatile(&POLLING).measure_polling("arm926 polling", TIMER, UART_FLAGS);
+    versatile(&POLLING).measure_polling("arm926 faults", NOWHERE, UART_FLAGS);
+    versatile(&UNDEFINED).measure_polling("arm926 undefined", 0, 0);
+    // The value of the counter, and the length of its next period.
+    measure_transfers("arm926", versatile, [TIMER, TIMER + 0x14, UART_FLAGS]);
+}
+
+#[test]
+fn device_accesses_run_without_the_interpreter() {
+    const TIMER: u32 = 0x101e_2000;
+    const NOWHERE: u32 = 0x3000_0000;
+    for is_translated in [false, true] {
+        let mut pair = versatile(&DRIVER);
+        if is_translated {
+            let devices = 0x1010_0000;
+            translate(&mut pair, &[(0, SECTION), (devices, devices | SECTION)]);
+        }
+        pair.each(|board| {
+            board.sync_bridge_from_cpu();
+            board.bridge.write_word(TIMER, 0x9_8765).unwrap();
+            // Periodic, with 32 bits.
+            board.bridge.write_word(TIMER + 8, 0xc2).unwrap();
+        });
+        // The value of the counter, and the length of its next period.
+        pair.check_device_accesses(TIMER + 4, TIMER + 0x18, NOWHERE);
+    }
+}
+
+#[test]
+fn transfers_run_without_the_interpreter() {
+    let registers = transfers::Registers {
+        counter: 0x101e_2004,
+        // The vectors of interrupts that are disabled.
+        stored: 0x1014_0120,
+        vector: 0x1014_0100,
+    };
+    transfers::check(versatile, registers, false);
+    let translated = |words: &[u32]| {
+        let mut pair = versatile(words);
+        let devices = 0x1010_0000;
+        translate(&mut pair, &[(0, SECTION), (devices, devices | SECTION)]);
+        pair
+    };
+    transfers::check(translated, registers, false);
+}
+
+#[test]
+fn unprivileged_accesses_of_the_kernel_have_the_permissions_of_user_mode() {
+    let mut pair = versatile(&USER_ACCESSES);
+    translate(&mut pair, &[(0, SECTION)]);
+    // Each quarter of a small page has its own permissions.
+    pair.check_user_accesses(TABLE, [0xff2, 0x552, 0xaa2]);
+}
+
+/// Kernels emulate the instructions of coprocessors that a board lacks.
+#[test]
+fn undefined_instructions_continue_in_their_handler() {
+    for quantum in [1, 7, 1000] {
+        let mut pair = versatile(&UNDEFINED);
+        pair.each(|board| board.cpu.regs[6] = 300);
+        pair.run_total(1800, quantum);
+        assert_eq!(pair.native.cpu.regs[6], 0);
+        if quantum > 64 && RegionJit::supported() {
+            let stats = pair.native.native.stats();
+            assert!(stats.exceptions > 280, "{stats:?}");
+            assert!(stats.interpreted_instructions < 20, "{stats:?}");
+        }
+    }
+}
+
+#[test]
 fn trial_runs_leave_the_board_as_it_was() {
     let mut pair = versatile(&INTERRUPTED);
     let devices = 0x1010_0000;
@@ -162,6 +241,33 @@ fn trial_runs_leave_the_board_as_it_was() {
     let verified = pair.native.native().verified_instructions();
     if RegionJit::supported() {
         assert!(verified * 2 > native, "{verified} of {native} compared");
+    }
+}
+
+/// A kernel stores to a page and removes its translation before it ends the
+/// one in the TLB. The page has no address then, but the store is right.
+#[test]
+fn trial_runs_allow_stores_to_pages_that_are_unmapped_later() {
+    const PAGE: u32 = 0x0010_3000;
+    let mut pair = versatile(&[
+        0xe588_7000, // loop: str r7, [r8]
+        0xe589_a000, // str r10, [r9]
+        0xee08_0f17, // mcr p15, 0, r0, c8, c7, 0
+        0xe589_b000, // str r11, [r9]
+        0xe257_7001, // subs r7, r7, #1
+        0x1aff_fff9, // bne loop
+        0xeaff_fffe, // b .
+    ]);
+    translate(&mut pair, &[(0, SECTION), (PAGE, SECTION)]);
+    pair.each(|board| {
+        let descriptor = TABLE + (PAGE >> 20) * 4;
+        board.cpu.regs[7..12].copy_from_slice(&[200, PAGE, descriptor, 0, SECTION]);
+    });
+    pair.native.native().verify();
+    pair.run_total(1200, 100);
+    assert_eq!(pair.native.cpu.regs[7], 0);
+    if RegionJit::supported() {
+        assert!(pair.native.native().verified_instructions() > 0);
     }
 }
 

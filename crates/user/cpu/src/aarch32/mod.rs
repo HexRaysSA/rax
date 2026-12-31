@@ -45,7 +45,8 @@ use rax_core::sync::{VcpuKick, kick_bits};
 use rax_isa_arm::aarch32::cpu::{ArmMemory, MemoryError};
 use rax_isa_arm::aarch32::cpu::{Armv7Cpu, ProcessorMode, Psr};
 use rax_isa_arm::aarch32::execute::instructions::ExclusiveMonitor;
-use rax_isa_arm::aarch32::execute::instructions::{ExceptionType, ExecResult, Executor};
+use rax_isa_arm::aarch32::execute::instructions::{ExceptionType, ExecResult, Executor, is_store};
+use rax_isa_arm::aarch32::jit::{RegionStats, system};
 use rax_memory::log::AccessLog;
 use rax_memory::riscv::AtomicOp;
 use rax_model_arm::common::isa::ExecutionState;
@@ -634,6 +635,11 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         self.jit.native_executions()
     }
 
+    /// Counts of the native execution of this CPU, or `None` while it runs.
+    pub fn jit_stats(&self) -> Option<RegionStats> {
+        self.jit.stats()
+    }
+
     /// Number of compiled multi-block regions currently cached by this CPU.
     pub fn jit_cache_entries(&self) -> usize {
         self.jit.cache_entries()
@@ -1198,6 +1204,22 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
         }
     }
 
+    /// Executes the SVC instruction at the PC, whose condition holds; the event
+    /// it ends with.
+    fn call_system(&mut self, insn: &DecodedInsn) -> A32Exit {
+        let pc = self.cpu.regs[15];
+        let mask = if insn.state.is_thumb() {
+            0xff
+        } else {
+            0x00ff_ffff
+        };
+        system::pass(&mut self.cpu, insn);
+        A32Exit::Svc {
+            imm: insn.raw & mask,
+            pc: u64::from(pc),
+        }
+    }
+
     /// Executes the instruction at the PC, which has been decoded; the event
     /// it ended with, if any.
     fn execute(&mut self, decoded: &DecodedInsn) -> Option<A32Exit> {
@@ -1297,36 +1319,4 @@ impl<M: A32AddressSpace> A32UserCpu<M> {
             ))),
         }
     }
-}
-
-/// The stores among the instructions whose alignment the executor checks.
-fn is_store(m: Mnemonic) -> bool {
-    matches!(
-        m,
-        Mnemonic::STXR
-            | Mnemonic::STXRB
-            | Mnemonic::STXRH
-            | Mnemonic::STXP
-            | Mnemonic::STLXR
-            | Mnemonic::STLXRB
-            | Mnemonic::STLXRH
-            | Mnemonic::STLXP
-            | Mnemonic::STLR
-            | Mnemonic::STLRB
-            | Mnemonic::STLRH
-            | Mnemonic::STP
-            | Mnemonic::STM
-            | Mnemonic::STMIA
-            | Mnemonic::STMIB
-            | Mnemonic::STMDA
-            | Mnemonic::STMDB
-            | Mnemonic::PUSH
-            | Mnemonic::VSTR
-            | Mnemonic::VSTM
-            | Mnemonic::VPUSH
-            | Mnemonic::VST1
-            | Mnemonic::VST2
-            | Mnemonic::VST3
-            | Mnemonic::VST4
-    )
 }

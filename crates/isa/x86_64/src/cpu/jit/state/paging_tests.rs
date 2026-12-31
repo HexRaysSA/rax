@@ -1,6 +1,6 @@
 //! Cached native regions must obey current instruction-fetch permissions.
 
-use super::X86_64Vcpu;
+use super::{JitRegion, X86_64Vcpu};
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::Error;
 use rax_state::snapshot::SystemRegisters;
@@ -433,6 +433,21 @@ fn protected_paging_admits_cached_and_new_regions_with_live_smap_stac_clac() {
     );
 }
 
+/// Run the region that ends behind WRPKRU at `end`, and then the next one with `run`.
+fn run_across_wrpkru(cpu: &mut X86_64Vcpu, end: u64, run: fn(&mut X86_64Vcpu, &JitRegion)) {
+    let region = cpu
+        .jit_compile_region()
+        .unwrap()
+        .expect("WRPKRU region must compile");
+    run(cpu, &region);
+    assert_eq!(cpu.regs.rip, end, "WRPKRU ends the region");
+    let region = cpu
+        .jit_compile_region()
+        .unwrap()
+        .expect("the region behind WRPKRU must compile");
+    run(cpu, &region);
+}
+
 #[test]
 fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
     const USER_PAGE: u64 = 0x10000;
@@ -466,11 +481,9 @@ fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
     cpu.pkru = 0b11 << (2 * PKEY); // AD=1, WD=1 initially
     cpu.regs.rbx = USER_PAGE;
     cpu.mmu.flush_tlb();
-    let region = cpu
-        .jit_compile_region()
-        .unwrap()
-        .expect("PKE unlock region must compile");
-    cpu.jit_run_region_verified(&region);
+    run_across_wrpkru(&mut cpu, ENTRY + 9, |cpu, region| {
+        cpu.jit_run_region_verified(region);
+    });
     assert_eq!(cpu.pkru, 0);
     assert_eq!(cpu.regs.rsi, 0x5566_7789);
     assert_eq!(
@@ -501,11 +514,9 @@ fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
     cpu.pkru = 0;
     cpu.regs.rbx = USER_PAGE;
     cpu.mmu.flush_tlb();
-    let region = cpu
-        .jit_compile_region()
-        .unwrap()
-        .expect("PKE WD region must compile");
-    cpu.jit_run_region_native(&region);
+    run_across_wrpkru(&mut cpu, ENTRY + 12, |cpu, region| {
+        cpu.jit_run_region_native(region);
+    });
     assert_eq!(cpu.pkru, 0x80);
     assert_eq!(cpu.regs.rsi, 0x1357_9bdf, "read under WD=1 committed");
     assert_eq!(
@@ -542,11 +553,9 @@ fn protected_paging_enforces_live_wrpkru_pke_ad_and_wd_rights() {
     cpu.regs.rbx = USER_PAGE;
     cpu.regs.rsi = 0x9999;
     cpu.mmu.flush_tlb();
-    let region = cpu
-        .jit_compile_region()
-        .unwrap()
-        .expect("PKE AD region must compile");
-    cpu.jit_run_region_native(&region);
+    run_across_wrpkru(&mut cpu, ENTRY + 12, |cpu, region| {
+        cpu.jit_run_region_native(region);
+    });
     assert_eq!(cpu.pkru, 0x40);
     assert_eq!(cpu.regs.rsi, 0x9999, "read under AD=1 must not commit");
     assert_eq!(cpu.regs.rip, ENTRY + 12, "deopt precisely at faulting load");
@@ -729,7 +738,6 @@ fn inline_fast_tlb_hits_without_helpers_and_preserves_partial_regs_aliases_and_f
         .jit_compile_region()
         .unwrap()
         .expect("fast-TLB test region must compile");
-    assert!(!region.mutates_paging_controls);
     cpu.jit_run_region_native(&region);
     assert_eq!(cpu.regs.rax, direct.regs.rax);
     assert_eq!(cpu.regs.rsi, direct.regs.rsi);
@@ -916,7 +924,7 @@ fn inline_fast_tlb_enforces_smc_eviction_page_crossing_smap_and_mmio_exclusion()
     cpu.mmu.flush_tlb();
     cpu.regs.rip = ENTRY;
     let r1 = cpu.jit_compile_region().unwrap().expect("R1");
-    assert!(r1.fast_chainable && !r1.mutates_paging_controls);
+    assert!(r1.fast_chainable);
     for _ in 0..2 {
         cpu.regs.rip = ENTRY;
         cpu.regs.rax = 0;
@@ -926,7 +934,6 @@ fn inline_fast_tlb_enforces_smc_eviction_page_crossing_smap_and_mmio_exclusion()
     }
     cpu.regs.rip = ENTRY + 0x20;
     let r2 = cpu.jit_compile_region().unwrap().expect("R2");
-    assert!(!r2.mutates_paging_controls);
     cpu.regs.rax = 0xDEAD;
     cpu.jit_run_region_native(&r2);
     assert_eq!(cpu.regs.rip, ENTRY + 0x20, "R2 must deopt for SMAP #PF");

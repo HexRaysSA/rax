@@ -118,7 +118,9 @@ impl VexForm {
             // Operations on opmask registers.
             (1, 0x41..=0x4B | 0x90..=0x93 | 0x98 | 0x99) => 0,
             (1, 0x71..=0x73) => 1 << self.vvvv,
-            (1, 0x77) => u16::MAX,
+            // VZEROUPPER and VZEROALL clear these bits themselves, because the
+            // number of registers depends on the mode.
+            (1, 0x77) => 0,
             // VTESTPS/PD, VPTEST, masked stores and the scalar instructions.
             (2, 0x0E | 0x0F | 0x17 | 0x2E | 0x2F | 0x8E | 0xE0..=0xF7) => 0,
             // A gather also clears its mask register.
@@ -179,7 +181,7 @@ mod tests {
             assert_eq!(written, memory, "map {map} opcode {opcode:#x} /m");
         }
         assert_eq!(form(1, 1, 0x72, 0xD5).written_vectors(), 1 << 9);
-        assert_eq!(form(1, 0, 0x77, 0).written_vectors(), u16::MAX);
+        assert_eq!(form(1, 0, 0x77, 0).written_vectors(), 0);
     }
 
     #[test]

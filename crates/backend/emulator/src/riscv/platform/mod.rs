@@ -27,8 +27,10 @@ use std::sync::{
     atomic::{AtomicU8, AtomicU64, Ordering},
 };
 
+mod access;
 mod inputs;
 
+pub(super) use access::Access;
 use inputs::{Controllers, Inputs};
 
 pub const BASE: u64 = clint::BASE;
@@ -772,6 +774,16 @@ impl Platform {
             .map_err(|error| controller_fault(error, address, size))
     }
     pub fn read(&self, address: u64, bytes: &mut [u8]) -> MemResult<()> {
+        self.read_at(address, bytes, None)
+    }
+
+    /// [`read`](Self::read) when the counter is `ticks`, or now.
+    pub(super) fn read_at(
+        &self,
+        address: u64,
+        bytes: &mut [u8],
+        ticks: Option<u64>,
+    ) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
             bytes.fill(0);
             return Ok(());
@@ -797,7 +809,7 @@ impl Platform {
             return Ok(());
         }
         let size = bytes.len();
-        let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
+        let ticks = ticks.unwrap_or_else(|| self.clock.counter_ticks(FREQUENCY_HZ));
         let state = self.state.lock().map_err(|_| fault(address, size))?;
         if !state.enabled {
             return Err(fault(address, size));
@@ -809,6 +821,11 @@ impl Platform {
             .map_err(|error| controller_fault(error, address, size))
     }
     pub fn write(&self, address: u64, bytes: &[u8]) -> MemResult<()> {
+        self.write_at(address, bytes, None)
+    }
+
+    /// [`write`](Self::write) when the counter is `ticks`, or now.
+    pub(super) fn write_at(&self, address: u64, bytes: &[u8], ticks: Option<u64>) -> MemResult<()> {
         if self.finisher_access(address, bytes.len())? {
             if address == FINISHER_BASE {
                 let mut raw = [0; 4];
@@ -851,7 +868,7 @@ impl Platform {
                 .map_err(|error| controller_fault(error, address, size));
         }
         let size = bytes.len();
-        let ticks = self.clock.counter_ticks(FREQUENCY_HZ);
+        let ticks = ticks.unwrap_or_else(|| self.clock.counter_ticks(FREQUENCY_HZ));
         let mut state = self.controllers().map_err(|_| fault(address, size))?;
         if !state.enabled {
             return Err(fault(address, size));

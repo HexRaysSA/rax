@@ -136,7 +136,7 @@ This table is an interface: changing a target name breaks CI and developer comma
 | native x86 lowerer | `smir_jit_vcpu`, relevant EVEX test | runtime `RAX_JIT_VERIFY=1`, benchmark and SMC cases |
 | x86 regions on AArch64 hosts | `cargo test -p rax-isa-x86_64 --features smir-jit --lib -- aarch64::` and `-- census`, `smir_jit_x86_aarch64` | the same tests, `user_linux`, `asm_instructions` and `x86_64_paging` with `RAX_JIT_VERIFY=1`; more [random programs](#x86-programs-on-aarch64-hosts) with several seeds |
 | native AArch64 lowerer | `smir_components`, `aarch64_smir_native` or cross-host target | run on actual AArch64 host; fallback/flags cases |
-| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's unit tests need the variable unset; the [encoding sweep and generated programs](#aarch64-encoding-sweep) with more words and several seeds; `cargo test -p rax-backend-emulator --features smir-jit --lib -- coherency_tests` for caches of a cluster; `python3 tools/vm/execution/aarch64_linux_boot.py --require-native`, with `--vcpus 1` and `--vcpus 4` |
+| AArch64 guest regions | `aarch64_x86_jit` on x86-64; `cargo test -p rax-isa-arm --features smir-jit --lib` on either host | `aarch64_x86_jit` and `bench_jit` with `RAX_JIT_VERIFY=1`, which turns the inline TLB off and so cannot check that path; the crate's tests with `for_every_encoding` in their name with the variable as well, but not those that count native instructions or look for cached translations; the [encoding sweep and generated programs](#aarch64-encoding-sweep) with more words and several seeds; `cargo test -p rax-backend-emulator --features smir-jit --lib -- coherency_tests` for caches of a cluster; `python3 tools/vm/execution/aarch64_linux_boot.py --require-native`, with `--vcpus 1` and `--vcpus 4` |
 | A32 and Thumb regions | `cargo test -p rax-isa-arm --features smir-jit,vcpu --lib -- aarch32` and `cargo test -p rax-smir --features jit --lib -- region` on either host. They compare native code with the interpreter for generated programs with fixed seeds | `rax-user-cpu` with `smir-jit`; `cargo test -p rax-backend-emulator --features smir-jit --lib -- arm::boards` for interrupts, timers, and random kernels that change their page tables, address spaces and code; `cargo test -p rax-user-linux --features rax-user-cpu/smir-jit -- arm::` with `RAX_JIT_VERIFY=1` |
 | machine/device | matching machine target | guest integration, interrupt, checkpoint round trip |
 | Linux process emulation | `rax-user-linux`, `rax-user-cpu` and `user_linux` | matching-layout and compatibility conversions; interpreter/JIT modes; opt-in Docker oracle. `user_linux` also replays recorded i386, ARM and Thumb-2 fixtures; the library tests cover the other 32-bit cases |
@@ -173,6 +173,11 @@ ASL (`docs/architecture/arm/asl/`) and those that only opcodesDB
 - `conditions.rs` repeats the random loops with code that names every
   general-purpose register, with tagged data and branch addresses, and with
   `SCTLR_ELx.A`.
+- `programs_with_allocation_tags_match_the_interpreter` and
+  `programs_that_compare_allocation_tags_match_the_interpreter` in `conditions.rs`
+  repeat them with instructions for tags in a memory that stores tags, and that
+  faults if the tag of an address differs. `page_ends.rs` repeats all accesses at the
+  end of a page of such memories.
 - `kernel_programs_match_the_interpreter` runs loops at EL1 that change page
   table entries, `TTBR0_EL1`, `TCR_EL1.TBI0`, `SCTLR_EL1.A`, `PSTATE.PAN`, `SPSel`
   and `DAIF`, and loops at EL0 whose handler makes such changes. `SVC`, faults and
@@ -186,15 +191,51 @@ ASL (`docs/architecture/arm/asl/`) and those that only opcodesDB
   instructions that call the interpreter from native code.
 - `every_implemented_instruction_runs_inside_a_region` counts how native code
   executes the encodings while FPCR has its reset value. With `--nocapture` it
-  prints a `[census]` line. An encoding that native code has the interpreter
-  execute counts as `callout`, or as `helper` if an x86-64 host only lacks the
-  extension for it. The test fails if a region cannot contain an instruction, if
-  it ends at one that is not on the list, or if there are more callouts than
-  before.
+  prints a `[census]` line. An encoding counts as `helper` if native code always
+  calls a function of the CPU that needs no decoder, also if an x86-64 host only
+  lacks the extension for it. It counts as `callout` if the interpreter decodes
+  and executes it. The test fails if a region cannot contain an instruction, if
+  it ends at one that is not on the list, or if there is a callout on a host with
+  all extensions. `every_instruction_for_wide_vectors_has_native_code` does the
+  same for the SVE instructions that have a form for vectors of 256 bits, and
+  `every_instruction_of_streaming_mode_runs_inside_a_region` for the instructions
+  of SVE, SME and Advanced SIMD that are legal while `PSTATE.SM` is set. Three
+  other tests in `census.rs` print the lines for tag accesses, for the barriers
+  and hints of a cluster, and for FPCR.{NEP, AH, FIZ}. A fourth one prints the
+  last line for an AArch64 host without `FEAT_AFP` as well, with
+  `aarch64-without-afp` as the host.
 - `no_instruction_needs_the_optimizer` and
   `unoptimized_native_code_matches_the_interpreter_for_every_encoding` in
   `census.rs` and `encodings.rs` compile regions without the SMIR optimizer. The
   first one fails if a lowerer accepts an instruction only after optimization.
+
+Two ignored tests in `listing.rs` print the native code of a program and run a loop
+for a measurement. The comment at the start of the file describes their variables.
+
+`exceptions.rs` compares bursts that contain exceptions with the interpreter, and
+`levels.rs` those in which native code executes `SVC` and `ERET` itself. They count
+how many it executes, and list what makes the runtime execute one. `calls.rs` does the
+same for the calls, breakpoints and returns between all exception levels that the
+runtime executes for a region, and for the calls that the embedder answers. A test that
+needs an instruction at which native code always ends uses `UDF`.
+
+`tags.rs` checks the faults of accesses with allocation tags in the interpreter, through
+the callbacks of native code and through its inline lookup. `shared_tags.rs` runs two
+CPUs that share such a memory, one of which stores tags while the other one compares
+them.
+
+`streaming.rs` checks which instructions trap in streaming mode, and runs regions of
+both modes and of two exception levels that branch to each other.
+
+`functions.rs` compares conversions, estimates, BF16 arithmetic and the other instructions
+that a host computes in several steps. Its operands are close to the limits at which the
+result rounds the other way or at which native code gives the operands to the runtime.
+Each instruction also has to run at least once without the runtime. `exclusives.rs` does
+the same for exclusive accesses and stores of other threads between them.
+
+`digests.rs` computes published digests with the instructions for SHA-1 and SHA-256.
+On an x86-64 host, their native code has to call no function.
+`RAX_JIT_HOST_BASELINE=1` selects the code for a host without the SHA extensions.
 
 `links.rs` in the same directory tests regions that branch to each other, and
 `cached_translations.rs` the inline TLB. The threaded tests in
@@ -231,11 +272,17 @@ the emitted instructions with the x86-64 interpreter.
 A failure names the encoding, the first word that differs and the differing
 state, or the instructions that a failing program needs. The same seed and count
 repeat it. The tests set the FPCR controls `FZ`, `FZ16`, `RMode`, `DN` and
-`AHP`. On x86-64 they also set the `FEAT_AFP` controls `AH`, `FIZ` and `NEP`,
-which a guest cannot do on a CPU without that feature. The interpreter does not
-follow these exactly, and an AArch64 host with that feature does.
-`a_cpu_without_feat_afp_ignores_its_controls` checks that `MSR FPCR` leaves them
-clear.
+`AHP`. They also set the `FEAT_AFP` controls `AH`, `FIZ` and `NEP`, which a guest
+cannot do on a CPU without that feature. An AArch64 host that has the feature,
+such as a Mac with an M4, executes most instructions itself, so the sweeps
+compare the interpreter with its CPU there. The tests in `alternate_floats.rs`
+compare operands next to the limits at which these controls matter. On such a
+host, they and one of the sweeps also run the native code for a host without the
+feature.
+`a_host_without_alternate_handling_matches_the_interpreter_for_every_encoding`
+runs the code for the other AArch64 hosts, and
+`a_cpu_without_feat_afp_ignores_its_controls` checks that `MSR FPCR` leaves the
+three bits clear.
 
 `integer_chains_match_direct_execution` of `rax-isa-riscv` is the counterpart
 for RV64 and RV32, and `near_accesses_match_direct_execution` the one for
@@ -244,7 +291,9 @@ accesses that share an address translation. The programs of
 instructions through a few registers. For all tests in `jit::tests::programs`,
 `RAX_RISCV_JIT_PROGRAMS` replaces the number of programs per configuration (40
 and 10 for the two tests above, 6 for the mixtures) and `RAX_RISCV_JIT_SEED` the
-seed, both in decimal.
+seed, both in decimal. The seed also chooses the encodings and the states of
+`jit::tests::differential`, which runs every instruction, the states of
+`jit::tests::inline` and the programs of `calls`, `csrs` and `reservations`.
 
 Three more tests compare random RISC-V programs after every budget and use the
 same variables, with 120, 60 and 60 programs by default:
@@ -262,18 +311,30 @@ The target `native_lowering` of `rax-isa-riscv` compares single instructions and
 short sequences. `RAX_RISCV_NATIVE_CASES` multiplies the number of its cases, and
 `RAX_RISCV_NATIVE_SEED` chooses other random operands for all of its tests.
 
+`jit::tests::special_numbers` of `rax-isa-riscv` compares results at the ends of
+the number ranges in each rounding mode and fails if native code calls the
+runtime for one. `jit::tests::baseline` runs it and the tests of the scalar
+instructions in another process with `RAX_JIT_HOST_BASELINE=1`, which selects
+the code for hosts without FMA, AVX2 and the conversions of binary16 numbers.
+
 All tests of `rax-isa-riscv` also run with `RAX_JIT_VERIFY=1`. Every region then
 runs alone and calls the runtime for its memory accesses, so the tests skip the
 checks of how often native code starts or calls the runtime. They keep all
 others.
 
 For A32 and Thumb, `RAX_A32_JIT_SEED` chooses other random numbers for the tests
-in `aarch32::jit::tests` of `rax-isa-arm`, except the census.
-`random_transfers_at_page_ends_match_the_interpreter` in
+in `aarch32::jit::tests` of `rax-isa-arm` and for those of Cortex-M, except the
+census of each. `random_transfers_at_page_ends_match_the_interpreter` in
 `aarch32::adapter::tests` uses it too, and `RAX_A32_JIT_PROGRAMS` replaces its
 number of programs (250). They load and store registers at the ends of pages with
 different permissions, on one CPU or on two with the same memory, and go on after
 each fault.
+
+The tests named `random_kernels_match_the_interpreter` of `rax-backend-emulator`
+use both variables, too. They run 40 programs on the ARM926 board and 24 each on
+the S3C64xx and the S5L8900. The programs change mappings, domains, address spaces
+and code, access devices and addresses behind which there is nothing, and run
+undefined instructions. A timer interrupts them on all boards but the ARM926.
 
 ### X86 programs on AArch64 hosts
 
@@ -295,12 +356,24 @@ instructions.
 - `source_changes.rs` changes compiled code from outside of the CPU: stores that
   nobody reports, a debugger, and another CPU that stores beside a compilation or
   while the code runs. The guest has to execute the new code behind CPUID, IRETQ
-  or another serializing instruction. It also runs on x86-64 hosts.
+  or another serializing instruction, also as a program whose kernel returns with
+  IRETQ. It also runs on x86-64 hosts.
 - `returns.rs` runs recursions that are deeper than the return table, returns to
   changed addresses and returns to code that is gone. It also calls between code
   with and without vector instructions.
-- `decoded.rs` runs the instructions whose handlers native code calls with decoded
+- `decoded.rs` runs the instructions whose functions native code calls with decoded
   operands, and their faults. It fails if one of them needs the interpreter.
+  `system_registers.rs` compares the stores of system registers, the other system
+  instructions with host code, and loads of segments. `../../../operation/tests.rs`
+  runs each encoding of the one-byte and two-byte maps with operands that are
+  already decoded and as the interpreter does. It also runs on x86-64 hosts.
+- `long_strings.rs` runs `REP MOVS` and `REP STOS` of every length across pages, over
+  their own source and up to a page that faults. `missed_operands.rs` runs
+  read-modify-write instructions whose page misses the inline TLB, and `time_stamps.rs`
+  runs `RDTSC` and `RDTSCP` with each kind of guest clock. All three count what native
+  code calls.
+- `../components_in_use.rs` checks the state components that `XGETBV` with ECX = 1
+  reports, wherever native code has the registers. It also runs on x86-64 hosts.
 - `../batches.rs` compares batches of instructions with single steps, and
   `../replaced_functions.rs` replaces functions on one CPU while another one
   compiles and calls them. Both also run on x86-64 hosts.
@@ -323,10 +396,10 @@ instructions.
   control word.
 - `census.rs` counts how native code executes the encodings, together with the
   tests in `crates/isa/x86_64/src/cpu/jit/tests/census/`. With `--nocapture` it
-  prints `[census]` lines. It fails if a region cannot contain an instruction. A
-  `helper` is a function that native code calls for the instruction. For system
-  instructions this is mostly the handler of the interpreter with operands that
-  are already decoded, and a separate line counts these.
+  prints `[census]` lines. A `helper` is a function that native code calls for the
+  instruction, with its operands. A separate line counts the instructions whose
+  handler in the interpreter has to decode them. The tests fail if there is one,
+  or if a region cannot contain an instruction.
 
 After a change to the lifter, the lowerer or the interpreter, run more programs
 with several seeds, all undefined encodings and all vector encodings:
@@ -412,11 +485,14 @@ of the interpreter's opcode maps in a region of its own:
 - `mode64`, `mode32` and `mode16_instruction_classes` count the encodings with
   host code, a helper, an interpreter call and an exit. An instruction that the
   runtime executes behind the region is a helper as well. `limits.rs` permits no
-  interpreter call and no exit except for `HLT`, and limits the helpers that are
-  handlers of the interpreter. The list of the class `helper` marks these.
-- `vector_instruction_classes_without_avx` and `vector_instruction_classes_with_avx512`
-  examine the vector code for processors with SSE4.2 only and with AVX-512. They
-  do not execute it.
+  interpreter call, no exit except for `HLT`, no region that cannot follow another
+  one, and no helper that is a handler of the interpreter. The list of the class
+  `helper` marks them.
+- `mode64`, `mode32` and `mode16_instruction_classes_without_avx`,
+  `mode64_vex_instruction_classes_without_avx2` and
+  `mode64_instruction_classes_with_avx512` examine the code for processors with
+  SSE4.2 only, with AVX but without AVX2, and with AVX-512. They have the same
+  limits and do not execute the code.
 - `differential.rs` executes every encoding natively and in the interpreter from
   several operand states and compares the registers, the flags that the
   architecture defines and the memory. It also reports native code that stops in
@@ -432,6 +508,11 @@ of the interpreter's opcode maps in a region of its own:
   misaligned 16-byte operand with the exception classes of the Intel SDM, in the
   interpreter and in the SMIR of the lifter.
 - `undefined.rs`, which the section above describes, also runs on x86-64 hosts.
+- `wrapping.rs` places the memory operands across the end of the linear address
+  space, and `natural_alignment.rs` at misaligned addresses with alignment checks.
+  Their guest RAM ends in front of a host page without access. Code that reads
+  behind an operand at the end of guest RAM therefore stops the test program with
+  `SIGBUS` or `SIGSEGV`. Both run on both hosts.
 - `decode_cache.rs` executes every encoding twice in the interpreter, the second
   time from the decode cache, and compares the results. It runs on both hosts.
 
@@ -440,7 +521,7 @@ of the interpreter's opcode maps in a region of its own:
 | `RAX_CENSUS_MAPS` | Opcode maps, for example `legacy,vex`. `lock` has the memory forms of the one-byte and two-byte maps behind a `LOCK` prefix | All |
 | `RAX_CENSUS_BYTES` | First bytes of the encodings, for example `660f58,98` | All |
 | `RAX_CENSUS_PREFIX` | Bytes in front of every encoding | None |
-| `RAX_CENSUS_LIST` | Classes whose opcodes and reasons are printed, for example `callout,exit`. `missing` prints the encodings that stop the interpreter with an error | None |
+| `RAX_CENSUS_LIST` | Classes whose opcodes and reasons are printed, for example `callout,exit`. `missing` prints the encodings that stop the interpreter with an error, and `unchained` those whose region cannot follow another one | None |
 | `RAX_CENSUS_OPS` | If set, the list also names the SMIR operations of an instruction | Unset |
 
 Two more tests in `crates/isa/x86_64/src/cpu/jit/tests/` keep state in registers
@@ -472,7 +553,21 @@ behind a watched access, in all three code sizes and in virtual-8086 mode.
 
 `split_blocks.rs` compares the EVEX instructions that a host without AVX-512
 executes as several AVX2 instructions, with random masks, registers and values at
-the boundaries of each format.
+the boundaries of each format. It also compares the code for SHA and GFNI
+instructions. Each test runs a second time with the code for a host that has only
+SSE4.2. `sse_sequences.rs` has further tests of this code and an ignored
+measurement, `fused_and_half.rs` compares FMA3 and F16C instructions and their
+exceptions on both hosts, and `random_operands.rs` and `random_programs.rs` have tests whose
+names end in `_without_avx`. To run another test with this code, set
+[`RAX_JIT_HOST_BASELINE=sse4.2`](../../reference/environment-variables.md#rax_jit_host_baseline).
+
+`quadratic_estimates.rs` compares `VEXP2`, `VRCP28` and `VRSQRT28` in every
+segment of their tables and with every exponent. With `RAX_ALL_ESTIMATES=1`, the
+ignored test `all_operands_match_the_interpreter` compares all 2^32
+single-precision operands of each function, and all arguments that the
+double-precision functions distinguish. It takes about 15 minutes. With
+`RAX_ESTIMATE_PASSES=<count>`, `time_of_a_pass` prints the time of a loop with
+each instruction.
 
 Two tests compare the page tables as well:
 
@@ -497,13 +592,44 @@ It compares the state of the CPU behind every number of instructions.
 `far_transfers.rs` does the same for programs in 16-bit and 32-bit code that change
 their code segment, and `mode_changes.rs` for software interrupts, `SYSCALL`,
 `SYSENTER`, `IRET` and far transfers between code of different sizes and privilege
-levels. `port_loops.rs` checks that a loop with `IN`, `OUT`, `INS` or `OUTS` stays in
+levels. In `level_changes.rs`, a 64-bit kernel changes flags, segments, descriptors,
+system registers or code in front of a `SYSRET` or `IRET`, once or in every pass.
+Random vector, opmask, MMX, x87 and APX code of the program and the kernel has to
+find the registers that the other one has left.
+`chained_instructions.rs` puts each instruction with registers of its own (MMX, x87,
+vector and opmask registers), a gather or scatter, and each one that changes a
+control register, the features or the translations between two regions, in 64-bit and
+32-bit code. One chain has to execute the whole program, and it is also ended at every
+instruction. `fault_delivery.rs` raises each kind of exception in every pass of a loop.
+The run loop must not execute an instruction for it on either host.
+`fault_slices.rs` runs such loops in slices of 1 to 333 steps, also in 32-bit code
+with a kernel and paging, in virtual-8086 mode and in real mode. A step is an
+instruction or an exception, and the interpreter has to reach the same state with as
+many of them.
+`address_spaces.rs` changes a page table entry of the current or the other address
+space in front of a load of CR3, and compares the pages that the code behind it
+reaches with a model. The tests in `crates/isa/x86_64/src/memory/address_spaces.rs`
+change every bit of every level and compare random changes with a fresh page walk.
+`state_transfers.rs` runs loops of `XSAVES` and `XRSTORS` with different registers in
+use. Its ignored test `measure_state_transfers` prints the time of each.
+`repeated_strings.rs` runs `REP MOVS` and `REP STOS` with every address size, segment
+base and direction, over their own source, through pages that fault and through the
+wrap of the index, and counts the blocks of long strings. Its ignored test
+`measure_repeated_strings` prints the times. `string_operands.rs` checks on x86-64
+hosts which strings need no helper. The tests in
+`crates/isa/x86_64/src/execute/string/blocks.rs` compare the blocks with a model of
+their elements.
+`interrupt_window.rs` compares the instruction in front of which the CPU reports an
+interrupt window, and counts the instructions that the run loop executes while the
+window is closed and in interrupt shadows.
+`port_loops.rs` checks that a loop with `IN`, `OUT`, `INS` or `OUTS` stays in
 native code, and `flag_images.rs` that `LOOP`, `PTEST`, `CCMP` and the other
-instructions that write an image of RFLAGS keep the access rights of the CPU. The last
-three run on both hosts, and so does `hot_loops.rs`, whose loops change their own
-mapping, fault in each pass or consist of one branch to itself. The end of a time
-slice and an interrupt have to end them. `extended_registers.rs` runs chains of regions with and
-without R16 to R31. It also compiles the instructions of APX and checks that their
+instructions that write an image of RFLAGS keep the access rights of the CPU. The
+loops of `hot_loops.rs` change their own mapping, fault in each pass or consist of one
+branch to itself. The end of a time slice and an interrupt have to end them. Of these
+files, only `chain.rs`, `far_transfers.rs`, `chained_instructions.rs` and
+`string_operands.rs` need an x86-64 host.
+`extended_registers.rs` runs chains of regions with and without R16 to R31. It also compiles the instructions of APX and checks that their
 regions can follow others; `RAX_APX_STRIDE=1` selects all of them instead of every
 13th. `random_segments/` runs random programs of eight code segments
 at different privilege levels, in virtual-8086 mode and in real mode. They enter each
@@ -516,7 +642,10 @@ descriptor tables, model-specific registers, CR4, vector registers and the bases
 FS and GS. `refused_instructions.rs` puts an instruction that writes a vector, MMX or
 x87 register in front of each system instruction that raises an exception, and
 checks that its result stays. `user_page_access.rs` counts the page faults of kernel
-code with SMAP behind every instruction that changes RFLAGS.AC.
+code with SMAP behind every instruction that changes RFLAGS.AC. `masked_bytes.rs` runs
+`MASKMOVQ`, `MASKMOVDQU` and `VMASKMOVDQU` in every code size with each segment and
+address size. Their operands end at, cross or leave a page, reach behind the end of
+RAM, or continue at offset 0 of the segment.
 
 `x87_data.rs` runs every x87 instruction that has host code with values at the
 boundaries of each format, with all rounding modes and precisions and with empty
@@ -545,6 +674,10 @@ RAX_REFUSED_SEED=1 RAX_REFUSED_STRIDE=3 \
 RAX_SPLIT_SEED=1 \
   cargo test --locked -p rax-isa-x86_64 --features smir-jit --lib jit::tests::split_blocks
 ```
+
+With `RAX_JIT_VERIFY=1`, the interpreter also repeats every region of these tests. On
+x86-64 hosts, the variable turns chains off, so the tests that count what a chain
+executes fail with it, such as those of `chain.rs`.
 
 | Variable | Meaning | Default |
 |---|---|---|

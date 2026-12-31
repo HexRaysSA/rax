@@ -121,7 +121,8 @@ TOML has profile selectors for AArch64, AArch32, Cortex-M, and Cortex-R. Only `a
 - With MTE selected, IRG deterministically selects the lowest tag permitted by the register mask, assuming an empty system exclusion mask. All tags excluded yields zero.
 - ADDG and SUBG with bits [15:14] other than zero are undefined, as in QEMU.
 - The direct interpreter and native code can select VL=256 for lane-local integer SVE, counts, length arithmetic, predicate initialization, increasing WHILE comparisons, FFR, whole-register transfers and immediate contiguous LD1/ST1. This profile excludes mixed fixed-width SIMD writes. Streaming control, ZERO and byte integer outer products use VL=SVL=128. The fixed-width checkpoint refuses extended state it cannot save.
-- Flat replay backends can implement allocation tag storage and scalar tag checks through ArmMemory. Default backends remain tagless. The direct interpreter and native code also accept indexed and paired LRCPC3 and ordered SIMD transfers with RCPC3 enabled.
+- SVE, Advanced SIMD and floating-point instructions that are illegal in streaming mode trap there. `FEAT_SME_FA64`, which makes them legal, is missing. SVE loads and stores of quadword elements (SVE2.1) are undefined.
+- Flat replay backends can implement [allocation tag storage and tag checks](../architecture/arm/README.md#modern-a-profile-extensions) through ArmMemory. Default backends remain tagless. The direct interpreter and native code also accept indexed and paired LRCPC3 and ordered SIMD transfers with RCPC3 enabled.
 - The optional direct step with vectors routes synchronous SVC, HVC and SMC exits through exception entry. Firmware and interrupt delivery remain responsibilities of the system embedding.
 - SoC source and early boot progress must be described by exact image and milestone, not as general device/platform support.
 

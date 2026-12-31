@@ -44,7 +44,7 @@ use super::graph::{
     Bit, Bits, Byte, File, Graph, Id, Inline, NoInline, Op, Piece, Vector, X_ADD, X_AND, X_BIC,
     X_EOR, X_ORR, X_SUB, ZERO_BITS, ZERO_PIECE, constant_bits, constant_value,
 };
-use super::{AF_HOME, HostFeatures, PF_HOME, Settings, ZeroParts};
+use super::{AF_HOME, HostFeatures, PF_HOME, Pin, Settings, ZeroParts};
 use compress::PackedAccess;
 use gather::SeparateElements;
 use intersect::PairIntersection;
@@ -100,6 +100,8 @@ pub(super) struct Builder {
     tags: Option<u16>,
     /// The last check of the alignment of an operand.
     alignment: Option<AlignmentCheck>,
+    /// The translation for the memory operand, if there is one.
+    pub(super) pin: Option<Pin>,
     elements: ElementLoads,
     masked: MaskedLoads,
     separate: SeparateElements,
@@ -161,6 +163,7 @@ impl Builder {
             flags: Flags::Guest,
             tags: None,
             alignment: None,
+            pin: None,
             elements: ElementLoads::default(),
             masked: MaskedLoads::default(),
             separate: SeparateElements::default(),

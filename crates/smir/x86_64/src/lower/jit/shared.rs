@@ -8,13 +8,12 @@
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::access_helper::AccessHelper;
 use super::callout::GuestCallTarget;
+use super::chain::Link;
 use super::compact::CalledAccess;
 use super::host_operand::HostTranslation;
 use super::status_flags::AccessFlags;
 use crate::regalloc::PhysReg;
-use crate::{
-    LowerError, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_RETIRED_COUNT_OFFSET, X86_STATE_PTR_AT_RBP,
-};
+use crate::{LowerError, X86_GUEST_EXIT_PC_OFFSET, X86_STATE_PTR_AT_RBP};
 use rax_smir::ir::ops::{X86X87ControlKind, X86X87DataKind};
 use rax_smir::ir::types::{DispSize, OpWidth};
 
@@ -37,6 +36,10 @@ pub(in super::super) enum SharedCode {
     /// helper. The frame of the probe is on the stack, and RSI holds the linear
     /// address. ZF is set if the helper has refused the access.
     Access(AccessHelper),
+    /// The same for the scalar access of a [`SharedCode::Link`] or a
+    /// [`SharedCode::LinkedCall`]. The guest vector and MMX registers are in the
+    /// state, and the host has others.
+    LinkAccess(AccessHelper),
     /// Perform a scalar access, with the probe. RSI holds the linear address and
     /// RDI the value of a store or, behind it, of a load. The guest RDI and RSI
     /// are on the stack. Everything else but the flags stays as it is.
@@ -61,8 +64,17 @@ pub(in super::super) enum SharedCode {
     X87Control { kind: X86X87ControlKind },
     /// Count this number of completed instructions.
     Retire { count: i32 },
+    /// Let a loop that has reached its limit go on, if it may (see `edges.rs`).
+    RaiseLoopLimit { pending: i32, keeps_flags: bool },
+    /// Find out behind a helper whether the runtime has a request.
+    LookForRequest,
     /// Store the vector registers of the region to the state, or load them.
     VectorFrame { store: bool },
+    /// Store MM0 to MM7 to the state, or load them.
+    MmxFrame { store: bool },
+    /// Calculate a fused operation whose operands the arithmetic of a host without
+    /// FMA cannot process (see `split/sse/fused.rs`).
+    FusedLanes,
     /// Load every register and the flags from the state in RCX, behind a helper
     /// that has changed the state.
     RestoreState { vectors: bool },
@@ -73,6 +85,16 @@ pub(in super::super) enum SharedCode {
     /// Leave the region behind a helper that has set the PC to resume at. RCX
     /// holds the state pointer.
     StateExit { vectors: bool },
+    /// Continue in another region, or leave if none starts at the target (see
+    /// `jit/chain.rs`).
+    Link(Link),
+    /// Store the return address of a CALL with operands of `size` bytes and
+    /// continue as above.
+    LinkedCall { size: u8 },
+    /// Leave the region at a CALL or a RET whose access is refused.
+    LinkRefused,
+    /// Return from a [`SharedCode::Link`] to the entry trampoline.
+    LinkLeave,
     /// Leave the region behind a refused [`SharedCode::CalledAccess`].
     CalledFault,
     /// Leave the region. EAX holds the low half of the guest PC to resume at,
@@ -110,6 +132,10 @@ impl SharedCode {
                 | Self::HelperFault { .. }
                 | Self::AccessFault { .. }
                 | Self::CalledFault
+                | Self::Link(_)
+                | Self::LinkedCall { .. }
+                | Self::LinkRefused
+                | Self::LinkLeave
                 | Self::StateExit { .. }
         )
     }
@@ -148,7 +174,7 @@ impl X86_64Lowerer {
         debug_assert!(code.returns());
         if self.shared_code.is_some() {
             self.emit_shared_branch(&[0xE8], code);
-        } else if matches!(code, SharedCode::Access(_)) {
+        } else if matches!(code, SharedCode::Access(_) | SharedCode::LinkAccess(_)) {
             // The stack alignment of the body counts a return address.
             X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rsp, PhysReg::Rsp, -8);
             self.emit_shared_body(code, 8);
@@ -236,7 +262,16 @@ impl X86_64Lowerer {
             } => self.emit_helper_register_state(base, store, vectors),
             SharedCode::Access(helper) => {
                 debug_assert_eq!(depth, 8, "the stack alignment counts the return address");
-                self.emit_access_helper_call(helper);
+                self.emit_access_helper_call(helper, self.preserve_vector_mem_helpers);
+            }
+            SharedCode::LinkAccess(helper) => {
+                debug_assert_eq!(depth, 8, "the stack alignment counts the return address");
+                // The region does not count in its frame any more.
+                let looks = std::mem::take(&mut self.looks_for_requests);
+                let has_mmx = std::mem::take(&mut self.preserve_mmx_helpers);
+                self.emit_access_helper_call(helper, false);
+                self.looks_for_requests = looks;
+                self.preserve_mmx_helpers = has_mmx;
             }
             SharedCode::CalledAccess { helper, flags } => {
                 self.emit_called_access_body(helper, flags);
@@ -249,7 +284,18 @@ impl X86_64Lowerer {
             SharedCode::X87 { kind, st } => self.emit_x87_body(kind, st),
             SharedCode::X87Control { kind } => self.emit_x87_control_body(kind),
             SharedCode::Retire { count } => self.emit_retirement_update(count),
+            SharedCode::RaiseLoopLimit {
+                pending,
+                keeps_flags,
+            } => self.emit_raise_loop_limit(pending, keeps_flags),
+            SharedCode::LookForRequest => self.emit_look_for_request(),
             SharedCode::VectorFrame { store } => self.emit_vector_frame_transfer(store),
+            SharedCode::MmxFrame { store } => self.emit_mmx_frame_transfer(store),
+            SharedCode::FusedLanes => self.emit_fused_body(),
+            SharedCode::Link(link) => self.emit_link_body(link),
+            SharedCode::LinkedCall { size } => self.emit_linked_call_body(size),
+            SharedCode::LinkRefused => self.emit_link_refused_body(),
+            SharedCode::LinkLeave => self.emit_link_leave_body(),
             SharedCode::CalledFault => self.emit_called_fault_exit(),
             SharedCode::RestoreState { vectors } => self.emit_restore_state_body(vectors),
             SharedCode::GuestCall { target, high } => self.emit_guest_call_body(target, high),
@@ -259,6 +305,16 @@ impl X86_64Lowerer {
                 retired,
                 chained,
             } => {
+                if retired != 0 {
+                    // The flags are those of the guest.
+                    self.emit_retirement_update(retired);
+                    self.emit_shared_jump(SharedCode::NativeExit {
+                        high,
+                        retired: 0,
+                        chained,
+                    });
+                    return;
+                }
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_push(PhysReg::Rcx);
                 emitter.emit_mov_rm(
@@ -267,23 +323,6 @@ impl X86_64Lowerer {
                     X86_STATE_PTR_AT_RBP,
                     OpWidth::W64,
                 );
-                if retired != 0 {
-                    // The flags are those of the guest, so this is no ADD.
-                    let count = X86_GUEST_RETIRED_COUNT_OFFSET;
-                    let rdx = PhysReg::Rdx;
-                    emitter.emit_push(rdx);
-                    emitter.emit_mov_rm(rdx, PhysReg::Rcx, count, OpWidth::W64);
-                    emitter.emit_lea(rdx, rdx, retired);
-                    emitter.emit_mov_mr(PhysReg::Rcx, count, rdx, OpWidth::W64);
-                    emitter.emit_pop(rdx);
-                    emitter.emit_pop(PhysReg::Rcx);
-                    self.emit_shared_jump(SharedCode::NativeExit {
-                        high,
-                        retired: 0,
-                        chained,
-                    });
-                    return;
-                }
                 self.emit_shared_exit_pc(PhysReg::Rcx, high);
                 let mut emitter = X86Emitter::new(&mut self.code);
                 emitter.emit_pop(PhysReg::Rcx);

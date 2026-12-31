@@ -309,6 +309,10 @@ fn physical_fault(
 }
 
 impl ArmMemory for EmbedBridge {
+    fn set_user_access(&mut self, user: bool) {
+        self.state.borrow_mut().privileged = !user;
+    }
+
     fn write_jazelle_words(
         &mut self,
         words: &[(u32, u32)],

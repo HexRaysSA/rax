@@ -304,7 +304,7 @@ impl Split<'_> {
                     split.note_denormals(denormals, &[first, second], &[first, second])?;
                     let chosen = split.half_condition(scalar, first, second, predicate)?;
                     let first = Operand::Register(first);
-                    split.half_op_imm(VPBLENDVB, result, second, first, chosen << 4);
+                    split.half_op_imm(VPBLENDVB, result, second, first, Self::field(chosen));
                     Ok(())
                 }
                 Operation::Binary(opcode) => {
@@ -315,7 +315,8 @@ impl Split<'_> {
                         let one = constant(2, |_| 0x3C00);
                         split.half_op(VMOVDQU_LOAD, divisor, 0, one);
                         let selected = Operand::Register(second);
-                        split.half_op_imm(VPBLENDVB, divisor, divisor, selected, mask << 4);
+                        let selection = Self::field(mask);
+                        split.half_op_imm(VPBLENDVB, divisor, divisor, selected, selection);
                     }
                     split.each_part(scalar, result, |split, part| {
                         let value = split.widen_half(first, part, scalar)?;
@@ -612,7 +613,7 @@ impl Split<'_> {
         // `error` is still not zero where the sum is inexact.
         self.op(compare_equal(4), wide, error, error, dwords(0), None);
         let kept = register(value);
-        self.op(VPBLENDVB, wide, value, sum, kept, Some(error << 4));
+        self.op(VPBLENDVB, wide, value, sum, kept, Some(Self::field(error)));
     }
 
     /// Start to collect denormal operands, unless the instruction suppresses

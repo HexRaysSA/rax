@@ -4,11 +4,13 @@
 //! instruction set. Calls are not followed, but the return address starts a
 //! block, so that a return enters the region again.
 
-use super::cache::page_of;
+use super::cache::{Start, page_of};
 use super::config::admits;
+use super::coprocessor::system_transfer;
 use super::views::{code_key, is_same_section};
 use super::{PAGE_SIZE, RegionEnv};
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
+use rax_smir::abi::aarch32::region::a32_jump_target;
 use rax_smir::lower::cross::arm::aarch32::region::op::{
     Address, AluKind, CalloutFlow, Dest, Index, Insn, ItState, LoadKind, Offset, Op, Operand2,
     PcWrite, Value,
@@ -24,8 +26,8 @@ const REGION_BLOCKS: usize = 48;
 /// Instructions after which no further block is added.
 const REGION_LIMIT: usize = 192;
 /// Upper bound of the service sites of a region. It has at most two for each
-/// instruction, of which there are fewer than 256: the last block can exceed
-/// both limits.
+/// instruction. There are fewer than 230 instructions: the last block can exceed
+/// the limit.
 pub(super) const SITE_CAPACITY: usize = 512;
 
 /// The bytes a region was compiled from, within one page.
@@ -62,8 +64,8 @@ impl Source {
 
 pub(super) struct Discovery {
     pub(super) region: Region,
-    /// The decoding of each instruction, in block order. An undecodable word
-    /// has none and is a callout.
+    /// The decoding of each instruction, in block order. Thumb code has none on
+    /// a core without Thumb.
     pub(super) decoded: Vec<Option<DecodedInsn>>,
     pub(super) sources: Vec<Source>,
 }
@@ -92,6 +94,15 @@ struct Chain {
     steps: Vec<Decoded>,
 }
 
+impl Chain {
+    /// Whether a jump to `address` with the state `it` reaches the start of the
+    /// chain.
+    fn starts_at(&self, address: u32, it: ItState) -> bool {
+        let first = self.steps.first();
+        self.start == address && first.is_none_or(|step| step.insn.it == it)
+    }
+}
+
 struct CodePage {
     address: u32,
     identity: u64,
@@ -118,6 +129,9 @@ struct Explorer<'a, E> {
 #[derive(Clone, Copy)]
 struct Successor {
     address: u32,
+    /// CPSR.IT there. The first block and one after a [split of an IT
+    /// block](Op::splits_it_block) can start inside an IT block.
+    it: ItState,
     /// The code before it has an exclusive load whose store has not come yet.
     /// The two only make a pair within one region.
     in_pair: bool,
@@ -125,8 +139,8 @@ struct Successor {
 
 /// What the runtime knows about addresses in the code.
 pub(super) struct KnownCode<C, U> {
-    /// Whether an address already has code. It is not included again, except
-    /// between an exclusive load and its store.
+    /// Whether an address already has code for a state of an IT block. It is not
+    /// included again, except between an exclusive load and its store.
     pub(super) is_compiled: C,
     /// Whether an exclusive load has to use the shared monitor.
     pub(super) is_unpairable: U,
@@ -137,10 +151,11 @@ pub(super) struct KnownCode<C, U> {
 pub(super) fn discover<E: RegionEnv>(
     env: &mut E,
     config: &RegionConfig,
-    start: u32,
-    thumb: bool,
-    known: KnownCode<impl Fn(u32) -> bool, impl Fn(u32) -> bool>,
+    start: Start,
+    known: KnownCode<impl Fn(u32, ItState) -> bool, impl Fn(u32) -> bool>,
 ) -> Option<Discovery> {
+    let thumb = start.target & 1 != 0;
+    let address = start.target & !1;
     let decoder = if thumb {
         Decoder::new_thumb()
     } else {
@@ -149,25 +164,27 @@ pub(super) fn discover<E: RegionEnv>(
     let mut explorer = Explorer {
         env,
         config,
-        start,
+        start: address,
         thumb,
         decoder,
         pages: Vec::new(),
         chains: Vec::new(),
         pending: VecDeque::from([Successor {
-            address: start,
+            address,
+            it: start.it,
             in_pair: false,
         }]),
         instructions: 0,
     };
     while let Some(next) = explorer.pending.pop_front() {
-        if explorer.split_at(next.address) {
+        if explorer.split_at(next.address, next.it) {
             continue;
         }
         if explorer.chains.len() >= REGION_BLOCKS || explorer.instructions >= REGION_LIMIT {
             break;
         }
-        if next.address != start && !next.in_pair && (known.is_compiled)(next.address) {
+        let is_first = explorer.chains.is_empty();
+        if !is_first && !next.in_pair && (known.is_compiled)(next.address, next.it) {
             continue;
         }
         explorer.follow(next, &known.is_unpairable);
@@ -179,17 +196,17 @@ pub(super) fn discover<E: RegionEnv>(
 }
 
 impl<E: RegionEnv> Explorer<'_, E> {
-    /// Whether a block starts at `address`, after splitting the chain that
-    /// contains it.
-    fn split_at(&mut self, address: u32) -> bool {
+    /// Whether a block starts at `address` in the state `it`, after splitting
+    /// the chain that contains it.
+    fn split_at(&mut self, address: u32, it: ItState) -> bool {
         for index in 0..self.chains.len() {
-            if self.chains[index].start == address {
+            if self.chains[index].starts_at(address, it) {
                 return true;
             }
             let position = self.chains[index]
                 .steps
                 .iter()
-                .position(|step| step.insn.pc == address && !step.insn.it.is_active());
+                .position(|step| step.insn.pc == address && step.insn.it == it);
             if let Some(position) = position {
                 let steps = self.chains[index].steps.split_off(position);
                 self.chains.push(Chain {
@@ -207,16 +224,19 @@ impl<E: RegionEnv> Explorer<'_, E> {
         let mut steps: Vec<Decoded> = Vec::new();
         let mut address = start.address;
         let mut in_pair = start.in_pair;
-        let mut it = ItState::default();
+        let mut it = start.it;
         loop {
-            if !it.is_active() {
-                if self.chains.iter().any(|chain| chain.start == address) && !steps.is_empty() {
-                    break;
-                }
-                if steps.len() >= BLOCK_LIMIT {
-                    self.pending.push_back(Successor { address, in_pair });
-                    break;
-                }
+            let is_known = self.chains.iter().any(|chain| chain.starts_at(address, it));
+            if is_known && !steps.is_empty() {
+                break;
+            }
+            if !it.is_active() && steps.len() >= BLOCK_LIMIT {
+                self.pending.push_back(Successor {
+                    address,
+                    it,
+                    in_pair,
+                });
+                break;
             }
             let Some(mut step) = self.decode(address, it) else {
                 break;
@@ -233,23 +253,14 @@ impl<E: RegionEnv> Explorer<'_, E> {
             }
             address = step.insn.next();
             it = next_it(&step, it);
-            let ends = step.insn.op.is_control();
+            // Another instruction before the last one of an IT block that can
+            // branch is served, and the block goes on behind it.
+            let op = &step.insn.op;
+            let ends = op.is_control() && (!it.is_active() || op.splits_it_block());
             steps.push(step);
             if ends {
-                self.queue_successors(&steps[steps.len() - 1], in_pair);
+                self.queue_successors(&steps[steps.len() - 1], it, in_pair);
                 break;
-            }
-        }
-        if it.is_active() {
-            // The rest of an IT block cannot start a block of its own, so
-            // the IT instruction ends one and the interpreter goes on.
-            let first = steps
-                .iter()
-                .rposition(|step| !step.insn.it.is_active())
-                .unwrap_or(0);
-            steps.truncate(first + 1);
-            if let Some(step) = steps.last_mut() {
-                step.insn.op = Op::Callout(CalloutFlow::Ends);
             }
         }
         if steps.is_empty() {
@@ -270,9 +281,9 @@ impl<E: RegionEnv> Explorer<'_, E> {
         });
     }
 
-    /// Queues the addresses after the last instruction of a chain. `in_pair`
-    /// is that of the straight line.
-    fn queue_successors(&mut self, step: &Decoded, in_pair: bool) {
+    /// Queues the addresses after the last instruction of a chain. `it` is
+    /// CPSR.IT after it, and `in_pair` is that of the straight line.
+    fn queue_successors(&mut self, step: &Decoded, it: ItState, in_pair: bool) {
         let insn = &step.insn;
         let next = insn.next();
         let falls_through = match insn.op {
@@ -284,6 +295,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 if link.is_none() && thumb == self.thumb {
                     self.pending.push_back(Successor {
                         address: target,
+                        it: ItState::default(),
                         in_pair: false,
                     });
                 }
@@ -292,13 +304,16 @@ impl<E: RegionEnv> Explorer<'_, E> {
             Op::CompareBranch { target, .. } => {
                 self.pending.push_back(Successor {
                     address: target,
+                    it: ItState::default(),
                     in_pair: false,
                 });
                 true
             }
             Op::BranchRegister { link, .. } => insn.condition.is_some() || link.is_some(),
-            Op::BranchLinkSuffix { .. } => true,
-            Op::Callout(_) => step.decoded.as_ref().is_some_and(|decoded| {
+            Op::BranchLinkSuffix { .. } | Op::SelectTranslation { .. } => true,
+            // The handler can return to the next instruction.
+            Op::SupervisorCall { .. } => true,
+            Op::Raise | Op::Callout(_) => step.decoded.as_ref().is_some_and(|decoded| {
                 decoded
                     .cond
                     .is_some_and(|condition| condition != rax_model_arm::decoder::Condition::AL)
@@ -312,6 +327,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
         if falls_through {
             self.pending.push_front(Successor {
                 address: next,
+                it,
                 in_pair,
             });
         }
@@ -349,7 +365,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 size,
                 it,
                 condition: None,
-                op: Op::Callout(CalloutFlow::Ends),
+                op: Op::Raise,
             };
             return Some(Decoded {
                 insn,
@@ -357,13 +373,12 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 literal: None,
             });
         };
-        let nested_it = decoded.mnemonic == Mnemonic::IT && it.is_active();
         let is_missing =
             !admits(self.env.cpu(), &decoded, it.0) || !self.env.has_instruction(&decoded);
-        let mut insn = if nested_it || is_missing {
-            decode::callout(&decoded, address, it)
+        let mut insn = if is_missing {
+            decode::undefined(&decoded, address, it)
         } else {
-            decode::decode(&decoded, address, it, self.config)
+            region_instruction(&decoded, address, it, self.config)
         };
         let literal = self.resolve_literal(&mut insn);
         Some(Decoded {
@@ -390,6 +405,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                     base: Value::Const(base),
                     offset: Offset::Const(offset),
                     index: Index::Offset,
+                    as_user: false,
                     ..
                 },
         } = insn.op
@@ -457,6 +473,10 @@ impl<E: RegionEnv> Explorer<'_, E> {
         let mut blocks = Vec::with_capacity(self.chains.len());
         let mut decoded = Vec::with_capacity(self.instructions);
         for chain in self.chains {
+            // If the state is active, the block has split an IT block, or the
+            // code after it could not be decoded.
+            let last = chain.steps.last();
+            let end_it = last.map_or(ItState::default(), |step| next_it(step, step.insn.it));
             let mut insns = Vec::with_capacity(chain.steps.len());
             for step in chain.steps {
                 insns.push(step.insn);
@@ -466,6 +486,7 @@ impl<E: RegionEnv> Explorer<'_, E> {
                 pc: chain.start,
                 thumb: self.thumb,
                 insns,
+                end_it,
             });
         }
         let sources = self
@@ -503,6 +524,25 @@ impl CodePage {
     }
 }
 
+/// The instruction at `address` for a region of a CPU that has it. `it` is
+/// CPSR.IT before it.
+pub(super) fn region_instruction(
+    decoded: &DecodedInsn,
+    address: u32,
+    it: ItState,
+    config: &RegionConfig,
+) -> Insn {
+    let mut insn = decode::decode(decoded, address, it, config);
+    if insn.op == Op::System(CalloutFlow::Falls) {
+        let next = insn.next() | u32::from(decoded.state.is_thumb());
+        let next = a32_jump_target(next, it.advance().status());
+        if let Some(op) = system_transfer(decoded, config, next) {
+            insn.op = op;
+        }
+    }
+    insn
+}
+
 /// The value that a load of `kind` has for the bytes `value`.
 fn extend(kind: LoadKind, value: u32) -> u32 {
     match kind {
@@ -521,6 +561,7 @@ fn branch_to_constant(write: PcWrite, value: u32) -> Option<Op> {
         PcWrite::Interwork => (value & !1, value & 1 != 0),
         PcWrite::Arm => (value & !3, false),
         PcWrite::Thumb => (value & !1, true),
+        PcWrite::Return => return None,
     };
     Some(Op::Branch {
         target,

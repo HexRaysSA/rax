@@ -7,12 +7,36 @@
 
 use std::fmt::Debug;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rax_memory::reservations::VcpuKick;
 
 pub mod shared;
 
 pub use rax_memory::riscv::{AtomicOp, MemError, MemResult};
+
+/// The instruction with which native code accesses a device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMoment {
+    pub pc: u64,
+    /// `instret` before the instruction.
+    pub instret: u64,
+    /// Retirement that the clock has to contain for this instruction and does not
+    /// yet. It is 0 when the clock stands still during the native slice. `None`
+    /// when only the embedder can publish it.
+    pub unpublished: Option<u64>,
+}
+
+/// What an instruction that accessed devices changed for its hart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceEffect {
+    /// Interrupt inputs of the hart that are pending now, as bits of `mip`.
+    pub asserted: u64,
+    /// Interrupt inputs that are not pending any more.
+    pub deasserted: u64,
+    /// The embedder has to act before the next instruction.
+    pub ends_slice: bool,
+}
 
 /// Backend-agnostic guest memory interface.
 ///
@@ -158,6 +182,28 @@ pub trait Memory: Debug + Send {
         false
     }
 
+    /// Let the instruction at `moment` access devices in spite of
+    /// [`defer_device_access`](Memory::defer_device_access), until
+    /// [`end_device_access`](Memory::end_device_access).
+    ///
+    /// The devices have to see the instruction as they do when the embedder
+    /// samples the inputs of the hart, publishes the earlier retirement and then
+    /// executes it alone. Return `false` when an input differs from what the hart
+    /// has, or when the devices cannot know the time of the instruction. The
+    /// embedder then does all of this itself.
+    ///
+    /// The instruction can also be one that accesses no device, so a memory
+    /// without devices admits it.
+    fn begin_device_access(&mut self, _moment: &DeviceMoment) -> bool {
+        true
+    }
+
+    /// The instruction that
+    /// [`begin_device_access`](Memory::begin_device_access) admitted has ended.
+    fn end_device_access(&mut self) -> DeviceEffect {
+        DeviceEffect::default()
+    }
+
     /// Report writes to the RAM page at `host_page` in
     /// [`code_epoch`](Memory::code_epoch). `host_page` comes from
     /// [`jit_ram_page_host_ptr`](Memory::jit_ram_page_host_ptr).
@@ -174,6 +220,16 @@ pub trait Memory: Debug + Send {
     /// host pointer handed out earlier may no longer be used.
     fn code_epoch(&self) -> u64 {
         0
+    }
+
+    /// The word that holds [`code_epoch`](Memory::code_epoch), if no writer can
+    /// change a watched page without changing it as well. `FENCE.I` then has
+    /// nothing to do while the word keeps its value.
+    ///
+    /// A [`write`](Memory::write) of the hart within one watched page changes it
+    /// by 1, or by another number and then calls for a comparison of the code.
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        None
     }
 
     /// The hart starts using host pointers from
@@ -268,13 +324,23 @@ pub trait Memory: Debug + Send {
 }
 
 /// Contiguous, flat backing store covering `[base, base + size)`.
-#[derive(Clone)]
 pub struct FlatMemory {
     data: Vec<u8>,
     base: u64,
     /// Offsets of the pages that contain compiled code, once for every watch.
     watched: Vec<usize>,
-    epoch: u64,
+    epoch: AtomicU64,
+}
+
+impl Clone for FlatMemory {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+            base: self.base,
+            watched: self.watched.clone(),
+            epoch: AtomicU64::new(self.code_epoch()),
+        }
+    }
 }
 
 impl Debug for FlatMemory {
@@ -298,7 +364,7 @@ impl FlatMemory {
             data,
             base,
             watched: Vec::new(),
-            epoch: 0,
+            epoch: AtomicU64::new(0),
         }
     }
 
@@ -329,7 +395,7 @@ impl FlatMemory {
         let end = offset + size;
         let reaches = |&page: &usize| offset < page + 4096 && page < end;
         if self.watched.iter().any(reaches) {
-            self.epoch += 1;
+            *self.epoch.get_mut() += 1;
         }
     }
 
@@ -382,7 +448,11 @@ impl Memory for FlatMemory {
     }
 
     fn code_epoch(&self) -> u64 {
-        self.epoch
+        self.epoch.load(Ordering::Relaxed)
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        Some(&self.epoch)
     }
 
     #[inline]
@@ -433,7 +503,9 @@ mod tests {
         m.write_u32(0x3000, 1).unwrap();
         assert_eq!(m.code_epoch(), epoch);
         m.write_u16(0x1fff, 1).unwrap();
-        assert_ne!(m.code_epoch(), epoch);
+        assert_eq!(m.code_epoch(), epoch + 1);
+        let counter = m.code_epoch_counter().unwrap();
+        assert_eq!(counter.load(Ordering::Relaxed), epoch + 1);
         let epoch = m.code_epoch();
         m.data_mut()[0x1800] = 1;
         assert_ne!(m.code_epoch(), epoch);

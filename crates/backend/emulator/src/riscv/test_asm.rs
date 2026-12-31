@@ -30,6 +30,10 @@ pub const fn srli(rd: u32, rs1: u32, amount: i32) -> u32 {
     i_type(0x13, 5, rd, rs1, amount)
 }
 
+pub const fn lbu(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x03, 4, rd, rs1, imm)
+}
+
 pub const fn lw(rd: u32, rs1: u32, imm: i32) -> u32 {
     i_type(0x03, 2, rd, rs1, imm)
 }
@@ -41,6 +45,10 @@ pub const fn ld(rd: u32, rs1: u32, imm: i32) -> u32 {
 /// A store to the address in `rs1`.
 const fn store(funct3: u32, rs2: u32, rs1: u32) -> u32 {
     rs2 << 20 | rs1 << 15 | funct3 << 12 | 0x23
+}
+
+pub const fn sb(rs2: u32, rs1: u32) -> u32 {
+    store(0, rs2, rs1)
 }
 
 pub const fn sw(rs2: u32, rs1: u32) -> u32 {

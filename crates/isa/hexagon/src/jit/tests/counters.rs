@@ -332,23 +332,61 @@ const WRITTEN: &[u32] = &[
     0x6227c00e, 0x6324c00e, 0x6229c01f, 0x6324c01e, 0x6a0ec008, 0xf1734813, 0x59ffffe6,
 ];
 
+/// The same writes beside other instructions, and with a memory access that
+/// can need the vCPU.
+///
+/// ```text
+/// loop:
+/// { c18 = r7 ; r7 = add(r7,#1) }
+/// { r9 = c18 }
+/// { c19 = r9 ; r18 = add(r18,r9) }
+/// { r11:10 = c19:18 ; p0 = tstbit(r7,#2) }
+/// { c19:18 = r5:4 ; r17:16 = add(r17:16,r11:10) ; memw(r2+#0) = r10 }
+/// { c14 = r7 ; if (!p0) jump:nt skip }
+/// { c18 = r7 ; r5 = memw(r2+#0) }
+/// skip:
+/// { c15:14 = r5:4 ; r12 = add(r12,#3) }
+/// { c31 = r9 ; r5:4 = add(r5:4,r17:16) }
+/// { c31:30 = r5:4 ; r13 = xor(r13,r5) }
+/// { r8 = c19 ; r10 = and(r10,#255) }
+/// { c19 = r8 ; r19 = xor(r19,r8) ; jump loop }
+/// ```
+const WRITTEN_BESIDE: &[u32] = &[
+    0x62274012, 0xb007c027, 0x6a12c009, 0x62294013, 0xf312c912, 0x6812400a, 0x8507c200, 0x63244012,
+    0xd3104af0, 0xa182ca00, 0x6227400e, 0x5c20c008, 0x62274012, 0x9182c005, 0x6324400e, 0xb00cc06c,
+    0x6229401f, 0xd304d0e4, 0x6324401e, 0xf16dc50d, 0x6a134008, 0x760adfea, 0x62284013, 0xf1734813,
+    0x59ffffd4,
+];
+
 /// The programs of earlier revisions cannot name PKTCOUNT.
 #[test]
-fn writes_of_counters_need_no_packet_transaction() {
-    for isa in [HexagonIsa::V62, HexagonIsa::V66, HexagonIsa::V69] {
-        for mode in [
-            Mode::User,
-            Mode::Virtual(&[], AddressSpace::Bootstrap),
-            Mode::Monitor(&[]),
-        ] {
+fn writes_of_counters_stay_in_regions() {
+    let modes = [
+        Mode::User,
+        Mode::Virtual(&[], AddressSpace::Bootstrap),
+        Mode::Monitor(&[]),
+    ];
+    for (isa, packets) in [
+        (HexagonIsa::V62, 64),
+        (HexagonIsa::V66, 3),
+        (HexagonIsa::V69, 64),
+        (HexagonIsa::V69, 1),
+    ] {
+        for (mode, code) in modes
+            .into_iter()
+            .flat_map(|mode| [(mode, WRITTEN), (mode, WRITTEN_BESIDE)])
+        {
             let program = Program {
                 mode,
-                ..Program::new(isa, WRITTEN)
+                ..Program::new(isa, code)
             };
             let (interpreter, regions) = compare_with(&program, 40, |slice, machine| {
+                machine.cpu.jit.region_options.packets = packets;
                 if slice == 0 {
                     seed(machine);
                 }
+                // The packets with an access to the page of the code run alone.
+                machine.cpu.regs.r[2] = [DATA, CODE + 0x800][slice / 4 % 2];
                 if slice % 8 == 0 {
                     // USR.{PCUME,PCGME,PCMME}, and the permission of a user.
                     machine.cpu.regs.c[8] = [0, 7 << 10][slice / 8 % 2];
@@ -356,13 +394,60 @@ fn writes_of_counters_need_no_packet_transaction() {
                     machine.cpu.set_user_packet_count_access(grant).unwrap();
                 }
             });
-            assert_eq!(interpreter.events, [""; 0], "{isa:?} in {mode:?}");
-            let (stats, packets) = (regions.cpu.jit_stats(), regions.cpu.instruction_count());
-            let native = stats.region_packets + stats.short_callouts;
-            assert!(
-                native * 100 > packets * 98,
-                "{isa:?} in {mode:?}: {stats:?}"
-            );
+            let stats = regions.cpu.jit_stats();
+            let label = format!("{isa:?} in {mode:?} by {packets}: {stats:?}");
+            assert_eq!(interpreter.events, [""; 0], "{label}");
+            assert!(share(&regions) > 98, "{label}");
+            if packets == 1 {
+                assert_eq!(stats.region_callouts, 0, "{label}");
+            }
+            let alone = code == WRITTEN_BESIDE;
+            assert_eq!(stats.served_accesses > 100, alone, "{label}");
+        }
+    }
+}
+
+/// A run ends at an access, also at the one beside a write.
+///
+/// ```text
+/// loop:
+/// { c19:18 = r7:6 ; r0 = add(r0,#1) }
+/// { r9:8 = c19:18 ; r1 = memw(r2++#4) }
+/// { c18 = r8 ; jump loop ; memw(r3++#4) = r9 }
+/// ```
+#[test]
+fn a_fault_beside_a_write_of_the_packet_count_leaves_it() {
+    let code = [
+        0x6326_4012,
+        0xb000_c020,
+        0x6812_4008,
+        0x9b82_c021,
+        0x6228_4012,
+        0x59ff_7ff8,
+        0xab83_c908,
+    ];
+    // Bytes in front of the end of the memory.
+    for (load, store) in [(240, 0x1000), (0x1000, 240), (200, 200)] {
+        for counts in [0, 7 << 10] {
+            let program = Program::new(HexagonIsa::V68, &code);
+            let (interpreter, regions) = compare_with(&program, 12, |slice, machine| {
+                if slice != 0 {
+                    return;
+                }
+                let regs = &mut machine.cpu.regs;
+                regs.c[8] = counts;
+                (regs.r[6], regs.r[7]) = (u32::MAX, 5);
+                (regs.r[2], regs.r[3]) = (RAM as u32 - load, RAM as u32 - store);
+            });
+            assert_eq!(interpreter.events.len(), 1);
+            let registers = interpreter.registers();
+            let next = u64::from(registers.c[18]) | u64::from(registers.c[19]) << 32;
+            let first: u64 = 0x5_ffff_ffff;
+            // The packet with the load retires in front of a fault of the store.
+            let expected = first + u64::from(load > store && counts != 0);
+            assert_eq!(next, expected, "{load} {store} {counts}");
+            let stats = regions.cpu.jit_stats();
+            assert!(stats.region_packets > 100, "{stats:?}");
         }
     }
 }

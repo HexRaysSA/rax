@@ -77,6 +77,9 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_msr(state: *mut GuestRegs, 
         vcpu.apic_base = next.apic_base;
         vcpu.mtrr = next.mtrr;
         commit_msr_state(state, next);
+        // The region ends behind WRMSR. System calls of a chain read their
+        // targets in the CPU.
+        vcpu.jit_chain.note_changed_state();
     } else {
         let Ok(value) = read_msr(vcpu, index, current) else {
             return 0;

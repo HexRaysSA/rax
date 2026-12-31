@@ -22,7 +22,7 @@ use super::super::{A64_STATE_REG, Aarch64Lowerer};
 use super::encoding::{BIF, BIT, BSL, TBL1};
 use super::graph::{File, FpEnv, Graph, Id, Node, Op};
 use super::kept::{KeptValue, KeptValues};
-use super::memory::{Data, Miss};
+use super::memory::{Data, Miss, Place};
 use super::x87::X87Insn;
 use super::{SCALAR_HOMES, TMP, ZeroParts};
 use float::ActiveEnv;
@@ -1025,8 +1025,32 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// The distance of an operand from the pin of the instruction, if it is a
+    /// constant that needs no register.
+    fn constant_place(&self, address: Id, bytes: u32) -> Option<Place> {
+        self.lowerer.x86_simd.insn.pin?;
+        match self.graph.node(address).op {
+            Op::Imm(distance) => Place::constant(distance, bytes),
+            _ => None,
+        }
+    }
+
+    /// Where an operand is. A register keeps its value until [`Self::unpin_place`].
+    fn pinned_place(&mut self, address: Id, bytes: u32) -> Result<Place, LowerError> {
+        match self.constant_place(address, bytes) {
+            Some(place) => Ok(place),
+            None => Ok(Place::Register(self.pinned_value(address)?)),
+        }
+    }
+
+    fn unpin_place(&mut self, address: Id, place: Place) {
+        if let Place::Register(_) = place {
+            self.unpin(address);
+        }
+    }
+
     fn load(&mut self, index: u8, access: &LoadAccess) -> Result<(), LowerError> {
-        let address = self.pinned_value(access.address)?;
+        let place = self.pinned_place(access.address, access.bytes)?;
         let condition = self.condition(access.condition)?;
         self.leave_env()?;
         self.pending_exits -= 1;
@@ -1053,14 +1077,14 @@ impl Emitter<'_> {
         }
         let skip = condition.map(|(register, bit)| self.lowerer.skip_if_clear(register, bit));
         self.lowerer
-            .x86_guest_load(address, Data::Vector(registers), access.bytes, access.miss)?;
+            .x86_guest_load(place, Data::Vector(registers), access.bytes, access.miss)?;
         if let Some(site) = skip {
             self.lowerer.patch_imm14_to_current(site)?;
         }
         for id in nodes {
             self.unpin(id);
         }
-        self.unpin(access.address);
+        self.unpin_place(access.address, place);
         self.release(access.address);
         if let Some((id, _)) = access.condition {
             self.unpin(id);
@@ -1126,7 +1150,9 @@ impl Emitter<'_> {
     fn stores(&mut self, stores: &[StoreAccess]) -> Result<(), LowerError> {
         // Compute everything first, because a store cannot be undone.
         for store in stores {
-            self.value(store.address)?;
+            if self.constant_place(store.address, store.bytes).is_none() {
+                self.value(store.address)?;
+            }
             for id in &store.data {
                 self.value(*id)?;
             }
@@ -1138,7 +1164,10 @@ impl Emitter<'_> {
             self.leave_env()?;
         }
         for store in stores {
-            let address = self.pinned_value(store.address)?;
+            let place = match store.mask {
+                None => self.pinned_place(store.address, store.bytes)?,
+                Some(_) => Place::Register(self.pinned_value(store.address)?),
+            };
             let mut registers = [None; 4];
             for (slot, id) in registers.iter_mut().zip(&store.data) {
                 *slot = Some(self.pinned_value(*id)?);
@@ -1151,11 +1180,8 @@ impl Emitter<'_> {
                 Some(register) if is_scalar => Data::Scalar(register),
                 _ => Data::Vector(registers),
             };
-            match store.mask {
-                None => self
-                    .lowerer
-                    .x86_guest_store(address, data, store.bytes, store.miss)?,
-                Some((mask, lane)) => {
+            match (store.mask, place) {
+                (Some((mask, lane)), Place::Register(address)) => {
                     let mask = self.value(mask)?;
                     self.lowerer.x86_guest_masked_store(
                         address,
@@ -1165,9 +1191,12 @@ impl Emitter<'_> {
                         lane,
                     )?;
                 }
+                _ => self
+                    .lowerer
+                    .x86_guest_store(place, data, store.bytes, store.miss)?,
             }
             self.pending_exits -= 1;
-            self.unpin(store.address);
+            self.unpin_place(store.address, place);
             for id in &store.data {
                 self.unpin(*id);
             }

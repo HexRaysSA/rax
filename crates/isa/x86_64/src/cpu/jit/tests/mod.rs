@@ -15,6 +15,7 @@ fn settle_source(cpu: &mut X86_64Vcpu, region: &JitRegion) {
 mod aarch64;
 #[cfg(target_arch = "x86_64")]
 mod ac;
+mod address_spaces;
 #[cfg(target_arch = "x86_64")]
 mod apx_crc32;
 #[cfg(target_arch = "x86_64")]
@@ -33,11 +34,14 @@ mod census;
 #[cfg(target_arch = "x86_64")]
 mod chain;
 #[cfg(target_arch = "x86_64")]
+mod chained_instructions;
+#[cfg(target_arch = "x86_64")]
 mod cli;
 #[cfg(target_arch = "x86_64")]
 mod clts;
 #[cfg(target_arch = "x86_64")]
 mod cmpccxadd;
+mod components_in_use;
 #[cfg(target_arch = "x86_64")]
 mod cpuid;
 #[cfg(target_arch = "x86_64")]
@@ -60,6 +64,8 @@ mod far_return;
 mod far_transfers;
 #[cfg(target_arch = "x86_64")]
 mod fast_system_transfer;
+mod fault_delivery;
+mod fault_slices;
 #[cfg(target_arch = "x86_64")]
 mod fence_alias;
 mod flag_images;
@@ -67,11 +73,11 @@ mod flag_images;
 mod fp_estimate;
 #[cfg(target_arch = "x86_64")]
 mod fsgsbase;
+mod fused_and_half;
 mod host;
 mod hot_loops;
 #[cfg(target_arch = "x86_64")]
 mod hypercall;
-#[cfg(target_arch = "x86_64")]
 mod interrupt_window;
 #[cfg(target_arch = "x86_64")]
 mod invlpg;
@@ -81,8 +87,10 @@ mod invpcid;
 mod io;
 #[cfg(target_arch = "x86_64")]
 mod leave;
+mod level_changes;
 #[cfg(target_arch = "x86_64")]
 mod lmsw;
+mod masked_bytes;
 mod masked_extraction;
 #[cfg(target_arch = "x86_64")]
 mod memory_exits;
@@ -105,6 +113,7 @@ mod near_targets;
 mod opmask;
 #[cfg(target_arch = "x86_64")]
 mod optimized_programs;
+mod page_loops;
 mod page_rights;
 #[cfg(target_arch = "x86_64")]
 mod pkru;
@@ -117,6 +126,7 @@ mod pop_segment;
 mod port_loops;
 mod prefix_fields;
 mod privilege_changes;
+mod quadratic_estimates;
 mod random_kernel;
 mod random_operands;
 mod random_programs;
@@ -129,8 +139,8 @@ mod refused_accesses;
 mod refused_instructions;
 #[cfg(target_arch = "x86_64")]
 mod regions;
-#[cfg(target_arch = "x86_64")]
 mod register_pairs;
+mod repeated_strings;
 mod replaced_functions;
 #[cfg(target_arch = "x86_64")]
 mod reserved_nop;
@@ -145,15 +155,19 @@ mod selector;
 mod selector_query;
 #[cfg(target_arch = "x86_64")]
 mod selector_verify;
+mod shared_pages;
 #[cfg(target_arch = "x86_64")]
 mod smsw;
 mod source_changes;
 #[cfg(target_arch = "x86_64")]
 mod split_blocks;
 #[cfg(target_arch = "x86_64")]
+mod sse_sequences;
+#[cfg(target_arch = "x86_64")]
 mod stack_flags;
 #[cfg(target_arch = "x86_64")]
 mod staged_memory;
+mod state_transfers;
 #[cfg(target_arch = "x86_64")]
 mod sti;
 #[cfg(target_arch = "x86_64")]

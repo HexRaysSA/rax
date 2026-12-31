@@ -99,7 +99,26 @@ impl TimingContext {
         self.mode
     }
     pub fn elapsed_nanos(&self) -> u64 {
-        self.elapsed_nanos_at(None)
+        self.initial_wall_nanos()
+            .unwrap_or_else(|| self.elapsed_nanos_at(None))
+    }
+    /// Elapsed time of a wall clock that has its first anchor, without the lock.
+    fn initial_wall_nanos(&self) -> Option<u64> {
+        let start = self.initial_wall?;
+        if self.wall_rebased.load(Ordering::Acquire) {
+            return None;
+        }
+        let nanos = start.elapsed().as_nanos() as u64;
+        // Validate after sampling. Writers permanently disable this path
+        // under the clock lock before changing the anchor. A concurrent
+        // rebase therefore either follows the sample or forces a retry.
+        (!self.wall_rebased.load(Ordering::Acquire)).then_some(nanos)
+    }
+    /// The retired units, or the elapsed nanoseconds of a wall clock multiplied by
+    /// `cycles_per_nano`. Both wrap at 64 bits.
+    pub(super) fn cycles(&self, cycles_per_nano: u64) -> u64 {
+        self.retirement_count()
+            .unwrap_or_else(|| self.elapsed_nanos().wrapping_mul(cycles_per_nano))
     }
     pub fn elapsed_nanos_at(&self, sample: Option<Instant>) -> u64 {
         self.clock
@@ -113,16 +132,8 @@ impl TimingContext {
     /// The result is rounded down and wraps at 64 bits; zero Hz returns zero.
     /// The frequency argument does not change the clock or its saved state.
     pub fn counter_ticks(&self, frequency_hz: u64) -> u64 {
-        if let Some(start) = self.initial_wall
-            && !self.wall_rebased.load(Ordering::Acquire)
-        {
-            let nanos = start.elapsed().as_nanos() as u64;
-            // Validate after sampling. Writers permanently disable this path
-            // under the clock lock before changing the anchor. A concurrent
-            // rebase therefore either follows the sample or forces a retry.
-            if !self.wall_rebased.load(Ordering::Acquire) {
-                return super::retired::counter_ticks(nanos, 0, frequency_hz);
-            }
+        if let Some(nanos) = self.initial_wall_nanos() {
+            return super::retired::counter_ticks(nanos, 0, frequency_hz);
         }
         let (nanos, _, phase) = self.clock.lock().unwrap_or_else(|p| p.into_inner()).state();
         super::retired::counter_ticks(nanos, phase, frequency_hz)
@@ -380,10 +391,10 @@ impl Drop for TimingGuard {
         });
     }
 }
+/// Call `f` with the clock of the innermost scope. `f` must not enter or leave a
+/// scope, because the list of scopes is borrowed meanwhile.
 pub(super) fn with_current<T>(f: impl FnOnce(&TimingContext) -> T) -> Option<T> {
-    // Release the TLS borrow before calling code that can enter another scope.
-    let clock = CURRENT.with(|stack| stack.borrow().last().map(|b| b.clock.clone()));
-    clock.map(|clock| f(&clock))
+    CURRENT.with(|stack| stack.borrow().last().map(|binding| f(&binding.clock)))
 }
 
 /// Validated target/mode binding; publication allocates nothing and cannot fail.

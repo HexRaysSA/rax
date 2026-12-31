@@ -12,6 +12,7 @@
 //! `Aarch64GuestRegs::page_change_pc`. The runtime can compile the code again
 //! with the access in `set_scattered_accesses` of the lowerer.
 
+use super::tagged_pages::{A64TaggedPage, A64TaggedPages};
 use super::{A64_FAST_TLB_MASK, A64_FAST_TLB_SIZE, A64FastTlbEntry};
 
 const PAGE_BYTES: u64 = 4096;
@@ -107,23 +108,29 @@ impl A64RecentPages {
     }
 }
 
-/// A fast TLB for native code that also uses [`A64RecentPages`].
+/// A fast TLB for native code that also uses [`A64RecentPages`], or
+/// [`A64TaggedPages`] for a memory with allocation tags.
 #[repr(C)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct A64FastTlbTable {
     recent: A64RecentPages,
     entries: [A64FastTlbEntry; A64_FAST_TLB_SIZE],
+    tagged: A64TaggedPages,
 }
 
 impl A64FastTlbTable {
     pub const EMPTY: Self = Self {
         recent: A64RecentPages::EMPTY,
         entries: [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE],
+        tagged: A64TaggedPages::EMPTY,
     };
 
     /// Distance of the recent pages from [`Self::address`]. The pages end there,
     /// so that `LDP` with an immediate offset reaches all of them.
     pub const RECENT_OFFSET: i32 = -(size_of::<A64RecentPages>() as i32);
+    /// Distance of the pages with tags from [`Self::address`]. It is a multiple of
+    /// 4096, which an AArch64 `ADD` with an immediate operand can add.
+    pub const TAGGED_OFFSET: i32 = (A64_FAST_TLB_SIZE * A64FastTlbEntry::SIZE) as i32;
 
     /// `Aarch64GuestRegs::read_tlb_ptr` or `write_tlb_ptr` for this table: the
     /// address of its first entry.
@@ -161,9 +168,21 @@ impl A64FastTlbTable {
         self.recent.seed(entry);
     }
 
+    /// Add a valid entry of a memory with tags. If its accesses are checked, the page
+    /// has no other one.
+    pub fn insert_tagged(&mut self, entry: A64TaggedPage) {
+        self.tagged.insert(entry);
+    }
+
+    /// The entry of a memory with tags for the page of `va`.
+    pub fn tagged_page(&self, va: u64) -> Option<A64TaggedPage> {
+        self.tagged.find(va)
+    }
+
     pub fn clear(&mut self) {
         self.entries.fill(A64FastTlbEntry::INVALID);
         self.recent.clear();
+        self.tagged.clear();
     }
 
     /// Remove the entries for whose page address `keep` does not hold.
@@ -173,6 +192,7 @@ impl A64FastTlbTable {
                 *entry = A64FastTlbEntry::INVALID;
             }
         }
+        self.tagged.retain(&keep);
         self.recent.retain(keep);
     }
 
@@ -184,6 +204,7 @@ impl A64FastTlbTable {
             *entry = A64FastTlbEntry::INVALID;
         }
         self.recent.retain(|recent| recent != page);
+        self.tagged.remove(page);
     }
 }
 
@@ -208,6 +229,9 @@ mod tests {
         assert_eq!(offset_of!(A64FastTlbTable, recent), 0);
         let entries = offset_of!(A64FastTlbTable, entries) as i32;
         assert_eq!(A64FastTlbTable::RECENT_OFFSET, -entries);
+        let tagged = offset_of!(A64FastTlbTable, tagged) as i32;
+        assert_eq!(A64FastTlbTable::TAGGED_OFFSET, tagged - entries);
+        assert_eq!(A64FastTlbTable::TAGGED_OFFSET % 4096, 0);
         assert_eq!(offset_of!(A64RecentPages, limits), 0);
         for (bytes, offset) in [
             (1, 0),

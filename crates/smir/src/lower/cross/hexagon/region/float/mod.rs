@@ -4,7 +4,7 @@
 //! settles zeros and then calls `evaluate`. Region code runs with the default
 //! floating point environment of Rust: it rounds to the nearest value, keeps
 //! subnormals and masks all traps.
-use super::super::float::{FloatOp, Kind, evaluate};
+use super::super::float::{FloatOp, Kind};
 use super::machine::{Label, Phys};
 use super::{FLOAT, FLOAT_FLAGS};
 use rax_model_hexagon::fp::{DOUBLE, SINGLE, USR_FPINPF};

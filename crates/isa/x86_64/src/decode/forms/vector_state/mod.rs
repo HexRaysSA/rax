@@ -111,8 +111,17 @@ pub(crate) struct Availability {
 }
 
 impl Availability {
+    #[inline]
     pub(crate) fn of(cpu: &X86_64Vcpu) -> Self {
-        let has = |registers| !cpu.limits_vectors() || cpu.vector_fault(registers).is_none();
+        if !cpu.limits_vectors() {
+            return Self {
+                mmx: true,
+                xmm: true,
+                ymm: true,
+                zmm: true,
+            };
+        }
+        let has = |registers| cpu.vector_fault(registers).is_none();
         Self {
             // A pending x87 error is not a property of a region.
             mmx: cpu.sregs.cr0 & (CR0_EM | CR0_TS) == 0,

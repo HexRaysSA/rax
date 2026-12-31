@@ -103,6 +103,11 @@ impl ArmHostOp {
         (register < 31).then(|| self.raw & !(31 << shift) | u32::from(register) << shift)
     }
 
+    /// Whether the instruction writes the general-purpose register that it names.
+    pub fn writes_general(self) -> bool {
+        general_field(self.raw) == Some(GeneralField::Destination)
+    }
+
     /// Whether the operands are those of `raw`, apart from renaming.
     pub fn valid(self) -> bool {
         Self::decode(self.raw)
@@ -145,7 +150,7 @@ impl ArmHostOp {
     }
 
     /// Whether the instruction can write the condition flags.
-    pub(crate) fn writes_flags(self) -> bool {
+    pub fn writes_flags(self) -> bool {
         is_flag_class(self.raw)
             // FCMP, FCMPE, FCCMP, FCCMPE and FJCVTZS.
             || matches(self.raw, 0xff20_fc07, 0x1e20_2000)

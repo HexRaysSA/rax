@@ -297,8 +297,8 @@ impl EbpfMemory for SbpfMemoryMapping {
         }
         view.segmented = true;
         view.text = self.text.as_ref().map(|text| text.identity.clone());
-        for (region, hidden) in self.regions.iter_mut().zip(&self.hidden) {
-            if *hidden {
+        for (index, region) in self.regions.iter_mut().enumerate() {
+            if self.hidden[index] {
                 continue;
             }
             // SAFETY: the bytes belong to this mapping, which keeps its

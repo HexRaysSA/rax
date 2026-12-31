@@ -164,6 +164,11 @@ impl X86_64Vcpu {
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_stats: super::jit::NativeStats::from_environment(),
             jit_callout_exit: None,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            jit_fault: None,
             jit_strict_host: {
                 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 {
@@ -179,6 +184,8 @@ impl X86_64Vcpu {
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_mem_log: None,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+            jit_mem_log_places: Vec::new(),
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
             jit_mem_trace: None,
             #[cfg(any(test, all(feature = "smir-jit", target_arch = "x86_64")))]
             jit_verify_vsib_stop: None,
@@ -192,8 +199,12 @@ impl X86_64Vcpu {
             exception_entries: 0,
             #[cfg(test)]
             interpreted: 0,
+            #[cfg(all(test, feature = "smir-jit"))]
+            run_loop_steps: 0,
             #[cfg(test)]
             ordinary_executions: 0,
+            #[cfg(test)]
+            string_blocks: 0,
             kick,
         }
     }

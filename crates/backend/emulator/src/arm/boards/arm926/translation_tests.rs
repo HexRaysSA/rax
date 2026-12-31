@@ -1,12 +1,13 @@
 //! Random kernels with processes of the fast context switch extension (FCSE),
 //! subpages and tiny pages, compared with the interpreter.
 
+use rax_isa_arm::aarch32::cpu::ArmMemory;
 use rax_isa_arm::aarch32::system::cp15::Sctlr;
 
 use super::super::native_pair::Pair;
 use super::super::random_kernel::{
     DSB, HANDLERS, ICIALLU, PAGES, Program, Random, STORE, budget, change_of_function,
-    function_page, mcr,
+    function_page, mcr, settings,
 };
 use super::{Arm32BoardKind, Arm926BoardVcpu};
 
@@ -34,6 +35,10 @@ const TINY: u32 = 0x0800_0000;
 const SECTION: u32 = 0x0a00_0000;
 const LARGE: u32 = 0x0c00_0000;
 const UNMAPPED: u32 = 0x0e00_0000;
+/// A section with registers of devices, at their physical addresses.
+const DEVICES: u32 = 0x1010_0000;
+/// A section with physical addresses that no device has.
+const NOWHERE: u32 = 0x1200_0000;
 const KERNEL: u32 = 0xc000_0000;
 const VECTORS: u32 = 0xffff_0000;
 /// The first page with code in [`PRIVATE`] and [`SHARED`].
@@ -45,6 +50,26 @@ const MAPPED_CODE_PAGES: u32 = 4;
 const PROCESSES: u32 = 3;
 /// Domains of the kernel, the private pages, the shared ones and the others.
 const DOMAINS: u32 = 4;
+
+/// The first timer, which counts down and never interrupts.
+const TIMER: u32 = DEVICES + 0xe_2000;
+/// The flags of the first UART, in front of its baud rate.
+const UART_FLAGS: u32 = DEVICES + 0xf_1018;
+/// Instructions for coprocessors that the board has, some of which are
+/// undefined in User mode, and for others.
+const SPECIAL: [u32; 11] = [
+    0xe7f0_00f0, // udf #0
+    0xee01_0102, // cdp p1, 0, c0, c1, c2, 0
+    0xed9b_1a00, // vldr s2, [r11]
+    0xee30_0a00, // vadd.f32 s0, s0, s0
+    0xe10f_1000, // mrs r1, cpsr
+    0xee10_1f10, // mrc p15, 0, r1, c0, c0, 0
+    0xee15_1f10, // mrc p15, 0, r1, c5, c0, 0
+    0xee16_1f10, // mrc p15, 0, r1, c6, c0, 0
+    0xee10_1e10, // mrc p14, 0, r1, c0, c0, 0
+    0xee11_1e10, // mrc p14, 0, r1, c1, c0, 0
+    0xee01_4e10, // mcr p14, 0, r4, c1, c0, 0
+];
 
 /// The modified virtual address of `address` in `process`.
 fn modified(address: u32, process: u32) -> u32 {
@@ -124,6 +149,17 @@ fn data_page(random: &mut Random) -> u32 {
 fn mapped_function_page(random: &mut Random) -> u32 {
     let page = FIRST_CODE_PAGE + random.below(MAPPED_CODE_PAGES);
     random.pick(&[PRIVATE, SHARED]) + page * 0x1000
+}
+
+fn device(random: &mut Random, is_only_read: bool) -> u32 {
+    match random.below(4) {
+        0 => NOWHERE + random.below(0x400) * 4,
+        1 => UART_FLAGS,
+        // The next word is the counter.
+        _ if is_only_read => TIMER,
+        // The length of its next period.
+        _ => TIMER + 0x18,
+    }
 }
 
 /// Stores `value` to the physical address `address`.
@@ -279,6 +315,8 @@ fn machine(program: &mut Program) -> Pair<Arm926BoardVcpu> {
     let coarse = |number: u32, domain: u32| COARSE_TABLES + number * 0x400 | domain << 5 | 0x11;
     let mut sections = vec![
         (KERNEL, 2 << 10 | 0x12),
+        (DEVICES, DEVICES | 2 << 10 | 0x12),
+        (NOWHERE, 0x3000_0000 | 3 << 10 | 0x12),
         (SHARED, coarse(PROCESSES, 2)),
         (TINY, FINE_TABLE | 3 << 5 | 0x13),
         (SECTION, section_descriptor(random)),
@@ -310,7 +348,12 @@ fn machine(program: &mut Program) -> Pair<Arm926BoardVcpu> {
     pair.store_words(COARSE_TABLES + 0x1400, &[large; 16]);
     pair.store_words(COARSE_TABLES + 0x1800 + 0xf0 * 4, &[0xaa2]);
     let dacr = dacr(random);
+    let period = 1 + random.below(0x1_0000);
     pair.each(|board| {
+        board.sync_bridge_from_cpu();
+        board.bridge.write_word(TIMER, period).unwrap();
+        // Periodic, with 32 bits.
+        board.bridge.write_word(TIMER + 8, 0xc2).unwrap();
         let cpu = &mut board.cpu;
         cpu.regs[15] = KERNEL | PROGRAM;
         for (register, value) in (4..8).zip(0x1111_1111u32..) {
@@ -329,10 +372,9 @@ fn machine(program: &mut Program) -> Pair<Arm926BoardVcpu> {
 
 #[test]
 fn random_kernels_match_the_interpreter() {
-    println!("seed {SEED:#x}");
-    let mut random = Random(SEED);
+    let (mut random, programs) = settings(SEED, PROGRAMS);
     let (mut native, mut total) = (0, 0);
-    for number in 0..PROGRAMS {
+    for number in 0..programs {
         let random = random.fork();
         println!("program {number}, seed {:#x}", random.0);
         let mut program = Program {
@@ -341,6 +383,8 @@ fn random_kernels_match_the_interpreter() {
             is_v6: false,
             data_page,
             function_page: mapped_function_page,
+            device,
+            special: &SPECIAL,
         };
         program.fill(operation);
         let mut pair = machine(&mut program);
@@ -351,6 +395,7 @@ fn random_kernels_match_the_interpreter() {
         }
         native += pair.native_instructions();
         total += pair.native.insn_count;
+        pair.assert_no_callouts();
     }
     println!("{native} of {total} instructions ran natively");
     assert!(native * 2 > total);

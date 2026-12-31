@@ -582,6 +582,9 @@ impl SyndromeRegister {
 // Vector Table Offset Calculation
 // =============================================================================
 
+/// The bits of VBAR_ELx within the table that it is the address of.
+pub(in crate::aarch64) const VECTOR_TABLE_MASK: u64 = 0x7ff;
+
 /// Calculate the vector table offset for an exception.
 pub fn vector_offset(
     exc_type: ExceptionType,

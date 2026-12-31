@@ -100,6 +100,10 @@ impl Aarch64Lowerer {
                     let imm26 = Self::branch_scaled_imm(fixup.offset, target_offset, 26)?;
                     0x1400_0000 | imm26
                 }
+                BranchFixupKind::Call => {
+                    let imm26 = Self::branch_scaled_imm(fixup.offset, target_offset, 26)?;
+                    0x9400_0000 | imm26
+                }
                 BranchFixupKind::Cond { cond } => {
                     let imm19 = Self::branch_scaled_imm(fixup.offset, target_offset, 19)?;
                     0x5400_0000 | (imm19 << 5) | (cond & 0xf)
@@ -303,7 +307,7 @@ impl Aarch64Lowerer {
             );
         }
 
-        if self.hybrid_state_regs && Self::is_non_physical_gpr(cond) {
+        if self.hybrid_state_regs && self.is_non_physical_gpr(cond) {
             let Some(backing) = self.resolve_hybrid_backing(cond) else {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("AArch64 hybrid branch condition {cond:?}"),

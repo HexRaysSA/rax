@@ -1,8 +1,11 @@
-//! Exclusive accesses in native code. On AArch64 hosts, a CPU without peers has a
-//! monitor of its own there, and one with peers uses that of the host.
+//! Exclusive accesses in native code. A CPU without peers has a monitor of its own
+//! there. One with peers uses that of the host on AArch64, and on x86-64 its own until
+//! it accesses other memory.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::tags::{GRANULE, Route, TAG_SHIFT, TOP_BYTE_IGNORED, add_tags, fill_tlb};
 use super::*;
 use crate::aarch64::jit::host::general_access;
 use rax_model_arm::common::memory::{MemResult, MmioHandler};
@@ -22,8 +25,8 @@ const ADD_X12_X9: u32 = 0x9100_052c; // add x12, x9, #1
 /// `add x13, x13, w11, uxtw` counts the stores that failed.
 const COUNT_FAILURES: u32 = 0x8b2b_41ad;
 
-/// Whether native code on this host has a monitor. Otherwise it calls the memory
-/// system.
+/// Whether this host has an exclusive monitor. Otherwise native code calls the memory
+/// system before it accesses other memory.
 pub(super) fn has_native_monitor() -> bool {
     general_access(LDXR_X9).is_some()
 }
@@ -254,7 +257,7 @@ fn a_pair_crosses_between_native_code_and_the_cpu() {
         ("words", 0x887f_2829, 0x882b_282c, 4_u64),
         ("doublewords", 0xc87f_2829, 0xc82b_282c, 8),
     ] {
-        let program = [load, ADD_X12_X9, BRK, store];
+        let program = [load, ADD_X12_X9, UDF, store];
         let bits = u64::MAX >> (64 - 8 * half);
         let write = |cpu: &mut AArch64Cpu, offset: u64, value: u64| {
             let bytes = &value.to_le_bytes()[..half as usize];
@@ -400,6 +403,69 @@ fn exclusive_accesses_use_any_register() {
     }
 }
 
+const TAG: u64 = 7;
+
+/// Put the memory behind one with tags in which `ADDRESS` has [`TAG`], and give X1
+/// that tag as well.
+fn configure_tags(cpu: &mut AArch64Cpu, is_shared: bool, is_checked: bool) {
+    configure(cpu);
+    if is_shared {
+        install_reserving_memory(cpu);
+    }
+    let tags = BTreeMap::from([(ADDRESS / GRANULE, TAG as u8)]);
+    add_tags(cpu, tags, is_checked, Route::Inline);
+    cpu.sysregs.el1.tcr |= TOP_BYTE_IGNORED;
+    cpu.update_mmu_config();
+    cpu.set_x(1, ADDRESS | TAG << TAG_SHIFT);
+}
+
+#[test]
+fn exclusive_accesses_with_tags_stay_in_native_code() {
+    for (load, store, name) in [
+        (LDXR_X9, STXR_X12, "doubleword"),
+        (0xc85f_fc29, 0xc80b_fc2c, "ordered doubleword"),
+        (0x085f_7c29, 0x080b_7c2c, "byte"),
+        (0xc87f_2829, 0xc82b_282c, "pair"),
+    ] {
+        // cbnz w11, <the load>
+        let program = repeated(&[load, ADD_X12_X9, store, back(0x3500_000b, 3)]);
+        for (is_shared, is_checked) in [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let name = format!("{name}, other writers {is_shared}, checked {is_checked}");
+            let configure = |cpu: &mut AArch64Cpu| configure_tags(cpu, is_shared, is_checked);
+            let cpu = compare_loop_after(&name, &program, configure);
+            assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+        }
+    }
+}
+
+#[test]
+fn a_store_exclusive_compares_the_tag_of_its_own_address() {
+    const ATTEMPTS: usize = 50;
+    // stxr w11, x12, [x6]
+    let program = [LDXR_X9, 0xc80b_7ccc];
+    let stop = CODE + 4 * program.len() as u64;
+    for (is_shared, jit) in [(false, true), (true, true), (false, false)] {
+        for (tag, is_wrong) in [(TAG, false), (TAG + 1, true)] {
+            let context = format!("tag {tag}, other writers {is_shared}, native {jit}");
+            // The host may clear its monitor at any time. The access is then none.
+            let has_ended = (0..ATTEMPTS).any(|_| {
+                let mut cpu = Setup::at(1).cpu(&program, jit);
+                configure_tags(&mut cpu, is_shared, true);
+                cpu.set_x(6, ADDRESS | tag << TAG_SHIFT);
+                fill_tlb(&mut cpu, ADDRESS | TAG << TAG_SHIFT, 8);
+                run_until(&mut cpu, stop, &context);
+                if took_exception(&cpu) {
+                    assert_eq!(cpu.sysregs.el1.far, cpu.get_x(6), "{context}: FAR");
+                    assert_eq!(cpu.sysregs.el1.elr, CODE + 4, "{context}: ELR");
+                }
+                took_exception(&cpu) == is_wrong && (is_wrong || cpu.get_x(11) == 0)
+            });
+            assert!(has_ended, "{context}");
+        }
+    }
+}
+
 #[test]
 fn a_store_exclusive_needs_the_address_and_the_size_of_the_load() {
     for (name, body) in [
@@ -487,7 +553,7 @@ const STORE_END: u64 = STORE + 4;
 /// A CPU whose last load-exclusive was one of native code from `address`, after
 /// a few complete sequences.
 fn cpu_at_the_store(address: u64) -> AArch64Cpu {
-    let program = [LDXR_X9, ADD_X12_X9, BRK, STXR_X12];
+    let program = [LDXR_X9, ADD_X12_X9, UDF, STXR_X12];
     let mut cpu = Setup::at(1).cpu(&program, true);
     cpu.set_x(1, address);
     for _ in 0..3 {
@@ -711,7 +777,122 @@ fn a_process_has_other_code_for_its_second_thread() {
     let added = cpu.jit.multi_cache.len() - regions;
     let calls = cpu.jit.stats.as_ref().unwrap().exclusives - slow;
     assert_eq!(added > 0, !has_native_monitor(), "{added} regions");
-    assert_eq!(calls >= ROUNDS, !has_native_monitor(), "{calls} calls");
+    assert!(calls <= FEW, "{calls} calls");
+}
+
+/// Native code for x86-64 compares values, which is not enough if the CPU accesses
+/// memory between both exclusive accesses.
+#[test]
+fn only_other_accesses_need_the_monitor_of_the_memory_system() {
+    const LOAD: u32 = 0xf940_0045; // ldr x5, [x2]
+    // The store-exclusive is on the path for a value of 0.
+    let other_path = [
+        LDXR_X9,
+        0xeb1f_013f, // cmp x9, xzr
+        0x5400_0081, // b.ne .+16
+        ADD_X12_X9,
+        STXR_X12,
+        0x1400_0002, // b .+8
+        LOAD,
+    ];
+    for (name, body, passes_on) in [
+        ("nothing", &[LDXR_X9, ADD_X12_X9, STXR_X12][..], false),
+        ("a load", &[LDXR_X9, LOAD, STXR_X12], true),
+        // ldar x5, [x2]
+        ("an ordered load", &[LDXR_X9, 0xc8df_fc45, STXR_X12], true),
+        // stadd x3, [x2]
+        ("an atomic", &[LDXR_X9, 0xf823_005f, STXR_X12], true),
+        // ld1 { v0.16b }, [x2]
+        ("a vector load", &[LDXR_X9, 0x4c40_7040, STXR_X12], true),
+        ("a load behind", &[LDXR_X9, STXR_X12, LOAD], false),
+        ("a load on the other path", &other_path, true),
+        ("CLREX and a load", &[LDXR_X9, CLREX, LOAD], false),
+    ] {
+        let program = repeated(body);
+        let mut cpu = shared_cpu(&program);
+        cpu.memory.write_u64(PHYSICAL + ADDRESS, 1).unwrap();
+        cpu.set_x(11, 0);
+        run_until(&mut cpu, CODE + 4 * program.len() as u64, name);
+        if !has_native_monitor() {
+            let calls = cpu.jit.stats.as_ref().unwrap().exclusives;
+            assert_eq!(calls >= ROUNDS - FEW, passes_on, "{name}: {calls} calls");
+            assert!(passes_on || calls <= FEW, "{name}: {calls} calls");
+            assert_eq!(cpu.get_x(13), 0, "{name}: failed stores");
+        }
+    }
+}
+
+/// Another CPU stores to the location of a load-exclusive before `WFE`. That is an
+/// event, also if the CPU finds the store only when it has decided to wait.
+#[test]
+fn a_store_before_an_event_wait_wakes_the_cpu() {
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+    let program = [
+        LDXR_X9,
+        0xd284_e204, // mov x4, #10000
+        0xf100_0484, // subs x4, x4, #1
+        0x54ff_ffe1, // b.ne .-4
+        0xd503_205f, // wfe
+        ADD_X0_1,
+    ];
+    let mut cpu = shared_cpu(&program);
+    let page = cpu
+        .memory
+        .jit_ram_page_host_ptr(PHYSICAL + USER_DATA, true)
+        .unwrap();
+    // SAFETY: The page belongs to the memory of `cpu`, which the scope keeps, and both
+    // threads use aligned atomic or guest accesses for this word.
+    let data = unsafe { &*page.add((ADDRESS - USER_DATA) as usize).cast::<AtomicU64>() };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut wakes = false;
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                data.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        // The other thread does not run all the time.
+        let start = std::time::Instant::now();
+        while !wakes && start.elapsed() < LIMIT {
+            cpu.wfe = false;
+            cpu.set_pc(CODE);
+            while !cpu.wfe && cpu.get_pc() != CODE + 4 * program.len() as u64 {
+                compile_here(&mut cpu);
+                cpu.jit.next_entry = NextEntry::At(cpu.get_pc());
+                cpu.step_system_accelerated(1 << 20).0.unwrap();
+            }
+            wakes = !cpu.wfe || cpu.event_pending();
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert!(wakes, "the CPU waits for the next store");
+}
+
+/// `ERET` clears the monitor, also between two accesses in native code.
+#[test]
+fn a_store_exclusive_fails_after_an_exception_return() {
+    const ERET: u32 = 0xd69f_03e0;
+    const EL1H: u64 = 0x3c5;
+    // The first load brings the page into the TLB.
+    let program = [LDXR_X9, LDXR_X9, ERET, STXR_X12, ADD_X0_1];
+    for is_shared in [false, true] {
+        let context = format!("shared {is_shared}");
+        let cpu = compare(&context, Setup::at(1), &program, |cpu| {
+            configure(cpu);
+            cpu.jit.takes_exceptions = true;
+            cpu.sysregs.el1.elr = CODE + 12;
+            cpu.sysregs.el1.spsr = EL1H;
+            if is_shared {
+                install_reserving_memory(cpu);
+            }
+        });
+        assert_eq!(cpu.get_x(11), 1, "{context}: status");
+        let stats = cpu.jit.stats.as_ref().unwrap();
+        assert_eq!(
+            stats.level_changes, 1,
+            "{context}: native changes of the level"
+        );
+    }
 }
 
 /// A CPU at EL1 for `program` whose memory has other writers.
@@ -878,5 +1059,28 @@ fn verification_accepts_a_region_between_exclusive_accesses() {
             let after = cpu.mem_read_u64(ADDRESS).unwrap();
             assert_eq!(after, before.wrapping_add(1), "{context}: value");
         }
+    }
+}
+
+/// The repetition of a region without exclusive accesses leaves the reservation of
+/// the code in front of it to the code behind it.
+#[test]
+fn verification_keeps_a_reservation_for_the_code_behind_the_region() {
+    let program = [LDXR_X9, ADD_X12_X9, UDF, STXR_X12];
+    for reserving in [false, true] {
+        let mut cpu = Setup::at(1).cpu(&program, true);
+        configure(&mut cpu);
+        if reserving {
+            install_reserving_memory(&mut cpu);
+        }
+        cpu.step_system().unwrap();
+        compile_here(&mut cpu);
+        let mode = cpu.jit_mode_tag();
+        let region = cpu.jit_lookup_multi(cpu.get_pc(), mode, false).unwrap();
+        let retired = cpu.jit_run_region_verified(&region, false).attempts;
+        assert_eq!(retired, 1, "reserving memory {reserving}: instructions");
+        cpu.set_pc(CODE + 12);
+        cpu.step_system().unwrap();
+        assert_eq!(cpu.get_x(11), 0, "reserving memory {reserving}: status");
     }
 }

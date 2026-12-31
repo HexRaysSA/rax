@@ -4,10 +4,11 @@
 //! activity markers in [`GuestRegs`] name them. For every other class the CPU
 //! stays authoritative while the region runs, and the exchange leaves it alone.
 
-use super::load_native_rflags;
+use super::{jit_mxcsr_masks_all_exceptions, load_native_rflags};
 use crate::cpu::{LazyFlagOp, LazyFlags, X86_64Vcpu};
 use crate::flags;
-use rax_smir::abi::x86_64::GuestRegs;
+use rax_smir::abi::x86_64::{GuestRegs, X86_VECTORS_IN_STATE};
+use rax_smir_x86_64::admission::x86_native_unmasked_mxcsr_supported;
 use rax_state::snapshot::Registers;
 
 /// General registers in encoding order.
@@ -48,26 +49,38 @@ fn general_registers(regs: &mut Registers) -> [&mut u64; 32] {
     ]
 }
 
-/// Number of general registers that native code has in `gr`.
-fn general_register_count(gr: &GuestRegs) -> usize {
-    if gr.apx_enabled != 0 { 32 } else { 16 }
+/// Whether native code has the vector registers and the opmasks, and MXCSR in the
+/// register of the host. `gr` has them behind an exit and in front of a helper.
+pub(in crate::cpu::jit) fn has_vector_registers(gr: &GuestRegs) -> bool {
+    gr.vector_active != 0 || gr.xmm_state_active == X86_VECTORS_IN_STATE
 }
 
 impl X86_64Vcpu {
-    /// Copy the general registers of the CPU into `gr`, R16 to R31 only with
-    /// `gr.apx_enabled`.
+    /// Number of general registers that instructions can reach. XSAVE and XRSTOR
+    /// need no more than the bit of XCR0 for R16 to R31.
+    fn general_register_count(&self) -> usize {
+        const APX_STATE: u64 = 1 << 19;
+        if self.apx_enabled() || self.xcr0 & APX_STATE != 0 {
+            32
+        } else {
+            16
+        }
+    }
+
+    /// Copy the general registers of the CPU that instructions can reach into
+    /// `gr`.
     pub(in crate::cpu::jit) fn load_general_registers(&mut self, gr: &mut GuestRegs) {
-        let count = general_register_count(gr);
+        let count = self.general_register_count();
         let registers = general_registers(&mut self.regs);
         for (slot, register) in gr.gpr.iter_mut().zip(registers).take(count) {
             *slot = *register;
         }
     }
 
-    /// Copy the general registers of `gr` into the CPU, R16 to R31 only with
-    /// `gr.apx_enabled`.
+    /// Copy the general registers that [`Self::load_general_registers`] has loaded
+    /// back into the CPU. XCR0 of the CPU must be the same as then.
     pub(in crate::cpu::jit) fn store_general_registers(&mut self, gr: &GuestRegs) {
-        let count = general_register_count(gr);
+        let count = self.general_register_count();
         let registers = general_registers(&mut self.regs);
         for (register, value) in registers.into_iter().zip(gr.gpr).take(count) {
             *register = value;
@@ -134,10 +147,10 @@ impl X86_64Vcpu {
     }
 
     /// Let interrupts wait in native code for the first instruction if they do
-    /// so in the CPU. Requires `gr.retired_count`.
-    pub(in crate::cpu::jit) fn load_interrupt_shadow(&self, gr: &mut GuestRegs) {
+    /// so in the CPU, which has no shadow meanwhile. Requires `gr.retired_count`.
+    pub(in crate::cpu::jit) fn load_interrupt_shadow(&mut self, gr: &mut GuestRegs) {
         gr.interrupt_inhibit = 0;
-        gr.interrupt_shadow = if self.interrupt_inhibit {
+        gr.interrupt_shadow = if std::mem::take(&mut self.interrupt_inhibit) {
             gr.retired_count
         } else {
             u64::MAX
@@ -209,6 +222,27 @@ impl X86_64Vcpu {
         self.sregs.fs.base = gr.fs_base;
     }
 
+    /// Value of CR8, the class of the task priority in the local APIC.
+    pub(in crate::cpu::jit) fn task_priority_class(&self) -> u64 {
+        self.mmu
+            .task_priority()
+            .map_or(self.sregs.cr8, |priority| u64::from(priority >> 4))
+    }
+
+    /// Let the CPU and `gr` agree behind native code that has changed a register
+    /// of [`Self::load_system_registers`].
+    pub(in crate::cpu::jit) fn settle_system_registers(&mut self, gr: &mut GuestRegs) {
+        let count = self.general_register_count();
+        if gr.xcr0 != self.xcr0 {
+            self.store_general_registers(gr);
+        }
+        self.store_system_registers(gr);
+        self.load_system_registers(gr);
+        if self.general_register_count() != count {
+            self.load_general_registers(gr);
+        }
+    }
+
     /// Copy the state that native code owns into the CPU so that the
     /// interpreter can continue from it. RIP and RFLAGS are left to the caller.
     pub(in crate::cpu::jit) fn publish_native_state(&mut self, gr: &GuestRegs) {
@@ -227,7 +261,7 @@ impl X86_64Vcpu {
         if gr.vector_active != 0 || gr.xmm_state_active != 0 {
             self.store_vector_lanes(gr);
         }
-        if gr.vector_active != 0 {
+        if has_vector_registers(gr) {
             self.regs.k = gr.k;
         }
         if gr.vector_active != 0 || gr.mxcsr_state_active != 0 {
@@ -254,8 +288,16 @@ impl X86_64Vcpu {
         if gr.vector_active != 0 || gr.xmm_state_active != 0 {
             self.load_vector_lanes(gr);
         }
-        if gr.vector_active != 0 {
+        if has_vector_registers(gr) {
             gr.k = self.regs.k;
+            // The native code ends behind such a change, but stores the value of
+            // the host.
+            if jit_mxcsr_masks_all_exceptions(gr.mxcsr)
+                && !jit_mxcsr_masks_all_exceptions(self.mxcsr)
+                && !x86_native_unmasked_mxcsr_supported()
+            {
+                self.jit_chain.unmasked_mxcsr = Some(self.mxcsr);
+            }
         }
         if gr.vector_active != 0 || gr.mxcsr_state_active != 0 {
             gr.mxcsr = self.mxcsr;
@@ -272,11 +314,8 @@ impl X86_64Vcpu {
             self.marshal_x87_payload_to_guest_regs(gr);
         }
 
-        // The interpreted code may have changed whether R16 to R31 exist.
-        let apx_enabled = self.apx_enabled();
-        gr.apx_enabled |= u64::from(apx_enabled);
+        gr.apx_enabled = u64::from(self.apx_enabled());
         self.load_general_registers(gr);
-        gr.apx_enabled = u64::from(apx_enabled);
         let rflags = self.regs.rflags;
         load_native_rflags(gr, rflags);
         gr.interrupt_inhibit = u64::from(self.interrupt_inhibit);
@@ -290,5 +329,13 @@ impl X86_64Vcpu {
         gr.cr8 = self.sregs.cr8;
         gr.efer = self.sregs.efer;
         self.load_system_registers(gr);
+    }
+
+    /// Give `gr` the MXCSR of an interpreted instruction if the host has lost its
+    /// exception masks. Native code has ended behind that instruction.
+    pub(in crate::cpu::jit) fn restore_unmasked_mxcsr(&mut self, gr: &mut GuestRegs) {
+        if let Some(mxcsr) = self.jit_chain.unmasked_mxcsr.take() {
+            gr.mxcsr = mxcsr;
+        }
     }
 }

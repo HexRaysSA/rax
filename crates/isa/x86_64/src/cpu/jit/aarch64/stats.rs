@@ -74,6 +74,9 @@ pub(super) struct NativeStats {
     code_writes: HashMap<u64, u64>,
     /// Entries that these writes removed from the region table.
     dropped: u64,
+    /// Loads that expected another distance than they found, as far as the runtime
+    /// has looked at them.
+    mistakes: u64,
     native_time: Duration,
     callout_time: Duration,
     compile_time: Duration,
@@ -107,6 +110,7 @@ impl NativeStats {
             restored: 0,
             code_writes: HashMap::new(),
             dropped: 0,
+            mistakes: 0,
             native_time: Duration::ZERO,
             callout_time: Duration::ZERO,
             compile_time: Duration::ZERO,
@@ -156,6 +160,10 @@ impl NativeStats {
 
     pub(super) fn count_restored_regions(&mut self, number: u64) {
         self.restored += number;
+    }
+
+    pub(super) fn count_mistakes(&mut self, number: u64) {
+        self.mistakes += number;
     }
 }
 
@@ -238,6 +246,11 @@ impl fmt::Display for NativeStats {
             self.code_writes.len(),
             self.code_writes.values().sum::<u64>(),
             self.dropped
+        )?;
+        writeln!(
+            f,
+            "jit-stats: {} loads expected a wrong distance",
+            self.mistakes
         )?;
         let elapsed = self.started.elapsed();
         writeln!(
@@ -381,7 +394,11 @@ impl X86_64Vcpu {
     /// Count the instruction at RIP, which the run loop is about to interpret.
     #[inline]
     pub(in crate::cpu) fn jit_count_interpreted(&mut self) {
-        if self.jit_host.stats.is_some() && !self.jit_host.has_fault() {
+        #[cfg(test)]
+        {
+            self.run_loop_steps += 1;
+        }
+        if self.jit_host.stats.is_some() && !self.jit_has_fault() {
             self.jit_count_interpreted_instruction();
         }
     }

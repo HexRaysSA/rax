@@ -66,10 +66,13 @@ fn test_umip_blocks_user_mode_store_state_instructions() {
 }
 
 #[test]
-fn test_umip_preserves_ud_for_invalid_sgdt_sidt_register_forms() {
+fn test_umip_preserves_ud_for_invalid_descriptor_table_register_forms() {
     let cases: &[(&str, &[u8])] = &[
         ("sgdt_r64_invalid", &[0x0f, 0x01, 0xc0]),
         ("sidt_r64_invalid", &[0x0f, 0x01, 0xcc]),
+        // The #GP of LGDT for its privilege has a lower priority.
+        ("lgdt_r64_invalid", &[0x0f, 0x01, 0xd2]),
+        ("lgdt_r64_invalid", &[0x0f, 0x01, 0xd3]),
     ];
 
     for (name, insn) in cases {

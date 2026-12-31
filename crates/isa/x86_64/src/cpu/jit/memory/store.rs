@@ -52,22 +52,28 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_mem_store(
     // undone and the interpreter re-run for a store-sound differential. The
     // old-value read must NOT pollute the access trace (it is bookkeeping, not
     // a guest access), so the trace is suspended around it.
+    let mut old = None;
     if vcpu.jit_mem_log.is_some() {
         let saved_trace = vcpu.jit_mem_trace.take();
-        let old = vcpu.read_mem(addr, size as u8);
+        let result = vcpu.read_mem(addr, size as u8);
         vcpu.jit_mem_trace = saved_trace;
-        match old {
-            Ok(old) => vcpu.push_jit_mem_log((addr, size as u8, old)),
+        match result {
+            Ok(value) => old = Some(value),
             // No write has happened at this lane. Retain the completed-prefix
             // undo log and defer this store at its exact guest frontier; this
             // also covers write targets unavailable to the snapshot read.
             Err(_) => return 0,
         }
     }
-    match vcpu.write_mem(addr, value, size as u8) {
-        Ok(()) => 1,
-        Err(_) => 0,
+    if vcpu.write_mem(addr, value, size as u8).is_err() {
+        return 0;
     }
+    // The log asks where the store is, which it can change in a program: the
+    // first store to a shared page gives the process a copy.
+    if let Some(old) = old {
+        vcpu.push_jit_mem_log((addr, size as u8, old));
+    }
+    1
 }
 
 #[cfg(test)]

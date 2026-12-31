@@ -506,7 +506,7 @@ fn run_region(
         retired <= budget,
         "{retired} instructions instead of {budget}"
     );
-    (cpu.insn_count != before || cpu.regs.rip != rip) && !cpu.jit_host.has_fault()
+    (cpu.insn_count != before || cpu.regs.rip != rip) && !cpu.jit_has_fault()
 }
 
 /// The kernel handles every exception.

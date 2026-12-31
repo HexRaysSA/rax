@@ -21,7 +21,7 @@ const HANDLERS: u32 = 0x1800;
 const TIMER: u32 = 0xab00_0000;
 
 /// One of the services, with a kind that names it.
-fn service(random: &mut Random) -> (u32, (&'static str, u8)) {
+pub(super) fn service(random: &mut Random) -> (u32, (&'static str, u8)) {
     let number = random.below(32) as u8;
     match random.below(16) {
         0 | 1 => (RTE, ("rte", 0)),
@@ -38,7 +38,7 @@ fn service(random: &mut Random) -> (u32, (&'static str, u8)) {
 }
 
 /// Give a CPU the state that `seed` stands for.
-fn prepare(machine: &mut Machine, seed: u64) {
+pub(super) fn prepare(machine: &mut Machine, seed: u64) {
     let random = &mut Random(seed);
     let cpu = &mut machine.cpu;
     prepare_registers(cpu, random);
@@ -50,7 +50,7 @@ fn prepare(machine: &mut Machine, seed: u64) {
     }
 }
 
-fn prepare_registers(cpu: &mut HexagonVcpu, random: &mut Random) {
+pub(super) fn prepare_registers(cpu: &mut HexagonVcpu, random: &mut Random) {
     let mut regs = registers(random, false);
     if random.below(2) == 0 {
         // An operation of vmintop and its line, or an address of code.
@@ -101,7 +101,7 @@ fn virtual_machine(random: &mut Random, ram: &GuestMemoryMmap, endian: Endiannes
     vm
 }
 
-fn prepare_monitor(cpu: &mut HexagonVcpu, random: &mut Random) {
+pub(super) fn prepare_monitor(cpu: &mut HexagonVcpu, random: &mut Random) {
     let hw = cpu.hardware.as_deref_mut().expect("Monitor");
     for index in [0, 1, 3, 4, 5, 7, 16, 20, 21, 22, 30, 31] {
         hw.write(index, random.word());
@@ -122,7 +122,7 @@ fn prepare_monitor(cpu: &mut HexagonVcpu, random: &mut Random) {
 }
 
 /// All state that one of the instructions can change.
-fn snapshot(machine: &Machine) -> impl PartialEq + std::fmt::Debug + use<> {
+pub(super) fn snapshot(machine: &Machine) -> impl PartialEq + std::fmt::Debug + use<> {
     let cpu = &machine.cpu;
     let state = (cpu.regs.r, cpu.regs.c, cpu.regs.p, cpu.instruction_count());
     let system = (cpu.hvm.clone(), cpu.hardware().cloned());
@@ -152,17 +152,24 @@ fn execute(
     Some((result, cpu.instruction_count() != packets))
 }
 
-/// Execute the word at the PC of two equal machines, in one of them with the
-/// transaction. Returns whether the packet has retired, or None if both need
-/// the transaction.
-fn compare(machines: &mut [Machine; 2], word: u32, label: &str) -> Option<bool> {
-    let [fast, exact] = machines;
+/// Execute the word at the PC of equal machines: without a transaction, with
+/// one, and like `RAX_JIT_VERIFY` in both ways. Returns whether the packet has
+/// retired, or None if it needs the transaction.
+fn compare(machines: &mut [Machine; 3], word: u32, label: &str) -> Option<bool> {
+    let [fast, exact, verified] = machines;
     let vectors = |machine: &Machine| (machine.cpu.regs.v, machine.cpu.regs.q);
     let (result, retired) = execute(&mut fast.cpu, word, label)?;
-    let expected = exact.cpu.step_counted();
-    assert_eq!(format!("{result:?}"), format!("{expected:?}"), "{label}");
-    assert_eq!(snapshot(fast), snapshot(exact), "{label}");
-    assert!(vectors(fast) == vectors(exact), "{label}");
+    let outcome = format!("{:?}", exact.cpu.step_counted());
+    let expected = snapshot(exact);
+    let service = Service::of(word, verified.cpu._isa).expect("service");
+    let count = verified.cpu.jit_stats().verified_callouts;
+    let verified_result = verified.cpu.verify_service(service);
+    assert_eq!(verified.cpu.jit_stats().verified_callouts, count + 1);
+    for (machine, result) in [(fast, result), (verified, verified_result)] {
+        assert_eq!(format!("{result:?}"), outcome, "{label}");
+        assert_eq!(snapshot(machine), expected, "{label}");
+        assert!(vectors(machine) == vectors(exact), "{label}");
+    }
     Some(retired)
 }
 
@@ -178,7 +185,7 @@ fn services_without_a_transaction_have_the_results_of_one() {
             mode,
             ..Program::new(HexagonIsa::V68, &[])
         };
-        let mut machines = [(); 2].map(|()| program.start(Engine::Interpreter));
+        let mut machines = [(); 3].map(|()| program.start(Engine::Interpreter));
         for turn in 0..60_000 {
             let (word, kind) = service(&mut random);
             let seed = random.next();
@@ -238,14 +245,8 @@ impl<K: Ord> Calls<K> {
     }
 }
 
-/// Writes of counters and other instructions of user programs, which the
-/// generated opcode tables contain.
-const USER: [(&str, u32); 4] = [
-    ("A2_tfrrcr", 0x6222_c012),
-    ("A4_tfrpcp", 0x6322_c012),
-    ("Y2_icinva", 0x56c2_c000),
-    ("Y2_isync", 0x57c0_c002),
-];
+/// Instructions of user programs, which the generated opcode tables contain.
+const USER: [(&str, u32); 2] = [("Y2_icinva", 0x56c2_c000), ("Y2_isync", 0x57c0_c002)];
 
 /// Entries of [`SYSTEM`] that a user program can execute.
 const OPEN: [&str; 7] = [
@@ -259,8 +260,8 @@ const OPEN: [&str; 7] = [
 ];
 
 /// An instruction that is alone in its packet.
-struct Instruction {
-    name: &'static str,
+pub(super) struct Instruction {
+    pub(super) name: &'static str,
     word: u32,
     /// Bits of the operands. The others select another instruction, or an
     /// encoding that the decoder does not accept.
@@ -287,9 +288,8 @@ impl Instruction {
         }
     }
 
-    /// The word with random operands. A write of a register without a counter
-    /// has code in regions.
-    fn vary(&self, random: &mut Random) -> u32 {
+    /// The word with random operands.
+    pub(super) fn vary(&self, random: &mut Random) -> u32 {
         let other = self.word ^ (random.next() as u32 & self.operands);
         if shape(other) == shape(self.word) && Service::of(other, HexagonIsa::V68).is_some() {
             other
@@ -301,7 +301,7 @@ impl Instruction {
 
 /// All instructions with a function except for those of [`service`]. The
 /// debugger gets a breakpoint from the transaction.
-fn instructions() -> Vec<Instruction> {
+pub(super) fn instructions() -> Vec<Instruction> {
     (SYSTEM.iter())
         .map(|(name, word, _)| (*name, *word))
         .chain(USER)
@@ -333,7 +333,7 @@ fn system_instructions_without_a_transaction_have_the_results_of_one() {
             mode,
             ..Program::new(HexagonIsa::V68, &[])
         };
-        let mut machines = [(); 2].map(|()| program.start(Engine::Interpreter));
+        let mut machines = [(); 3].map(|()| program.start(Engine::Interpreter));
         for turn in 0..40_000 {
             let instruction = &table[turn % table.len()];
             let word = instruction.vary(&mut random);
@@ -522,7 +522,7 @@ fn locked_accesses_without_a_transaction_have_the_results_of_one() {
             endian,
             ..Program::new(HexagonIsa::V68, &[])
         };
-        let mut machines = [(); 2].map(|()| program.start(Engine::Interpreter));
+        let mut machines = [(); 3].map(|()| program.start(Engine::Interpreter));
         for turn in 0..20_000 {
             let (base, data, double) = (
                 random.below(32) as u32,

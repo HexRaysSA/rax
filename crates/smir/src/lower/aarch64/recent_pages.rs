@@ -82,7 +82,7 @@ fn base_register(addr: &Address) -> Option<(u8, i64)> {
 impl Aarch64Lowerer {
     /// Compare addresses with [`A64RecentPages`] first. The TLB pointers of the
     /// state then have to be those of [`A64FastTlbTable`]. Only linked regions
-    /// use this.
+    /// use this, and not for a memory with allocation tags.
     pub fn set_recent_pages(&mut self, enable: bool) {
         self.recent_pages = enable;
     }
@@ -209,6 +209,7 @@ impl Aarch64Lowerer {
             scratches,
             host_addr: host_addr.unwrap_or(addend),
             index: host_addr.is_none().then_some(va),
+            index_is_scaled: false,
             offset: 0,
             free: [tag, own],
             branch_sites: Vec::new(),
@@ -268,7 +269,14 @@ impl Aarch64Lowerer {
     }
 
     /// Load or store the entry of a page at `offset` bytes from `base`.
-    fn emit_page_entry(&mut self, tag: u8, addend: u8, base: u8, offset: i32, load: bool) {
+    pub(super) fn emit_page_entry(
+        &mut self,
+        tag: u8,
+        addend: u8,
+        base: u8,
+        offset: i32,
+        load: bool,
+    ) {
         debug_assert!((-512..=504).contains(&offset) && offset % 8 == 0);
         // LDP/STP (signed offset) of X registers.
         let opcode: u32 = if load { 0xa940_0000 } else { 0xa900_0000 };
@@ -280,7 +288,7 @@ impl Aarch64Lowerer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ir::ops::{OpKind, SmirOp};
     use crate::ir::types::{
@@ -290,11 +298,11 @@ mod tests {
     use crate::lower::SmirLowerer;
     use crate::lower::aarch64::A64LinkedRegion;
 
-    fn x(number: u8) -> VReg {
+    pub(in crate::lower::aarch64) fn x(number: u8) -> VReg {
         VReg::Arch(ArchReg::Arm(ArmReg::X(number)))
     }
 
-    fn at(base: VReg, offset: i64) -> Address {
+    pub(in crate::lower::aarch64) fn at(base: VReg, offset: i64) -> Address {
         Address::BaseOffset {
             base,
             offset,
@@ -302,7 +310,7 @@ mod tests {
         }
     }
 
-    fn load(addr: Address, width: MemWidth) -> OpKind {
+    pub(in crate::lower::aarch64) fn load(addr: Address, width: MemWidth) -> OpKind {
         OpKind::Load {
             dst: x(0),
             addr,
@@ -320,12 +328,22 @@ mod tests {
         operations: &[OpKind],
         configure: impl FnOnce(&mut Aarch64Lowerer),
     ) -> [Vec<u32>; 2] {
+        let end = Terminator::Branch { target: BlockId(1) };
+        lower_block(operations, end, configure)
+    }
+
+    /// Lower a block that ends with `terminator` and is followed by `BlockId(1)`.
+    pub(in crate::lower::aarch64) fn lower_block(
+        operations: &[OpKind],
+        terminator: Terminator,
+        configure: impl FnOnce(&mut Aarch64Lowerer),
+    ) -> [Vec<u32>; 2] {
         let mut block = SmirBlock::new(BlockId(0), 0x1000);
         for (index, kind) in operations.iter().enumerate() {
             let pc = 0x1000 + 4 * index as u64;
             block.push_op(SmirOp::new(OpId(index as u16), pc, kind.clone()));
         }
-        block.set_terminator(Terminator::Branch { target: BlockId(1) });
+        block.set_terminator(terminator);
         let mut function = SmirFunction::new(FunctionId(0), BlockId(0), 0x1000);
         function.blocks = vec![block, SmirBlock::new(BlockId(1), 0x2000)];
 

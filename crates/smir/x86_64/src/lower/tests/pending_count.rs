@@ -137,10 +137,10 @@ fn lower(steps: &[Step], compact: bool, budgeted: bool) -> (Vec<u8>, usize) {
     (lowerer.finalize().expect("finalize"), result.entry_offset)
 }
 
-/// Updates of the count at the places where they execute.
-fn updates(steps: &[Step]) -> usize {
+/// Updates of the count on the edges. The exits add `exits` different numbers.
+fn updates(steps: &[Step], exits: usize) -> usize {
     // `lea rcx, [rcx + disp8]` between a load and a store of the count.
-    count(&lower(steps, false, false).0, &[0x48, 0x8D, 0x49])
+    count(&lower(steps, false, false).0, &[0x48, 0x8D, 0x49]) - exits
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn exits_add_the_count_of_the_way_to_them() {
         Step::Increment(3),
         Step::Leave,
     ];
-    assert_eq!(updates(&steps), 0);
+    assert_eq!(updates(&steps, 2), 0);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn one_edge_into_a_join_counts() {
         Step::Increment(2),
         Step::Leave,
     ];
-    assert_eq!(updates(&steps), 1);
+    assert_eq!(updates(&steps, 1), 1);
     // Both ways complete the same number of instructions.
     let steps = [
         Step::Rotate,
@@ -180,7 +180,7 @@ fn one_edge_into_a_join_counts() {
         Step::Increment(3),
         Step::Leave,
     ];
-    assert_eq!(updates(&steps), 0);
+    assert_eq!(updates(&steps, 1), 0);
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_loop_counts_once_per_iteration() {
         Step::Increment(3),
         Step::Leave,
     ];
-    assert_eq!(updates(&steps), 1);
+    assert_eq!(updates(&steps, 1), 1);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -211,11 +211,11 @@ mod native {
         rax: u64,
         rcx: u64,
         counters: [u64; 4],
-        budget: u64,
     }
 
     /// Execute the steps. The load with number `refused`, from 1, does not
-    /// complete. With a budget, an edge to an earlier step leaves if it is 1.
+    /// complete. An edge to an earlier step leaves behind `budget` instructions
+    /// or more.
     fn execute(
         steps: &[Step],
         start: &GuestRegs,
@@ -229,7 +229,6 @@ mod native {
             rax: start.gpr[0],
             rcx: start.gpr[1],
             counters: std::array::from_fn(|index| start.gpr[8 + index]),
-            budget: budget.unwrap_or(0),
         };
         let mut carry = start.rflags & 1 != 0;
         let mut loads = 0;
@@ -264,13 +263,11 @@ mod native {
                     outcome.retired += 1;
                     if counter as i32 > 0 {
                         next = target;
-                        if budget.is_some() {
-                            if outcome.budget <= 1 {
-                                outcome.retired += 1;
-                                outcome.exit_pc = PC + offsets[target] as u64;
-                                return (outcome, loads);
-                            }
-                            outcome.budget -= 1;
+                        let retired = outcome.retired + 1 - start.retired_count;
+                        if budget.is_some_and(|budget| retired >= budget) {
+                            outcome.retired += 1;
+                            outcome.exit_pc = PC + offsets[target] as u64;
+                            return (outcome, loads);
                         }
                     }
                 }
@@ -332,8 +329,10 @@ mod native {
                 (false, None),
                 (true, None),
                 (false, Some(1)),
-                (true, Some(3)),
-                (false, Some(100)),
+                (true, Some(9)),
+                (false, Some(22)),
+                (true, Some(23)),
+                (false, Some(1000)),
             ] {
                 let (code, entry) = lower(&steps, compact, budget.is_some());
                 let exec = ExecMem::new(&code).expect("executable memory");
@@ -343,7 +342,7 @@ mod native {
                     let mut memory = Memory::new();
                     memory.refused = refused;
                     let mut state = start.clone();
-                    state.loop_budget = budget.unwrap_or(0);
+                    state.permit_loops(budget.unwrap_or(0), false);
                     state.ctx = (&mut memory as *mut Memory) as u64;
                     exec.run(entry, &mut state);
                     let actual = Outcome {
@@ -352,7 +351,6 @@ mod native {
                         rax: state.gpr[0],
                         rcx: state.gpr[1],
                         counters: std::array::from_fn(|index| state.gpr[8 + index]),
-                        budget: state.loop_budget,
                     };
                     let context = format!(
                         "seed={seed} compact={compact} budget={budget:?} refused={refused} {steps:?}"

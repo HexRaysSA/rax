@@ -8,6 +8,11 @@
 //! - A table belongs to one exception level and has one [`JitModeTag`], which
 //!   covers the FP access controls and the SP alignment check, and one range of
 //!   permitted PCs. The exception level may use another one in the next burst.
+//! - EL1 has other tables while it uses the stack pointer of EL0. An `SVC` selects
+//!   its own one and continues in the tables for that, whatever ran at EL1 before;
+//!   see [`super::levels`].
+//! - Each level has other tables in streaming mode, which a program enters and leaves
+//!   often; see [`super::streaming`].
 //! - A branch only finds a region that the runtime entered with the same
 //!   PSTATE.BTYPE.
 //! - A changed mapping, changed code and cache maintenance empty the tables, so
@@ -73,15 +78,42 @@ impl LinkTable {
     }
 }
 
-/// The tables of EL0, without and with FP and SIMD state, for one address space.
+/// Tables of an exception level: with FP and SIMD state or without it, and in
+/// streaming mode or outside of it.
+const TABLES_OF_LEVEL: usize = 4;
+
+/// Exception levels with own tables. EL1 has others while it uses the stack pointer
+/// of EL0.
+pub(super) const LINKED_LEVELS: usize = 5;
+
+/// The number of the exception level `el` among the [`LINKED_LEVELS`].
+pub(super) fn linked_level(el: u8, has_own_stack: bool) -> usize {
+    const EL1_WITH_USER_STACK: usize = 4;
+
+    if el == 1 && !has_own_stack {
+        EL1_WITH_USER_STACK
+    } else {
+        usize::from(el & 3)
+    }
+}
+
+/// The place in [`RegionLinks::tables`] of the table for `el` and `mode`. The table
+/// `with_fp` follows the one without FP and SIMD state, and those of EL0 come first.
+fn table_index(el: u8, with_fp: bool, mode: JitModeTag) -> usize {
+    TABLES_OF_LEVEL * linked_level(el, mode.has_own_stack())
+        + 2 * usize::from(mode.streaming)
+        + usize::from(with_fp)
+}
+
+/// The tables of EL0 for one address space.
 #[derive(Default)]
-pub(super) struct UserLinks([Option<Box<LinkTable>>; 2]);
+pub(super) struct UserLinks([Option<Box<LinkTable>>; TABLES_OF_LEVEL]);
 
 /// All tables of a CPU for the current address space.
 #[derive(Default)]
 pub(crate) struct RegionLinks {
-    /// Two tables for each exception level, the second with FP and SIMD state.
-    tables: [Option<Box<LinkTable>>; 8],
+    /// The tables of each exception level, see [`table_index`].
+    tables: [Option<Box<LinkTable>>; LINKED_LEVELS * TABLES_OF_LEVEL],
     /// Tables without regions, for native code that returns at every exit.
     no_links: Option<Box<A64JumpTables>>,
     /// Regions that native code may still execute, although no table has them.
@@ -119,14 +151,25 @@ impl RegionLinks {
 
     /// Remove the regions in the lower half that run above EL0.
     pub(super) fn invalidate_kernel_lower_half(&mut self) {
-        for table in self.tables[2..].iter_mut().flatten() {
+        for table in self.tables[TABLES_OF_LEVEL..].iter_mut().flatten() {
             table.invalidate(&mut self.removed, Some(Half::Lower));
         }
     }
 
     /// Exchange the tables of EL0, which is not running.
     pub(super) fn swap_user(&mut self, other: &mut UserLinks) {
-        self.tables[..2].swap_with_slice(&mut other.0);
+        self.tables[..TABLES_OF_LEVEL].swap_with_slice(&mut other.0);
+    }
+
+    /// `Aarch64GuestRegs::jump_table_ptr` for the regions of [`Self::table`].
+    pub(super) fn address(
+        &mut self,
+        el: u8,
+        with_fp: bool,
+        mode: JitModeTag,
+        pc_bounds: Option<(u64, u64)>,
+    ) -> u64 {
+        self.table(el, with_fp, mode, pc_bounds).jumps.address()
     }
 
     /// The table for regions that run at `el` under these conditions, `with_fp`
@@ -138,7 +181,7 @@ impl RegionLinks {
         mode: JitModeTag,
         pc_bounds: Option<(u64, u64)>,
     ) -> &mut LinkTable {
-        let slot = &mut self.tables[usize::from(el & 3) * 2 + usize::from(with_fp)];
+        let slot = &mut self.tables[table_index(el, with_fp, mode)];
         let table = slot.get_or_insert_with(|| {
             Box::new(LinkTable {
                 jumps: Default::default(),

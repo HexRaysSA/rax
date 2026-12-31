@@ -5,15 +5,15 @@ use rax_model_ebpf::decode::FRAME_PTR_REG;
 use rax_model_ebpf::platform::EbpfHelperKey;
 use rax_model_ebpf::{CallForm, EbpfTrap};
 use rax_smir::abi::ebpf::{
-    EbpfExitReason, EbpfNativeState, EbpfRegionTable, EbpfSegmentRow, LOCATION_SLOTS, SEGMENT_ROWS,
-    TEMPORARY_SLOTS,
+    EbpfExitReason, EbpfNativeState, EbpfRegionTable, EbpfSegmentRow, LOCATION_SLOTS, RECENT_ROWS,
+    SEGMENT_ROWS, TEMPORARY_SLOTS,
 };
 use rax_smir::lower::cross::ebpf::{EbpfCallSite, EbpfCallTargetSource, EbpfSite, EbpfSiteAction};
 
 use super::EbpfJit;
 use super::cache::Entry;
 use super::callbacks::{self, Context, Outcome};
-use super::layout::{Window, frame_window, memory_model};
+use super::layout::{Window, frame_window};
 use super::verify::Checkpoint;
 use super::watch::WatchedMemory;
 use crate::cpu::{EbpfCpu, EbpfExit};
@@ -68,6 +68,8 @@ impl Default for NativeState {
             helper_callback: callbacks::helper,
             call_table: std::ptr::null(),
             context: std::ptr::null_mut(),
+            recent_row: 0,
+            recent: [EbpfSegmentRow::default(); RECENT_ROWS],
             segments: [EbpfSegmentRow::default(); SEGMENT_ROWS],
             temporaries: [0; TEMPORARY_SLOTS],
             load_regions: EbpfRegionTable::default(),
@@ -163,13 +165,21 @@ impl<'a> Session<'a> {
     fn check(&mut self, memory: &mut dyn EbpfMemory) -> bool {
         self.stale = false;
         let EbpfJit {
-            cache, stats, view, ..
+            cache,
+            stats,
+            view,
+            layout,
+            ..
         } = &mut *self.engine;
         if !memory.native_view(view) {
             return false;
         }
-        let window = frame_window(view, &self.cpu.config);
-        cache.prepare(self.cpu, memory_model(view), window);
+        let same_memory = layout.observe(view);
+        if !same_memory || !cache.serves(self.cpu) {
+            let model = layout.model();
+            let window = frame_window(view, model, &self.cpu.config);
+            cache.prepare(self.cpu, model, window);
+        }
         cache.revalidate(view, memory, stats);
         true
     }
@@ -191,7 +201,11 @@ impl<'a> Session<'a> {
         if called {
             cache.publish_function(pc, window.is_some());
         }
-        if cache.lacks(pc, window.is_some(), called)
+        let block = cache.block(pc, window.is_some());
+        // The block of a function that is called for the first time can belong
+        // to its caller.
+        if (called || block.is_none())
+            && cache.lacks(pc, window.is_some(), called)
             && self.cpu.config.validate_target_pc(pc, pc).is_ok()
         {
             drop(lease);
@@ -199,7 +213,7 @@ impl<'a> Session<'a> {
             // The new code can leave less room for direct stores.
             return Event::Continue;
         }
-        let Some(entry) = cache.block(pc, window.is_some()) else {
+        let Some(entry) = block else {
             return Event::Interpret(1);
         };
         let limit = if self.engine.options.verify {
@@ -312,6 +326,7 @@ impl<'a> Session<'a> {
             state: NativeState(state),
             ..
         } = &mut *self.engine;
+        let state = &mut **state;
         let activation = cache.activation(start.entry, start.window.is_some());
         let EbpfCpu {
             regs,
@@ -362,7 +377,7 @@ impl<'a> Session<'a> {
         // context of this activation, whose type the callbacks expect. Stores
         // to shared RAM are in the state only with the permission that
         // `context` owns. The callbacks contain every unwind.
-        unsafe { (activation.enter)(&raw mut **state, activation.target) };
+        unsafe { (activation.enter)(&raw mut *state, activation.target) };
 
         let outcome = context.outcome.take();
         stats.runtime_accesses += context.accesses;

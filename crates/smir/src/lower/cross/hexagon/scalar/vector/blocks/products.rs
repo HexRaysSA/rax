@@ -650,9 +650,10 @@ impl<H: Host> Compiler<'_, H> {
             } => {
                 let inputs = [self.vector(src1)?, self.vector(src2)?];
                 self.vertical(inputs, [(dst, Vector)], |k, [a, b]| {
-                    let b = k.odd(16, false, b);
-                    let product = k.mul(16, a, b);
-                    Some([k.shl(32, product, 16)])
+                    // The factors meet in the odd halfwords, and the even ones
+                    // of the product are zero.
+                    let a = k.shl(32, a, 16);
+                    Some([k.mul(16, a, b)])
                 })
             }
             K::VMulSubLaneFrac { .. } => self.fractional(op),
@@ -696,11 +697,10 @@ impl<H: Host> Compiler<'_, H> {
                                 k.average(32, true, false, product, bias)
                             }
                         };
-                        let result = k.shr(32, true, sum, 15);
-                        k.clamp(32, true, result, 0xffff_8000, 0x7fff)
+                        k.shr(32, true, sum, 15)
                     };
                     let (even, odd) = (half(false), half(true));
-                    Some([k.merge(16, even, odd)])
+                    Some([k.merge_sat(16, [true; 2], even, odd)])
                 })
             }
             K::VMulWord64Pair {

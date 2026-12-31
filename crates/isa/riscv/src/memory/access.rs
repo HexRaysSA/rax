@@ -1,7 +1,6 @@
 //! Architectural memory access helpers for the Sv39 integration.
 
 use rax_memory::log::AccessLog;
-use rax_model_riscv::csr::SATP;
 use rax_model_riscv::decode::decode_with_parcel_fetch;
 use rax_model_riscv::vector::VectorMemory;
 use rax_model_riscv::{Insn, Priv, Trap, Xlen};
@@ -11,8 +10,6 @@ use crate::cpu::RiscVCpu;
 
 const MSTATUS_MPP_SHIFT: u32 = 11;
 const MSTATUS_MPRV: u64 = 1 << 17;
-const MSTATUS_SUM: u64 = 1 << 18;
-const MSTATUS_MXR: u64 = 1 << 19;
 const CACHE_BLOCK_SIZE: usize = 64;
 const CACHE_BLOCK_MASK: u64 = !(CACHE_BLOCK_SIZE as u64 - 1);
 
@@ -96,31 +93,20 @@ impl RiscVCpu {
         self.cfg.xlen == Xlen::Rv64 && !self.cfg.isa.xsoteria && self.mem.supports_sv39()
     }
 
-    pub(crate) fn satp(&self) -> u64 {
-        if self.supplies_sv39() {
-            return self.ext_csr.get(&SATP).copied().unwrap_or(0);
-        }
-        0
-    }
-
     pub(crate) fn write_satp(&mut self, value: u64) {
         if !self.supplies_sv39() {
             return;
         }
         match value >> SATP_MODE_SHIFT {
-            0 => {
-                self.ext_csr.remove(&SATP);
-            }
-            SATP_MODE_SV39 => {
-                self.ext_csr.insert(SATP, value);
-            }
+            0 => self.satp = 0,
+            SATP_MODE_SV39 => self.satp = value,
             _ => {}
         }
     }
 
     pub(crate) fn active_translation(&self, access: Access) -> Option<Sv39> {
-        let satp = self.ext_csr.get(&SATP).copied()?;
-        if satp >> SATP_MODE_SHIFT != SATP_MODE_SV39 || !self.supplies_sv39() {
+        let satp = self.satp;
+        if satp == 0 || !self.supplies_sv39() {
             return None;
         }
         let privilege = match (self.priv_, self.mstatus & MSTATUS_MPRV != 0, access) {
@@ -133,12 +119,7 @@ impl RiscVCpu {
             }
             _ => self.priv_,
         };
-        (privilege != Priv::Machine).then_some(Sv39 {
-            satp,
-            privilege,
-            sum: self.mstatus & MSTATUS_SUM != 0,
-            mxr: self.mstatus & MSTATUS_MXR != 0,
-        })
+        Sv39::new(satp, privilege, self.mstatus)
     }
 
     pub(crate) fn data_address(

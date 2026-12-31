@@ -198,7 +198,7 @@ required = [
     "rax-state",
 ]
 optional = ["rax-checkpoint", "rax-contracts"]
-dev = ["rax-elf"]
+dev = ["rax-elf", "rax-smir"]
 
 [rax-isa-ebpf]
 required = ["rax-memory", "rax-model-ebpf", "rax-state"]

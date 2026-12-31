@@ -192,6 +192,19 @@ fn t32_msr_and_mrs_move_the_apsr() {
     assert_eq!(exec.cpu.regs[2] & 0x1f, ProcessorMode::User as u32);
 }
 
+/// The pseudocode of MRS masks the bits for IT, J, IL and T out of the CPSR.
+#[test]
+fn mrs_reads_the_execution_state_as_zero() {
+    let mut cpu = thumb_cpu(0x1000);
+    // All flags and masks, IL, and the last instruction of an IT block that
+    // always runs.
+    cpu.cpsr = Psr::from_u32(0xf81f_ebf3);
+    let mut mem = make_mem();
+    // MRS r2, CPSR.
+    completes(Executor::new(&mut cpu, &mut mem).execute(&t32(0xf3ef_8200)));
+    assert_eq!(cpu.regs[2], 0xf80f_03d3);
+}
+
 #[test]
 fn hints_barriers_and_udf_execute_as_the_architecture_defines() {
     let mut cpu = thumb_cpu(0x1000);

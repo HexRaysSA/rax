@@ -135,10 +135,7 @@ fn virtual_counts(
     (definitions, uses)
 }
 
-fn sequence(
-    function: &rax_smir::ir::SmirFunction,
-    allow_mem: bool,
-) -> Option<X86MmxMaskmovqSequence> {
+fn sequence(function: &rax_smir::ir::SmirFunction, allow_mem: bool) -> Option<X86MaskedByteStores> {
     let (definitions, uses) = virtual_counts(function);
     x86_jit_mmx_maskmovq_sequence(&function.blocks[0], 0, allow_mem, &definitions, &uses)
 }
@@ -165,10 +162,10 @@ fn x86_mmx_maskmovq_gate_accepts_only_exact_helper_backed_sequence() {
         let function = maskmovq_function(data_index, mask_index, segment, false);
         let exact = sequence(&function, true).expect("exact MASKMOVQ sequence");
         assert_eq!(exact.consumed, 33);
-        assert_eq!(exact.marker_offset, 32);
+        assert_eq!(exact.lanes, 8);
         assert_eq!(exact.data_index, data_index);
         assert_eq!(exact.mask_index, mask_index);
-        assert!(!exact.address_size_32);
+        assert_eq!(exact.address, super::maskmovdqu::rdi_address(segment, 0));
         assert!(is_native_clobber_safe_excluding(&function, &excluded, true));
         assert!(!is_native_clobber_safe_excluding(
             &function, &excluded, false
@@ -187,10 +184,10 @@ fn x86_mmx_maskmovq_gate_accepts_exact_address_size_override_sequence() {
         let function = maskmovq_function(7, 2, segment, true);
         let exact = sequence(&function, true).expect("exact addr32 MASKMOVQ sequence");
         assert_eq!(exact.consumed, 41);
-        assert_eq!(exact.marker_offset, 40);
         assert_eq!(exact.data_index, 7);
         assert_eq!(exact.mask_index, 2);
-        assert!(exact.address_size_32);
+        let offset = super::maskmovdqu::rdi_address(segment, 0);
+        assert_eq!(exact.address, Address::X86Addr32(Box::new(offset)));
         assert!(is_native_clobber_safe_excluding(&function, &excluded, true));
         assert!(!is_native_clobber_safe_excluding(
             &function, &excluded, false

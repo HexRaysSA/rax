@@ -1,10 +1,12 @@
-//! Bit counts, bit and byte reversal, bit fields and CRC32C.
+//! Bit counts, bit and byte reversal, bit fields, selections of bits and CRC32C.
 
+use crate::ir::ops::X86SsePrefix;
 use crate::ir::types::{OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
+use super::asm::{X0, X1};
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0, HI, RHS};
 
 /// Reversed polynomial of CRC-32C.
@@ -273,6 +275,35 @@ impl Aarch64X86_64Lowerer {
         }
         self.asm().emit_or_rr(work, RHS, width);
         self.write_gpr(dst, work)
+    }
+
+    /// `PEXT`, or `PDEP` if `deposits`, of each doubleword of `source` with that of
+    /// `mask`. The host has BMI2.
+    pub(super) fn emit_select_bits(
+        &mut self,
+        dst: VReg,
+        source: VReg,
+        mask: VReg,
+        deposits: bool,
+    ) -> Result<(), LowerError> {
+        const PEXT_PDEP: u8 = 0xf5;
+
+        let source = self.read_vector(source, X0)?;
+        let mask = self.read_vector(mask, X1)?;
+        let prefix = if deposits {
+            X86SsePrefix::Repne
+        } else {
+            X86SsePrefix::Rep
+        };
+        for (lane, result) in [HI, ACC].into_iter().enumerate() {
+            self.emit_extract_element(ACC, source, 8, lane as u8);
+            self.emit_extract_element(RHS, mask, 8, lane as u8);
+            self.asm()
+                .emit_vex_bmi_rr_pp(PEXT_PDEP, prefix, result, RHS, ACC, OpWidth::W64);
+        }
+        self.gpr_to_vector(X0, HI);
+        self.emit_insert_element(X0, ACC, 8, 1);
+        self.write_vector(dst, X0)
     }
 
     pub(super) fn lower_crc32c(

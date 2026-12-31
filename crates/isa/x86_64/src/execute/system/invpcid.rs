@@ -1,7 +1,7 @@
 //! INVPCID decode-independent validation and direct execution.
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::linear::is_canonical_range;
+use crate::decode::{MemoryOperand, Operand};
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
@@ -32,47 +32,40 @@ pub fn invpcid(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vc
     if !ctx.operand_size_override || ctx.rex2.is_some() {
         return vcpu.inject_undefined_instruction();
     }
-    invpcid_decoded(vcpu, ctx, 0)
+    invpcid_modrm(vcpu, ctx)
 }
 
-/// Execute a validated APX-promoted INVPCID encoding.
-pub(crate) fn invpcid_apx(
+/// Execute INVPCID behind its opcode. The caller has checked the prefixes, which
+/// may be those of an APX instruction.
+pub(crate) fn invpcid_modrm(
     vcpu: &mut X86_64Vcpu,
     ctx: &mut InsnContext,
 ) -> Result<Option<VcpuExit>> {
-    invpcid_decoded(vcpu, ctx, ctx.evex_dest_reg())
-}
-
-fn invpcid_decoded(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    reg_extension: u8,
-) -> Result<Option<VcpuExit>> {
-    let modrm_start = ctx.cursor;
-    let modrm = ctx.peek_u8()?;
-    if modrm >> 6 == 3 {
+    let (register, Operand::Memory(operand)) = ctx.parse_modrm(vcpu)? else {
         return vcpu.inject_undefined_instruction();
-    }
+    };
+    invalidate_process_context(vcpu, register, &operand, ctx.cursor as u64)
+}
 
+/// INVPCID with the type in `register`. `length` is that of the instruction.
+pub(crate) fn invalidate_process_context(
+    vcpu: &mut X86_64Vcpu,
+    register: u8,
+    operand: &MemoryOperand,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
     // Privilege faults precede effective-address and descriptor accesses.
     if !is_cpl0(vcpu) {
         return raise_gp0(vcpu);
     }
 
-    let reg = ((modrm >> 3) & 7) | ctx.any_rex_r() | reg_extension;
-    let (addr, extra, stack_segment) =
-        vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-
     // In 64-bit mode every byte of the 16-byte source must be canonical.
-    // Select #SS(0) only when the effective segment is SS.
-    if vcpu.sregs.cs.l && !is_canonical_range(addr, 16) {
-        vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
+    let Some(address) = vcpu.canonical_address(operand, 16)? else {
         return Ok(None);
-    }
+    };
 
-    let invpcid_type = vcpu.get_reg(reg, if vcpu.sregs.cs.l { 8 } else { 4 });
-    let (descriptor_low, descriptor_linear) = vcpu.read_invpcid_descriptor(addr)?;
+    let invpcid_type = vcpu.get_reg(register, if vcpu.sregs.cs.l { 8 } else { 4 });
+    let (descriptor_low, descriptor_linear) = vcpu.read_invpcid_descriptor(address)?;
     let descriptor = match validate_x86_invpcid(
         invpcid_type,
         descriptor_low,
@@ -87,6 +80,6 @@ fn invpcid_decoded(
     // permits every INVPCID type to invalidate additional mappings, so a full
     // translation-dependent cache flush is a conservative implementation.
     vcpu.invalidate_process_context(invpcid_type, descriptor.pcid, descriptor.linear);
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }

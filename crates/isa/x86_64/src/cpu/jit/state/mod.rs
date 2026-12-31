@@ -20,11 +20,14 @@ use crate::privilege;
 use rax_smir::ir::SmirFunction;
 
 pub(in super::super) use crate::int_hash::{IntMap as JitHashMap, IntSet as JitHashSet};
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(super) use operations::is_system_query;
 #[cfg(target_arch = "x86_64")]
 pub(super) use operations::{
-    can_call_out_of_chain, is_computation, is_far_transfer, is_independent_of_vectors,
-    is_kernel_control, is_segment_load, is_serializing, is_system_query,
+    is_computation, is_independent_of_vectors, is_kernel_control, is_serializing,
 };
+#[cfg(target_arch = "x86_64")]
+pub(super) use transfer::has_vector_registers;
 
 /// MXCSR exception-mask bits IM..PM (bits 7..=12). Native vector execution
 /// cannot translate a host #XM/SIGFPE into the precise guest SMIR exit, so all
@@ -77,6 +80,17 @@ pub(in super::super) fn load_native_rflags(gr: &mut rax_smir::abi::x86_64::Guest
     gr.ac_flag = u64::from(rflags & alignment_check != 0);
     gr.interrupt_flags = rflags & interrupt_control;
     gr.fixed_rflags = rflags & !(X86_NATIVE_RFLAGS_MASK | alignment_check | interrupt_control);
+}
+
+/// The guest RFLAGS from the words of [`load_native_rflags`].
+#[cfg(target_arch = "x86_64")]
+pub(in super::super) fn native_rflags(gr: &rax_smir::abi::x86_64::GuestRegs) -> u64 {
+    merge_native_rflags(
+        gr.fixed_rflags,
+        gr.rflags,
+        gr.ac_flag != 0,
+        gr.interrupt_flags,
+    )
 }
 
 /// Thread-safe handle to the currently active stack-allocated [`GuestRegs`]
@@ -135,7 +149,7 @@ pub(in super::super) struct JitRegion {
     /// The [`X86_64Vcpu::code_limit`] that the native code contains.
     pub(in super::super) code_limit: u64,
     /// Exact upper bound on retired guest instructions in one acyclic slice
-    /// (before exiting or crossing a `loop_budget`-guarded backward edge).
+    /// (before exiting or crossing a guarded backward edge).
     /// `None` when the region contains runtime callouts (`rax_jit_call`) or
     /// unyielded internal cycles.
     pub(in super::super) max_slice_insns: Option<u64>,
@@ -148,6 +162,10 @@ pub(in super::super) struct JitRegion {
     /// the region.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) continuation_entries: Vec<(u64, usize)>,
+    /// Whether a region that keeps the frame of the trampoline can continue
+    /// behind each of the entries.
+    #[cfg(target_arch = "x86_64")]
+    pub(in super::super) has_linked_entries: bool,
     /// Entry for another region, which has allocated the common stack frame.
     #[cfg(target_arch = "aarch64")]
     pub(in super::super) chain_offset: usize,
@@ -190,7 +208,8 @@ pub(in super::super) struct JitRegion {
     /// memory. False selects the general AVX512BW KMOVQ path.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) narrow_vector_opmasks: bool,
-    /// Whether the native entry bridge must marshal MM0-MM7 and enter MMX state.
+    /// Whether the code has guest values in the MMX registers of the host. It
+    /// loads and stores all of them itself.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) uses_mmx: bool,
     /// Whether an x87/MMX state marker reads or commits the guest tag word.
@@ -239,23 +258,16 @@ pub(in super::super) struct JitRegion {
     /// When `false`, entry/exit skips both `mmu.task_priority()` calls.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) uses_cr8: bool,
-    /// Whether the region can mutate paging/protection controls (`CR0`, `CR3`,
-    /// `CR4`, `EFER`, or `PKRU`) natively without going through a full callout
-    /// boundary. When `true`, the inline TLBs stay off. CLAC and STAC change
-    /// between two of them.
-    #[cfg(target_arch = "x86_64")]
-    pub(in super::super) mutates_paging_controls: bool,
     /// Whether the region can run in a chain, where the guest registers stay in
-    /// `GuestRegs` between the regions. It has no MMX or I/O operations, no
-    /// calls and no gathers. Its only system operations are those of
-    /// `is_kernel_control`, `is_system_query`, `is_segment_load` and
-    /// `is_far_transfer`, and its callouts are those of `can_call_out_of_chain`.
+    /// `GuestRegs` between the regions. Only a region that runs the code of a
+    /// guest call in `rax_jit_call` cannot. An instruction that changes the
+    /// translation of addresses, the mode of the CPU or the rights to memory ends
+    /// its region, so that the chain can select the regions of the new state.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) fast_chainable: bool,
     /// Whether `rax_jit_call` can run the region with the `GuestRegs` of the
-    /// caller. The conditions are those of `fast_chainable`, but the region has
-    /// no vector, x87 or system code, and guest calls through the same helper
-    /// are possible.
+    /// caller. The region has no vector, MMX, x87 or system code and no port
+    /// access. Guest calls through the same helper are possible.
     #[cfg(target_arch = "x86_64")]
     pub(in super::super) scalar_call_chainable: bool,
     /// Cached `(tlb_generation, cr3, exec_ctx)` tuple under which every page
@@ -833,6 +845,15 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Clear RFLAGS.RF before native code reads the flags. In a process, a fault
+    /// sets it for the frame of its signal, and the next instruction clears it.
+    /// That is the first one of the region, or the interpreter executes it.
+    pub(super) fn jit_clear_resume_flag(&mut self) {
+        if self.user_mode_enabled() {
+            self.regs.rflags &= !flags::bits::RF;
+        }
+    }
+
     /// Establish the active native region before any helper can access guest
     /// memory. Marking is idempotent and costs O(P), where P is the number of
     /// source pages (P <= 2 for the 4 KiB lift window). Supports nesting for
@@ -1022,6 +1043,7 @@ mod tests {
             max_slice_insns: Some(1),
             native_block_pcs: vec![head],
             continuation_entries: Vec::new(),
+            has_linked_entries: false,
             _decoded_calls: Vec::new(),
             uses_vector: false,
             uses_xmm_state: false,
@@ -1040,7 +1062,6 @@ mod tests {
             has_dynamic_terminal: false,
             uses_system_state: false,
             uses_cr8: false,
-            mutates_paging_controls: false,
             fast_chainable: false,
             scalar_call_chainable: false,
             exec_valid_gen: std::sync::atomic::AtomicU64::new(0),

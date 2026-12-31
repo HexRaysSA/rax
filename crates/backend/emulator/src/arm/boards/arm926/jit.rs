@@ -2,8 +2,8 @@
 //!
 //! Regions run between two events of the board's timers, or up to the next
 //! deadline of an external platform on a retirement clock. They access RAM
-//! and the TCMs, and load from the boot ROM. The devices and stores to the
-//! boot ROM belong to the interpreter.
+//! and the TCMs, and load from the boot ROM. An access to a device or a store
+//! to the boot ROM is a step of the board.
 
 use std::sync::Arc;
 
@@ -11,9 +11,12 @@ use rax_contracts::{RetirementRun, StopRanges, VcpuExit};
 use rax_core::Result;
 use rax_core::timing::{ClockMode, TimingContext};
 use rax_isa_arm::aarch32::cpu::Armv7Cpu;
+use rax_isa_arm::aarch32::execute::instructions::ExceptionType;
 use rax_isa_arm::aarch32::jit::physical::{Backing, PrivatePage};
-use rax_isa_arm::aarch32::jit::{TranslationScope, system};
+use rax_isa_arm::aarch32::jit::system::{self, NoTransfer, Outcome};
+use rax_isa_arm::aarch32::jit::{SingleAccess, TranslationScope};
 use rax_isa_arm::aarch32::memory::mmu_v5::{self, V5Access, V5MmuConfig, V5Translation};
+use rax_isa_arm::aarch32::system::dcc::Dcc;
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 
 use super::super::native::{
@@ -79,8 +82,14 @@ fn instructions_before_deadline(platform: &Instance, clock: &TimingContext, samp
 
 impl Arm926BoardBridge {
     /// The translation of `address`, without a trace of the query.
-    fn probe(&self, address: u32, access: V5Access) -> Option<V5Translation> {
+    fn probe(&self, address: u32, usage: PageUse) -> Option<V5Translation> {
+        let access = match usage {
+            PageUse::Fetch => V5Access::Execute,
+            PageUse::Data(usage) if usage.is_store => V5Access::Write,
+            PageUse::Data(_) => V5Access::Read,
+        };
         let state = self.inner.borrow();
+        let is_privileged = state.privileged && !usage.is_as_user();
         // Without the MMU of this core, addresses are physical.
         let config = if state.use_v5_mmu {
             state.v5_mmu
@@ -88,7 +97,7 @@ impl Arm926BoardBridge {
             V5MmuConfig::default()
         };
         let walk = |physical| read_descriptor(&self.mem, self.ram_address(physical));
-        mmu_v5::translate_v5(&config, address, state.privileged, access, walk).ok()
+        mmu_v5::translate_v5(&config, address, is_privileged, access, walk).ok()
     }
 
     /// The page of RAM or ROM at `physical`, if it is not covered by devices.
@@ -126,6 +135,15 @@ impl Arm926BoardVcpu {
         self.bridge.platform_lines.set(None);
         native::run(self, budget, stops)
     }
+
+    /// Forgets the lines of the platform if an instruction has transferred a
+    /// word through the debug channel, whose latches were `before`. The
+    /// platform can answer it. The status of the channel has no effect.
+    pub(super) fn note_transfer(&mut self, before: Dcc) {
+        if self.cpu.dcc != before {
+            self.bridge.platform_lines.set(None);
+        }
+    }
 }
 
 impl NativeBoard for Arm926BoardVcpu {
@@ -148,7 +166,63 @@ impl NativeBoard for Arm926BoardVcpu {
         }
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+    fn step_board_access(
+        &mut self,
+        insn: &DecodedInsn,
+        access: SingleAccess,
+        result: &mut Option<u32>,
+    ) -> Result<Option<VcpuExit>> {
+        if let StepStart::Finished(exit) = self.begin_step()? {
+            return Ok(exit);
+        }
+        self.swap_tcm();
+        let outcome = access.run(&mut self.bridge);
+        self.swap_tcm();
+        match outcome {
+            Ok(value) => {
+                *result = Some(value);
+                system::pass(&mut self.cpu, insn);
+                Ok(self.count_instruction())
+            }
+            Err(error) => {
+                self.data_abort(error);
+                Ok(None)
+            }
+        }
+    }
+
+    fn step_board_transfer(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        if let StepStart::Finished(exit) = self.begin_step()? {
+            return Ok(exit);
+        }
+        let registers = self.cpu.regs;
+        self.swap_tcm();
+        let outcome = system::transfer(&mut self.cpu, &mut self.bridge, &mut self.excl, insn);
+        self.swap_tcm();
+        match outcome {
+            Ok(()) => return Ok(self.count_instruction()),
+            Err(NoTransfer::Fault(error)) => {
+                // On this board, an LDM that aborts loads no register.
+                self.cpu.regs = registers;
+                self.data_abort(error);
+            }
+            Err(NoTransfer::Undefined) => {
+                self.deliver_exception(ExceptionType::UndefinedInstruction);
+            }
+        }
+        Ok(None)
+    }
+
+    fn step_board_undefined(&mut self, insn: &DecodedInsn) -> Result<Option<VcpuExit>> {
+        if let StepStart::Finished(exit) = self.begin_step()? {
+            return Ok(exit);
+        }
+        self.cpu.instruction_size = insn.size;
+        self.deliver_exception(ExceptionType::UndefinedInstruction);
+        Ok(None)
+    }
+
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         self.sync_bridge_from_cpu();
         // The bridge serves the TCMs. Transfers of coprocessor registers are
         // those of the CPU, which has them for that.
@@ -156,11 +230,21 @@ impl NativeBoard for Arm926BoardVcpu {
         if !is_transfer {
             self.swap_tcm();
         }
-        let is_done = system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn);
+        let channel = self.cpu.dcc;
+        let outcome = system::execute(&mut self.cpu, &mut self.bridge, &mut self.excl, insn);
+        self.note_transfer(channel);
         if !is_transfer {
             self.swap_tcm();
         }
-        is_done
+        outcome
+    }
+
+    fn needs_sample(&self) -> bool {
+        self.bridge.platform.is_some() && self.bridge.platform_lines.get().is_none()
+    }
+
+    fn sample(&mut self) -> Result<()> {
+        self.sample_platform().map(|_| ())
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -194,11 +278,6 @@ impl NativeBoard for Arm926BoardVcpu {
 
     fn physical_page(&mut self, page: u32, access: PageUse) -> Option<PhysicalPage> {
         self.sync_bridge_from_cpu();
-        let access = match access {
-            PageUse::Fetch => V5Access::Execute,
-            PageUse::Read => V5Access::Read,
-            PageUse::Write => V5Access::Write,
-        };
         let first = self.bridge.probe(page, access)?;
         let mut is_contiguous = first.pa % PAGE_SIZE as u32 == 0;
         if !first.is_uniform_page {
@@ -208,7 +287,7 @@ impl NativeBoard for Arm926BoardVcpu {
             }
         }
         // A TCM covers whole pages, whatever their translation is.
-        let is_fetch = access == V5Access::Execute;
+        let is_fetch = access == PageUse::Fetch;
         let backing = match PrivatePage::of_tcm(&mut self.cpu.tcm, first.mva, is_fetch) {
             Some(page) => Backing::Private(page),
             None if is_contiguous => self.bridge.memory_page(first.pa)?,

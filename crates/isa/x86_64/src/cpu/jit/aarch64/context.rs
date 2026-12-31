@@ -10,17 +10,18 @@ use rax_smir::abi::aarch64::x86_guest::{
 use rax_smir::abi::aarch64::{A64_FAST_TLB_SIZE, A64FastTlbEntry, Aarch64GuestRegs};
 use rax_smir::ir::context::X86X87State;
 use rax_smir::lower::aarch64::host_has_afp;
-use rax_smir_interpreter::runtime::X86_AARCH64_ESTIMATE_TABLE;
+use rax_smir_interpreter::runtime::X86_ESTIMATE_TABLE;
 
 use super::super::JitRegion;
 use super::jump_cache::{ChainEpoch, JumpCaches};
+use super::levels::Levels;
 use super::{callout, jump_cache, memory};
 use crate::cpu::{LazyFlagOp, LazyFlags, X86_64Vcpu};
 use crate::flags;
 
 /// Fast TLB of a CPU whose data accesses must all reach the runtime. Native
 /// code only reads it.
-static CLOSED_TLB: [A64FastTlbEntry; A64_FAST_TLB_SIZE] = {
+pub(super) static CLOSED_TLB: [A64FastTlbEntry; A64_FAST_TLB_SIZE] = {
     let mut entries = [A64FastTlbEntry::INVALID; A64_FAST_TLB_SIZE];
     let mut index = 0;
     while index < A64_FAST_TLB_SIZE {
@@ -40,6 +41,7 @@ pub(in crate::cpu) struct NativeContext {
     /// Instructions of the current entry that the retirement clock has seen.
     pub(super) recorded: u64,
     pub(super) jumps: JumpCaches,
+    pub(super) levels: Levels,
 }
 
 // Native code finds the extension state at this distance from the registers.
@@ -54,8 +56,9 @@ impl NativeContext {
         ext.read_bytes_fn = memory::rax_x86_a64_read_bytes as usize as u64;
         ext.write_bytes_fn = memory::rax_x86_a64_write_bytes as usize as u64;
         ext.probe_bytes_fn = memory::rax_x86_a64_probe_bytes as usize as u64;
+        ext.host_address_fn = memory::rax_x86_a64_host_address as usize as u64;
         ext.op_helper_fn = memory::operation_helper(counted);
-        ext.estimate_table = X86_AARCH64_ESTIMATE_TABLE.as_ptr() as u64;
+        ext.estimate_table = X86_ESTIMATE_TABLE.as_ptr() as u64;
         let enter_vectors: X86A64EnterVectors = rax_x86_a64_enter_vectors;
         ext.enter_vectors_fn = enter_vectors as usize as u64;
         ext.find_region_fn = jump_cache::rax_x86_a64_find_region as usize as u64;
@@ -70,6 +73,7 @@ impl NativeContext {
             entry_count: 0,
             recorded: 0,
             jumps: JumpCaches::new(),
+            levels: Levels::default(),
         });
         // The state points to its parts, which stay in place inside the box.
         context.regs.x86_ext_ptr = &raw const context.ext as u64;
@@ -116,7 +120,7 @@ unsafe extern "C" fn rax_x86_a64_enter_vectors(state: *mut Aarch64GuestRegs) {
 }
 
 /// The vCPU and the context of the native code that called the runtime. The vCPU
-/// has the current value of RFLAGS.AC.
+/// has the current privilege level and value of RFLAGS.AC.
 ///
 /// # Safety
 ///
@@ -134,6 +138,7 @@ pub(super) unsafe fn running<'a>(
         let context = (*ext).runtime_context as *mut NativeContext;
         (&mut *((*state).ctx as *mut X86_64Vcpu), &mut *context)
     };
+    cpu.jit_follow_level(context);
     cpu.jit_import_alignment_check(&context.regs);
     (cpu, context)
 }
@@ -158,14 +163,11 @@ macro_rules! extended_registers {
 }
 
 impl X86_64Vcpu {
-    /// Move the guest state that native code owns into its layout, with the
-    /// vector state if `vectors` is set. The flags must be materialized.
-    pub(super) fn jit_export_state(&mut self, context: &mut NativeContext, vectors: bool) {
+    /// Move the guest state that native code owns into its layout besides the
+    /// vector state, which native code requests. The flags must be materialized.
+    pub(super) fn jit_export_state(&mut self, context: &mut NativeContext) {
         self.jit_export_registers(context);
-        context.ext.vectors_active = u64::from(vectors);
-        if vectors {
-            self.jit_export_vectors(context);
-        }
+        context.ext.vectors_active = 0;
         self.jit_export_environment(context);
     }
 
@@ -200,9 +202,8 @@ impl X86_64Vcpu {
         self.jit_refresh_fast_tlb(context);
     }
 
-    /// What decides whether vector instructions exist.
+    /// What decides whether vector instructions exist, besides XCR0.
     fn jit_export_vector_rights(&self, ext: &mut X86A64ExtState) {
-        ext.xcr0 = self.xcr0;
         ext.efer = self.sregs.efer;
         ext.rflags = self.regs.rflags;
         ext.cpl = u64::from(self.cpl());
@@ -237,7 +238,9 @@ impl X86_64Vcpu {
         }
     }
 
-    fn jit_export_vectors(&self, context: &mut NativeContext) {
+    /// Move the vector, mask, MMX and x87 registers and MXCSR into the layout of
+    /// native code.
+    pub(super) fn jit_export_vectors(&self, context: &mut NativeContext) {
         let NativeContext { regs, ext, .. } = context;
         for (slots, xmm) in regs.v.chunks_exact_mut(2).zip(&self.regs.xmm) {
             slots.copy_from_slice(xmm);

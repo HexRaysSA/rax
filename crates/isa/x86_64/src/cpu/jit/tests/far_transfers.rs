@@ -209,11 +209,12 @@ fn an_interrupt_return_that_sets_tf_ends_the_chain() {
     assert_ne!(cpu.regs.rflags & flags::bits::TF, 0);
 }
 
-/// The handler of the guest gets the address of the transfer that faults. The
-/// run loop delivers a `#GP`, so that the chain ends in front of the transfer,
-/// and the instruction itself the other exceptions.
+/// The chain goes on in the handler of the guest, which gets the address of the
+/// transfer that faults.
 #[test]
-fn a_fault_of_a_far_transfer_ends_the_chain() {
+fn a_fault_of_a_far_transfer_is_part_of_the_chain() {
+    /// Two instructions and the exception.
+    const UP_TO_THE_HANDLER: u64 = 3;
     for selector in [DATA, ABSENT] {
         let mut machine = far_calls(Mode::Protected32, 2000);
         let regs = machine.cpu.regs.clone();
@@ -223,12 +224,8 @@ fn a_fault_of_a_far_transfer_ends_the_chain() {
         let cpu = &mut machine.cpu;
         let (stack, transfer) = (cpu.regs.rsp, CODE[0] + 7);
         cpu.step().unwrap();
-        assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{selector:#x}");
-        if selector == DATA {
-            assert_eq!((cpu.regs.rip, cpu.regs.rsp), (transfer, stack));
-            assert_eq!(cpu.sregs.cs.selector, 0x8);
-            cpu.run_retirement_budget_inner(1).unwrap();
-        }
+        let retired = run_chain(cpu, 128, UP_TO_THE_HANDLER);
+        assert_eq!(retired, UP_TO_THE_HANDLER - 1, "{selector:#x}");
         let frame = stack - 16;
         assert_eq!((cpu.regs.rip, cpu.regs.rsp), (CODE[3], frame));
         let words: u64 = machine.memory.read_obj(GuestAddress(frame)).unwrap();

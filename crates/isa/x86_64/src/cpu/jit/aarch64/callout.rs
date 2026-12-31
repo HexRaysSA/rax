@@ -2,7 +2,6 @@
 
 use std::time::Instant;
 
-use rax_core::error::Error;
 use rax_core::timing;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use rax_smir::lower::aarch64::{
@@ -25,28 +24,23 @@ const _: X86A64Callout = rax_x86_a64_callout;
 
 /// State that native code relies on without checking it. A region ends behind
 /// an instruction that changes it.
+///
+/// A load of a data segment changes it only if the region was compiled for flat
+/// segments, or if the size of the stack changes. Native code reads the bases and
+/// the selectors where it needs them, and `jit_export_environment` writes them.
 #[derive(PartialEq, Eq)]
 struct Environment {
-    /// Mode, privilege, address space and code pages.
+    /// Mode, privilege, code segment, address space and code pages.
     epoch: Option<ChainEpoch>,
     control: [u64; 4],
-    segments: [(u64, u32, u16); 4],
 }
 
 impl Environment {
     fn of(cpu: &X86_64Vcpu, epoch: Option<ChainEpoch>) -> Self {
         let sregs = &cpu.sregs;
-        let segment =
-            |segment: &rax_state::x86_64::Segment| (segment.base, segment.limit, segment.selector);
         Self {
             epoch,
             control: [sregs.cr0, sregs.cr3, sregs.cr4, sregs.efer],
-            segments: [
-                segment(&sregs.cs),
-                segment(&sregs.ss),
-                segment(&sregs.ds),
-                segment(&sregs.es),
-            ],
         }
     }
 }
@@ -136,7 +130,7 @@ impl X86_64Vcpu {
         if self.jit_transfer(context, guest_pc, info) {
             return (LEAVE, CalloutCause::Runtime);
         }
-        if self.jit_copy_block(context, info) {
+        if self.jit_copy_block(context, info) || self.jit_read_time_stamp(context, info) {
             return (NEXT, CalloutCause::Runtime);
         }
         let cause = if callout.decoded.is_some() {
@@ -172,8 +166,8 @@ impl X86_64Vcpu {
         self.jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FALLBACK_BAIL)
     }
 
-    /// Run the instruction through the interpreter, which fetches and decodes it
-    /// if it is not in `callout`.
+    /// Run the instruction through the function of its operation, or through the
+    /// interpreter, which fetches and decodes it if it is not in `callout`.
     fn jit_callout(&mut self, context: &mut NativeContext, callout: &Callout<'_>) -> u64 {
         let &Callout {
             guest_pc,
@@ -182,11 +176,17 @@ impl X86_64Vcpu {
             decoded,
             ..
         } = callout;
-        let is_general = decoded.is_some_and(|call| call.scope == Scope::General);
-        if is_general {
-            self.jit_import_registers(context);
-        } else {
+        let scope = decoded.map_or(Scope::Everything, DecodedCall::scope);
+        let (has_vectors, has_environment) = match scope {
+            Scope::General => (false, false),
+            Scope::Extended => (true, false),
+            Scope::Environment => (false, true),
+            Scope::Everything => (true, true),
+        };
+        if has_vectors {
             self.jit_import_state(context);
+        } else {
+            self.jit_import_registers(context);
         }
         self.regs.rip = guest_pc;
         self.insn_count = context.regs.x[27];
@@ -197,19 +197,20 @@ impl X86_64Vcpu {
         if self.jit_host.code_generation != generation {
             return self.jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
         }
-        if timing::retired_counter().is_some() {
+        if timing::counts_retirement() {
             // The instruction may read the time, directly or from a device.
             self.jit_record_retirement(context);
         }
 
         // The region was entered in this epoch.
         let entered = context.jumps.epoch();
-        let before = (!is_general).then(|| Environment::of(self, entered));
+        let before = has_environment.then(|| Environment::of(self, entered));
+        let protection_keys = self.pkru;
         let count = self.insn_count;
         let undo = self.jit_prepare_undo(missed);
         let has_shadow = self.interrupt_inhibit;
         let result = match decoded {
-            Some(call) => self.step_decoded(&call.instruction),
+            Some(call) => call.step(self),
             None => self.step(),
         };
         self.materialize_flags();
@@ -223,10 +224,10 @@ impl X86_64Vcpu {
                 let undelivered = if let Some(undo) = undo {
                     self.jit_undo(undo);
                     true
-                } else if self.jit_deliver_page_fault(&error) {
+                } else if self.jit_deliver_fault(&error) {
                     false
                 } else {
-                    self.jit_host.fault = Some(error);
+                    self.jit_fault = Some(error);
                     true
                 };
                 if undelivered {
@@ -241,8 +242,7 @@ impl X86_64Vcpu {
             // The guest has received an exception, which uses up the budget of
             // the run like an instruction. The next region reads the budget.
             self.exception_entries = self.exception_entries.wrapping_add(1);
-            let budget = &mut context.regs.retirement_budget;
-            *budget = budget.wrapping_sub(1);
+            context.regs.charge_x86_retirement();
         }
         self.drain_smc();
 
@@ -260,9 +260,10 @@ impl X86_64Vcpu {
                 Some(before) => Environment::of(self, epoch) == before,
                 None => epoch == entered,
             };
-        // For example after MOV SS or if the instruction has set TF.
-        let must_interpret =
-            self.interrupt_inhibit || self.jit_disabled_for_debugger() || self.must_report();
+        // For example if the instruction has set TF.
+        let must_interpret = self.has_open_interrupt_window()
+            || self.jit_disabled_for_debugger()
+            || self.must_report();
         if successor == LEAVE || !unchanged || must_interpret {
             self.jit_leave_callout(context, Aarch64GuestRegs::EXIT_REASON_FRONTIER);
             if let Some(epoch) = epoch.filter(|_| !must_interpret) {
@@ -272,34 +273,26 @@ impl X86_64Vcpu {
         }
         // Native code counts the instruction.
         context.regs.x[27] = count;
-        if is_general {
-            // The vector state is still where it was.
-            self.jit_export_registers(context);
-        } else {
-            // Native code loads what it had in host registers.
-            let vectors = context.ext.vectors_live != 0;
-            self.jit_export_state(context, vectors);
+        // Native code loads what it had in host registers. Without `has_vectors`,
+        // the vector state is still where it was.
+        self.jit_export_registers(context);
+        if has_vectors && context.ext.vectors_live != 0 {
+            context.ext.vectors_active = 1;
+            self.jit_export_vectors(context);
+        }
+        if has_environment || self.pkru != protection_keys {
+            self.jit_export_environment(context);
+            self.jit_prepare_levels(context);
+        }
+        if self.interrupt_inhibit {
+            // For example behind MOV SS, for the next instruction.
+            context.ext.interrupt_shadow = self.insn_count;
+        }
+        if self.kick.is_pending() {
+            // The instruction can have raised an interrupt.
+            context.regs.end_x86_slice();
         }
         successor
-    }
-
-    /// Take the guest to its page fault handler, as the run loop does. Returns
-    /// false if the run loop has to handle `error`, which includes a failed
-    /// delivery: another attempt has the same result.
-    pub(in crate::cpu::jit) fn jit_deliver_page_fault(&mut self, error: &Error) -> bool {
-        let Error::PageFault { vaddr, error_code } = *error else {
-            return false;
-        };
-        if self.user_mode_enabled() {
-            // The embedder gets the fault.
-            return false;
-        }
-        let cr2 = self.sregs.cr2;
-        let delivered = self.inject_page_fault(vaddr, error_code).is_ok();
-        if !delivered {
-            self.sregs.cr2 = cr2;
-        }
-        delivered
     }
 
     /// End the region with the current state of the vCPU. The vector state stays
@@ -323,7 +316,8 @@ impl X86_64Vcpu {
         context: &mut NativeContext,
         epoch: ChainEpoch,
     ) -> Option<u64> {
-        if self.halted || self.irq_window_requested || self.jit_host.write_log.is_some() {
+        let is_verified = self.jit_host.write_log.is_some();
+        if self.halted || self.has_open_interrupt_window() || is_verified {
             return None;
         }
         self.jit_continue_at(context, epoch, self.regs.rip)

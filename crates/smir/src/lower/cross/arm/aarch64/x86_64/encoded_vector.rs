@@ -66,7 +66,7 @@ pub(super) enum VectorInstruction {
         by_element: bool,
     },
     /// `FABS` and `FNEG` of halfwords, which only change signs.
-    HalfSign { negate: bool },
+    HalfSign { negate: bool, scalar: bool },
 }
 
 /// The integer element of `8 << size` bits.
@@ -255,6 +255,13 @@ impl VectorInstruction {
         if word.matches(0x9fff_fc00, 0x0ef8_f800) {
             return Some(Self::HalfSign {
                 negate: word.bit(29),
+                scalar: false,
+            });
+        }
+        if let opcode @ (0x1ee0_c000 | 0x1ee1_4000) = word.0 & 0xffff_fc00 {
+            return Some(Self::HalfSign {
+                negate: opcode == 0x1ee1_4000,
+                scalar: true,
             });
         }
         // FMOV of a scalar with an immediate operand.
@@ -377,15 +384,25 @@ impl Aarch64X86_64Lowerer {
                 self.emit_dot_product(first, X1, signed);
                 self.emit_accumulate(word, VecElementType::I32, Accumulate::Add)?;
             }
-            VectorInstruction::HalfSign { negate } => {
+            VectorInstruction::HalfSign { negate, scalar } => {
                 let source = self.read_vector(word.vn(), X0)?;
-                let (op, mask) = if negate {
-                    (PXOR, 0x8000)
+                if self.controls.has_alternate_handling() {
+                    // A NaN keeps its sign, the other elements have it in X1.
+                    self.vector_op_constant(PAND, X1, source, splat(0x7fff, 2));
+                    self.vector_op_constant(PCMPGTW, X1, X1, splat(0x7c00, 2));
+                    self.vector_op_constant(PANDN, X1, X1, splat(0x8000, 2));
                 } else {
-                    (PAND, 0x7fff)
-                };
-                self.load_constant(X1, splat(mask, 2));
-                self.vector_op(op, X2, source, X1);
+                    self.load_constant(X1, splat(0x8000, 2));
+                }
+                if negate {
+                    self.vector_op(PXOR, X2, source, X1);
+                } else {
+                    self.vector_op(PANDN, X2, X1, source);
+                }
+                if scalar {
+                    self.write_encoded_result(word, 2)?;
+                    return Ok(slow);
+                }
             }
         }
         self.write_extent(dst, X2, bytes)?;

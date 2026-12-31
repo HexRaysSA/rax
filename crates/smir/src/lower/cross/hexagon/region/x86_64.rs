@@ -4,10 +4,10 @@
 use super::super::*;
 use super::float::FloatCode;
 use super::machine::{Label, Labels, Machine, Operand, Phys, Place, Recent, Test, replay};
-use super::values::Micro;
+use super::values::{Id, Micro};
 use super::{
     BUDGET, LINES, LINK_CHARGE, LINK_CODE, LINK_ENTRIES, LINK_LOADER, LINK_PC, LINK_STRIDE, LINKS,
-    PAGE, Probe, TABLE, TABLE_ENTRIES, TABLE_HOST,
+    PAGE, Probe, REQUEST, TABLE, TABLE_ENTRIES, TABLE_HOST,
 };
 use crate::lower::regalloc::PhysReg::{self, *};
 use crate::lower::x86_64::{X86Cond, X86Emitter};
@@ -576,8 +576,16 @@ impl Machine for Emitter<'_> {
         replay(&mut self.x, body, count)
     }
 
-    fn vectors(&mut self, kernel: &simd::Kernel) -> Option<()> {
-        kernel.emit(self.x.code)
+    fn vectors(&mut self, kernel: &simd::Kernel, hosts: &[(Id, Phys)]) -> Option<()> {
+        let hosts = simd::Hosts {
+            registers: hosts,
+            ordered: self.ordered,
+        };
+        kernel.emit(self.x.code, hosts)?;
+        if kernel.writes_guest() {
+            self.end_stores();
+        }
+        Some(())
     }
 
     fn copy_line(&mut self, to: usize, from: usize) {
@@ -601,8 +609,16 @@ impl Machine for Emitter<'_> {
         self.emit_float_slow(code, function);
     }
 
-    fn float_function(&mut self) {
-        self.emit_float_function();
+    fn request(&mut self, dst: Phys, number: u32, operands: [Phys; 2], function: Label) {
+        for (cell, operand) in (REQUEST + 1..).zip(operands) {
+            self.store_cell(cell, operand);
+        }
+        self.emit_call(number, function);
+        self.copy(dst, Self::SCRATCH);
+    }
+
+    fn function(&mut self, arguments: usize, callee: *const ()) {
+        self.emit_function(arguments, callee);
     }
 
     fn find_page(&mut self, scratch: Phys, address: Phys, probe: Probe, miss: Label) -> Phys {
@@ -647,6 +663,9 @@ impl Machine for Emitter<'_> {
                 Place::Register(register) => self.x.emit_mov_rr(reg(register), value, W64),
                 Place::Cell(cell) => self.x.emit_mov_mr(Rdi, at(cell), value, W64),
             }
+        }
+        if let Some(cell) = recent.second_place() {
+            self.store_cell(cell, distance);
         }
     }
 

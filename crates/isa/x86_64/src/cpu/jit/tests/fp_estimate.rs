@@ -1,6 +1,7 @@
 //! CPU-level native x86-64 JIT verification for approximate FP estimates.
 
 use super::*;
+use rax_smir_x86_64::lower::X86_64Lowerer;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -123,8 +124,11 @@ fn check_verified_estimate_state(mxcsr: u32) {
         .jit_compile_region()
         .expect("compile legacy/VEX reciprocal-estimate region")
         .expect("register-only reciprocal estimates must be native eligible");
+    // `RAX_JIT_HOST_BASELINE` selects code for a host without AVX.
+    let uses_ymm = X86_64Lowerer::split_blocks_use_ymm();
     assert!(region.uses_vector);
-    assert!(region.avx_ymm16_vector_state);
+    assert_eq!(region.avx_ymm16_vector_state, uses_ymm);
+    assert_eq!(region.sse_xmm16_vector_state, !uses_ymm);
     assert!(!region.uses_xmm_state);
     assert!(!region.narrow_vector_opmasks);
 

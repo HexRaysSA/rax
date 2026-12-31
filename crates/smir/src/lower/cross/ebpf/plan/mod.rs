@@ -7,6 +7,9 @@
 //! records the guest address and the instruction charge to undo.
 
 mod division;
+mod join;
+mod recent;
+mod reciprocal;
 mod select;
 mod share;
 
@@ -18,7 +21,9 @@ use super::EbpfFrameWindow;
 use crate::ir::SmirFunction;
 use crate::ir::types::Endian;
 use crate::lower::LowerError;
+use crate::lower::positions::{self, Position};
 
+pub(super) use reciprocal::{ConstantDivision, Reciprocal};
 pub(super) use select::plan_program;
 
 /// Operation width of the integer instructions. A 32-bit result clears the
@@ -180,9 +185,21 @@ pub(super) struct Address {
     pub offset: i64,
     /// Where an earlier [`Operation::Locate`] found the access.
     pub located: Option<Located>,
+    /// Row of recent regions that the check of the access belongs to.
+    pub recent: Option<u8>,
 }
 
 impl Address {
+    /// `base + offset`, with a check of its own.
+    pub const fn new(base: Value, offset: i64) -> Self {
+        Self {
+            base,
+            offset,
+            located: None,
+            recent: None,
+        }
+    }
+
     /// Displacement from the host address of the current frame, when the
     /// frame window covers an access of `bytes` bytes.
     pub fn window_offset(self, window: Option<EbpfFrameWindow>, bytes: u32) -> Option<i32> {
@@ -226,6 +243,39 @@ impl Extent {
             Self::Access(bytes) => bytes.trailing_zeros() as usize,
             Self::Object => Self::ALL.len() - 1,
         }
+    }
+}
+
+/// What a translation out of line does. Each combination that a program uses
+/// has a thunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Translation {
+    /// Whether the region has to be writable.
+    pub store: bool,
+    pub extent: Extent,
+    /// Whether the region that it finds replaces a recent row.
+    pub keeps_row: bool,
+}
+
+impl Translation {
+    pub const COUNT: usize = 4 * Extent::ALL.len();
+
+    pub fn all() -> impl Iterator<Item = Self> {
+        [false, true].into_iter().flat_map(|keeps_row| {
+            [false, true].into_iter().flat_map(move |store| {
+                Extent::ALL.into_iter().map(move |extent| Self {
+                    store,
+                    extent,
+                    keeps_row,
+                })
+            })
+        })
+    }
+
+    /// Position in [`Self::all`].
+    pub const fn index(self) -> usize {
+        let kind = 2 * self.keeps_row as usize + self.store as usize;
+        kind * Extent::ALL.len() + self.extent.index()
     }
 }
 
@@ -302,8 +352,14 @@ pub(super) enum Operation {
         signed: bool,
         width: Width,
     },
-    /// Reverse the low `bits / 8` bytes and clear the rest.
-    ByteSwap { dst: Place, src: Value, bits: u32 },
+    /// Reverse the low `bits / 8` bytes and clear the rest, which is clear in
+    /// the source already when that `is_extended`.
+    ByteSwap {
+        dst: Place,
+        src: Value,
+        bits: u32,
+        is_extended: bool,
+    },
     /// `dst = compare as u64`.
     SetIf { dst: Place, compare: Compare },
     /// `dst = if cond != 0 { if_true } else { if_false }`.
@@ -471,7 +527,21 @@ pub(super) struct Block {
     /// Site of an exhausted budget.
     pub site: u32,
     pub operations: Vec<Operation>,
+    /// Index of the first operation and guest address of every instruction. An
+    /// instruction that joined an earlier one has no operations of its own.
+    pub starts: Vec<(usize, u64)>,
     pub end: End,
+}
+
+/// Note that the code of the instructions which start at or before the
+/// operation `index` begins at `offset`, and drop them from `starts`.
+pub(super) fn note_starts(starts: &mut &[(usize, u64)], index: usize, offset: u32) {
+    while let [(operation, pc), rest @ ..] = *starts
+        && *operation <= index
+    {
+        positions::note(offset as usize, Position::Instruction(*pc));
+        *starts = rest;
+    }
 }
 
 /// One function of a program.

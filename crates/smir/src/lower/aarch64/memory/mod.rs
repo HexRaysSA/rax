@@ -66,7 +66,7 @@ impl Aarch64Lowerer {
         self.emit_live_vector_state(Self::emit_vector_state_spill)
     }
 
-    /// Emit `transfer`, which uses `X9`, if the host registers hold the vector
+    /// Emit `transfer`, which uses `X9` and `X10`, if the host registers hold the vector
     /// state of the guest. A linked region without vector operations only knows
     /// that when it runs, see `Aarch64GuestRegs::vectors_live`.
     fn emit_live_vector_state(
@@ -87,35 +87,52 @@ impl Aarch64Lowerer {
         self.patch_compare_branch_to_current(skip, 9, false)
     }
 
-    /// Store V0-V31, FPCR and FPSR of the guest and give the host its FPCR and a
-    /// clear FPSR for the callback.
-    fn emit_vector_state_spill(&mut self) -> Result<(), LowerError> {
+    /// Store V0-V31, FPCR and FPSR of the guest and give the host its FPCR for the
+    /// callback. The FPSR keeps the flags of the guest, since no callback reads
+    /// it. Uses `X9` and `X10`.
+    pub(super) fn emit_vector_state_spill(&mut self) -> Result<(), LowerError> {
         self.emit_simd_spill_all();
         for (register, offset) in [
-            (ArmReg::Fpcr, Aarch64GuestRegs::FPCR_OFFSET),
             (ArmReg::Fpsr, Aarch64GuestRegs::FPSR_OFFSET),
+            (ArmReg::Fpcr, Aarch64GuestRegs::FPCR_OFFSET),
         ] {
             self.emit_sysreg(9, register, true)?;
             self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b00, offset as u32 / 8);
         }
         let host_fpcr = Aarch64GuestRegs::HOST_FPCR_OFFSET as u32 / 8;
-        self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, host_fpcr);
-        self.emit_sysreg(9, ArmReg::Fpcr, false)?;
-        self.emit_mov_imm(9, 0, OpWidth::W64)?;
-        self.emit_sysreg(9, ArmReg::Fpsr, false)
+        self.emit_ldst_unsigned(10, A64_STATE_REG, 3, 0b01, host_fpcr);
+        self.emit_control_if_changed(ArmReg::Fpcr, 10, 9)
     }
 
-    /// Load what [`Self::emit_vector_state_spill`] stored.
-    fn emit_vector_state_reload(&mut self) -> Result<(), LowerError> {
+    /// Load what [`Self::emit_vector_state_spill`] stored. Uses `X9` and `X10`.
+    pub(super) fn emit_vector_state_reload(&mut self) -> Result<(), LowerError> {
         self.emit_simd_reload_all();
         for (register, offset) in [
             (ArmReg::Fpcr, Aarch64GuestRegs::FPCR_OFFSET),
             (ArmReg::Fpsr, Aarch64GuestRegs::FPSR_OFFSET),
         ] {
             self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, offset as u32 / 8);
-            self.emit_sysreg(9, register, false)?;
+            self.emit_sysreg(10, register, true)?;
+            self.emit_control_if_changed(register, 9, 10)?;
         }
         Ok(())
+    }
+
+    /// Write `value` to FPCR or FPSR unless it is equal to `current`, the content
+    /// of the register, whose host register changes. A write takes ten times as
+    /// long as the comparison, and one of FPSR waits for the floating-point
+    /// instructions before it.
+    fn emit_control_if_changed(
+        &mut self,
+        register: ArmReg,
+        value: u8,
+        current: u8,
+    ) -> Result<(), LowerError> {
+        self.emit_logic_reg_n(current, current, value, 0b10, false, OpWidth::W64)?; // eor
+        let skip = self.code.position();
+        self.emit(0xb400_0000 | u32::from(current)); // cbz current, <skip>
+        self.emit_sysreg(value, register, false)?;
+        self.patch_compare_branch_to_current(skip, current, false)
     }
 
     /// Reverse of [`Self::emit_mem_helper_spill`]: restore `V0–V31` and guest
@@ -133,6 +150,7 @@ impl Aarch64Lowerer {
         self.emit_live_vector_state(Self::emit_vector_state_reload)?;
         self.emit_ldst_unsigned(9, A64_STATE_REG, 3, 0b01, A64_GUEST_NZCV_OFFSET / 8);
         self.emit_sysreg(9, ArmReg::Nzcv, false)?; // msr nzcv, x9
+        self.emit_request_after_callback()?;
         if self.emit_linked_state(true) {
             return self.emit_forget_translations();
         }

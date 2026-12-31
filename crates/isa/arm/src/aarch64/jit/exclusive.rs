@@ -8,6 +8,10 @@
 //! interpreter passes an armed record on to the memory system before it executes
 //! a store-exclusive.
 //!
+//! With other CPUs, native code of an x86-64 host passes its record on to the memory
+//! system before every other access, because only a load immediately before the
+//! store-exclusive makes the comparison exact.
+//!
 //! With other CPUs, native code of an AArch64 host uses the exclusive monitor of
 //! the host. It is lost whenever the runtime executes, and the store-exclusive
 //! then fails. A guest that repeats the sequence would never succeed if that
@@ -109,8 +113,9 @@ impl AArch64Cpu {
     /// Whether compiled code has to expect stores of other CPUs or threads.
     pub(super) fn jit_has_peers(&self) -> bool {
         // The monitor of an AArch64 host suits both cases, and a process keeps its
-        // code when it starts a second thread. An x86-64 host has no such monitor,
-        // and calls the memory system in the second case.
+        // code when it starts a second thread. An x86-64 host has no such monitor, and
+        // in the second case, its code passes the one in its frame on to the memory
+        // system before other accesses.
         let has_other_writers = if cfg!(target_arch = "aarch64") {
             self.memory.has_unknown_writers()
         } else {
@@ -120,7 +125,7 @@ impl AArch64Cpu {
     }
 
     /// Give native code its own monitor. The code for x86-64 hosts has one in its
-    /// frame, and calls the monitor of the memory system if there are peers.
+    /// frame.
     pub(super) fn jit_provide_monitor(&mut self, registers: &mut Aarch64GuestRegs) {
         let is_native = cfg!(target_arch = "aarch64");
         self.jit.uses_host_monitor = is_native && self.jit_has_peers();
@@ -158,20 +163,13 @@ impl AArch64Cpu {
         }
         self.jit.note_monitor_failure(MOST_REPETITIONS);
         let el = self.current_el;
+        let bytes = bytes as usize;
         self.jit_cache_page(address, true, false);
-        if self
-            .jit
-            .fast_tlb
-            .native_address(el, address, true)
-            .is_none()
-        {
+        if !self.jit.fast_tlb.has_native_store(el, address, bytes) {
             self.jit_readmit_stores(address);
             self.jit_cache_page(address, true, false);
         }
-        self.jit
-            .fast_tlb
-            .native_address(el, address, true)
-            .is_some()
+        self.jit.fast_tlb.has_native_store(el, address, bytes)
     }
 
     /// Whether `WFE` completes at once because native code has executed a

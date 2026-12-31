@@ -233,7 +233,13 @@ impl X86_64Lowerer {
         } else {
             Self::x86_direct_op_vex_vector_dst(op, self.mem_helpers)
         };
+        // The native code of these has no VEX prefix.
+        let transfers_mxcsr = matches!(
+            op.kind,
+            OpKind::X86LoadMxcsr { .. } | OpKind::X86StoreMxcsr { .. }
+        );
         if !uses_avx10_sw_bridge
+            && !transfers_mxcsr
             && self.sse_xmm16_vector_state
             && (vex_vector_dst.is_some()
                 || matches!(

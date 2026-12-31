@@ -1,5 +1,6 @@
 //! Native scalar port-I/O helper, handoff, and fault-deoptimization tests.
 
+use super::census::machine::{Machine, Mode};
 use super::*;
 use rax_contracts::{VCpu, VcpuExit};
 use rax_core::error::Error;
@@ -282,24 +283,49 @@ fn scalar_input_rejects_wrong_reply_width_without_losing_the_request() {
 }
 
 /// A device can change page tables before it answers. The store of INS needs the
-/// new ones, and IN stores nothing that would.
+/// new ones for its destination. Native code keeps the other translations, unless
+/// the store reaches a second page. IN stores nothing.
 #[test]
-fn only_input_to_memory_checks_the_translations_again() {
-    for (name, code, keeps) in [
-        ("IN AL,DX", &[0xEC, 0xF4], true),
-        ("INSB", &[0x6C, 0xF4], false),
+fn input_to_memory_reads_the_page_tables_of_its_destination_again() {
+    /// Entry of the page directory for the 2 MiB of `DESTINATION`.
+    const ENTRY: u64 = 0x3008;
+    const OLD_FRAME: u64 = 0x20_0000;
+    const DESTINATION: u64 = OLD_FRAME + 0x5000;
+    const NEW_FRAME: u64 = 0;
+    for (name, code, offset, keeps) in [
+        ("IN AL,DX", [0xEC, 0xF4], 0, true),
+        ("INSB", [0x6C, 0xF4], 0, true),
+        ("INSD", [0x6D, 0xF4], 0xFFC, true),
+        ("INSD in two pages", [0x6D, 0xF4], 0xFFD, false),
     ] {
-        let mut cpu = test_vcpu(code);
-        cpu.regs.rdi = 0x4000;
+        let mut machine = Machine::new(Mode::Long);
+        let (cpu, memory) = (&mut machine.cpu, &machine.memory);
+        let code_address = GuestAddress(cpu.regs.rip);
+        memory.write_slice(&code, code_address).unwrap();
+        (cpu.regs.rdx, cpu.regs.rdi) = (0x3F8, DESTINATION + offset);
         let exit = cpu.step().unwrap();
-        assert!(
-            matches!(exit, Some(VcpuExit::IoIn { size: 1, .. })),
-            "{name}: {exit:?}"
-        );
+        let Some(VcpuExit::IoIn { size, .. }) = exit else {
+            panic!("{name}: {exit:?}");
+        };
+        let entry: u64 = memory.read_obj(GuestAddress(ENTRY)).unwrap();
+        assert_eq!(entry & !0xFFF, OLD_FRAME, "{name}");
+        let entry = entry & 0xFFF | NEW_FRAME;
+        memory.write_obj(entry, GuestAddress(ENTRY)).unwrap();
         let translations = cpu.mmu.global_generation();
-        cpu.complete_io_in(&[0x5A]);
+        cpu.complete_io_in(&[0x5A, 0x5B, 0x5C, 0x5D][..size.into()]);
         assert_eq!(cpu.mmu.global_generation() == translations, keeps, "{name}");
         assert!(cpu.io_pending.is_none(), "{name}");
+
+        let stored = |frame| {
+            let address = GuestAddress(frame + (DESTINATION - OLD_FRAME) + offset);
+            memory.read_obj::<[u8; 4]>(address).unwrap()
+        };
+        let mut expected = [0; 4];
+        if code[0] != 0xEC {
+            expected[..size.into()].copy_from_slice(&[0x5A, 0x5B, 0x5C, 0x5D][..size.into()]);
+        }
+        assert_eq!(stored(NEW_FRAME), expected, "{name}");
+        assert_eq!(stored(OLD_FRAME), [0; 4], "{name}");
     }
 }
 

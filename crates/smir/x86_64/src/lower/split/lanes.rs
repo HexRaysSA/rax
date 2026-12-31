@@ -356,7 +356,7 @@ impl Split<'_> {
         };
         let value = self.temporary()?;
         self.half_op(VMOVDQU_LOAD, value, 0, one);
-        self.half_op_imm(VPBLENDVB, value, value, operand, mask << 4);
+        self.half_op_imm(VPBLENDVB, value, value, operand, Self::field(mask));
         Ok(Operand::Register(value))
     }
 

@@ -6,29 +6,6 @@ use super::{Census, Class, classify, selected_maps, take};
 use rax_smir_x86_64::host::{HostLevel, has_avx512, with_host_level};
 use rax_smir_x86_64::lower::X86_64Lowerer;
 
-/// Largest number of encodings on a host with AVX2 whose handler in the
-/// interpreter runs for native code. They are INS, OUTS, SYSCALL and SYSRET.
-/// Outside of 64-bit code, far transfers and loads of segment and descriptor
-/// table registers join them, and in 16-bit code also MASKMOVQ and UMONITOR.
-fn handler_limit(mode: Mode) -> usize {
-    match mode {
-        Mode::Long => 108,
-        Mode::Protected32 => 452,
-        Mode::Real16 => 582,
-        Mode::Virtual8086 => 572,
-    }
-}
-
-/// Whether the EVEX instruction `insn` calls a helper on such a host. All other
-/// ones consist of other instructions there, or are instructions of the host.
-fn may_call_helper(insn: &[u8]) -> bool {
-    // VEXP2, VRCP28 and VRSQRT28.
-    matches!(
-        (insn[1] & 7, insn[2] & 3, insn[4]),
-        (2, 1, 0xC8 | 0xCA..=0xCD)
-    )
-}
-
 /// `insn` without legacy prefixes and REX or REX2, and whether its opcode is in
 /// the two-byte map.
 fn opcode(mode: Mode, insn: &[u8]) -> (bool, &[u8]) {
@@ -67,7 +44,7 @@ pub(super) fn ends_region(mode: Mode, insn: &[u8]) -> bool {
 }
 
 /// Every encoding that the interpreter executes has to run in native code or in
-/// a function of the runtime, except for HLT.
+/// a function of the runtime, except for HLT. No region with one ends a chain.
 fn assert_reachable(census: &Census) {
     for class in [Class::Reject, Class::Callout, Class::Exit] {
         let encodings: Vec<_> = census
@@ -83,8 +60,17 @@ fn assert_reachable(census: &Census) {
             encodings.len()
         );
     }
+    let unchained: Vec<_> = census.unchained().map(|(_, insn, _)| insn).collect();
+    assert!(
+        unchained.is_empty(),
+        "{} {} instructions outside of chains: {unchained:02x?}",
+        census.host,
+        census.mode.name()
+    );
 }
 
+/// Allow the handlers of up to `limit` encodings in the interpreter to run for
+/// native code.
 fn assert_handlers(census: &Census, limit: usize) {
     let handlers = census.handlers();
     assert!(
@@ -98,46 +84,60 @@ fn assert_handlers(census: &Census, limit: usize) {
 pub(super) fn assert_limits(census: &Census) {
     assert_reachable(census);
     if has_avx512() || X86_64Lowerer::host_splits_evex() {
-        assert_handlers(census, handler_limit(census.mode));
-        // Outside 64-bit code, 62h can also be BOUND.
+        assert_handlers(census, 0);
+        // EVEX instructions consist of other instructions of such a host, or are
+        // its own. Outside 64-bit code, 62h can also be BOUND.
         let helpers: Vec<_> = census
             .instructions(Class::Helper)
             .filter(|insn| census.mode == Mode::Long && insn[0] == 0x62)
-            .filter(|insn| !may_call_helper(insn))
             .collect();
         assert!(helpers.is_empty(), "helpers for {helpers:02x?}");
     }
 }
 
-/// Compile the vector maps for another processor. Its code does not run here.
-fn examine_level(level: HostLevel, host: &'static str, mode: Mode, limit: usize) {
-    let maps = selected_maps()
-        .into_iter()
-        .filter(|map| {
-            matches!(
-                map,
-                Map::TwoByte | Map::ThreeByte38 | Map::ThreeByte3A | Map::Vex | Map::Evex
-            )
-        })
-        .collect();
+/// Compile the encodings of every map for another processor.
+fn examine_level(level: HostLevel, host: &'static str, mode: Mode) {
+    examine_maps(level, host, mode, selected_maps());
+}
+
+/// Compile the encodings of `maps` for another processor. Its code does not run
+/// here. No instruction may need its handler in the interpreter.
+fn examine_maps(level: HostLevel, host: &'static str, mode: Mode, maps: Vec<Map>) {
     let census = take(mode, maps, host, |machine, insn| {
         with_host_level(level, || classify(machine, insn))
     });
     census.report();
     assert_reachable(&census);
-    assert_handlers(&census, limit);
+    assert_handlers(&census, 0);
 }
 
-/// Almost every VEX and EVEX instruction needs its handler in the interpreter on
-/// such a host.
+/// SSE instructions replace AVX, AVX2, FMA and F16C on such a host, and sequences
+/// for general registers replace BMI1, BMI2 and LZCNT.
 #[test]
-fn vector_instruction_classes_without_avx() {
-    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Long, 35_017);
+fn mode64_instruction_classes_without_avx() {
+    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Long);
+}
+
+#[test]
+fn mode32_instruction_classes_without_avx() {
+    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Protected32);
+}
+
+#[test]
+fn mode16_instruction_classes_without_avx() {
+    examine_level(HostLevel::Sse42, "x86_64-sse4.2", Mode::Real16);
+}
+
+/// A processor with AVX, FMA and F16C but without AVX2 runs the same sequences.
+#[test]
+fn mode64_vex_instruction_classes_without_avx2() {
+    let maps = vec![Map::Vex, Map::Xop];
+    examine_maps(HostLevel::Avx, "x86_64-avx", Mode::Long, maps);
 }
 
 /// The code for AVX2 replaces the extensions that such a host lacks, for example
 /// AVX10.2 and AVX512ER.
 #[test]
-fn vector_instruction_classes_with_avx512() {
-    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long, 20);
+fn mode64_instruction_classes_with_avx512() {
+    examine_level(HostLevel::Avx512, "x86_64-avx512", Mode::Long);
 }

@@ -521,6 +521,96 @@ fn a_save_with_a_page_fault_changes_nothing() {
     }
 }
 
+/// A save and the restore of its area. A recording of the accesses makes the
+/// CPU access each part of the area on its own, and otherwise it translates the
+/// two pages of the area once. The pages are not next to each other in RAM.
+#[test]
+fn an_area_is_the_same_with_one_translation_and_with_single_accesses() {
+    const PAGES: [u64; 2] = [0x5000, 0x6000];
+    const PAGE_TABLE: u64 = 0xB000;
+    const ALL: u64 = 0x802E7;
+    const PAIRS: [[[u8; 3]; 2]; 5] = [
+        // FXSAVE and FXRSTOR.
+        [[0x0F, 0xAE, 0x03], [0x0F, 0xAE, 0x0B]],
+        // XSAVE, XSAVEOPT and XSAVEC with XRSTOR.
+        [[0x0F, 0xAE, 0x23], [0x0F, 0xAE, 0x2B]],
+        [[0x0F, 0xAE, 0x33], [0x0F, 0xAE, 0x2B]],
+        [[0x0F, 0xC7, 0x23], [0x0F, 0xAE, 0x2B]],
+        // XSAVES and XRSTORS.
+        [[0x0F, 0xC7, 0x2B], [0x0F, 0xC7, 0x1B]],
+    ];
+
+    let run = |codes: &[[u8; 3]; 2], offset: u64, components: u64, recorded: bool| {
+        let (mut vcpu, memory) = cpu(Restore::Fx, false);
+        memory
+            .write_slice(codes.as_flattened(), GuestAddress(CODE))
+            .unwrap();
+        // Nothing uses the first page.
+        map_all_but(&mut vcpu, &memory, 0);
+        for (page, physical) in (5..).zip([PAGES[1], PAGES[0]]) {
+            put(&memory, PAGE_TABLE + page * 8, physical | 3, 8);
+        }
+        for page in PAGES {
+            memory
+                .write_slice(&[0xA5; 0x1000], GuestAddress(page))
+                .unwrap();
+        }
+        // XRSTOR reads the header, of which XSAVE writes only the first
+        // quadword.
+        vcpu.regs.rbx = PAGES[0] + offset;
+        for quadword in 0..8 {
+            let address = vcpu.regs.rbx + 512 + quadword * 8;
+            vcpu.write_mem64(address, 0).unwrap();
+        }
+        vcpu.apx = true;
+        vcpu.pkru = 0x5554_5550;
+        for index in 16..32 {
+            vcpu.set_reg(index, 0x0123_4567_89AB_CDEF ^ u64::from(index), 8);
+        }
+        // The registers of AVX are in their initial state.
+        vcpu.regs.ymm_high = [[0; 2]; 16];
+        vcpu.xcr0 = ALL;
+        vcpu.regs.rax = components;
+        vcpu.set_mem_recording(recorded);
+        let saved = vcpu.step();
+        assert!(matches!(saved, Ok(None)), "{codes:02X?}: {saved:?}");
+
+        vcpu.regs.xmm = [[1; 2]; 16];
+        vcpu.regs.ymm_high = [[2; 2]; 16];
+        vcpu.regs.zmm_high = [[3; 4]; 16];
+        vcpu.regs.zmm_ext = [[4; 8]; 16];
+        vcpu.regs.k = [5; 8];
+        vcpu.pkru = 0;
+        vcpu.mxcsr = 0x1F80;
+        vcpu.fpu.init();
+        for index in 16..32 {
+            vcpu.set_reg(index, 6, 8);
+        }
+        let restored = vcpu.step();
+        assert!(matches!(restored, Ok(None)), "{codes:02X?}: {restored:?}");
+
+        let mut ram = vec![0; 0x10000];
+        memory.read_slice(&mut ram, GuestAddress(0)).unwrap();
+        let mut records = Vec::new();
+        vcpu.drain_mem_records(&mut records);
+        assert_eq!(!records.is_empty(), recorded, "{codes:02X?}");
+        (payload(&vcpu), vcpu.pkru, ram)
+    };
+
+    for codes in &PAIRS {
+        // The end of the first page is within a register, the header and each
+        // component.
+        for offset in (0x480..0x1000).step_by(0x40) {
+            for components in [ALL, 7, 0xE4, 0x80200, 1, 2] {
+                assert!(
+                    run(codes, offset, components, false) == run(codes, offset, components, true),
+                    "{codes:02X?} at {offset:#x} with the components {components:#x}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn x87_pointers_have_64_bits_only_with_rex_w() {
     const INSTRUCTION: u64 = 0x1122_3344_5566_7788;

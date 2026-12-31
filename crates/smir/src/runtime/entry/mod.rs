@@ -65,9 +65,10 @@ impl ExecMem {
     }
 
     /// Entry of `GuestRegs::chain_table` for native code that continues here
-    /// when it ends at `guest_pc`. `vector_state` is the value of
-    /// `GuestRegs::vector_active` that this code requires. Returns `None` if
-    /// only the trampoline can load the registers.
+    /// when it ends at `guest_pc`. `linked_offset` is the entry for native code
+    /// that keeps its frame, if this code has one (see `abi::x86_64::chain_link`).
+    /// `vector_state` is the value of `GuestRegs::vector_active` that this code
+    /// requires. Returns `None` if only the trampoline can load the registers.
     ///
     /// The host needs LAHF and SAHF while `GuestRegs::chain_limit` is not zero.
     #[cfg(target_arch = "x86_64")]
@@ -75,9 +76,11 @@ impl ExecMem {
         &self,
         guest_pc: u64,
         entry_offset: usize,
+        linked_offset: Option<usize>,
         vector_state: u64,
     ) -> Option<X86ChainEntry> {
-        self.0.x86_chain_entry(guest_pc, entry_offset, vector_state)
+        self.0
+            .x86_chain_entry(guest_pc, entry_offset, linked_offset, vector_state)
     }
 
     /// Execute a state-backed AArch64-on-x86 lowered block.

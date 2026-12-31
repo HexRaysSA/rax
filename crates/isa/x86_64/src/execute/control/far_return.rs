@@ -7,6 +7,8 @@ use crate::privilege;
 use rax_core::error::Error;
 use rax_core::width::OpWidth;
 use rax_state::snapshot::Segment;
+#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+use rax_state::snapshot::SystemRegisters;
 
 use super::{
     X86FarJumpTarget, X86FarReturnStack, decode_x86_far_return_code, decode_x86_far_return_stack,
@@ -57,19 +59,36 @@ pub(super) fn outer_stack_pointer(
     }
 }
 
+/// Whether the code at `new_cpl` must not find the contents of a data-segment
+/// register.
 #[inline]
-fn invalidate_outer_data_segment(segment: &mut Segment, new_cpl: u8) {
+fn is_invalid_at_outer_level(segment: &Segment, new_cpl: u8) -> bool {
     if segment.selector & 0xFFFC == 0 {
-        segment.selector = 0;
-        segment.unusable = true;
-        return;
+        return true;
     }
     let data = segment.type_ & 0x8 == 0;
     let nonconforming_code = segment.type_ & 0x8 != 0 && segment.type_ & 0x4 == 0;
-    if segment.s && (data || nonconforming_code) && segment.dpl < new_cpl {
+    segment.s && (data || nonconforming_code) && segment.dpl < new_cpl
+}
+
+#[inline]
+fn invalidate_outer_data_segment(segment: &mut Segment, new_cpl: u8) {
+    if is_invalid_at_outer_level(segment, new_cpl) {
         segment.selector = 0;
         segment.unusable = true;
     }
+}
+
+/// Whether a return to the outer level `new_cpl` leaves the data-segment registers
+/// as they are.
+#[cfg(all(feature = "smir-jit", target_arch = "aarch64"))]
+pub(crate) fn outer_return_keeps_data_segments(sregs: &SystemRegisters, new_cpl: u8) -> bool {
+    [&sregs.es, &sregs.ds, &sregs.fs, &sregs.gs]
+        .into_iter()
+        .all(|segment| {
+            !is_invalid_at_outer_level(segment, new_cpl)
+                || (segment.selector == 0 && segment.unusable)
+        })
 }
 
 impl X86_64Vcpu {

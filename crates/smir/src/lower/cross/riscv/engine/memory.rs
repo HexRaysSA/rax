@@ -1,5 +1,7 @@
 //! Scalar loads and stores.
 
+use std::iter;
+
 use super::analysis::{Guest, guest_register};
 use super::calls::Argument;
 use super::integer::boxed_destination;
@@ -139,7 +141,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(());
         }
 
-        let alone = move |e: &mut Self| e.load_integer(dst, address, size, signed, stream);
+        let expected = self.expected_distance(iter::once(position), address);
+        let alone =
+            move |e: &mut Self| e.load_integer(dst, address, size, signed, stream, expected);
         let Some(shared) = self.shared_address(position, address, alone)? else {
             return alone(self);
         };
@@ -151,7 +155,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         Ok(())
     }
 
-    /// Load with a translation of its own, or with that of `stream`.
+    /// Load with a translation of its own, or with that of `stream`. The state has
+    /// an expected distance at `expected`.
     fn load_integer(
         &mut self,
         dst: VReg,
@@ -159,6 +164,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         size: u32,
         signed: bool,
         stream: Option<usize>,
+        expected: Option<i32>,
     ) -> Result<(), LowerError> {
         let va = self.address(address, M::T0)?;
         let target = self.target(dst, M::T0);
@@ -176,7 +182,10 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Ok(())
             });
             let table = self.tlb_table(false, M::T1);
-            let addend = self.m.probe_tlb(table, va, size, miss);
+            let mut addend = self.m.probe_tlb(table, va, size, miss);
+            if let Some(slot) = expected {
+                addend = self.expect_distance(slot, addend);
+            }
             self.m.load_indexed(target, va, addend, size, signed);
         } else {
             self.call_load(va, size, signed)?;
@@ -223,6 +232,7 @@ impl<'a, M: Masm> Engine<'a, M> {
 
     /// Load through the runtime. The extended value is in `T0`.
     fn call_load(&mut self, address: Gpr, size: u32, signed: bool) -> Result<(), LowerError> {
+        let retired = self.retirement(M::T1);
         self.call(
             Regs::LOAD_FN_OFFSET,
             &[
@@ -230,6 +240,8 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Argument::Register(address),
                 Argument::Immediate(u64::from(size)),
                 Argument::Immediate(u64::from(signed)),
+                Argument::Register(retired),
+                Argument::Immediate(self.state.pc),
             ],
         )?;
         self.trap_unless_one(M::T1)
@@ -337,6 +349,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.extend(M::T2, value, 8 * size, false);
             value = M::T2;
         }
+        let retired = self.retirement(M::T1);
         self.call(
             Regs::STORE_FN_OFFSET,
             &[
@@ -344,6 +357,8 @@ impl<'a, M: Masm> Engine<'a, M> {
                 Argument::Register(address),
                 Argument::Register(value),
                 Argument::Immediate(u64::from(size)),
+                Argument::Register(retired),
+                Argument::Immediate(self.state.pc),
             ],
         )?;
         self.trap_unless_one(M::T0)?;

@@ -13,13 +13,16 @@ use encoding::{Assembler, Condition, STACK, ZERO, is_add_immediate};
 use memory::{ColdAccess, ColdLocation, UnalignedAtomic};
 
 use super::label::Label;
-use super::plan::{Block, Callee, Compare, Edge, End, Extent, Operation, Plan, Width};
+use super::plan::{
+    Block, Callee, Compare, Edge, End, Extent, Operation, Plan, Translation, Width, note_starts,
+};
 use super::{EbpfLowerOptions, EbpfMemoryModel, EbpfNativeCode};
 use crate::abi::ebpf::{
     CALL_FRAME_BYTES, CALL_FRAME_POINTER, CALL_FRAME_REGISTERS, CALL_TABLE_ENTRIES, EbpfCallTarget,
     EbpfExitReason, EbpfNativeState as State, LOCATION_SLOTS,
 };
 use crate::lower::LowerError;
+use crate::lower::positions::{self, Position};
 
 /// Scratch registers without a fixed role.
 const TEMP0: u8 = 11;
@@ -84,8 +87,8 @@ struct Lowerer<'a> {
     leave_saved: Label,
     memory_thunk: Label,
     helper_thunk: Label,
-    /// Translation thunks in use, by direction (load, store) and extent.
-    translations: [[Option<Label>; Extent::ALL.len()]; 2],
+    /// Thunks in use, by [`Translation::index`].
+    translations: [Option<Label>; Translation::COUNT],
     /// Entries of the program's functions.
     functions: Vec<Label>,
     /// Entries of the current function's blocks.
@@ -111,6 +114,7 @@ pub(super) fn lower(
 ) -> Result<EbpfNativeCode, LowerError> {
     if let EbpfMemoryModel::Segmented { .. } = options.memory {
         plan.share_checks(options.window, 2);
+        plan.keep_rows(options.window);
     }
     let mut asm = Assembler::default();
     let leave = asm.new_label();
@@ -125,7 +129,7 @@ pub(super) fn lower(
         leave_saved,
         memory_thunk,
         helper_thunk,
-        translations: Default::default(),
+        translations: [None; Translation::COUNT],
         functions,
         blocks: Vec::new(),
         leaf: false,
@@ -138,6 +142,7 @@ pub(super) fn lower(
         cold_since: None,
     };
     let entry = lowerer.asm.offset();
+    lowerer.note(Position::Cold);
     lowerer.enter();
     lowerer.emit_leave();
     lowerer.emit_thunks();
@@ -322,6 +327,7 @@ impl Lowerer<'_> {
             .collect();
 
         self.asm.bind(self.functions[index]);
+        self.note(Position::Instruction(function.pc));
         if !self.leaf {
             self.asm.store_pair_pre(LINK, ZERO, STACK, -16);
         }
@@ -356,7 +362,13 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Say for `RAX_JIT_DUMP` what the code from here on does.
+    fn note(&self, position: Position) {
+        positions::note(self.asm.offset() as usize, position);
+    }
+
     fn flush_cold_code(&mut self) {
+        self.note(Position::Cold);
         for access in std::mem::take(&mut self.cold_accesses) {
             self.cold_access(access);
         }
@@ -378,15 +390,19 @@ impl Lowerer<'_> {
 
     fn block(&mut self, position: usize, block: &Block, plan: &Plan) -> Result<(), LowerError> {
         self.asm.bind(self.blocks[position]);
+        self.note(Position::Instruction(block.pc));
         if block.instructions != 0 {
             self.adjust_budget(block.instructions, true);
             let exit = self.cold_exit(EbpfExitReason::Budget, block.site, block.instructions);
             self.asm.b_cond(Condition::Lower, exit);
         }
-        for operation in &block.operations {
+        let mut starts = block.starts.as_slice();
+        for (index, operation) in block.operations.iter().enumerate() {
+            note_starts(&mut starts, index, self.asm.offset());
             self.operation(operation)?;
             self.limit_cold_distance();
         }
+        note_starts(&mut starts, usize::MAX, self.asm.offset());
         self.end(position, &block.end, plan)
     }
 

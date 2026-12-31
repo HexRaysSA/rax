@@ -86,7 +86,7 @@ fn prepare(side: &mut Side, word: u32, seed: u64) {
     }
     let end = PHYSICAL + CODE + 4 * REPETITIONS as u64;
     cpu.memory.write_u32(end, ADD_X0_1).unwrap();
-    cpu.memory.write_u32(end + 4, BRK).unwrap();
+    cpu.memory.write_u32(end + 4, UDF).unwrap();
     cpu.clear_jit_cache();
     cpu.fpcr = 0;
     cpu.fpsr = 0;

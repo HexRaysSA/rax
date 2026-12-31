@@ -181,12 +181,46 @@ fn variable_shift(op: Shift, bits: u32) -> Op {
 impl Assembler {
     /// `dst = first op second`
     pub(super) fn three(&mut self, op: Op, dst: Simd, first: Simd, second: Rm) {
-        self.code.vex(op, dst, first, second, &[]);
+        self.three_with(op, dst, first, second, &[]);
+    }
+
+    /// [`Self::three`] for an instruction with immediate bytes. The legacy form
+    /// replaces its first operand. A second operand in `dst` moves to the private
+    /// bytes of the frame, unless the operands can change places.
+    pub(super) fn three_with(
+        &mut self,
+        op: Op,
+        dst: Simd,
+        first: Simd,
+        mut second: Rm,
+        immediate: &[u8],
+    ) {
+        if self.features.modern {
+            self.code.vex(op, dst, first, second, immediate);
+            return;
+        }
+        let mut first = first;
+        if second == Rm::Reg(dst) && first != dst {
+            if [PAND, POR, PXOR, ANDPS, ORPS].contains(&op) {
+                second = Rm::Reg(first);
+                first = dst;
+            } else {
+                let private = Rm::At(RSP, self.private);
+                self.store_simd(dst, private, 16);
+                second = private;
+            }
+        }
+        self.vmov(dst, first);
+        self.code.legacy(op, dst, second, immediate);
     }
 
     /// `dst = op source`
     pub(super) fn two(&mut self, op: Op, dst: Simd, source: Rm) {
-        self.code.vex(op, dst, 0, source, &[]);
+        if self.features.modern {
+            self.code.vex(op, dst, 0, source, &[]);
+        } else {
+            self.code.legacy(op, dst, source, &[]);
+        }
     }
 
     pub(super) fn shuffle_words(&mut self, dst: Simd, src: Simd, order: u8) {

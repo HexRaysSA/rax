@@ -1,6 +1,7 @@
 //! String instructions through the inline TLB.
 
 use super::super::profile::InsnClass;
+use super::batches::repeats_native_code;
 use super::census::machine::{Machine, Mode};
 use super::*;
 use vm_memory::{Bytes, GuestAddress};
@@ -20,6 +21,9 @@ const SCAS: u8 = 0xAE;
 
 const REPE: u8 = 0xF3;
 const REPNE: u8 = 0xF2;
+const ADDRESS_SIZE: u8 = 0x67;
+
+const MODES: [Mode; 3] = [Mode::Long, Mode::Protected32, Mode::Real16];
 
 /// Offsets of bytes that differ from those 0x100 bytes away.
 const CHANGED: [usize; 3] = [0x0C45, 0x14F3, 0x2801];
@@ -47,7 +51,8 @@ struct Form {
 impl Form {
     fn code(self) -> Vec<u8> {
         let mut code: Vec<u8> = self.prefix.into_iter().collect();
-        if self.size == 2 {
+        let overridden = if self.mode.is_16_bit() { 4 } else { 2 };
+        if self.size == overridden {
             code.push(0x66);
         }
         code.extend(self.repeat);
@@ -58,20 +63,76 @@ impl Form {
         code
     }
 
+    /// Width of the index registers and the count.
+    fn index_bits(self) -> u32 {
+        let is_overridden = self.prefix == Some(ADDRESS_SIZE);
+        match self.mode {
+            Mode::Long => 64 >> u32::from(is_overridden),
+            Mode::Protected32 => 32 >> u32::from(is_overridden),
+            Mode::Real16 | Mode::Virtual8086 => 16 << u32::from(is_overridden),
+        }
+    }
+
+    /// Whether the registers have bits above the index and the count.
+    fn has_bits_above(self) -> bool {
+        let bits = self.index_bits();
+        bits == 16 || bits == 32 && self.mode == Mode::Long
+    }
+
     /// Whether native code runs the instruction once the TLB has the pages.
     fn runs_inline(self, operands: Operands) -> bool {
-        let len = if self.repeat.is_some() {
-            operands.count.saturating_mul(self.size)
+        /// Most elements that the host moves downwards.
+        const LONGEST_DOWNWARDS: u64 = 64;
+        /// Most elements that every host moves upwards.
+        const LONGEST_UPWARDS: u64 = 640;
+        let is_repeated = self.repeat.is_some();
+        let count = if is_repeated { operands.count } else { 1 };
+        if count == 0 {
+            return !self.has_bits_above();
+        }
+        let writes_memory = matches!(self.kind, MOVS | STOS);
+        if is_repeated
+            && (operands.downwards && count > LONGEST_DOWNWARDS
+                || writes_memory && count > LONGEST_UPWARDS)
+        {
+            return false;
+        }
+        let len = count.saturating_mul(self.size);
+        let below = if operands.downwards {
+            len - self.size
         } else {
-            self.size
+            0
         };
-        let is_in_page = |offset: u64| (offset % 0x1000).saturating_add(len) <= 0x1000;
+        let is_in_page = |offset: u64| {
+            let first = offset % 0x1000;
+            first >= below && (first - below).saturating_add(len) <= 0x1000
+        };
+        // The index behind the last element does not wrap, and that behind a
+        // single one would not in either direction.
+        let is_in_segment = |offset: u64, base: u64| {
+            let index = self.mode.data() + offset - base;
+            let below = if operands.downwards || !is_repeated {
+                len
+            } else {
+                0
+            };
+            let above = if operands.downwards { self.size } else { len };
+            self.index_bits() != 16 || index >= below && index + above <= 0xFFFF
+        };
+        let [ds, es] = segment_bases(self.mode);
         let has_source = !matches!(self.kind, STOS | SCAS);
         let has_destination = self.kind != LODS;
-        len == 0
-            || !(self.repeat.is_some() && operands.downwards)
-                && (!has_source || is_in_page(operands.rsi))
-                && (!has_destination || is_in_page(operands.rdi))
+        (!has_source || is_in_page(operands.rsi) && is_in_segment(operands.rsi, ds))
+            && (!has_destination || is_in_page(operands.rdi) && is_in_segment(operands.rdi, es))
+    }
+}
+
+/// Bases of DS and ES, with which offsets differ from linear addresses.
+fn segment_bases(mode: Mode) -> [u64; 2] {
+    match mode {
+        Mode::Long => [0; 2],
+        Mode::Protected32 => [0x1_0000, 0x2_0000],
+        Mode::Real16 | Mode::Virtual8086 => [0x8000, 0x7000],
     }
 }
 
@@ -110,15 +171,22 @@ fn place(machine: &mut Machine, pc: u64, operands: Operands) {
     let cpu = &mut machine.cpu;
     cpu.regs.rip = pc;
     cpu.regs.rax = accumulator;
-    if machine.mode != Mode::Long {
-        // Offsets that differ from the linear addresses.
-        cpu.sregs.ds.base = 0x1_0000;
-        cpu.sregs.es.base = 0x2_0000;
-    }
+    [cpu.sregs.ds.base, cpu.sregs.es.base] = segment_bases(machine.mode);
     cpu.regs.rsi = data + operands.rsi - cpu.sregs.ds.base;
     cpu.regs.rdi = data + operands.rdi - cpu.sregs.es.base;
     cpu.regs.rcx = operands.count;
     cpu.regs.rflags = FLAGS | if operands.downwards { DF } else { 0 };
+}
+
+/// Set bits of the index registers and the count that `form` ignores.
+fn set_bits_above(machine: &mut Machine, form: Form) {
+    if form.has_bits_above() {
+        let above = 0x5A5A << form.index_bits();
+        let regs = &mut machine.cpu.regs;
+        for register in [&mut regs.rsi, &mut regs.rdi, &mut regs.rcx] {
+            *register |= above;
+        }
+    }
 }
 
 fn state(machine: &mut Machine) -> (String, Vec<u8>) {
@@ -151,6 +219,8 @@ fn assert_matches(form: Form, operands: &[Operands]) {
         Some(InsnClass::Native),
         "{form:?}: the hot path calls no helper"
     );
+    // A run that records its stores for the interpreter has no inline accesses.
+    let inline = !repeats_native_code();
     for &operands in operands {
         for run in 0..2 {
             let what = format!("{form:?} {operands:x?} run {run}");
@@ -160,10 +230,12 @@ fn assert_matches(form: Form, operands: &[Operands]) {
                 .cpu
                 .jit_guest_regs_pool
                 .last_mut()
-                .filter(|_| run == 1 && form.runs_inline(operands))
+                .filter(|_| inline && run == 1 && form.runs_inline(operands))
                 .map(|state| std::mem::take(&mut state.string_op_fn));
-            place(&mut native, pc, operands);
-            place(&mut direct, pc, operands);
+            for machine in [&mut native, &mut direct] {
+                place(machine, pc, operands);
+                set_bits_above(machine, form);
+            }
             native.cpu.jit_run_region(&region);
             if let Some(helper) = helper {
                 let state = native.cpu.jit_guest_regs_pool.last_mut().unwrap();
@@ -218,7 +290,7 @@ fn single_elements_match_the_interpreter_in_both_directions() {
         repeat: None,
         prefix,
     };
-    for mode in [Mode::Long, Mode::Protected32] {
+    for mode in MODES {
         for kind in [MOVS, CMPS, STOS, LODS, SCAS] {
             for &size in sizes(mode) {
                 assert_matches(form(mode, kind, size, None), &operands);
@@ -226,14 +298,73 @@ fn single_elements_match_the_interpreter_in_both_directions() {
         }
     }
     // 32-bit indices in 64-bit code, and a segment base.
-    for (prefix, kind) in [(0x67, MOVS), (0x67, STOS), (0x67, LODS), (0x64, MOVS)] {
+    for (prefix, kind) in [
+        (ADDRESS_SIZE, MOVS),
+        (ADDRESS_SIZE, STOS),
+        (ADDRESS_SIZE, LODS),
+        (0x64, MOVS),
+    ] {
         assert_matches(form(Mode::Long, kind, 1, Some(prefix)), &operands);
+    }
+}
+
+/// The first and the last offsets of a segment with 16-bit indices.
+#[test]
+fn single_elements_wrap_their_16_bit_indices() {
+    for kind in [MOVS, CMPS, STOS, LODS, SCAS] {
+        for size in [1, 2, 4] {
+            let form = Form {
+                mode: Mode::Real16,
+                kind,
+                size,
+                repeat: None,
+                prefix: None,
+            };
+            let mut native = Machine::new(form.mode);
+            let mut direct = Machine::new(form.mode);
+            let (pc, region) = compile(&mut native, &form.code());
+            assert_eq!(direct.load(&form.code()), pc);
+            for index in [0, 1, size, 0x10000 - 2 * size, 0x10000 - size] {
+                for downwards in [false, true] {
+                    let what = format!("{form:?} index {index:#x} downwards {downwards}");
+                    for _ in 0..2 {
+                        for machine in [&mut native, &mut direct] {
+                            let operands = Operands {
+                                rsi: 0x100,
+                                rdi: 0x400,
+                                count: 1,
+                                downwards,
+                            };
+                            place(machine, pc, operands);
+                            let cpu = &mut machine.cpu;
+                            // The same operands at other offsets.
+                            for (register, base) in [
+                                (&mut cpu.regs.rsi, &mut cpu.sregs.ds.base),
+                                (&mut cpu.regs.rdi, &mut cpu.sregs.es.base),
+                            ] {
+                                *base = (*base + *register).wrapping_sub(index) & 0xFFFF_FFFF;
+                                *register = index;
+                            }
+                            set_bits_above(machine, form);
+                        }
+                        native.cpu.jit_run_region(&region);
+                        assert!(matches!(direct.cpu.step(), Ok(None)), "{what}");
+                        assert_eq!(state(&mut native), state(&mut direct), "{what}");
+                    }
+                }
+            }
+        }
     }
 }
 
 #[test]
 fn repeated_moves_and_stores_match_the_interpreter() {
-    for mode in [Mode::Long, Mode::Protected32] {
+    let narrow = [Mode::Long, Mode::Protected32].map(|mode| (mode, Some(ADDRESS_SIZE)));
+    for (mode, prefix) in MODES.map(|mode| (mode, None)).into_iter().chain(narrow) {
+        if mode == Mode::Protected32 && prefix.is_some() {
+            // The operands are too high for 16-bit indices with these bases.
+            continue;
+        }
         for &size in sizes(mode) {
             let page = 0x1000 / size;
             let upwards = |rsi, rdi, count| Operands {
@@ -241,6 +372,12 @@ fn repeated_moves_and_stores_match_the_interpreter() {
                 rdi,
                 count,
                 downwards: false,
+            };
+            let downwards = |rsi, rdi, count| Operands {
+                rsi,
+                rdi,
+                count,
+                downwards: true,
             };
             let operands = [
                 upwards(0x100, 0x400, 1),
@@ -255,12 +392,19 @@ fn repeated_moves_and_stores_match_the_interpreter() {
                 upwards(0x100, 0x100 + size, 20),
                 upwards(0x100, 0x101, 20),
                 upwards(0x100 + size, 0x100, 20),
-                Operands {
-                    rsi: 0x900,
-                    rdi: 0x1900,
-                    count: 20,
-                    downwards: true,
-                },
+                downwards(0x900, 0x1900, 0),
+                downwards(0x900, 0x1900, 1),
+                downwards(0x900, 0x1900, 20),
+                downwards(0x903, 0x1901, 64),
+                downwards(0xB00, 0x1B00, 65),
+                downwards(0x1000 + 7 * size, 0x2000 + 7 * size, 8), // down to the first byte
+                downwards(0x1000 + 7 * size, 0x2800, 9),
+                downwards(0x1000 - size, 0x2000 - size, 8), // from the last one
+                downwards(0x1001 - size, 0x2000 - size, 8),
+                downwards(0x2800, 0x1000 + 7 * size, 9),
+                downwards(0x400, 0x400 - size, 20),
+                downwards(0x400, 0x3FF, 20),
+                downwards(0x400, 0x400 + size, 20),
             ];
             for kind in [MOVS, STOS] {
                 let form = Form {
@@ -268,7 +412,7 @@ fn repeated_moves_and_stores_match_the_interpreter() {
                     kind,
                     size,
                     repeat: Some(REPE),
-                    prefix: None,
+                    prefix,
                 };
                 assert_matches(form, &operands);
             }
@@ -280,13 +424,14 @@ fn repeated_moves_and_stores_match_the_interpreter() {
 /// elements that are equal to the accumulator.
 #[test]
 fn repeated_comparisons_match_the_interpreter() {
-    for mode in [Mode::Long, Mode::Protected32] {
+    for mode in MODES {
         for &size in sizes(mode) {
             let page = 0x1000 / size;
             let equal = equal_elements(size);
             let all = match mode {
                 Mode::Long => u64::MAX,
-                _ => u64::from(u32::MAX),
+                Mode::Protected32 => u64::from(u32::MAX),
+                Mode::Real16 | Mode::Virtual8086 => u64::from(u16::MAX),
             };
             let upwards = [
                 (0x100, 0x400, 0),
@@ -384,11 +529,11 @@ fn a_repeated_comparison_faults_only_at_the_elements_that_it_reaches() {
     assert!(faults > 20, "{faults}");
 }
 
-/// ECX is the count, and bits 63:32 of RCX do not take part.
+/// The linear address behind an index that wraps at 32 bits is not the next one.
 #[test]
-fn a_repeated_instruction_with_32_bit_indices_in_64_bit_code_calls_the_helper() {
+fn a_repeated_instruction_with_fs_and_32_bit_indices_in_64_bit_code_calls_the_helper() {
     let mut machine = Machine::new(Mode::Long);
-    let (pc, region) = compile(&mut machine, &[0x67, 0xF3, MOVS]);
+    let (pc, region) = compile(&mut machine, &[0x64, ADDRESS_SIZE, 0xF3, MOVS]);
     assert_eq!(region.profile.class_at(pc), Some(InsnClass::Helper));
     let operands = Operands {
         rsi: 0x100,

@@ -1,8 +1,8 @@
 //! `CASP`, which compares and swaps a pair of registers.
 //!
-//! An AArch64 host executes it in its own encoding, see
-//! [`super::host::general_access`], unless one of its registers has another use
-//! there. SMIR has no operation for a pair of words, which is one doubleword.
+//! An AArch64 host with FEAT_LSE executes it in its own encoding, see
+//! [`super::host::general_access`]. SMIR has no operation for a pair of words,
+//! which is one doubleword.
 
 use super::host::base_register;
 use rax_smir::ir::flags::FlagUpdate;

@@ -2,15 +2,16 @@
 
 use std::collections::HashMap;
 
-use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{
     OpKind, SmirOp, X86OpHint, X86VecAlign, X86X87ControlKind, X86X87DataKind,
 };
 use rax_smir::ir::types::{
-    Address, ArchReg, BlockId, DispSize, MemWidth, OpWidth, SignExtend, SrcOperand, VLaneOp, VReg,
-    VecElementType, VecUnaryOp, VecWidth, X86Reg,
+    ArchReg, BlockId, MemWidth, SignExtend, VLaneOp, VReg, VecElementType, VecUnaryOp, VecWidth,
+    X86Reg,
 };
 use rax_smir::ir::{SmirBlock, SmirFunction};
+
+use super::maskmov::{X86MaskedByteStores, x86_masked_byte_stores};
 
 /// Exact host encoding selected for a helper-backed MMX memory source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,16 +30,6 @@ pub(crate) struct X86MmxMemorySourceSequence {
     pub(crate) consumed: usize,
     pub(crate) marker_offset: usize,
     pub(crate) encoding: X86MmxMemorySourceEncoding,
-}
-
-/// Exact lifted `MASKMOVQ mm, mm` sequence consumed by helper-backed lowering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct X86MmxMaskmovqSequence {
-    pub(crate) consumed: usize,
-    pub(crate) marker_offset: usize,
-    pub(crate) data_index: u8,
-    pub(crate) mask_index: u8,
-    pub(crate) address_size_32: bool,
 }
 
 fn mm_index(reg: VReg) -> Option<u8> {
@@ -222,203 +213,27 @@ pub(crate) fn is_enter_mmx_marker(op: &SmirOp) -> bool {
     ) && op.x86_hint.is_none()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum X86MmxMaskmovqAddressKind {
-    Rdi,
-    FsRdi,
-    GsRdi,
-}
-
-fn x86_mmx_maskmovq_lane_address_kind(
-    addr: &Address,
-    expected_base: VReg,
-    expected_disp: i64,
-) -> Option<X86MmxMaskmovqAddressKind> {
-    match addr {
-        Address::BaseOffset {
-            base,
-            offset,
-            disp_size: DispSize::Auto,
-        } if *base == expected_base && *offset == expected_disp => {
-            Some(X86MmxMaskmovqAddressKind::Rdi)
-        }
-        Address::SegmentRel {
-            segment: VReg::Arch(ArchReg::X86(segment @ (X86Reg::FsBase | X86Reg::GsBase))),
-            base: Some(base),
-            index: None,
-            scale: 1,
-            disp,
-        } if *base == expected_base && *disp == expected_disp => Some(match segment {
-            X86Reg::FsBase => X86MmxMaskmovqAddressKind::FsRdi,
-            X86Reg::GsBase => X86MmxMaskmovqAddressKind::GsRdi,
-            _ => return None,
-        }),
-        _ => None,
-    }
-}
-
-/// Validate the exact eight-lane `MASKMOVQ` expansion emitted by the x86-64
-/// lifter. Every temporary is single-definition/single-use, every active lane
-/// performs one ordered byte store, and the architectural MMX-state marker is
-/// last so a later fault preserves the instruction-boundary register state.
-/// An optional leading `And(RDI, 0xFFFF_FFFF)` plus per-lane W32 additions is
-/// consumed as the exact 32-bit address-size form. The lowerer reproduces those
-/// modulo-2^32 addresses in helper scratch state rather than materializing any
-/// virtual destination through the identity register map.
+/// Match the eight conditional byte stores of `MASKMOVQ mm, mm` and the marker
+/// of the MMX state behind them. The marker is the last operation, so a store
+/// that faults keeps the x87 state from before the instruction.
 pub(crate) fn x86_jit_mmx_maskmovq_sequence(
     block: &SmirBlock,
     index: usize,
     allow_mem: bool,
     virtual_definitions: &HashMap<VReg, usize>,
     virtual_uses: &HashMap<VReg, usize>,
-) -> Option<X86MmxMaskmovqSequence> {
+) -> Option<X86MaskedByteStores> {
     if !allow_mem {
         return None;
     }
-
-    let first = block.ops.get(index)?;
-    let guest_pc = first.guest_pc;
-    let (lane_ops_offset, address_size_32, address_base) = match &first.kind {
-        OpKind::And {
-            dst: truncated @ VReg::Virtual(_),
-            src1: VReg::Arch(ArchReg::X86(X86Reg::Rdi)),
-            src2: SrcOperand::Imm(0xFFFF_FFFF),
-            width: OpWidth::W64,
-            flags: FlagUpdate::None,
-        } if first.x86_hint.is_none()
-            && virtual_definitions.get(truncated) == Some(&1)
-            && virtual_uses.get(truncated) == Some(&8) =>
-        {
-            (1, true, *truncated)
-        }
-        _ => (0, false, VReg::Arch(ArchReg::X86(X86Reg::Rdi))),
-    };
-    let mut data_index = None;
-    let mut mask_index = None;
-    let mut address_kind = None;
-    let mut cursor = index + lane_ops_offset;
-    for lane in 0..8u8 {
-        let (lane_address_base, lane_disp) = if address_size_32 && lane != 0 {
-            let wrap = block.ops.get(cursor)?;
-            let wrapped = match &wrap.kind {
-                OpKind::Add {
-                    dst: temporary @ VReg::Virtual(_),
-                    src1,
-                    src2: SrcOperand::Imm(offset),
-                    width: OpWidth::W32,
-                    flags: FlagUpdate::None,
-                } if *src1 == address_base
-                    && *offset == i64::from(lane)
-                    && wrap.guest_pc == guest_pc
-                    && wrap.x86_hint.is_none() =>
-                {
-                    *temporary
-                }
-                _ => return None,
-            };
-            if virtual_definitions.get(&wrapped) != Some(&1)
-                || virtual_uses.get(&wrapped) != Some(&1)
-            {
-                return None;
-            }
-            cursor += 1;
-            (wrapped, 0)
-        } else {
-            (
-                address_base,
-                if address_size_32 { 0 } else { i64::from(lane) },
-            )
-        };
-
-        let mask_extract = block.ops.get(cursor)?;
-        let shift = block.ops.get(cursor + 1)?;
-        let data_extract = block.ops.get(cursor + 2)?;
-        let store = block.ops.get(cursor + 3)?;
-        if [mask_extract, shift, data_extract, store]
-            .iter()
-            .any(|op| op.guest_pc != guest_pc || op.x86_hint.is_some())
-        {
-            return None;
-        }
-
-        let (mask_byte, actual_mask_index) = match &mask_extract.kind {
-            OpKind::VExtractLane {
-                dst: temporary @ VReg::Virtual(_),
-                vec,
-                lane: actual_lane,
-                elem: VecElementType::I8,
-                sign: SignExtend::Zero,
-            } if *actual_lane == lane => (*temporary, mm_index(*vec)?),
-            _ => return None,
-        };
-        let active = match &shift.kind {
-            OpKind::Shr {
-                dst: temporary @ VReg::Virtual(_),
-                src,
-                amount: SrcOperand::Imm(7),
-                width: OpWidth::W64,
-                flags: FlagUpdate::None,
-            } if *src == mask_byte => *temporary,
-            _ => return None,
-        };
-        let (data_byte, actual_data_index) = match &data_extract.kind {
-            OpKind::VExtractLane {
-                dst: temporary @ VReg::Virtual(_),
-                vec,
-                lane: actual_lane,
-                elem: VecElementType::I8,
-                sign: SignExtend::Zero,
-            } if *actual_lane == lane => (*temporary, mm_index(*vec)?),
-            _ => return None,
-        };
-        let actual_address_kind = match &store.kind {
-            OpKind::PredStore {
-                src: SrcOperand::Reg(src),
-                cond,
-                addr,
-                width: MemWidth::B1,
-            } if *src == data_byte && *cond == active => {
-                x86_mmx_maskmovq_lane_address_kind(addr, lane_address_base, lane_disp)?
-            }
-            _ => return None,
-        };
-        if [mask_byte, active, data_byte].iter().any(|temporary| {
-            virtual_definitions.get(temporary) != Some(&1)
-                || virtual_uses.get(temporary) != Some(&1)
-        }) {
-            return None;
-        }
-
-        match mask_index {
-            None => mask_index = Some(actual_mask_index),
-            Some(index) if index == actual_mask_index => {}
-            Some(_) => return None,
-        }
-        match data_index {
-            None => data_index = Some(actual_data_index),
-            Some(index) if index == actual_data_index => {}
-            Some(_) => return None,
-        }
-        match address_kind {
-            None => address_kind = Some(actual_address_kind),
-            Some(kind) if kind == actual_address_kind => {}
-            Some(_) => return None,
-        }
-        cursor += 4;
-    }
-
-    let marker_offset = cursor - index;
-    let marker = block.ops.get(index + marker_offset)?;
-    if marker.guest_pc != guest_pc || !is_enter_mmx_marker(marker) {
+    let mut stores =
+        x86_masked_byte_stores(block, index, 8, mm_index, virtual_definitions, virtual_uses)?;
+    let marker = block.ops.get(index + stores.consumed)?;
+    if marker.guest_pc != block.ops[index].guest_pc || !is_enter_mmx_marker(marker) {
         return None;
     }
-    Some(X86MmxMaskmovqSequence {
-        consumed: marker_offset + 1,
-        marker_offset,
-        data_index: data_index?,
-        mask_index: mask_index?,
-        address_size_32,
-    })
+    stores.consumed += 1;
+    Some(stores)
 }
 
 pub(crate) fn x86_jit_mmx_maskmovq_sequence_len(
@@ -717,6 +532,7 @@ pub fn uses_x86_x87_environment_state_excluding(
                     | OpKind::X86FxRstor { .. }
                     | OpKind::X86XSave { .. }
                     | OpKind::X86XRstor { .. }
+                    | OpKind::X86XGetBv { .. }
             ) || crate::lower::x86_x87_helper_shape_valid(op)
         })
 }

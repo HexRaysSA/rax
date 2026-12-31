@@ -13,7 +13,7 @@
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::hash::FastHashMap;
 use crate::ir::SmirBlock;
-use crate::ir::ops::{ArmRuntimeOp, OpKind};
+use crate::ir::ops::{ArmHostAccess, ArmRuntimeOp, OpKind};
 use crate::ir::types::{Address, BlockId, OpWidth, SignExtend, VReg};
 use crate::lower::LowerError;
 use crate::lower::runs::{BlockRuns, Member, Run, lowest_address};
@@ -59,7 +59,7 @@ pub(super) struct SharedProbes {
 
 /// Whether no run contains accesses on both sides of `kind`. The other
 /// operations work on registers they name.
-fn ends_runs(kind: &OpKind) -> bool {
+pub(super) fn ends_runs(kind: &OpKind) -> bool {
     match kind {
         OpKind::Load { .. }
         | OpKind::LoadPair { .. }
@@ -70,6 +70,8 @@ fn ends_runs(kind: &OpKind) -> bool {
         | OpKind::ArmRuntime(ArmRuntimeOp::Load { .. })
         | OpKind::DivU { .. }
         | OpKind::DivS { .. } => false,
+        // Only the callbacks of the exclusive monitor drop translations.
+        OpKind::ArmHostAccess(access) => access.is_exclusive(),
         _ => {
             kind.reads_memory()
                 || kind.writes_memory()
@@ -79,9 +81,10 @@ fn ends_runs(kind: &OpKind) -> bool {
 }
 
 impl BlockProbes {
-    /// The runs of `block`, or `None` if it has none.
-    fn new(block: &SmirBlock) -> Option<Self> {
-        let runs = BlockRuns::new(block, ends_runs);
+    /// The runs of the accesses of `block` at positions for which `joins` holds, or
+    /// `None` if it has none.
+    fn new(block: &SmirBlock, joins: impl Fn(usize) -> bool) -> Option<Self> {
+        let runs = BlockRuns::of_accesses(block, ends_runs, joins);
         if runs.is_empty() {
             return None;
         }
@@ -99,10 +102,16 @@ impl BlockProbes {
 }
 
 impl SharedProbes {
-    pub(super) fn new<'a>(blocks: impl Iterator<Item = &'a SmirBlock>) -> Self {
+    /// The shared probes of the accesses for which `joins` holds, given the block and
+    /// the position in it.
+    pub(super) fn new<'a>(
+        blocks: impl Iterator<Item = &'a SmirBlock>,
+        joins: impl Fn(BlockId, usize) -> bool,
+    ) -> Self {
         let mut probes = Self::default();
         for block in blocks {
-            if let Some(runs) = BlockProbes::new(block) {
+            let runs = BlockProbes::new(block, |position| joins(block.id, position));
+            if let Some(runs) = runs {
                 probes.blocks.insert(block.id, runs);
             }
         }
@@ -225,7 +234,9 @@ impl Aarch64Lowerer {
             )?;
             let mut probe = match recent {
                 Some(probe) => probe,
-                None => self.emit_range_probe(table, &lowest, operands, run.span, false, result)?,
+                None => self.emit_range_probe(
+                    guest_pc, table, &lowest, operands, run.span, false, result,
+                )?,
             };
             probe.shared = Some(HostAddress {
                 register,
@@ -261,6 +272,7 @@ impl Aarch64Lowerer {
             scratches,
             host_addr: register,
             index: None,
+            index_is_scaled: false,
             offset: 0,
             free,
             branch_sites: vec![(missing, SlowBranchKind::Cbz(register))],
@@ -312,6 +324,17 @@ impl Aarch64Lowerer {
                 is_load,
             } => {
                 self.lower_checked_vector_pair(guest_pc, registers, addr, width, is_load)?;
+                true
+            }
+            FastTlbAccess::Transfer { host, .. } => {
+                // An access with a writeback belongs to no run.
+                let access = ArmHostAccess {
+                    host,
+                    address: addr.clone(),
+                    writeback: None,
+                    unprivileged: false,
+                };
+                self.lower_host_access(guest_pc, &access)?;
                 true
             }
             FastTlbAccess::Swap(_)
@@ -373,7 +396,7 @@ mod tests {
         for (index, (pc, kind)) in ops.into_iter().enumerate() {
             block.push_op(SmirOp::new(OpId(index as u16), pc, kind));
         }
-        let mut probes = SharedProbes::new([&block].into_iter());
+        let mut probes = SharedProbes::new([&block].into_iter(), |_, _| true);
         probes.registers = registers.to_vec();
         probes.begin_block(Some(block.id));
         probes
@@ -420,6 +443,34 @@ mod tests {
         // Accesses of different objects or far from each other.
         assert_eq!(probes_of((1..5).map(|base| load(base, 0)).collect()), 4);
         assert_eq!(probes_of(vec![load(1, 0), load(1, 256)]), 2);
+    }
+
+    #[test]
+    fn an_access_in_its_encoding_belongs_to_a_run() {
+        let access = |host, offset, unprivileged| {
+            OpKind::ArmHostAccess(ArmHostAccess {
+                host,
+                address: Address::BaseOffset {
+                    base: x(1),
+                    offset,
+                    disp_size: DispSize::Auto,
+                },
+                writeback: None,
+                unprivileged,
+            })
+        };
+        const LDR_S3: u32 = 0xbd40_0003;
+        const LDR_X3: u32 = 0xf940_0003;
+        const LDAR_X3: u32 = 0xc8df_fc03;
+        let singles = (0..4).map(|index| access(LDR_S3, 4 * index, false));
+        assert_eq!(probes_of(singles.collect()), 1);
+        let single = access(LDR_S3, 8, false);
+        assert_eq!(probes_of(vec![load(1, 0), single, load(1, 16)]), 1);
+        // Others have more conditions, but keep the translation of the run.
+        let unprivileged = access(LDR_X3, 8, true);
+        assert_eq!(probes_of(vec![load(1, 0), unprivileged, load(1, 16)]), 2);
+        let ordered = access(LDAR_X3, 8, false);
+        assert_eq!(probes_of(vec![load(1, 0), ordered, load(1, 16)]), 2);
     }
 
     #[test]

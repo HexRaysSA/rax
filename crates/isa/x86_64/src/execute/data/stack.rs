@@ -4,17 +4,10 @@ use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
-use crate::execute::system::{
-    X86SegmentLoadTarget, X86SegmentSelectorLoadFault, X86SystemDescriptorFault,
-};
 use crate::linear::is_canonical_range;
 
 fn long_mode_stack_write_is_canonical(rsp: u64, width: u8) -> bool {
     is_canonical_range(rsp.wrapping_sub(width.into()), width.into())
-}
-
-fn long_mode_stack_read_is_canonical(rsp: u64, width: u8) -> bool {
-    is_canonical_range(rsp, width.into())
 }
 
 /// PUSH r64 (0x50-0x57)
@@ -41,7 +34,8 @@ pub fn push_r64(
     Ok(None)
 }
 
-fn segment_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
+/// Size of a stack element of PUSH and POP, also of a segment register.
+pub(crate) fn stack_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
     let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
     let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
 
@@ -49,23 +43,6 @@ fn segment_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
         // Intel defines REX.W/REX2.W as taking precedence over 66H. The
         // default is already 64 bits, so W is observable only for the combined
         // 66+W encoding.
-        if ctx.any_rex_w() || !ctx.operand_size_override {
-            8
-        } else {
-            2
-        }
-    } else {
-        let default_16bit = !vcpu.sregs.cs.db;
-        let is_16bit = default_16bit ^ ctx.operand_size_override;
-        if is_16bit { 2 } else { 4 }
-    }
-}
-
-pub(crate) fn stack_op_size(vcpu: &X86_64Vcpu, ctx: &InsnContext) -> u8 {
-    let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
-    let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
-
-    if in_64bit_mode {
         if ctx.operand_size_override && !ctx.any_rex_w() {
             2
         } else {
@@ -98,7 +75,7 @@ pub fn push_sreg(
         return Ok(None);
     }
 
-    let op_size = segment_op_size(vcpu, ctx);
+    let op_size = stack_op_size(vcpu, ctx);
     if in_64bit_mode && !long_mode_stack_write_is_canonical(vcpu.regs.rsp, op_size) {
         vcpu.inject_exception(12, Some(0))?;
         return Ok(None);
@@ -114,106 +91,6 @@ pub fn push_sreg(
                 op_size
             )));
         }
-    }
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-/// POP Sreg (ES/SS/DS/FS/GS)
-pub fn pop_sreg(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    sreg: u8,
-) -> Result<Option<VcpuExit>> {
-    let in_long_mode = (vcpu.sregs.efer & 0x400) != 0;
-    let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
-
-    if in_64bit_mode && segment_invalid_in_64bit(sreg) {
-        // POP ES/CS/SS/DS invalid in 64-bit mode - inject #UD
-        // Don't advance RIP - exception should point to faulting instruction
-        vcpu.inject_exception(6, None)?; // #UD = vector 6
-        return Ok(None);
-    }
-
-    let target = match sreg {
-        0 => X86SegmentLoadTarget::Es,
-        2 => X86SegmentLoadTarget::Ss,
-        3 => X86SegmentLoadTarget::Ds,
-        4 => X86SegmentLoadTarget::Fs,
-        5 => X86SegmentLoadTarget::Gs,
-        _ => {
-            return Err(Error::Emulator(format!(
-                "invalid POP segment register: {sreg}"
-            )));
-        }
-    };
-
-    let op_size = segment_op_size(vcpu, ctx);
-    if !matches!(op_size, 2 | 4 | 8) {
-        return Err(Error::Emulator(format!("invalid POP Sreg size: {op_size}")));
-    }
-    let stack_offset = vcpu.stack_pointer_offset();
-    let stack_address_size = if vcpu.sregs.cs.l {
-        8
-    } else if vcpu.sregs.ss.db {
-        4
-    } else {
-        2
-    };
-    let stack_address = if vcpu.sregs.cs.l {
-        stack_offset
-    } else {
-        vcpu.segment_linear(vcpu.sregs.ss.base, stack_offset)
-    };
-    if in_64bit_mode && !long_mode_stack_read_is_canonical(stack_address, op_size) {
-        vcpu.inject_exception(12, Some(0))?;
-        return Ok(None);
-    }
-    let value = vcpu.read_mem(stack_address, op_size)? as u16;
-
-    match vcpu.load_segment_selector(target, value, false) {
-        Ok(()) => {}
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::GeneralProtection { error_code },
-        )) => {
-            vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::SegmentNotPresent { error_code },
-        )) => {
-            vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::StackSegment { error_code }) => {
-            vcpu.inject_exception(12, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Memory(error)) => return Err(error),
-        Err(X86SegmentSelectorLoadFault::NativeDeopt) => {
-            unreachable!("direct segment load cannot request native deoptimization")
-        }
-    }
-
-    let new_stack_offset = match stack_address_size {
-        2 => u64::from((stack_offset as u16).wrapping_add(u16::from(op_size))),
-        4 => u64::from((stack_offset as u32).wrapping_add(u32::from(op_size))),
-        8 => stack_offset.wrapping_add(u64::from(op_size)),
-        _ => unreachable!("x86 stack-address width changed"),
-    };
-    // POP SS can change SS.B. The stack read and pointer increment both use
-    // the pre-instruction stack-address size, so commit without consulting the
-    // newly loaded descriptor.
-    match stack_address_size {
-        2 => {
-            vcpu.regs.rsp = (vcpu.regs.rsp & !0xFFFF) | (new_stack_offset & 0xFFFF);
-        }
-        4 => vcpu.regs.rsp = new_stack_offset & 0xFFFF_FFFF,
-        8 => vcpu.regs.rsp = new_stack_offset,
-        _ => unreachable!("x86 stack-address width changed"),
-    }
-    if matches!(target, X86SegmentLoadTarget::Ss) {
-        vcpu.inhibit_events_after_stack_segment_load();
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)

@@ -15,6 +15,7 @@ pub mod icache;
 pub use events::Event;
 mod interrupts;
 mod locks;
+mod native;
 mod subsystem;
 pub use locks::LockPoll;
 mod tags;
@@ -220,7 +221,9 @@ impl Hardware {
         }
     }
 
-    fn writable(index: u8) -> u32 {
+    /// Bits of an S register that a transfer writes. The others keep their
+    /// value, except in ELR, where they become zero.
+    pub fn writable(index: u8) -> u32 {
         match index {
             2 => 0x00ff_00ff, // STID
             // S-register transfers on pre-V81 cores preserve the high

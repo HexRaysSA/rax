@@ -1,17 +1,25 @@
 //! Code of the blocks between the copies of a loop.
 
-use super::super::analysis::{PAGE_ADDENDS, PAGE_COUNT, guest_int};
+use super::super::analysis::{PAGE_ADDENDS, PAGE_COUNT};
 use super::super::masm::{Alu, Cc, DivResults, Gpr, Masm, Shift};
 use super::super::{Engine, frame};
-use super::{Role, Stream};
 use crate::ir::types::BlockId;
 use crate::lower::LowerError;
+use crate::optimize::page_loops::{Role, Stream};
 
 const PAGE_BYTES: u64 = 4096;
+/// Iterations that run in the slow copy before the first guard, less one.
+const FIRST_ITERATIONS: u64 = 2;
 /// Iterations that run in the slow copy after a guard found a translation
 /// missing, less one. The guard costs about as much as the translations of three
 /// iterations.
 const ITERATIONS_AFTER_MISS: u64 = 1;
+/// The same when the last page of a table has no translation. The loop may
+/// hardly ever use it.
+const ITERATIONS_AFTER_UNUSED: u64 = 31;
+/// Largest table that is looked up like one access. Few of them lie in two
+/// pages.
+const MIN_SPLIT_SPAN: u32 = 64;
 /// Most iterations of the fast copy after one guard, less one. The hart does not
 /// see requests of others while they run.
 const MOST_ITERATIONS: u64 = 1023;
@@ -65,15 +73,22 @@ impl<'a, M: Masm> Engine<'a, M> {
         let Some(pages) = self.pages else {
             return super::super::unsupported("page block without a loop");
         };
-        let Role::Guard(index) = role else {
-            return self.count_iteration(role, None, next);
-        };
-        let found = &pages.loops[index];
-        // The runtime takes back the translation for writes of a page that it
-        // reserves, so that stores of this hart end the reservation.
-        self.settle_reservation();
-        self.translate_streams(&found.streams, found.slow)?;
-        self.continue_at(found.fast, next)
+        match role {
+            Role::Enter(index) => {
+                self.set_page_count(FIRST_ITERATIONS);
+                self.continue_at(pages.loops[index].slow, next)
+            }
+            Role::Guard(index) => {
+                let found = &pages.loops[index];
+                // The runtime takes back the translation for writes of a page
+                // that it reserves, so that stores of this hart end the
+                // reservation.
+                self.settle_reservation();
+                self.translate_streams(&found.streams, found.slow)?;
+                self.continue_at(found.fast, next)
+            }
+            Role::Step(_) | Role::Wait(_) => self.count_iteration(role, None, next),
+        }
     }
 
     /// Whether a jump to `target` counts an iteration in front of it.
@@ -84,7 +99,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     fn iteration_role(&self, target: BlockId) -> Option<Role> {
         self.pages?
             .role(target)
-            .filter(|role| !matches!(role, Role::Guard(_)))
+            .filter(|role| matches!(role, Role::Step(_) | Role::Wait(_)))
     }
 
     /// Jump to `target`, or do what it does when it only counts an iteration.
@@ -112,7 +127,12 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.continue_at(target, next)
     }
 
-    fn continue_at(&mut self, target: BlockId, next: Option<BlockId>) -> Result<(), LowerError> {
+    /// Jump to `target`, which does not count iterations, unless it follows.
+    pub(in super::super) fn continue_at(
+        &mut self,
+        target: BlockId,
+        next: Option<BlockId>,
+    ) -> Result<(), LowerError> {
         if next != Some(target) {
             let label = self.block_label(target)?;
             self.m.jump(label);
@@ -132,7 +152,7 @@ impl<'a, M: Masm> Engine<'a, M> {
             return super::super::unsupported("page block without a loop");
         };
         let (index, is_fast) = match role {
-            Role::Guard(index) | Role::Wait(index) => (index, false),
+            Role::Enter(index) | Role::Guard(index) | Role::Wait(index) => (index, false),
             Role::Step(index) => (index, true),
         };
         let found = &pages.loops[index];
@@ -162,22 +182,39 @@ impl<'a, M: Masm> Engine<'a, M> {
         slow: BlockId,
     ) -> Result<(), LowerError> {
         let slow = self.block_label(slow)?;
-        let missing = self.cold(move |e| {
-            e.set_page_count(ITERATIONS_AFTER_MISS);
-            e.m.jump(slow);
-            Ok(())
-        });
+        let continue_slowly = |e: &mut Self, count: u64| {
+            e.cold(move |e| {
+                e.set_page_count(count);
+                e.m.jump(slow);
+                Ok(())
+            })
+        };
+        let missing = continue_slowly(self, ITERATIONS_AFTER_MISS);
         self.set_page_count(MOST_ITERATIONS);
         for (index, stream) in streams.iter().enumerate() {
             let address = self.stream_address(stream)?;
             let table = self.tlb_table(stream.writes, M::T1);
-            let addend = self.m.probe_tlb(table, address, stream.span, missing);
+            let may_split = stream.step == (0, 0) && stream.span > MIN_SPLIT_SPAN;
+            let span = if may_split { 1 } else { stream.span };
+            let addend = self.m.probe_tlb(table, address, span, missing);
             match self.regions.int_pins[PAGE_ADDENDS + index] {
                 Some(host) => self.m.mov(host, addend),
                 None => {
                     let slot = frame::PAGE_ADDENDS + 8 * index as i32;
                     self.m.store(addend, M::FRAME, slot, 8);
                 }
+            }
+            if may_split {
+                // The first and the last byte can lie in two pages.
+                let last = i64::from(stream.span) - 1;
+                self.m.alu_imm(Alu::Add, true, M::T0, address, last);
+                let unused = continue_slowly(self, ITERATIONS_AFTER_UNUSED);
+                let table = self.tlb_table(stream.writes, M::T1);
+                let addend = self.m.probe_tlb(table, M::T0, 1, unused);
+                let first = self.page_addend(index, M::T1);
+                self.m.cmp(true, addend, first);
+                let split = continue_slowly(self, MOST_ITERATIONS);
+                self.m.jump_if(Cc::Ne, split);
             }
             self.limit_page_count(stream, address);
         }
@@ -188,9 +225,9 @@ impl<'a, M: Masm> Engine<'a, M> {
     /// register.
     fn stream_address(&mut self, stream: &Stream) -> Result<Gpr, LowerError> {
         let mut sum = None;
-        for &(n, shift) in &stream.terms {
+        for &(register, shift) in &stream.terms {
             let scratch = if sum.is_none() { M::T0 } else { M::T1 };
-            let value = self.value(guest_int(n), scratch)?;
+            let value = self.value(register, scratch)?;
             sum = Some(match (sum, shift) {
                 (None, 0) => value,
                 (None, _) => {

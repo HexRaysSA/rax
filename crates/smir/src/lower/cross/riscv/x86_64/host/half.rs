@@ -1,4 +1,5 @@
-//! Scalar binary16 operations with the F16C conversions.
+//! Scalar binary16 operations with the F16C conversions. Hosts without them
+//! compute in integers.
 //!
 //! Operands are converted to binary32, which is exact, and results are
 //! converted back in the rounding mode of MXCSR. Binary32 has at least twice
@@ -18,10 +19,10 @@
 //! both directions. Sums of vector elements use a register with other elements,
 //! so arithmetic clears those first.
 
-use super::Assembler;
 use super::encoding::{Op, Rm, op};
-use super::simd::{MXCSR_MODE, PXOR, float_opcode, merge_zeros, repeat, scalar};
-use crate::lower::cross::riscv::engine::masm::{Farith, Fsz, Gpr, Masm, Round, Simd};
+use super::simd::{MXCSR_MODE, PAND, POR, PXOR, float_opcode, merge_zeros, repeat, scalar};
+use super::{A, Assembler};
+use crate::lower::cross::riscv::engine::masm::{Cc, Farith, Fsz, Gpr, Masm, Round, Shift, Simd};
 
 pub(super) const VCVTPH2PS: Op = op(0x66, 2, 0x13);
 /// The destination is the ModRM operand.
@@ -95,8 +96,43 @@ impl Assembler {
         self.half_from_double(dst, dst);
     }
 
+    /// Convert the lowest binary16 lane to binary64 without F16C. A number with a
+    /// binary16 significand and exponent field in the place of the ones of binary32
+    /// is too small by the difference of the biases, also if it is subnormal.
+    fn widen_half_with_product(&mut self, dst: Simd, src: Simd) {
+        const MULSS: Op = op(0xf3, 1, 0x59);
+        const SPECIAL: i32 = 0x7c00;
+        /// The sign and the places of the binary16 significand and exponent.
+        const PLACES: u64 = 0x8fff_e000;
+        let done = self.new_label();
+        self.fmov_to_gpr(false, A, src);
+        self.shift_by_immediate(Shift::Shl, false, A, A, 16);
+        self.shift_by_immediate(Shift::Sar, false, A, A, 3);
+        self.fmov_from_gpr(false, dst, A);
+        let places = self.repeated(PLACES);
+        self.three(PAND, dst, dst, places);
+        let bias = self.repeated(2f32.powi(127 - 15).to_bits().into());
+        self.three(MULSS, dst, dst, bias);
+        self.group_one(4, false, Rm::Reg(A), SPECIAL << 13);
+        self.group_one(7, false, Rm::Reg(A), SPECIAL << 13);
+        self.jump_if(Cc::Ne, done);
+        // An infinity or a NaN has the largest exponent field in both formats.
+        let infinity = self.repeated(Fsz::S.infinity());
+        self.three(POR, dst, dst, infinity);
+        self.bind(done);
+        self.fconvert(Fsz::D, dst, Fsz::S, dst);
+    }
+
     /// Convert between binary16 and another format.
     pub(super) fn convert_half(&mut self, dst_size: Fsz, dst: Simd, src_size: Fsz, src: Simd) {
+        if !self.features.f16c {
+            debug_assert_eq!(src_size, Fsz::H);
+            self.widen_half_with_product(dst, src);
+            if dst_size == Fsz::S {
+                self.fconvert(Fsz::S, dst, Fsz::D, dst);
+            }
+            return;
+        }
         match (dst_size, src_size) {
             (Fsz::H, Fsz::D) => self.half_from_double(dst, src),
             (Fsz::H, _) => {

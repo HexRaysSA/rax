@@ -181,3 +181,41 @@ fn native_pkru_fault_guards_handoff_precisely_without_partial_commit() {
         assert_eq!(regs.rflags & (0x08D5 | (1 << 10)), 0x08D5 | (1 << 10));
     }
 }
+
+/// The inline TLB has only pages that the keys permit, so other keys need another
+/// one. RDPKRU changes no key.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[test]
+fn a_region_ends_behind_wrpkru_only() {
+    use crate::admission::{ExecMem, GuestRegs};
+
+    let next = OpKind::Dec {
+        dst: x86(X86Reg::Rbx),
+        src: x86(X86Reg::Rbx),
+        width: OpWidth::W64,
+        flags: FlagUpdate::All,
+    };
+    for write in [false, true] {
+        let function = compact::counted(&[vec![pkru_kind(write)], vec![next.clone()]], None);
+        let (first, exit) = (&function.blocks[0], &function.blocks[2]);
+        let mut lowerer = X86_64Lowerer::new();
+        lowerer.set_jit_fault_deopt_guards(true);
+        lowerer.set_native_exits([(exit.id, exit.guest_pc)].into());
+        let lowered = lowerer.lower_function(&function).expect("PKRU and DEC");
+        assert!(lowered.relocations.is_empty());
+        let code = lowerer.finalize().expect("finalize");
+        let exec = ExecMem::new(&code).expect("executable memory");
+        let mut regs = GuestRegs {
+            cr4: 1 << 22,
+            pkru: 1,
+            ..GuestRegs::default()
+        };
+        (regs.gpr[0], regs.gpr[3]) = (4, 9);
+        exec.run(lowered.entry_offset, &mut regs);
+        let (count, pkru) = if write { (1, 4) } else { (2, 1) };
+        assert_eq!(regs.retired_count, count, "write={write}");
+        assert_eq!(regs.exit_pc, first.guest_pc + count, "write={write}");
+        assert_eq!(regs.gpr[3], 10 - count, "write={write}");
+        assert_eq!(regs.pkru, pkru, "write={write}");
+    }
+}

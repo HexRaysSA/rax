@@ -284,7 +284,8 @@ fn accesses_reach_the_device_once() {
                 boards.pair.both(|cpu| cpu.sleeping = false);
             }
         }
-        assert_eq!(stats(&boards.pair.native).failed, 0);
+        let counts = stats(&boards.pair.native);
+        assert_eq!((counts.failed, counts.interpreted, counts.cold), (0, 0, 0));
         accesses += boards.logs[0].lock().unwrap().len();
     }
     println!("{accesses} accesses of the device");
@@ -309,7 +310,8 @@ fn programs_reach_the_device_once() {
             }
             set_devices(&mut boards.pair, &mut random);
             let jit = boards.pair.native.jit.as_mut().unwrap();
-            jit.hot_arrivals = 1 + random.below(3);
+            let arrivals = random.below(4);
+            jit.hot_arrivals = arrivals;
             jit.verify = random.below(4) == 0;
             boards.pair.enter(CODE, 0);
             for round in 0..40 {
@@ -329,8 +331,10 @@ fn programs_reach_the_device_once() {
                     restart(&mut boards.pair, &mut random);
                 }
             }
-            native += stats(&boards.pair.native).native;
-            assert_eq!(stats(&boards.pair.native).failed, 0, "{program:x?}");
+            let counts = stats(&boards.pair.native);
+            native += counts.native;
+            assert_eq!((counts.failed, counts.interpreted), (0, 0), "{program:x?}");
+            assert!(arrivals != 0 || counts.cold == 0, "{program:x?}");
             compile_eagerly(&mut boards.pair.native);
             boards.pair.native.jit.as_mut().unwrap().stats = Stats::default();
         }

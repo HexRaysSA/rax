@@ -2,14 +2,15 @@
 //! block, and accesses to fields of that CPU.
 
 use crate::abi::aarch64::Aarch64GuestRegs;
+use crate::abi::aarch64::level_tables::A64LevelTables;
 use crate::abi::aarch64::pauth_results::A64PauthLookup;
 use crate::ir::ops::{ArmCpuField, ArmRuntimeOp};
-use crate::ir::types::{OpWidth, VReg};
+use crate::ir::types::{DispSize, OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
-use super::asm::Mem;
+use super::asm::{Mem, X0};
 use super::{A64_CTX_OFFSET, A64_PC_OFFSET, ACC, ADDR, Aarch64X86_64Lowerer, B0, HI, RHS, STATE};
 
 /// Where a guest instruction is.
@@ -139,7 +140,41 @@ impl Aarch64X86_64Lowerer {
             ArmRuntimeOp::Load { dst, field } => self.lower_load_field(dst, field),
             ArmRuntimeOp::Store { src, field } => self.lower_store_field(src, field),
             ArmRuntimeOp::Sequence(ref sequence) => self.lower_sequence(guest_pc, sequence),
+            ArmRuntimeOp::SelectLevel { offset, sets_event } => {
+                self.lower_level_selection(offset, sets_event)
+            }
+            ArmRuntimeOp::SelectRegions { offset } => {
+                let mem = self.field_mem(ArmCpuField { offset, bytes: 8 })?;
+                let mut e = self.asm();
+                e.emit_mov_rm(ACC, mem.base, mem.disp, OpWidth::W64);
+                let slot = Aarch64GuestRegs::JUMP_TABLE_PTR_OFFSET;
+                e.emit_mov_mr(STATE, slot, ACC, OpWidth::W64);
+                Ok(())
+            }
         }
+    }
+
+    /// Copy the [`A64LevelTables`] at `offset` in the CPU to the guest state, and set
+    /// the event register if `sets_event`.
+    fn lower_level_selection(&mut self, offset: u32, sets_event: bool) -> Result<(), LowerError> {
+        let tables = i32::try_from(offset)
+            .ok()
+            .filter(|offset| offset.checked_add(A64LevelTables::BYTES as i32).is_some())
+            .ok_or_else(|| LowerError::UnsupportedOp {
+                op: format!("AArch64 tables of an exception level at {offset:#x}"),
+            })?;
+        let mut e = self.asm();
+        e.emit_mov_rm(HI, STATE, A64_CTX_OFFSET, OpWidth::W64);
+        for (field, slot) in A64LevelTables::COPIES {
+            e.emit_mov_rm(ACC, HI, tables + field, OpWidth::W64);
+            e.emit_mov_mr(STATE, slot, ACC, OpWidth::W64);
+        }
+        if sets_event {
+            let register = tables + A64LevelTables::EVENT_REGISTER_OFFSET;
+            e.emit_mov_rm(ACC, HI, register, OpWidth::W64);
+            e.emit_mov_mi_disp(ACC, 0, DispSize::Auto, 1, OpWidth::W8);
+        }
+        Ok(())
     }
 
     fn field_mem(&mut self, field: ArmCpuField) -> Result<Mem, LowerError> {
@@ -175,6 +210,29 @@ impl Aarch64X86_64Lowerer {
             _ => OpWidth::W64,
         };
         self.asm().emit_mov_mr(mem.base, mem.disp, value, width);
+        Ok(())
+    }
+
+    /// Load a field of 16 bytes to the vector register `dst`.
+    pub(super) fn lower_load_vector_field(
+        &mut self,
+        dst: VReg,
+        field: ArmCpuField,
+    ) -> Result<(), LowerError> {
+        let mem = self.field_mem(field)?;
+        let work = self.dst_vector(dst, X0);
+        self.load_vector128(work, mem);
+        self.write_vector(dst, work)
+    }
+
+    pub(super) fn lower_store_vector_field(
+        &mut self,
+        src: VReg,
+        field: ArmCpuField,
+    ) -> Result<(), LowerError> {
+        let mem = self.field_mem(field)?;
+        let value = self.read_vector(src, X0)?;
+        self.store_vector128(mem, value);
         Ok(())
     }
 }

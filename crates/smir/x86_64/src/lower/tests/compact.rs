@@ -221,7 +221,8 @@ fn a_guest_call_takes_few_bytes_at_its_site() {
     };
     let site = |form| (calls(form, 9) - calls(form, 1)) / 8;
     assert_eq!(site(Form::Compact), 26);
-    assert!(site(Form::Shared) > 100, "{}", site(Form::Shared));
+    assert_eq!(site(Form::Shared), 26);
+    assert!(site(Form::Inline) > 100, "{}", site(Form::Inline));
 }
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
@@ -254,6 +255,9 @@ pub(super) mod native {
         pub(in crate::lower::tests) accesses: usize,
         /// Number of the call that a helper refuses, from 1.
         pub(in crate::lower::tests) refused: usize,
+        /// The second page has the bytes of the third one, so that its distance to
+        /// the host is not that of the first one.
+        pub(in crate::lower::tests) is_moved: bool,
     }
 
     impl Memory {
@@ -264,19 +268,30 @@ pub(super) mod native {
                     .collect(),
                 accesses: 0,
                 refused: 0,
+                is_moved: false,
             }
         }
 
-        pub(in crate::lower::tests) fn read(&self, addr: u64, size: usize) -> u64 {
+        /// Place of the byte at a guest address.
+        fn place(&self, addr: u64) -> usize {
             let offset = (addr - BASE) as usize;
+            let is_moved = self.is_moved && offset >> 12 == 1;
+            offset + if is_moved { 0x1000 } else { 0 }
+        }
+
+        pub(in crate::lower::tests) fn read(&self, addr: u64, size: usize) -> u64 {
             let mut value = [0; 8];
-            value[..size].copy_from_slice(&self.bytes[offset..offset + size]);
+            for (byte, addr) in value[..size].iter_mut().zip(addr..) {
+                *byte = self.bytes[self.place(addr)];
+            }
             u64::from_le_bytes(value)
         }
 
         pub(in crate::lower::tests) fn write(&mut self, addr: u64, value: u64, size: usize) {
-            let offset = (addr - BASE) as usize;
-            self.bytes[offset..offset + size].copy_from_slice(&value.to_le_bytes()[..size]);
+            for (byte, addr) in value.to_le_bytes()[..size].iter().zip(addr..) {
+                let place = self.place(addr);
+                self.bytes[place] = *byte;
+            }
         }
 
         /// Table with the first two pages. An access to the third one and one
@@ -284,9 +299,10 @@ pub(super) mod native {
         pub(in crate::lower::tests) fn table(&self) -> Vec<Entry> {
             let mut table = vec![INVALID; 1024];
             for page in [BASE, BASE + 0x1000] {
+                let host = self.bytes.as_ptr() as u64 + self.place(page) as u64;
                 table[(page >> 12) as usize & 0x3FF] = Entry {
                     tag: page,
-                    addend: (self.bytes.as_ptr() as u64).wrapping_sub(BASE),
+                    addend: host.wrapping_sub(page),
                 };
             }
             table
@@ -709,11 +725,11 @@ pub(super) mod native {
 
     #[test]
     fn a_run_of_instructions_is_counted_once() {
-        // `lea rcx, [rcx + disp8]` between a load and a store of the count, and
-        // the same with RDX in the code of an exit.
+        // `lea rcx, [rcx + disp8]` between a load and a store of the count, in the
+        // code of the exit
         let (code, _) = lower(Form::Shared, &counted(&loads(4), None));
-        assert_eq!(count(&code, &[0x48, 0x8D, 0x49]), 0);
-        assert_eq!(count(&code, &[0x48, 0x8D, 0x52, 0x04]), 1);
+        assert_eq!(count(&code, &[0x48, 0x8D, 0x49]), 1);
+        assert_eq!(count(&code, &[0x48, 0x8D, 0x49, 0x04]), 1);
     }
 
     /// `lahf; seto al`

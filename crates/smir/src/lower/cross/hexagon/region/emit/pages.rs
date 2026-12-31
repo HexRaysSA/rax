@@ -26,6 +26,16 @@ impl<M: Machine> Emission<'_, M> {
         Recent { page, distance }
     }
 
+    /// The register with the distance from guest to host addresses, if the page
+    /// of the stream needs no check. The outer None stands for a packet that
+    /// exceeds a limit of the region.
+    pub(super) fn known_page(&mut self, stream: Option<Stream>) -> Option<Option<Phys>> {
+        match stream.and_then(|stream| stream.known) {
+            Some(distance) => self.get(distance).map(Some),
+            None => Some(None),
+        }
+    }
+
     /// Find the page of an access, or leave the packet if the table does not
     /// have it. Returns the register with the distance from guest to host
     /// addresses, which the next operation of the machine has to use.
@@ -36,8 +46,7 @@ impl<M: Machine> Emission<'_, M> {
         probe: Probe,
         stream: Option<Stream>,
     ) -> Phys {
-        let miss = self.machine.label();
-        self.miss(miss, address, Need::Page(probe));
+        let miss = self.miss(address, Need::Page(probe));
         let Some(stream) = stream else {
             return self.machine.find_page(scratch, address, probe, miss);
         };

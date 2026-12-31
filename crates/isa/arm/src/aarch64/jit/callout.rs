@@ -12,7 +12,7 @@
 //! deadline or made an interrupt deliverable.
 
 use super::*;
-use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
+use crate::aarch64::execute::math::mask_fpsr;
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 
@@ -153,7 +153,7 @@ impl AArch64Cpu {
         if !with_fp {
             return;
         }
-        registers.fpcr = u64::from(mask_fpcr(self.fpcr));
+        registers.fpcr = self.native_fpcr();
         registers.fpsr = u64::from(mask_fpsr(self.fpsr));
         for (index, value) in self.v.iter().enumerate().take(NUM_SIMD_REGS) {
             registers.v[2 * index] = *value as u64;
@@ -203,6 +203,7 @@ pub(crate) unsafe extern "C" fn rax_a64_exec_fallback_insn(
     cpu.jit_provide_user_tables(registers);
     cpu.load_native_registers(registers, with_fp);
     cpu.jit_select_pauth_results(registers);
+    cpu.jit_open_levels();
 
     match result {
         Ok(CpuExit::Continue) => {

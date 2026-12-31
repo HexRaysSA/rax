@@ -2,16 +2,14 @@
 //! NaNs, infinities, zeros, numbers at the ends of a format, registers that are
 //! not NaN-boxed and numbers out of the range of an integer. Generated code has
 //! to compute them with the flags of direct execution and without a call.
-//!
-//! In a mode that the host does not use, the runtime computes the results at the
-//! ends of a format.
+
+use std::cell::Cell;
 
 use rax_model_riscv::Isa;
 use rax_model_riscv::float::{F16, F32, F64, Fmt, RoundingMode, sf_div, sf_mul};
 
 use super::inline::{M1, M2, MF2, OPFVF, OPFVV, check_unless, fill, op_v, set_type};
 use super::walker::{Random, State};
-use crate::cpu::RiscVCpu;
 
 /// Binary interchange format by the base-2 logarithm of its size in bytes.
 #[derive(Clone, Copy, Debug)]
@@ -55,6 +53,17 @@ impl Format {
     fn number(self, exponent: i64, fraction: u64) -> u64 {
         let one = (self.one() >> self.significand()) as i64;
         ((one + exponent) as u64) << self.significand() | fraction >> (64 - self.significand())
+    }
+
+    /// [`Self::number`] also below the normal range, where the number has fewer
+    /// digits.
+    fn small_number(self, exponent: i64, fraction: u64) -> u64 {
+        let least = 2 - (1 << (self.bits() - self.significand() - 2));
+        if exponent >= least {
+            return self.number(exponent, fraction);
+        }
+        let digits = self.least_normal() | fraction >> (64 - self.significand());
+        digits.checked_shr((least - exponent) as u32).unwrap_or(0)
     }
 
     /// Number of a random class.
@@ -232,22 +241,23 @@ struct OtherMode {
 }
 
 impl OtherMode {
-    /// Flags and a mode with which the host rounds to nearest.
+    /// Flags and a mode that the instruction does not use, unless it is the one
+    /// that it names.
     fn fcsr(&self, random: &mut Random) -> u32 {
-        let frm = if self.is_dynamic || random.one_in(4) {
-            AWAY
-        } else {
-            0
+        let frm = match random.below(3) {
+            _ if self.is_dynamic => AWAY,
+            0 => random.below(5) as u32,
+            _ => 0,
         };
         frm << 5 | random.below(32) as u32
     }
 }
 
-/// Every instruction that rounds to a format, in the rounding modes other than
-/// the default one.
+/// Every instruction that rounds to a format, with each rounding mode that it can
+/// name and with the one in `frm`.
 fn other_modes() -> Vec<OtherMode> {
     let mut result = Vec::new();
-    for rm in [1, 2, 3, AWAY, DYNAMIC] {
+    for rm in [0, 1, 2, 3, AWAY, DYNAMIC] {
         let mut add = |word, to, from, is_root| {
             result.push(OtherMode {
                 word,
@@ -301,12 +311,64 @@ fn ordinary_number(from: Format, to: Format, random: &mut Random) -> u64 {
     from.number(exponent, fraction) | from.sign() * random.below(2)
 }
 
-/// Whether a result is next to an end of the normal range of a format that is
-/// not computed in itself. The runtime computes these in some modes.
-fn is_near_an_end(format: Format, value: u64) -> bool {
-    let exponent = (value & (format.sign() - 1)) >> format.significand();
-    let most = format.infinity() >> format.significand();
-    format.sew < 3 && !(2..most - 1).contains(&exponent) && value & (format.sign() - 1) != 0
+/// Results that are too small for the normal range or too large for the format,
+/// by more than their last digit.
+#[test]
+fn results_out_of_the_normal_range_round_in_another_mode_inline() {
+    for instruction in other_modes() {
+        let OtherMode { word, to, from, .. } = instruction;
+        if instruction.is_root || to.sew == 3 {
+            continue;
+        }
+        let largest = 1 << (to.bits() - to.significand() - 2);
+        let is_fused = word & 0x7f != 0x53;
+        let operation = if is_fused { None } else { Some(word >> 27) };
+        let change = |random: &mut Random, state: &mut State| {
+            state.fcsr = instruction.fcsr(random);
+            // Terms and rounding change the exponent by less than 3.
+            let digits = i64::from(to.significand());
+            let is_small = random.one_in(2);
+            let exponent = if is_small {
+                2 - largest - 4 - random.below(digits as u64 + 4) as i64
+            } else {
+                largest + 3 + random.below(8) as i64
+            };
+            let step = random.below(3) as i64;
+            let [first, second, third] = match operation {
+                // Sums are only out of range if both terms are nearly.
+                Some(0 | 1) if is_small => [exponent, exponent - 1, 0],
+                Some(0 | 1) => [largest - 1; 3],
+                Some(3) if is_small => {
+                    let divisor = largest - 1 - step;
+                    [exponent + divisor, divisor, 0]
+                }
+                Some(3) => [largest - 1, largest - 1 - exponent, 0],
+                Some(2) | None => {
+                    let factor = exponent / 2 + step - 1;
+                    [exponent - factor, factor, exponent.min(largest - 1)]
+                }
+                Some(_) => [exponent; 3],
+            };
+            let is_sum = matches!(operation, Some(0 | 1)) && !is_small;
+            let sign = from.sign() * random.below(2);
+            for (register, exponent) in (11..).zip([first, second, third]) {
+                let fraction = match random.below(3) {
+                    0 => random.below(4) << 62,
+                    _ => random.next(),
+                } | u64::from(is_sum) << 63;
+                let mut number = from.small_number(exponent, fraction);
+                number |= if is_sum {
+                    // Both terms have one sign after a subtraction.
+                    let is_inverted = register == 12 && operation == Some(1);
+                    sign ^ from.sign() * u64::from(is_inverted)
+                } else {
+                    from.sign() * random.below(2)
+                };
+                state.f[register] = from.boxed(number);
+            }
+        };
+        check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| false);
+    }
 }
 
 #[test]
@@ -328,14 +390,9 @@ fn ordinary_numbers_round_in_another_mode_inline() {
                 state.f[register] = from.boxed(number);
             }
         };
-        let may_call = |cpu: &RiscVCpu| is_near_an_end(to, cpu.f(10));
-        check_unless(
-            Isa::rv64gc(),
-            instruction.word,
-            MORE_ROUNDS,
-            change,
-            may_call,
-        );
+        check_unless(Isa::rv64gc(), instruction.word, MORE_ROUNDS, change, |_| {
+            false
+        });
     }
 }
 
@@ -366,14 +423,9 @@ fn zeros_infinities_and_nans_round_in_another_mode_inline() {
                 state.f[register] = from.boxed_or_nan(random, number);
             }
         };
-        let may_call = |cpu: &RiscVCpu| is_near_an_end(to, cpu.f(10));
-        check_unless(
-            Isa::rv64gc(),
-            instruction.word,
-            8 * ROUNDS,
-            change,
-            may_call,
-        );
+        check_unless(Isa::rv64gc(), instruction.word, 8 * ROUNDS, change, |_| {
+            false
+        });
     }
 }
 
@@ -383,14 +435,14 @@ fn integers_round_in_another_mode_inline() {
     for format in [H, S, D] {
         for (integer, rm) in (0..4).flat_map(|n| [1, 2, 3, AWAY, DYNAMIC].map(|rm| (n, rm))) {
             let word = scalar_word(0b11010, format, integer, rm);
-            // Larger ones are no numbers of binary16.
-            let most = if format.sew == 1 { 15 } else { 64 };
             let change = |random: &mut Random, state: &mut State| {
                 state.fcsr = random.below(32) as u32;
                 if rm == DYNAMIC || random.one_in(4) {
                     state.fcsr |= AWAY << 5;
+                } else if random.one_in(3) {
+                    state.fcsr |= (random.below(4) as u32) << 5;
                 }
-                let digits = 1 + random.below(most);
+                let digits = 1 + random.below(64);
                 let magnitude = random.next() >> (64 - digits);
                 // Half of the last place, and next to it.
                 let half = (1u64 << (digits - 1)) >> (format.significand() + 1);
@@ -406,8 +458,7 @@ fn integers_round_in_another_mode_inline() {
                     magnitude
                 };
             };
-            let may_call = |cpu: &RiscVCpu| is_near_an_end(format, cpu.f(10));
-            check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, may_call);
+            check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| false);
         }
     }
 }
@@ -449,15 +500,14 @@ fn results_replace_operands_in_another_mode() {
                     state.f[register] = from.boxed(number & !mask);
                 }
             };
-            check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| true);
+            check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| false);
         }
     }
 }
 
 /// Operands for which an error or a result can leave the normal range.
-/// Generated code may leave these to the runtime.
 #[test]
-fn special_numbers_round_in_another_mode() {
+fn special_numbers_round_in_another_mode_inline() {
     for instruction in other_modes() {
         let OtherMode { word, from, .. } = instruction;
         let change = |random: &mut Random, state: &mut State| {
@@ -478,7 +528,7 @@ fn special_numbers_round_in_another_mode() {
                 state.f[register] = from.register(random, number);
             }
         };
-        check_unless(Isa::rv64gc(), word, 4 * ROUNDS, change, |_| true);
+        check_unless(Isa::rv64gc(), word, 16 * ROUNDS, change, |_| false);
     }
 }
 
@@ -505,7 +555,7 @@ fn fused_results_next_to_the_smallest_normal_number_underflow() {
                 }
             };
             let word = fused_word(opcode, format, rm);
-            check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| true);
+            check_unless(Isa::rv64gc(), word, ROUNDS, change, |_| false);
         }
     }
 }
@@ -775,25 +825,15 @@ fn vector_elements_round_ties_away_inline() {
                 }
                 state.v[0].fill_with(|| random.next() as u8);
             };
-            let may_call = |cpu: &RiscVCpu| {
-                (DESTINATION..DESTINATION + 4).any(|register| {
-                    cpu.vreg(register).chunks_exact(1 << to.sew).any(|lane| {
-                        let mut value = [0; 8];
-                        value[..lane.len()].copy_from_slice(lane);
-                        is_near_an_end(to, u64::from_le_bytes(value))
-                    })
-                })
-            };
             for word in [word, word & !(1 << 25)] {
-                check_unless(Isa::rv64gc(), word, 2 * ROUNDS, change, may_call);
+                check_unless(Isa::rv64gc(), word, 2 * ROUNDS, change, |_| false);
             }
         }
     }
 }
 
 /// The result replaces an operand where that is legal, and the instruction can
-/// begin at a later element. The numbers include some for which the runtime goes
-/// on in the middle of the elements.
+/// begin at a later element.
 #[test]
 fn vector_results_replace_operands_with_ties_away() {
     const UNMASKED: u32 = 1 << 25;
@@ -830,12 +870,15 @@ fn vector_results_replace_operands_with_ties_away() {
                 } else if vs1 != 16 && vs1 != vs2 {
                     continue;
                 }
+                // Generated code assumes that an instruction begins at element 0.
+                let begins_later = Cell::new(false);
                 let change = |random: &mut Random, state: &mut State| {
                     set_type(random, state, narrow.sew, M2);
                     state.fcsr = AWAY << 5 | random.below(32) as u32;
                     if !is_sum && random.one_in(2) {
                         state.vstart = random.below(state.vl);
                     }
+                    begins_later.set(state.vstart != 0);
                     let special = 1 + random.below(16);
                     let mut number = |format: Format, random: &mut Random| {
                         if random.one_in(special) {
@@ -856,7 +899,7 @@ fn vector_results_replace_operands_with_ties_away() {
                     state.v[0].fill_with(|| random.next() as u8);
                 };
                 for word in [word | UNMASKED, word & !UNMASKED] {
-                    check_unless(Isa::rv64gc(), word, 1, change, |_| true);
+                    check_unless(Isa::rv64gc(), word, 1, change, |_| begins_later.get());
                 }
             }
         }

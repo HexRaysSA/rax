@@ -1,9 +1,23 @@
 //! Guest FP permission checks and native requirements before optimization.
+use super::{simd, sve};
 use crate::aarch64::cpu::AArch64Cpu;
+use rax_model_arm::aarch64::control::hcr;
 use rax_model_arm::common::cpu::ArmError;
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::fp_access::{FpAccessClass, FpAccessControls};
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
+
+/// Why the mode of the CPU does not permit an instruction, with the values of
+/// ISS.SMTC for `SMEExceptionType` (Arm XML 2025-12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::aarch64) enum SmeException {
+    /// The instruction is illegal in streaming mode.
+    Streaming = 1,
+    /// The instruction needs streaming mode.
+    NotStreaming = 2,
+    /// PSTATE.ZA is 0.
+    InactiveZa = 3,
+}
 
 pub(in crate::aarch64) fn is_fpexc32_instruction(word: u32) -> bool {
     word & 0xffdf_ffe0 == 0xd51c_5300
@@ -48,7 +62,34 @@ impl AArch64Cpu {
             cpacr: self.sysregs.el1.cpacr,
             cptr_el2: cptr(el2_enabled, 4),
             cptr_el3: cptr(have_el3, 6),
+            streaming: self.is_streaming(),
         }
+    }
+
+    /// PSTATE.SM
+    pub(in crate::aarch64) fn is_streaming(&self) -> bool {
+        self.svcr & 1 != 0 && self.config.features.contains(ArmFeatures::SME)
+    }
+
+    /// Whether the vector instruction `instruction` is illegal because the CPU is in
+    /// streaming mode.
+    pub(in crate::aarch64) fn forbids_while_streaming(&self, instruction: u32) -> bool {
+        self.is_streaming()
+            && if instruction >> 25 & 15 == 0b0010 {
+                sve::streaming::is_illegal_in_streaming_mode(instruction, self.config.features)
+            } else {
+                simd::streaming::is_illegal_in_streaming_mode(instruction)
+            }
+    }
+
+    /// The check of the mode that follows the one of the access to the vector
+    /// registers in `AArch64_CheckFPAdvSIMDEnabled` and `CheckNonStreamingSVEEnabled`.
+    /// `instruction` is allocated.
+    pub(super) fn check_vector_mode(&self, instruction: u32) -> Result<(), ArmError> {
+        if self.forbids_while_streaming(instruction) {
+            return Err(self.sme_access_trap(SmeException::Streaming));
+        }
+        Ok(())
     }
 
     pub(in crate::aarch64) fn check_fp_access(&self, class: FpAccessClass) -> Result<(), ArmError> {
@@ -62,32 +103,44 @@ impl AArch64Cpu {
             }),
         }
     }
+
+    /// `CheckSVEEnabled`, or `CheckNonStreamingSVEEnabled` for the instructions
+    /// that call it.
     pub(super) fn check_sve_access(&self, instruction: u32) -> Result<(), ArmError> {
-        if self.config.features.contains(ArmFeatures::SVE) {
-            return self.check_fp_access(FpAccessClass::Sve);
+        let has_sve = self.config.features.contains(ArmFeatures::SVE);
+        if !has_sve && !self.is_streaming() {
+            return self.check_streaming_sve_access(instruction);
         }
-        self.check_streaming_sve_access(instruction)
+        self.check_fp_access(FpAccessClass::Sve)?;
+        self.check_vector_mode(instruction)
     }
 
+    /// `CheckStreamingSVEEnabled`
     pub(super) fn check_streaming_sve_access(&self, instruction: u32) -> Result<(), ArmError> {
         if !self.config.features.contains(ArmFeatures::SME) {
             return Err(ArmError::UndefinedInstruction(instruction));
         }
-        // SME-only execution first checks SMEN/FPEN and higher controls. The
-        // current CPU state does not represent streaming mode, so permission
-        // cannot silently make an SME-only SVE instruction executable.
         self.check_fp_access(FpAccessClass::Sme)?;
+        if self.is_streaming() {
+            Ok(())
+        } else {
+            Err(self.sme_access_trap(SmeException::NotStreaming))
+        }
+    }
+
+    /// `SMEAccessTrap` for an instruction that the current mode does not permit.
+    pub(super) fn sme_access_trap(&self, exception: SmeException) -> ArmError {
         let controls = self.fp_access_controls();
-        let target =
-            if self.current_el == 0 && controls.el2_enabled && controls.hcr & (1 << 27) != 0 {
-                2
-            } else {
-                self.current_el.max(1)
-            };
-        Err(ArmError::ArchitecturalException {
+        let traps_general_exceptions = controls.el2_enabled && controls.hcr & hcr::TGE != 0;
+        let target = if self.current_el == 0 && traps_general_exceptions {
+            2
+        } else {
+            self.current_el.max(1)
+        };
+        ArmError::ArchitecturalException {
             ec: 0x1d,
-            iss: 2, // SMEExceptionType_NotStreaming, Arm XML 2025-12.
+            iss: exception as u32,
             target_el: (target != 1).then_some(target),
-        })
+        }
     }
 }

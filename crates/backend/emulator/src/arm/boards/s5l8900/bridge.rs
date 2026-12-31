@@ -12,17 +12,8 @@ impl S5lBridge {
         let walk = |pa: u32| read_descriptor(mem, u64::from(pa));
         match mmu_v6::translate_v6(&inner.mmu, va, inner.privileged, access, walk) {
             Ok(t) => Ok(t.pa),
-            Err(V6Fault { fsr, domain }) => {
-                inner.last_fault = LastFault {
-                    addr: va,
-                    fsr,
-                    domain,
-                    access: match access {
-                        V6Access::Read => 0,
-                        V6Access::Write => 1,
-                        V6Access::Execute => 2,
-                    } | if inner.privileged { 4 } else { 0 },
-                };
+            Err(fault) => {
+                inner.record_fault(va, access, fault);
                 Err(MemoryError::PermissionDenied(va))
             }
         }
@@ -30,6 +21,35 @@ impl S5lBridge {
 }
 
 impl BridgeInner {
+    /// Keeps the fault of an access to `va` for the status and the address
+    /// register of the exception.
+    pub(super) fn record_fault(&mut self, va: u32, access: V6Access, fault: V6Fault) {
+        self.last_fault = LastFault {
+            addr: va,
+            fsr: fault.fsr,
+            domain: fault.domain,
+            access: match access {
+                V6Access::Read => 0,
+                V6Access::Write => 1,
+                V6Access::Execute => 2,
+            } | if self.privileged { 4 } else { 0 },
+        };
+    }
+
+    /// Keeps the fault of an access to `va`, which has a translation, but at
+    /// whose physical address nothing answers.
+    fn record_external_abort<T>(
+        &mut self,
+        va: u32,
+        access: V6Access,
+        result: std::result::Result<T, MemoryError>,
+    ) -> std::result::Result<T, MemoryError> {
+        if matches!(result, Err(MemoryError::BusError(_))) {
+            self.record_fault(va, access, V6Fault::EXTERNAL_ABORT);
+        }
+        result
+    }
+
     pub(super) fn should_trace_vic_access(&self, offset: u32) -> bool {
         if self.vic_trace_budget == 0 {
             return false;
@@ -807,7 +827,7 @@ impl S5lBridge {
         if result.is_err() {
             self.exclusive.clear();
         }
-        result
+        inner.record_external_abort(addr, access, result)
     }
 
     pub(super) fn access(
@@ -826,11 +846,15 @@ impl S5lBridge {
         };
         if let Some(buf) = out {
             let Some(second) = second_part(buf.len())? else {
-                return inner.read_pa(&self.mem, pa, buf);
+                let result = inner.read_pa(&self.mem, pa, buf);
+                return inner.record_external_abort(addr, access, result);
             };
             let (start, end) = buf.split_at_mut(second.offset);
-            inner.read_pa(&self.mem, pa, start)?;
-            inner.read_pa(&self.mem, second.pa, end)
+            let result = inner.read_pa(&self.mem, pa, start);
+            inner.record_external_abort(addr, access, result)?;
+            let result = inner.read_pa(&self.mem, second.pa, end);
+            let end_address = addr.wrapping_add(second.offset as u32);
+            inner.record_external_abort(end_address, access, result)
         } else if let Some(d) = data {
             if let Some(second) = second_part(d.len())? {
                 drop(inner);
@@ -862,7 +886,7 @@ impl S5lBridge {
                     "virtual watch write"
                 );
             }
-            result
+            inner.record_external_abort(addr, access, result)
         } else {
             Ok(())
         }
@@ -889,6 +913,10 @@ impl S5lBridge {
 }
 
 impl ArmMemory for S5lBridge {
+    fn set_user_access(&mut self, user: bool) {
+        self.inner.borrow_mut().privileged = !user;
+    }
+
     fn access_log(&self) -> Option<&AccessLog> {
         Some(&self.log)
     }

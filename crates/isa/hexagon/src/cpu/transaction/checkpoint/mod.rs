@@ -1359,7 +1359,7 @@ impl HexagonVcpu {
             (Some(addr), Some(size @ (4 | 8))) => {
                 let address = upper | u64::from(addr);
                 let right = Reservation { address, size };
-                if !right.valid() {
+                if !right.valid() || !address.is_multiple_of(size.into()) {
                     return Err(invalid("unaligned reservation"));
                 }
                 self.require_ram_span(address, usize::from(size))

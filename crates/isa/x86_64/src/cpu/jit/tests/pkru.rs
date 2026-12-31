@@ -18,6 +18,14 @@ fn test_vcpu(memory: Arc<GuestMemoryMmap>) -> X86_64Vcpu {
     vcpu
 }
 
+/// The region at RIP. A region ends behind WRPKRU, because the code behind it can
+/// lose the right to its memory.
+fn compile(vcpu: &mut X86_64Vcpu) -> JitRegion {
+    vcpu.jit_compile_region()
+        .expect("compile a PKRU region")
+        .unwrap_or_else(|| panic!("no native code at {:#x}", vcpu.regs.rip))
+}
+
 fn run_direct_to(vcpu: &mut X86_64Vcpu, target: u64) {
     for _ in 0..32 {
         if vcpu.regs.rip == target {
@@ -53,11 +61,11 @@ fn jit_pkru_matches_direct_and_commits_through_the_vcpu_abi() {
     }
 
     run_direct_to(&mut direct, 8);
-    let region = native
-        .jit_compile_region()
-        .expect("compile PKRU region")
-        .expect("PKRU must be native eligible");
-    native.jit_run_region_native(&region);
+    for end in [3, 8] {
+        let region = compile(&mut native);
+        native.jit_run_region_native(&region);
+        assert_eq!(native.regs.rip, end);
+    }
 
     assert_eq!(native.pkru, direct.pkru);
     assert_eq!(native.pkru, 0x89AB_CDEF);
@@ -65,8 +73,6 @@ fn jit_pkru_matches_direct_and_commits_through_the_vcpu_abi() {
     assert_eq!(native.regs.rcx, direct.regs.rcx);
     assert_eq!(native.regs.rdx, direct.regs.rdx);
     assert_eq!(native.regs.rflags, direct.regs.rflags);
-    assert_eq!(native.regs.rip, direct.regs.rip);
-    assert_eq!(native.regs.rip, 8);
 }
 
 #[test]
@@ -84,17 +90,15 @@ fn jit_verify_path_snapshots_compares_and_adopts_pkru_state() {
     vcpu.regs.rcx = 0;
     vcpu.regs.rdx = 0;
     vcpu.pkru = 0x1234_5678;
-    let region = vcpu
-        .jit_compile_region()
-        .expect("compile verified PKRU region")
-        .expect("verified PKRU region must be native eligible");
-
-    vcpu.jit_run_region_verified(&region);
+    for end in [3, 8] {
+        let region = compile(&mut vcpu);
+        vcpu.jit_run_region_verified(&region);
+        assert_eq!(vcpu.regs.rip, end);
+    }
 
     assert_eq!(vcpu.pkru, 0x89AB_CDEF);
     assert_eq!(vcpu.regs.rax, 0x89AB_CDEF);
     assert_eq!(vcpu.regs.rdx, 0);
-    assert_eq!(vcpu.regs.rip, 8);
 }
 
 #[test]
@@ -164,11 +168,11 @@ fn jit_pkru_state_is_coherent_across_interpreter_callouts() {
     vcpu.regs.rdx = 0;
     vcpu.pkru = 0;
 
-    let region = vcpu
-        .jit_compile_region()
-        .expect("compile callout PKRU region")
-        .expect("PKRU callout sequence must be native eligible");
-    vcpu.jit_run_region_native(&region);
+    for end in [3, 13] {
+        let region = compile(&mut vcpu);
+        vcpu.jit_run_region_native(&region);
+        assert_eq!(vcpu.regs.rip, end);
+    }
 
     assert_eq!(vcpu.regs.rbx, 0x1357_9BDF, "callee did not see native PKRU");
     assert_eq!(vcpu.pkru, 0x2468_ACE0);
@@ -178,5 +182,4 @@ fn jit_pkru_state_is_coherent_across_interpreter_callouts() {
     );
     assert_eq!(vcpu.regs.rdx, 0);
     assert_eq!(vcpu.regs.rsp, 0x8000);
-    assert_eq!(vcpu.regs.rip, 13);
 }

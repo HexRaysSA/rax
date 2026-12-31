@@ -8,10 +8,19 @@ use std::sync::Arc;
 use super::super::JitRegion;
 use crate::cpu::X86_64Vcpu;
 
+#[cfg(target_arch = "x86_64")]
+pub(super) use super::super::compile::with_optimized_regions;
 #[cfg(target_arch = "aarch64")]
 use rax_smir::lower::aarch64::without_afp_for_test;
 #[cfg(target_arch = "x86_64")]
 pub(super) use rax_smir_x86_64::host::{HostLevel, with_host_level};
+
+/// Run `body`, which optimizes every region before the lowerer sees it. An
+/// AArch64 host does not use the SMIR optimizer.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn with_optimized_regions<R>(body: impl FnOnce() -> R) -> R {
+    body()
+}
 
 /// A host with fewer instructions than this one can have.
 #[cfg(target_arch = "aarch64")]
@@ -31,8 +40,8 @@ pub(super) fn with_host_level<R>(level: HostLevel, body: impl FnOnce() -> R) -> 
     }
 }
 
-/// The level with the most other code. An x86-64 processor without AVX leaves
-/// most VEX and EVEX instructions to the interpreter.
+/// The level with the most other code. An x86-64 processor without AVX runs the
+/// VEX, XOP and EVEX instructions as sequences of SSE instructions.
 #[cfg(target_arch = "x86_64")]
 pub(super) const REDUCED: HostLevel = HostLevel::Sse42;
 #[cfg(target_arch = "aarch64")]
@@ -77,7 +86,7 @@ pub(super) fn run_regions(
         retired <= limit,
         "{retired} instructions instead of {limit}"
     );
-    Some((retired != 0 || cpu.regs.rip != rip) && !cpu.jit_host.has_fault())
+    Some((retired != 0 || cpu.regs.rip != rip) && !cpu.jit_has_fault())
 }
 
 /// Run `region`, which starts at RIP, for up to `iterations` backward edges, and
@@ -89,17 +98,20 @@ pub(super) fn run_alone(cpu: &mut X86_64Vcpu, region: &JitRegion, iterations: u6
     cpu.jit_run_region_native_with_budget(region, iterations);
 }
 
-/// Whether native code has stopped in front of an instruction whose fault the run
-/// loop has to deliver.
-pub(super) fn has_undelivered_fault(cpu: &X86_64Vcpu) -> bool {
-    #[cfg(target_arch = "aarch64")]
-    return cpu.jit_host.has_fault();
-    #[cfg(target_arch = "x86_64")]
-    {
-        // The next instruction repeats the fault.
-        let _ = cpu;
-        false
-    }
+/// Compile the region at RIP like the run loop, which lowers the lifted code if it
+/// can, or from the code that the SMIR optimizer makes of it.
+pub(super) fn compile_region(
+    cpu: &mut X86_64Vcpu,
+    allow_call: bool,
+    is_optimized: bool,
+) -> Option<Arc<JitRegion>> {
+    let mut compile = || cpu.jit_compile_region_with_options(true, allow_call, None);
+    let region = if is_optimized {
+        with_optimized_regions(compile)
+    } else {
+        compile()
+    };
+    region.expect("compilation does not fault").map(Arc::new)
 }
 
 /// Forget all regions, because other code is at their addresses.

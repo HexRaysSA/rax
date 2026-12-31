@@ -22,9 +22,9 @@ use super::{ACC, Aarch64X86_64Lowerer, B0, HostFeatures};
 /// Upper word of the largest finite magnitude.
 pub(super) const LARGEST_FINITE: [u32; 2] = [0x7F7F_FFFF, 0x7FEF_FFFF];
 /// Upper word of the largest magnitude below 2^63.
-const BELOW_2_63: [u32; 2] = [0x5EFF_FFFF, 0x43DF_FFFF];
+pub(super) const BELOW_2_63: [u32; 2] = [0x5EFF_FFFF, 0x43DF_FFFF];
 /// The largest F32 below 2^31.
-const BELOW_2_31: u32 = 0x4EFF_FFFF;
+pub(super) const BELOW_2_31: u32 = 0x4EFF_FFFF;
 
 pub(super) const SCALAR_DOUBLE: FloatShape = FloatShape {
     double: true,
@@ -143,6 +143,22 @@ pub(super) enum Operation {
         upper: bool,
         by_element: bool,
     },
+    SquareRoot,
+    /// `FABS`, or `FNEG`.
+    Sign {
+        negate: bool,
+    },
+    /// `FNMUL`.
+    MultiplyNegated,
+    /// `FMADD`, `FMSUB`, `FNMADD` and `FNMSUB`.
+    FusedScalar {
+        negate_product: bool,
+        negate_accumulator: bool,
+    },
+    /// `FCVT` between a word and a doubleword, which is the element of the shape.
+    Convert,
+    /// The minimum or maximum of all four words.
+    Reduce(FloatBinary),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,6 +282,8 @@ pub(super) fn two_registers_operation(
         (true, true, 0b11101) => Operation::Estimate(Estimate::ReciprocalRoot),
         (false, true, 0b11111) if scalar => Operation::Estimate(Estimate::ReciprocalExponent),
         _ if scalar => return None,
+        (negate, true, 0b01111) => Operation::Sign { negate },
+        (true, true, 0b11111) => Operation::SquareRoot,
         // FRINT32Z, FRINT32X, FRINT64Z and FRINT64X.
         (current, false, code @ (0b11110 | 0b11111)) => Operation::RoundToWidth {
             width: word_or_doubleword(code & 1 != 0),
@@ -442,6 +460,47 @@ fn decode_resize(word: Word) -> Option<FloatInstruction> {
     })
 }
 
+/// Scalar instructions that the lifter has operations for. Those do not follow
+/// FIZ, AH and NEP in FPCR.
+fn decode_lifted_scalar(word: Word) -> Option<Operation> {
+    if word.matches(0xff80_0000, 0x1f00_0000) {
+        let [negate_accumulator, subtract] = [21, 15].map(|bit| word.bit(bit));
+        return Some(Operation::FusedScalar {
+            negate_product: negate_accumulator != subtract,
+            negate_accumulator,
+        });
+    }
+    if word.matches(0xffa0_fc00, 0x1e20_8800) {
+        return Some(Operation::MultiplyNegated);
+    }
+    if word.matches(0xffbc_7c00, 0x1e24_4000) {
+        return Some(Operation::Round {
+            rounding: scalar_rounding(word)?,
+            exact: word.field(15, 3) == 6,
+        });
+    }
+    match word.0 & 0xffbf_fc00 {
+        0x1e20_c000 => Some(Operation::Sign { negate: false }),
+        0x1e21_4000 => Some(Operation::Sign { negate: true }),
+        0x1e21_c000 => Some(Operation::SquareRoot),
+        _ => None,
+    }
+}
+
+/// The mode of `FRINTN`, `FRINTP` and so on, for each type.
+pub(super) fn scalar_rounding(word: Word) -> Option<Rounding> {
+    Some(match word.field(15, 3) {
+        0 => Rounding::Host(NEAREST),
+        1 => Rounding::Host(UP),
+        2 => Rounding::Host(DOWN),
+        3 => Rounding::Host(TRUNCATE),
+        4 => Rounding::TiesAway,
+        // FRINTX and FRINTI.
+        6 | 7 => Rounding::Control,
+        _ => return None,
+    })
+}
+
 /// Scalar instructions, including conversions from and to general registers. The
 /// type is in bit 22, and bit 23 is zero.
 pub(super) fn decode_scalar(word: Word) -> Option<Operation> {
@@ -523,7 +582,30 @@ pub(super) fn decode_scalar(word: Word) -> Option<Operation> {
 
 impl FloatInstruction {
     pub(super) fn decode(word: Word) -> Option<Self> {
-        if let Some(operation) = decode_scalar(word) {
+        // FCVT to a doubleword and to a word.
+        if let opcode @ (0x1e22_c000 | 0x1e62_4000) = word.0 & 0xffff_fc00 {
+            let shape = FloatShape {
+                double: opcode == 0x1e22_c000,
+                extent: Extent::Scalar,
+            };
+            return Some(Self {
+                shape,
+                operation: Operation::Convert,
+            });
+        }
+        // FMAXNMV, FMAXV, FMINNMV and FMINV.
+        let reduction = match word.0 & 0xffff_fc00 {
+            0x6e30_c800 | 0x6e30_f800 => Some(FloatBinary::Maximum),
+            0x6eb0_c800 | 0x6eb0_f800 => Some(FloatBinary::Minimum),
+            _ => None,
+        };
+        if let Some(op) = reduction {
+            return Some(Self {
+                shape: FOUR_SINGLES,
+                operation: Operation::Reduce(op),
+            });
+        }
+        if let Some(operation) = decode_scalar(word).or_else(|| decode_lifted_scalar(word)) {
             let shape = shape(word, true, word.bit(22))?;
             return Some(Self { shape, operation });
         }
@@ -543,8 +625,9 @@ impl FloatInstruction {
         let halves = host.f16c && controls.has_ieee_halves();
         match self.operation {
             Operation::Fused { .. }
-            | Operation::ComplexFused { .. }
-            | Operation::ReciprocalStep { .. } => host.fma,
+            | Operation::FusedScalar { .. }
+            | Operation::ComplexFused { .. } => host.fma,
+            Operation::ReciprocalStep { .. } => host.fma && !controls.has_alternate_handling(),
             Operation::FusedBfloat { .. } => host.fma && controls.is_default(),
             Operation::FusedLong { .. } => halves,
             Operation::Widen { .. } | Operation::Narrow { .. } => self.shape.double || halves,
@@ -629,8 +712,12 @@ impl Aarch64X86_64Lowerer {
                 self.emit_to_fixed_point(word, shape, conversion, fraction, &mut slow)?;
                 if shape.extent == Extent::Scalar {
                     self.end_float(&mut slow);
-                    let dst = if general { word.general(0) } else { word.vd() };
-                    self.write_gpr(dst, ACC)?;
+                    if general {
+                        self.write_gpr(word.general(0), ACC)?;
+                    } else {
+                        self.gpr_to_vector(X2, ACC);
+                        self.write_encoded_result(word, shape.bytes())?;
+                    }
                     return Ok(slow);
                 }
             }
@@ -715,7 +802,7 @@ impl Aarch64X86_64Lowerer {
             }
             Operation::Estimate(estimate) => {
                 let source = self.read_vector(word.vn(), X0)?;
-                slow.push(self.emit_estimate(estimate, shape, source));
+                slow.extend(self.emit_estimate(estimate, shape, source));
             }
             Operation::RoundToWidth { width, rounding } => {
                 let source = self.read_float(word.vn(), shape, X0)?;
@@ -791,9 +878,66 @@ impl Aarch64X86_64Lowerer {
                 self.load_vector(word.vd(), X2)?;
                 slow.extend(self.emit_float_fused(shape, X2, X0, X1, [false; 2]));
             }
+            Operation::SquareRoot => {
+                let source = self.read_float(word.vn(), shape, X0)?;
+                // The packed form has no second source, not even in VEX encoding.
+                self.sse(SQRT.with_prefix(shape.prefix()), X2, source);
+                slow.extend(self.emit_result_checks(shape, X2, false));
+            }
+            Operation::Sign { negate } => {
+                let source = self.read_float(word.vn(), shape, X0)?;
+                // With AH, a NaN keeps its sign.
+                if self.controls.has_alternate_handling() {
+                    slow.extend(self.emit_unordered_check(shape, source, source));
+                }
+                let (operation, mask) = if negate {
+                    (XORPS, shape.sign_mask())
+                } else {
+                    (ANDPS, !shape.sign_mask())
+                };
+                self.load_constant(X2, mask);
+                self.sse(operation, X2, source);
+            }
+            Operation::MultiplyNegated => {
+                let [first, second] =
+                    self.read_float_operands(word, shape, Operands::Vectors, false)?;
+                let multiply = FloatBinary::Multiply;
+                slow.extend(self.emit_float_binary(multiply, shape, X2, first, second));
+                // The instruction negates the rounded product.
+                self.load_constant(X3, shape.sign_mask());
+                self.sse(XORPS, X2, X3);
+            }
+            Operation::FusedScalar {
+                negate_product,
+                negate_accumulator,
+            } => {
+                let [first, second] =
+                    self.read_float_operands(word, shape, Operands::Vectors, false)?;
+                self.load_vector(word.va(), X2)?;
+                let negate = [negate_product, negate_accumulator];
+                slow.extend(self.emit_float_fused(shape, X2, first, second, negate));
+            }
+            Operation::Convert => {
+                let source = self.read_vector(word.vn(), X0)?;
+                let from = if shape.double {
+                    X86SsePrefix::Rep // CVTSS2SD
+                } else {
+                    X86SsePrefix::Repne // CVTSD2SS
+                };
+                self.zero_vector(X2);
+                self.sse(CVT_FLOAT.with_prefix(from), X2, source);
+                slow.extend(self.emit_result_checks(shape, X2, !shape.double));
+            }
+            Operation::Reduce(op) => {
+                let source = self.read_vector(word.vn(), X0)?;
+                slow.extend(self.emit_float_reduction(op, source));
+                self.end_float(&mut slow);
+                self.write_encoded_result(word, 4)?;
+                return Ok(slow);
+            }
         }
         self.end_float(&mut slow);
-        self.write_extent(word.vd(), X2, shape.bytes())?;
+        self.write_encoded_result(word, shape.bytes())?;
         Ok(slow)
     }
 
@@ -895,13 +1039,15 @@ impl Aarch64X86_64Lowerer {
         Ok(())
     }
 
-    /// `UCOMIS` or `COMIS` of the two sources of a scalar instruction. Those of
-    /// half precision need F16C. Adds the jumps that need the CPU to `slow`.
+    /// `UCOMIS` or `COMIS` of the two sources of a scalar instruction, or of the
+    /// first one and zero. Those of half precision need F16C. Adds the jumps that
+    /// need the CPU to `slow`.
     pub(super) fn emit_encoded_compare(
         &mut self,
         word: Word,
         precision: FpPrecision,
         signaling: bool,
+        with_zero: bool,
         slow: &mut Vec<usize>,
     ) -> Result<(), LowerError> {
         let shape = FloatShape {
@@ -909,7 +1055,12 @@ impl Aarch64X86_64Lowerer {
             extent: Extent::Scalar,
         };
         let mut first = self.read_vector(word.vn(), X0)?;
-        let mut second = self.read_vector(word.vm(), X1)?;
+        let mut second = X1;
+        if with_zero {
+            self.zero_vector(X1);
+        } else {
+            second = self.read_vector(word.vm(), X1)?;
+        }
         if precision == FpPrecision::F16 {
             for (register, work) in [(&mut first, X0), (&mut second, X1)] {
                 self.emit_isolate_half(work, *register);
@@ -1075,175 +1226,6 @@ impl Aarch64X86_64Lowerer {
         let compare = CMP.with_prefix(shape.prefix());
         self.vector_op_imm(compare, X2, second, first, predicate);
     }
-
-    /// Convert the source to fixed-point numbers, a scalar in `ACC` and a vector
-    /// in `X2`. Adds the jumps for numbers that need the CPU to `slow`.
-    fn emit_to_fixed_point(
-        &mut self,
-        word: Word,
-        shape: FloatShape,
-        conversion: ToInteger,
-        fraction: u8,
-        slow: &mut Vec<usize>,
-    ) -> Result<(), LowerError> {
-        let mut source = self.read_float(word.vn(), shape, X0)?;
-        if fraction != 0 {
-            // The product is exact, and finite for every number in range.
-            slow.push(self.emit_magnitude_check(shape, source, BELOW_2_63));
-            self.load_constant(X1, shape.power_of_two(fraction.into()));
-            self.vector_op(MUL.with_prefix(shape.prefix()), X0, source, X1);
-            source = X0;
-        } else {
-            self.emit_report_subnormal(shape, source);
-        }
-        match (shape.extent, shape.double) {
-            (Extent::Scalar, _) => {
-                slow.extend(self.emit_scalar_to_integer(shape, conversion, source));
-            }
-            (_, true) => {
-                slow.extend(self.emit_scalar_to_integer(SCALAR_DOUBLE, conversion, source));
-                self.asm().emit_mov_rr(B0, ACC, OpWidth::W64);
-                self.vector_op(PUNPCKHQDQ, X0, source, source);
-                slow.extend(self.emit_scalar_to_integer(SCALAR_DOUBLE, conversion, X0));
-                self.gpr_to_vector(X2, B0);
-                self.gpr_to_vector(X3, ACC);
-                self.sse(PUNPCKLQDQ, X2, X3);
-            }
-            (_, false) => {
-                let limited = !conversion.signed || conversion.rounding == Rounding::TiesAway;
-                let limit = limited.then_some(BELOW_2_31);
-                self.emit_words_from_singles(shape, conversion, source, limit, slow);
-            }
-        }
-        Ok(())
-    }
-
-    /// Set `X2` to the elements of `source`, which are F32, as integers. The CPU
-    /// converts numbers whose magnitude is larger than `limit`, which is required
-    /// for unsigned integers and [`Rounding::TiesAway`].
-    pub(super) fn emit_words_from_singles(
-        &mut self,
-        shape: FloatShape,
-        conversion: ToInteger,
-        source: PhysReg,
-        limit: Option<u32>,
-        slow: &mut Vec<usize>,
-    ) {
-        let ToInteger {
-            signed, rounding, ..
-        } = conversion;
-        if let Some(limit) = limit {
-            slow.push(self.emit_magnitude_check(shape, source, [limit, 0]));
-        }
-        if !signed {
-            // The host converts to signed words only.
-            slow.push(self.emit_jump_if_any(shape, source));
-        }
-        let truncate = CVT_WORDS.with_prefix(X86SsePrefix::Rep);
-        match rounding.immediate(self.controls) {
-            Some(TRUNCATE) => self.sse(truncate, X2, source),
-            Some(mode) if mode == self.controls.rounding() => {
-                self.sse(CVT_WORDS.with_prefix(X86SsePrefix::OpSize), X2, source);
-            }
-            _ => {
-                self.emit_round(shape, rounding, X2, source);
-                self.sse(truncate, X2, X2);
-                // Records an inexact result if the source is not integral.
-                self.sse(truncate, X1, source);
-            }
-        }
-        if limit.is_none() {
-            // The result is the smallest integer for every input out of range.
-            self.load_constant(X3, splat(1 << 31, 4));
-            self.sse(PCMPEQD, X3, X2);
-            slow.push(self.emit_jump_if_any(shape, X3));
-        }
-    }
-
-    /// Set `X2` to the scalar that is nearest to the integer in `ACC`. Returns
-    /// the jump for unsigned integers that are too large.
-    pub(super) fn emit_scalar_from_integer(
-        &mut self,
-        double: bool,
-        width: OpWidth,
-        signed: bool,
-    ) -> Option<usize> {
-        let mut large = None;
-        let mut convert_width = width;
-        if !signed && width == OpWidth::W32 {
-            self.asm().emit_mov_rr(ACC, ACC, OpWidth::W32);
-            convert_width = OpWidth::W64;
-        } else if !signed {
-            self.asm().emit_test_rr(ACC, ACC, OpWidth::W64);
-            large = Some(self.emit_jcc_placeholder(X86Cond::S));
-        }
-        self.emit_convert_integer(double, X2, ACC, convert_width);
-        large
-    }
-
-    /// Set `X2` to the numbers that are nearest to the integers in `source`,
-    /// which have the width of the results. Uses `X3` and `X4`.
-    fn emit_vector_from_integer(&mut self, double: bool, signed: bool, source: PhysReg) {
-        if !double && signed {
-            return self.sse(CVT_WORDS, X2, source); // CVTDQ2PS
-        }
-        // Put each half of an integer into the fraction of a number, whose
-        // exponent gives the half its place: `low = 2^p + l` and
-        // `high = 2^q + h * 2^n`. The subtraction of `2^p + 2^q` from `high` is
-        // exact, so the addition of `low` rounds once.
-        let (halves, right, low, high) = if double {
-            // p is 52 and q is 84. A signed upper half is moved by 2^63 first.
-            let bias = if signed { 0x8000_0000 } else { 0 };
-            let high = 0x4530_0000_0000_0000u64 | bias;
-            let low = splat(0x4330_0000_0000_0000, 8);
-            (splat(0xFFFF_FFFF, 8), PSRLQ_IMM, low, high)
-        } else {
-            // p is 23 and q is 39.
-            let low = splat(0x4B00_0000, 4);
-            (splat(0xFFFF, 4), PSRLD_IMM, low, 0x5300_0000)
-        };
-        let (bytes, half_bits, implicit) = if double {
-            (8, 32, 1 << 20)
-        } else {
-            (4, 16, 1 << 7)
-        };
-        let prefix = if double {
-            X86SsePrefix::OpSize
-        } else {
-            X86SsePrefix::None
-        };
-        self.load_constant(X2, halves);
-        self.sse(PAND, X2, source);
-        self.load_constant(X4, low);
-        self.sse(POR, X2, X4);
-        self.copy_vector(X3, source);
-        self.vector_shift_imm(right, X3, half_bits);
-        self.load_constant(X4, splat(high, bytes));
-        self.sse(PXOR, X3, X4);
-        self.load_constant(X4, splat(high | implicit, bytes));
-        self.sse(SUB.with_prefix(prefix), X3, X4);
-        self.sse(ADD.with_prefix(prefix), X2, X3);
-        if self.controls.rounding() == DOWN {
-            // The sum for the integer 0 is a negative zero.
-            self.zero_vector(X3);
-            self.sse_imm(CMP.with_prefix(prefix), X3, X2, CMP_NOT_EQUAL);
-            self.sse(ANDPS, X2, X3);
-        }
-    }
-
-    /// `ROUNDPS result, source`, which records an inexact result. `rounding` is
-    /// not [`Rounding::TiesAway`].
-    pub(super) fn emit_exact_round(
-        &mut self,
-        shape: FloatShape,
-        rounding: Rounding,
-        result: PhysReg,
-        source: PhysReg,
-    ) {
-        let mode = rounding.immediate(self.controls);
-        debug_assert!(mode.is_some());
-        self.emit_host_round(shape, mode.unwrap_or(NEAREST), result, source);
-    }
 }
 
 #[cfg(test)]
@@ -1343,6 +1325,31 @@ mod tests {
             // bfmlalt v0.4s, v1.8h, v2.8h and bfmlalb v0.4s, v1.8h, v2.h[3]
             (0x6ec2_fc20, bfloat(true, false)),
             (0x0ff2_f020, bfloat(false, true)),
+            // fabs s0, s1, fneg v0.2d, v1.2d and fsqrt v0.4s, v1.4s
+            (0x1e20_c020, Operation::Sign { negate: false }),
+            (0x6ee0_f820, Operation::Sign { negate: true }),
+            (0x6ea1_f820, Operation::SquareRoot),
+            // fnmul d0, d1, d2 and fnmsub d0, d1, d2, d3
+            (0x1e62_8820, Operation::MultiplyNegated),
+            (
+                0x1f62_8c20,
+                Operation::FusedScalar {
+                    negate_product: false,
+                    negate_accumulator: true,
+                },
+            ),
+            // fmaxv s0, v1.4s and fminnmv s0, v1.4s
+            (0x6e30_f820, Operation::Reduce(FloatBinary::Maximum)),
+            (0x6eb0_c820, Operation::Reduce(FloatBinary::Minimum)),
+            // fcvt d0, s1 and frintp s0, s1
+            (0x1e22_c020, Operation::Convert),
+            (
+                0x1e24_c020,
+                Operation::Round {
+                    rounding: Rounding::Host(UP),
+                    exact: false,
+                },
+            ),
         ] {
             assert_eq!(operation(raw), Some(expected), "{raw:#010x}");
         }

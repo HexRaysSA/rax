@@ -3,6 +3,7 @@
 
 pub mod exceptions;
 
+mod calls;
 mod counter;
 mod exception_entry;
 mod exception_return;

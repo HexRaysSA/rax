@@ -3,10 +3,12 @@
 mod addresses;
 mod behavior;
 mod census;
+mod lengths;
 mod objects;
 mod operands;
 mod overhead;
 mod random;
+mod recent;
 mod regions;
 mod speed;
 mod verification;

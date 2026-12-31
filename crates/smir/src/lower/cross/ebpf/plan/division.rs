@@ -239,3 +239,49 @@ impl Selector<'_> {
         Ok(Some(guarded.length))
     }
 }
+
+/// Replace an unsigned division by a power of two, and drop the traps that a
+/// constant divisor rules out.
+pub(super) fn simplify_division(operation: Operation) -> Operation {
+    let Operation::Divide {
+        signed,
+        remainder,
+        dst,
+        a,
+        b: Value::Constant(divisor),
+        width,
+        ..
+    } = operation
+    else {
+        return operation;
+    };
+    let minus_one = width.truncate(u64::MAX);
+    if divisor == 0 || (signed && divisor == minus_one) {
+        return operation;
+    }
+    match (signed, remainder) {
+        (false, false) if divisor.is_power_of_two() => Operation::Shift {
+            op: Shift::RightLogical,
+            dst,
+            a,
+            amount: Value::Constant(u64::from(divisor.trailing_zeros())),
+            width,
+        },
+        (false, true) if divisor.is_power_of_two() => Operation::Binary {
+            op: Binary::And,
+            dst,
+            a,
+            b: Value::Constant(divisor - 1),
+            width,
+        },
+        _ => Operation::Divide {
+            signed,
+            remainder,
+            dst,
+            a,
+            b: Value::Constant(divisor),
+            width,
+            trap: None,
+        },
+    }
+}

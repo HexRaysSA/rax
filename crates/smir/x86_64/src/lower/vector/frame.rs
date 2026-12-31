@@ -7,13 +7,13 @@
 //! without vector operations. It loads the registers that it names, and stores
 //! those that it changes in front of every exit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::super::jit::SharedCode;
 use super::{X86_64Lowerer, X86Emitter};
 use crate::regalloc::PhysReg;
 use rax_smir::ir::SmirFunction;
-use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint};
+use rax_smir::ir::ops::{OpKind, X86OpHint};
 use rax_smir::ir::types::{ArchReg, BlockId, VReg, X86Reg};
 
 /// Registers in the host that the code of a transfer handles in place.
@@ -50,9 +50,18 @@ impl Registers {
         self.vectors.count_ones() + self.opmasks.count_ones()
     }
 
-    /// Whether 16 vector registers of the host can hold the set.
+    /// Whether 16 vector registers of the host can hold the vectors.
     fn fits_without_evex(self) -> bool {
-        self.vectors <= u32::from(u16::MAX) && self.opmasks == 0
+        self.vectors <= u32::from(u16::MAX)
+    }
+
+    /// The part in the 16 vector registers of a host without opmasks. Everything
+    /// else is always up to date in the state.
+    fn without_evex(self) -> Self {
+        Self {
+            vectors: self.vectors & u32::from(u16::MAX),
+            opmasks: 0,
+        }
     }
 }
 
@@ -70,14 +79,17 @@ impl X86VectorFrame {
     /// Frame for the blocks of `func` outside `exits`. `is_scalar` says whether
     /// an operation depends neither on a vector register nor on MXCSR.
     /// `has_zmm` says that the host registers of the region hold ZMM0 to ZMM31
-    /// and K0 to K7. Without it, they hold XMM0 to XMM15 or YMM0 to YMM15, and
-    /// this returns `None` if the region needs another register.
+    /// and K0 to K7. Without it, they hold XMM0 to XMM15 or YMM0 to YMM15. The
+    /// [split blocks](super::super::split) take everything else from the state,
+    /// and this returns `None` if another block needs a register above these.
     pub fn of(
         func: &SmirFunction,
         exits: &HashMap<BlockId, u64>,
+        split_blocks: &HashSet<BlockId>,
         is_scalar: fn(&OpKind) -> bool,
         has_zmm: bool,
     ) -> Option<Self> {
+        debug_assert!(split_blocks.is_empty() || !has_zmm);
         // The callee-saved vector registers of this host are not saved at the
         // entry of a region without vector registers.
         if cfg!(windows) {
@@ -91,38 +103,49 @@ impl X86VectorFrame {
         func.blocks
             .iter()
             .filter(|block| !exits.contains_key(&block.id))
-            .flat_map(|block| &block.ops)
-            .all(|op| {
+            .flat_map(|block| {
+                let is_split = split_blocks.contains(&block.id);
+                block.ops.iter().map(move |op| (op, is_split))
+            })
+            .all(|(op, is_split)| {
                 frame.mxcsr |= !is_scalar(&op.kind) && !is_independent_of_mxcsr(&op.kind);
-                frame.add_registers(op);
+                let changed = registers_of(op.kind.dests());
+                let mut used = registers_of(op.kind.source_vregs());
+                used.add(changed);
                 if has_zmm {
+                    frame.add(used, changed);
                     // A helper performs such an operation on the state.
-                    !super::super::avx10::x86_avx10_sw_bridge_active_on_host(op)
-                } else {
-                    frame.used.fits_without_evex()
+                    return !super::super::avx10::x86_avx10_sw_bridge_active_on_host(op);
+                }
+                frame.add(used.without_evex(), changed.without_evex());
+                is_split
+                    || used.fits_without_evex()
                         && !matches!(op.x86_hint, Some(X86OpHint::EvexOp { .. }))
                         && !super::super::avx10::x86_avx10_sw_bridge_eligible(op)
-                }
             })
             .then_some(frame)
     }
 
-    /// Add the registers of `op`.
-    fn add_registers(&mut self, op: &SmirOp) {
-        let set = |registers: Vec<VReg>| {
-            let mut set = Registers::default();
-            for register in registers {
-                if let VReg::Arch(ArchReg::X86(register)) = register {
-                    set.add(Registers::of(register));
-                }
-            }
-            set
-        };
-        let changed = set(op.kind.dests());
+    fn add(&mut self, used: Registers, changed: Registers) {
+        self.used.add(used);
         self.changed.add(changed);
-        self.used.add(changed);
-        self.used.add(set(op.kind.source_vregs()));
     }
+
+    /// Whether an operation of the region depends on MXCSR or sets a flag in it.
+    pub fn uses_mxcsr(&self) -> bool {
+        self.mxcsr
+    }
+}
+
+/// The guest vector registers and opmasks among `registers`.
+fn registers_of(registers: Vec<VReg>) -> Registers {
+    let mut set = Registers::default();
+    for register in registers {
+        if let VReg::Arch(ArchReg::X86(register)) = register {
+            set.add(Registers::of(register));
+        }
+    }
+    set
 }
 
 /// Whether a vector operation neither reads nor changes MXCSR. Every operation
@@ -131,6 +154,8 @@ fn is_independent_of_mxcsr(kind: &OpKind) -> bool {
     match kind {
         OpKind::VLoad { .. }
         | OpKind::VStore { .. }
+        | OpKind::PredVLoad { .. }
+        | OpKind::PredStore { .. }
         | OpKind::VMov { .. }
         | OpKind::VAnd { .. }
         | OpKind::VAndNot { .. }
@@ -139,6 +164,14 @@ fn is_independent_of_mxcsr(kind: &OpKind) -> bool {
         | OpKind::VInterleave { .. }
         | OpKind::VShuffle { .. }
         | OpKind::VByteShuffle { .. }
+        | OpKind::VPermute { .. }
+        | OpKind::VAlign { .. }
+        | OpKind::VCompress { .. }
+        | OpKind::VExpand { .. }
+        | OpKind::VBlend { .. }
+        | OpKind::VBitSelect { .. }
+        | OpKind::VLane { .. }
+        | OpKind::VMulShiftSat { .. }
         | OpKind::VBroadcast { .. }
         | OpKind::VInsertLane { .. }
         | OpKind::VExtractLane { .. }
@@ -146,13 +179,29 @@ fn is_independent_of_mxcsr(kind: &OpKind) -> bool {
         | OpKind::VPackSat { .. }
         | OpKind::VAddSubSat { .. }
         | OpKind::VSadBytes { .. }
+        | OpKind::VPopcnt { .. }
+        | OpKind::VLeadingZeros { .. }
+        | OpKind::VConflict { .. }
+        | OpKind::VMultiplyAdd52 { .. }
+        | OpKind::VDotProduct { .. }
+        | OpKind::VDotProductExt { .. }
+        | OpKind::VShuffleBitQM { .. }
+        | OpKind::X86Aes { .. }
+        | OpKind::X86Sha32 { .. }
         | OpKind::X86MovMask { .. }
         | OpKind::X86MovdQ { .. }
+        | OpKind::X86MultiShiftQB { .. }
+        | OpKind::X86NarrowInt { .. }
         | OpKind::X86Opmask(..)
         | OpKind::X86PackedAlignRight { .. }
+        | OpKind::X86PackedFunnelShift { .. }
+        | OpKind::X86PackedRotate { .. }
         | OpKind::X86PackedShift { .. }
         | OpKind::X86PackedShiftImm { .. }
-        | OpKind::X86PackedShuffleImm { .. } => true,
+        | OpKind::X86PackedShiftVariable { .. }
+        | OpKind::X86PackedShuffleImm { .. }
+        | OpKind::X86PermuteBytesWords { .. }
+        | OpKind::X86TernaryLogic { .. } => true,
         OpKind::VAdd { elem, .. }
         | OpKind::VSub { elem, .. }
         | OpKind::VMul { elem, .. }
@@ -210,6 +259,13 @@ impl X86_64Lowerer {
         members(self.transferred_registers(store).opmasks.into())
     }
 
+    /// XMM0 to XMM15 of the host that have no guest value in the region, with a
+    /// bit for each. An instruction can use them without a restore.
+    pub(in super::super) fn unused_vector_registers(&self) -> u16 {
+        self.vector_frame
+            .map_or(0, |frame| !frame.used.without_evex().vectors as u16)
+    }
+
     /// Whether the host has the guest MXCSR within the region.
     pub(super) fn has_guest_mxcsr(&self) -> bool {
         self.vector_frame.is_none_or(|frame| frame.mxcsr)
@@ -222,20 +278,23 @@ impl X86_64Lowerer {
             return;
         };
         let count = self.transferred_registers(store).len();
-        if count == 0 && !frame.mxcsr && !(store && self.leaves_upper_halves()) {
-            return;
-        }
-        if count <= INLINE_REGISTERS && !frame.mxcsr {
+        if count == 0 && !frame.mxcsr {
+            if store {
+                self.emit_clear_upper_halves();
+            }
+        } else if count <= INLINE_REGISTERS && !frame.mxcsr {
             self.emit_vector_frame_transfer(store);
         } else {
             self.emit_shared_call(SharedCode::VectorFrame { store });
         }
     }
 
-    /// Whether the code of the region can leave bits above an XMM register that
-    /// slow down the legacy instructions behind it.
-    fn leaves_upper_halves(&self) -> bool {
-        !self.sse_xmm16_vector_state
+    /// Clear the bits above the XMM registers, which slow down the legacy
+    /// instructions behind the region.
+    fn emit_clear_upper_halves(&mut self) {
+        if !self.sse_xmm16_vector_state {
+            self.code.emit_bytes(&[0xC5, 0xF8, 0x77]); // vzeroupper
+        }
     }
 
     /// Body of [`SharedCode::VectorFrame`].
@@ -243,8 +302,8 @@ impl X86_64Lowerer {
         X86Emitter::new(&mut self.code).emit_push(PhysReg::Rax);
         self.emit_load_state_ptr_rax();
         self.emit_helper_vector_state(PhysReg::Rax, store);
-        if store && self.leaves_upper_halves() {
-            self.code.emit_bytes(&[0xC5, 0xF8, 0x77]); // vzeroupper
+        if store {
+            self.emit_clear_upper_halves();
         }
         X86Emitter::new(&mut self.code).emit_pop(PhysReg::Rax);
     }
@@ -281,12 +340,43 @@ mod tests {
     }
 
     fn frame(ops: Vec<OpKind>, has_zmm: bool) -> Option<X86VectorFrame> {
+        frame_of_blocks(vec![(ops, false)], has_zmm)
+    }
+
+    /// Frame of a function with the operations of each block, and whether the
+    /// block is split.
+    fn frame_of_blocks(blocks: Vec<(Vec<OpKind>, bool)>, has_zmm: bool) -> Option<X86VectorFrame> {
         let mut builder = FunctionBuilder::new(FunctionId(0), PC);
-        for op in ops {
-            builder.push_op(PC, op);
+        let mut split_blocks = HashSet::new();
+        let last = blocks.len() - 1;
+        for (index, (ops, is_split)) in blocks.into_iter().enumerate() {
+            if is_split {
+                split_blocks.insert(builder.current_block());
+            }
+            for op in ops {
+                builder.push_op(PC, op);
+            }
+            if index == last {
+                builder.set_terminator(Terminator::Return { values: vec![] });
+            } else {
+                let next = builder.create_block(PC);
+                builder.set_terminator(Terminator::Branch { target: next });
+                builder.switch_to_block(next);
+            }
         }
-        builder.set_terminator(Terminator::Return { values: vec![] });
-        X86VectorFrame::of(&builder.finish(), &HashMap::new(), |_| false, has_zmm)
+        let function = builder.finish();
+        X86VectorFrame::of(
+            &function,
+            &HashMap::new(),
+            &split_blocks,
+            |_| false,
+            has_zmm,
+        )
+    }
+
+    /// The set with these registers, one bit for each.
+    fn bits(indices: &[u32]) -> u32 {
+        indices.iter().fold(0, |set, index| set | 1 << index)
     }
 
     #[test]
@@ -295,12 +385,35 @@ mod tests {
         for op in [
             copy(X86Reg::Xmm(16), X86Reg::Xmm(1), VecWidth::V128),
             copy(X86Reg::Zmm(1), X86Reg::Zmm(31), VecWidth::V512),
-            invert_opmask(1, 0),
         ] {
             assert_eq!(frame(vec![low(), op.clone()], false), None, "{op:?}");
             assert!(frame(vec![low(), op.clone()], true).is_some(), "{op:?}");
         }
         assert!(frame(vec![low()], false).is_some());
+    }
+
+    #[test]
+    fn a_split_block_keeps_only_the_low_registers_in_the_host() {
+        let high = copy(X86Reg::Zmm(17), X86Reg::Zmm(4), VecWidth::V512);
+        let low = copy(X86Reg::Ymm(1), X86Reg::Ymm(15), VecWidth::V256);
+        let blocks = |is_split| {
+            vec![
+                (vec![high.clone(), invert_opmask(1, 2)], is_split),
+                (vec![low.clone(), invert_opmask(3, 4)], false),
+            ]
+        };
+        assert_eq!(frame_of_blocks(blocks(false), false), None);
+        let frame = frame_of_blocks(blocks(true), false).expect("a frame");
+        assert_eq!(frame.used.vectors, bits(&[1, 4, 15]));
+        assert_eq!(frame.changed.vectors, bits(&[1]));
+        assert_eq!((frame.used.opmasks, frame.changed.opmasks), (0, 0));
+
+        let mut lowerer = X86_64Lowerer::new();
+        lowerer.set_avx_ymm16_vector_state(true);
+        assert_eq!(lowerer.unused_vector_registers(), 0);
+        lowerer.set_vector_frame(Some(frame));
+        let unused = u32::from(lowerer.unused_vector_registers());
+        assert_eq!(unused, 0xFFFF & !frame.used.vectors);
     }
 
     #[test]
@@ -311,7 +424,6 @@ mod tests {
             invert_opmask(3, 5),
         ];
         let frame = frame(ops, true).expect("a frame");
-        let bits = |indices: &[u32]| indices.iter().fold(0u32, |set, index| set | 1 << index);
         assert_eq!(frame.used.vectors, bits(&[4, 17, 30]));
         assert_eq!(frame.changed.vectors, bits(&[4, 17]));
         assert_eq!(u32::from(frame.used.opmasks), bits(&[3, 5]));

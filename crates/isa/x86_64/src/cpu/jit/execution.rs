@@ -34,7 +34,7 @@ impl X86_64Vcpu {
     /// native code uninterruptibly — callers should only invoke this for
     /// regions known to terminate (e.g. promoted hot loops with an exit edge).
     pub fn jit_try_block(&mut self) -> Result<bool> {
-        if self.interrupt_inhibit || self.jit_disabled_for_debugger() {
+        if self.has_open_interrupt_window() || self.jit_disabled_for_debugger() {
             return Ok(false);
         }
 
@@ -63,10 +63,10 @@ impl X86_64Vcpu {
         self.jit_run_region_with_budget(region, 1);
     }
 
-    /// Execute a compiled region with an explicit per-invocation backward-edge
-    /// iteration budget (`loop_budget >= 1`). Under `RAX_JIT_VERIFY=1`, each
-    /// region runs with single-iteration backedge verification (`loop_budget = 1`).
-    pub(crate) fn jit_run_region_with_budget(&mut self, region: &JitRegion, loop_budget: u64) {
+    /// Execute a compiled region for at most `passes` slices, of which each ends
+    /// at a guarded backward edge. Under `RAX_JIT_VERIFY=1`, each region runs for
+    /// one slice.
+    pub(crate) fn jit_run_region_with_budget(&mut self, region: &JitRegion, passes: u64) {
         #[cfg(target_arch = "x86_64")]
         {
             use std::sync::OnceLock;
@@ -76,16 +76,16 @@ impl X86_64Vcpu {
                 return;
             }
             let (entry, before) = (self.regs.rip, self.insn_count);
-            self.jit_run_region_native_with_budget(region, loop_budget);
+            self.jit_run_region_native_with_budget(region, passes);
             self.jit_count_run(entry, self.regs.rip, self.insn_count.wrapping_sub(before));
         }
         #[cfg(target_arch = "aarch64")]
         {
-            self.jit_run_region_native_with_budget(region, loop_budget);
+            self.jit_run_region_native_with_budget(region, passes);
         }
     }
 
-    /// Native-only execution of a compiled region (single-iteration backedge budget).
+    /// Native-only execution of a compiled region for one slice.
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn jit_run_region_native(&mut self, region: &JitRegion) -> (u64, u64) {
         self.jit_run_region_native_with_budget(region, 1)
@@ -130,6 +130,7 @@ impl X86_64Vcpu {
         gr.far_call_fn = rax_jit_far_call as usize as u64;
         gr.far_return_fn = rax_jit_far_return as usize as u64;
         gr.fast_system_transfer_fn = rax_jit_fast_system_transfer as usize as u64;
+        gr.level_change_fn = super::chain::rax_jit_change_level as usize as u64;
         gr.cli_fn = rax_jit_cli as usize as u64;
         gr.sti_fn = rax_jit_sti as usize as u64;
         gr.invlpg_fn = rax_jit_invlpg as usize as u64;
@@ -193,15 +194,19 @@ impl X86_64Vcpu {
         }
     }
 
-    /// Native-only execution of a compiled region with an explicit backward-edge
-    /// iteration budget (`loop_budget >= 1`).
+    /// Native-only execution of a compiled region for at most `passes` slices. A
+    /// slice that completes fewer instructions than the longest one leaves room
+    /// for another.
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn jit_run_region_native_with_budget(
         &mut self,
         region: &JitRegion,
-        loop_budget: u64,
+        passes: u64,
     ) -> (u64, u64) {
-        use rax_smir::abi::x86_64::GuestRegs;
+        use rax_smir::abi::x86_64::{GuestRegs, X86_MMX_IN_STATE, X86_VECTORS_IN_STATE};
+
+        /// Stands for the longest slice of a region that has no bound for it.
+        const TYPICAL_SLICE: u64 = 16;
 
         self.jit_vsib_resume_pc = None;
         // Native MMX instructions do not check for a pending x87 exception.
@@ -211,6 +216,7 @@ impl X86_64Vcpu {
             return (0, 0);
         }
         self.jit_enter_region(region);
+        self.jit_clear_resume_flag();
 
         // Crash diagnostic (RAX_JIT_TRACE=1): record the region entry about to run
         // natively and install a SIGSEGV/SIGBUS/SIGILL handler that prints it + the
@@ -357,25 +363,33 @@ impl X86_64Vcpu {
             gr.k = self.regs.k;
         }
         gr.vector_active = region.vector_state();
-        if region.uses_vector || region.uses_mxcsr_state {
+        let uses_mxcsr = region.uses_vector || region.uses_mxcsr_state;
+        if uses_mxcsr {
             gr.mxcsr = self.mxcsr;
         }
-        gr.xmm_state_active = u64::from(region.uses_xmm_state);
-        gr.mxcsr_state_active = u64::from(region.uses_mxcsr_state);
+        gr.xmm_state_active = if region.uses_vector {
+            X86_VECTORS_IN_STATE
+        } else {
+            u64::from(region.uses_xmm_state)
+        };
+        gr.mxcsr_state_active = u64::from(uses_mxcsr);
         if region.uses_mmx {
             gr.mm = self.regs.mm;
-            gr.mmx_active = 1;
+            gr.mmx_active = X86_MMX_IN_STATE;
         }
         if region.uses_x87_tag_state || region.uses_x87_environment_state {
             self.marshal_x87_to_jit_entry(&mut gr);
         }
 
-        gr.loop_budget = loop_budget.max(1);
+        // The last pass starts behind less than this many instructions.
+        let slice = region.max_slice_insns.unwrap_or(TYPICAL_SLICE);
+        let instructions = (passes.max(1) - 1).saturating_mul(slice).saturating_add(1);
+        gr.permit_loops(instructions, self.kick.is_pending());
         gr.chain_limit = 0;
         gr.exit_request_ptr = self.kick.bits_ptr() as u64;
         gr.source_checks = self.mmu.native_source_checks();
         self.jit_begin_direct_stores();
-        self.refresh_jit_fast_tlb_ptrs(&mut gr, !region.mutates_paging_controls);
+        self.refresh_jit_fast_tlb_ptrs(&mut gr, true);
         let gr_ptr: *mut GuestRegs = &mut *gr;
         let prev_guest_regs = self.jit_active_guest_regs;
         self.jit_active_guest_regs = ActiveGuestRegsPtr::from_ptr(gr_ptr);
@@ -390,6 +404,7 @@ impl X86_64Vcpu {
         }
         self.jit_active_guest_regs = prev_guest_regs;
         self.jit_end_direct_stores();
+        self.restore_unmasked_mxcsr(&mut gr);
         self.insn_count = gr.retired_count;
         // The code leaves the region behind a serializing instruction that
         // needs this. One that it has not reached does no harm here.
@@ -484,12 +499,7 @@ impl X86_64Vcpu {
         self.regs.rflags = if gr.stack_flags_rflags_valid == 1 {
             gr.stack_flags_rflags
         } else {
-            merge_native_rflags(
-                gr.fixed_rflags,
-                gr.rflags,
-                gr.ac_flag != 0,
-                gr.interrupt_flags,
-            )
+            native_rflags(&gr)
         };
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         self.interrupt_inhibit = gr.inhibits_interrupts();

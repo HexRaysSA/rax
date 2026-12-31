@@ -18,10 +18,10 @@ impl X86_64Lowerer {
         self.native_exit_edges = exits;
     }
 
-    /// Lower edges in `native_exit_edges` as `GuestRegs::loop_budget`-guarded
-    /// native loops: while `loop_budget > 1`, decrement in place and jump to
-    /// the internal target block; when `loop_budget <= 1`, exit cleanly at the
-    /// edge's resume PC.
+    /// Let the edges in `native_exit_edges` continue in their target while the
+    /// completed instructions are fewer than `GuestRegs::loop_limit`. An edge that
+    /// reaches the limit raises it up to `GuestRegs::loop_end`, or leaves at its
+    /// resume PC if it is there or if the runtime has a request.
     pub fn set_budgeted_native_exit_edges(&mut self, on: bool) {
         self.budgeted_native_exit_edges = on;
     }

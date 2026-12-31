@@ -9,6 +9,12 @@ pub const ARM_SEQUENCE_TEMPORARIES: u8 = 3;
 /// The temporary that holds the host address of the memory that a sequence with
 /// an access uses.
 pub const ARM_SEQUENCE_ADDRESS: u8 = 2;
+/// The temporary in whose place native code may put the address of the CPU, in a
+/// sequence with an access.
+pub const ARM_SEQUENCE_CPU: u8 = 1;
+/// The temporary that holds the host address of the first allocation tag, in a
+/// sequence with an access to tags. Native code does not need the CPU there.
+pub const ARM_SEQUENCE_TAGS: u8 = 1;
 
 /// One step of an [`ArmSequence`]. `general` is the number of a general-purpose
 /// temporary, `vector` that of a host vector register.
@@ -23,19 +29,61 @@ pub enum ArmStep {
         general: u32,
     },
     /// Load all 128 bits of a vector register.
-    Constant { vector: u8, value: u128 },
+    Constant {
+        vector: u8,
+        value: u128,
+    },
     /// Load a field of the CPU, zero-extended.
-    Load { general: u8, field: ArmCpuField },
-    /// Store the low bytes of a temporary to a field of the CPU. Sequences with
-    /// an access cannot.
-    Store { general: u8, field: ArmCpuField },
+    Load {
+        general: u8,
+        field: ArmCpuField,
+    },
+    /// Store the low bytes of a temporary to a field of the CPU. In a sequence
+    /// with an access, this overwrites the temporary [`ARM_SEQUENCE_CPU`].
+    Store {
+        general: u8,
+        field: ArmCpuField,
+    },
+    /// Copy a field of 16 bytes to a vector register, or back. Both overwrite
+    /// [`ARM_SEQUENCE_CPU`] as [`Self::Store`] does.
+    LoadVector {
+        vector: u8,
+        field: ArmCpuField,
+    },
+    StoreVector {
+        vector: u8,
+        field: ArmCpuField,
+    },
     /// Copy a guest register or an immediate to a temporary.
-    Fetch { general: u8, register: VReg },
+    Fetch {
+        general: u8,
+        register: VReg,
+    },
     /// Copy a temporary to a guest register.
-    Deliver { general: u8, register: VReg },
+    Deliver {
+        general: u8,
+        register: VReg,
+    },
+    /// Gather the bits of each doubleword of `source` that `mask` selects at the low end
+    /// of `vector`, or, if `deposits`, distribute its low bits to the places that `mask`
+    /// selects. The other bits are zero. Only x86-64 hosts have this step, as `PEXT` and
+    /// `PDEP`.
+    SelectBits {
+        vector: u8,
+        source: u8,
+        mask: u8,
+        deposits: bool,
+    },
     /// Replace the guest address in the temporary [`ARM_SEQUENCE_ADDRESS`] by the
     /// host address of the element there, see [`ArmElementAccess`].
     Locate,
+    /// Let the runtime execute the whole guest instruction instead of the sequence
+    /// unless the 64 bits of a temporary are zero. The steps before it only change
+    /// temporaries, and FPSR as the instruction does in any case. A sequence with
+    /// an `access` has `requires_zero` for this.
+    RequireZero {
+        general: u8,
+    },
 }
 
 /// Elements in memory that each have an address of their own.
@@ -57,6 +105,10 @@ pub struct ArmSequenceAccess {
     /// Size of the memory, 1 to 64.
     pub bytes: u32,
     pub stores: bool,
+    /// The steps also access the allocation tags of the memory, a byte for each
+    /// granule from the host address in [`ARM_SEQUENCE_TAGS`] on. Native code cannot
+    /// reach memory without them, and compares none.
+    pub tags: bool,
 }
 
 /// One guest instruction as a sequence of A64 instructions and of transfers from
@@ -118,7 +170,9 @@ impl ArmSequence {
     /// Whether the operation has a defined meaning. Whether the instructions
     /// are allocated is left to the creator of the operation.
     pub fn valid(&self) -> bool {
+        let accesses_tags = self.access.as_ref().is_some_and(|access| access.tags);
         let first_reserved = match self.access {
+            Some(_) if accesses_tags => ARM_SEQUENCE_TAGS,
             Some(_) => ARM_SEQUENCE_ADDRESS,
             None => ARM_SEQUENCE_TEMPORARIES,
         };
@@ -136,22 +190,34 @@ impl ArmSequence {
             ArmStep::Constant { vector, .. } => vector < 32 && used >> vector & 1 != 0,
             ArmStep::Load { general, field } => writable(general) && field.valid(),
             ArmStep::Store { general, field } => {
-                self.access.is_none() && writable(general) && field.valid()
+                let is_kept = self.access.is_none() || general != ARM_SEQUENCE_CPU;
+                writable(general) && is_kept && field.valid()
             }
+            ArmStep::LoadVector { vector, field } | ArmStep::StoreVector { vector, field } => {
+                vector < 32 && used >> vector & 1 != 0 && field.holds_vector()
+            }
+            ArmStep::SelectBits {
+                vector,
+                source,
+                mask,
+                ..
+            } => [vector, source, mask]
+                .into_iter()
+                .all(|number| number < 32 && used >> number & 1 != 0),
             ArmStep::Fetch { general, .. } => writable(general),
             ArmStep::Deliver { general, register } => {
                 general < ARM_SEQUENCE_TEMPORARIES && !matches!(register, VReg::Imm(_))
             }
             ArmStep::Locate => self.elements.is_some(),
+            ArmStep::RequireZero { general } => {
+                general < ARM_SEQUENCE_TEMPORARIES && self.access.is_none()
+            }
         };
         // The runtime has to find the state before the instruction.
-        let last_lookup = self
-            .steps
+        let last_exit = self.steps.iter().rposition(ArmStep::may_give_up);
+        let keeps_state = !self.steps[..last_exit.unwrap_or(0)]
             .iter()
-            .rposition(|step| matches!(step, ArmStep::Locate));
-        let keeps_state = !self.steps[..last_lookup.unwrap_or(0)]
-            .iter()
-            .any(|step| matches!(step, ArmStep::Store { .. } | ArmStep::Deliver { .. }));
+            .any(|step| step.writes_field() || matches!(step, ArmStep::Deliver { .. }));
         let elements_valid = self.elements.is_none_or(|elements| {
             matches!(elements.bytes, 1 | 2 | 4 | 8) && self.access.is_none()
         });
@@ -162,7 +228,9 @@ impl ArmSequence {
             )
         });
         let access_valid = |access: &ArmSequenceAccess| (1..=64).contains(&access.bytes);
+        // The register of the first tag cannot also have the address of the CPU.
         self.all_steps().all(step_valid)
+            && !(accesses_tags && self.needs_cpu_address())
             && checks_change_nothing
             && keeps_state
             && elements_valid
@@ -240,9 +308,25 @@ impl ArmSequence {
 
     /// Whether the steps change a field of the CPU.
     pub fn writes_fields(&self) -> bool {
+        self.steps.iter().any(ArmStep::writes_field)
+    }
+
+    /// Whether an AArch64 host needs a register for the address of the CPU.
+    pub(crate) fn needs_cpu_address(&self) -> bool {
         self.steps
             .iter()
-            .any(|step| matches!(step, ArmStep::Store { .. }))
+            .any(|step| step.writes_field() || matches!(step, ArmStep::LoadVector { .. }))
+    }
+}
+
+impl ArmStep {
+    fn writes_field(&self) -> bool {
+        matches!(self, Self::Store { .. } | Self::StoreVector { .. })
+    }
+
+    /// Whether the runtime may have to execute the guest instruction after this step.
+    fn may_give_up(&self) -> bool {
+        matches!(self, Self::Locate | Self::RequireZero { .. })
     }
 }
 
@@ -329,11 +413,94 @@ mod tests {
                 address: Address::Direct(x(5)),
                 bytes: 8,
                 stores,
+                tags: false,
             });
             assert!(sequence.valid(), "{word:#010x}");
             assert_eq!(sequence.stores_to_memory(), Some(stores), "{word:#010x}");
             assert!(sequence.accesses_memory(stores), "{word:#010x}");
             assert_eq!(sequence.accesses_memory(!stores), ordered, "{word:#010x}");
+        }
+    }
+
+    #[test]
+    fn fields_with_vectors_are_whole_and_aligned() {
+        let with_step = |step: ArmStep| {
+            let mut sequence = sequence();
+            sequence.steps = vec![step];
+            (sequence.valid(), sequence.writes_fields())
+        };
+        for (vector, offset, bytes, valid) in [
+            (31, 32, 16, true),
+            (0, 32, 16, true),
+            (31, 40, 16, false),
+            (31, 32, 8, false),
+            // No operand of the sequence.
+            (2, 32, 16, false),
+            (32, 32, 16, false),
+        ] {
+            let field = ArmCpuField { offset, bytes };
+            let context = format!("V{vector}, {field:?}");
+            let load = with_step(ArmStep::LoadVector { vector, field });
+            assert_eq!(load, (valid, false), "load of {context}");
+            let store = with_step(ArmStep::StoreVector { vector, field });
+            assert_eq!(store, (valid, true), "store of {context}");
+        }
+    }
+
+    #[test]
+    fn a_field_store_with_an_access_overwrites_a_temporary() {
+        for (general, valid) in [(0, true), (ARM_SEQUENCE_CPU, false)] {
+            let mut sequence = sequence();
+            sequence.steps = vec![ArmStep::Store {
+                general,
+                field: field(),
+            }];
+            assert!(sequence.valid() && sequence.needs_cpu_address());
+            sequence.access = Some(ArmSequenceAccess {
+                address: Address::Direct(x(5)),
+                bytes: 16,
+                stores: false,
+                tags: false,
+            });
+            assert_eq!(sequence.valid(), valid, "temporary {general}");
+        }
+    }
+
+    #[test]
+    fn an_access_to_tags_takes_a_second_temporary() {
+        let with = |step: ArmStep, tags: bool| {
+            let mut sequence = sequence();
+            sequence.steps = vec![step];
+            sequence.access = Some(ArmSequenceAccess {
+                address: Address::Direct(x(5)),
+                bytes: 16,
+                stores: true,
+                tags,
+            });
+            sequence.valid()
+        };
+        let fetch = |general| ArmStep::Fetch {
+            general,
+            register: x(3),
+        };
+        let store_field = ArmStep::Store {
+            general: 0,
+            field: field(),
+        };
+        let store_tag = ArmStep::Instruction {
+            word: 0x3900_0020, // strb w0, [x1]
+            general: 1 | 1 << 5,
+        };
+        for (step, valid) in [
+            (fetch(0), [true, true]),
+            (fetch(ARM_SEQUENCE_TAGS), [true, false]),
+            (fetch(ARM_SEQUENCE_ADDRESS), [false, false]),
+            // This needs the address of the CPU.
+            (store_field, [true, false]),
+            (store_tag, [true, true]),
+        ] {
+            let found = [false, true].map(|tags| with(step.clone(), tags));
+            assert_eq!(found, valid, "{step:?}");
         }
     }
 
@@ -354,6 +521,7 @@ mod tests {
                 address: Address::Direct(x(5)),
                 bytes: 16,
                 stores: false,
+                tags: false,
             });
         };
         let load = ArmStep::Load {
@@ -370,6 +538,13 @@ mod tests {
         assert!(with(&|sequence| {
             access(sequence);
             sequence.requires_zero = Some(0);
+        }));
+        let require = ArmStep::RequireZero { general: 0 };
+        assert!(with(&|sequence| sequence.steps.insert(3, require.clone())));
+        assert!(!with(&|sequence| sequence.steps.push(require.clone())));
+        assert!(!with(&|sequence| {
+            access(sequence);
+            sequence.steps.push(require.clone());
         }));
         // Every element has to be found before anything changes.
         let elements = |sequence: &mut ArmSequence, bytes: u32, position: usize| {

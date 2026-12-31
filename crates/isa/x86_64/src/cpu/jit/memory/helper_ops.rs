@@ -518,6 +518,7 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_x87_op(
 mod tests {
     use super::super::rax_jit_xsave;
     use super::*;
+    use crate::cpu::jit::verify::JIT_VERIFY_MEM_LOG_LIMIT;
     use rax_contracts::{VCpu, VcpuExit};
     use rax_smir_x86_64::lower::{X86_XSAVE_TAG_FXRSTOR, X86_XSAVE_TAG_FXSAVE};
     use std::sync::Arc;
@@ -781,15 +782,14 @@ mod tests {
             assert_eq!(bytes, old, "{tag:#x}");
         }
 
-        // The log of the tests has no room for this image. A run without a log is
-        // not compared.
+        // This log has no room for the image. A run without a log is not compared.
         let (mut vcpu, _mem) = make_long_mode_vcpu(&[0xF4], true);
         let mut gr = GuestRegs::default();
         gr.ctx = (&mut vcpu as *mut X86_64Vcpu) as u64;
         gr.cr0 = vcpu.sregs.cr0;
         gr.cr4 = vcpu.sregs.cr4;
         gr.xcr0 = vcpu.xcr0;
-        vcpu.jit_mem_log = Some(Vec::new());
+        vcpu.jit_mem_log = Some(vec![(OPERAND, 1, 0); JIT_VERIFY_MEM_LOG_LIMIT - 1]);
         // SAFETY: as above.
         let completed = unsafe { rax_jit_xsave(&mut gr, 0x5000, X86_XSAVE_TAG_FXSAVE) };
         assert_eq!(completed, 1);

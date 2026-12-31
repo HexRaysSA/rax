@@ -4806,50 +4806,6 @@ fn lower_cldemote_is_an_exact_noop_and_rejects_fault_capable_cache_forms() {
     }
 }
 #[test]
-fn lower_xgetbv_requires_architectural_implicit_registers() {
-    let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));
-    let rcx = VReg::Arch(ArchReg::X86(X86Reg::Rcx));
-    let rdx = VReg::Arch(ArchReg::X86(X86Reg::Rdx));
-    let code = lower_single_op(OpKind::X86XGetBv {
-        dst_low: rax,
-        dst_high: rdx,
-        selector: rcx,
-    });
-    let xcr0_offset = (X86_GUEST_XCR0_OFFSET as u32).to_le_bytes();
-    let xgetbv1_offset = (X86_GUEST_XGETBV1_OFFSET as u32).to_le_bytes();
-    assert!(
-        code.windows(4).any(|bytes| bytes == xcr0_offset),
-        "XGETBV must read the state-backed XCR0 slot"
-    );
-    assert!(
-        code.windows(4).any(|bytes| bytes == xgetbv1_offset),
-        "XGETBV(1) must read the state-backed XINUSE slot"
-    );
-
-    for malformed in [
-        OpKind::X86XGetBv {
-            dst_low: VReg::Arch(ArchReg::X86(X86Reg::R8)),
-            dst_high: rdx,
-            selector: rcx,
-        },
-        OpKind::X86XGetBv {
-            dst_low: rax,
-            dst_high: VReg::Arch(ArchReg::X86(X86Reg::R9)),
-            selector: rcx,
-        },
-        OpKind::X86XGetBv {
-            dst_low: rax,
-            dst_high: rdx,
-            selector: VReg::Arch(ArchReg::X86(X86Reg::R10)),
-        },
-    ] {
-        assert!(matches!(
-            lower_single_op_err(malformed),
-            LowerError::InvalidOperand { .. }
-        ));
-    }
-}
-#[test]
 fn lower_egpr_add_uses_state_slot_and_unsupported_egpr_op_bails() {
     let r16 = VReg::Arch(ArchReg::X86(X86Reg::R16));
     let rax = VReg::Arch(ArchReg::X86(X86Reg::Rax));

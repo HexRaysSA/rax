@@ -35,11 +35,6 @@ impl AArch64Cpu {
         if size == 0 || self.tlb_admits_access(addr, size, is_write) {
             return true;
         }
-        // The callback may access the range in parts, and the interpreter repeats
-        // all of them.
-        if self.memory.check_tags(addr, size, is_write).is_err() {
-            return false;
-        }
         let Some(last) = addr.checked_add((size - 1) as u64) else {
             return false;
         };
@@ -60,9 +55,16 @@ impl AArch64Cpu {
             }
             let (first, last) = (eff_start.max(page), eff_last.min(page | 0xfff));
             let bytes = (last - first + 1) as usize;
+            let physical = pa_page | first & 0xfff;
+            // The callback may access the range in parts, and the interpreter repeats
+            // all of them.
+            let logical = addr + (first - eff_start);
+            if self.check_tags(logical, physical, bytes, is_write).is_err() {
+                return false;
+            }
             let admitted = self
                 .memory
-                .jit_admits_access(pa_page | first & 0xfff, bytes, is_write)
+                .jit_admits_access(physical, bytes, is_write)
                 .unwrap_or_else(|| {
                     let host = self.memory.jit_ram_page_host_ptr(pa_page, stores_directly);
                     host.is_some()
@@ -115,7 +117,10 @@ impl AArch64Cpu {
         if self.jit.multi_block_active && !admitted {
             return None;
         }
-        let pa = known.or_else(|| self.translate_address(addr, false, false).ok())?;
+        let pa = known.or_else(|| {
+            let pa = self.translate_address(addr, false, false).ok()?;
+            self.check_tags(addr, pa, size, false).ok().map(|()| pa)
+        })?;
         // The interpreter waits for the other CPUs, after which this region may be
         // stale.
         let bytes = self.read_observed_exclusive(pa, size).ok()??;
@@ -150,7 +155,10 @@ impl AArch64Cpu {
         if self.jit.multi_block_active && !admitted || !self.jit_verify_log_write(addr, size) {
             return None;
         }
-        let pa = known.or_else(|| self.translate_address(addr, true, false).ok())?;
+        let pa = known.or_else(|| {
+            let pa = self.translate_address(addr, true, false).ok()?;
+            self.check_tags(addr, pa, size, true).ok().map(|()| pa)
+        })?;
         if self.jit.verify_earlier_reservation {
             self.jit.verify_fallback_dirty = true;
         }

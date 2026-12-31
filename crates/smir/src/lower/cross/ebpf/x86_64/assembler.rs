@@ -335,20 +335,23 @@ impl Assembler {
 
     /// Reverse the low `bytes` bytes of `src` and clear the rest.
     pub fn reverse_bytes(&mut self, dst: PhysReg, src: PhysReg, bytes: u32) {
+        if bytes == 2 {
+            self.emit().emit_movzx(dst, src, OpWidth::W16, OpWidth::W32);
+            self.reverse_extended(dst, dst, bytes);
+        } else {
+            self.reverse_extended(dst, src, bytes);
+        }
+    }
+
+    /// Reverse the low `bytes` bytes of `src`, whose other ones are zero.
+    pub fn reverse_extended(&mut self, dst: PhysReg, src: PhysReg, bytes: u32) {
         let mut emitter = self.emit();
+        emitter.emit_mov_rr(dst, src, OpWidth::W64);
         match bytes {
-            2 => {
-                emitter.emit_movzx(dst, src, OpWidth::W16, OpWidth::W32);
-                emitter.emit_rol_ri(dst, 8, OpWidth::W16);
-            }
-            4 => {
-                emitter.emit_mov_rr(dst, src, OpWidth::W32);
-                emitter.emit_bswap(dst, OpWidth::W32);
-            }
-            _ => {
-                emitter.emit_mov_rr(dst, src, OpWidth::W64);
-                emitter.emit_bswap(dst, OpWidth::W64);
-            }
+            2 => emitter.emit_rol_ri(dst, 8, OpWidth::W16),
+            // This clears the upper half.
+            4 => emitter.emit_bswap(dst, OpWidth::W32),
+            _ => emitter.emit_bswap(dst, OpWidth::W64),
         }
     }
 }
@@ -370,7 +373,7 @@ mod tests {
         use Width::{W32, W64};
 
         // Bytes from `llvm-mc -triple=x86_64 -x86-asm-syntax=intel`.
-        let cases: [(&str, fn(&mut Assembler), &[u8]); 27] = [
+        let cases: [(&str, fn(&mut Assembler), &[u8]); 29] = [
             (
                 "mov rcx, [rbp - 120]",
                 |a| a.load_field(Rcx, 8),
@@ -493,9 +496,19 @@ mod tests {
                 &[0x45, 0x0f, 0xb7, 0xc1, 0x66, 0x41, 0xc1, 0xc0, 0x08],
             ),
             (
-                "mov r8d, r9d; bswap r8d",
+                "rol r8w, 8",
+                |a| a.reverse_extended(R8, R8, 2),
+                &[0x66, 0x41, 0xc1, 0xc0, 0x08],
+            ),
+            (
+                "mov r8, r9; bswap r8d",
                 |a| a.reverse_bytes(R8, R9, 4),
-                &[0x45, 0x89, 0xc8, 0x41, 0x0f, 0xc8],
+                &[0x4d, 0x89, 0xc8, 0x41, 0x0f, 0xc8],
+            ),
+            (
+                "bswap r8d",
+                |a| a.reverse_bytes(R8, R8, 4),
+                &[0x41, 0x0f, 0xc8],
             ),
             (
                 "mov r8, r9; bswap r8",

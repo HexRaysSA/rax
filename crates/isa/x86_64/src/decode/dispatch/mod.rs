@@ -15,6 +15,8 @@ mod twobyte;
 mod vex;
 mod xop;
 
+pub(crate) use twobyte::{StateTransfer, group_15_memory_is_reserved};
+
 /// Length in bytes of the immediate that follows the ModR/M operand of a
 /// legacy, VEX, or EVEX opcode in map 1 (0F), 2 (0F38), 3 (0F3A), 5, or 6.
 ///

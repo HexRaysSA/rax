@@ -1,20 +1,20 @@
 //! Native x86-64 entry and vector register transfer.
 
 mod chain;
-#[cfg(not(windows))]
-mod chain_transfer;
+mod level_change;
+mod settle;
 mod xmm;
 mod ymm;
 
 use super::executable_memory::ExecutableMemory;
 use crate::abi::x86_64::{
-    GuestRegs, X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
-    X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
+    GuestRegs, X86_LINK_END_AT_RBP, X86_LINK_FLAGS_AT_RBP, X86_LINK_SETTLE_AT_RBP,
     X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
 };
 use std::mem::offset_of;
 
 pub(super) use chain::enter_x86_chain;
+pub use level_change::x86_level_change_entry;
 
 // The assembly below uses fixed displacements for each register bank.
 // Check them at compile time alongside the code that consumes them.
@@ -55,11 +55,18 @@ impl ExecutableMemory {
 //   vector region, ZMM0-ZMM31+K0-K7 into the identical host regs -> `call` the
 //   block -> store the live architectural state back into GuestRegs.
 // RSP (gpr[4]) is NOT loaded — the block runs on the host stack (it owns no
-// guest stack). Alignment: 6 callee pushes (48) + `sub rsp,88` (136 total) leaves
+// guest stack). Alignment: 6 callee pushes (48) + `sub rsp,120` (168 total) leaves
 // rsp 16-aligned at the `call`.
 #[cfg(target_arch = "x86_64")]
 macro_rules! x86_enter_native_trampoline {
-    ($global:literal, $type_directive:literal, $label:literal, $chain:literal, $chain_return:literal, $transfers:expr) => {
+    (
+        $global:literal,
+        $type_directive:literal,
+        $label:literal,
+        $chain:literal,
+        $chain_return:literal,
+        $settle:literal
+    ) => {
         core::arch::global_asm!(
             ".text",
             ".p2align 4",
@@ -73,14 +80,15 @@ macro_rules! x86_enter_native_trampoline {
             "push r14",
             "push r15",
             // [rsp]=entry [rsp+8]=state, then the words that `chain` describes:
-            // [rsp+16]=continuation [rsp+24]=region, and the six routines of
-            // `chain_transfer` from [rsp+32] on. The last word aligns the stack.
-            "sub rsp, 88",
+            // [rsp+16]=continuation [rsp+24]=region, and from [rsp+32] on those
+            // of `abi::x86_64::chain_link`. The last word aligns the stack.
+            "sub rsp, 120",
             "mov [rsp], rdi",
             "mov [rsp+8], rsi",
             $chain,
             "mov [rsp+16], rax",
-            $transfers,
+            $settle,
+            "mov [rsp+104], rax",
             // Preserve host FP control/status before any guest state is loaded.
             // Helper call boundaries use the saved copy while executing Rust.
             "stmxcsr [rsi+2444]",
@@ -154,9 +162,10 @@ macro_rules! x86_enter_native_trampoline {
             "2:",
             // MMX state is independent of the AVX-512 vector path. MOVQ itself
             // enters host MMX state; the matching exit path always executes
-            // EMMS after exporting MM0-MM7.
-            "cmp qword ptr [rsi+2600], 0",
-            "je 4f",
+            // EMMS after exporting MM0-MM7. With `X86_MMX_IN_STATE`, the region
+            // does both.
+            "cmp qword ptr [rsi+2600], 1",
+            "jne 4f",
             "movq mm0, qword ptr [rsi+2536]",
             "movq mm1, qword ptr [rsi+2544]",
             "movq mm2, qword ptr [rsi+2552]",
@@ -284,8 +293,8 @@ macro_rules! x86_enter_native_trampoline {
             "3:",
             // Export the complete guest MMX file before returning the host x87
             // unit to the empty-tag state required after MMX use.
-            "cmp qword ptr [rax+2600], 0",
-            "je 4f",
+            "cmp qword ptr [rax+2600], 1",
+            "jne 4f",
             "movq qword ptr [rax+2536], mm0",
             "movq qword ptr [rax+2544], mm1",
             "movq qword ptr [rax+2552], mm2",
@@ -313,8 +322,8 @@ macro_rules! x86_enter_native_trampoline {
             "2:",
             "mov rcx, [rsp]", // saved guest RAX
             "mov [rax+0], rcx",
-            "add rsp, 8",  // pop saved RAX
-            "add rsp, 88", // pop locals
+            "add rsp, 8",   // pop saved RAX
+            "add rsp, 120", // pop locals
             "pop r15",
             "pop r14",
             "pop r13",
@@ -326,37 +335,13 @@ macro_rules! x86_enter_native_trampoline {
     };
 }
 
-/// Store the addresses of the routines of `chain_transfer`, in the order of
-/// their offsets from the frame pointer of a region.
-#[cfg(all(target_arch = "x86_64", not(windows)))]
-macro_rules! x86_store_chain_transfers {
-    ($prefix:literal) => {
-        concat!(
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_exit]\n"),
-            "mov [rsp + 32], rax\n",
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_call]\n"),
-            "mov [rsp + 40], rax\n",
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_return]\n"),
-            "mov [rsp + 48], rax\n",
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_call32]\n"),
-            "mov [rsp + 56], rax\n",
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_return32]\n"),
-            "mov [rsp + 64], rax\n",
-            concat!("lea rax, [rip + ", $prefix, "rax_smir_chained_jump]\n"),
-            "mov [rsp + 72], rax\n",
-        )
-    };
-}
-
-// A region finds the word at trampoline offset `n` at `n + 16` from its RBP.
+// A region finds the word at trampoline offset `n` at `n + 16` from its RBP. The
+// words between two regions follow the four that `chain` describes.
 #[cfg(target_arch = "x86_64")]
 const _: () = {
-    assert!(X86_CHAINED_EXIT_AT_RBP == 32 + 16);
-    assert!(X86_CHAINED_CALL_AT_RBP == 40 + 16);
-    assert!(X86_CHAINED_RETURN_AT_RBP == 48 + 16);
-    assert!(X86_CHAINED_CALL32_AT_RBP == 56 + 16);
-    assert!(X86_CHAINED_RETURN32_AT_RBP == 64 + 16);
-    assert!(X86_CHAINED_JUMP_AT_RBP == 72 + 16);
+    assert!(X86_LINK_FLAGS_AT_RBP >= 32 + 16);
+    assert!(X86_LINK_SETTLE_AT_RBP == 104 + 16);
+    assert!(X86_LINK_END_AT_RBP <= 120 + 16);
 };
 
 #[cfg(all(target_arch = "x86_64", target_vendor = "apple"))]
@@ -366,7 +351,7 @@ x86_enter_native_trampoline!(
     "_rax_smir_enter_native:",
     "lea rax, [rip + _rax_smir_chain]",
     "lea rax, [rip + _rax_smir_chain_return]",
-    x86_store_chain_transfers!("_")
+    "lea rax, [rip + _rax_smir_chain_settle]"
 );
 
 #[cfg(all(target_arch = "x86_64", not(target_vendor = "apple"), not(windows)))]
@@ -376,11 +361,10 @@ x86_enter_native_trampoline!(
     "rax_smir_enter_native:",
     "lea rax, [rip + rax_smir_chain]",
     "lea rax, [rip + rax_smir_chain_return]",
-    x86_store_chain_transfers!("")
+    "lea rax, [rip + rax_smir_chain_settle]"
 );
 
-// COFF symbol definition: storage class 2 (external), type 32 (function). The
-// memory helpers have another ABI here, so the regions contain their transfers.
+// COFF symbol definition: storage class 2 (external), type 32 (function).
 #[cfg(all(target_arch = "x86_64", windows))]
 x86_enter_native_trampoline!(
     ".globl rax_smir_enter_native",
@@ -388,7 +372,7 @@ x86_enter_native_trampoline!(
     "rax_smir_enter_native:",
     "lea rax, [rip + rax_smir_chain]",
     "lea rax, [rip + rax_smir_chain_return]",
-    ""
+    "lea rax, [rip + rax_smir_chain_settle]"
 );
 
 // The trampoline reads its arguments from RDI/RSI on every host, so it is

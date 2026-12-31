@@ -17,6 +17,7 @@ use crate::ir::types::{
 };
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::runs::BlockRuns;
+use crate::optimize::page_loops::PageLoops;
 
 /// Weight of a loop body relative to the code around it.
 const LOOP_WEIGHT: u32 = 8;
@@ -177,15 +178,25 @@ impl Exits<'_> {
 }
 
 impl RegionPlan {
-    pub(super) fn new(func: &SmirFunction, exits: &Exits) -> Self {
-        let weights = block_weights(func);
+    /// The plan for `func`, some of whose loops have the second copies `copies`.
+    pub(super) fn new(func: &SmirFunction, exits: &Exits, copies: Option<&PageLoops>) -> Self {
+        let weights = match copies {
+            Some(pages) => {
+                let weight = |id| u32::try_from(pages.weight(id)).unwrap_or(MAX_WEIGHT);
+                let ids = func.blocks.iter().map(|block| block.id);
+                ids.map(|id| (id, weight(id))).collect()
+            }
+            None => block_weights(func),
+        };
+        // The copies of a block have the same temporaries.
+        let original = |id: BlockId| copies.and_then(|pages| pages.original(id)).unwrap_or(id);
         let registers: Vec<(&SmirBlock, BlockRegisters)> = func
             .blocks
             .iter()
             .filter(|block| exits.has_operations(block.id))
             .map(|block| (block, BlockRegisters::new(block)))
             .collect();
-        let homes = virtual_blocks(&registers);
+        let homes = virtual_blocks(&registers, original);
         let mut plan = Self::default();
         plan.interpreted = func
             .blocks
@@ -194,7 +205,9 @@ impl RegionPlan {
             .filter_map(|block| weights.get(&block.id))
             .fold(0, |total: u32, &weight| total.saturating_add(weight));
         for (block, registers) in registers {
-            let temporaries = temporaries(block, &registers, &homes);
+            let home = original(block.id);
+            let temporaries =
+                temporaries(block, &registers, |id| homes.get(&id) == Some(&Some(home)));
             let mut block_plan = BlockPlan {
                 weight: weights.get(&block.id).copied().unwrap_or(1),
                 fused: fused_values(block, &registers, &temporaries),
@@ -425,7 +438,12 @@ pub(super) fn may_exit(kind: &OpKind) -> bool {
             | OpKind::VBroadcast { .. }
             | OpKind::VInsertLane { .. }
             | OpKind::VExtractLane { .. }
-            | OpKind::ArmRuntime(ArmRuntimeOp::Load { .. } | ArmRuntimeOp::Store { .. })
+            | OpKind::ArmRuntime(
+                ArmRuntimeOp::Load { .. }
+                    | ArmRuntimeOp::Store { .. }
+                    | ArmRuntimeOp::SelectLevel { .. }
+                    | ArmRuntimeOp::SelectRegions { .. }
+            )
     )
 }
 
@@ -438,7 +456,7 @@ fn terminator_exits(terminator: &Terminator) -> bool {
 
 /// Estimated relative frequency of each block. A branch to an earlier address
 /// closes a loop over all blocks in between.
-fn block_weights(func: &SmirFunction) -> FastHashMap<BlockId, u32> {
+pub(super) fn block_weights(func: &SmirFunction) -> FastHashMap<BlockId, u32> {
     let addresses: FastHashMap<BlockId, u64> = func
         .blocks
         .iter()
@@ -467,22 +485,25 @@ fn block_weights(func: &SmirFunction) -> FastHashMap<BlockId, u32> {
         .collect()
 }
 
-/// The only block that names a temporary, or `None` if several do.
+/// The only block that names a temporary, or `None` if several do. All blocks
+/// with the same `original` count as that one.
 fn virtual_blocks(
     registers: &[(&SmirBlock, BlockRegisters)],
+    original: impl Fn(BlockId) -> BlockId,
 ) -> FastHashMap<VirtualId, Option<BlockId>> {
     let mut blocks = FastHashMap::default();
     for (block, registers) in registers {
+        let block = original(block.id);
         for vreg in registers.all() {
             let VReg::Virtual(id) = vreg else { continue };
             blocks
                 .entry(id)
                 .and_modify(|home| {
-                    if *home != Some(block.id) {
+                    if *home != Some(block) {
                         *home = None;
                     }
                 })
-                .or_insert(Some(block.id));
+                .or_insert(Some(block));
         }
     }
     blocks
@@ -490,10 +511,11 @@ fn virtual_blocks(
 
 /// Temporaries of `block` with a definition that precedes every use. A later
 /// definition extends the range like a use, so that the register stays taken.
+/// `is_local` tells whether no other block names a temporary.
 fn temporaries(
     block: &SmirBlock,
     registers: &BlockRegisters,
-    homes: &FastHashMap<VirtualId, Option<BlockId>>,
+    is_local: impl Fn(VirtualId) -> bool,
 ) -> FastHashMap<VirtualId, Temporary> {
     let mut found: FastHashMap<VirtualId, Temporary> = FastHashMap::default();
     let mut rejected = FastHashSet::default();
@@ -529,9 +551,7 @@ fn temporaries(
     for &source in &registers.terminator {
         read(&mut found, source, block.ops.len());
     }
-    found.retain(|id, _| {
-        homes.get(id) == Some(&Some(block.id)) && !rejected.contains(id) && !mixed.contains(id)
-    });
+    found.retain(|id, _| is_local(*id) && !rejected.contains(id) && !mixed.contains(id));
     found
 }
 
@@ -787,7 +807,7 @@ mod tests {
             edges: &HashMap::new(),
             fallbacks: &HashMap::new(),
         };
-        !RegionPlan::new(&function, &exits).blocks[&function.entry]
+        !RegionPlan::new(&function, &exits, None).blocks[&function.entry]
             .fused
             .is_empty()
     }

@@ -8,25 +8,34 @@
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::compact::resident;
 use super::fast_tlb::host_supports_lahf_lm;
-use super::status_flags::FlagUse;
+use super::flag_places::FlagUse;
+use super::local_call::LocalCalls;
+use super::shared_pages::PageRole;
 use crate::LowerError;
 use crate::regalloc::PhysReg;
-use rax_smir::hash::FastHashMap;
+use rax_smir::hash::{FastHashMap, FastHashSet};
 use rax_smir::ir::flags::FlagUpdate;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86AluEncoding, X86OpHint};
 use rax_smir::ir::types::{
     Address, ArchReg, BlockId, DispSize, MemWidth, OpWidth, SignExtend, SrcOperand, VReg,
 };
 use rax_smir::ir::{SmirBlock, SmirFunction, Terminator};
+use rax_smir::optimize::page_loops::single_operand;
 
 mod borrowed;
 mod miss;
 mod probe;
+mod stack_home;
+mod vector;
 
 use borrowed::BorrowedRegisters;
-use miss::{ElementSlots, HostMiss};
-pub(super) use probe::HostTranslation;
-use probe::{ElementUse, ProbeRegisters};
+use miss::ElementSlots;
+pub(in super::super) use miss::HostMiss;
+use probe::ElementUse;
+pub(super) use probe::{HostTranslation, LentElement, ProbeRegisters};
+use stack_home::StackHome;
+pub(super) use vector::VectorHostAccess;
+use vector::VectorMiss;
 
 /// Second operand of an instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +99,8 @@ pub(in super::super) struct HostAccess {
     address: Address,
     width: OpWidth,
     instruction: Instruction,
+    /// Word of the frame that keeps the element behind the instruction.
+    kept_at: Option<i32>,
 }
 
 /// The accesses of a region that use this form.
@@ -98,10 +109,17 @@ pub(in super::super) struct HostOperands {
     accesses: FastHashMap<BlockId, HostAccess>,
     slots: Option<ElementSlots>,
     borrowed: BorrowedRegisters,
+    stack_home: StackHome,
     /// The region can borrow registers.
     borrows: bool,
     /// Every access uses the general forms.
     is_disabled: bool,
+    /// How the current block shares the translation of its vector operand or of the
+    /// memory of its transfer, until its code has done so.
+    operand_role: Option<PageRole>,
+    vector_misses: Vec<VectorMiss>,
+    /// Blocks of the function whose code did not share its translation.
+    refused_pins: FastHashSet<BlockId>,
 }
 
 impl HostOperands {
@@ -109,8 +127,9 @@ impl HostOperands {
         self.accesses.get(&block)
     }
 
+    /// Whether no access of the region can save the flags in the frame.
     pub(super) fn is_empty(&self) -> bool {
-        self.accesses.is_empty()
+        self.accesses.is_empty() && self.borrowed.registers().is_empty()
     }
 }
 
@@ -497,6 +516,7 @@ impl HostAccess {
             address: address.clone(),
             width,
             instruction,
+            kept_at: None,
         })
     }
 
@@ -529,7 +549,11 @@ impl X86_64Lowerer {
     pub(in super::super) fn find_host_accesses(&mut self, func: &SmirFunction) {
         self.host_operands.accesses.clear();
         self.host_operands.borrowed = BorrowedRegisters::default();
+        self.host_operands.stack_home = StackHome::default();
         self.host_operands.slots = None;
+        self.host_operands.operand_role = None;
+        self.host_operands.vector_misses.clear();
+        self.local_calls = LocalCalls::default();
         if self.host_operands.is_disabled || !self.mem_helpers || !host_supports_lahf_lm() {
             return;
         }
@@ -543,7 +567,22 @@ impl X86_64Lowerer {
             .filter_map(|block| Some((block.id, HostAccess::of(block)?)))
             .filter(|(_, access)| is_near(access.guest_pc))
             .collect();
-        self.borrow_registers(func, accesses.len());
+        let vectors = func.blocks.iter().filter(|block| {
+            self.lowers_operations(block.id)
+                && single_operand(block).is_some()
+                && self.is_vector_operand(block)
+        });
+        let vectors = vectors.count();
+        let loads_target =
+            |block: &&SmirBlock| matches!(block.terminator, Terminator::IndirectBranchMem { .. });
+        let jumps = if self.has_links() {
+            func.blocks.iter().filter(loads_target).count()
+        } else {
+            0
+        };
+        self.find_local_calls(func);
+        self.borrow_registers(func, accesses.len() + vectors + jumps);
+        self.check_local_calls();
         accesses.retain(|(_, access)| self.can_use_host_address(access));
         if accesses.is_empty() {
             return;
@@ -580,6 +619,35 @@ impl X86_64Lowerer {
         }))
     }
 
+    /// The register for the element of the block, if the flags depend on it and the
+    /// code can keep it with [`Self::keep_element`].
+    pub(super) fn keepable_element(&self, block: &SmirBlock) -> Option<VReg> {
+        const ADD: u8 = 0;
+        const SUB: u8 = 5;
+        let access = self.host_operands.get(block.id)?;
+        let is_operand = matches!(
+            access.instruction,
+            Instruction::Compare { .. }
+                | Instruction::Test(_)
+                | Instruction::Combine {
+                    digit: ADD | SUB,
+                    ..
+                }
+        );
+        let OpKind::Load { dst, .. } = &block.ops.first()?.kind else {
+            return None;
+        };
+        is_operand.then_some(*dst)
+    }
+
+    /// Store the element of the block at `word` of the frame behind its
+    /// instruction. This needs the registers of the region.
+    pub(super) fn keep_element(&mut self, block: BlockId, word: i32) {
+        if let Some(access) = self.host_operands.accesses.get_mut(&block) {
+            access.kept_at = Some(word);
+        }
+    }
+
     fn can_use_host_address(&self, access: &HostAccess) -> bool {
         let Some(registers) = self.host_probe_registers(access) else {
             return false;
@@ -590,11 +658,44 @@ impl X86_64Lowerer {
                 .is_some_and(|address| self.can_form_host_address(&address.parts(), &registers))
     }
 
+    /// Whether the memory operand of the block can use a translation from a slot
+    /// of the frame.
+    pub(in super::super) fn can_use_pin(&self, block: &SmirBlock) -> bool {
+        !self.host_operands.is_disabled
+            && !self.refuses_role(block.id)
+            && (HostAccess::of(block).is_some() || self.is_vector_operand(block))
+    }
+
+    /// The same for the lookup of its operand, whose translation can then go into
+    /// such a slot.
+    pub(super) fn can_lead_page(&self, block: &SmirBlock) -> bool {
+        self.can_use_pin(block)
+            && (self.host_operands.get(block.id).is_some() || self.is_vector_operand(block))
+    }
+
+    /// Whether the code has refused to let the block share its translation.
+    pub(in super::super) fn refuses_role(&self, block: BlockId) -> bool {
+        let original = self.original_block(block);
+        self.host_operands.refused_pins.contains(&original)
+    }
+
+    /// Number of blocks for which [`Self::can_use_pin`] was wrong.
+    pub(in super::super) fn refused_pins(&self) -> usize {
+        self.host_operands.refused_pins.len()
+    }
+
+    /// Start with the blocks of another function.
+    pub(in super::super) fn forget_refused_pins(&mut self) {
+        self.host_operands.refused_pins.clear();
+    }
+
     /// Emit the hot code of the instruction. Returns what the end of the region
-    /// needs for a miss, if the shared code cannot handle it.
+    /// needs for a miss, if the shared code cannot handle it. With a `role`, the
+    /// instruction shares its translation, and its own code has no miss.
     pub(in super::super) fn emit_host_access(
         &mut self,
         access: &HostAccess,
+        role: Option<PageRole>,
     ) -> Result<Option<HostMiss>, LowerError> {
         let address = self.classify_fast_tlb_addr(&access.address);
         let (Some(address), Some(registers)) = (address, self.host_probe_registers(access)) else {
@@ -602,6 +703,21 @@ impl X86_64Lowerer {
                 op: "host operand without an address".to_string(),
             });
         };
+        match role {
+            Some(PageRole::Follow(pin)) => {
+                self.emit_pinned_address(&registers, &address.parts(), pin);
+                self.emit_host_instruction(access, &registers);
+                self.emit_host_probe_end(&registers);
+                return Ok(None);
+            }
+            Some(PageRole::Lead(lead)) => {
+                let lookup = self.emit_leading_lookup(&address.parts(), &lead)?;
+                self.emit_lent_release(&lookup);
+                self.emit_host_instruction(access, &registers);
+                return Ok(None);
+            }
+            None => {}
+        }
         let element = access.instruction.element_use();
         let size = (access.width.bits() / 8) as u8;
         let probe =
@@ -620,6 +736,10 @@ impl X86_64Lowerer {
     /// Emit the instruction with its operand at `registers.address`. The guest
     /// registers are live, and so are the flags if the instruction uses them.
     fn emit_host_instruction(&mut self, access: &HostAccess, registers: &ProbeRegisters) {
+        if let Some(word) = access.kept_at {
+            self.emit_kept_element(access, registers, word);
+            return;
+        }
         let (at, width) = (registers.address, access.width);
         let near = DispSize::Auto;
         match access.instruction {
@@ -721,6 +841,53 @@ impl X86_64Lowerer {
                 emitter.emit_modrm_mem_disp(digit, at, 0, near);
             }
         }
+    }
+
+    /// The same for an instruction whose element the frame keeps at `word`. Only
+    /// one load can read it, because another CPU can change it.
+    fn emit_kept_element(&mut self, access: &HostAccess, registers: &ProbeRegisters, word: i32) {
+        const CMP: u8 = 7;
+        let (at, element, width) = (registers.address, registers.tag, access.width);
+        let near = DispSize::Auto;
+        let mut emitter = X86Emitter::new(&mut self.code);
+        if matches!(width, OpWidth::W8 | OpWidth::W16) {
+            emitter.emit_movzx_rm_disp(element, at, 0, near, width, OpWidth::W32);
+        } else {
+            emitter.emit_mov_rm(element, at, 0, width);
+        }
+        match access.instruction {
+            Instruction::Combine { digit, to } => {
+                let register = self.emit_begin_host_result(to, true, registers);
+                X86Emitter::new(&mut self.code).emit_alu_rr(digit << 3, register, element, width);
+                self.emit_end_host_result(to, register, registers);
+            }
+            Instruction::Compare { other, .. } | Instruction::Test(other) => {
+                let is_test = matches!(access.instruction, Instruction::Test(_));
+                let element_first = !matches!(
+                    access.instruction,
+                    Instruction::Compare {
+                        element_first: false,
+                        ..
+                    }
+                );
+                let other = match self.emit_host_value(other, width, registers) {
+                    Value::Register(_) => Ok(self.host_value_register(other, registers)),
+                    Value::Immediate(value) => Err(value),
+                };
+                let mut emitter = X86Emitter::new(&mut self.code);
+                match other {
+                    Ok(other) if is_test => emitter.emit_test_rr(element, other, width),
+                    Err(value) if is_test => emitter.emit_test_ri(element, value, width),
+                    Ok(other) if element_first => {
+                        emitter.emit_alu_rr(CMP << 3, element, other, width);
+                    }
+                    Ok(other) => emitter.emit_alu_rr(CMP << 3, other, element, width),
+                    Err(value) => emitter.emit_alu_ri(CMP, element, value, width),
+                }
+            }
+            _ => unreachable!("the flags of the instruction depend on another value"),
+        }
+        X86Emitter::new(&mut self.code).emit_mov_mr(PhysReg::Rbp, word, element, OpWidth::W64);
     }
 
     /// Emit an instruction of group 1 with the element as one operand.

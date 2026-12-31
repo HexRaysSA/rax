@@ -15,15 +15,19 @@
 //! 2. **Architectural atomic primitives** (`atomic_load`, `atomic_store`,
 //!    `atomic_rmw`, `atomic_cas`, `atomic_cas_128`, `atomic_cmpccxadd`) using
 //!    native hardware atomics (`AtomicU{8,16,32,64}`, x86-64 `lock cmpxchg16b`,
-//!    AArch64 `ldaxp`/`stlxp`) on naturally aligned RAM addresses, and a
+//!    AArch64 `ldaxp`/`stlxp`) on naturally aligned RAM addresses. A misaligned
+//!    operation within 16 aligned bytes exchanges all of them (`quadword`). A
 //!    cache-line-striped split-lock table (`SPLIT_LOCKS`, rank `MemoryStripe`)
-//!    for unaligned, cross-cache-line, or cross-region guest atomics.
+//!    serves those that leave such a block or a region. It keeps out only the
+//!    operations that use it as well.
 //! 3. **Coherence hooks** integrating with `MemoryDomain` (exclusive monitors &
 //!    write watches) and `CodePageDirectory` (cross-vCPU SMC invalidation).
 
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use vm_memory::{GuestAddress, GuestMemory, GuestMemoryError, GuestMemoryMmap, GuestMemoryRegion};
+
+use crate::quadword::{Part, load_misaligned, store_misaligned};
 
 const SPLIT_LOCK_STRIPES: usize = 256;
 
@@ -51,8 +55,8 @@ pub struct SplitLockGuard {
 
 /// Lock the 64-byte cache-line stripe(s) covering `[host_addr, host_addr + len)`.
 ///
-/// Only needed for unaligned / split-lock / cross-region guest atomics or
-/// hosts without native 128-bit CAS.
+/// Only needed for guest atomics that are in two blocks of 16 bytes or in two
+/// regions, and on hosts without native 128-bit CAS.
 pub fn lock_split_stripes(host_addr: usize, len: usize) -> SplitLockGuard {
     let s0 = (host_addr >> 6) & (SPLIT_LOCK_STRIPES - 1);
     let end_addr = host_addr.saturating_add(len.saturating_sub(1));
@@ -168,10 +172,20 @@ fn sign_extend(val: u64, bits: u32) -> i64 {
 /// Read `dst.len()` bytes from shared guest RAM at `ptr` using relaxed atomic
 /// loads in the largest naturally aligned chunks (8 -> 4 -> 2 -> 1 byte).
 ///
+/// A misaligned value of 2, 4 or 8 bytes is one load of the host, as in native
+/// code. On most hosts, no other access divides it if it is in 16 aligned bytes.
+///
 /// # Safety
 /// `[ptr, ptr + dst.len())` must point into a live mapped guest RAM allocation.
 #[inline]
 pub unsafe fn read_bytes_relaxed_ptr(mut ptr: *const u8, mut dst: &mut [u8]) {
+    let width = dst.len();
+    if matches!(width, 2 | 4 | 8) && ptr as usize % width != 0 {
+        // SAFETY: The caller guarantees the range.
+        let value = unsafe { load_misaligned(ptr, width) };
+        dst.copy_from_slice(&value.to_le_bytes()[..width]);
+        return;
+    }
     while !dst.is_empty() {
         let addr = ptr as usize;
         let len = dst.len();
@@ -203,12 +217,22 @@ pub unsafe fn read_bytes_relaxed_ptr(mut ptr: *const u8, mut dst: &mut [u8]) {
 }
 
 /// Write `src.len()` bytes into shared guest RAM at `ptr` using relaxed atomic
-/// stores in the largest naturally aligned chunks (8 -> 4 -> 2 -> 1 byte).
+/// stores in the largest naturally aligned chunks (8 -> 4 -> 2 -> 1 byte). A
+/// misaligned value of 2, 4 or 8 bytes is one store of the host, as for
+/// [`read_bytes_relaxed_ptr`].
 ///
 /// # Safety
 /// `[ptr, ptr + src.len())` must point into a live writable guest RAM allocation.
 #[inline]
 pub unsafe fn write_bytes_relaxed_ptr(mut ptr: *mut u8, mut src: &[u8]) {
+    let width = src.len();
+    if matches!(width, 2 | 4 | 8) && ptr as usize % width != 0 {
+        let mut value = [0; 8];
+        value[..width].copy_from_slice(src);
+        // SAFETY: The caller guarantees the range.
+        unsafe { store_misaligned(ptr, width, u64::from_le_bytes(value)) };
+        return;
+    }
     while !src.is_empty() {
         let addr = ptr as usize;
         let len = src.len();
@@ -343,9 +367,8 @@ pub unsafe fn read_u16_le_relaxed_ptr(ptr: *const u8) -> u16 {
         let raw = unsafe { (&*(ptr as *const AtomicU16)).load(Ordering::Relaxed) };
         u16::from_le_bytes(raw.to_ne_bytes())
     } else {
-        let mut buf = [0u8; 2];
-        unsafe { read_bytes_relaxed_ptr(ptr, &mut buf) };
-        u16::from_le_bytes(buf)
+        // SAFETY: The caller guarantees the range.
+        unsafe { load_misaligned(ptr, 2) as u16 }
     }
 }
 
@@ -359,7 +382,8 @@ pub unsafe fn write_u16_le_relaxed_ptr(ptr: *mut u8, val: u16) {
         let raw = u16::from_ne_bytes(val.to_le_bytes());
         unsafe { (&*(ptr as *const AtomicU16)).store(raw, Ordering::Relaxed) };
     } else {
-        unsafe { write_bytes_relaxed_ptr(ptr, &val.to_le_bytes()) };
+        // SAFETY: The caller guarantees the range.
+        unsafe { store_misaligned(ptr, 2, val.into()) };
     }
 }
 
@@ -373,9 +397,8 @@ pub unsafe fn read_u32_le_relaxed_ptr(ptr: *const u8) -> u32 {
         let raw = unsafe { (&*(ptr as *const AtomicU32)).load(Ordering::Relaxed) };
         u32::from_le_bytes(raw.to_ne_bytes())
     } else {
-        let mut buf = [0u8; 4];
-        unsafe { read_bytes_relaxed_ptr(ptr, &mut buf) };
-        u32::from_le_bytes(buf)
+        // SAFETY: The caller guarantees the range.
+        unsafe { load_misaligned(ptr, 4) as u32 }
     }
 }
 
@@ -389,7 +412,8 @@ pub unsafe fn write_u32_le_relaxed_ptr(ptr: *mut u8, val: u32) {
         let raw = u32::from_ne_bytes(val.to_le_bytes());
         unsafe { (&*(ptr as *const AtomicU32)).store(raw, Ordering::Relaxed) };
     } else {
-        unsafe { write_bytes_relaxed_ptr(ptr, &val.to_le_bytes()) };
+        // SAFETY: The caller guarantees the range.
+        unsafe { store_misaligned(ptr, 4, val.into()) };
     }
 }
 
@@ -403,9 +427,8 @@ pub unsafe fn read_u64_le_relaxed_ptr(ptr: *const u8) -> u64 {
         let raw = unsafe { (&*(ptr as *const AtomicU64)).load(Ordering::Relaxed) };
         u64::from_le_bytes(raw.to_ne_bytes())
     } else {
-        let mut buf = [0u8; 8];
-        unsafe { read_bytes_relaxed_ptr(ptr, &mut buf) };
-        u64::from_le_bytes(buf)
+        // SAFETY: The caller guarantees the range.
+        unsafe { load_misaligned(ptr, 8) }
     }
 }
 
@@ -419,7 +442,8 @@ pub unsafe fn write_u64_le_relaxed_ptr(ptr: *mut u8, val: u64) {
         let raw = u64::from_ne_bytes(val.to_le_bytes());
         unsafe { (&*(ptr as *const AtomicU64)).store(raw, Ordering::Relaxed) };
     } else {
-        unsafe { write_bytes_relaxed_ptr(ptr, &val.to_le_bytes()) };
+        // SAFETY: The caller guarantees the range.
+        unsafe { store_misaligned(ptr, 8, val) };
     }
 }
 
@@ -453,13 +477,19 @@ pub unsafe fn atomic_load_le_ptr(ptr: *const u8, width: usize, order: Ordering) 
             u64::from_le_bytes(raw.to_ne_bytes())
         }
         _ => {
-            let _guard = lock_split_stripes(addr, width);
-            let mut buf = [0u8; 8];
-            unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };
+            let value = if let Some(part) = Part::new(ptr.cast_mut(), width) {
+                // SAFETY: The caller guarantees the range, and RAM is mapped in pages.
+                unsafe { part.load() }
+            } else {
+                let _guard = lock_split_stripes(addr, width);
+                let mut buf = [0u8; 8];
+                unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };
+                u64::from_le_bytes(buf)
+            };
             if matches!(load_order, Ordering::Acquire | Ordering::SeqCst) {
                 fence(load_order);
             }
-            u64::from_le_bytes(buf)
+            value
         }
     }
 }
@@ -490,12 +520,17 @@ pub unsafe fn atomic_store_le_ptr(ptr: *mut u8, width: usize, val: u64, order: O
             unsafe { (&*(ptr as *const AtomicU64)).store(raw, store_order) };
         }
         _ => {
-            let _guard = lock_split_stripes(addr, width);
             if matches!(store_order, Ordering::Release | Ordering::SeqCst) {
                 fence(store_order);
             }
-            let bytes = val.to_le_bytes();
-            unsafe { write_bytes_relaxed_ptr(ptr, &bytes[..width]) };
+            if let Some(part) = Part::new(ptr, width) {
+                // SAFETY: The caller guarantees the range, and RAM is mapped in pages.
+                unsafe { part.store(val) };
+            } else {
+                let _guard = lock_split_stripes(addr, width);
+                let bytes = val.to_le_bytes();
+                unsafe { write_bytes_relaxed_ptr(ptr, &bytes[..width]) };
+            }
             if store_order == Ordering::SeqCst {
                 fence(Ordering::SeqCst);
             }
@@ -565,6 +600,11 @@ pub unsafe fn atomic_rmw_le_ptr(
         4 if addr & 3 == 0 => native_rmw!(AtomicU32, u32),
         8 if addr & 7 == 0 => native_rmw!(AtomicU64, u64),
         _ => {
+            if let Some(part) = Part::new(ptr, width) {
+                let change = |old| Some(op.apply(old, operand, width));
+                // SAFETY: The caller guarantees the range, and RAM is mapped in pages.
+                return unsafe { part.update(change).0 };
+            }
             let _guard = lock_split_stripes(addr, width);
             let mut buf = [0u8; 8];
             unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };
@@ -622,15 +662,20 @@ pub unsafe fn atomic_cas_le_ptr(
         4 if addr & 3 == 0 => native_cas!(AtomicU32, u32),
         8 if addr & 7 == 0 => native_cas!(AtomicU64, u64),
         _ => {
-            let _guard = lock_split_stripes(addr, width);
-            let mut buf = [0u8; 8];
-            unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };
-            let old = u64::from_le_bytes(buf);
             let mask = if width == 8 {
                 u64::MAX
             } else {
                 (1u64 << (width * 8)) - 1
             };
+            if let Some(part) = Part::new(ptr, width) {
+                let change = |old| (old == expected & mask).then_some(replacement);
+                // SAFETY: The caller guarantees the range, and RAM is mapped in pages.
+                return unsafe { part.update(change) };
+            }
+            let _guard = lock_split_stripes(addr, width);
+            let mut buf = [0u8; 8];
+            unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };
+            let old = u64::from_le_bytes(buf);
             if (old & mask) == (expected & mask) {
                 let bytes = replacement.to_le_bytes();
                 unsafe { write_bytes_relaxed_ptr(ptr, &bytes[..width]) };
@@ -694,6 +739,8 @@ pub unsafe fn atomic_cas_128_le_ptr(
         let mut old_lo: u64;
         let mut old_hi: u64;
         let mut ok: u32;
+        // The two registers of LDAXP are certain to be from one access only if the
+        // STLXP succeeds, so a failed comparison stores the old values.
         // SAFETY: ptr is 16-byte aligned and points to 16 writable RAM bytes.
         unsafe {
             core::arch::asm!(
@@ -701,15 +748,11 @@ pub unsafe fn atomic_cas_128_le_ptr(
                 "ldaxp {old_lo}, {old_hi}, [{ptr}]",
                 "cmp {old_lo}, {exp_lo}",
                 "ccmp {old_hi}, {exp_hi}, #0, eq",
-                "b.ne 2f",
-                "stlxp {status:w}, {rep_lo}, {rep_hi}, [{ptr}]",
+                "csel {new_lo}, {rep_lo}, {old_lo}, eq",
+                "csel {new_hi}, {rep_hi}, {old_hi}, eq",
+                "cset {ok:w}, eq",
+                "stlxp {status:w}, {new_lo}, {new_hi}, [{ptr}]",
                 "cbnz {status:w}, 1b",
-                "mov {ok:w}, #1",
-                "b 3f",
-                "2:",
-                "clrex",
-                "mov {ok:w}, #0",
-                "3:",
                 ptr = in(reg) ptr,
                 exp_lo = in(reg) expected.0,
                 exp_hi = in(reg) expected.1,
@@ -717,6 +760,8 @@ pub unsafe fn atomic_cas_128_le_ptr(
                 rep_hi = in(reg) replacement.1,
                 old_lo = out(reg) old_lo,
                 old_hi = out(reg) old_hi,
+                new_lo = out(reg) _,
+                new_hi = out(reg) _,
                 status = out(reg) _,
                 ok = out(reg) ok,
                 options(nostack),
@@ -795,6 +840,11 @@ where
         4 if addr & 3 == 0 => native_loop!(AtomicU32, u32),
         8 if addr & 7 == 0 => native_loop!(AtomicU64, u64),
         _ => {
+            if let Some(part) = Part::new(ptr, width) {
+                let change = |old: u64| predicate(old).then(|| old.wrapping_add(addend));
+                // SAFETY: The caller guarantees the range, and RAM is mapped in pages.
+                return unsafe { part.update(change) };
+            }
             let _guard = lock_split_stripes(addr, width);
             let mut buf = [0u8; 8];
             unsafe { read_bytes_relaxed_ptr(ptr, &mut buf[..width]) };

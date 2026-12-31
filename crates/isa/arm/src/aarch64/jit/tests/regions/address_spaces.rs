@@ -21,13 +21,13 @@ const TCR_A1: u64 = 1 << 22;
 const TCR_AS: u64 = 1 << 36;
 
 /// The same pages in the half of `TTBR1`, which uses the first tables here.
-const KERNEL: u64 = 0xffff_0000_0000_0000;
+pub(super) const KERNEL: u64 = 0xffff_0000_0000_0000;
 
 /// Roots of the tables of three processes. Each has a level 3 table of its own.
-const FIRST: u64 = 0x1_0000;
-const SECOND: u64 = 0x6_0000;
+pub(super) const FIRST: u64 = 0x1_0000;
+pub(super) const SECOND: u64 = 0x6_0000;
 const THIRD: u64 = 0x6_4000;
-const ASID: u32 = 48;
+pub(super) const ASID: u32 = 48;
 
 /// What `OTHER_DATA` maps to in the tables at `root`.
 fn target_of(root: u64) -> u64 {
@@ -55,7 +55,7 @@ fn map_other_data(cpu: &mut AArch64Cpu, root: u64, target: u64) {
 
 /// Give the CPU three address spaces that differ in `OTHER_DATA`, whose pages all
 /// belong to an ASID of 16 bits.
-fn add_processes(cpu: &mut AArch64Cpu) {
+pub(super) fn add_processes(cpu: &mut AArch64Cpu) {
     for root in [SECOND, THIRD] {
         let tables = [0, 1, 2, 3].map(|level| root + 0x1000 * level);
         for pair in tables.windows(2) {

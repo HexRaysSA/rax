@@ -29,6 +29,8 @@ pub(super) struct Translation {
     /// Edges that leave the region when the instruction limit does not cover
     /// another `longest_path`, and the guest PC they report.
     pub limit_checks: HashMap<(BlockId, BlockId), u64>,
+    /// Blocks behind which native code looks for requests of other processors.
+    pub request_checks: HashSet<BlockId>,
     /// Instructions each block retires at its end.
     pub counts: HashMap<BlockId, u64>,
     /// The state at the exits in the middle of blocks, by the PC they report.
@@ -65,6 +67,7 @@ pub(super) fn translate(plan: &Plan, mode: Mode, features: Features, region: usi
         exits,
         returning_exits,
         limit_checks: emitter.limit_checks,
+        request_checks: emitter.request_checks,
         counts: emitter.counts,
         exit_state: emitter.exits,
         longest_path: longest_path(plan),
@@ -180,7 +183,11 @@ impl Emitter<'_> {
             Kind::Yield => self.op(rax_smir::ir::ops::OpKind::SpinHint),
             Kind::SendEvent => self.send_event(),
             Kind::WaitForEvent => self.wait_for_event(),
-            Kind::Barrier | Kind::InstructionBarrier => self.barrier(),
+            Kind::Barrier => self.barrier(),
+            Kind::InstructionBarrier => {
+                self.barrier();
+                self.check_requests();
+            }
             Kind::Const { d, value } => {
                 self.define(d);
                 self.constant(d, value);

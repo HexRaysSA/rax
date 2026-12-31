@@ -112,9 +112,9 @@ fn calls_do_not_use_the_memory_object() {
         assert_eq!(cpu.sp_main, STACK);
         let has_pop = handler.len() == 2;
         let expected = if is_native {
-            // The two words of the first POP, before which nothing was loaded
-            // from the page. The first SVC, where no region starts, and BKPT.
-            (if has_pop { 2 } else { 0 }, 2)
+            // The first word that a POP loads, before which nothing was loaded
+            // from the page.
+            (u32::from(has_pop), 0)
         } else {
             // Eight words stored, a vector, eight words loaded, and those of
             // PUSH and POP.

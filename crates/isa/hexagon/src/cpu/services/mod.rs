@@ -57,12 +57,6 @@ pub(crate) enum Service {
         address: [u8; 2],
     },
     Dma(DmaOperation<u8>),
-    /// Write of one or two control registers with counters.
-    WriteCounters {
-        first: u8,
-        src: u8,
-        pair: bool,
-    },
     TransferGuest(GuestTransfer),
     /// Also the controls of interrupts and thread priorities.
     TransferSupervisor(SupervisorTransfer),
@@ -142,20 +136,6 @@ impl Service {
                 width,
                 predicate,
             },
-            DecodedInsn::TfrRrCr { dst, src } if matches!(dst, 14 | 15 | 18 | 19 | 30 | 31) => {
-                Self::WriteCounters {
-                    first: dst,
-                    src,
-                    pair: false,
-                }
-            }
-            DecodedInsn::TfrRrCrPair { dst, src } if matches!(dst, 14 | 18 | 30) => {
-                Self::WriteCounters {
-                    first: dst,
-                    src,
-                    pair: true,
-                }
-            }
             DecodedInsn::GuestTransfer(access) => Self::TransferGuest(access),
             DecodedInsn::SupervisorTransfer(access) => Self::TransferSupervisor(access),
             DecodedInsn::Trace(trace) => Self::Trace(trace),
@@ -245,7 +225,6 @@ impl HexagonVcpu {
                 self.in_order(|cpu| cpu.load_physical(dst, address))
             }
             Service::Dma(operation) => self.in_order(|cpu| cpu.command_dma(operation)),
-            Service::WriteCounters { first, src, pair } => self.write_counters(first, src, pair),
             Service::TransferGuest(access) => self.transfer_guest(access),
             Service::TransferSupervisor(access) => self.transfer_supervisor(access),
             Service::Trace(trace) => {
@@ -320,7 +299,7 @@ impl HexagonVcpu {
             let issued = self.issued();
             return self.retire_as(issued);
         }
-        self.retire_region_packets(1);
+        self.retire_region_packets(1, self.packet_count_step());
         Ok(None)
     }
 

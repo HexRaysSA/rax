@@ -5,8 +5,8 @@
 //! homes, protects the registers that lazily known flags follow from, and
 //! sends control to the interpreter where the lowered code cannot continue.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 
 use crate::abi::aarch64::x86_guest::X86A64HelperOp;
 use crate::ir::flags::FlagSet;
@@ -21,9 +21,10 @@ use super::super::x86_simd::{
 };
 use super::asm::Label;
 use super::control::region_successors;
+use super::forwarding::StoredVector;
 use super::state::{ALL, MAPPED_GPRS, guest_gpr};
 use super::windows::Windows;
-use super::{ColdKind, ColdStub, RegionEmitter, TEMPS, unsupported};
+use super::{ColdKind, ColdStub, RegionEmitter, TEMPS, liveness, unsupported};
 
 /// What outlives the emission of the vector instructions of a region.
 #[derive(Default)]
@@ -33,6 +34,10 @@ pub(super) struct VectorState {
     /// What the interpreter's path around such an instruction has to load. The
     /// index of the instruction record is the key.
     kept_loads: HashMap<usize, KeptLoads>,
+    /// Instructions without cold code, which the interpreter never runs.
+    complete: HashSet<BlockId>,
+    /// The register that the last access has stored.
+    pub(super) stored: Option<StoredVector>,
     /// The state of the vector registers at the current position.
     registers: Registers,
     /// The same at the ends of the blocks that lead to a block, and the number
@@ -116,6 +121,16 @@ impl VectorState {
         self.plan.is_empty() && loops.all(|state| state.edges == state.predecessors)
     }
 
+    /// The emitted instructions without cold code.
+    pub(super) fn take_complete(&mut self) -> HashSet<BlockId> {
+        std::mem::take(&mut self.complete)
+    }
+
+    /// Whether the vector instruction `block` has code, and no cold code.
+    pub(super) fn is_complete(&self, block: BlockId) -> bool {
+        self.complete.contains(&block)
+    }
+
     /// End a block that continues at `successors`.
     pub(super) fn leave_block(&mut self, successors: &[BlockId]) {
         let current = &self.registers;
@@ -173,7 +188,10 @@ impl RegionEmitter<'_> {
         block: &SmirBlock,
         live_out: u8,
     ) -> Result<(), LowerError> {
-        let ops = &block.ops;
+        let forwarded = self.forwarded_load(block);
+        let ops = forwarded
+            .as_ref()
+            .map_or(&block.ops[..], std::slice::from_ref);
         if !matches!(block.terminator, Terminator::Branch { .. }) {
             return Err(unsupported("vector instruction that transfers control"));
         }
@@ -190,8 +208,15 @@ impl RegionEmitter<'_> {
         });
         let uses_flags = written != FlagSet::EMPTY
             || ops.iter().any(|op| op.kind.flags_read() != FlagSet::EMPTY);
+        let live = if self.completing.vectors.contains(&block.id) {
+            liveness::plan(block, &self.completing).live_around_ops(live_out)[0]
+        } else {
+            ALL
+        };
         if uses_flags {
-            self.settle_flags(ALL);
+            self.settle_flags(live);
+        } else {
+            self.drop_dead_flags(live);
         }
         for reg in ops
             .iter()
@@ -206,6 +231,7 @@ impl RegionEmitter<'_> {
 
         let start = self.state;
         let id = self.insn.record as u64;
+        let pin = self.page_pin(block.id);
         let registers = &mut self.vectors.registers;
         let site = X86VectorSite {
             live_flags: FlagSet(live_out),
@@ -213,6 +239,7 @@ impl RegionEmitter<'_> {
             // After an error the interpreter runs the instruction, and nothing
             // is known any more.
             kept: std::mem::take(&mut registers.kept),
+            pin,
             id,
         };
         let code = self.asm.lowerer.lower_x86_vector_instruction(ops, site)?;
@@ -222,7 +249,15 @@ impl RegionEmitter<'_> {
         };
         self.vectors.uses.push((block.id, code.kept_use));
         let exits = self.asm.lowerer.take_x86_vector_exits();
-        if code.has_cold_code || !exits.is_empty() {
+        if !code.has_cold_code && exits.is_empty() {
+            self.vectors.complete.insert(block.id);
+        } else {
+            if self.completing.vectors.contains(&block.id) {
+                // Flags that the interpreter needs count as dead.
+                return Err(LowerError::Internal(
+                    "vector instruction that leaves".into(),
+                ));
+            }
             let label = self.asm.label();
             self.cold.push(ColdStub {
                 label,
@@ -301,6 +336,19 @@ impl RegionEmitter<'_> {
         self.vectors.plan.contains(head)
     }
 
+    /// Where the next iteration of a loop with known register contents begins, if
+    /// the registers have them already. The caller has to branch there.
+    pub(super) fn vector_loop_start(&mut self, head: BlockId) -> Option<Label> {
+        let vectors = &mut self.vectors;
+        let state = vectors.loops.get_mut(&head)?;
+        let Registers { zero, kept } = &vectors.registers;
+        if !kept.includes(&state.registers.kept) {
+            return None;
+        }
+        state.edges += usize::from(zero.includes(state.registers.zero));
+        Some(state.label)
+    }
+
     /// Begin the next iteration of a loop with known register contents. Returns
     /// whether `head` is the head of such a loop.
     pub(super) fn emit_vector_loop_edge(&mut self, head: BlockId) -> bool {
@@ -342,8 +390,16 @@ impl RegionEmitter<'_> {
             }
         }
         let position = |(id, _): &(BlockId, KeptUse)| positions[id];
-        // See `enter_vector_block`.
-        ends.retain(|start, _| self.vector_checks.is_on_entry_to(order[*start]));
+        // See `enter_vector_block`. The slow copy of a page loop seldom runs.
+        let runs_seldom = |head: BlockId| {
+            self.pages.is_some_and(|pages| {
+                pages.role(head).is_some() || pages.has_copies(head) && !pages.is_new(head)
+            })
+        };
+        ends.retain(|start, _| {
+            let head = order[*start];
+            self.vector_checks.is_on_entry_to(head) && !runs_seldom(head)
+        });
         let loops = ends.into_iter().filter_map(|(start, end)| {
             let first = uses.partition_point(|usage| position(usage) < start);
             let instructions = uses[first..]

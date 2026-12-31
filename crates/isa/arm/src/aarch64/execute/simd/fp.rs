@@ -709,16 +709,11 @@ impl AArch64Cpu {
                         (r, fp_status_scaled_int_to_fp(raw_int, fbits as u32, 8, r))
                     }
                     0b11 => {
-                        let raw_r = scaled_int_to_fp16_bits_with_fpcr(
+                        let (r, status) = scaled_int_to_fp16_with_status(
                             raw_int,
                             negative,
                             fbits as u32,
                             self.fpcr,
-                        );
-                        let status =
-                            fp_status_scaled_int_to_fp(raw_int, fbits as u32, 2, raw_r as u64);
-                        let (r, status) = fp16_int_to_fp_output_status_with_fpcr(
-                            raw_int, raw_r, status, self.fpcr,
                         );
                         (r as u64, status)
                     }
@@ -1552,34 +1547,28 @@ impl AArch64Cpu {
                     let m = lane(src1, 2 * i + 1);
                     let r = match (u, a, opcode) {
                         (1, 0, 0b010) => sve_fp16_binop_with_fpcr(FpKind::Add, n, m, self.fpcr),
-                        (1, 0, 0b000) => sve_fp_pairwise_reduce_combine_with_fpcr(
+                        (1, 0, 0b000) => sve_fp_combine_with_fpcr(
                             FpKind::MaxNmp,
                             2,
                             n as u64,
                             m as u64,
                             self.fpcr,
                         ) as u16,
-                        (1, 1, 0b000) => sve_fp_pairwise_reduce_combine_with_fpcr(
+                        (1, 1, 0b000) => sve_fp_combine_with_fpcr(
                             FpKind::MinNmp,
                             2,
                             n as u64,
                             m as u64,
                             self.fpcr,
                         ) as u16,
-                        (1, 0, 0b110) => sve_fp_pairwise_reduce_combine_with_fpcr(
-                            FpKind::Maxp,
-                            2,
-                            n as u64,
-                            m as u64,
-                            self.fpcr,
-                        ) as u16,
-                        (1, 1, 0b110) => sve_fp_pairwise_reduce_combine_with_fpcr(
-                            FpKind::Minp,
-                            2,
-                            n as u64,
-                            m as u64,
-                            self.fpcr,
-                        ) as u16,
+                        (1, 0, 0b110) => {
+                            sve_fp_combine_with_fpcr(FpKind::Maxp, 2, n as u64, m as u64, self.fpcr)
+                                as u16
+                        }
+                        (1, 1, 0b110) => {
+                            sve_fp_combine_with_fpcr(FpKind::Minp, 2, n as u64, m as u64, self.fpcr)
+                                as u16
+                        }
                         _ => f(n, m),
                     };
                     self.fpsr |= fp16_three_same_status_with_fpcr(u, a, opcode, n, m, r, self.fpcr);
@@ -1590,34 +1579,28 @@ impl AArch64Cpu {
                     let m = lane(src2, 2 * i + 1);
                     let r = match (u, a, opcode) {
                         (1, 0, 0b010) => sve_fp16_binop_with_fpcr(FpKind::Add, n, m, self.fpcr),
-                        (1, 0, 0b000) => sve_fp_pairwise_reduce_combine_with_fpcr(
+                        (1, 0, 0b000) => sve_fp_combine_with_fpcr(
                             FpKind::MaxNmp,
                             2,
                             n as u64,
                             m as u64,
                             self.fpcr,
                         ) as u16,
-                        (1, 1, 0b000) => sve_fp_pairwise_reduce_combine_with_fpcr(
+                        (1, 1, 0b000) => sve_fp_combine_with_fpcr(
                             FpKind::MinNmp,
                             2,
                             n as u64,
                             m as u64,
                             self.fpcr,
                         ) as u16,
-                        (1, 0, 0b110) => sve_fp_pairwise_reduce_combine_with_fpcr(
-                            FpKind::Maxp,
-                            2,
-                            n as u64,
-                            m as u64,
-                            self.fpcr,
-                        ) as u16,
-                        (1, 1, 0b110) => sve_fp_pairwise_reduce_combine_with_fpcr(
-                            FpKind::Minp,
-                            2,
-                            n as u64,
-                            m as u64,
-                            self.fpcr,
-                        ) as u16,
+                        (1, 0, 0b110) => {
+                            sve_fp_combine_with_fpcr(FpKind::Maxp, 2, n as u64, m as u64, self.fpcr)
+                                as u16
+                        }
+                        (1, 1, 0b110) => {
+                            sve_fp_combine_with_fpcr(FpKind::Minp, 2, n as u64, m as u64, self.fpcr)
+                                as u16
+                        }
                         _ => f(n, m),
                     };
                     self.fpsr |= fp16_three_same_status_with_fpcr(u, a, opcode, n, m, r, self.fpcr);
@@ -1846,14 +1829,14 @@ impl AArch64Cpu {
             };
             let d = read_elem(&old_d, off, esize);
             let res = if pairwise {
-                sve_fp_pairwise_reduce_combine_with_fpcr(kind, esize, a, b, self.fpcr)
+                sve_fp_combine_with_fpcr(kind, esize, a, b, self.fpcr)
             } else if sz == 0 {
                 fp_three_same_f32_with_fpcr(kind, a as u32, b as u32, d as u32, self.fpcr) as u64
             } else {
                 fp_three_same_f64_with_fpcr(kind, a, b, d, self.fpcr)
             };
             self.fpsr |= if pairwise {
-                fp_pairwise_reduce_status_with_fpcr(esize, kind, a, b, res, self.fpcr)
+                fp_status_binop_with_fpcr(esize, kind, a, b, res, self.fpcr)
             } else {
                 fp_three_same_status_with_fpcr(esize, kind, a, b, d, res, self.fpcr)
             };
@@ -2055,7 +2038,7 @@ impl AArch64Cpu {
                     (true, true) => fp_rsqrt_estimate_f32_with_fpcr(a as u32, self.fpcr) as u64,
                     (true, false) => fp_rsqrt_estimate_f64_with_fpcr(a, self.fpcr),
                 };
-                let r = fp_flush_output_bits_with_fpcr(r, (esize * 8) as u32, self.fpcr);
+                let r = fp_flush_estimate_with_fpcr(r, (esize * 8) as u32, self.fpcr);
                 self.fpsr |= fp_status_estimate_with_fpcr(esize, is_rsqrt, raw, r, self.fpcr);
                 write_elem(&mut dst, off, esize, r);
             }
@@ -2075,12 +2058,7 @@ impl AArch64Cpu {
             let a = fp_flush_input_bits_with_fpcr(raw, (esize * 8) as u32, self.fpcr);
             let mut dst = [0u8; 16];
             let r = sve_fp_recpx(esize, a, self.fpcr);
-            if fp_is_snan_bits(esize, a) {
-                self.fpsr |= FPSR_IOC;
-            }
-            if self.fpcr & FPCR_AH == 0 {
-                self.fpsr |= fp_fz_input_status(esize, raw, self.fpcr);
-            }
+            self.fpsr |= fp_recpx_status(esize, raw, self.fpcr);
             write_elem(&mut dst, 0, esize, r);
             self.v[rd] = u128::from_le_bytes(dst);
             return Some(Ok(CpuExit::Continue));

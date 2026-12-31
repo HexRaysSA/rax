@@ -157,16 +157,20 @@ impl Emitter<'_> {
         if let Some(status) = code.status {
             self.store_cell(FLOAT_FLAGS, status);
         }
-        let number = code.op.number().expect("operation of a region");
-        self.immediate(X16, number.into());
-        self.branch(0x9400_0000, function); // BL
+        self.emit_call(code.op.number().expect("operation of a region"), function);
         self.jump(code.done);
     }
 
-    /// Call `evaluate` with the number of the operation in X16, where the
+    /// Call a function of `emit_function`, which leaves its result in X16.
+    pub(in super::super) fn emit_call(&mut self, number: u32, function: Label) {
+        self.immediate(X16, number.into());
+        self.branch(0x9400_0000, function); // BL
+    }
+
+    /// A function that calls `callee` with the number in X16, where the
     /// result returns. The vector registers hold no values between the steps
     /// of a packet, and the callee keeps X18 and above.
-    pub(in super::super) fn emit_float_function(&mut self) {
+    pub(in super::super) fn emit_function(&mut self, arguments: usize, callee: *const ()) {
         const FRAME_BYTES: u32 = 144;
         for first in (0..16).step_by(2) {
             // STP Xt,Xt+1,[SP,#offset], the first one with writeback
@@ -179,9 +183,9 @@ impl Emitter<'_> {
         }
         self.word(0xf900_43fe); // STR X30,[SP,#128]
         self.word(0xaa10_03e1); // MOV X1,X16
-        self.immediate(X17, (FLOAT * 8) as u64);
+        self.immediate(X17, (arguments * 8) as u64);
         self.word(0x8b00_0000 | X17 << 16 | FRAME << 5); // ADD X0,X0,X17
-        self.immediate(X16, evaluate as *const () as u64);
+        self.immediate(X16, callee as u64);
         self.word(0xd63f_0200); // BLR X16
         self.word(0xaa00_03f0); // MOV X16,X0
         self.word(0xf940_43f1); // LDR X17,[SP,#128]

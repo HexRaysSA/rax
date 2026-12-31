@@ -142,7 +142,7 @@ fn undefined_encodings_agree() {
                     matches!(result, Err(Fault::Undefined(_) | Fault::NoCoprocessor(_)));
                 // A PC load is UNPREDICTABLE when its address is not aligned.
                 let expected = match kind {
-                    Kind::LoadPc { .. } | Kind::Exit(Exit::Unaligned) => undefined,
+                    Kind::LoadPc { .. } => undefined,
                     _ => kind == Kind::Exit(Exit::Undefined),
                 };
                 assert_eq!(
@@ -197,10 +197,9 @@ fn run_program(pair: &mut Pair, random: &mut Random, program: &[Encoding], it: u
             format!("{:x?} from {first} in ITSTATE {it:#x}", program)
         });
         let kind = program[first].kind(addresses[first], it, pair.native.variant());
-        assert!(
-            stats(&pair.native).entries > entries || matches!(kind, Kind::Exit(_)),
-            "{kind:?} was interpreted"
-        );
+        let stats = stats(&pair.native);
+        assert!(stats.entries > entries, "{kind:?} was interpreted");
+        assert_eq!(stats.interpreted, 0, "{kind:?} and {program:x?}");
         let Some(stop) = progress.stop.filter(|stop| stop.result.is_err()) else {
             break;
         };

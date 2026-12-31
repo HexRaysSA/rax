@@ -39,7 +39,7 @@ pub(crate) fn cpuid_enumerates_leaf7_subleaf1_eax_feature(
 /// `is_x86_feature_detected!`, so query the architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_fma4() -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
@@ -60,7 +60,7 @@ pub(crate) fn x86_host_has_fma4() -> bool {
 /// architectural bit directly.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_xop() -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
@@ -138,7 +138,7 @@ pub(crate) fn x86_host_has_avx_ifma() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_leaf7_subleaf1_eax_feature(feature_mask: u32) -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum
@@ -192,7 +192,7 @@ pub(crate) fn x86_host_has_avx_vnni_int16() -> bool {
 
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn x86_host_has_leaf7_subleaf1_edx_feature(feature_mask: u32) -> bool {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx() {
         return false;
     }
     // SAFETY: CPUID is architecturally available in x86-64 mode. The maximum

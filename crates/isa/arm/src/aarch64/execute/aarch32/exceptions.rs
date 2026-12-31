@@ -113,7 +113,7 @@ impl AArch64Cpu {
                 0x12 | 0x17 => 6,
                 _ => 2,
             };
-            if sctlr & (1 << 23) == 0 {
+            if self.has_pan_ext() && sctlr & (1 << 23) == 0 {
                 self.pan = true;
             }
         }

@@ -21,9 +21,9 @@ use rax_smir::runtime::executable_memory::ExecutableMemory;
 
 use super::executed::Executed;
 use super::helpers::Callout;
-use super::plan::{Plan, Planner, callout};
+use super::plan::{Plan, Planner, completes_in_parts};
 use super::source::{CodeReader, Source};
-use super::{calls, csr};
+use super::{calls, csr, plan};
 
 /// Not a legal `vtype`: the code of a region does not expect a value.
 const ANY_VTYPE: u64 = u64::MAX;
@@ -87,12 +87,18 @@ impl Limits<'_> {
 }
 
 /// Position of an instruction inside its block.
-struct Position {
+#[derive(Clone, Copy)]
+pub(super) struct Position {
     pc: u64,
     /// Instructions before it in the block. The block's own count is added to
     /// `retired_count` only when the block completes.
-    preceding: u32,
-    replay_faults: bool,
+    pub preceding: u32,
+    /// Size in bytes.
+    pub length: u8,
+    /// The interpreter raises a fault of the instruction.
+    pub replay_faults: bool,
+    /// The generated code of the instruction has at most one memory access.
+    pub is_single: bool,
 }
 
 /// What the code of a region depends on besides its instructions.
@@ -106,6 +112,8 @@ pub(super) struct Variant {
     /// Whether the code works without NaN-boxed values at its entry and in
     /// rounding modes that the host lacks.
     unknown_floats: bool,
+    /// Whether loads that decide a branch expect their host address.
+    expects_distances: bool,
     /// Whether another compilation would gain nothing: no call leaves the region
     /// because of the size of its procedure, and no jump has a target that is
     /// only guessed from few executions.
@@ -124,6 +132,7 @@ impl Variant {
             && self.translates == wanted.translates
             && self.accepts(wanted.entry_vtype)
             && (self.unknown_floats || !wanted.unknown_floats)
+            && self.expects_distances == wanted.expects_distances
             && (self.complete || !wanted.complete)
     }
 }
@@ -138,6 +147,9 @@ pub(super) struct Code {
     /// Instructions of the entry block, the least budget that makes progress.
     pub entry_instructions: u64,
     positions: Box<[Position]>,
+    /// The instructions that access memory, by PC. Native code can leave before
+    /// them, and the runtime then executes them without another decode.
+    accesses: Box<[(u64, Insn)]>,
     /// Generated code refers to these by address.
     #[allow(clippy::redundant_allocation)]
     _callouts: Box<[Box<Callout>]>,
@@ -169,15 +181,22 @@ impl Code {
         self.executable.as_ptr() as u64
     }
 
-    /// Completed instructions of the unfinished block at `pc`, and whether a
-    /// fault there is raised by the interpreter.
-    pub fn position(&self, pc: u64) -> Option<(u64, bool)> {
+    /// The instruction at `pc`.
+    pub fn position(&self, pc: u64) -> Option<Position> {
         let index = self
             .positions
             .binary_search_by_key(&pc, |position| position.pc)
             .ok()?;
-        let position = &self.positions[index];
-        Some((u64::from(position.preceding), position.replay_faults))
+        Some(self.positions[index])
+    }
+
+    /// The instruction at `pc` if it accesses memory.
+    pub fn memory_access(&self, pc: u64) -> Option<Insn> {
+        let index = self
+            .accesses
+            .binary_search_by_key(&pc, |(pc, _)| *pc)
+            .ok()?;
+        Some(self.accesses[index].1)
     }
 }
 
@@ -198,6 +217,8 @@ pub(super) struct Region {
     samples: Cell<u32>,
     /// The samples after which the hart soon entered another region.
     departures: Cell<u32>,
+    /// Whether the hart now wants other code than this at the same place.
+    is_outdated: Cell<bool>,
 }
 
 impl Region {
@@ -220,7 +241,13 @@ impl Region {
             specializations,
             samples: Cell::new(0),
             departures: Cell::new(0),
+            is_outdated: Cell::new(false),
         })
+    }
+
+    /// Have the region compiled again before its next entry.
+    pub fn outdate(&self) {
+        self.is_outdated.set(true);
     }
 
     fn accepts(&self, vtype: u64) -> bool {
@@ -283,7 +310,9 @@ impl Region {
 
     /// Whether the region should be compiled again before an entry with `vtype`.
     pub fn is_unsuitable(&self, vtype: u64) -> bool {
-        self.is_refused(vtype) || self.is_hot() && !self.code.variant.complete
+        self.is_refused(vtype)
+            || self.is_hot() && !self.code.variant.complete
+            || self.is_outdated.get()
     }
 }
 
@@ -382,6 +411,8 @@ pub(super) struct RegionCompiler {
     /// Whether the next region must not expect NaN-boxed values and a rounding
     /// mode of the host at its entry.
     unknown_floats: bool,
+    /// Whether loads of the next regions expect their host address.
+    expects_distances: bool,
     /// Earlier compilations of the next region for other values.
     specializations: u32,
     /// Instructions the host lowerer refused. The runtime executes them.
@@ -400,6 +431,7 @@ impl RegionCompiler {
             translates,
             entry_vtype: ANY_VTYPE,
             unknown_floats: false,
+            expects_distances: false,
             specializations: 0,
             unlowerable: HashSet::new(),
             large_procedures: HashSet::new(),
@@ -424,6 +456,12 @@ impl RegionCompiler {
         };
     }
 
+    /// Let loads that decide a branch expect the distance between guest and host
+    /// addresses of the last access through their base register, or not.
+    pub fn set_expected_distances(&mut self, on: bool) {
+        self.expects_distances = on;
+    }
+
     /// The code that [`compile`](Self::compile) produces next.
     pub fn variant(&self, level: OptLevel, limits: Limits) -> Variant {
         Variant {
@@ -432,6 +470,7 @@ impl RegionCompiler {
             translates: self.translates,
             entry_vtype: self.entry_vtype,
             unknown_floats: self.unknown_floats,
+            expects_distances: self.expects_distances,
             complete: !limits.provisional,
         }
     }
@@ -728,6 +767,11 @@ impl RegionCompiler {
         }
         let guesses_jumps = calls::guesses_jumps(&graph);
         variant.complete = !limits.provisional || !graph.omits_procedure && !guesses_jumps;
+        let recursive_calls = if HostLowerer::REMEMBERS_CALLS {
+            calls::recursive_calls(&graph, limits.executed)
+        } else {
+            HashMap::new()
+        };
         let mut builder = BlockBuilder::new(graph, limits.block_instructions);
         builder.build()?;
         let observed_jumps = if variant.complete {
@@ -740,14 +784,22 @@ impl RegionCompiler {
             counts,
             return_pcs,
             mut positions,
+            mut accesses,
             callouts,
             callout_insns,
             exits,
             ..
         } = builder;
+        let mode_changes = callout_insns
+            .iter()
+            .filter_map(|(id, insn)| Some((*id, csr::mode_change(insn)?)))
+            .collect();
         let csr_accesses = callout_insns
             .into_iter()
-            .filter_map(|(id, insn)| Some((id, csr::access(&insn, &self.config)?)))
+            .filter_map(|(id, insn)| {
+                let access = csr::access(&insn, &self.config, self.translates)?;
+                Some((id, access))
+            })
             .collect();
 
         let mut function = SmirFunction::new(FunctionId(0), BlockId(0), entry_pc);
@@ -758,13 +810,14 @@ impl RegionCompiler {
         function.calling_convention = CallingConv::RiscVStd;
         function.attrs.precise_memory_exits = true;
         function.attrs.yield_backward_edges = true;
-        optimize(&mut function, &exits, level);
+        optimize(&mut function, &exits, &recursive_calls, level);
 
         let entry_instructions = counts.get(&BlockId(0)).copied().unwrap_or(1);
         let backedges = backedges(&function);
         let mut lowerer = HostLowerer::new();
         lowerer.set_return_pcs(return_pcs);
         lowerer.set_fast_tlb(true);
+        lowerer.set_expected_distances(variant.expects_distances);
         // A page has a write entry only while its stores need no report, and
         // LR evicts the entry of its page, so AMOs may use the entries too.
         lowerer.set_inline_atomics(true);
@@ -773,10 +826,12 @@ impl RegionCompiler {
         lowerer.set_unknown_floats(variant.unknown_floats);
         lowerer.set_block_insn_counts(counts);
         lowerer.set_backedges(backedges);
+        lowerer.set_recursive_calls(recursive_calls);
         lowerer.set_region_exits(RiscVRegionExits {
             callouts: exits,
             csr_accesses,
-            hart: csr::HART_LAYOUT,
+            mode_changes,
+            hart: csr::hart_layout(&self.config),
             observed_jumps,
             exact_budget: true,
             chained: true,
@@ -793,6 +848,7 @@ impl RegionCompiler {
                 op: format!("mapping of a RISC-V region: {error:?}"),
             })?;
         positions.sort_unstable_by_key(|position| position.pc);
+        accesses.sort_unstable_by_key(|(pc, _)| *pc);
         Ok(Code {
             executable,
             size: bytes.len(),
@@ -800,6 +856,7 @@ impl RegionCompiler {
             entry_pc,
             entry_instructions,
             positions: positions.into_boxed_slice(),
+            accesses: accesses.into_boxed_slice(),
             _callouts: callouts.into_boxed_slice(),
             source,
             variant,
@@ -822,6 +879,7 @@ struct BlockBuilder {
     counts: HashMap<BlockId, u64>,
     return_pcs: HashMap<BlockId, u64>,
     positions: Vec<Position>,
+    accesses: Vec<(u64, Insn)>,
     callouts: Vec<Box<Callout>>,
     callout_insns: Vec<(BlockId, Insn)>,
     exits: HashMap<BlockId, RiscVCallout>,
@@ -843,6 +901,7 @@ impl BlockBuilder {
             counts: HashMap::new(),
             return_pcs: HashMap::new(),
             positions: Vec::with_capacity(graph.instructions.len()),
+            accesses: Vec::new(),
             callouts: Vec::new(),
             callout_insns: Vec::new(),
             exits: HashMap::new(),
@@ -875,9 +934,17 @@ impl BlockBuilder {
             extent
                 .record(pc, u64::from(planned.insn.len))
                 .map_err(|why| LowerError::UnsupportedOp { op: why.into() })?;
+            let mut position = Position {
+                pc,
+                preceding: count,
+                length: planned.insn.len,
+                replay_faults: false,
+                is_single: !completes_in_parts(planned.insn.op),
+            };
             let (lifted, replay_faults) = match planned.plan {
                 Plan::Callout { .. } => {
-                    self.record(pc, 0, false);
+                    position.preceding = 0;
+                    self.positions.push(position);
                     count = 1;
                     self.add_callout(id, pc, planned.insn);
                     break self.jump(id, next);
@@ -887,7 +954,12 @@ impl BlockBuilder {
                     replay_faults,
                 } => (lifted, replay_faults),
             };
-            self.record(pc, count, replay_faults);
+            position.replay_faults = replay_faults;
+            position.is_single &= !replay_faults;
+            self.positions.push(position);
+            if plan::accesses_memory(&planned.insn, &lifted) {
+                self.accesses.push((pc, planned.insn));
+            }
             count += 1;
             let LiftResult {
                 ops: lifted_ops,
@@ -954,16 +1026,11 @@ impl BlockBuilder {
         Ok(())
     }
 
-    fn record(&mut self, pc: u64, preceding: u32, replay_faults: bool) {
-        self.positions.push(Position {
-            pc,
-            preceding,
-            replay_faults,
-        });
-    }
-
     fn add_callout(&mut self, id: BlockId, pc: u64, insn: Insn) {
-        let callout = Box::new(callout(insn));
+        let callout = Box::new(plan::callout(insn));
+        if callout.registers.accesses_memory() {
+            self.accesses.push((pc, insn));
+        }
         self.exits.insert(
             id,
             RiscVCallout {
@@ -1034,6 +1101,7 @@ impl BlockBuilder {
 fn optimize(
     function: &mut SmirFunction,
     callouts: &HashMap<BlockId, RiscVCallout>,
+    recursive_calls: &HashMap<u64, u64>,
     level: OptLevel,
 ) {
     static DISABLED: OnceLock<bool> = OnceLock::new();
@@ -1050,7 +1118,22 @@ fn optimize(
         keep_blocks: false,
     };
     optimize_region(function, level, &contract);
-    arrange_blocks(function);
+
+    // The host returns to the instruction behind its call.
+    let starts: HashMap<u64, BlockId> = function
+        .blocks
+        .iter()
+        .map(|block| (block.guest_pc, block.id))
+        .collect();
+    let behind_calls: HashMap<BlockId, BlockId> = function
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            let address = recursive_calls.get(&block.ops.last()?.guest_pc)?;
+            Some((block.id, *starts.get(address)?))
+        })
+        .collect();
+    arrange_blocks(function, &|block| behind_calls.get(&block).copied());
 }
 
 /// Edges to a block that is still on the depth-first path from the entry, with

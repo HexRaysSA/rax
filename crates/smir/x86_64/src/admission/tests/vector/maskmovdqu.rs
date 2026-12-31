@@ -105,6 +105,21 @@ fn maskmovdqu_function(
     builder.finish()
 }
 
+/// `[segment:RDI + displacement]`
+pub(super) fn rdi_address(segment: Option<X86Reg>, displacement: i64) -> Address {
+    let rdi = VReg::Arch(ArchReg::X86(X86Reg::Rdi));
+    match segment {
+        Some(segment) => Address::SegmentRel {
+            segment: VReg::Arch(ArchReg::X86(segment)),
+            base: Some(rdi),
+            index: None,
+            scale: 1,
+            disp: displacement,
+        },
+        None => Address::base_off(rdi, displacement),
+    }
+}
+
 fn virtual_counts(
     function: &rax_smir::ir::SmirFunction,
 ) -> (
@@ -128,10 +143,7 @@ fn virtual_counts(
     (definitions, uses)
 }
 
-fn sequence(
-    function: &rax_smir::ir::SmirFunction,
-    allow_mem: bool,
-) -> Option<X86MaskmovdquSequence> {
+fn sequence(function: &rax_smir::ir::SmirFunction, allow_mem: bool) -> Option<X86MaskedByteStores> {
     let (definitions, uses) = virtual_counts(function);
     x86_jit_maskmovdqu_sequence(&function.blocks[0], 0, allow_mem, &definitions, &uses)
 }
@@ -158,9 +170,11 @@ fn x86_maskmovdqu_gate_accepts_only_exact_default_and_segment_sequences() {
         let function = maskmovdqu_function(data_index, mask_index, segment, false);
         let exact = sequence(&function, true).expect("exact MASKMOVDQU sequence");
         assert_eq!(exact.consumed, 64);
+        assert_eq!(exact.lanes, 16);
         assert_eq!(exact.data_index, data_index);
         assert_eq!(exact.mask_index, mask_index);
-        assert!(!exact.address_size_32);
+        assert_eq!(exact.address, rdi_address(segment, 0));
+        assert_eq!(exact.lane_address(15), rdi_address(segment, 15));
         assert!(is_native_clobber_safe_excluding(&function, &excluded, true));
         assert!(!is_native_clobber_safe_excluding(
             &function, &excluded, false
@@ -181,11 +195,81 @@ fn x86_maskmovdqu_gate_accepts_exact_address_size_override_sequence() {
         assert_eq!(exact.consumed, 80);
         assert_eq!(exact.data_index, 15);
         assert_eq!(exact.mask_index, 2);
-        assert!(exact.address_size_32);
+        for lane in [0, 15] {
+            let offset = rdi_address(segment, lane.into());
+            let address = Address::X86Addr32(Box::new(offset));
+            assert_eq!(exact.lane_address(lane), address);
+        }
         assert!(is_native_clobber_safe_excluding(&function, &excluded, true));
         assert!(uses_x86_maskmovdqu_state_excluding(&function, &excluded));
         assert!(!uses_x86_native_vectors_excluding(&function, &excluded));
     }
+}
+
+/// Replace the address of each store.
+fn map_addresses(
+    function: &rax_smir::ir::SmirFunction,
+    map: impl Fn(usize, Address) -> Address,
+) -> rax_smir::ir::SmirFunction {
+    let mut function = function.clone();
+    let mut lane = 0;
+    for op in &mut function.blocks[0].ops {
+        if let OpKind::PredStore { addr, .. } = &mut op.kind {
+            *addr = map(lane, addr.clone());
+            lane += 1;
+        }
+    }
+    function
+}
+
+#[test]
+fn x86_maskmovdqu_gate_accepts_offsets_that_wrap_in_the_address() {
+    let narrow = |wide: bool, address: Address| {
+        if wide {
+            Address::X86Addr32(Box::new(address))
+        } else {
+            Address::X86Addr16(Box::new(address))
+        }
+    };
+    for segment in [
+        None,
+        Some(X86Reg::CsBase),
+        Some(X86Reg::DsBase),
+        Some(X86Reg::EsBase),
+        Some(X86Reg::SsBase),
+        Some(X86Reg::FsBase),
+        Some(X86Reg::GsBase),
+    ] {
+        let plain = maskmovdqu_function(0, 1, segment, false);
+        for wide in [false, true] {
+            let function = map_addresses(&plain, |_, address| narrow(wide, address));
+            let exact = sequence(&function, true).expect("MASKMOVDQU with a narrow offset");
+            assert_eq!(exact.consumed, 64);
+            for lane in [0, 15] {
+                let address = narrow(wide, rdi_address(segment, lane.into()));
+                assert_eq!(exact.lane_address(lane), address);
+            }
+            let excluded = std::collections::HashMap::new();
+            assert!(is_native_clobber_safe_excluding(&function, &excluded, true));
+
+            // One byte with another size of the offset.
+            let mixed = map_addresses(&plain, |lane, address| narrow(wide ^ (lane == 9), address));
+            assert_rejected(&mixed);
+            let one_plain = map_addresses(&plain, |lane, address| match lane {
+                9 => address,
+                _ => narrow(wide, address),
+            });
+            assert_rejected(&one_plain);
+        }
+        // Only FS and GS have a base in 64-bit code.
+        let has_base = matches!(segment, None | Some(X86Reg::FsBase | X86Reg::GsBase));
+        assert_eq!(sequence(&plain, true).is_some(), has_base, "{segment:?}");
+    }
+
+    // Additions that wrap at 32 bits belong to addresses without a size.
+    let wrapped = maskmovdqu_function(0, 1, None, true);
+    let twice = map_addresses(&wrapped, |_, address| narrow(true, address));
+    assert_rejected(&twice);
 }
 
 #[test]

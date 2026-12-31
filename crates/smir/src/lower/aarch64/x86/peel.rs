@@ -17,20 +17,21 @@ const MAX_LOOP_INSTRUCTIONS: usize = 128;
 /// Limit for the copied instructions of a region.
 const MAX_COPIED_INSTRUCTIONS: usize = 256;
 
-type BlockMap = HashMap<BlockId, BlockId>;
+pub(super) type BlockMap = HashMap<BlockId, BlockId>;
 
 /// Copy the first iteration of the loops that begin at `heads`. A copy receives
 /// every branch into its loop and continues at the head of the loop.
 ///
 /// The result does not copy large loops, enclosing loops, and loops that contain
-/// a block of `callouts`, whose instructions the interpreter runs. Returns
-/// `None` if there is nothing to copy.
+/// a block of `callouts`, whose instructions the interpreter runs. It comes with
+/// the block of `function` for each new one. Returns `None` if there is nothing
+/// to copy.
 pub(super) fn peel_loops(
     function: &SmirFunction,
     exits: &HashMap<BlockId, u64>,
     callouts: &HashSet<BlockId>,
     heads: impl Iterator<Item = BlockId>,
-) -> Option<SmirFunction> {
+) -> Option<(SmirFunction, BlockMap)> {
     let graph = Graph::new(function, exits);
     let mut loops: Vec<(BlockId, HashSet<BlockId>)> = heads
         .filter_map(|head| Some((head, graph.natural_loop(head)?)))
@@ -41,6 +42,7 @@ pub(super) fn peel_loops(
     let ids = function.blocks.iter().map(|block| block.id);
     let mut next_id = ids.chain(exits.keys().copied()).map(|id| id.0).max()? + 1;
     let mut copied: HashSet<BlockId> = HashSet::new();
+    let mut originals = BlockMap::new();
     let mut result = function.clone();
     for (head, body) in loops {
         if !copied.is_disjoint(&body) || copied.len() + body.len() > MAX_COPIED_INSTRUCTIONS {
@@ -53,9 +55,10 @@ pub(super) fn peel_loops(
             .collect();
         next_id += copies.len() as u32;
         insert_copy(&mut result, head, &copies);
+        originals.extend(copies.into_iter().map(|(original, copy)| (copy, original)));
         copied.extend(body);
     }
-    (!copied.is_empty()).then_some(result)
+    (!copied.is_empty()).then_some((result, originals))
 }
 
 /// Edges between the reachable blocks of a region.
@@ -199,7 +202,15 @@ mod tests {
     fn peeled(graph: &[&[u32]], callouts: &[u32], heads: &[u32]) -> Option<(u32, Vec<Vec<u32>>)> {
         let callouts = callouts.iter().map(|id| BlockId(*id)).collect();
         let heads = heads.iter().map(|id| BlockId(*id));
-        let function = peel_loops(&region(graph), &HashMap::new(), &callouts, heads)?;
+        let region = region(graph);
+        let (function, originals) = peel_loops(&region, &HashMap::new(), &callouts, heads)?;
+        let new = function.blocks.len() - region.blocks.len();
+        assert_eq!(originals.len(), new);
+        for (copy, original) in originals {
+            let pc =
+                |function: &SmirFunction, id| function.get_block(id).map(|block| block.guest_pc);
+            assert_eq!(pc(&function, copy), pc(&region, original));
+        }
         let mut blocks: Vec<_> = function
             .blocks
             .iter()

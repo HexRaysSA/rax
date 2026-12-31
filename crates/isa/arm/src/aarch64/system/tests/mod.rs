@@ -7,7 +7,9 @@ use rax_model_arm::common::cpu::{ArmCpu, ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::memory::FlatMemory;
 
+mod calls;
 mod el0_id;
+mod entry;
 
 #[test]
 fn wfx_traps_use_the_effective_control_bank_and_preserve_the_faulting_pc() {
@@ -286,19 +288,47 @@ fn test_el0_pstate_register_controls_continue() {
     }
 }
 #[test]
-fn test_el0_drps_traps() {
-    let mut config = AArch64Config::default();
-    config.initial_el = 0;
+fn drps_is_undefined_outside_of_debug_state() {
+    const DRPS: u32 = 0xd6bf_03e0;
+    /// `ERET` with X5 in the field that has only ones.
+    const ERET_X5: u32 = 0xd69f_00a0;
 
-    let insn = 0xD6BF03E0u32; // DRET/DRPS
-    let memory = FlatMemory::new(0, 0x1000_0000);
-    let mut cpu = AArch64Cpu::new(config, Box::new(memory));
-    cpu.write_memory(0, &insn.to_le_bytes()).unwrap();
+    for (instruction, initial_el) in [DRPS, ERET_X5]
+        .into_iter()
+        .flat_map(|instruction| (0..=3).map(move |el| (instruction, el)))
+    {
+        let config = AArch64Config {
+            initial_el,
+            ..Default::default()
+        };
+        let memory = FlatMemory::new(0, 0x1000_0000);
+        let mut cpu = AArch64Cpu::new(config, Box::new(memory));
+        cpu.write_memory(0, &instruction.to_le_bytes()).unwrap();
+        let outcome = cpu.step();
+        assert!(
+            matches!(outcome, Err(ArmError::UndefinedInstruction(word)) if word == instruction),
+            "{instruction:#010x} at EL{initial_el}: {outcome:?}"
+        );
+    }
+}
 
-    assert!(
-        matches!(cpu.step(), Err(ArmError::InvalidExceptionLevel(0))),
-        "DRET/DRPS should be privileged at EL0"
-    );
+#[test]
+fn a_program_cannot_halt_the_cpu() {
+    for (instruction, name) in [(0xd440_0000_u32, "hlt #0"), (0xd4a0_0001, "dcps1 #0")] {
+        let config = AArch64Config {
+            initial_el: 0,
+            ..Default::default()
+        };
+        let memory = FlatMemory::new(0, 0x1000_0000);
+        let mut cpu = AArch64Cpu::new(config, Box::new(memory));
+        cpu.write_memory(0, &instruction.to_le_bytes()).unwrap();
+        let outcome = cpu.step();
+        assert!(
+            matches!(outcome, Err(ArmError::UndefinedInstruction(word)) if word == instruction),
+            "{name}: {outcome:?}"
+        );
+        assert!(!cpu.halted, "{name}");
+    }
 }
 #[test]
 fn test_el0_eret_traps() {
@@ -362,7 +392,10 @@ fn issue_187_el0_cannot_forge_uao_or_pan() {
 }
 #[test]
 fn issue_187_exception_entry_clears_uao_until_eret() {
+    const HAS_UAO: u64 = 1 << 4;
+
     let mut cpu = create_test_cpu();
+    cpu.sysregs.id_aa64mmfr2_el1 |= HAS_UAO;
     cpu.current_el = 0;
     cpu.uao = true;
     cpu.pc = 0x4000;

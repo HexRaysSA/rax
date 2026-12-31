@@ -4,22 +4,28 @@
 //! regions wherever they make progress, the other one only interprets.
 
 mod bit_fields;
+mod budget;
 pub(super) mod census;
 mod chaining;
 mod control;
 mod decoded;
+mod expected_distances;
 mod legacy;
 mod long_strings;
 mod masked_loads;
 mod memory;
+mod missed_operands;
 mod operand_lengths;
 mod ordering;
+mod page_loops;
 mod programs;
 mod returns;
 mod shared_lookups;
 mod stress;
 mod supervisor_programs;
 mod system;
+mod system_registers;
+mod time_stamps;
 mod vector_loops;
 mod vector_programs;
 mod vector_zero;
@@ -155,7 +161,7 @@ fn execute(machine: &mut Machine, limit: u64, native: bool) -> Stop {
         match cpu.step() {
             Ok(None) => {}
             Ok(Some(exit)) => break format!("{exit:?}"),
-            Err(error) if cpu.jit_deliver_page_fault(&error) => {}
+            Err(error) if cpu.jit_deliver_fault(&error) => {}
             Err(error) => break format!("{error:?}"),
         }
     };

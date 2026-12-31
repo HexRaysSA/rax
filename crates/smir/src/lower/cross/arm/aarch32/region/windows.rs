@@ -39,6 +39,9 @@ pub(super) struct Window {
     pub(super) size: u32,
     /// Some access is a store.
     pub(super) write: bool,
+    /// The accesses have the permissions of User mode although the current
+    /// mode is another one.
+    pub(super) as_user: bool,
     /// Address bits of the start that must be zero.
     pub(super) align_mask: u8,
 }
@@ -215,6 +218,8 @@ struct Span {
     offset: u32,
     size: u32,
     write: bool,
+    /// [`Address::as_user`].
+    as_user: bool,
     align_mask: u8,
 }
 
@@ -237,6 +242,7 @@ fn span(op: &Op) -> Option<Span> {
                 offset: transfer.first as u32,
                 size: transfer.size(),
                 write: matches!(op, Op::StoreMultiple { .. }),
+                as_user: false,
                 align_mask: 3,
             });
         }
@@ -258,6 +264,7 @@ fn span(op: &Op) -> Option<Span> {
         },
         size,
         write,
+        as_user: address.as_user,
         align_mask: address.align_mask,
     })
 }
@@ -280,13 +287,16 @@ struct Candidate {
     low: i32,
     high: i32,
     write: bool,
+    /// Whether each access has the permissions of User mode although the
+    /// current mode is another one.
+    as_user: bool,
     members: Vec<Member>,
 }
 
 impl Candidate {
     /// Adds an access at `address` if the window stays short enough.
     fn accept(&mut self, address: Origin, span: &Span, position: usize) -> bool {
-        if address.root != self.start.root {
+        if address.root != self.start.root || span.as_user != self.as_user {
             return false;
         }
         let distance = address.offset.wrapping_sub(self.start.offset) as i32;
@@ -375,6 +385,7 @@ pub(super) fn plan(
             offset: candidate.base_offset.wrapping_add(candidate.low as u32),
             size: (candidate.high - candidate.low) as u32,
             write: candidate.write,
+            as_user: candidate.as_user,
             align_mask,
         });
     }
@@ -407,6 +418,7 @@ fn candidates(block: &Block, keeps_windows: impl Fn(&Op) -> bool) -> Vec<Candida
                     low: 0,
                     high: span.size as i32,
                     write: span.write,
+                    as_user: span.as_user,
                     members: vec![Member {
                         position,
                         distance: 0,
@@ -499,6 +511,7 @@ mod tests {
                 offset: 0u32.wrapping_sub(20),
                 size: 20,
                 write: true,
+                as_user: false,
                 align_mask: 3,
             }]
         );
@@ -518,6 +531,38 @@ mod tests {
         // The loaded value has nothing to do with the old one:
         // ldr r0, [r0]; ldr r0, [r0]
         assert_eq!(plan_of(&[0xe590_0000, 0xe590_0000], 3), []);
+    }
+
+    /// A translation holds for the permissions of one mode.
+    #[test]
+    fn accesses_as_user_mode_have_their_own_window() {
+        // ldrt r1, [r0], #4; ldr r2, [r0]; ldrt r3, [r0], #4; str r1, [r0, #-8];
+        // strt r2, [r0], #4
+        let words = [
+            0xe4b0_1004,
+            0xe590_2000,
+            0xe4b0_3004,
+            0xe500_1008,
+            0xe4a0_2004,
+        ];
+        let mut config = config(Aarch32CoreProfile::cortex_a32_v8a32());
+        for is_privileged in [false, true] {
+            config.privileged = is_privileged;
+            let segments = plan_under(&config, &words, 3);
+            assert_eq!(segments.len(), 1);
+            let ranges: Vec<_> = segments[0]
+                .windows
+                .iter()
+                .map(|window| (window.as_user, window.offset as i32, window.size))
+                .collect();
+            let expected: &[_] = if is_privileged {
+                &[(true, 0, 12), (false, -4, 8)]
+            } else {
+                &[(false, 0, 12)]
+            };
+            assert_eq!(ranges, expected);
+            assert!(segments[0].windows.iter().all(|window| window.write));
+        }
     }
 
     #[test]

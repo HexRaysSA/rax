@@ -3,7 +3,7 @@
 //!
 //! A helper that returns `ok == 0` makes native code leave the region before
 //! the instruction. If the access faulted, [`Context::fault`] says how;
-//! otherwise the interpreter executes the instruction.
+//! otherwise the runtime executes the instruction ([`super::call`]).
 
 use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, Ordering};
 
@@ -39,6 +39,9 @@ fn loaded(value: u32) -> A64LoadRet {
         ok: 1,
     }
 }
+
+/// The bytes of the longest register list.
+const LIST_SIZE: u32 = 64;
 
 /// Set in the address of an access that uses the monitor. No page of the inline
 /// TLB matches such an address.
@@ -183,18 +186,38 @@ impl Context {
         }
     }
 
-    /// Whether native code may write `size` bytes at `address`. The writes of
-    /// compiled code are left to the interpreter, after which the region is
+    /// Whether native code may write `bytes` at `address`. The writes that
+    /// change compiled code are left to the runtime, after which the region is
     /// compiled again.
     ///
     /// # Safety
     ///
     /// As for [`Self::cpu`].
-    unsafe fn admits_write(&mut self, address: u32, size: u32, ram: bool) -> bool {
+    unsafe fn admits_write(&mut self, address: u32, bytes: &[u8]) -> bool {
         // SAFETY: Guaranteed by the caller.
         unsafe {
-            !self.cpu().code.covers(address, size)
-                && (!(ram || self.verify) || self.is_ram(address, size))
+            !self.cpu().changes_code(address, bytes)
+                && (!self.verify || self.is_ram(address, bytes.len() as u32))
+        }
+    }
+
+    /// [`Self::admits_write`] for `bytes` of a register list, more of which can
+    /// follow. The runtime would repeat the write if a later one were refused,
+    /// so there must be no compiled code in reach of the list unless a repeated
+    /// write has no effect.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::cpu`].
+    unsafe fn admits_list_write(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let size = bytes.len() as u32;
+        // SAFETY: Guaranteed by the caller.
+        unsafe {
+            if self.cpu().code.covers(address, LIST_SIZE) {
+                !self.cpu().changes_code(address, bytes) && self.is_ram(address, size)
+            } else {
+                !self.verify || self.is_ram(address, size)
+            }
         }
     }
 
@@ -217,10 +240,10 @@ impl Context {
     unsafe fn write(&mut self, address: u32, size: u32, value: u32) -> bool {
         // SAFETY: Guaranteed by the caller.
         let cpu = unsafe { self.cpu() };
-        cpu.before_write(address, size);
-        cpu.memory
-            .write(u64::from(address), &value.to_le_bytes()[..size as usize])
-            .is_ok()
+        let bytes = value.to_le_bytes();
+        let bytes = &bytes[..size as usize];
+        cpu.before_write(address, bytes);
+        cpu.memory.write(u64::from(address), bytes).is_ok()
     }
 
     /// Loads `size` bytes and reserves them. The stores to their page have to
@@ -247,6 +270,24 @@ impl Context {
     fn bus_fault(&mut self, address: u32, access: AccessType) {
         self.fault = Some(Fault::Bus { address, access });
     }
+
+    /// [`guest_address`], or the fault of an access that is not aligned.
+    fn aligned_address(&mut self, address: u64) -> Option<u32> {
+        let guest = guest_address(address);
+        if guest.is_none() {
+            self.fault = Some(Fault::Unaligned {
+                address: address as u32,
+            });
+        }
+        guest
+    }
+
+    /// The guest address of an exclusive access that this run may perform. The
+    /// comparison of a verified run cannot restore the monitor.
+    fn exclusive_operand(&mut self, address: u64) -> Option<u32> {
+        self.aligned_address(address & !EXCLUSIVE_BIT)
+            .filter(|_| !self.verify)
+    }
 }
 
 /// Loads `size` bytes. A signed load is refused unless it reads plain RAM,
@@ -266,12 +307,12 @@ pub(super) unsafe extern "C" fn load(
     // else accesses it during the call.
     let context = unsafe { &mut *context };
     let clears_monitor = uses_monitor(address);
-    let guest = if clears_monitor {
-        exclusive_address(address)
+    let address = if clears_monitor {
+        address & !EXCLUSIVE_BIT
     } else {
-        guest_address(address)
+        address
     };
-    let Some(address) = guest else {
+    let Some(address) = context.aligned_address(address) else {
         return REFUSED;
     };
     // SAFETY: This is a call from native code.
@@ -310,12 +351,12 @@ pub(super) unsafe extern "C" fn store(
 ) -> u64 {
     // SAFETY: As in `load`.
     let context = unsafe { &mut *context };
-    let Some(address) = guest_address(address) else {
+    let Some(address) = context.aligned_address(address) else {
         return 0;
     };
     // SAFETY: This is a call from native code.
     unsafe {
-        if !context.admits_write(address, size, false) {
+        if !context.admits_write(address, &(value as u32).to_le_bytes()[..size as usize]) {
             return 0;
         }
         if !context.write(address, size, value as u32) {
@@ -327,7 +368,8 @@ pub(super) unsafe extern "C" fn store(
     1
 }
 
-/// Loads two words of plain RAM.
+/// Loads two words, the first one first. A fault of the second one leaves both
+/// registers unchanged.
 ///
 /// # Safety
 ///
@@ -342,16 +384,21 @@ pub(super) unsafe extern "C" fn load_pair(
     debug_assert_eq!(size, 4);
     // SAFETY: As in `load`.
     let context = unsafe { &mut *context };
-    let Some(address) = guest_address(address) else {
+    let Some(address) = context.aligned_address(address) else {
         return 0;
     };
-    // SAFETY: This is a call from native code.
+    let next = address.wrapping_add(4);
+    // SAFETY: As in `load`.
     unsafe {
-        if !context.is_ram(address, 8) {
+        if context.verify && !context.is_ram(address, 8) {
             return 0;
         }
-        let (Some(low), Some(high)) = (context.read(address, 4), context.read(address + 4, 4))
-        else {
+        let Some(low) = context.read(address, 4) else {
+            context.bus_fault(address, AccessType::Read);
+            return 0;
+        };
+        let Some(high) = context.read(next, 4) else {
+            context.bus_fault(next, AccessType::Read);
             return 0;
         };
         // SAFETY: Native code passes the addresses of two of its own slots.
@@ -362,7 +409,7 @@ pub(super) unsafe extern "C" fn load_pair(
     1
 }
 
-/// Stores two words in plain RAM.
+/// Stores two words, the first one first.
 ///
 /// # Safety
 ///
@@ -377,18 +424,20 @@ pub(super) unsafe extern "C" fn store_pair(
     debug_assert_eq!(size, 4);
     // SAFETY: As in `load`.
     let context = unsafe { &mut *context };
-    let Some(address) = guest_address(address) else {
+    let Some(address) = context.aligned_address(address) else {
         return 0;
     };
+    let both = u64::from(first as u32) | second << 32;
     // SAFETY: This is a call from native code.
     unsafe {
-        // A failed write leaves the instruction to the interpreter, which
-        // writes the first word again.
-        if !context.admits_write(address, 8, true)
-            || !context.write(address, 4, first as u32)
-            || !context.write(address + 4, 4, second as u32)
-        {
+        if !context.admits_list_write(address, &both.to_le_bytes()) {
             return 0;
+        }
+        for (address, value) in [(address, first), (address.wrapping_add(4), second)] {
+            if !context.write(address, 4, value as u32) {
+                context.bus_fault(address, AccessType::Write);
+                return 0;
+            }
         }
         context.map_for_writes(address);
     }
@@ -407,7 +456,7 @@ pub(super) unsafe extern "C" fn load_exclusive(
 ) -> A64LoadRet {
     // SAFETY: As in `load`.
     let context = unsafe { &mut *context };
-    let Some(address) = exclusive_address(address).filter(|_| !context.verify) else {
+    let Some(address) = context.exclusive_operand(address) else {
         return REFUSED;
     };
     // SAFETY: This is a call from native code.
@@ -433,18 +482,20 @@ pub(super) unsafe extern "C" fn store_exclusive(
 ) -> A64LoadRet {
     // SAFETY: As in `load`.
     let context = unsafe { &mut *context };
-    let Some(address) = exclusive_address(address).filter(|_| !context.verify) else {
+    let Some(address) = context.exclusive_operand(address) else {
         return REFUSED;
     };
+    let bytes = (value as u32).to_le_bytes();
+    let bytes = &bytes[..size as usize];
     // SAFETY: This is a call from native code.
     let result = unsafe {
-        if !context.admits_write(address, size as u32, false) {
+        if !context.admits_write(address, bytes) {
             return REFUSED;
         }
-        context.cpu().memory.write_exclusive(
-            u64::from(address),
-            &(value as u32).to_le_bytes()[..size as usize],
-        )
+        context
+            .cpu()
+            .memory
+            .write_exclusive(u64::from(address), bytes)
     };
     match result {
         Ok(written) => loaded(u32::from(!written)),
@@ -503,16 +554,15 @@ pub(super) unsafe extern "C" fn compare_and_swap(
         if only_reserves {
             return loaded(found);
         }
-        if !context.admits_write(address, size as u32, false) {
+        let bytes = new.to_le_bytes();
+        let bytes = &bytes[..size as usize];
+        if !context.admits_write(address, bytes) {
             context.reserved = true;
             return REFUSED;
         }
         let cpu = context.cpu();
-        cpu.before_write(address, size as u32);
-        match cpu
-            .memory
-            .write_exclusive(u64::from(address), &new.to_le_bytes()[..size as usize])
-        {
+        cpu.before_write(address, bytes);
+        match cpu.memory.write_exclusive(u64::from(address), bytes) {
             Ok(true) => {
                 context.map_for_writes(address);
                 loaded(expected)

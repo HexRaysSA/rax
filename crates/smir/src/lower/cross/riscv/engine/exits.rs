@@ -5,13 +5,15 @@ use std::sync::atomic::AtomicU32;
 
 use super::analysis::{FCSR, GUEST_GPRS, KICK, READ_TLB, RegSet, VSTART, VTYPE, WRITE_TLB};
 use super::calls::Argument;
-use super::masm::{Alu, Cc, Gpr, LEAST_NORMALS, Masm, Shift};
+use super::masm::{Alu, Cc, Gpr, LEAST_NORMALS, Label, Masm, Shift};
 use super::values::{float_offset, state_offset, vector_offset};
 use super::vector::decoded;
 use super::{Engine, State, analysis, frame};
+use crate::abi::riscv::address_space::RV_CONTEXT_KINDS;
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::abi::riscv::{
-    RV_CALLOUT_CHAIN, RV_CALLOUT_NEXT, RV_CHAIN_MASK, RvChainEntry, RvFastTlbEntry,
+    RV_CALLOUT_CHAIN, RV_CALLOUT_NEXT, RV_CHAIN_INDEX_SHIFT, RV_CHAIN_MASK, RvChainEntry,
+    RvFastTlbEntry,
 };
 use crate::ir::ops::OpKind;
 use crate::ir::types::VReg;
@@ -327,7 +329,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Publish the state and leave. The PC is in `T0`.
-    fn emit_exit_tail(&mut self, reason: u64) {
+    pub(super) fn emit_exit_tail(&mut self, reason: u64) {
         let key = TailKey {
             dirty: self.state.dirty,
             unboxed: self.state.unboxed & self.state.dirty.f,
@@ -375,10 +377,8 @@ impl<'a, M: Masm> Engine<'a, M> {
         Ok(())
     }
 
-    /// Leave a loop at `pc` when the runtime asks for it or, without exact
-    /// bounds, when a budget is exhausted.
-    pub(super) fn emit_backedge_check(&mut self, pc: u64) -> Result<(), LowerError> {
-        let stop = self.cold(move |e| e.emit_exit(pc, Regs::EXIT_BUDGET));
+    /// Go to `stop` when the runtime asks the hart to leave native code.
+    pub(super) fn emit_request_test(&mut self, stop: Label) {
         match self.regions.int_pins[KICK] {
             Some(request) => self.m.jump_if_word(request, stop),
             None => {
@@ -391,6 +391,13 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.bind(none);
             }
         }
+    }
+
+    /// Leave a loop at `pc` when the runtime asks for it or, without exact
+    /// bounds, when a budget is exhausted.
+    pub(super) fn emit_backedge_check(&mut self, pc: u64) -> Result<(), LowerError> {
+        let stop = self.cold(move |e| e.emit_exit(pc, Regs::EXIT_BUDGET));
+        self.emit_request_test(stop);
         if self.exact_budget {
             // The target block checks its own retirement.
             return Ok(());
@@ -537,6 +544,7 @@ impl<'a, M: Masm> Engine<'a, M> {
         let leave = self.leave;
         let found = self.m.new_label();
         let displaced = self.m.new_label();
+        let other_context = self.m.new_label();
         let unknown = self.m.new_label();
         let enter = self.m.new_label();
         self.state = State::default();
@@ -546,8 +554,13 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.cmp_imm(true, M::T1, 0);
         self.m.jump_if(Cc::Eq, leave);
 
-        // PC bits 12:1 select the entry.
-        self.m.shift_imm(Shift::Shr, true, M::T2, M::T0, 1);
+        // `RvChainEntry::index`. The context stays in `SPARE`.
+        self.m
+            .load(M::SPARE, M::STATE, Regs::CHAIN_CONTEXT_OFFSET, 8, false);
+        self.m
+            .shift_imm(Shift::Shr, true, M::T2, M::SPARE, RV_CHAIN_INDEX_SHIFT - 1);
+        self.m.alu(Alu::Xor, true, M::T2, M::T2, M::T0);
+        self.m.shift_imm(Shift::Shr, true, M::T2, M::T2, 1);
         self.m
             .alu_imm(Alu::And, true, M::T2, M::T2, RV_CHAIN_MASK as i64);
         self.m
@@ -565,10 +578,8 @@ impl<'a, M: Masm> Engine<'a, M> {
             8,
             false,
         );
-        self.m
-            .load(M::T0, M::STATE, Regs::CHAIN_CONTEXT_OFFSET, 8, false);
-        self.m.cmp(true, M::T2, M::T0);
-        self.m.jump_if(Cc::Ne, unknown);
+        self.m.cmp(true, M::T2, M::SPARE);
+        self.m.jump_if(Cc::Ne, other_context);
         self.m.bind(enter);
 
         // A chain of regions can form a loop, so it observes exit requests.
@@ -611,6 +622,22 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.load(M::T2, M::T1, PC, 8, false);
         self.m.cmp(true, M::T2, M::T0);
         self.m.jump_if(Cc::Eq, found);
+        self.m.jump(unknown);
+
+        // Every address space can have the pages of the region.
+        self.m.bind(other_context);
+        self.m.alu_imm(
+            Alu::And,
+            true,
+            M::SPARE,
+            M::SPARE,
+            RV_CONTEXT_KINDS as i64 - 1,
+        );
+        self.m
+            .load(M::T0, M::STATE, Regs::GLOBAL_CONTEXT_OFFSET, 8, false);
+        self.m.alu(Alu::Or, true, M::T0, M::T0, M::SPARE);
+        self.m.cmp(true, M::T2, M::T0);
+        self.m.jump_if(Cc::Eq, enter);
 
         self.m.bind(unknown);
         self.m

@@ -2,18 +2,20 @@
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
-use crate::ir::ops::{OpKind, SmirOp, X86EnterOp, X86StackFlagsKind};
-use crate::ir::types::Condition;
+use crate::ir::flags::FlagUpdate;
+use crate::ir::ops::{OpKind, SmirOp, X86CacheControlKind, X86EnterOp, X86StackFlagsKind};
+use crate::ir::types::{Address, ArchReg, Condition, MemWidth, OpWidth, SrcOperand, VReg, X86Reg};
 use crate::lower::LowerError;
 
 use super::asm::{Logic, Shift, ZR, cond, nzcv_bit};
 use super::entry::extension;
-use super::memory::{EffectiveAddress, HostAddress, SegmentBase, Source};
+use super::memory::{AddressMiss, EffectiveAddress, HostAddress, SegmentBase, Source};
 use super::state::CF;
 use super::{AF_HOME, PF_HOME, RegionEmitter, S0, S1, S2, STATE, scalar_bits, unsupported};
 
 pub(super) const RSP: u8 = 4;
 const RBP: u8 = 5;
+const STACK_POINTER: VReg = VReg::Arch(ArchReg::X86(X86Reg::Rsp));
 
 /// An operand that an instruction stores in front of the stack.
 #[derive(Clone, Copy)]
@@ -22,6 +24,59 @@ pub(super) struct PushedOperand {
     bytes: i64,
     /// Temporary with the new stack offset, if the address needs one.
     offset: Option<u8>,
+}
+
+/// The registers that PUSH2 of APX stores, the one for the lower address first.
+///
+/// The instruction has two stores in the IR. Neither may happen if the other one
+/// faults, so the emitter needs both of them at once.
+pub(super) fn pushed_pair(ops: &[SmirOp]) -> Option<[VReg; 2]> {
+    let [alignment, low, high, decrement, low_store, high_store] = ops else {
+        return None;
+    };
+    let is_pushed = |op: &SmirOp, value: VReg, distance: i64| match &op.kind {
+        OpKind::Store {
+            src,
+            addr,
+            width: MemWidth::B8,
+        } => {
+            let offset = match addr {
+                Address::Direct(base) if *base == STACK_POINTER => 0,
+                Address::BaseOffset { base, offset, .. } if *base == STACK_POINTER => *offset,
+                _ => return false,
+            };
+            *src == value && offset == distance
+        }
+        _ => false,
+    };
+    let (
+        OpKind::X86CheckAlignment {
+            addr: Address::Direct(STACK_POINTER),
+            alignment: 16,
+        },
+        &OpKind::Mov {
+            dst: low_value,
+            src: SrcOperand::Reg(low),
+            width: OpWidth::W64,
+        },
+        &OpKind::Mov {
+            dst: high_value,
+            src: SrcOperand::Reg(high),
+            width: OpWidth::W64,
+        },
+        OpKind::Sub {
+            dst: STACK_POINTER,
+            src1: STACK_POINTER,
+            src2: SrcOperand::Imm(16),
+            width: OpWidth::W64,
+            flags: FlagUpdate::None,
+        },
+    ) = (&alignment.kind, &low.kind, &high.kind, &decrement.kind)
+    else {
+        return None;
+    };
+    let is_pair = is_pushed(low_store, low_value, 0) && is_pushed(high_store, high_value, 8);
+    is_pair.then_some([low, high])
 }
 
 /// RFLAGS image whose arithmetic flags are stale while a region runs.
@@ -34,22 +89,43 @@ pub(super) mod rflags {
     pub const AF: u32 = 4;
     pub const ZF: u32 = 6;
     pub const SF: u32 = 7;
+    pub const TF: u64 = 1 << 8;
     pub const IF: u64 = 1 << 9;
     pub const DF: u32 = 10;
     pub const OF: u32 = 11;
+    pub const IOPL: u64 = 3 << 12;
+    pub const NT: u64 = 1 << 14;
     pub const RF: u64 = 1 << 16;
     pub const RF_AND_VM: u64 = RF | (1 << 17);
-    /// TF, IF, IOPL and NT.
-    pub const LOW_SYSTEM: u64 = (1 << 8) | IF | (3 << 12) | (1 << 14);
     pub const AC: u64 = 1 << 18;
-    /// AC and ID.
-    pub const HIGH_SYSTEM: u64 = AC | (1 << 21);
+    pub const VIF: u64 = 1 << 19;
+    pub const VIP: u64 = 1 << 20;
+    const ID: u64 = 1 << 21;
+
+    /// Reserved bit that is 1 in every image.
+    pub const ALWAYS_SET: u64 = 1 << 1;
+    const ARITHMETIC: u64 = (1 << CF) | (1 << PF) | (1 << AF) | (1 << ZF) | (1 << SF) | (1 << OF);
+    pub const LOW_SYSTEM: u64 = TF | IF | IOPL | NT;
+    pub const HIGH_SYSTEM: u64 = AC | ID;
+    /// Flags that IRETQ of supervisor code takes from the stack.
+    pub const WRITTEN_BY_IRET: u64 =
+        ARITHMETIC | (1 << DF) | LOW_SYSTEM | RF | HIGH_SYSTEM | VIF | VIP;
 }
 
 impl RegionEmitter<'_> {
     pub(super) fn emit_system(&mut self, op: &SmirOp) -> Result<bool, LowerError> {
         match &op.kind {
             OpKind::SpinHint => self.asm.yield_hint(),
+            // A hint that accesses no memory.
+            OpKind::X86CacheControl {
+                kind: X86CacheControlKind::Cldemote,
+                ..
+            } => {}
+            // No transaction is active.
+            OpKind::X86XTest => {
+                self.asm.movi(S0, 1 << rflags::ZF);
+                self.emit_flags_from_image(S0);
+            }
             OpKind::SetCF { value } => {
                 if self.wants(CF) {
                     let source = if *value {
@@ -194,6 +270,28 @@ impl RegionEmitter<'_> {
         }
     }
 
+    /// PUSH2 of the registers in `pair`, as [`pushed_pair`] returns them. The
+    /// stack pointer is a multiple of 16.
+    pub(super) fn emit_push_pair(&mut self, pair: [VReg; 2]) -> Result<(), LowerError> {
+        const BYTES: i64 = 16;
+        const PAIR_SIZE: u32 = BYTES.trailing_zeros();
+        const REGISTER_SIZE: u32 = 3;
+        self.load_extended(pair)?;
+        let stack = self.pushed_operand(BYTES)?;
+        let target = self.alloc_temp()?;
+        self.emit_range_address(&stack.address, PAIR_SIZE, true, target)?;
+        for (register, displacement) in pair.into_iter().zip([0, 8]) {
+            let value = self.read(register, S0)?;
+            let host = HostAddress::displaced(target, displacement);
+            self.emit_host_store(host, REGISTER_SIZE, Source::Reg(value), None);
+        }
+        self.free_temp(target);
+        self.commit_push(stack);
+        self.commit_extended();
+        self.release_windows();
+        Ok(())
+    }
+
     /// LEAVE with a frame pointer of `bytes` bytes.
     fn emit_leave_frame(&mut self, bytes: u32) -> Result<(), LowerError> {
         let offset = self.stack_offset(RBP, 0)?;
@@ -218,10 +316,12 @@ impl RegionEmitter<'_> {
         let size = bytes.trailing_zeros();
         let frame = self.stack_offset(RSP, -i64::from(bytes))?;
         let base = self.alloc_temp()?;
-        self.emit_writable_address(&self.stack_address(frame), size, base)?;
+        // Neither page may become dirty if the other one faults.
+        let miss = AddressMiss::Interpret;
+        self.emit_writable_address(&self.stack_address(frame), size, miss, base)?;
         let bottom = self.stack_offset(frame, -i64::from(enter.allocation_size))?;
         let probe = self.alloc_temp()?;
-        self.emit_writable_address(&self.stack_address(bottom), 0, probe)?;
+        self.emit_writable_address(&self.stack_address(bottom), 0, miss, probe)?;
         self.free_temp(probe);
 
         let host = HostAddress::register(base);
@@ -252,7 +352,7 @@ impl RegionEmitter<'_> {
     }
 
     /// Compose RFLAGS in `rd`, a host temporary.
-    fn emit_flags_image(&mut self, rd: u8) {
+    pub(super) fn emit_flags_image(&mut self, rd: u8) {
         self.settle_auxiliary();
         self.asm.ldr(3, rd, STATE, FLAGS_SHADOW);
         self.emit_carry_value(S1);
@@ -276,7 +376,7 @@ impl RegionEmitter<'_> {
 
     /// Set the arithmetic flags from an RFLAGS image, which has the same
     /// direction and system flags as before.
-    fn emit_flags_from_image(&mut self, image: u8) {
+    pub(super) fn emit_flags_from_image(&mut self, image: u8) {
         self.set_cf(image, rflags::CF);
         for (flag, bit) in [
             (nzcv_bit::Z, rflags::ZF),

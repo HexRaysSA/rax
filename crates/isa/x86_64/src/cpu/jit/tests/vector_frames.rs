@@ -3,16 +3,22 @@
 //! Such a region has no other vector register and no other opmask of the guest
 //! in the host. The names come from the operations, so an operation has to name
 //! every register that its instruction reads or changes, also one that only
-//! keeps a part of its old value.
+//! keeps a part of its old value. The region also knows from the operations
+//! whether an instruction depends on MXCSR.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::thread;
 
 use rax_smir::abi::x86_64::X86_VECTOR_STATE_INACTIVE;
 use rax_smir::ir::ops::{OpKind, SmirOp};
-use rax_smir::ir::types::{ArchReg, SourceArch, VReg, X86Reg};
+use rax_smir::ir::types::{ArchReg, FunctionId, SourceArch, VReg, X86Reg};
+use rax_smir::ir::{FunctionBuilder, Terminator};
 use rax_smir::lift::x86_64::X86_64Lifter;
 use rax_smir::lift::{LiftContext, SmirLifter};
+use rax_smir_x86_64::host::has_avx512;
+use rax_smir_x86_64::lower::X86VectorFrame;
+use vm_memory::{Bytes, GuestAddress};
 
 use super::census::differential::{differences, prepare};
 use super::census::encodings::{Map, generate};
@@ -20,7 +26,9 @@ use super::census::machine::{Direct, Machine, Mode};
 use super::chain::{CODE, FUNCTIONS, calls_with, install, run_chain, state};
 use super::host::{HostLevel, with_host_level};
 use super::*;
-use crate::cpu::jit::state::{is_computation, is_kernel_control, is_system_query};
+use crate::cpu::jit::state::{
+    is_computation, is_independent_of_vectors, is_kernel_control, is_system_query,
+};
 
 const THREADS: usize = 4;
 
@@ -29,6 +37,25 @@ const THREADS: usize = 4;
 struct Named {
     vectors: u32,
     opmasks: u8,
+    /// Whether the region needs the guest MXCSR.
+    mxcsr: bool,
+}
+
+/// Whether a region with these operations needs the guest MXCSR.
+fn uses_mxcsr(ops: &[SmirOp]) -> bool {
+    let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);
+    let split_blocks = HashSet::from([builder.current_block()]);
+    for op in ops {
+        builder.push_op(0x1000, op.kind.clone());
+    }
+    builder.set_terminator(Terminator::Return { values: vec![] });
+    let function = builder.finish();
+    let is_scalar = is_independent_of_vectors;
+    // A region with a split block has a frame with every register, except on
+    // Windows.
+    let exits = HashMap::new();
+    let frame = X86VectorFrame::of(&function, &exits, &split_blocks, is_scalar, false);
+    frame.is_none_or(|frame| frame.uses_mxcsr())
 }
 
 /// The registers in the operations of `insn`, or `None` if no region with a frame
@@ -44,7 +71,10 @@ fn named_registers(insn: &[u8]) -> Option<Named> {
     if !lifted.ops.iter().all(is_repeatable) {
         return None;
     }
-    let mut named = Named::default();
+    let mut named = Named {
+        mxcsr: uses_mxcsr(&lifted.ops),
+        ..Named::default()
+    };
     for op in &lifted.ops {
         for register in op.kind.dests().into_iter().chain(op.kind.source_vregs()) {
             match register {
@@ -98,8 +128,13 @@ fn complement_others(cpu: &mut X86_64Vcpu, named: Named) {
     }
 }
 
-/// Run `insn` with two values in each register that it does not name.
-/// `None` if it raises #UD or no frame can have its registers.
+/// Rounding toward zero with FTZ and DAZ, all exceptions masked, and no status
+/// flag.
+const OTHER_MXCSR: u32 = 0xFFC0;
+
+/// Run `insn` with two values in each register that it does not name, and with
+/// two values of MXCSR if its region does not need the one of the guest. `None`
+/// if it raises #UD or no frame can have its registers.
 fn influence_of_others(machines: &mut [Machine; 2], insn: &[u8]) -> Option<Vec<String>> {
     let named = named_registers(insn)?;
     let mut found = Vec::new();
@@ -110,6 +145,9 @@ fn influence_of_others(machines: &mut [Machine; 2], insn: &[u8]) -> Option<Vec<S
             prepare(machine, pc, state);
             if which == 1 {
                 complement_others(&mut machine.cpu, named);
+                if !named.mxcsr {
+                    machine.cpu.mxcsr = OTHER_MXCSR;
+                }
             }
             machine.step_at(pc)
         });
@@ -121,6 +159,13 @@ fn influence_of_others(machines: &mut [Machine; 2], insn: &[u8]) -> Option<Vec<S
         }
         // An unchanged register has its first value again.
         complement_others(&mut machines[1].cpu, named);
+        if !named.mxcsr {
+            let changed = machines[1].cpu.mxcsr;
+            if changed != OTHER_MXCSR {
+                found.push(format!("MXCSR becomes {changed:#x}"));
+            }
+            machines[1].cpu.mxcsr = machines[0].cpu.mxcsr;
+        }
         let window = [(Mode::Long.data(), 0xA00)];
         found.extend(differences(&machines[1], &machines[0], 0, &window));
     }
@@ -216,7 +261,8 @@ fn a_region_with_zmm_registers_has_a_frame() {
             assert_eq!(region.has_vector_frame, has_frame);
             let vector_state = region.vector_state();
             assert_eq!(vector_state == X86_VECTOR_STATE_INACTIVE, has_frame);
-            let entry = region.exec.chain_entry(FUNCTIONS[0], 0, vector_state);
+            assert_eq!(region.has_linked_entries, has_frame);
+            let entry = region.exec.chain_entry(FUNCTIONS[0], 0, None, vector_state);
             assert!(entry.is_some());
         }
     });
@@ -240,31 +286,126 @@ fn measure_regions_with_zmm_registers() {
     }
 }
 
-/// Pass through the loop in the chain and in the interpreter.
+/// Pass through the loop of `machine` in the chain, and through the one of
+/// `direct` in the interpreter. A pass has `pass` instructions.
+fn compare_chain(mut machine: Machine, mut direct: Machine, pass: u64) {
+    let cpu = &mut machine.cpu;
+    install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+    run_chain(cpu, 128, 2 * pass);
+    assert_eq!(cpu.jit_chain.len(), 7);
+    while cpu.regs.rip != FUNCTIONS[1] {
+        run_chain(cpu, 1, 1);
+    }
+    let retired = run_chain(cpu, 1, 30 * pass);
+    assert!((30 * pass..32 * pass).contains(&retired), "{retired}");
+
+    while direct.cpu.insn_count != cpu.insn_count {
+        direct.cpu.step().unwrap();
+    }
+    direct.cpu.materialize_flags();
+    assert_eq!(state(cpu), state(&direct.cpu));
+    let found = differences(&machine, &direct, 0, &[(DATA, 0x200)]);
+    assert!(found.is_empty(), "{found:#x?}");
+}
+
 #[test]
 fn regions_with_zmm_registers_are_part_of_the_chain() {
-    if !rax_smir_x86_64::host::has_avx512() {
+    if !has_avx512() {
         return;
     }
     for code in [MASKED, WITH_HELPER] {
-        let mut machine = masked_calls(code);
-        let cpu = &mut machine.cpu;
-        install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
-        run_chain(cpu, 128, 2 * PASS);
-        assert_eq!(cpu.jit_chain.len(), 7);
-        while cpu.regs.rip != FUNCTIONS[1] {
-            run_chain(cpu, 1, 1);
-        }
-        let retired = run_chain(cpu, 1, 30 * PASS);
-        assert!((30 * PASS..32 * PASS).contains(&retired), "{retired}");
+        compare_chain(masked_calls(code), masked_calls(code), PASS);
+    }
+}
 
-        let mut direct = masked_calls(code);
-        while direct.cpu.insn_count != cpu.insn_count {
-            direct.cpu.step().unwrap();
+/// Operand of [`IN_MEMORY`].
+const DATA: u64 = 0x21_0000;
+/// VPADDQ ZMM1, ZMM17, [RSI]{1to8}; VMOVDQU64 ZMM16, [RSI+40h];
+/// VPADDD YMM2{K1}{z}, YMM1, YMM18; VMOVDQU64 [RSI+80h], ZMM1;
+/// VPSUBD YMM16, YMM2, [RSI+C0h]; VMOVDQA32 [RSI+C0h]{K1}, YMM16; RET
+const IN_MEMORY: &[&[u8]] = &[
+    &[0x62, 0xF1, 0xF5, 0x50, 0xD4, 0x0E],
+    &[0x62, 0xE1, 0xFE, 0x48, 0x6F, 0x46, 0x01],
+    &[0x62, 0xB1, 0x75, 0xA9, 0xFE, 0xD2],
+    &[0x62, 0xF1, 0xFE, 0x48, 0x7F, 0x4E, 0x02],
+    &[0x62, 0xE1, 0x6D, 0x28, 0xFA, 0x46, 0x06],
+    &[0x62, 0xE1, 0x7D, 0x29, 0x7F, 0x46, 0x06],
+    &[0xC3],
+];
+
+/// VPADDD YMMn, YMMn, YMMn+1 for all 16 registers, and a masked instruction that
+/// needs temporaries: VPTERNLOGD ZMM17{K1}, ZMM1, ZMM18, 96h. RET
+fn every_low_register() -> Vec<Vec<u8>> {
+    let add = |register: u8| {
+        let next = (register + 1) & 15;
+        let prefix = 0x41 | u8::from(register < 8) << 7 | u8::from(next < 8) << 5;
+        let modrm = 0xC0 | (register & 7) << 3 | (next & 7);
+        vec![0xC4, prefix, (!register & 15) << 3 | 5, 0xFE, modrm]
+    };
+    let mut code: Vec<_> = (0..16).map(add).collect();
+    code.push(vec![0x62, 0xA3, 0x75, 0x49, 0x25, 0xCA, 0x96]);
+    code.push(vec![0xC3]);
+    code
+}
+
+/// SHA256MSG1 XMM4, XMM5; SHA256RNDS2 XMM6, XMM7, XMM0; RET
+const HASHES: &[&[u8]] = &[
+    &[0x0F, 0x38, 0xCC, 0xE5],
+    &[0x0F, 0x38, 0xCB, 0xF7],
+    &[0xC3],
+];
+
+/// [`masked_calls`] with values in every vector register and in memory.
+fn split_calls(code: &[u8]) -> Machine {
+    let mut machine = masked_calls(code);
+    machine.cpu.set_jit_strict_host(false);
+    machine.cpu.regs.rsi = DATA;
+    let mut value = 0x0123_4567_89AB_CDEFu64;
+    let mut next = || {
+        value = value.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        value
+    };
+    for index in 0..32 {
+        // XMM2 and XMM3 are the operands of a floating-point instruction.
+        if !(2..4).contains(&index) {
+            let vector = std::array::from_fn(|_| next());
+            set_vector(&mut machine.cpu, index, vector);
         }
-        direct.cpu.materialize_flags();
-        assert_eq!(state(cpu), state(&direct.cpu));
-        let found = differences(&machine, &direct, 0, &[]);
-        assert!(found.is_empty(), "{code:02x?}: {found:#x?}");
+    }
+    let data: Vec<u8> = (0..64).flat_map(|_| next().to_le_bytes()).collect();
+    let address = GuestAddress(DATA);
+    machine.memory.write_slice(&data, address).unwrap();
+    machine
+}
+
+/// Split blocks work on YMM0 to YMM15 in the host and take everything else from
+/// the state. Their temporaries are host registers that the region does not
+/// name, if there is one.
+#[test]
+fn regions_with_split_blocks_have_a_frame() {
+    let concat = |code: &[&[u8]]| (code.len() as u64, code.concat());
+    let full = every_low_register();
+    let programs = [
+        (PASS - 9, MASKED.to_vec()),
+        concat(IN_MEMORY),
+        (full.len() as u64, full.concat()),
+        concat(HASHES),
+    ];
+    let mut levels = vec![HostLevel::Sse42];
+    if std::arch::is_x86_feature_detected!("avx2") {
+        levels.push(HostLevel::Avx2);
+    }
+    for level in levels {
+        for (instructions, code) in &programs {
+            with_host_level(level, || {
+                let mut machine = split_calls(code);
+                install(&mut machine.cpu, &[FUNCTIONS[0]]);
+                let region = callee(&machine.cpu);
+                assert!(region.uses_vector, "{level:?} {code:02x?}");
+                assert_eq!(region.has_vector_frame, cfg!(not(windows)));
+                let pass = 9 + instructions;
+                compare_chain(split_calls(code), split_calls(code), pass);
+            });
+        }
     }
 }

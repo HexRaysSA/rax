@@ -5,14 +5,18 @@
 //! already fetched it, native code does not run while debug events are armed, and
 //! the planner has made the entry checks. [`rax_a64_instruction_helper`] then
 //! does what is left of the instruction. The functions in `vector_functions`,
-//! `float_functions` and `streaming`, events and authentication codes need
-//! neither the decoder nor the registers in the CPU. System instructions do
-//! without the decoder and the vector registers.
+//! `float_functions` and `streaming`, events, authentication codes and a `DSB`
+//! that has no broadcast to complete need neither the decoder nor the registers
+//! in the CPU. The same is true of a change of the exception level, see
+//! `exceptions`. [Other instructions of the system and of
+//! tags](uses_general_registers) do without the decoder and the vector registers.
 
 use super::callout::{CONTINUE, LEAVE};
-use super::pauth_results::{is_authenticated_load, may_change_pauth_environment};
-use super::system::is_system_function;
-use super::words::is_scalable;
+use super::levels::changes_level;
+use super::pauth_results::{is_authenticated_load, writes_system_register};
+use super::system::{WFE, is_system_function};
+use super::tags::accesses_tags;
+use super::words::{is_scalable, is_synchronization_barrier};
 use super::*;
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
@@ -49,7 +53,33 @@ fn is_authenticated_branch(word: u32) -> bool {
     word & 0xfe9f_f800 == 0xd61f_0800
 }
 
+/// Whether the CPU executes `word` for native code with the general-purpose
+/// registers alone and without its decoder.
+pub(super) fn uses_general_registers(word: u32) -> bool {
+    is_system_function(word)
+        || is_synchronization_barrier(word)
+        || word == WFE
+        || accesses_tags(word)
+}
+
 impl AArch64Cpu {
+    /// Execute `word`, for which [`uses_general_registers`] is true.
+    fn execute_with_general_registers(
+        &mut self,
+        word: u32,
+        honor_wait_controls: bool,
+    ) -> Result<CpuExit, ArmError> {
+        self.complete_instruction(|cpu| {
+            if accesses_tags(word) {
+                cpu.execute_tag_access(word)
+            } else if word == WFE {
+                cpu.execute_wait_hint(true, honor_wait_controls)
+            } else {
+                cpu.exec_exception_system(word)
+            }
+        })
+    }
+
     /// Execute `word` at the PC in a region that has retired `retired`
     /// instructions since it was entered.
     fn execute_for_region(
@@ -80,15 +110,20 @@ impl AArch64Cpu {
         self.insn_count = counts.0.wrapping_add(retired);
         self.cycle_count = counts.1.wrapping_add(retired);
         self.jit.multi_block_active = false;
+        // Regions do not contain the instructions that are illegal in streaming mode.
+        // An Advanced SIMD instruction that is one is a step of an SVE instruction.
+        let is_step = !is_scalable(word) && self.forbids_while_streaming(word);
+        self.svcr ^= u8::from(is_step);
         let honor_wait_controls = !self.jit.multi_block_user_mode;
         let result = if self.sve_vl != 128 && is_scalable(word) {
             // The planner has checked that the CPU has the instruction.
             self.complete_instruction(|cpu| cpu.exec_wide_sve(word))
-        } else if is_system_function(word) {
-            self.complete_instruction(|cpu| cpu.exec_exception_system(word))
+        } else if uses_general_registers(word) {
+            self.execute_with_general_registers(word, honor_wait_controls)
         } else {
             self.execute_fetched_instruction(word, honor_wait_controls)
         };
+        self.svcr ^= u8::from(is_step);
         self.jit.multi_block_active = true;
         (self.insn_count, self.cycle_count) = counts;
         if reach == Reach::System {
@@ -128,16 +163,20 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
     if cpu.execute_recorded_pauth(registers, word, guest_pc)
         || cpu.execute_vector_function(registers, word)
         || cpu.execute_float_function(registers, word)
-        || cpu.execute_streaming_function(registers, word)
+        || cpu.execute_streaming_function(registers, word, guest_pc)
         || cpu.execute_event_hint(word)
+        || cpu.execute_plain_barrier(word)
     {
         return CONTINUE;
     }
     cpu.jit.lose_host_monitor();
     let reach = Reach::of(word);
     let retired = registers.retired_count.saturating_add(completed);
+    if changes_level(word) {
+        return cpu.jit_change_level_of_region(registers, word, guest_pc, retired);
+    }
 
-    let with_fp = cpu.jit.native_fp && !is_system_function(word);
+    let with_fp = cpu.jit.native_fp && !uses_general_registers(word);
     cpu.jit_publish_with_fp(registers, with_fp);
     cpu.pc = guest_pc;
     let before = (reach == Reach::System).then(|| cpu.region_conditions(guest_pc));
@@ -148,8 +187,9 @@ pub(crate) unsafe extern "C" fn rax_a64_instruction_helper(
         cpu.jit_provide_user_tables(registers);
     }
     cpu.load_native_registers(registers, with_fp);
-    if may_change_pauth_environment(word) {
+    if writes_system_register(word) {
         cpu.jit_select_pauth_results(registers);
+        cpu.jit_open_levels();
     }
 
     let completes = !matches!(result, Err(_) | Ok(CpuExit::Undefined(_)));

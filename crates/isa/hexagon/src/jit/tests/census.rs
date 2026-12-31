@@ -8,7 +8,7 @@ use crate::cpu::Service;
 use crate::decode;
 use crate::opcode::{self, opcode_min_version};
 use rax_core::error::Error;
-use rax_smir::lower::cross::hexagon::region::{Options, Region};
+use rax_smir::lower::cross::hexagon::region::{Options, Region, System};
 use std::collections::BTreeSet;
 
 const REVISIONS: [(HexagonIsa, u16); 10] = [
@@ -105,12 +105,23 @@ pub(super) const SYSTEM: [(&str, u32, u16); 72] = [
 /// and WAIT suspend the hardware thread.
 const EXITS: [&str; 3] = ["Y2_break", "Y2_stop", "Y2_wait"];
 
-/// Entries of [`SYSTEM`] with code in regions. `HexagonVcpu::execute_service`
-/// has the others, and transfers of G4 and later, of S32 and later, and to
-/// supervisor registers other than SGP0, SGP1 and ELR.
-const TRANSFERS: [&str; 9] = [
+/// Entries of [`SYSTEM`] with code in regions of a Monitor. They only change
+/// registers. `HexagonVcpu::execute_service` has the others, and transfers of
+/// G4 and later and to SYSCFG and PCYCLE.
+pub(super) const NATIVE_SYSTEM: [&str; 27] = [
+    "Y2_swi",
+    "Y2_cswi",
+    "Y2_iassignw",
+    "Y2_ciad",
+    "Y4_siad",
+    "Y2_setprio",
+    "Y2_setimask",
+    "Y2_iassignr",
+    "Y2_getimask",
     "Y2_tfrscrr",
     "Y4_tfrscpp",
+    "Y2_tfrsrcr",
+    "Y4_tfrspcp",
     "Y2_crswap0",
     "Y4_crswap1",
     "Y4_crswap10",
@@ -118,17 +129,24 @@ const TRANSFERS: [&str; 9] = [
     "G4_tfrgpcp",
     "G4_tfrgcrr",
     "G4_tfrgcpp",
+    "Y2_tlbr",
+    "Y2_tlbp",
+    "Y5_tlboc",
+    "Y2_tlblock",
+    "Y2_tlbunlock",
+    "Y2_k0lock",
+    "Y2_k0unlock",
 ];
+/// Traps and returns from handlers, after which a region continues in another
+/// mode.
+const NATIVE_EVENTS: [&str; 2] = ["J2_trap1", "J2_rte"];
 
 /// Packets of the user instruction set that `HexagonVcpu::execute_service`
-/// executes between two parts of a region.
-pub(super) const WITHOUT_CODE: [&str; 3] = [
-    // The region continues in the event handler.
-    "J2_trap0",
-    // New code of other processors becomes visible.
-    "Y2_icinva",
-    "Y2_isync",
-];
+/// executes between two parts of a region. New code of other processors
+/// becomes visible there.
+pub(super) const WITHOUT_CODE: [&str; 2] = ["Y2_icinva", "Y2_isync"];
+/// The host gets this trap of a program without an operating system.
+pub(super) const TRAP: &str = "J2_trap0";
 
 /// Vector operations that run as loops over 64-bit cells instead of in the
 /// SIMD registers of the host. Gathers and scatters compute their addresses in
@@ -200,15 +218,26 @@ const PACKETS: [(&[u32], u16); 20] = [
 /// needs its packet transaction for a callout. `services` compares these
 /// functions with the transaction.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(super) enum Class {
     Native,
     Helper,
     Callout,
     Reject,
 }
 
+/// The only thread of a processor.
+const MONITOR: System = System::Monitor {
+    thread: 0,
+    threads: 1,
+};
+
+/// Compile the packet for a processor with a Monitor.
+pub(super) fn classify(isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
+    classify_in(MONITOR, isa, words)
+}
+
 /// Compile the packet behind a NOP. Also returns its number of cell loops.
-fn classify(isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
+fn classify_in(system: System, isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
     const NOP: u32 = 0x7f00_c000;
     let mut regs = HexagonRegisters::default();
     regs.set_pc(CODE);
@@ -218,8 +247,12 @@ fn classify(isa: HexagonIsa, words: &[u32]) -> (Class, usize) {
         _ if pc == CODE + 4 => Some(packet),
         _ => None,
     };
-    let region = Region::compile(isa, CODE, &regs, Options::default(), 0, &mut fetch)
-        .expect("region of the NOP");
+    let options = Options {
+        system,
+        ..Options::default()
+    };
+    let region =
+        Region::compile(isa, CODE, &regs, options, 0, &mut fetch).expect("region of the NOP");
     match region.index(CODE + 4) {
         Some(index) if region.callout(index) => match Service::of_packet(&packet, isa) {
             Some(_) => (Class::Helper, 0),
@@ -300,7 +333,7 @@ fn every_encoding_has_a_place_in_regions() {
         assert_eq!(callouts, BTreeSet::new(), "{isa:?}");
         assert_eq!(total, native + helpers.len() + exits.len());
         let system = SYSTEM.iter().map(|(name, ..)| *name);
-        let others = [&EXITS[..], &TRANSFERS].concat();
+        let others = [&EXITS[..], &NATIVE_SYSTEM, &NATIVE_EVENTS].concat();
         let expected = system
             .chain(WITHOUT_CODE)
             .filter(|name| known(name) && !others.contains(name))
@@ -314,7 +347,7 @@ fn every_encoding_has_a_place_in_regions() {
 
 /// Check that the vCPU refuses a packet itself. The fault of an access would
 /// not explain why the packet has no code.
-fn assert_not_valid(words: &[u32], random: &mut Random) {
+pub(super) fn assert_not_valid(words: &[u32], random: &mut Random) {
     let ram = memory();
     load(&ram, CODE, words);
     let mut cpu = cpu(&ram, HexagonIsa::V69, &registers(random, true));
@@ -334,14 +367,12 @@ fn assert_not_valid(words: &[u32], random: &mut Random) {
 }
 
 /// The census counts every encoding with one choice of its operands. With
-/// other ones, only two kinds of packets need the vCPU: writes of the counters
-/// of cycles and packets, and packets that are not valid.
+/// other ones, only packets that are not valid need the vCPU.
 #[test]
 fn operands_do_not_send_an_encoding_to_the_vcpu() {
-    const COUNTERS: [u32; 6] = [14, 15, 18, 19, 30, 31];
     let mut random = Random(0x1f83_d9ab_fb41_bd6b);
     let mut packets = 0;
-    let (mut counters, mut invalid) = (0, 0);
+    let mut invalid = 0;
     for sample in table_samples() {
         let name = sample.name();
         if sample.since() > 69 || WITHOUT_CODE.contains(&name) {
@@ -354,18 +385,39 @@ fn operands_do_not_send_an_encoding_to_the_vcpu() {
             if class == Class::Native {
                 continue;
             }
-            let word = words[words.len() - 1];
-            let writes = matches!(name, "A2_tfrrcr" | "A4_tfrpcp");
-            if class == Class::Helper && writes && COUNTERS.contains(&(word & 31)) {
-                counters += 1;
-                continue;
-            }
             assert_not_valid(&words, &mut random);
             invalid += 1;
         }
     }
-    println!("[census] other operands={packets} counters={counters} not valid={invalid}");
-    assert!(counters != 0 && invalid < packets / 100);
+    println!("[census] other operands={packets} not valid={invalid}");
+    assert!(invalid < packets / 100);
+}
+
+/// The vCPU has no function for a write of a counter, so the packets with one
+/// must have code.
+#[test]
+fn writes_of_every_control_register_are_native() {
+    const ADD: u32 = 0xf303_c202; // { r2 = add(r3,r2) }
+    for (isa, version) in REVISIONS {
+        for index in 0..32 {
+            // { Cn = r4 } and { Cn+1:n = r5:4 }
+            for word in [0x6224_c000 | index, 0x6324_c000 | index] {
+                let pair = word & 0x0100_0000 != 0;
+                let known = match index {
+                    // Reserved numbers, and an odd one for a pair.
+                    20..30 => false,
+                    _ if pair && index % 2 != 0 => false,
+                    14 | 15 => version >= 55,
+                    16..20 | 30 | 31 => version >= 62,
+                    _ => true,
+                };
+                for words in [&[word][..], &[word & !0x8000, ADD]] {
+                    let native = classify(isa, words).0 == Class::Native;
+                    assert_eq!(native, known, "C{index}, {words:08x?} on {isa:?}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -380,15 +432,11 @@ fn packets_of_several_instructions_are_native() {
 }
 
 /// Packets of several instructions, of which some need many registers and
-/// spill cells at once. Writes of the counters are left out.
+/// spill cells at once.
 #[test]
 fn random_packets_are_native() {
-    const COUNTERS: [&str; 2] = ["A2_tfrrcr", "A4_tfrpcp"];
     let mut samples = table_samples();
-    samples.retain(|sample| {
-        let name = sample.name();
-        !WITHOUT_CODE.contains(&name) && !COUNTERS.contains(&name)
-    });
+    samples.retain(|sample| sample.name() != TRAP && !WITHOUT_CODE.contains(&sample.name()));
     let mut random = Random(0x510e_527f_ade6_82d1);
     let (mut native, mut invalid) = (0, 0);
     for _ in 0..40_000 {
@@ -404,39 +452,62 @@ fn random_packets_are_native() {
     assert!(native > 10_000);
 }
 
-/// Regions read S0 to S31 and write those without an effect on packets.
+/// Regions read all supervisor registers and write those that do not belong to
+/// the translation and the clocks.
 #[test]
 fn transfers_of_supervisor_registers_are_native() {
-    // SGP0, SGP1 and ELR
-    const PLAIN: [u32; 3] = [0, 1, 3];
+    // SYSCFG and PCYCLE
+    const REFUSED: [u32; 3] = [18, 30, 31];
     for index in 0..128 {
         let class = |word| classify(HexagonIsa::V68, &[word]).0 == Class::Native;
-        // { r3 = Sn }, { r5:4 = Sn+1:n } and { Sn = r2 }
-        assert_eq!(class(0x6e80_c003 | index << 16), index < 32, "S{index}");
+        // { r3 = Sn }, { r5:4 = Sn+1:n }, { Sn = r2 } and { Sn+1:n = r3:2 }
         let pair = index & !1;
-        assert_eq!(class(0x6f00_c004 | pair << 16), pair < 32, "S{pair}");
-        let writes = PLAIN.contains(&index);
+        assert!(class(0x6e80_c003 | index << 16), "S{index}");
+        assert!(class(0x6f00_c004 | pair << 16), "S{pair}");
+        let writes = !REFUSED.contains(&index);
         assert_eq!(class(0x6702_c000 | index), writes, "S{index}");
+        let writes = !REFUSED.contains(&pair) && !REFUSED.contains(&(pair + 1));
+        assert_eq!(class(0x6d02_c000 | pair), writes, "S{pair}");
     }
 }
 
 /// TRAP1 with one of these numbers only moves registers on a virtual
-/// processor, or reads its time. The others keep the exit that the census
-/// counts.
+/// processor, or reads its time. The others change the memory map, the
+/// interrupt controller or the timers, or leave the instruction stream.
 #[test]
 fn services_that_move_registers_are_native() {
-    // vmsetie, vmgetie, vmgettime, vmsetregs and vmgetregs
-    const NATIVE: [u8; 5] = [3, 4, 14, 21, 22];
+    // vmversion, vmrte, vmsetie, vmgetie, vmgettime, vmvpid, vmsetregs and
+    // vmgetregs
+    const NATIVE: [u8; 8] = [0, 1, 3, 4, 14, 20, 21, 22];
     for (isa, _) in REVISIONS {
         for number in 0..=u8::MAX {
-            let (class, _) = classify(isa, &[crate::hvm::trap_word(0, number)]);
+            let trap = crate::hvm::trap_word(0, number);
             let expected = if NATIVE.contains(&number) {
                 Class::Native
             } else {
                 Class::Helper
             };
+            let (class, _) = classify_in(System::Virtual, isa, &[trap]);
             assert!(class == expected, "service {number} on {isa:?}");
+            let (class, _) = classify(isa, &[trap]);
+            assert!(class == Class::Native, "trap1({number}) on {isa:?}");
         }
+    }
+}
+
+/// A trap of a program without an operating system leaves the instruction
+/// stream.
+#[test]
+fn the_host_gets_the_traps_of_its_programs() {
+    // { trap0(#0) }, { trap0(#255) } and { trap1(r2,#0) }
+    for trap in [0x5400_c000, 0x5400_df1c, 0x5482_c000] {
+        for system in [System::Virtual, MONITOR] {
+            let known = trap >> 23 & 1 == 0 || system == MONITOR;
+            let (class, _) = classify_in(system, HexagonIsa::V68, &[trap]);
+            assert!((class == Class::Native) == known, "{trap:#x}, {system:?}");
+        }
+        let (class, _) = classify_in(System::Host, HexagonIsa::V68, &[trap]);
+        assert!(class == Class::Helper, "{trap:#x}");
     }
 }
 

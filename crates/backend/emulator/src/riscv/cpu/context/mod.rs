@@ -194,10 +194,10 @@ impl Context {
                 "CLINT context requires a configured shared platform",
             ));
         }
-        if self
-            .reservation
-            .is_some_and(|r| !r.valid() || !matches!(r.size, 4 | 8))
-            || self.reservation.is_some() != self.cpu.reservation_address().is_some()
+        // LR needs an aligned address, which `Reservation::valid` does not ask for.
+        if self.reservation.is_some_and(|r| {
+            !r.valid() || !matches!(r.size, 4 | 8) || r.address % u64::from(r.size) != 0
+        }) || self.reservation.is_some() != self.cpu.reservation_address().is_some()
             || (self.user.is_none()
                 && self
                     .reservation

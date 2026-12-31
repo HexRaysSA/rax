@@ -459,7 +459,7 @@ fn measure_opportunities_in_real_regions() {
             };
             adjacent += next(&region);
             let mut arranged = region.clone();
-            arrange_blocks(&mut arranged);
+            arrange_blocks(&mut arranged, &|_| None);
             adjacent_arranged += next(&arranged);
             edges += (0..graph.len())
                 .filter(|&block| !graph.successors(block).is_empty())
@@ -542,7 +542,8 @@ fn measure_access_runs_in_real_regions() {
                     .filter(|op| op.kind.reads_memory() || op.kind.writes_memory())
                     .count();
                 for (limit, count) in [64, 512, 4096].into_iter().zip(&mut following) {
-                    let runs = access_runs(block, limit, |_| false);
+                    let kinds = block.ops.iter().map(|op| &op.kind);
+                    let runs = access_runs(kinds, limit, |_| false, |_| true);
                     *count += runs.iter().map(|run| run.accesses.len() - 1).sum::<usize>();
                 }
             }

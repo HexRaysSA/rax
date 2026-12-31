@@ -3,8 +3,13 @@
 use core::ffi::c_void;
 use core::mem::offset_of;
 
-/// Entries of one [`A32TranslationTable`].
-pub const A32_TLB_ENTRIES: usize = 1024;
+use super::links::{A32Bank, A32LinkTable};
+use rax_model_arm::aarch32::xscale::XscaleState;
+
+/// Entries of one [`A32TranslationTable`]. They cover 16 MiB, so that the page
+/// tables, the page descriptors and the data that a kernel works on together
+/// seldom share a slot.
+pub const A32_TLB_ENTRIES: usize = 4096;
 /// Entries of the first part of an [`A32JumpTable`]. A host instruction can
 /// address all of them with a constant offset.
 pub const A32_JUMP_ENTRIES: usize = 2048;
@@ -25,9 +30,10 @@ pub const A32_SERVICE_RETRY: u32 = 2;
 /// at [`A32NativeState::jump_code`].
 pub const A32_SERVICE_JUMP: u32 = 3;
 
-/// The site number with which native code asks for the block at the address
-/// that it passes, because the jump cache has no entry for it. The runtime
-/// replies with [`A32_SERVICE_JUMP`] or with [`A32_SERVICE_EXIT`].
+/// The site number with which native code asks for the block of the
+/// [target](a32_jump_target) that it passes, because the jump cache has no entry
+/// for it. The runtime replies with [`A32_SERVICE_JUMP`] or with
+/// [`A32_SERVICE_EXIT`].
 pub const A32_SITE_FIND: u32 = u32::MAX;
 
 /// An inline translation from a guest page to host memory.
@@ -61,11 +67,23 @@ impl A32TranslationTable {
     }
 }
 
+/// The bits of CPSR.IT.
+pub const A32_IT_STATUS: u32 = 0x0600_fc00;
+/// The bits of CPSR.IT that are zero outside of an IT block: IT\[3:0\].
+pub const A32_IT_MASK_STATUS: u32 = 0x0600_0c00;
+
+/// The target of a jump of native code: a guest address with the T bit in bit
+/// 0, and in the upper half the bits [`A32_IT_STATUS`] of the CPSR. An exception
+/// can return into an IT block, and a region can end inside one.
+pub fn a32_jump_target(address: u32, it_status: u32) -> u64 {
+    u64::from(it_status) << 32 | u64::from(address)
+}
+
 /// Host code of the block at a guest address.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct A32JumpEntry {
-    /// Guest address with the T bit in bit 0, or [`u64::MAX`] when empty.
+    /// A [target](a32_jump_target), or [`u64::MAX`] when empty.
     pub target: u64,
     pub code: u64,
 }
@@ -108,16 +126,20 @@ impl A32JumpTable {
     }
 }
 
-/// The runtime entry a region calls: `(state, site, address)`. It returns
-/// one of the `A32_SERVICE_*` codes. With [`A32_SERVICE_EXIT`] it has stored
-/// [`A32NativeState::exit_pc`].
+/// The runtime entry a region calls: `(state, site, target)`. The last one is a
+/// [target](a32_jump_target) for [`A32_SITE_FIND`]. For another site its low half
+/// is the address of the access, and the upper half has no meaning. The function
+/// returns one of the `A32_SERVICE_*` codes. With [`A32_SERVICE_EXIT`] it has
+/// stored [`A32NativeState::exit_pc`] and [`A32NativeState::exit_it`].
 #[cfg(target_arch = "x86_64")]
-pub type A32ServiceFn = unsafe extern "sysv64" fn(*mut A32NativeState, u32, u32) -> u32;
-/// The runtime entry a region calls: `(state, site, address)`. It returns
-/// one of the `A32_SERVICE_*` codes. With [`A32_SERVICE_EXIT`] it has stored
-/// [`A32NativeState::exit_pc`].
+pub type A32ServiceFn = unsafe extern "sysv64" fn(*mut A32NativeState, u32, u64) -> u32;
+/// The runtime entry a region calls: `(state, site, target)`. The last one is a
+/// [target](a32_jump_target) for [`A32_SITE_FIND`]. For another site its low half
+/// is the address of the access, and the upper half has no meaning. The function
+/// returns one of the `A32_SERVICE_*` codes. With [`A32_SERVICE_EXIT`] it has
+/// stored [`A32NativeState::exit_pc`] and [`A32NativeState::exit_it`].
 #[cfg(not(target_arch = "x86_64"))]
-pub type A32ServiceFn = unsafe extern "C" fn(*mut A32NativeState, u32, u32) -> u32;
+pub type A32ServiceFn = unsafe extern "C" fn(*mut A32NativeState, u32, u64) -> u32;
 
 /// The entry of the shared runtime code: `(state, region code)`.
 #[cfg(target_arch = "x86_64")]
@@ -147,7 +169,7 @@ pub struct A32NativeState {
     pub ge_mask: u32,
     /// Instructions that may still start. Each block subtracts its length.
     pub budget: i32,
-    /// The other CPSR bits, as MRS reads them in A32 state.
+    /// The other CPSR bits, as MRS reads them.
     pub status: u32,
     /// TPIDRURW and TPIDRURO.
     pub thread_id: [u32; 2],
@@ -206,10 +228,42 @@ pub struct A32NativeState {
     pub windows: [u64; A32_WINDOWS],
     /// The code address for [`A32_SERVICE_JUMP`].
     pub jump_code: u64,
-    /// SP and LR of User mode, unless the current mode uses them itself.
-    pub user_stack: [u32; 2],
+    /// The configuration of the CPU and the state of its address translation,
+    /// as the origin of [links](super::links).
+    pub link_origin: u32,
+    /// What native code has changed since the last service call, as
+    /// `A32_CHANGED_*` bits.
+    pub changes: u32,
     /// SCTLR.
     pub system_control: u32,
+    /// The registers of the XScale coprocessors.
+    pub xscale: *mut XscaleState,
+    /// Inline translations for loads and for stores that have the permissions
+    /// of User mode in another mode. Unlike `write_table`, the second one stays
+    /// while native code has a reservation.
+    pub user_tables: [*const A32TranslationTable; 2],
+    /// The CPU, whose layout only the runtime knows. Native code accesses
+    /// registers in it at offsets that the runtime gives.
+    pub cpu: *mut c_void,
+    pub links: *const A32LinkTable,
+    /// The registers of the modes that are not current, by the low four bits of
+    /// the mode. The first bank is that of User mode, which has no SPSR.
+    pub banks: [A32Bank; 16],
+    /// The address of the exception vectors, with SCTLR.TE in bit 0.
+    pub vector_base: u32,
+    /// CPSR.M and CPSR.E after a supervisor call.
+    pub supervisor_status: u32,
+    /// The bits of the CPSR that the core has.
+    pub implemented_status: u32,
+    /// The bits [`A32_IT_STATUS`] of the CPSR for `exit_pc`.
+    pub exit_it: u32,
+    /// Code addresses set by `link_runtime`.
+    pub supervisor_call: u64,
+    pub exception_return: u64,
+    pub prepare_return: u64,
+    pub finish_return: u64,
+    /// By [`A32Change`](super::links::A32Change), from `DomainAccess` on.
+    pub select_translation: [u64; 3],
 }
 
 impl Default for A32NativeState {
@@ -249,8 +303,23 @@ impl Default for A32NativeState {
             privileged_thread_id: 0,
             windows: [0; A32_WINDOWS],
             jump_code: 0,
-            user_stack: [0; 2],
+            link_origin: 0,
+            changes: 0,
             system_control: 0,
+            xscale: core::ptr::null_mut(),
+            user_tables: [core::ptr::null(); 2],
+            cpu: core::ptr::null_mut(),
+            links: core::ptr::null(),
+            banks: [A32Bank::default(); 16],
+            vector_base: 0,
+            supervisor_status: 0,
+            implemented_status: 0,
+            exit_it: 0,
+            supervisor_call: 0,
+            exception_return: 0,
+            prepare_return: 0,
+            finish_return: 0,
+            select_translation: [0; 3],
         }
     }
 }
@@ -289,8 +358,25 @@ impl A32NativeState {
     pub const PRIVILEGED_THREAD_ID_OFFSET: u32 = offset_of!(Self, privileged_thread_id) as u32;
     pub const WINDOWS_OFFSET: u32 = offset_of!(Self, windows) as u32;
     pub const JUMP_CODE_OFFSET: u32 = offset_of!(Self, jump_code) as u32;
-    pub const USER_STACK_OFFSET: u32 = offset_of!(Self, user_stack) as u32;
+    pub const LINK_ORIGIN_OFFSET: u32 = offset_of!(Self, link_origin) as u32;
+    pub const CHANGES_OFFSET: u32 = offset_of!(Self, changes) as u32;
     pub const SYSTEM_CONTROL_OFFSET: u32 = offset_of!(Self, system_control) as u32;
+    pub const XSCALE_OFFSET: u32 = offset_of!(Self, xscale) as u32;
+    pub const USER_TABLES_OFFSET: u32 = offset_of!(Self, user_tables) as u32;
+    pub const CPU_OFFSET: u32 = offset_of!(Self, cpu) as u32;
+    pub const LINKS_OFFSET: u32 = offset_of!(Self, links) as u32;
+    pub const BANKS_OFFSET: u32 = offset_of!(Self, banks) as u32;
+    /// SP and LR of User mode, unless the current mode uses them itself.
+    pub const USER_STACK_OFFSET: u32 = Self::BANKS_OFFSET;
+    pub const VECTOR_BASE_OFFSET: u32 = offset_of!(Self, vector_base) as u32;
+    pub const SUPERVISOR_STATUS_OFFSET: u32 = offset_of!(Self, supervisor_status) as u32;
+    pub const IMPLEMENTED_STATUS_OFFSET: u32 = offset_of!(Self, implemented_status) as u32;
+    pub const EXIT_IT_OFFSET: u32 = offset_of!(Self, exit_it) as u32;
+    pub const SUPERVISOR_CALL_OFFSET: u32 = offset_of!(Self, supervisor_call) as u32;
+    pub const EXCEPTION_RETURN_OFFSET: u32 = offset_of!(Self, exception_return) as u32;
+    pub const PREPARE_RETURN_OFFSET: u32 = offset_of!(Self, prepare_return) as u32;
+    pub const FINISH_RETURN_OFFSET: u32 = offset_of!(Self, finish_return) as u32;
+    pub const SELECT_TRANSLATION_OFFSET: u32 = offset_of!(Self, select_translation) as u32;
 
     /// Stores the condition flags in the forms both hosts read.
     pub fn set_nzcv(&mut self, n: bool, z: bool, c: bool, v: bool) {
@@ -379,9 +465,21 @@ mod tests {
         assert_eq!(A32NativeState::PRIVILEGED_THREAD_ID_OFFSET, 264);
         assert_eq!(A32NativeState::WINDOWS_OFFSET, 272);
         assert_eq!(A32NativeState::JUMP_CODE_OFFSET, 296);
-        assert_eq!(A32NativeState::USER_STACK_OFFSET, 304);
+        assert_eq!(A32NativeState::LINK_ORIGIN_OFFSET, 304);
+        assert_eq!(A32NativeState::CHANGES_OFFSET, 308);
         assert_eq!(A32NativeState::SYSTEM_CONTROL_OFFSET, 312);
-        assert_eq!(size_of::<A32NativeState>(), 320);
+        assert_eq!(A32NativeState::XSCALE_OFFSET, 320);
+        assert_eq!(A32NativeState::USER_TABLES_OFFSET, 328);
+        assert_eq!(A32NativeState::CPU_OFFSET, 344);
+        assert_eq!(A32NativeState::LINKS_OFFSET, 352);
+        assert_eq!(A32NativeState::BANKS_OFFSET, 360);
+        assert_eq!(A32NativeState::VECTOR_BASE_OFFSET, 616);
+        assert_eq!(A32NativeState::SUPERVISOR_STATUS_OFFSET, 620);
+        assert_eq!(A32NativeState::IMPLEMENTED_STATUS_OFFSET, 624);
+        assert_eq!(A32NativeState::EXIT_IT_OFFSET, 628);
+        assert_eq!(A32NativeState::SUPERVISOR_CALL_OFFSET, 632);
+        assert_eq!(A32NativeState::SELECT_TRANSLATION_OFFSET, 664);
+        assert_eq!(size_of::<A32NativeState>(), 688);
         assert_eq!(size_of::<A32TlbEntry>(), 16);
         assert_eq!(size_of::<A32JumpEntry>(), 16);
     }

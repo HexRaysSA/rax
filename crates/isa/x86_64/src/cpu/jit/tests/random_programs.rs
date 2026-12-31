@@ -27,7 +27,7 @@ use super::census::differential::{
 use super::census::encodings::{Map, generate, has_relative_target, has_vector_index};
 use super::census::length;
 use super::census::machine::{Direct, Machine, Mode};
-use super::host::{HostLevel, REDUCED, forget_regions, has_undelivered_fault, run_regions};
+use super::host::{HostLevel, REDUCED, compile_region, forget_regions, run_regions};
 use super::random_operands::{host_name, on_level, randomize, setting, with_random_registers};
 use crate::cpu::X86_64Vcpu;
 use crate::flags;
@@ -52,6 +52,7 @@ const HANDLER: u64 = 0x2800;
 const HLT: u8 = 0xF4;
 const ICEBP: u8 = 0xF1;
 const NOP: u8 = 0x90;
+const XGETBV: [u8; 3] = [0x0F, 0x01, 0xD0];
 const CR0_AM: u64 = 1 << 18;
 const CR4_SMAP: u64 = 1 << 21;
 const AC: u64 = 1 << 18;
@@ -440,10 +441,22 @@ impl Pool {
     }
 
     /// An instruction that saves the state of the x87 FPU, of the vector registers
-    /// and of APX in one of the [`AREAS`], or that restores it from there.
+    /// and of APX in one of the [`AREAS`], that restores it from there, or that
+    /// reports which of it is in use.
     fn save_or_restore(&mut self) -> Item {
         let mode = self.target.code;
         let random = &mut self.random;
+        if below(random, 4) == 0 {
+            // MOV ECX, 1 or 0; XGETBV.
+            let mut code = if mode.is_16_bit() {
+                vec![0x66]
+            } else {
+                Vec::new()
+            };
+            code.extend([0xB9, u8::from(below(random, 4) != 0), 0, 0, 0]);
+            code.extend(XGETBV);
+            return Item::Instruction(code, false);
+        }
         // Only software of CPL 0 can use XSAVES and XRSTORS.
         let is_supervisor = self.controls == Controls::Supervisor;
         let kinds: &[(usize, u8, u8)] = match below(random, 3) {
@@ -876,14 +889,13 @@ fn compare_machines(pair: &Pair, undefined: u64) -> Vec<String> {
     found
 }
 
-/// Region at RIP, from the region table or compiled now.
+/// Region at RIP, from the region table or compiled now. Regions at odd addresses
+/// are optimized.
 fn ensure_region(cpu: &mut X86_64Vcpu, allow_call: bool) -> Option<Arc<super::JitRegion>> {
-    let key = cpu.jit_cache_key(cpu.regs.rip);
+    let rip = cpu.regs.rip;
+    let key = cpu.jit_cache_key(rip);
     if !cpu.jit_cache.contains_key(&key) {
-        let region = cpu
-            .jit_compile_region_with_options(true, allow_call, None)
-            .expect("compilation does not fault")
-            .map(Arc::new);
+        let region = compile_region(cpu, allow_call, rip % 2 == 1);
         cpu.jit_cache.insert(key, region);
     }
     let region = cpu.jit_cache.get(&key).cloned().flatten();
@@ -927,7 +939,7 @@ fn run_slice(
                 // OUTS behind a region of the chain.
                 return (cpu.insn_count - before, Some(RetirementStop::Exit(exit)));
             }
-            if has_undelivered_fault(cpu) {
+            if cpu.jit_has_fault() {
                 // The interpreter repeats the instruction.
                 let run = cpu.run_retirement_budget_inner(1).unwrap();
                 return (cpu.insn_count - before, Some(run.stop));
@@ -1265,8 +1277,9 @@ fn saves_and_restores_of_a_program_retire() {
             machine.cpu.set_jit_mem(true);
             machine.cpu.regs.rip = start;
             let region = ensure_region(&mut machine.cpu, true).expect("a region");
+            let is_query = bytes.ends_with(&XGETBV);
             let mut last = 0;
-            for _ in 0..3 {
+            for _ in 0..if is_query { 2 } else { 3 } {
                 let pc = machine.cpu.regs.rip;
                 assert!(region.profile.class_at(pc).is_some(), "{bytes:02x?}");
                 let outcome = machine.step_at(pc);
@@ -1275,11 +1288,16 @@ fn saves_and_restores_of_a_program_retire() {
             }
             let end = start + bytes.len() as u64;
             assert_eq!(machine.cpu.regs.rip, end, "{bytes:02x?}");
-            let address = if code.is_16_bit() { 2 } else { 4 };
+            let address = match code {
+                _ if is_query => 0,
+                Mode::Real16 => 2,
+                _ => 4,
+            };
             kinds.insert(bytes[last..bytes.len() - address].to_vec());
         }
-        // Eight instructions, and in 64-bit mode their forms with REX.W.
-        let expected = if code == Mode::Long { 16 } else { 8 };
+        // XGETBV and eight other instructions, and in 64-bit mode their forms
+        // with REX.W.
+        let expected = if code == Mode::Long { 17 } else { 9 };
         assert_eq!(kinds.len(), expected, "{kinds:02x?}");
     }
 }

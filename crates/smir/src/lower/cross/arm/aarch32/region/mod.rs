@@ -36,7 +36,7 @@ use x86_64 as host;
 #[cfg(test)]
 mod tests;
 
-use crate::abi::aarch32::region::A32NativeState;
+use crate::abi::aarch32::region::{A32NativeState, a32_jump_target};
 use op::{Insn, Op};
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 
@@ -67,6 +67,14 @@ pub struct RegionConfig {
     pub banks_stack: bool,
     /// The SPSR of the mode. User and System mode have none.
     pub saved_status: Option<SavedStatus>,
+    /// Native code takes supervisor calls, returns from exceptions and selects
+    /// other translations itself where it has a
+    /// [link](crate::abi::aarch32::links). The mode is User, or it
+    /// [banks its stack](Self::banks_stack).
+    pub changes_state: bool,
+    /// ERET does not take each mask of the SPSR over: the CPU is in Non-secure
+    /// state, or its fast interrupts cannot be masked (SCTLR.NMFI).
+    pub eret_keeps_masks: bool,
     /// MSR to the status byte writes only GE: the core has none of SSBS,
     /// PAN and DIT.
     pub plain_status: bool,
@@ -81,11 +89,29 @@ pub struct RegionConfig {
     /// BXJ can enter the Jazelle state, because JMCR.JE is one. Otherwise it is
     /// a BX.
     pub jazelle: bool,
+    /// The registers of the XScale coprocessor 0 that the CPAR gives access to.
+    pub accumulators: Accumulators,
+    /// MCR and MRC reach the registers of CP15 in this mode, and Hyp mode traps
+    /// none of them.
+    pub plain_system_registers: bool,
     /// Native code uses no optional instruction of the host. Tests select this
     /// to execute the code for hosts without them.
     pub baseline_host: bool,
     /// Floating-point execution.
     pub fp: FpConfig,
+}
+
+/// Registers that sum products.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accumulators {
+    /// None exists or is accessible.
+    #[default]
+    None,
+    /// The 40-bit accumulator of an XScale.
+    Acc0,
+    /// The data registers of Wireless MMX. Its other instructions are
+    /// accessible as well.
+    DataRegisters,
 }
 
 /// The bits of an SPSR that instructions can access.
@@ -126,6 +152,19 @@ pub struct FpConfig {
     /// The scalar unit is a VFP11, or a VFP9-S with the same rules for
     /// subnormal numbers and default NaNs.
     pub vfp11: bool,
+    /// What VMRS reads besides the FPSCR, if the mode may do that.
+    pub system: Option<FpSystem>,
+}
+
+/// The system registers of the floating-point unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FpSystem {
+    /// FPSID.
+    pub identity: u32,
+    /// The bits of the FPEXC that VMRS reads.
+    pub enable_bits: u32,
+    /// Those that it reads as one, whatever the register has.
+    pub enable_ones: u32,
 }
 
 impl RegionConfig {
@@ -149,12 +188,30 @@ pub struct Block {
     /// The instructions are T32.
     pub thumb: bool,
     pub insns: Vec<Insn>,
+    /// CPSR.IT after the last instruction. It is active if the block has to end
+    /// inside an IT block.
+    pub end_it: op::ItState,
 }
 
 impl Block {
+    /// CPSR.IT at the start of the block.
+    pub fn it(&self) -> op::ItState {
+        self.insns.first().map(|insn| insn.it).unwrap_or_default()
+    }
+
+    /// The target of the jumps that reach the block.
+    pub fn start(&self) -> u64 {
+        a32_jump_target(self.pc | u32::from(self.thumb), self.it().status())
+    }
+
     /// Address of the instruction after the block.
     pub fn end(&self) -> u32 {
         self.insns.last().map_or(self.pc, Insn::next)
+    }
+
+    /// The start of the block that follows this one in memory.
+    pub(crate) fn next_start(&self) -> u64 {
+        a32_jump_target(self.end() | u32::from(self.thumb), self.end_it.status())
     }
 
     /// Whether no code follows the last instruction. A served instruction that
@@ -164,7 +221,7 @@ impl Block {
             insn.condition.is_none()
                 && insn.op.is_control()
                 && !insn.op.is_served()
-                && !matches!(insn.op, Op::CompareBranch { .. })
+                && !insn.op.falls_through()
         })
     }
 }
@@ -213,13 +270,22 @@ pub struct ServiceSite {
 
 /// What the runtime does for a [`ServiceSite`]. It retains the decoding of each
 /// instruction. "Execute" below is a runtime function that has the effects of
-/// this decoding on the CPU and on RAM. The interpreter runs the instruction
-/// if it has others, such as a fault or an access to a device.
+/// this decoding on the CPU and on RAM. If the instruction faults or reaches a
+/// device, the runtime has the owner of the CPU execute the decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServiceKind {
     /// Fill the inline translation for `size` bytes and retry, or execute the
     /// instruction, for example because the bytes are in two pages.
-    Access { size: u16, write: bool },
+    Access {
+        size: u16,
+        write: bool,
+        /// Whether the access has the permissions of User mode although the
+        /// current mode is another one.
+        as_user: bool,
+        /// The registers of an instruction that transfers one core register
+        /// and changes no other state.
+        single: Option<SingleTransfer>,
+    },
     /// Fill the inline translation for an exclusive load of `size` bytes and
     /// retry, or execute the instruction. Native code can make a reservation
     /// only while the interpreter's monitor has none.
@@ -243,8 +309,36 @@ pub enum ServiceKind {
     /// change what the PC, the mode and the address translation are, so the
     /// runtime also finds the code to go on with.
     System,
+    /// Raise the exception of an [`op::Op::Raise`], and find the code to go on
+    /// with, which is that of the handler.
+    Raise,
     /// The interpreter runs the instruction.
     Callout,
+}
+
+/// The core registers of a load or store of 1, 2 or 4 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SingleTransfer {
+    /// The register that it transfers, R0 to R14.
+    pub register: u8,
+    /// Whether a load extends the sign of the bytes.
+    pub is_signed: bool,
+    /// The base register if the instruction writes it, and what has to be
+    /// added to the address of the access for its new value.
+    pub writeback: Option<(u8, u32)>,
+}
+
+impl SingleTransfer {
+    /// The value of the register after a load of `size` bytes, which are
+    /// `bytes`.
+    pub fn extend(self, bytes: u32, size: u8) -> u32 {
+        let unused = 32 - 8 * u32::from(size);
+        if self.is_signed {
+            ((bytes << unused) as i32 >> unused) as u32
+        } else {
+            bytes << unused >> unused
+        }
+    }
 }
 
 /// Host code of a region.
@@ -285,6 +379,25 @@ pub struct RuntimeCode {
     pub exit: usize,
     /// Calls [`A32NativeState::service`] with the guest state saved.
     pub service: usize,
+    pub modes: ModeCode,
+}
+
+/// The entry offsets of the shared code that changes the mode or the address
+/// translation. Except for [`Self::finish_return`], it changes nothing if there
+/// is no [link](crate::abi::aarch32::links) for the change, and has the runtime
+/// serve the site of the instruction instead.
+#[derive(Clone, Copy, Debug)]
+pub struct ModeCode {
+    pub supervisor_call: usize,
+    /// Goes on at the return address with the SPSR as the CPSR.
+    pub exception_return: usize,
+    /// Finds the link for the same return, and tells whether there is one.
+    pub prepare_return: usize,
+    /// Makes the return that `prepare_return` has found the link for.
+    pub finish_return: usize,
+    /// For the changes of translations, in the order of
+    /// [`A32NativeState::select_translation`].
+    pub select_translation: [usize; 3],
 }
 
 /// Whether this host can run regions.
@@ -298,6 +411,12 @@ impl A32NativeState {
         let address = |offset: usize| base as u64 + offset as u64;
         self.exit = address(runtime.exit);
         self.service_thunk = address(runtime.service);
+        let modes = &runtime.modes;
+        self.supervisor_call = address(modes.supervisor_call);
+        self.exception_return = address(modes.exception_return);
+        self.prepare_return = address(modes.prepare_return);
+        self.finish_return = address(modes.finish_return);
+        self.select_translation = modes.select_translation.map(address);
     }
 
     /// Adds the exceptions that native code has raised since the last call to

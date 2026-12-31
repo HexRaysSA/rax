@@ -8,6 +8,7 @@ mod fp_binary;
 mod integer_arithmetic;
 #[cfg(feature = "smir-jit")]
 mod maskmov;
+mod mmx_frame;
 mod mmx_helpers;
 #[cfg(feature = "smir-jit")]
 mod mmx_memory;

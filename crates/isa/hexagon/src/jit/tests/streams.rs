@@ -899,6 +899,9 @@ fn run(
     // Regions use O0 unless a caller asks for another level.
     machines[3].cpu.jit.region_options.level = OptLevel::O2;
     machines[3].cpu.jit.region_options.single = true;
+    // The vector registers of the host have other sizes, if it has these.
+    machines[3].cpu.jit.region_options.blocks = Some(128);
+    machines[1].cpu.jit.region_options.blocks = [None, Some(256)][seed as usize % 2];
     let mut transfers = Random(!seed);
     // Another processor on the memory of one machine, whose regions order
     // their accesses for it. This memory can include the bank of a Monitor.
@@ -1399,11 +1402,8 @@ fn random_programs_of_another_seed_equal_the_interpreter() {
         (HexagonIsa::V68, 68),
         (HexagonIsa::V69, 69),
     ];
-    let text = std::env::var("RAX_HEXAGON_SEED").unwrap_or_else(|_| "1,20".to_owned());
-    let (seed, count) = text.split_once(',').unwrap_or((&text, "1"));
-    let seed: u64 = seed.parse().expect("seed");
-    let count: u64 = count.parse().expect("number of programs");
-    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let (seed, count) = chosen_seed();
+    let mut random = Random(seed);
     for _ in 0..count {
         let (isa, version) = REVISIONS[random.below(10) as usize];
         let slices = [Slices::Short, Slices::Long][random.below(2) as usize];

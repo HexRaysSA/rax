@@ -44,12 +44,15 @@ pub(super) enum Stub {
     Return,
     /// Return from an entry of a linked region that must not start it.
     Refuse,
+    /// Raise the limit of the retirement count, see
+    /// [`retirement_limit`](super::retirement_limit).
+    RaiseLimit,
     /// Pass an armed exclusive monitor on to the runtime.
     HandOffMonitor,
 }
 
 /// A stub may use those that follow it.
-const STUBS: [Stub; 10] = [
+const STUBS: [Stub; 11] = [
     Stub::Spill,
     Stub::Reload,
     Stub::Exit,
@@ -59,6 +62,7 @@ const STUBS: [Stub; 10] = [
     Stub::Link(3),
     Stub::Return,
     Stub::Refuse,
+    Stub::RaiseLimit,
     Stub::HandOffMonitor,
 ];
 
@@ -193,8 +197,16 @@ impl Aarch64X86_64Lowerer {
         self.stub_uses.push((stub, displacement));
     }
 
-    /// Emit the stubs that the function uses.
+    /// Emit the stubs that the function uses. Their callbacks belong to exits and to
+    /// other callbacks.
     pub(super) fn emit_stubs(&mut self) -> Result<(), LowerError> {
+        self.emitting_cold_path = true;
+        let result = self.emit_used_stubs();
+        self.emitting_cold_path = false;
+        result
+    }
+
+    fn emit_used_stubs(&mut self) -> Result<(), LowerError> {
         for stub in STUBS {
             let uses: Vec<usize> = self
                 .stub_uses
@@ -215,6 +227,7 @@ impl Aarch64X86_64Lowerer {
                 Stub::Link(branch_type) => self.emit_link_stub(branch_type),
                 Stub::Return => self.emit_return_stub(),
                 Stub::Refuse => self.emit_refuse_stub(),
+                Stub::RaiseLimit => self.emit_raise_stub(),
                 Stub::HandOffMonitor => self.emit_hand_off_stub()?,
             }
         }
@@ -236,6 +249,7 @@ impl Aarch64X86_64Lowerer {
         if self.uses_host_fp {
             self.emit_load_controls();
         }
+        self.emit_request_after_callback();
         self.emit_load_guest_registers(false);
         self.asm().emit_ret();
     }
@@ -372,6 +386,7 @@ impl Aarch64X86_64Lowerer {
         if self.uses_host_fp {
             self.emit_load_controls();
         }
+        self.emit_request_after_callback();
         self.emit_load_guest_registers(true);
         self.emit_forget_translations();
     }

@@ -1,33 +1,37 @@
 //! Per-hart ownership of compiled code: lookup by guest PC, hotness, and the
 //! guest pages whose modification makes code stale.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rax_core::stops::{RunStops, StopRanges};
 use rax_model_riscv::Insn;
 use rax_smir::abi::riscv::RvChainEntry;
+use rax_smir::abi::riscv::address_space::RvAddressSpace;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
 use rax_smir::optimize::OptLevel;
+use rax_smir::runtime::distances::ExpectedDistances;
 
 use super::calls::is_return;
 use super::chains::ChainTable;
 use super::executed::Executed;
+use super::hash::{NumberMap, NumberSet};
 use super::region::{Region, RegionCompiler};
 use super::source::granules;
+use super::spaces::AddressSpaces;
 use super::tlb::{DataTlbs, LargePages, MappedPage, PAGE_OFFSET, PAGE_SIZE};
-use crate::memory::Sv39;
 
 /// Regions above this number are dropped together.
 const MAX_REGIONS: usize = 4096;
 const MAX_SINGLES: usize = 1024;
-/// Fetch address spaces that keep distinct chain contexts.
-const MAX_SPACES: usize = 64;
 /// Sets of the table that counts arrivals. Bits 9:1 of the PC select the set.
 const HOT_SETS: usize = 512;
 /// Addresses that one set counts at the same time.
 const HOT_WAYS: usize = 4;
 const DECODED_VECTORS: usize = 256;
+/// Limit of [`ExpectedDistances`]. A tree of 50 scattered pages gains 5 % although
+/// it has a mistake in fewer than 64 instructions, and a hash table with more of
+/// them stays the same.
+const INSNS_PER_MISTAKE: u64 = 32;
 
 /// Observable activity of the RISC-V JIT.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,8 +50,9 @@ pub struct RiscVJitStats {
     /// Instructions that direct execution performed instead of generated code,
     /// after a step of the interpreter or a call from generated code.
     pub interpreter_fallbacks: u64,
-    /// Those of them that generated code called for. They were neither fetched
-    /// nor decoded again, and native execution went on after them.
+    /// Those of them that generated code called for or left to the runtime. They
+    /// were neither fetched nor decoded again, and native execution went on
+    /// after them.
     pub runtime_instructions: u64,
 }
 
@@ -112,26 +117,17 @@ struct CodePage {
     watched: usize,
 }
 
-/// Address space of a chain context.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FetchSpace {
-    /// `None` stands for untranslated addresses.
-    Known(Option<Sv39>),
-    /// The translations changed, so no exit may use the context again.
-    Forgotten,
-}
-
 /// Virtual pages of the code that the chain table refers to.
 #[derive(Default)]
 struct FetchedPages {
     /// The chain table has no usable entries of earlier generations.
     generation: u64,
-    pages: HashSet<u64>,
+    pages: NumberSet<u64>,
     large_pages: LargePages,
 }
 
 impl FetchedPages {
-    fn insert(&mut self, generation: u64, pages: &[MappedPage]) {
+    fn insert(&mut self, generation: u64, pages: impl Iterator<Item = MappedPage>) {
         if self.generation != generation {
             self.generation = generation;
             self.pages.clear();
@@ -139,7 +135,7 @@ impl FetchedPages {
         }
         for page in pages {
             self.pages.insert(page.address);
-            self.large_pages.insert(*page);
+            self.large_pages.insert(page);
         }
     }
 
@@ -153,24 +149,27 @@ impl FetchedPages {
 
 /// Native code of one hart and what is needed to run it.
 pub(crate) struct RiscVJitCache {
-    pub(super) singles: HashMap<SingleKey, Option<Box<Region>>>,
-    regions: HashMap<RegionKey, Box<Region>>,
+    pub(super) singles: NumberMap<SingleKey, Option<Box<Region>>>,
+    regions: NumberMap<RegionKey, Box<Region>>,
     /// PCs at which `regions` start, and some of removed regions.
-    entries: HashSet<u64>,
+    entries: NumberSet<u64>,
     pub(super) compiler: Option<RegionCompiler>,
     chains: ChainTable,
-    /// Fetch translations in use. The position is part of a chain context.
-    spaces: Vec<FetchSpace>,
+    pub(super) spaces: AddressSpaces,
     fetched: FetchedPages,
     /// The most recent address of a set comes first.
     hot: Vec<[HotSlot; HOT_WAYS]>,
     pub(super) executed: Executed,
-    code_pages: HashMap<u64, CodePage>,
+    code_pages: NumberMap<u64, CodePage>,
     /// Bit `(page >> 12) % 4096` is set for every page in `code_pages`.
     code_filter: Box<[u64; 64]>,
+    /// The memory reports no writes to some of the pages in `code_pages`, because
+    /// it gives no host address for them.
+    has_unwatched_code: bool,
     /// Watched host pages of dropped regions.
     released: Vec<usize>,
-    /// Changes whenever a region may not be entered without a new check.
+    /// Changes whenever the regions found through any translation may not be
+    /// entered without a new check.
     generation: u64,
     /// Changes whenever instruction bytes may differ from a region's source.
     pub(super) code_generation: u64,
@@ -187,8 +186,13 @@ pub(crate) struct RiscVJitCache {
     pub(super) resumes: bool,
     /// PC of an instruction that a slice left to the interpreter.
     pub(super) interpret_next: Option<u64>,
+    /// The instruction at the PC, before which the last native code left for the
+    /// runtime to execute it.
+    pub(super) left: Option<Insn>,
     /// Instructions that native code executed since the last sample.
     pub(super) unsampled: u64,
+    /// How well the host addresses of loads can be expected.
+    pub(super) distances: ExpectedDistances,
     /// The part of `stops` that does not change from run to run.
     lasting_stops: RunStops,
     /// PCs of instructions that are never part of a region.
@@ -199,17 +203,18 @@ pub(crate) struct RiscVJitCache {
 impl Default for RiscVJitCache {
     fn default() -> Self {
         Self {
-            singles: HashMap::new(),
-            regions: HashMap::new(),
-            entries: HashSet::new(),
+            singles: NumberMap::default(),
+            regions: NumberMap::default(),
+            entries: NumberSet::default(),
             compiler: None,
             chains: ChainTable::default(),
-            spaces: Vec::new(),
+            spaces: AddressSpaces::default(),
             fetched: FetchedPages::default(),
             hot: vec![Default::default(); HOT_SETS],
             executed: Executed::default(),
-            code_pages: HashMap::new(),
+            code_pages: NumberMap::default(),
             code_filter: Box::new([0; 64]),
+            has_unwatched_code: false,
             released: Vec::new(),
             generation: 1,
             code_generation: 1,
@@ -221,7 +226,9 @@ impl Default for RiscVJitCache {
             skipped: 0,
             resumes: false,
             interpret_next: None,
+            left: None,
             unsampled: 0,
+            distances: ExpectedDistances::new(INSNS_PER_MISTAKE),
             lasting_stops: RunStops::default(),
             stops: Arc::default(),
             stats: RiscVJitStats::default(),
@@ -238,7 +245,6 @@ impl RiscVJitCache {
         released.retain(|&host| host != 0);
         *self = Self {
             released,
-            // Contexts of the dropped regions stay unused.
             generation: self.generation + 1,
             code_generation: self.code_generation + 1,
             code_epoch: self.code_epoch,
@@ -295,33 +301,66 @@ impl RiscVJitCache {
     /// Native code can be running: its next exit fails to match the chain
     /// table.
     pub(crate) fn invalidate_code(&mut self) {
-        self.generation += 1;
+        self.renew_contexts();
         self.code_generation += 1;
     }
 
-    /// Drop every translation: data entries, and the pages of the regions.
-    pub(crate) fn invalidate_translations(&mut self) {
+    /// Let every exit look its region up again.
+    fn renew_contexts(&mut self) {
         self.generation += 1;
+        self.spaces.renew_all();
+    }
+
+    /// Drop every translation: data entries, and the pages of the regions. The
+    /// embedder can have changed where the addresses of the memory lead, so that
+    /// this includes accesses without page tables.
+    pub(crate) fn invalidate_translations(&mut self) {
+        self.renew_contexts();
         self.tlbs.flush();
     }
 
-    /// Drop what depends on the page table entry for `address` in any address
-    /// space.
-    pub(crate) fn invalidate_address(&mut self, address: u64) {
-        self.tlbs.flush_address(address);
-        if self.fetched.contains(self.generation, address) {
-            self.generation += 1;
+    /// Drop everything that comes from page tables.
+    fn invalidate_page_tables(&mut self) {
+        self.generation += 1;
+        self.spaces.renew_translated();
+        self.tlbs.flush_translated();
+    }
+
+    /// Drop the translations that an SFENCE.VMA with these operands fences. With
+    /// an address, it covers only the leaf page table entry of that address, and
+    /// with an address space identifier only the entries of that address space
+    /// that are not global (Privileged ISA, "Supervisor Memory-Management Fence
+    /// Instruction").
+    pub(crate) fn fence_translations(&mut self, address: Option<u64>, asid: Option<u16>) {
+        match (address, asid) {
+            (None, None) => self.invalidate_page_tables(),
+            (None, Some(asid)) => self.invalidate_space(asid),
+            (Some(address), _) => self.invalidate_address(address, asid),
         }
     }
 
-    /// Drop the translations of the address spaces with the identifier `asid`.
-    pub(crate) fn invalidate_space(&mut self, asid: u16) {
-        self.tlbs.flush_space(asid);
-        for space in &mut self.spaces {
-            if matches!(space, FetchSpace::Known(Some(known)) if known.asid() == asid) {
-                *space = FetchSpace::Forgotten;
+    /// Drop what depends on the page table entry for `address`: in any address
+    /// space, or only in those with the identifier `asid` and only if others do
+    /// not have it.
+    fn invalidate_address(&mut self, address: u64, asid: Option<u16>) {
+        self.tlbs.flush_address(address, asid);
+        if !self.fetched.contains(self.generation, address) {
+            return;
+        }
+        match asid {
+            Some(asid) => self.spaces.renew_identifier(asid),
+            None => {
+                self.generation += 1;
+                self.spaces.renew_translated();
             }
         }
+    }
+
+    /// Drop the translations that only the address spaces with the identifier
+    /// `asid` have.
+    fn invalidate_space(&mut self, asid: u16) {
+        self.tlbs.flush_space(asid);
+        self.spaces.renew_identifier(asid);
     }
 
     pub(super) fn stats(&self) -> RiscVJitStats {
@@ -331,36 +370,22 @@ impl RiscVJitCache {
         }
     }
 
-    /// The value of `RiscVGuestRegs::chain_context` for a fetch address space.
-    pub(super) fn context(&mut self, space: Option<Sv39>) -> u64 {
-        let space = FetchSpace::Known(space);
-        let index = match self.spaces.iter().position(|known| *known == space) {
-            Some(index) => index,
-            None => {
-                if self.spaces.len() == MAX_SPACES {
-                    self.spaces.clear();
-                    self.generation += 1;
-                }
-                self.spaces.push(space);
-                self.spaces.len() - 1
-            }
-        };
-        (self.generation << 16) | (index as u64 + 1)
+    /// The entry for `satp` in the table of address spaces, with the access rules
+    /// `rules`.
+    pub(super) fn address_space(&mut self, satp: u64, rules: u64) -> &RvAddressSpace {
+        self.spaces.provide(satp, rules, &mut self.tlbs)
     }
 
     pub(super) fn chain_table(&self) -> u64 {
         self.chains.address()
     }
 
-    /// Address of the chain table entry for `pc`.
-    pub(super) fn chain_entry(&self, pc: u64) -> Option<u64> {
-        self.chains.entry_address(pc)
-    }
-
     /// The region that a chained exit to `pc` would enter.
     pub(super) fn chained(&self, pc: u64, context: u64) -> Option<*const Region> {
-        let entry = self.chains.get(pc)?;
-        (entry.context == context).then_some(entry.region as usize as *const Region)
+        let entry = self.chains.get(pc, context)?;
+        let is_reachable =
+            entry.context == context || entry.context == self.spaces.global_context_of(context);
+        is_reachable.then(|| region_of(entry))
     }
 
     pub(super) fn region(&self, key: &RegionKey) -> Option<&Region> {
@@ -371,45 +396,76 @@ impl RiscVJitCache {
         self.regions.is_empty()
     }
 
-    /// Let chained exits in `context` enter `region`, whose code was found
-    /// through the translations of `pages`.
+    /// Let chained exits in `context` enter the region with `key`, whose code was
+    /// found through the translations of `pages`. If every address space has
+    /// these, exits of the same mode in other ones may enter it as well.
+    /// Supervisor code of a single address space gets a context of its own, so
+    /// that `context` can be an old one afterwards.
     pub(super) fn chain(
         &mut self,
         key: &RegionKey,
         context: u64,
-        pages: &[MappedPage],
-    ) -> Option<*const Region> {
-        self.fetched.insert(self.generation, pages);
+        pages: impl Iterator<Item = MappedPage> + Clone,
+    ) -> Option<&RvChainEntry> {
+        self.fetched.insert(self.generation, pages.clone());
+        let mut sharing = pages.map(|page| page.is_global);
+        let is_global = sharing.next() == Some(true) && sharing.all(|is_global| is_global);
+        let context = if is_global {
+            self.spaces.shared_context(context)
+        } else {
+            self.spaces.separate_context(context)
+        };
         let region: *const Region = self.regions.get(key)?.as_ref();
         // SAFETY: The region is owned by `self.regions`.
         let code = unsafe { &(*region).code }.entry_address();
-        self.chains.insert(RvChainEntry {
+        let entry = RvChainEntry {
             pc: key.pc,
             context,
             code,
             region: region as usize as u64,
-        });
-        Some(region)
+        };
+        Some(self.chains.insert(entry))
     }
 
     /// Take one region that is not to be entered again.
     pub(super) fn remove(&mut self, key: &RegionKey) -> Option<Box<Region>> {
         let region = self.regions.remove(key)?;
-        let address = &raw const *region as usize as u64;
-        if (self.chains.get(key.pc)).is_some_and(|entry| entry.region == address) {
-            self.chains.remove(key.pc);
-        }
+        self.unchain(key.pc, &region);
         Some(region)
     }
 
-    /// Make the next exit to `pc` return to the runtime.
-    pub(super) fn unchain(&mut self, pc: u64) {
-        self.chains.remove(pc);
+    /// Make the next exit to `region` at `pc` return to the runtime.
+    pub(super) fn unchain(&mut self, pc: u64, region: &Region) {
+        let region = &raw const *region as usize as u64;
+        // No exit has the context of an entry elsewhere.
+        for context in self.spaces.contexts() {
+            self.chains.remove(pc, context, region);
+        }
     }
 
     /// Whether another region has to displace all others.
     pub(super) fn is_full(&self) -> bool {
         self.regions.len() >= MAX_REGIONS
+    }
+
+    /// Look at the loads that expected a wrong host address, which native code has
+    /// counted up to the instruction `instret`. After too many of them, the hart
+    /// compiles its regions again when it reaches them.
+    pub(super) fn look_at_distances(&mut self, instret: u64) {
+        let Some(registers) = &mut self.registers else {
+            return;
+        };
+        if registers.distance_mistakes < ExpectedDistances::MISTAKES_PER_REPORT {
+            return;
+        }
+        let mistakes = std::mem::take(&mut registers.distance_mistakes);
+        if self.distances.report(mistakes, instret) {
+            for region in self.regions.values() {
+                region.outdate();
+            }
+            // Chained exits would still enter them.
+            self.renew_contexts();
+        }
     }
 
     /// Drop all regions but keep single instructions and counters.
@@ -425,6 +481,7 @@ impl RiscVJitCache {
                 .filter(|&host| host != 0),
         );
         self.code_filter.fill(0);
+        self.has_unwatched_code = false;
         self.generation += 1;
     }
 
@@ -474,10 +531,10 @@ impl RiscVJitCache {
         self.entries.contains(&pc)
     }
 
-    /// Whether the chain table last referred to a region at `pc`, in whatever
-    /// context. The region probably still exists.
-    pub(super) fn was_chained(&self, pc: u64) -> bool {
-        self.chains.get(pc).is_some()
+    /// Whether the chain table last referred to a region at `pc` in `context` or
+    /// in an earlier one of the address space. The region probably still exists.
+    pub(super) fn was_chained(&self, pc: u64, context: u64) -> bool {
+        self.chains.get(pc, context).is_some()
     }
 
     /// Make `pc` cold again, because it could not be compiled.
@@ -507,10 +564,17 @@ impl RiscVJitCache {
         added
     }
 
+    /// Record the host address at which the memory watches `page`, or 0 if it
+    /// does not.
     pub(super) fn set_watched(&mut self, page: u64, host: usize) {
+        self.has_unwatched_code |= host == 0;
         if let Some(entry) = self.code_pages.get_mut(&page) {
             entry.watched = host;
         }
+    }
+
+    pub(super) fn has_unwatched_code(&self) -> bool {
+        self.has_unwatched_code
     }
 
     pub(super) fn is_code_page(&self, page: u64) -> bool {
@@ -557,6 +621,11 @@ impl RiscVJitCache {
     }
 }
 
+/// The region of an entry of the chain table that exits can use.
+pub(super) fn region_of(entry: &RvChainEntry) -> *const Region {
+    entry.region as usize as *const Region
+}
+
 fn filter_position(page: u64) -> (usize, u64) {
     let index = (page >> 12) & 0xfff;
     ((index >> 6) as usize, 1 << (index & 63))
@@ -583,46 +652,39 @@ mod tests {
     }
 
     #[test]
-    fn contexts_differ_by_space_and_by_generation() {
-        let mut cache = RiscVJitCache::default();
-        let bare = cache.context(None);
-        let space = |root| Some(Sv39::for_test(root, rax_model_riscv::Priv::User));
-        let first = cache.context(space(1));
-        assert_ne!(bare, first);
-        assert_eq!(cache.context(None), bare);
-        cache.invalidate_code();
-        assert_ne!(cache.context(None), bare);
-        let current = cache.context(space(1));
-        for root in 2..=MAX_SPACES as u64 {
-            assert_ne!(cache.context(space(root)), current);
-        }
-        // The full table was dropped, which also changes the generation.
-        assert_ne!(cache.context(space(1)), current);
-    }
-
-    #[test]
     fn address_and_space_fences_keep_unrelated_contexts() {
-        let page = |address, size_log2| MappedPage { address, size_log2 };
-        let space = |asid: u64| Some(Sv39::for_test(asid << 44, rax_model_riscv::Priv::User));
+        let pages = [(0x1_0000, 12), (0x4000_0000, 21)].map(|(address, size_log2)| MappedPage {
+            address,
+            size_log2,
+            is_global: false,
+        });
+        let context = |cache: &mut RiscVJitCache, asid: u64| {
+            let entry = cache.address_space(8 << 60 | asid << 44, 0);
+            entry.user.chain_context
+        };
         let key = RegionKey::new(0x1_0000, 0x8000_0000, OptLevel::O2);
         let mut cache = RiscVJitCache::default();
-        let [first, second] = [1, 2].map(|asid| cache.context(space(asid)));
-        cache.chain(&key, first, &[page(0x1_0000, 12), page(0x4000_0000, 21)]);
+        let [first, second] = [1, 2].map(|asid| context(&mut cache, asid));
+        cache.chain(&key, first, pages.into_iter());
 
-        cache.invalidate_address(0x1_1000);
-        cache.invalidate_address(0x4020_0000);
-        assert_eq!(cache.context(space(1)), first);
+        cache.invalidate_address(0x1_1000, None);
+        cache.invalidate_address(0x4020_0000, None);
+        cache.invalidate_address(0x1_0000, Some(3));
+        assert_eq!(context(&mut cache, 1), first);
+        cache.invalidate_address(0x1_0000, Some(1));
+        assert_ne!(context(&mut cache, 1), first);
+        assert_eq!(context(&mut cache, 2), second);
         for address in [0x1_0ffe, 0x401f_ffff] {
-            let before = cache.context(space(1));
-            cache.chain(&key, before, &[page(0x1_0000, 12), page(0x4000_0000, 21)]);
-            cache.invalidate_address(address);
-            assert_ne!(cache.context(space(1)), before, "{address:#x}");
+            let before = context(&mut cache, 1);
+            cache.chain(&key, before, pages.into_iter());
+            cache.invalidate_address(address, None);
+            assert_ne!(context(&mut cache, 1), before, "{address:#x}");
         }
 
-        let [before, other] = [1, 2].map(|asid| cache.context(space(asid)));
+        let [before, other] = [1, 2].map(|asid| context(&mut cache, asid));
         assert_ne!(other, second);
         cache.invalidate_space(1);
-        assert_ne!(cache.context(space(1)), before);
-        assert_eq!(cache.context(space(2)), other);
+        assert_ne!(context(&mut cache, 1), before);
+        assert_eq!(context(&mut cache, 2), other);
     }
 }

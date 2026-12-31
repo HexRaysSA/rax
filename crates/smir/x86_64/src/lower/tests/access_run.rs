@@ -44,12 +44,14 @@ const RSP: u8 = 4;
 
 impl Program {
     /// `steps` and an instruction that counts them. A block in front of an exit
-    /// cannot leave its count to it, and has a probe of its own.
+    /// cannot leave its count to it, and has a probe of its own. The others
+    /// behind it use the state, so that lending registers has a gain.
     fn new(base: u8, steps: &[Step]) -> Self {
+        let end = [Step::Set(11), Step::Set(31), Step::Set(31), Step::Set(31)];
         Self {
             base,
             is_narrow: false,
-            steps: [steps, &[Step::Set(11)]].concat(),
+            steps: [steps, &end].concat(),
         }
     }
 
@@ -188,6 +190,49 @@ fn a_run_ends_where_one_probe_cannot_cover_it() {
     assert_eq!(probes(&Program::new(RSP, &steps), None), 2);
 }
 
+/// Code of a region that lends registers to its probes, and its entry. A region
+/// that names too many of them lends fewer than four.
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+fn lower_lent(function: &SmirFunction) -> Option<(Vec<u8>, usize)> {
+    use crate::SmirLowerer;
+
+    let mut lowerer = X86_64Lowerer::new();
+    lowerer.set_mem_helpers(true);
+    lowerer.set_jit_fault_deopt_guards(true);
+    lowerer.set_borrowed_registers(true);
+    lowerer.set_shared_pages(false);
+    let exit = function.blocks.last().expect("an exit block");
+    lowerer.set_native_exits([(exit.id, exit.guest_pc)].into_iter().collect());
+    let result = lowerer.lower_function(function).expect("lowered code");
+    assert!(result.relocations.is_empty());
+    let code = lowerer.finalize().expect("finalize");
+    (lowerer.borrowed_registers() == 4).then_some((code, result.entry_offset))
+}
+
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+#[test]
+fn a_run_saves_no_register_if_the_region_lends_them() {
+    /// `jne rel32`, which leaves the probe for its slow path.
+    const MISS: [u8; 2] = [0x0F, 0x85];
+    let push = Step::Push(Source::Register(3));
+    for steps in [
+        vec![push, Step::Set(1), Step::Pop(5)],
+        vec![push, push, push],
+        vec![Step::Pop(0), Step::Pop(5), Step::Pop(6)],
+    ] {
+        let function = Program::new(RSP, &steps).function(None);
+        let saves = |(code, entry): (Vec<u8>, usize)| {
+            let probe = &code[entry..];
+            let find = |bytes: &[u8]| probe.windows(bytes.len()).position(|found| found == bytes);
+            let miss = find(&MISS).expect("a probe");
+            find(&FRAME).is_some_and(|frame| frame < miss)
+        };
+        assert!(saves(lower(Form::Shared, &function)), "{steps:?}");
+        let lent = lower_lent(&function).expect("lent registers");
+        assert!(!saves(lent), "{steps:?}");
+    }
+}
+
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod native {
     use super::super::compact::PC;
@@ -274,12 +319,12 @@ mod native {
         }
     }
 
-    fn check(program: &Program, form: Form, exec: &ExecMem, entry: usize, base: u64) {
+    fn check(program: &Program, form: &str, exec: &ExecMem, entry: usize, base: u64) {
         // The first run refuses nothing and counts the calls of the helpers.
         let mut calls = 0;
         let mut refused = 0;
         while refused <= calls {
-            let context = format!("{form:?} base={base:#x} refused={refused} {program:?}");
+            let context = format!("{form} base={base:#x} refused={refused} {program:?}");
             let mut memory = Memory::new();
             memory.refused = refused;
             let table = memory.table();
@@ -323,11 +368,26 @@ mod native {
     /// Execute the program with its first and last byte at different distances
     /// from the ends of the pages.
     fn check_all(program: &Program, lowest: i64) {
-        for form in [Form::Shared, Form::Compact] {
-            let mut function = program.function(None);
-            function.attrs.x86_mode32 = program.is_narrow && program.base == RSP;
-            let (code, entry) = lower(form, &function);
-            let exec = ExecMem::new(&code).expect("executable memory");
+        let mut function = program.function(None);
+        function.attrs.x86_mode32 = program.is_narrow && program.base == RSP;
+        let mut forms = vec![
+            ("shared", lower(Form::Shared, &function), program.clone()),
+            ("compact", lower(Form::Compact, &function), program.clone()),
+        ];
+        let lent = lower_lent(&function).expect("lent registers");
+        forms.push(("lent", lent, program.clone()));
+        // R14, R15 and R13 are for the probes here, and R12 has the state pointer.
+        // The last two have their own encodings as a base register. A program that
+        // names one of the four leaves too few registers.
+        let mut other = program.clone();
+        other.steps.extend([8, 9, 10].map(Step::Set));
+        let mut function = other.function(None);
+        function.attrs.x86_mode32 = other.is_narrow && other.base == RSP;
+        if let Some(lent) = lower_lent(&function) {
+            forms.push(("other lent", lent, other));
+        }
+        for (form, (code, entry), program) in &forms {
+            let exec = ExecMem::new(code).expect("executable memory");
             let boundaries = [BASE + 0x1000, BASE + 0x2000];
             let starts = boundaries
                 .into_iter()
@@ -335,7 +395,7 @@ mod native {
                 .chain([BASE + 0x123, BASE + 0x2345]);
             for start in starts {
                 let base = start.wrapping_sub(lowest as u64);
-                check(program, form, &exec, entry, base);
+                check(program, form, &exec, *entry, base);
             }
         }
     }
@@ -351,6 +411,23 @@ mod native {
             (Program::new(RSP, &pushes).narrow(), -28),
             (Program::new(RSP, &pops), 0),
             (Program::new(RSP, &pops).narrow(), 0),
+            // Each PUSH and POP is a run of its own in a region that lends
+            // registers, and none in another one.
+            (
+                Program::new(
+                    RSP,
+                    &[
+                        Step::Push(Register(5)),
+                        Step::Set(1),
+                        Step::Push(Immediate(-3)),
+                        Step::Set(2),
+                        Step::Pop(5),
+                        Step::Set(6),
+                        Step::Pop(17),
+                    ],
+                ),
+                -16,
+            ),
             (
                 Program::new(
                     RSP,

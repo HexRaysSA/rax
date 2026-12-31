@@ -1,6 +1,6 @@
 //! Lane operations of a kernel. Each has the same result on every host. A
 //! host without the direct instruction gets an equivalent sequence.
-use super::{Kernel, Machine, Op, Scalar, V};
+use super::{Kernel, Machine, Node, Op, Scalar, V};
 
 /// Direction of a shift. The flag tells whether a right shift copies the sign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,11 @@ fn mask(bits: u8) -> u64 {
 impl Kernel {
     pub(super) fn neon(&self) -> bool {
         self.machine == Machine::Neon
+    }
+
+    /// Whether the code has the instructions of AVX-512.
+    pub(super) fn long(&self) -> bool {
+        self.size == 8
     }
 
     pub(in super::super) fn fill(&mut self, bits: u8, value: u64) -> V {
@@ -69,7 +74,28 @@ impl Kernel {
         self.push(Op::Select, &[mask, yes, no])
     }
 
+    /// Bytes of `yes` where the byte of `control` has the bit, otherwise of
+    /// `no`.
+    pub(in super::super) fn choose_by_bit(&mut self, control: V, bit: u32, yes: V, no: V) -> V {
+        if self.neon() || self.long() {
+            let one = self.fill(8, 1 << bit);
+            let mask = self.has_common_bit(8, control, one);
+            return self.select(mask, yes, no);
+        }
+        // VPBLENDVB only looks at the first bit of every byte of the mask.
+        let mask = self.shl(16, control, 7 - bit as u8);
+        self.push(Op::Select, &[mask, yes, no])
+    }
+
     pub(in super::super) fn add(&mut self, bits: u8, a: V, b: V) -> V {
+        if self.neon() {
+            for (product, sum) in [(a, b), (b, a)] {
+                let Node { op, from } = self.nodes[product as usize];
+                if op == Op::Mul(bits) {
+                    return self.push(Op::Accumulate(bits), &[from[0], from[1], sum]);
+                }
+            }
+        }
         self.push(Op::Add(bits), &[a, b])
     }
 
@@ -222,9 +248,19 @@ impl Kernel {
         self.equal(bits, a, zero)
     }
 
+    /// Mask of the lanes with a bit that both operands have.
+    pub(in super::super) fn has_common_bit(&mut self, bits: u8, a: V, b: V) -> V {
+        if self.neon() || self.long() {
+            return self.push(Op::Common(bits), &[a, b]);
+        }
+        let common = self.and(a, b);
+        let clear = self.is_zero(bits, common);
+        self.not(clear)
+    }
+
     /// Mask of the lanes with `a > b`.
     pub(in super::super) fn greater(&mut self, bits: u8, signed: bool, a: V, b: V) -> V {
-        if signed || self.neon() {
+        if signed || self.neon() || self.long() {
             return self.push(Op::Greater(bits, signed), &[a, b]);
         }
         let sign = self.fill(bits, 1 << (bits - 1));
@@ -252,7 +288,8 @@ impl Kernel {
         if count == 0 {
             return a;
         }
-        if self.neon() || (bits > 8 && !(signed && bits == 64)) {
+        let direct = bits > 8 && !(signed && bits == 64 && !self.long());
+        if self.neon() || direct {
             return self.push(Op::ShiftRight(bits, count, signed), &[a]);
         }
         let shifted = if bits == 8 {
@@ -323,12 +360,18 @@ impl Kernel {
                 }
             };
         }
+        if self.long() && bits > 8 {
+            return match shift {
+                Shift::Left => self.push(Op::LeftLanes(bits, false), &[a, counts]),
+                Shift::Right(signed) => self.push(Op::RightLanes(bits, signed), &[a, counts]),
+            };
+        }
         if bits == 16 && shift == Shift::Left {
             let factors = self.powers(counts);
             return self.mul(16, a, factors);
         }
         if bits < 32 {
-            // AVX2 only has lanes of 32 and 64 bits.
+            // AVX2 only has lanes of 32 and 64 bits, and AVX-512 none of 8.
             let signed = shift == Shift::Right(true);
             let (even, odd) = (self.even(bits, signed, a), self.odd(bits, signed, a));
             let low = self.even(bits, false, counts);
@@ -370,7 +413,7 @@ impl Kernel {
     /// bit of every result that lost set bits. Lanes of 16 bits must be below
     /// 2^13 in magnitude. A count can exceed the lane width.
     pub(super) fn shift_right_odd(&mut self, bits: u8, a: V, counts: V) -> V {
-        let (shifted, exact) = if bits == 16 && !self.neon() {
+        let (shifted, exact) = if bits == 16 && !self.neon() && !self.long() {
             // The high halves of products with 2^(16 - count) are the results,
             // and the low halves hold what is lost. Two bits of the factor go
             // to the other operand, since the factors are signed.
@@ -402,6 +445,40 @@ impl Kernel {
         self.push(Op::ZipHigh(bits), &[a, b])
     }
 
+    /// Every even lane in turn with the odd lane behind it. The lanes are at
+    /// most half a block.
+    pub(in super::super) fn exchange_lanes(&mut self, bits: u16, a: V) -> V {
+        if self.neon() || bits >= 32 {
+            return self.push(Op::Exchange(bits), &[a]);
+        }
+        let order = self.table(std::array::from_fn(|n| (n ^ usize::from(bits / 8)) as u8));
+        self.shuffle(a, order)
+    }
+
+    /// Lanes of one half, extended to twice the width.
+    pub(in super::super) fn extend_half(&mut self, bits: u8, signed: bool, high: bool, a: V) -> V {
+        if self.neon() {
+            return self.push(Op::Extend { bits, signed, high }, &[a]);
+        }
+        let zero = self.fill(bits, 0);
+        let upper = if signed {
+            self.greater(bits, true, zero, a)
+        } else {
+            zero
+        };
+        if high {
+            self.zip_high(bits, a, upper)
+        } else {
+            self.zip_low(bits, a, upper)
+        }
+    }
+
+    /// The vector with the low word of a scalar in its first lane.
+    pub(in super::super) fn with_first_word(&mut self, a: V, scalar: Scalar) -> V {
+        let word = self.splat(32, scalar);
+        self.push(Op::FirstWord, &[word, a])
+    }
+
     /// Even lanes of `a`, then those of `b`.
     pub(in super::super) fn gather_even(&mut self, bits: u8, a: V, b: V) -> V {
         if self.neon() || bits == 32 {
@@ -420,6 +497,28 @@ impl Kernel {
         self.pack_unsigned(bits, a, b)
     }
 
+    /// Even or odd lanes of `a` and then of `b`, for a kernel that needs both
+    /// kinds from the same operands.
+    pub(in super::super) fn gather(&mut self, bits: u8, odd: bool, a: V, b: V) -> V {
+        if self.neon() || bits == 32 {
+            let op = if odd { Op::Odd(bits) } else { Op::Even(bits) };
+            return self.push(op, &[a, b]);
+        }
+        // Both kinds come from operands with the even lanes in front.
+        let bytes = usize::from(bits / 8);
+        let order = self.table(std::array::from_fn(|n| {
+            let lane = n / bytes;
+            let from = (2 * lane) % (16 / bytes) + 2 * lane / (16 / bytes);
+            (from * bytes + n % bytes) as u8
+        }));
+        let (a, b) = (self.shuffle(a, order), self.shuffle(b, order));
+        if odd {
+            self.zip_high(64, a, b)
+        } else {
+            self.zip_low(64, a, b)
+        }
+    }
+
     fn pack_unsigned(&mut self, bits: u8, a: V, b: V) -> V {
         self.push(
             Op::PackSat {
@@ -433,6 +532,35 @@ impl Kernel {
     /// Saturate signed lanes of twice the width, those of `a` first.
     pub(in super::super) fn pack_sat(&mut self, bits: u8, signed: bool, a: V, b: V) -> V {
         self.push(Op::PackSat { bits, signed }, &[a, b])
+    }
+
+    /// Lanes of `even` and `odd` in turn, limited to the range of half the
+    /// width. The flags tell whether the lanes and the results are signed.
+    pub(in super::super) fn merge_sat(
+        &mut self,
+        bits: u8,
+        [from, to]: [bool; 2],
+        even: V,
+        odd: V,
+    ) -> V {
+        if self.neon() && (from || !to) {
+            let op = Op::Narrow { bits, from, to };
+            let (even, odd) = (self.push(op, &[even]), self.push(op, &[odd]));
+            return self.zip_low(bits, even, odd);
+        }
+        if from {
+            let packed = self.pack_sat(bits, to, even, odd);
+            let bytes = usize::from(bits / 8);
+            let order = self.table(std::array::from_fn(|n| {
+                let (lane, byte) = (n / bytes, n % bytes);
+                (lane / 2 * bytes + lane % 2 * 8 + byte) as u8
+            }));
+            return self.shuffle(packed, order);
+        }
+        let high = mask(if to { bits - 1 } else { bits });
+        let high = self.fill(2 * bits, high);
+        let [even, odd] = [even, odd].map(|wide| self.min(2 * bits, false, wide, high));
+        self.merge(bits, even, odd)
     }
 
     /// Even lanes, extended to twice the width.
@@ -465,6 +593,10 @@ impl Kernel {
             return self.zip_low(64, even, odd);
         }
         let odd = self.shl(2 * bits, odd, bits);
+        if self.long() {
+            let low = self.fill(2 * bits, mask(bits));
+            return self.select(low, even, odd);
+        }
         if bits == 16 {
             return self.push(Op::BlendOdd, &[even, odd]);
         }
@@ -481,10 +613,13 @@ impl Kernel {
             return self.zip_high(64, even, odd);
         }
         let even = self.odd(bits, false, even);
-        if bits == 16 {
+        if bits == 16 && !self.long() {
             return self.push(Op::BlendOdd, &[even, odd]);
         }
         let low = self.fill(2 * bits, mask(bits));
+        if self.long() {
+            return self.select(low, even, odd);
+        }
         let odd = self.clear(odd, low);
         self.or(even, odd)
     }
@@ -742,6 +877,9 @@ impl Kernel {
             let zeros = self.count_leading(bits, false, changes);
             let one = self.fill(bits, 1);
             return self.sub(bits, zeros, one);
+        }
+        if bits == 32 && self.long() {
+            return self.push(Op::CountZeros(32), &[a]);
         }
         if bits == 32 {
             // The exponent of a binary32 number. Without the bit below the

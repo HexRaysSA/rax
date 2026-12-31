@@ -4,6 +4,8 @@ use rax_model_ebpf::decode::{AtomicKind, EbpfMemWidth};
 use rax_model_ebpf::platform::EbpfHelperKey;
 use rax_model_ebpf::{CallForm, EbpfConfig, INSN_SIZE};
 
+use super::division::simplify_division;
+use super::join::{join, specialize};
 use super::*;
 use crate::abi::ebpf::TEMPORARY_SLOTS;
 use crate::hash::FastHashMap;
@@ -113,6 +115,8 @@ pub(super) struct Selector<'a> {
     /// Comparison read only by the block's branch.
     branch: Option<Compare>,
     operations: Vec<Operation>,
+    /// See [`Block::starts`].
+    starts: Vec<(usize, u64)>,
 }
 
 impl<'a> Selector<'a> {
@@ -166,6 +170,7 @@ impl<'a> Selector<'a> {
             held_temporaries: Vec::new(),
             branch: None,
             operations: Vec::new(),
+            starts: Vec::new(),
         }
     }
 
@@ -186,6 +191,7 @@ impl<'a> Selector<'a> {
                 instructions,
                 site,
                 operations: Vec::new(),
+                starts: Vec::new(),
                 end: End::Step { site },
             });
         }
@@ -200,6 +206,7 @@ impl<'a> Selector<'a> {
             instructions,
             site,
             operations: std::mem::take(&mut self.operations),
+            starts: std::mem::take(&mut self.starts),
             end,
         })
     }
@@ -355,17 +362,18 @@ impl<'a> Selector<'a> {
     /// one host operation. Joined operations are free of exits, so no exit
     /// observes the skipped intermediate value.
     pub(super) fn push(&mut self, operation: Operation) {
-        let operation = simplify_division(operation);
-        if let Some(previous) = self.operations.last().copied()
-            && let Some(joined) = join(previous, operation)
-        {
-            self.operations.pop();
-            if let Some(joined) = joined {
-                self.push(joined);
-            } else {
-                self.operations.push(previous);
+        let mut operation = simplify_division(operation);
+        if let Some(previous) = self.operations.last().copied() {
+            if let Some(joined) = join(previous, operation) {
+                self.operations.pop();
+                if let Some(joined) = joined {
+                    self.push(joined);
+                } else {
+                    self.operations.push(previous);
+                }
+                return;
             }
-            return;
+            operation = specialize(previous, operation);
         }
         self.operations.push(operation);
     }
@@ -393,7 +401,18 @@ impl<'a> Selector<'a> {
             return Ok(consumed);
         }
         match &ops[0].kind {
-            OpKind::EbpfInstruction { .. } => self.started += 1,
+            OpKind::EbpfInstruction { .. } => {
+                self.started += 1;
+                let first = self.operations.len();
+                // Joined operations leave less in front of the instruction.
+                for start in self.starts.iter_mut().rev() {
+                    if start.0 <= first {
+                        break;
+                    }
+                    start.0 = first;
+                }
+                self.starts.push((first, ops[0].guest_pc));
+            }
             OpKind::Mov { dst, src, width } => self.select_move(*dst, src, *width)?,
             OpKind::Add {
                 dst,
@@ -835,7 +854,12 @@ impl<'a> Selector<'a> {
             other => return Err(unsupported(format!("byte swap width {other:?}"))),
         };
         let src = self.read(src, Width::W64)?;
-        self.compute(dst, |dst| Operation::ByteSwap { dst, src, bits })?;
+        self.compute(dst, |dst| Operation::ByteSwap {
+            dst,
+            src,
+            bits,
+            is_extended: false,
+        })?;
         Ok(1)
     }
 
@@ -853,16 +877,10 @@ impl<'a> Selector<'a> {
             other => return Err(unsupported(format!("address {other:?}"))),
         };
         Ok(match base {
-            Value::Constant(base) => Address {
-                base: Value::Constant(base.wrapping_add(offset as u64)),
-                offset: 0,
-                located: None,
-            },
-            base => Address {
-                base,
-                offset,
-                located: None,
-            },
+            Value::Constant(base) => {
+                Address::new(Value::Constant(base.wrapping_add(offset as u64)), 0)
+            }
+            base => Address::new(base, offset),
         })
     }
 
@@ -1326,142 +1344,4 @@ impl<'a> Selector<'a> {
         };
         Ok(End::Step { site })
     }
-}
-
-/// Replace an unsigned division by a power of two, and drop the traps that a
-/// constant divisor rules out.
-fn simplify_division(operation: Operation) -> Operation {
-    let Operation::Divide {
-        signed,
-        remainder,
-        dst,
-        a,
-        b: Value::Constant(divisor),
-        width,
-        ..
-    } = operation
-    else {
-        return operation;
-    };
-    let minus_one = width.truncate(u64::MAX);
-    if divisor == 0 || (signed && divisor == minus_one) {
-        return operation;
-    }
-    match (signed, remainder) {
-        (false, false) if divisor.is_power_of_two() => Operation::Shift {
-            op: Shift::RightLogical,
-            dst,
-            a,
-            amount: Value::Constant(u64::from(divisor.trailing_zeros())),
-            width,
-        },
-        (false, true) if divisor.is_power_of_two() => Operation::Binary {
-            op: Binary::And,
-            dst,
-            a,
-            b: Value::Constant(divisor - 1),
-            width,
-        },
-        _ => Operation::Divide {
-            signed,
-            remainder,
-            dst,
-            a,
-            b: Value::Constant(divisor),
-            width,
-            trap: None,
-        },
-    }
-}
-
-/// Combine two adjacent operations. `Some(None)` keeps `first` and drops
-/// `second`.
-fn join(first: Operation, second: Operation) -> Option<Option<Operation>> {
-    // A 32-bit move or extension of a value whose upper half is clear.
-    match second {
-        Operation::Move {
-            dst,
-            src,
-            width: Width::W32,
-        }
-        | Operation::Extend {
-            dst,
-            src,
-            from: 32,
-            signed: false,
-            ..
-        } if dst.is(src) && first.clears_upper_half(dst) => return Some(None),
-        _ => {}
-    }
-
-    // Shifting up and down by the same amount extends the low bits.
-    if let (
-        Operation::Shift {
-            op: Shift::Left,
-            dst,
-            a,
-            amount: Value::Constant(up),
-            width: Width::W64,
-        },
-        Operation::Shift {
-            op,
-            dst: second_dst,
-            a: shifted,
-            amount: Value::Constant(down),
-            width: Width::W64,
-        },
-    ) = (first, second)
-        && op != Shift::Left
-        && up == down
-        && matches!(up, 32 | 48 | 56)
-        && dst.is(shifted)
-        && dst == second_dst
-    {
-        return Some(Some(Operation::Extend {
-            dst,
-            src: a,
-            from: 64 - up as u32,
-            signed: op == Shift::RightArithmetic,
-            width: Width::W64,
-        }));
-    }
-
-    // A move into the register that the next operation reads and replaces.
-    let Operation::Move {
-        dst: copy,
-        src,
-        width: copied,
-    } = first
-    else {
-        return None;
-    };
-    if second.pure_destination() != Some(copy) {
-        return None;
-    }
-    let mut joined = second;
-    let (first_operand, other, width): (&mut Value, Option<Value>, Width) = match &mut joined {
-        Operation::Binary { a, b, width, .. } => (a, Some(*b), *width),
-        Operation::Shift {
-            a, amount, width, ..
-        } => (a, Some(*amount), *width),
-        Operation::MultiplyHigh { a, b, .. } => (a, Some(*b), Width::W64),
-        Operation::Divide { a, b, width, .. } => (a, Some(*b), *width),
-        Operation::ByteSwap { src, bits, .. } => {
-            let width = if *bits <= 32 { Width::W32 } else { Width::W64 };
-            (src, None, width)
-        }
-        Operation::Extend { src, .. } => (src, None, Width::W32),
-        _ => return None,
-    };
-    // A 64-bit reader sees the cleared upper half of a 32-bit copy.
-    let compatible = copied == Width::W64 || width == Width::W32;
-    let reads_copy_again = other.is_some_and(|other| copy.is(other));
-    if !copy.is(*first_operand) || reads_copy_again || !compatible {
-        return None;
-    }
-    if matches!(src, Value::Constant(_)) {
-        return None;
-    }
-    *first_operand = src;
-    Some(Some(joined))
 }

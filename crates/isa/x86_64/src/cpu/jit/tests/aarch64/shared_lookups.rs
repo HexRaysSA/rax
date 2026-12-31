@@ -4,38 +4,16 @@ use rax_memory::ordering::HostOrdering;
 use rax_smir::abi::aarch64::A64_FAST_TLB_BITS;
 use vm_memory::{Bytes, GuestAddress};
 
-use super::super::census::differential::{Random, prepare};
 use super::super::census::machine::{Machine, Mode};
-use super::super::source_changes::{PAGE_TABLE, map_small_pages};
+use super::super::page_loops::{MOVED, PAGE_FLAGS, map_operands};
+use super::super::source_changes::PAGE_TABLE;
 use super::{Pair, host_code, region_at_rip};
 
-pub(super) const CODE: u64 = 0x10_0000;
+pub(super) use super::super::page_loops::{BOUNDARIES, CODE, DATA, start};
+
 /// Distance between two programs.
 pub(super) const SLOT: u64 = 0x100;
 const PASSES: u8 = 3;
-
-/// Pages of the operands, and the memory behind two of them.
-pub(super) const DATA: u64 = 0x18_0000;
-const DATA_SIZE: usize = 0x1_0000;
-const MOVED: u64 = DATA + 0x1000;
-const MOVED_TO: u64 = 0x1A_0000;
-const ABSENT: u64 = DATA + 0x3000;
-const READ_ONLY: u64 = DATA + 0x6000;
-
-/// Starts of the pages where runs change from one page to another.
-pub(super) const BOUNDARIES: [(&str, u64); 5] = [
-    ("two frames", MOVED),
-    ("no page behind", ABSENT),
-    ("no page in front", ABSENT + 0x1000),
-    ("read-only page behind", READ_ONLY),
-    ("read-only page in front", READ_ONLY + 0x1000),
-];
-
-const PRESENT: u64 = 1;
-const WRITABLE: u64 = 2;
-/// Present, writable, accessed and dirty.
-const PAGE_FLAGS: u64 = 0x63;
-const CR0_WP: u64 = 1 << 16;
 
 struct Program {
     name: &'static str,
@@ -162,12 +140,16 @@ const PROGRAMS: &[Program] = &[
     },
 ];
 
-/// MOV R15D, PASSES; L: MOV RBX, R12; MOV RSP, R12; the body; DEC R15D; JNZ L.
+/// MOV RBX, R12; MOV RSP, R12; the body.
+fn once(body: &[u8]) -> Vec<u8> {
+    [&[0x4C, 0x89, 0xE3, 0x4C, 0x89, 0xE4], body].concat()
+}
+
+/// MOV R15D, PASSES; L: [`once`]; DEC R15D; JNZ L.
 fn in_a_loop(body: &[u8]) -> Vec<u8> {
     let mut code = vec![0x41, 0xBF, PASSES, 0, 0, 0];
     let head = code.len();
-    code.extend([0x4C, 0x89, 0xE3, 0x4C, 0x89, 0xE4]);
-    code.extend(body);
+    code.extend(once(body));
     code.extend([0x41, 0xFF, 0xCF, 0x75]);
     let distance = code.len() + 1 - head;
     code.push((distance as u8).wrapping_neg());
@@ -177,34 +159,8 @@ fn in_a_loop(body: &[u8]) -> Vec<u8> {
 /// Two machines with pages of 4 KiB and operands at [`BOUNDARIES`].
 pub(super) fn machines() -> Pair {
     let mut pair = Pair::new(Mode::Long);
-    pair.both(|machine| {
-        map_small_pages(machine, false);
-        let memory = &machine.memory;
-        let map = |page: u64, entry: u64| {
-            let address = GuestAddress(PAGE_TABLE + (page >> 12) * 8);
-            memory.write_obj(entry, address).unwrap();
-        };
-        map(MOVED, MOVED_TO | PAGE_FLAGS);
-        map(MOVED_TO, MOVED | PAGE_FLAGS);
-        map(ABSENT, (ABSENT | PAGE_FLAGS) & !PRESENT);
-        map(READ_ONLY, (READ_ONLY | PAGE_FLAGS) & !WRITABLE);
-        let mut random = Random(0x5EED);
-        let data: Vec<u8> = (0..DATA_SIZE).map(|_| random.next() as u8).collect();
-        memory.write_slice(&data, GuestAddress(DATA)).unwrap();
-        memory.write_slice(&data, GuestAddress(MOVED_TO)).unwrap();
-    });
+    pair.both(map_operands);
     pair
-}
-
-/// Registers for a program at `pc` with the pointer `base` in RBX, RSP and R12.
-/// The TLB is empty.
-pub(super) fn start(machine: &mut Machine, pc: u64, base: u64, state: u64) {
-    prepare(machine, pc, state);
-    let regs = &mut machine.cpu.regs;
-    (regs.rbx, regs.rsp, regs.r12) = (base, base, base);
-    (regs.rsi, regs.rdi) = (DATA + 0x8000, DATA + 0x9000);
-    machine.cpu.sregs.cr0 |= CR0_WP;
-    machine.cpu.mmu.flush_tlb();
 }
 
 /// Host instructions in front of the first unconditional branch of the region at
@@ -226,12 +182,13 @@ fn count_lookups(machine: &mut Machine) -> usize {
     frequent_code(machine).iter().filter(is_lookup).count()
 }
 
+/// Without a loop, which would look up its pages once for all iterations.
 #[test]
 fn accesses_of_a_run_share_a_lookup() {
     let mut pair = machines();
     pair.native.cpu.jit_host.verify = false;
     for (program, pc) in PROGRAMS.iter().zip((CODE..).step_by(SLOT as usize)) {
-        pair.load(pc, &in_a_loop(&program.body.concat()));
+        pair.load(pc, &once(&program.body.concat()));
         let base = DATA.wrapping_add_signed(0x8000 - program.lowest);
         start(&mut pair.native, pc, base, 0);
         let lookups = count_lookups(&mut pair.native);
@@ -248,14 +205,15 @@ fn a_further_access_of_a_run_takes_two_host_instructions() {
     let mut pair = machines();
     pair.native.cpu.jit_host.verify = false;
     let mut length = |pc: u64, body: &[u8]| {
-        pair.load(pc, &in_a_loop(body));
+        pair.load(pc, &once(body));
         start(&mut pair.native, pc, DATA + 0x8000, 0);
         frequent_code(&mut pair.native).len()
     };
     // PUSH also changes RSP.
     let accesses = [(&LOAD[..], 2), (&STORE, 2), (&PUSH, 3)];
     for ((access, expected), pc) in accesses.into_iter().zip((CODE..).step_by(SLOT as usize)) {
-        let [short, long] = [(pc, 3), (pc + SLOT / 2, 5)]
+        // Host code takes two instructions for each of these addresses.
+        let [short, long] = [(pc + 8, 3), (pc + 8 + SLOT / 2, 5)]
             .map(|(place, count)| length(place, &access.repeat(count)));
         assert_eq!(long - short, 2 * expected, "{access:02x?}");
     }

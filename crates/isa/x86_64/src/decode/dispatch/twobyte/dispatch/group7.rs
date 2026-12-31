@@ -3,21 +3,32 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
+use super::super::xsave::StateTransfer;
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::{MemoryOperand, Operand};
 use crate::execute;
 use crate::flags;
-use crate::memory::AccessType;
 use crate::mxcsr_value_is_valid;
 
 const CR0_TS: u64 = 1 << 3;
-const CR4_TSD: u64 = 1 << 2;
 const CR4_FSGSBASE: u64 = 1 << 16;
-const CR4_OSXSAVE: u64 = 1 << 18;
 const CR4_PKE: u64 = 1 << 22;
 
 #[inline(always)]
 fn is_canonical_48(addr: u64) -> bool {
     ((addr as i64) << 16 >> 16) as u64 == addr
+}
+
+/// Whether the prefixes of 0F AE /`group` with a memory operand select no
+/// instruction.
+///
+/// The CPU has neither PTWRITE (F3 /4) nor the shadow stack of CLRSSBSY (F3 /6).
+pub(crate) fn group_15_memory_is_reserved(ctx: &InsnContext, group: u8) -> bool {
+    match group {
+        4 | 5 => ctx.operand_size_override || ctx.rep_prefix.is_some(),
+        6 | 7 => ctx.rep_prefix.is_some(),
+        _ => false,
+    }
 }
 
 impl X86_64Vcpu {
@@ -38,27 +49,6 @@ impl X86_64Vcpu {
         } else {
             u64::from(self.regs.rcx as u32)
         }
-    }
-
-    #[inline(always)]
-    fn monitor_linear_address(&self, ctx: &InsnContext, reg: u8) -> u64 {
-        let offset = if self.sregs.cs.l {
-            if ctx.address_size_override {
-                self.get_reg(reg, 4)
-            } else {
-                self.get_reg(reg, 8)
-            }
-        } else {
-            let default_16bit = !self.sregs.cs.db;
-            if default_16bit ^ ctx.address_size_override {
-                self.get_reg(reg, 2)
-            } else {
-                self.get_reg(reg, 4)
-            }
-        };
-        // 64-bit mode: only FS and GS have bases (get_segment_base).
-        let segment_base = self.get_segment_base(ctx.segment_override);
-        self.segment_linear(segment_base, offset)
     }
 
     #[inline(always)]
@@ -126,21 +116,10 @@ impl X86_64Vcpu {
                         self.inject_exception(13, Some(0))?;
                         return Ok(None);
                     }
-                    let addr = self.monitor_linear_address(ctx, 0);
-                    if self.sregs.cs.l && !is_canonical_48(addr) {
-                        let vector = if ctx.segment_override == Some(0x36) {
-                            12 // #SS(0)
-                        } else {
-                            13 // #GP(0)
-                        };
-                        self.inject_exception(vector, Some(0))?;
-                        return Ok(None);
-                    }
-                    let _ = self.read_mem(addr, 1)?;
                     // Monitor hardware state is intentionally not retained;
                     // the deterministic MWAIT profile returns immediately.
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    let operand = MemoryOperand::at_register(self, ctx, 0);
+                    execute::system::monitor_address(self, &operand, ctx.cursor as u64)
                 }
                 0xC9 => {
                     ctx.consume_u8()?; // consume modrm
@@ -159,60 +138,12 @@ impl X86_64Vcpu {
                 0xD0 => {
                     // XGETBV (0F 01 D0) - read extended control register XCR[ECX].
                     ctx.consume_u8()?; // consume modrm
-                    if !self.require_cr4_bit_for_ud(CR4_OSXSAVE)? {
-                        return Ok(None);
-                    }
-                    let value = match self.regs.rcx as u32 {
-                        0 => self.xcr0,
-                        1 => self.xgetbv1_value,
-                        _ => {
-                            self.inject_exception(13, Some(0))?;
-                            return Ok(None);
-                        }
-                    };
-                    self.regs.rax = value & 0xFFFF_FFFF;
-                    self.regs.rdx = (value >> 32) & 0xFFFF_FFFF;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    execute::system::read_extended_control(self, ctx.cursor as u64)
                 }
                 0xD1 => {
                     // XSETBV (0F 01 D1) - write XCR[ECX] from EDX:EAX (privileged).
                     ctx.consume_u8()?; // consume modrm
-                    if !self.require_cr4_bit_for_ud(CR4_OSXSAVE)? {
-                        return Ok(None);
-                    }
-                    // #GP(0) if CPL != 0.
-                    if self.cpl() != 0 {
-                        self.inject_exception(13, Some(0))?;
-                        return Ok(None);
-                    }
-                    let ecx = self.regs.rcx as u32;
-                    let value = (self.regs.rax & 0xFFFF_FFFF) | (self.regs.rdx << 32);
-                    // Only XCR0 exists; x87 (bit0) must stay set; AVX (bit2) requires
-                    // SSE (bit1); AVX-512 state bits must be enabled as a group;
-                    // PKRU (bit9) is independently selectable; APX_F (bit19)
-                    // enables APX EGPR state.
-                    const XCR0_AVX512: u64 = (1 << 5) | (1 << 6) | (1 << 7);
-                    const XCR0_PKRU: u64 = 1 << 9;
-                    const XCR0_APX_F: u64 = 1 << 19;
-                    let supported = 0x7
-                        | XCR0_AVX512
-                        | XCR0_PKRU
-                        | if self.apx_enabled() { XCR0_APX_F } else { 0 };
-                    let avx512_bits = value & XCR0_AVX512;
-                    let invalid = ecx != 0
-                        || (value & 1) == 0
-                        || (value & !supported) != 0
-                        || ((value & 0x4) != 0 && (value & 0x2) == 0)
-                        || (avx512_bits != 0
-                            && (avx512_bits != XCR0_AVX512 || (value & 0x6) != 0x6));
-                    if invalid {
-                        self.inject_exception(13, Some(0))?;
-                        return Ok(None);
-                    }
-                    self.xcr0 = value;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    execute::system::write_extended_control(self, ctx.cursor as u64)
                 }
                 0xD4 => {
                     // VMFUNC (0x0F 0x01 0xD4) requires VMX operation. The
@@ -222,12 +153,8 @@ impl X86_64Vcpu {
                     self.inject_undefined_instruction()
                 }
                 0xD5 => {
-                    // XEND outside an active transaction raises #GP(0). The
-                    // emulator has no transactional state, so every XEND is
-                    // outside a transaction.
                     ctx.consume_u8()?; // consume modrm
-                    self.inject_exception(13, Some(0))?;
-                    Ok(None)
+                    execute::system::end_transaction(self)
                 }
                 0xD9 if ctx.rep_prefix.is_some() || ctx.has_rex2() => {
                     // AMD assigns F2/F3 0F 01 D9 to VMGEXIT. This emulator
@@ -311,10 +238,7 @@ impl X86_64Vcpu {
                 0xE8 => {
                     // SERIALIZE (0x0F 0x01 0xE8) - Serialize instruction execution
                     ctx.consume_u8()?; // consume modrm
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                    self.serialize_instructions();
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    execute::system::serialize(self, ctx.cursor as u64)
                 }
                 0xEA if ctx.rep_prefix == Some(0xF3) => {
                     // SAVEPREVSSP is a CET shadow-stack instruction. The emulator
@@ -415,38 +339,11 @@ impl X86_64Vcpu {
                 6 if ctx.rep_prefix == Some(0xF3) => {
                     // UMONITOR performs the permission checks and ordered byte
                     // read but does not retain monitor hardware state.
-                    let addr = self.monitor_linear_address(ctx, rm);
-                    if self.sregs.cs.l && !is_canonical_48(addr) {
-                        let vector = if ctx.segment_override == Some(0x36) {
-                            12 // #SS(0)
-                        } else {
-                            13 // #GP(0)
-                        };
-                        self.inject_exception(vector, Some(0))?;
-                        return Ok(None);
-                    }
-                    let _ = self.read_mem(addr, 1)?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    let operand = MemoryOperand::at_register(self, ctx, rm);
+                    execute::system::monitor_address(self, &operand, ctx.cursor as u64)
                 }
                 6 if ctx.rep_prefix == Some(0xF2) || ctx.operand_size_override => {
-                    // UMWAIT/TPAUSE return immediately on an allowed
-                    // implementation-dependent wake event. Validate every
-                    // architecturally faulting input before changing flags.
-                    let control = self.get_reg(rm, 4) as u32;
-                    if control & !1 != 0 || (self.sregs.cr4 & CR4_TSD != 0 && self.cpl() != 0) {
-                        self.inject_exception(13, Some(0))?;
-                        return Ok(None);
-                    }
-                    self.clear_lazy_flags();
-                    self.regs.rflags &= !(flags::bits::CF
-                        | flags::bits::PF
-                        | flags::bits::AF
-                        | flags::bits::ZF
-                        | flags::bits::SF
-                        | flags::bits::OF);
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
+                    execute::system::wait_for_deadline(self, rm, ctx.cursor as u64)
                 }
                 // FSGSBASE instructions (require F3 prefix)
                 0 if ctx.rep_prefix == Some(0xF3) => {
@@ -528,60 +425,27 @@ impl X86_64Vcpu {
                 }
             }
         } else {
-            if (reg_op == 4 && (ctx.operand_size_override || ctx.rep_prefix == Some(0xF2)))
-                || (reg_op == 5 && (ctx.operand_size_override || ctx.rep_prefix.is_some()))
-                || (reg_op == 6 && ctx.rep_prefix == Some(0xF2))
-                || (reg_op == 7 && ctx.rep_prefix.is_some())
-            {
-                self.inject_undefined_instruction()?;
-                return Ok(None);
-            }
-
-            if reg_op == 6 && ctx.rep_prefix == Some(0xF3) {
-                // CLRSSBSY is a CET shadow-stack instruction. The emulator does
-                // not expose CET shadow stacks, so this F3-prefixed memory form
-                // is #UD instead of CLWB.
-                self.inject_undefined_instruction()?;
-                return Ok(None);
+            if group_15_memory_is_reserved(ctx, reg_op) {
+                return self.inject_undefined_instruction();
             }
 
             // Memory operand forms (FXSAVE, FXRSTOR, LDMXCSR, STMXCSR, XSAVE, XRSTOR, CLFLUSH)
-            let modrm_start = ctx.cursor - 1;
-            let (addr, extra) = self.decode_modrm_addr(ctx, modrm_start)?;
-            ctx.cursor = modrm_start + 1 + extra;
+            // ModRM belongs to the operand.
+            ctx.cursor -= 1;
+            let (_, Operand::Memory(operand)) = ctx.parse_modrm(self)? else {
+                unreachable!("0F AE has the memory form here");
+            };
+            let length = ctx.cursor as u64;
+            if let Some(transfer) = StateTransfer::in_group_15(ctx, reg_op) {
+                return self.execute_state_transfer(transfer, &operand, ctx.any_rex_w(), length);
+            }
 
+            if matches!(reg_op, 6 | 7) {
+                // CLWB, CLFLUSH and CLFLUSHOPT
+                return execute::system::flush_cache_line(self, &operand, length);
+            }
+            let addr = operand.linear_address(self);
             match reg_op {
-                0 => {
-                    if !self.check_fxsave_area(addr)? {
-                        return Ok(None);
-                    }
-                    // FXSAVE - save FPU/SSE state (512 bytes)
-                    // A page fault leaves the area unchanged.
-                    self.check_area_is_writable(addr, 0, 464)?;
-                    self.save_fxsave_area(addr, ctx.any_rex_w())?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
-                1 => {
-                    if !self.check_fxsave_area(addr)? {
-                        return Ok(None);
-                    }
-                    // FXRSTOR - restore FPU/SSE state (512 bytes)
-                    // SDM 086 Vol. 1 §10.5.3: reject an illegal MXCSR before
-                    // loading x87/SSE state. MXCSR_MASK in the image is ignored.
-                    let mxcsr = self.read_mem32(self.segment_linear(addr, 24))?;
-                    if !mxcsr_value_is_valid(mxcsr) {
-                        self.inject_exception(13, Some(0))?;
-                        return Ok(None);
-                    }
-                    // A page fault leaves the state unchanged.
-                    self.check_area_is_readable(addr, 0, 416)?;
-                    self.restore_x87_area(addr, ctx.any_rex_w())?;
-                    self.mxcsr = mxcsr;
-                    self.restore_xmm_area(addr)?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
                 2 => {
                     if !self.require_cr0_ts_clear_for_nm()? {
                         return Ok(None);
@@ -593,59 +457,18 @@ impl X86_64Vcpu {
                         return Ok(None);
                     }
                     self.mxcsr = value;
-                    self.regs.rip += ctx.cursor as u64;
+                    self.regs.rip += length;
                     Ok(None)
                 }
-                3 => {
+                _ => {
                     if !self.require_cr0_ts_clear_for_nm()? {
                         return Ok(None);
                     }
                     // STMXCSR - store MXCSR register to memory
                     self.write_mem(addr, self.mxcsr as u64, 4)?;
-                    self.regs.rip += ctx.cursor as u64;
+                    self.regs.rip += length;
                     Ok(None)
                 }
-                4 | 6
-                    if reg_op == 4 || (ctx.rep_prefix.is_none() && !ctx.operand_size_override) =>
-                {
-                    if !self.require_cr4_bit_for_ud(CR4_OSXSAVE)? {
-                        return Ok(None);
-                    }
-                    if !self.require_cr0_ts_clear_for_nm()? {
-                        return Ok(None);
-                    }
-                    if !self.check_xsave_area(addr)? {
-                        return Ok(None);
-                    }
-                    self.save_xsave_standard(addr, reg_op == 6, ctx.any_rex_w())?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
-                5 => {
-                    if !self.require_cr4_bit_for_ud(CR4_OSXSAVE)? {
-                        return Ok(None);
-                    }
-                    if !self.require_cr0_ts_clear_for_nm()? {
-                        return Ok(None);
-                    }
-                    // XRSTOR - restore x87/SSE/AVX/AVX-512 state selected by (EDX:EAX) & XCR0.
-                    let wide_pointers = ctx.any_rex_w();
-                    let Some(restore) = self.prepare_xsave_restore(addr, false, wide_pointers)?
-                    else {
-                        return Ok(None);
-                    };
-                    self.restore_xsave_area(addr, restore)?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
-                6 | 7 => {
-                    // CLWB, CLFLUSH and CLFLUSHOPT have nothing to write back,
-                    // but the checks and faults of a byte load.
-                    self.mmu.translate(addr, AccessType::Read, &self.sregs)?;
-                    self.regs.rip += ctx.cursor as u64;
-                    Ok(None)
-                }
-                _ => unreachable!("0F AE reg_op is masked to three bits"),
             }
         }
     }

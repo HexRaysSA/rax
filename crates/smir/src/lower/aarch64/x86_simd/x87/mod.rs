@@ -36,7 +36,7 @@ use crate::lower::LowerError;
 use super::super::Aarch64Lowerer;
 use super::graph::{Id, X_ADD, X_AND, X_EOR, X_ORR, X_SUB};
 use super::helper::Thunk;
-use super::memory::{Data, Miss};
+use super::memory::{Data, Miss, Place};
 use super::{AF_HOME, PF_HOME, TMP};
 use code::{Code, INVERT, LSLV, LSRV, RET, SHIFT_RIGHT, XZR};
 use number::NumberRoutine;
@@ -224,8 +224,8 @@ impl Aarch64Lowerer {
         if format.has_two_parts() {
             return self.x86_guest_access_extended(address, [B_SIG, B_EXP], true);
         }
-        let data = Data::Scalar(B_SIG);
-        self.x86_guest_load(address, data, format.bytes(), Miss::Bytes)
+        let (place, data) = (Place::Register(address), Data::Scalar(B_SIG));
+        self.x86_guest_load(place, data, format.bytes(), Miss::Bytes)
     }
 
     /// Write X19 and, with 80 bits, X20 to the memory operand.
@@ -234,7 +234,8 @@ impl Aarch64Lowerer {
         if format.has_two_parts() {
             return self.x86_guest_access_extended(B_EXP, [A_SIG, A_EXP], false);
         }
-        self.x86_guest_store(B_EXP, Data::Scalar(A_SIG), format.bytes(), Miss::Bytes)
+        let (place, data) = (Place::Register(B_EXP), Data::Scalar(A_SIG));
+        self.x86_guest_store(place, data, format.bytes(), Miss::Bytes)
     }
 
     /// Emit a routine at the current position.

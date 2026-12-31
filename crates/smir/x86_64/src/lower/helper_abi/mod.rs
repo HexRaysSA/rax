@@ -1,6 +1,7 @@
 use super::X86_64Lowerer;
 #[cfg(windows)]
 use super::X86Emitter;
+use super::jit::SharedCode;
 use crate::regalloc::PhysReg;
 #[cfg(windows)]
 use rax_smir::ir::types::OpWidth;
@@ -14,6 +15,7 @@ impl X86_64Lowerer {
         {
             self.code.emit_bytes(&[0xff, 0x90]);
             self.code.emit_u32(offset);
+            self.emit_look_behind_helper();
         }
         #[cfg(windows)]
         {
@@ -33,6 +35,15 @@ impl X86_64Lowerer {
     pub(super) fn emit_host_c_helper_reg(&mut self, target: PhysReg, returns_pair: bool) {
         self.helper_call_count += 1;
         emit_host_c_call(&mut self.code, target, returns_pair);
+        self.emit_look_behind_helper();
+    }
+
+    /// A request that a helper has made ends the region at the next loop edge.
+    /// The results of the helper stay as they are.
+    fn emit_look_behind_helper(&mut self) {
+        if self.looks_for_requests {
+            self.emit_shared_call(SharedCode::LookForRequest);
+        }
     }
 
     /// `CALL RAX` to a Rust leaf function with the System V ABI.

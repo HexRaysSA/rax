@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::alignment::TIERS;
 use super::encodings::{Side, difference};
 use super::programs::is_access;
-use super::tags::add_tags;
+use super::tags::{GRANULE, Route, TAG_SHIFT, TOP_BYTE_IGNORED, TagStore, add_tags, fill_tlb};
 use super::*;
 use crate::aarch64::jit::tests::walker::{Encoding, Random, a64_encodings};
 
@@ -64,6 +64,69 @@ struct Case {
     is_scattered: bool,
 }
 
+/// The data memory of both CPUs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Memory {
+    /// Native code gets host pointers to its pages.
+    HostPages,
+    /// Native code calls the runtime for each access.
+    Callbacks,
+    /// It also has allocation tags, and an access compares them if `is_checked`.
+    Tagged { is_checked: bool },
+}
+
+impl Memory {
+    const ALL: [Self; 4] = [
+        Self::HostPages,
+        Self::Callbacks,
+        Self::Tagged { is_checked: false },
+        Self::Tagged { is_checked: true },
+    ];
+}
+
+/// A CPU with native code and one without.
+struct Machines {
+    memory: Memory,
+    sides: [Side; 2],
+    tags: Vec<Arc<TagStore>>,
+}
+
+impl Machines {
+    fn new(memory: Memory) -> Self {
+        let mut tags = Vec::new();
+        let sides = [true, false].map(|jit| {
+            let mut side = Side::with_every_extension(SCTLR_M, jit);
+            let (is_checked, route) = match memory {
+                Memory::HostPages => return side,
+                Memory::Callbacks => (false, Route::Callbacks),
+                Memory::Tagged { is_checked } => (is_checked, Route::Inline),
+            };
+            tags.push(add_tags(&mut side.cpu, BTreeMap::new(), is_checked, route));
+            side
+        });
+        Self {
+            memory,
+            sides,
+            tags,
+        }
+    }
+
+    /// Give the granules around the end of the page before `end` tags, most of which
+    /// are `tag`.
+    fn spread_tags(&self, end: u64, tag: u64, random: &mut Random) {
+        const DISTANCE: u64 = 0x200;
+        for address in (end - DISTANCE..end + DISTANCE).step_by(GRANULE as usize) {
+            let tag = match random.below(12) {
+                0 => random.below(16),
+                _ => tag,
+            };
+            for tags in &self.tags {
+                tags.set_tag(address, tag);
+            }
+        }
+    }
+}
+
 fn prepare(side: &mut Side, case: Case) {
     side.prepare(case.word, case.el, case.seed);
     let random = &mut Random(!case.seed);
@@ -103,32 +166,17 @@ fn prepare(side: &mut Side, case: Case) {
     }
     if case.has_translations {
         for page in [USER_DATA].into_iter().chain(PAGES) {
-            for write in [false, true] {
-                cpu.jit_cache_page(page, write, false);
-                cpu.jit_cache_page(page, write, true);
-            }
+            fill_tlb(cpu, page, 1);
         }
     }
-}
-
-/// A CPU with native code and one without. Their memory permits native code to
-/// access it, but it may have no host pointers.
-fn new_sides(has_host_pages: bool) -> [Side; 2] {
-    [true, false].map(|jit| {
-        let mut side = Side::with_every_extension(SCTLR_M, jit);
-        if !has_host_pages {
-            add_tags(&mut side.cpu, BTreeMap::new(), false, true);
-        }
-        side
-    })
 }
 
 #[test]
 fn every_access_around_the_end_of_a_page_matches_the_interpreter() {
     let words = setting("RAX_A64_JIT_SWEEP_WORDS", WORDS_PER_ENCODING);
     let seed = setting("RAX_A64_JIT_SWEEP_SEED", 0);
-    let mut both_memories = [false, true].map(new_sides);
-    let registers = both_memories[0][0].cpu.sysregs.clone();
+    let mut memories = Memory::ALL.map(Machines::new);
+    let registers = memories[0].sides[0].cpu.sysregs.clone();
     let mut random = Random(seed ^ 0xe4d);
     let mut failures = Vec::new();
     let mut faulting = BTreeSet::new();
@@ -146,23 +194,28 @@ fn every_access_around_the_end_of_a_page_matches_the_interpreter() {
                 2 => 16 * random.below(5),
                 _ => random.below(80),
             };
+            let machines = &mut memories[random.below(4) as usize];
+            let has_tags = matches!(machines.memory, Memory::Tagged { .. });
+            let tag = if has_tags { random.below(16) } else { 0 };
+            machines.spread_tags(end, tag, &mut random);
             let case = Case {
                 word,
                 el: random.below(2) as u8,
                 seed: random.next(),
-                address: end - distance,
+                address: end - distance | tag << TAG_SHIFT,
                 has_wide_vectors: random.below(3) == 0,
                 has_translations: random.below(4) != 0,
                 is_scattered: random.below(2) == 0,
             };
             let (tier, run_native) = TIERS[index as usize % TIERS.len()];
-            let has_host_pages = random.below(4) != 0;
-            let sides = &mut both_memories[usize::from(has_host_pages)];
-            for side in &mut *sides {
+            for side in &mut machines.sides {
                 side.cpu.sysregs = registers.clone();
+                if has_tags {
+                    side.cpu.sysregs.el1.tcr |= TOP_BYTE_IGNORED;
+                }
                 prepare(side, case);
             }
-            let [native, direct] = sides;
+            let [native, direct] = &mut machines.sides;
             let attempts = run_native(&mut native.cpu);
             for _ in 0..attempts {
                 direct.cpu.step_system().unwrap();
@@ -173,10 +226,11 @@ fn every_access_around_the_end_of_a_page_matches_the_interpreter() {
             }
             if let Some(difference) = difference(native, direct) {
                 let name = &encoding.name;
+                let memory = machines.memory;
                 failures.push(format!(
-                    "{tier}, {name}, {case:x?}, host pages {has_host_pages}: {difference}"
+                    "{tier}, {name}, {case:x?}, {memory:?}: {difference}"
                 ));
-                *sides = new_sides(has_host_pages);
+                *machines = Machines::new(memory);
             }
         }
     }

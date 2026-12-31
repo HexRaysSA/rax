@@ -1,6 +1,6 @@
 //! Instructions that take a number apart, scale it or classify it, minimum and
 //! maximum operations with a defined result for NaNs and signed zeros, and the
-//! operands of the estimates in `estimate.rs`.
+//! operands of the estimates in `estimate.rs` and `quadratic.rs`.
 //!
 //! The FP16 forms compute in FP32, where every operand is a normal number and
 //! every step before the last one is exact.
@@ -9,6 +9,7 @@ use super::elements::{Elements, Format, HALF_PRECISION, SINGLE_PRECISION};
 use super::emit::{Operand, Split, VPAND, Vex, constant, dwords, vex};
 use super::encoding::Evex;
 use super::fp16::Denormals;
+use super::quadratic::{Quadratic, Report};
 use crate::LowerError;
 
 pub(super) const ADD: u8 = 0x58;
@@ -24,6 +25,7 @@ const VPMINSD: Vex = vex(2, 1, 0x39);
 /// Status flags of MXCSR.
 pub(super) const INVALID: u32 = 1 << 0;
 pub(super) const ZERO_DIVIDE: u32 = 1 << 2;
+pub(super) const OVERFLOW: u32 = 1 << 3;
 const UNDERFLOW: u32 = 1 << 4;
 const PRECISION: u32 = 1 << 5;
 
@@ -61,6 +63,8 @@ enum Function {
     Reciprocal,
     /// `VRSQRT14`.
     ReciprocalRoot,
+    /// `VEXP2`, `VRCP28`, `VRSQRT28`.
+    Quadratic(Quadratic),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,6 +103,9 @@ pub(super) fn special(insn: &Evex) -> Option<Special> {
         (2 | 6, 1, 0x2C | 0x2D) => (Function::Scale, format(insn.map == 6)),
         (2, 1, 0x4C | 0x4D) => (Function::Reciprocal, coded),
         (2, 1, 0x4E | 0x4F) => (Function::ReciprocalRoot, coded),
+        (2, 1, 0xC8) => (Function::Quadratic(Quadratic::Power), coded),
+        (2, 1, 0xCA | 0xCB) => (Function::Quadratic(Quadratic::Reciprocal), coded),
+        (2, 1, 0xCC | 0xCD) => (Function::Quadratic(Quadratic::ReciprocalRoot), coded),
         (3, 0, 0x08 | 0x0A) => (Function::RoundScale, HALF_PRECISION),
         (3, 1, 0x08..=0x0B) => (Function::RoundScale, coded),
         (3, 0 | 1, 0x26 | 0x27) => (Function::Mantissa, format(insn.pp == 0)),
@@ -130,7 +137,9 @@ impl Split<'_> {
         if function == Function::Class {
             return self.classify(format, scalar);
         }
-        let overrides = self.insn.overrides_mxcsr();
+        let suppressed = self.insn.overrides_mxcsr();
+        // The sequences of these functions raise no exception themselves.
+        let overrides = suppressed && !matches!(function, Function::Quadratic(_));
         let rounding = self.insn.length;
         if scalar {
             // The vector length is ignored, or holds the rounding mode.
@@ -151,7 +160,7 @@ impl Split<'_> {
             let denormals = split.start_denormals(ignores)?;
             let state = State {
                 denormals,
-                status: split.start_status(overrides, special)?,
+                status: split.start_status(suppressed, special)?,
             };
             if scalar {
                 let mask = split.low_mask(format.bytes)?;
@@ -200,6 +209,7 @@ impl Split<'_> {
             Function::FixUp => immediate != 0,
             // Only an FP16 multiple of 2^-15 can be tiny.
             Function::RoundScale => special.format == HALF_PRECISION && immediate >> 4 == 15,
+            Function::Quadratic(_) => true,
             _ => false,
         };
         if suppressed || !needed {
@@ -290,20 +300,26 @@ impl Split<'_> {
                 let repeated = split.insn.memory && split.insn.b;
                 (split.second(format.bytes)?[half], repeated)
             };
+            // An unselected element can only change the status flags.
+            let selected = [
+                mask.map(Operand::Register),
+                scalar.then(|| low_element(format)),
+            ];
             if function == Function::FixUp {
-                // An unselected element can only change the status flags.
                 let table = split.load(second)?;
                 let first = split.first(half);
                 let value = split.special_operand(special, first, false, None)?;
                 let old = split.half(split.insn.reg, half);
                 let old = split.load(old)?;
-                let selected = [
-                    mask.map(Operand::Register),
-                    scalar.then(|| low_element(format)),
-                ];
                 let mut elements = split.elements(format, long);
                 let operands = [old, value, table];
                 return elements.fix_up(result, operands, immediate, selected, state.status);
+            }
+            if let Function::Quadratic(function) = function {
+                let value = split.load(second)?;
+                let report = state.status.map(|status| Report { status, selected });
+                let mut elements = split.elements(format, long);
+                return elements.quadratic(result, value, function, scalar, report);
             }
             let second = split.special_operand(special, second, repeated, mask)?;
             let is_binary = matches!(

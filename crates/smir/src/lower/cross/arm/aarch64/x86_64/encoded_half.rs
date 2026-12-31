@@ -21,11 +21,11 @@ use super::asm::*;
 use super::encoded_estimate::Estimate;
 use super::encoded_float::{
     CompareWith, FOUR_SINGLES, LARGEST_FINITE, Operands, Operation, decode_scalar, from_integer,
-    three_same_operation, to_integer, two_registers_operation,
+    scalar_rounding, three_same_operation, to_integer, two_registers_operation,
 };
 use super::encoded_instruction::Word;
 use super::float::{Extent, FloatBinary, FloatShape};
-use super::float_convert::{DOWN, NEAREST, Rounding, TRUNCATE, UP};
+use super::float_convert::{NEAREST, Rounding, SCALAR_SINGLE, TRUNCATE};
 use super::float_environment::FloatControls;
 use super::vector::splat;
 use super::{ACC, Aarch64X86_64Lowerer, HostFeatures, RHS};
@@ -36,15 +36,18 @@ const BELOW_2_16: u32 = 0x477F_FFFF;
 /// Integers up to this one are exact in single precision.
 const EXACT_INTEGER: i64 = 1 << 24;
 
-const SCALAR_SINGLE: FloatShape = FloatShape {
-    double: false,
-    extent: Extent::Scalar,
-};
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HalfOperation {
     /// An operation that words and doublewords have, too.
     Shared(Operation),
+    /// `FCVT` to a half, from a doubleword or from a word.
+    FromFloat {
+        double: bool,
+    },
+    /// `FCVT` from a half.
+    ToFloat {
+        double: bool,
+    },
     SquareRoot,
     /// `FNMUL`.
     MultiplyNegated,
@@ -74,6 +77,13 @@ enum Part {
 }
 
 fn decode_scalar_half(word: Word) -> Option<HalfOperation> {
+    match word.0 & 0xffff_fc00 {
+        0x1e23_c000 => return Some(HalfOperation::FromFloat { double: false }),
+        0x1e63_c000 => return Some(HalfOperation::FromFloat { double: true }),
+        0x1ee2_4000 => return Some(HalfOperation::ToFloat { double: false }),
+        0x1ee2_c000 => return Some(HalfOperation::ToFloat { double: true }),
+        _ => {}
+    }
     if word.matches(0xffc0_0000, 0x1fc0_0000) {
         let [negate_accumulator, subtract] = [21, 15].map(|bit| word.bit(bit));
         return Some(HalfOperation::FusedScalar {
@@ -91,18 +101,8 @@ fn decode_scalar_half(word: Word) -> Option<HalfOperation> {
         return Some(HalfOperation::SquareRoot);
     }
     if word.matches(0xfffc_7c00, 0x1ee4_4000) {
-        let rounding = match word.field(15, 3) {
-            0 => Rounding::Host(NEAREST),
-            // FRINTX and FRINTI.
-            6 | 7 => Rounding::Control,
-            1 => Rounding::Host(UP),
-            2 => Rounding::Host(DOWN),
-            3 => Rounding::Host(TRUNCATE),
-            4 => Rounding::TiesAway,
-            _ => return None,
-        };
         return Some(HalfOperation::Shared(Operation::Round {
-            rounding,
+            rounding: scalar_rounding(word)?,
             exact: word.field(15, 3) == 6,
         }));
     }
@@ -184,10 +184,8 @@ fn decode_vector(word: Word) -> Option<(bool, HalfOperation)> {
         }
         let operation = two_registers_operation(word, scalar, OpWidth::W16)?;
         return match operation {
-            // The exponent of FRECPX depends on the type.
-            Operation::Estimate(Estimate::ReciprocalExponent) | Operation::RoundToWidth { .. } => {
-                None
-            }
+            // The sign has no single-precision arithmetic.
+            Operation::RoundToWidth { .. } | Operation::Sign { .. } => None,
             _ => Some(shared((scalar, operation))),
         };
     }
@@ -245,7 +243,14 @@ impl HalfInstruction {
     }
 
     pub(super) fn is_inline(&self, host: &HostFeatures, controls: FloatControls) -> bool {
-        host.f16c && host.avx && host.sse42 && controls.has_ieee_halves()
+        // With AH, the steps round to nearest and raise no exception.
+        let is_step = matches!(
+            self.operation,
+            HalfOperation::Shared(Operation::ReciprocalStep { .. })
+        );
+        let is_exact =
+            controls.has_ieee_halves() && !(is_step && controls.has_alternate_handling());
+        host.f16c && host.avx && host.sse42 && is_exact
     }
 }
 
@@ -287,13 +292,34 @@ impl Aarch64X86_64Lowerer {
                 self.emit_scale(X2, -i32::from(fraction));
                 slow.push(self.emit_half_result());
                 self.end_float(&mut slow);
-                self.write_extent(word.vd(), X2, 2)?;
+                self.write_encoded_result(word, 2)?;
+                return Ok(slow);
+            }
+            HalfOperation::FromFloat { double } => {
+                let source = self.read_vector(word.vn(), X0)?;
+                self.emit_convert_to_half(double, source, &mut slow);
+                self.end_float(&mut slow);
+                self.write_encoded_result(word, 2)?;
+                return Ok(slow);
+            }
+            HalfOperation::ToFloat { double } => {
+                let source = self.read_vector(word.vn(), X0)?;
+                self.emit_convert_from_half(double, source, &mut slow);
+                self.end_float(&mut slow);
+                self.write_encoded_result(word, if double { 8 } else { 4 })?;
+                return Ok(slow);
+            }
+            // Its exponent depends on the type.
+            HalfOperation::Shared(Operation::Estimate(Estimate::ReciprocalExponent)) => {
+                let source = self.read_vector(word.vn(), X0)?;
+                slow.extend(self.emit_reciprocal_exponent(OpWidth::W16, source));
+                self.write_encoded_result(word, 2)?;
                 return Ok(slow);
             }
             HalfOperation::Reduce(op) => {
                 slow.extend(self.emit_half_reduction(word, op, extent)?);
                 self.end_float(&mut slow);
-                self.write_extent(word.vd(), X2, 2)?;
+                self.write_encoded_result(word, 2)?;
                 return Ok(slow);
             }
             _ => {}
@@ -318,7 +344,7 @@ impl Aarch64X86_64Lowerer {
             }
         };
         self.end_float(&mut slow);
-        self.write_extent(word.vd(), X2, bytes)?;
+        self.write_encoded_result(word, bytes)?;
         Ok(slow)
     }
 
@@ -365,7 +391,9 @@ impl Aarch64X86_64Lowerer {
                 slow.push(self.emit_half_result());
                 return Ok(slow);
             }
-            HalfOperation::Reduce(_) => unreachable!("lowered as a whole"),
+            HalfOperation::Reduce(_)
+            | HalfOperation::FromFloat { .. }
+            | HalfOperation::ToFloat { .. } => unreachable!("lowered as a whole"),
         };
         match operation {
             Operation::Binary {
@@ -492,14 +520,20 @@ impl Aarch64X86_64Lowerer {
                     self.sse(PCMPGTD, X4, X3);
                     slow.push(self.emit_jump_if_any(FOUR_SINGLES, X4));
                 }
-                slow.push(self.emit_estimate(estimate, FOUR_SINGLES, X0));
+                slow.extend(self.emit_estimate(estimate, FOUR_SINGLES, X0));
             }
             Operation::Widen { .. }
             | Operation::Narrow { .. }
             | Operation::Estimate(Estimate::ReciprocalExponent)
             | Operation::RoundToWidth { .. }
             | Operation::FusedLong { .. }
-            | Operation::FusedBfloat { .. } => {
+            | Operation::FusedBfloat { .. }
+            | Operation::SquareRoot
+            | Operation::Sign { .. }
+            | Operation::MultiplyNegated
+            | Operation::FusedScalar { .. }
+            | Operation::Convert
+            | Operation::Reduce(_) => {
                 return Err(LowerError::UnsupportedOp {
                     op: format!("AArch64 instruction {:#010x}", word.0),
                 });
@@ -741,7 +775,8 @@ mod tests {
         let add = binary(FloatBinary::Add, vectors);
         let add_pair = binary(FloatBinary::Add, Operands::Pairs);
         let maximum = HalfOperation::Reduce(FloatBinary::Maximum);
-        let estimate = HalfOperation::Shared(Operation::Estimate(Estimate::Reciprocal));
+        let [estimate, exponent] = [Estimate::Reciprocal, Estimate::ReciprocalExponent]
+            .map(|estimate| HalfOperation::Shared(Operation::Estimate(estimate)));
         for (word, expected) in [
             // fadd v0.4h, v1.4h, v2.4h and fadd h0, h1, h2
             (0x0e42_1420, Some((add, Low))),
@@ -767,13 +802,23 @@ mod tests {
                     Scalar,
                 )),
             ),
+            // fcvt h8, d6 and fcvt d6, h8
+            (
+                0x1e63_c0c8,
+                Some((HalfOperation::FromFloat { double: true }, Scalar)),
+            ),
+            (
+                0x1ee2_c106,
+                Some((HalfOperation::ToFloat { double: true }, Scalar)),
+            ),
             // fadd v0.4s, v1.4s, v2.4s and fadd s0, s1, s2
             (0x4e22_d420, None),
             (0x1e22_2820, None),
             // frecpe v28.4h, v28.4h
             (0x0ef9_db9c, Some((estimate, Low))),
-            // frecpx h27, h25 and fcmp h1, h2
-            (0x5ef9_fb3b, None),
+            // frecpx h27, h25
+            (0x5ef9_fb3b, Some((exponent, Scalar))),
+            // fcmp h1, h2
             (0x1ee2_2020, None),
             // fcmla v3.4h, v3.4h, v19.h[2], #90 without that element
             (0x2f53_3863, None),

@@ -310,7 +310,7 @@ fn accesses_in_a_virtual_machine_need_no_transaction() {
 }
 
 /// Packets with two accesses of the same bytes.
-const OVERLAPS: [(&str, &[u32]); 7] = [
+const OVERLAPS: [(&str, &[u32]); 11] = [
     (
         "{ memw(r1+#0) = r7 ; vmem(r0+#0) = v1 }",
         &[0xa181_4700, 0x2820_c001],
@@ -330,6 +330,23 @@ const OVERLAPS: [(&str, &[u32]); 7] = [
     (
         "{ memw(r1+#0) = r7 ; r4 = memw(r0+#0) }:mem_noshuf",
         &[0xa181_4700, 0x9180_c004],
+    ),
+    (
+        "{ memb(r1+#3) = r7 ; r5:4 = memd(r0+#0) }:mem_noshuf",
+        &[0xa101_4703, 0x91c0_c004],
+    ),
+    (
+        "{ memd(r1+#0) = r9:8 ; r4 = memuh(r0+#6) }:mem_noshuf",
+        &[0xa1c1_4800, 0x9160_c064],
+    ),
+    // The same places in two pages, which only the translation compares.
+    (
+        "{ memw(r0+##0x100000) = r7 ; r4 = memw(r0+#0) }:mem_noshuf",
+        &[0x0001_4000, 0xa180_4700, 0x9180_c004],
+    ),
+    (
+        "{ memh(r1+##-0x100000) = r7 ; r4 = memb(r1+#1) }:mem_noshuf",
+        &[0x0fff_4000, 0xa141_4700, 0x9101_c024],
     ),
     (
         "{ memw(r0+#0) += r7 ; r4 = memw(r1+#0) }",
@@ -381,6 +398,7 @@ fn accesses_of_the_same_bytes_keep_their_order() {
             let label = format!("{name} behind {first:#x}: {stats:?}");
             assert_eq!(interpreter.events, [""; 0], "{label}");
             assert!(share(&regions) > 60, "{label}");
+            assert!(stats.region_callouts <= 2, "{label}");
         }
     }
 }

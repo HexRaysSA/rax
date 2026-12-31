@@ -6,6 +6,7 @@
 //! the entries into native code and the instructions that the interpreter
 //! executed. `empty` is the time of the loop itself.
 
+use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
 use rax_isa_riscv::{NativeOutcome, RiscVCpu, SliceOptions};
@@ -15,6 +16,9 @@ const CODE: u64 = 0x1000;
 const HANDLER: u64 = 0x2000;
 const TABLE: u64 = 0x3000;
 const DATA: u64 = 0x8000;
+/// One page table for each task, and the ring of the tasks in the data.
+const TASK_TABLES: u64 = 0x1_0000;
+const TASKS: u64 = DATA + 0x800;
 /// Virtual address of physical address 0 in user mode.
 const USER: u64 = 1 << 30;
 /// Address behind the memory. An access ends the run.
@@ -26,6 +30,8 @@ const UNKNOWN: u32 = 0xffff_ffff;
 const ECALL: u32 = 0x0000_0073;
 const SRET: u32 = 0x1020_0073;
 const MRET: u32 = 0x3020_0073;
+/// `auipc t1, 0`
+const AUIPC_T1: u32 = 0x0000_0317;
 const FENCE_I: u32 = 0x0000_100f;
 const SFENCE_VMA: u32 = 0x1200_0073;
 const SFENCE_VMA_A5: u32 = 0x1207_8073;
@@ -39,6 +45,7 @@ const SEPC: u32 = 0x141;
 const SIP: u32 = 0x144;
 const SATP: u32 = 0x180;
 const MEDELEG: u32 = 0x302;
+const MSTATUS: u32 = 0x300;
 const MISA: u32 = 0x301;
 const MIP: u32 = 0x344;
 const MTVEC: u32 = 0x305;
@@ -123,6 +130,10 @@ impl Memory for Ram {
     fn code_epoch(&self) -> u64 {
         self.0.code_epoch()
     }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.0.code_epoch_counter()
+    }
 }
 
 struct Case {
@@ -133,6 +144,9 @@ struct Case {
     privilege: Priv,
     /// Sv39 with a supervisor and a user mapping of all memory.
     translated: bool,
+    /// Address spaces with these mappings. Register `s2` points to the value of
+    /// `satp` for the next one, which the address of the one after it follows.
+    tasks: u64,
     /// The supervisor handles traps of user mode.
     delegates: bool,
     /// Value of `frm`.
@@ -149,6 +163,7 @@ impl Case {
             handler: Vec::new(),
             privilege,
             translated: false,
+            tasks: 0,
             delegates: true,
             rounding: 0,
             operands: [1.5f64, 0.1].map(f64::to_bits),
@@ -173,6 +188,7 @@ fn hart(case: &Case, passes: u64) -> RiscVCpu {
     let mut config = RiscVConfig::rv64gc();
     config.isa = Isa {
         zicbom: true,
+        zfh: true,
         ..config.isa
     };
     let mut cpu = RiscVCpu::new(config, Box::new(Ram(FlatMemory::new(0, 0x4_0000))));
@@ -194,6 +210,22 @@ fn hart(case: &Case, passes: u64) -> RiscVCpu {
         }
         cpu.csr_write(SATP as u16, 8 << 60 | TABLE >> 12).unwrap();
     }
+    for task in 0..case.tasks {
+        // All address spaces have the mapping of the supervisor.
+        let table = TASK_TABLES + 0x1000 * task;
+        for (index, flags) in [(0, 0xefu64), (1, 0xdf)] {
+            cpu.write_memory(table + 8 * index, &flags.to_le_bytes())
+                .unwrap();
+        }
+        let satp = 8 << 60 | (task + 1) << 44 | table >> 12;
+        let next = TASKS + 16 * ((task + 1) % case.tasks);
+        for (offset, value) in [(0, satp), (8, next)] {
+            cpu.write_memory(TASKS + 16 * task + offset, &value.to_le_bytes())
+                .unwrap();
+        }
+    }
+    cpu.set_x(18, TASKS);
+    cpu.set_x(19, USER + DATA);
     cpu.csr_write(STVEC as u16, HANDLER).unwrap();
     cpu.csr_write(MTVEC as u16, HANDLER).unwrap();
     if case.delegates {
@@ -203,6 +235,8 @@ fn hart(case: &Case, passes: u64) -> RiscVCpu {
     cpu.set_x(14, DATA + 0x1000 - 12);
     cpu.set_x(15, DATA);
     cpu.set_x(16, 8);
+    // The machine as the previous privilege in `mstatus`.
+    cpu.set_x(17, 0b11 << 11);
     cpu.set_x(31, OUTSIDE);
     cpu.set_vreg(0, &[0xff; 16]);
     cpu.set_vreg(16, &(8u128 << 64).to_le_bytes());
@@ -228,7 +262,7 @@ fn run(case: &Case, passes: u64) -> Measurement {
     let start = Instant::now();
     while cpu.x(5) != 0 {
         let exit = match cpu.run_native_slice(1 << 20, &options).outcome {
-            NativeOutcome::Boundary => continue,
+            NativeOutcome::Boundary | NativeOutcome::Device(_) => continue,
             NativeOutcome::Interpret => cpu.step(),
             NativeOutcome::Exit(exit) => exit,
         };
@@ -259,6 +293,25 @@ fn privileged_cases() -> Vec<Case> {
         csr(1, 6, SSCRATCH, 6),
         SRET,
     ];
+    // The supervisor returns to the next task.
+    let switching = |name, tasks, fence: Option<u32>| {
+        let mut handler = vec![
+            csr(1, 6, SSCRATCH, 6),
+            csr(2, 7, SEPC, 0),
+            addi(7, 7, 4),
+            csr(1, 0, SEPC, 7),
+            ld(7, 18),
+            i_type(0x03, 3, 18, 18, 8),
+            csr(1, 0, SATP, 7),
+        ];
+        handler.extend(fence);
+        handler.extend([csr(1, 6, SSCRATCH, 6), SRET]);
+        Case {
+            handler,
+            tasks,
+            ..Case::new(name, User, &[ld(6, 19), ECALL]).translated()
+        }
+    };
     let machine_handler = vec![csr(2, 7, MEPC, 0), addi(7, 7, 4), csr(1, 0, MEPC, 7), MRET];
     let read = |register| [csr(2, 6, register, 0)];
     vec![
@@ -280,6 +333,10 @@ fn privileged_cases() -> Vec<Case> {
             delegates: false,
             ..Case::new("ecall s-m-s sv39", Supervisor, &[ECALL]).translated()
         },
+        switching("switch 2 tasks", 2, None),
+        switching("switch 2, sfence", 2, Some(SFENCE_VMA)),
+        switching("switch 6 tasks", 6, None),
+        switching("switch 32 tasks", 32, None),
         Case::new("fence.i", Supervisor, &[FENCE_I]),
         Case::new("sfence.vma", Supervisor, &[SFENCE_VMA]).translated(),
         Case::new("sfence.vma a5", Supervisor, &[SFENCE_VMA_A5]).translated(),
@@ -297,6 +354,22 @@ fn privileged_cases() -> Vec<Case> {
             &[csr(2, 6, SATP, 0), csr(1, 0, SATP, 6)],
         )
         .translated(),
+        Case::new(
+            "csrc csrs mpp",
+            Machine,
+            &[csr(3, 0, MSTATUS, 17), csr(2, 0, MSTATUS, 17)],
+        ),
+        Case::new(
+            "mret m-m",
+            Machine,
+            &[
+                csr(2, 0, MSTATUS, 17),
+                AUIPC_T1,
+                addi(6, 6, 16),
+                csr(1, 0, MEPC, 6),
+                MRET,
+            ],
+        ),
         Case::new("csrr medeleg", Machine, &read(MEDELEG)),
         Case::new("csrr misa", Machine, &read(MISA)),
         Case::new("csrr mip", Machine, &read(MIP)),
@@ -348,15 +421,55 @@ fn rounding_cases() -> Vec<Case> {
     const VFDIV: u32 = 0b100000 << 26 | VECTOR;
     const VFMACC: u32 = 0b101100 << 26 | VECTOR;
     const VFREDUSUM: u32 = 0b000001 << 26 | VECTOR;
+    const TOWARD_ZERO: u32 = 1;
+    /// `fa0 = fa1`, converted from binary64 to binary32.
+    const FCVT_S_D: u32 = 0x20;
     let scalar = |name, word| Case::new(name, Priv::User, &[word]);
+    // The instruction names another mode than `frm` does.
+    let mixed = |name, word| Case {
+        rounding: TOWARD_ZERO,
+        ..Case::new(name, Priv::User, &[word])
+    };
     let away = |name, body: &[u32]| Case {
         rounding: AWAY,
         ..Case::new(name, Priv::User, body)
     };
     let vector = |name, word| away(name, &[one_register(3), word]);
+    /// `fmv.x.d a1, fa1`, which has too many digits for a binary64 number, and
+    /// `fcvt.d.l fa0, a1` or `fcvt.s.l fa0, a1`.
+    const MOVE: u32 = 0x71 << 25 | 11 << 15 | 11 << 7 | 0x53;
+    let from_integer = |format: u32, rm| [MOVE, float(0x68 | format, 2, rm)];
     vec![
         scalar("fmadd.d rtz", FMADD_D | 1 << 12),
         scalar("fmadd.d rmm", FMADD_D | AWAY << 12),
+        scalar("fcvt.s.d rtz", float(FCVT_S_D, 1, TOWARD_ZERO)),
+        Case::new("fcvt.d.l rtz", Priv::User, &from_integer(1, TOWARD_ZERO)),
+        Case::new("fcvt.s.l rtz", Priv::User, &from_integer(0, TOWARD_ZERO)),
+        Case {
+            rounding: TOWARD_ZERO,
+            ..Case::new(
+                "fcvt.d.l rtz/rtz",
+                Priv::User,
+                &from_integer(1, TOWARD_ZERO),
+            )
+        },
+        Case {
+            rounding: TOWARD_ZERO,
+            ..Case::new(
+                "fcvt.s.l rtz/rtz",
+                Priv::User,
+                &from_integer(0, TOWARD_ZERO),
+            )
+        },
+        mixed("fsqrt.d rne/rtz", float(0x2d, 0, 0)),
+        mixed("fmul.s rne/rtz", float(0x08, 12, 0)),
+        mixed("fadd.d rne/rtz", float(0x01, 12, 0)),
+        mixed("fadd.d rtz/rtz", float(0x01, 12, TOWARD_ZERO)),
+        mixed("fmul.d rup/rtz", float(0x09, 12, 3)),
+        mixed("fdiv.d rne/rtz", float(0x0d, 12, 0)),
+        mixed("fmadd.d rne/rtz", FMADD_D),
+        mixed("fmadd.d rmm/rtz", FMADD_D | AWAY << 12),
+        mixed("fcvt.s.d rne/rtz", float(FCVT_S_D, 1, 0)),
         away("fadd.d frm", &[float(0x01, 12, DYNAMIC)]),
         away("fmul.d frm", &[float(0x09, 12, DYNAMIC)]),
         away("fmadd.d frm", &[FMADD_D | DYNAMIC << 12]),
@@ -377,6 +490,9 @@ fn range_cases() -> Vec<Case> {
     /// The exact product of these is `2^-1022 * (1 - 2^-55.5)`, which rounds to
     /// the smallest normal number.
     const FACTORS: [u64; 2] = [0x1f4a_3174_cbc5_5bb2, 0x20b3_8c0c_8f87_03d1];
+    /// The exponents of these are near the ends of the range.
+    const LARGE: [u64; 2] = [0x7fd4_3174_cbc5_5bb2, 0x7fc3_8c0c_8f87_03d1];
+    const SMALL: [u64; 2] = [0x000a_3174_cbc5_5bb2, 0x0023_8c0c_8f87_03d1];
     /// `v28 = v24 * v25`
     const VFMUL: u32 = 0b100100 << 26 | 1 << 25 | 24 << 20 | 25 << 15 | 1 << 12 | 28 << 7 | 0x57;
     /// `vfncvt.rod.f.f.w v28, v24`
@@ -392,6 +508,40 @@ fn range_cases() -> Vec<Case> {
     };
     vec![
         case("fmul.d least", &[float(0x09, 12, 7)], FACTORS),
+        case("fmul.d least rtz", &[float(0x09, 12, 1)], FACTORS),
+        case("fadd.d most rtz", &[float(0x01, 12, 1)], LARGE),
+        case("fdiv.d small rtz", &[float(0x0d, 12, 1)], SMALL),
+        case("fsqrt.d small rtz", &[float(0x2d, 0, 1)], SMALL),
+        case(
+            "fmadd.d small rtz",
+            &[12 << 27 | 1 << 25 | 12 << 20 | 11 << 15 | 1 << 12 | 10 << 7 | 0x43],
+            SMALL,
+        ),
+        case(
+            "fcvt.s.d end rtz",
+            &[float(0x20, 1, 1)],
+            [(0.999_999_999 * f64::from(f32::MIN_POSITIVE)).to_bits(), 0],
+        ),
+        case(
+            "fcvt.s.d least rtz",
+            &[float(0x20, 1, 1)],
+            [1e-40f64.to_bits(), 0],
+        ),
+        case(
+            "fcvt.s.d least rmm",
+            &[float(0x20, 1, 4)],
+            [1e-40f64.to_bits(), 0],
+        ),
+        case(
+            "fcvt.h.d least rtz",
+            &[float(0x22, 1, 1)],
+            [1e-6f64.to_bits(), 0],
+        ),
+        case(
+            "fcvt.s.d most rdn",
+            &[float(0x20, 1, 2)],
+            [1e40f64.to_bits(), 0],
+        ),
         case("vfmul.vv least", &[one_register(3), VFMUL], FACTORS),
         case(
             "vfncvt.rod e16",

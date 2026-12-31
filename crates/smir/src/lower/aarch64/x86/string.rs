@@ -3,7 +3,9 @@
 //! A repeated instruction commits the index registers and the count after each
 //! element, as the architecture requires. If an element faults or needs the
 //! interpreter, the interpreter continues with the registers of that element.
-//! The status flags keep their values until the last comparison.
+//! The status flags keep their values until the last comparison. Moves and stores
+//! handle all elements within a page at once, see
+//! [`string_blocks`](super::string_blocks).
 
 use crate::ir::flags::FlagUpdate;
 use crate::ir::ops::{OpKind, SmirOp, X86RepMode, X86StringKind};
@@ -14,34 +16,35 @@ use super::alu::Operand;
 use super::asm::Label;
 use super::memory::{EffectiveAddress, SegmentBase, Source, access_size};
 use super::state::{ALL, MAPPED_GPRS, guest_gpr};
+use super::string_blocks::BlockLabels;
 use super::system::{FLAGS_SHADOW, rflags};
 use super::{
-    RegionEmitter, S0, S1, STATE, X86_CALLOUT_MOVS, X86_CALLOUT_SIZE_SHIFT, X86_CALLOUT_STOS,
-    scalar_bits, unsupported,
+    RegionEmitter, S0, S1, STATE, X86_CALLOUT_ADDRESS_SHIFT, X86_CALLOUT_MOVS,
+    X86_CALLOUT_SEGMENT_SHIFT, X86_CALLOUT_SIZE_SHIFT, X86_CALLOUT_STOS, scalar_bits, unsupported,
 };
 
-/// log2 of the largest count that repeated moves and stores run natively in
-/// flat 64-bit memory. The runtime copies longer blocks page by page.
-const INLINE_COUNT_BITS: u32 = 6;
+/// log2 of the number of elements that the runtime moves and stores faster than
+/// native code if they are not in a block.
+const RUNTIME_COUNT_BITS: u32 = 6;
 
 /// Operands of one element in host registers.
-struct StringOperands {
-    kind: X86StringKind,
+pub(super) struct StringOperands {
+    pub kind: X86StringKind,
     /// log2 of the element size.
-    size: u32,
-    address_bits: u32,
-    accumulator: VReg,
-    source: u8,
-    destination: u8,
-    count: u8,
-    source_segment: Option<SegmentBase>,
-    destination_segment: Option<SegmentBase>,
+    pub size: u32,
+    pub address_bits: u32,
+    pub accumulator: VReg,
+    pub source: u8,
+    pub destination: u8,
+    pub count: u8,
+    pub source_segment: Option<SegmentBase>,
+    pub destination_segment: Option<SegmentBase>,
     /// Distance to the next element, negative if DF is set.
-    step: u8,
+    pub step: u8,
     /// Element at the source index.
-    first: u8,
+    pub first: u8,
     /// Element at the destination index.
-    second: u8,
+    pub second: u8,
 }
 
 impl StringOperands {
@@ -49,7 +52,7 @@ impl StringOperands {
         8 << self.size
     }
 
-    fn reads_source(&self) -> bool {
+    pub(super) fn reads_source(&self) -> bool {
         !matches!(self.kind, X86StringKind::Stos | X86StringKind::Scas)
     }
 
@@ -59,6 +62,26 @@ impl StringOperands {
 
     fn compares(&self) -> bool {
         matches!(self.kind, X86StringKind::Scas | X86StringKind::Cmps)
+    }
+
+    /// Address of the next element of the source.
+    pub(super) fn source_address(&self, mode32: bool) -> EffectiveAddress {
+        let segment = self.source_segment;
+        EffectiveAddress::segmented(self.source, self.address_bits, segment, mode32)
+    }
+
+    /// Address of the next element of the destination.
+    pub(super) fn destination_address(&self, mode32: bool) -> EffectiveAddress {
+        let segment = self.destination_segment;
+        EffectiveAddress::segmented(self.destination, self.address_bits, segment, mode32)
+    }
+
+    /// Sizes and source segment for [`X86_CALLOUT_MOVS`].
+    fn callout_info(&self) -> u64 {
+        let size = u64::from(self.size) << X86_CALLOUT_SIZE_SHIFT;
+        let addresses = u64::from(self.address_bits / 32) << X86_CALLOUT_ADDRESS_SHIFT;
+        let segment = self.source_segment.map_or(0, SegmentBase::callout_number);
+        size | addresses | segment << X86_CALLOUT_SEGMENT_SHIFT
     }
 }
 
@@ -138,16 +161,8 @@ impl RegionEmitter<'_> {
     /// Transfer one element. Guest registers other than the accumulator of
     /// LODS keep their values.
     fn emit_string_accesses(&mut self, operands: &StringOperands) -> Result<(), LowerError> {
-        let address = |register, segment| {
-            EffectiveAddress::segmented(
-                register,
-                operands.address_bits,
-                segment,
-                self.options.mode32,
-            )
-        };
-        let source = address(operands.source, operands.source_segment);
-        let destination = address(operands.destination, operands.destination_segment);
+        let source = operands.source_address(self.options.mode32);
+        let destination = operands.destination_address(self.options.mode32);
         let size = operands.size;
         if operands.reads_source() {
             self.emit_load(&source, size, false, operands.first)?;
@@ -204,7 +219,7 @@ impl RegionEmitter<'_> {
 
     /// Host register that is zero if the count is, for a test of its low 32 or
     /// all 64 bits.
-    fn string_count(&mut self, operands: &StringOperands) -> u8 {
+    pub(super) fn string_count(&mut self, operands: &StringOperands) -> u8 {
         if operands.address_bits != 16 {
             return operands.count;
         }
@@ -222,28 +237,35 @@ impl RegionEmitter<'_> {
         let head = self.asm.label();
         let last = self.asm.label();
         let done = self.asm.label();
+        let block_name = match operands.kind {
+            X86StringKind::Movs => Some(X86_CALLOUT_MOVS),
+            X86StringKind::Stos => Some(X86_CALLOUT_STOS),
+            _ => None,
+        };
+        // Where to go with the elements that are left.
+        let next = if block_name.is_some() {
+            self.asm.label()
+        } else {
+            head
+        };
 
         let count = self.string_count(operands);
         if address_width == OpWidth::W32 {
-            self.asm.cbnz(false, count, head);
+            self.asm.cbnz(false, count, next);
             self.emit_empty_string(operands);
             self.asm.b(done);
         } else {
             self.asm.cbz(x, count, done);
         }
-        let is_flat = x && operands.source_segment.is_none();
-        let block_name = match operands.kind {
-            X86StringKind::Movs if is_flat => Some(X86_CALLOUT_MOVS),
-            X86StringKind::Stos if is_flat => Some(X86_CALLOUT_STOS),
-            _ => None,
-        };
         if let Some(name) = block_name {
-            let size = u64::from(operands.size) << X86_CALLOUT_SIZE_SHIFT;
-            self.records[self.insn.record].callout_info |= name | size;
-            let long = self.cold_callout(None);
-            self.asm
-                .lsr_imm(true, S0, operands.count, INLINE_COUNT_BITS);
-            self.asm.cbnz(true, S0, long);
+            self.records[self.insn.record].callout_info |= name | operands.callout_info();
+            let labels = BlockLabels {
+                again: next,
+                element: head,
+                runtime: self.cold_callout(None),
+                done,
+            };
+            self.emit_string_blocks(operands, &labels, RUNTIME_COUNT_BITS)?;
         }
 
         self.asm.bind(head);
@@ -258,7 +280,7 @@ impl RegionEmitter<'_> {
             self.emit_string_flags(operands)?;
             self.settle_flags(ALL);
         } else {
-            self.asm.cbnz(x, count, head);
+            self.asm.cbnz(x, count, next);
         }
         self.asm.bind(done);
         Ok(())

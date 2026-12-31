@@ -1,5 +1,6 @@
 //! Paging access checks and four-level translation and access checks (Intel SDM Vol. 3A, chapter 5).
 
+use super::address_spaces::Walk;
 use super::{
     AccessType, Mmu, PTE_RSVD_MASK, SystemRegisters, TlbEntry, cr0, cr4, efer, flags, privilege,
 };
@@ -178,6 +179,7 @@ impl Mmu {
         let mut writable = true;
         let mut user = true;
         let mut no_execute = false;
+        let mut walk = Walk::default();
         for (level, shift) in [39, 30, 21, 12].into_iter().enumerate() {
             let address = table + ((vaddr >> shift) & 511) * 8;
             let entry = self.read_pte(address)?;
@@ -235,8 +237,14 @@ impl Mmu {
                     self.large_pages.insert(vaddr, shift as u8);
                 }
                 self.tlb[tlb_index] = TlbEntry { dirty, ..mapping };
+                if mapping.generation == self.tlb_generation {
+                    let status = flags::ACCESSED | if dirty { flags::DIRTY } else { 0 };
+                    walk.push(address, entry | status);
+                    self.address_spaces.record(&walk);
+                }
                 return Ok(mapping.phys_base | (vaddr & offset_mask));
             }
+            walk.push(address, entry | flags::ACCESSED);
             table = entry & ADDRESS_MASK;
         }
         Err(Error::Emulator(
@@ -245,7 +253,7 @@ impl Mmu {
     }
 
     #[inline(always)]
-    fn read_pte(&self, paddr: u64) -> Result<u64> {
+    pub(super) fn read_pte(&self, paddr: u64) -> Result<u64> {
         if let Some(ptr) = self.ram_ptr::<8>(paddr)
             && (ptr & 7) == 0
         {

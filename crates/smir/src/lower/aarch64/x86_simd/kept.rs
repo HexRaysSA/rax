@@ -107,6 +107,14 @@ impl KeptValues {
         self.entries.iter().any(|(_, other)| *other == register)
     }
 
+    /// Whether the registers hold all values of `other` where it has them.
+    pub(in super::super) fn includes(&self, other: &Self) -> bool {
+        other
+            .entries
+            .iter()
+            .all(|entry| self.entries.contains(entry))
+    }
+
     /// The values that two states have in the same registers.
     pub(in super::super) fn intersection(&self, other: &Self) -> Self {
         let entries = self.entries.iter();

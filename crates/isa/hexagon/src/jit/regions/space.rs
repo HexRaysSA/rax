@@ -10,8 +10,8 @@
 //! them. Only a changed word drops the translations made from it.
 use super::code::Page;
 use super::*;
-use crate::HexagonHardware;
 use crate::hardware::tlb::KnownEntries;
+use crate::{HexagonHardware, HexagonPrivilege};
 use rax_smir::lower::cross::hexagon::region::PageSet;
 use std::ops::RangeInclusive;
 
@@ -28,8 +28,10 @@ pub(super) enum Mapping {
     Flat,
     /// Active map of a virtual machine, and whether it runs a user program.
     Virtual(AddressSpace, bool),
-    /// Fields of SSR and SYSCFG, and the version of the translation buffer.
+    /// Mode, fields of SSR and SYSCFG, and the version of the translation
+    /// buffer.
     Monitor {
+        privilege: HexagonPrivilege,
         status: u32,
         config: u32,
         entries: u64,
@@ -41,11 +43,12 @@ impl Mapping {
         if let Some(vm) = &cpu.hvm {
             return Self::Virtual(vm.map, vm.user);
         }
-        // SSR.{ASID,UM,EX,GM,XA,XE}, and the enables of the MMU and of the
-        // instruction cache.
-        const STATUS: u32 = 0x7f << 8 | 0b1011 << 16 | 0b1_0111 << 27;
+        // SSR.{ASID,XA,XE}, and the enables of the MMU and of the instruction
+        // cache.
+        const STATUS: u32 = 0x7f << 8 | 0b1_0111 << 27;
         const CONFIG: u32 = 0b11;
         cpu.hardware().map_or(Self::Flat, |hw| Self::Monitor {
+            privilege: hw.privilege(),
             status: hw.read(6) & STATUS,
             config: hw.read(18) & CONFIG,
             entries: hw.table_versions()[0],
@@ -56,7 +59,13 @@ impl Mapping {
     /// space follows its changes.
     fn shares_space(&self, other: &Self) -> bool {
         let without_entries = |mapping: &Self| match *mapping {
-            Self::Monitor { status, config, .. } => Self::Monitor {
+            Self::Monitor {
+                privilege,
+                status,
+                config,
+                ..
+            } => Self::Monitor {
+                privilege,
                 status,
                 config,
                 entries: 0,
@@ -403,6 +412,7 @@ impl Space {
         self.linked.predicates |= changed.predicates;
         self.linked.guest |= changed.guest;
         self.linked.supervisor |= changed.supervisor;
+        self.linked.counters |= changed.counters;
         self.linked_uses.vectors |= used.vectors;
         self.linked_uses.vector_predicates |= used.vector_predicates;
         self.linked_uses.guest |= used.guest;

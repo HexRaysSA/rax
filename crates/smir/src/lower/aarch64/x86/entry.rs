@@ -226,6 +226,8 @@ impl RegionEmitter<'_> {
         self.emit_save_flags();
         self.emit_save_general();
         self.emit_release_vectors(0);
+        // As in the region, for the interpreter call.
+        self.emit_take_pass();
         self.emit_store_count(0);
         let asm = &mut self.asm;
         asm.mov(true, 0, STATE);
@@ -250,9 +252,11 @@ impl RegionEmitter<'_> {
         // Without a successor, the thunk does not return.
         asm.b(callout);
         asm.bind(found);
-        asm.br(S2);
-        asm.bind(none);
-        asm.mov(true, S0, guest_pc);
-        asm.mov(true, S1, reason);
+        self.emit_give_pass();
+        self.asm.br(S2);
+        self.asm.bind(none);
+        self.emit_give_pass();
+        self.asm.mov(true, S0, guest_pc);
+        self.asm.mov(true, S1, reason);
     }
 }

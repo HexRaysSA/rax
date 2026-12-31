@@ -7,9 +7,12 @@
 //! position. A failing program is reduced to the instructions that it needs.
 
 use super::encodings::{Side, difference, every_extension};
+use super::tags::tag_data;
 use super::*;
+use crate::aarch64::execute::{simd, sve};
 use crate::aarch64::jit::plan::{Execution, Planner};
 use crate::aarch64::jit::tests::walker::{Encoding, Random, a64_encodings};
+use crate::aarch64::jit::words::is_scalable;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind};
 use rax_smir::ir::types::{ArchReg, ArmReg, VReg};
@@ -28,7 +31,7 @@ const ENTRIES: usize = 12;
 /// Instructions that the interpreter runs to record the paths of a program.
 const PRACTISE: usize = 200;
 
-fn setting(name: &str, default: u64) -> u64 {
+pub(super) fn setting(name: &str, default: u64) -> u64 {
     std::env::var(name).map_or(default, |value| value.parse().unwrap())
 }
 
@@ -251,7 +254,7 @@ fn code(body: &[u32]) -> Vec<u32> {
     words.push(0xd100_0400 | COUNTER << 5 | COUNTER); // sub x26, x26, #1
     let back = (words.len() as u32).wrapping_neg() & 0x7_ffff;
     words.push(0xb500_0000 | back << 5 | COUNTER); // cbnz x26, start
-    words.extend([ADD_X0_1, BRK]);
+    words.extend([ADD_X0_1, UDF]);
     words
 }
 
@@ -268,6 +271,10 @@ fn prepare(side: &mut Side, body: &[u32], el: u8, seed: u64) {
     [registers.esr, registers.far, registers.elr, registers.spsr] = [0; 4];
     if random.below(4) != 0 {
         cpu.fpcr = 0;
+    }
+    // A program seldom ends because streaming mode forbids an instruction.
+    if random.below(8) != 0 && body.iter().any(|&word| is_forbidden(word)) {
+        cpu.svcr &= 2;
     }
     let [status, controls @ ..] = STATUS_VALUES;
     cpu.set_x(status as u8, random.next());
@@ -286,6 +293,9 @@ fn prepare(side: &mut Side, body: &[u32], el: u8, seed: u64) {
             _ => 16 * random.below(0x100),
         };
         cpu.set_x(base as u8, page + offset);
+    }
+    if cpu.memory.has_allocation_tags() {
+        tag_data(cpu, BASES, random.below(16));
     }
     cpu.clear_jit_cache();
     // Some accesses do not compare their page with the recent one of the register.
@@ -503,7 +513,7 @@ fn neighbouring_access(random: &mut Random) -> u32 {
 
 /// Add accesses that lie close to each other, so that several can use one
 /// address translation. Many cross into a page with other permissions.
-fn access_neighbours(random: &mut Random, body: &mut Vec<u32>) {
+pub(super) fn access_neighbours(random: &mut Random, body: &mut Vec<u32>) {
     for _ in 0..4 + random.below(24) {
         let position = random.below(body.len() as u64 + 1) as usize;
         // There is no store between the two instructions of an exclusive sequence.
@@ -563,15 +573,28 @@ fn programs_with_every_extension_match_the_interpreter() {
     compare_programs_with(Setup::at(1).sctlr, add_extensions, access_neighbours);
 }
 
-/// Most programs have one mode from start to end. Its instructions include outer
-/// products and those that change the mode.
+/// The programs of [`programs_with_every_extension_match_the_interpreter`] leave
+/// streaming mode for the instructions that are illegal in it. These ones do
+/// without most of them.
 #[test]
 fn programs_in_streaming_mode_match_the_interpreter() {
-    let configure = |cpu: &mut AArch64Cpu| {
-        add_extensions(cpu);
-        cpu.restore_streaming_state(3, [0; 16]);
-    };
-    compare_programs_with(Setup::at(1).sctlr, configure, |_, _| {});
+    compare_programs_with(Setup::at(1).sctlr, add_extensions, |random, body| {
+        for word in body {
+            if is_forbidden(*word) && random.below(64) != 0 {
+                *word = NOP;
+            }
+        }
+    });
+}
+
+/// Whether a CPU with every extension takes an exception for `word` in streaming
+/// mode.
+fn is_forbidden(word: u32) -> bool {
+    if is_scalable(word) {
+        sve::streaming::is_illegal_in_streaming_mode(word, every_extension())
+    } else {
+        simd::streaming::is_illegal_in_streaming_mode(word)
+    }
 }
 
 #[test]
@@ -600,7 +623,7 @@ fn programs_with_vectors_of_256_bits_match_the_interpreter() {
     });
 }
 
-fn add_extensions(cpu: &mut AArch64Cpu) {
+pub(super) fn add_extensions(cpu: &mut AArch64Cpu) {
     cpu.config.features = every_extension();
 }
 

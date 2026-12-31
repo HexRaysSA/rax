@@ -29,7 +29,7 @@ impl X86_64Vcpu {
     ) {
         let slice = region.max_slice_insns.unwrap_or(1);
         self.jit_run_native(region, None, slice.saturating_mul(iterations.max(1)));
-        let _ = self.jit_host.take_fault();
+        let _ = self.jit_take_fault();
     }
 
     /// Run a region of the region table and the regions that it reaches, for at
@@ -63,6 +63,7 @@ impl X86_64Vcpu {
             return;
         }
         self.jit_enter_region(region);
+        self.jit_clear_resume_flag();
         self.materialize_flags();
         let entry = self.regs.rip;
         let counted = self.jit_host.stats.is_some();
@@ -76,7 +77,8 @@ impl X86_64Vcpu {
         context.recorded = 0;
         context.prepare_jump_cache(self, epoch, cached.map(|region| (entry, region)));
         // The first vector instruction gets the vector state.
-        self.jit_export_state(&mut context, false);
+        self.jit_export_state(&mut context);
+        self.jit_prepare_levels(&mut context);
 
         let mut requests = self.kick.bits_ptr();
         if self.kick.is_pending() {
@@ -90,7 +92,7 @@ impl X86_64Vcpu {
         regs.x[25] = regs.read_tlb_ptr;
         regs.x[26] = regs.write_tlb_ptr;
         regs.x[27] = self.insn_count;
-        regs.retirement_budget = self.insn_count.wrapping_add(limit);
+        regs.allow_x86_retirement(limit);
         regs.exit_request_ptr = requests as u64;
         regs.ctx = &raw mut *self as u64;
 
@@ -111,6 +113,7 @@ impl X86_64Vcpu {
         self.kick.end_direct_stores();
         debug_assert_eq!(context.ext.vectors_live, 0);
 
+        self.jit_follow_level(&mut context);
         self.jit_import_state(&mut context);
         self.regs.rip = context.regs.pc;
         self.insn_count = context.regs.x[27];
@@ -119,6 +122,7 @@ impl X86_64Vcpu {
             stats.count_run(entry, retired, context.regs.exit_reason, started.elapsed());
         }
         self.jit_host.recorded_retirement = context.recorded;
+        self.jit_look_at_distances(&mut context.regs);
         self.jit_host.context = Some(context);
         self.jit_leave_region();
     }

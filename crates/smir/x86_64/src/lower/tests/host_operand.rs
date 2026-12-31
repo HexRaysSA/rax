@@ -13,7 +13,7 @@ use rax_smir::ir::X86LiftMode;
 struct Form {
     /// Instructions execute on the host address of their operand.
     host: bool,
-    /// Blocks outside of loops call the translation.
+    /// Blocks call the translation.
     compact: bool,
     /// The region uses the registers that it does not name.
     borrows: bool,

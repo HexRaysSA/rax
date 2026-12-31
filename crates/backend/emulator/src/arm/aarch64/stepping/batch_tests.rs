@@ -363,6 +363,12 @@ const STORE_LOOP: [u32; 4] = [
     0x17ff_fffd, // b .-12
 ];
 
+/// Whether native code returns after each pass of a loop, which the interpreter
+/// repeats.
+fn is_verifying() -> bool {
+    std::env::var_os("RAX_JIT_VERIFY").is_some()
+}
+
 /// Short batches are native if there is nothing to compare first.
 #[test]
 fn a_short_batch_goes_on_with_the_native_code_of_the_last_one() {
@@ -378,11 +384,17 @@ fn a_short_batch_goes_on_with_the_native_code_of_the_last_one() {
             for _ in 0..50 {
                 compare(&mut batched, &mut stepped, budget, None);
             }
-            // A native batch enters native code once or twice. Single steps of a
-            // process never do, and those of a machine for every instruction.
+            // A native batch enters native code once or twice, or for each pass of
+            // the loop. Single steps of a process never do, and those of a machine
+            // do for all instructions without memory.
             let runs = batched.vcpu.cpu.bounded_native_runs() - before;
+            let passes = budget / STORE_LOOP.len() as u64;
+            let expected = match is_verifying() {
+                true => 50 * passes..=50 * passes,
+                false => 50..=100,
+            };
             assert_eq!(
-                (50..=100).contains(&runs),
+                expected.contains(&runs),
                 is_native,
                 "{kind:?} budget {budget} continues {continues}: {runs}"
             );
@@ -504,23 +516,49 @@ fn only_a_store_ends_a_reservation_of_native_code_between_batches() {
     }
 }
 
+/// The other thread sees in guest memory how many passes of the loop are done.
 #[test]
 fn a_request_of_another_thread_ends_a_batch() {
     use rax_core::sync::kick_bits;
+    use std::sync::mpsc::{TryRecvError, channel};
+
+    /// Passes of the loop in front of the request.
+    const PASSES: u64 = 25_000;
+    /// More instructions than a CPU executes while a test waits.
+    const LIMIT: u64 = 1 << 40;
 
     for kind in [Kind::System, Kind::User] {
         let mut machine = Machine::new(kind, &STORE_LOOP, true);
         let kick = machine.vcpu.kick_handle().unwrap();
+        let memory = machine.memory.clone();
+        let CpuState::Aarch64(state) = machine.vcpu.get_state().unwrap() else {
+            panic!("expected AArch64 state");
+        };
+        let last_store = state.regs.x[0] + PASSES;
         let count = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                kick.raise(kick_bits::STOP);
+            // The end of the channel tells the other thread that the batch is over,
+            // also after a panic.
+            let (running, batch) = channel::<()>();
+            let kick = &kick;
+            scope.spawn(move || {
+                while batch.try_recv() == Err(TryRecvError::Empty) {
+                    let mut bytes = [0; 8];
+                    memory.read_slice(&mut bytes, GuestAddress(DATA)).unwrap();
+                    if u64::from_le_bytes(bytes) >= last_store {
+                        kick.raise(kick_bits::STOP);
+                        break;
+                    }
+                    std::thread::yield_now();
+                }
             });
-            let limit = 1 << 40;
-            assert_eq!(machine.batch(limit, None).0, "Ok(None)");
+            let outcome = machine.batch(LIMIT, None).0;
+            drop(running);
+            assert_eq!(outcome, "Ok(None)");
             machine.vcpu.instruction_count()
         });
-        assert!(count > 100_000 && count < 1 << 36, "{count}");
+        // The last pass of the loop may be incomplete.
+        let least = (PASSES - 1) * STORE_LOOP.len() as u64 + 2;
+        assert!((least..LIMIT).contains(&count), "{count}");
         // The request stays until somebody takes it, and does not prevent the
         // next batch from making progress.
         machine.batch(100, None);

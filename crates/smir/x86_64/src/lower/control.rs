@@ -600,99 +600,6 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    pub(crate) fn emit_branch_edge(
-        &mut self,
-        source: BlockId,
-        target: BlockId,
-    ) -> Result<(), LowerError> {
-        if self.emit_exit_edge(source, target)? {
-            return Ok(());
-        }
-        self.emit_phi_edge_copies(source, target)?;
-        let jump_offset = self.code.position();
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_jmp_rel32(0); // Placeholder
-        self.pending_jumps
-            .push((jump_offset + 1, target, RelocKind::PcRel32));
-        Ok(())
-    }
-
-    /// Lower an edge of `native_exit_edges`. Returns false without code for
-    /// another edge. The edge has counted already.
-    fn emit_exit_edge(&mut self, source: BlockId, target: BlockId) -> Result<bool, LowerError> {
-        let Some(&resume_pc) = self.native_exit_edges.get(&(source, target)) else {
-            return Ok(false);
-        };
-        self.unpublished_retirement = self.pending_count(target);
-        if self.budgeted_native_exit_edges {
-            self.emit_budgeted_backedge_exit(source, target, resume_pc)?;
-        } else {
-            self.emit_native_exit(resume_pc);
-        }
-        Ok(true)
-    }
-
-    /// Continue at `target` under the condition, and add `count` instructions on
-    /// the way.
-    fn emit_cond_branch_edge(
-        &mut self,
-        source: BlockId,
-        cond: X86Cond,
-        target: BlockId,
-        count: i32,
-    ) -> Result<(), LowerError> {
-        if self.native_exit_edges.contains_key(&(source, target)) {
-            let skip_exit = self.emit_jcc_placeholder(cond.invert());
-            self.emit_x86_retirement_count(count);
-            self.emit_exit_edge(source, target)?;
-            return self.patch_rel32_to_current(skip_exit);
-        }
-        if count != 0 && self.x86_instruction_retirement {
-            let patch = self.emit_jcc_placeholder(cond);
-            self.retirement_edge_stubs
-                .push((patch, source, target, count));
-            return Ok(());
-        }
-        if self.target_has_phis(target) {
-            // Split the critical edge inline so phi copies run only when taken.
-            let skip_edge = self.emit_jcc_placeholder(cond.invert());
-            self.emit_phi_edge_copies(source, target)?;
-            let jump_offset = self.code.position();
-            {
-                let mut emitter = X86Emitter::new(&mut self.code);
-                emitter.emit_jmp_rel32(0);
-            }
-            self.pending_jumps
-                .push((jump_offset + 1, target, RelocKind::PcRel32));
-            return self.patch_rel32_to_current(skip_edge);
-        }
-        let jcc_offset = self.code.position();
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_jcc_rel32(cond, 0); // Placeholder
-        }
-        self.pending_jumps
-            .push((jcc_offset + 2, target, RelocKind::PcRel32));
-        Ok(())
-    }
-
-    // This edge is physically last in the block. Interior stubs (switch,
-    // fallback, conditional spills) must still jump over their sibling paths.
-    fn emit_final_branch_edge(
-        &mut self,
-        source: BlockId,
-        target: BlockId,
-    ) -> Result<(), LowerError> {
-        if self.next_layout_block == Some(target)
-            && !self.native_exit_edges.contains_key(&(source, target))
-            && self.pending_dst_spills.is_empty()
-        {
-            self.emit_phi_edge_copies(source, target)
-        } else {
-            self.emit_branch_edge(source, target)
-        }
-    }
-
     /// Lower a block terminator
     pub(crate) fn lower_terminator(
         &mut self,
@@ -701,7 +608,8 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         match term {
             Terminator::Branch { target } => {
-                self.emit_final_branch_edge(source, *target)?;
+                let count = self.edge_count(*target, 1);
+                self.emit_final_branch_edge(source, *target, count)?;
             }
 
             Terminator::CondBranch {
@@ -712,7 +620,10 @@ impl X86_64Lowerer {
                 // If `true_target` is a same-PC fault/trap exit (e.g. `BOUND` or `INTO`),
                 // only the edge to `false_target` completes the instruction.
                 let mut counts = self.branch_counts(source, *true_target, *false_target);
-                if counts.0 == counts.1 {
+                let is_guarded = |target| self.native_exit_edges.contains_key(&(source, target));
+                // A guarded edge compares the count that it adds to.
+                let can_join = !is_guarded(*true_target) && !is_guarded(*false_target);
+                if counts.0 == counts.1 && can_join {
                     self.emit_x86_retirement_count(counts.0);
                     counts = (0, 0);
                 }
@@ -733,8 +644,7 @@ impl X86_64Lowerer {
                         (taken, (*true_target, counts.0), (*false_target, counts.1))
                     };
                     self.emit_cond_branch_edge(source, cond, side.0, side.1)?;
-                    self.emit_x86_retirement_count(last.1);
-                    self.emit_final_branch_edge(source, last.0)?;
+                    self.emit_final_branch_edge(source, last.0, last.1)?;
                 } else {
                     // A materialized condition needs two separate restore paths.
                     let cond_reg = self.get_reg(*cond)?;
@@ -745,12 +655,10 @@ impl X86_64Lowerer {
                     }
                     let taken_stub = self.emit_jcc_placeholder(X86Cond::Ne);
                     self.code.emit_u8(0x9D); // popfq (false path)
-                    self.emit_x86_retirement_count(counts.1);
-                    self.emit_branch_edge(source, *false_target)?;
+                    self.emit_counted_edge(source, *false_target, counts.1)?;
                     self.patch_rel32_to_current(taken_stub)?;
                     self.code.emit_u8(0x9D); // popfq (true path)
-                    self.emit_x86_retirement_count(counts.0);
-                    self.emit_branch_edge(source, *true_target)?;
+                    self.emit_counted_edge(source, *true_target, counts.0)?;
                 }
             }
 

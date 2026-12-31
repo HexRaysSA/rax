@@ -1,9 +1,11 @@
 //! Host cycles and instructions per guest packet. Other work of the machine
 //! changes them much less than the time that `speed` measures. Run the ignored
 //! test of an optimized build with `--nocapture --test-threads=1`.
+use super::census::{Class, classify};
 use super::counters::{COUNTED, POLLED, TICKS, TIMED};
+use super::kernels::{CALL_EVENTS, CALLER, SECTIONS};
 use super::programs::*;
-use super::runs::{Engine, Mode, Program, load_system};
+use super::runs::{Engine, Machine, Mode, Program, load_system};
 use super::services::ADDITIONS;
 use super::windows::{WINDOWS, open_windows};
 use super::*;
@@ -43,6 +45,15 @@ fn used() -> Option<[u64; 2]> {
 fn is_selected(name: &str) -> bool {
     std::env::var("RAX_HEXAGON_KERNEL").is_ok_and(|part| name.contains(&part))
         || std::env::var_os("RAX_HEXAGON_KERNEL").is_none()
+}
+
+/// Start a program in regions. `RAX_HEXAGON_BLOCKS` can hold the bits of the
+/// vector registers that they use.
+fn start(program: &Program) -> Machine {
+    let mut machine = program.start(Engine::Regions);
+    let blocks = std::env::var("RAX_HEXAGON_BLOCKS").ok();
+    machine.cpu.jit.region_options.blocks = blocks.and_then(|bits| bits.parse().ok());
+    machine
 }
 
 /// Print the smallest number of cycles per packet of several runs.
@@ -104,7 +115,7 @@ fn measure_cycles_of_regions() {
     .into_iter()
     .filter(|(name, _)| is_selected(name))
     {
-        let mut machine = new(code).start(Engine::Regions);
+        let mut machine = start(&new(code));
         for slice in [100_000, 4096] {
             count(
                 &format!("{name}, slices of {slice}"),
@@ -138,6 +149,8 @@ fn measure_cycles_of_regions() {
             virtual_machine(INTERRUPTED, TICK, AddressSpace::Bootstrap),
         ),
         ("a Monitor with a user", monitor(MONITOR, MONITOR_EVENTS)),
+        ("calls of a Monitor", monitor(CALLER, CALL_EVENTS)),
+        ("critical sections", monitor(SECTIONS, CALL_EVENTS)),
         ("reads of counters", new(COUNTED)),
         ("reads of the timer", new(TICKS)),
         (
@@ -150,7 +163,7 @@ fn measure_cycles_of_regions() {
     .into_iter()
     .filter(|(name, _)| is_selected(name))
     {
-        let mut machine = program.start(Engine::Regions);
+        let mut machine = start(&program);
         if program.code == WINDOWS {
             open_windows(&mut machine, false, 1);
         } else {
@@ -181,6 +194,43 @@ fn check_kernel(name: &str, cpu: &HexagonVcpu) {
     assert_ne!(stats.region_packets, 0, "{name}: {stats:?}");
 }
 
+/// Host instructions and cycles for each HVX instruction without a memory
+/// access, in loops of 16 packets with one instruction and random operands.
+#[test]
+#[ignore = "measures cycles"]
+fn measure_vector_instructions() {
+    const COPIES: usize = 16;
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let isa = HexagonIsa::V68;
+    for sample in samples::hvx().iter().filter(|sample| {
+        let name = sample.name();
+        let accesses = ["vL32", "vS32", "gather", "scatter", "hist"];
+        sample.since() <= 68 && is_selected(name) && !accesses.iter().any(|a| name.contains(a))
+    }) {
+        let mut code = Vec::new();
+        for _ in 0..COPIES {
+            let packet = (0..100)
+                .map(|_| samples::vary(sample, &mut random))
+                .find(|words| classify(isa, words).0 == Class::Native);
+            code.extend(packet.expect("operands of a valid packet"));
+        }
+        let last = [0x7f00_8000, 0x7f00_c000, super::blocks::jump(-4)]; // { nop ; nop }:endloop0
+        code.extend(last);
+        let mut machine = start(&Program::new(isa, &code));
+        let mut regs = registers(&mut random, true);
+        regs.c[0] = CODE;
+        regs.c[1] = u32::MAX;
+        regs.c[8] = 0;
+        machine.cpu.set_state(&CpuState::hexagon(regs)).unwrap();
+        count(
+            &format!("{} {:08x?}", sample.name(), sample.words),
+            200_000,
+            |packets| run(&mut machine.cpu, packets, 100_000),
+        );
+        check_kernel(sample.name(), &machine.cpu);
+    }
+}
+
 /// The same for the image that `RAX_HEXAGON_IMAGE` names, which `speed`
 /// describes.
 #[test]
@@ -191,7 +241,7 @@ fn measure_cycles_of_an_image() {
         return;
     };
     let image = std::fs::read(path).expect("image");
-    let mut machine = Program::new(HexagonIsa::V68, &[]).start(Engine::Regions);
+    let mut machine = start(&Program::new(HexagonIsa::V68, &[]));
     machine
         .ram
         .write_slice(&image, GuestAddress(CODE.into()))

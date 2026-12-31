@@ -10,10 +10,12 @@
 //!
 //! - the target of an unconditional branch follows it unless the code in front
 //!   of the target falls through into it. The body of an inlined procedure is an
-//!   example;
+//!   example. Behind a call instruction of the host, the code to return to
+//!   follows instead;
 //! - blocks that only leave the region go last, or behind a block that has no
 //!   other successor left. Elsewhere they would only separate code.
 
+use crate::ir::types::BlockId;
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::optimize::analysis::graph::Graph;
 
@@ -33,6 +35,8 @@ struct Layout<'a> {
     /// Position of every block in `by_address`.
     ranks: Vec<usize>,
     placed: Vec<bool>,
+    /// See [`arrange_blocks`].
+    behind_call: &'a dyn Fn(BlockId) -> Option<BlockId>,
 }
 
 impl Layout<'_> {
@@ -47,6 +51,11 @@ impl Layout<'_> {
 
     /// Successor of `block` that belongs behind it, if there is one.
     fn follower(&self, block: usize) -> Option<usize> {
+        let behind = (self.behind_call)(self.function.blocks[block].id);
+        if let Some(target) = behind.and_then(|target| self.graph.position(target)) {
+            return (!self.placed[target]).then_some(target);
+        }
+
         let rank = self.ranks[block];
         let mut successors = self
             .graph
@@ -91,9 +100,15 @@ impl Layout<'_> {
 /// Put the blocks of `function` into an order that needs few branches. The
 /// entry comes first. Returns whether the order changed. O(B log B + E).
 ///
+/// `behind_call` names the block that native code continues at behind the call
+/// instruction of the host that a block ends with.
+///
 /// This is the last step before a lowerer that emits the blocks in the order of
 /// the function. The blocks themselves stay as they are.
-pub fn arrange_blocks(function: &mut SmirFunction) -> bool {
+pub fn arrange_blocks(
+    function: &mut SmirFunction,
+    behind_call: &dyn Fn(BlockId) -> Option<BlockId>,
+) -> bool {
     let count = function.blocks.len();
     // Blocks with one address keep their order: a region compiler splits an
     // instruction into parts that follow each other.
@@ -114,6 +129,7 @@ pub fn arrange_blocks(function: &mut SmirFunction) -> bool {
         by_address: &by_address,
         ranks,
         placed: vec![false; count],
+        behind_call,
     };
     let order = layout.arrange(entry);
     if order.iter().enumerate().all(|(new, &old)| new == old) {
@@ -141,6 +157,19 @@ mod tests {
     /// Arrange blocks given as `(address, successors)`; block 0 is the entry. A
     /// block without successors only leaves the function if `leaves` has it.
     fn arrange(blocks: &[(u64, Edges<'_>)], leaves: &[u32]) -> Vec<u32> {
+        arrange_with_calls(blocks, leaves, &[])
+    }
+
+    /// The same for `calls` with the block behind each.
+    fn arrange_with_calls(
+        blocks: &[(u64, Edges<'_>)],
+        leaves: &[u32],
+        calls: &[(u32, u32)],
+    ) -> Vec<u32> {
+        let behind_call = |block: BlockId| {
+            let call = calls.iter().find(|(call, _)| *call == block.0);
+            call.map(|&(_, behind)| BlockId(behind))
+        };
         let mut function = SmirFunction::new(FunctionId(0), BlockId(0), blocks[0].0);
         for (id, &(address, targets)) in blocks.iter().enumerate() {
             let id = id as u32;
@@ -163,14 +192,14 @@ mod tests {
             function.add_block(block);
         }
         let original: Vec<u32> = function.blocks.iter().map(|block| block.id.0).collect();
-        let changed = arrange_blocks(&mut function);
+        let changed = arrange_blocks(&mut function, &behind_call);
         let order: Vec<u32> = function.blocks.iter().map(|block| block.id.0).collect();
         assert_eq!(changed, order != original);
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, original, "every block stays");
         assert!(
-            !arrange_blocks(&mut function),
+            !arrange_blocks(&mut function, &behind_call),
             "a second run changes nothing"
         );
         order
@@ -205,6 +234,8 @@ mod tests {
         let blocks: &[(u64, Edges<'_>)] =
             &[(0x100, &[2]), (0x104, &[]), (0x900, &[3]), (0x910, &[1])];
         assert_eq!(arrange(blocks, &[]), [0, 2, 3, 1]);
+        // The host returns to the code behind its call.
+        assert_eq!(arrange_with_calls(blocks, &[], &[(0, 1)]), [0, 1, 2, 3]);
     }
 
     #[test]

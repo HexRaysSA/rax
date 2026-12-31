@@ -8,8 +8,7 @@
 //! own for each access.
 
 use crate::hash::FastHashMap;
-use crate::ir::SmirBlock;
-use crate::ir::ops::OpKind;
+use crate::ir::ops::{ArmHostAccess, OpKind};
 use crate::ir::types::{Address, ArchReg, ArmReg, OpWidth, SrcOperand, VReg};
 use crate::optimize::analysis::register_map::RegisterMap;
 use crate::optimize::analysis::registers::holds_plain_value;
@@ -56,7 +55,7 @@ impl AccessRun {
 }
 
 /// Address, size and direction of an ordinary access.
-fn ordinary_access(kind: &OpKind) -> Option<(&Address, u32, bool)> {
+pub(in crate::optimize) fn ordinary_access(kind: &OpKind) -> Option<(&Address, u32, bool)> {
     Some(match kind {
         OpKind::Load { addr, width, .. } => (addr, width.bytes(), false),
         OpKind::Store { addr, width, .. } => (addr, width.bytes(), true),
@@ -64,24 +63,88 @@ fn ordinary_access(kind: &OpKind) -> Option<(&Address, u32, bool)> {
         OpKind::StorePair { addr, width, .. } => (addr, 2 * width.bytes(), true),
         OpKind::VLoad { addr, width, .. } => (addr, width.bytes(), false),
         OpKind::VStore { addr, width, .. } => (addr, width.bytes(), true),
+        OpKind::ArmHostAccess(access) if access.writeback.is_none() => host_access(access)?,
         _ => return None,
     })
 }
 
+/// Address, size and direction of an A64 access in its encoding, whose writeback
+/// follows it. `None` if it has other rules than an ordinary one.
+pub(in crate::optimize) fn host_access(access: &ArmHostAccess) -> Option<(&Address, u32, bool)> {
+    let bytes = access.bytes().filter(|_| access.is_ordinary())?;
+    Some((&access.address, bytes, access.stores()))
+}
+
 /// Value as a distance from a root.
-type Value = (u32, i64);
+pub(in crate::optimize) type Value = (u32, i64);
+
+/// Root of the constant addresses, whose distance is the address.
+pub(in crate::optimize) const ABSOLUTE: u32 = 0;
 
 /// Values of the registers.
 #[derive(Default)]
-struct Values {
+pub(in crate::optimize) struct Values {
     known: RegisterMap<Value>,
     roots: u32,
+    /// Roots of the sums of a base, if there is one, and a scaled index.
+    sums: FastHashMap<(Option<u32>, u32, u8), u32>,
 }
 
 impl Values {
     fn fresh(&mut self) -> Value {
         self.roots += 1;
         (self.roots, 0)
+    }
+
+    /// The same as [`Self::address`], also for a constant address and for one with
+    /// an index. All registers of an address have 64 bits.
+    pub(in crate::optimize) fn location(&mut self, address: &Address) -> Option<Value> {
+        let (base, index, scale, displacement) = match *address {
+            Address::Absolute(address) => return Some((ABSOLUTE, address as i64)),
+            Address::PcRel {
+                offset,
+                base: Some(base),
+                ..
+            } => return Some((ABSOLUTE, base.wrapping_add_signed(offset) as i64)),
+            Address::BaseIndexScale {
+                base,
+                index,
+                scale,
+                disp,
+                ..
+            } => (base, index, scale, disp),
+            _ => return self.address(address),
+        };
+        if !base.is_none_or(holds_plain_value) || !holds_plain_value(index) {
+            return None;
+        }
+        let base = base.map(|base| self.read(base));
+        let index = self.read(index);
+        let sum = (base.map(|(root, _)| root), index.0, scale);
+        let root = match self.sums.get(&sum) {
+            Some(&root) => root,
+            None => {
+                let (root, _) = self.fresh();
+                self.sums.insert(sum, root);
+                root
+            }
+        };
+        let scaled = index.1.checked_mul(i64::from(scale))?;
+        let distance = base.map_or(0, |(_, distance)| distance);
+        let distance = distance.checked_add(scaled)?;
+        Some((root, distance.checked_add(i64::from(displacement))?))
+    }
+
+    /// Apply the register writes of an operation that names them.
+    pub(in crate::optimize) fn step(&mut self, kind: &OpKind) {
+        let result = self.result(kind);
+        for destination in kind.dests() {
+            let value = match result {
+                Some((dst, value)) if dst == destination => value,
+                _ => self.fresh(),
+            };
+            self.write(destination, value);
+        }
     }
 
     fn read(&mut self, register: VReg) -> Value {
@@ -180,26 +243,20 @@ impl Values {
     }
 }
 
-/// Accesses of `block` by their root value, in the order of their first
-/// operations. One run spans at most `limit` bytes. An operation for which
+/// Accesses of operations that execute in this order, by their root value and in
+/// the order of their first operations. The operations are those of a block, or of
+/// several blocks. One run spans at most `limit` bytes. An operation for which
 /// `ends` holds ends every run and belongs to none; it has to hold for the ones
 /// that write registers without naming them. O(N) for `N` operations.
 ///
-/// Addresses that are no sum of a register and a constant have no run.
-pub(crate) fn access_runs(
-    block: &SmirBlock,
-    limit: i64,
-    ends: impl Fn(&OpKind) -> bool,
-) -> Vec<AccessRun> {
-    access_runs_of(block.ops.iter().map(|op| &op.kind), limit, ends)
-}
-
-/// [`access_runs`] of operations that execute in this order. They can be those
-/// of several blocks.
-pub(crate) fn access_runs_of<'a>(
+/// An access at a position for which `joins` does not hold belongs to no run, but
+/// a load there still replaces its destination. Addresses that are no sum of a
+/// register and a constant have no run.
+pub(crate) fn access_runs<'a>(
     kinds: impl IntoIterator<Item = &'a OpKind>,
     limit: i64,
     ends: impl Fn(&OpKind) -> bool,
+    joins: impl Fn(usize) -> bool,
 ) -> Vec<AccessRun> {
     let mut values = Values::default();
     // The last run of each root.
@@ -209,7 +266,8 @@ pub(crate) fn access_runs_of<'a>(
         if ends(kind) {
             open.clear();
             values.known.clear();
-        } else if let Some((address, bytes, writes)) = ordinary_access(kind)
+        } else if joins(position)
+            && let Some((address, bytes, writes)) = ordinary_access(kind)
             && let Some((root, offset)) = values.address(address)
         {
             let access = RunAccess {
@@ -229,14 +287,7 @@ pub(crate) fn access_runs_of<'a>(
                 });
             }
         }
-        let result = values.result(kind);
-        for destination in kind.dests() {
-            let value = match result {
-                Some((dst, value)) if dst == destination => value,
-                _ => values.fresh(),
-            };
-            values.write(destination, value);
-        }
+        values.step(kind);
     }
     runs
 }
@@ -245,8 +296,7 @@ pub(crate) fn access_runs_of<'a>(
 mod tests {
     use super::*;
     use crate::ir::flags::FlagUpdate;
-    use crate::ir::ops::SmirOp;
-    use crate::ir::types::{BlockId, DispSize, FenceKind, MemWidth, OpId, RiscVReg, SignExtend};
+    use crate::ir::types::{DispSize, FenceKind, MemWidth, RiscVReg, SignExtend};
 
     fn x(index: u8) -> VReg {
         VReg::Arch(ArchReg::RiscV(RiscVReg::X(index)))
@@ -289,11 +339,8 @@ mod tests {
 
     /// Positions and ranges of the runs of `kinds` with at most 64 bytes.
     fn runs(kinds: Vec<OpKind>) -> Vec<(Vec<usize>, (i64, i64))> {
-        let mut block = SmirBlock::new(BlockId(0), 0);
-        for (index, kind) in kinds.into_iter().enumerate() {
-            block.push_op(SmirOp::new(OpId(index as u16), index as u64 * 4, kind));
-        }
-        access_runs(&block, 64, |kind| matches!(kind, OpKind::Fence { .. }))
+        let ends = |kind: &OpKind| matches!(kind, OpKind::Fence { .. });
+        access_runs(&kinds, 64, ends, |_| true)
             .into_iter()
             .map(|run| {
                 let positions = run.accesses.iter().map(|access| access.position);
@@ -363,6 +410,17 @@ mod tests {
         let program = vec![load(3, 3, 0), load(4, 3, 8), load(4, 3, 16), load(4, 6, 0)];
         let expected = [(vec![0], (0, 8)), (vec![1, 2], (8, 24)), (vec![3], (0, 8))];
         assert_eq!(runs(program), expected);
+    }
+
+    #[test]
+    fn a_load_outside_of_the_runs_replaces_its_destination() {
+        let program = [store(3, 0), load(3, 6, 0), store(3, 4), store(3, 8)];
+        let runs = access_runs(&program, 64, |_| false, |position| position != 1);
+        let positions = runs.iter().map(|run| {
+            let accesses = run.accesses.iter();
+            accesses.map(|access| access.position).collect()
+        });
+        assert_eq!(positions.collect::<Vec<Vec<_>>>(), [vec![0], vec![2, 3]]);
     }
 
     #[test]

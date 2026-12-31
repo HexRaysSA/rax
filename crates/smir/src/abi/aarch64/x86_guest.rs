@@ -123,7 +123,8 @@ pub struct X86A64ExtState {
     /// CR2 and CR3, which only the runtime changes.
     pub cr2: u64,
     pub cr3: u64,
-    /// Selectors of ES, CS, SS, DS, FS and GS, which only the runtime changes.
+    /// Selectors of ES, CS, SS, DS, FS and GS. Native code changes those of CS and
+    /// SS together with [`Self::entered`].
     pub selectors: [u16; 6],
     more_reserved: [u16; 6],
 
@@ -139,8 +140,104 @@ pub struct X86A64ExtState {
     /// with CR4.SMAP what supervisor code can access. CLAC and STAC select one of
     /// the pairs and change `x86_flags_shadow`, where the runtime sees it.
     pub tlbs_by_ac: [[u64; 2]; 2],
-    /// Fills the last 16 bytes.
-    last_reserved: u64,
+
+    /// `CHANGE_*` bits of the instructions with which native code itself can
+    /// change the privilege level now. The runtime executes the others.
+    pub level_changes: u64,
+    /// What native code has done last to change the privilege level or its
+    /// segments since the runtime has seen them: one of the `ENTERED_*` values
+    /// or 0. The runtime then takes over the level before it does anything else.
+    pub entered: u64,
+    /// Address of two bytes that are zero unless the next serializing
+    /// instruction has to compare the code of the regions with the memory.
+    pub unconfirmed_code_ptr: u64,
+    /// IA32_LSTAR.
+    pub syscall_entry: u64,
+    /// The bits of RFLAGS that SYSCALL keeps, the complement of IA32_FMASK.
+    pub syscall_flags: u64,
+    /// The supervisor level and CPL 3.
+    pub levels: [X86A64Level; 2],
+    /// Returns with IRETQ that native code can execute.
+    pub interrupt_returns: [X86A64InterruptReturn; Self::INTERRUPT_RETURNS],
+
+    /// [`X86A64HostAddress`] for an operand that missed the fast TLB.
+    pub host_address_fn: u64,
+
+    /// IA32_TSC_AUX.
+    pub tsc_aux: u64,
+    /// Limit and base of the GDT and the IDT.
+    pub descriptor_tables: [[u64; 2]; 2],
+    /// DR0 to DR3, two unused elements, DR6 and DR7.
+    pub debug_registers: [u64; 8],
+    /// Selectors of the LDT and the task.
+    pub system_selectors: [u16; 2],
+    end_reserved: [u16; 6],
+}
+
+/// What native code needs at a privilege level. A SYSCALL, SYSRET or IRETQ copies
+/// it to the fields of [`X86A64ExtState`] with the same names, which hold the
+/// values of the current level.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X86A64Level {
+    pub jump_table: u64,
+    pub return_table: u64,
+    pub tlbs_by_ac: [[u64; 2]; 2],
+    pub rights: u64,
+    pub level_changes: u64,
+    /// The selectors that SYSCALL or SYSRET loads for this level, CS in bits 15:0
+    /// and SS in bits 31:16.
+    pub selectors: u64,
+}
+
+impl X86A64Level {
+    pub const SIZE: usize = 72;
+    pub const JUMP_TABLE_OFFSET: usize = 0;
+    pub const TLBS_BY_AC_OFFSET: usize = 16;
+    pub const RIGHTS_OFFSET: usize = 48;
+    pub const SELECTORS_OFFSET: usize = 64;
+}
+
+/// Segments that an IRETQ of supervisor code has loaded from the global
+/// descriptor table.
+///
+/// Native code repeats the reads of the descriptors and leaves the instruction to
+/// the runtime if they have changed. Both are in the same 4 KiB page.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X86A64InterruptReturn {
+    /// CS in bits 15:0 and SS in bits 31:16, or [`Self::NO_SELECTORS`]. Bit 0
+    /// tells whether CPL 3 comes next.
+    pub selectors: u64,
+    /// Linear address of the descriptor for CS.
+    pub code_address: u64,
+    pub code_descriptor: u64,
+    /// Distance in bytes from there to the descriptor for SS. It is 0 for a null
+    /// selector, which has none.
+    pub stack_distance: u64,
+    pub stack_descriptor: u64,
+    /// Value of [`X86A64ExtState::entered`] behind the return.
+    pub entered: u64,
+}
+
+impl X86A64InterruptReturn {
+    pub const SIZE: usize = 48;
+    pub const CODE_ADDRESS_OFFSET: usize = 8;
+    pub const CODE_DESCRIPTOR_OFFSET: usize = 16;
+    pub const STACK_DISTANCE_OFFSET: usize = 24;
+    pub const STACK_DESCRIPTOR_OFFSET: usize = 32;
+    pub const ENTERED_OFFSET: usize = 40;
+    /// Differs from the selectors of every return.
+    pub const NO_SELECTORS: u64 = u64::MAX;
+    /// Contents of an unused element.
+    pub const NONE: Self = Self {
+        selectors: Self::NO_SELECTORS,
+        code_address: 0,
+        code_descriptor: 0,
+        stack_distance: 0,
+        stack_descriptor: 0,
+        entered: 0,
+    };
 }
 
 /// Entry of the table at [`X86A64ExtState::jump_table`].
@@ -266,6 +363,20 @@ pub type X86A64WriteBytes = unsafe extern "C" fn(
 pub type X86A64ProbeBytes =
     unsafe extern "C" fn(state: *mut Aarch64GuestRegs, address: u64, size: u64, write: u64) -> u64;
 
+/// Returns the host address of `size` (1..=64) bytes at the guest linear address
+/// `address` and lets the fast TLB have their page. Returns zero if native code
+/// cannot access them directly. `access` is a set of `X86_HOST_ADDRESS_*` bits.
+///
+/// The page can become accessed and dirty, so nothing else may keep the
+/// instruction from its access after this function has returned an address.
+pub type X86A64HostAddress =
+    unsafe extern "C" fn(state: *mut Aarch64GuestRegs, address: u64, size: u64, access: u64) -> u64;
+
+/// Native code writes the operand of an [`X86A64HostAddress`] call.
+pub const X86_HOST_ADDRESS_WRITE: u64 = 1 << 0;
+/// The operand of an [`X86A64HostAddress`] call needs natural alignment.
+pub const X86_HOST_ADDRESS_ALIGNED: u64 = 1 << 1;
+
 /// The SMIR operations of one guest instruction that native code hands to
 /// [`X86A64OpHelper`].
 ///
@@ -337,7 +448,19 @@ impl Default for X86A64ExtState {
             continuation: 0,
             return_table: 0,
             tlbs_by_ac: [[0; 2]; 2],
-            last_reserved: 0,
+            level_changes: 0,
+            entered: 0,
+            unconfirmed_code_ptr: 0,
+            syscall_entry: 0,
+            syscall_flags: 0,
+            levels: [X86A64Level::default(); 2],
+            interrupt_returns: [X86A64InterruptReturn::NONE; Self::INTERRUPT_RETURNS],
+            host_address_fn: 0,
+            tsc_aux: 0,
+            descriptor_tables: [[0; 2]; 2],
+            debug_registers: [0; 8],
+            system_selectors: [0; 2],
+            end_reserved: [0; 6],
         };
         state.set_x87(&X86X87State::default());
         state
@@ -394,7 +517,40 @@ impl X86A64ExtState {
     pub const CONTINUATION_OFFSET: i32 = 3032;
     pub const RETURN_TABLE_OFFSET: i32 = 3040;
     pub const TLBS_BY_AC_OFFSET: i32 = 3048;
-    pub const SIZE: usize = 3088;
+    pub const LEVEL_CHANGES_OFFSET: i32 = 3080;
+    pub const ENTERED_OFFSET: i32 = 3088;
+    pub const UNCONFIRMED_CODE_PTR_OFFSET: i32 = 3096;
+    pub const SYSCALL_ENTRY_OFFSET: i32 = 3104;
+    pub const SYSCALL_FLAGS_OFFSET: i32 = 3112;
+    pub const LEVELS_OFFSET: i32 = 3120;
+    pub const INTERRUPT_RETURNS_OFFSET: i32 = 3264;
+    pub const HOST_ADDRESS_FN_OFFSET: i32 = 3408;
+    pub const TSC_AUX_OFFSET: i32 = 3416;
+    pub const DESCRIPTOR_TABLES_OFFSET: i32 = 3424;
+    pub const DEBUG_REGISTERS_OFFSET: i32 = 3456;
+    pub const SYSTEM_SELECTORS_OFFSET: i32 = 3520;
+    pub const SIZE: usize = 3536;
+
+    /// Index of the supervisor level in [`Self::levels`].
+    pub const SUPERVISOR: usize = 0;
+    /// Index of CPL 3 in [`Self::levels`].
+    pub const USER: usize = 1;
+    /// Number of [`Self::interrupt_returns`].
+    pub const INTERRUPT_RETURNS: usize = 3;
+
+    /// SYSCALL at CPL 3.
+    pub const CHANGE_SYSCALL: u64 = 1 << 0;
+    /// SYSRET of supervisor code to 64-bit code.
+    pub const CHANGE_SYSRET: u64 = 1 << 1;
+    /// IRETQ of supervisor code, for the elements of
+    /// [`Self::interrupt_returns`].
+    pub const CHANGE_IRET: u64 = 1 << 2;
+
+    /// Values of [`Self::entered`]. The element of [`Self::interrupt_returns`]
+    /// with the index n has the value `ENTERED_BY_IRET + n`.
+    pub const ENTERED_BY_SYSCALL: u64 = 1;
+    pub const ENTERED_BY_SYSRET: u64 = 2;
+    pub const ENTERED_BY_IRET: u64 = 3;
 
     /// CLI, STI and POPF change IF.
     pub const RIGHT_INTERRUPT_FLAG: u64 = 1 << 0;
@@ -409,6 +565,18 @@ impl X86A64ExtState {
     /// PUSHF and POPF of 16-bit code transfer the flags themselves. In
     /// virtual-8086 mode they need an IOPL of 3 for that.
     pub const RIGHT_STACK_FLAGS: u64 = 1 << 5;
+    /// MONITOR and MWAIT are available.
+    pub const RIGHT_MONITOR: u64 = 1 << 6;
+    /// SGDT, SIDT and SMSW are available, which CR4.UMIP can deny to programs.
+    pub const RIGHT_STORE_SYSTEM: u64 = 1 << 7;
+    /// SLDT and STR are available. Real mode and virtual-8086 mode have neither.
+    pub const RIGHT_STORE_SELECTOR: u64 = 1 << 8;
+    /// Debug registers are readable. DR4 and DR5 also depend on CR4.DE.
+    pub const RIGHT_READ_DEBUG: u64 = 1 << 9;
+    /// UMWAIT and TPAUSE are available, which CR4.TSD can deny to programs.
+    pub const RIGHT_WAIT: u64 = 1 << 10;
+    /// XGETBV is available because CR4.OSXSAVE is set.
+    pub const RIGHT_READ_EXTENDED_CONTROL: u64 = 1 << 11;
 
     /// Result of [`X86A64FindRegion`] for a guest PC without readable code. It
     /// is not the address of an A64 instruction.
@@ -668,6 +836,18 @@ mod tests {
             continuation => CONTINUATION_OFFSET,
             return_table => RETURN_TABLE_OFFSET,
             tlbs_by_ac => TLBS_BY_AC_OFFSET,
+            level_changes => LEVEL_CHANGES_OFFSET,
+            entered => ENTERED_OFFSET,
+            unconfirmed_code_ptr => UNCONFIRMED_CODE_PTR_OFFSET,
+            syscall_entry => SYSCALL_ENTRY_OFFSET,
+            syscall_flags => SYSCALL_FLAGS_OFFSET,
+            levels => LEVELS_OFFSET,
+            interrupt_returns => INTERRUPT_RETURNS_OFFSET,
+            host_address_fn => HOST_ADDRESS_FN_OFFSET,
+            tsc_aux => TSC_AUX_OFFSET,
+            descriptor_tables => DESCRIPTOR_TABLES_OFFSET,
+            debug_registers => DEBUG_REGISTERS_OFFSET,
+            system_selectors => SYSTEM_SELECTORS_OFFSET,
         );
         assert_eq!(size_of::<X86A64ExtState>(), X86A64ExtState::SIZE);
         assert_eq!(align_of::<X86A64ExtState>(), 16);
@@ -683,6 +863,55 @@ mod tests {
         ] {
             assert_eq!(offset % 16, 0);
         }
+    }
+
+    #[test]
+    fn records_of_privilege_levels_match_native_offsets() {
+        assert_eq!(size_of::<X86A64Level>(), X86A64Level::SIZE);
+        assert_eq!(
+            offset_of!(X86A64Level, jump_table),
+            X86A64Level::JUMP_TABLE_OFFSET
+        );
+        // Native code loads neighbors as pairs.
+        assert_eq!(
+            offset_of!(X86A64Level, return_table),
+            X86A64Level::JUMP_TABLE_OFFSET + 8
+        );
+        assert_eq!(
+            offset_of!(X86A64Level, tlbs_by_ac),
+            X86A64Level::TLBS_BY_AC_OFFSET
+        );
+        assert_eq!(offset_of!(X86A64Level, rights), X86A64Level::RIGHTS_OFFSET);
+        assert_eq!(
+            offset_of!(X86A64Level, level_changes),
+            X86A64Level::RIGHTS_OFFSET + 8
+        );
+        assert_eq!(
+            offset_of!(X86A64Level, selectors),
+            X86A64Level::SELECTORS_OFFSET
+        );
+
+        assert_eq!(
+            size_of::<X86A64InterruptReturn>(),
+            X86A64InterruptReturn::SIZE
+        );
+        assert_eq!(offset_of!(X86A64InterruptReturn, selectors), 0);
+        assert_eq!(
+            [
+                offset_of!(X86A64InterruptReturn, code_address),
+                offset_of!(X86A64InterruptReturn, code_descriptor),
+                offset_of!(X86A64InterruptReturn, stack_distance),
+                offset_of!(X86A64InterruptReturn, stack_descriptor),
+                offset_of!(X86A64InterruptReturn, entered),
+            ],
+            [
+                X86A64InterruptReturn::CODE_ADDRESS_OFFSET,
+                X86A64InterruptReturn::CODE_DESCRIPTOR_OFFSET,
+                X86A64InterruptReturn::STACK_DISTANCE_OFFSET,
+                X86A64InterruptReturn::STACK_DESCRIPTOR_OFFSET,
+                X86A64InterruptReturn::ENTERED_OFFSET,
+            ]
+        );
     }
 
     #[test]

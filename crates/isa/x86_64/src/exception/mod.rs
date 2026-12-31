@@ -9,11 +9,11 @@ mod legacy;
 
 use crate::cpu::{X86_64Vcpu, log_if_transition};
 use crate::execute::system::is_canonical_48;
-use crate::flags;
 use crate::user_mode::{X86EventSource, X86UserEvent, X86UserTrap};
+use crate::{flags, privilege};
 use rax_core::attempt::{Exception, Notice};
 use rax_core::error::{Error, Result};
-use rax_state::snapshot::Segment;
+use rax_state::snapshot::{Segment, SystemRegisters};
 
 const EFER_LMA: u64 = 1 << 10;
 const GATE_INTERRUPT: u8 = 0xE;
@@ -514,9 +514,10 @@ impl X86_64Vcpu {
             ));
         }
 
+        // One copy for the accesses to the tables and to the frame.
+        let system = privilege::supervisor(&self.sregs).into_owned();
         let mut entry = [0_u8; 16];
-        self.mmu
-            .read_supervisor(entry_addr, &mut entry, &self.sregs)?;
+        self.mmu.read_supervisor(entry_addr, &mut entry, &system)?;
         let old_cpl = self.cpl();
         let gate = decode_gate64(vector, entry, source, old_cpl)?;
 
@@ -561,7 +562,7 @@ impl X86_64Vcpu {
                 format_args!("code-descriptor address {descriptor_addr:#018x} is non-canonical"),
             ));
         }
-        let raw = self.mmu.read_u64_supervisor(descriptor_addr, &self.sregs)?;
+        let raw = self.mmu.read_u64_supervisor(descriptor_addr, &system)?;
         let (target, target_cpl) =
             decode_code_target64(gate.selector, raw, descriptor_addr, old_cpl, source)?;
 
@@ -576,7 +577,7 @@ impl X86_64Vcpu {
         // Intel SDM Vol. 3A 7.14.2: with EFER.LMA set, the frame is always
         // aligned to 16 bytes, also on the interrupted stack.
         let mut frame_rsp = if stack_switch {
-            self.load_ia32e_event_stack(gate.ist, target_cpl, source)?
+            self.load_ia32e_event_stack(gate.ist, target_cpl, source, &system)?
         } else {
             old_rsp & !0xF
         };
@@ -609,13 +610,12 @@ impl X86_64Vcpu {
             self.mmu.write_u64_supervisor(
                 target.descriptor_addr,
                 target.accessed_descriptor,
-                &self.sregs,
+                &system,
             )?;
         }
         for value in frame.into_iter().take(frame_len) {
             frame_rsp = frame_rsp.wrapping_sub(8);
-            self.mmu
-                .write_u64_supervisor(frame_rsp, value, &self.sregs)?;
+            self.mmu.write_u64_supervisor(frame_rsp, value, &system)?;
         }
 
         let fields = target.segment;
@@ -656,7 +656,7 @@ impl X86_64Vcpu {
                 gate.offset,
                 old_if,
                 false,
-                &format!("INT_GATE(vec={vector})"),
+                format_args!("INT_GATE(vec={vector})"),
             );
         }
         self.interrupt_inhibit = false;
@@ -664,12 +664,14 @@ impl X86_64Vcpu {
     }
 
     /// The aligned stack pointer that the 64-bit TSS holds for the interrupt
-    /// stack `ist`, or for the privilege `level` if `ist` is 0.
+    /// stack `ist`, or for the privilege `level` if `ist` is 0. `system` are the
+    /// registers for accesses of the processor.
     fn load_ia32e_event_stack(
         &mut self,
         ist: u8,
         level: u8,
         source: EventSource,
+        system: &SystemRegisters,
     ) -> DeliveryResult<u64> {
         let tr_error = selector_error_code(self.sregs.tr.selector, source);
         if self.sregs.tr.selector & 0xFFFC == 0
@@ -705,7 +707,7 @@ impl X86_64Vcpu {
                 format_args!("TSS stack-pointer address {tss_addr:#018x} is non-canonical"),
             ));
         }
-        let rsp = self.mmu.read_u64_supervisor(tss_addr, &self.sregs)?;
+        let rsp = self.mmu.read_u64_supervisor(tss_addr, system)?;
         if !is_canonical_48(rsp) {
             return Err(delivery_fault(
                 "#SS",

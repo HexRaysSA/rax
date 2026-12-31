@@ -7,6 +7,7 @@
 
 use super::super::X86_64Lowerer;
 use super::encoding::Evex;
+use super::sse::{self, Sse};
 use super::unsupported;
 use crate::{
     LowerError, X86_GUEST_K_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET, X86_GUEST_ZMM_OFFSET,
@@ -73,7 +74,7 @@ pub(super) fn broadcast(element: u32) -> Vex {
 }
 
 /// Operand of the `ModRM.rm` field.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operand {
     Register(u8),
     /// Offset in the guest state.
@@ -121,11 +122,14 @@ pub(super) fn sign_bits(element: u32) -> Operand {
 pub(super) struct Split<'a> {
     pub(super) lowerer: &'a mut X86_64Lowerer,
     pub(super) insn: Evex,
-    /// Host registers that hold operands or temporaries.
-    occupied: u16,
-    /// Host registers whose guest values wait in the state.
-    borrowed: Vec<u8>,
-    /// Borrowed registers in use, in order of allocation.
+    /// Registers of a host without AVX2, for which [`Self::op`] emits SSE
+    /// instructions.
+    pub(super) sse: Option<Sse>,
+    /// Host registers that hold operands or temporaries, one bit for each.
+    pub(super) occupied: u16,
+    /// Temporaries whose guest values wait in the state.
+    pub(super) borrowed: Vec<u8>,
+    /// Temporaries in use, in order of allocation.
     in_use: Vec<u8>,
     free: Vec<u8>,
 }
@@ -141,6 +145,7 @@ impl<'a> Split<'a> {
         Self {
             lowerer,
             insn,
+            sse: sse::is_needed().then(Sse::default),
             occupied,
             borrowed: Vec::new(),
             in_use: Vec::new(),
@@ -151,7 +156,7 @@ impl<'a> Split<'a> {
     /// Keep `register`, an operand that has no field of its own, from being a
     /// temporary.
     pub(super) fn reserve(&mut self, register: u8) {
-        debug_assert!(self.borrowed.is_empty());
+        debug_assert!(self.in_use.is_empty() && self.free.is_empty());
         if register < 16 {
             self.occupied |= 1 << register;
         }
@@ -171,9 +176,19 @@ impl<'a> Split<'a> {
 
     fn return_borrowed(&mut self) {
         for register in std::mem::take(&mut self.borrowed) {
+            if self.sse.is_some() {
+                self.return_host_register(register);
+                continue;
+            }
             let slot = Operand::State(slot(register));
             self.op(VMOVDQU_LOAD, true, register, 0, slot, None);
         }
+    }
+
+    /// Immediate that names the mask register of a blend. Bits 3:0 are not zero
+    /// for a number from 16, which only a host without AVX2 has.
+    pub(super) fn field(register: u8) -> u8 {
+        register.rotate_left(4)
     }
 
     /// Emit a VEX instruction with 256-bit or 128-bit operands.
@@ -186,6 +201,9 @@ impl<'a> Split<'a> {
         operand: Operand,
         immediate: Option<u8>,
     ) {
+        if self.sse.is_some() {
+            return self.replace(insn, long, reg, source, operand, immediate);
+        }
         debug_assert!(reg < 16 && source < 16);
         let base = match operand {
             Operand::Register(register) => register,
@@ -199,6 +217,12 @@ impl<'a> Split<'a> {
             (u8::from(insn.w) << 7) | ((!source & 15) << 3) | (u8::from(long) << 2) | insn.pp,
             insn.opcode,
         ]);
+        self.operand(reg, operand, immediate);
+    }
+
+    /// Emit the ModRM byte with `reg` and `operand`, and the immediate.
+    pub(super) fn operand(&mut self, reg: u8, operand: Operand, immediate: Option<u8>) {
+        let code = &mut self.lowerer.code;
         let reg = (reg & 7) << 3;
         let mut pool_use = None;
         match operand {
@@ -268,24 +292,45 @@ impl<'a> Split<'a> {
         if self.insn.vector_bytes() == 64 { 2 } else { 1 }
     }
 
-    /// Borrow a host register.
+    /// Host register for a value of the instruction.
     pub(super) fn temporary(&mut self) -> Result<u8, LowerError> {
         let register = match self.free.pop() {
             Some(register) => register,
-            None => {
-                let register = (0..16u8)
-                    .rev()
-                    .find(|register| self.occupied >> register & 1 == 0)
-                    .ok_or_else(|| unsupported("too many temporaries"))?;
-                self.occupied |= 1 << register;
-                let slot = Operand::State(slot(register));
-                self.op(VMOVDQU_STORE, true, register, 0, slot, None);
-                self.borrowed.push(register);
-                register
-            }
+            None => self.occupy()?,
         };
         self.in_use.push(register);
         Ok(register)
+    }
+
+    /// Take one more host register.
+    fn occupy(&mut self) -> Result<u8, LowerError> {
+        if self.sse.is_some() {
+            return self.occupy_half();
+        }
+        let (register, has_guest_value) = self.choose_register()?;
+        if has_guest_value {
+            let slot = Operand::State(slot(register));
+            self.op(VMOVDQU_STORE, true, register, 0, slot, None);
+            self.borrowed.push(register);
+        }
+        Ok(register)
+    }
+
+    /// Mark a free host register as occupied, if possible one without a guest
+    /// value. Returns whether it has one.
+    pub(super) fn choose_register(&mut self) -> Result<(u8, bool), LowerError> {
+        let highest = |set: u16| set.checked_ilog2().map(|register| register as u8);
+        let unused = self.lowerer.unused_vector_registers() & !self.occupied;
+        let (register, has_guest_value) = match highest(unused) {
+            Some(register) => (register, false),
+            None => {
+                let register = highest(!self.occupied);
+                let register = register.ok_or_else(|| unsupported("too many temporaries"))?;
+                (register, true)
+            }
+        };
+        self.occupied |= 1 << register;
+        Ok((register, has_guest_value))
     }
 
     /// Run `body` and release the temporaries that it allocates.
@@ -455,7 +500,8 @@ impl<'a> Split<'a> {
                         _ => split.temporary()?,
                     };
                     let value = Operand::Register(value);
-                    split.op(VPBLENDVB, long, merged, old, value, Some(mask << 4));
+                    let selection = Some(Self::field(mask));
+                    split.op(VPBLENDVB, long, merged, old, value, selection);
                     merged
                 }
             };
@@ -652,9 +698,16 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    /// Emit the constants of all split instructions behind the code.
+    /// Emit the constants of all split instructions behind the code, which
+    /// starts at a cache line. Legacy SSE instructions need aligned operands.
     pub(in super::super) fn emit_split_constants(&mut self) -> Result<(), LowerError> {
-        for constant in std::mem::take(&mut self.split_constants) {
+        const ALIGNMENT: usize = 32;
+
+        let constants = std::mem::take(&mut self.split_constants);
+        while !constants.is_empty() && !self.code.position().is_multiple_of(ALIGNMENT) {
+            self.code.emit_u8(0xCC); // int3
+        }
+        for constant in constants {
             let position = self.code.position();
             for (displacement, end) in constant.uses {
                 let distance = i32::try_from(position as i64 - end as i64)

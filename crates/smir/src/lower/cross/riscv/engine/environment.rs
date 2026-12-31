@@ -31,7 +31,7 @@ use crate::ir::types::{OpWidth, ShiftOp, SrcOperand, VReg};
 use crate::lower::LowerError;
 
 /// Position of `frm` in `fcsr`.
-const FRM_SHIFT: u32 = 5;
+pub(super) const FRM_SHIFT: u32 = 5;
 const FRM_MASK: i64 = 7 << FRM_SHIFT;
 /// The bits of `fcsr` above these are reserved and read as zero.
 const FCSR_BITS: usize = 8;

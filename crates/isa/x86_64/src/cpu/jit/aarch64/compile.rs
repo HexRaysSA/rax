@@ -127,6 +127,7 @@ impl X86_64Vcpu {
             tso: self.jit_tso_strategy(),
             jump_cache: true,
             exact_fp: !mxcsr_all_masked(self.mxcsr),
+            expects_distances: self.jit_host.distances.are_used(),
         };
         let decoder = Decoder::new(self, window.entry, window.bytes);
         let decode = |guest_pc| decoder.address(guest_pc);

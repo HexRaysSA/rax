@@ -1,14 +1,10 @@
 //! MOV instructions (GPR data movement).
 
 use rax_contracts::VcpuExit;
-use rax_core::error::{Error, Result};
+use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::control::near_branch_target;
-use crate::execute::system::{
-    X86SegmentLoadTarget, X86SegmentSelectorLoadFault, X86SystemDescriptorFault,
-};
-use crate::linear::is_canonical_range;
 
 /// MOV r8, imm8 (0xB0-0xB7)
 pub fn mov_r8_imm8(
@@ -186,153 +182,6 @@ pub fn mov_rm_sreg(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Optio
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
-}
-
-/// MOV Sreg, r/m16 or r/m64 (0x8E). Register sources always contribute their
-/// low 16 bits; W=1 selects an 8-byte memory read and still loads only bits
-/// 15:0. ModR/M.reg is not extended by REX/REX2.
-pub fn mov_sreg_rm(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let modrm_start = ctx.cursor;
-    let modrm = ctx.peek_u8()?;
-    let target = match (modrm >> 3) & 7 {
-        0 => X86SegmentLoadTarget::Es,
-        2 => X86SegmentLoadTarget::Ss,
-        3 => X86SegmentLoadTarget::Ds,
-        4 => X86SegmentLoadTarget::Fs,
-        5 => X86SegmentLoadTarget::Gs,
-        // CS and /6-/7 are invalid before any source-memory access.
-        1 | 6 | 7 => return vcpu.inject_undefined_instruction(),
-        _ => unreachable!("three-bit segment selector changed"),
-    };
-    ctx.consume_u8()?;
-    let rm = (modrm & 7) | ctx.any_rex_b();
-    let value = if modrm >> 6 == 3 {
-        vcpu.get_reg(rm, 2) as u16
-    } else {
-        let (addr, extra, stack_segment) =
-            vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-        ctx.cursor = modrm_start + 1 + extra;
-        let width = if ctx.any_rex_w() { 8 } else { 2 };
-        if vcpu.sregs.cs.l && !is_canonical_range(addr, width.into()) {
-            vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-            return Ok(None);
-        }
-        vcpu.read_mem(addr, width)? as u16
-    };
-
-    match vcpu.load_segment_selector(target, value, false) {
-        Ok(()) => {}
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::GeneralProtection { error_code },
-        )) => {
-            vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::SegmentNotPresent { error_code },
-        )) => {
-            vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::StackSegment { error_code }) => {
-            vcpu.inject_exception(12, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Memory(error)) => return Err(error),
-        Err(X86SegmentSelectorLoadFault::NativeDeopt) => {
-            unreachable!("direct segment load cannot request native deoptimization")
-        }
-    }
-    if matches!(target, X86SegmentLoadTarget::Ss) {
-        vcpu.inhibit_events_after_stack_segment_load();
-    }
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-fn load_pointer_to_segment(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    target: X86SegmentLoadTarget,
-) -> Result<Option<VcpuExit>> {
-    let op_size = ctx.op_size;
-    if op_size != 2 && op_size != 4 && op_size != 8 {
-        return Err(Error::Emulator(format!(
-            "invalid far pointer load operand size: {op_size}"
-        )));
-    }
-
-    let modrm_start = ctx.cursor;
-    let modrm = ctx.consume_u8()?;
-    if modrm >> 6 == 3 {
-        return vcpu.inject_undefined_instruction();
-    }
-    let reg = ((modrm >> 3) & 7) | ctx.any_rex_r();
-    let (addr, extra, stack_segment) =
-        vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-
-    let pointer_size = u64::from(op_size) + 2;
-    if vcpu.sregs.cs.l && !is_canonical_range(addr, pointer_size) {
-        vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
-        return Ok(None);
-    }
-
-    let offset = vcpu.read_mem(addr, op_size)?;
-    let selector_address = vcpu.segment_linear(addr, u64::from(op_size));
-    let selector = vcpu.read_mem(selector_address, 2)? as u16;
-    match vcpu.load_segment_selector(target, selector, false) {
-        Ok(()) => {}
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::GeneralProtection { error_code },
-        )) => {
-            vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Architectural(
-            X86SystemDescriptorFault::SegmentNotPresent { error_code },
-        )) => {
-            vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::StackSegment { error_code }) => {
-            vcpu.inject_exception(12, Some(u64::from(error_code)))?;
-            return Ok(None);
-        }
-        Err(X86SegmentSelectorLoadFault::Memory(error)) => return Err(error),
-        Err(X86SegmentSelectorLoadFault::NativeDeopt) => {
-            unreachable!("direct far-pointer segment load cannot request native deoptimization")
-        }
-    }
-
-    vcpu.set_reg(reg, offset, op_size);
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
-}
-
-/// LES r16/32, m16:16/32 (0xC4) - Load far pointer into ES and GPR.
-pub fn les(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    load_pointer_to_segment(vcpu, ctx, X86SegmentLoadTarget::Es)
-}
-
-/// LDS r16/32, m16:16/32 (0xC5) - Load far pointer into DS and GPR.
-pub fn lds(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    load_pointer_to_segment(vcpu, ctx, X86SegmentLoadTarget::Ds)
-}
-
-/// LSS r16/32/64, m16:16/32/64 (0F B2) - Load far pointer into SS and GPR.
-pub fn lss(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    load_pointer_to_segment(vcpu, ctx, X86SegmentLoadTarget::Ss)
-}
-
-/// LFS r16/32/64, m16:16/32/64 (0F B4) - Load far pointer into FS and GPR.
-pub fn lfs(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    load_pointer_to_segment(vcpu, ctx, X86SegmentLoadTarget::Fs)
-}
-
-/// LGS r16/32/64, m16:16/32/64 (0F B5) - Load far pointer into GS and GPR.
-pub fn lgs(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    load_pointer_to_segment(vcpu, ctx, X86SegmentLoadTarget::Gs)
 }
 
 /// MOV r/m8, imm8 (0xC6 /0) or XABORT (0xC6 F8 imm8)

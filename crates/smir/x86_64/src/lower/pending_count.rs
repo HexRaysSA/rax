@@ -123,7 +123,8 @@ impl X86_64Lowerer {
                 };
                 let follows = position == source + 1;
                 let is_hot = cyclic.contains(&block.id) && cyclic.contains(&target);
-                let ends_cycle = self.native_exit_edges.contains_key(&(block.id, target));
+                let ends_cycle = self.is_page_step(block.id)
+                    || self.native_exit_edges.contains_key(&(block.id, target));
                 let weight = if combined[source] && follows {
                     8
                 } else {
@@ -194,6 +195,10 @@ impl X86_64Lowerer {
         if self.native_exits.contains_key(&block.id) || self.fallback_blocks.contains_key(&block.id)
         {
             return Vec::new();
+        }
+        if self.page_role(block.id).is_some() {
+            let successors = block.terminator.successors().into_iter();
+            return successors.map(|target| (target, 0)).collect();
         }
         match block.terminator {
             Terminator::Branch { target } => vec![(target, 1)],

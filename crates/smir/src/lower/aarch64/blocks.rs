@@ -2,7 +2,8 @@
 
 use crate::ir::SmirBlock;
 use crate::ir::ops::SmirOp;
-use crate::lower::LowerError;
+use crate::ir::types::VReg;
+use crate::lower::{LowerError, positions};
 
 use super::Aarch64Lowerer;
 
@@ -16,15 +17,14 @@ impl Aarch64Lowerer {
         // try_lower_op_hybrid. Check the entire guest instruction: a reserved
         // source or destination can appear only in the last op of a match.
         // Keep private virtual intermediates eligible for fusion.
-        for insn in block_ops.chunk_by(|a, b| a.guest_pc == b.guest_pc) {
+        self.begin_kept_values(block_ops);
+        let instructions = block_ops.chunk_by(|a, b| a.guest_pc == b.guest_pc);
+        for (number, insn) in instructions.enumerate() {
+            let position = positions::Position::Instruction(insn[0].guest_pc);
+            positions::note(self.code.position(), position);
+            self.begin_kept_instruction(number, insn);
             self.begin_linked_instruction(insn);
-            if insn.iter().any(|op| {
-                op.kind
-                    .source_vregs()
-                    .into_iter()
-                    .chain(op.kind.dests())
-                    .any(Self::is_state_backed_gpr)
-            }) {
+            if self.state_backed_operands(insn).next().is_some() {
                 self.lower_state_backed_ops(insn)?;
             } else {
                 self.lower_fusible_ops(insn)?;
@@ -33,28 +33,35 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    /// The operands of `ops` that are in guest state.
+    fn state_backed_operands<'a>(&'a self, ops: &'a [SmirOp]) -> impl Iterator<Item = VReg> + 'a {
+        let operands = ops
+            .iter()
+            .flat_map(|op| op.kind.source_vregs().into_iter().chain(op.kind.dests()));
+        operands.filter(|&register| self.is_state_backed_gpr(register))
+    }
+
     /// Lower one guest instruction that names registers without a host register
     /// of their own. Its operations can be fused if all these have a home.
     fn lower_state_backed_ops(&mut self, insn: &[SmirOp]) -> Result<(), LowerError> {
-        let homed: Option<Vec<SmirOp>> =
-            insn.iter().map(|op| self.with_register_homes(op)).collect();
-        let state_backed = |op: &SmirOp| {
-            op.kind
-                .source_vregs()
-                .into_iter()
-                .chain(op.kind.dests())
-                .any(Self::is_state_backed_gpr)
-        };
-        match homed {
-            Some(ops) if !ops.iter().any(state_backed) => self.lower_fusible_ops(&ops),
-            _ => insn.iter().try_for_each(|op| self.lower_op(op)),
+        let have_homes = self
+            .state_backed_operands(insn)
+            .all(|register| self.register_home(register).is_some());
+        if have_homes {
+            let homed: Option<Vec<SmirOp>> =
+                insn.iter().map(|op| self.with_register_homes(op)).collect();
+            if let Some(ops) = homed {
+                return self.with_host_names(|this| this.lower_fusible_ops(&ops));
+            }
         }
+        insn.iter().try_for_each(|op| self.lower_op(op))
     }
 
     fn lower_fusible_ops(&mut self, block_ops: &[SmirOp]) -> Result<(), LowerError> {
         let mut rest = block_ops;
         while let Some(op) = rest.first() {
             let start = self.code.position();
+            let kept = self.kept_values().cloned();
             let fused = match self.try_lower_fused_sequence(rest) {
                 // Most sequences name host registers. A temporary value of an
                 // earlier instruction can be on the stack.
@@ -65,6 +72,7 @@ impl Aarch64Lowerer {
                 Some(consumed) if !self.loses_a_value(&rest[..consumed]) => consumed,
                 _ => {
                     self.code.truncate(start);
+                    self.abandon_operation(kept);
                     self.lower_op(op)?;
                     1
                 }
@@ -121,6 +129,8 @@ impl Aarch64Lowerer {
     pub(super) fn lower_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
         self.block_offsets.insert(block.id, self.code.position());
         self.block_pc = block.guest_pc;
+        let position = positions::Position::Instruction(block.guest_pc);
+        positions::note(self.code.position(), position);
         self.begin_linked_block(block.id);
         // Frontier block: emit an exit stub instead of its body. Branches from
         // interior blocks land on the stub; the interpreter resumes at the
@@ -152,6 +162,7 @@ impl Aarch64Lowerer {
             self.emit_pop_scratch(9);
         }
         self.emit_block_retirement(block.id, None)?;
+        self.emit_request_check(block.id)?;
         self.lower_terminator(block, folded_cond)
     }
 }

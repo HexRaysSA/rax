@@ -74,8 +74,12 @@ pub mod sctlr {
     pub const WXN: u64 = 1 << 19;
     /// Exception entry is context synchronizing.
     pub const EIS: u64 = 1 << 22;
+    /// PSTATE.PAN keeps its value on an exception.
+    pub const SPAN: u64 = 1 << 23;
     /// Enable pointer authentication with the APIAKey.
     pub const ENIA: u64 = 1 << 31;
+    /// PSTATE.SSBS after an exception.
+    pub const DSSBS: u64 = 1 << 44;
 }
 
 /// HCR_EL2 bit definitions.

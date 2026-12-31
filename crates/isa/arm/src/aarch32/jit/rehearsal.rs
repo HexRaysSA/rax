@@ -7,13 +7,18 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::config::TranslationState;
-use super::{PAGE_SIZE, RegionEnv};
-use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError};
-use crate::aarch32::execute::instructions::{ExclusiveMonitor, ExecResult, Executor};
+use super::config::{TranslationState, region_config};
+use super::coprocessor::system_transfer;
+use super::{DataUse, PAGE_SIZE, RegionEnv};
+use crate::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, Psr};
+use crate::aarch32::execute::instructions::{
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
+};
 use crate::aarch32::memory::tlb::EndedTranslations;
 use rax_model_arm::ExecutionState;
+use rax_model_arm::aarch32::xscale::XscaleState;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
+use rax_smir::lower::cross::arm::aarch32::region::RegionConfig;
 
 const PAGE_MASK: u32 = !(PAGE_SIZE as u32 - 1);
 
@@ -36,8 +41,19 @@ pub(super) struct RehearsedState {
     pub(super) dregs: [u64; 32],
     /// TPIDRURW, TPIDRURO and TPIDRPRW.
     pub(super) thread_ids: [u32; 3],
-    /// SP and LR of User mode, unless the mode uses them itself.
-    pub(super) user_stack: [u32; 2],
+    /// SP and LR of the modes, except those that the current mode uses itself:
+    /// User, IRQ, Supervisor, Abort and Undefined.
+    pub(super) stacks: [[u32; 2]; 5],
+    /// The SPSRs of the last four of these modes.
+    pub(super) saved_status: [u32; 4],
+    pub(super) translation: TranslationState,
+    /// DFSR, IFSR, ADFSR, AIFSR, DFAR and IFAR.
+    pub(super) faults: [u32; 6],
+    /// PMCR, PMCCNTR and PMUSERENR.
+    pub(super) performance: [u32; 3],
+    pub(super) fpexc: u32,
+    /// The registers of the XScale coprocessors.
+    pub(super) xscale: XscaleState,
     /// Bytes this instruction stored.
     pub(super) stores: Vec<StoredByte>,
 }
@@ -45,13 +61,29 @@ pub(super) struct RehearsedState {
 impl RehearsedState {
     /// The state of `cpu` after an instruction that made `stores`.
     pub(super) fn new(cpu: &Armv7Cpu, stores: Vec<StoredByte>) -> Self {
+        let cp15 = &cpu.cp15;
         RehearsedState {
             regs: cpu.regs,
             cpsr: cpu.cpsr.to_u32(),
             fpscr: cpu.vfp.read_fpscr(),
             dregs: cpu.vfp.dregs,
-            thread_ids: [cpu.cp15.tpidrurw, cpu.cp15.tpidruro, cpu.cp15.tpidrprw],
-            user_stack: cpu.regs_usr,
+            thread_ids: [cp15.tpidrurw, cp15.tpidruro, cp15.tpidrprw],
+            stacks: [
+                cpu.regs_usr,
+                cpu.regs_irq,
+                cpu.regs_svc,
+                cpu.regs_abt,
+                cpu.regs_und,
+            ],
+            saved_status: [&cpu.spsr_irq, &cpu.spsr_svc, &cpu.spsr_abt, &cpu.spsr_und]
+                .map(Psr::to_u32),
+            translation: TranslationState::of(cpu),
+            faults: [
+                cp15.dfsr, cp15.ifsr, cp15.adfsr, cp15.aifsr, cp15.dfar, cp15.ifar,
+            ],
+            performance: [cp15.pmcr, cp15.pmccntr, cp15.pmuserenr],
+            fpexc: cpu.vfp.fpexc,
+            xscale: cpu.xscale,
             stores,
         }
     }
@@ -61,8 +93,10 @@ impl RehearsedState {
 /// else fails.
 struct TrialMemory<'a, E> {
     env: RefCell<&'a mut E>,
-    /// The host addresses of the RAM pages, by page and use for stores.
-    pages: RefCell<HashMap<(u32, bool), Option<*mut u8>>>,
+    /// The host addresses of the RAM pages.
+    pages: RefCell<HashMap<(u32, DataUse), Option<*mut u8>>>,
+    /// Whether the accesses have the permissions of User mode.
+    as_user: bool,
     code: HashMap<u32, Option<Box<[u8; PAGE_SIZE]>>>,
     /// The bytes stored so far, by their host addresses.
     written: HashMap<usize, u8>,
@@ -86,13 +120,17 @@ impl<E: RegionEnv> TrialMemory<'_, E> {
     }
 
     /// The host address of the byte at `address`.
-    fn host(&self, address: u32, write: bool) -> Result<*mut u8, MemoryError> {
+    fn host(&self, address: u32, is_store: bool) -> Result<*mut u8, MemoryError> {
         let page = address & PAGE_MASK;
+        let usage = DataUse {
+            is_store,
+            as_user: self.as_user,
+        };
         let host = *self
             .pages
             .borrow_mut()
-            .entry((page, write))
-            .or_insert_with(|| self.env.borrow_mut().ram_page(page, write));
+            .entry((page, usage))
+            .or_insert_with(|| self.env.borrow_mut().ram_page(page, usage));
         let host = host.ok_or(MemoryError::OutOfBounds(address))?;
         // The offset is inside the page.
         Ok(host.wrapping_add((address - page) as usize))
@@ -220,6 +258,10 @@ impl<E: RegionEnv> ArmMemory for TrialMemory<'_, E> {
         self.write(address, &[value])
     }
 
+    fn set_user_access(&mut self, user: bool) {
+        self.as_user = user;
+    }
+
     fn linux_user_unaligned_fixup(&self) -> bool {
         self.unaligned_fixup
     }
@@ -237,12 +279,29 @@ enum Dependence {
     Environment,
 }
 
-fn dependence(insn: &DecodedInsn) -> Dependence {
+fn dependence(insn: &DecodedInsn, config: &RegionConfig) -> Dependence {
     /// CRn of the thread ID registers.
     const THREAD_ID: u32 = 13;
+    let coprocessor = insn.raw >> 8 & 0xf;
     match insn.mnemonic {
+        // The registers that native code has are part of the state.
+        _ if system_transfer(insn, config, 0).is_some() => Dependence::None,
+        // SUBS PC, LR, #0 of T32.
+        Mnemonic::ERET if insn.state.is_thumb() && !config.eret_keeps_masks => Dependence::None,
+        // The XScale coprocessors.
+        Mnemonic::MCR
+        | Mnemonic::MRC
+        | Mnemonic::MCRR
+        | Mnemonic::MRRC
+        | Mnemonic::CDP
+        | Mnemonic::CDP2
+        | Mnemonic::LDC
+        | Mnemonic::STC
+            if coprocessor < 2 =>
+        {
+            Dependence::None
+        }
         Mnemonic::MCR | Mnemonic::MRC => {
-            let coprocessor = insn.raw >> 8 & 0xf;
             let is_banked_or_vfp = matches!(coprocessor, 10 | 11);
             if is_banked_or_vfp || coprocessor == 15 && insn.raw >> 16 & 0xf == THREAD_ID {
                 Dependence::None
@@ -298,6 +357,7 @@ pub(super) fn rehearse<E: RegionEnv>(
         return None;
     }
     let big_endian = env.big_endian_data();
+    let config = region_config(env);
     let mut cpu = env.cpu().clone();
     let data_order = cpu.has_big_endian_data();
     // The environment translates addresses for the state that it has now.
@@ -308,6 +368,7 @@ pub(super) fn rehearse<E: RegionEnv>(
     let mut memory = TrialMemory {
         env: RefCell::new(env),
         pages: RefCell::default(),
+        as_user: false,
         code: HashMap::new(),
         written: HashMap::new(),
         stores: Vec::new(),
@@ -324,7 +385,7 @@ pub(super) fn rehearse<E: RegionEnv>(
             break;
         };
         let pc = cpu.regs[15];
-        let dependence = dependence(&insn);
+        let dependence = dependence(&insn, &config);
         let env = memory.env.get_mut();
         let is_predictable = match dependence {
             Dependence::None | Dependence::OpensMonitor => true,
@@ -335,18 +396,31 @@ pub(super) fn rehearse<E: RegionEnv>(
             break;
         }
         let in_it = cpu.cpsr.t && cpu.cpsr.in_it_block();
-        let mut executor = Executor::new(&mut cpu, &mut memory);
+        let vector_base = cpu.cp15.sctlr.vector_base();
+        let mut executor = Executor::with_vbar(&mut cpu, &mut memory, vector_base);
         executor.exclusive_monitor = monitor;
-        let result = executor.execute(&insn);
-        monitor = std::mem::take(&mut executor.exclusive_monitor);
-        match result {
-            ExecResult::Continue => cpu.regs[15] = pc.wrapping_add(u32::from(insn.size)),
-            ExecResult::Branch(target) => cpu.regs[15] = target,
+        let next = match executor.execute(&insn) {
+            ExecResult::Continue => Some(pc.wrapping_add(u32::from(insn.size))),
+            ExecResult::Branch(target) => Some(target),
+            // The entry ends the state of an IT block.
+            ExecResult::Exception(exception @ ExceptionType::SupervisorCall(_)) => {
+                executor.take_exception(exception);
+                None
+            }
             _ => break,
+        };
+        monitor = std::mem::take(&mut executor.exclusive_monitor);
+        if let Some(next) = next {
+            cpu.regs[15] = next;
+            if in_it && !thumb_restores_cpsr(&insn) {
+                cpu.cpsr.advance_it_state();
+            }
         }
-        if in_it {
-            cpu.cpsr.advance_it_state();
+        let stores = std::mem::take(&mut memory.stores);
+        if !stores.is_empty() {
+            monitor.clear();
         }
+        states.push(RehearsedState::new(&cpu, stores));
         let is_same_context = cpu.cpsr.mode == mode
             && cpu.has_big_endian_data() == data_order
             && TranslationState::of(&cpu) == translation
@@ -354,11 +428,6 @@ pub(super) fn rehearse<E: RegionEnv>(
         if !is_same_context {
             break;
         }
-        let stores = std::mem::take(&mut memory.stores);
-        if !stores.is_empty() {
-            monitor.clear();
-        }
-        states.push(RehearsedState::new(&cpu, stores));
     }
     Some(states)
 }

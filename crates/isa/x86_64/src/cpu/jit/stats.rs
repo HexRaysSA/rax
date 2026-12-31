@@ -131,7 +131,11 @@ impl X86_64Vcpu {
     /// Count the instruction at RIP, which the run loop is about to interpret.
     #[inline]
     pub(in crate::cpu) fn jit_count_interpreted(&mut self) {
-        if self.jit_stats.is_some() {
+        #[cfg(test)]
+        {
+            self.run_loop_steps += 1;
+        }
+        if self.jit_stats.is_some() && !self.jit_has_fault() {
             self.jit_count_interpreted_instruction();
         }
     }

@@ -92,6 +92,19 @@ pub fn retired_counter() -> Option<u64> {
     context::with_current(TimingContext::retirement_count).flatten()
 }
 
+/// Whether the bound clock counts retired instructions, which
+/// [`record_retirement`] has to publish before anything reads the time.
+pub fn counts_retirement() -> bool {
+    context::with_current(|clock| clock.mode() != ClockMode::Wall).unwrap_or(false)
+}
+
+/// [`retired_counter`] of a retirement clock, or [`elapsed_nanos`] multiplied by
+/// `cycles_per_nano`. Both wrap at 64 bits.
+pub fn cycles(cycles_per_nano: u64) -> u64 {
+    context::with_current(|clock| clock.cycles(cycles_per_nano))
+        .unwrap_or_else(|| elapsed_nanos().wrapping_mul(cycles_per_nano))
+}
+
 /// Publish one validated successful step to the explicitly bound retired clock.
 /// Wall and unbound callers retain their existing time source. Failed attempts,
 /// state changes without retirement and diagnostic ticks do not advance time.

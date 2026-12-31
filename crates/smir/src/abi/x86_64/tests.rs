@@ -160,7 +160,7 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
         cache_control_fn => X86_GUEST_CACHE_CONTROL_FN_OFFSET == 3400,
         insn_fallback_fn => X86_GUEST_INSN_FALLBACK_FN_OFFSET == 3408,
         string_op_fn => X86_GUEST_STRING_OP_FN_OFFSET == 3416,
-        loop_budget => X86_GUEST_LOOP_BUDGET_OFFSET == 3424,
+        loop_limit => X86_GUEST_LOOP_LIMIT_OFFSET == 3424,
         cs_base => X86_GUEST_CS_BASE_OFFSET == 3432,
         ds_base => X86_GUEST_DS_BASE_OFFSET == 3440,
         es_base => X86_GUEST_ES_BASE_OFFSET == 3448,
@@ -179,7 +179,11 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(X86_GUEST_TLBS_BY_AC_OFFSET, 3544);
     assert_eq!(X86_GUEST_NEAR_TARGET_LIMIT_OFFSET, 3576);
     assert_eq!(X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET, 3584);
-    assert_eq!(size_of::<GuestRegs>(), 3648);
+    assert_eq!(offset_of!(GuestRegs, level_change_fn), 3592);
+    assert_eq!(X86_GUEST_LOOP_END_OFFSET, 3600);
+    // Behind the padding to the alignment of the slots.
+    assert_eq!(X86_GUEST_VECTOR_SPILL_OFFSET, 3648);
+    assert_eq!(size_of::<GuestRegs>(), 3648 + 16 * X86_VECTOR_SPILL_SLOTS);
 
     let regs = GuestRegs::default();
     assert_eq!(regs.xmm_state_active, 0);
@@ -198,7 +202,7 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(regs.cache_control_fn, 0);
     assert_eq!(regs.insn_fallback_fn, 0);
     assert_eq!(regs.string_op_fn, 0);
-    assert_eq!(regs.loop_budget, 0);
+    assert_eq!((regs.loop_limit, regs.loop_end), (0, 0));
     assert_eq!(regs.cs_base, 0);
     assert_eq!(regs.ds_base, 0);
     assert_eq!(regs.es_base, 0);
@@ -212,6 +216,23 @@ fn x86_appended_state_layout_is_exact_and_zero_initialized() {
     assert_eq!(unsafe { *(regs.source_checks as *const u16) }, 0);
     assert!(!regs.has_read_tlb());
     assert!(!regs.has_write_tlb());
+}
+
+#[test]
+fn loops_look_for_a_request_after_a_slice() {
+    let limits = |instructions, is_requested| {
+        let mut regs = GuestRegs {
+            // Close to the end of the count, which can wrap.
+            retired_count: u64::MAX - 9,
+            ..GuestRegs::default()
+        };
+        regs.permit_loops(instructions, is_requested);
+        [regs.loop_limit, regs.loop_end].map(|limit| limit.wrapping_sub(regs.retired_count))
+    };
+    assert_eq!(limits(1, false), [1, 1]);
+    assert_eq!(limits(X86_LOOP_SLICE, false), [X86_LOOP_SLICE; 2]);
+    assert_eq!(limits(1 << 20, false), [X86_LOOP_SLICE, 1 << 20]);
+    assert_eq!(limits(1 << 20, true), [0, 1 << 20]);
 }
 
 #[test]

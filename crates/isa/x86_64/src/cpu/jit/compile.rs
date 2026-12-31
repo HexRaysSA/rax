@@ -9,10 +9,7 @@ use super::{
     diagnostics::jit_bail_log,
     frontier::FrontierPolicy,
     source::RegionSource,
-    state::{
-        can_call_out_of_chain, is_computation, is_far_transfer, is_independent_of_vectors,
-        is_kernel_control, is_segment_load, is_serializing, is_system_query,
-    },
+    state::{is_computation, is_independent_of_vectors, is_kernel_control, is_serializing},
 };
 use crate::cpu::X86_64Vcpu;
 use rax_core::error::Result;
@@ -25,6 +22,29 @@ use std::collections::HashSet;
 /// exact ineligibility memo. At 4096 B, every region spans at most two 4 KiB
 /// virtual pages, keeping conservative page-level SMC overlap tests exact.
 pub(in crate::cpu) const JIT_LIFT_WINDOW: usize = 4096;
+
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    static ALWAYS_OPTIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `test`, which optimizes every region before the lowerer sees it.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(super) fn with_optimized_regions<T>(test: impl FnOnce() -> T) -> T {
+    let before = ALWAYS_OPTIMIZED.replace(true);
+    let result = test();
+    ALWAYS_OPTIMIZED.set(before);
+    result
+}
+
+/// Whether no region is lowered as the lifter made it.
+#[cfg(target_arch = "x86_64")]
+fn is_always_optimized() -> bool {
+    #[cfg(test)]
+    return ALWAYS_OPTIMIZED.get();
+    #[cfg(not(test))]
+    return false;
+}
 
 /// Lowerings of one graph that may fail on a single block before the graph is
 /// given up. Every failure costs one more pass over the region.
@@ -257,18 +277,19 @@ impl X86_64Vcpu {
         let segmented_addressing = self.jit_needs_segmented_addressing();
         let stack_width_16 = !self.sregs.cs.l && !self.sregs.ss.db;
         let modes: &[bool] = if want_call { &[true, false] } else { &[false] };
-        // Auto-promoted code in plain RAM or in a process already has the
-        // precise per-instruction CFG needed by native admission. Lower it
-        // directly first. Its blocks exchange values through guest registers
-        // only, so the region can end at its calls. Retain O2 as a second
-        // chance when the direct graph cannot be admitted.
+        // Lower the graph of the lifter first. It has the precise CFG of
+        // instructions that native admission needs, its blocks exchange values
+        // through guest registers only, so the region can end at its calls, and
+        // the lowerer turns the operations of one instruction into one
+        // instruction of the host. The optimizer takes them apart, so its graph
+        // is the second chance when the first one cannot be admitted.
         let no_opt = std::env::var_os("RAX_JIT_NO_OPT").is_some();
         let levels: &[bool] = if no_opt {
             &[false]
-        } else if snapshot.is_some() || self.mmu.has_flat_translation() {
-            &[false, true]
-        } else {
+        } else if is_always_optimized() {
             &[true]
+        } else {
+            &[false, true]
         };
         let is_long_mode = self.sregs.cs.l;
         #[cfg(target_arch = "x86_64")]
@@ -457,24 +478,6 @@ impl X86_64Vcpu {
             };
             #[cfg(target_arch = "x86_64")]
             let uses_fallback_insns = !fallback_blocks.is_empty();
-            // Whether the chain of regions can execute every block.
-            #[cfg(target_arch = "x86_64")]
-            let has_only_chain_operations = func
-                .blocks
-                .iter()
-                .filter(|b| !exits.contains_key(&b.id))
-                .all(|b| {
-                    if fallback_blocks.contains_key(&b.id) {
-                        return can_call_out_of_chain(b);
-                    }
-                    b.ops.iter().all(|op| {
-                        is_computation(&op.kind)
-                            || is_kernel_control(&op.kind)
-                            || is_system_query(&op.kind)
-                            || is_segment_load(&op.kind)
-                            || is_far_transfer(&op.kind)
-                    })
-                });
             #[cfg(target_arch = "x86_64")]
             let sse_xmm16_vector_state = vector_mode == X86VectorStateMode::SseXmm16;
             #[cfg(target_arch = "x86_64")]
@@ -528,9 +531,7 @@ impl X86_64Vcpu {
             #[cfg(target_arch = "x86_64")]
             lowerer.set_staged_blocks(staged_blocks);
             #[cfg(target_arch = "x86_64")]
-            let has_split_blocks = !split_blocks.is_empty();
-            #[cfg(target_arch = "x86_64")]
-            lowerer.set_split_blocks(split_blocks);
+            lowerer.set_split_blocks(split_blocks.clone());
             #[cfg(target_arch = "x86_64")]
             lowerer.set_narrow_vector_opmask_helpers(narrow_vector_opmasks);
             #[cfg(target_arch = "x86_64")]
@@ -547,6 +548,8 @@ impl X86_64Vcpu {
             lowerer.set_jit_fault_deopt_guards(true);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_preserve_mmx_helpers(uses_mmx);
+            #[cfg(target_arch = "x86_64")]
+            lowerer.set_mmx_frame(uses_mmx);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_preserve_vector_system_helpers(uses_vector);
             #[cfg(target_arch = "x86_64")]
@@ -589,22 +592,6 @@ impl X86_64Vcpu {
                 .flat_map(|b| &b.ops)
                 .any(|op| is_serializing(&op.kind));
             #[cfg(target_arch = "x86_64")]
-            let mutates_paging_controls = func
-                .blocks
-                .iter()
-                .filter(|b| !exits.contains_key(&b.id))
-                .any(|b| {
-                    b.ops.iter().any(|op| {
-                        matches!(
-                            op.kind,
-                            OpKind::X86Pkru { write: true, .. }
-                                | OpKind::X86WriteControl { .. }
-                                | OpKind::X86Lmsw(..)
-                                | OpKind::X86Msr(..)
-                        )
-                    })
-                });
-            #[cfg(target_arch = "x86_64")]
             let scalar_call_chainable = !uses_vector
                 && !uses_xmm_state
                 && !uses_mxcsr_state
@@ -615,7 +602,6 @@ impl X86_64Vcpu {
                 && !ops_use_system_state
                 && !has_kernel_controls
                 && !uses_io
-                && !mutates_paging_controls
                 && vsib_instructions.is_empty();
             #[cfg(target_arch = "x86_64")]
             let ends_at_calls = self.jit_chained_calls
@@ -637,25 +623,17 @@ impl X86_64Vcpu {
             let max_slice_insns =
                 JitRegion::compute_max_slice_insns(&func, &exits, &edge_exits, has_callouts);
             #[cfg(target_arch = "x86_64")]
-            let fast_chainable = (uses_vector || !uses_xmm_state)
-                && !has_callouts
-                && !uses_mmx
-                && !uses_x87_tag_state
-                && !ops_use_cr8
-                && has_only_chain_operations
-                && !uses_io
-                && !mutates_paging_controls
-                && vsib_instructions.is_empty();
+            let fast_chainable = !has_callouts;
             #[cfg(target_arch = "x86_64")]
             lowerer.set_native_chaining(fast_chainable && self.jit_chained_calls);
             #[cfg(target_arch = "x86_64")]
-            let vector_frame =
-                (fast_chainable && self.jit_chained_calls && uses_vector && !has_split_blocks)
-                    .then(|| {
-                        let has_zmm = !sse_xmm16_vector_state && !avx_ymm16_vector_state;
-                        X86VectorFrame::of(&func, &exits, is_independent_of_vectors, has_zmm)
-                    })
-                    .flatten();
+            let vector_frame = (fast_chainable && self.jit_chained_calls && uses_vector)
+                .then(|| {
+                    let has_zmm = !sse_xmm16_vector_state && !avx_ymm16_vector_state;
+                    let is_scalar = is_independent_of_vectors;
+                    X86VectorFrame::of(func, &exits, &split_blocks, is_scalar, has_zmm)
+                })
+                .flatten();
             #[cfg(target_arch = "x86_64")]
             let has_vector_frame = vector_frame.is_some();
             #[cfg(target_arch = "x86_64")]
@@ -666,8 +644,6 @@ impl X86_64Vcpu {
             lowerer.set_budgeted_native_exit_edges(has_budgeted_edges);
             #[cfg(target_arch = "x86_64")]
             lowerer.set_mem_helpers(allow_mem);
-            #[cfg(target_arch = "x86_64")]
-            lowerer.set_compact_code(true);
             // Without a callout, no helper of such a region executes another guest
             // instruction.
             #[cfg(target_arch = "x86_64")]
@@ -759,6 +735,8 @@ impl X86_64Vcpu {
                 #[cfg(target_arch = "x86_64")]
                 continuation_entries: lowerer.continuation_entries().to_vec(),
                 #[cfg(target_arch = "x86_64")]
+                has_linked_entries: lowerer.has_links(),
+                #[cfg(target_arch = "x86_64")]
                 _decoded_calls: decoded_calls,
                 #[cfg(target_arch = "x86_64")]
                 vsib_instructions,
@@ -798,8 +776,6 @@ impl X86_64Vcpu {
                 uses_cr8,
                 #[cfg(target_arch = "x86_64")]
                 serializes,
-                #[cfg(target_arch = "x86_64")]
-                mutates_paging_controls,
                 #[cfg(target_arch = "x86_64")]
                 fast_chainable,
                 #[cfg(target_arch = "x86_64")]

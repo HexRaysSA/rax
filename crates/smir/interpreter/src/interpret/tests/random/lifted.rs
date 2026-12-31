@@ -951,6 +951,20 @@ fn optimized_rv64_instructions_match_the_original() {
     compare_programs(Guest::RiscV64);
 }
 
+/// `r1:0 = vrmaxh(r3:2, r4)` and its relatives keep an address in the upper word of
+/// a pair, which lies outside of an operation with 32 bits.
+#[test]
+fn a_reduction_with_an_index_reads_the_upper_word() {
+    for operation in [1, 2, 5, 6] {
+        for is_unsigned in [0, 1] {
+            compare_words(
+                Guest::Hexagon,
+                &[0xcb22_c400 | is_unsigned << 13 | operation << 5],
+            );
+        }
+    }
+}
+
 #[test]
 fn optimized_hexagon_packets_match_the_original() {
     compare_programs(Guest::Hexagon);

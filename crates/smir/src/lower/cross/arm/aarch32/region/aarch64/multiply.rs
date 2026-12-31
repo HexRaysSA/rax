@@ -3,12 +3,16 @@
 //! Sums that can overflow 32 bits are formed in 64-bit registers, where the
 //! exact value shows both the wrapped result and the overflow.
 
-use super::asm::{Multiply, Plain, Reg, Shift, Shifted, System, Transfer, ZR};
-use super::{Class, Emitter, STATE, T0, T2, T3, T4, T5};
+use super::asm::{
+    Bitfield, LogicalImmediate, Multiply, Plain, Reg, Shift, Shifted, System, Transfer, ZR,
+};
+use super::{Class, Emitter, STATE, T0, T1, T2, T3, T4, T5};
 use crate::abi::aarch32::region::A32NativeState;
 use crate::lower::cross::arm::aarch32::region::op::{
-    HalfMultiply, Insn, LongAccumulate, Op, flags,
+    Accumulator, HalfMultiply, Insn, LongAccumulate, LongProduct, Op, flags,
 };
+use core::mem::offset_of;
+use rax_model_arm::aarch32::xscale::{WCON_MUP, XscaleState};
 
 impl Emitter {
     pub(super) fn multiply(&mut self, insn: &Insn, live: u8) -> Option<Class> {
@@ -152,6 +156,45 @@ impl Emitter {
                 }
                 self.asm.lsr_x(rd, T0, 32);
             }
+            Op::Accumulate {
+                accumulator,
+                rn,
+                rm,
+                product,
+            } => {
+                self.find_accumulators();
+                self.asm
+                    .transfer(Transfer::LdrX, T5, T1, accumulator.offset());
+                match product {
+                    LongProduct::Words => self.asm.multiply(Multiply::Smaddl, T0, rn, rm, T5),
+                    LongProduct::Pairs => self.dual_products(rn, rm, T5, false, false),
+                    LongProduct::Halves { n_top, m_top } => {
+                        self.half(T0, rn, n_top);
+                        self.half(T2, rm, m_top);
+                        self.asm.multiply(Multiply::Smaddl, T0, T0, T2, T5);
+                    }
+                }
+                self.store_accumulator(accumulator);
+            }
+            Op::ReadAccumulator {
+                accumulator,
+                lo,
+                hi,
+            } => {
+                self.find_accumulators();
+                self.asm
+                    .transfer(Transfer::LdrX, T0, T1, accumulator.offset());
+                self.split(T0, lo, hi);
+            }
+            Op::WriteAccumulator {
+                accumulator,
+                lo,
+                hi,
+            } => {
+                self.find_accumulators();
+                self.join(T0, lo, hi);
+                self.store_accumulator(accumulator);
+            }
             _ => return None,
         }
         Some(Class::Native)
@@ -194,6 +237,27 @@ impl Emitter {
             Multiply::Smaddl
         };
         self.asm.multiply(op, T0, T3, T4, T0);
+    }
+
+    /// `T1` = the address of the registers of the XScale coprocessors.
+    fn find_accumulators(&mut self) {
+        let xscale = A32NativeState::XSCALE_OFFSET;
+        self.asm.transfer(Transfer::LdrX, T1, STATE, xscale);
+    }
+
+    /// Stores [`T0`] after [`Self::find_accumulators`]. Uses [`T2`].
+    fn store_accumulator(&mut self, accumulator: Accumulator) {
+        if accumulator == Accumulator::Acc0 {
+            self.asm.bitfield(Bitfield::SignedX, T0, T0, 0, 39);
+        } else {
+            // wCon.MUP tells that a data register has changed.
+            let control = offset_of!(XscaleState, wcon) as u32;
+            self.asm.transfer(Transfer::Ldr, T2, T1, control);
+            self.logical_constant(LogicalImmediate::Orr, T2, T2, WCON_MUP);
+            self.asm.transfer(Transfer::Str, T2, T1, control);
+        }
+        self.asm
+            .transfer(Transfer::StrX, T0, T1, accumulator.offset());
     }
 
     /// The sign-extended bottom or top halfword.

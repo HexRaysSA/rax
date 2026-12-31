@@ -84,6 +84,7 @@ impl AArch64Cpu {
             pc_bounds: None,
             attempts: Default::default(),
             access_log: Default::default(),
+            skips_tag_checks: false,
             execution: NativeExecution::default(),
             #[cfg(all(
                 feature = "smir-jit",

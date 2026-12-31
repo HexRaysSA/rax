@@ -204,10 +204,10 @@ common cases in line and calls a helper for the others, as described below.
 T-Head, Andes, Hazard3 and Xsoteria instructions of the custom opcodes are
 lifted to generic operations in
 [`vendor.rs`](../../../crates/smir/src/lift/riscv/vendor.rs). The T-Head
-data-cache instructions have no effect there, and `th.sync` is a fence. The
-runtime of native code executes `th.icache.*`, `th.sync.i`, `th.sync.is`,
-`th.sfence.vmas` and the instructions that raise an illegal-instruction
-exception.
+data-cache instructions have no effect there, and `th.sync` is a fence. In
+native code `th.icache.*`, `th.sync.i` and `th.sync.is` are what `fence.i` is,
+and `th.sfence.vmas` is what `sfence.vma` is. The runtime executes the
+instructions that raise an illegal-instruction exception.
 
 ---
 
@@ -256,13 +256,13 @@ Generated code covers these families on both hosts:
   x86-64 host with F16C computes binary16 arithmetic in binary32 and the fused
   multiply-add in binary64, whose precision suffices for the same result as a
   single rounding. A binary64 number first becomes a binary32 number whose lowest
-  bit records dropped bits. Vectors use the same methods. A helper implements all
-  91 scalar `RvFp` operations, with exact NaN boxing/canonicalization, five
-  rounding modes and accrued `fflags`. Arithmetic with a static rounding mode, and
-  arithmetic while `frm` is `rmm`, rounds to nearest and corrects the result by
-  its exact error. Generated code calls the helper for the results that the
-  [RISC-V page](README.md) lists. Invalid static or dynamic rounding modes trap
-  before architectural writes;
+  bit records dropped bits. Vectors use the same methods. Arithmetic with a static
+  rounding mode, and arithmetic while `frm` is `rmm`, rounds to nearest and corrects
+  the result by its exact error, or computes it with integers as the
+  [RISC-V page](README.md) describes. Integers also compute the scalar results for
+  which a host has no instruction, so no scalar operation of these three formats
+  needs a helper. Invalid static or dynamic rounding modes trap before
+  architectural writes;
 - AES, carry-less multiply and XPERM with the instructions of the host, and SM4
   with a table;
 - scalar and vector loads and stores that hit the inline TLB, including vector

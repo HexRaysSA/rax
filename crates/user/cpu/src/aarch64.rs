@@ -59,8 +59,9 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
         }
     }
 
-    /// Natural alignment and a width of at most 16 bytes keep the transaction
-    /// within one 4 KiB page. Translation/population runs before the RAM lock.
+    /// The transaction stays within one 4 KiB page because it does not leave a
+    /// block of 16 bytes. The CPU has checked the alignment that it needs, which
+    /// is less with `FEAT_LSE2`. Translation/population runs before the RAM lock.
     fn exclusive_physical(
         &self,
         address: u64,
@@ -70,7 +71,7 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
         if !matches!(size, 1 | 2 | 4 | 8 | 16) {
             return Err(MemoryError::ExclusiveFailed { addr: address });
         }
-        if address & (size as u64 - 1) != 0 {
+        if address % 16 + size as u64 > 16 {
             return Err(MemoryError::Alignment {
                 addr: address,
                 required: size,
@@ -92,8 +93,8 @@ impl<M: CpuAddressSpace> MemoryWithSpace<M> {
         let pa = self.exclusive_physical(addr, width, MemoryAccessKind::Write)?;
         let ptr = atomic_ram::contiguous_host_ptr(self.space.physical_memory(), pa, width)
             .ok_or(MemoryError::BusError { addr })?;
-        // Natural alignment keeps the transaction on one translated page.
-        // The CPU's pinned arena owns this contiguous RAM for the entire call.
+        // The transaction is on one translated page. The CPU's pinned arena owns
+        // this contiguous RAM for the entire call.
         Ok(self
             .exclusive
             .domain()

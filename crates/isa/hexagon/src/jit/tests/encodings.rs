@@ -1,5 +1,5 @@
 //! Every encoding in a region against the interpreter.
-use super::census::WITHOUT_CODE;
+use super::census::{TRAP, WITHOUT_CODE};
 use super::runs::Machine;
 use super::samples::{self, Sample};
 use super::*;
@@ -63,6 +63,9 @@ fn limits(random: &mut Random) -> u32 {
 /// which one variant in eight has.
 const MORE_VARIANTS: u64 = 300;
 
+/// Bits of the vector registers of the host, as far as it has them.
+pub(super) const BLOCKS: [Option<u16>; 4] = [None, Some(128), Some(256), Some(512)];
+
 /// Compare each packet with several operand assignments and register values.
 /// Returns the names of the encodings that never completed in a region.
 fn sweep(samples: &[Sample], variants: u64, seed: u64) -> BTreeSet<&'static str> {
@@ -109,6 +112,7 @@ fn sweep_as(
             change(&mut random, &mut regs);
             let mut cpu = cpu_as(&ram, HexagonIsa::V69, endian, &regs);
             cpu.jit.verify = true;
+            cpu.jit.region_options.blocks = BLOCKS[variant as usize % BLOCKS.len()];
             // The interpreter reports faults and exits of the packet.
             let _ = cpu.step_regions(1);
             native += cpu.jit_stats().verified_packets;
@@ -160,6 +164,7 @@ fn sweep_groups(samples: &[Sample], packets: usize, seed: u64) -> u64 {
         let regs = registers(&mut random, packet & 3 != 0);
         let mut cpu = cpu(&ram, HexagonIsa::V69, &regs);
         cpu.jit.verify = true;
+        cpu.jit.region_options.blocks = BLOCKS[packet % BLOCKS.len()];
         // The interpreter reports invalid packets and faults.
         let _ = cpu.step_regions(1);
         verified += cpu.jit_stats().verified_packets;
@@ -337,6 +342,7 @@ fn random_packets_equal_the_interpreter() {
 #[test]
 fn scalar_encodings_equal_the_interpreter() {
     let mut expected = BTreeSet::from(WITHOUT_CODE);
+    expected.insert(TRAP);
     // V69 does not have the hinted jumps.
     expected.extend(["J2_callrh", "J2_jumprh"]);
     let callouts = sweep(&samples::scalar(), 12, 0x9e37_79b9_7f4a_7c15);
@@ -408,7 +414,7 @@ fn pairs_of_instructions_equal_the_interpreter() {
             });
             let [expected, actual] = &results;
             assert_eq!(actual, expected, "{word:#010x}, {endian:?}, {:x?}", regs.r);
-            native += machines[1].cpu.jit_stats().region_packets;
+            native += native_packets(&machines[1].cpu);
             devices += expected.1.len();
             faults += usize::from(!expected.0);
             if case % 1000 == 999 {
@@ -441,6 +447,24 @@ fn big_endian_encodings_equal_the_interpreter() {
         let big = sweep_as(Endianness::Big, &samples, 12, seed, any);
         assert_eq!(big, little);
     }
+}
+
+/// `RAX_HEXAGON_SEED` holds the seed and the number of variants of every
+/// encoding. There are a hundred times as many random packets.
+#[test]
+#[ignore = "takes a seed"]
+fn encodings_with_another_seed_equal_the_interpreter() {
+    let (seed, count) = chosen_seed();
+    let mut samples = samples::scalar();
+    samples.extend(samples::hvx());
+    sweep_with(&samples, count, seed, |random, regs| {
+        match random.below(3) {
+            0 => regs.v.as_flattened_mut().fill_with(|| limits(random)),
+            1 => regs.v.as_flattened_mut().fill_with(|| numbers(random)),
+            _ => {}
+        }
+    });
+    sweep_groups(&samples, 100 * count as usize, !seed);
 }
 
 /// Operands of gathers and scatters, whose elements can be behind the end of
@@ -547,7 +571,7 @@ fn atomic_additions_of_scatters_equal_the_interpreter() {
 fn narrow_lanes_at_the_limits_of_their_ranges_equal_the_interpreter() {
     let mut samples = samples::scalar();
     samples.extend(samples::hvx());
-    samples.retain(|sample| !WITHOUT_CODE.contains(&sample.name()));
+    samples.retain(|sample| sample.name() != TRAP && !WITHOUT_CODE.contains(&sample.name()));
     let callouts = sweep_with(&samples, 12, 0xbb67_ae85_84ca_a73b, |random, regs| {
         // Half of the packets keep their addresses.
         if random.below(2) == 0 {

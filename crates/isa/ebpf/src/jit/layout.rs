@@ -4,9 +4,11 @@ use std::cmp::Reverse;
 
 use rax_model_ebpf::EbpfConfig;
 use rax_smir::abi::ebpf::{
-    EbpfNativeState, EbpfRegionRow, EbpfRegionTable, EbpfSegmentRow, SEGMENT_ROWS, WIDEST_ACCESS,
+    EbpfNativeState, EbpfRegionRow, EbpfRegionTable, EbpfSegmentRow, REGION_ROWS, SEGMENT_ROWS,
+    WIDEST_ACCESS,
 };
 use rax_smir::lower::cross::ebpf::{EbpfFrameWindow, EbpfMemoryModel};
+use rax_state::ebpf::MM_INPUT_START;
 
 use super::program::CompiledProgram;
 use crate::memory::{HostRegion, MemoryView, SEGMENTS};
@@ -57,7 +59,7 @@ fn usable_gapped_stack(view: &MemoryView) -> Option<(Span, u64)> {
 }
 
 /// The inline checks for memories like `view`.
-pub(super) fn memory_model(view: &MemoryView) -> EbpfMemoryModel {
+fn memory_model(view: &MemoryView) -> EbpfMemoryModel {
     if view.segmented {
         let stack = usable_gapped_stack(view);
         if stack.is_none() && !view.regions.iter().any(is_usable) {
@@ -75,15 +77,19 @@ pub(super) fn memory_model(view: &MemoryView) -> EbpfMemoryModel {
     }
 }
 
-/// Frame window that programs with `config` can use in such a memory, before
-/// any check of the frame pointer itself.
-pub(super) fn frame_window(view: &MemoryView, config: &EbpfConfig) -> Option<EbpfFrameWindow> {
+/// Frame window that programs with `config` can use in a memory like `view`
+/// with inline checks of `model`, before any check of the frame pointer itself.
+pub(super) fn frame_window(
+    view: &MemoryView,
+    model: EbpfMemoryModel,
+    config: &EbpfConfig,
+) -> Option<EbpfFrameWindow> {
     let step = config.frame_pointer_step();
     let size = config.stack_frame_size;
     if step == 0 || !(WIDEST_ACCESS..=MAX_WINDOW_BYTES).contains(&size) {
         return None;
     }
-    let host_step = match (memory_model(view), usable_gapped_stack(view)) {
+    let host_step = match (model, usable_gapped_stack(view)) {
         (EbpfMemoryModel::Opaque, _) => return None,
         (_, Some((_, frame_size))) => {
             // Every other frame is a gap, so the backing advances by half.
@@ -154,10 +160,19 @@ impl Span {
     }
 }
 
-/// Table of the largest `spans`.
-fn table(spans: &mut [Span]) -> EbpfRegionTable {
-    spans.sort_by_key(|span| Reverse(span.len));
-    EbpfRegionTable::new(spans.iter().map(Span::row))
+/// Table of the largest `spans`, and of the ones that start at a row of
+/// `segments` whatever their length. The largest one comes first.
+fn table(spans: &mut [Span], segments: &[EbpfSegmentRow]) -> EbpfRegionTable {
+    let is_primary = |span: &Span| {
+        segments
+            .iter()
+            .any(|row| row.load_limit != 0 && row.guest_base == span.guest)
+    };
+    spans.sort_by_key(|span| (!is_primary(span), Reverse(span.len)));
+    let count = spans.len().min(REGION_ROWS);
+    let kept = &mut spans[..count];
+    kept.sort_by_key(|span| Reverse(span.len));
+    EbpfRegionTable::new(kept.iter().map(Span::row))
 }
 
 /// How the current stack frame is reached through a host pointer.
@@ -170,30 +185,46 @@ pub(super) struct Window {
     pub high: u64,
 }
 
-/// What a layout was computed from.
-#[derive(Debug, Default, PartialEq)]
-struct Inputs {
+/// Where a memory has its bytes, and the inline checks for it.
+#[derive(Debug)]
+struct Shape {
     regions: Vec<HostRegion>,
     segmented: bool,
     gapped_stack: Option<(HostRegion, u64)>,
+    model: EbpfMemoryModel,
+}
+
+impl Shape {
+    fn of(view: &MemoryView) -> Self {
+        Self {
+            regions: view.regions.clone(),
+            segmented: view.segmented,
+            gapped_stack: view.gapped_stack,
+            model: memory_model(view),
+        }
+    }
+
+    fn describes(&self, view: &MemoryView) -> bool {
+        self.regions == view.regions
+            && self.segmented == view.segmented
+            && self.gapped_stack == view.gapped_stack
+    }
+}
+
+/// What a layout depends on besides the shape of the memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Inputs {
     /// Version of the compiled program, unless stores never reach it.
     code: Option<u64>,
     direct_stores: bool,
 }
 
-impl Inputs {
-    fn describe(&self, view: &MemoryView, code: Option<u64>, direct_stores: bool) -> bool {
-        self.regions == view.regions
-            && self.segmented == view.segmented
-            && self.gapped_stack == view.gapped_stack
-            && self.code == code
-            && self.direct_stores == direct_stores
-    }
-}
-
 /// Addresses for one combination of memory and compiled program.
 #[derive(Debug, Default)]
 pub(super) struct NativeLayout {
+    /// The memory of the last run.
+    shape: Option<Shape>,
+    /// What the addresses belong to, unless the memory changed since then.
     inputs: Option<Inputs>,
     load: Span,
     store: Span,
@@ -205,28 +236,50 @@ pub(super) struct NativeLayout {
 }
 
 impl NativeLayout {
-    /// Make this the layout of `view` for the code of `program`. Stores never
-    /// reach that code directly, and without `direct_stores` nothing else.
-    /// Returns whether the layout changed.
+    /// Look at the memory of a run. Returns whether it is where the memory of
+    /// the last run was.
+    ///
+    /// Programs often run once per event on the same memory, so this is the
+    /// only comparison of its regions in a run.
+    pub fn observe(&mut self, view: &MemoryView) -> bool {
+        let shape = self.shape.as_ref();
+        if shape.is_some_and(|shape| shape.describes(view)) {
+            return true;
+        }
+        self.shape = Some(Shape::of(view));
+        self.inputs = None;
+        false
+    }
+
+    /// The inline checks for the memory that [`Self::observe`] saw last.
+    pub fn model(&self) -> EbpfMemoryModel {
+        let shape = self.shape.as_ref();
+        shape.map_or(EbpfMemoryModel::Opaque, |shape| shape.model)
+    }
+
+    /// Make this the layout of `view`, which [`Self::observe`] saw last, for
+    /// the code of `program`. Stores never reach that code directly, and
+    /// without `direct_stores` nothing else. Returns whether the layout
+    /// changed.
     pub fn update(
         &mut self,
         view: &MemoryView,
         program: &CompiledProgram,
         direct_stores: bool,
     ) -> bool {
-        let version = view.text.is_none().then(|| program.version());
-        let current = self.inputs.as_ref();
-        if current.is_some_and(|inputs| inputs.describe(view, version, direct_stores)) {
+        let inputs = Inputs {
+            code: view.text.is_none().then(|| program.version()),
+            direct_stores,
+        };
+        if self.inputs == Some(inputs) {
             return false;
         }
-        *self = Self::new(view, program.writable_ranges(view), direct_stores);
-        self.inputs = Some(Inputs {
-            regions: view.regions.clone(),
-            segmented: view.segmented,
-            gapped_stack: view.gapped_stack,
-            code: version,
-            direct_stores,
-        });
+        let addresses = Self::new(view, program.writable_ranges(view), direct_stores);
+        *self = Self {
+            shape: self.shape.take(),
+            inputs: Some(inputs),
+            ..addresses
+        };
         true
     }
 
@@ -255,8 +308,8 @@ impl NativeLayout {
                 .copied()
                 .unwrap_or_default();
         }
-        layout.load_regions = table(&mut loads);
-        layout.store_regions = table(&mut stores);
+        layout.load_regions = table(&mut loads, &layout.rows);
+        layout.store_regions = table(&mut stores, &layout.rows);
         layout
     }
 
@@ -307,6 +360,7 @@ impl NativeLayout {
         state.store_base = self.store.guest;
         state.store_limit = limit(self.store.len);
         state.segments = self.rows;
+        state.recent.iter_mut().for_each(|row| self.renew(row));
         let stack = self
             .gapped_stack
             .map_or(Span::default(), |(stack, _)| stack);
@@ -315,6 +369,19 @@ impl NativeLayout {
         state.stack_host = stack.host;
         state.load_regions = self.load_regions;
         state.store_regions = self.store_regions;
+    }
+
+    /// Make a recent row of an earlier layout one of this layout. An access
+    /// mostly stays in its segment when a program runs on another memory, and
+    /// most accesses that are not to the stack are to the input.
+    fn renew(&self, recent: &mut EbpfSegmentRow) {
+        const INPUT: usize = (MM_INPUT_START >> 32) as usize;
+        let is_mapped = |row: &&EbpfSegmentRow| row.load_limit != 0;
+        let segment = Some(&*recent)
+            .filter(is_mapped)
+            .map(|row| (row.guest_base >> 32) as usize);
+        let row = segment.and_then(|segment| self.rows.get(segment));
+        *recent = *row.filter(is_mapped).unwrap_or(&self.rows[INPUT]);
     }
 }
 
@@ -353,6 +420,10 @@ mod tests {
             segmented: true,
             ..flat(regions)
         }
+    }
+
+    fn frame_window(view: &MemoryView, config: &EbpfConfig) -> Option<EbpfFrameWindow> {
+        super::frame_window(view, memory_model(view), config)
     }
 
     fn used(table: &EbpfRegionTable) -> Vec<(u64, u64, u64)> {
@@ -511,16 +582,116 @@ mod tests {
 
         let mut layout = NativeLayout::default();
         let mut program = CompiledProgram::default();
+        assert!(!layout.observe(&view));
         assert!(layout.update(&view, &program, true));
         assert!(!layout.update(&view, &program, true));
         program.clear();
         assert!(layout.update(&view, &program, true));
         view.text = Some(FixedText::new());
+        assert!(layout.observe(&view));
         assert!(layout.update(&view, &program, true));
         assert_eq!(layout.rows[3].store_limit, 0xff9);
         program.clear();
         assert!(!layout.update(&view, &program, true));
         assert!(layout.update(&view, &program, false));
         assert_eq!(layout.rows[3].store_limit, 0);
+    }
+
+    /// The table has the ranges that rows of the segments start with, and
+    /// beside them the largest ones.
+    #[test]
+    fn a_full_table_keeps_the_segments() {
+        let heap = region(MM_HEAP_START, 0x10, 0x6000_0000, true);
+        let accounts: Vec<HostRegion> = (0..20)
+            .map(|index| {
+                let offset = index * 0x1_0000;
+                let len = 0x1000 - 8 * index;
+                region(MM_INPUT_START + offset, len, 0x7000_0000 + offset, true)
+            })
+            .collect();
+        let view = segments(&[&[heap], &accounts[..]].concat());
+        let layout = NativeLayout::new(&view, &[], true);
+        let row = |region: &HostRegion| (region.guest(), region.len(), region.host() as u64);
+        let mut expected: Vec<_> = accounts[..REGION_ROWS - 1].iter().map(row).collect();
+        expected.push(row(&heap));
+        assert_eq!(used(&layout.load_regions), expected);
+        assert_eq!(used(&layout.store_regions), expected);
+    }
+
+    #[test]
+    fn recent_rows_become_rows_of_the_layout() {
+        let input = region(MM_INPUT_START, 0x100, 0x5000_0000, false);
+        let heap = region(MM_HEAP_START, 0x200, 0x6000_0000, true);
+        let layout = NativeLayout::new(&segments(&[input, heap]), &[], true);
+        let earlier = |guest_base, load_limit| EbpfSegmentRow {
+            guest_base,
+            load_limit,
+            store_limit: load_limit,
+            host_base: 0x4000_0000,
+        };
+        let renewed = |mut row: EbpfSegmentRow| {
+            layout.renew(&mut row);
+            (row.guest_base, row.load_limit, row.store_limit)
+        };
+        let input = (MM_INPUT_START, 0xf9, 0);
+        let heap = (MM_HEAP_START, 0x1f9, 0x1f9);
+        assert_eq!(renewed(earlier(MM_INPUT_START + 0x1000, 0x1000)), input);
+        assert_eq!(renewed(earlier(MM_HEAP_START + 0x1000, 0x1000)), heap);
+        // The segment has no region any more, or never had one.
+        assert_eq!(renewed(earlier(MM_STACK_START, 0x1000)), input);
+        assert_eq!(renewed(earlier(u64::MAX - 0xffff, 0x1000)), input);
+        assert_eq!(renewed(EbpfSegmentRow::default()), input);
+    }
+
+    /// Everything about the memory except its text belongs to the shape.
+    #[test]
+    fn a_layout_follows_every_change_of_the_memory() {
+        let stack = region(MM_STACK_START, 0x4000, 0x7000_0000, true);
+        let heap = |guest, len, host, writable| {
+            [
+                region(MM_HEAP_START, 0x100, 0x5000_0000, true),
+                region(guest, len, host, writable),
+            ]
+        };
+        const HEAP: u64 = MM_HEAP_START + 0x1000;
+        let first = segments(&heap(HEAP, 0x1000, 0x6000_0000, true));
+        let views = [
+            first.clone(),
+            segments(&heap(HEAP + 8, 0x1000, 0x6000_0000, true)),
+            segments(&heap(HEAP, 0x1008, 0x6000_0000, true)),
+            segments(&heap(HEAP, 0x1000, 0x6000_0008, true)),
+            segments(&heap(HEAP, 0x1000, 0x6000_0000, false)),
+            segments(&first.regions[..1]),
+            flat(&first.regions),
+            MemoryView {
+                gapped_stack: Some((stack, 0x1000)),
+                ..first.clone()
+            },
+            MemoryView {
+                gapped_stack: Some((stack, 0x2000)),
+                ..first.clone()
+            },
+            segments(&[]),
+        ];
+        let program = CompiledProgram::default();
+        for before in &views {
+            for after in &views {
+                let mut layout = NativeLayout::default();
+                assert_eq!(layout.model(), EbpfMemoryModel::Opaque);
+                assert!(!layout.observe(before));
+                assert!(layout.update(before, &program, true));
+                assert!(layout.observe(before));
+                assert!(!layout.update(before, &program, true));
+
+                let same = std::ptr::eq(before, after);
+                assert_eq!(layout.observe(after), same);
+                assert_eq!(layout.model(), memory_model(after));
+                assert_eq!(layout.update(after, &program, true), !same);
+                let expected = NativeLayout::new(after, &[], true);
+                assert_eq!(layout.rows, expected.rows);
+                assert_eq!(layout.store_regions, expected.store_regions);
+                assert_eq!(layout.gapped_stack, expected.gapped_stack);
+            }
+        }
     }
 }

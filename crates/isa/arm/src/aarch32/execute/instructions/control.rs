@@ -1,6 +1,6 @@
 //! Branch, exception, and system instruction execution
 
-use crate::aarch32::cpu::{ArmMemory, MemoryError, ProcessorMode, expand_imm_c};
+use crate::aarch32::cpu::{ArmMemory, MemoryError, ProcessorMode, Psr, expand_imm_c};
 use crate::aarch32::execute::instructions::*;
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::decoder::DecodedInsn;
@@ -295,7 +295,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.set_nonsecure(ns);
         }
         self.cpu.change_mode(mode);
-        self.cpu.cpsr = saved;
+        self.cpu.cpsr = Psr::restored(saved.to_u32());
         self.exception_return_branch(target)
     }
 
@@ -325,7 +325,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 return ExecResult::Undefined;
             }
         } else {
-            self.cpu.cpsr.to_u32()
+            self.cpu.cpsr.to_u32() & !Psr::EXECUTION_STATE
         };
 
         self.cpu.regs[d] = value;

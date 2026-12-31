@@ -120,11 +120,92 @@ const EVENTS: &[u32] = &[
     0x7800c09b, 0x641bc060, 0x57e0c000,
 ];
 
-/// All threads of a core, with [`THREADS`] in their memory.
-fn start(core: &HexagonCore, engine: Engine, iterations: u32) -> Vec<Machine> {
+/// Thread 0 maps RAM and starts its peers. Each thread changes a word behind
+/// each of the two locks of the hardware, raises an interrupt, and masks the
+/// line of itself or of the next thread.
+///
+/// ```text
+/// { r0 = ##0x1800 }
+/// { evb = r0 }
+/// { r1:0 = combine(##0xc0000000,#0) ; r2 = #0 }
+/// { r0 = ##0xf7000020 }
+/// { tlbw(r1:0,r2) }                               // 4 MiB of RAM at 0
+/// { r0 = #0x57 }
+/// { syscfg = r0 }
+/// { isync }
+/// { r0 = #0x3e }
+/// { start(r0) }
+/// main:
+/// { r24 = htid ; r20 = ##0x20000 }
+/// { r28 = #0x100 ; r0 = ##0x00840000 }            // SSR.{CE,IE}
+/// { r28 = asl(r28,r24) ; r21 = #0 }
+/// { ssr = r0 }
+/// { isync }
+/// loop:
+/// { k0lock }
+/// { r2 = memw(r20+#0) }
+/// { r2 = add(r2,#1) }
+/// { memw(r20+#0) = r2 }
+/// { k0unlock }
+/// { swi(r28) }
+/// { r15 = add(r15,#3) }
+/// { tlblock }
+/// { r3 = memw(r20+#8) }
+/// { r3 = add(r3,r24) }
+/// { memw(r20+#8) = r3 }
+/// { tlbunlock }
+/// { r4 = getimask(r24) ; r21 = add(r21,#1) }
+/// { r5 = add(r24,#1) ; p0 = r24 }
+/// { r6 = and(r21,#1) }
+/// { r6 = asl(r28,r6) }
+/// { setimask(p0,r6) }
+/// { r7 = add(r7,r4) }
+/// { imask = r23 }
+/// { jump loop }
+/// ```
+const LOCKS: &[u32] = &[
+    0x00004060, 0x7800c000, 0x6700c010, 0x0c004000, 0x7c004000, 0x7800c002, 0x0f704000, 0x7800c400,
+    0x6c00c200, 0x7800cae0, 0x6700c012, 0x57c0c002, 0x7800c7c0, 0x6460c020, 0x6e884018, 0x00004800,
+    0x7800c014, 0x7800601c, 0x00085000, 0x7800c000, 0xc65c589c, 0x7800c015, 0x6700c006, 0x57c0c002,
+    0x6c20c060, 0x9194c002, 0xb002c022, 0xa194c200, 0x6c20c080, 0x641cc000, 0xb00fc06f, 0x6c20c020,
+    0x9194c043, 0xf303d803, 0xa194c302, 0x6c20c040, 0x66184004, 0xb015c035, 0x85584000, 0xb018c025,
+    0x7615c026, 0xc65cc686, 0x6486c000, 0xf307c407, 0x6717c00a, 0x59ffffd6,
+];
+
+/// Event vectors for [`LOCKS`]. The interrupts of all threads have one
+/// handler.
+///
+/// ```text
+/// .org 0x0
+/// { jump main }
+/// .org 0x60
+/// { jump tick }  { jump tick }  { jump tick }  { jump tick }
+/// tick:
+/// { r26 = ssr ; r19 = add(r19,#1) }
+/// { r26 = and(r26,#31) ; r27 = #1 }
+/// { r27 = asl(r27,r26) }
+/// { ciad(r27) }
+/// { rte }
+/// ```
+const LINES: &[u32] = &[
+    0x59fffc1c, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x5800c008, 0x5800c006, 0x5800c004, 0x5800c002, 0x6e86401a, 0xb013c033, 0x761a43fa, 0x7800c03b,
+    0xc65bda9b, 0x641bc060, 0x57e0c000,
+];
+
+/// All threads of a core, with this program and its event vectors in their
+/// memory.
+fn start(
+    core: &HexagonCore,
+    engine: Engine,
+    [code, events]: [&[u32]; 2],
+    iterations: u32,
+) -> Vec<Machine> {
     let ram = memory();
-    load(&ram, CODE, THREADS);
-    load(&ram, EVENTS_AT, EVENTS);
+    load(&ram, CODE, code);
+    load(&ram, EVENTS_AT, events);
     load(&ram, ITERATIONS_AT, &[iterations]);
     let thread = |id| {
         let mut cpu = core.vcpu(id, Arc::clone(&ram), Endianness::Little).unwrap();
@@ -153,10 +234,10 @@ fn share(threads: &[Machine]) -> u64 {
     native * 100 / packets
 }
 
-/// The host runs one thread at a time, in the same order for all engines. The
-/// threads of the last core keep their first slice.
-#[test]
-fn threads_that_take_turns_equal_the_interpreter() {
+/// The threads of a core for each engine, after the host has run one thread at
+/// a time, in the same order for all engines. The threads of the last core keep
+/// their first slice.
+fn take_turns(isa: HexagonIsa, count: u8, program: [&[u32]; 2]) -> [Vec<Machine>; 4] {
     const TURNS: usize = 400;
     const ENGINES: [Engine; 4] = [
         Engine::Interpreter,
@@ -164,57 +245,79 @@ fn threads_that_take_turns_equal_the_interpreter() {
         Engine::Verified,
         Engine::Regions,
     ];
+    let mut cores = ENGINES.map(|engine| {
+        let core = HexagonCore::new(isa, count).unwrap();
+        start(&core, engine, program, u32::MAX)
+    });
+    let mut random = Random(0x2f6b_90c5_11d7_a3e9);
+    for turn in 0..TURNS {
+        let packets = 1 + random.below([20, 200, 2000][turn % 3]);
+        // Peers have nothing to do before thread 0 starts them.
+        let id = match turn {
+            0 => 0,
+            _ => random.below(count.into()) as usize,
+        };
+        for (index, threads) in cores.iter_mut().enumerate() {
+            let completed = match index {
+                3 => threads[id].go_on(packets),
+                _ => threads[id].advance(packets),
+            };
+            assert!(completed, "{:?}", threads[id].events);
+        }
+        let [expected, others @ ..] = &cores;
+        let names = ["regions", "verified regions", "regions in one slice"];
+        for (threads, engine) in others.iter().zip(names) {
+            let label = format!("{engine} on {isa:?}, turn {turn} of {packets}");
+            assert_eq!(threads[id].events, expected[id].events, "{label}");
+            assert_eq!(threads[id].state(), expected[id].state(), "{label}");
+            assert!(
+                threads[id].cpu.hardware() == expected[id].cpu.hardware(),
+                "Monitor state of {label}"
+            );
+            assert!(
+                threads[id].memory(0x4_0000) == expected[id].memory(0x4_0000),
+                "memory of {label}"
+            );
+        }
+    }
+    let [_, regions, verified, in_one_slice] = &cores;
+    for threads in [regions, in_one_slice] {
+        assert!(share(threads) > 60, "{}", share(threads));
+    }
+    for thread in verified {
+        let stats = thread.cpu.jit_stats();
+        assert_ne!(stats.verified_packets, 0, "{stats:?}");
+        assert_ne!(stats.verified_callouts, 0, "{stats:?}");
+    }
+    cores
+}
+
+#[test]
+fn threads_that_take_turns_equal_the_interpreter() {
     for (isa, count) in [
         // The first revision with the timer.
         (HexagonIsa::V66, 2),
         (HexagonIsa::V68, 4),
         (HexagonIsa::V69, 6),
     ] {
-        let mut cores = ENGINES.map(|engine| {
-            let core = HexagonCore::new(isa, count).unwrap();
-            start(&core, engine, u32::MAX)
-        });
-        let mut random = Random(0x2f6b_90c5_11d7_a3e9);
-        for turn in 0..TURNS {
-            let packets = 1 + random.below([20, 200, 2000][turn % 3]);
-            // Peers have nothing to do before thread 0 starts them.
-            let id = match turn {
-                0 => 0,
-                _ => random.below(count.into()) as usize,
-            };
-            for (index, threads) in cores.iter_mut().enumerate() {
-                let completed = match index {
-                    3 => threads[id].go_on(packets),
-                    _ => threads[id].advance(packets),
-                };
-                assert!(completed, "{:?}", threads[id].events);
-            }
-            let [expected, others @ ..] = &cores;
-            let names = ["regions", "verified regions", "regions in one slice"];
-            for (threads, engine) in others.iter().zip(names) {
-                let label = format!("{engine} on {isa:?}, turn {turn} of {packets}");
-                assert_eq!(threads[id].events, expected[id].events, "{label}");
-                assert_eq!(threads[id].state(), expected[id].state(), "{label}");
-                assert!(
-                    threads[id].cpu.hardware() == expected[id].cpu.hardware(),
-                    "Monitor state of {label}"
-                );
-                assert!(
-                    threads[id].memory(0x4_0000) == expected[id].memory(0x4_0000),
-                    "memory of {label}"
-                );
-            }
-        }
-        let [interpreter, regions, verified, in_one_slice] = &cores;
+        let [interpreter, ..] = take_turns(isa, count, [THREADS, EVENTS]);
         for thread in interpreter {
             let r = &thread.cpu.regs.r;
             assert!(r[17] != 0 && r[19] > 10, "{r:?}");
         }
-        for threads in [regions, in_one_slice] {
-            assert!(share(threads) > 60, "{}", share(threads));
-        }
-        for thread in verified {
-            assert_ne!(thread.cpu.jit_stats().verified_packets, 0);
+    }
+}
+
+/// A thread often stops while it owns a lock or while another one waits. The
+/// hardware gives a lock to the next thread that waits, so most turns have
+/// one iteration.
+#[test]
+fn threads_with_the_locks_of_the_hardware_equal_the_interpreter() {
+    for (isa, count) in [(HexagonIsa::V68, 2), (HexagonIsa::V69, 4)] {
+        let [interpreter, ..] = take_turns(isa, count, [LOCKS, LINES]);
+        for thread in interpreter {
+            let r = &thread.cpu.regs.r;
+            assert!(r[21] > 10 && r[19] > 10, "{r:?}");
         }
     }
 }
@@ -244,7 +347,7 @@ fn a_store_changes_the_uncached_code_of_a_peer() {
     let reader = [0x57c0_c002, ONE, 0xb006_c026, jump(-3)];
     let mut cores = [Engine::Interpreter, Engine::Regions, Engine::Verified].map(|engine| {
         let core = HexagonCore::new(HexagonIsa::V68, 2).unwrap();
-        let mut threads = start(&core, engine, 0);
+        let mut threads = start(&core, engine, [THREADS, EVENTS], 0);
         load(&threads[0].ram, CODE, &writer);
         load(&threads[0].ram, READER, &reader);
         let r = &mut threads[0].cpu.regs.r;
@@ -289,7 +392,7 @@ fn threads_that_run_at_the_same_time_keep_their_invariants() {
     const TOTAL: u32 = COUNT as u32 * ITERATIONS;
     for engine in [Engine::Regions, Engine::Verified] {
         let core = HexagonCore::new(HexagonIsa::V68, COUNT).unwrap();
-        let mut threads = start(&core, engine, ITERATIONS);
+        let mut threads = start(&core, engine, [THREADS, EVENTS], ITERATIONS);
         std::thread::scope(|scope| {
             for thread in &mut threads {
                 scope.spawn(move || {

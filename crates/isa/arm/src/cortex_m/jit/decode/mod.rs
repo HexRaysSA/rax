@@ -48,6 +48,7 @@ pub(super) fn decode(insn: u32, wide: bool, address: u32, it: u32, features: Fea
     Decoded {
         kind: kind.unwrap_or_else(Kind::Exit),
         wide,
+        insn,
     }
 }
 

@@ -211,6 +211,7 @@ impl RiscVVcpu {
             tohost_addr.clone(),
             devices_enabled,
             platform.clone(),
+            id,
         );
         let cpu = RiscVCpu::new_with_hart_id(cfg, Box::new(bridge), u64::from(id));
         if let Some(ref plat) = platform {
@@ -424,7 +425,7 @@ impl VCpu for RiscVVcpu {
                 self.halted = false;
                 self.cpu.attempt_log().change(Change::Started);
             }
-            if let Some(signals) = platform.signals(self.id)? {
+            if let Some(signals) = platform.sample(self.id)? {
                 self.cpu.set_time(signals.time);
                 self.cpu
                     .set_interrupt_pending(1 << cause::INT_M_SOFTWARE, signals.software);
@@ -927,6 +928,13 @@ mod batch_tests;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod jit_tests;
+
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod native_device_tests;
 
 #[cfg(all(
     test,

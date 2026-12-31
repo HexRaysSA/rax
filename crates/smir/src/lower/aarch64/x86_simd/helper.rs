@@ -60,7 +60,7 @@ fn zmm_mask(regs: &[VReg]) -> u32 {
 }
 
 /// The bit mask of the vector registers that the operations change.
-pub(super) fn vectors_written(ops: &[SmirOp]) -> u32 {
+pub(in crate::lower::aarch64) fn vectors_written(ops: &[SmirOp]) -> u32 {
     let written = ops.iter().map(|op| zmm_mask(&op.kind.dests()));
     written.fold(0, |all, registers| all | registers)
 }

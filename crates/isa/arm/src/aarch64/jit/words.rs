@@ -5,7 +5,6 @@
 //! `mov x29, sp` has run, but only an access through SP is alignment-checked.
 
 use super::*;
-use crate::aarch64::memory::TagCheck;
 use rax_model_arm::common::fp_access::is_streaming_instruction;
 
 /// `NOP`.
@@ -17,13 +16,14 @@ const SP: u32 = 31;
 /// Whether execution does not continue after `raw` in the state before it: `raw`
 /// takes an exception, returns from one, or stops the CPU.
 ///
-/// A region ends at these instructions, and the interpreter executes them.
+/// A region ends at these instructions. The interpreter executes them, except for
+/// those of [`changes_level`](super::levels::changes_level) in a VM.
 pub(super) fn leaves_stream(raw: u32) -> bool {
     // SVC, HVC, SMC, BRK, HLT and DCPS1-3.
     raw & 0xff00_0000 == 0xd400_0000
         // WFI.
         || raw == 0xd503_207f
-        // ERET, ERETAA and ERETAB, then DRPS.
+        // ERET, ERETAA and ERETAB, then DRPS, which is UNDEFINED.
         || raw & 0xffff_f3e0 == 0xd69f_03e0
         || raw == 0xd6bf_03e0
         // UDF, the unallocated groups, and SME except for a few instructions, which
@@ -164,16 +164,14 @@ fn load_of_own_base(raw: u32) -> Option<u32> {
     Some(raw & !(3 << 10 | 0x1ff << 12) | offset)
 }
 
-/// The tag check of `raw` if it is a load or store of a general register with
-/// acquire or release semantics but without writeback. These have their own rule
-/// for misaligned addresses.
-pub(super) fn ordered_access(raw: u32) -> Option<TagCheck> {
-    // LDAR, STLR, LDLAR and STLLR, then LDAPR.
-    if raw & 0x3fa0_0000 == 0x0880_0000 || raw & 0x3fff_fc00 == 0x38bf_c000 {
-        return Some(TagCheck::None);
-    }
-    // LDAPUR* and STLUR*.
-    (raw & 0x3f20_0c00 == 0x1900_0000).then_some(TagCheck::Memory)
+/// Whether `raw` is a load or store of a general register with acquire or release
+/// semantics but without writeback. These have their own rule for misaligned
+/// addresses.
+pub(super) fn is_ordered_access(raw: u32) -> bool {
+    // LDAR, STLR, LDLAR and STLLR, then LDAPR, then LDAPUR* and STLUR*.
+    raw & 0x3fa0_0000 == 0x0880_0000
+        || raw & 0x3fff_fc00 == 0x38bf_c000
+        || raw & 0x3f20_0c00 == 0x1900_0000
 }
 
 /// Whether `raw` may only run in the interpreter at `current_el` because it
@@ -194,13 +192,6 @@ pub(super) fn is_ordinary_unprivileged_access(current_el: u8) -> bool {
 /// implements them.
 pub(super) fn traps_floating_point(raw: u32) -> bool {
     raw & 0xffff_ffe0 == 0xd51b_4400
-}
-
-/// Whether `raw` may compute with vector registers, as data processing of the
-/// SIMD and floating-point or of the SVE encoding group.
-pub(super) fn is_vector(raw: u32) -> bool {
-    let group = raw >> 25 & 15;
-    group & 7 == 7 || group == 2
 }
 
 /// Whether `raw` is one of the 64-bit unprivileged pairs `LDTP`, `STTP`,

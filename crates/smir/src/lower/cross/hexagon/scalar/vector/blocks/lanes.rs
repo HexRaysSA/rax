@@ -406,9 +406,7 @@ impl<H: Host> Compiler<'_, H> {
                     [inputs[0], inputs[1], old],
                     [(dst, Predicate)],
                     |k, [a, b, old]| {
-                        let common = k.and(a, b);
-                        let clear = k.is_zero(8, common);
-                        let mask = k.not(clear);
+                        let mask = k.has_common_bit(8, a, b);
                         Some([if oracc { k.or(mask, old) } else { mask }])
                     },
                 )

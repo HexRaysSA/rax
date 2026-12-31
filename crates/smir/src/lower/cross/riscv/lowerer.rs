@@ -14,18 +14,23 @@ use crate::lower::{CodeBuffer, LowerError, LowerResult, SmirLowerer};
 pub struct RegionOptions {
     pub(super) return_pcs: HashMap<BlockId, u64>,
     pub(super) fast_tlb: bool,
+    pub(super) expects_distances: bool,
     pub(super) inline_atomics: bool,
     pub(super) inline_reservations: bool,
     pub(super) entry_vtype: Option<u8>,
     pub(super) unknown_floats: bool,
     pub(super) block_insn_counts: HashMap<BlockId, u64>,
     pub(super) backedges: HashMap<(BlockId, BlockId), u64>,
+    /// Guest addresses of calls and those behind them.
+    pub(super) recursive_calls: HashMap<u64, u64>,
     pub(super) exits: RiscVRegionExits,
 }
 
 /// Host that RISC-V regions are compiled for.
 pub trait RegionHost: Send {
     const NAME: &'static str;
+    /// Whether [`RiscVLowerer::set_recursive_calls`] has an effect.
+    const REMEMBERS_CALLS: bool;
 
     /// Compile `func` to position-independent code. The function that the
     /// runtime calls is at `entry_offset` of the result. A chained exit of
@@ -59,6 +64,11 @@ impl<H> Default for RiscVLowerer<H> {
     }
 }
 
+impl<H: RegionHost> RiscVLowerer<H> {
+    /// [`RegionHost::REMEMBERS_CALLS`] of the host.
+    pub const REMEMBERS_CALLS: bool = H::REMEMBERS_CALLS;
+}
+
 impl<H> RiscVLowerer<H> {
     pub fn new() -> Self {
         Self::default()
@@ -74,6 +84,15 @@ impl<H> RiscVLowerer<H> {
     /// at `read_tlb_ptr` and `write_tlb_ptr` before calling the runtime.
     pub fn set_fast_tlb(&mut self, on: bool) {
         self.options.fast_tlb = on;
+    }
+
+    /// Let loads that decide a branch use the last distance between guest and host
+    /// addresses of their base register, before the TLB confirms it. The state
+    /// counts how often it was wrong
+    /// ([`distance_mistakes`](crate::abi::riscv::registers::RiscVGuestRegs::distance_mistakes)),
+    /// and only the speed of the region depends on it.
+    pub fn set_expected_distances(&mut self, on: bool) {
+        self.options.expects_distances = on;
     }
 
     /// Run atomic memory operations of 32 and 64 bits that hit the write TLB
@@ -132,6 +151,15 @@ impl<H> RiscVLowerer<H> {
     /// the budget is used up or an exit is requested.
     pub fn set_backedges(&mut self, backedges: HashMap<(BlockId, BlockId), u64>) {
         self.options.backedges = backedges;
+    }
+
+    /// Name the calls of procedures that call themselves in the region, as `(PC of
+    /// the call -> return address)`. A call ends its block with a jump to the
+    /// procedure, and an indirect jump with the return address among its targets
+    /// returns to it. A host that remembers its calls then knows where a return
+    /// goes. Needs exact retirement bounds, see [`Self::set_region_exits`].
+    pub fn set_recursive_calls(&mut self, calls: HashMap<u64, u64>) {
+        self.options.recursive_calls = calls;
     }
 
     /// Set callouts, exact retirement bounds and direct continuation in other

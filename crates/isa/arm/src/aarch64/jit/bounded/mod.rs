@@ -4,8 +4,9 @@
 //! stubs. Entry checks precede native execution; register publication and exact
 //! retirement follow success. Optimization sees only this instruction.
 
-use super::words::{is_unprivileged_access, is_unprivileged_pair, ordered_access};
+use super::words::{is_ordered_access, is_unprivileged_access, is_unprivileged_pair};
 use super::*;
+use crate::aarch64::execute::tags::is_tag_checked;
 use rax_model_arm::aarch64::pauth_instruction::PauthInstruction;
 use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{BlockId, FunctionId, SourceArch};
@@ -40,12 +41,6 @@ pub(super) struct InstructionGraph {
 mod fault_tests;
 
 impl AArch64Cpu {
-    /// Whether FPCR selects alternate handling of vector registers with FIZ, AH
-    /// or NEP. Native code does not implement it, not even for `FABS` and `FNEG`.
-    pub(super) fn alternates_fp(&self) -> bool {
-        self.fpcr & crate::aarch64::execute::math::FPCR_ALTERNATE != 0
-    }
-
     /// Cold or ineligible instructions retain the precise interpreter frontier.
     /// Each attempted hot PC has an independent bounded-mode cache key. A self
     /// branch returns after one retirement rather than spinning inside native code.
@@ -53,7 +48,6 @@ impl AArch64Cpu {
         if self.native_code_is_off()
             || self.aarch32.is_some()
             || self.fp_traps_enabled()
-            || self.alternates_fp()
             || self.instruction_debug_armed()
         {
             return false;
@@ -172,9 +166,15 @@ impl AArch64Cpu {
         if is_unprivileged_access(raw, self.current_el) || is_unprivileged_pair(raw) {
             return None;
         }
+        // The operations of the lifter do not follow FIZ, AH and NEP.
+        if self.follows_alternate_controls(raw) || self.moves_alternate_controls(raw) {
+            return None;
+        }
         let mut context = LiftContext::new(SourceArch::Aarch64);
         context.aarch64_features = Some(self.config.features);
-        let lifted = Aarch64Lifter::strict()
+        let mut lifter = Aarch64Lifter::strict();
+        lifter.set_alternate_fp(self.has_alternate_fp());
+        let lifted = lifter
             .lift_insn(pc, &raw.to_le_bytes(), &mut context)
             .ok()?;
         let mut block = SmirBlock::new(BlockId(0), pc);
@@ -282,7 +282,10 @@ impl AArch64Cpu {
         if let Some(raw) = region.pauth_instruction {
             let pc = self.pc;
             self.jit.bounded_active = true;
+            // LDRAA and LDRAB access memory.
+            self.skips_tag_checks = !is_tag_checked(raw);
             let ran = self.jit_run_pauth_instruction(region, raw);
+            self.skips_tag_checks = false;
             self.jit.bounded_active = false;
             if ran {
                 self.last_instruction_size = 4;
@@ -311,7 +314,7 @@ impl AArch64Cpu {
             }
             return false;
         };
-        if self.check_instruction_entry(raw).is_err() {
+        if self.check_instruction_entry(raw).is_err() || self.forbids_while_streaming(raw) {
             return false;
         }
         if region.source_pages.as_slice() != [(self.pc & !0xfff, pa & !0xfff)] {
@@ -322,7 +325,9 @@ impl AArch64Cpu {
         let mut registers = self.jit_marshal_with_fp(include_fp);
         registers.ctx = self as *mut AArch64Cpu as u64;
         self.jit.bounded_active = true;
-        self.jit.bounded_ordered = ordered_access(raw);
+        self.jit.bounded_ordered = is_ordered_access(raw);
+        // The callbacks deliver the faults of this instruction.
+        self.skips_tag_checks = !is_tag_checked(raw);
         // SAFETY: The cached entry and FP mode come from the same lowering.
         // The CPU and marshalled helper state stay live until return.
         unsafe {
@@ -340,7 +345,8 @@ impl AArch64Cpu {
             region.exec.run_aarch64(region.entry_offset, &mut registers);
         }
         self.jit.bounded_active = false;
-        self.jit.bounded_ordered = None;
+        self.jit.bounded_ordered = false;
+        self.skips_tag_checks = false;
         self.jit.bounded_runs = self.jit.bounded_runs.wrapping_add(1);
         self.last_instruction_size = 4;
         if let Some(mut error) = self.execution.native_fault.take() {

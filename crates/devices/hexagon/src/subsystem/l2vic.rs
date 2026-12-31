@@ -58,17 +58,29 @@ impl Controller {
         }
     }
 
-    pub(super) fn next(&mut self) -> Option<Signal> {
-        if self.active.is_some() {
-            return None;
-        }
-        let (word, ready) = self
-            .enable
+    /// The first word with enabled requests, and these requests.
+    fn ready(&self) -> Option<(usize, u32)> {
+        self.enable
             .iter()
             .zip(&self.pending)
             .map(|(enable, pending)| enable & pending)
             .enumerate()
-            .find(|&(_, ready)| ready != 0)?;
+            .find(|&(_, ready)| ready != 0)
+    }
+
+    /// Lines whose acknowledgement signals another request at once.
+    pub(super) fn successor_lines(&self) -> u32 {
+        match self.active {
+            Some(active) if self.ready().is_some() => 4 << self.group(active),
+            _ => 0,
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<Signal> {
+        if self.active.is_some() {
+            return None;
+        }
+        let (word, ready) = self.ready()?;
         let irq = (word * 32) as u16 + ready.trailing_zeros() as u16;
         let mask = 1 << (irq & 31);
         self.pending[word] &= !mask;

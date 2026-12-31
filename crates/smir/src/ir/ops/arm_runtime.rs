@@ -9,13 +9,17 @@ use super::ArmSequence;
 pub struct ArmCpuField {
     /// Offset from the start of the CPU, a multiple of `bytes`.
     pub offset: u32,
-    /// Size of the field: 1, 4 or 8.
+    /// Size of the field: 1, 4 or 8, or 16 for a vector register.
     pub bytes: u8,
 }
 
 impl ArmCpuField {
     pub(super) fn valid(self) -> bool {
         matches!(self.bytes, 1 | 4 | 8) && self.offset % u32::from(self.bytes) == 0
+    }
+
+    pub(super) fn holds_vector(self) -> bool {
+        self.bytes == 16 && self.offset % 16 == 0
     }
 }
 
@@ -40,6 +44,15 @@ pub enum ArmRuntimeOp {
     /// An AArch64 host executes these instructions instead. The lowerer for x86-64
     /// hosts translates each of them.
     Sequence(Box<ArmSequence>),
+    /// Copy the `A64LevelTables` at `offset` in the CPU to the register file, and
+    /// set the event register if `sets_event`.
+    ///
+    /// No access of guest memory and no `Execute` may follow in the region, which may
+    /// have copies of the former tables in host registers.
+    SelectLevel { offset: u32, sets_event: bool },
+    /// Copy the word at `offset` in the CPU to `Aarch64GuestRegs::jump_table_ptr`.
+    /// The branch that ends the region then looks for its target there.
+    SelectRegions { offset: u32 },
 }
 
 /// Registers that an instruction uses.
@@ -103,6 +116,14 @@ fn every_general() -> impl Iterator<Item = VReg> {
 
 fn every_vector() -> impl Iterator<Item = VReg> {
     (0..32).map(v)
+}
+
+/// Whether `raw` is `SVC`, `HVC`, `SMC`, `BRK`, `ERET`, `ERETAA` or `ERETAB`.
+fn changes_level(raw: u32) -> bool {
+    matches!(
+        raw & 0xffe0_001f,
+        0xd400_0001 | 0xd400_0002 | 0xd400_0003 | 0xd420_0000
+    ) || matches!(raw, 0xd69f_03e0 | 0xd69f_0bff | 0xd69f_0fff)
 }
 
 /// What the instruction `raw` may read and write, or `None` if it is in no class
@@ -183,6 +204,10 @@ fn effects(raw: u32) -> Option<Effects> {
                 } else {
                     effects
                 }
+            } else if changes_level(raw) {
+                // An exception saves the flags and a return restores them. Both can
+                // select another SP. ELR, SPSR and ESR are fields of the CPU.
+                effects.update([SP]).flags()
             } else if matches(0xffff_f01f, 0xd503_201f) {
                 // Hints. Those with fixed operands authenticate or sign.
                 match raw >> 5 & 0x7f {
@@ -231,6 +256,7 @@ impl ArmRuntimeOp {
             }
             Self::Load { field, .. } | Self::Store { field, .. } => field.valid(),
             Self::Sequence(ref sequence) => sequence.valid(),
+            Self::SelectLevel { offset, .. } | Self::SelectRegions { offset } => offset % 8 == 0,
         }
     }
 
@@ -239,7 +265,7 @@ impl ArmRuntimeOp {
             Self::Execute { raw, .. } => {
                 effects(raw).map_or_else(Vec::new, |effects| effects.sources)
             }
-            Self::Load { .. } => Vec::new(),
+            Self::Load { .. } | Self::SelectLevel { .. } | Self::SelectRegions { .. } => Vec::new(),
             Self::Store { src, .. } => vec![src],
             Self::Sequence(ref sequence) => sequence.sources(),
         }
@@ -254,7 +280,9 @@ impl ArmRuntimeOp {
                 registers
             }
             Self::Load { dst, .. } => vec![dst],
-            Self::Store { .. } => Vec::new(),
+            Self::Store { .. } | Self::SelectLevel { .. } | Self::SelectRegions { .. } => {
+                Vec::new()
+            }
             Self::Sequence(ref sequence) => sequence.destinations(),
         }
     }
@@ -266,7 +294,10 @@ impl ArmRuntimeOp {
             Self::Execute { raw, .. } => {
                 effects(raw).is_some_and(|effects| effects.reads_flags || effects.writes_flags)
             }
-            Self::Load { .. } | Self::Store { .. } => false,
+            Self::Load { .. }
+            | Self::Store { .. }
+            | Self::SelectLevel { .. }
+            | Self::SelectRegions { .. } => false,
             Self::Sequence(ref sequence) => sequence.writes_flags,
         }
     }
@@ -283,7 +314,10 @@ impl ArmRuntimeOp {
     fn accesses_memory(&self, stores: bool) -> bool {
         match *self {
             Self::Execute { raw, .. } => effects(raw).is_some_and(|effects| effects.memory),
-            Self::Load { .. } | Self::Store { .. } => false,
+            Self::Load { .. }
+            | Self::Store { .. }
+            | Self::SelectLevel { .. }
+            | Self::SelectRegions { .. } => false,
             Self::Sequence(ref sequence) => sequence.accesses_memory(stores),
         }
     }
@@ -321,6 +355,13 @@ mod tests {
             ),
             (0xd538_4100, "mrs x0, sp_el0", vec![x(0), SP]),
             (0xd500_41bf, "msr spsel, #1", vec![SP]),
+            (0xd400_0001, "svc #0", vec![SP]),
+            (0xd41f_ffe2, "hvc #0xffff", vec![SP]),
+            (0xd400_0003, "smc #0", vec![SP]),
+            (0xd420_0000, "brk #0", vec![SP]),
+            (0xd69f_03e0, "eret", vec![SP]),
+            (0xd69f_0bff, "eretaa", vec![SP]),
+            (0xd69f_0fff, "eretab", vec![SP]),
         ] {
             assert_eq!(execute(raw).destinations(), destinations, "{name}");
         }
@@ -382,7 +423,9 @@ mod tests {
             0x8b01_0000, // add x0, x0, x1
             0xd61f_0000, // br x0
             0x1400_0001, // b
-            0xd400_0001, // svc #0
+            0xd440_0000, // hlt #0
+            0xd4a0_0001, // dcps1 #0
+            0xd6bf_03e0, // drps
             0x0000_0000, // udf #0
         ] {
             assert!(!execute(raw).valid(), "{raw:#010x}");
@@ -393,5 +436,12 @@ mod tests {
         };
         assert!(field(16, 8).valid() && field(12, 4).valid() && field(3, 1).valid());
         assert!(!field(12, 8).valid() && !field(6, 4).valid() && !field(16, 2).valid());
+        let select = |offset| ArmRuntimeOp::SelectLevel {
+            offset,
+            sets_event: false,
+        };
+        assert!(select(16).valid() && !select(12).valid());
+        let select = |offset| ArmRuntimeOp::SelectRegions { offset };
+        assert!(select(16).valid() && !select(12).valid());
     }
 }

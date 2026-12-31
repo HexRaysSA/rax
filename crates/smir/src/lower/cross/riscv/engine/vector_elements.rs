@@ -4,12 +4,11 @@
 //!
 //! The instruction runs as a loop over its elements. The loop works on the state
 //! copy of the vector registers and handles every vector length, mask and
-//! register group. The runtime continues at an element that these operations do
-//! not compute.
+//! register group.
 
 use super::directed::{AWAY, Rounded};
-use super::masm::{Farith, Fsz, Label, Masm, Simd};
-use super::values::{csr, vector_offset};
+use super::masm::{Farith, Fsz, Masm, Simd};
+use super::values::vector_offset;
 use super::vector::effects;
 use super::vector_loop::vectors;
 use super::vector_plan::{Kind, WideFloat, Work, conversion_widths, float_size};
@@ -138,10 +137,9 @@ impl<'a, M: Masm> Engine<'a, M> {
             Kind::IntegerToFloat(signed) => Some(signed),
             _ => None,
         };
-        let has_fma = self.m.has_fma();
         let arithmetic = Arithmetic::new(&work).filter(|arithmetic| {
             let sizes = [arithmetic.to, arithmetic.from];
-            arithmetic.form.is_supported(sizes, AWAY, has_fma)
+            arithmetic.form.is_supported(sizes, AWAY)
         });
         if arithmetic.is_none() && conversion.is_none() {
             return self.call_vector(&insn, xlen, state);
@@ -169,23 +167,12 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.store(M::T0, M::FRAME, SUM, 8);
         }
 
-        let done = self.m.new_label();
-        let resume = self.cold(move |e| {
-            // Nothing of a sum has been written, and adding the same elements
-            // again raises the same flags.
-            if sum.is_none() {
-                e.m.load(M::T0, M::FRAME, ELEMENT, 8, false);
-                e.define(csr(0x008), M::T0)?;
-            }
-            e.call_vector(&insn, xlen, state)?;
-            e.m.jump(done);
-            Ok(())
-        });
+        self.note_vector_flags();
         self.each_element(work.plan.masked, None, |e| {
             e.m.store(M::T0, M::FRAME, ELEMENT, 8);
             match (conversion, &arithmetic) {
-                (Some(signed), _) => e.convert_element(&work, signed, resume)?,
-                (None, Some(arithmetic)) => e.compute_element(arithmetic, resume)?,
+                (Some(signed), _) => e.convert_element(&work, signed)?,
+                (None, Some(arithmetic)) => e.compute_element(arithmetic)?,
                 (None, None) => {}
             }
             if let Some(bytes) = sum {
@@ -207,17 +194,11 @@ impl<'a, M: Masm> Engine<'a, M> {
             self.m.store(M::T0, M::STATE, offset, bytes);
         }
         self.reload(vectors(effects.defs));
-        self.m.bind(done);
-        self.note_vector_flags();
         self.finish_vector()
     }
 
     /// Compute the element whose number is in `T0`. Leaves the result there.
-    fn compute_element(
-        &mut self,
-        arithmetic: &Arithmetic,
-        resume: Label,
-    ) -> Result<(), LowerError> {
+    fn compute_element(&mut self, arithmetic: &Arithmetic) -> Result<(), LowerError> {
         let Arithmetic { form, to, from, .. } = *arithmetic;
         let registers: [Simd; 3] = [M::V0, M::V1, M::V2];
         for (&operand, register) in arithmetic.operands.iter().zip(registers) {
@@ -234,22 +215,17 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.m.fconvert(from, register, size, register);
             }
         }
-        self.round_in_mode(form, [to, from], AWAY, M::V3, registers, resume)
+        self.round_in_mode(form, [to, from], AWAY, M::V3, registers)
     }
 
     /// Convert the integer whose number is in `T0`. Leaves the result there.
-    fn convert_element(
-        &mut self,
-        work: &Work<'a>,
-        signed: bool,
-        resume: Label,
-    ) -> Result<(), LowerError> {
+    fn convert_element(&mut self, work: &Work<'a>, signed: bool) -> Result<(), LowerError> {
         let (source_bits, bits) = conversion_widths(&work.insn, work.bits());
         let offset = vector_offset(usize::from(work.insn.rs2));
         self.element_base(M::T1, M::T0, source_bits / 8);
         self.m.load(M::T0, M::T1, offset, source_bits / 8, signed);
         // Smaller unsigned integers are positive numbers of 64 bits.
         let is_signed = signed || source_bits < 64;
-        self.round_integer(is_signed, float_size(bits), AWAY, M::V3, resume)
+        self.round_integer(is_signed, float_size(bits), AWAY, M::V3)
     }
 }

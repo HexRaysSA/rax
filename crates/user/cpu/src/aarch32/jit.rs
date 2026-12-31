@@ -15,8 +15,10 @@
 use std::collections::HashSet;
 
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu};
+use rax_isa_arm::aarch32::jit::system::Outcome;
 use rax_isa_arm::aarch32::jit::{
-    CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RunExit, StaleAddresses, Step, system,
+    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, RegionStats, RunExit, StaleAddresses,
+    Step, system,
 };
 use rax_model_arm::decoder::{DecodedInsn, Mnemonic};
 use rax_user_core::mm;
@@ -76,8 +78,7 @@ impl A32UserJit {
             .map_or(0, |regions| regions.stats().entries)
     }
 
-    #[cfg(test)]
-    pub(super) fn stats(&self) -> Option<rax_isa_arm::aarch32::jit::RegionStats> {
+    pub(super) fn stats(&self) -> Option<RegionStats> {
         self.regions.as_ref().map(|regions| regions.stats())
     }
 
@@ -232,22 +233,24 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
         self.finish(exit)
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
-        // These calls and breakpoints end the run.
-        if matches!(
-            insn.mnemonic,
-            Mnemonic::SVC | Mnemonic::HVC | Mnemonic::BKPT
-        ) {
-            return false;
-        }
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         let user = &mut *self.user;
-        let is_done = system::execute(&mut user.cpu, &mut user.mem, &mut user.monitor, insn);
+        match insn.mnemonic {
+            Mnemonic::SVC => {
+                self.steps.exit = Some(user.call_system(insn));
+                return Outcome::Ended;
+            }
+            // These end the run and do not complete.
+            Mnemonic::HVC | Mnemonic::BKPT => return Outcome::Incomplete,
+            _ => {}
+        }
+        let outcome = system::execute(&mut user.cpu, &mut user.mem, &mut user.monitor, insn);
         // CPSR.E is RES0 without big-endian data.
         user.cpu.cpsr.e = false;
-        if is_done {
+        if outcome == Outcome::Complete {
             user.mem.watched.note_instruction(insn);
         }
-        is_done
+        outcome
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -277,21 +280,26 @@ impl<M: A32AddressSpace> RegionEnv for UserEnv<'_, M> {
                 .is_some()
     }
 
-    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
+    // A process runs in User mode, so all of its accesses have the same
+    // permissions.
+    fn ram_page(&mut self, page: u32, usage: DataUse) -> Option<*mut u8> {
         let memory = self.memory();
         let page = u64::from(page);
-        if write && memory.watched.pages.contains(&page) {
+        if usage.is_store && memory.watched.pages.contains(&page) {
             return None;
         }
         match &memory.exclusive {
-            Some(monitor) if write => memory.space.a32_direct_store_page(page, monitor),
-            _ => memory.space.a32_jit_ram_page_host_ptr(page, write),
+            Some(monitor) if usage.is_store => memory.space.a32_direct_store_page(page, monitor),
+            _ => memory.space.a32_jit_ram_page_host_ptr(page, usage.is_store),
         }
     }
 
-    fn is_ram(&mut self, page: u32, write: bool) -> bool {
-        self.ram_page(page, write).is_some()
-            || self.memory().space.a32_is_ram(u64::from(page), write)
+    fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
+        self.ram_page(page, usage).is_some()
+            || self
+                .memory()
+                .space
+                .a32_is_ram(u64::from(page), usage.is_store)
     }
 
     fn is_interrupted(&mut self) -> bool {

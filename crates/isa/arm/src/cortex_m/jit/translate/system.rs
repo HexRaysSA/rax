@@ -174,7 +174,7 @@ impl Emitter<'_> {
         self.or(SPECIAL, SPECIAL, imm(1 << special::EVENT), W32);
     }
 
-    /// The interpreter puts the processor to sleep if there is no event.
+    /// The runtime puts the processor to sleep if there is no event.
     pub(super) fn wait_for_event(&mut self) {
         let event = self.temp();
         self.extract(event, SPECIAL, special::EVENT, 1, false);

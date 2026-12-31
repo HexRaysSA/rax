@@ -49,6 +49,11 @@ mod admission;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod alternates;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod bounded;
 #[cfg(all(
     feature = "smir-jit",
@@ -126,6 +131,11 @@ mod host;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod invalidate;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod levels;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")

@@ -233,7 +233,7 @@ impl Split<'_> {
         self.half_op(VPADDB, value, value, Operand::Register(value));
     }
 
-    fn multiply_fields(&mut self, first: u8, second: Operand) -> Result<u8, LowerError> {
+    pub(super) fn multiply_fields(&mut self, first: u8, second: Operand) -> Result<u8, LowerError> {
         let register = Operand::Register;
         let [product, factor] = [self.temporary()?, self.temporary()?];
         let [zero, carry] = [self.temporary()?, self.temporary()?];
@@ -253,7 +253,7 @@ impl Split<'_> {
     }
 
     /// Inverse of every byte, from one table for each upper hexadecimal digit.
-    fn invert_fields(&mut self, value: u8) -> Result<u8, LowerError> {
+    pub(super) fn invert_fields(&mut self, value: u8) -> Result<u8, LowerError> {
         let result = self.temporary()?;
         self.half_op(VPXOR, result, result, Operand::Register(result));
         self.scoped(|split| {
@@ -274,7 +274,7 @@ impl Split<'_> {
 
     /// Product of the bit matrix in every quadword with its bytes in `value`,
     /// plus the immediate.
-    fn affine(&mut self, value: u8, matrix: Operand) -> Result<u8, LowerError> {
+    pub(super) fn affine(&mut self, value: u8, matrix: Operand) -> Result<u8, LowerError> {
         let register = Operand::Register;
         let [columns, bits] = [self.temporary()?, self.temporary()?];
         let matrix = self.load(matrix)?;

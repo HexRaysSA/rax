@@ -202,35 +202,25 @@ impl RiscVCpu {
             Op::Sraw => self.set_x(rd, word(((a as u32 as i32) >> (b & 0x1f)) as u32)),
 
             // ---- FENCE / system ----
-            Op::FenceI => {
-                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
-                #[cfg(all(
-                    feature = "smir-jit",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
-                ))]
-                self.jit.invalidate_code();
-            }
-            // Fetches and translations are not cached here, but native code
-            // caches both.
-            Op::ThIcacheIall
+            // The interpreter caches neither fetches nor translations, but native
+            // code caches both.
+            Op::FenceI
+            | Op::ThIcacheIall
             | Op::ThIcacheIalls
             | Op::ThIcacheIpa
             | Op::ThIcacheIva
             | Op::ThSyncI
             | Op::ThSyncIS => {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
                 #[cfg(all(
                     feature = "smir-jit",
                     any(target_arch = "x86_64", target_arch = "aarch64")
                 ))]
-                self.jit.invalidate_code();
+                self.fence_native_code();
             }
             Op::ThSfenceVmas => {
                 self.log_fence(insn);
-                #[cfg(all(
-                    feature = "smir-jit",
-                    any(target_arch = "x86_64", target_arch = "aarch64")
-                ))]
-                self.jit.invalidate_translations();
+                self.fence_translations(insn);
             }
             Op::Fence => {
                 std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);

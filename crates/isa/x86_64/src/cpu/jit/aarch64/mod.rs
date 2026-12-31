@@ -11,8 +11,10 @@
 mod callout;
 mod compile;
 mod context;
+mod distances;
 mod graph;
 mod jump_cache;
+mod levels;
 mod memory;
 mod returns;
 mod run;
@@ -23,7 +25,7 @@ mod verify;
 
 use std::sync::OnceLock;
 
-use rax_core::error::Error;
+use rax_smir::runtime::distances::ExpectedDistances;
 
 pub(in crate::cpu) use super::source::RegionSource;
 use super::{decoded, extensions, source};
@@ -45,17 +47,28 @@ pub(in crate::cpu) struct NativeHost {
     pub(in crate::cpu) verify: bool,
     /// Original contents of the pages that a verified run has written.
     write_log: Option<WriteLog>,
-    /// Fault of the instruction at RIP, which the interpreter has attempted for
-    /// native code. The run loop delivers it before anything else happens.
-    fault: Option<Error>,
+    /// How well the addresses of loads can be expected.
+    distances: ExpectedDistances,
     /// Counters for a report.
     stats: Option<Box<NativeStats>>,
     /// Instructions that native code has handed to the interpreter.
     #[cfg(test)]
     pub(in crate::cpu) interpreter_calls: u64,
+    /// String instructions that native code has left to the runtime.
+    #[cfg(test)]
+    pub(in crate::cpu) string_calls: u64,
+    /// Time stamps that the runtime has read without the interpreter.
+    #[cfg(test)]
+    pub(in crate::cpu) time_stamps: u64,
     /// How often native code got the vector state from the CPU.
     #[cfg(test)]
     pub(in crate::cpu) vector_entries: u64,
+    /// How often the CPU has taken over a privilege level from native code, and
+    /// how often it has changed the level for native code.
+    #[cfg(test)]
+    pub(in crate::cpu) followed_levels: u64,
+    #[cfg(test)]
+    pub(in crate::cpu) level_changes: u64,
 }
 
 impl Default for NativeHost {
@@ -66,12 +79,20 @@ impl Default for NativeHost {
             recorded_retirement: 0,
             verify: verification_requested(),
             write_log: None,
-            fault: None,
+            distances: ExpectedDistances::new(distances::INSNS_PER_MISTAKE),
             stats: NativeStats::from_environment(),
             #[cfg(test)]
             interpreter_calls: 0,
             #[cfg(test)]
+            string_calls: 0,
+            #[cfg(test)]
+            time_stamps: 0,
+            #[cfg(test)]
             vector_entries: 0,
+            #[cfg(test)]
+            followed_levels: 0,
+            #[cfg(test)]
+            level_changes: 0,
         }
     }
 }
@@ -81,28 +102,6 @@ impl NativeHost {
     /// exit.
     pub(in crate::cpu) fn invalidate_code(&mut self) {
         self.code_generation = self.code_generation.wrapping_add(1);
-    }
-
-    /// Whether the last native run has ended with a fault of the instruction at
-    /// RIP.
-    pub(in crate::cpu) fn has_fault(&self) -> bool {
-        self.fault.is_some()
-    }
-
-    /// Take that fault. A caller that drops it has to repeat the instruction.
-    pub(in crate::cpu) fn take_fault(&mut self) -> Option<Error> {
-        self.fault.take()
-    }
-}
-
-impl X86_64Vcpu {
-    /// Take the fault of the instruction at RIP to report it. The attempt ends the
-    /// interrupt shadow of the instruction in front of it.
-    pub(in crate::cpu) fn jit_report_fault(&mut self) -> Option<Error> {
-        let fault = self.jit_host.take_fault()?;
-        self.interrupt_inhibit = false;
-        self.attempted_rip = self.regs.rip;
-        Some(fault)
     }
 }
 

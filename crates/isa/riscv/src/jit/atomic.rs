@@ -363,12 +363,11 @@ mod tests {
             continues_in_handlers: false,
             deliver: RiscVCpu::deliver_trap,
             base_cycle: 0,
-            base_instret: 0,
             fault: None,
             exit: None,
             replay: false,
+            ends_slice: false,
             callouts: 0,
-            trapped: 0,
             undo: None,
         };
         for size in [4, 8] {

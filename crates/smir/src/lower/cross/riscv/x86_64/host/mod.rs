@@ -1,8 +1,8 @@
 //! x86-64 instruction selection for the RISC-V region compiler.
 //!
-//! `r11`, `xmm4` and `xmm5` belong to this module. Integer code needs only the
-//! x86-64 baseline. Floating-point and SIMD code uses VEX encodings, which
-//! [`Features::modern`] stands for.
+//! `r11`, `xmm4` and `xmm5` belong to this module. Integer and scalar
+//! floating-point code needs only the x86-64 baseline. Vector code uses VEX
+//! encodings, which [`Features::modern`] stands for.
 
 mod conversions;
 mod encoding;
@@ -397,6 +397,11 @@ impl Masm for Assembler {
     /// Only a later load can overtake an earlier store.
     fn partial_fence(&mut self, _loads: bool, _stores: bool) {}
 
+    fn spin_hint(&mut self) {
+        // PAUSE
+        self.code.raw(&[0xf3, 0x90]);
+    }
+
     fn has_atomics(&self) -> bool {
         true
     }
@@ -607,7 +612,7 @@ impl Masm for Assembler {
             Fcmp::Eq => {
                 // The zero flag covers unordered operands too.
                 let equal = encoding::op(simd::scalar(size), 1, 0xc2);
-                self.code.vex(equal, 4, a, Rm::Reg(b), &[0]);
+                self.three_with(equal, 4, a, Rm::Reg(b), &[0]);
                 self.fmov_to_gpr(false, dst, 4);
                 self.group_one(4, false, Rm::Reg(dst), 1);
                 return;

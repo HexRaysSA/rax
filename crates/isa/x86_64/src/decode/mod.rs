@@ -6,7 +6,9 @@ mod dispatch;
 pub(crate) mod forms;
 pub mod metadata;
 
+pub(crate) use address::{MemoryOperand, Operand};
 pub use context::{DeferredFetchFault, EvexPrefix, InsnContext, MAX_INSN_LEN, Rex2Prefix};
+pub(crate) use dispatch::{StateTransfer, group_15_memory_is_reserved};
 
 use rax_core::error::{Error, Result};
 use rax_model_x86_64::apx::rex2_reserved_opcode_len;

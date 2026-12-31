@@ -35,6 +35,9 @@ use rax::smir::optimize::{OptLevel, optimize_function};
 const CODE_ADDR: u64 = 0x1000;
 const DATA_ADDR: u64 = 0x4000;
 const MEM_SIZE: usize = 0x10000;
+/// `udf #0` behind a program. Native code ends in front of it. It would execute
+/// `brk #0`, which only enters the exception handler.
+const END: u32 = 0;
 
 fn encode_words(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|w| w.to_le_bytes()).collect()
@@ -118,14 +121,8 @@ fn hot_integer_and_crc32c_loop_matches_interpreter() {
     // 1: crc32cx w0, w0, x1
     // 2: sub x2, x2, #1
     // 3: cbnz x2, .-12 (back to 0)
-    // 4: brk #0
-    let program = [
-        0x8b01_0000,
-        0x9ac1_5c00,
-        0xd100_0442,
-        cbnz_x2_back(3),
-        0xd420_0000,
-    ];
+    // 4: udf #0
+    let program = [0x8b01_0000, 0x9ac1_5c00, 0xd100_0442, cbnz_x2_back(3), END];
     let init = |cpu: &mut AArch64Cpu| {
         cpu.set_x(0, 0x1234_5678);
         cpu.set_x(1, 0x0123_4567_89ab_cdef);
@@ -163,7 +160,7 @@ fn hot_scalar_fp_loop_all_rounding_modes_nans_and_fpsr_match_interpreter() {
         0x9100_0400, // add x0, x0, #1
         0xd100_0442, // sub x2, x2, #1
         cbnz_x2_back(13),
-        0xd420_0000, // brk #0
+        END,
     ];
 
     let test_pairs: &[(f64, f64)] = &[
@@ -212,7 +209,7 @@ fn hot_neon_sse2_and_helper_ops_match_interpreter_including_qc() {
         0x4eb1_b82a, // addv s10, v1.4s
         0xd100_0442, // sub x2, x2, #1
         cbnz_x2_back(10),
-        0xd420_0000, // brk #0
+        END,
     ];
 
     let init = |cpu: &mut AArch64Cpu| {
@@ -249,7 +246,7 @@ fn hot_memory_and_lse_atomics_match_interpreter() {
     // 4: caspal x6, x7, x8, x9, [x1]
     // 5: sub x10, x10, #1
     // 6: cbnz x10, .-24
-    // 7: brk #0
+    // 7: udf #0
     let cbnz_x10_back6 = 0xb500_000a | ((((-6i32) as u32) & 0x7ffff) << 5);
     let program = [
         0xf940_0023,
@@ -259,7 +256,7 @@ fn hot_memory_and_lse_atomics_match_interpreter() {
         0x4866_fc28,
         0xd100_054a,
         cbnz_x10_back6,
-        0xd420_0000,
+        END,
     ];
 
     let init = |cpu: &mut AArch64Cpu| {
@@ -298,14 +295,8 @@ fn hot_pauth_paciasp_autiasp_matches_interpreter() {
     // 1: autiasp
     // 2: sub x2, x2, #1
     // 3: cbnz x2, .-12
-    // 4: brk #0
-    let program = [
-        0xd503_233f,
-        0xd503_23bf,
-        0xd100_0442,
-        cbnz_x2_back(3),
-        0xd420_0000,
-    ];
+    // 4: udf #0
+    let program = [0xd503_233f, 0xd503_23bf, 0xd100_0442, cbnz_x2_back(3), END];
     let init = |cpu: &mut AArch64Cpu| {
         cpu.set_x(30, 0x0000_0000_0000_1234);
         cpu.set_x(2, 90);
@@ -370,7 +361,7 @@ fn bounded_jit_memory_fault_does_not_replay_or_corrupt_dest() {
         0xf940_0023, // ldr x3, [x1]
         0xd100_0442, // sub x2, x2, #1
         cbnz_x2_back(2),
-        0xd420_0000, // brk #0
+        END,
     ];
     let mut ram = FlatMemory::new(0, MEM_SIZE);
     ram.write(CODE_ADDR, &encode_words(&program)).unwrap();
@@ -439,7 +430,7 @@ fn direct_multiblock_aarch64_x86_64_lowerer_loop_matches_direct_cpu() {
         0x8b01_0000, // add x0, x0, x1
         0xd100_0442, // sub x2, x2, #1
         cbnz_x2_back(5),
-        0xd420_0000, // brk #0 (frontier)
+        0xd420_0000, // brk #0, a trap of the lifter
     ];
     let bytes = encode_words(&program);
 
@@ -535,7 +526,7 @@ fn unified_multi_block_jit_chains_bl_ret_with_stp_ldp_and_fast_tlb() {
     //   0: bl callee (+6 words = +24 bytes -> 0x1018)
     //   4: sub x2, x2, #1
     //   8: cbnz x2, -2 (back to 0)
-    //  12: brk #0
+    //  12: udf #0
     //  16: nop
     //  20: nop
     // callee at CODE_ADDR + 24:
@@ -549,7 +540,7 @@ fn unified_multi_block_jit_chains_bl_ret_with_stp_ldp_and_fast_tlb() {
         0x9400_0006, // bl +24 (callee)
         0xd100_0442, // sub x2, x2, #1
         cbnz_x2_back(2),
-        0xd420_0000, // brk #0
+        END,
         0xd503_201f, // nop
         0xd503_201f, // nop
         0xa9bf_7bfd, // stp x29, x30, [sp, #-16]!
@@ -606,8 +597,8 @@ fn pre_index_stp_fault_in_multiblock_jit_preserves_sp_precisely() {
     // 0: add x0, x0, #1           (0x9100_0400)
     // 4: stp x29, x30, [sp, #-16]! (0xa9bf_7bfd) -> faults when SP points to unmapped addr!
     // 8: add x0, x0, #99          (0x9101_8c00)
-    // 12: brk #0
-    let program = [0x9100_0400, 0xa9bf_7bfd, 0x9101_8c00, 0xd420_0000];
+    // 12: udf #0
+    let program = [0x9100_0400, 0xa9bf_7bfd, 0x9101_8c00, END];
     let mut jit = make_cpu(&program, ArmFeatures::empty(), true, true);
     jit.set_x(0, 5);
     jit.set_x(29, 0x1111);
@@ -636,14 +627,8 @@ fn smc_write_to_compiled_code_page_bails_and_invalidates_multiblock_cache() {
     // 4: str w3, [x1]       (0xb900_0023) -> writes into CODE_ADDR!
     // 8: sub x2, x2, #1     (0xd100_0442)
     // 12: cbnz x2, -3       (cbnz_x2_back(3))
-    // 16: brk #0
-    let program = [
-        0x9100_0400,
-        0xb900_0023,
-        0xd100_0442,
-        cbnz_x2_back(3),
-        0xd420_0000,
-    ];
+    // 16: udf #0
+    let program = [0x9100_0400, 0xb900_0023, 0xd100_0442, cbnz_x2_back(3), END];
     let setup = |cpu: &mut AArch64Cpu| {
         cpu.set_x(0, 0);
         cpu.set_x(1, CODE_ADDR);
@@ -684,7 +669,7 @@ fn fmsub_fnmadd_fnmsub_and_fixed_ucvtf_and_simd_ldp_stp_match_interpreter() {
     //  12: fnmadd d5, d0, d1, d2    (0x1f61_0805) -> -d2 - d0*d1
     //  16: fnmsub d6, d0, d1, d2    (0x1f61_8806) -> -d2 + d0*d1
     //  20: ucvtf  s7, w8, #1        (0x1e03_fd07) -> (w8 as f32) / 2.0 (fixed-point!)
-    //  24: brk #0
+    //  24: udf #0
     let program = [
         0xadbf_07e0, // stp q0, q1, [sp, #-32]!
         0xacc2_0fe2, // ldp q2, q3, [sp], #32
@@ -692,7 +677,7 @@ fn fmsub_fnmadd_fnmsub_and_fixed_ucvtf_and_simd_ldp_stp_match_interpreter() {
         0x1f61_0805, // fnmadd d5, d0, d1, d2
         0x1f61_8806, // fnmsub d6, d0, d1, d2
         0x1e03_fd07, // ucvtf  s7, w8, #1
-        0xd420_0000, // brk #0
+        END,
     ];
     let setup = |cpu: &mut AArch64Cpu| {
         cpu.set_current_sp(DATA_ADDR + 0x800);

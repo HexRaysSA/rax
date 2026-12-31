@@ -69,6 +69,10 @@ impl<M: ArmMemory> Logged<'_, M> {
 }
 
 impl<M: ArmMemory> ArmMemory for Logged<'_, M> {
+    fn set_user_access(&mut self, user: bool) {
+        self.0.set_user_access(user);
+    }
+
     #[inline]
     fn read_word(&self, addr: u32) -> Result<u32, MemoryError> {
         let value = self.0.read_word(addr)?;

@@ -9,6 +9,7 @@ pub mod log;
 pub mod mmio;
 pub mod ordering;
 pub mod pc;
+mod quadword;
 pub mod reservations;
 pub mod riscv;
 mod translation;

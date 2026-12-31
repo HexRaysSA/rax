@@ -13,12 +13,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::plan::{Execution, Guard, PlannedInstruction, Planner};
+use super::levels::changes_level;
+use super::plan::{Branch, Execution, Guard, PlannedInstruction, Planner};
 use super::source::{RegionSource, SourceReader};
 use super::stack::{StackState, StackStates};
+use super::tags::compares_tags;
 use super::words::is_sp_based_access;
 use super::*;
-use rax_model_arm::common::fp_access::FpAccessRequirements;
+use rax_model_arm::common::fp_access::{FpAccessRequirements, is_streaming_instruction};
 use rax_smir::abi::aarch64::A64FallbackBlock;
 use rax_smir::hash::{FastHashMap, FastHashSet};
 use rax_smir::ir::flags::FlagUpdate;
@@ -26,10 +28,15 @@ use rax_smir::ir::ops::{OpKind, SmirOp};
 use rax_smir::ir::types::{ArchReg, ArmReg, BlockId, FunctionId, OpId, OpWidth, SrcOperand, VReg};
 use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 use rax_smir::lift::ControlFlow;
+use rax_smir::lower::aarch64::{A64Call, A64Return};
 
-/// Addresses that a return, or another branch to a register, compares its target
-/// with before it leaves the region.
+/// Addresses that a branch to a register compares its target with before it leaves
+/// the region.
 const PREDICTIONS: usize = 4;
+/// The same for a return that is one of the host and makes no comparison as a rule.
+const RECURSIVE_PREDICTIONS: usize = 8;
+/// Whether the lowerer makes calls and returns inside a region those of the host.
+const HAS_HOST_CALLS: bool = cfg!(target_arch = "aarch64");
 /// Code that has a region of more instructions than this is not copied into
 /// other regions. They branch to its region instead, so the size of the native
 /// code and the time to compile it grow with the guest code and not with the
@@ -59,6 +66,8 @@ pub(super) struct Discovery<'a> {
     leaders: Vec<u64>,
     /// Return addresses of the calls inside the region, by called function.
     return_addresses: FastHashMap<u64, Vec<u64>>,
+    /// The functions that each function calls inside the region.
+    callees: FastHashMap<u64, Vec<u64>>,
     /// Targets inside the region of its other branches to a register.
     usual_targets: FastHashMap<u64, Vec<u64>>,
     /// What the native instructions and callouts need FP access for.
@@ -86,8 +95,16 @@ pub(super) struct RegionGraph {
     /// Blocks that end or complete a branch to a register that sets PSTATE.BTYPE,
     /// with its value.
     pub(super) branch_types: HashMap<BlockId, u8>,
+    /// The calls of functions that return to several places in the region, by the
+    /// block that ends with the branch to the function.
+    pub(super) calls: HashMap<BlockId, A64Call>,
+    /// The returns of these functions, by the block in front of the comparisons.
+    pub(super) returns: HashMap<BlockId, A64Return>,
     /// PSTATE.BTYPE in the CPU may not be 0 when a region starts.
     pub(super) clears_branch_type: bool,
+    /// The memory has allocation tags, and the instructions at these addresses do
+    /// not compare them.
+    pub(super) unchecked_accesses: Option<FastHashSet<u64>>,
 }
 
 /// Collect the instructions that execution can reach from the PC of `cpu`. A
@@ -103,6 +120,7 @@ pub(super) fn discover(cpu: &AArch64Cpu, limits: RegionLimits) -> Option<Discove
     sites.reserve(100);
     leaders.members.reserve(50);
     let mut return_addresses: FastHashMap<u64, Vec<u64>> = Default::default();
+    let mut callees: FastHashMap<u64, Vec<u64>> = Default::default();
     let mut usual_targets: FastHashMap<u64, Vec<u64>> = Default::default();
     let mut fp_access = FpAccessRequirements::default();
     let mut native_instructions = 0usize;
@@ -179,11 +197,15 @@ pub(super) fn discover(cpu: &AArch64Cpu, limits: RegionLimits) -> Option<Discove
                             follow(target, target);
                             follow(next, function);
                             return_addresses.entry(target).or_default().push(next);
+                            callees.entry(function).or_default().push(target);
                         }
                         ControlFlow::IndirectBranch { .. }
                         | ControlFlow::Call {
                             target: CallTarget::Indirect(_),
-                        } if !is_return(raw) => {
+                        } if !is_return(raw)
+                            && !changes_level(raw)
+                            && !is_streaming_instruction(raw) =>
+                        {
                             let mut inside = Vec::new();
                             for target in executed.usual_targets(pc) {
                                 let callee = if is_call(raw) { target } else { function };
@@ -199,6 +221,7 @@ pub(super) fn discover(cpu: &AArch64Cpu, limits: RegionLimits) -> Option<Discove
                                 for &target in &inside {
                                     return_addresses.entry(target).or_default().push(next);
                                 }
+                                callees.entry(function).or_default().extend(&inside);
                             }
                             usual_targets.insert(pc, inside);
                         }
@@ -228,6 +251,7 @@ pub(super) fn discover(cpu: &AArch64Cpu, limits: RegionLimits) -> Option<Discove
         sites,
         leaders: leaders.order,
         return_addresses,
+        callees,
         usual_targets,
         fp_access,
         source: source.finish(),
@@ -264,6 +288,18 @@ impl Discovery<'_> {
         let start_set = starts.iter().copied().collect();
         let clears_branch_type = self.planner.sets_branch_types();
         let stack = self.stack_states(&start_set);
+        let unchecked_accesses = self.planner.memory_has_tags().then(|| {
+            let sites = self.sites.iter();
+            sites
+                .filter(|(_, site)| !compares_tags(site.instruction.raw))
+                .map(|(&pc, _)| pc)
+                .collect()
+        });
+        let recursive = if HAS_HOST_CALLS {
+            self.recursive_functions()
+        } else {
+            FastHashSet::default()
+        };
         let mut assembler = Assembler {
             planner: self.planner,
             entry: self.entry,
@@ -271,6 +307,7 @@ impl Discovery<'_> {
             starts: start_set,
             stack,
             return_addresses: self.return_addresses,
+            recursive,
             usual_targets: self.usual_targets,
             landings: Default::default(),
             labels: Default::default(),
@@ -285,7 +322,10 @@ impl Discovery<'_> {
                 writes_cpu: false,
                 guard_exits: HashSet::new(),
                 branch_types: HashMap::new(),
+                calls: HashMap::new(),
+                returns: HashMap::new(),
                 clears_branch_type,
+                unchecked_accesses,
             },
         };
         // Number the runs by address, whatever refers to them first.
@@ -302,6 +342,28 @@ impl Discovery<'_> {
             }
         }
         (self.source, assembler.finish())
+    }
+
+    /// The functions that call themselves inside the region, also through others.
+    /// O(F * C) for `F` functions with `C` calls.
+    fn recursive_functions(&self) -> FastHashSet<u64> {
+        let calls_itself = |&function: &u64| {
+            let mut reached: FastHashSet<u64> = FastHashSet::default();
+            let mut pending = vec![function];
+            while let Some(caller) = pending.pop() {
+                for &callee in self.callees.get(&caller).into_iter().flatten() {
+                    if callee == function {
+                        return true;
+                    }
+                    if reached.insert(callee) {
+                        pending.push(callee);
+                    }
+                }
+            }
+            false
+        };
+        let functions = self.callees.keys().copied();
+        functions.filter(calls_itself).collect()
     }
 
     /// What is known about SP at the start of each run of the region, whose
@@ -387,6 +449,8 @@ struct Assembler<'a> {
     /// See [`Discovery::stack_states`].
     stack: Option<StackStates>,
     return_addresses: FastHashMap<u64, Vec<u64>>,
+    /// See [`Discovery::recursive_functions`].
+    recursive: FastHashSet<u64>,
     usual_targets: FastHashMap<u64, Vec<u64>>,
     /// Number of landing blocks in front of each address.
     landings: FastHashMap<u64, u32>,
@@ -539,21 +603,37 @@ impl Assembler<'_> {
                 },
                 ControlFlow::Call {
                     target: CallTarget::GuestAddr(target),
-                } if self.is_labelled_run(target) => Terminator::Branch {
-                    target: self.label(target),
-                },
+                } if self.is_labelled_run(target) => {
+                    self.note_call(block.id, target, next);
+                    Terminator::Branch {
+                        target: self.label(target),
+                    }
+                }
+                ControlFlow::IndirectBranch { target } if is_return(instruction.raw) => {
+                    let predicted = self.places_to_return(function);
+                    if self.has_host_returns(function, &predicted) {
+                        // The comparisons follow in a block of their own.
+                        let comparisons = BlockId(block.id.0 + 1);
+                        self.graph
+                            .returns
+                            .insert(block.id, A64Return { function, target });
+                        let otherwise = Terminator::Branch {
+                            target: comparisons,
+                        };
+                        self.close(block, otherwise, count, next);
+                        block = SmirBlock::new(comparisons, next);
+                        count = 0;
+                    }
+                    let branch = (instruction.raw, instruction.branch_type);
+                    return self.indirect(block, target, &predicted, branch, count, next);
+                }
                 ControlFlow::IndirectBranch { target }
                 | ControlFlow::Call {
                     target: CallTarget::Indirect(target),
                 } => {
-                    let predicted = if is_return(instruction.raw) {
-                        self.return_addresses.get(&function)
-                    } else {
-                        self.usual_targets.get(&pc)
-                    };
-                    let predicted = self.runs_among(predicted);
-                    let branch_type = instruction.branch_type;
-                    return self.indirect(block, target, &predicted, branch_type, count, next);
+                    let predicted = self.runs_among(self.usual_targets.get(&pc), PREDICTIONS);
+                    let branch = (instruction.raw, instruction.branch_type);
+                    return self.indirect(block, target, &predicted, branch, count, next);
                 }
                 ControlFlow::Call { target } => Terminator::Call {
                     target,
@@ -587,16 +667,32 @@ impl Assembler<'_> {
         Guard {
             ops: vec![SmirOp::new(OpId(0), pc, test)],
             refused: misaligned,
+            otherwise: None,
         }
     }
 
     /// End `block`, which holds `count` instructions, with the `guard` of the
-    /// instruction at `pc`. Returns the block for that instruction.
+    /// instruction at `pc`. Returns the block for that instruction. A guard with
+    /// another way to execute it is that of a branch.
     fn guard(&mut self, mut block: SmirBlock, guard: Guard, count: u64, pc: u64) -> SmirBlock {
         append(&mut block, guard.ops);
-        let refused = self.exit(pc);
-        self.graph.guard_exits.insert(refused);
         let accepted = BlockId(block.id.0 + 1);
+        let refused = if let Some(Branch { ops, target }) = guard.otherwise {
+            // The accepted branch ends the run in its own block.
+            let other = BlockId(block.id.0 + 2);
+            let mut execution = SmirBlock::new(other, pc);
+            append(&mut execution, ops);
+            let leave = Terminator::IndirectBranch {
+                target,
+                possible_targets: Vec::new(),
+            };
+            self.close(execution, leave, 1, pc.wrapping_add(4));
+            other
+        } else {
+            let exit = self.exit(pc);
+            self.graph.guard_exits.insert(exit);
+            exit
+        };
         let check = Terminator::CondBranch {
             cond: guard.refused,
             true_target: refused,
@@ -606,13 +702,47 @@ impl Assembler<'_> {
         SmirBlock::new(accepted, pc)
     }
 
-    /// The first of `targets` that are inside the region.
-    fn runs_among(&self, targets: Option<&Vec<u64>>) -> Vec<u64> {
+    /// The first `count` of `targets` that are inside the region.
+    fn runs_among(&self, targets: Option<&Vec<u64>>, count: usize) -> Vec<u64> {
         let targets = targets.into_iter().flatten().copied();
         targets
             .filter(|&pc| self.is_labelled_run(pc))
-            .take(PREDICTIONS)
+            .take(count)
             .collect()
+    }
+
+    /// The addresses that a return of `function` compares its target with.
+    fn places_to_return(&self, function: u64) -> Vec<u64> {
+        let count = if self.recursive.contains(&function) {
+            RECURSIVE_PREDICTIONS
+        } else {
+            PREDICTIONS
+        };
+        self.runs_among(self.return_addresses.get(&function), count)
+    }
+
+    /// Whether the calls and returns of `function`, which returns to `places`, are
+    /// those of the host. The host learns where other functions return from the
+    /// branches in front of the return.
+    fn has_host_returns(&self, function: u64, places: &[u64]) -> bool {
+        self.recursive.contains(&function) && places.len() > 1
+    }
+
+    /// Note that `block` ends with a branch to `function`, which it calls with the
+    /// return address `return_pc`. Returns `false` if this need not be a call of the
+    /// host.
+    fn note_call(&mut self, block: BlockId, function: u64, return_pc: u64) -> bool {
+        let places = self.places_to_return(function);
+        if !self.has_host_returns(function, &places) || !places.contains(&return_pc) {
+            return false;
+        }
+        let call = A64Call {
+            function,
+            return_pc,
+            continuation: self.label(return_pc),
+        };
+        self.graph.calls.insert(block, call);
+        true
     }
 
     /// Whether `pc` is the start of a run, assembled or not.
@@ -641,18 +771,19 @@ impl Assembler<'_> {
         id
     }
 
-    /// End `block` with a branch to the address in `target`: to the block of the
-    /// first equal address in `predicted`, or out of the region.
+    /// End `block` with the branch or call `raw` to the address in `target`: to the
+    /// block of the first equal address in `predicted`, or out of the region.
     fn indirect(
         &mut self,
         mut block: SmirBlock,
         target: VReg,
         predicted: &[u64],
-        branch_type: u8,
+        (raw, branch_type): (u32, u8),
         mut count: u64,
         end: u64,
     ) {
         let pc = end.wrapping_sub(4);
+        let is_call = is_call(raw);
         for &address in predicted {
             let difference = self.planner.temporary();
             let compare = OpKind::Xor {
@@ -663,12 +794,20 @@ impl Assembler<'_> {
                 flags: FlagUpdate::None,
             };
             append(&mut block, vec![SmirOp::new(OpId(0), pc, compare)]);
-            let other = BlockId(block.id.0 + 1);
-            let run = if branch_type == 0 {
+            let mut other = BlockId(block.id.0 + 1);
+            let mut run = if branch_type == 0 {
                 self.label(address)
             } else {
                 self.landing(address, branch_type)
             };
+            if is_call && self.note_call(other, address, end) {
+                // The call has a block of its own.
+                let call = SmirBlock::new(other, end);
+                other.0 += 1;
+                let function = Terminator::Branch { target: run };
+                run = call.id;
+                self.close(call, function, 0, end);
+            }
             let predicted = Terminator::CondBranch {
                 cond: difference,
                 true_target: other,

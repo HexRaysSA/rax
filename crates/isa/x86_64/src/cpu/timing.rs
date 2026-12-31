@@ -7,9 +7,7 @@ impl X86_64Vcpu {
     /// IA32_TSC_ADJUST applies in the same wrapping cycle domain in both modes.
     #[inline(always)]
     pub(crate) fn tsc(&self) -> u64 {
-        timing::retired_counter()
-            .unwrap_or_else(|| timing::elapsed_nanos().wrapping_mul(3))
-            .wrapping_add(self.tsc_adjust)
+        timing::cycles(3).wrapping_add(self.tsc_adjust)
     }
 }
 #[cfg(test)]

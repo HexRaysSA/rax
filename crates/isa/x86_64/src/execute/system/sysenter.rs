@@ -86,11 +86,16 @@ fn commit_direct_transfer(vcpu: &mut X86_64Vcpu, effect: X86FastSystemTransferEf
 
 /// SYSENTER (0x0F 0x34)
 pub fn sysenter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_sysenter(vcpu, ctx.cursor as u64)
+}
+
+/// SYSENTER with `length` bytes.
+pub(crate) fn execute_sysenter(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
     // User mode: the embedder applies its own SYSENTER ABI. No register is
     // modified; RIP moves past the instruction.
     if vcpu.user_mode_enabled() {
         let insn_rip = vcpu.regs.rip;
-        vcpu.regs.rip = insn_rip.wrapping_add(ctx.cursor as u64);
+        vcpu.regs.rip = insn_rip.wrapping_add(length);
         vcpu.record_user_trap(crate::user_mode::X86UserTrap::SystemCall {
             insn: crate::user_mode::X86SyscallInsn::Sysenter,
             insn_rip,
@@ -107,7 +112,12 @@ pub fn sysenter(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
 
 /// SYSEXIT (0x0F 0x35)
 pub fn sysexit(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let effect = match evaluate_x86_sysexit(transfer_state(vcpu), ctx.rex_w()) {
+    execute_sysexit(vcpu, ctx.rex_w())
+}
+
+/// SYSEXIT, which REX.W returns to 64-bit code.
+pub(crate) fn execute_sysexit(vcpu: &mut X86_64Vcpu, is_64: bool) -> Result<Option<VcpuExit>> {
+    let effect = match evaluate_x86_sysexit(transfer_state(vcpu), is_64) {
         Ok(effect) => effect,
         Err(X86FastSystemTransferFault::GeneralProtection) => return raise_gp0(vcpu),
     };

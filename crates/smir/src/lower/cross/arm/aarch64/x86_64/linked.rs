@@ -21,18 +21,12 @@ use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
 use super::stubs::Stub;
-use super::{
-    A64_CTX_OFFSET, A64_PC_OFFSET, A64_SP_OFFSET, ACC, Aarch64X86_64Lowerer, HI, RHS, STATE,
-};
+use super::{A64_CTX_OFFSET, A64_PC_OFFSET, A64_SP_OFFSET, ACC, Aarch64X86_64Lowerer, RHS, STATE};
 
 /// Opcode of the 8-bit form of ADD.
 const ADD_OPCODE: u8 = 0x00;
-/// Opcode of the 8-bit form of SUB.
-const SUB_OPCODE: u8 = 0x28;
 /// Opcode of the 8-bit form of CMP.
 const CMP_OPCODE: u8 = 0x38;
-/// x86 ALU digit of CMP.
-const CMP_DIGIT: u8 = 7;
 
 /// What the lowerer knows about the linked region that it compiles.
 pub(super) struct LinkedState {
@@ -93,28 +87,22 @@ impl Aarch64X86_64Lowerer {
         let needs_aligned_sp = linked.region.needs_aligned_sp;
         let branch_type_field = linked.region.branch_type_field;
 
-        // The runtime runs one pass even if it has a request itself, so that a
-        // request that stays does not keep native code from running.
         self.emit_accept_nzcv(ACC);
         let started = self.emit_jmp_placeholder();
         let entry_offset = self.code.position();
         self.asm()
             .emit_mov_rr(PhysReg::Rsp, PhysReg::Rbp, OpWidth::W64);
         self.emit_reserve_frame();
-        let mut refusals = vec![self.emit_exit_request_check(ACC)];
 
         self.code
             .patch_i32(started, (self.code.position() - started - 4) as i32);
-        // No guest register has been loaded.
-        let covered = self.emit_pass_check(ACC, None);
-        refusals.push(self.emit_jcc_placeholder(covered.invert()));
+        self.emit_entry_limit();
         if needs_aligned_sp {
             self.asm()
                 .emit_test_mi_disp(STATE, A64_SP_OFFSET, DispSize::Auto, 0xF, OpWidth::W8);
-            refusals.push(self.emit_jcc_placeholder(X86Cond::Ne));
+            let refused = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.stub_uses.push((Stub::Refuse, refused));
         }
-        let refusals = refusals.into_iter().map(|jump| (Stub::Refuse, jump));
-        self.stub_uses.extend(refusals);
 
         if let Some(field) = branch_type_field {
             let width = if field.bytes == 1 {
@@ -129,79 +117,6 @@ impl Aarch64X86_64Lowerer {
         if let Some(linked) = &mut self.linked {
             linked.entry_offset = entry_offset;
         }
-    }
-
-    /// Check whether another thread asks native code to return. Returns the jump
-    /// that is taken in that case.
-    pub(super) fn emit_exit_request_check(&mut self, scratch: PhysReg) -> usize {
-        let mut e = self.asm();
-        e.emit_mov_rm(
-            scratch,
-            STATE,
-            Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET,
-            OpWidth::W64,
-        );
-        e.emit_alu_mi_disp(CMP_DIGIT, scratch, 0, DispSize::Auto, 0, OpWidth::W32);
-        self.emit_jcc_placeholder(X86Cond::Ne)
-    }
-
-    /// Check whether the retirement budget covers the longest path to the next
-    /// check, with the retirement count in `count` or in the guest state. Sets
-    /// RFLAGS for the returned condition, which holds if the budget does. It is
-    /// less than 2^63 and may be exceeded, so the comparison is a signed one.
-    pub(super) fn emit_pass_check(&mut self, scratch: PhysReg, count: Option<PhysReg>) -> X86Cond {
-        let linked = self.linked.as_ref();
-        let pass = linked.map_or(0, |linked| linked.region.longest_pass);
-        // The budget cannot cover a pass that is longer than any budget.
-        let pass = i64::try_from(pass).unwrap_or(i64::MAX);
-        // The count is far from the largest number, so the sum does not wrap.
-        if let Some(count) = count
-            && let Ok(pass) = i32::try_from(pass)
-        {
-            let mut e = self.asm();
-            e.emit_lea(scratch, count, pass);
-            e.emit_alu_mem_disp(
-                CMP_OPCODE,
-                scratch,
-                STATE,
-                Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET,
-                DispSize::Auto,
-                OpWidth::W64,
-                X86AluEncoding::RegRm,
-            );
-            return X86Cond::Le;
-        }
-        if let Some(count) = count {
-            self.asm().emit_mov_mr(
-                STATE,
-                Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
-                count,
-                OpWidth::W64,
-            );
-        }
-        let mut e = self.asm();
-        e.emit_mov_rm(
-            scratch,
-            STATE,
-            Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET,
-            OpWidth::W64,
-        );
-        e.emit_alu_mem_disp(
-            SUB_OPCODE,
-            scratch,
-            STATE,
-            Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
-            DispSize::Auto,
-            OpWidth::W64,
-            X86AluEncoding::RegRm,
-        );
-        if i32::try_from(pass).is_ok() {
-            e.emit_cmp_ri(scratch, pass, OpWidth::W64);
-        } else {
-            self.emit_mov_imm(HI, pass, OpWidth::W64);
-            self.asm().emit_cmp_rr(scratch, HI, OpWidth::W64);
-        }
-        X86Cond::Ge
     }
 
     /// Return to the runtime from an entry that must not start the region. The

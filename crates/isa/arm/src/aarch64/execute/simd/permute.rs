@@ -260,8 +260,8 @@ impl AArch64Cpu {
         let mask = elem_mask((esize * 8) as u32);
         let e0 = vn as u64 & mask;
         let e1 = (vn >> (esize * 8)) as u64 & mask;
-        let r = sve_fp_pairwise_reduce_combine_with_fpcr(kind, esize, e0, e1, self.fpcr);
-        self.fpsr |= fp_pairwise_reduce_status_with_fpcr(esize, kind, e0, e1, r, self.fpcr);
+        let r = sve_fp_combine_with_fpcr(kind, esize, e0, e1, self.fpcr);
+        self.fpsr |= fp_status_binop_with_fpcr(esize, kind, e0, e1, r, self.fpcr);
         self.v[rd] = (r & mask) as u128;
         Ok(CpuExit::Continue)
     }

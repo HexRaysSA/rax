@@ -3,7 +3,7 @@
 //! remain in use for everything that has no mapping here.
 use super::*;
 use crate::ir::types::VecCmpCond;
-use crate::lower::cross::hexagon::simd::{Kernel, Scalar, Shift, V};
+use crate::lower::cross::hexagon::simd::{Kernel, Machine, Scalar, Shift, V};
 
 mod floats;
 mod indexed;
@@ -46,6 +46,27 @@ impl<H: Host> Compiler<'_, H> {
         }
     }
 
+    /// A scalar operand, as a constant if its value is known. `order` tells
+    /// whether it selects the order of lanes.
+    fn settled(&mut self, operand: &SrcOperand, order: bool) -> Option<SrcOperand> {
+        let SrcOperand::Reg(source) = *operand else {
+            return Some(operand.clone());
+        };
+        let cell = match source {
+            VReg::Imm(value) => return Some(SrcOperand::Imm(value)),
+            VReg::Arch(arch) => arch_cell(arch)?,
+            VReg::Virtual(id) => {
+                let index = id.0 as usize;
+                self.defined.get(index).filter(|defined| **defined)?;
+                self.first_temp + index
+            }
+        };
+        Some(match self.host.constant_amount(cell, order) {
+            Some(value) => SrcOperand::Imm(value as i64),
+            None => operand.clone(),
+        })
+    }
+
     /// Compute scalars for one kernel.
     fn scalars<const N: usize>(&mut self, e: Expr, values: [Value; N]) -> Option<[Scalar; N]> {
         let cells = e.generate(self, values.into_iter(), 0, false)?;
@@ -78,7 +99,7 @@ impl<H: Host> Compiler<'_, H> {
         kernel: Kernel,
         results: [(VReg, Span); N],
     ) -> Option<()> {
-        if !self.host.vectors(kernel) {
+        if !self.host.vectors(kernel.widened()) {
             return None;
         }
         for (reg, span) in results {
@@ -94,17 +115,25 @@ impl<H: Host> Compiler<'_, H> {
         results: [(VReg, Shape); O],
         mut compute: impl FnMut(&mut Kernel, [V; I]) -> Option<[V; O]>,
     ) -> Option<()> {
-        let mut kernel = Kernel::new(self.host.vector_machine()?, true);
         let mut spans = Vec::with_capacity(O);
         for (_, shape) in results {
             spans.push(self.vectors.allocate(shape)?);
         }
-        for block in 0..kernel.blocks() {
-            let values = inputs.map(|cell| kernel.load(cell, block));
-            let values = compute(&mut kernel, values)?;
-            for (&span, value) in spans.iter().zip(values) {
-                kernel.store(cell(span)?, block, value);
+        let mut code = |machine| {
+            let mut kernel = Kernel::new(machine, true);
+            for block in 0..kernel.blocks() {
+                let values = inputs.map(|cell| kernel.load(cell, block));
+                let values = compute(&mut kernel, values)?;
+                for (&span, value) in spans.iter().zip(values) {
+                    kernel.store(cell(span)?, block, value);
+                }
             }
+            Some(kernel)
+        };
+        let machine = self.host.vector_machine()?;
+        let mut kernel = code(machine)?;
+        if machine.for_halves() != machine && kernel.mostly_narrows() {
+            kernel = code(machine.for_halves())?;
         }
         let mut spans = spans.into_iter();
         let results = results.map(|(reg, _)| spans.next().map(|span| (reg, span)));

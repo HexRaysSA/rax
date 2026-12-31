@@ -18,7 +18,7 @@ use super::asm::{
 };
 use super::integer::AddSub;
 use super::runtime_call::CalloutAccess;
-use super::tlb::TlbTable;
+use super::tlb::{GuestRange, TlbTable};
 use super::{ADDR, Aarch64X86_64Lowerer, B0, HI, RHS};
 
 /// Up to four vector registers of one access.
@@ -320,6 +320,32 @@ impl Aarch64X86_64Lowerer {
             access: flags,
         };
         let position = self.position(guest_pc);
+        let size = i64::from(bytes);
+        let is_inline = self.accesses_inline(access);
+        let is_aligned = access.needs_alignment();
+        let writeback = access.writeback.clone();
+        let inline = move |s: &mut Self, mem: Mem| {
+            if store {
+                s.emit_encoded_store(transfer, mem, is_aligned)?;
+            } else {
+                s.emit_encoded_load(transfer, mem)?;
+            }
+            let Some(writeback) = &writeback else {
+                return Ok(());
+            };
+            let register = writeback.register;
+            let amount = &writeback.amount;
+            let (width, flags) = (OpWidth::W64, FlagUpdate::None);
+            s.lower_add_sub(AddSub::Add, register, register, amount, width, flags)
+        };
+        if is_inline && access.is_ordinary() {
+            let translation = self.begin_access(guest_pc, &access.address, size, store)?;
+            inline(self, translation.mem)?;
+            self.finish_access(guest_pc, translation, inline, move |s, address| {
+                s.emit_access_callout(position, address, callout)
+            });
+            return Ok(());
+        }
         let mut address = self.guest_address(&access.address, guest_pc)?;
         if access.clears_block() {
             self.emit_copy(ADDR, address, OpWidth::W64);
@@ -327,29 +353,24 @@ impl Aarch64X86_64Lowerer {
                 .emit_and_ri(ADDR, -i64::from(bytes), OpWidth::W64);
             address = ADDR;
         }
-        if !self.accesses_inline(access) {
+        if !is_inline {
             return self.emit_access_callout(position, address, callout);
         }
 
-        let size = i64::from(bytes);
-        let (mem, misses) = if access.needs_alignment() {
-            let misses = self.emit_aligned_tlb_lookup(address, size, store, B0);
+        let (mem, misses) = if is_aligned {
+            let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, store, B0)?;
             (Mem::at(B0, 0), misses)
         } else {
-            let (mem, miss) = self.emit_table_lookup(address, size, TlbTable::of(access));
+            let (mem, miss) = self.emit_range_lookup(GuestRange {
+                guest_pc,
+                address,
+                size,
+                table: TlbTable::of(access),
+                aligned: access.clears_block(),
+            })?;
             (mem, vec![miss])
         };
-        if store {
-            self.emit_encoded_store(transfer, mem, access.needs_alignment())?;
-        } else {
-            self.emit_encoded_load(transfer, mem)?;
-        }
-        if let Some(writeback) = &access.writeback {
-            let register = writeback.register;
-            let amount = &writeback.amount;
-            let (width, flags) = (OpWidth::W64, FlagUpdate::None);
-            self.lower_add_sub(AddSub::Add, register, register, amount, width, flags)?;
-        }
+        inline(self, mem)?;
         self.emit_cold_path(misses, move |s| {
             s.emit_access_callout(position, address, callout)
         });

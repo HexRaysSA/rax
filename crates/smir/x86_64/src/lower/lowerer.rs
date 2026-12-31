@@ -31,7 +31,9 @@ impl X86_64Lowerer {
             pending_cond: None,
             native_exits: std::collections::HashMap::new(),
             x86_instruction_retirement: false,
-            local_retirement: None,
+            allowance: None,
+            blocks_without_flags: std::collections::HashSet::new(),
+            looks_for_requests: false,
             next_layout_block: None,
             pending_counts: std::collections::HashMap::new(),
             unpublished_retirement: 0,
@@ -52,6 +54,7 @@ impl X86_64Lowerer {
             sse_xmm16_vector_state: false,
             native_vector_state_active: false,
             preserve_mmx_helpers: false,
+            mmx_frame: false,
             narrow_vector_opmask_helpers: false,
             software_opmask_state: false,
             call_helpers: false,
@@ -60,7 +63,11 @@ impl X86_64Lowerer {
             native_chaining: false,
             vector_frame: None,
             host_operands: jit::HostOperands::default(),
+            shared_pages: jit::SharedPages::default(),
             parked_flags: jit::ParkedFlags::default(),
+            flag_setters: jit::FlagSetters::default(),
+            local_calls: jit::LocalCalls::default(),
+            parked_entries: std::collections::HashSet::new(),
             refusal_exits: std::collections::HashSet::new(),
             epilogue_stack_patches: Vec::new(),
             block_phis: HashMap::new(),
@@ -85,6 +92,8 @@ impl X86_64Lowerer {
             deferred_x87: Vec::new(),
             deferred_vsib_loops: Vec::new(),
             deferred_register_pairs: Vec::new(),
+            #[cfg(feature = "smir-jit")]
+            deferred_masked_bytes: Vec::new(),
             staged_blocks: Default::default(),
             deferred_staged_accesses: Vec::new(),
             split_blocks: Default::default(),
@@ -92,6 +101,8 @@ impl X86_64Lowerer {
             helper_call_count: 0,
             helper_blocks: Default::default(),
             refused_block: None,
+            copies: None,
+            page_loops_disabled: false,
         }
     }
 

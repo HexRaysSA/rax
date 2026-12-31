@@ -69,6 +69,12 @@ fn changes() -> Vec<Change> {
         code.extend([0x48, 0x0F, 0x07]);
         code
     };
+    // MOV EAX, CS; XOR EAX, 30h; PUSH RAX; LEA RCX, [RIP + 6]; PUSH RCX; CLAC;
+    // RETFQ. This changes between the two code segments.
+    let far_return = vec![
+        0x8C, 0xC8, 0x83, 0xF0, 0x30, 0x50, 0x48, 0x8D, 0x0D, 6, 0, 0, 0, 0x51, 0x0F, 0x01, 0xCA,
+        0x48, 0xCB,
+    ];
     vec![
         ("STAC", true, vec![0x0F, 0x01, 0xCB]),
         ("IRETQ clears", false, interrupt_return(false)),
@@ -83,6 +89,7 @@ fn changes() -> Vec<Change> {
             [&[0x0F, 0x01, 0xCA], &pop_flags(true)[..]].concat()
         }),
         ("CLAC and INT", true, vec![0x0F, 0x01, 0xCA, 0xCD, SET]),
+        ("CLAC and far RET", false, far_return),
     ]
 }
 
@@ -99,6 +106,7 @@ fn machine(changes: &[Change], passes: u64) -> Machine {
     for (selector, descriptor) in [
         (CODE_SELECTOR, 0x00AF_9B00_0000_FFFFu64),
         (DATA_SELECTOR, 0x00CF_9300_0000_FFFF),
+        (CODE_SELECTOR ^ 0x30, 0x00AF_9B00_0000_FFFF),
     ] {
         write(GDT + u64::from(selector), &descriptor.to_le_bytes());
     }
@@ -140,7 +148,7 @@ fn machine(changes: &[Change], passes: u64) -> Machine {
 
     let cpu = &mut machine.cpu;
     let sregs = &mut cpu.sregs;
-    (sregs.gdt.base, sregs.gdt.limit) = (GDT, 0x1F);
+    (sregs.gdt.base, sregs.gdt.limit) = (GDT, 0x27);
     (sregs.idt.base, sregs.idt.limit) = (IDT, 0xFFF);
     sregs.cs.selector = CODE_SELECTOR.into();
     sregs.ss.selector = DATA_SELECTOR.into();

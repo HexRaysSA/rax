@@ -111,6 +111,7 @@ impl Decoder<'_> {
         } else {
             self.arm_address_operand()?
         };
+        address.as_user = self.config.privileged && self.insn.accesses_as_user();
         if self.config.inline_requires_alignment() {
             address.align_mask = size - 1;
         }
@@ -120,6 +121,11 @@ impl Decoder<'_> {
             if address.index == Index::Post {
                 address.offset = Offset::Const(0);
             }
+            address.index = Index::Offset;
+        }
+        // LDRT and its relatives have only the post-indexed form in A32 code.
+        // If LDRD loads its base, the write-back wins, also the one of zero.
+        if address.offset == Offset::Const(0) && self.insn.mnemonic != Mnemonic::LDP {
             address.index = Index::Offset;
         }
         Some((rt, address))
@@ -167,6 +173,7 @@ impl Decoder<'_> {
                 offset,
                 index,
                 align_mask: 0,
+                as_user: false,
             },
         ))
     }
@@ -186,6 +193,7 @@ impl Decoder<'_> {
             offset: Offset::Const(offset),
             index: Index::Offset,
             align_mask: 0,
+            as_user: false,
         };
         let label = self.insn.operands.iter().find_map(|operand| match operand {
             Operand::Label(offset) => Some(*offset),
@@ -244,6 +252,7 @@ impl Decoder<'_> {
                 offset,
                 index,
                 align_mask: 0,
+                as_user: false,
             },
         ))
     }
@@ -264,8 +273,12 @@ impl Decoder<'_> {
             let writeback = self.insn.state != ExecutionState::Thumb2 || self.bit(21);
             (rn?, list?, writeback)
         } else {
-            user = self.bit(22);
-            if user && !self.has_native_user_registers(load) {
+            let is_return = self.returns_with_list(load);
+            if is_return && !self.has_native_return() {
+                return None;
+            }
+            user = self.bit(22) && !is_return;
+            if user && !self.has_native_user_registers() {
                 return None;
             }
             (self.field(16, 4), self.field(0, 16) as u16, self.bit(21))
@@ -295,12 +308,16 @@ impl Decoder<'_> {
         )
     }
 
-    /// Whether native code can execute an A32 LDM or STM with `^`. It returns
-    /// from an exception if it loads the PC. Writeback is UNPREDICTABLE.
-    fn has_native_user_registers(&self, load: bool) -> bool {
-        let is_return = load && self.bit(15);
-        let writes_base = self.bit(21);
-        self.config.banks_stack && !self.config.big_endian && !is_return && !writes_base
+    /// Whether an A32 LDM or STM with `^` returns from an exception. It loads the
+    /// PC then, and its other registers are those of the current mode.
+    fn returns_with_list(&self, load: bool) -> bool {
+        load && !self.thumb && self.bit(22) && self.bit(15)
+    }
+
+    /// Whether native code can execute an A32 LDM or STM with `^` that does not
+    /// return from an exception. Writeback is UNPREDICTABLE.
+    fn has_native_user_registers(&self) -> bool {
+        self.config.banks_stack && !self.config.big_endian && !self.bit(21)
     }
 
     fn push(&self) -> Option<Op> {
@@ -319,6 +336,10 @@ impl Decoder<'_> {
     }
 
     fn pop(&self) -> Option<Op> {
+        // A list with the SP is UNPREDICTABLE.
+        if self.returns_with_list(true) && !self.bit(13) {
+            return self.multiple(true, false, true);
+        }
         let list = self.stack_list()?;
         if list & 1 << 13 != 0 {
             return None;
@@ -353,9 +374,14 @@ impl Decoder<'_> {
         }
         let has_pc = transfer.list & 0x8000 != 0;
         Some(if load {
+            let write = if self.returns_with_list(load) {
+                PcWrite::Return
+            } else {
+                self.load_pc_write()
+            };
             Op::LoadMultiple {
                 transfer,
-                pc: has_pc.then(|| self.load_pc_write()),
+                pc: has_pc.then_some(write),
             }
         } else {
             let pc = if self.thumb {

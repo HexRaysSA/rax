@@ -20,7 +20,7 @@ const PAGE_BYTES: u64 = 0x1000;
 const ITERATIONS: u64 = 3;
 
 const SUB_X20: u32 = 0xd100_0694; // sub x20, x20, #1
-const BRK: u32 = 0xd420_0000; // brk #0, an interpreter frontier
+const UDF: u32 = 0; // udf #0, an interpreter frontier
 
 /// Encodings from `llvm-mc -triple=aarch64`. Loads use X1-X3 and stores use
 /// X4-X6 as base registers.
@@ -276,7 +276,7 @@ fn every_form_matches_the_interpreter_at_each_alignment_and_page_boundary() {
         .chain(0xfe0..=0x1000);
     let offsets: Vec<u64> = offsets.collect();
     for &(word, name) in FORMS {
-        let words = [word, SUB_X20, cbnz_x20_back(2), BRK];
+        let words = [word, SUB_X20, cbnz_x20_back(2), UDF];
         let (mut native, _) = patterned_cpu(&words, true);
         let (mut direct, _) = patterned_cpu(&words, false);
         for &offset in &offsets {
@@ -300,7 +300,7 @@ fn every_form_matches_the_interpreter_at_each_alignment_and_page_boundary() {
 #[test]
 fn a_warm_tlb_serves_every_form_without_a_callback() {
     for &(word, name) in FORMS {
-        let words = [word, SUB_X20, cbnz_x20_back(2), BRK];
+        let words = [word, SUB_X20, cbnz_x20_back(2), UDF];
         let (mut native, _) = patterned_cpu(&words, true);
         let (mut direct, _) = patterned_cpu(&words, false);
         for cpu in [&mut native, &mut direct] {
@@ -361,9 +361,9 @@ fn refused_accesses_leave_state_unchanged_and_replay_in_the_interpreter() {
             0xf100_040a, // subs x10, x0, #1
             0xb400_006a, // cbz x10, #12
             0xd280_0029, // mov x9, #1
-            BRK,
+            UDF,
             0xd280_0049, // mov x9, #2
-            BRK,
+            UDF,
         ];
         for (boundary, stores_only, kind) in boundaries {
             if stores_only && !is_store {
@@ -424,7 +424,7 @@ fn a_watchpoint_keeps_register_pairs_out_of_native_code() {
         (0xad40_0420, "ldp q0, q1, [x1]"),
         (0xad00_0440, "stp q0, q1, [x2]"),
     ] {
-        let words = [0x9100_0400, word, BRK]; // add x0, x0, #1
+        let words = [0x9100_0400, word, UDF]; // add x0, x0, #1
         let (mut native, _) = patterned_cpu(&words, true);
         native
             .set_watchpoint(STORE_PAGE, 8, WatchpointKind::ReadWrite)
@@ -443,7 +443,7 @@ fn a_vector_load_pair_with_equal_destinations_is_left_to_the_interpreter() {
         (0x6d40_0c23, "ldp d3, d3, [x1]"),
         (0xad40_0c23, "ldp q3, q3, [x1]"),
     ] {
-        let words = [0x9100_0400, word, BRK]; // add x0, x0, #1
+        let words = [0x9100_0400, word, UDF]; // add x0, x0, #1
         let (mut native, _) = patterned_cpu(&words, true);
         let (mut direct, _) = patterned_cpu(&words, false);
         for cpu in [&mut native, &mut direct] {
@@ -489,7 +489,7 @@ fn misaligned_accesses_to_ram_mapped_as_device_memory_reach_the_interpreter() {
             ] {
                 memory.write_u64(address, descriptor).unwrap();
             }
-            for (address, word) in (CODE..).step_by(4).zip([word, BRK]) {
+            for (address, word) in (CODE..).step_by(4).zip([word, UDF]) {
                 memory.write_u32(address, word).unwrap();
             }
             for address in DATA..DATA + 64 {
@@ -543,7 +543,7 @@ fn misaligned_accesses_to_ram_mapped_as_device_memory_reach_the_interpreter() {
 
 #[test]
 fn reusing_a_region_stops_inline_stores_to_its_page() {
-    let (mut cpu, _) = patterned_cpu(&[0x9100_0400, BRK], true); // add x0, x0, #1
+    let (mut cpu, _) = patterned_cpu(&[0x9100_0400, UDF], true); // add x0, x0, #1
     assert_eq!(cpu.jit_try_multi_block(64), 1);
     let first = cpu.jit.multi_cache.values().next().unwrap().clone();
 
@@ -574,6 +574,16 @@ fn host_pointer(cpu: &AArch64Cpu, address: u64) -> u64 {
 /// Longest wait for two threads to observe each other in the tests below.
 const OVERLAP_LIMIT: Duration = Duration::from_secs(30);
 
+/// Stops the other thread at the end of a test, or at a panic. `RAX_JIT_VERIFY` ends
+/// a test like that if the other thread stores between both runs of a region.
+struct StopOther<'a>(&'a AtomicBool);
+
+impl Drop for StopOther<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[test]
 fn stores_never_expose_a_torn_aligned_element() {
     // Two stores alternate all-zero and all-one values while another thread
@@ -590,7 +600,7 @@ fn stores_never_expose_a_torn_aligned_element() {
         (0x2900_1845, 0x2900_2047, 4, 4, "stp w"),
         (0xa900_1845, 0xa900_2047, 8, 8, "stp x"),
     ] {
-        let words = [zeros, ones, SUB_X20, cbnz_x20_back(3), BRK];
+        let words = [zeros, ones, SUB_X20, cbnz_x20_back(3), UDF];
         let (mut cpu, _) = patterned_cpu(&words, true);
         let target = STORE_PAGE + 0x100 + offset;
         let prepare = |cpu: &mut AArch64Cpu, passes: u64| {
@@ -645,6 +655,7 @@ fn stores_never_expose_a_torn_aligned_element() {
                 }
                 torn
             });
+            let stop = StopOther(&done);
             let start = Instant::now();
             let mut progress = true;
             loop {
@@ -659,8 +670,7 @@ fn stores_never_expose_a_torn_aligned_element() {
                     break;
                 }
             }
-            // Stop the reader before any assertion, or a failure would hang.
-            done.store(true, Ordering::Relaxed);
+            drop(stop);
             assert!(progress, "{name}: progress");
             reader.join().unwrap()
         });
@@ -682,7 +692,7 @@ fn loads_never_observe_a_torn_aligned_element() {
         (0xad40_0420, 8, 8, "ldp q, 8-byte aligned"),
         (0x3dc0_0020, 8, 8, "ldr q, 8-byte aligned"),
     ] {
-        let words = [word, 0xd503_201f, BRK]; // nop
+        let words = [word, 0xd503_201f, UDF]; // nop
         let (mut cpu, _) = patterned_cpu(&words, true);
         let source = STORE_PAGE + 0x100 + offset;
         cpu.write_memory(source, &[0; 32]).unwrap();
@@ -711,6 +721,7 @@ fn loads_never_observe_a_torn_aligned_element() {
                     }
                 }
             });
+            let _stop = StopOther(&done);
             let mut torn = None;
             let start = Instant::now();
             let mut native = true;
@@ -742,8 +753,6 @@ fn loads_never_observe_a_torn_aligned_element() {
                     saw_ones |= halves[0] == u64::MAX;
                 }
             }
-            // Stop the writer before any assertion, or a failure would hang.
-            done.store(true, Ordering::Relaxed);
             assert!(native, "{name}: native");
             assert!(
                 saw_zeros && saw_ones,

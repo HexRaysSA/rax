@@ -1,4 +1,5 @@
-//! `FXSAVE`, `FXRSTOR` and the `XSAVE` family in native code.
+//! `FXSAVE`, `FXRSTOR`, the `XSAVE` family and `XGETBV` with `ECX = 1` in native
+//! code.
 //!
 //! The helper copies the state components between the register file of the
 //! region and the area in guest memory. It checks everything that can stop the
@@ -14,14 +15,15 @@ use super::helper_ops::{
 };
 use crate::cpu::X86_64Vcpu;
 use crate::cpu::jit::jit_mxcsr_masks_all_exceptions;
+use crate::cpu::jit::state::has_vector_registers;
 use crate::flags;
 use crate::memory::AccessType;
 use crate::memory::area::AreaWindow;
-use rax_smir::abi::x86_64::GuestRegs;
+use rax_smir::abi::x86_64::{GuestRegs, X86_VECTORS_IN_STATE};
 use rax_smir_x86_64::lower::{
-    X86_XSAVE_TAG_FXRSTOR, X86_XSAVE_TAG_FXSAVE, X86_XSAVE_TAG_REX_W_BIT, X86_XSAVE_TAG_XRSTOR,
-    X86_XSAVE_TAG_XRSTORS, X86_XSAVE_TAG_XSAVE, X86_XSAVE_TAG_XSAVEC, X86_XSAVE_TAG_XSAVEOPT,
-    X86_XSAVE_TAG_XSAVES,
+    X86_XSAVE_TAG_FXRSTOR, X86_XSAVE_TAG_FXSAVE, X86_XSAVE_TAG_REX_W_BIT, X86_XSAVE_TAG_XGETBV,
+    X86_XSAVE_TAG_XRSTOR, X86_XSAVE_TAG_XRSTORS, X86_XSAVE_TAG_XSAVE, X86_XSAVE_TAG_XSAVEC,
+    X86_XSAVE_TAG_XSAVEOPT, X86_XSAVE_TAG_XSAVES,
 };
 
 const CR0_EM: u64 = 1 << 2;
@@ -54,6 +56,17 @@ const EXTENDED: [(u64, usize, usize); 6] = [
     (PKRU, 2688, 8),
     (APX, 960, 128),
 ];
+
+/// Offsets of [`EXTENDED`] in the standard format.
+const STANDARD_OFFSETS: [usize; 6] = {
+    let mut offsets = [0; 6];
+    let mut index = 0;
+    while index < offsets.len() {
+        offsets[index] = EXTENDED[index].1;
+        index += 1;
+    }
+    offsets
+};
 
 const COMPACTED_FORMAT: u64 = 1 << 63;
 
@@ -106,11 +119,15 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
     let Some(vcpu) = (unsafe { (state.ctx as *mut X86_64Vcpu).as_mut() }) else {
         return 0;
     };
+    let kind = op_tag & 0xFF;
+    if kind == X86_XSAVE_TAG_XGETBV {
+        report_components_in_use(state, vcpu);
+        return 1;
+    }
     vcpu.sync_paging_controls_from_values(state.ac_flag != 0, state.pkru);
     if state.cr0 & (CR0_EM | CR0_TS) != 0 {
         return 0;
     }
-    let kind = op_tag & 0xFF;
     if matches!(kind, X86_XSAVE_TAG_FXSAVE | X86_XSAVE_TAG_FXRSTOR) {
         if addr & 0xF != 0 {
             return 0;
@@ -144,6 +161,27 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_xsave(
         _ => None,
     };
     completed.is_some().into()
+}
+
+/// XGETBV for ECX = 1: XCR0 AND XINUSE in EDX:EAX. Unlike XSAVE, it reports the
+/// SSE component as in use as well if only MXCSR differs from its reset value
+/// (Intel SDM Vol. 1, 13.6). Native code has checked CR4.OSXSAVE.
+fn report_components_in_use(state: &mut GuestRegs, vcpu: &mut X86_64Vcpu) {
+    let mut transfer = Transfer {
+        state,
+        vcpu,
+        address: 0,
+        wide_pointers: true,
+        first: 0,
+        window: None,
+    };
+    let mut in_use = transfer.components_in_use(COMPONENTS) | transfer.state.xgetbv1;
+    if transfer.state.mxcsr != MXCSR_DEFAULT {
+        in_use |= SSE;
+    }
+    in_use &= transfer.state.xcr0;
+    transfer.state.gpr[0] = u64::from(in_use as u32);
+    transfer.state.gpr[2] = in_use >> 32;
 }
 
 /// Access to the area.
@@ -254,7 +292,7 @@ impl Transfer<'_> {
 
     /// K0 to K7, which regions without vector registers leave in the CPU.
     fn masks(&mut self) -> &mut [u64; 8] {
-        if self.state.vector_active != 0 {
+        if has_vector_registers(self.state) {
             &mut self.state.k
         } else {
             &mut self.vcpu.regs.k
@@ -299,15 +337,13 @@ impl Transfer<'_> {
         let state = &*self.state;
         // Without an early exit, the host compares several lanes at once.
         let is_nonzero = |values: &[u64]| values.iter().fold(0, |all, value| all | value) != 0;
-        let lanes = |range: std::ops::Range<usize>| {
-            let mut all = 0;
-            for register in &state.zmm[..registers] {
-                for lane in &register[range.clone()] {
-                    all |= lane;
-                }
+        // The components have different lanes of the same registers.
+        let mut lanes = [0; 8];
+        for register in &state.zmm[..registers] {
+            for (index, lane) in lanes.iter_mut().enumerate() {
+                *lane |= register[index];
             }
-            all != 0
-        };
+        }
         let mut in_use = 0;
         for component in [X87, SSE, AVX, OPMASK, ZMM_HI256, HI16_ZMM, PKRU, APX] {
             if components & component == 0 {
@@ -321,11 +357,14 @@ impl Transfer<'_> {
                         || state.x87_data_ptr != 0
                         || state.x87_instr_ptr != 0
                         || state.x87_last_opcode as u16 != 0
+                        // The contents of empty registers count as well.
+                        || is_nonzero(&state.x87_payload)
+                        || is_nonzero(&state.x87_payload_high)
                 }
-                SSE => lanes(0..2),
-                AVX => lanes(2..4),
+                SSE => is_nonzero(&lanes[..2]),
+                AVX => is_nonzero(&lanes[2..4]),
                 OPMASK => is_nonzero(&masks),
-                ZMM_HI256 => lanes(4..8),
+                ZMM_HI256 => is_nonzero(&lanes[4..]),
                 HI16_ZMM => state.cs_l != 0 && is_nonzero(state.zmm[16..].as_flattened()),
                 PKRU => state.pkru != 0,
                 _ => is_nonzero(&state.gpr[16..]),
@@ -430,13 +469,28 @@ impl Transfer<'_> {
         }
     }
 
+    /// Store the components of `saved` behind the header at `offsets`.
+    fn save_extended(&mut self, saved: u64, offsets: &[usize; 6]) -> Option<()> {
+        for (index, &offset) in offsets.iter().enumerate() {
+            let component = EXTENDED[index].0;
+            if saved & component != 0 {
+                self.save_component(component, offset)?;
+            }
+        }
+        Some(())
+    }
+
     /// End of the last component of `saved` behind the header, where `offsets`
     /// has the place of each, or `end`.
     fn end_of(&self, saved: u64, offsets: &[usize; 6], end: usize) -> usize {
         let mut last = end;
-        for (&(component, _, size), offset) in EXTENDED.iter().zip(offsets) {
+        for (index, offset) in offsets.iter().enumerate() {
+            let (component, _, size) = EXTENDED[index];
+            if saved & component == 0 {
+                continue;
+            }
             let bytes = self.component_bytes(component, size);
-            if saved & component != 0 && bytes != 0 {
+            if bytes != 0 {
                 last = last.max(offset + bytes);
             }
         }
@@ -456,8 +510,7 @@ impl Transfer<'_> {
         } else {
             HEADER_OFFSET
         };
-        let offsets = EXTENDED.map(|(_, offset, _)| offset);
-        let end = self.end_of(saved, &offsets, FORMAT_OFFSET);
+        let end = self.end_of(saved, &STANDARD_OFFSETS, FORMAT_OFFSET);
         self.open(start, end, AccessType::Write)?;
 
         let [present] = self.read_words(HEADER_OFFSET)?;
@@ -470,11 +523,7 @@ impl Transfer<'_> {
         if saved & SSE != 0 {
             self.save_component(SSE, XMM_OFFSET)?;
         }
-        for ((component, _, _), offset) in EXTENDED.into_iter().zip(offsets) {
-            if saved & component != 0 {
-                self.save_component(component, offset)?;
-            }
-        }
+        self.save_extended(saved, &STANDARD_OFFSETS)?;
         self.write_words(HEADER_OFFSET, [present & !requested | in_use])?;
         self.close()
     }
@@ -504,11 +553,7 @@ impl Transfer<'_> {
             self.write_words(MXCSR_OFFSET, [self.mxcsr_word()])?;
             self.save_component(SSE, XMM_OFFSET)?;
         }
-        for ((component, _, _), offset) in EXTENDED.into_iter().zip(offsets) {
-            if saved & component != 0 {
-                self.save_component(component, offset)?;
-            }
-        }
+        self.save_extended(saved, &offsets)?;
         self.write_words(HEADER_OFFSET, [saved, COMPACTED_FORMAT | requested])?;
         self.close()
     }
@@ -516,25 +561,33 @@ impl Transfer<'_> {
 
 /// Offsets of the components in an area with the compacted format `format`.
 fn compacted_offsets(format: u64) -> [usize; 6] {
+    let mut offsets = [0; 6];
     let mut next = EXTENDED_OFFSET;
-    EXTENDED.map(|(component, _, size)| {
-        let offset = next;
+    for (index, offset) in offsets.iter_mut().enumerate() {
+        let (component, _, size) = EXTENDED[index];
+        *offset = next;
         if format & component != 0 {
             next += size;
         }
-        offset
-    })
+    }
+    offsets
 }
 
 /// FXRSTOR, XRSTOR and XRSTORS.
 impl Transfer<'_> {
     /// Whether native code can go on with these values. An unmasked exception of
-    /// a native vector instruction would become a signal of the host, and native
-    /// MMX instructions do not check for a pending x87 exception.
+    /// a native vector instruction would become a signal of the host, so other
+    /// masks select other regions of a chain. Native MMX instructions do not
+    /// check for a pending x87 exception.
     fn accepts(&self, mxcsr: u32, x87_status: u16) -> Option<()> {
-        let unmasks = self.state.vector_active != 0 && !jit_mxcsr_masks_all_exceptions(mxcsr);
+        let is_masked = jit_mxcsr_masks_all_exceptions(mxcsr);
+        let can_go_on = if self.state.xmm_state_active == X86_VECTORS_IN_STATE {
+            is_masked == jit_mxcsr_masks_all_exceptions(self.state.mxcsr)
+        } else {
+            is_masked || self.state.vector_active == 0
+        };
         let raises = x87_status & FSW_ES != 0 && self.state.x87_status_word as u16 & FSW_ES == 0;
-        (mxcsr & !MXCSR_MASK == 0 && !unmasks && !raises).then_some(())
+        (mxcsr & !MXCSR_MASK == 0 && can_go_on && !raises).then_some(())
     }
 
     fn restore_legacy_region(&mut self) -> Option<()> {
@@ -611,11 +664,15 @@ impl Transfer<'_> {
         offset: Option<usize>,
         registers: std::ops::Range<usize>,
     ) -> Option<()> {
+        let Some(offset) = offset else {
+            for lanes in &mut self.state.zmm[registers] {
+                lanes[FIRST..FIRST + LANES].fill(0);
+            }
+            return Some(());
+        };
         let mut image = [[[0u8; 8]; LANES]; 16];
-        if let Some(offset) = offset {
-            let used = &mut image[..registers.len()];
-            self.read_bytes(offset, used.as_flattened_mut().as_flattened_mut())?;
-        }
+        let used = &mut image[..registers.len()];
+        self.read_bytes(offset, used.as_flattened_mut().as_flattened_mut())?;
         for (slot, lanes) in image.iter().zip(&mut self.state.zmm[registers]) {
             for lane in 0..LANES {
                 lanes[FIRST + lane] = u64::from_le_bytes(slot[lane]);
@@ -682,7 +739,7 @@ impl Transfer<'_> {
             let loaded = requested & format & present;
             (loaded, compacted_offsets(format))
         } else {
-            (requested & present, EXTENDED.map(|(_, offset, _)| offset))
+            (requested & present, STANDARD_OFFSETS)
         };
         // The standard form loads MXCSR for AVX as well, also if the area has no
         // SSE state.
@@ -709,7 +766,8 @@ impl Transfer<'_> {
         if loaded & SSE != 0 {
             need(XMM_OFFSET, 16 * self.vector_registers());
         }
-        for (&(component, _, size), offset) in EXTENDED.iter().zip(offsets) {
+        for (index, &offset) in offsets.iter().enumerate() {
+            let (component, _, size) = EXTENDED[index];
             if loaded & component != 0 {
                 need(offset, self.component_bytes(component, size));
             }
@@ -758,7 +816,8 @@ impl Transfer<'_> {
             let offset = (loaded & SSE != 0).then_some(XMM_OFFSET);
             self.load_component(SSE, offset)?;
         }
-        for ((component, _, _), offset) in EXTENDED.into_iter().zip(offsets) {
+        for (index, &offset) in offsets.iter().enumerate() {
+            let component = EXTENDED[index].0;
             if requested & component != 0 {
                 let offset = (loaded & component != 0).then_some(offset);
                 self.load_component(component, offset)?;

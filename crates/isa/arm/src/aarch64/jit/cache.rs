@@ -2,7 +2,7 @@
 
 use super::{JitModeTag, JitRegion};
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::execute::math::mask_fpcr;
+use crate::aarch64::execute::math::{FPCR_ALTERNATE, mask_fpcr};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_model_arm::common::fp_access::FpAccessClass;
 
@@ -38,9 +38,10 @@ impl AArch64Cpu {
         }
     }
 
-    /// Cache-key discriminator: TTBR0 frame, EL, MMU enable, FPEN, SP policy
-    /// and effective permission for each class of FP, SVE and SME access. Denied cold-cache memos cannot
-    /// suppress promotion after CPTR or host-control permissions are enabled.
+    /// Cache-key discriminator: TTBR0 frame, EL, MMU enable, FPEN, SP policy,
+    /// streaming mode and effective permission for each class of FP, SVE and SME
+    /// access. Denied cold-cache memos cannot suppress promotion after CPTR or
+    /// host-control permissions are enabled.
     pub(crate) fn jit_mode_tag(&self) -> JitModeTag {
         let fp = self.fp_access_controls();
         // The lower half of the address space is a process, so its table and
@@ -60,7 +61,7 @@ impl AArch64Cpu {
             | (u64::from(fp.fault(FpAccessClass::Data).is_some()) << 6)
             | (u64::from(fp.fault(FpAccessClass::System).is_some()) << 7)
             | (u64::from(fp.fault(FpAccessClass::Sve).is_some()) << 8)
-            | (u64::from(self.sp_sel) << 9)
+            | (u64::from(self.sp_sel) * JitModeTag::OWN_STACK)
             // A process can start its second thread at any time.
             | (u64::from(self.jit_has_peers()) << 10)
             | (u64::from(
@@ -70,14 +71,18 @@ impl AArch64Cpu {
         JitModeTag {
             translation_and_controls,
             features: self.fp_profile_key(),
-            fpcr: if cfg!(target_arch = "x86_64") {
+            // An AArch64 host computes with the FPCR of the guest, but some
+            // instructions need other code for FIZ, AH and NEP. If the host lacks
+            // these, their code depends on the other controls too.
+            fpcr: if cfg!(target_arch = "x86_64") || self.hidden_controls() != 0 {
                 mask_fpcr(self.fpcr)
             } else {
-                0
+                self.fpcr & FPCR_ALTERNATE
             },
             bounded: false,
             memory_enabled: self.execution.mem,
             wide_vectors: self.sve_vl != 128,
+            streaming: fp.streaming,
         }
     }
 }

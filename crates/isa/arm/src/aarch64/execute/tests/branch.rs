@@ -70,6 +70,40 @@ fn test_b() {
     cpu.step().unwrap();
     assert_eq!(cpu.get_pc(), 0x1000);
 }
+/// A branch below address 0 leads to the top of the address space, whose top byte
+/// is zero at EL2 and EL3 if the translation ignores it (`BranchTo()` and
+/// `AArch64.BranchAddr()`).
+#[test]
+fn a_direct_branch_removes_an_ignored_top_byte() {
+    const TBI: u64 = 1 << 20;
+    const TBI1: u64 = 1 << 38;
+    const TARGET: u64 = 0xffff_ffff_ffff_ff00;
+    for (word, name) in [
+        (0x17ff_ffc0, "b #-0x100"),
+        (0x97ff_ffc0, "bl #-0x100"),
+        (0x54ff_f80e, "b.al #-0x100"),
+        (0xb4ff_f81f, "cbz xzr, #-0x100"),
+        (0x3607_f81f, "tbz wzr, #0, #-0x100"),
+    ] {
+        for (el, tcr, expected) in [
+            (1, 0, TARGET),
+            (1, TBI1, TARGET),
+            (2, 0, TARGET),
+            (2, TBI, TARGET & !(0xff << 56)),
+            (3, TBI, TARGET & !(0xff << 56)),
+        ] {
+            let mut cpu = create_cpu_with_insn(word);
+            cpu.current_el = el;
+            let banks = &mut cpu.sysregs;
+            for bank in [&mut banks.el1, &mut banks.el2, &mut banks.el3] {
+                bank.tcr = tcr;
+            }
+            cpu.step().unwrap();
+            assert_eq!(cpu.get_pc(), expected, "{name} at EL{el}, TCR {tcr:#x}");
+        }
+    }
+}
+
 #[test]
 fn test_b_negative() {
     // B #-0x100 (backward branch)

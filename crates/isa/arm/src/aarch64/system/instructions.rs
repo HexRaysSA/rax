@@ -26,11 +26,13 @@ impl AArch64Cpu {
 
             return match (opc, ll) {
                 (0b000, 0b01) => Ok(CpuExit::Svc(imm16 as u32)),
-                (0b000, 0b10) => Ok(CpuExit::Hvc(imm16)),
-                (0b000, 0b11) => Ok(CpuExit::Smc(imm16)),
+                (0b000, 0b10) => self.hypervisor_call(insn, imm16),
+                (0b000, 0b11) => self.secure_monitor_call(insn, imm16),
                 (0b001, 0b00) => Ok(CpuExit::Breakpoint(imm16 as u32)),
-                (0b010, 0b00) | (0b101, 0b01..=0b11) => {
-                    // HLT / DCPS1-3: halt into (emulated) debug state.
+                (0b010, 0b00) | (0b101, 0b01..=0b11) if self.current_el != 0 => {
+                    // HLT / DCPS1-3: halt into (emulated) debug state. They are
+                    // UNDEFINED while no debugger permits them, and a program must
+                    // not stop its kernel.
                     self.halted = true;
                     Ok(CpuExit::Halt)
                 }
@@ -94,13 +96,27 @@ impl AArch64Cpu {
             return Ok(CpuExit::Continue);
         }
 
-        // DC ZVA / DC GZVA: zero a block of memory at X[rt]. Allocation tags
-        // are not modeled, so the tag-generation side of GZVA is ignored.
-        if (op1, crn, crm) == (3, 7, 4) && matches!(op2, 1 | 4) {
-            let block = 4usize << (self.sysregs.dczid_el0 & 0xF);
-            let va = self.get_x(rt) & !(block as u64 - 1);
-            for off in (0..block as u64).step_by(8) {
-                self.mem_write_u64(va + off, 0)?;
+        // DC ZVA zeroes the block of X[rt], DC GVA stores the tag of the address
+        // for it, and DC GZVA does both and compares no tags (AArch64_MemZero(),
+        // docs/specifications/arm/pauth/shared_pseudocode-2025-12.xml).
+        if (op1, crn, crm) == (3, 7, 4) && matches!(op2, 1 | 3 | 4) {
+            const ZVA: u8 = 1;
+            const GVA: u8 = 3;
+            let block = 4_u64 << (self.sysregs.dczid_el0 & 0xF);
+            let address = self.get_x(rt);
+            let va = address & !(block - 1);
+            // A block is part of one page. The fault has the address in X[rt].
+            let pa = self.translate_address(address, true, false)?;
+            if op2 != ZVA {
+                self.store_block_tags(va, pa & !(block - 1), block)?;
+            }
+            if op2 != GVA {
+                self.skips_tag_checks = op2 != ZVA;
+                let written = (0..block)
+                    .step_by(8)
+                    .try_for_each(|offset| self.mem_write_u64(va + offset, 0));
+                self.skips_tag_checks = false;
+                written?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -133,15 +149,15 @@ impl AArch64Cpu {
             return Ok(CpuExit::Continue);
         }
 
-        // DC GVA and DC CVA*/CGD* VA operations: cache/tag side effects are not
-        // modeled, but the VA operand can still fault before the operation retires.
-        if op1 == 3
-            && crn == 7
-            && (matches!((crm, op2), (4, 3))
-                || (matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5)))
-        {
+        // DC CVA*/CGD* VA operations: cache/tag side effects are not modeled, but
+        // the VA operand can still fault before the operation retires. They compare no
+        // tags (`CreateAccDescDC()`).
+        if op1 == 3 && crn == 7 && matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5) {
             let address = self.get_x(rt);
-            self.without_log(|cpu| cpu.mem_read_u8(address))?;
+            self.skips_tag_checks = true;
+            let read = self.without_log(|cpu| cpu.mem_read_u8(address));
+            self.skips_tag_checks = false;
+            read?;
             return Ok(CpuExit::Continue);
         }
 

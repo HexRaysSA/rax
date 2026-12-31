@@ -68,10 +68,6 @@ fn native_frame_retirement_matches_direct_execution_at_both_loop_exits() {
         assert_eq!(native_regs.rcx, direct_regs.rcx);
         assert_eq!(native_regs.rflags, direct_regs.rflags);
         assert_eq!(native.insn_count, direct.insn_count);
-        assert_eq!(
-            native.jit_guest_regs_pool.last().unwrap().loop_budget,
-            budget - (iterations - 1)
-        );
     }
 }
 

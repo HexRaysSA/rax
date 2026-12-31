@@ -836,7 +836,8 @@ impl Split<'_> {
                 })?;
             }
             let kept = register(value);
-            split.op(VPBLENDVB, true, value, limit, kept, Some(small << 4));
+            let selection = Some(Self::field(small));
+            split.op(VPBLENDVB, true, value, limit, kept, selection);
             Ok(())
         })
     }
@@ -863,7 +864,8 @@ impl Split<'_> {
             self.op(VPOR, true, zero, zero, register(value), None);
             self.op(VPAND, true, zero, zero, qwords(!0x7FF), None);
             let small = register(value);
-            self.op(VPBLENDVB, true, value, zero, small, Some(upper << 4));
+            let selection = Some(Self::field(upper));
+            self.op(VPBLENDVB, true, value, zero, small, selection);
         }
         // value = (upper - bias) + lower, where the difference is exact.
         self.op(compare_equal(8), true, zero, value, qwords(0), None);

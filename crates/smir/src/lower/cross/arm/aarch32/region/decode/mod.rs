@@ -2,13 +2,15 @@
 //!
 //! The operand rules are those of the direct interpreter, which stays the
 //! reference for encodings the architecture leaves UNPREDICTABLE. The runtime
-//! executes the system instructions, the arithmetic and the transfers of core
-//! registers that have no inline form. Every other form that this module does
-//! not recognise becomes a callout, so a missing case costs speed and not
-//! correctness.
+//! executes the system instructions, the instructions of coprocessors, the
+//! arithmetic and the transfers of core registers that have no inline form, and
+//! raises the exceptions of instructions that the CPU does not have. Every
+//! other form that this module does not recognise becomes a callout, so a
+//! missing case costs speed and not correctness.
 
 mod alu;
 mod control;
+mod coprocessor;
 mod media;
 mod memory;
 mod multiply;
@@ -28,6 +30,8 @@ struct Decoder<'a> {
     raw: u32,
     pc: u32,
     thumb: bool,
+    /// CPSR.IT before the instruction.
+    it: ItState,
     in_it: bool,
     config: &'a RegionConfig,
 }
@@ -35,7 +39,7 @@ struct Decoder<'a> {
 /// Turns the instruction at `pc` into a region instruction.
 ///
 /// `it` is CPSR.IT before it. The caller has checked that the core admits
-/// the encoding; an instruction it rejects must use [`callout`].
+/// the encoding; an instruction it rejects must use [`undefined`].
 pub fn decode(insn: &DecodedInsn, pc: u32, it: ItState, config: &RegionConfig) -> Insn {
     let thumb = insn.state.is_thumb();
     let in_it = thumb && it.is_active() && insn.mnemonic != Mnemonic::IT;
@@ -49,6 +53,7 @@ pub fn decode(insn: &DecodedInsn, pc: u32, it: ItState, config: &RegionConfig) -
         raw: insn.raw,
         pc,
         thumb,
+        it,
         in_it,
         config,
     };
@@ -66,24 +71,27 @@ pub fn decode(insn: &DecodedInsn, pc: u32, it: ItState, config: &RegionConfig) -
             .filter(|condition| !matches!(condition, Condition::AL | Condition::NV)),
         op,
     };
-    if in_it && !it.is_last() && result.op.is_control() {
-        // A branch that is not the last instruction of its IT block leaves
-        // the block's state behind, which only the interpreter tracks.
-        result.condition = None;
-        result.op = Op::Callout(CalloutFlow::Ends);
+    let can_branch =
+        result.op.is_control() && !result.op.is_served() && !result.op.splits_it_block();
+    let is_early_branch = in_it && !it.is_last() && can_branch;
+    let is_nested = insn.mnemonic == Mnemonic::IT && it.is_active();
+    if is_early_branch || is_nested {
+        // Both are UNPREDICTABLE. They change the state of the IT block, which
+        // native code does not keep.
+        result.op = Op::System(CalloutFlow::Falls);
     }
     result
 }
 
-/// An instruction the interpreter runs, after which the region ends. It
-/// suits encodings the core rejects.
-pub fn callout(insn: &DecodedInsn, pc: u32, it: ItState) -> Insn {
+/// An instruction that the core rejects. Whether it is undefined although its
+/// condition fails depends on the core.
+pub fn undefined(insn: &DecodedInsn, pc: u32, it: ItState) -> Insn {
     Insn {
         pc,
         size: insn.size,
         it,
         condition: None,
-        op: Op::Callout(CalloutFlow::Ends),
+        op: Op::Raise,
     }
 }
 
@@ -93,6 +101,7 @@ impl Decoder<'_> {
             .or_else(|| self.multiply())
             .or_else(|| self.media())
             .or_else(|| self.memory())
+            .or_else(|| self.accumulate())
             .or_else(|| self.control())
             .or_else(|| self.synchronization())
             .or_else(|| self.simd())
@@ -101,6 +110,11 @@ impl Decoder<'_> {
     /// An instruction for the runtime, whose effects are all in the CPU and in
     /// RAM.
     fn system(&self) -> Option<Op> {
+        // No core has Monitor mode or halts for a debugger.
+        let is_unimplemented = matches!(self.insn.mnemonic, Mnemonic::SMC | Mnemonic::HLT);
+        if is_unimplemented || self.is_for_missing_coprocessor() {
+            return Some(Op::Raise);
+        }
         let is_system = match self.insn.mnemonic {
             Mnemonic::SVC
             | Mnemonic::HVC
@@ -110,6 +124,9 @@ impl Decoder<'_> {
             | Mnemonic::SRS
             | Mnemonic::SEV
             | Mnemonic::SEVL
+            // The CPU goes on at once if the event register is set. Otherwise
+            // its owner lets it wait.
+            | Mnemonic::WFE
             | Mnemonic::ISB
             | Mnemonic::CPS
             | Mnemonic::MRS
@@ -117,10 +134,12 @@ impl Decoder<'_> {
             | Mnemonic::VMRS
             | Mnemonic::VMSR
             | Mnemonic::MRRC
-            | Mnemonic::MCRR => true,
-            Mnemonic::MRC | Mnemonic::MCR => {
-                !self.uses_debug_channel() && !self.waits_for_interrupt()
-            }
+            | Mnemonic::MCRR
+            | Mnemonic::CDP
+            | Mnemonic::CDP2
+            | Mnemonic::LDC
+            | Mnemonic::STC => true,
+            Mnemonic::MRC | Mnemonic::MCR => !self.waits_for_interrupt(),
             _ => {
                 self.returns_from_exception()
                     || self.transfers_user_registers()
@@ -130,14 +149,6 @@ impl Decoder<'_> {
             }
         };
         is_system.then(|| Op::System(self.callout_flow()))
-    }
-
-    /// Whether an MCR or MRC transfers a word of the debug communications
-    /// channel, whose other end has to see it at its time. Only the cores
-    /// with Jazelle have the channel here.
-    fn uses_debug_channel(&self) -> bool {
-        let selects_debug = self.field(8, 4) == 14 && self.field(21, 3) == 0;
-        selects_debug && self.config.profile.has_jazelle_dbx()
     }
 
     /// Whether the instruction is MCR p15, 0, Rt, c7, c0, 4, the WFI of the
@@ -158,18 +169,18 @@ impl Decoder<'_> {
     /// instruction or a branch, which access no memory. Without a native form
     /// it has UNPREDICTABLE operands, or it rotates the PC through the carry.
     fn uses_registers_only(&self) -> bool {
-        // BXJ can start Java bytecode.
-        let has_other_effects = matches!(
-            self.insn.mnemonic,
-            Mnemonic::BXJ
-                | Mnemonic::SMC
-                | Mnemonic::HLT
-                | Mnemonic::UDF
-                | Mnemonic::UNDEFINED
-                | Mnemonic::UNKNOWN
-                | Mnemonic::WFE
-                | Mnemonic::WFI
-        );
+        let has_other_effects = match self.insn.mnemonic {
+            // It can start Java bytecode.
+            Mnemonic::BXJ => self.config.jazelle,
+            mnemonic => matches!(
+                mnemonic,
+                Mnemonic::UDF
+                    | Mnemonic::UNDEFINED
+                    | Mnemonic::UNKNOWN
+                    | Mnemonic::WFE
+                    | Mnemonic::WFI
+            ),
+        };
         if has_other_effects {
             return false;
         }
@@ -211,16 +222,13 @@ impl Decoder<'_> {
         let ends = match self.insn.mnemonic {
             Mnemonic::SVC
             | Mnemonic::HVC
-            | Mnemonic::SMC
             | Mnemonic::BKPT
-            | Mnemonic::HLT
             | Mnemonic::UDF
             | Mnemonic::UNDEFINED
             | Mnemonic::UNKNOWN
             | Mnemonic::RFE
             | Mnemonic::ERET
             | Mnemonic::WFI
-            | Mnemonic::WFE
             | Mnemonic::B
             | Mnemonic::BCC
             | Mnemonic::BL

@@ -92,7 +92,7 @@ impl CortexMCpu {
     }
 
     /// NOP, YIELD, WFE, WFI, SEV (A7.7.x); other hints execute as NOPs.
-    pub(super) fn hint(&mut self, hint: u32) -> CpuExit {
+    pub(in crate::cortex_m) fn hint(&mut self, hint: u32) -> CpuExit {
         match hint {
             1 => {
                 std::hint::spin_loop();

@@ -16,19 +16,19 @@ use crate::cpu::RiscVCpu;
 use crate::jit::verify_enabled;
 use crate::memory::SATP_MODE_SV39;
 
-const RAM: u64 = 0x8000_0000;
+pub(super) const RAM: u64 = 0x8000_0000;
 const RAM_LEN: usize = 0x2_0000;
-const PROGRAM: u64 = RAM + 0x1000;
+pub(super) const PROGRAM: u64 = RAM + 0x1000;
 const HANDLER: u64 = RAM + 0x2000;
 /// Physical pages that the tests map at [`FUNCTION`] and [`VALUE`].
-const FUNCTIONS: [u64; 2] = [RAM + 0x4000, RAM + 0x5000];
-const VALUES: [u64; 2] = [RAM + 0x8000, RAM + 0x9000];
+pub(super) const FUNCTIONS: [u64; 2] = [RAM + 0x4000, RAM + 0x5000];
+pub(super) const VALUES: [u64; 2] = [RAM + 0x8000, RAM + 0x9000];
 /// Tables of two address spaces. Each has a root, a middle and a leaf table.
 const TABLES: [u64; 2] = [RAM + 0x1_0000, RAM + 0x1_3000];
 const LEAF_OFFSET: u64 = 0x2000;
 
-const FUNCTION: u64 = 0x4000;
-const VALUE: u64 = 0x8000;
+pub(super) const FUNCTION: u64 = 0x4000;
+pub(super) const VALUE: u64 = 0x8000;
 
 const MSTATUS: u32 = 0x300;
 const MEDELEG: u32 = 0x302;
@@ -47,41 +47,41 @@ const fn mpp(privilege: u64) -> u64 {
     privilege << 11
 }
 
-const V: u64 = 1;
-const R: u64 = 1 << 1;
-const W: u64 = 1 << 2;
-const X: u64 = 1 << 3;
-const U: u64 = 1 << 4;
-const A: u64 = 1 << 6;
-const D: u64 = 1 << 7;
-const KERNEL: u64 = V | R | W | X | A | D;
+pub(super) const V: u64 = 1;
+pub(super) const R: u64 = 1 << 1;
+pub(super) const W: u64 = 1 << 2;
+pub(super) const X: u64 = 1 << 3;
+pub(super) const U: u64 = 1 << 4;
+pub(super) const A: u64 = 1 << 6;
+pub(super) const D: u64 = 1 << 7;
+pub(super) const KERNEL: u64 = V | R | W | X | A | D;
 
-const fn entry(physical: u64, flags: u64) -> u64 {
+pub(super) const fn entry(physical: u64, flags: u64) -> u64 {
     physical >> 12 << 10 | flags
 }
 
-const fn xor(rd: u32, rs1: u32, rs2: u32) -> u32 {
+pub(super) const fn xor(rd: u32, rs1: u32, rs2: u32) -> u32 {
     rs2 << 20 | rs1 << 15 | 4 << 12 | rd << 7 | 0x33
 }
 
-fn satp(space: usize, identifier: u64) -> u64 {
+pub(super) fn satp(space: usize, identifier: u64) -> u64 {
     (SATP_MODE_SV39 << 60) | (identifier << 44) | (TABLES[space] >> 12)
 }
 
 /// Address of the leaf entry that maps `address` in `space`.
-fn leaf(space: usize, address: u64) -> u64 {
+pub(super) fn leaf(space: usize, address: u64) -> u64 {
     TABLES[space] + LEAF_OFFSET + (address >> 12) * 8
 }
 
-struct Hart {
-    cpu: RiscVCpu,
+pub(super) struct Hart {
+    pub cpu: RiscVCpu,
     controls: Arc<Controls>,
 }
 
 impl Hart {
     /// A hart in supervisor mode with both address spaces set up and the first
     /// one selected.
-    fn new(program: &[u32]) -> Self {
+    pub fn new(program: &[u32]) -> Self {
         let executable = RAM..RAM + RAM_LEN as u64;
         let board = Board::new(RAM, RAM_LEN, executable, true);
         let controls = board.controls();
@@ -140,18 +140,18 @@ impl Hart {
         hart
     }
 
-    fn words(&mut self, address: u64, words: &[u32]) {
+    pub fn words(&mut self, address: u64, words: &[u32]) {
         self.cpu.write_memory(address, &assemble(words)).unwrap();
     }
 
-    fn double(&mut self, address: u64, value: u64) {
+    pub fn double(&mut self, address: u64, value: u64) {
         self.cpu
             .write_memory(address, &value.to_le_bytes())
             .unwrap();
     }
 
     /// Run until the program executes `ecall`.
-    fn finish(&mut self, native: bool) {
+    pub fn finish(&mut self, native: bool) {
         for _ in 0..10_000 {
             let exit = if native {
                 self.cpu.run_jit(1_000_000, OptLevel::O2)
@@ -167,7 +167,7 @@ impl Hart {
         panic!("the program does not end");
     }
 
-    fn memory(&self) -> Vec<u8> {
+    pub fn memory(&self) -> Vec<u8> {
         let mut bytes = vec![0; RAM_LEN];
         self.cpu.read_memory(RAM, &mut bytes).unwrap();
         bytes
@@ -213,6 +213,41 @@ fn a_new_address_space_selects_other_code_and_data() {
     // Both functions are compiled once although they share their address.
     let stats = hart.cpu.jit_stats();
     assert!(stats.cache_misses <= 8, "{stats:?}");
+}
+
+/// Fault handlers read the root of the page table. TVM takes it from supervisor
+/// mode.
+#[test]
+fn the_address_space_is_read_without_the_runtime() {
+    const TVM: u64 = 1 << 20;
+    let program = [
+        csrr(7, SATP),
+        add(6, 6, 7),
+        addi(5, 5, -1),
+        bne(5, 0, -12),
+        ECALL,
+    ];
+    for (privilege, status, is_read) in [
+        (Priv::Supervisor, 0, true),
+        (Priv::Supervisor, TVM, false),
+        (Priv::Machine, 0, true),
+        (Priv::Machine, TVM, true),
+    ] {
+        let before = helpers::calls();
+        let hart = compare(&program, |hart| {
+            hart.cpu.csr_write(MSTATUS as u16, status).unwrap();
+            hart.cpu.set_privilege(privilege);
+            hart.cpu.set_x(5, COUNT);
+        });
+        let expected = if is_read { satp(0, 1) } else { 0 };
+        assert_eq!(hart.cpu.x(6), expected.wrapping_mul(COUNT));
+        assert_eq!(hart.cpu.x(9), if is_read { 0 } else { COUNT });
+        let calls = helpers::calls() - before;
+        assert!(
+            calls <= 4 || status == TVM || verify_enabled(),
+            "{privilege:?} {status:#x}: {calls}"
+        );
+    }
 }
 
 #[test]

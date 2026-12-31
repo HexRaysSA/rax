@@ -24,9 +24,11 @@ use crate::lower::{CodeBuffer, LowerError, LowerResult, SmirLowerer};
 
 mod access;
 mod address;
+mod armed_monitor;
 mod asm;
 mod atomic;
 mod bits;
+mod block_cipher;
 mod block_registers;
 mod branch;
 #[cfg(all(test, feature = "jit"))]
@@ -35,11 +37,14 @@ mod cold;
 mod conditional_compare;
 mod encoded_access;
 mod encoded_arithmetic;
+mod encoded_conversion;
 mod encoded_crypto;
 mod encoded_estimate;
 mod encoded_float;
 mod encoded_half;
 mod encoded_instruction;
+mod encoded_narrow;
+mod encoded_products;
 mod encoded_vector;
 mod exclusive;
 mod fallback;
@@ -48,6 +53,7 @@ mod float;
 mod float_convert;
 mod float_environment;
 mod function;
+mod hash_rounds;
 mod homes;
 mod host_features;
 mod integer;
@@ -55,15 +61,18 @@ mod linked;
 mod multiply;
 mod nzcv_slot;
 mod operands;
+mod page_loops;
 mod pauth;
 mod region;
 mod retirement;
+mod retirement_limit;
 mod runtime_call;
 mod sequence;
 mod slices;
 mod sse2;
 mod stubs;
 mod system;
+mod tagged_pages;
 #[cfg(test)]
 mod tests;
 mod tlb;
@@ -87,6 +96,7 @@ use flags::HostNzcv;
 use float_environment::FloatControls;
 use homes::Homes;
 use linked::LinkedState;
+use page_loops::LoopCopies;
 use region::{BlockPlan, RegionPlan};
 use sequence::Renaming;
 use stubs::{PointerSlots, Stub};
@@ -145,6 +155,10 @@ pub struct Aarch64X86_64Lowerer {
     sse2_block: Option<i32>,
     /// Frame slot of the exclusive monitor.
     monitor: Option<i32>,
+    /// Blocks at whose start that monitor may be armed.
+    armed_blocks: FastHashSet<BlockId>,
+    /// Whether it may be armed at the current position.
+    monitor_may_be_armed: bool,
 
     region: RegionPlan,
     homes: Homes,
@@ -187,12 +201,16 @@ pub struct Aarch64X86_64Lowerer {
     recent_pages: bool,
     /// Guest PCs of accesses that use the whole table at once.
     scattered_accesses: FastHashSet<u64>,
+    /// Guest PCs of the accesses that compare no tags, if the memory has some.
+    tagged_memory: Option<FastHashSet<u64>>,
     hot_gpr_cache_enabled: bool,
     pauth_helpers: bool,
     atomic_helpers: bool,
     atomic_pair_helpers: bool,
     shared_memory: bool,
     linked: Option<LinkedState>,
+    /// Loops with a second copy in the function that is being lowered.
+    copies: Option<LoopCopies>,
     host: HostFeatures,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
     slice_words: Option<(HashMap<BlockId, u32>, bool)>,
@@ -216,6 +234,8 @@ impl Aarch64X86_64Lowerer {
             call_block: None,
             sse2_block: None,
             monitor: None,
+            armed_blocks: FastHashSet::default(),
+            monitor_may_be_armed: false,
             region: RegionPlan::default(),
             homes: Homes::default(),
             active_runs: Vec::new(),
@@ -241,12 +261,14 @@ impl Aarch64X86_64Lowerer {
             fast_tlb_enabled: false,
             recent_pages: false,
             scattered_accesses: FastHashSet::default(),
+            tagged_memory: None,
             hot_gpr_cache_enabled: true,
             pauth_helpers: false,
             atomic_helpers: false,
             atomic_pair_helpers: false,
             shared_memory: false,
             linked: None,
+            copies: None,
             host: HostFeatures::detect(),
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "jit"))]
             slice_words: None,
@@ -308,9 +330,9 @@ impl Aarch64X86_64Lowerer {
         self.scattered_accesses = accesses;
     }
 
-    /// Other CPUs run on the same memory, so every exclusive access uses the
-    /// monitors of the runtime. The inline ones compare only values, and a store
-    /// of an equal value has to clear a monitor too.
+    /// Other CPUs run on the same memory. The monitor in the frame compares only
+    /// values, and a store of an equal value has to clear a monitor too, so the
+    /// runtime gets it before the next access that is not its store-exclusive.
     pub fn set_shared_memory(&mut self, shared: bool) {
         self.shared_memory = shared;
     }

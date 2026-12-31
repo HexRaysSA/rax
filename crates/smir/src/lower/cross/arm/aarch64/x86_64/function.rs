@@ -3,7 +3,8 @@
 use crate::ir::ops::{ArmRuntimeOp, OpKind, SmirOp};
 use crate::ir::types::{ArchReg, ArmReg, BlockId, Condition, ShiftOp, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
-use crate::lower::{LowerError, LowerResult};
+use crate::lower::{LowerError, LowerResult, positions};
+use crate::optimize::page_loops::{PageLoops, Role};
 
 use super::Aarch64X86_64Lowerer;
 use super::block_registers::BlockRegisters;
@@ -44,7 +45,7 @@ impl Aarch64X86_64Lowerer {
         self.hot_helper_calls = 0;
     }
 
-    fn exits(&self) -> Exits<'_> {
+    pub(super) fn exits(&self) -> Exits<'_> {
         Exits {
             blocks: &self.native_exits,
             edges: &self.native_exit_edges,
@@ -70,10 +71,23 @@ impl Aarch64X86_64Lowerer {
             });
         }
         self.reset();
+        let pages = self.begin_page_loops(func);
+        let func = pages.as_deref().map_or(func, |pages| &pages.func);
+        let result = self.compile_blocks(func, pages.as_deref());
+        self.end_page_loops();
+        result
+    }
+
+    /// Compile `func`, some of whose loops have the second copies `copies`.
+    fn compile_blocks(
+        &mut self,
+        func: &SmirFunction,
+        copies: Option<&PageLoops>,
+    ) -> Result<LowerResult, LowerError> {
         if self.any_operation(func, writes_fpcr) {
             self.controls.forget();
         }
-        self.region = RegionPlan::new(func, &self.exits());
+        self.region = RegionPlan::new(func, &self.exits(), copies);
         self.plan_retirement(func);
         self.omit_frame = self.needs_no_frame(func);
         self.uses_host_fp = self.any_operation(func, |kind| self.uses_float_environment(kind));
@@ -91,12 +105,14 @@ impl Aarch64X86_64Lowerer {
             .get_block(func.entry)
             .into_iter()
             .chain(func.blocks.iter().filter(|block| block.id != func.entry))
+            .filter(|block| !self.is_counted_edge(block.id))
             .partition(|block| block.id == func.entry || exits.has_operations(block.id));
         blocks.extend(leaving);
         for (index, block) in blocks.iter().enumerate() {
             let next = blocks.get(index + 1).map(|next| next.id);
             self.lower_block(block, next)?;
         }
+        positions::note(self.code.position(), positions::Position::Cold);
         self.emit_cold_paths()?;
         self.emit_stubs()?;
         self.emit_constants()?;
@@ -148,10 +164,11 @@ impl Aarch64X86_64Lowerer {
         if self.omit_frame {
             return;
         }
-        let inline_exclusives = self.fast_tlb_enabled && self.atomic_helpers && !self.shared_memory;
+        let inline_exclusives = self.fast_tlb_enabled && self.atomic_helpers;
         if inline_exclusives && self.any_operation(func, uses_monitor) {
             self.reserve_monitor();
         }
+        self.find_armed_blocks(func);
         if self.linked.is_some() {
             // The pointers in the guest state are not null.
             return;
@@ -172,14 +189,23 @@ impl Aarch64X86_64Lowerer {
         self.block_offsets.insert(block.id, self.code.position());
         self.block = block.id;
         self.block_pc = block.guest_pc;
+        let position = positions::Position::Instruction(block.guest_pc);
+        positions::note(self.code.position(), position);
         self.operation = 0;
         self.host_nzcv = None;
+        self.monitor_may_be_armed = self.armed_blocks.contains(&block.id);
         if let Some(&exit_pc) = self.native_exits.get(&block.id) {
             self.emit_exit_to_guest_addr(exit_pc);
             return Ok(());
         }
         if let Some(&fallback) = self.fallback_blocks.get(&block.id) {
             return self.lower_fallback(fallback, next);
+        }
+        if let Some(Role::Guard(index)) = self.page_role(block.id) {
+            if self.monitor_may_be_armed && self.guards_shared_memory(block.id) {
+                self.emit_tested_hand_off();
+            }
+            return self.lower_page_guard(index, next);
         }
         if !block.phis.is_empty() {
             return Err(LowerError::UnsupportedOp {
@@ -204,6 +230,8 @@ impl Aarch64X86_64Lowerer {
         let mut index = 0;
         while let Some(op) = block.ops.get(index) {
             self.operation = index;
+            let position = positions::Position::Instruction(op.guest_pc);
+            positions::note(self.code.position(), position);
             let lowered = self.lower_conditional_compare(&block.ops[index..])?;
             if lowered == 0 {
                 self.next_condition = next_condition(&block.ops[index + 1..]);
@@ -224,6 +252,7 @@ impl Aarch64X86_64Lowerer {
         } else {
             0
         };
+        self.emit_request_check(block.id);
         self.lower_terminator(block, pending, next)?;
         self.release_temporaries(usize::MAX);
         Ok(())
@@ -270,6 +299,8 @@ impl Aarch64X86_64Lowerer {
         if accesses_fpsr {
             self.emit_synchronize_fpsr();
         }
+        self.emit_hand_off_before(&op.kind);
+        self.monitor_may_be_armed = self.is_armed_behind(&op.kind, self.monitor_may_be_armed);
         let defined = self.defined_temporaries(dests);
         self.assign_temporaries(&defined, self.operation);
         self.dispatch(op)
@@ -301,7 +332,12 @@ impl Aarch64X86_64Lowerer {
             | OpKind::VExtractLane { .. }
             | OpKind::FAbs { .. }
             | OpKind::FNeg { .. }
-            | OpKind::ArmRuntime(ArmRuntimeOp::Load { .. } | ArmRuntimeOp::Store { .. }) => true,
+            | OpKind::ArmRuntime(
+                ArmRuntimeOp::Load { .. }
+                | ArmRuntimeOp::Store { .. }
+                | ArmRuntimeOp::SelectLevel { .. }
+                | ArmRuntimeOp::SelectRegions { .. },
+            ) => true,
             OpKind::Select { cond, .. } => {
                 matches!(self.fused_value(*cond), Some(Fused::Condition(_)))
             }

@@ -324,6 +324,110 @@ fn assert_programs_agree_in(
     }
 }
 
+/// MONITOR reads the byte at the address in rAX with the faults of a load. RCX
+/// has no extensions, and neither instruction is available to user code.
+#[test]
+fn monitor_and_mwait_match_the_interpreter() {
+    const INSTRUCTIONS: [Instruction; 6] = [
+        ("inc edx; monitor", &[0xFF, 0xC2, 0x0F, 0x01, 0xC8]),
+        ("inc edx; mwait", &[0xFF, 0xC2, 0x0F, 0x01, 0xC9]),
+        (
+            "inc edx; monitor ss:",
+            &[0xFF, 0xC2, 0x36, 0x0F, 0x01, 0xC8],
+        ),
+        (
+            "inc edx; monitor fs:",
+            &[0xFF, 0xC2, 0x64, 0x0F, 0x01, 0xC8],
+        ),
+        (
+            "inc edx; monitor gs:",
+            &[0xFF, 0xC2, 0x65, 0x0F, 0x01, 0xC8],
+        ),
+        (
+            "inc edx; monitor addr",
+            &[0xFF, 0xC2, 0x67, 0x0F, 0x01, 0xC8],
+        ),
+    ];
+    const SETTINGS: [Setting; 7] = [
+        ("CPL 0", |_| {}),
+        ("ECX = 1", |machine| machine.cpu.regs.rcx = 1),
+        ("RCX = 2^32", |machine| machine.cpu.regs.rcx = 1 << 32),
+        ("CPL 3", enter_user_mode),
+        // Behind the memory of the machine.
+        ("an unusable address", |machine| {
+            machine.cpu.regs.rax = 0x40_0000
+        }),
+        ("an address that is not canonical", |machine| {
+            machine.cpu.regs.rax |= 1 << 63
+        }),
+        ("a high address", |machine| {
+            machine.cpu.regs.rax |= 0x1234 << 32
+        }),
+    ];
+    for mode in [
+        Mode::Long,
+        Mode::Protected32,
+        Mode::Real16,
+        Mode::Virtual8086,
+    ] {
+        let mut pair = Pair::new(mode);
+        let start = if mode.is_16_bit() { 0x4000 } else { CODE };
+        for ((name, code), pc) in INSTRUCTIONS.iter().zip((start..).step_by(SLOT as usize)) {
+            for (setting, set_up) in &SETTINGS {
+                if mode.is_16_bit() && *setting == "CPL 3" {
+                    continue;
+                }
+                for round in 0..2 {
+                    pair.load(pc, code);
+                    pair.both(|machine| {
+                        let data = machine.mode.data();
+                        let sregs = &mut machine.cpu.sregs;
+                        let segments = [&mut sregs.ss, &mut sregs.fs, &mut sregs.gs];
+                        for (segment, distance) in segments.into_iter().zip([0x40, 0x1000, 0x2000])
+                        {
+                            segment.base = distance;
+                        }
+                        machine.cpu.regs.rax = data;
+                        machine.cpu.regs.rcx = 0;
+                        set_up(machine);
+                    });
+                    let label = format!("{} {name} with {setting}, round {round}", mode.name());
+                    pair.assert_agrees(LIMIT, &label);
+                }
+            }
+        }
+    }
+}
+
+/// The idle loop of a kernel stays in native code.
+#[test]
+fn monitor_and_mwait_do_not_leave_native_code() {
+    // L: MONITOR; MOV RDX, [RAX]; MWAIT; DEC ESI; JNZ L.
+    const LOOP: [u8; 13] = [
+        0x0F, 0x01, 0xC8, 0x48, 0x8B, 0x10, 0x0F, 0x01, 0xC9, 0xFF, 0xCE, 0x75, 0xF3,
+    ];
+    const PASSES: u64 = 1000;
+    let mut pair = Pair::new(Mode::Long);
+    pair.native.cpu.jit_host.verify = false;
+    pair.load(CODE, &LOOP);
+    pair.both(|machine| {
+        let regs = &mut machine.cpu.regs;
+        (regs.rax, regs.rcx, regs.rsi) = (machine.mode.data(), 0, PASSES);
+    });
+    let stop = pair.assert_agrees(PASSES * 10, "loop");
+    assert_eq!((stop.reason.as_str(), stop.retired), ("end", PASSES * 5));
+    let calls = pair.native.cpu.jit_host.interpreter_calls;
+    assert!(calls < 10, "{calls} interpreter calls");
+
+    let cpu = &mut pair.native.cpu;
+    cpu.regs.rip = CODE;
+    let region = cpu.jit_compile_region_with_edge_exits(true).unwrap();
+    let profile = region.expect("the loop is a region").profile;
+    for pc in [CODE, CODE + 6] {
+        assert_eq!(profile.class_at(pc), Some(InsnClass::Native), "{pc:#x}");
+    }
+}
+
 /// MOV and PUSH of every selector, with each operand size, to registers and
 /// memory.
 #[test]

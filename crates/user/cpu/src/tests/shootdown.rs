@@ -330,12 +330,17 @@ fn a_replaced_page_is_gone_when_the_call_returns<T: Thread>() {
     const REPLACEMENTS: u32 = 3000;
     let space = space(&T::observer());
     let mut thread = T::new(&space);
+    // The thread that replaces the page has a CPU as well. `RAX_JIT_VERIFY`
+    // compares a run only while no other CPU can change the memory.
+    let _caller = T::new(&space);
     let kick = thread.kick().clone();
     let participant = space.ebr_domain().register();
     participant.set_kick(&kick);
     let has_seen = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let runner = scope.spawn(|| {
+            // An x86 CPU asks the thread whether others can change the memory.
+            let _ordering = rax_user_core::sched::run_guest(None, true);
             // Long enough to compile the loop.
             let (end, _) = thread.run(2_000_000);
             has_seen.store(true, Ordering::Release);

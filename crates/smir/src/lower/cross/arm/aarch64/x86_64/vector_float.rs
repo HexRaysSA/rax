@@ -198,12 +198,7 @@ impl Aarch64X86_64Lowerer {
             }
             Inline::Reduce(op, src) => {
                 let source = self.read_vector(src, X0)?;
-                // Elements 0 and 1, elements 2 and 3, then both results.
-                self.sse_imm(PSHUFD, X1, source, 0b1111_0101);
-                slow.extend(self.emit_float_binary(op, shape, X2, source, X1));
-                self.sse_imm(PSHUFD, X0, X2, 0b0000_0000);
-                self.sse_imm(PSHUFD, X1, X2, 0b1010_1010);
-                slow.extend(self.emit_float_binary(op, shape, X2, X0, X1));
+                slow.extend(self.emit_float_reduction(op, source));
                 extent = Extent::Scalar;
             }
             Inline::Compare(cond, sources) => {
@@ -229,6 +224,22 @@ impl Aarch64X86_64Lowerer {
         self.write_extent(dst, X2, result.bytes())?;
         self.emit_float_cold_path(slow, move |s| s.emit_vector_helper(guest_pc, &call));
         Ok(true)
+    }
+
+    /// Set the lowest word of `X2` to the minimum or maximum of the four singles in
+    /// `source`. Changes `X0` and `X1`. Returns the jumps that need the callback.
+    pub(super) fn emit_float_reduction(&mut self, op: FloatBinary, source: PhysReg) -> Vec<usize> {
+        let shape = FloatShape {
+            double: false,
+            extent: Extent::Full,
+        };
+        // Elements 0 and 1, elements 2 and 3, then both results.
+        self.sse_imm(PSHUFD, X1, source, 0b1111_0101);
+        let mut slow = self.emit_float_binary(op, shape, X2, source, X1);
+        self.sse_imm(PSHUFD, X0, X2, 0b0000_0000);
+        self.sse_imm(PSHUFD, X1, X2, 0b1010_1010);
+        slow.extend(self.emit_float_binary(op, shape, X2, X0, X1));
+        slow
     }
 
     /// [`Self::read_float`], but with a copy of the low 8 bytes in the upper half.

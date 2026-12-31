@@ -15,7 +15,7 @@ use rax_model_riscv::{Insn, MemError, Memory, Xlen};
 
 pub mod checkpoint;
 mod identity;
-mod spin_wait;
+pub(crate) mod spin_wait;
 mod state_transfer;
 mod stepping;
 mod user_mode;
@@ -84,11 +84,13 @@ pub struct RiscVCpu {
     pub(crate) mhartid: u64,
     pub(crate) jvt: u64,
 
-    // ---- supervisor-mode trap CSRs without a machine-mode view ----
+    // ---- supervisor-mode CSRs without a machine-mode view ----
     pub(crate) sscratch: u64,
     pub(crate) stvec: u64,
     pub(crate) scause: u64,
     pub(crate) stval: u64,
+    /// Zero unless it selects a translation.
+    pub(crate) satp: u64,
 
     // ---- counters ----
     pub(crate) cycle: u64,
@@ -106,8 +108,7 @@ pub struct RiscVCpu {
     /// and element strides index naturally.
     pub(crate) v: [u8; 32 * VLENB as usize],
 
-    /// `satp` while it selects a translation, and the unmodeled CSR addresses of
-    /// Xsoteria.
+    /// The unmodeled CSR addresses of Xsoteria, which include that of `satp`.
     pub(crate) ext_csr: HashMap<u16, u64, BuildHasherDefault<CsrHasher>>,
 
     /// Guest memory.
@@ -117,7 +118,7 @@ pub struct RiscVCpu {
     pub(crate) kick: std::sync::Arc<rax_core::sync::kick::VcpuKick>,
 
     /// Scheduling of the host thread, without architectural effect.
-    spin_wait: spin_wait::SpinWait,
+    pub(crate) spin_wait: spin_wait::SpinWait,
 
     /// What the interpreter attempts, for an owner that observes execution.
     pub(crate) attempts: AttemptLog,
@@ -166,6 +167,7 @@ impl RiscVCpu {
             stvec: 0,
             scause: 0,
             stval: 0,
+            satp: 0,
             cycle: 0,
             time: 0,
             instret: 0,
@@ -236,6 +238,7 @@ impl RiscVCpu {
         self.stvec = 0;
         self.scause = 0;
         self.stval = 0;
+        self.satp = 0;
         self.vl = 0;
         self.vtype = 0;
         self.vstart = 0;

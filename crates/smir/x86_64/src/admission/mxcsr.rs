@@ -27,6 +27,8 @@ pub fn uses_x86_mxcsr_state_excluding(
                     | OpKind::X86FxRstor { .. }
                     | OpKind::X86XSave { .. }
                     | OpKind::X86XRstor { .. }
+                    // For ECX = 1, it reports whether MXCSR is in use.
+                    | OpKind::X86XGetBv { .. }
             )
         })
 }

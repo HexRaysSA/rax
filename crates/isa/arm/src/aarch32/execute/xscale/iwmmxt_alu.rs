@@ -210,7 +210,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                     _ => return ExecResult::Undefined,
                 };
                 self.cpu.xscale.wr[wrd] = res;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_data_and_flags();
                 ExecResult::Continue
             }
 
@@ -223,7 +223,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 };
                 let pair = (u128::from(rm) << 64) | u128::from(rn);
                 self.cpu.xscale.wr[wrd] = (pair >> (byte_shift * 8)) as u64;
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_mup();
                 ExecResult::Continue
             }
 
@@ -261,7 +261,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                         (!0u64) << (split * 8)
                     };
                     self.cpu.xscale.wr[wrd] = (rn & mask) | (rm & !mask);
-                    self.cpu.xscale.mark_cup();
+                    self.cpu.xscale.mark_mup();
                     return ExecResult::Continue;
                 }
                 if matches!(op1, 0x1 | 0x3) {
@@ -352,7 +352,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 }
                 self.cpu.xscale.wr[wrd] = out;
                 self.cpu.xscale.wcasf = pack_wcasf_h(nibs);
-                self.cpu.xscale.mark_cup();
+                self.cpu.xscale.mark_data_and_flags();
                 ExecResult::Continue
             }
 
@@ -548,7 +548,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -610,7 +610,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -672,7 +672,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -818,7 +818,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -867,7 +867,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wcasf = pack_wcasf_h(nibs);
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -940,7 +940,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         self.cpu.xscale.wcssf |= sat_mask;
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -1050,7 +1050,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         }
         self.cpu.xscale.wr[wrd] = out;
-        self.cpu.xscale.mark_cup();
+        self.cpu.xscale.mark_data_and_flags();
         ExecResult::Continue
     }
 
@@ -1092,7 +1092,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             self.cpu.xscale.wcssf |= sat_mask;
             self.cpu.xscale.wcasf = pack_wcasf_h(nibs);
             self.cpu.xscale.wr[wrd] = out;
-            self.cpu.xscale.mark_cup();
+            self.cpu.xscale.mark_data_and_flags();
             return ExecResult::Continue;
         }
 
@@ -1165,6 +1165,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             self.cpu.xscale.wcssf |= sat_mask;
             self.cpu.xscale.wr[wrd] = out;
+            self.cpu.xscale.mark_data_and_flags();
         } else {
             // WACCB / WACCH / WACCW: unsigned horizontal sum of all lanes into 64-bit wRd
             let sum: u64 = match size {
@@ -1173,8 +1174,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 _ => u64::from(get_u32(rn, 0)) + u64::from(get_u32(rn, 1)),
             };
             self.cpu.xscale.wr[wrd] = sum;
+            self.cpu.xscale.mark_mup();
         }
-        self.cpu.xscale.mark_cup();
         ExecResult::Continue
     }
 }

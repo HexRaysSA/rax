@@ -2,8 +2,8 @@
 //!
 //! Native code translates the addresses of such a loop once and uses the result
 //! until an access can leave its page. These programs have accesses on some
-//! paths only, steps of both signs, indices, pointers that memory replaces, and
-//! pages without permissions.
+//! paths only, steps of both signs, indices, tables, pointers that memory
+//! replaces, and pages without permissions.
 
 use super::*;
 
@@ -72,7 +72,17 @@ fn access(random: &mut Random, xlen: Xlen, base: u32) -> u32 {
 
 /// One or a few instructions of a loop body.
 fn item(random: &mut Random, xlen: Xlen, code: &mut Vec<u32>) {
-    match random.below(16) {
+    match random.below(19) {
+        16..=18 => {
+            // An element of a table, which can lie in two pages.
+            let base = pointer(random);
+            let mask = pick(random, &[3, 15, 63, 127, 255, 255, 511]);
+            let shift = random.below(4) as i32;
+            code.push(andi(ADDRESS, value(random), mask));
+            code.push(slli(ADDRESS, ADDRESS, shift));
+            code.push(add(ADDRESS, ADDRESS, base));
+            code.push(access(random, xlen, ADDRESS));
+        }
         0..=8 => {
             let base = pointer(random);
             code.push(access(random, xlen, base));
@@ -186,6 +196,6 @@ fn loops_over_pages_match_direct_execution() {
             level,
             modifies_code: false,
         };
-        compare_programs_of(&Pool::loops(xlen), setup, seed, 30);
+        compare_programs_of(&Pool::programs(program, xlen), setup, seed, 30);
     }
 }

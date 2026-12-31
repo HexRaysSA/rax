@@ -4,6 +4,7 @@ use super::super::op::{Dest, Op, PcWrite, ThreadId, Value};
 use super::super::{RegionConfig, STATUS_A, STATUS_F, STATUS_I};
 use super::alu::move_constant;
 use super::{Decoder, core_register};
+use crate::abi::aarch32::region::a32_jump_target;
 use rax_model_arm::decoder::{Mnemonic, Operand};
 
 /// CPSR.E, the endianness of data accesses.
@@ -57,6 +58,12 @@ impl Decoder<'_> {
             | Mnemonic::WFET
             | Mnemonic::WFIT
             | Mnemonic::IT => Some(Op::Nop),
+            // Before ARMv6 their encodings are an MSR that writes no field.
+            Mnemonic::WFE | Mnemonic::WFI | Mnemonic::SEV | Mnemonic::SEVL
+                if self.config.profile.is_pre_v6() =>
+            {
+                Some(Op::Nop)
+            }
             Mnemonic::DMB | Mnemonic::DSB | Mnemonic::SB => Some(Op::Barrier),
             Mnemonic::ISB => self.synchronize_context(),
             Mnemonic::MRS => self.read_status(),
@@ -67,8 +74,19 @@ impl Decoder<'_> {
                 .transfer_thread_id()
                 .or_else(|| self.read_system_control()),
             Mnemonic::MCR => self.transfer_thread_id().or_else(|| self.maintain_cache()),
+            Mnemonic::SVC => self.supervisor_call(),
             _ => None,
         }
+    }
+
+    /// SVC in User mode. The SPSR of a call in an IT block has the state of the
+    /// block after the call.
+    fn supervisor_call(&self) -> Option<Op> {
+        let is_native = self.config.changes_state && !self.config.privileged;
+        let address = self.link(u32::from(self.insn.size));
+        is_native.then(|| Op::SupervisorCall {
+            link: a32_jump_target(address, self.it.advance().status()),
+        })
     }
 
     /// The return address of a call instruction of `size` bytes.
@@ -135,8 +153,8 @@ impl Decoder<'_> {
         })
     }
 
-    /// MRS. The state of an IT block is part of the CPSR's value, which the
-    /// region state does not keep.
+    /// MRS. The CPSR reads without the instruction set and the state of an IT
+    /// block, which the region state does not keep.
     fn read_status(&self) -> Option<Op> {
         let (rd, is_saved) = if self.thumb {
             (self.field(8, 4), self.bit(20))
@@ -148,7 +166,7 @@ impl Decoder<'_> {
             let readable = self.config.saved_status?.readable;
             return Some(Op::ReadSavedStatus { rd, readable });
         }
-        (!self.in_it).then_some(Op::ReadStatus { rd })
+        Some(Op::ReadStatus { rd })
     }
 
     /// MSR. The control and extension fields of the CPSR select the mode, the

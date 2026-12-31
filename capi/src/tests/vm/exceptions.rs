@@ -213,7 +213,10 @@ fn endless_exceptions_use_the_budget_of_a_run() {
             ];
             vm.set(id, &registers);
         }
-        vm.advance(COUNT);
+        // Every budget is exact, whatever part of it native code uses.
+        for budget in (1..=70).chain([COUNT]) {
+            vm.advance(budget);
+        }
         for id in 0..VCPUS {
             assert_eq!(vm.register(id, setup.guest.pc()), HANDLERS, "{setup:?}");
             let pointer = vm.register(id, R0 + 4);

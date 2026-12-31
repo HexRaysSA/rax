@@ -54,7 +54,7 @@ fn make_hot(cpu: &mut RiscVCpu, executed: impl IntoIterator<Item = u64>) {
 }
 
 /// The region that a chained exit to `offset` enters.
-fn region_at(cpu: &mut RiscVCpu, offset: u64) -> Option<&Region> {
+pub(super) fn region_at(cpu: &mut RiscVCpu, offset: u64) -> Option<&Region> {
     let context = cpu.fetch_context();
     let region = cpu.jit.chained(CODE + offset, context)?;
     // SAFETY: Entries of the chain table refer to regions in the cache.
@@ -457,6 +457,37 @@ fn a_hot_region_is_compiled_again_with_its_procedures() {
         });
         assert!(replaced, "budget {budget}, entries {starts:?}");
     }
+}
+
+/// The budget ends in every block of the loop. A region that started there
+/// would have the loop with two entries.
+#[test]
+fn regions_start_at_the_head_of_a_loop() {
+    const BLOCKS: usize = 8;
+    let mut program = vec![jalr(0, 10, 0)];
+    for n in 0..BLOCKS {
+        // The branch leaves the loop.
+        let distance = 4 * (3 * (BLOCKS - n) as i32 + 1);
+        program.extend([addi(6, 6, n as i32), addi(7, 6, 0x111), beq(5, 0, distance)]);
+    }
+    program.extend([addi(5, 5, -1), jal(0, -4 * (3 * BLOCKS as i32 + 1)), ECALL]);
+    let prepare = |cpu: &mut RiscVCpu| {
+        cpu.set_x(5, u64::MAX);
+        cpu.set_x(10, CODE + 4);
+    };
+    let mut native = hart(&program, prepare);
+    let mut direct = hart(&program, prepare);
+    for budget in 0..4000 {
+        native.run_user_jit(100 + budget % 26);
+        direct.run(100 + budget % 26);
+    }
+    assert_same(&native, &direct, 0);
+    for block in 0..BLOCKS as u64 {
+        let region = region_at(&mut native, 4 + 12 * block);
+        assert_eq!(region.is_some(), block == 0, "block {block}");
+    }
+    let stats = native.jit_stats();
+    assert!(stats.compilations <= 3, "{stats:?}");
 }
 
 /// Calls of [`wait_and_call`].

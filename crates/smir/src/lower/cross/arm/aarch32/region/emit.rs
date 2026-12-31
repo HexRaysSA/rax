@@ -9,12 +9,17 @@
 //! since only the code tells which copies it needs.
 
 use super::copies::{self, Access, BlockAccess, BlockCopies};
-use super::op::{CalloutFlow, Exclusive, Insn, Op, flags};
+use super::op::{
+    Address, CalloutFlow, Dest, Exclusive, Index, Insn, ItState, LoadKind, Offset, Op, Value, flags,
+};
 use super::pairs::{self, ExclusivePair, Position};
 use super::simd::SimdOp;
 use super::windows::{self, Segment, Window, WindowUse};
-use super::{Block, Class, CompiledRegion, Region, RegionConfig, ServiceKind, ServiceSite};
-use crate::abi::aarch32::region::A32_WINDOWS;
+use super::{
+    Block, Class, CompiledRegion, Region, RegionConfig, ServiceKind, ServiceSite, SingleTransfer,
+};
+use crate::abi::aarch32::region::{A32_WINDOWS, a32_jump_target};
+use crate::lower::positions;
 use rax_model_arm::decoder::Condition;
 
 /// A position in the emitted code.
@@ -52,8 +57,8 @@ pub(super) enum FloatControl {
 
 /// Host code generation for one region.
 ///
-/// A guest address is passed with the T bit in bit 0. Between instructions
-/// all guest state is in its assigned host location.
+/// A jump target is an [`a32_jump_target`]. Between instructions all guest state
+/// is in its assigned host location.
 pub(super) trait HostEmitter: Sized {
     /// The number of host registers for copies of extension registers.
     const COPIES: usize;
@@ -69,9 +74,9 @@ pub(super) trait HostEmitter: Sized {
     fn position(&self) -> usize;
 
     /// Charges `instructions` to the budget. If less than `reserve` would be
-    /// left of it, nothing is charged and the region ends with `address` as
-    /// the PC.
-    fn enter_block(&mut self, instructions: u32, reserve: u32, address: u32);
+    /// left of it, nothing is charged and the region ends at `start`, the
+    /// target that the block is at.
+    fn enter_block(&mut self, instructions: u32, reserve: u32, start: u64);
 
     /// Charges `instructions` that an earlier block has reserved.
     fn charge(&mut self, instructions: u32);
@@ -80,9 +85,9 @@ pub(super) trait HostEmitter: Sized {
     fn jump_if(&mut self, condition: Condition, label: Label);
     fn jump_if_register(&mut self, rn: u8, nonzero: bool, label: Label);
 
-    /// Goes on at a guest address outside the region. The control bits are
-    /// then those of the FPSCR.
-    fn leave(&mut self, address: u32);
+    /// Goes on at a target outside the region. The control bits are then those
+    /// of the FPSCR.
+    fn leave(&mut self, target: u64);
 
     /// Whether the code at the label of an emitted block relies on more than
     /// the state between regions.
@@ -275,10 +280,10 @@ fn emit<E: HostEmitter>(
 /// The blocks of the region that the end of a block leads to.
 fn successors(region: &Region, index: usize) -> Vec<usize> {
     let block = &region.blocks[index];
-    let next = (!block.is_closed()).then(|| address(block.end(), block.thumb));
+    let next = (!block.is_closed()).then(|| block.next_start());
     let target = block.insns.last().and_then(|insn| match insn.op {
-        Op::Branch { target, thumb, .. } => Some(address(target, thumb)),
-        Op::CompareBranch { target, .. } => Some(address(target, block.thumb)),
+        Op::Branch { target, thumb, .. } => Some(branch_target(target, thumb)),
+        Op::CompareBranch { target, .. } => Some(branch_target(target, block.thumb)),
         _ => None,
     });
     [next, target]
@@ -343,18 +348,18 @@ fn block_controls<E: HostEmitter>(
     standard.into_iter().map(control).collect()
 }
 
-/// The block of the region at a guest address with the T bit in bit 0.
-fn block_at(region: &Region, target: u32) -> Option<usize> {
+/// The block of the region at `target`.
+fn block_at(region: &Region, target: u64) -> Option<usize> {
     region
         .blocks
         .iter()
-        .position(|block| address(block.pc, block.thumb) == target)
+        .position(|block| block.start() == target)
 }
 
 /// Whether the code of an operation calls the runtime for all operands.
 fn always_calls_runtime<E: HostEmitter>(op: &Op, emitter: &E) -> bool {
     match op {
-        Op::System(_) | Op::Callout(_) | Op::Simd(SimdOp::Helper) => true,
+        Op::System(_) | Op::Raise | Op::Callout(_) | Op::Simd(SimdOp::Helper) => true,
         Op::Simd(op @ (SimdOp::Scalar(_) | SimdOp::Vector(_))) => {
             emitter.runtime_use(op) == RuntimeUse::Always
         }
@@ -380,15 +385,16 @@ impl<E: HostEmitter> Driver<'_, E> {
         });
         self.emitter.bind(self.labels[index]);
         self.offsets.push(self.emitter.position());
+        self.note_instruction(block.pc);
         let count = block.insns.len() as u32;
         self.budgets.push(count + reserve);
-        self.emitter
-            .enter_block(count, reserve, address(block.pc, block.thumb));
+        self.emitter.enter_block(count, reserve, block.start());
 
         let segments = self.segments(block);
         let live = self.live_flags(block, &segments);
         let mut segments = segments.into_iter().peekable();
         for (position, insn) in block.insns.iter().enumerate() {
+            self.note_instruction(insn.pc);
             if let Some(segment) = segments.next_if(|segment| segment.first == position) {
                 self.begin_segment(segment);
             }
@@ -414,12 +420,9 @@ impl<E: HostEmitter> Driver<'_, E> {
             self.flush();
             return;
         }
-        let next = address(block.end(), block.thumb);
-        let falls_into_next = self
-            .region
-            .blocks
-            .get(index + 1)
-            .is_some_and(|following| address(following.pc, following.thumb) == next);
+        let next = block.next_start();
+        let following = self.region.blocks.get(index + 1);
+        let falls_into_next = following.is_some_and(|following| following.start() == next);
         if falls_into_next && !self.emitter.stubs_due() {
             return;
         }
@@ -427,15 +430,21 @@ impl<E: HostEmitter> Driver<'_, E> {
         self.flush();
     }
 
+    fn note_instruction(&self, pc: u32) {
+        let position = positions::Position::Instruction(u64::from(pc));
+        positions::note(self.emitter.position(), position);
+    }
+
     /// The segments of a block. An exclusive access changes the translations
-    /// for stores, so no window lasts across one.
+    /// for stores, and a change of the mode or of the address translation
+    /// changes all, so no window lasts across one.
     fn segments(&self, block: &Block) -> Vec<Segment> {
         windows::plan(block, A32_WINDOWS, |op| {
             let is_exclusive = matches!(
                 op,
                 Op::LoadExclusive(_) | Op::StoreExclusive { .. } | Op::ClearExclusive
             );
-            !is_exclusive && !always_calls_runtime(op, &self.emitter)
+            !is_exclusive && !op.changes_state() && !always_calls_runtime(op, &self.emitter)
         })
     }
 
@@ -493,6 +502,7 @@ impl<E: HostEmitter> Driver<'_, E> {
     /// Places the out-of-line code. The preceding code must not fall
     /// through.
     fn flush(&mut self) {
+        positions::note(self.emitter.position(), positions::Position::Cold);
         self.emitter.flush_stubs();
         if self.copies.is_empty() {
             return;
@@ -619,7 +629,7 @@ impl<E: HostEmitter> Driver<'_, E> {
         match (&insn.op, role) {
             (Op::LoadExclusive(access), Role::PairedLoad) => {
                 self.enter_group(insn.condition);
-                let load = address(insn.pc, block.thumb);
+                let load = insn.pc | u32::from(block.thumb);
                 self.emitter.paired_load(access, load, site);
                 let kind = ServiceKind::PairedLoad { size: access.size };
                 // The runtime makes a reservation, which the paired store would
@@ -658,7 +668,7 @@ impl<E: HostEmitter> Driver<'_, E> {
                 link,
             } => {
                 self.close_group();
-                self.branch(insn.condition, address(target, thumb), link);
+                self.branch(insn.condition, branch_target(target, thumb), link);
                 return Class::Native;
             }
             Op::CompareBranch {
@@ -669,7 +679,7 @@ impl<E: HostEmitter> Driver<'_, E> {
                 // The architecture does not define this branch in an IT block.
                 // The interpreter makes it conditional.
                 self.enter_group(insn.condition);
-                self.compare_branch(rn, nonzero, address(target, block.thumb));
+                self.compare_branch(rn, nonzero, branch_target(target, block.thumb));
                 return Class::Native;
             }
             _ => {}
@@ -684,7 +694,7 @@ impl<E: HostEmitter> Driver<'_, E> {
             .filter(|_| self.segment.is_none());
         let class = self.emitter.instruction(insn, site, live);
         if let Some(kind) = kind {
-            let leaves = insn.op.is_control() && !insn.op.is_served();
+            let leaves = insn.op.is_control() && !insn.op.is_served() && !insn.op.falls_through();
             self.sites.push(service(kind, leaves));
         }
         if insn.op.flags_written() != 0 || insn.op.is_served() {
@@ -712,7 +722,7 @@ impl<E: HostEmitter> Driver<'_, E> {
         }
     }
 
-    fn branch(&mut self, condition: Option<Condition>, target: u32, link: Option<u32>) {
+    fn branch(&mut self, condition: Option<Condition>, target: u64, link: Option<u32>) {
         let internal = self.internal(target);
         match (condition, internal, link) {
             (Some(condition), Some(label), None) => self.emitter.jump_if(condition, label),
@@ -730,7 +740,7 @@ impl<E: HostEmitter> Driver<'_, E> {
         }
     }
 
-    fn compare_branch(&mut self, rn: u8, nonzero: bool, target: u32) {
+    fn compare_branch(&mut self, rn: u8, nonzero: bool, target: u64) {
         if let Some(label) = self.internal(target) {
             self.emitter.jump_if_register(rn, nonzero, label);
             return;
@@ -747,16 +757,15 @@ impl<E: HostEmitter> Driver<'_, E> {
         }
     }
 
-    /// Continues at a guest address, inside the region if it has a block
-    /// there.
-    fn go_to(&mut self, target: u32) {
+    /// Continues at a target, inside the region if it has a block there.
+    fn go_to(&mut self, target: u64) {
         match self.internal(target) {
             Some(label) => self.emitter.jump(label),
             None => self.emitter.leave(target),
         }
     }
 
-    fn internal(&self, target: u32) -> Option<Label> {
+    fn internal(&self, target: u64) -> Option<Label> {
         block_at(self.region, target).map(|index| self.labels[index])
     }
 
@@ -766,10 +775,39 @@ impl<E: HostEmitter> Driver<'_, E> {
         let access = |size: u32, write: bool| ServiceKind::Access {
             size: size as u16,
             write,
+            as_user: false,
+            single: None,
         };
         match op {
-            Op::Load { kind, .. } => Some(access(u32::from(kind.size()), false)),
-            Op::Store { size, .. } => Some(access(u32::from(*size), true)),
+            Op::Load {
+                dest,
+                kind,
+                address,
+            } => Some(ServiceKind::Access {
+                size: kind.size().into(),
+                write: false,
+                as_user: address.as_user,
+                single: match dest {
+                    Dest::Reg(register) => {
+                        let is_signed = matches!(kind, LoadKind::SignedHalf | LoadKind::SignedByte);
+                        single_transfer(*register, is_signed, address)
+                    }
+                    _ => None,
+                },
+            }),
+            Op::Store {
+                source,
+                size,
+                address,
+            } => Some(ServiceKind::Access {
+                size: (*size).into(),
+                write: true,
+                as_user: address.as_user,
+                single: match source {
+                    Value::Reg(register) => single_transfer(*register, false, address),
+                    _ => None,
+                },
+            }),
             Op::LoadDual { .. } => Some(access(8, false)),
             Op::StoreDual { .. } => Some(access(8, true)),
             Op::LoadMultiple { transfer, .. } => Some(access(transfer.size(), false)),
@@ -781,7 +819,9 @@ impl<E: HostEmitter> Driver<'_, E> {
             Op::StoreExclusive {
                 access: exclusive, ..
             } => Some(access(u32::from(exclusive.size), true)),
-            Op::ClearExclusive | Op::WriteStatus { .. } => Some(ServiceKind::System),
+            Op::ClearExclusive | Op::WriteStatus { .. } | Op::KeepSystemRegister { .. } => {
+                Some(ServiceKind::System)
+            }
             Op::LoadAcquire { size, .. } => Some(access(u32::from(*size), false)),
             Op::StoreRelease { size, .. } | Op::Swap { size, .. } => {
                 Some(access(u32::from(*size), true))
@@ -793,6 +833,8 @@ impl<E: HostEmitter> Driver<'_, E> {
             }
             Op::Simd(op) => op.access().map(|(size, write)| access(size, write)),
             Op::System(_) => Some(ServiceKind::System),
+            op if op.changes_state() => Some(ServiceKind::System),
+            Op::Raise => Some(ServiceKind::Raise),
             Op::Callout(_) => Some(ServiceKind::Callout),
             _ => None,
         }
@@ -838,7 +880,24 @@ impl<E: HostEmitter> Driver<'_, E> {
     }
 }
 
-/// A guest address with the T bit in bit 0.
-pub(super) fn address(pc: u32, thumb: bool) -> u32 {
-    pc | u32::from(thumb)
+/// The transfer of `register` at `address`, unless the new value of the base
+/// register depends on another register.
+fn single_transfer(register: u8, is_signed: bool, address: &Address) -> Option<SingleTransfer> {
+    let writeback = match (address.base, address.index, &address.offset) {
+        (_, Index::Offset, _) => None,
+        (Value::Reg(base), Index::Pre, _) => Some((base, 0)),
+        (Value::Reg(base), Index::Post, Offset::Const(offset)) => Some((base, *offset)),
+        _ => return None,
+    };
+    Some(SingleTransfer {
+        register,
+        is_signed,
+        writeback,
+    })
+}
+
+/// The jump target of a branch, which is the last instruction of an IT block or
+/// outside of one.
+fn branch_target(pc: u32, thumb: bool) -> u64 {
+    a32_jump_target(pc | u32::from(thumb), ItState::default().status())
 }

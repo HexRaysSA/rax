@@ -11,7 +11,7 @@ use rax_smir::runtime::executable_memory::ExecutableMemory;
 
 use super::KeyMap;
 use super::exit::ExitInfo;
-use super::kind::{Features, Kind};
+use super::kind::Features;
 use super::plan::{Loc, Mode, Plan, Size, discover};
 use super::translate::{Translation, translate};
 
@@ -43,8 +43,8 @@ pub(super) struct Region {
 /// Why there is no native code for an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
-    /// The first instruction always has to be interpreted.
-    Interpreted,
+    /// There is a stop at the address, or no plain memory.
+    Unreadable,
     /// The compiler failed.
     Failed,
 }
@@ -69,10 +69,7 @@ impl Region {
         stops: &Arc<StopRanges>,
     ) -> Result<Region, Refusal> {
         let plan =
-            discover(memory, entry, features, mode, size, stops).ok_or(Refusal::Interpreted)?;
-        if matches!(plan.insns[&entry].kind, Kind::Exit(_)) {
-            return Err(Refusal::Interpreted);
-        }
+            discover(memory, entry, features, mode, size, stops).ok_or(Refusal::Unreadable)?;
         let source = source_bytes(&plan);
         let translation = translate(&plan, mode, features, index);
         let lowered = lower(&translation).ok_or(Refusal::Failed)?;
@@ -154,6 +151,7 @@ fn linked_region(translation: &Translation) -> A64LinkedRegion {
         entry_pc: translation.entry.key(),
         longest_pass: translation.longest_path,
         returning_exits: translation.returning_exits.clone(),
+        request_checks: translation.request_checks.clone(),
         ..Default::default()
     }
 }

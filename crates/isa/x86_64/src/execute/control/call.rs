@@ -3,11 +3,11 @@
 use crate::execute::system::X86SystemDescriptorFault;
 use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
-use rax_core::width::OpWidth;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
 
 use super::X86FarReturnLoadFault;
+use super::far_pointer::long_mode_width;
 use super::near::{near_branch_op_size, near_branch_target, pop_by_size, push_by_size};
 use super::segmented::{complete, operand_width};
 
@@ -82,23 +82,6 @@ fn return_near(vcpu: &mut X86_64Vcpu, op_size: u8, pop_bytes: u16) -> Result<Opt
     Ok(None)
 }
 
-fn retf_long_mode(vcpu: &mut X86_64Vcpu, op_size: u8, pop_bytes: u16) -> Result<Option<VcpuExit>> {
-    let width = match op_size {
-        2 => OpWidth::W16,
-        4 => OpWidth::W32,
-        8 => OpWidth::W64,
-        _ => {
-            return Err(Error::Emulator(format!(
-                "RETF invalid long-mode operand size: {op_size}"
-            )));
-        }
-    };
-    match vcpu.return_far_long_mode(width, pop_bytes, false) {
-        Ok(()) => Ok(None),
-        Err(fault) => deliver_return_fault(vcpu, fault),
-    }
-}
-
 pub(super) fn deliver_return_fault(
     vcpu: &mut X86_64Vcpu,
     fault: X86FarReturnLoadFault,
@@ -131,30 +114,18 @@ pub fn retf_imm16(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option
     return_far(vcpu, ctx.op_size, pop_bytes)
 }
 
-fn return_far(vcpu: &mut X86_64Vcpu, op_size: u8, pop_bytes: u16) -> Result<Option<VcpuExit>> {
+/// Far RET that pops frame fields of `op_size` bytes and then `pop_bytes`.
+pub(crate) fn return_far(
+    vcpu: &mut X86_64Vcpu,
+    op_size: u8,
+    pop_bytes: u16,
+) -> Result<Option<VcpuExit>> {
     if vcpu.sregs.cs.l && vcpu.is_ia32e_mode() {
-        return retf_long_mode(vcpu, op_size, pop_bytes);
+        return match vcpu.return_far_long_mode(long_mode_width(op_size)?, pop_bytes, false) {
+            Ok(()) => Ok(None),
+            Err(fault) => deliver_return_fault(vcpu, fault),
+        };
     }
     let result = vcpu.return_far_segmented(operand_width(op_size), pop_bytes);
-    complete(vcpu, result)
-}
-
-/// CALL FAR ptr16:16/ptr16:32 (0x9A)
-/// Far call with immediate pointer - pushes CS:IP then jumps
-/// Note: This opcode is invalid in 64-bit mode.
-pub fn call_far_ptr(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    if vcpu.sregs.cs.l {
-        vcpu.inject_exception(6, None)?;
-        return Ok(None);
-    }
-
-    let offset = match ctx.op_size {
-        2 => u64::from(ctx.consume_u16()?),
-        _ => u64::from(ctx.consume_u32()?),
-    };
-    let selector = ctx.consume_u16()?;
-    let return_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
-    let width = operand_width(ctx.op_size);
-    let result = vcpu.call_far_segmented(selector, offset, width, return_rip);
     complete(vcpu, result)
 }

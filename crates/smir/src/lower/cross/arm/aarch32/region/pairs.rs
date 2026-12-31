@@ -93,7 +93,7 @@ fn pair_at(
         index = region
             .blocks
             .iter()
-            .position(|next| next.pc == block.end() && next.thumb == block.thumb)?;
+            .position(|next| next.start() == block.next_start())?;
         following.push(index);
         position = 0;
     }

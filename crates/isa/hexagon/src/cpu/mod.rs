@@ -9,6 +9,11 @@ mod hardware;
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
+mod image;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod regions;
 #[cfg(all(
     feature = "smir-jit",
@@ -19,6 +24,11 @@ mod transaction;
 mod vcpu;
 
 pub use cluster::HexagonCore;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) use image::StateImage;
 #[cfg(all(
     feature = "smir-jit",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -178,6 +188,9 @@ pub struct HexagonVcpu {
     /// Packets committed, reported as the vCPU instruction count.
     packets: u64,
     checkpoint_publication: Option<PendingPublication>,
+    /// The stores outside of a transaction, while `RAX_JIT_VERIFY` is going to
+    /// take them back.
+    store_log: Option<transaction::StoreLog>,
     /// Asynchronous wakeup/exit-request handle shared with VMM / HVM cluster.
     kick: Arc<rax_core::sync::VcpuKick>,
     /// Addresses in front of which `VCpu::step_insns` stops.
@@ -231,6 +244,7 @@ impl HexagonVcpu {
             domain,
             packets: 0,
             checkpoint_publication: None,
+            store_log: None,
             kick: Arc::new(rax_core::sync::VcpuKick::new()),
             stop_ranges: Arc::default(),
             attempts: AttemptLog::default(),

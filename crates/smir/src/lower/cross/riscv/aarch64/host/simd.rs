@@ -410,7 +410,7 @@ impl Assembler {
         a: Simd,
         b: Simd,
     ) {
-        if a == b {
+        if a == b && (size != Fsz::H || self.features.half) {
             if xor {
                 self.emit(0x1e20_c000 | float_type(size) | registers(dst, a, 0));
             } else if invert {

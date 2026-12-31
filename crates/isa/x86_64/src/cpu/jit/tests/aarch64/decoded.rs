@@ -1,5 +1,5 @@
-//! Instructions without a native form, which the runtime has decoded when it
-//! compiled the region.
+//! Instructions that the runtime completes. It has decoded them when it compiled
+//! the region.
 
 use rax_contracts::VcpuExit;
 use vm_memory::{Bytes, GuestAddress, GuestMemory};
@@ -151,20 +151,27 @@ fn system_instructions_fault_like_in_the_interpreter() {
     assert!(faults >= 10, "{faults}");
 }
 
-/// The store changes the instruction behind it, SLDT EAX or STR EAX, in each
+/// Without CR4.DE, DR4 and DR5 are DR6 and DR7, which the runtime reads. These
+/// values enable no breakpoint.
+fn set_debug_registers(machine: &mut Machine) {
+    let sregs = &mut machine.cpu.sregs;
+    (sregs.dr6, sregs.dr7) = (0x28, 0x300);
+}
+
+/// The store changes the instruction behind it, a read of DR4 or DR5, in each
 /// pass.
 #[test]
 fn a_changed_instruction_is_decoded_again() {
-    // XOR BYTE PTR [modrm], 8; SLDT or STR EAX; ADD EBX, EAX; DEC EDI; JNZ.
+    // XOR BYTE PTR [modrm], 8; MOV RAX, DR4 or DR5; ADD EBX, EAX; DEC EDI; JNZ.
     const BYTES: [u8; 16] = [
-        0x80, 0x35, 0x02, 0, 0, 0, 0x08, 0x0F, 0x00, 0xC0, 0x01, 0xC3, 0xFF, 0xCF, 0x75, 0xF0,
+        0x80, 0x35, 0x02, 0, 0, 0, 0x08, 0x0F, 0x21, 0xE8, 0x01, 0xC3, 0xFF, 0xCF, 0x75, 0xF0,
     ];
     let mut pair = Pair::new(Mode::Long);
     pair.load(CODE, &BYTES);
     pair.both(|machine| {
-        let cpu = &mut machine.cpu;
-        (cpu.sregs.ldt.selector, cpu.sregs.tr.selector) = (0x28, 0x300);
-        (cpu.regs.rdi, cpu.regs.rbx) = (PASSES, 0);
+        set_debug_registers(machine);
+        let regs = &mut machine.cpu.regs;
+        (regs.rdi, regs.rbx) = (PASSES, 0);
     });
     let stop = pair.assert_agrees(LIMIT, "changed instruction");
     assert_eq!(stop.reason, "end");
@@ -175,18 +182,19 @@ fn a_changed_instruction_is_decoded_again() {
 #[test]
 fn an_instruction_in_a_changed_page_is_decoded_again() {
     let mut pair = Pair::new(Mode::Long);
-    // INC EDX; SMSW EAX, then INC EDX; SLDT EAX.
-    pair.load(CODE, &[0xFF, 0xC2, 0x0F, 0x01, 0xE0]);
+    // INC EDX; MOV RAX, DR4, then INC EDX; MOV RAX, DR5.
+    pair.load(CODE, &[0xFF, 0xC2, 0x0F, 0x21, 0xE0]);
+    pair.both(set_debug_registers);
     pair.assert_agrees(LIMIT, "first");
+    assert_eq!(pair.native.cpu.regs.rax, 0x28);
     pair.both(|machine| {
-        let slot = GuestAddress(CODE + 3);
-        machine.memory.write_slice(&[0x00, 0xC0], slot).unwrap();
+        let slot = GuestAddress(CODE + 4);
+        machine.memory.write_slice(&[0xE8], slot).unwrap();
         machine.cpu.invalidate_code_page(CODE);
-        machine.cpu.sregs.ldt.selector = 0x28;
         machine.cpu.regs.rip = CODE;
     });
     pair.assert_agrees(LIMIT, "second");
-    assert_eq!(pair.native.cpu.regs.rax, 0x28);
+    assert_eq!(pair.native.cpu.regs.rax, 0x300);
 }
 
 /// HLT and port I/O end the run of the CPU with their exit.

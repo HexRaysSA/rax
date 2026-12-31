@@ -6,7 +6,7 @@ use super::memory::{
 use super::system::NATIVE_FPSR;
 use super::vector_memory::{rax_a64_vec_load, rax_a64_vec_store};
 use crate::aarch64::cpu::AArch64Cpu;
-use crate::aarch64::execute::math::{mask_fpcr, mask_fpsr};
+use crate::aarch64::execute::math::mask_fpsr;
 use crate::aarch64::{NUM_GPRS, NUM_SIMD_REGS};
 
 impl AArch64Cpu {
@@ -36,7 +36,7 @@ impl AArch64Cpu {
         gr.pc = self.pc; // fallback resume PC; a native-exit stub overwrites it
         gr.nzcv = ((self.nzcv as u64) & 0xF) << 28; // u8 [N,Z,C,V] -> PSTATE 31:28
         if include_fp {
-            gr.fpcr = mask_fpcr(self.fpcr) as u64;
+            gr.fpcr = self.native_fpcr();
             gr.fpsr = mask_fpsr(self.fpsr) as u64;
             for i in 0..NUM_SIMD_REGS {
                 gr.v[2 * i] = self.v[i] as u64;
@@ -62,7 +62,7 @@ impl AArch64Cpu {
         self.set_current_sp(gr.sp);
         self.nzcv = ((gr.nzcv >> 28) & 0xF) as u8;
         if include_fp {
-            self.fpcr = mask_fpcr(gr.fpcr as u32);
+            self.fpcr = self.guest_fpcr(gr.fpcr);
             let native = mask_fpsr(gr.fpsr as u32) & NATIVE_FPSR;
             self.fpsr = self.fpsr & !NATIVE_FPSR | native;
             for i in 0..NUM_SIMD_REGS {

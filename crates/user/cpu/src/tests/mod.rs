@@ -120,8 +120,9 @@ fn a64_user_lse_checks_mapping_and_invalidates_reservations() {
         );
         assert!(!peer.write_exclusive(addr, &[0; 8][..width]).unwrap());
     }
+    // The access leaves its block of 16 bytes.
     assert!(matches!(
-        view.atomic_cas_le(DATA + 1, 8, 0, 1, Release),
+        view.atomic_cas_le(DATA + 9, 8, 0, 1, Release),
         Err(MemoryError::Alignment { .. })
     ));
     for size in [4, 8] {

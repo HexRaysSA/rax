@@ -37,6 +37,20 @@ impl X86_64Lowerer {
         self.code.emit_u8(0x9D); // popfq
     }
 
+    /// `VZEROALL` or `VZEROUPPER` of 16-bit and 32-bit code, which change only the
+    /// lower eight registers.
+    fn emit_vex_zero_of_low_registers(&mut self, clears_all: bool) {
+        for register in 0..8u8 {
+            let modrm = 0xC0 | register << 3 | register;
+            let (payload, opcode) = if clears_all {
+                ((!register & 0x0F) << 3 | 0x81, 0xEF) // vpxor xmm, xmm, xmm
+            } else {
+                (0xF8, 0x28) // vmovaps xmm, xmm
+            };
+            self.code.emit_bytes(&[0xC5, payload, opcode, modrm]);
+        }
+    }
+
     /// Emit one source instruction with the equivalent host encoding and
     /// status fixups selected by its byte-validated replay classifier.
     pub(crate) fn emit_native_replay_span(
@@ -59,10 +73,15 @@ impl X86_64Lowerer {
             }
             return Ok(());
         }
-        if span.instruction.vex_zeroes_all_register_bits().is_some() {
-            self.code.emit_bytes(span.instruction.as_slice());
+        if let Some(clears_all) = span.instruction.vex_zeroes_all_register_bits() {
+            let mode64 = !self.x86_mode32 && !self.x86_mode16;
+            if mode64 {
+                self.code.emit_bytes(span.instruction.as_slice());
+            } else {
+                self.emit_vex_zero_of_low_registers(clears_all);
+            }
             if self.avx_ymm16_vector_state {
-                self.emit_avx_ymm16_state_backed_all_upper_clear();
+                self.emit_avx_ymm16_state_backed_all_upper_clear(if mode64 { 16 } else { 8 });
             }
             return Ok(());
         }

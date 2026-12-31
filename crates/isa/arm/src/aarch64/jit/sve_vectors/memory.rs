@@ -15,7 +15,7 @@ fn x(number: u32) -> VReg {
 }
 
 /// How an instruction addresses its memory.
-enum Offset {
+pub(super) enum Offset {
     /// A multiple of this many bytes, which bits [19:16] give with a sign.
     Vectors(i64),
     /// Xm, scaled by the size of the elements in memory. `XZR` is reserved.
@@ -26,7 +26,7 @@ enum Offset {
 
 /// The size, the size in memory and the sign of the elements for the `dtype`
 /// field of a load.
-fn element_type(dtype: u32) -> (u32, u32, bool) {
+pub(super) fn element_type(dtype: u32) -> (u32, u32, bool) {
     // Types that would be narrower than their memory are the signed ones.
     match dtype {
         0b0100 => (3, 2, true),
@@ -41,7 +41,7 @@ fn element_type(dtype: u32) -> (u32, u32, bool) {
 
 impl Builder {
     /// The base register, which can be SP.
-    fn base(&self) -> VReg {
+    pub(super) fn base(&self) -> VReg {
         match self.zn() {
             31 => VReg::Arch(ArchReg::Arm(ArmReg::Sp)),
             number => x(number),
@@ -49,7 +49,7 @@ impl Builder {
     }
 
     /// Declare the memory of the instruction. `None` if it is reserved.
-    fn consecutive_access(
+    pub(super) fn consecutive_access(
         &mut self,
         offset: Offset,
         memory_size: u32,
@@ -81,6 +81,7 @@ impl Builder {
             address,
             bytes,
             stores,
+            tags: false,
         });
         Some(())
     }
@@ -95,8 +96,22 @@ impl Builder {
         self.general(opcode | G2 << 5 | rt, RN);
     }
 
+    /// `LDP` or `STP` of two whole registers, at the host address.
+    pub(super) fn access_pair(&mut self, first: u32, second: u32, stores: bool) {
+        const STP: u32 = 0xad00_0000;
+        const LOAD: u32 = 1 << 22;
+        let opcode = if stores {
+            self.reads(second);
+            STP
+        } else {
+            self.writes(second);
+            STP | LOAD
+        };
+        self.access_memory(opcode | second << 10, first, stores);
+    }
+
     /// `LDR` and `STR` of `1 << size` bytes, with bit 22 for loads.
-    fn scalar_transfer(size: u32) -> u32 {
+    pub(super) fn scalar_transfer(size: u32) -> u32 {
         match size {
             4 => 0x3d80_0000,
             size => 0x3d00_0000 | size << 30,
@@ -172,7 +187,7 @@ impl Builder {
     }
 
     /// Extend the lowest elements of `register`.
-    fn extend(&mut self, register: u32, from: u32, to: u32, signed: bool) {
+    pub(super) fn extend(&mut self, register: u32, from: u32, to: u32, signed: bool) {
         const USHLL: u32 = 0x2f00_a400;
         let opcode = USHLL & !(u32::from(signed) << 29);
         for size in from..to {
@@ -198,6 +213,7 @@ impl Builder {
             },
             bytes: 1 << memory,
             stores: false,
+            tags: false,
         });
         if size == memory {
             self.access_memory(LD1R | size << 10, zd, false);
@@ -264,7 +280,7 @@ impl Builder {
         let bytes = 16 >> size.checked_sub(memory)?;
         self.consecutive_access(offset, memory, bytes, true)?;
         if size >= 2 {
-            self.store_active_elements(size, memory, zt);
+            self.store_active_elements(size, memory, &[zt]);
             return Some(());
         }
         self.require_all_active(self.pg(), size);
@@ -277,9 +293,10 @@ impl Builder {
         Some(())
     }
 
-    /// Store the whole register if all of its two or four elements are active,
-    /// and else each one that is.
-    fn store_active_elements(&mut self, size: u32, memory: u32, zt: u32) {
+    /// Store the whole vector if all of its elements are active, which have 4 or 8
+    /// bytes, and else each one that is. The vector is in one register, or in two
+    /// halves.
+    pub(super) fn store_active_elements(&mut self, size: u32, memory: u32, halves: &[u32]) {
         const TBZ: u32 = 0x3600_0000;
         const CBNZ: u32 = 0x3500_0000;
         const B: u32 = 0x1400_0000;
@@ -287,19 +304,24 @@ impl Builder {
         // Branches count instructions from their own position.
         const SKIP_ONE: u32 = 2;
         const SKIP_TWO: u32 = 3;
-        let elements = 16 >> size;
+        let elements_of_half = 16 >> size;
+        let elements = elements_of_half * halves.len() as u32;
         self.load_predicate(G0, self.pg());
         if size == memory {
             self.inactive_elements(G1, G0, size);
             self.general(CBNZ | SKIP_TWO << 5 | G1, RD);
-            self.access_memory(Self::scalar_transfer(4), zt, true);
+            match *halves {
+                [lower, upper] => self.access_pair(lower, upper, true),
+                _ => self.access_memory(Self::scalar_transfer(4), halves[0], true),
+            }
             self.general(B | 3 * elements, 0);
         }
         for index in 0..elements {
             let active = index << size;
             self.general(TBZ | active << 19 | SKIP_ONE << 5 | G0, RD);
-            let lane = index << (size - memory);
-            self.access_memory(Self::lane_store(memory, lane), zt, true);
+            let half = halves[(index / elements_of_half) as usize];
+            let lane = index % elements_of_half << (size - memory);
+            self.access_memory(Self::lane_store(memory, lane), half, true);
             if index + 1 != elements {
                 self.general(ADD_IMMEDIATE | 1 << memory << 10 | G2 << 5 | G2, RD | RN);
             }

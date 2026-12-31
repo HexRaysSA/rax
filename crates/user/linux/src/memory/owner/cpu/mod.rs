@@ -377,6 +377,18 @@ impl A32AddressSpace for OwnerMemory {
     fn a32_reports_code_changes(&self) -> bool {
         <Self as CpuAddressSpace>::reports_code_changes(self)
     }
+
+    /// The mappings of a process have no devices, so each page that the owner
+    /// translates is RAM. As for an access itself, the owner gives the page
+    /// memory if it has none.
+    fn a32_is_ram(&self, va_page: u64, write: bool) -> bool {
+        let access = if write {
+            MemoryAccessKind::Write
+        } else {
+            MemoryAccessKind::Read
+        };
+        <Self as FlatTranslation>::translate(self, va_page, access).is_ok()
+    }
 }
 
 impl FlatTranslation for OwnerMemory {

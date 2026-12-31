@@ -9,7 +9,9 @@
 //! tries the last page that was accessed through the same base register. The
 //! lookup in the whole table then is out of line, and makes its page the last
 //! one. It also counts such changes, so that the runtime can find the accesses
-//! for [`Aarch64X86_64Lowerer::set_scattered_accesses`].
+//! for [`Aarch64X86_64Lowerer::set_scattered_accesses`]. In a memory with allocation
+//! tags, an access whose page is not in the whole table looks at one with the tags of
+//! pages instead, see `tagged_pages`.
 //!
 //! [`A64FastTlbEntry`]: crate::abi::aarch64::A64FastTlbEntry
 
@@ -26,9 +28,13 @@ use super::homes::StateWord;
 use super::{ACC, Aarch64X86_64Lowerer, RHS, STATE};
 
 /// Opcode of the 8-bit form of ADD.
-const ADD_OPCODE: u8 = 0x00;
+pub(super) const ADD_OPCODE: u8 = 0x00;
+/// Opcode of the 8-bit form of AND.
+pub(super) const AND_OPCODE: u8 = 0x20;
 /// Opcode of the 8-bit form of SUB.
 const SUB_OPCODE: u8 = 0x28;
+/// Opcode of the 8-bit form of XOR.
+pub(super) const XOR_OPCODE: u8 = 0x30;
 /// Opcode of the 8-bit form of CMP.
 const CMP_OPCODE: u8 = 0x38;
 /// SUB in the ModRM byte of the forms with an immediate operand.
@@ -89,6 +95,18 @@ impl TlbTable {
     }
 }
 
+/// The guest memory of an access.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GuestRange {
+    pub(super) guest_pc: u64,
+    pub(super) address: PhysReg,
+    /// Size in bytes, 1 to 256.
+    pub(super) size: i64,
+    pub(super) table: TlbTable,
+    /// The address is a multiple of `size`.
+    pub(super) aligned: bool,
+}
+
 /// An access whose page is not the last one of its base register.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RecentMiss {
@@ -135,9 +153,19 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
+    /// Add the address of `table` to `register`.
+    pub(super) fn emit_add_table(&mut self, register: PhysReg, table: TlbTable) {
+        if let Some(host) = self.table_register(table) {
+            self.asm().emit_add_rr(register, host, OpWidth::W64);
+        } else {
+            let pointer = self.table_pointer(table);
+            self.emit_alu_operand(ADD_OPCODE, register, pointer);
+        }
+    }
+
     /// `register = register op [mem]` for the ALU operation with the 8-bit
     /// opcode `opcode`.
-    fn emit_alu_operand(&mut self, opcode: u8, register: PhysReg, mem: Mem) {
+    pub(super) fn emit_alu_operand(&mut self, opcode: u8, register: PhysReg, mem: Mem) {
         debug_assert!(mem.index.is_none());
         self.asm().emit_alu_mem_disp(
             opcode,
@@ -186,41 +214,59 @@ impl Aarch64X86_64Lowerer {
         e.emit_and_ri(register, -4096, OpWidth::W64);
     }
 
-    /// Look up `size` bytes at `address`. Returns the host memory operand and
-    /// the jump of a miss. Uses `ACC`, which is the base of the operand, and
-    /// `RHS`, which is free after the lookup.
+    /// Look up `size` bytes at `address` for the access at `guest_pc`. Returns the
+    /// host memory operand and the jump of a miss. Uses `ACC`, which is the base of
+    /// the operand, and `RHS`, which is free after the lookup.
     pub(super) fn emit_tlb_lookup(
         &mut self,
+        guest_pc: u64,
         address: PhysReg,
         size: i64,
         write: bool,
-    ) -> (Mem, usize) {
-        self.emit_table_lookup(address, size, TlbTable::new(write, false))
+    ) -> Result<(Mem, usize), LowerError> {
+        self.emit_range_lookup(GuestRange {
+            guest_pc,
+            address,
+            size,
+            table: TlbTable::new(write, false),
+            aligned: false,
+        })
     }
 
     /// [`Self::emit_tlb_lookup`] in any of the tables.
-    pub(super) fn emit_table_lookup(
+    pub(super) fn emit_range_lookup(
         &mut self,
-        address: PhysReg,
-        size: i64,
-        table: TlbTable,
-    ) -> (Mem, usize) {
+        range: GuestRange,
+    ) -> Result<(Mem, usize), LowerError> {
+        let GuestRange { address, size, .. } = range;
         self.emit_entry_offset(address);
-        if let Some(host) = self.table_register(table) {
-            self.asm().emit_add_rr(ACC, host, OpWidth::W64);
-        } else {
-            let pointer = self.table_pointer(table);
-            self.emit_alu_operand(ADD_OPCODE, ACC, pointer);
-        }
+        self.emit_add_table(ACC, range.table);
         self.emit_last_page(RHS, address, size);
         self.emit_alu_operand(CMP_OPCODE, RHS, Mem::at(ACC, 0));
-        let miss = self.emit_jcc_placeholder(X86Cond::Ne);
         let addend = A64FastTlbEntry::HOST_ADDEND_OFFSET;
+        if self.tagged_memory.is_none() {
+            let miss = self.emit_jcc_placeholder(X86Cond::Ne);
+            self.asm().emit_mov_rm(ACC, ACC, addend, OpWidth::W64);
+            return Ok((Self::host_operand(address), miss));
+        }
+
+        let found = self.emit_jcc_placeholder(X86Cond::E);
+        let mut misses = Vec::new();
+        self.emit_tagged_lookup(range, &mut misses)?;
+        let done = self.emit_jmp_placeholder();
+        for miss in misses {
+            self.patch_rel32_to_current(miss)?;
+        }
+        let miss = self.emit_jmp_placeholder();
+        self.patch_rel32_to_current(found)?;
         self.asm().emit_mov_rm(ACC, ACC, addend, OpWidth::W64);
-        (Self::host_operand(address), miss)
+        self.patch_rel32_to_current(done)?;
+        Ok((Self::host_operand(address), miss))
     }
 
-    fn host_operand(address: PhysReg) -> Mem {
+    /// The memory at the guest address in `address` if `ACC` has its distance from the
+    /// host address.
+    pub(super) fn host_operand(address: PhysReg) -> Mem {
         Mem {
             base: ACC,
             index: Some(address),
@@ -237,13 +283,14 @@ impl Aarch64X86_64Lowerer {
         size: i64,
         write: bool,
         register: Option<u8>,
-    ) -> (Mem, usize) {
+    ) -> Result<(Mem, usize), LowerError> {
         let compares = self.recent_pages
             && !self.emitting_cold_path
             && size <= i64::from(A64RecentPages::LONGEST)
+            && self.tagged_memory.is_none()
             && !self.scattered_accesses.contains(&guest_pc);
         let Some(register) = register.filter(|_| compares) else {
-            return self.emit_tlb_lookup(address, size, write);
+            return self.emit_tlb_lookup(guest_pc, address, size, write);
         };
         let table = TlbTable::new(write, false);
         let recent = A64FastTlbTable::RECENT_OFFSET;
@@ -265,7 +312,7 @@ impl Aarch64X86_64Lowerer {
             guest_pc,
         };
         self.recent_misses.insert(miss, entry);
-        (Self::host_operand(address), miss)
+        Ok((Self::host_operand(address), miss))
     }
 
     /// Look up an access in the whole table. Its register or `RHS` still points
@@ -313,20 +360,27 @@ impl Aarch64X86_64Lowerer {
     /// and leaves the host address in `result` otherwise. Uses `ACC` and `RHS`.
     pub(super) fn emit_aligned_tlb_lookup(
         &mut self,
+        guest_pc: u64,
         address: PhysReg,
         size: i64,
         write: bool,
         result: PhysReg,
-    ) -> Vec<usize> {
+    ) -> Result<Vec<usize>, LowerError> {
         let mut misses = Vec::with_capacity(2);
         if size > 1 {
             self.asm().emit_test_ri(address, size - 1, OpWidth::W32);
             misses.push(self.emit_jcc_placeholder(X86Cond::Ne));
         }
-        let (mem, miss) = self.emit_tlb_lookup(address, size, write);
+        let (mem, miss) = self.emit_range_lookup(GuestRange {
+            guest_pc,
+            address,
+            size,
+            table: TlbTable::new(write, false),
+            aligned: true,
+        })?;
         misses.push(miss);
         self.asm()
             .emit_lea_sib(result, Some(mem.base), address, 1, 0);
-        misses
+        Ok(misses)
     }
 }

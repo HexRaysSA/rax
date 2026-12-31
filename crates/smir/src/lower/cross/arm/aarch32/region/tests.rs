@@ -2,10 +2,15 @@
 //! interpreter in `rax-isa-arm`, which owns both.
 
 use super::op::{
-    AluKind, CalloutFlow, Dest, Exclusive, Insn, ItState, Op, Operand2, PcWrite, ShiftKind, Value,
-    flags,
+    Accumulator, AluKind, CalloutFlow, Dest, Exclusive, Insn, ItState, LongProduct, Op, Operand2,
+    PcWrite, ShiftKind, Value, flags,
 };
-use super::{Block, Class, Region, RegionConfig, ServiceKind, compile, decode};
+use super::{
+    Accumulators, Block, Class, Region, RegionConfig, SavedStatus, ServiceKind, SingleTransfer,
+    compile, decode,
+};
+use crate::abi::aarch32::region::{A32_IT_MASK_STATUS, A32_IT_STATUS, a32_jump_target};
+use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::{Condition, Decoder};
 
@@ -21,10 +26,14 @@ pub(super) fn config(profile: Aarch32CoreProfile) -> RegionConfig {
         hypervisor: false,
         banks_stack: false,
         saved_status: None,
+        changes_state: false,
+        eret_keeps_masks: false,
         plain_status: true,
         shared: false,
         foreign_code_changes: false,
         jazelle: false,
+        accumulators: Accumulators::None,
+        plain_system_registers: false,
         baseline_host: false,
         fp: super::FpConfig::default(),
     }
@@ -122,18 +131,222 @@ fn only_effects_with_a_time_need_the_interpreter() {
             }
         }
     }
-    for word in [0xe320_f002, 0xe320_f003, 0xe160_0070] {
-        // wfe; wfi; smc #0
-        let insn = a32_under(&privileged(v7), word, 0x8000);
-        assert_eq!(insn.op, Op::Callout(Ends), "{word:#010x}");
+    // wfe; wfi; sev. Their encodings do nothing before ARMv6.
+    let hints = [
+        (0xe320_f002, Op::System(Falls)),
+        (0xe320_f003, Op::Callout(Ends)),
+        (0xe320_f004, Op::System(Falls)),
+    ];
+    for (word, op) in hints {
+        let decode = |profile| a32_under(&privileged(profile), word, 0x8000).op;
+        assert_eq!(decode(v7), op, "{word:#010x}");
+        assert_eq!(decode(v5), Op::Nop, "{word:#010x}");
     }
     // The debug communications channel, which only the ARM926 has here:
     // mrc p14, 0, r0, c0, c0, 0; mcr p14, 0, r0, c1, c0, 0
     for word in [0xee10_0e10, 0xee01_0e10] {
-        let of = |profile| a32_under(&privileged(profile), word, 0x8000).op;
-        assert_eq!(of(v5), Op::Callout(Falls), "{word:#010x}");
-        assert_eq!(of(v7), Op::System(Falls), "{word:#010x}");
+        for profile in [v5, v7] {
+            let op = a32_under(&privileged(profile), word, 0x8000).op;
+            assert_eq!(op, Op::System(Falls), "{word:#010x}");
+        }
     }
+}
+
+/// Native code takes a supervisor call from User mode, and it returns from the
+/// exceptions of a mode that has an SPSR, an SP and an LR of its own. The
+/// runtime does both where the CPU has another state, and the first time.
+#[test]
+fn supervisor_calls_and_exception_returns_have_host_code() {
+    let v7 = Aarch32CoreProfile::cortex_a32_v8a32();
+    let user = RegionConfig {
+        changes_state: true,
+        ..config(v7)
+    };
+    let handler = RegionConfig {
+        privileged: true,
+        user_or_system: false,
+        banks_stack: true,
+        saved_status: Some(SavedStatus {
+            readable: u32::MAX,
+            writable: u32::MAX,
+        }),
+        ..user
+    };
+    let calls = [0xef00_0000]; // svc #0
+    let returns = [
+        0xe1b0_f00e, // movs pc, lr
+        0xe25e_f004, // subs pc, lr, #4
+        0xe8fd_9fff, // ldm sp!, {r0-r12, pc}^
+        0xe8dd_8001, // ldm sp, {r0, pc}^
+    ];
+    let without = |config: RegionConfig| RegionConfig {
+        changes_state: false,
+        ..config
+    };
+    let system = RegionConfig {
+        user_or_system: true,
+        banks_stack: false,
+        saved_status: None,
+        ..handler
+    };
+    let cases = [
+        (user, &calls[..], true),
+        (handler, &returns[..], true),
+        (without(user), &calls[..], false),
+        (without(handler), &returns[..], false),
+        // The handler of the call has its own LR and SPSR, which this mode
+        // would lose.
+        (handler, &calls[..], false),
+        (system, &returns[..], false),
+    ];
+    for (config, words, is_native) in cases {
+        for &word in words {
+            let block = a32_block(&config, 0x8000, &[word]);
+            assert_eq!(block.insns[0].op.changes_state(), is_native, "{word:#x}");
+            let region = Region {
+                blocks: vec![block],
+            };
+            let compiled = compile(&region, &config, 0);
+            let class = if is_native {
+                Class::Native
+            } else {
+                Class::Helper
+            };
+            assert_eq!(compiled.classes, [class], "{word:#x}");
+            // The runtime also serves the access of a load that returns.
+            let is_served = compiled
+                .sites
+                .iter()
+                .all(|site| matches!(site.kind, ServiceKind::System | ServiceKind::Access { .. }));
+            assert_eq!(compiled.sites.len(), 1, "{word:#x}");
+            assert!(is_served, "{word:#x}: {:?}", compiled.sites[0].kind);
+        }
+    }
+
+    // T32 subs pc, lr, #4, and the same with zero, which is ERET.
+    for (word, is_eret) in [(0x8f04_f3de_u32, false), (0x8f00_f3de, true)] {
+        for eret_keeps_masks in [false, true] {
+            let config = RegionConfig {
+                eret_keeps_masks,
+                ..handler
+            };
+            let decoded = Decoder::new_thumb().decode(&word.to_le_bytes()).unwrap();
+            let op = decode::decode(&decoded, 0x8000, ItState::default(), &config).op;
+            let is_native = !(is_eret && eret_keeps_masks);
+            assert_eq!(op.changes_state(), is_native, "{word:#x}: {op:?}");
+        }
+    }
+}
+
+/// The exception of an undefined instruction ends the region at once, without
+/// an attempt to execute it.
+#[test]
+fn instructions_of_missing_units_raise_an_exception() {
+    let of = |config: &RegionConfig, word| {
+        let decoded = Decoder::new_arm().decode(&u32::to_le_bytes(word)).unwrap();
+        decode::decode(&decoded, 0x8000, ItState::default(), config)
+    };
+    let v7 = Aarch32CoreProfile::cortex_a32_v8a32();
+    let v5 = Aarch32CoreProfile::arm926ejs(false);
+    let xscale = Aarch32CoreProfile::for_isa(Aarch32Isa::Xscale);
+    let wireless = Aarch32CoreProfile::for_isa(Aarch32Isa::Iwmmxt);
+    let with = |accumulators, profile| RegionConfig {
+        accumulators,
+        ..config(profile)
+    };
+    let none = Accumulators::None;
+    let cases = [
+        (with(none, v7), 0xe160_0070, true),     // smc #0
+        (with(none, v7), 0xee01_0102, true),     // cdp p1, 0, c0, c1, c2, 0
+        (with(none, v5), 0xed90_1200, true),     // ldc p2, c1, [r0]
+        (with(none, v5), 0xec41_0000, true),     // mcrr p0, 0, r0, r1, c0
+        (with(none, v5), 0xee01_0310, true),     // mcr p3, 0, r0, c1, c0, 0
+        (with(none, v5), 0xee01_0f10, false),    // mcr p15, 0, r0, c1, c0, 0
+        (with(none, xscale), 0xee20_2011, true), // mia acc0, r1, r2
+        (with(Accumulators::Acc0, xscale), 0xee20_2011, false),
+        (with(Accumulators::Acc0, xscale), 0xed90_1000, true), // wldrb wr1, [r0]
+        (
+            with(Accumulators::DataRegisters, wireless),
+            0xed90_1000,
+            false,
+        ),
+        (
+            with(Accumulators::DataRegisters, wireless),
+            0xed90_1200,
+            true,
+        ),
+    ];
+    for (config, word, raises) in cases {
+        let insn = of(&config, word);
+        assert_eq!(insn.op == Op::Raise, raises, "{word:#010x}");
+        assert_eq!(insn.condition, None, "{word:#010x}");
+        let insn = of(&config, word & 0x0fff_ffff);
+        assert_eq!(insn.op == Op::Raise, raises, "{word:#010x}");
+        assert_eq!(insn.condition, Some(Condition::EQ), "{word:#010x}");
+    }
+    // A privileged mode of a later core can access any coprocessor.
+    let privileged = RegionConfig {
+        privileged: true,
+        ..config(v7)
+    };
+    let mcr_p3 = 0xee01_0310;
+    assert_eq!(of(&config(v7), mcr_p3).op, Op::Raise);
+    assert_eq!(of(&privileged, mcr_p3).op, Op::System(CalloutFlow::Falls));
+}
+
+#[test]
+fn accumulator_instructions_have_host_code() {
+    let xscale = Aarch32CoreProfile::for_isa(Aarch32Isa::Xscale);
+    let wireless = Aarch32CoreProfile::for_isa(Aarch32Isa::Iwmmxt);
+    let of = |accumulators, profile, word| {
+        let config = RegionConfig {
+            accumulators,
+            ..config(profile)
+        };
+        a32_under(&config, word, 0x8000).op
+    };
+    let halves = |n_top, m_top| LongProduct::Halves { n_top, m_top };
+    let products = [
+        (0xee20_2011, LongProduct::Words),
+        (0xee28_2011, LongProduct::Pairs),
+        (0xee2c_2011, halves(false, false)),
+        (0xee2d_2011, halves(false, true)),
+        (0xee2e_2011, halves(true, false)),
+        (0xee2f_2011, halves(true, true)),
+    ];
+    for (word, product) in products {
+        let of_register = |accumulator| Op::Accumulate {
+            accumulator,
+            rn: 1,
+            rm: 2,
+            product,
+        };
+        let op = of(Accumulators::Acc0, xscale, word);
+        assert_eq!(op, of_register(Accumulator::Acc0), "{word:#010x}");
+        let op = of(Accumulators::DataRegisters, wireless, word | 0x120);
+        assert_eq!(op, of_register(Accumulator::Data(9)), "{word:#010x}");
+        // An XScale has only one accumulator, and the PC is no operand.
+        for word in [word | 0x20, word | 0xf, word | 0xf000] {
+            let op = of(Accumulators::Acc0, xscale, word);
+            assert_eq!(op, Op::System(CalloutFlow::Falls), "{word:#010x}");
+        }
+    }
+    let read = Op::ReadAccumulator {
+        accumulator: Accumulator::Acc0,
+        lo: 3,
+        hi: 4,
+    };
+    let write = Op::WriteAccumulator {
+        accumulator: Accumulator::Data(15),
+        lo: 3,
+        hi: 4,
+    };
+    assert_eq!(of(Accumulators::Acc0, xscale, 0xec54_3000), read);
+    let op = of(Accumulators::DataRegisters, wireless, 0xec44_300f);
+    assert_eq!(op, write);
+    // mra r3, r3, acc0 is undefined.
+    let op = of(Accumulators::Acc0, xscale, 0xec53_3000);
+    assert_eq!(op, Op::System(CalloutFlow::Falls));
 }
 
 /// BXJ enters the Jazelle state only while JMCR.JE is one.
@@ -223,6 +436,33 @@ fn it_state_advances_through_a_block() {
     }
     assert_eq!(conditions, [Condition::EQ, Condition::EQ, Condition::NE]);
     assert_eq!(state, ItState::default());
+}
+
+#[test]
+fn a_status_has_the_state_of_a_block() {
+    assert_eq!(ItState(0xff).status(), A32_IT_STATUS);
+    assert_eq!(ItState(0x0f).status(), A32_IT_MASK_STATUS);
+    for state in (0..=u8::MAX).map(ItState) {
+        assert_eq!(ItState::of_status(state.status()), state);
+        assert_eq!(ItState::of_status(state.status() | !A32_IT_STATUS), state);
+    }
+}
+
+/// The link register of a supervisor call has the address after the call, and
+/// the SPSR the state of the block for this address.
+#[test]
+fn a_supervisor_call_splits_an_it_block() {
+    let config = RegionConfig {
+        changes_state: true,
+        ..config(Aarch32CoreProfile::cortex_a32_v8a32())
+    };
+    let svc = Decoder::new_thumb().decode(&[0x00, 0xdf]).unwrap();
+    for (it, after) in [(0, 0), (0x08, 0), (0x02, 0x04), (0x1f, 0x1e)] {
+        let op = decode::decode(&svc, 0x8000, ItState(it), &config).op;
+        let link = a32_jump_target(0x8002 | 1, ItState(after).status());
+        assert_eq!(op, Op::SupervisorCall { link }, "{it:#x}");
+        assert!(op.splits_it_block() && op.changes_state());
+    }
 }
 
 #[test]
@@ -348,6 +588,7 @@ pub(super) fn a32_block(config: &RegionConfig, pc: u32, words: &[u32]) -> Block 
         pc,
         thumb: false,
         insns,
+        end_it: ItState::default(),
     }
 }
 
@@ -492,6 +733,11 @@ fn every_instruction_has_a_class_and_a_service_site_if_it_needs_one() {
         .collect();
     // The accesses share a translation. Their sites are in the copy of the
     // code that runs when it is missing.
+    let register = SingleTransfer {
+        register: 0,
+        is_signed: false,
+        writeback: None,
+    };
     assert_eq!(
         kinds,
         [
@@ -501,7 +747,9 @@ fn every_instruction_has_a_class_and_a_service_site_if_it_needs_one() {
                 5,
                 ServiceKind::Access {
                     size: 4,
-                    write: false
+                    write: false,
+                    as_user: false,
+                    single: Some(register),
                 }
             ),
             (
@@ -509,10 +757,68 @@ fn every_instruction_has_a_class_and_a_service_site_if_it_needs_one() {
                 3,
                 ServiceKind::Access {
                     size: 4,
-                    write: true
+                    write: true,
+                    as_user: false,
+                    single: Some(register),
                 }
             ),
         ]
     );
     assert_eq!(compiled.blocks.len(), 1);
+}
+
+/// The runtime does the access of an instruction that changes nothing but core
+/// registers itself, and it needs these registers for that.
+#[test]
+fn service_sites_name_the_registers_of_a_single_access() {
+    let transfer = |register, is_signed| {
+        Some(SingleTransfer {
+            register,
+            is_signed,
+            writeback: None,
+        })
+    };
+    let written_back = |register, base, offset| {
+        Some(SingleTransfer {
+            register,
+            is_signed: false,
+            writeback: Some((base, offset)),
+        })
+    };
+    let cases = [
+        (0xe591_3004, transfer(3, false)),  // ldr r3, [r1, #4]
+        (0xe7d1_e002, transfer(14, false)), // ldrb lr, [r1, r2]
+        (0xe1d1_30b4, transfer(3, false)),  // ldrh r3, [r1, #4]
+        (0xe1d1_30d4, transfer(3, true)),   // ldrsb r3, [r1, #4]
+        (0xe1d1_d0f4, transfer(13, true)),  // ldrsh sp, [r1, #4]
+        (0xe5c1_3004, transfer(3, false)),  // strb r3, [r1, #4]
+        // The address of a pre-indexed access is the new value of the base.
+        (0xe5b1_3004, written_back(3, 1, 0)), // ldr r3, [r1, #4]!
+        (0xe7b1_3002, written_back(3, 1, 0)), // ldr r3, [r1, r2]!
+        (0xe481_3004, written_back(3, 1, 4)), // str r3, [r1], #4
+        (0xe411_3004, written_back(3, 1, 4u32.wrapping_neg())), // ldr r3, [r1], #-4
+        (0xe4b1_3000, transfer(3, false)),    // ldrt r3, [r1], #0
+        (0xe691_3002, None),                  // ldr r3, [r1], r2
+        (0xe591_f004, None),                  // ldr pc, [r1, #4]
+        (0xe581_f004, None),                  // str pc, [r1, #4]
+        (0xe891_0008, None),                  // ldm r1, {r3}
+    ];
+    let config = config(Aarch32CoreProfile::cortex_a32_v8a32());
+    for (word, expected) in cases {
+        let region = Region {
+            blocks: vec![a32_block(&config, 0x8000, &[word, 0xeaff_fffd])],
+        };
+        let compiled = compile(&region, &config, 0);
+        let single = compiled.sites.iter().find_map(|site| match site.kind {
+            ServiceKind::Access { single, .. } => Some(single),
+            _ => None,
+        });
+        assert_eq!(single, Some(expected), "{word:#010x}");
+    }
+
+    let extended = |bytes, size| transfer(0, true).map(|single| single.extend(bytes, size));
+    assert_eq!(extended(0x80, 1), Some(0xffff_ff80));
+    assert_eq!(extended(0x7f, 1), Some(0x7f));
+    assert_eq!(extended(0x8000, 2), Some(0xffff_8000));
+    assert_eq!(extended(0x8000_0000, 4), Some(0x8000_0000));
 }

@@ -59,6 +59,32 @@ fn events_are_sent_and_found_inside_a_region() {
     }
 }
 
+/// A `DSB` waits for the other CPUs if there is a `TLBI` or `IC` to complete. In
+/// either case, it is part of the region.
+#[test]
+fn barriers_of_a_cluster_run_inside_a_region() {
+    const DSB_ISHST: u32 = 0xd503_3a9f;
+    const DSB_ISH_NXS: u32 = 0xd503_3a3f;
+    const TLBI_VAE1IS_X2: u32 = 0xd508_8322;
+    for words in [
+        &[DSB_ISHST][..],
+        &[DSB_ISH_NXS],
+        &[DSB_ISHST, TLBI_VAE1IS_X2, DSB_ISHST],
+    ] {
+        let context = format!("{words:x?}");
+        let coherency = Arc::new(Aarch64ClusterCoherency::new(2));
+        let cpu = compare(&context, Setup::at(1), &loop_of(words), |cpu| {
+            cpu.bind_cluster_coherency(Arc::clone(&coherency));
+            cpu.set_x(3, ROUNDS);
+            cpu.set_x(2, USER_DATA >> 12);
+        });
+        assert!(!took_exception(&cpu), "{context}");
+        assert!(!cpu.jit.broadcasts_pending, "{context}");
+        let helped = ROUNDS * words.len() as u64;
+        assert_eq!(helped_and_interpreted(&cpu), (helped, 0), "{context}");
+    }
+}
+
 #[test]
 fn maintenance_and_register_accesses_keep_the_vector_registers() {
     // (words, how many of them need the CPU, name)

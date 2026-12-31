@@ -416,6 +416,9 @@ mod software_cpu {
 
     const ITERATIONS: u64 = 5;
     const NATIVE_BUDGET: u64 = 4096;
+    /// `udf #0` behind a program. Native code ends in front of it. It would execute
+    /// `brk #0`, which only enters the exception handler.
+    const END: u32 = 0;
 
     /// Every FMOV and FCSEL size and the literal loads, in one loop.
     const LOOP: &[u32] = &[
@@ -442,7 +445,7 @@ mod software_cpu {
         0x8b0b_0021, // add x1, x1, x11
         0xd100_0694, // sub x20, x20, #1
         0xb5ff_fd54, // cbnz x20, loop
-        0xd420_0000, // brk #0
+        END,
         0x89ab_cdef, // one:
         0x8123_4567,
         0x7654_3210, // two:
@@ -490,12 +493,12 @@ mod software_cpu {
     #[test]
     fn unlifted_neighbours_stay_in_the_region() {
         // LDR S0 (literal) is not lifted. The region has another way to run it
-        // and ends at the breakpoint.
+        // and ends behind it.
         let program = [
             0x9e67_0021, // fmov d1, x1
             0x9100_0529, // add x9, x9, #1
             0x1c00_0040, // ldr s0, literal
-            0xd420_0000, // brk #0
+            END,
             0xc0de_cafe,
         ];
         let state = initial_state(0x8123_abcd_4567_fedc);
@@ -519,7 +522,7 @@ mod software_cpu {
             0xd282_f201, // movz x1, #0x1790
             0x8b01_0175, // add x21, x11, x1
             0x9e67_0022, // fmov d2, x1
-            0xd420_0000, // brk #0
+            END,
         ];
         let state = initial_state(0x8123_abcd_4567_fedc);
         let mut native = cpu(half_precision_config(), &program, &state, true);
@@ -548,7 +551,7 @@ mod software_cpu {
             (0x1ee0_4020, from_vector),  // fmov h0, h1
             (0x1ee2_1c20, from_vector),  // fcsel h0, h1, h2, ne
         ] {
-            let program = [0x9100_0529, word, 0xd420_0000]; // add x9, x9, #1; word; brk
+            let program = [0x9100_0529, word, END]; // add x9, x9, #1; word
             let state = initial_state(0x8123_abcd_4567_fedc);
             let mut expected = state.clone();
             expected.x[9] = expected.x[9].wrapping_add(1);

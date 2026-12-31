@@ -302,6 +302,8 @@ impl AArch64Cpu {
             return (self.step_system_interpreted(fault_exit), 1);
         }
         let caches = self.jit_open_caches();
+        // Verification runs a region twice, and leaves these to the interpreter.
+        self.jit.takes_exceptions = !self.jit_verifies_run();
         self.jit.interpreter_uses_tlb = true;
         let outcome = self.jit_step_system(budget, fault_exit);
         self.jit.interpreter_uses_tlb = false;

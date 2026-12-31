@@ -186,6 +186,7 @@ impl CoreCheckpoint {
             // The owner of the target observes it, or not.
             attempts: _,
             access_log: _,
+            skips_tag_checks: _,
             halted,
             wfi,
             wfe,
@@ -271,6 +272,10 @@ impl CoreCheckpoint {
             pauth_results: _,
             monitor: _,
             uses_host_monitor: _,
+            repeated_misses: _,
+            takes_exceptions: _,
+            levels: _,
+            mode_links: _,
         } = jit;
         let mut ordered_breakpoints: Vec<_> = breakpoints.iter().copied().collect();
         ordered_breakpoints.sort_unstable();

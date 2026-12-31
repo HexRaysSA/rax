@@ -61,7 +61,7 @@ impl X86_64Lowerer {
         ) else {
             return Ok(false);
         };
-        if !self.compact_code || self.shared_code.is_none() {
+        if self.shared_code.is_none() {
             return Ok(false);
         }
         self.unpublished_retirement = 0;

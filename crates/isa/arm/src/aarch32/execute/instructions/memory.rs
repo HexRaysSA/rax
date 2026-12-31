@@ -106,6 +106,59 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
     // Load/Store Operations
     // =========================================================================
 
+    /// Does what [`execute_for_vcpu`](Self::execute_for_vcpu) does for a load or
+    /// store that the core has in its current state.
+    pub(crate) fn execute_transfer(&mut self, insn: &DecodedInsn) -> ExecResult {
+        // The registers of another mode depend on the current one.
+        if Self::a32_s_bit(insn) && insn.raw & 0x0e00_0000 == 0x0800_0000 {
+            return self.execute_for_vcpu(insn);
+        }
+        self.cpu.instruction_size = insn.size;
+        if !self.condition_matches(insn) {
+            return ExecResult::Continue;
+        }
+        match insn.mnemonic {
+            Mnemonic::LDR
+            | Mnemonic::LDRB
+            | Mnemonic::LDRH
+            | Mnemonic::LDRSB
+            | Mnemonic::LDRSH
+            | Mnemonic::STR
+            | Mnemonic::STRB
+            | Mnemonic::STRH => self.exec_single_transfer(insn),
+            Mnemonic::LDP => self.exec_ldrd(insn),
+            Mnemonic::STP => self.exec_strd(insn),
+            Mnemonic::LDM | Mnemonic::LDMIA => self.exec_ldm_stm(insn, true, false, true),
+            Mnemonic::STM | Mnemonic::STMIA => self.exec_ldm_stm(insn, false, false, true),
+            _ => self.execute_for_vcpu(insn),
+        }
+    }
+
+    /// A load or store of one register, with the permissions of User mode if
+    /// the encoding asks for them. In Hyp mode, such an encoding is
+    /// UNPREDICTABLE and has these permissions as well.
+    pub(crate) fn exec_single_transfer(&mut self, insn: &DecodedInsn) -> ExecResult {
+        let as_user = insn.accesses_as_user() && self.cpu.is_privileged();
+        if as_user {
+            self.mem.set_user_access(true);
+        }
+        let result = match insn.mnemonic {
+            Mnemonic::LDR => self.exec_ldr(insn),
+            Mnemonic::LDRB => self.exec_ldrb(insn),
+            Mnemonic::LDRH => self.exec_ldrh(insn),
+            Mnemonic::LDRSB => self.exec_ldrsb(insn),
+            Mnemonic::LDRSH => self.exec_ldrsh(insn),
+            Mnemonic::STR => self.exec_str(insn),
+            Mnemonic::STRB => self.exec_strb(insn),
+            Mnemonic::STRH => self.exec_strh(insn),
+            _ => ExecResult::Undefined,
+        };
+        if as_user {
+            self.mem.set_user_access(false);
+        }
+        result
+    }
+
     pub(crate) fn exec_ldr(&mut self, insn: &DecodedInsn) -> ExecResult {
         let (t, address, writeback) = match self.decode_ldst_operands(insn) {
             Some(v) => v,
@@ -717,26 +770,18 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         let user_bank = s_bit && !exception_return && !self.cpu.is_user_or_system();
 
-        let mut addr = low;
         let mut branch_target = None;
-        for i in 0..16 {
-            if reglist & (1 << i) == 0 {
-                continue;
-            }
-            if is_load {
-                match self.mem.read_word(addr) {
-                    Ok(d) => {
-                        if i == 15 {
-                            branch_target = Some(d);
-                        } else if user_bank {
-                            self.write_user_bank_reg(i, d);
-                        } else {
-                            self.cpu.regs[i] = d;
-                        }
-                    }
-                    Err(e) => return ExecResult::MemoryFault(e),
+        if is_load {
+            branch_target = match self.load_register_list(reglist, low, n, user_bank) {
+                Ok(target) => target,
+                Err(e) => return ExecResult::MemoryFault(e),
+            };
+        } else {
+            let mut addr = low;
+            for i in 0..16 {
+                if reglist & (1 << i) == 0 {
+                    continue;
                 }
-            } else {
                 let val = if i == 15 {
                     self.store_reg_value(insn, 15)
                 } else if user_bank {
@@ -747,8 +792,8 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
                 if let Err(e) = self.mem.write_word(addr, val) {
                     return ExecResult::MemoryFault(e);
                 }
+                addr = addr.wrapping_add(4);
             }
-            addr = addr.wrapping_add(4);
         }
 
         // Writeback (suppressed for LDM when the base is in the loaded list).
@@ -769,6 +814,48 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
         } else {
             ExecResult::Continue
+        }
+    }
+
+    /// Loads the registers of `reglist` from the words at `address`, or those
+    /// of User mode if `user_bank` is set. Returns the word for the PC.
+    ///
+    /// The register `base` changes last. It can be in the list, and a data abort
+    /// leaves it as it was before the instruction (ARM DDI 0406C.d, "Effects of
+    /// data-aborted instructions"). The other registers with words before the
+    /// one that faults have their new values then.
+    fn load_register_list(
+        &mut self,
+        reglist: u16,
+        address: u32,
+        base: usize,
+        user_bank: bool,
+    ) -> Result<Option<u32>, MemoryError> {
+        let mut next = address;
+        let mut new_base = None;
+        let mut branch_target = None;
+        for register in (0..16usize).filter(|&register| reglist & 1 << register != 0) {
+            let word = self.mem.read_word(next)?;
+            next = next.wrapping_add(4);
+            if register == 15 {
+                branch_target = Some(word);
+            } else if register == base {
+                new_base = Some(word);
+            } else {
+                self.write_loaded_register(register, word, user_bank);
+            }
+        }
+        if let Some(word) = new_base {
+            self.write_loaded_register(base, word, user_bank);
+        }
+        Ok(branch_target)
+    }
+
+    fn write_loaded_register(&mut self, register: usize, word: u32, user_bank: bool) {
+        if user_bank {
+            self.write_user_bank_reg(register, word);
+        } else {
+            self.cpu.regs[register] = word;
         }
     }
 
@@ -949,7 +1036,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
 
         let sp = self.cpu.regs[13];
         let count = reglist.count_ones();
-        let mut address = if self.pre_v6_hw_unaligned() && !self.cpu.cp15.sctlr.a() {
+        let address = if self.pre_v6_hw_unaligned() && !self.cpu.cp15.sctlr.a() {
             sp & !3
         } else {
             if sp & 3 != 0 {
@@ -957,7 +1044,6 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             sp
         };
-        let mut branch_target = None;
         let s_bit = Self::a32_s_bit(insn);
         let exception_return = s_bit && (reglist & 0x8000) != 0 && !self.cpu.is_user_or_system();
         if exception_return && !self.exception_return_mode_admitted(self.current_spsr_bits()) {
@@ -965,23 +1051,10 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         }
         let user_bank = s_bit && !exception_return && !self.cpu.is_user_or_system();
 
-        for i in 0..16 {
-            if (reglist & (1 << i)) != 0 {
-                match self.mem.read_word(address) {
-                    Ok(data) => {
-                        if i == 15 {
-                            branch_target = Some(data);
-                        } else if user_bank {
-                            self.write_user_bank_reg(i, data);
-                        } else {
-                            self.cpu.regs[i] = data;
-                        }
-                        address = address.wrapping_add(4);
-                    }
-                    Err(e) => return ExecResult::MemoryFault(e),
-                }
-            }
-        }
+        let branch_target = match self.load_register_list(reglist, address, 13, user_bank) {
+            Ok(target) => target,
+            Err(e) => return ExecResult::MemoryFault(e),
+        };
 
         self.cpu.regs[13] = sp.wrapping_add(count * 4);
 

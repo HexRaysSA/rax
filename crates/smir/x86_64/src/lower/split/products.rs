@@ -181,7 +181,7 @@ impl Split<'_> {
         );
         self.half_op(VPXOR, limit, limit, dwords(0x7FFF_FFFF));
         self.half_op(compare_equal(4), carries, carries, dwords(0));
-        let (value_operand, exact) = (Operand::Register(value), carries << 4);
+        let (value_operand, exact) = (Operand::Register(value), Self::field(carries));
         self.half_op_imm(VBLENDVPS, value, limit, value_operand, exact);
         Ok(value)
     }
@@ -277,7 +277,7 @@ impl Split<'_> {
         self.half_op_imm(SHIFT_DWORDS, ARITHMETIC, other, old, 31);
         self.half_op(VPXOR, other, other, dwords(0x7FFF_FFFF));
         let limit = Operand::Register(other);
-        self.half_op_imm(VBLENDVPS, value, value, limit, overflow << 4);
+        self.half_op_imm(VBLENDVPS, value, value, limit, Self::field(overflow));
         Ok(value)
     }
 

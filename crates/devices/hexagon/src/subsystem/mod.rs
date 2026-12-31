@@ -125,6 +125,11 @@ impl Subsystem {
         self.vic.acknowledge(cleared)
     }
 
+    /// Lines for which `acknowledge` returns a signal.
+    pub fn successor_lines(&self) -> u32 {
+        self.vic.successor_lines()
+    }
+
     fn route_timers(&mut self, old: [bool; 3]) -> Option<Signal> {
         let new = self.timer.outputs();
         if old == new {

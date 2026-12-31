@@ -14,6 +14,9 @@
 //! - `TTBR1` translates the upper half, which belongs to the kernel. It outlives
 //!   a switch unless the ASID changes and one of the cached translations is not
 //!   global.
+//! - Every exception level has its own TLBs and links. Those of another translation
+//!   regime therefore stay when an exception or a return leaves it. The first `TLBI`
+//!   takes them, whichever regime it is for.
 //! - A `TLBI` also applies to the address spaces that were set aside.
 //! - Compiled code depends on the mapping of the pages it was read from. A
 //!   `TLBI` for another page leaves it alone.
@@ -184,6 +187,30 @@ struct AddressSpace {
     last_use: u64,
 }
 
+/// A translation regime.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Regime {
+    /// EL1 and EL0.
+    #[default]
+    El1,
+    El2,
+    El3,
+    /// EL2 with `HCR_EL2.E2H`, and EL0 below it. EL0 then has the TLBs and links
+    /// that are those of the first regime otherwise.
+    Host,
+}
+
+/// The address spaces of a regime that the CPU has left. Its TLBs and links stay
+/// where they are, because every exception level has its own ones.
+struct LeftRegime {
+    /// The controls that it had. `None` if nothing is known about its mappings,
+    /// and the TLBs and links are empty.
+    controls: Option<MmuConfig>,
+    current: AddressSpaceId,
+    mappings: [Mappings; 2],
+    set_aside: Vec<AddressSpace>,
+}
+
 /// The current address space and those that were set aside.
 pub(crate) struct AddressSpaces {
     current: AddressSpaceId,
@@ -191,6 +218,10 @@ pub(crate) struct AddressSpaces {
     /// space are those of the CPU.
     mappings: [Mappings; 2],
     set_aside: Vec<AddressSpace>,
+    /// What the fields above are for.
+    regime: Regime,
+    /// The others of [`Regime::El1`], [`Regime::El2`] and [`Regime::El3`].
+    left: [Option<Box<LeftRegime>>; 3],
     switches: u64,
     /// The last generation of any mappings.
     last_generation: u64,
@@ -202,6 +233,8 @@ impl Default for AddressSpaces {
             current: Default::default(),
             mappings: [Mappings::new(1), Mappings::new(2)],
             set_aside: Vec::new(),
+            regime: Regime::default(),
+            left: Default::default(),
             switches: 0,
             last_generation: 2,
         }
@@ -216,6 +249,36 @@ impl AddressSpaces {
     fn next_generation(&mut self) -> u64 {
         self.last_generation += 1;
         self.last_generation
+    }
+
+    /// The address spaces of every regime that were set aside.
+    fn all_set_aside(&mut self) -> impl Iterator<Item = &mut AddressSpace> {
+        let left = self.left.iter_mut().flatten();
+        let others = left.flat_map(|regime| &mut regime.set_aside);
+        self.set_aside.iter_mut().chain(others)
+    }
+
+    /// Exchange the current address spaces with those of `regime`.
+    fn exchange(&mut self, regime: Regime) -> &mut LeftRegime {
+        let generations = [self.next_generation(), self.next_generation()];
+        let left = self.left[regime as usize].get_or_insert_with(|| {
+            Box::new(LeftRegime {
+                controls: None,
+                current: Default::default(),
+                mappings: generations.map(Mappings::new),
+                set_aside: Vec::new(),
+            })
+        });
+        std::mem::swap(&mut self.current, &mut left.current);
+        std::mem::swap(&mut self.mappings, &mut left.mappings);
+        std::mem::swap(&mut self.set_aside, &mut left.set_aside);
+        left
+    }
+
+    /// Whether something is known about the mappings of another regime.
+    fn knows_other_regimes(&self) -> bool {
+        let mut left = self.left.iter().flatten();
+        left.any(|regime| regime.controls.is_some())
     }
 }
 
@@ -241,15 +304,22 @@ impl Aarch64JitState {
     pub(in crate::aarch64) fn forget_translations(&mut self) {
         self.forget_tlb_entries();
         self.forget_code_checks();
-        for half in &mut self.spaces.mappings {
+        let spaces = &mut self.spaces;
+        for half in &mut spaces.mappings {
             half.clear(half.generation);
+        }
+        for regime in spaces.left.iter_mut().flatten() {
+            regime.controls = None;
+            for half in &mut regime.mappings {
+                half.clear(half.generation);
+            }
         }
     }
 
     /// Forget the pointers to pages, but not which mappings the code has.
     pub(super) fn forget_tlb_entries(&mut self) {
         self.fast_tlb.invalidate_all();
-        for space in &mut self.spaces.set_aside {
+        for space in self.spaces.all_set_aside() {
             space.tlb.clear();
         }
     }
@@ -258,21 +328,27 @@ impl Aarch64JitState {
     pub(super) fn forget_code_checks(&mut self) {
         self.forget_monitored_address();
         self.unlink_regions();
-        for half in Half::BOTH {
-            let generation = self.spaces.next_generation();
-            self.spaces.mappings[half as usize].restart(generation);
+        let spaces = &mut self.spaces;
+        let mut last_generation = spaces.last_generation;
+        let mut restart = |mappings: &mut Mappings| {
+            last_generation += 1;
+            mappings.restart(last_generation);
+        };
+        spaces.mappings.iter_mut().for_each(&mut restart);
+        for regime in spaces.left.iter_mut().flatten() {
+            regime.mappings.iter_mut().for_each(&mut restart);
         }
-        for index in 0..self.spaces.set_aside.len() {
-            let generation = self.spaces.next_generation();
-            self.spaces.set_aside[index].mappings.restart(generation);
+        for space in spaces.all_set_aside() {
+            restart(&mut space.mappings);
         }
+        spaces.last_generation = last_generation;
     }
 
     /// Let native code return at its next exit, and at every one that leads to a
     /// region which the runtime has not entered since.
     pub(super) fn unlink_regions(&mut self) {
         self.links.invalidate(None);
-        for space in &mut self.spaces.set_aside {
+        for space in self.spaces.all_set_aside() {
             self.links.invalidate_user(&mut space.links, None);
         }
     }
@@ -281,9 +357,23 @@ impl Aarch64JitState {
     /// those to compiled code and to reserved addresses.
     pub(crate) fn forget_stores(&mut self) {
         self.fast_tlb.invalidate_writes();
-        for space in &mut self.spaces.set_aside {
+        for space in self.spaces.all_set_aside() {
             space.tlb.clear_writes();
         }
+    }
+
+    /// Continue in the regime `next` instead of the current one, which has the
+    /// controls `current`. Returns those that `next` had when the CPU left it, if
+    /// its translations are still known.
+    fn switch_regime(&mut self, next: Regime, current: &MmuConfig) -> Option<MmuConfig> {
+        let previous = std::mem::replace(&mut self.spaces.regime, next);
+        if previous == Regime::Host || next == Regime::Host {
+            self.forget_translations();
+            return None;
+        }
+        self.forget_monitored_address();
+        self.spaces.exchange(previous).controls = Some(current.clone());
+        self.spaces.exchange(next).controls.take()
     }
 
     /// Forget the translations of the current lower half or of the upper half.
@@ -484,10 +574,32 @@ impl AArch64Cpu {
         self.jit.spaces.current = self.address_space_id(self.mmu.config());
     }
 
+    fn translation_regime(&self) -> Regime {
+        let controls = self.pauth_controls();
+        match controls.regime_el() {
+            1 => Regime::El1,
+            2 if controls.two_ranges() => Regime::Host,
+            2 => Regime::El2,
+            _ => Regime::El3,
+        }
+    }
+
     /// Follow the change of the translation controls from `before` to the current
     /// ones. Another process only has another lower half and another ASID.
     pub(in crate::aarch64) fn jit_translation_changed(&mut self, before: &MmuConfig) {
+        let regime = self.translation_regime();
         let after = self.mmu.config();
+        let resumed;
+        let before = if regime == self.jit.spaces.regime {
+            before
+        } else {
+            resumed = self.jit.switch_regime(regime, before);
+            let Some(before) = &resumed else {
+                self.jit.spaces.current = self.address_space_id(after);
+                return;
+            };
+            before
+        };
         if after == before {
             return;
         }
@@ -516,6 +628,14 @@ impl AArch64Cpu {
 
     /// Apply a `TLBI` of this CPU or of a peer.
     pub(in crate::aarch64) fn jit_invalidate_translations(&mut self, operation: TlbInvalidation) {
+        // The operation does not say which regime it is for.
+        let concerns_all =
+            operation != TlbInvalidation::Stores && self.jit.spaces.knows_other_regimes();
+        let operation = if concerns_all {
+            TlbInvalidation::All
+        } else {
+            operation
+        };
         match operation {
             TlbInvalidation::All => self.invalidate_jit_fast_tlb(),
             TlbInvalidation::AddressSpace(asid) => {

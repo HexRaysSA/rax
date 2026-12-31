@@ -28,6 +28,9 @@ pub struct FpAccessControls {
     pub cpacr: u64,
     pub cptr_el2: u64,
     pub cptr_el3: u64,
+    /// PSTATE.SM. SVE instructions need the access to SME while it is set
+    /// (`CheckSVEEnabled`, Arm XML 2025-12).
+    pub streaming: bool,
 }
 
 impl FpAccessControls {
@@ -72,9 +75,9 @@ impl FpAccessControls {
     }
 
     /// Check scalable-vector and FP controls in their architectural order at
-    /// each EL. The represented state is normal, non-streaming execution.
+    /// each EL.
     fn scalable_fault(self, class: FpAccessClass) -> Option<FpAccessTrap> {
-        let sme = class == FpAccessClass::Sme;
+        let sme = class == FpAccessClass::Sme || self.streaming;
         let shift = if sme { 24 } else { 16 };
         let trap_bit = if sme { 12 } else { 8 };
         let ec = if sme { 0x1d } else { 0x19 };

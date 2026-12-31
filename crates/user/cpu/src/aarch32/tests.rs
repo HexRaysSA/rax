@@ -532,6 +532,123 @@ fn data_stays_little_endian_after_a_write_of_the_e_bit() {
     }
 }
 
+/// Loops of A32 and T32 code with a system call in each round, which is in an IT
+/// block in T32 code. R0 has the number of calls and R3 that of rounds.
+const CALLS: [(bool, &[u32]); 2] = [
+    (
+        false,
+        &[
+            0xe283_3001, // loop: add r3, r3, #1
+            0xe313_0001, // tst r3, #1
+            0x1280_0001, // addne r0, r0, #1
+            0x1f00_0005, // svcne #5
+            0xe254_4001, // subs r4, r4, #1
+            0x1aff_fff9, // bne loop
+            0xef00_0000, // svc #0
+        ],
+    ),
+    (
+        true,
+        &[
+            0x3301,      // loop: adds r3, #1
+            0x0f01_f013, // tst.w r3, #1
+            0xbf1c,      // itt ne
+            0x3001,      // addne r0, #1
+            0xdf05,      // svcne #5
+            0x3c01,      // subs r4, #1
+            0xd1f7,      // bne loop
+            0xdf00,      // svc #0
+        ],
+    ),
+];
+
+/// A CPU in front of one of [`CALLS`].
+fn cpu_with_calls(is_thumb: bool, program: &[u32], rounds: u32) -> A32UserCpu {
+    let mut cpu = cpu_with_program(&[], rounds);
+    let code: Vec<u8> = program
+        .iter()
+        .flat_map(|&word| {
+            let is_halfword = is_thumb && word >> 16 == 0;
+            let length = if is_halfword { 2 } else { 4 };
+            word.to_le_bytes().into_iter().take(length)
+        })
+        .collect();
+    cpu.space().write_raw(CODE, &code).unwrap();
+    cpu.core_mut().cpsr.t = is_thumb;
+    cpu
+}
+
+#[test]
+fn system_calls_end_a_run_without_the_interpreter() {
+    const ROUNDS: u32 = 400;
+    for (is_thumb, program) in CALLS {
+        for budget in [9, 50, u64::MAX] {
+            let mut native = cpu_with_calls(is_thumb, program, ROUNDS);
+            let mut interpreted = cpu_with_calls(is_thumb, program, ROUNDS);
+            interpreted.set_jit(false);
+            let mut calls = 0;
+            loop {
+                let steps = native.continue_instructions(budget, None);
+                let expected = interpreted.continue_instructions(budget, None);
+                let context = format!("thumb={is_thumb}, runs of {budget}, call {calls}");
+                assert_eq!(steps.completed, expected.completed, "{context}");
+                assert_eq!(steps.exit, expected.exit, "{context}");
+                assert_eq!(native.core().regs, interpreted.core().regs, "{context}");
+                let status = [&native, &interpreted].map(|cpu| cpu.core().cpsr.to_u32());
+                assert_eq!(status[0], status[1], "{context}");
+                match steps.exit {
+                    None => {}
+                    Some(A32Exit::Svc { imm: 5, .. }) => calls += 1,
+                    Some(A32Exit::Svc { imm: 0, .. }) => break,
+                    exit => panic!("{exit:?}, {context}"),
+                }
+            }
+            assert_eq!(calls, ROUNDS / 2);
+            assert_eq!(native.core().regs[0], ROUNDS / 2);
+            let stats = native.jit.stats().filter(|_| RegionJit::supported());
+            if let Some(stats) = stats.filter(|stats| stats.verified_instructions == 0) {
+                assert_eq!(stats.callouts, 0, "{stats:?}");
+                assert!(stats.system > 100, "{stats:?}");
+            }
+        }
+    }
+}
+
+/// The time of a round of [`CALLS`], half of which make a system call. Run with
+/// `--ignored --nocapture --test-threads=1`.
+#[test]
+#[ignore = "measurement"]
+fn measure_system_calls() {
+    const ROUNDS: u32 = 1_000_000;
+    for (is_thumb, program) in CALLS {
+        for is_native in [true, false] {
+            let mut cpu = cpu_with_calls(is_thumb, program, 0);
+            cpu.set_jit(is_native);
+            let mut run = || {
+                cpu.set_pc(CODE);
+                cpu.core_mut().regs[4] = ROUNDS;
+                let start = std::time::Instant::now();
+                let is_last = |exit| match exit {
+                    A32Exit::Svc { imm, .. } => imm == 0,
+                    exit => panic!("{exit:?}"),
+                };
+                while !is_last(cpu.run(u64::MAX)) {}
+                start.elapsed().as_nanos() as f64 / f64::from(ROUNDS)
+            };
+            let mut samples = [(); 9].map(|()| run());
+            samples.sort_by(f64::total_cmp);
+            println!(
+                "[timing] host={} thumb={is_thumb} native={is_native} half a system call: \
+                 ns/round min={:.1} median={:.1} max={:.1}",
+                std::env::consts::ARCH,
+                samples[0],
+                samples[4],
+                samples[8],
+            );
+        }
+    }
+}
+
 #[test]
 fn code_written_between_batches_takes_effect() {
     // loop: add r0, r0, #1; b loop

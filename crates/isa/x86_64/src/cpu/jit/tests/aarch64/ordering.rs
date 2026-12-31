@@ -153,8 +153,10 @@ fn run_concurrently_in(
                     steps += 1;
                 }
             }
+            // On a busy host, one program can end before the other one starts,
+            // which then has a single pass and its first step.
             assert!(
-                !native || steps <= cpu.insn_count / 8,
+                !native || steps <= 1 + cpu.insn_count / 8,
                 "the interpreter ran {steps} of {} instructions of program {id}",
                 cpu.insn_count
             );

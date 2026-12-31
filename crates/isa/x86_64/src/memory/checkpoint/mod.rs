@@ -48,6 +48,8 @@ impl Mmu {
             memory: _,
             tlb: _,
             tlb_generation: _,
+            last_generation: _,
+            address_spaces: _,
             global_generation: _,
             large_pages: _,
             #[cfg(feature = "smir-jit")]
@@ -88,6 +90,7 @@ impl Mmu {
             mem_rec_on,
             mem_watch,
             has_watched_access: _,
+            has_refused: _,
             fetch_active,
             mem_rec,
             // It has the accesses of one step at most.

@@ -391,6 +391,52 @@ fn jit_umonitor_needs_memory_helpers_and_waitpkg_runs_outside_long_mode() {
     wait.regs.rcx = 0;
     assert!(wait.jit_compile_region().unwrap().is_some());
 
+    // UMONITOR of 16-bit and segmented 32-bit code. Bits above the address size
+    // do not take part, and the default segment of each register is DS.
+    for (code, db, override_segment) in [
+        (&[0xF3, 0x0F, 0xAE, 0xF0, 0xF4][..], false, None), // umonitor ax
+        (&[0xF3, 0x0F, 0xAE, 0xF4, 0xF4], false, None),     // umonitor sp
+        (&[0xF3, 0x0F, 0xAE, 0xF5, 0xF4], true, None),      // umonitor ebp
+        (&[0x67, 0xF3, 0x0F, 0xAE, 0xF0, 0xF4], true, None), // umonitor ax
+        (&[0x36, 0xF3, 0x0F, 0xAE, 0xF0, 0xF4], false, Some(0)), // umonitor ss:ax
+        (&[0x26, 0xF3, 0x0F, 0xAE, 0xF4, 0xF4], true, Some(1)), // umonitor es:esp
+        (&[0x65, 0xF3, 0x0F, 0xAE, 0xF0, 0xF4], false, Some(2)), // umonitor gs:ax
+    ] {
+        const BASE: u64 = 0x2000;
+        const OFFSET: u64 = 0x321;
+        // Neither offset nor base alone leads to RAM behind the code.
+        const NO_MEMORY: u64 = 0x100_0000;
+        let mut vcpu = test_vcpu(memory_with_code(code));
+        vcpu.set_jit_mem(true);
+        let is_16_bit = db == (code[0] == 0x67);
+        let ignored = if is_16_bit { 0x55AA_0000 } else { 0 };
+        let offset = ignored | OFFSET;
+        let regs = &mut vcpu.regs;
+        for register in [&mut regs.rax, &mut regs.rsp, &mut regs.rbp] {
+            *register = offset;
+        }
+        let sregs = &mut vcpu.sregs;
+        sregs.cs.l = false;
+        sregs.cs.db = db;
+        let mut segments = [&mut sregs.ss, &mut sregs.es, &mut sregs.gs, &mut sregs.ds];
+        for (index, segment) in segments.iter_mut().enumerate() {
+            let is_used = index == override_segment.unwrap_or(3);
+            segment.base = if is_used { BASE } else { NO_MEMORY };
+            segment.limit = u32::MAX;
+        }
+        let region = vcpu
+            .jit_compile_region()
+            .unwrap()
+            .unwrap_or_else(|| panic!("{code:02x?} runs natively"));
+        for run in 0..2 {
+            vcpu.regs.rip = 0;
+            vcpu.jit_run_region_native(&region);
+            let length = code.len() as u64 - 1;
+            assert_eq!(vcpu.regs.rip, length, "{code:02x?} run {run}");
+            assert_eq!(vcpu.regs.rax, offset, "{code:02x?} run {run}");
+        }
+    }
+
     for (name, vcpu) in [("UMONITOR", &mut monitor), ("UMWAIT", &mut wait)] {
         vcpu.sregs.cs.l = false;
         vcpu.sregs.cs.db = true;

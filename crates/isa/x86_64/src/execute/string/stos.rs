@@ -3,17 +3,13 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
-use super::super::super::mmu::AccessType;
+use super::blocks::{RepeatedString, StringSource};
 use super::{
     StringAddressSize, address_size, advance_index, dec_count, index, normalize_count,
     normalize_index, rep_count,
 };
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
-
-/// Page size used by the MMU.
-const PAGE_SIZE: u64 = 0x1000;
-const PAGE_MASK: u64 = PAGE_SIZE - 1;
 
 /// STOSB (0xAA)
 pub fn stosb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
@@ -28,7 +24,7 @@ pub fn stos(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
 
 /// Shared STOS implementation for all operand sizes (1/2/4/8).
 ///
-/// Tries a bulk, page-wise fill for forward `REP STOS`; otherwise falls back to
+/// Runs forward `REP STOS` in [`blocks`](super::blocks) if it can; otherwise falls back to
 /// the element-by-element loop. Both paths produce identical architectural
 /// state (RDI/RCX and memory) and fault behavior.
 #[inline]
@@ -43,9 +39,9 @@ fn stos_common(
     // The destination is always ES:[RDI] and is NOT segment-overridable.
     let addr_size = address_size(vcpu, ctx);
 
-    // Fast path: REP-prefixed, forward (DF==0), count > 1. Disabled under the
-    // 16/32-bit address sizes, since the bulk path advances RDI as a full
-    // 64-bit linear address with no masking.
+    // Fast path: REP-prefixed, forward (DF==0), count > 1, with 64-bit addresses.
+    // The slow loop defines what the blocks of native code have to leave in all
+    // other cases.
     if is_rep
         && !vcpu.user_single_step_enabled()
         && !vcpu.mmu.mem_rec_on()
@@ -54,9 +50,15 @@ fn stos_common(
         && (vcpu.regs.rflags & flags::bits::DF) == 0
         && vcpu.regs.rcx > 1
     {
-        stos_fast_path(vcpu, op_size)?;
-        // Any remaining count (page-straddling element, code/MMIO page) falls
-        // through to the slow loop below, resuming from current register state.
+        vcpu.run_string_in_registers(&RepeatedString {
+            size: op_size,
+            addresses: addr_size,
+            is_down: false,
+            source: StringSource::Accumulator(vcpu.regs.rax),
+            destination_base: 0,
+        })?;
+        // The blocks end in front of an element in a page with code or a
+        // device. The slow loop below resumes from the current registers.
     }
 
     // Slow path: element-by-element, bit-for-bit identical to the original loop.
@@ -91,82 +93,4 @@ fn stos_common(
     }
     vcpu.regs.rip += ctx.cursor as u64;
     Ok(None)
-}
-
-/// Bulk, page-wise fill for forward `REP STOS`.
-///
-/// Builds the fill pattern from RAX once and writes whole page-bounded chunks
-/// for as long as it is safe. It stops (leaving RCX > 0 for the slow loop to
-/// finish) when:
-///   * the next element would straddle a page boundary, or
-///   * the destination page has code, also through another mapping, or resolves
-///     to MMIO.
-/// A page fault is propagated unchanged; because chunks are processed strictly
-/// in address order, the fault fires at exactly the element the slow path would
-/// fault on, and RDI/RCX reflect all fully-written prior elements.
-///
-/// Preconditions (guaranteed by the caller): 64-bit address size without segment
-/// bases, forward direction, RCX > 1.
-pub(crate) fn stos_fast_path(vcpu: &mut X86_64Vcpu, op_size: u8) -> Result<()> {
-    let delta = op_size as u64;
-    debug_assert!(matches!(op_size, 1 | 2 | 4 | 8));
-    if vcpu.regs.rdi & (delta - 1) != 0 && vcpu.alignment_checks_enabled() {
-        // The slow path raises #AC.
-        return Ok(());
-    }
-
-    // Build the fill pattern once. write_mem truncates RAX to op_size, so match
-    // that here by taking the low `op_size` bytes in little-endian order.
-    let value_bytes = vcpu.regs.rax.to_le_bytes();
-    let elem = &value_bytes[..op_size as usize];
-
-    // Pre-fill a one-page scratch buffer with the repeated pattern so each chunk
-    // can be written with a single write_phys.
-    let mut buf = [0u8; PAGE_SIZE as usize];
-    if op_size == 1 {
-        buf.fill(elem[0]);
-    } else {
-        let max_elems = (PAGE_SIZE as usize) / (op_size as usize);
-        for i in 0..max_elems {
-            let base = i * op_size as usize;
-            buf[base..base + op_size as usize].copy_from_slice(elem);
-        }
-    }
-
-    while vcpu.regs.rcx > 0 {
-        let dst = vcpu.regs.rdi;
-        let dst_off = dst & PAGE_MASK;
-
-        // A single element straddling a page boundary cannot be handled with a
-        // single page translation - defer to the slow per-element path.
-        if dst_off + delta > PAGE_SIZE {
-            return Ok(());
-        }
-
-        // Largest whole-element run staying within the page and the count.
-        let dst_room = (PAGE_SIZE - dst_off) / delta;
-        let elems = vcpu.regs.rcx.min(dst_room);
-        debug_assert!(elems >= 1);
-        let bytes = (elems * delta) as usize;
-
-        // Translate the destination page once (also bounds/permission checks).
-        let dst_paddr = vcpu.mmu.translate(dst, AccessType::Write, &vcpu.sregs)?;
-
-        // Code page (SMC) or MMIO: defer the rest to the slow path so writes go
-        // through decode-cache invalidation and device emulation. Native code
-        // relies on this as in `movs_fast_path`.
-        if vcpu.mmu.page_has_code(dst, dst_paddr) || vcpu.mmu.page_has_device(dst_paddr) {
-            return Ok(());
-        }
-
-        // Bulk fill.
-        vcpu.mmu.write_phys(dst_paddr, &buf[..bytes])?;
-        vcpu.mmu.log_block(true, dst, &buf[..bytes]);
-
-        // Advance by the whole chunk.
-        vcpu.regs.rdi = vcpu.regs.rdi.wrapping_add(bytes as u64);
-        vcpu.regs.rcx -= elems;
-    }
-
-    Ok(())
 }

@@ -13,86 +13,8 @@ fn test_vcpu() -> X86_64Vcpu {
     test_vcpu_with_mem().0
 }
 
-#[test]
-fn jit_native_region_synchronizes_mmx_values_and_precise_guest_tags() {
-    // push rbp; mov rbp,rsp; push rax; mov rax,[rbp+24];
-    // mov qword ptr [rax+x87_tag],0; pop rax; paddb mm0,mm1; leave; ret.
-    // The explicit state-slot store models the lowerer's precise EnterMmx
-    // commit independently of the trampoline's host-only EMMS cleanup.
-    let mut code = vec![
-        0x55, 0x48, 0x89, 0xE5, 0x50, 0x48, 0x8B, 0x45, 0x18, 0x48, 0xC7, 0x80,
-    ];
-    code.extend_from_slice(
-        &(rax_smir::abi::x86_64::X86_GUEST_X87_TAG_WORD_OFFSET as u32).to_le_bytes(),
-    );
-    code.extend_from_slice(&0u32.to_le_bytes());
-    code.extend_from_slice(&[0x58, 0x0F, 0xFC, 0xC1, 0xC9, 0xC3]);
-    let region = JitRegion {
-        exec: rax_smir::runtime::ExecMem::new(&code).expect("map MMX region"),
-        entry_offset: 0,
-        source_pages: Vec::new(),
-        end_rip: 0x1001,
-        code_limit: u64::from(u32::MAX),
-        max_slice_insns: Some(1),
-        native_block_pcs: Vec::new(),
-        continuation_entries: Vec::new(),
-        _decoded_calls: Vec::new(),
-        uses_vector: false,
-        uses_xmm_state: false,
-        uses_mxcsr_state: false,
-        sse_xmm16_vector_state: false,
-        avx_ymm16_vector_state: false,
-        has_vector_frame: false,
-        narrow_vector_opmasks: false,
-        uses_mmx: true,
-        uses_x87_tag_state: true,
-        uses_x87_environment_state: false,
-        uses_timestamp: false,
-        uses_io: false,
-        yielded_backward_exit_pcs: Vec::new(),
-        callout_boundaries: Vec::new(),
-        has_dynamic_terminal: false,
-        uses_system_state: false,
-        uses_cr8: false,
-        mutates_paging_controls: false,
-        fast_chainable: false,
-        scalar_call_chainable: false,
-        exec_valid_gen: std::sync::atomic::AtomicU64::new(0),
-        exec_valid_cr3: std::sync::atomic::AtomicU64::new(0),
-        exec_valid_ctx: std::sync::atomic::AtomicU64::new(0),
-        source_frames: Default::default(),
-        source: Default::default(),
-        serializes: false,
-        marked_code_epoch: std::sync::atomic::AtomicU64::new(0),
-        vsib_instructions: Vec::new(),
-        profile: Default::default(),
-    };
-    let mut vcpu = test_vcpu();
-    vcpu.regs.rip = 0x1000;
-    vcpu.regs.rflags = 0x2;
-    vcpu.regs.mm = [
-        0x00ff_7f80_0102_0304,
-        0x0102_0304_0506_0708,
-        2,
-        3,
-        4,
-        5,
-        6,
-        7,
-    ];
-    vcpu.fpu.tag_word = 0xFFFF;
-
-    vcpu.jit_run_region_native(&region);
-
-    assert_eq!(vcpu.regs.mm[0], 0x0101_8284_0608_0A0C);
-    assert_eq!(
-        &vcpu.regs.mm[1..],
-        &[0x0102_0304_0506_0708, 2, 3, 4, 5, 6, 7]
-    );
-    assert_eq!(vcpu.fpu.tag_word, 0);
-    assert_eq!(vcpu.regs.rip, 0x1000);
-}
-
+/// Native code takes MM0 to MM7 from the state and stores all of them again,
+/// and the first MMX instruction makes all x87 registers valid.
 #[test]
 fn jit_compiles_and_executes_lifted_register_mmx_logic() {
     let (mut vcpu, mem) = test_vcpu_with_mem();
@@ -104,8 +26,11 @@ fn jit_compiles_and_executes_lifted_register_mmx_logic() {
     vcpu.sregs.cs.l = true;
     vcpu.regs.rip = 0;
     vcpu.regs.rflags = 0x2;
+    vcpu.regs.mm =
+        std::array::from_fn(|index| 0x0123_4567_89AB_CDEFu64.rotate_left(index as u32 * 7));
     vcpu.regs.mm[0] = 0xF0F0_0FF0_AA55_1234;
     vcpu.regs.mm[1] = 0x0FF0_FFFF_0F0F_FFFF;
+    let original = vcpu.regs.mm;
     vcpu.fpu.tag_word = 0xFFFF;
     vcpu.set_jit_mem(false);
     vcpu.set_jit_call(false);
@@ -120,7 +45,7 @@ fn jit_compiles_and_executes_lifted_register_mmx_logic() {
     vcpu.jit_run_region_native(&region);
 
     assert_eq!(vcpu.regs.mm[0], 0x00F0_0FF0_0A05_1234);
-    assert_eq!(vcpu.regs.mm[1], 0x0FF0_FFFF_0F0F_FFFF);
+    assert_eq!(&vcpu.regs.mm[1..], &original[1..]);
     assert_eq!(vcpu.fpu.tag_word, 0);
     assert_eq!(vcpu.regs.rip, 5);
 }

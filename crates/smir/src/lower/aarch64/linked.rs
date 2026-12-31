@@ -22,16 +22,24 @@
 //!
 //! - a scratch register, which holds nothing between two operations,
 //! - the home of a register file slot that the region uses often,
-//! - the home of temporary values that one guest instruction uses, or
+//! - the home of temporary values that one guest instruction uses,
 //! - the host address of memory that several instructions of a block access; see
-//!   `shared_probes`.
+//!   `shared_probes`, or
+//! - the count of a loop or a translation from in front of it; see `page_loops`.
+//!
+//! Compiled functions often name all registers, but many of them only to save and
+//! restore them. A region that has better uses for their host registers leaves
+//! these guest registers in the register file too, and takes the host registers.
+//! Instructions that name them access the file, like those with X18.
 //!
 //! Callbacks may use and change every guest register, so the homes are stored
 //! before a call and loaded after it like the other live registers. They may
-//! also change the translations of guest addresses, so no host address is used
-//! after a call.
+//! also change the translations of guest addresses, so no host address of a block
+//! is used after a call. Loops whose callbacks do not change translations keep
+//! theirs.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::jump_table::{
@@ -42,18 +50,22 @@ use crate::ir::ops::{ArmCpuField, ArmRuntimeOp, OpKind, SmirOp};
 use crate::ir::types::{ArchReg, ArmReg, BlockId, OpWidth, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 use crate::lower::LowerError;
+use crate::optimize::page_loops::PageLoops;
 
-use super::loop_edges::{BUDGET, LoopLeave};
+use super::calls::{A64Call, A64Return, LinkedCalls};
+use super::kept_values::KeptValues;
+use super::loop_edges::{LIMIT, LoopLeave, RETIRED};
 use super::operand_table::{OperandTable, operands};
+use super::page_loops::LinkedPages;
 use super::shared_probes::{MAX_HOST_ADDRESSES, SharedProbes};
 use super::state_regs::A64OperandBacking;
 use super::{A64_GUEST_CTX_OFFSET, A64_GUEST_SP_OFFSET, A64_STATE_REG, Aarch64Lowerer};
 
 /// Host register of the return address, which a linked region keeps on the
 /// stack. Operands cannot name it, but addresses and the exits use it.
-const LINK: u8 = 30;
+pub(super) const LINK: u8 = 30;
 /// XZR as the register that a store reads.
-const ZERO: u8 = 31;
+pub(super) const ZERO: u8 = 31;
 /// Scratch registers of a region with enough free registers. The exits need two.
 const SCRATCHES: usize = 2;
 /// Most temporary values of one guest instruction that have a home.
@@ -64,31 +76,41 @@ const HOME_COST: u64 = 4;
 /// Instructions of a probe that an access with a known host address saves,
 /// compared with the one that a home saves for each use.
 const PROBE_COST: u64 = 7;
+/// The same for a translation from in front of a loop. It can stay in the state.
+const PIN_COST: u64 = 1;
 /// How much more often a block is assumed to run for each loop around it.
 const LOOP_WEIGHT: u64 = 8;
 
 /// What the lowerer has to know about a linked region.
 ///
 /// The runtime must supply `exit_request_ptr`, `jump_table_ptr` and the TLB
-/// pointers in the register file. None of them may be zero.
+/// pointers in the register file. None of them may be zero. It calls
+/// [`Aarch64GuestRegs::allow_retirement`] before it enters a region.
 ///
 /// The region uses the host address from a TLB entry until the end of a block or
-/// the next callback. Whoever invalidates an entry from another thread has to
-/// wait until native code has ended before the memory gets another use. Entries
-/// for writes must belong to pages that can also be read.
+/// the next callback. With loop edges that look at a budget, some loops use it for
+/// up to 1,024 iterations and across callbacks for ordinary loads and stores. These
+/// callbacks must not change the use of memory that has an entry. Whoever
+/// invalidates an entry from another thread has to wait until native code has ended
+/// before the memory gets another use. Entries for writes must belong to pages that
+/// can also be read.
 #[derive(Clone, Debug, Default)]
 pub struct A64LinkedRegion {
     /// Guest address of the entry block.
     pub entry_pc: u64,
     /// The most instructions between the entry or a loop edge and the next loop
     /// edge or exit. The region stops at the entry or a loop edge unless
-    /// `retirement_budget` covers them.
+    /// `retirement_budget` covers them. It looks for a request in
+    /// `exit_request_ptr` only when `retirement_limit` does not.
     pub longest_pass: u64,
     /// The region must not start with a misaligned guest SP.
     pub needs_aligned_sp: bool,
     /// Exits before an instruction that native code cannot run now, not even in
     /// the region that starts with it. They return to the runtime.
     pub returning_exits: HashSet<BlockId>,
+    /// Blocks behind which the next loop edge or region looks for a request of the
+    /// runtime, even if `retirement_limit` covers a pass.
+    pub request_checks: HashSet<BlockId>,
     /// The PSTATE.BTYPE that the indirect branch at the end of a block sets, if
     /// it is not 0. The operations of the block store it. For a block that ends
     /// with a direct branch, the type of the indirect branch that led to it from
@@ -96,6 +118,14 @@ pub struct A64LinkedRegion {
     pub branch_types: HashMap<BlockId, u8>,
     /// PSTATE.BTYPE in the CPU. The first instruction of the region clears it.
     pub branch_type_field: Option<ArmCpuField>,
+    /// The calls of functions that return to several places in the region. Each
+    /// block ends with a branch to the function.
+    pub calls: HashMap<BlockId, A64Call>,
+    /// The returns of these functions. Each block ends with a branch to code that
+    /// compares the target with the places to return to. This code may only define
+    /// temporary values that no other code uses. A block to return to closes a loop
+    /// if its number is not larger.
+    pub returns: HashMap<BlockId, A64Return>,
 }
 
 /// A register file slot that stays in a host register.
@@ -132,10 +162,19 @@ enum ExitRoutine {
 /// A linked region that is being lowered.
 #[derive(Default)]
 pub(super) struct LinkedState {
-    region: A64LinkedRegion,
+    pub(super) region: A64LinkedRegion,
+    /// Bit `n` is set if the region names `Xn`, but leaves it in the register file
+    /// and takes the host register.
+    in_file: u32,
+    /// Operands name host registers, see [`Aarch64Lowerer::with_host_names`].
+    names_host: bool,
+    /// No guest register may stay in the file that has a host register.
+    keeps_names: bool,
     scratches: Vec<u8>,
     /// Scratch registers that an operation is using.
     busy: Vec<u8>,
+    /// What the others hold, if `in_file` is not empty.
+    kept: KeptValues,
     homes: Vec<Home>,
     /// Homes of the temporary values of one instruction, by their number in it.
     temporaries: Vec<u8>,
@@ -144,6 +183,8 @@ pub(super) struct LinkedState {
     /// The temporary values of the current instruction.
     current: Vec<TemporaryHome>,
     pub(super) probes: SharedProbes,
+    pub(super) pages: LinkedPages,
+    pub(super) calls: LinkedCalls,
     entry_offset: usize,
     /// Branches to the exit routines, which follow the blocks.
     exits: Vec<(usize, ExitRoutine)>,
@@ -153,6 +194,8 @@ pub(super) struct LinkedState {
     branch_type: u8,
     /// The current block is one of `returning_exits`.
     returns: bool,
+    /// See [`Aarch64Lowerer::has_distant_leaves`].
+    is_distant: bool,
 }
 
 impl LinkedState {
@@ -163,9 +206,17 @@ impl LinkedState {
             .chain(self.scratches.iter().copied())
             .chain(self.temporaries.iter().copied())
             .chain(self.probes.registers.iter().copied())
+            .chain(self.pages.registers())
+            .chain(guest_registers().filter(|register| self.in_file >> register & 1 != 0))
             .collect();
         taken.sort_unstable();
+        taken.dedup();
         taken
+    }
+
+    /// Whether `count` registers hold nothing between two operations.
+    pub(super) fn has_scratches(&self, count: usize) -> bool {
+        self.scratches.len() >= count
     }
 
     fn home(&self, slot: u32) -> Option<u8> {
@@ -187,7 +238,7 @@ pub(super) struct Scratches {
 impl Scratches {
     /// Bytes that the saved values occupy on the host stack.
     pub(super) fn stack_bytes(&self) -> u32 {
-        self.saved.len() as u32 * 16
+        self.saved.len().div_ceil(2) as u32 * 16
     }
 }
 
@@ -196,6 +247,12 @@ impl Scratches {
 struct Uses {
     /// Bit `n` is set if an operation names `Xn`.
     named: u32,
+    /// Weighted number of times that operations name `Xn`.
+    names: [u64; 31],
+    /// The same for temporary values.
+    temporaries: u64,
+    /// Weighted number of accesses to memory that need scratch registers.
+    accesses: u64,
     /// Weighted number of accesses to each slot, and whether one is a write.
     slots: FastHashMap<u32, (u64, bool)>,
     /// Weighted number of probes that each further register for host addresses
@@ -206,8 +263,13 @@ struct Uses {
 /// What a taken register holds for the whole region or for several instructions.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Content {
-    Slot { slot: u32, written: bool },
+    Slot {
+        slot: u32,
+        written: bool,
+    },
     HostAddress,
+    /// A translation from in front of a loop.
+    Pin(usize),
 }
 
 impl Uses {
@@ -222,7 +284,59 @@ impl Uses {
             self.slot(slot, weight, written);
         } else if let VReg::Arch(ArchReg::Arm(ArmReg::X(number))) = register {
             self.named |= 1 << number;
+            self.names[usize::from(number)] += weight;
+        } else if let VReg::Virtual(_) = register {
+            self.temporaries += weight;
         }
+    }
+
+    /// What can be in a register, by its use in descending order.
+    fn contents(&self, pins: impl Iterator<Item = (usize, u64)>) -> Vec<(u64, Content)> {
+        let pins = pins.map(|(pin, weight)| (weight * PIN_COST, Content::Pin(pin)));
+        let slots = self
+            .slots
+            .iter()
+            .map(|(&slot, &(weight, written))| (weight, Content::Slot { slot, written }));
+        let host_addresses = self
+            .saved_probes
+            .iter()
+            .map(|&saved| (saved * PROBE_COST, Content::HostAddress));
+        let mut contents: Vec<(u64, Content)> = slots
+            .chain(host_addresses)
+            .chain(pins)
+            .filter(|&(weight, _)| weight > HOME_COST)
+            .collect();
+        contents.sort_unstable_by_key(|&(weight, content)| (std::cmp::Reverse(weight), content));
+        contents
+    }
+
+    /// The registers that should stay in the file, because their host registers
+    /// have a better use. The region has up to `temporaries` temporary values for
+    /// one instruction.
+    fn registers_in_file(&self, temporaries: usize) -> u32 {
+        // Without a scratch register, an operation saves one around its use.
+        let scratches = std::iter::repeat_n(2 * self.accesses, SCRATCHES);
+        let share = self.temporaries / temporaries.max(1) as u64;
+        let contents = self.contents(std::iter::empty());
+        let mut wanted: Vec<u64> = scratches
+            .chain(std::iter::repeat_n(share, temporaries))
+            .chain(contents.iter().map(|&(weight, _)| weight))
+            .collect();
+        wanted.sort_unstable_by_key(|&weight| std::cmp::Reverse(weight));
+
+        let is_named = |register: &u8| self.named >> register & 1 != 0;
+        let free = guest_registers().filter(|register| !is_named(register));
+        let mut named: Vec<(u64, u8)> = guest_registers()
+            .filter(is_named)
+            .map(|register| (self.names[usize::from(register)], register))
+            .collect();
+        named.sort_unstable();
+        wanted
+            .into_iter()
+            .skip(free.count())
+            .zip(named)
+            .take_while(|&(gain, (loss, _))| gain > loss + HOME_COST)
+            .fold(0, |registers, (_, (_, register))| registers | 1 << register)
     }
 }
 
@@ -276,6 +390,38 @@ impl Aarch64Lowerer {
         self.linked.as_ref().map(|linked| linked.entry_offset)
     }
 
+    /// Whether operands with the name of guest `Xn` are in the register file although
+    /// there is a host register of this name.
+    pub(super) fn is_left_in_file(&self, number: u8) -> bool {
+        let linked = self.linked.as_ref();
+        linked.is_some_and(|linked| !linked.names_host && linked.in_file >> number & 1 != 0)
+    }
+
+    /// Emit operations whose operands are host registers and temporary values. The
+    /// host register can have the name of a guest register that is in the file.
+    pub(super) fn with_host_names<T>(&mut self, emit: impl FnOnce(&mut Self) -> T) -> T {
+        let mut set = |this: &mut Self, value| {
+            let linked = this.linked.as_mut();
+            linked.is_some_and(|linked| std::mem::replace(&mut linked.names_host, value))
+        };
+        let before = set(self, true);
+        let result = emit(self);
+        set(self, before);
+        result
+    }
+
+    /// Whether to lower the region again after an error, without guest registers
+    /// in the file that have a host register.
+    pub(super) fn try_named_registers(&mut self) -> bool {
+        match &mut self.linked {
+            Some(linked) if linked.in_file != 0 => {
+                linked.keeps_names = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The host register that holds the register file slot at `slot`.
     pub(super) fn slot_home(&self, slot: u32) -> Option<u8> {
         self.linked.as_ref()?.home(slot)
@@ -307,43 +453,69 @@ impl Aarch64Lowerer {
     }
 
     /// Whether the block is lowered from its operations.
-    fn has_body(&self, block: &SmirBlock) -> bool {
+    pub(super) fn has_body(&self, block: &SmirBlock) -> bool {
         !self.native_exits.contains_key(&block.id) && !self.fallback_blocks.contains_key(&block.id)
     }
 
-    /// Choose what the host registers hold that `func` does not name.
-    pub(super) fn assign_linked_registers(&mut self, func: &SmirFunction, operands: &OperandTable) {
-        if self.linked.is_none() {
-            return;
-        }
-        let probes = self.find_shared_probes(func);
-        let uses = self.count_uses(func, operands, &probes);
+    /// Choose what the host registers of a linked region hold that `func` does not
+    /// name. Returns the function to lower instead if some loops get a second
+    /// copy, see [`Self::begin_page_loops`].
+    pub(super) fn assign_linked_registers(
+        &mut self,
+        func: &SmirFunction,
+        operands: &OperandTable,
+    ) -> Option<Arc<PageLoops>> {
+        let linked = self.linked.as_mut()?;
+        linked.in_file = 0;
+        linked.names_host = false;
+        let keeps_names = linked.keeps_names;
         let numbers = self.number_temporaries(func, operands);
+        let temporaries = numbers.values().max().map_or(0, |highest| highest + 1);
+        let mut named = self.named_registers(func, operands);
+        if !keeps_names {
+            let probes = self.find_shared_probes(func, None);
+            let uses = self.count_uses(func, operands, &probes, None);
+            let in_file = uses.registers_in_file(temporaries);
+            named &= !in_file;
+            self.linked.as_mut()?.in_file = in_file;
+        }
+        let free = guest_registers().filter(|register| named >> register & 1 == 0);
+        let free = free.count().saturating_sub(SCRATCHES + temporaries);
+        let pages = self.begin_page_loops(func, free);
+        match &pages {
+            Some(pages) => {
+                let operands = OperandTable::of(&pages.func);
+                self.assign_registers(&pages.func, &operands, numbers, Some(pages));
+            }
+            None => self.assign_registers(func, operands, numbers, None),
+        }
+        pages
+    }
+
+    fn assign_registers(
+        &mut self,
+        func: &SmirFunction,
+        operands: &OperandTable,
+        numbers: FastHashMap<VirtualId, usize>,
+        pages: Option<&PageLoops>,
+    ) {
+        let probes = self.find_shared_probes(func, pages);
+        let uses = self.count_uses(func, operands, &probes, pages);
         let Some(linked) = &mut self.linked else {
             return;
         };
 
-        let mut free = guest_registers().filter(|register| uses.named >> register & 1 == 0);
+        let named = uses.named & !linked.in_file;
+        let mut free = guest_registers().filter(|register| named >> register & 1 == 0);
         linked.scratches = free.by_ref().take(SCRATCHES).collect();
         let temporaries = numbers.values().max().map_or(0, |highest| highest + 1);
         linked.temporaries = free.by_ref().take(temporaries).collect();
         let homes = linked.temporaries.len();
         linked.temporary_numbers = numbers;
         linked.temporary_numbers.retain(|_, number| *number < homes);
+        linked.pages.assign(pages.and_then(|_| free.next()));
 
-        let slots = uses
-            .slots
-            .into_iter()
-            .map(|(slot, (weight, written))| (weight, Content::Slot { slot, written }));
-        let host_addresses = uses
-            .saved_probes
-            .into_iter()
-            .map(|saved| (saved * PROBE_COST, Content::HostAddress));
-        let mut contents: Vec<(u64, Content)> = slots
-            .chain(host_addresses)
-            .filter(|&(weight, _)| weight > HOME_COST)
-            .collect();
-        contents.sort_unstable_by_key(|&(weight, content)| (std::cmp::Reverse(weight), content));
+        let contents = uses.contents(linked.pages.pin_uses().into_iter().enumerate());
         linked.homes.clear();
         linked.probes = probes;
         for ((_, content), register) in contents.into_iter().zip(free) {
@@ -354,20 +526,56 @@ impl Aarch64Lowerer {
                     written,
                 }),
                 Content::HostAddress => linked.probes.registers.push(register),
+                Content::Pin(pin) => linked.pages.pins[pin] = Some(register),
             }
         }
         linked.busy.clear();
         linked.current.clear();
         linked.exits.clear();
         linked.loop_leaves.clear();
+        linked.calls = LinkedCalls::default();
     }
 
     /// The accesses of `func` that can share a TLB probe.
-    fn find_shared_probes(&self, func: &SmirFunction) -> SharedProbes {
-        if !self.fast_tlb_enabled || self.mem_helper_addr_width != OpWidth::W64 {
+    fn find_shared_probes(&self, func: &SmirFunction, pages: Option<&PageLoops>) -> SharedProbes {
+        if !self.fast_tlb_enabled
+            || self.mem_helper_addr_width != OpWidth::W64
+            || self.has_tagged_memory()
+        {
             return SharedProbes::default();
         }
-        SharedProbes::new(func.blocks.iter().filter(|block| self.has_body(block)))
+        let blocks = func.blocks.iter().filter(|block| self.has_body(block));
+        // An access with a translation from in front of its loop needs no other.
+        SharedProbes::new(blocks, |block, position| {
+            pages.is_none_or(|pages| pages.stream(block, position).is_none())
+        })
+    }
+
+    /// How often a block of the original function runs in relation to the others.
+    /// The blocks have such numbers that a loop contains the blocks between its
+    /// first and its last one.
+    pub(super) fn block_weight(&self, block: BlockId) -> u64 {
+        let edges = self.native_exit_edges.keys();
+        let loops = edges.filter(|(last, first)| (first.0..=last.0).contains(&block.0));
+        LOOP_WEIGHT.pow(loops.count().min(3) as u32)
+    }
+
+    /// A number whose bit `n` is set if `func` names `Xn`.
+    fn named_registers(&self, func: &SmirFunction, operands: &OperandTable) -> u32 {
+        let mut uses = Uses::default();
+        for (index, block) in func.blocks.iter().enumerate() {
+            if self.has_body(block) {
+                for position in 0..block.ops.len() {
+                    for &(register, written) in operands.get(index, position) {
+                        uses.register(register, 0, written);
+                    }
+                }
+                for register in terminator_operands(&block.terminator) {
+                    uses.register(register, 0, false);
+                }
+            }
+        }
+        uses.named
     }
 
     /// Count the accesses to registers and register file slots.
@@ -376,28 +584,27 @@ impl Aarch64Lowerer {
         func: &SmirFunction,
         operands: &OperandTable,
         probes: &SharedProbes,
+        pages: Option<&PageLoops>,
     ) -> Uses {
-        const RETIRED: u32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32;
-        const EXIT_REQUEST: u32 = Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as u32;
-
         let mut uses = Uses::default();
         for (index, block) in func.blocks.iter().enumerate() {
             if !self.has_body(block) {
                 continue;
             }
-            // Blocks are numbered in such a way that a loop contains the blocks
-            // between its first and its last one.
-            let loops = self
-                .native_exit_edges
-                .keys()
-                .filter(|(last, first)| (first.0..=last.0).contains(&block.id.0))
-                .count();
-            let weight = LOOP_WEIGHT.pow(loops.min(3) as u32);
+            let weight = pages.map_or_else(
+                || self.block_weight(block.id),
+                |pages| pages.weight(block.id),
+            );
+            let pin = |position| pages.and_then(|pages| pages.stream(block.id, position));
             for (position, op) in block.ops.iter().enumerate() {
                 for &(register, written) in operands.get(index, position) {
                     uses.register(register, weight, written);
                 }
-                if let Some(own) = self.probed_table(&op.kind)
+                if self.probed_table(&op.kind).is_some() {
+                    uses.accesses += weight;
+                }
+                if pin(position).is_none()
+                    && let Some(own) = self.probed_table(&op.kind)
                     && let Some(table) = probes.probed_table(block.id, position, own)
                 {
                     uses.slot(table as u32, weight, false);
@@ -418,10 +625,11 @@ impl Aarch64Lowerer {
                 .keys()
                 .filter(|(source, _)| *source == block.id)
                 .count() as u64;
-            if loop_edges != 0 {
+            // The fast copy of a loop only looks at the budget out of line.
+            let is_fast = pages.is_some_and(|pages| pages.original(block.id).is_some());
+            if loop_edges != 0 && !is_fast {
                 uses.slot(RETIRED, loop_edges * weight, true);
-                uses.slot(BUDGET, loop_edges * weight, false);
-                uses.slot(EXIT_REQUEST, loop_edges * weight, false);
+                uses.slot(LIMIT, 2 * loop_edges * weight, false);
             }
         }
         uses
@@ -474,8 +682,11 @@ impl Aarch64Lowerer {
             };
             for (index, op) in block.ops.iter().enumerate() {
                 if Some(index) != folded {
+                    let unread = self.unread_product(&op.kind);
                     for &(register, _) in operands.get(block_index, index) {
-                        note(register, op.guest_pc);
+                        if Some(register) != unread {
+                            note(register, op.guest_pc);
+                        }
                     }
                 }
             }
@@ -583,24 +794,81 @@ impl Aarch64Lowerer {
         let mut registers = Vec::with_capacity(count);
         let mut unusable = avoid.to_vec();
         if let Some(linked) = &self.linked {
-            let link = for_addresses.then_some(LINK);
-            let free = link
-                .into_iter()
-                .chain(linked.scratches.iter().copied())
-                .filter(|register| !avoid.contains(register) && !linked.busy.contains(register));
-            registers.extend(free.take(count));
+            let is_free =
+                |register: &u8| !avoid.contains(register) && !linked.busy.contains(register);
+            let link = for_addresses.then_some(LINK).filter(is_free);
+            registers.extend(
+                link.into_iter()
+                    .chain(self.free_scratches(avoid))
+                    .take(count),
+            );
             unusable.extend(linked.taken());
         }
         let mut saved = Vec::new();
         if registers.len() < count {
             saved = Self::scratch_regs(&unusable, count - registers.len())?;
         }
-        if let Some(linked) = &mut self.linked {
-            linked.busy.extend(&registers);
+        self.hold_scratches(&registers);
+        if let Some(kept) = self.kept_values_mut() {
+            kept.drop_registers(&registers);
         }
-        self.emit_scratch_save(&saved);
+        for pair in saved.chunks(2) {
+            match *pair {
+                [first, second] => self.emit_push_pair(first, second),
+                [single] => self.emit_push_scratch(single),
+                _ => {}
+            }
+        }
         registers.extend(&saved);
         Ok(Scratches { registers, saved })
+    }
+
+    /// The registers outside of `avoid` that hold nothing or a kept value, and that no
+    /// operation uses. The value of the first one is read last.
+    pub(super) fn free_scratches(&self, avoid: &[u8]) -> Vec<u8> {
+        let Some(linked) = &self.linked else {
+            return Vec::new();
+        };
+        let scratches = linked.scratches.iter().copied();
+        let mut free: Vec<u8> = scratches
+            .filter(|register| !avoid.contains(register) && !linked.busy.contains(register))
+            .collect();
+        free.sort_by_key(|&register| std::cmp::Reverse(linked.kept.next_read_of(register)));
+        free
+    }
+
+    /// Note that an operation uses `registers`, until it releases them.
+    pub(super) fn hold_scratches(&mut self, registers: &[u8]) {
+        if let Some(linked) = &mut self.linked {
+            linked.busy.extend(registers);
+        }
+    }
+
+    /// Note that the code of an operation has been removed again, before which the scratch
+    /// registers held `kept`.
+    pub(super) fn abandon_operation(&mut self, kept: Option<KeptValues>) {
+        if let Some(linked) = &mut self.linked {
+            linked.busy.clear();
+            linked.kept = kept.unwrap_or_default();
+        }
+    }
+
+    /// Whether `register` is a scratch register that no operation has to restore.
+    pub(super) fn is_lasting_scratch(&self, register: u8) -> bool {
+        let linked = self.linked.as_ref();
+        linked.is_some_and(|linked| linked.scratches.contains(&register))
+    }
+
+    /// What the scratch registers hold between the operations of a region that leaves
+    /// guest registers in the file.
+    pub(super) fn kept_values(&self) -> Option<&KeptValues> {
+        let linked = self.linked.as_ref().filter(|linked| linked.in_file != 0)?;
+        Some(&linked.kept)
+    }
+
+    pub(super) fn kept_values_mut(&mut self) -> Option<&mut KeptValues> {
+        let linked = self.linked.as_mut().filter(|linked| linked.in_file != 0)?;
+        Some(&mut linked.kept)
     }
 
     /// End the use of `scratches`. Every path from [`Self::take_scratches`] has
@@ -616,7 +884,13 @@ impl Aarch64Lowerer {
 
     /// Restore the registers of `scratches` that were saved.
     pub(super) fn emit_saved_scratches(&mut self, scratches: &Scratches) {
-        self.emit_scratch_restore(&scratches.saved);
+        for pair in scratches.saved.chunks(2).rev() {
+            match *pair {
+                [first, second] => self.emit_pop_pair(first, second),
+                [single] => self.emit_pop_scratch(single),
+                _ => {}
+            }
+        }
     }
 
     /// Load or store general-purpose registers in their register file slots.
@@ -647,7 +921,7 @@ impl Aarch64Lowerer {
     }
 
     /// Load the homes from their slots, or store those that the region writes. The
-    /// home of the budget gets what the longest pass leaves of it.
+    /// home of the retirement limit gets what the longest pass leaves of it.
     fn emit_homes(&mut self, load: bool) {
         let (homes, pass) = match &self.linked {
             Some(linked) => (linked.homes.clone(), linked.region.longest_pass),
@@ -657,7 +931,7 @@ impl Aarch64Lowerer {
             if load || home.written {
                 self.emit_state_access(home.register, home.slot, load);
             }
-            if load && home.slot == BUDGET {
+            if load && home.slot == LIMIT {
                 // sub home, home, #pass, which `emit_linked_entry` has checked
                 let register = u32::from(home.register);
                 self.emit(0xd100_0000 | (pass as u32) << 10 | register << 5 | register);
@@ -679,6 +953,7 @@ impl Aarch64Lowerer {
         live.sort_unstable();
         self.emit_guest_registers(&live, load);
         self.emit_homes(load);
+        self.emit_page_state(load);
         true
     }
 
@@ -711,7 +986,7 @@ impl Aarch64Lowerer {
             });
         };
         let region = linked.region.clone();
-        let ([scratch, _], saved) = self.exit_registers();
+        let ([scratch, second], saved) = self.exit_registers();
         let borrowed: Vec<u8> = {
             let taken = linked.taken();
             let not_taken = saved.iter().filter(|register| !taken.contains(register));
@@ -728,30 +1003,29 @@ impl Aarch64Lowerer {
         self.emit_guest_registers(&saved, true);
         self.emit_return_to_trampoline();
 
-        // The runtime runs one pass even if it has a request itself, so that a
-        // request that stays does not keep native code from running.
+        // The limit does not cover a pass.
+        let raise = self.code.position();
+        let failures = self.emit_raise_limit([LINK, scratch, second], None)?;
+        let raised = self.code.position();
+        self.emit(0x1400_0000); // b <start>
+        for failure in failures {
+            self.patch_compare_branch_to_current(failure, scratch, true)?;
+        }
+        let distance = Self::branch_scaled_imm(self.code.position(), refuse, 26)?;
+        self.emit(0x1400_0000 | distance); // b <refuse>
+
         let trampoline_entry = self.code.position();
         self.emit_push_scratch(LINK);
-        self.emit_guest_registers(&saved, false);
-        let started = self.code.position();
-        self.emit(0x1400_0000); // b <check the budget>
-
         let entry_offset = self.code.position();
         self.emit_guest_registers(&saved, false);
-        self.emit_state_access(LINK, Aarch64GuestRegs::EXIT_REQUEST_PTR_OFFSET as u32, true);
-        self.emit_ldst_unsigned(LINK, LINK, 2, 0b01, 0); // ldr w30, [x30]
-        self.emit_compare_branch_to_offset(LINK, true, refuse)?;
-
-        self.patch_branch_to_current(started)?;
-        self.emit_state_access(
-            LINK,
-            Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET as u32,
-            true,
-        );
-        self.emit_state_access(scratch, Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32, true);
-        self.emit_remaining_budget(LINK, LINK, scratch, region.longest_pass)?;
-        let distance = refuse as i32 - self.code.position() as i32;
+        self.emit_state_access(LINK, LIMIT, true);
+        self.emit_state_access(scratch, RETIRED, true);
+        self.emit_addsub_reg(LINK, LINK, scratch, true, false, OpWidth::W64)?;
+        let pass = region.longest_pass as i64;
+        self.emit_addsub_imm(LINK, LINK, pass, true, false, OpWidth::W64)?;
+        let distance = raise as i32 - self.code.position() as i32;
         self.emit_test_branch(LINK, 63, true, distance)?;
+        self.patch_branch_to_current(raised)?;
         if region.needs_aligned_sp {
             self.emit_state_access(LINK, A64_GUEST_SP_OFFSET, true);
             self.emit_logic_imm_mask(LINK, LINK, 0b00, 0xf, OpWidth::W64)?;
@@ -778,19 +1052,6 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
-    /// `dst = budget - retired - pass`, which is negative if the budget does not
-    /// cover another `pass` instructions.
-    fn emit_remaining_budget(
-        &mut self,
-        dst: u8,
-        budget: u8,
-        retired: u8,
-        pass: u64,
-    ) -> Result<(), LowerError> {
-        self.emit_addsub_reg(dst, budget, retired, true, false, OpWidth::W64)?;
-        self.emit_addsub_imm(dst, dst, pass as i64, true, false, OpWidth::W64)
-    }
-
     /// `ldr x30, [sp], #16; ret`
     fn emit_return_to_trampoline(&mut self) {
         self.emit_pop_scratch(LINK);
@@ -803,15 +1064,19 @@ impl Aarch64Lowerer {
             let branch_type = linked.region.branch_types.get(&block);
             linked.branch_type = branch_type.copied().unwrap_or(0);
             linked.returns = linked.region.returning_exits.contains(&block);
+            linked.kept = KeptValues::default();
             linked.current.clear();
             linked.probes.begin_block(Some(block));
+            linked.pages.begin_block(Some(block));
         }
     }
 
     /// Note that the next operations belong to no block.
     pub(super) fn end_linked_blocks(&mut self) {
         if let Some(linked) = &mut self.linked {
+            linked.kept = KeptValues::default();
             linked.probes.begin_block(None);
+            linked.pages.begin_block(None);
         }
     }
 
@@ -886,7 +1151,6 @@ impl Aarch64Lowerer {
     /// Add `count` instructions to the retirement count. Returns `false` in an
     /// ordinary region.
     pub(super) fn emit_linked_retirement(&mut self, count: u64) -> Result<bool, LowerError> {
-        const RETIRED: u32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32;
         if self.linked.is_none() {
             return Ok(false);
         }
@@ -915,7 +1179,6 @@ impl Aarch64Lowerer {
     /// Record the type of the branch that the current block completes, for an
     /// instruction at the target that does not complete.
     pub(super) fn emit_typed_link(&mut self) -> Result<(), LowerError> {
-        const RETIRED: u32 = Aarch64GuestRegs::RETIRED_COUNT_OFFSET as u32;
         const TYPED_LINK: u32 = Aarch64GuestRegs::TYPED_LINK_OFFSET as u32;
         let branch_type = self.linked.as_ref().map_or(0, |linked| linked.branch_type);
         if branch_type == 0 {
@@ -937,6 +1200,25 @@ impl Aarch64Lowerer {
         self.linked
             .as_ref()
             .map(|linked| linked.region.longest_pass)
+    }
+
+    /// Whether the parts of the loop edges out of line can be further away than a
+    /// branch on a bit reaches.
+    pub(super) fn has_distant_leaves(&self) -> bool {
+        self.linked.as_ref().is_some_and(|linked| linked.is_distant)
+    }
+
+    /// Whether to lower the region again because of `error`: a branch does not
+    /// reach the parts of the loop edges out of line.
+    pub(super) fn try_distant_leaves(&mut self, error: &LowerError) -> bool {
+        let is_range = matches!(error, LowerError::RelocationOutOfRange { .. });
+        match &mut self.linked {
+            Some(linked) if is_range && !linked.is_distant => {
+                linked.is_distant = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Queue the part of a loop edge that leaves the region.
@@ -995,6 +1277,7 @@ impl Aarch64Lowerer {
 
     /// Emit the exit routines that the region uses.
     pub(super) fn emit_exit_routines(&mut self) -> Result<(), LowerError> {
+        self.emit_page_leaves()?;
         self.emit_loop_leaves()?;
         let exits = match &mut self.linked {
             Some(linked) => std::mem::take(&mut linked.exits),
@@ -1084,5 +1367,64 @@ impl Aarch64Lowerer {
         self.emit_virtual_frame_epilogue()?;
         self.emit_return_to_trampoline();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn x(number: u8) -> VReg {
+        VReg::Arch(ArchReg::Arm(ArmReg::X(number)))
+    }
+
+    /// The uses of a function that names every register, `Xn` with the weight
+    /// `100 + n`, and loads through X30 in a loop.
+    fn crowded_function(accesses: u64) -> Uses {
+        let mut uses = Uses::default();
+        for number in 0..=30 {
+            uses.register(x(number), 100 + u64::from(number), true);
+        }
+        uses.accesses = accesses;
+        uses
+    }
+
+    #[test]
+    fn registers_that_are_named_least_stay_in_the_file() {
+        // Two scratch registers save 200 instructions each, the homes of X30, X28 and
+        // X18 save 130, 128 and 118, and that of SP none.
+        let uses = crowded_function(100);
+        assert_eq!(uses.registers_in_file(0), 0b1_1111);
+        // Temporary values add two wishes, which gain more than the names of X5 and X6.
+        let mut uses = crowded_function(100);
+        uses.temporaries = 400;
+        assert_eq!(uses.registers_in_file(2), 0b111_1111);
+    }
+
+    #[test]
+    fn a_register_stays_in_the_host_unless_another_use_gains_more() {
+        // X30, X28 and X18 are used more often than X0 to X2, but the transfers cost
+        // `HOME_COST`, so only a difference above it counts.
+        let mut uses = crowded_function(0);
+        assert_eq!(uses.registers_in_file(0), 0b111);
+        // Now X19 and X20 are named least, 119 and 120 times. The home of X18 does not
+        // gain more than the 121 names of X21.
+        for number in 0..=17 {
+            uses.register(x(number), 30, false);
+        }
+        assert_eq!(uses.registers_in_file(0), 0b11 << 19);
+    }
+
+    #[test]
+    fn free_registers_are_taken_before_named_ones() {
+        // X0 to X4 are free, and there are five wishes.
+        let mut uses = Uses::default();
+        for number in 5..=30 {
+            uses.register(x(number), 100 + u64::from(number), true);
+        }
+        uses.accesses = 100;
+        assert_eq!(uses.registers_in_file(0), 0);
+        uses.temporaries = 1_000;
+        assert_eq!(uses.registers_in_file(1), 0b10_0000);
     }
 }

@@ -360,6 +360,37 @@ impl ArmHostAccess {
         decode(self.host).is_some_and(|transfer| transfer.ordered)
     }
 
+    /// Whether the access is one of the bytes at its address, at any alignment and
+    /// with the permissions of the current privilege.
+    pub(crate) fn is_ordinary(&self) -> bool {
+        !self.unprivileged && !self.clears_block() && !self.needs_alignment()
+    }
+
+    /// Number of elements of the access if `host` has a field for a distance in
+    /// units of an element: 1 for LDR and STR, 2 for LDP and STP.
+    pub(crate) fn elements(&self) -> Option<u32> {
+        if self.host & 0x3b3f_ffe0 == 0x3900_0000 {
+            return Some(1);
+        }
+        (self.host & 0x3bbf_83e0 == 0x2900_0000).then_some(2)
+    }
+
+    /// `host` with the general-purpose register that holds the host address, and
+    /// with a distance of `offset` elements. Needs [`Self::elements`].
+    pub(crate) fn with_offset(&self, register: u8, offset: u32) -> u32 {
+        let shift = if self.elements() == Some(1) { 10 } else { 15 };
+        self.with_base(register) | offset << shift
+    }
+
+    /// `host` with a base and an index register. The index counts elements if it
+    /// `is_scaled` and bytes otherwise. The access has one element.
+    pub(crate) fn with_index(&self, register: u8, index: u8, is_scaled: bool) -> u32 {
+        const UNSIGNED_OFFSET: u32 = 1 << 24;
+        const X_INDEX: u32 = 1 << 21 | 0b011 << 13 | 0b10 << 10;
+        let index = u32::from(index) << 16 | u32::from(is_scaled) << 12;
+        self.with_base(register) & !UNSIGNED_OFFSET | X_INDEX | index
+    }
+
     /// Whether the access clears the aligned block that contains its address.
     pub(crate) fn clears_block(&self) -> bool {
         self.host == DC_ZVA
@@ -529,6 +560,37 @@ mod tests {
             let access = access(host);
             let effects = (access.reads(), access.writes(), access.stores());
             assert_eq!(effects, (reads, writes, stores), "{host:#010x}");
+        }
+    }
+
+    #[test]
+    fn a_distance_and_an_index_have_their_fields() {
+        for (host, elements, offset, expected) in [
+            (0xbd40_0000, 1, 2, 0xbd40_0820),    // ldr s0, [x1, #8]
+            (0x3d80_0003, 1, 2, 0x3d80_0823),    // str q3, [x1, #32]
+            (0x7940_0004, 1, 3, 0x7940_0c24),    // ldrh w4, [x1, #6]
+            (0x2d40_0409, 2, 4, 0x2d42_0429),    // ldp s9, s1, [x1, #16]
+            (0xa900_7c02, 2, 0x7f, 0xa93f_fc22), // stp x2, xzr, [x1, #-8]
+        ] {
+            let access = access(host);
+            assert_eq!(access.elements(), Some(elements), "{host:#010x}");
+            assert_eq!(access.with_offset(1, offset), expected, "{host:#010x}");
+        }
+        for (host, is_scaled, expected) in [
+            (0xbd40_0000, true, 0xbc62_7820),  // ldr s0, [x1, x2, lsl #2]
+            (0xbd40_0000, false, 0xbc62_6820), // ldr s0, [x1, x2]
+            (0x3d80_0003, true, 0x3ca2_7823),  // str q3, [x1, x2, lsl #4]
+        ] {
+            let word = access(host).with_index(1, 2, is_scaled);
+            assert_eq!(word, expected, "{host:#010x}");
+        }
+        for host in [
+            0x4c40_7000, // ld1 {v0.16b}, [x0]
+            0xc8df_fc05, // ldar x5, [x0]
+            0x9940_0008, // ldapur w8, [x0]
+            0xd50b_7420, // dc zva, x0
+        ] {
+            assert_eq!(access(host).elements(), None, "{host:#010x}");
         }
     }
 

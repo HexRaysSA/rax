@@ -45,6 +45,9 @@ expected values from the PDFs below, retrieved from Arm on 2026-12-22.
    - When `SCTLR.A == 0`: `LDR` and `SWP` read the aligned word at `addr & !3` and rotate right by `(addr & 3) * 8` bits; `STR`, `LDM`, and `STM` truncate the address to `addr & !3`; `LDRH` reads `addr & !1` and rotates right by `(addr & 1) * 8` bits.
 4. **Pipeline `R15` (`PC`) Offset**:
    - On ARM7/ARM9/ARM926EJ-S/StrongARM/XScale (`V4..=Iwmmxt2`), `STR pc`, `STM {..., pc}`, and data-processing instructions with register-specified shifts (`Rm, <shift> Rs`) observe `R15 = PC + 12`, whereas immediate-shifted data-processing instructions observe `R15 = PC + 8`.
+5. **Changed Wireless MMX registers (`wCon`)**:
+   - Bit 0 (`CUP`) tells that `wCSSF`, `wCASF` or one of `wCGR0..wCGR3` has changed, bit 1 (`MUP`) that one of `wR0..wR15` has. An instruction that writes both kinds sets both bits. `TMCR wCon` clears them.
+   - The source is `concan_save` in Linux 6.19 [arch/arm/kernel/iwmmxt.S](https://github.com/torvalds/linux/blob/master/arch/arm/kernel/iwmmxt.S), which saves the registers of a task that loses the unit by these bits. It moves the six control registers with `WSTRW` and `WLDRW`.
 
 ---
 

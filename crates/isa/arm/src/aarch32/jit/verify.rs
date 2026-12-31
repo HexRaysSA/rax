@@ -1,7 +1,7 @@
 //! Comparison of native code with the interpreter (`RAX_JIT_VERIFY`).
 
-use super::RegionEnv;
 use super::rehearsal::{RehearsedState, StoredByte, rehearse};
+use super::{DataUse, PAGE_SIZE, RegionEnv};
 use std::collections::HashMap;
 
 /// The addresses and the first four bytes of the instructions that the trial
@@ -68,6 +68,16 @@ impl Trial {
     }
 }
 
+/// Whether the address of a stored byte still leads to it. It does not if a
+/// later instruction of the trial has changed the translation tables. The
+/// store was right nevertheless, because the TLB has the old translation until
+/// an instruction ends it, which no trial contains.
+fn is_at_its_address<E: RegionEnv>(env: &mut E, byte: StoredByte) -> bool {
+    let offset = byte.address % PAGE_SIZE as u32;
+    env.ram_page(byte.address - offset, DataUse::LOAD)
+        .is_some_and(|page| page.addr() + offset as usize == byte.host)
+}
+
 /// Checks the state after `executed` instructions from `start`. Returns
 /// `false` if the trial ended before them.
 fn compare<E: RegionEnv>(
@@ -95,10 +105,11 @@ fn compare<E: RegionEnv>(
         .iter()
         .flat_map(|state| state.stores.iter().map(|&byte| (byte.host, byte)))
         .collect();
-    for StoredByte { address, value, .. } in stored.into_values() {
+    for byte in stored.into_values() {
+        let StoredByte { address, value, .. } = byte;
         let actual = env.peek(address);
         assert!(
-            actual == Some(value),
+            actual == Some(value) || !is_at_its_address(env, byte),
             "RAX_JIT_VERIFY A32: memory at {address:#x} after {executed} instructions from \
              {start:#x} differs: interpreter {value:#x}, native {actual:x?}"
         );

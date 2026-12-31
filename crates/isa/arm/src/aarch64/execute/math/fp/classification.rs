@@ -100,9 +100,16 @@ pub(crate) fn fp16_flush_output_status_with_fpcr(raw: u16, status: u32, fpcr: u3
     }
 }
 
+/// Whether denormal operands of single and double precision are zeros. With AH, FZ
+/// flushes only results.
+#[inline]
+fn fp_flushes_operands(fpcr: u32) -> bool {
+    fpcr & FPCR_FIZ != 0 || fpcr & (FPCR_FZ | FPCR_AH) == FPCR_FZ
+}
+
 #[inline]
 pub(crate) fn fp32_flush_input_with_fpcr(x: u32, fpcr: u32) -> u32 {
-    if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 && fp32_is_tiny(x) {
+    if fp_flushes_operands(fpcr) && fp32_is_tiny(x) {
         x & 0x8000_0000
     } else {
         x
@@ -111,7 +118,7 @@ pub(crate) fn fp32_flush_input_with_fpcr(x: u32, fpcr: u32) -> u32 {
 
 #[inline]
 pub(crate) fn fp64_flush_input_with_fpcr(x: u64, fpcr: u32) -> u64 {
-    if fpcr & (FPCR_FIZ | FPCR_FZ) != 0 && fp64_is_tiny(x) {
+    if fp_flushes_operands(fpcr) && fp64_is_tiny(x) {
         x & 0x8000_0000_0000_0000
     } else {
         x
@@ -159,8 +166,15 @@ pub(crate) fn fp_estimate_input_with_fpcr(x: u64, esize: u32, fpcr: u32) -> u64 
     }
 }
 
+/// The reciprocal estimate `x`, or zero if it is denormal and FPRecipEstimate()
+/// flushes it. With AH the function works as if FZ was set.
 #[inline]
-pub(crate) fn fp_flush_output_bits_with_fpcr(x: u64, esize: u32, fpcr: u32) -> u64 {
+pub(crate) fn fp_flush_estimate_with_fpcr(x: u64, esize: u32, fpcr: u32) -> u64 {
+    let fpcr = if fpcr & FPCR_AH != 0 {
+        fpcr | FPCR_FZ
+    } else {
+        fpcr
+    };
     match esize {
         32 => fp32_flush_output_with_fpcr(x as u32, fpcr) as u64,
         64 => fp64_flush_output_with_fpcr(x, fpcr),
@@ -172,14 +186,21 @@ pub(crate) fn fp_flush_output_bits_with_fpcr(x: u64, esize: u32, fpcr: u32) -> u
 pub(crate) fn fp_input_flush_enabled(esize: usize, fpcr: u32) -> bool {
     match esize {
         2 => fpcr & FPCR_FZ16 != 0,
-        4 | 8 => fpcr & (FPCR_FIZ | FPCR_FZ) != 0,
+        4 | 8 => fp_flushes_operands(fpcr),
         _ => false,
     }
 }
 
 #[inline]
 pub(crate) fn fp_fz_input_status(esize: usize, x: u64, fpcr: u32) -> u32 {
-    if fpcr & (FPCR_FZ | FPCR_AH) == 0 {
+    // FIZ flushes without a status. An operand that AH does not flush raises the
+    // exception too.
+    let reports = if fpcr & FPCR_AH != 0 {
+        fpcr & FPCR_FIZ == 0
+    } else {
+        fpcr & FPCR_FZ != 0
+    };
+    if !reports {
         return 0;
     }
     match esize {
@@ -187,6 +208,25 @@ pub(crate) fn fp_fz_input_status(esize: usize, x: u64, fpcr: u32) -> u32 {
         8 if fp64_is_tiny(x) => FPSR_IDC,
         _ => 0,
     }
+}
+
+/// The exceptions of FPRecpX for the operand `raw`. The function has none with AH.
+pub(crate) fn fp_recpx_status(esize: usize, raw: u64, fpcr: u32) -> u32 {
+    if fpcr & FPCR_AH != 0 {
+        0
+    } else if fp_is_snan_bits(esize, raw) {
+        FPSR_IOC
+    } else {
+        fp_fz_input_status(esize, raw, fpcr)
+    }
+}
+
+/// The exceptions of denormal operands of a comparison. With AH a NaN has priority.
+pub(crate) fn fp_compare_input_status(esize: usize, a: u64, b: u64, fpcr: u32) -> u32 {
+    if fpcr & FPCR_AH != 0 && (fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b)) {
+        return 0;
+    }
+    fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr)
 }
 
 #[inline]
@@ -281,25 +321,6 @@ pub(crate) fn fp64_sqrt_exact(bits: u64) -> bool {
         mant <<= 1;
     }
     is_square_u64(mant)
-}
-
-pub(crate) fn fp64_mul_exact(a: u64, b: u64) -> bool {
-    let Some((ma, ea)) = fp64_mant_exp(a) else {
-        return true;
-    };
-    let Some((mb, eb)) = fp64_mant_exp(b) else {
-        return true;
-    };
-    let mut product = ma as u128 * mb as u128;
-    if product == 0 {
-        return true;
-    }
-    while product & 1 == 0 {
-        product >>= 1;
-    }
-    let exp = ea + eb;
-    let sig_bits = 128 - product.leading_zeros() as i32;
-    sig_bits <= 53 || exp + sig_bits <= -1021
 }
 
 pub(crate) fn fp64_mul_exact_result(a: u64, b: u64, result: u64) -> bool {

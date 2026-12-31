@@ -2,8 +2,7 @@
 
 use crate::aarch64::cpu::AArch64Cpu;
 use crate::aarch64::execute::math::*;
-use crate::aarch64::memory::TagCheck;
-use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit, MemoryFaultInfo, MemoryFaultType};
+use rax_model_arm::common::cpu::{AccessType, ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 
 impl AArch64Cpu {
@@ -30,10 +29,10 @@ impl AArch64Cpu {
         let width = 1usize << size;
 
         if opc == 0 {
-            self.write_ordered(address, width, self.get_x(rt), TagCheck::Memory)?;
+            self.write_ordered(address, width, self.get_x(rt))?;
             return Ok(CpuExit::Continue);
         }
-        let value = self.read_ordered(address, width, TagCheck::Memory)?;
+        let value = self.read_ordered(address, width)?;
         let unused = 64 - 8 * width as u32;
         let extended = ((value << unused) as i64 >> unused) as u64;
         match opc {
@@ -114,6 +113,10 @@ impl AArch64Cpu {
 
     /// Execute load/store instruction.
     pub(crate) fn exec_load_store(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
+        self.with_tag_checks_of(insn, |cpu| cpu.load_or_store(insn))
+    }
+
+    fn load_or_store(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
         // SIMD&FP register load/stores (V=1, bit 26) respect FP access controls:
         // lazy FP context switching depends on the first FP touch
         // (including vector loads in memcpy) trapping.
@@ -291,10 +294,10 @@ impl AArch64Cpu {
                 self.get_x(rn)
             };
             if l == 1 {
-                let value = self.read_ordered(address, width, TagCheck::None)?;
+                let value = self.read_ordered(address, width)?;
                 self.set_x(rt, value);
             } else {
-                self.write_ordered(address, width, self.get_x(rt), TagCheck::None)?;
+                self.write_ordered(address, width, self.get_x(rt))?;
             }
             return Ok(CpuExit::Continue);
         }
@@ -324,18 +327,6 @@ impl AArch64Cpu {
             self.get_x(rn)
         };
 
-        if address & (datasize as u64 - 1) != 0 {
-            return Err(ArmError::MemoryError(MemoryFaultInfo {
-                address,
-                access: if is_load {
-                    AccessType::Read
-                } else {
-                    AccessType::Write
-                },
-                fault_type: MemoryFaultType::Alignment,
-                stage2: false,
-            }));
-        }
         // Arm ASL MemOp_LOAD/STORE and ExclusiveMonitorsPass require the
         // monitor decision and associated memory transaction to agree. The
         // bridge owns their shared physical-memory exclusion boundary.
@@ -344,6 +335,7 @@ impl AArch64Cpu {
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         }
         if is_load {
+            self.check_exclusive_load(address, datasize)?;
             let data = self.read_exclusive(address, datasize)?;
             for (index, bytes) in data.chunks_exact(elsize).enumerate() {
                 let mut word = [0; 8];
@@ -362,7 +354,7 @@ impl AArch64Cpu {
                 }
             }
         } else {
-            let pa = self.translate_address(address, true, false)?;
+            let pa = self.translate_exclusive_store(address, datasize)?;
             let mut data = Vec::with_capacity(datasize);
             for register in [rt, rt2].into_iter().take(if is_pair { 2 } else { 1 }) {
                 let value = self.get_x(register);
@@ -624,6 +616,7 @@ impl AArch64Cpu {
                 (8u32 << size, 0usize, true)
             }
         };
+        self.check_vector_mode(insn)?;
         let ebytes = (esize / 8) as u64;
         let datasize = if q == 1 { 16usize } else { 8 };
         let emask = elem_mask_u128(esize);
@@ -712,6 +705,7 @@ impl AArch64Cpu {
         if size == 0b11 && q == 0 && selem != 1 && rpt == 1 {
             return Err(ArmError::UndefinedInstruction(insn));
         }
+        self.check_vector_mode(insn)?;
 
         let esize = 8u32 << size; // bits
         let ebytes = (esize / 8) as u64;
@@ -795,7 +789,7 @@ impl AArch64Cpu {
 
         // LDAPR/LDAPRB/LDAPRH (FEAT_LRCPC): load-acquire RCpc (no store!).
         if o3 == 1 && opc == 0b100 && rs == 31 && acq && !rel {
-            let value = self.read_ordered(addr, width, TagCheck::None)?;
+            let value = self.read_ordered(addr, width)?;
             self.set_x(rt, value);
             return Ok(CpuExit::Continue);
         }

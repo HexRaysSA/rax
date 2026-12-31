@@ -32,7 +32,7 @@ use super::{
     X86_GUEST_PAIR_LOAD_FN_OFFSET, X86_GUEST_PAIR_STORE_FN_OFFSET, X86_GUEST_RFLAGS_OFFSET,
     X86_GUEST_STORE_FN_OFFSET, X86_GUEST_TSC_AUX_OFFSET, X86_GUEST_VEC_LOAD_FN_OFFSET,
     X86_GUEST_VEC_STORE_FN_OFFSET, X86_GUEST_X87_TAG_WORD_OFFSET, X86_GUEST_XCR0_OFFSET,
-    X86_GUEST_XGETBV1_OFFSET, X86_GUEST_ZMM_OFFSET, X86_HOST_MXCSR_OFFSET, X86_STATE_PTR_AT_RBP,
+    X86_GUEST_ZMM_OFFSET, X86_HOST_MXCSR_OFFSET, X86_STATE_PTR_AT_RBP,
 };
 
 use rax_smir::lower::x86_64::{BitTestRegOp, ShiftCount};
@@ -42,6 +42,7 @@ mod block_analysis;
 mod common;
 mod control;
 mod dispatch;
+mod edges;
 #[cfg(feature = "smir-jit")]
 mod evex;
 pub(crate) mod helper_abi;
@@ -55,6 +56,7 @@ mod native_replay;
 mod native_stack_safety;
 mod near_control;
 mod ops;
+mod page_loops;
 mod pending_count;
 mod retirement;
 mod scalar;
@@ -79,7 +81,7 @@ pub use helper_ops::*;
 pub use insn_fallback::X86FallbackBlock;
 #[cfg(all(test, feature = "smir-jit"))]
 pub(crate) use jit::BorrowedOperands;
-pub use jit::x86_calls_can_end_region;
+pub use jit::{X86_LINKED_ENTRY_DISTANCE, x86_calls_can_end_region};
 pub(crate) use jit::{
     make_x86_stack_address, match_x86_stack_address, x86_guest_segment_base_offset,
 };
@@ -811,7 +813,13 @@ pub struct X86_64Lowerer {
     native_exits: std::collections::HashMap<BlockId, u64>,
     /// Emit one count update after each validated guest instruction block.
     x86_instruction_retirement: bool,
-    local_retirement: Option<(i32, i32)>,
+    /// Slot of the frame with `GuestRegs::loop_limit` minus the count of completed
+    /// instructions, if the region counts there (see `edges.rs`).
+    allowance: Option<i32>,
+    /// Blocks in front of which no code needs the status flags.
+    blocks_without_flags: std::collections::HashSet<BlockId>,
+    /// Look for a request of the runtime behind each call of a helper.
+    looks_for_requests: bool,
     next_layout_block: Option<BlockId>,
     /// Value of `unpublished_retirement` at the start of each block.
     pending_counts: std::collections::HashMap<BlockId, i32>,
@@ -838,9 +846,8 @@ pub struct X86_64Lowerer {
     /// turn the selected terminator edge into an exit stub, so another path can
     /// still enter and execute the same target block normally.
     native_exit_edges: std::collections::HashMap<(BlockId, BlockId), u64>,
-    /// When set, edges in `native_exit_edges` check `GuestRegs::loop_budget`
-    /// and branch natively while `loop_budget > 1` (decrementing in place),
-    /// exiting only when the budget reaches `<= 1`.
+    /// When set, edges in `native_exit_edges` continue natively below
+    /// `GuestRegs::loop_limit` (see `edges.rs`).
     budgeted_native_exit_edges: bool,
 
     /// Folded condition for the current block's `CondBranch` terminator.
@@ -911,6 +918,10 @@ pub struct X86_64Lowerer {
     /// is required because MMX aliases the host x87 register/tag file.
     preserve_mmx_helpers: bool,
 
+    /// Load MM0 to MM7 at each entry of the region and store them at each exit,
+    /// see [`Self::set_mmx_frame`].
+    mmx_frame: bool,
+
     /// Use KMOVW instead of KMOVQ at vector helper boundaries. This is enabled
     /// only for admitted AVX512ER regions whose masks contain at most 16
     /// observable bits; partial stores preserve upper architectural K bits.
@@ -948,8 +959,20 @@ pub struct X86_64Lowerer {
     /// Instructions that execute on the host address of their operand.
     host_operands: jit::HostOperands,
 
+    /// Accesses of straight paths that use one lookup.
+    shared_pages: jit::SharedPages,
+
     /// Where the status flags of the guest are between two accesses.
     parked_flags: jit::ParkedFlags,
+
+    /// Instructions of the function that have set the status flags.
+    flag_setters: jit::FlagSetters,
+
+    /// CALLs that continue in the region.
+    local_calls: jit::LocalCalls,
+
+    /// Entries of the region whose block starts with these flags in their slot.
+    parked_entries: std::collections::HashSet<BlockId>,
 
     /// Exits of `native_exits` that resume at the instruction that branches to
     /// them. The run loop has to execute it.
@@ -1008,7 +1031,7 @@ pub struct X86_64Lowerer {
     /// `lower_function`, where every place contains the code itself.
     shared_code: Option<jit::SharedCodeUses>,
 
-    /// Use the compact forms in blocks outside of loops.
+    /// Use the compact forms in hot blocks outside of loops as well, for tests.
     compact_code: bool,
 
     /// The current block uses the compact forms.
@@ -1039,6 +1062,10 @@ pub struct X86_64Lowerer {
     /// Helper calls and exits of PUSH2 and POP2.
     deferred_register_pairs: Vec<jit::DeferredRegisterPair>,
 
+    /// Single byte stores of MASKMOVQ, MASKMOVDQU and VMASKMOVDQU.
+    #[cfg(feature = "smir-jit")]
+    deferred_masked_bytes: Vec<jit::DeferredMaskedBytes>,
+
     /// Blocks lowered through a stack frame by the `staged` module.
     staged_blocks: std::collections::HashSet<BlockId>,
 
@@ -1060,6 +1087,12 @@ pub struct X86_64Lowerer {
 
     /// Block whose operations the last `lower_function` call refused.
     refused_block: Option<BlockId>,
+
+    /// Second copies of the loops of the current function.
+    copies: Option<page_loops::LoopCopies>,
+
+    /// No loop gets a second copy, see [`Self::set_page_loops`].
+    page_loops_disabled: bool,
 }
 
 impl Default for X86_64Lowerer {
@@ -1102,10 +1135,18 @@ impl X86_64Lowerer {
     /// Allocate the frame of the region. A displacement of fixed width takes the
     /// final size without a move of the code behind it. Returns its position.
     fn emit_region_prologue(&mut self) -> usize {
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_push(PhysReg::Rbp);
-        emitter.emit_mov_rr(PhysReg::Rbp, PhysReg::Rsp, OpWidth::W64);
-        emitter.emit_lea_disp(PhysReg::Rsp, PhysReg::Rsp, 0, DispSize::Disp32);
+        let (rbp, rsp) = (PhysReg::Rbp, PhysReg::Rsp);
+        let base = if self.has_links() {
+            self.emit_linked_entry();
+            // The region that continues here has another stack pointer.
+            rbp
+        } else {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_push(rbp);
+            emitter.emit_mov_rr(rbp, rsp, OpWidth::W64);
+            rsp
+        };
+        X86Emitter::new(&mut self.code).emit_lea_disp(rsp, base, 0, DispSize::Disp32);
         let frame_size = self.code.position() - 4;
         self.emit_region_registers(false);
         self.initialize_frame_retirement();
@@ -1118,6 +1159,41 @@ impl X86_64Lowerer {
         func: &SmirFunction,
         mut analyses: X86BlockAnalyses,
     ) -> Result<LowerResult, LowerError> {
+        /// Attempts with accesses that share translations. Each one but the last
+        /// can find a block that does not do so.
+        const ATTEMPTS: usize = 3;
+
+        self.forget_refused_pins();
+        self.permit_shared_pages(true);
+        for _ in 0..ATTEMPTS {
+            let refused = self.refused_pins();
+            self.prepare_function(func)?;
+            let pages = self.begin_page_loops(func);
+            let copy = pages.as_ref().map_or(func, |pages| &pages.func);
+            let lowered = self.lower_prepared_function(copy, std::mem::take(&mut analyses));
+            self.end_page_loops();
+            match lowered {
+                Ok(mut result) if pages.is_none() || result.relocations.is_empty() => {
+                    let offsets = &mut result.block_offsets;
+                    offsets.retain(|&block, _| func.get_block(block).is_some());
+                    return Ok(result);
+                }
+                lowered if pages.is_none() && !self.has_shared_pages() => return lowered,
+                _ => {}
+            }
+            if self.refused_pins() == refused {
+                break;
+            }
+        }
+        // The caller has to learn which block of its function is at fault.
+        self.permit_shared_pages(false);
+        self.prepare_function(func)?;
+        self.lower_prepared_function(func, X86BlockAnalyses::default())
+    }
+
+    /// Start with a function: its attributes, the register allocation and the
+    /// frame.
+    fn prepare_function(&mut self, func: &SmirFunction) -> Result<(), LowerError> {
         rax_smir::ir::validate_x86_retirement(func, &self.native_exits)
             .map_err(|error| LowerError::UnsupportedOp { op: error.into() })?;
         self.x86_instruction_retirement = func.attrs.x86_instruction_retirement;
@@ -1145,10 +1221,9 @@ impl X86_64Lowerer {
         }
         self.regalloc.reset();
         self.x86_instruction_bytes = func.x86_instruction_bytes.clone();
-        self.local_retirement = self.can_keep_retirement_in_frame(func).then(|| {
-            let slots = [(); 2].map(|()| self.regalloc.alloc_stack_slot());
-            (slots[0], slots[1])
-        });
+        let counts_in_frame = self.can_keep_retirement_in_frame(func);
+        self.allowance = counts_in_frame.then(|| self.regalloc.alloc_stack_slot());
+        self.looks_for_requests = self.has_loop_limits();
         self.regalloc.reserve_locals(&func.locals)?;
         if self.fallback_blocks.is_empty()
             && self.staged_blocks.is_empty()
@@ -1169,6 +1244,16 @@ impl X86_64Lowerer {
             }
             self.regalloc.prepare_function(func, &regalloc_exits)?;
         }
+        Ok(())
+    }
+
+    /// Emit the code of the function behind [`Self::prepare_function`]. `func` can
+    /// have copies of some blocks.
+    fn lower_prepared_function(
+        &mut self,
+        func: &SmirFunction,
+        mut analyses: X86BlockAnalyses,
+    ) -> Result<LowerResult, LowerError> {
         self.find_host_accesses(func);
         self.block_offsets.clear();
         self.relocations.clear();
@@ -1204,11 +1289,16 @@ impl X86_64Lowerer {
         self.deferred_x87.clear();
         self.deferred_vsib_loops.clear();
         self.deferred_register_pairs.clear();
+        #[cfg(feature = "smir-jit")]
+        self.deferred_masked_bytes.clear();
         self.deferred_staged_accesses.clear();
         self.split_constants.clear();
         self.in_lower_function = true;
         self.begin_shared_code();
         let body_res = self.lower_blocks_in_layout(func, &mut analyses);
+        // Cold code with accesses that add to the lists below.
+        #[cfg(feature = "smir-jit")]
+        let body_res = body_res.and_then(|()| self.emit_deferred_masked_bytes());
         self.in_lower_function = false;
 
         // Emit deferred cold helper slow paths before jump/epilogue fixups.

@@ -26,18 +26,12 @@ impl Narrowing {
         k.add(bits, raised, clear)
     }
 
-    fn saturate(self, k: &mut Kernel, value: V) -> V {
-        let bits = 2 * self.bits;
-        let (low, high) = match self.range {
-            0 => return value,
-            1 => (u64::MAX << (self.bits - 1), (1u64 << (self.bits - 1)) - 1),
-            _ => (0, (1u64 << self.bits) - 1),
-        };
-        if self.signed {
-            k.clamp(bits, true, value, low, high)
+    /// Wide lanes of two vectors as narrow lanes in turn.
+    fn merge(self, k: &mut Kernel, even: V, odd: V) -> V {
+        if self.range == 0 {
+            k.merge(self.bits, even, odd)
         } else {
-            let high = k.fill(bits, high);
-            k.min(bits, false, value, high)
+            k.merge_sat(self.bits, [self.signed, self.range == 1], even, odd)
         }
     }
 }
@@ -62,7 +56,8 @@ impl<H: Host> Compiler<'_, H> {
     ) -> Option<()> {
         let inputs = [self.vector(src)?];
         let old = self.previous(dst, acc)?;
-        let [count] = self.scalars(Expr::default(), [amount(count)?])?;
+        let count = self.settled(count, false)?;
+        let [count] = self.scalars(Expr::default(), [amount(&count)?])?;
         let inputs = [inputs[0], old.unwrap_or(inputs[0])];
         self.vertical(inputs, [(dst, Vector)], |k, [a, old]| {
             let shifted = k.shift(shift, bits, a, count);
@@ -175,7 +170,9 @@ impl<H: Host> Compiler<'_, H> {
         let inputs = [self.vector(src[0])?, self.vector(src[1])?];
         let e = Expr::default();
         let bits = u64::from(form.bits);
-        let count = match (count, amount(count)?) {
+        let settled = self.settled(count, false)?;
+        let count = match (count, amount(&settled)?) {
+            (SrcOperand::Reg(_), Value::Constant(value)) => (value & (bits - 1)).into(),
             (SrcOperand::Reg(_), value) => e.bin(And, value, bits - 1),
             (_, Value::Constant(value)) if value == 0 || value == bits => value.into(),
             _ => return None,
@@ -192,15 +189,14 @@ impl<H: Host> Compiler<'_, H> {
             let [even, odd] = sources.map(|wide| {
                 // The count is below the width of the wide lane.
                 let shifted = k.shift(Shift::Right(form.signed), 2 * form.bits, wide, count);
-                let shifted = if round {
+                if round {
                     let last = k.splat(2 * form.bits, last);
                     form.round(k, wide, shifted, last)
                 } else {
                     shifted
-                };
-                form.saturate(k, shifted)
+                }
             });
-            Some([k.merge(form.bits, even, odd)])
+            Some([form.merge(k, even, odd)])
         })
     }
 
@@ -227,18 +223,17 @@ impl<H: Host> Compiler<'_, H> {
                     k.even(bits, false, counts)
                 };
                 let shifted = k.shift_lanes(Shift::Right(form.signed), 2 * bits, wide, count);
-                let shifted = if form.round {
+                if form.round {
                     let one = k.fill(2 * bits, 1);
                     let last = k.shift_lanes(Shift::Left, 2 * bits, one, count);
                     let last = k.shr(2 * bits, false, last, 1);
                     form.round(k, wide, shifted, last)
                 } else {
                     shifted
-                };
-                form.saturate(k, shifted)
+                }
             };
             let (even, odd) = (half(low, false), half(high, true));
-            Some([k.merge(bits, even, odd)])
+            Some([form.merge(k, even, odd)])
         })
     }
 

@@ -216,6 +216,11 @@ pub(super) fn compare_with(
         let events = interpreter.events.last();
         assert_ne!(verified.cpu.jit_stats().verified_packets, 0, "{events:?}");
         assert_eq!(verified.cpu.jit_stats().region_entries, 0);
+        // Native code can also do some of these packets, but not always.
+        let served = regions.cpu.jit_stats().short_callouts;
+        let checked = verified.cpu.jit_stats().verified_callouts;
+        let code = program.code;
+        assert!(checked >= served, "{checked} of {served}, {code:08x?}");
     }
     (interpreter, regions)
 }
@@ -294,7 +299,7 @@ fn a_big_endian_scalar_starts_with_its_most_significant_byte() {
     let mut cpu = cpu_as(&ram, HexagonIsa::V68, Endianness::Big, &regs);
     let (steps, exit) = cpu.step_regions(20).unwrap();
     assert!(exit.is_none());
-    assert_eq!(cpu.jit_stats().region_packets, steps);
+    assert_eq!(native_packets(&cpu), steps);
     let mut bytes = [0; 16];
     ram.read_slice(&mut bytes, GuestAddress(DATA.into()))
         .unwrap();
@@ -699,8 +704,8 @@ fn a_program_and_its_kernel_stay_in_regions() {
         mode: Mode::Virtual(SERVICE, AddressSpace::Table(0x8000)),
         ..Program::new(HexagonIsa::V68, SYSTEM_CALLS)
     };
-    // Each call is a trap0 and a vmrte. If regions are small, one of them would
-    // be the first packet of a region, which cannot start with it.
+    // Each call is a trap0 and a vmrte. If regions are small, one of them is the
+    // first packet of a region, and a function of the vCPU executes it.
     for packets in [64, 2] {
         let (interpreter, regions) = compare_with(&program, 60, |slice, machine| {
             machine.cpu.jit.region_options.packets = packets;
@@ -711,9 +716,12 @@ fn a_program_and_its_kernel_stay_in_regions() {
         let calls = u64::from(interpreter.registers().r[21]);
         assert!(calls > 100, "system calls");
         let stats = regions.cpu.jit_stats();
-        assert!(share(&regions) > 90, "{stats:?}");
-        // The first calls find no regions.
-        assert!(stats.short_callouts > 2 * calls - 20, "{stats:?}");
+        assert!(share(&regions) > 95, "{stats:?}");
+        let served = if packets == 2 { calls } else { 0 };
+        assert!(stats.region_callouts < served + 20, "{stats:?}");
+        let transactions = stats.region_callouts - stats.short_callouts;
+        assert!(transactions < 10, "{stats:?}");
+        assert!(stats.region_entries > 2 * calls - 20, "{stats:?}");
         // Small regions need links, and a call keeps those of both sides.
         assert!(stats.region_links < 50, "{stats:?}");
     }

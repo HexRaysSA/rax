@@ -68,12 +68,13 @@ impl AArch64Cpu {
     fn jit_note_atomic<T>(&mut self, addr: u64, result: &Result<T, ArmError>) {
         if result.is_ok() && self.jit.verify_mem_undo.is_none() {
             self.populate_jit_fast_tlb(addr, true);
+            self.jit_note_missed_store(addr);
         }
     }
 
     fn jit_read_scalar(&mut self, addr: u64, width: usize) -> Result<u64, ArmError> {
-        if let Some(tags) = self.jit.bounded_ordered {
-            return self.read_ordered(addr, width, tags);
+        if self.jit.bounded_ordered {
+            return self.read_ordered(addr, width);
         }
         match width {
             1 => self.mem_read_u8(addr).map(u64::from),
@@ -84,8 +85,8 @@ impl AArch64Cpu {
     }
 
     fn jit_write_scalar(&mut self, addr: u64, width: usize, value: u64) -> Result<(), ArmError> {
-        if let Some(tags) = self.jit.bounded_ordered {
-            return self.write_ordered(addr, width, value, tags);
+        if self.jit.bounded_ordered {
+            return self.write_ordered(addr, width, value);
         }
         match width {
             1 => self.mem_write_u8(addr, value as u8),
@@ -114,8 +115,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_load(
     cpu.jit.lose_host_monitor();
     let mut bytes = [0; 8];
     let width = (size as usize).min(bytes.len());
-    let is_ordinary = cpu.jit.bounded_ordered.is_none();
-    if is_ordinary && cpu.jit_load_across_pages(addr, &mut bytes[..width]) {
+    if !cpu.jit.bounded_ordered && cpu.jit_load_across_pages(addr, &mut bytes[..width]) {
         let value = extended(u64::from_le_bytes(bytes), width, signed != 0);
         return A64LoadRet { value, ok: 1 };
     }
@@ -142,8 +142,7 @@ pub(super) unsafe extern "C" fn rax_a64_mem_store(
     cpu.jit.lose_host_monitor();
     let bytes = value.to_le_bytes();
     let width = (size as usize).min(bytes.len());
-    let is_ordinary = cpu.jit.bounded_ordered.is_none();
-    if is_ordinary && cpu.jit_store_across_pages(addr, &bytes[..width]) {
+    if !cpu.jit.bounded_ordered && cpu.jit_store_across_pages(addr, &bytes[..width]) {
         return 1;
     }
     cpu.jit_cache_missed_pages(addr, width, true);

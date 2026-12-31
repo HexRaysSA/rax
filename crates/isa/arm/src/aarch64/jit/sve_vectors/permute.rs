@@ -223,6 +223,17 @@ impl Builder {
                 self.compact(size);
                 return Some(());
             }
+            // REVD. The first bit of the predicate decides about the whole vector.
+            0b01110 if size == 0 => {
+                let result = self.temporary();
+                self.extract(result, zn, zn, 8);
+                self.load_predicate(G0, self.pg());
+                let active = self.duplicate_general(3, G0);
+                let first = self.constant(splat(3, 1));
+                self.three(CMTST | 3 << 22, active, active, first);
+                self.merge_with(result, active);
+                return Some(());
+            }
             0b01000 | 0b01001 => {
                 self.last_element(size, operation, LastElement::AllElements, true);
                 return Some(());

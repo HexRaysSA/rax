@@ -2,14 +2,28 @@
 //! with AVX-512 executes those without a memory operand itself.
 
 use super::super::profile::InsnClass;
+use super::census::LEAD;
 use super::census::differential::{
-    Random, accept_host_exceptions, check_from, differences, host_deviates,
+    Random, Reference, accept_host_exceptions, check_behind, check_from, differences, host_deviates,
 };
 use super::census::encodings::{Map, generate};
 use super::census::machine::{Direct, Machine, Mode};
-use super::random_operands::setting;
+use super::host::{HostLevel, REDUCED};
+use super::random_operands::{host_name, on_level, setting};
 use std::collections::{BTreeMap, BTreeSet};
 use vm_memory::Bytes;
+
+/// Hosts for which native code is compiled: this one, and one without AVX or,
+/// with AArch64, without FEAT_AFP.
+const LEVELS: [Option<HostLevel>; 2] = [None, Some(REDUCED)];
+
+/// Run `body` with native code for each of the [`LEVELS`].
+pub(super) fn on_every_level(body: impl Fn()) {
+    for level in LEVELS {
+        println!("[split-blocks] host={}", host_name(level));
+        on_level(level, &body);
+    }
+}
 
 const THREADS: usize = 4;
 /// Variants of every encoding with other registers, masks and addresses.
@@ -76,7 +90,7 @@ const F16_EDGES: [u16; 32] = [
 
 /// Fill the vector and mask registers and the operand memory. One state in
 /// four has integer boundaries, the others have floating-point boundaries.
-fn randomize(machine: &mut Machine, seed: u64) {
+pub(super) fn randomize(machine: &mut Machine, seed: u64) {
     let mut random = Random(seed ^ base_seed());
     match random.next() & 3 {
         0 => fill(machine, random, Random::operand),
@@ -184,14 +198,24 @@ fn variant(mode: Mode, encoding: &[u8], random: &mut Random) -> Vec<u8> {
 #[derive(Clone, Copy)]
 struct Sweep {
     mode: Mode,
+    /// Code in front of the instruction.
+    lead: &'static [u8],
     selects: fn(&[u8]) -> bool,
     variants: u64,
     adjust: fn(&mut Machine, u64),
 }
 
-fn sweep(mode: Mode) {
+/// UCOMISS of XMM0 with XMM1 up to XMM14 with XMM15. The native code of an
+/// instruction behind them finds a guest value in every register of the host.
+const EVERY_REGISTER: [u8; 28] = [
+    0x0F, 0x2E, 0xC1, 0x0F, 0x2E, 0xD3, 0x0F, 0x2E, 0xE5, 0x0F, 0x2E, 0xF7, 0x45, 0x0F, 0x2E, 0xC1,
+    0x45, 0x0F, 0x2E, 0xD3, 0x45, 0x0F, 0x2E, 0xE5, 0x45, 0x0F, 0x2E, 0xF7,
+];
+
+fn sweep(mode: Mode, lead: &'static [u8]) {
     run_sweep(Sweep {
         mode,
+        lead,
         selects: |_| true,
         variants: VARIANTS,
         adjust: randomize,
@@ -199,6 +223,12 @@ fn sweep(mode: Mode) {
 }
 
 fn run_sweep(sweep: Sweep) {
+    for level in LEVELS {
+        run_sweep_on(level, sweep);
+    }
+}
+
+fn run_sweep_on(level: Option<HostLevel>, sweep: Sweep) {
     let mode = sweep.mode;
     let encodings: BTreeSet<Vec<u8>> = generate(Map::Evex, mode).into_iter().collect();
     let encodings: Vec<_> = encodings
@@ -210,7 +240,7 @@ fn run_sweep(sweep: Sweep) {
     std::thread::scope(|scope| {
         let workers: Vec<_> = encodings
             .chunks(encodings.len().div_ceil(THREADS))
-            .map(|chunk| scope.spawn(move || sweep_chunk(sweep, chunk)))
+            .map(|chunk| scope.spawn(move || on_level(level, || sweep_chunk(sweep, chunk))))
             .collect();
         for worker in workers {
             let (found, count) = worker.join().unwrap();
@@ -219,8 +249,9 @@ fn run_sweep(sweep: Sweep) {
         }
     });
     println!(
-        "[split-blocks] {} seed={} compared={compared} failing groups={}",
+        "[split-blocks] {} host={} seed={} compared={compared} failing groups={}",
         mode.name(),
+        host_name(level),
         base_seed(),
         failures.len()
     );
@@ -266,7 +297,15 @@ fn sweep_chunk(sweep: Sweep, chunk: &[Vec<u8>]) -> (BTreeMap<String, String>, us
             let adjust = |machine: &mut Machine, state: u64| {
                 (sweep.adjust)(machine, state ^ number << 40);
             };
-            let Some(found) = check_from(&mut native, &mut direct, insn, &adjust) else {
+            let reference = Reference::Interpreter;
+            let Some(found) = check_behind(
+                &mut native,
+                &mut direct,
+                sweep.lead,
+                insn,
+                &adjust,
+                reference,
+            ) else {
                 continue;
             };
             compared += 1;
@@ -283,18 +322,24 @@ fn sweep_chunk(sweep: Sweep, chunk: &[Vec<u8>]) -> (BTreeMap<String, String>, us
 
 #[test]
 fn mode64_registers_masks_and_aliases_match_the_interpreter() {
-    sweep(Mode::Long);
+    sweep(Mode::Long, LEAD);
 }
 
 #[test]
 fn mode32_registers_masks_and_aliases_match_the_interpreter() {
-    sweep(Mode::Protected32);
+    sweep(Mode::Protected32, LEAD);
+}
+
+#[test]
+fn registers_that_other_instructions_use_keep_their_values() {
+    sweep(Mode::Long, &EVERY_REGISTER);
 }
 
 #[test]
 fn half_precision_boundaries_match_the_interpreter() {
     run_sweep(Sweep {
         mode: Mode::Long,
+        lead: LEAD,
         // Maps 5 and 6, and the FP16 forms of map 3.
         selects: |insn| match insn[1] & 7 {
             5 | 6 => true,
@@ -354,6 +399,7 @@ fn randomize_near_limits(machine: &mut Machine, seed: u64) {
 fn conversions_near_integer_limits_match_the_interpreter() {
     run_sweep(Sweep {
         mode: Mode::Long,
+        lead: LEAD,
         selects: |insn| match (insn[1] & 7, insn[4]) {
             (1, 0x78..=0x7B | 0xE6 | 0x5B | 0x5A) => true,
             (5, 0x5A | 0x5B | 0x1D | 0x68..=0x6D | 0x78..=0x7D | 0x2A | 0x2C | 0x2D) => true,
@@ -450,6 +496,7 @@ fn randomize_products(machine: &mut Machine, seed: u64) {
 fn products_and_bit_operations_match_the_interpreter() {
     run_sweep(Sweep {
         mode: Mode::Long,
+        lead: LEAD,
         selects: |insn| match (insn[1] & 7, insn[4]) {
             (2, 0x50..=0x53 | 0xD2 | 0xD3 | 0xB4 | 0xB5) => true,
             (2, 0x72) => insn[2] & 3 >= 2,
@@ -472,6 +519,7 @@ fn products_and_bit_operations_match_the_interpreter() {
 fn four_fused_steps_match_the_interpreter() {
     let sweep = Sweep {
         mode: Mode::Long,
+        lead: LEAD,
         selects: |insn| {
             let is_fused = matches!(insn[4], 0x9A | 0x9B | 0xAA | 0xAB);
             is_fused && (insn[1] & 7, insn[2] & 3) == (2, 3)
@@ -482,14 +530,15 @@ fn four_fused_steps_match_the_interpreter() {
     run_sweep(sweep);
 }
 
-/// VGETEXP, VGETMANT, VRNDSCALE, VREDUCE, VSCALEF, VRANGE, VMINMAX, VFIXUPIMM and
-/// VFPCLASS with every kind of operand and immediate.
+/// VGETEXP, VGETMANT, VRNDSCALE, VREDUCE, VSCALEF, VRANGE, VMINMAX, VFIXUPIMM,
+/// VFPCLASS and VEXP2 with every kind of operand and immediate.
 #[test]
 fn special_functions_match_the_interpreter() {
     run_sweep(Sweep {
         mode: Mode::Long,
+        lead: LEAD,
         selects: |insn| match (insn[1] & 7, insn[4]) {
-            (2 | 6, 0x42 | 0x43 | 0x2C | 0x2D) => insn[2] & 3 == 1,
+            (2 | 6, 0x42 | 0x43 | 0x2C | 0x2D) | (2, 0xC8) => insn[2] & 3 == 1,
             (3, 0x08..=0x0B | 0x26 | 0x27 | 0x50..=0x57 | 0x66 | 0x67) => insn[2] & 3 < 2,
             _ => false,
         },
@@ -536,12 +585,16 @@ fn randomize_estimates(machine: &mut Machine, seed: u64) {
     }
 }
 
-/// VRCP14 and VRSQRT14, which have exact results for every operand.
+/// VRCP14, VRSQRT14, VRCP28 and VRSQRT28, which have exact results for every
+/// operand.
 #[test]
 fn estimates_match_the_interpreter() {
     run_sweep(Sweep {
         mode: Mode::Long,
-        selects: |insn| matches!((insn[1] & 7, insn[2] & 3, insn[4]), (2, 1, 0x4C..=0x4F)),
+        lead: LEAD,
+        selects: |insn| {
+            (insn[1] & 7, insn[2] & 3) == (2, 1) && matches!(insn[4], 0x4C..=0x4F | 0xCA..=0xCD)
+        },
         variants: 48,
         adjust: randomize_estimates,
     });
@@ -607,6 +660,33 @@ fn narrow_encodings() -> Vec<Vec<u8>> {
             for immediate in 0..8 {
                 add(&[&[0xC4, 0xE3, payload, 0x1D, modrm, immediate]]);
             }
+            // VTESTPS, VTESTPD, VPTEST.
+            for opcode in [0x0E, 0x0F, 0x17] {
+                add(&[&[0xC4, 0xE2, payload, opcode, modrm]]);
+            }
+        }
+        // VPCMPESTRM, VPCMPESTRI, VPCMPISTRM, VPCMPISTRI.
+        for opcode in 0x60..=0x63 {
+            for immediate in [0x00, 0x0D, 0x1A, 0x47, 0x7F] {
+                add(&[&[0xC4, 0xE3, 0x79, opcode, modrm, immediate]]);
+            }
+        }
+    }
+    for payload in [0x69, 0x6D] {
+        // VMASKMOVPS, VMASKMOVPD, VPMASKMOVD, VPMASKMOVQ.
+        for opcode in [0x2C, 0x2D, 0x2E, 0x2F, 0x8C, 0x8E] {
+            add(&[&[0xC4, 0xE2, payload, opcode, 0x0B]]);
+        }
+        for opcode in [0x8C, 0x8E] {
+            add(&[&[0xC4, 0xE2, payload | 0x80, opcode, 0x0B]]);
+        }
+    }
+    // VMOVMSKPS, VMOVMSKPD, VPMOVMSKB to EAX, ECX and EBP.
+    for modrm in [0xC2, 0xCA, 0xEA] {
+        for payload in [0x78, 0x7C] {
+            add(&[&[0xC5, payload, 0x50, modrm]]);
+            add(&[&[0xC5, payload | 1, 0x50, modrm]]);
+            add(&[&[0xC5, payload | 1, 0xD7, modrm]]);
         }
     }
     // Moves between registers in both directions.
@@ -673,18 +753,73 @@ fn narrow_sweep(mode: Mode) {
 
 #[test]
 fn mode64_vex_and_legacy_forms_match_the_interpreter() {
-    narrow_sweep(Mode::Long);
+    on_every_level(|| narrow_sweep(Mode::Long));
 }
 
 #[test]
 fn mode32_vex_and_legacy_forms_match_the_interpreter() {
-    narrow_sweep(Mode::Protected32);
+    on_every_level(|| narrow_sweep(Mode::Protected32));
+}
+
+/// Legacy instructions for SHA and GF(2^8) arithmetic, with every immediate that
+/// selects another function of SHA-1. XMM0 is also an operand of SHA256RNDS2.
+fn software_encodings() -> Vec<Vec<u8>> {
+    let mut encodings = Vec::new();
+    for modrm in [0xCA, 0xC9, 0xC1, 0xC8, 0xC0, 0x0B, 0x03] {
+        for opcode in 0xC8..=0xCD {
+            encodings.push(vec![0x0F, 0x38, opcode, modrm]);
+        }
+        for immediate in 0..5 {
+            encodings.push(vec![0x0F, 0x3A, 0xCC, modrm, immediate]);
+        }
+        encodings.push(vec![0x66, 0x0F, 0x38, 0xCF, modrm]);
+        for opcode in [0xCE, 0xCF] {
+            for immediate in [0x00, 0x63, 0xFF] {
+                encodings.push(vec![0x66, 0x0F, 0x3A, opcode, modrm, immediate]);
+            }
+        }
+    }
+    encodings
+}
+
+/// Native code replaces these instructions on a host that lacks them, also on
+/// one without AVX.
+#[test]
+fn hash_and_field_instructions_match_the_interpreter_on_every_host() {
+    on_every_level(|| {
+        for mode in [Mode::Long, Mode::Protected32] {
+            let mut native = Machine::new(mode);
+            let mut direct = Machine::new(mode);
+            for encoding in software_encodings() {
+                let mut forms = vec![encoding.clone()];
+                if mode == Mode::Long {
+                    forms.push(with_high_registers(&encoding));
+                }
+                for insn in forms {
+                    let mut code = insn.clone();
+                    code.push(0xF4);
+                    let pc = native.load(&code);
+                    assert_eq!(direct.load(&code), pc);
+                    let region = native.cpu.jit_compile_region().unwrap().unwrap();
+                    let class = region.profile.class_at(pc);
+                    assert_eq!(class, Some(InsnClass::Native), "{insn:02x?}");
+                    let found = check_from(&mut native, &mut direct, &insn, &randomize);
+                    let found = found.unwrap_or_else(|| panic!("{insn:02x?} has no region"));
+                    assert!(found.is_empty(), "{insn:02x?}: {}", found[0]);
+                }
+            }
+        }
+    });
 }
 
 /// The variable shifts of AVX2 on registers. Half of the counts are below 64,
 /// and the counts of both operands and all lanes differ.
 #[test]
 fn variable_shifts_of_registers_match_the_interpreter() {
+    on_every_level(compare_variable_shifts);
+}
+
+fn compare_variable_shifts() {
     fn adjust(machine: &mut Machine, seed: u64) {
         fill(machine, Random(seed ^ base_seed()), |random| {
             let limit =
@@ -806,6 +941,10 @@ fn rounding_forms() -> Vec<(u8, u8, u8)> {
 
 #[test]
 fn static_rounding_matches_the_same_mode_in_mxcsr() {
+    on_every_level(compare_static_rounding);
+}
+
+fn compare_static_rounding() {
     const DEFAULT: u32 = 0x1F80;
     let mut fixed = Machine::new(Mode::Long);
     let mut dynamic = Machine::new(Mode::Long);
@@ -851,6 +990,10 @@ fn static_rounding_matches_the_same_mode_in_mxcsr() {
 
 #[test]
 fn static_rounding_selects_the_neighbor_of_an_inexact_sum() {
+    on_every_level(round_an_inexact_sum);
+}
+
+fn round_an_inexact_sum() {
     let mut machine = Machine::new(Mode::Long);
     for (mode, expected) in [0x3F80_0000u64, 0x3F80_0000, 0x3F80_0001, 0x3F80_0000]
         .into_iter()
@@ -882,6 +1025,36 @@ fn static_rounding_selects_the_neighbor_of_an_inexact_sum() {
 /// conversions and scalars.
 const MEMORY_FORMS: &[(&str, &[u8])] = &[
     ("vmovups zmm1, [rbx]", &[0x62, 0xF1, 0x7C, 0x48, 0x10, 0x0B]),
+    (
+        "vmaskmovps xmm1, xmm2, [rbx]",
+        &[0xC4, 0xE2, 0x69, 0x2C, 0x0B],
+    ),
+    (
+        "vmaskmovpd ymm1, ymm2, [rbx]",
+        &[0xC4, 0xE2, 0x6D, 0x2D, 0x0B],
+    ),
+    (
+        "vmaskmovps [rbx], ymm2, ymm1",
+        &[0xC4, 0xE2, 0x6D, 0x2E, 0x0B],
+    ),
+    (
+        "vmaskmovpd [rbx], xmm2, xmm1",
+        &[0xC4, 0xE2, 0x69, 0x2F, 0x0B],
+    ),
+    (
+        "vpmaskmovd ymm1, ymm2, [rbx]",
+        &[0xC4, 0xE2, 0x6D, 0x8C, 0x0B],
+    ),
+    (
+        "vpmaskmovq [rbx], ymm2, ymm1",
+        &[0xC4, 0xE2, 0xED, 0x8E, 0x0B],
+    ),
+    ("vtestps ymm1, [rbx]", &[0xC4, 0xE2, 0x7D, 0x0E, 0x0B]),
+    ("vptest xmm1, [rbx]", &[0xC4, 0xE2, 0x79, 0x17, 0x0B]),
+    (
+        "vpcmpistri xmm1, [rbx], 0x1A",
+        &[0xC4, 0xE3, 0x79, 0x63, 0x0B, 0x1A],
+    ),
     (
         "vcvttss2sis eax, [rbx]",
         &[0x62, 0xF5, 0x7E, 0x08, 0x6D, 0x03],
@@ -1101,8 +1274,41 @@ const MEMORY_FORMS: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// Native `VMASKMOVPS`, `VMASKMOVPD` and `VPMASKMOV` store element by element,
+/// so elements in front of a fault are in memory (Intel SDM Vol. 3A, 10.1.1).
+/// The interpreter finds the fault first. Take back what `insn` has stored of
+/// register 1 at `address`, if register 2 selects it.
+fn take_back_selected_elements(native: &Machine, direct: &Machine, insn: &[u8], address: u64) {
+    let is_wide = insn[3] == 0x2F || insn[3] == 0x8E && insn[2] & 0x80 != 0;
+    let element = if is_wide { 8 } else { 4 };
+    let register = |index: usize| {
+        let regs = &direct.cpu.regs;
+        [regs.xmm[index], regs.ymm_high[index]].map(|half| half.map(u64::to_le_bytes))
+    };
+    let (data, mask) = (register(1), register(2));
+    let (data, mask) = (data.as_flattened(), mask.as_flattened());
+    let (data, mask) = (data.as_flattened(), mask.as_flattened());
+    for (offset, &stored) in data.iter().enumerate() {
+        let position = vm_memory::GuestAddress(address + offset as u64);
+        let is_selected = mask[offset / element * element + element - 1] & 0x80 != 0;
+        let (Ok(found), Ok(before)) = (
+            native.memory.read_obj::<u8>(position),
+            direct.memory.read_obj::<u8>(position),
+        ) else {
+            return;
+        };
+        if is_selected && found == stored {
+            native.memory.write_obj(before, position).unwrap();
+        }
+    }
+}
+
 #[test]
 fn memory_forms_match_the_interpreter_at_page_and_ram_boundaries() {
+    on_every_level(compare_memory_forms);
+}
+
+fn compare_memory_forms() {
     /// End of the mapped guest memory.
     const LIMIT: u64 = 0x40_0000;
     let data = Mode::Long.data();
@@ -1150,6 +1356,7 @@ fn memory_forms_match_the_interpreter_at_page_and_ram_boundaries() {
             ),
             "{what} is not native"
         );
+        let stores_elements = matches!(insn, [0xC4, 0xE2, _, 0x2E | 0x2F | 0x8E, ..]);
         for address in addresses {
             for mask in masks {
                 // The first run may miss the inline TLB.
@@ -1179,6 +1386,9 @@ fn memory_forms_match_the_interpreter_at_page_and_ram_boundaries() {
                     }
                     retired_forms += retired;
                     accept_host_exceptions(&mut native, &direct, insn);
+                    if stores_elements && retired == 0 {
+                        take_back_selected_elements(&native, &direct, insn, address);
+                    }
                     let found = differences(&native, &direct, 0, &windows);
                     assert!(
                         found.is_empty(),

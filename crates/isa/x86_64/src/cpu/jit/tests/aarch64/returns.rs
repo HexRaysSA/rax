@@ -293,18 +293,22 @@ fn only_code_that_returns_uses_a_host_call() {
     // BL. The functions of the runtime are behind BLR.
     let is_call = |word: &u32| word & 0xFC00_0000 == 0x9400_0000;
     let mut pair = Pair::new(Mode::Long);
-    for (name, code, returns) in [
-        ("smsw eax", &[0x0F, 0x01, 0xE0][..], true),
-        ("syscall", &[0x0F, 0x05], false),
-        ("sysretq", &[0x48, 0x0F, 0x07], false),
-        ("iretq", &[0x48, 0xCF], false),
+    for (name, code, class) in [
+        ("cpuid", &[0x0F, 0xA2][..], InsnClass::Helper),
+        ("syscall", &[0x0F, 0x05], InsnClass::Native),
+        ("sysretq", &[0x48, 0x0F, 0x07], InsnClass::Native),
+        ("iretq", &[0x48, 0xCF], InsnClass::Native),
     ] {
         pair.load(CODE, code);
         let cpu = &mut pair.native.cpu;
         cpu.invalidate_code_page(CODE);
         let region = region_at_rip(cpu).unwrap();
-        assert_eq!(region.profile.class_at(CODE), Some(InsnClass::Helper));
-        assert_eq!(host_code(&region).iter().any(is_call), returns, "{name}");
+        assert_eq!(region.profile.class_at(CODE), Some(class), "{name}");
+        let returns = class == InsnClass::Helper;
+        // One call at the entry of the region is that of the routine that looks at
+        // the budget.
+        let calls = host_code(&region).into_iter().filter(is_call);
+        assert_eq!(calls.count() > 1, returns, "{name}");
     }
 }
 

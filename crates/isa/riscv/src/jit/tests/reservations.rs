@@ -5,7 +5,7 @@ use rax_model_riscv::{Isa, RiscVConfig, RiscVExit, Xlen, cause};
 use super::super::helpers;
 use super::asm::*;
 use super::regions::compare;
-use super::walker::Random;
+use super::walker::{Random, seed_or};
 use super::{CODE, DATA, config};
 use crate::cpu::RiscVCpu;
 use crate::jit::verify_enabled;
@@ -244,7 +244,8 @@ fn faults_of_a_store_conditional_do_not_need_a_reservation() {
 /// operations on a few addresses, inside a loop.
 #[test]
 fn random_reservations_match_direct_execution() {
-    let mut random = Random::new(SEED);
+    let seed = seed_or(SEED);
+    let mut random = Random::new(seed);
     for case in 0..400 {
         let mut program = Vec::new();
         for _ in 0..2 + random.below(14) {
@@ -269,7 +270,7 @@ fn random_reservations_match_direct_execution() {
         program.push(ECALL);
         let addresses = [0, 1, 2].map(|_| DATA + 8 * random.below(3));
         for budget in [random.below(40), random.below(400), u64::MAX] {
-            println!("seed {SEED:#x} case {case} budget {budget}: {program:08x?}");
+            println!("seed {seed:#x} case {case} budget {budget}: {program:08x?}");
             compare(RiscVConfig::rv64gc(), &program, budget, |cpu| {
                 cpu.set_x(5, 20);
                 for (register, &address) in (10..).zip(&addresses) {

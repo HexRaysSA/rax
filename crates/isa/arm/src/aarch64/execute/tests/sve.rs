@@ -132,6 +132,17 @@ fn sve_reciprocal_estimates_flush_denormal_results() {
                 assert_eq!(cpu.fpsr, 0, "{size} bits");
             }
         }
+        // AH flushes as FZ does and raises no exception.
+        let advanced_simd = 0x4ea1_d820 | (size as u32 >> 6) << 22; // FRECPE V0, V1
+        for insn in [insn, advanced_simd] {
+            let mut cpu = create_cpu_with_insn(insn);
+            cpu.sysregs.el1.cpacr |= 0b11 << 16; // ZEN
+            cpu.fpcr = FPCR_AH;
+            cpu.v[1] = lanes | signs;
+            assert_eq!(cpu.step().unwrap(), CpuExit::Continue, "{insn:#010x}");
+            assert_eq!(cpu.v[0] == signs, size != 16, "{insn:#010x}");
+            assert_eq!(cpu.fpsr, 0, "{insn:#010x}");
+        }
     }
 }
 

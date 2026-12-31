@@ -75,6 +75,24 @@ fn operations(dialect: EbpfDialect, endian: Endian, slots: &[Slot]) -> Vec<Opera
         .clone()
 }
 
+/// `RAX_JIT_DUMP` lists these places.
+#[test]
+fn a_block_knows_where_its_instructions_start() {
+    let slots = [
+        // r2 = r1 + 8 in one operation, and two loads behind one check
+        (0xbf, 2, 1, 0, 0),
+        (0x07, 2, 0, 0, 8),
+        (0x79, 3, 2, 0, 0),
+        (0x79, 4, 2, 8, 0),
+        EXIT,
+    ];
+    let mut plan = plan(EbpfDialect::Rfc9669, Endian::Little, &slots);
+    let starts = |plan: &Plan| plan.functions[0].blocks[0].starts.clone();
+    assert_eq!(starts(&plan), [(0, 0), (1, 8), (1, 16), (2, 24), (3, 32)]);
+    plan.share_checks(None, 2);
+    assert_eq!(starts(&plan), [(0, 0), (1, 8), (1, 16), (3, 24), (4, 32)]);
+}
+
 #[test]
 fn comparisons_join_the_branch() {
     let slots = [
@@ -126,11 +144,7 @@ fn big_endian_loads_swap_in_the_access() {
         load,
         [Operation::Load {
             dst: Place::Register(2),
-            address: Address {
-                base: Value::Register(1),
-                offset: 6,
-                located: None,
-            },
+            address: Address::new(Value::Register(1), 6),
             access: Access {
                 bytes: 2,
                 swap: true,
@@ -139,6 +153,28 @@ fn big_endian_loads_swap_in_the_access() {
             site: 1,
         }]
     );
+}
+
+#[test]
+fn a_byte_swap_knows_what_a_load_has_cleared() {
+    const LOAD: [u8; 4] = [0x71, 0x69, 0x61, 0x79];
+    let is_extended = |load: Slot, swapped: u8, bits: i32| {
+        let slots = [load, (0xdc, swapped, 0, 0, bits), EXIT];
+        let operations = operations(EbpfDialect::Rfc9669, Endian::Little, &slots);
+        let Some(Operation::ByteSwap { is_extended, .. }) = operations.last() else {
+            panic!("{operations:?}");
+        };
+        *is_extended
+    };
+    for (index, opcode) in LOAD.into_iter().enumerate() {
+        for bits in [16, 32, 64] {
+            let load = (opcode, 3, 1, 0, 0);
+            assert_eq!(is_extended(load, 3, bits), 8 << index <= bits);
+            assert!(!is_extended(load, 4, bits));
+        }
+    }
+    // A signed load of two bytes.
+    assert!(!is_extended((0x89, 3, 1, 0, 0), 3, 32));
 }
 
 #[test]

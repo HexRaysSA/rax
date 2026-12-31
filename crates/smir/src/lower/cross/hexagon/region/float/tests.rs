@@ -224,7 +224,7 @@ fn every_operation_has_the_results_and_flags_of_the_model() {
 
 #[test]
 fn only_special_operands_need_a_call() {
-    if simd::Machine::detect().is_none() {
+    if simd::Machine::select(None).is_none() {
         return;
     }
     let calls = || EVALUATED.with(|count| count.get());

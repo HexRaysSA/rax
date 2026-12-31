@@ -32,7 +32,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
             }
             let val = (u64::from(self.reg(rd_hi)) << 32) | u64::from(self.reg(rd_lo));
             self.cpu.xscale.wr[wrm] = val;
-            self.cpu.xscale.mark_cup();
+            self.cpu.xscale.mark_mup();
             ExecResult::Continue
         } else {
             // Plain XScale (PXA255): only acc0 (CRm == 0) exists and is 40 bits signed.
@@ -143,7 +143,7 @@ impl<'a, M: ArmMemory> Executor<'a, M> {
         let sum = self.cpu.xscale.wr[wrd].wrapping_add(delta as u64);
         if profile.has_iwmmxt() {
             self.cpu.xscale.wr[wrd] = sum;
-            self.cpu.xscale.mark_cup();
+            self.cpu.xscale.mark_mup();
         } else {
             self.cpu.xscale.wr[0] = sign_extend_40(sum);
         }

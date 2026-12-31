@@ -233,7 +233,9 @@ fn a_store_that_native_code_cannot_make_is_an_exchange() {
             env.cpu.regs[8] = CODE + 0x800;
             env.exchanges = exchanges;
             let stats = check(&env, 500, &|| format!("exchanges {exchanges}"));
-            assert_eq!(stats.callouts == 0, exchanges, "{stats:?}");
+            // The owner of the CPU executes the store that is no exchange.
+            assert_eq!(stats.callouts, 0, "{stats:?}");
+            assert_eq!(stats.accesses == 0, exchanges, "{stats:?}");
         }
     }
 }

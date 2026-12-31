@@ -19,6 +19,9 @@ pub const SEGMENT_ROWS: usize = 8;
 /// Bytes of one [`EbpfSegmentRow`].
 pub const SEGMENT_ROW_BYTES: usize = 32;
 
+/// Rows that accesses in loops keep for themselves.
+pub const RECENT_ROWS: usize = 16;
+
 /// Entries of the register-call target table, a power of two.
 pub const CALL_TABLE_ENTRIES: usize = 1024;
 
@@ -34,14 +37,15 @@ pub const LOCATION_SLOTS: usize = 4;
 pub const WIDEST_ACCESS: u64 = 8;
 
 /// Host view of one guest region: an access at `address` hits when
-/// `address - guest_base` is below the limit of its direction.
+/// `address - guest_base` is below the limit of its direction. Each limit is
+/// beside the base, so that one AArch64 instruction loads both.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EbpfSegmentRow {
-    /// Guest address of the first byte.
-    pub guest_base: u64,
     /// Offsets that can start an 8-byte load; zero when unmapped.
     pub load_limit: u64,
+    /// Guest address of the first byte.
+    pub guest_base: u64,
     /// Offsets that can start an 8-byte store; zero when not writable.
     pub store_limit: u64,
     /// Host address of the first byte.
@@ -188,8 +192,9 @@ pub type EbpfNativeEntry =
 #[cfg(not(target_arch = "x86_64"))]
 pub type EbpfNativeEntry = unsafe extern "C" fn(state: *mut EbpfNativeState, target: *const u8);
 
-/// Activation record of native eBPF code.
-#[repr(C)]
+/// Activation record of native eBPF code. Its alignment keeps each row within
+/// one cache line.
+#[repr(C, align(64))]
 #[derive(Debug)]
 pub struct EbpfNativeState {
     /// `r0` to `r10`.
@@ -244,6 +249,12 @@ pub struct EbpfNativeState {
     pub call_table: *const EbpfCallTarget,
     /// Runtime data of the callbacks.
     pub context: *mut c_void,
+    /// Offset in this record of the row in `recent` that a translation out of
+    /// line replaces.
+    pub recent_row: u64,
+    /// The regions that accesses in loops found last. A row always describes
+    /// the current memory, but any part of it.
+    pub recent: [EbpfSegmentRow; RECENT_ROWS],
     /// Host views of the SBPF segments.
     pub segments: [EbpfSegmentRow; SEGMENT_ROWS],
     /// Spilled SMIR temporaries.
@@ -293,6 +304,8 @@ offsets! {
     MEMORY_CALLBACK = memory_callback,
     HELPER_CALLBACK = helper_callback,
     CALL_TABLE = call_table,
+    RECENT_ROW = recent_row,
+    RECENT = recent,
     SEGMENTS = segments,
     TEMPORARIES = temporaries,
     LOAD_REGIONS = load_regions,
@@ -315,6 +328,11 @@ impl EbpfNativeState {
     pub const fn location(index: u8) -> i32 {
         Self::LOCATIONS + index as i32 * 8
     }
+
+    /// Byte offset of row `index` of the recent regions.
+    pub const fn recent(index: u8) -> i32 {
+        Self::RECENT + index as i32 * SEGMENT_ROW_BYTES as i32
+    }
 }
 
 /// Bytes of one shadow call-stack record.
@@ -329,6 +347,9 @@ pub const CALL_FRAME_RETURN: i32 = offset_of!(EbpfCallFrame, return_pc) as i32;
 
 const _: () = {
     assert!(size_of::<EbpfSegmentRow>() == SEGMENT_ROW_BYTES);
+    assert!(EbpfNativeState::RECENT as usize % SEGMENT_ROW_BYTES == 0);
+    // Pairs in all recent rows are in reach of the segment table.
+    assert!(EbpfNativeState::SEGMENTS - EbpfNativeState::RECENT == 512);
     assert!(size_of::<EbpfRegionRow>() == REGION_ROW_BYTES);
     // The emitters address the rows right after the byte count.
     assert!(offset_of!(EbpfRegionTable, bytes) == 0);

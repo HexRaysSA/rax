@@ -12,6 +12,7 @@ mod jazelle;
 mod native;
 mod page_crossing;
 mod random_transfers;
+mod user_access;
 mod xscale;
 
 const CODE: u64 = 0x1000;

@@ -307,6 +307,8 @@ fn pauth_eret_aarch32_handler_uses_svc_and_undef_banks_instead_of_a64_vectors() 
             PauthProfile::FpacCombine,
         );
         cpu.step().unwrap();
+        // FEAT_PAN, whose field the exception sets because SCTLR.SPAN is 0.
+        cpu.sysregs.id_aa64mmfr1_el1 |= 1 << 20;
         cpu.sysregs.hcr_el2 &= !(1 << 31);
         cpu.sysregs.el1.sctlr = 0;
         cpu.sysregs.el1.vbar = 0x2000;

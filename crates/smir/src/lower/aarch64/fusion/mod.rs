@@ -71,7 +71,7 @@ fn masked_word_shift(first: &OpKind, second: &OpKind) -> Option<ExactFusion> {
     if count != temporary
         || [dst, src, amount]
             .into_iter()
-            .any(Aarch64Lowerer::is_state_backed_gpr)
+            .any(Aarch64Lowerer::is_reserved_gpr)
     {
         return None;
     }
@@ -197,6 +197,11 @@ impl Aarch64Lowerer {
                 }
             }
         }
+    }
+
+    /// Whether nothing reads `register`, a temporary value.
+    pub(super) fn is_unread(&self, register: VReg) -> bool {
+        matches!(register, VReg::Virtual(id) if !self.value_readers.contains_key(&id))
     }
 
     /// Whether something outside `fused` reads a temporary value that one of its

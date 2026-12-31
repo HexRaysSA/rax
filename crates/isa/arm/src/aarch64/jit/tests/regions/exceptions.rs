@@ -5,18 +5,21 @@ use std::sync::atomic::Ordering;
 
 use super::*;
 
-const SVC: u32 = 0xd400_0001;
-const ERET: u32 = 0xd69f_03e0;
+pub(super) const SVC: u32 = 0xd400_0001;
+pub(super) const ERET: u32 = 0xd69f_03e0;
+/// Handler of synchronous exceptions from the same exception level with its own
+/// stack pointer.
+pub(super) const FROM_SAME: u64 = 0x200;
 /// Handler of synchronous exceptions from a lower exception level.
-const FROM_LOWER: u64 = 0x400;
+pub(super) const FROM_LOWER: u64 = 0x400;
 /// Handler of interrupts from the same exception level.
-const INTERRUPT: u64 = 0x280;
+pub(super) const INTERRUPT: u64 = 0x280;
 /// Handler of interrupts from a lower exception level.
-const INTERRUPT_FROM_LOWER: u64 = 0x480;
-const ROUNDS: u64 = 40;
+pub(super) const INTERRUPT_FROM_LOWER: u64 = 0x480;
+pub(super) const ROUNDS: u64 = 40;
 
-/// `svc #0`, some arithmetic and `cbnz x20, .-20`, then `brk`.
-const CALLS: [u32; 6] = [
+/// `svc #0`, some arithmetic and `cbnz x20, .-20`.
+pub(super) const CALLS: [u32; 6] = [
     SVC,
     ADD_X0_1,
     0x4e20_8421, // add v1.16b, v1.16b, v0.16b
@@ -33,26 +36,26 @@ const HANDLER: [u32; 5] = [
     ERET,
 ];
 
-fn write_handler(cpu: &mut AArch64Cpu, offset: u64, words: &[u32]) {
+pub(super) fn write_handler(cpu: &mut AArch64Cpu, offset: u64, words: &[u32]) {
     for (index, &word) in words.iter().enumerate() {
         let address = PHYSICAL + VECTORS + offset + 4 * index as u64;
         cpu.memory.write_u32(address, word).unwrap();
     }
 }
 
-/// Runs `program` at `el` in native code and in the interpreter until the PC is
-/// `stop`. Returns the CPU with native code.
+/// Runs `program` in native code and in the interpreter until the PC is `stop`.
+/// Returns the CPU with native code.
 #[track_caller]
-fn compare_calls(
+pub(super) fn compare_calls(
     context: &str,
-    el: u8,
+    setup: Setup,
     program: &[u32],
     stop: u64,
     budgets: &[u64],
     configure: impl Fn(&mut AArch64Cpu),
 ) -> AArch64Cpu {
     let [mut native, mut direct] = [true, false].map(|jit| {
-        let mut cpu = Setup::at(el).cpu(program, jit);
+        let mut cpu = setup.cpu(program, jit);
         cpu.sp_el[1] = STACK + 0x400;
         cpu.sysregs.el1.cpacr = 3 << 20;
         cpu.set_x(1, 0);
@@ -78,6 +81,19 @@ fn compare_calls(
         let context = format!("{context}, call {call} at {pc:#x} with {attempts} attempts");
         assert_same_state(&native, &direct, &context);
         assert_eq!(native.sp_el, direct.sp_el, "{context}: stack pointers");
+        let higher_levels = |cpu: &AArch64Cpu| {
+            [2, 3].map(|level| {
+                let bank = cpu.sysregs.bank(level);
+                (bank.elr, bank.spsr, bank.esr, bank.far)
+            })
+        };
+        assert_eq!(
+            higher_levels(&native),
+            higher_levels(&direct),
+            "{context}: EL2 and EL3"
+        );
+        let event = |cpu: &AArch64Cpu| cpu.event_register.load(Ordering::Relaxed);
+        assert_eq!(event(&native), event(&direct), "{context}: event");
         let counter = |cpu: &AArch64Cpu| cpu.sysregs.cntpct_el0;
         assert_eq!(counter(&native), counter(&direct), "{context}: counter");
     }
@@ -94,7 +110,7 @@ fn a_system_call_and_its_return_stay_in_a_burst() {
     // The first steps are short enough to stop at every address, which then has
     // a region.
     let budgets = [2, 3, 5, 7, 11, 400];
-    let cpu = compare_calls("calls", 0, &CALLS, stop, &budgets, |_| {});
+    let cpu = compare_calls("calls", Setup::at(0), &CALLS, stop, &budgets, |_| {});
     assert_eq!(cpu.get_x(1), ROUNDS, "calls");
     assert!(level_changes(&cpu) > ROUNDS, "{}", level_changes(&cpu));
     let stats = cpu.jit.stats.as_ref().unwrap();
@@ -103,7 +119,7 @@ fn a_system_call_and_its_return_stay_in_a_burst() {
 
 /// Lets the physical timer of EL1 interrupt `cpu` after `deadline` instructions.
 /// The handler at `offset` counts in X2.
-fn start_timer(cpu: &mut AArch64Cpu, offset: u64, deadline: u64) {
+pub(super) fn start_timer(cpu: &mut AArch64Cpu, offset: u64, deadline: u64) {
     let handler = [
         0x9100_0442, // add x2, x2, #1
         0xd51b_e23f, // msr cntp_ctl_el0, xzr
@@ -124,7 +140,7 @@ fn a_return_that_unmasks_a_pending_interrupt_ends_the_burst() {
         let context = format!("deadline {deadline}");
         let stop = CODE + 4 * CALLS.len() as u64;
         let budgets = [2, 3, 5, 400];
-        let cpu = compare_calls(&context, 0, &CALLS, stop, &budgets, |cpu| {
+        let cpu = compare_calls(&context, Setup::at(0), &CALLS, stop, &budgets, |cpu| {
             start_timer(cpu, INTERRUPT_FROM_LOWER, deadline);
             cpu.set_x(20, 12);
         });
@@ -156,7 +172,7 @@ fn native_code_unmasks_interrupts_that_are_not_pending() {
         let retired = ROUNDS * program.len() as u64;
         for deadline in (0..40).chain([retired - 1, 2 * retired]) {
             let context = format!("{name}, deadline {deadline}");
-            let cpu = compare_calls(&context, 1, &program, stop, &[400, 3], |cpu| {
+            let cpu = compare_calls(&context, Setup::at(1), &program, stop, &[400, 3], |cpu| {
                 start_timer(cpu, INTERRUPT, deadline);
                 cpu.set_x(3, 0x8000_0000_0000_0200);
             });
@@ -170,14 +186,12 @@ fn native_code_unmasks_interrupts_that_are_not_pending() {
     }
 }
 
-/// Handler of synchronous exceptions from the same exception level.
-const FROM_SAME: u64 = 0x200;
 /// A page of a device, which the setup leaves unmapped.
 const DEVICE: u64 = 0x9000;
 /// `AttrIndx` 1 of a page descriptor.
 const DEVICE_MEMORY: u64 = 1 << 2;
 /// Skips the instruction that faulted and counts in X1.
-const SKIP: [u32; 5] = [
+pub(super) const SKIP: [u32; 5] = [
     0xd538_4022, // mrs x2, elr_el1
     0x9100_1042, // add x2, x2, #4
     0xd518_4022, // msr elr_el1, x2
@@ -231,7 +245,8 @@ fn refused_accesses_and_their_faults_stay_in_a_burst() {
                 let context = format!("{name} of {page:#x} at EL{el}");
                 let program = accesses(access);
                 let stop = CODE + 4 * program.len() as u64;
-                let cpu = compare_calls(&context, el, &program, stop, &[2, 3, 5, 400], |cpu| {
+                let setup = Setup::at(el);
+                let cpu = compare_calls(&context, setup, &program, stop, &[2, 3, 5, 400], |cpu| {
                     provide_pages(cpu, page)
                 });
                 let expected = if faults { ROUNDS } else { 0 };
@@ -266,7 +281,8 @@ fn a_timer_interrupts_a_burst_with_refused_accesses_in_time() {
             let program = accesses(0xf940_02a3);
             let stop = CODE + 4 * program.len() as u64;
             let context = format!("{page:#x}, deadline {deadline}");
-            let cpu = compare_calls(&context, 0, &program, stop, &[2, 3, 400], |cpu| {
+            let setup = Setup::at(0);
+            let cpu = compare_calls(&context, setup, &program, stop, &[2, 3, 400], |cpu| {
                 provide_pages(cpu, page);
                 start_timer(cpu, INTERRUPT_FROM_LOWER, deadline);
                 // The handler of faults uses X2.
@@ -325,7 +341,6 @@ fn an_embedder_gets_the_fault_of_a_refused_access() {
 
 #[test]
 fn an_illegal_return_ends_the_burst() {
-    // The handler of the third call returns to EL2, which the CPU cannot do.
     let program = [SVC, ADD_X0_1, SVC, ADD_X0_1, SVC, ADD_X0_1];
     let handler = [
         0x9100_0421, // add x1, x1, #1
@@ -336,10 +351,17 @@ fn an_illegal_return_ends_the_burst() {
     ];
     // The illegal execution state exception comes from EL1.
     let stop = VECTORS + 0x200;
-    let cpu = compare_calls("eret", 0, &program, stop, &[2, 2, 100], |cpu| {
-        write_handler(cpu, FROM_LOWER, &handler);
-        cpu.set_x(3, 0x3c9);
-    });
-    assert_eq!(cpu.get_x(1), 3, "calls");
-    assert_eq!(exception_class(&cpu), 0x0e, "exception class");
+    // The handler of the third call returns to EL2, which the CPU cannot do, or to
+    // EL0 with another stack pointer, which no CPU can do. In AArch32 state, the
+    // program is no valid code.
+    for (spsr, class) in [(0x3c9, 0x0e), (0x3c1, 0x0e), (0x1d0, EC_UNKNOWN)] {
+        let context = format!("eret with SPSR = {spsr:#x}");
+        let setup = Setup::at(0);
+        let cpu = compare_calls(&context, setup, &program, stop, &[2, 2, 100], |cpu| {
+            write_handler(cpu, FROM_LOWER, &handler);
+            cpu.set_x(3, spsr);
+        });
+        assert_eq!(cpu.get_x(1), 3, "{context}: calls");
+        assert_eq!(exception_class(&cpu), class, "{context}: exception class");
+    }
 }

@@ -13,10 +13,14 @@ use std::ops::Range;
 mod aarch64;
 mod assign;
 mod floats;
+mod guest;
+mod join;
 mod lanes;
+mod machine;
 mod qfloat;
 #[cfg(test)]
 mod tests;
+mod widen;
 #[cfg(target_arch = "x86_64")]
 mod x86_64;
 
@@ -24,43 +28,41 @@ mod x86_64;
 use aarch64 as host;
 pub(super) use floats::power_of_two;
 pub(super) use lanes::Shift;
+pub(super) use machine::Machine;
 #[cfg(target_arch = "x86_64")]
 use x86_64 as host;
-
-/// Instruction set of the emitted vector code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Machine {
-    Neon,
-    /// AVX2 with the conversions of F16C.
-    Avx2,
-}
-
-impl Machine {
-    /// The instruction set of this host, or None without a suitable one.
-    pub(super) fn detect() -> Option<Self> {
-        #[cfg(target_arch = "aarch64")]
-        {
-            Some(Self::Neon)
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            let suitable = std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("f16c");
-            suitable.then_some(Self::Avx2)
-        }
-        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-        {
-            None
-        }
-    }
-}
 
 /// Index of the node that produces a value.
 pub(super) type V = u32;
 
+/// Block of guest memory. The host address of its line is a value of the
+/// packet, which the kernel does not compute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Guest {
+    host: u32,
+    /// 64-bit units in front of the block.
+    cell: u8,
+}
+
+/// Registers with the host addresses of a kernel, by the number of the value.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Hosts<'a> {
+    pub(super) registers: &'a [(u32, u8)],
+    /// Other processors see the accesses in the order of the packets.
+    pub(super) ordered: bool,
+}
+
+impl Hosts<'_> {
+    fn register(&self, host: u32) -> u8 {
+        let mut registers = self.registers.iter();
+        let found = registers.find(|&&(other, _)| other == host);
+        found.expect("register of a host address").1
+    }
+}
+
 /// One operation on a block. The first number is the width of a lane in
-/// bits, and a flag tells whether lanes are signed. A block of 256 bits
-/// treats both halves alike.
+/// bits, and a flag tells whether lanes are signed. A longer block treats
+/// each of its parts of 128 bits alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Op {
     /// Block at a frame cell.
@@ -69,6 +71,19 @@ pub(super) enum Op {
     Window {
         cell: usize,
         start: usize,
+    },
+    /// The 128 bits that `Load` or `Window` read, in every part of the block.
+    LoadPart(usize),
+    WindowPart {
+        cell: usize,
+        start: usize,
+    },
+    /// Half a block at a frame cell, with lanes of twice the width. NEON has
+    /// no such load.
+    LoadExtended {
+        bits: u8,
+        signed: bool,
+        cell: usize,
     },
     /// Low bits of a scalar cell in every lane.
     Splat(u8, usize),
@@ -81,13 +96,18 @@ pub(super) enum Op {
     Fill(u8, u64),
     Table([u8; 16]),
     Store(usize),
+    /// Block of guest memory, so many cells from the host address that a value
+    /// of the packet has. It is read once.
+    Fetch(Guest),
+    /// Replace a block of guest memory.
+    Write(Guest),
     And,
     Or,
     Xor,
     /// First operand without the bits of the second.
     Clear,
     /// Second operand where the first is set, otherwise the third. Every
-    /// byte of the first is 0x00 or 0xff.
+    /// byte of the first is 0x00 or 0xff. Only its first bit counts on AVX2.
     Select,
     Add(u8),
     Sub(u8),
@@ -95,6 +115,8 @@ pub(super) enum Op {
     SubSat(u8, bool),
     /// Low half of the products.
     Mul(u8),
+    /// Third operand plus the low half of the products of the others.
+    Accumulate(u8),
     Min(u8, bool),
     Max(u8, bool),
     /// (a + b) >> 1, or (a + b + 1) >> 1 with rounding. No overflow.
@@ -107,6 +129,8 @@ pub(super) enum Op {
     HalvingSub(u8, bool),
     Difference(u8, bool),
     Equal(u8),
+    /// Both operands have a set bit at the same position.
+    Common(u8),
     Greater(u8, bool),
     Abs(u8),
     CountZeros(u8),
@@ -131,6 +155,20 @@ pub(super) enum Op {
     /// Even or odd lanes of the operands in turn.
     EvenPairs(u8),
     OddPairs(u8),
+    /// Exchange the lanes of each pair.
+    Exchange(u16),
+    /// Parts of 128 bits from two operands in a row, by their numbers. A block
+    /// of 256 bits has two of them.
+    Parts([u8; 4]),
+    /// The even lanes of 64 bits and then the odd ones, in 256 bits.
+    Deal,
+    /// Lanes of 64 bits from the second of two operands with 512 bits. The
+    /// first one has their numbers.
+    Permute,
+    /// Lanes of 64 bits with these numbers.
+    Numbers([u8; 8]),
+    /// Second operand with the first word of the first one.
+    FirstWord,
     /// Halfwords of the first operand, with odd ones from the second.
     BlendOdd,
     /// Bytes of the first operand at the indices in the second. An index
@@ -159,6 +197,19 @@ pub(super) enum Op {
     },
     /// Sums of adjacent lanes in lanes of twice the width.
     PairSums(u8, bool),
+    /// Lanes of the low or the high half with twice the width.
+    Extend {
+        bits: u8,
+        signed: bool,
+        high: bool,
+    },
+    /// Lanes of the operand, saturated to `bits`, in the low half. The flags
+    /// tell whether the lanes and the results are signed.
+    Narrow {
+        bits: u8,
+        from: bool,
+        to: bool,
+    },
     /// Signed lanes of both operands, saturated to `bits`.
     PackSat {
         bits: u8,
@@ -185,12 +236,29 @@ struct Node {
     from: [V; 3],
 }
 
+/// Where an instruction finds an operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Place {
+    Register(u8),
+    /// Block at a frame cell. Only the operand that the host names.
+    Cell(usize),
+}
+
 /// One operation with its registers.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Instruction {
     pub(super) op: Op,
     pub(super) to: u8,
-    pub(super) from: [u8; 3],
+    pub(super) from: [Place; 3],
+}
+
+impl Instruction {
+    fn registers(&self) -> [u8; 3] {
+        self.from.map(|place| match place {
+            Place::Register(register) => register,
+            Place::Cell(_) => 0,
+        })
+    }
 }
 
 /// Scalar operand of a kernel.
@@ -203,8 +271,8 @@ pub(super) enum Scalar {
 #[derive(Clone, Debug)]
 pub(super) struct Kernel {
     machine: Machine,
-    /// Blocks have 256 bits.
-    pub(super) wide: bool,
+    /// Frame cells of one block.
+    size: usize,
     nodes: Vec<Node>,
     known: HashMap<Node, V>,
 }
@@ -213,12 +281,17 @@ pub(super) struct Kernel {
 pub(super) const LINE: usize = crate::abi::hexagon::vectors::VECTOR_CELLS;
 
 impl Kernel {
-    /// `vertical` states that every result block only depends on the same
-    /// block of the operands.
+    /// Code with the longest blocks of the host. `vertical` states that every
+    /// result block only depends on the same block of the operands. Other code
+    /// has blocks of 128 bits until [`Kernel::widened`] finds longer ones.
     pub(super) fn new(machine: Machine, vertical: bool) -> Self {
+        Self::sized(machine, if vertical { machine.longest() } else { 2 })
+    }
+
+    fn sized(machine: Machine, size: usize) -> Self {
         Self {
             machine,
-            wide: vertical && machine == Machine::Avx2,
+            size,
             nodes: Vec::new(),
             known: HashMap::new(),
         }
@@ -226,7 +299,7 @@ impl Kernel {
 
     /// Frame cells of one block.
     pub(super) fn cells(&self) -> usize {
-        if self.wide { 4 } else { 2 }
+        self.size
     }
 
     /// Blocks of a line.
@@ -239,7 +312,7 @@ impl Kernel {
         operands[..from.len()].copy_from_slice(from);
         let node = Node { op, from: operands };
         let id = self.nodes.len() as V;
-        if !matches!(op, Op::Store(_)) {
+        if !matches!(op, Op::Store(_) | Op::Write(_)) {
             if let Some(&known) = self.known.get(&node) {
                 return known;
             }
@@ -260,6 +333,13 @@ impl Kernel {
         self.push(Op::Window { cell, start }, &[])
     }
 
+    /// Half a block of the line at a cell, with lanes of twice the width.
+    /// `half` counts halves of blocks.
+    pub(super) fn load_extended(&mut self, bits: u8, signed: bool, cell: usize, half: usize) -> V {
+        let cell = cell + half * self.cells() / 2;
+        self.push(Op::LoadExtended { bits, signed, cell }, &[])
+    }
+
     /// Bits of the first cell of a line in every lane.
     pub(super) fn repeat(&mut self, bits: u8, cell: usize, byte: u8) -> V {
         self.push(Op::Repeat { bits, cell, byte }, &[])
@@ -272,7 +352,9 @@ impl Kernel {
     /// Frame cells of scalars that the code reads.
     pub(super) fn scalars(&mut self) -> impl Iterator<Item = &mut usize> {
         self.nodes.iter_mut().filter_map(|node| match &mut node.op {
-            Op::Splat(_, cell) | Op::Window { start: cell, .. } => Some(cell),
+            Op::Splat(_, cell)
+            | Op::Window { start: cell, .. }
+            | Op::WindowPart { start: cell, .. } => Some(cell),
             _ => None,
         })
     }
@@ -280,7 +362,12 @@ impl Kernel {
     /// Cells in all lines that the code reads.
     pub(super) fn inputs(&self) -> impl Iterator<Item = usize> + '_ {
         self.nodes.iter().filter_map(|node| match node.op {
-            Op::Load(cell) | Op::Window { cell, .. } | Op::Repeat { cell, .. } => Some(cell),
+            Op::Load(cell)
+            | Op::LoadPart(cell)
+            | Op::Window { cell, .. }
+            | Op::WindowPart { cell, .. }
+            | Op::LoadExtended { cell, .. }
+            | Op::Repeat { cell, .. } => Some(cell),
             _ => None,
         })
     }
@@ -289,8 +376,11 @@ impl Kernel {
     fn loaded(&self, op: Op) -> Option<Range<usize>> {
         match op {
             Op::Load(cell) => Some(cell..cell + self.cells()),
-            // The offset is less than a line.
+            Op::LoadPart(cell) => Some(cell..cell + 2),
+            Op::LoadExtended { cell, .. } => Some(cell..cell + self.cells() / 2),
+            // The offset is at most a line.
             Op::Window { cell, .. } => Some(cell..cell + LINE + self.cells()),
+            Op::WindowPart { cell, .. } => Some(cell..cell + LINE + 2),
             Op::Splat(_, cell) | Op::Repeat { cell, .. } => Some(cell..cell + 1),
             _ => None,
         }
@@ -299,7 +389,7 @@ impl Kernel {
     /// Frame cells that the code reads, lines and scalars.
     pub(super) fn reads(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         let starts = self.nodes.iter().filter_map(|node| match node.op {
-            Op::Window { start, .. } => Some(start..start + 1),
+            Op::Window { start, .. } | Op::WindowPart { start, .. } => Some(start..start + 1),
             _ => None,
         });
         let loads = self.nodes.iter().filter_map(|node| self.loaded(node.op));
@@ -338,7 +428,7 @@ impl Kernel {
     /// Whether `rename` finds all accesses to the line.
     pub(super) fn can_rename(&self, from: usize) -> bool {
         self.nodes.iter().all(|node| match node.op {
-            Op::Window { cell, .. } => {
+            Op::Window { cell, .. } | Op::WindowPart { cell, .. } => {
                 let cells = self.loaded(node.op).expect("cells of a leaf");
                 cells.end <= from || from + LINE <= cell
             }
@@ -349,7 +439,11 @@ impl Kernel {
     /// Access the line at `to` instead of the one at `from`.
     pub(super) fn rename(&mut self, from: usize, to: usize) {
         for node in &mut self.nodes {
-            if let Op::Load(cell) | Op::Store(cell) | Op::Repeat { cell, .. } = &mut node.op
+            if let Op::Load(cell)
+            | Op::LoadPart(cell)
+            | Op::LoadExtended { cell, .. }
+            | Op::Store(cell)
+            | Op::Repeat { cell, .. } = &mut node.op
                 && (from..from + LINE).contains(cell)
             {
                 *cell = *cell - from + to;
@@ -357,13 +451,25 @@ impl Kernel {
         }
     }
 
-    /// Whether the host has enough registers for the code.
-    pub(super) fn fits(&self) -> bool {
-        self.assign(&host::REGISTERS).is_some()
+    /// Whether conversions to binary16 take most of the time where the host needs
+    /// a function for them, which takes as long as about 20 other operations.
+    pub(super) fn mostly_narrows(&self) -> bool {
+        let narrow = |node: &&Node| node.op == Op::FloatNarrow;
+        20 * self.nodes.iter().filter(narrow).count() > self.nodes.len()
     }
 
-    pub(super) fn emit(&self, code: &mut CodeBuffer) -> Option<()> {
-        host::emit(code, &self.assign(&host::REGISTERS)?, self.wide);
+    /// Whether the host has enough registers for the code.
+    pub(super) fn fits(&self) -> bool {
+        self.length().is_some()
+    }
+
+    /// Number of instructions, or None if the registers are not enough.
+    fn length(&self) -> Option<usize> {
+        self.assign(&host::REGISTERS).map(|code| code.len())
+    }
+
+    pub(super) fn emit(&self, code: &mut CodeBuffer, hosts: Hosts) -> Option<()> {
+        host::emit(code, &self.assign(&host::REGISTERS)?, self.size, hosts);
         Some(())
     }
 }

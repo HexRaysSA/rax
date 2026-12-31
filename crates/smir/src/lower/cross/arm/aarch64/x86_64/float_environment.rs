@@ -17,13 +17,25 @@
 //! So no operation leaves one of these three exceptions in MXCSR. The code reads
 //! MXCSR before and after an operation. If one of them is new, it restores the
 //! old MXCSR and lets the callback compute.
+//!
+//! The same test makes inline code exact for FIZ, AH and NEP of FEAT_AFP. FIZ and
+//! AH only change results and exceptions of subnormal numbers, of NaNs, which the
+//! callback computes anyway, and of a few operations: the minimum and maximum of
+//! two zeros, the sign of a NaN, and the reciprocal steps, which round to nearest
+//! and raise no exception with AH. NEP keeps elements above a scalar result. The
+//! instructions that depend on these controls keep their encoding, so that the
+//! CPU behind the guest state is the callback for them, and
+//! [`Aarch64X86_64Lowerer::write_encoded_result`] writes their results.
 
-use crate::ir::types::{DispSize, OpWidth};
+use rax_model_arm::aarch64::scalar_float::{UpperElements, upper_elements};
+
+use crate::ir::types::{ArchReg, ArmReg, DispSize, OpWidth, VReg};
 use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
-use super::asm::{CMP, CMP_UNORDERED, UCOMIS, X3};
+use super::asm::{CMP, CMP_UNORDERED, PAND, PANDN, POR, UCOMIS, X1, X2, X3};
+use super::encoded_instruction::Word;
 use super::float::{Extent, FloatShape};
 use super::float_convert::{DOWN, NEAREST, TRUNCATE, UP};
 use super::{A64_FPCR_OFFSET, Aarch64X86_64Lowerer, STATE};
@@ -43,14 +55,17 @@ pub(super) fn rounding_mxcsr(mode: u8) -> u32 {
     DEFAULT_MXCSR | u32::from(mode) << MXCSR_ROUNDING_SHIFT
 }
 
+const FPCR_FLUSH_INPUTS: u32 = 1 << 0;
+const FPCR_ALTERNATE_HANDLING: u32 = 1 << 1;
+const FPCR_KEEP_ELEMENTS: u32 = 1 << 2;
 const FPCR_ROUNDING_SHIFT: u32 = 22;
 const FPCR_FLUSH_TO_ZERO: u32 = 1 << 24;
 const FPCR_DEFAULT_NAN: u32 = 1 << 25;
 /// FZ16 and AHP, which change the arithmetic and the format of halves.
 const FPCR_HALF: u32 = 1 << 19 | 1 << 26;
-/// The fields that inline code supports: AHP, DN, FZ, RMode and FZ16. FIZ, AH and
-/// NEP in bits 0 to 2 and the trap enables in bits 8 to 15 are not among them.
-const FPCR_SUPPORTED: u32 = 0x07C8_0000;
+/// The fields that inline code supports: AHP, DN, FZ, RMode, FZ16, NEP, AH and
+/// FIZ. The trap enables in bits 8 to 15 are not among them.
+const FPCR_SUPPORTED: u32 = 0x07C8_0007;
 
 /// The value of FPCR that inline code is for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,9 +100,25 @@ impl FloatControls {
         }
     }
 
-    /// Whether subnormal words and doublewords count as zeros.
-    pub(super) fn flushes(self) -> bool {
-        self.fpcr & FPCR_FLUSH_TO_ZERO != 0
+    /// Whether the callback computes with subnormal words and doublewords, because
+    /// they count as zeros or have other exceptions than on the host.
+    pub(super) fn excludes_subnormals(self) -> bool {
+        self.fpcr & (FPCR_FLUSH_TO_ZERO | FPCR_FLUSH_INPUTS | FPCR_ALTERNATE_HANDLING) != 0
+    }
+
+    /// Whether FIZ, AH or NEP is set.
+    pub(super) fn alternates(self) -> bool {
+        self.has_alternate_handling() || self.keeps_elements() || self.fpcr & FPCR_FLUSH_INPUTS != 0
+    }
+
+    /// Whether AH is set.
+    pub(super) fn has_alternate_handling(self) -> bool {
+        self.fpcr & FPCR_ALTERNATE_HANDLING != 0
+    }
+
+    /// Whether NEP is set.
+    fn keeps_elements(self) -> bool {
+        self.fpcr & FPCR_KEEP_ELEMENTS != 0
     }
 
     /// Whether every result that is a NaN is the default NaN.
@@ -103,11 +134,11 @@ impl FloatControls {
 
     /// Whether FPCR has its reset value, apart from DN.
     pub(super) fn is_default(self) -> bool {
-        self.mxcsr() == DEFAULT_MXCSR && self.has_ieee_halves()
+        self.mxcsr() == DEFAULT_MXCSR && self.has_ieee_halves() && !self.alternates()
     }
 
     fn mxcsr(self) -> u32 {
-        let flush = if self.flushes() {
+        let flush = if self.fpcr & FPCR_FLUSH_TO_ZERO != 0 {
             MXCSR_FLUSH_TO_ZERO
         } else {
             0
@@ -139,7 +170,7 @@ impl Aarch64X86_64Lowerer {
     /// Start inline code that computes with the host. Returns the jumps for
     /// another value of FPCR.
     pub(super) fn begin_float(&mut self) -> Vec<usize> {
-        if self.controls.flushes() {
+        if self.controls.excludes_subnormals() {
             self.emit_store_mxcsr(self.old_mxcsr_slot());
         }
         self.emit_controls_guard()
@@ -164,9 +195,10 @@ impl Aarch64X86_64Lowerer {
 
     /// Complete the computation that [`Self::begin_float`] started, before it
     /// writes a guest register. Adds a jump to `slow` that is taken if an operand
-    /// or a result has to be flushed to zero. Changes RFLAGS.
+    /// or a result has to be flushed to zero, or if it only may have to. Changes
+    /// RFLAGS.
     pub(super) fn end_float(&mut self, slow: &mut Vec<usize>) {
-        if !self.controls.flushes() {
+        if !self.controls.excludes_subnormals() {
             return;
         }
         let slot = self.mxcsr_slot;
@@ -221,7 +253,7 @@ impl Aarch64X86_64Lowerer {
         second: PhysReg,
         slow: &mut Vec<usize>,
     ) {
-        if self.controls.flushes() {
+        if self.controls.excludes_subnormals() {
             slow.extend(self.emit_unordered_check(shape, first, second));
         }
     }
@@ -229,7 +261,7 @@ impl Aarch64X86_64Lowerer {
     /// Let [`Self::end_float`] find a subnormal `source` of an instruction that
     /// rounds to integers, because those do not report it. Uses `X3`.
     pub(super) fn emit_report_subnormal(&mut self, shape: FloatShape, source: PhysReg) {
-        if !self.controls.flushes() {
+        if !self.controls.excludes_subnormals() {
             return;
         }
         if shape.extent == Extent::Scalar {
@@ -240,6 +272,27 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
+    /// Write the low `bytes` bytes of `X2` to the destination of the encoded
+    /// instruction `word`. The rest is zero, unless FPCR.NEP keeps elements of a
+    /// register for a scalar. Changes `X1` to `X3`.
+    pub(super) fn write_encoded_result(
+        &mut self,
+        word: Word,
+        bytes: usize,
+    ) -> Result<(), LowerError> {
+        let kept = upper_elements(word.0).filter(|_| self.controls.keeps_elements());
+        let Some(UpperElements { register, bits }) = kept else {
+            return self.write_extent(word.vd(), X2, bytes);
+        };
+        self.load_constant(X3, (1 << bits) - 1);
+        self.sse(PAND, X2, X3);
+        let source = VReg::Arch(ArchReg::Arm(ArmReg::V(register)));
+        let source = self.read_vector(source, X1)?;
+        self.sse(PANDN, X3, source);
+        self.sse(POR, X2, X3);
+        self.write_vector(word.vd(), X2)
+    }
+
     /// Place the code for the jumps `slow` of a computation behind the function.
     /// It starts with the MXCSR from before the computation if that may have
     /// recorded exceptions that the operation does not have.
@@ -248,7 +301,7 @@ impl Aarch64X86_64Lowerer {
         slow: Vec<usize>,
         emit: impl FnOnce(&mut Self) -> Result<(), LowerError> + Send + 'static,
     ) {
-        if !self.controls.flushes() {
+        if !self.controls.excludes_subnormals() {
             return self.emit_cold_path(slow, emit);
         }
         let old = self.old_mxcsr_slot();
@@ -300,9 +353,30 @@ mod tests {
 
     #[test]
     fn other_fields_make_the_code_test_fpcr() {
-        // FIZ, AH, NEP and the trap enable of invalid operations.
-        for fpcr in [1, 2, 4, 1 << 8] {
-            assert_eq!(FloatControls::known(fpcr), FloatControls::default());
+        // The trap enable of invalid operations.
+        let controls = FloatControls::known(1 << 8);
+        assert_eq!(controls, FloatControls::default());
+    }
+
+    #[test]
+    fn alternate_controls_leave_subnormal_numbers_to_the_callback() {
+        for (fpcr, excludes_subnormals, name) in [
+            (1 << 0, true, "FIZ"),
+            (1 << 1, true, "AH"),
+            (1 << 2, false, "NEP"),
+            (1 << 24, true, "FZ"),
+            (1 << 25, false, "DN"),
+        ] {
+            let controls = FloatControls::known(fpcr);
+            assert!(controls.known, "{name}");
+            assert_eq!(
+                controls.excludes_subnormals(),
+                excludes_subnormals,
+                "{name}"
+            );
+            assert_eq!(controls.alternates(), fpcr & 7 != 0, "{name}");
+            // Only FZ flushes results.
+            assert_eq!(controls.mxcsr() != DEFAULT_MXCSR, name == "FZ", "{name}");
         }
     }
 }

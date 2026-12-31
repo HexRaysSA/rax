@@ -3,8 +3,8 @@
 //!
 //! A step is one instruction, one interrupt entry or one native slice. The
 //! platform's inputs are sampled before every step. A slice therefore ends
-//! before the next timer interrupt of a retired-instruction clock, and leaves
-//! every device access to the interpreter.
+//! before the next timer interrupt of a retired-instruction clock. The platform
+//! samples its inputs again after each device access of a slice.
 
 use std::sync::Arc;
 
@@ -119,6 +119,10 @@ impl RiscVVcpu {
                 NativeOutcome::Exit(exit) => {
                     self.attempted = self.last_address(exit);
                     return (exit, run.consumed);
+                }
+                NativeOutcome::Device(pc) => {
+                    self.attempted = pc;
+                    return (RiscVExit::Continue, run.consumed);
                 }
                 NativeOutcome::Boundary | NativeOutcome::Interpret if run.consumed != 0 => {
                     return (RiscVExit::Continue, run.consumed);

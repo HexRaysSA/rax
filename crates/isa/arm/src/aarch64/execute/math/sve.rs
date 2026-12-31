@@ -93,43 +93,6 @@ pub(crate) fn sve_fp_combine_with_fpcr(
         _ => fp_three_same_f64_with_fpcr(kind, x, y, 0, fpcr),
     }
 }
-pub(crate) fn sve_fp_pairwise_reduce_combine_with_fpcr(
-    kind: FpKind,
-    esize: usize,
-    x: u64,
-    y: u64,
-    fpcr: u32,
-) -> u64 {
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            FpKind::Max | FpKind::Maxp | FpKind::Min | FpKind::Minp
-        )
-        && (fp_is_nan_bits(esize, x) || fp_is_nan_bits(esize, y))
-    {
-        return y;
-    }
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            FpKind::Max | FpKind::Maxp | FpKind::Min | FpKind::Minp
-        )
-        && fp_value_eq_bits(esize, x, y)
-    {
-        return y;
-    }
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            FpKind::MaxNm | FpKind::MaxNmp | FpKind::MinNm | FpKind::MinNmp
-        )
-    {
-        if let Some(r) = fp_ah_maxnm_pairwise_nan(esize, x, y) {
-            return fp_default_nan_with_fpcr(esize, r, fpcr);
-        }
-    }
-    sve_fp_combine_with_fpcr(kind, esize, x, y, fpcr)
-}
 /// Recursive split-in-half binary-tree reduction (the SVE "fast" reduction
 /// order): combine(reduce(low half), reduce(high half)). The low-index half is
 /// ALWAYS the first operand — this exact order is required for FP bit-exactness
@@ -146,19 +109,10 @@ pub(crate) fn sve_fp_tree_reduce_status(
     let h = buf.len() / 2;
     let (lo, sl) = sve_fp_tree_reduce_status(&buf[..h], kind, esize, fpcr);
     let (hi, sh) = sve_fp_tree_reduce_status(&buf[h..], kind, esize, fpcr);
-    let pairwise_ah_maxmin = fpcr & FPCR_AH != 0
-        && matches!(
-            kind,
-            FpKind::Max | FpKind::Maxp | FpKind::Min | FpKind::Minp
-        );
-    let r = if buf.len() == 2 || pairwise_ah_maxmin {
-        sve_fp_pairwise_reduce_combine_with_fpcr(kind, esize, lo, hi, fpcr)
-    } else {
-        sve_fp_combine_with_fpcr(kind, esize, lo, hi, fpcr)
-    };
+    let r = sve_fp_combine_with_fpcr(kind, esize, lo, hi, fpcr);
     (
         r,
-        sl | sh | fp_pairwise_reduce_status_with_fpcr(esize, kind, lo, hi, r, fpcr),
+        sl | sh | fp_status_binop_with_fpcr(esize, kind, lo, hi, r, fpcr),
     )
 }
 /// Identity element used to pad inactive lanes in an SVE FP reduction.
@@ -317,38 +271,17 @@ fn scale_factors(esize: usize, x: u64, n: i64, fpcr: u32) -> (u64, u64) {
 /// SVE FSCALE: multiply `x` by 2^(signed Zm element). Returns the result and its
 /// FPSR bits.
 pub(crate) fn sve_fscale(esize: usize, x: u64, n: i64, fpcr: u32) -> (u64, u32) {
-    if fpcr & FPCR_AH == 0 {
-        let (significand, power) = scale_factors(esize, x, n, fpcr);
-        return sve_product(esize, significand, power, fpcr);
-    }
-    let input_status = fp_fz_input_status(esize, x, fpcr);
-    let x = fp_flush_input_bits_with_fpcr(x, esize as u32 * 8, fpcr);
-    let result = sve_fscale_alternate(esize, x, n, fpcr);
-    let status = fp_status_fscale(esize, x, n, result);
-    if input_status != 0 && status == (FPSR_UFC | FPSR_IXC) {
-        (result, input_status)
+    let (significand, power) = scale_factors(esize, x, n, fpcr);
+    let (result, status) = sve_product(esize, significand, power, fpcr);
+    // With AH, a denormal operand that is not flushed is reported. Its
+    // significand is a normal number.
+    let alternate = fpcr & FPCR_AH != 0;
+    let input_status = if alternate {
+        fp_fz_input_status(esize, x, fpcr)
     } else {
-        (result, status | input_status)
-    }
-}
-
-/// The result of FSCALE with FPCR.AH set.
-fn sve_fscale_alternate(esize: usize, x: u64, n: i64, fpcr: u32) -> u64 {
-    match esize {
-        2 => fp16_fscale_with_fpcr(x as u16, n, fpcr) as u64,
-        4 => {
-            if let Some(n) = fp32_nan2(x as u32, x as u32) {
-                return fp_default_nan_with_fpcr(4, n.into(), fpcr);
-            }
-            fp32_fscale_with_fpcr(x as u32, n, fpcr) as u64
-        }
-        _ => {
-            if let Some(n) = fp64_nan2(x, x) {
-                return fp_default_nan_with_fpcr(8, n, fpcr);
-            }
-            fp64_fscale_with_fpcr(x, n, fpcr)
-        }
-    }
+        0
+    };
+    (result, status | input_status)
 }
 /// Widen an `esize`-byte IEEE float to f64 (exact) for SVE compares.
 pub(crate) fn sve_fp_to_f64(esize: usize, x: u64) -> f64 {
@@ -447,36 +380,6 @@ pub(crate) fn sve_rsqrts(esize: usize, x: u64, y: u64) -> u64 {
                 -a * b
             };
             r.to_bits()
-        }
-    }
-}
-/// SVE FTSMUL: square `x` and set the result sign to `sgn` (bit0 of Zm),
-/// unless the squared value is NaN (then the sign is left as produced).
-pub(crate) fn sve_ftsmul(esize: usize, x: u64, sgn: u64, fpcr: u32) -> u64 {
-    match esize {
-        2 => {
-            let s = sve_fp16_binop_with_fpcr(FpKind::Mul, x as u16, x as u16, fpcr);
-            if (s & 0x7C00) == 0x7C00 && (s & 0x03FF) != 0 {
-                s as u64 // NaN
-            } else {
-                ((s & 0x7FFF) | ((sgn as u16) << 15)) as u64
-            }
-        }
-        4 => {
-            let r = fp_three_same_f32_with_fpcr(FpKind::Mul, x as u32, x as u32, 0, fpcr);
-            if is_nan32(r) {
-                r as u64
-            } else {
-                ((r & 0x7FFF_FFFF) | ((sgn as u32) << 31)) as u64
-            }
-        }
-        _ => {
-            let r = fp_three_same_f64_with_fpcr(FpKind::Mul, x, x, 0, fpcr);
-            if is_nan64(r) {
-                r
-            } else {
-                (r & 0x7FFF_FFFF_FFFF_FFFF) | (sgn << 63)
-            }
         }
     }
 }

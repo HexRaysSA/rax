@@ -99,8 +99,7 @@ pub(super) struct SourceChecks {
     /// The owner has had control since the last comparison.
     is_due: bool,
     /// Another CPU can still store to a page of the code that it does not know
-    /// as such. Native code of an x86-64 host reads this byte together with the
-    /// one in front of it.
+    /// as such. Native code reads this byte together with the one in front of it.
     peers_may_store: bool,
     /// The owner makes no store that would need a comparison.
     owner_reports_stores: bool,
@@ -137,7 +136,7 @@ impl SourceChecks {
 
     /// Two bytes that are zero unless the next serializing instruction requires
     /// a comparison.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn pending(&self) -> *const u16 {
         const {
             assert!(std::mem::offset_of!(SourceChecks, is_due) == 0);
@@ -402,8 +401,12 @@ impl Mmu {
         }
     }
 
-    /// Value of `GuestRegs::source_checks`.
-    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    /// Value of `GuestRegs::source_checks` and
+    /// `X86A64ExtState::unconfirmed_code_ptr`.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[inline(always)]
     pub(crate) fn native_source_checks(&self) -> u64 {
         self.source_checks.pending() as u64

@@ -320,7 +320,6 @@ impl AArch64Cpu {
             || !self.watchpoints.is_empty()
             || self.instruction_debug_armed()
             || self.fp_traps_enabled()
-            || self.alternates_fp()
         {
             return None;
         }

@@ -25,14 +25,16 @@ use std::mem::{offset_of, size_of};
 
 use super::GuestRegs;
 use crate::abi::x86_64::{
-    X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16,
-    X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86ChainEntry,
+    X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_LINK_ENTRY_AT_RBP, X86_LINK_FLAGS_AT_RBP,
+    X86_LINK_FLAGS_KIND, X86_LINK_SAVED_AT_RBP, X86_LINK_SETTLE_AT_RBP, X86_VECTOR_STATE_INACTIVE,
+    X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16,
+    X86ChainEntry,
 };
 use crate::runtime::executable_memory::ExecutableMemory;
 
 const _: () = {
-    // The lookup scales a slot by 3 * 8 bytes.
-    assert!(size_of::<X86ChainEntry>() == 24);
+    // The lookup scales a slot by 4 * 8 bytes.
+    assert!(size_of::<X86ChainEntry>() == 32);
     assert!(offset_of!(X86ChainEntry, guest_pc) == 0);
     // `x86_chain_opmasks`
     assert!(offset_of!(GuestRegs, k) == offset_of!(GuestRegs, zmm) + 32 * 64);
@@ -61,7 +63,7 @@ macro_rules! x86_chain_lookup {
             // `x86_chain_slot`
             "imul edx, dword ptr [rcx + {exit_pc}], {slot_factor}",
             "shr edx, {slot_shift}",
-            "lea rdx, [rdx + 2*rdx]",
+            "shl edx, 2",
             "mov rax, [rcx + {chain_table}]",
             "lea rdx, [rax + 8*rdx]",
             "mov rax, [rcx + {exit_pc}]",
@@ -99,6 +101,47 @@ macro_rules! x86_chain_lookup {
             slot_factor = const X86_CHAIN_SLOT_FACTOR as i32,
             slot_shift = const X86_CHAIN_SLOT_SHIFT,
             entry_size = const size_of::<X86ChainEntry>(),
+            host_address = const offset_of!(X86ChainEntry, host_address),
+            region_address = const offset_of!(X86ChainEntry, region_address),
+        );
+    };
+}
+
+// Linked address of an entry whose code expects the state in which the trampoline
+// calls a region. A region has continued here with its frame, so RBP leads to the
+// words of `abi::x86_64::chain_link`.
+macro_rules! x86_chain_unlink {
+    ($unlink:literal) => {
+        core::arch::global_asm!(
+            ".text",
+            ".p2align 4",
+            $unlink,
+            "test byte ptr [rbp + {flags} + {kind_at}], {settled}",
+            "jnz 2f",
+            "call [rbp + {settle}]",
+            "2:",
+            "mov [rbp + {saved_rax}], rax",
+            "mov [rbp + {saved_rsi}], rsi",
+            "mov rsi, [rbp + {entry}]",
+            "mov rax, [rsi + {host_address}]",
+            "mov [rbp + 16], rax",
+            "mov rax, [rsi + {region_address}]",
+            "mov [rbp + 40], rax",
+            "mov rsi, [rbp + {saved_rsi}]",
+            "mov rax, [rbp + {flags}]",
+            "add al, 127", // OF
+            "sahf",
+            "mov rax, [rbp + {saved_rax}]",
+            "mov rsp, rbp",
+            "pop rbp",
+            "jmp [rsp + 8]",
+            saved_rax = const X86_LINK_SAVED_AT_RBP[0],
+            saved_rsi = const X86_LINK_SAVED_AT_RBP[1],
+            entry = const X86_LINK_ENTRY_AT_RBP,
+            flags = const X86_LINK_FLAGS_AT_RBP,
+            kind_at = const X86_LINK_FLAGS_KIND.0,
+            settled = const X86_LINK_FLAGS_KIND.1,
+            settle = const X86_LINK_SETTLE_AT_RBP,
             host_address = const offset_of!(X86ChainEntry, host_address),
             region_address = const offset_of!(X86ChainEntry, region_address),
         );
@@ -263,6 +306,8 @@ x86_chain_lookup!(
     ".globl _rax_smir_chain_return\n_rax_smir_chain_return:"
 );
 #[cfg(target_vendor = "apple")]
+x86_chain_unlink!(".globl _rax_smir_chain_unlink\n_rax_smir_chain_unlink:");
+#[cfg(target_vendor = "apple")]
 x86_chain_vector_regions!(
     ".globl _rax_smir_chain_xmm16\n_rax_smir_chain_xmm16:",
     ".globl _rax_smir_chain_ymm16\n_rax_smir_chain_ymm16:",
@@ -277,6 +322,8 @@ x86_chain_lookup!(
     ".globl rax_smir_chain_return\nrax_smir_chain_return:"
 );
 #[cfg(not(target_vendor = "apple"))]
+x86_chain_unlink!(".globl rax_smir_chain_unlink\nrax_smir_chain_unlink:");
+#[cfg(not(target_vendor = "apple"))]
 x86_chain_vector_regions!(
     ".globl rax_smir_chain_xmm16\nrax_smir_chain_xmm16:",
     ".globl rax_smir_chain_ymm16\nrax_smir_chain_ymm16:",
@@ -288,6 +335,7 @@ x86_chain_vector_regions!(
 // Regions enter these with the stack layout above. Rust uses their addresses.
 unsafe extern "sysv64" {
     fn rax_smir_chain();
+    fn rax_smir_chain_unlink();
     fn rax_smir_chain_xmm16();
     fn rax_smir_chain_ymm16();
     fn rax_smir_chain_zmm_k16();
@@ -315,14 +363,17 @@ pub(in crate::runtime) unsafe fn enter_x86_chain(regs: *mut GuestRegs) {
 impl ExecutableMemory {
     /// Table entry with which other regions continue in the code at
     /// `entry_offset` when they end at `guest_pc`. `vector_state` is the value
-    /// of `GuestRegs::vector_active` that the code requires. Returns `None` for
-    /// another value than the five that it has.
+    /// of `GuestRegs::vector_active` that the code requires. A region that keeps
+    /// its frame continues at `linked_offset` if there is one, under the
+    /// convention of `abi::x86_64::chain_link`. Returns `None` for another vector
+    /// state than the five that it has.
     ///
     /// The routine that reads the table uses LAHF and SAHF.
     pub(in crate::runtime) fn x86_chain_entry(
         &self,
         guest_pc: u64,
         entry_offset: usize,
+        linked_offset: Option<usize>,
         vector_state: u64,
     ) -> Option<X86ChainEntry> {
         let region_address = self.as_ptr().wrapping_add(entry_offset) as u64;
@@ -334,12 +385,25 @@ impl ExecutableMemory {
             X86_VECTOR_STATE_K64 => rax_smir_chain_zmm_k64 as *const () as u64,
             _ => return None,
         };
+        let linked_address = match linked_offset {
+            Some(offset) if vector_state == X86_VECTOR_STATE_INACTIVE => {
+                self.as_ptr().wrapping_add(offset) as u64
+            }
+            _ => unlinked_x86_address(),
+        };
         Some(X86ChainEntry {
             guest_pc,
             host_address,
             region_address,
+            linked_address,
         })
     }
+}
+
+/// Linked address of an entry that has only the address of a routine or a region
+/// for the state in which the trampoline calls one.
+pub(super) fn unlinked_x86_address() -> u64 {
+    rax_smir_chain_unlink as *const () as u64
 }
 
 #[cfg(test)]
@@ -394,7 +458,7 @@ mod tests {
         for region in regions {
             table[x86_chain_slot(region.guest_pc) + distance] = region
                 .code
-                .x86_chain_entry(region.guest_pc, 0, region.vector_state)
+                .x86_chain_entry(region.guest_pc, 0, None, region.vector_state)
                 .unwrap();
         }
         table

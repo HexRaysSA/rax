@@ -707,7 +707,13 @@ impl X86_64Lifter {
 
         let mut ops = Vec::new();
         let zero = self.append_zero_vector(VecWidth::V512, VecElementType::I64, pc, ctx, &mut ops);
-        for index in 0u8..16 {
+        // Other modes than 64-bit mode leave the upper eight registers alone.
+        let count = if self.mode() == X86LiftMode::Mode64 {
+            16
+        } else {
+            8
+        };
+        for index in 0u8..count {
             let dst = self.xmm(index);
             if prefix.width == VecWidth::V128 {
                 let low0 = ctx.alloc_vreg();

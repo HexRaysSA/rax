@@ -65,8 +65,8 @@ impl Aarch64X86_64Lowerer {
         }
     }
 
-    /// Set `ADDR` to `base + offset`.
-    fn emit_displaced(&mut self, base: PhysReg, offset: i64) {
+    /// Set `ADDR` to `base + offset`. Uses `ACC`.
+    pub(super) fn emit_displaced(&mut self, base: PhysReg, offset: i64) {
         if let Ok(offset) = i32::try_from(offset) {
             self.asm().emit_lea_disp(ADDR, base, offset, DispSize::Auto);
         } else {

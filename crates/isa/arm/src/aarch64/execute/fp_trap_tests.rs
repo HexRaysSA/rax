@@ -360,6 +360,78 @@ fn exact_sve_scaling_and_half_simd_use_the_same_typed_underflow_boundary() {
     }
 }
 
+/// The arithmetic of BF16 numbers and `FDOT` raise the exceptions of single
+/// precision, which FPCR can trap.
+#[test]
+fn bf16_arithmetic_and_dot_products_raise_exceptions() {
+    const INVALID: u32 = 1 << 0;
+    const UNDERFLOW: u32 = 1 << 3;
+    const INEXACT: u32 = 1 << 4;
+    const FZ: u32 = 1 << 24;
+    const ONE: u128 = 0x3f80_0000;
+
+    // The elements of Z0, Z1 and Z2, the result and the exception.
+    for (word, elements, result, raised) in [
+        // BFMUL Z0.H, Z1.H, Z2.H: 2^-126 * 0.5, without and with FZ
+        (0x6502_0820, [0, 0x0080, 0x3f00], 0x0040, UNDERFLOW),
+        (0x6502_0820, [0, 0x0080, 0x3f00], 0, UNDERFLOW),
+        // BFADD Z0.H, Z1.H, Z2.H: 1 + 2^-8
+        (0x6502_0020, [0, 0x3f80, 0x3b80], 0x3f80, INEXACT),
+        // BFSUB Z0.H, Z1.H, Z2.H: a difference of infinities
+        (0x6502_0420, [0, 0x7f80, 0x7f80], 0x7fc0, INVALID),
+        // BFMLA Z0.H, P0/M, Z1.H, Z2.H: 1 + 2^-8 * 1
+        (0x6522_0020, [0x3f80, 0x3b80, 0x3f80], 0x3f80, INEXACT),
+        // BFCLAMP Z0.H, Z1.H, Z2.H with a signaling NaN, from whose quiet form
+        // BFMinNum takes the other operand
+        (0x6422_2420, [0x7f81, 0, 0x3f80], 0x3f80, INVALID),
+        // BFMUL Z0.H, Z1.H, Z2.H[0]
+        (0x6422_2820, [0, 0x3f81, 0x3f81], 0x3f82, INEXACT),
+        // FDOT Z0.S, Z1.H, Z2.H: 1 + 2^-24 + 0
+        (0x6422_8020, [ONE, 0x0001, 0x3c00], ONE, INEXACT),
+        // FDOT Z0.S, Z1.H, Z2.H[0]: an infinity times zero
+        (0x6422_4020, [0, 0x7c00, 0], 0x7fc0_0000, INVALID),
+    ] {
+        // An exact result underflows only if the exception is trapped, and a
+        // flushed one only if it is not.
+        let is_flushed = result == 0;
+        let trapped = if is_flushed { 0 } else { raised };
+        let is_exact = raised == UNDERFLOW && !is_flushed;
+        let status = if is_exact { 0 } else { raised };
+        let fpcr = if is_flushed { FZ } else { 0 };
+        for enables in [0, 0x9f00] {
+            let mut cpu = configured(word, 1);
+            cpu.config.features |= ArmFeatures::SVE
+                | ArmFeatures::SVE2
+                | ArmFeatures::SVE2P1
+                | ArmFeatures::BF16
+                | ArmFeatures::SVE_B16B16;
+            cpu.sysregs.el1.cpacr |= 3 << 16;
+            cpu.sysregs
+                .impl_defined
+                .insert(Aarch64SysRegEncoding::new(3, 6, 1, 1, 2).encode(), 1 << 8);
+            cpu.fpcr = fpcr | enables;
+            for (register, element) in elements.into_iter().enumerate() {
+                cpu.v[register] = element;
+            }
+            cpu.sve_p[0] = 1;
+            let before = cpu.v;
+            let outcome = cpu.step();
+            if enables != 0 && trapped != 0 {
+                let is_expected = matches!(
+                    outcome,
+                    Err(ArmError::ArchitecturalException { ec: 0x2c, iss, .. })
+                        if iss == 1 << 23 | trapped
+                );
+                assert!(is_expected, "{word:#010x}: {outcome:?}");
+                assert_eq!((cpu.v, cpu.fpsr), (before, 0), "{word:#010x}");
+            } else {
+                assert_eq!(outcome.unwrap(), CpuExit::Continue, "{word:#010x}");
+                assert_eq!((cpu.v[0], cpu.fpsr), (result, status), "{word:#010x}");
+            }
+        }
+    }
+}
+
 #[test]
 fn half_precision_conversion_ignores_fz16_for_its_exact_tiny_output() {
     for fz16 in [false, true] {

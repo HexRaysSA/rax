@@ -1,9 +1,9 @@
 //! Instructions that are functions of vector registers alone.
 //!
-//! No host has the instructions of SM3 and SM4 for certain, and older ones lack
-//! those for the rounds of SHA-1 and SHA-256. The bit permutations of SVE would
-//! need a loop for each element, and x86-64 has neither the rounding of BF16
-//! products nor the estimates for unsigned numbers.
+//! Most of them have host code, which needs these functions for special operands or
+//! on a host that lacks an extension: SM4 needs instructions for AES, the permutations
+//! of bits need `PEXT` on x86-64, and the rounds of SHA-1 and SHA-256 need their own
+//! instructions on AArch64.
 //! [`rax_a64_instruction_helper`](super::helper::rax_a64_instruction_helper)
 //! computes them from the registers of the region. The CPU neither decodes the
 //! instruction nor receives the registers.
@@ -157,7 +157,8 @@ impl AArch64Cpu {
             u128::from(registers.v[index]) | u128::from(registers.v[index + 1]) << 64
         };
         let features = self.config.features;
-        let Some(result) = vector_function(word, features, registers.fpcr as u32, vector) else {
+        let fpcr = self.guest_fpcr(registers.fpcr);
+        let Some(result) = vector_function(word, features, fpcr, vector) else {
             return false;
         };
         let index = 2 * (word & 31) as usize;

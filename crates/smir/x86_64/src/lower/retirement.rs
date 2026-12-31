@@ -1,10 +1,12 @@
 //! Exact instruction retirement across native fallthroughs, branches, and loop exits.
 
 use super::*;
+use rax_smir::hash::FastHashMap;
+use rax_smir::lower::positions;
 
 /// Whether code of the operation leaves the region only through an exit that
 /// adds the pending count, and calls no helper that depends on it.
-fn leaves_only_through_counting_exits(kind: &OpKind) -> bool {
+pub(super) fn leaves_only_through_counting_exits(kind: &OpKind) -> bool {
     matches!(
         kind,
         OpKind::Nop
@@ -51,6 +53,9 @@ fn leaves_only_through_counting_exits(kind: &OpKind) -> bool {
             | OpKind::SignExtend { .. }
             | OpKind::Truncate { .. }
             | OpKind::Cwd { .. }
+            | OpKind::SetCF { .. }
+            | OpKind::SetDF { .. }
+            | OpKind::CmcCF
             | OpKind::Lea { .. }
             | OpKind::X86Lea { .. }
             | OpKind::Xchg { .. }
@@ -75,7 +80,88 @@ fn leaves_only_through_counting_exits(kind: &OpKind) -> bool {
             | OpKind::VBroadcast { .. }
             | OpKind::VInsertLane { .. }
             | OpKind::VExtractLane { .. }
+    ) || computes_registers(kind)
+}
+
+/// Whether the operation computes registers from registers, in most forms with
+/// one instruction of the host. A failed alignment check is such an exit too.
+fn computes_registers(kind: &OpKind) -> bool {
+    matches!(
+        kind,
+        OpKind::X86CheckAlignment { .. }
+            | OpKind::X86MovMask { .. }
+            | OpKind::X86MovdQ { .. }
+            | OpKind::X86PackedShift { .. }
+            | OpKind::X86PackedShiftImm { .. }
+            | OpKind::X86PackedShuffleImm { .. }
+            | OpKind::X86PackedAlignRight { .. }
+            | OpKind::X86FpCompare { .. }
+            | OpKind::X86FpConvert { .. }
+            | OpKind::X86FpBinary { .. }
+            | OpKind::X86IntToFp { .. }
+            | OpKind::X86FpToInt { .. }
+            | OpKind::X86PackedFpConvert { .. }
+            | OpKind::X86PackedIntToFp { .. }
+            | OpKind::X86PackedFpToInt { .. }
+            | OpKind::X86Sqrt { .. }
+            | OpKind::X86Round { .. }
+            | OpKind::X86Fma(..)
+            | OpKind::X86Count { .. }
+            | OpKind::X86Bls { .. }
+            | OpKind::Bextr { .. }
+            | OpKind::Bzhi { .. }
+            | OpKind::Pdep { .. }
+            | OpKind::Pext { .. }
+            | OpKind::Popcnt { .. }
+            | OpKind::Crc32C { .. }
+            | OpKind::ClMul { .. }
+            | OpKind::VMul { .. }
+            | OpKind::VWidenMul { .. }
+            | OpKind::VDiv { .. }
+            | OpKind::VMax { .. }
+            | OpKind::VMin { .. }
+            | OpKind::VX86MinMax { .. }
+            | OpKind::VFma { .. }
+            | OpKind::VUnary { .. }
+            | OpKind::VCmp { .. }
+            | OpKind::VShift { .. }
+            | OpKind::VByteShuffle { .. }
+            | OpKind::VPermute { .. }
+            | OpKind::VPermute2 { .. }
+            | OpKind::VBlend { .. }
+            | OpKind::VAddSubSat { .. }
+            | OpKind::VPack { .. }
+            | OpKind::VPackSat { .. }
+            | OpKind::VWidenExt { .. }
+            | OpKind::VSadBytes { .. }
     )
+}
+
+/// Whether this is so for every operation of the block.
+fn has_only_counting_exits(block: &SmirBlock) -> bool {
+    let mut ops = block.ops.iter();
+    ops.all(|op| leaves_only_through_counting_exits(&op.kind))
+}
+
+/// How many edges of the function lead to each block.
+fn incoming_edges(func: &SmirFunction) -> FastHashMap<BlockId, usize> {
+    let mut incoming = FastHashMap::default();
+    for block in &func.blocks {
+        let mut add = |target| *incoming.entry(target).or_insert(0) += 1;
+        match block.terminator {
+            Terminator::Branch { target } => add(target),
+            Terminator::CondBranch {
+                true_target,
+                false_target,
+                ..
+            } => {
+                add(true_target);
+                add(false_target);
+            }
+            _ => block.terminator.successors().into_iter().for_each(add),
+        }
+    }
+    incoming
 }
 
 impl X86_64Lowerer {
@@ -92,40 +178,63 @@ impl X86_64Lowerer {
         let batch = self.x86_instruction_retirement
             && self.jit_fault_deopt_guards
             && self.block_phis.is_empty();
+        let incoming = incoming_edges(func);
         let combined = if batch {
-            self.combined_blocks(func, &blocks)
+            self.combined_blocks(&incoming, &blocks)
         } else {
             vec![false; blocks.len()]
         };
+        // Shared lookups take some probes away. The second copies of their paths
+        // have all of them.
+        self.forget_shared_pages();
+        let own_uses: Vec<_> = blocks.iter().map(|block| self.flag_use(block)).collect();
+        let mut runs = if self.has_access_runs() {
+            let lends = self.lends_state_pointer();
+            jit::access_runs(&blocks, &own_uses, &combined, lends)
+        } else {
+            Vec::new()
+        };
+        self.find_shared_pages(&blocks, &own_uses, &combined, &runs);
         let flag_uses: Vec<_> = blocks.iter().map(|block| self.flag_use(block)).collect();
-        let parks = jit::parking_blocks(&flag_uses, &combined);
-        self.begin_parked_flags(&parks);
+        self.find_flag_setters(func, &blocks, &flag_uses);
+        let places = self.find_flag_places(&blocks, &flag_uses, &combined);
+        self.blocks_without_flags = std::iter::zip(&blocks, &places)
+            .filter(|(_, place)| place.ignores)
+            .map(|(block, _)| block.id)
+            .collect();
+        self.begin_parked_flags(&places);
+        self.find_parked_entries(func, &incoming, &blocks, &flag_uses, &places);
         self.retirement_edge_stubs.clear();
         self.helper_blocks.clear();
-        let cyclic = jit::blocks_in_cycles(func);
+        let cyclic = jit::blocks_in_cycles(func, &self.local_calls);
         let has_compact_blocks = self.has_compact_blocks();
         let executes_once = |block: &BlockId| has_compact_blocks && !cyclic.contains(block);
         self.pending_counts.clear();
         if batch {
             self.assign_pending_counts(&blocks, &combined, &cyclic);
         }
-        let mut runs = if self.has_access_runs() {
-            jit::access_runs(&blocks, &flag_uses, &combined)
-        } else {
-            Vec::new()
-        };
         let mut missed_runs = Vec::new();
         let mut host_misses = Vec::new();
         let mut index = 0;
         while index < blocks.len() {
             let block = blocks[index];
+            let position = positions::Position::Instruction(block.guest_pc);
+            positions::note(self.code.position(), position);
             self.compact_block = executes_once(&block.id);
+            if index == 0 || !combined[index - 1] {
+                self.begin_joined_code();
+            }
+            self.begin_entry_flags(func, block.id);
             if let Some(run) = runs.get_mut(index).and_then(Option::take) {
                 let last = index + run.len() - 1;
                 self.block_offsets.insert(block.id, self.code.position());
-                self.begin_block_flags(flag_uses[last], parks[last]);
-                missed_runs.push(self.emit_access_run(&run, index)?);
+                self.begin_run_flags(block, blocks[last], places[last]);
+                self.begin_stack_home(&blocks[index..=last]);
+                let role = self.access_role(block.id);
+                missed_runs.extend(self.emit_access_run(&run, index, role)?);
+                self.end_stack_home();
                 self.end_block_flags(flag_uses[last])?;
+                self.end_shared_blocks(index, last);
                 index = last + 1;
                 continue;
             }
@@ -133,22 +242,30 @@ impl X86_64Lowerer {
             self.next_layout_block = next.map(|b| b.id);
             let helper_calls = self.helper_call_count;
             let analysis = analyses.remove(&block.id);
-            self.begin_block_flags(flag_uses[index], parks[index]);
-            if let Some(access) = self.host_operands.get(block.id).cloned() {
+            self.begin_block_flags(block, flag_uses[index], places[index]);
+            self.begin_stack_home(&blocks[index..=index]);
+            if let Some(role) = self.page_role(block.id) {
+                // The code has its own ways to keep the flags.
+                self.begin_known_flags(None, None);
                 self.block_offsets.insert(block.id, self.code.position());
-                self.unpublished_retirement = self.pending_count(block.id);
-                host_misses.extend(self.emit_host_access(&access)?);
-                self.end_block_flags(flag_uses[index])?;
-                self.finish_block(block)?;
+                self.lower_page_role(block.id, role)?;
                 index += 1;
                 continue;
             }
-            self.lower_counted_block(block, analysis, flag_uses[index])?;
+            self.lower_instruction(block, analysis, flag_uses[index], &mut host_misses)?;
             if self.helper_call_count != helper_calls {
                 self.helper_blocks.insert(block.id);
             }
+            self.end_shared_blocks(index, index);
             index += 1;
         }
+        positions::note(self.code.position(), positions::Position::Cold);
+        self.emit_paths_apart(&blocks, &combined, |lowerer, index| {
+            let (block, flag_use) = (blocks[index], own_uses[index]);
+            lowerer.begin_block_flags(block, flag_use, jit::FLAGS_APART);
+            lowerer.begin_stack_home(&blocks[index..=index]);
+            lowerer.lower_instruction(block, None, flag_use, &mut host_misses)
+        })?;
         // The edges from and to an instruction of a missed run do not count, as
         // in the hot code.
         for missed in missed_runs {
@@ -158,7 +275,8 @@ impl X86_64Lowerer {
             self.compact_block = true;
             for index in missed.first..=missed.last {
                 self.next_layout_block = blocks.get(index + 1).map(|next| next.id);
-                self.begin_block_flags(flag_uses[index], parks[index]);
+                self.begin_block_flags(blocks[index], flag_uses[index], places[index]);
+                self.begin_stack_home(&blocks[index..=index]);
                 self.lower_counted_block(blocks[index], None, flag_uses[index])?;
             }
             self.end_missed_run(&missed);
@@ -175,12 +293,64 @@ impl X86_64Lowerer {
         for (patch, source, target, count) in std::mem::take(&mut self.retirement_edge_stubs) {
             self.patch_rel32_to_current(patch)?;
             self.compact_block = executes_once(&source) || executes_once(&target);
-            self.emit_x86_retirement_count(count);
-            self.emit_branch_edge(source, target)?;
+            self.emit_counted_edge(source, target, count)?;
         }
         self.unpublished_retirement = 0;
         self.compact_block = false;
+        if self.has_lost_flags() {
+            return Err(LowerError::UnsupportedOp {
+                op: "status flags that no code has stored".to_string(),
+            });
+        }
         Ok(())
+    }
+
+    /// Find where the flags are in the blocks of the layout.
+    fn find_flag_places(
+        &self,
+        blocks: &[&SmirBlock],
+        flag_uses: &[jit::FlagUse],
+        combined: &[bool],
+    ) -> Vec<jit::FlagPlace> {
+        let leaves = |from, to| self.native_exit_edges.contains_key(&(from, to));
+        let unused = jit::unused_flags(blocks, flag_uses, leaves);
+        let flags: Vec<jit::BlockFlags> = blocks
+            .iter()
+            .enumerate()
+            .map(|(index, block)| {
+                let flag_use = flag_uses[index];
+                let (repeats, repeats_behind) = self.repeats_flags(block, flag_use);
+                jit::BlockFlags {
+                    flag_use,
+                    continues: combined[index],
+                    unused: unused[index],
+                    repeats,
+                    repeats_behind,
+                }
+            })
+            .collect();
+        jit::parking_blocks(&flags)
+    }
+
+    /// Lower the block, whose flags have begun, with the instruction on the host
+    /// address of its operand if it has this form. `misses` gets what the end of
+    /// the region needs then.
+    fn lower_instruction(
+        &mut self,
+        block: &SmirBlock,
+        analysis: Option<X86BlockAnalysis>,
+        flag_use: jit::FlagUse,
+        misses: &mut Vec<jit::HostMiss>,
+    ) -> Result<(), LowerError> {
+        let Some(access) = self.host_operands.get(block.id).cloned() else {
+            return self.lower_counted_block(block, analysis, flag_use);
+        };
+        self.block_offsets.insert(block.id, self.code.position());
+        self.unpublished_retirement = self.pending_count(block.id);
+        let role = self.access_role(block.id);
+        misses.extend(self.emit_host_access(&access, role)?);
+        self.end_block_flags(flag_use)?;
+        self.finish_block(block)
     }
 
     /// Lower the block with its pending count.
@@ -192,6 +362,7 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         self.unpublished_retirement = self.pending_count(block.id);
         self.instruction_end = self.end_of_instruction(block);
+        self.begin_operand_role(self.access_role(block.id));
         let lowered = if self.staged_blocks.contains(&block.id) {
             self.lower_staged_block(block)
         } else if self.split_blocks.contains(&block.id) {
@@ -199,7 +370,9 @@ impl X86_64Lowerer {
         } else {
             self.lower_block(block, analysis)
         };
-        let lowered = lowered.and_then(|()| self.end_block_flags(flag_use));
+        let lowered = lowered
+            .and_then(|()| self.end_operand_role(block.id))
+            .and_then(|()| self.end_block_flags(flag_use));
         let hidden = std::mem::take(&mut self.retirement_hidden_from_helper);
         let error = match lowered {
             Ok(()) if !hidden => return Ok(()),
@@ -216,10 +389,11 @@ impl X86_64Lowerer {
 
     /// Continue behind the block, and count its instruction there.
     pub(super) fn finish_block(&mut self, block: &SmirBlock) -> Result<(), LowerError> {
+        self.end_stack_home();
+        self.begin_terminator_flags(block);
         let count = match block.terminator {
-            Terminator::Branch { target } => self.edge_count(target, 1),
             // Each edge has its own count.
-            Terminator::CondBranch { .. } => 0,
+            Terminator::Branch { .. } | Terminator::CondBranch { .. } => 0,
             // CALL retires in its helper only after the return-address push.
             Terminator::Call { .. } => 0,
             // JIT near indirect JMPs (`FF /4`) retire only after target load and
@@ -232,7 +406,9 @@ impl X86_64Lowerer {
             _ => std::mem::take(&mut self.unpublished_retirement) + 1,
         };
         self.emit_x86_retirement_count(count);
-        self.lower_terminator(block.id, &block.terminator)
+        self.lower_terminator(block.id, &block.terminator)?;
+        self.begin_known_flags(None, None);
+        Ok(())
     }
 
     /// Guest PC behind the only instruction of the block.
@@ -248,23 +424,11 @@ impl X86_64Lowerer {
     /// one. That is so on an ordinary edge into an instruction without another
     /// predecessor whose exits and helpers know the instructions that are not
     /// counted yet.
-    fn combined_blocks(&self, func: &SmirFunction, blocks: &[&SmirBlock]) -> Vec<bool> {
-        let mut incoming = rax_smir::hash::FastHashMap::default();
-        for block in &func.blocks {
-            let mut add = |target| *incoming.entry(target).or_insert(0usize) += 1;
-            match block.terminator {
-                Terminator::Branch { target } => add(target),
-                Terminator::CondBranch {
-                    true_target,
-                    false_target,
-                    ..
-                } => {
-                    add(true_target);
-                    add(false_target);
-                }
-                _ => block.terminator.successors().into_iter().for_each(add),
-            }
-        }
+    fn combined_blocks(
+        &self,
+        incoming: &FastHashMap<BlockId, usize>,
+        blocks: &[&SmirBlock],
+    ) -> Vec<bool> {
         let combines = |block: &SmirBlock, next: &SmirBlock| {
             let continues = match block.terminator {
                 Terminator::Branch { target } => target == next.id,
@@ -292,14 +456,70 @@ impl X86_64Lowerer {
         combined
     }
 
+    /// Find the entries of the region whose block starts with the flags in the
+    /// slot, where a linked transfer leaves them. No edge of the region leads to
+    /// such a block, because the flags are in the host there, unless no code
+    /// needs them.
+    fn find_parked_entries(
+        &mut self,
+        func: &SmirFunction,
+        incoming: &FastHashMap<BlockId, usize>,
+        blocks: &[&SmirBlock],
+        flag_uses: &[jit::FlagUse],
+        places: &[jit::FlagPlace],
+    ) {
+        self.parked_entries.clear();
+        if !self.has_links() {
+            return;
+        }
+        // The callee continues behind a CALL through an entry.
+        let mut entries = FastHashMap::default();
+        entries.insert(func.entry, 0);
+        for (block, &flag_use) in blocks.iter().zip(flag_uses) {
+            if flag_use == jit::FlagUse::Leaves
+                && let Terminator::Call { continuation, .. } = block.terminator
+            {
+                *entries.entry(continuation).or_insert(0) += 1;
+            }
+        }
+        for (block, place) in blocks.iter().zip(places).filter(|(_, place)| place.accepts) {
+            let edges = incoming.get(&block.id).copied().unwrap_or(0);
+            let only_entries = entries.get(&block.id) == Some(&edges);
+            if only_entries || place.ignores && entries.contains_key(&block.id) {
+                self.parked_entries.insert(block.id);
+            }
+        }
+    }
+
+    /// Start with the flags where the entry leaves them, if `block` has one. The
+    /// code of the first block follows directly behind its entry.
+    fn begin_entry_flags(&mut self, func: &SmirFunction, block: BlockId) {
+        if self.parked_entries.contains(&block) {
+            self.begin_parked_code();
+        } else if block == func.entry && self.has_links() {
+            self.begin_parked_code();
+            self.emit_unpark_flags();
+        }
+    }
+
     /// What the code of the block does with the status flags. Code that is not
     /// made from the operations of the block counts as a reader.
-    fn flag_use(&self, block: &SmirBlock) -> jit::FlagUse {
-        if !self.lowers_operations(block.id) {
+    pub(super) fn flag_use(&self, block: &SmirBlock) -> jit::FlagUse {
+        if self.is_link_exit(block.id) {
+            return jit::FlagUse::Leaves;
+        }
+        if !self.lowers_operations(block.id) || self.page_role(block.id).is_some() {
             return jit::FlagUse::Reads;
         }
+        if self.leaves_through_link(block) {
+            return jit::FlagUse::Leaves;
+        }
         match self.host_operands.get(block.id) {
+            Some(access) if self.operand_pin(block.id).is_some() => {
+                access.flag_use().without_probe()
+            }
             Some(access) => access.flag_use(),
+            None if self.operand_pin(block.id).is_some() => jit::FlagUse::of(block).without_probe(),
             None => jit::FlagUse::of(block),
         }
     }
@@ -312,14 +532,24 @@ impl X86_64Lowerer {
             && !self.split_blocks.contains(&block)
     }
 
+    /// Whether every instruction counts through an exit, an edge or a link. A
+    /// local CALL and its RET count in the state.
     pub(super) fn can_keep_retirement_in_frame(&self, func: &SmirFunction) -> bool {
-        self.x86_instruction_retirement
+        let start = func.get_block(func.entry).map(|entry| entry.guest_pc);
+        let calls_itself = |block: &SmirBlock| match block.terminator {
+            Terminator::Call {
+                target: CallTarget::GuestAddr(target),
+                ..
+            } => start == Some(target),
+            _ => false,
+        };
+        self.has_loop_limits()
             && self.jit_fault_deopt_guards
-            && self.budgeted_native_exit_edges
-            && !self.native_exit_edges.is_empty()
             && func.blocks.iter().all(|block| {
                 self.native_exits.contains_key(&block.id)
                     || (block.phis.is_empty() && self.can_batch_retirement(block))
+                    || (self.leaves_through_link(block) && !calls_itself(block))
+                    || (self.staged_blocks.contains(&block.id) && has_only_counting_exits(block))
             })
     }
 
@@ -327,6 +557,7 @@ impl X86_64Lowerer {
     /// counted.
     pub(super) fn accepts_pending_count(&self, block: &SmirBlock) -> bool {
         self.native_exits.contains_key(&block.id)
+            || self.is_page_step(block.id)
             || self.can_batch_retirement(block)
             || self.can_end_retirement_batch(block)
     }
@@ -342,15 +573,15 @@ impl X86_64Lowerer {
         if self.native_exits.contains_key(&block.id)
             || self.fallback_blocks.contains_key(&block.id)
             || self.staged_blocks.contains(&block.id)
-            || self.split_blocks.contains(&block.id)
             || !self
                 .x86_instruction_bytes
                 .contains_key(&(block.id, block.guest_pc))
-            || !block
-                .ops
-                .iter()
-                .all(|op| leaves_only_through_counting_exits(&op.kind))
         {
+            return false;
+        }
+        // The code of a split block is not made from its operations. It leaves
+        // the region only at the guard for APX and at a memory access.
+        if !self.split_blocks.contains(&block.id) && !has_only_counting_exits(block) {
             return false;
         }
         match block.terminator {
@@ -376,16 +607,10 @@ impl X86_64Lowerer {
         if self.fallback_blocks.contains_key(&block.id) {
             return true;
         }
-        let neutral = || {
-            block
-                .ops
-                .iter()
-                .all(|op| leaves_only_through_counting_exits(&op.kind))
-        };
         match block.terminator {
-            Terminator::Call { .. } => self.call_helpers && neutral(),
+            Terminator::Call { .. } => self.call_helpers && has_only_counting_exits(block),
             Terminator::IndirectBranch { .. } | Terminator::IndirectBranchMem { .. } => {
-                self.jit_fault_deopt_guards && neutral()
+                self.jit_fault_deopt_guards && has_only_counting_exits(block)
             }
             Terminator::Return { .. } => {
                 self.jit_fault_deopt_guards
@@ -407,20 +632,6 @@ impl X86_64Lowerer {
     pub(super) fn publish_retirement_for_helper(&mut self, state: PhysReg) {
         let count = std::mem::take(&mut self.unpublished_retirement);
         self.emit_add_retired_count(state, count);
-    }
-
-    /// `state.retired_count += count`. Changes the flags.
-    pub(super) fn emit_add_retired_count(&mut self, state: PhysReg, count: i32) {
-        if count != 0 {
-            X86Emitter::new(&mut self.code).emit_alu_mi_disp(
-                0,
-                state,
-                crate::X86_GUEST_RETIRED_COUNT_OFFSET,
-                DispSize::Auto,
-                i64::from(count),
-                OpWidth::W64,
-            );
-        }
     }
 
     /// Record the call of a helper that must not run with pending instructions.
@@ -455,201 +666,5 @@ impl X86_64Lowerer {
         } else {
             self.emit_retirement_update(count);
         }
-    }
-
-    /// Add to the count of completed instructions. No register and no flag
-    /// changes.
-    pub(super) fn emit_retirement_update(&mut self, count: i32) {
-        let offset = crate::X86_GUEST_RETIRED_COUNT_OFFSET;
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_push(PhysReg::Rax);
-        if let Some((retired, _)) = self.local_retirement {
-            e.emit_mov_rm(PhysReg::Rax, PhysReg::Rbp, retired, OpWidth::W64);
-            e.emit_lea(PhysReg::Rax, PhysReg::Rax, count);
-            e.emit_mov_mr(PhysReg::Rbp, retired, PhysReg::Rax, OpWidth::W64);
-            e.emit_pop(PhysReg::Rax);
-            return;
-        }
-        e.emit_push(PhysReg::Rcx);
-        e.emit_mov_rm(
-            PhysReg::Rax,
-            PhysReg::Rbp,
-            X86_STATE_PTR_AT_RBP,
-            OpWidth::W64,
-        );
-        e.emit_mov_rm(PhysReg::Rcx, PhysReg::Rax, offset, OpWidth::W64);
-        e.emit_lea(PhysReg::Rcx, PhysReg::Rcx, count);
-        e.emit_mov_mr(PhysReg::Rax, offset, PhysReg::Rcx, OpWidth::W64);
-        e.emit_pop(PhysReg::Rcx);
-        e.emit_pop(PhysReg::Rax);
-    }
-
-    /// Registers for the transfer between the frame and the state, and whether
-    /// they have a guest value.
-    fn frame_transfer_registers(&self) -> ([PhysReg; 3], bool) {
-        match self.lent_registers() {
-            &[first, second, third, ..] => ([first, second, third], false),
-            _ => ([PhysReg::Rax, PhysReg::Rcx, PhysReg::Rdx], true),
-        }
-    }
-
-    /// Start to count in the frame. No flag changes.
-    pub(super) fn initialize_frame_retirement(&mut self) {
-        let Some((retired, budget)) = self.local_retirement else {
-            return;
-        };
-        let ([value, ..], saves) = self.frame_transfer_registers();
-        let (rbp, width) = (PhysReg::Rbp, OpWidth::W64);
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_mi_disp(rbp, retired, DispSize::Auto, 0, width);
-        if saves {
-            e.emit_push(value);
-        }
-        e.emit_mov_rm(value, rbp, X86_STATE_PTR_AT_RBP, width);
-        e.emit_mov_rm(value, value, crate::X86_GUEST_LOOP_BUDGET_OFFSET, width);
-        e.emit_mov_mr(rbp, budget, value, width);
-        if saves {
-            e.emit_pop(value);
-        }
-    }
-
-    /// Add the count of the frame to the state and store the budget. No flag
-    /// changes. The registers that the region has borrowed are not returned yet.
-    pub(super) fn publish_frame_retirement(&mut self) {
-        let Some((retired, budget)) = self.local_retirement else {
-            return;
-        };
-        let (registers, saves) = self.frame_transfer_registers();
-        let [state, value, total] = registers;
-        let (rbp, width) = (PhysReg::Rbp, OpWidth::W64);
-        let (count_at, budget_at) = (
-            crate::X86_GUEST_RETIRED_COUNT_OFFSET,
-            crate::X86_GUEST_LOOP_BUDGET_OFFSET,
-        );
-        let mut e = X86Emitter::new(&mut self.code);
-        if saves {
-            registers.map(|register| e.emit_push(register));
-        }
-        e.emit_mov_rm(state, rbp, X86_STATE_PTR_AT_RBP, width);
-        e.emit_mov_rm(value, rbp, retired, width);
-        e.emit_mov_rm(total, state, count_at, width);
-        e.emit_lea_sib(value, Some(value), total, 1, 0);
-        e.emit_mov_mr(state, count_at, value, width);
-        e.emit_mov_rm(value, rbp, budget, width);
-        e.emit_mov_mr(state, budget_at, value, width);
-        if saves {
-            e.emit_pop(total);
-            e.emit_pop(value);
-            e.emit_pop(state);
-        }
-    }
-
-    /// Lower a `GuestRegs::loop_budget`-guarded backward edge `(source -> target)`.
-    ///
-    /// Preserves all guest GPRs and `RFLAGS`. When `loop_budget <= 1` (including
-    /// `0` for standalone frames and `1` for verify/single-slice runs), exits at
-    /// `resume_pc`. Otherwise decrements `loop_budget` and branches natively to
-    /// `target`.
-    pub(crate) fn emit_budgeted_backedge_exit(
-        &mut self,
-        source: BlockId,
-        target: BlockId,
-        resume_pc: u64,
-    ) -> Result<(), LowerError> {
-        let budget_off = crate::X86_GUEST_LOOP_BUDGET_OFFSET;
-        let mut e = X86Emitter::new(&mut self.code);
-        let local = self.local_retirement.map(|(_, budget)| budget);
-        if local.is_none() {
-            e.emit_push(PhysReg::Rax);
-        }
-        e.emit_push(PhysReg::Rcx);
-        // Flag-neutral asynchronous safepoint: check `*exit_request_ptr != 0`.
-        // Uses only RCX + JRCXZ + MOV so guest RFLAGS stay completely intact.
-        e.emit_mov_rm(
-            PhysReg::Rcx,
-            PhysReg::Rbp,
-            X86_STATE_PTR_AT_RBP,
-            OpWidth::W64,
-        );
-        e.emit_mov_rm(
-            PhysReg::Rcx,
-            PhysReg::Rcx,
-            crate::X86_GUEST_EXIT_REQUEST_PTR_OFFSET,
-            OpWidth::W64,
-        );
-        drop(e);
-        self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (null ptr)
-        let kick_null = self.code.position() - 1;
-        X86Emitter::new(&mut self.code).emit_mov_rm(PhysReg::Rcx, PhysReg::Rcx, 0, OpWidth::W32);
-        self.code.emit_bytes(&[0xe3, 0]); // jrcxz skip_kick (*ptr == 0)
-        let kick_zero = self.code.position() - 1;
-        let kick_jump = self.code.position();
-        X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
-        let skip_kick = self.code.position();
-        for patch in [kick_null, kick_zero] {
-            let displacement = i8::try_from(skip_kick - (patch + 1)).map_err(|_| {
-                LowerError::RelocationOutOfRange {
-                    offset: patch,
-                    target: skip_kick,
-                }
-            })? as u8;
-            self.code.patch_u8(patch, displacement);
-        }
-        let mut e = X86Emitter::new(&mut self.code);
-        let (base, budget) = if let Some(budget) = local {
-            (PhysReg::Rbp, budget)
-        } else {
-            e.emit_mov_rm(
-                PhysReg::Rax,
-                PhysReg::Rbp,
-                X86_STATE_PTR_AT_RBP,
-                OpWidth::W64,
-            );
-            (PhysReg::Rax, budget_off)
-        };
-        e.emit_mov_rm(PhysReg::Rcx, base, budget, OpWidth::W64);
-        // Both zero (standalone) and one (last iteration) exit without
-        // updating the budget. JRCXZ and LEA leave guest flags live.
-        self.code.emit_bytes(&[0xe3, 0]);
-        let zero = self.code.position() - 1;
-        X86Emitter::new(&mut self.code).emit_lea(PhysReg::Rcx, PhysReg::Rcx, -1);
-        self.code.emit_bytes(&[0xe3, 0]);
-        let one = self.code.position() - 1;
-        let mut e = X86Emitter::new(&mut self.code);
-        e.emit_mov_mr(base, budget, PhysReg::Rcx, OpWidth::W64);
-        e.emit_pop(PhysReg::Rcx);
-        if local.is_none() {
-            e.emit_pop(PhysReg::Rax);
-        }
-        // Stage potentially large phi copies beyond both short branches.
-        let jump_offset = self.code.position();
-        X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
-        let cold = self.code.position();
-        self.patch_rel32_to_current(kick_jump + 1)?;
-        for patch in [zero, one] {
-            let displacement =
-                i8::try_from(cold - (patch + 1)).map_err(|_| LowerError::RelocationOutOfRange {
-                    offset: patch,
-                    target: cold,
-                })? as u8;
-            self.code.patch_u8(patch, displacement);
-        }
-        self.code.emit_u8(0x59); // pop rcx
-        if local.is_none() {
-            self.code.emit_u8(0x58); // pop rax
-        }
-        self.emit_native_exit(resume_pc);
-        if self.target_has_phis(target) {
-            self.patch_rel32_to_current(jump_offset + 1)?;
-            self.emit_phi_edge_copies(source, target)?;
-            let off = self.code.position();
-            X86Emitter::new(&mut self.code).emit_jmp_rel32(0);
-            self.pending_jumps
-                .push((off + 1, target, RelocKind::PcRel32));
-        } else {
-            self.pending_jumps
-                .push((jump_offset + 1, target, RelocKind::PcRel32));
-        }
-        Ok(())
     }
 }

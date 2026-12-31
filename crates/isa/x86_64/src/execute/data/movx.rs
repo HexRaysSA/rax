@@ -4,6 +4,7 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::Operand;
 use crate::flags;
 
 /// ARPL r/m16, r16 (0x63 outside 64-bit mode) - Adjust RPL Field of Segment Selector.
@@ -11,23 +12,35 @@ pub fn arpl(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     if vcpu.sregs.cs.l || vcpu.has_real_mode_segments() {
         return vcpu.inject_undefined_instruction();
     }
+    let (register, operand) = ctx.parse_modrm(vcpu)?;
+    adjust_privilege_level(vcpu, register, &operand, ctx.cursor as u64)
+}
 
-    let (reg, rm, is_memory, addr, _) = vcpu.decode_modrm(ctx)?;
-    let src_rpl = (vcpu.get_reg(reg, 2) & 0x3) as u16;
-    let dest = if is_memory {
-        vcpu.mmu.read_u16(addr, &vcpu.sregs)?
-    } else {
-        vcpu.get_reg(rm, 2) as u16
+/// ARPL: raise the RPL of the selector in `operand` to that of the selector in
+/// `register`. `length` is that of the instruction.
+pub(crate) fn adjust_privilege_level(
+    vcpu: &mut X86_64Vcpu,
+    register: u8,
+    operand: &Operand,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let src_rpl = (vcpu.get_reg(register, 2) & 0x3) as u16;
+    let (dest, address) = match operand {
+        Operand::Register(register) => (vcpu.get_reg(*register, 2) as u16, None),
+        Operand::Memory(operand) => {
+            let address = operand.linear_address(vcpu);
+            let selector = vcpu.mmu.read_u16(address, &vcpu.sregs)?;
+            (selector, Some(address))
+        }
     };
-    let dest_rpl = dest & 0x3;
-    let adjusted = src_rpl > dest_rpl;
+    let adjusted = src_rpl > dest & 0x3;
 
     if adjusted {
         let value = (dest & !0x3) | src_rpl;
-        if is_memory {
-            vcpu.mmu.write_u16(addr, value, &vcpu.sregs)?;
-        } else {
-            vcpu.set_reg(rm, value as u64, 2);
+        match (operand, address) {
+            (Operand::Register(register), _) => vcpu.set_reg(*register, u64::from(value), 2),
+            (_, Some(address)) => vcpu.mmu.write_u16(address, value, &vcpu.sregs)?,
+            _ => unreachable!("a memory operand has an address"),
         }
     }
 
@@ -39,7 +52,7 @@ pub fn arpl(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     }
     vcpu.clear_lazy_flags();
 
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }
 

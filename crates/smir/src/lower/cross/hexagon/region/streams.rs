@@ -43,6 +43,9 @@ pub(super) struct Stream {
     index: u8,
     /// The base registers are new, so the access searches the table at once.
     pub(super) leads: bool,
+    /// The value with the distance, if a check in front of the loop has found
+    /// the page of all accesses. See `loops`.
+    pub(super) known: Option<Id>,
 }
 
 impl Stream {
@@ -64,17 +67,18 @@ pub(super) fn page_cells(access: PageAccess) -> impl Iterator<Item = usize> {
     (first..first + STREAMS_OF_KIND * STREAM_STRIDE).step_by(STREAM_STRIDE)
 }
 
-/// Sum of shifted registers and a constant.
+/// Sum of shifted registers and a constant. The address of an aligned vector
+/// has no low bits any more, which this sum still has.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Base {
+pub(super) struct Base {
     /// Register cells with their shifts, in ascending order.
-    terms: Vec<(usize, u64)>,
-    offset: u32,
+    pub(super) terms: Vec<(usize, u64)>,
+    pub(super) offset: u32,
 }
 
 impl Base {
     /// None if the address has other parts.
-    fn of(packet: &Packet, address: Id) -> Option<Self> {
+    pub(super) fn of(packet: &Packet, address: Id) -> Option<Self> {
         let mut base = Self::default();
         base.add(packet, address, 0)?;
         base.terms.sort_unstable();
@@ -277,6 +281,7 @@ pub(super) fn assign(nodes: &mut [Node], index: &HashMap<u32, usize>) {
             *stream = Some(Stream {
                 index: index as u8,
                 leads,
+                known: None,
             });
         }
     }

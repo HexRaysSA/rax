@@ -1,17 +1,18 @@
 //! Rules under which native code may use host pointers into guest RAM.
 
 use std::cell::Cell;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, OnceLock};
 
 use rax_memory::atomic_ram::contiguous_host_ptr;
 use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::reservations::{Monitor, VcpuKick, preflight_read, preflight_write};
-use vm_memory::GuestMemoryMmap;
+use vm_memory::{GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
 pub(in crate::riscv) const PAGE_SIZE: usize = 4096;
 
-/// Code pages that the hart's native code depends on, and the accesses that
-/// native code must leave to the interpreter.
+/// Code pages that the hart's native code depends on, and the accesses of
+/// devices that wait until the time of their instruction is known.
 #[derive(Default)]
 pub(in crate::riscv) struct NativeMemory {
     /// Looked up when a page is watched or a store pointer is handed out.
@@ -21,15 +22,18 @@ pub(in crate::riscv) struct NativeMemory {
     kick: Option<Arc<VcpuKick>>,
     deferring: bool,
     deferred: Cell<bool>,
+    /// The current instruction can access devices although native code runs.
+    pub admits_devices: bool,
 }
 
 impl NativeMemory {
     /// Refuse the access if native code is running, and record the refusal.
     pub fn defers(&self) -> bool {
-        if self.deferring {
+        let defers = self.deferring && !self.admits_devices;
+        if defers {
             self.deferred.set(true);
         }
-        self.deferring
+        defers
     }
 
     pub fn set_deferring(&mut self, on: bool) {
@@ -66,9 +70,8 @@ impl NativeMemory {
     /// A direct store is not observed by reservations, write watches or code
     /// caches. The monitor of the hart refuses pages that need reports for the
     /// first two, and takes pointers back when that changes. A page with the
-    /// source of native code is refused here. Another hart can compile code
-    /// from a page that this hart already has a pointer to, and learns of the
-    /// stores by comparing the source after its next `FENCE.I`.
+    /// source of native code is refused here, and [`Self::watch`] takes it from
+    /// the harts that already have a pointer to it.
     pub fn host_page(
         &self,
         memory: &GuestMemoryMmap,
@@ -92,10 +95,20 @@ impl NativeMemory {
         is_direct.then_some(host)
     }
 
-    pub fn watch(&mut self, memory: &GuestMemoryMmap, host_page: *const u8) {
+    /// Have every store to the page at `host_page` reported in [`Self::epoch`]
+    /// from now on. The own pointers of the hart can become invalid as well.
+    pub fn watch(&mut self, memory: &GuestMemoryMmap, exclusive: &Monitor, host_page: *const u8) {
         self.directory(memory)
             .mark_code_page(host_page as usize, None);
         self.watched.push(host_page as usize);
+        if !exclusive.domain().has_several_monitors() {
+            return;
+        }
+        // Another hart either finds the mark in `Self::host_page` or has a pointer
+        // that this takes back.
+        if let Some(address) = guest_address(memory, host_page as usize) {
+            exclusive.end_direct_stores_to(address);
+        }
     }
 
     pub fn unwatch(&mut self, host_page: *const u8) {
@@ -115,6 +128,22 @@ impl NativeMemory {
             .get()
             .map_or(0, |directory| directory.smc_epoch())
     }
+
+    /// The word with [`Self::epoch`]. The directory does not learn of the stores
+    /// of processors that have another view of the memory.
+    pub fn epoch_counter(&self, exclusive: &Monitor) -> Option<&AtomicU64> {
+        let directory = self.directory.get()?;
+        let is_complete = !exclusive.domain().has_monitors_of_other_views();
+        is_complete.then(|| directory.smc_epoch_counter())
+    }
+}
+
+/// Address in `memory` of the byte at `host`.
+fn guest_address(memory: &GuestMemoryMmap, host: usize) -> Option<u64> {
+    memory.iter().find_map(|region| {
+        let offset = host.checked_sub(region.as_ptr() as usize)? as u64;
+        (offset < region.len()).then(|| region.start_addr().0 + offset)
+    })
 }
 
 impl Drop for NativeMemory {

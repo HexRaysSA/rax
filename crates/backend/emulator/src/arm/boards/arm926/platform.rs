@@ -60,12 +60,15 @@ pub trait Arm926Platform: Send {
     }
     /// Service device clocks, input and DCC, then sample level-sensitive lines.
     ///
-    /// The interpreter calls this before each instruction. Native code calls
-    /// it before each instruction that does not only use registers and RAM,
-    /// at [`deadline_ns`](Self::deadline_ns), and in each retirement budget.
+    /// The interpreter calls this before each instruction, also several times
+    /// with the same time. Native code calls it in each retirement budget, at
+    /// [`deadline_ns`](Self::deadline_ns), before and after each access to a
+    /// device, and after each word that the CPU writes to the DCC or takes
+    /// from it. It does not call it when the CPU reads the status of the DCC.
     fn tick(&mut self, now_ns: u64, dcc: &mut Dcc) -> Result<Lines>;
     /// Earliest absolute deadline capable of waking a sleeping CPU. Until
-    /// then, or an access to a device, the lines keep their levels.
+    /// then, an access to a device or a word of the DCC, the lines keep their
+    /// levels and the platform offers no word.
     fn deadline_ns(&self) -> Option<u64> {
         None
     }

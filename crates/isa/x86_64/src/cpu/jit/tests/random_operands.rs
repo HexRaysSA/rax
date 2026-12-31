@@ -832,12 +832,38 @@ fn a_register_pair_on_the_stack_keeps_the_flags_behind_an_access() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Processors without AVX leave most VEX and EVEX instructions to the
-/// interpreter, and have other code for some of the SSE instructions.
+/// Processors without AVX run VEX, XOP and EVEX instructions as sequences of SSE
+/// instructions, and have other code for the instructions of BMI1, BMI2 and
+/// LZCNT.
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn mode64_random_operands_match_the_interpreter_without_avx() {
     sweep(Mode::Long, Change::Registers, Some(REDUCED));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn mode32_random_operands_match_the_interpreter_without_avx() {
+    sweep(Mode::Protected32, Change::Registers, Some(REDUCED));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn mode16_random_operands_match_the_interpreter_without_avx() {
+    sweep(Mode::Real16, Change::Registers, Some(REDUCED));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn mode64_instructions_behind_random_prefixes_match_the_interpreter_without_avx() {
+    sweep(Mode::Long, Change::RegistersAndPrefixes, Some(REDUCED));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn mode32_instructions_behind_random_prefixes_match_the_interpreter_without_avx() {
+    let change = Change::RegistersAndPrefixes;
+    sweep(Mode::Protected32, change, Some(REDUCED));
 }
 
 #[cfg(target_arch = "aarch64")]

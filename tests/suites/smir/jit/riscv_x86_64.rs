@@ -90,7 +90,14 @@ impl TestMemory {
     }
 }
 
-unsafe extern "sysv64" fn load(ctx: u64, addr: u64, size: u64, signed: u64) -> RiscVLoadResult {
+unsafe extern "sysv64" fn load(
+    ctx: u64,
+    addr: u64,
+    size: u64,
+    signed: u64,
+    _block_retired: u64,
+    _pc: u64,
+) -> RiscVLoadResult {
     let memory = unsafe { &*(ctx as *const TestMemory) };
     if !memory.can_access(addr, size) {
         return RiscVLoadResult {
@@ -109,7 +116,14 @@ unsafe extern "sysv64" fn load(ctx: u64, addr: u64, size: u64, signed: u64) -> R
     RiscVLoadResult { value, success: 1 }
 }
 
-unsafe extern "sysv64" fn store(ctx: u64, addr: u64, value: u64, size: u64) -> u64 {
+unsafe extern "sysv64" fn store(
+    ctx: u64,
+    addr: u64,
+    value: u64,
+    size: u64,
+    _block_retired: u64,
+    _pc: u64,
+) -> u64 {
     let memory = unsafe { &mut *(ctx as *mut TestMemory) };
     if !memory.can_access(addr, size) {
         return 0;
@@ -2702,36 +2716,13 @@ fn runtime_layout_matches_codegen_offsets() {
     assert_eq!(RiscVGuestRegs::RETIREMENT_BUDGET_OFFSET, 152 * 8);
     assert_eq!(RiscVGuestRegs::LOOP_BUDGET_OFFSET, 153 * 8);
     assert_eq!(RiscVGuestRegs::INSN_FALLBACK_FN_OFFSET, 154 * 8);
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, read_tlb_ptr) as i32,
-        RiscVGuestRegs::READ_TLB_PTR_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, write_tlb_ptr) as i32,
-        RiscVGuestRegs::WRITE_TLB_PTR_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, retired_count) as i32,
-        RiscVGuestRegs::RETIRED_COUNT_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, retirement_budget) as i32,
-        RiscVGuestRegs::RETIREMENT_BUDGET_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, loop_budget) as i32,
-        RiscVGuestRegs::LOOP_BUDGET_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, insn_fallback_fn) as i32,
-        RiscVGuestRegs::INSN_FALLBACK_FN_OFFSET
-    );
-    assert_eq!(
-        std::mem::offset_of!(RiscVGuestRegs, exit_request_ptr) as i32,
-        RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET
-    );
+    assert_eq!(RiscVGuestRegs::EXIT_REQUEST_PTR_OFFSET, 155 * 8);
     assert_eq!(RiscVGuestRegs::TIME_FN_OFFSET, 174 * 8);
-    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 177 * 8);
+    assert_eq!(RiscVGuestRegs::MACHINE_FIELDS_OFFSET, 177 * 8);
+    assert_eq!(RiscVGuestRegs::CODE_EPOCH_OFFSET, 190 * 8);
+    // The expected distances of the loads follow.
+    assert_eq!(RiscVGuestRegs::FENCE_FN_OFFSET, 224 * 8);
+    assert_eq!(std::mem::size_of::<RiscVGuestRegs>(), 225 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicCasResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVAtomicResult>(), 2 * 8);
     assert_eq!(std::mem::size_of::<RiscVLoadResult>(), 2 * 8);

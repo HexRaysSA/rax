@@ -9,17 +9,7 @@ use rax_smir::ir::types::*;
 use rax_smir::ir::{CallTarget, SmirBlock, SmirFunction, Terminator};
 
 mod aarch64_boundaries;
-mod arm_arithmetic;
-mod arm_conversion;
-mod arm_flags;
-mod arm_format;
-mod arm_fp;
-mod arm_fused;
-mod arm_integer_conversion;
-pub mod arm_pauth;
-mod arm_reciprocal;
-mod arm_round_integral;
-mod arm_selection;
+pub mod arm;
 mod execution;
 mod hex_float;
 mod hexagon_packets;
@@ -35,7 +25,8 @@ mod x86_simd_arithmetic;
 mod x87;
 mod xsave;
 
-pub use arm_arithmetic::{ArmFpOperation, rounding as arm_fp_rounding};
+pub use arm::arithmetic::{ArmFpOperation, rounding as arm_fp_rounding};
+pub use arm::format::aarch64_control as aarch64_fp_control;
 use hex_float::*;
 pub use x86_simd_arithmetic::X86SimdArithmetic;
 pub use x87::{X87EflagsUpdate, X87Memory};

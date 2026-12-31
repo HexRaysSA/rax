@@ -442,3 +442,51 @@ fn armv8_thumb_returns_restore_only_admitted_it_state() {
     }
     assert!(differences.is_empty(), "{differences:#?}");
 }
+
+/// A call returns to the next instruction, and an undefined instruction to
+/// itself or behind it with the state that it had.
+#[test]
+fn a_call_saves_the_it_state_of_the_next_instruction() {
+    let exceptions = [
+        (ExceptionType::SupervisorCall(0), true),
+        (ExceptionType::HypervisorCall(0), true),
+        (ExceptionType::UndefinedInstruction, false),
+        (ExceptionType::Breakpoint(0), false),
+        (ExceptionType::DataAbort(0), false),
+        (ExceptionType::Irq, false),
+    ];
+    // ITTEE EQ with four, two and one instructions left.
+    for (before, next) in [(0x07, 0x0e), (0x1c, 0x18), (0x18, 0)] {
+        for (exception, is_call) in &exceptions {
+            let mut cpu = make_cpu();
+            cpu.cpsr.t = true;
+            cpu.cpsr.it_state = before;
+            let mut memory = make_mem();
+            Executor::new(&mut cpu, &mut memory).take_exception(exception.clone());
+            assert_eq!(cpu.cpsr.it_state, 0);
+            let saved = cpu.get_current_spsr().unwrap().it_state;
+            let expected = if *is_call { next } else { before };
+            assert_eq!(saved, expected, "{exception:?} with {before:#x}");
+        }
+    }
+}
+
+/// A saved status can have IT bits that no code has.
+#[test]
+fn a_return_to_a32_code_leaves_no_it_state() {
+    for (thumb, it, expected) in [(false, 0x0c, 0), (true, 0x10, 0), (true, 0x0c, 0x0c)] {
+        let saved = Psr {
+            t: thumb,
+            it_state: it,
+            ..Psr::from_u32(ProcessorMode::User as u32)
+        };
+        let mut cpu = make_cpu();
+        cpu.change_mode(ProcessorMode::Supervisor);
+        cpu.cpsr.mode = ProcessorMode::Supervisor as u8;
+        cpu.spsr_svc = saved.clone();
+        let mut memory = make_mem();
+        Executor::new(&mut cpu, &mut memory).exception_return();
+        assert_eq!(cpu.cpsr.it_state, expected, "{saved:?}");
+        assert_eq!(cpu.cpsr.t, thumb);
+    }
+}

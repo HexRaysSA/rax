@@ -285,9 +285,19 @@ pub(super) const BARRIER: u32 = 0xd503_3bbf;
 pub(super) const LOAD_BARRIER: u32 = 0xd503_39bf;
 /// `dmb ishst`
 pub(super) const STORE_BARRIER: u32 = 0xd503_3abf;
+/// `isb sy`
+pub(super) const INSTRUCTION_BARRIER: u32 = 0xd503_3fdf;
 pub(super) const RET: u32 = 0xd65f_03c0;
 pub(super) const BR: u32 = 0xd61f_0000;
 pub(super) const BLR: u32 = 0xd63f_0000;
+/// `BL` and `ADR` without their displacements.
+pub(super) const BL: u32 = 0x9400_0000;
+pub(super) const ADR: u32 = 0x1000_0000;
+
+/// `RET` to the address in `rn`.
+pub(super) fn return_through(rn: u8) -> u32 {
+    0xd65f_0000 | registers(0, rn, 0)
+}
 
 pub(super) const FPCR: u32 = 0xd51b_4400;
 pub(super) const FPSR: u32 = 0xd51b_4420;

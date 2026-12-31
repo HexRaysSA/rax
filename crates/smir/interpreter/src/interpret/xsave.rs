@@ -132,6 +132,7 @@ impl SmirInterpreter {
             || x86.x87.data_ptr != 0
             || x86.x87.instr_ptr != 0
             || x86.x87.last_opcode != 0
+            || x86.x87.regs != [[0; 10]; 8]
         {
             result |= 1;
         }
@@ -170,6 +171,17 @@ impl SmirInterpreter {
             result |= 1 << 19;
         }
         result
+    }
+
+    /// What XGETBV returns for ECX = 1: XCR0 AND XINUSE. Unlike XSAVE and its
+    /// variants, the instruction reports the SSE component as in use as well if
+    /// only MXCSR differs from its reset value (Intel SDM Vol. 1, 13.6).
+    pub(crate) fn x86_enabled_components_in_use(x86: &X86RegState) -> u64 {
+        let mut in_use = Self::x86_xstate_in_use(x86) | x86.xgetbv1;
+        if x86.mxcsr != 0x1F80 {
+            in_use |= 1 << 1;
+        }
+        in_use & x86.xcr0
     }
 
     pub fn save_x86_xsave_standard(
@@ -553,7 +565,6 @@ impl SmirInterpreter {
             }
         }
 
-        restored.xgetbv1 = Self::x86_xstate_in_use(&restored);
         if let ArchRegState::X86_64(x86) = &mut ctx.arch_regs {
             *x86 = restored;
         }

@@ -169,29 +169,7 @@ impl AArch64Cpu {
                     self.deliver_fault(error)
                 }
             }
-            Ok(CpuExit::Svc(imm)) => {
-                // PC already points past the SVC: that is the preferred
-                // return address.
-                let syndrome = if self.aarch32.is_some() {
-                    SyndromeRegister {
-                        value: (0x11 << 26)
-                            | (u64::from(self.last_instruction_size == 4) << 25)
-                            | u64::from(imm & 0xffff),
-                    }
-                } else {
-                    SyndromeRegister::svc(imm as u16)
-                };
-                self.enter_sync_exception(syndrome, None)?;
-                Ok(CpuExit::Continue)
-            }
-            Ok(CpuExit::Breakpoint(imm)) if !self.breakpoints.contains(&self.pc) => {
-                // Guest BRK instruction (not a host debugger breakpoint):
-                // the preferred return address is the BRK itself.
-                self.pc = self.pc.wrapping_sub(4);
-                self.enter_sync_exception(SyndromeRegister::brk(imm as u16), None)?;
-                Ok(CpuExit::Continue)
-            }
-            Ok(exit) => Ok(exit),
+            Ok(exit) => self.enter_called_level(exit),
             Err(err) if fault_exit => Err(err),
             Err(err) => self.deliver_fault(err),
         }

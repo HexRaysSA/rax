@@ -13,6 +13,7 @@ mod compare;
 mod compare_memory;
 mod frame;
 mod helpers;
+pub(super) mod masked_elements;
 #[cfg(feature = "smir-jit")]
 mod maskmov;
 mod narrow_vector_leaf;
@@ -28,8 +29,6 @@ mod xop_memory;
 pub use bit_select::*;
 pub use compare::*;
 pub use frame::X86VectorFrame;
-#[cfg(feature = "smir-jit")]
-pub use maskmov::*;
 pub use opmask::*;
 pub use require_xop::*;
 pub use simd::*;

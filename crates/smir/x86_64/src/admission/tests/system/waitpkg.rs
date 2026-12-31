@@ -131,6 +131,45 @@ fn x86_waitpkg_gate_accepts_addr32_segments_and_rejects_cross_host_execution() {
     }
 }
 
+/// Code with segment bases names the segment in each address, together with the
+/// size of the offset. A default or override of SS belongs to `stack_segment`.
+#[test]
+fn x86_waitpkg_gate_accepts_every_segment_of_narrow_addresses() {
+    let based = |segment| Address::SegmentRel {
+        segment: x86(segment),
+        base: Some(x86(X86Reg::Rbx)),
+        index: None,
+        scale: 1,
+        disp: 0,
+    };
+    for segment in [
+        X86Reg::CsBase,
+        X86Reg::DsBase,
+        X86Reg::EsBase,
+        X86Reg::SsBase,
+        X86Reg::FsBase,
+        X86Reg::GsBase,
+    ] {
+        let is_stack = segment == X86Reg::SsBase;
+        for addr in [
+            Address::X86Addr16(Box::new(based(segment))),
+            Address::X86Addr32(Box::new(based(segment))),
+        ] {
+            assert!(shape_valid(monitor(addr.clone(), is_stack)));
+            assert!(x86_gate_with_mem(monitor(addr.clone(), is_stack), true));
+            assert!(!shape_valid(monitor(addr, !is_stack)));
+        }
+        // Without a size, only FS and GS have a base.
+        let has_base = matches!(segment, X86Reg::FsBase | X86Reg::GsBase);
+        assert_eq!(shape_valid(monitor(based(segment), is_stack)), has_base);
+    }
+    let direct = Address::Direct(x86(X86Reg::Rbx));
+    for stack_segment in [false, true] {
+        let addr = Address::X86Addr16(Box::new(direct.clone()));
+        assert!(shape_valid(monitor(addr, stack_segment)));
+    }
+}
+
 #[test]
 fn x86_waitpkg_survives_o2_and_remains_admitted() {
     let mut builder = FunctionBuilder::new(FunctionId(0), 0x1000);

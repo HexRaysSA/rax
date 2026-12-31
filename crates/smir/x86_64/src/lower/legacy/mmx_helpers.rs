@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::super::jit::SharedCode;
-use super::{X86_64Lowerer, X86Cond, X86Emitter};
+use super::{X86_64Lowerer, X86Emitter};
 #[cfg(feature = "smir-jit")]
 use crate::admission::X86MmxScalarMemoryTransferEncoding;
 use crate::regalloc::PhysReg;
@@ -19,6 +19,29 @@ use rax_smir::ir::types::{
 impl X86_64Lowerer {
     pub fn set_preserve_mmx_helpers(&mut self, on: bool) {
         self.preserve_mmx_helpers = on;
+    }
+
+    /// Let the region load and store the MMX registers. The caller enters it with
+    /// all of them in `GuestRegs` and an empty x87 stack in the host, and gets
+    /// the same state back, so that a region without MMX instructions can follow.
+    pub fn set_mmx_frame(&mut self, on: bool) {
+        self.mmx_frame = on;
+    }
+
+    /// Load the MMX registers of the frame at an entry, or store them at an exit.
+    /// No general register and no flag changes.
+    pub(in super::super) fn emit_mmx_frame(&mut self, store: bool) {
+        if self.mmx_frame {
+            self.emit_shared_call(SharedCode::MmxFrame { store });
+        }
+    }
+
+    /// Body of [`SharedCode::MmxFrame`].
+    pub(in super::super) fn emit_mmx_frame_transfer(&mut self, store: bool) {
+        X86Emitter::new(&mut self.code).emit_push(PhysReg::Rax);
+        self.emit_load_state_ptr_rax();
+        self.emit_helper_mmx_state(PhysReg::Rax, store);
+        X86Emitter::new(&mut self.code).emit_pop(PhysReg::Rax);
     }
 
     /// Publish or restore MM0-MM7 around a Rust ABI boundary. The store side
@@ -178,13 +201,9 @@ impl X86_64Lowerer {
         Ok(())
     }
 
-    /// Fuse one exact `MASKMOVQ mm, mm` expansion into eight ordered,
-    /// conditionally executed 1-byte MMU-helper stores. The data and mask MMX
-    /// registers are snapshotted in a 16-byte caller slot. Each mask test saves
-    /// and restores guest flags before either skipping the lane or crossing the
-    /// Rust ABI boundary. A lane fault releases the caller slot and returns at
-    /// the original guest PC; earlier active lanes remain committed and the
-    /// trailing `EnterMmx` marker is not executed.
+    /// Lower the eight conditional byte stores of MASKMOVQ from `idx` onwards as
+    /// one operation, and the marker of the MMX state behind them. A store that
+    /// faults leaves the region in front of the marker.
     #[cfg(feature = "smir-jit")]
     pub(crate) fn try_lower_jit_mmx_maskmovq(
         &mut self,
@@ -193,7 +212,7 @@ impl X86_64Lowerer {
         virtual_definitions: &HashMap<VReg, usize>,
         virtual_uses: &HashMap<VReg, usize>,
     ) -> Result<Option<usize>, LowerError> {
-        let Some(sequence) = crate::admission::x86_jit_mmx_maskmovq_sequence(
+        let Some(stores) = crate::admission::x86_jit_mmx_maskmovq_sequence(
             block,
             idx,
             true,
@@ -202,109 +221,10 @@ impl X86_64Lowerer {
         ) else {
             return Ok(None);
         };
-
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, -16);
-        }
-        self.emit_mmx_stack_move(PhysReg::Mm(sequence.data_index), 0, true);
-        self.emit_mmx_stack_move(PhysReg::Mm(sequence.mask_index), 8, true);
-
-        for lane in 0..8u8 {
-            let store_offset = if sequence.address_size_32 {
-                4 + usize::from(lane) * 5
-            } else {
-                3 + usize::from(lane) * 4
-            };
-            let store = &block.ops[idx + store_offset];
-            let lifted_addr = match &store.kind {
-                rax_smir::ir::ops::OpKind::PredStore {
-                    addr,
-                    width: MemWidth::B1,
-                    ..
-                } => addr,
-                _ => {
-                    return Err(LowerError::InvalidOperand {
-                        op: "MMX MASKMOVQ".to_string(),
-                        operand: "validated lane must end in its exact byte store".to_string(),
-                    });
-                }
-            };
-            let helper_addr = if sequence.address_size_32 {
-                Some(match lifted_addr {
-                    Address::BaseOffset { disp_size, .. } => Address::BaseOffset {
-                        base: VReg::Arch(ArchReg::X86(X86Reg::Rdi)),
-                        offset: i64::from(lane),
-                        disp_size: *disp_size,
-                    },
-                    Address::SegmentRel {
-                        segment,
-                        index: None,
-                        scale: 1,
-                        ..
-                    } => Address::SegmentRel {
-                        segment: *segment,
-                        base: Some(VReg::Arch(ArchReg::X86(X86Reg::Rdi))),
-                        index: None,
-                        scale: 1,
-                        disp: i64::from(lane),
-                    },
-                    _ => {
-                        return Err(LowerError::InvalidOperand {
-                            op: "MMX MASKMOVQ addr32".to_string(),
-                            operand: "validated lane must use EDI with optional FS/GS".to_string(),
-                        });
-                    }
-                })
-            } else {
-                None
-            };
-            let addr = helper_addr.as_ref().unwrap_or(lifted_addr);
-
-            self.code.emit_u8(0x9C); // pushfq
-            // test byte ptr [rsp + saved-flags + mask-slot + lane], 0x80
-            self.code.emit_u8(0xF6);
-            self.code.emit_u8(0x44);
-            self.code.emit_u8(0x24);
-            self.code.emit_u8(16 + lane);
-            self.code.emit_u8(0x80);
-            let inactive = self.emit_jcc_placeholder(X86Cond::E);
-            self.code.emit_u8(0x9D); // popfq before a helper call
-
-            let emit = if sequence.address_size_32 {
-                Self::emit_jit_mem_op_addr32
-            } else {
-                Self::emit_jit_mem_op
-            };
-            emit(
-                self,
-                store.guest_pc,
-                false,
-                None,
-                None,
-                None,
-                None,
-                Some(16 + i32::from(lane)),
-                addr,
-                MemWidth::B1,
-                SignExtend::Zero,
-                16,
-            )?;
-            self.code.emit_u8(0xE9);
-            let done = self.code.position();
-            self.code.emit_u32(0);
-
-            self.patch_rel32_to_current(inactive)?;
-            self.code.emit_u8(0x9D); // popfq on the inactive path
-            self.patch_rel32_to_current(done)?;
-        }
-
-        {
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_lea(PhysReg::Rsp, PhysReg::Rsp, 16);
-        }
-        self.lower_op(&block.ops[idx + sequence.marker_offset])?;
-        Ok(Some(sequence.consumed))
+        let consumed = stores.consumed;
+        self.emit_masked_bytes(block.ops[idx].guest_pc, stores)?;
+        self.lower_op(&block.ops[idx + consumed - 1])?;
+        Ok(Some(consumed))
     }
 
     /// Fuse one exact MMX MOVD/MOVQ scalar-memory transfer. A 16-byte host

@@ -8,6 +8,8 @@
 
 use std::mem::offset_of;
 
+use super::tags::{tagged_block_store, untagged_block_store};
+use super::words::is_synchronization_barrier;
 use super::*;
 use rax_model_arm::common::sysreg::Aarch64SysRegEncoding;
 use rax_smir::ir::flags::FlagUpdate;
@@ -38,6 +40,7 @@ macro_rules! byte_field {
         }
     };
 }
+pub(super) use {byte_field, word_field};
 
 /// A register that is one field of the CPU.
 struct FieldRegister {
@@ -223,11 +226,11 @@ fn fence(kind: FenceKind) -> OpKind {
     OpKind::Fence { kind }
 }
 
-fn load(dst: VReg, field: ArmCpuField) -> OpKind {
+pub(super) fn load(dst: VReg, field: ArmCpuField) -> OpKind {
     OpKind::ArmRuntime(ArmRuntimeOp::Load { dst, field })
 }
 
-fn store(src: VReg, field: ArmCpuField) -> OpKind {
+pub(super) fn store(src: VReg, field: ArmCpuField) -> OpKind {
     OpKind::ArmRuntime(ArmRuntimeOp::Store { src, field })
 }
 
@@ -279,6 +282,7 @@ macro_rules! logic {
         }
     };
 }
+pub(super) use logic;
 
 /// `dst = src >> 6`, which moves the masks from a register to their position in
 /// the CPU.
@@ -376,19 +380,43 @@ pub(super) fn system_operations(
         },
         // SYS.
         0b001 => {
-            if op1 == 3 && crn == 7 && (crm, op2) == (4, 1) {
-                return zero_block(cpu, address_in(rt));
+            let has_tags = cpu.memory.has_allocation_tags();
+            match (op1, crn, crm, op2) {
+                // DC ZVA. Its access needs the address of the block to compare tags.
+                (3, 7, 4, 1) if has_tags && rt != 31 => {
+                    let block = temporary();
+                    let align = OpKind::And {
+                        dst: block,
+                        src1: general(rt),
+                        src2: SrcOperand::Imm64(-i64::from(ARM_ZERO_BLOCK_BYTES)),
+                        width: OpWidth::W64,
+                        flags: FlagUpdate::None,
+                    };
+                    let kinds = zero_block(cpu, Address::Direct(block))?;
+                    return Some([align].into_iter().chain(kinds).collect());
+                }
+                (3, 7, 4, 1) => return zero_block(cpu, address_in(rt)),
+                // DC GVA and DC GZVA, which store a block of tags.
+                (3, 7, 4, 3 | 4) if has_tags && rt != 31 => {
+                    return has_usual_blocks(cpu)
+                        .then(|| tagged_block_store(raw, general(rt), op2 == 4, temporary));
+                }
+                (3, 7, 4, 4) if !has_tags => return zero_block(cpu, address_in(rt)),
+                (3, 7, 4, 3) if !has_tags && rt != 31 => {
+                    return Some(untagged_block_store(raw, general(rt), temporary));
+                }
+                _ => {}
             }
-            // DC GVA, and cleaning to a point by address, which reads a byte to
-            // find out whether the address is accessible.
+            // Cleaning to a point by address, which reads a byte to find out whether
+            // the address is accessible.
             let by_address = op1 == 3
                 && crn == 7
-                && ((crm, op2) == (4, 3)
-                    || matches!(crm, 10 | 12 | 13 | 14) && matches!(op2, 1 | 3 | 5));
+                && matches!(crm, 10 | 12 | 13 | 14)
+                && matches!(op2, 1 | 3 | 5);
             if by_address {
                 return Some(vec![host_access(PROBE_BYTE, address_in(rt))]);
             }
-            // TLBI, the instruction caches, DC GZVA and AT, which translates.
+            // TLBI, the instruction caches, blocks of tags and AT, which translates.
             let needs_cpu = crn == 8
                 || crn == 7
                     && (matches!(crm, 1 | 5)
@@ -478,7 +506,7 @@ pub(super) fn is_event_hint(word: u32) -> bool {
     matches!(word, SEV | SEVL | WFE)
 }
 
-const WFE: u32 = 0xd503_205f;
+pub(super) const WFE: u32 = 0xd503_205f;
 const SEV: u32 = 0xd503_209f;
 const SEVL: u32 = 0xd503_20bf;
 
@@ -497,6 +525,18 @@ impl AArch64Cpu {
         if self.jit.verify_mem_undo.is_some() {
             self.jit.verify_fallback_dirty = true;
         }
+        self.jit_count(|stats| stats.count_helped(word));
+        true
+    }
+
+    /// Execute `word` if it is a `DSB` of a CPU in a cluster that has no `TLBI` or
+    /// `IC` to complete. It is then the fence of a CPU without peers.
+    pub(super) fn execute_plain_barrier(&mut self, word: u32) -> bool {
+        if !is_synchronization_barrier(word) || self.jit.broadcasts_pending {
+            return false;
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        self.jit.lose_host_monitor();
         self.jit_count(|stats| stats.count_helped(word));
         true
     }
@@ -521,11 +561,15 @@ fn own_sp(cpu: &AArch64Cpu) -> bool {
     cpu.current_el != 0 && cpu.sp_sel
 }
 
+/// Whether `DC ZVA` of the CPU clears [`ARM_ZERO_BLOCK_BYTES`] bytes.
+pub(super) fn has_usual_blocks(cpu: &AArch64Cpu) -> bool {
+    4 << (cpu.sysregs.dczid_el0 & 15) == ARM_ZERO_BLOCK_BYTES
+}
+
 /// `DC ZVA` for the block that contains `address`, if it has the same size on the
 /// host.
 pub(super) fn zero_block(cpu: &AArch64Cpu, address: Address) -> Option<Vec<OpKind>> {
-    let guest = 4 << (cpu.sysregs.dczid_el0 & 15);
-    let same = guest == ARM_ZERO_BLOCK_BYTES && host_zero_block_bytes() == guest;
+    let same = has_usual_blocks(cpu) && host_zero_block_bytes() == ARM_ZERO_BLOCK_BYTES;
     same.then(|| vec![host_access(ZERO_BLOCK, address)])
 }
 

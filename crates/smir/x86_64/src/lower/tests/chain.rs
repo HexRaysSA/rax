@@ -1,11 +1,12 @@
 //! Exits that continue in another region.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::SmirLowerer;
 use crate::lower::X86VectorFrame;
 use crate::lower::jit::host_supports_lahf_lm;
+use rax_smir::abi::x86_64::X86_LINK_TARGET_AT_RBP;
 use rax_smir::ir::X86InstructionBytes;
 use rax_smir::ir::ops::OpKind;
 use rax_smir::ir::types::{Condition, VecWidth};
@@ -119,7 +120,9 @@ impl Region {
         }
         if self.vectors == Vectors::Frame {
             let is_scalar = |kind: &OpKind| !matches!(kind, OpKind::VMov { .. });
-            lowerer.set_vector_frame(X86VectorFrame::of(&function, &exits, is_scalar, false));
+            let split_blocks = HashSet::new();
+            let frame = X86VectorFrame::of(&function, &exits, &split_blocks, is_scalar, false);
+            lowerer.set_vector_frame(frame);
         }
         lowerer.set_native_exits(exits);
         lowerer.set_native_chaining(self.chaining);
@@ -130,11 +133,10 @@ impl Region {
         (lowerer.finalize().expect("finalize"), result.entry_offset)
     }
 
-    /// Whether a routine of the runtime completes the exit to [`NEXT`]. The
-    /// lowerer ignores a request to chain on a host without LAHF.
-    fn has_transfer(self) -> bool {
-        cfg!(not(windows))
-            && host_supports_lahf_lm()
+    /// Whether the exit to [`NEXT`] looks for the next region itself. The lowerer
+    /// ignores a request to chain on a host without LAHF.
+    fn has_links(self) -> bool {
+        host_supports_lahf_lm()
             && self.chaining
             && self.counting
             && self.vectors != Vectors::Outside
@@ -151,7 +153,9 @@ fn only_an_exit_behind_an_instruction_continues_in_the_next_region() {
     let next = ExecMem::new(&[0xB8, 77, 0, 0, 0, 0xC3]).expect("executable memory");
     let mut table = vec![X86ChainEntry::EMPTY; X86_CHAIN_ENTRIES];
     for guest_pc in [PC, NEXT] {
-        table[x86_chain_slot(guest_pc)] = next.chain_entry(guest_pc, 0, 0).expect("an entry");
+        table[x86_chain_slot(guest_pc)] = next
+            .chain_entry(guest_pc, 0, None, X86_VECTOR_STATE_INACTIVE)
+            .expect("an entry");
     }
     let quiet = 0u64;
     for region in Region::all() {
@@ -192,8 +196,8 @@ fn only_an_exit_behind_an_instruction_continues_in_the_next_region() {
             let rax = if continues { 77 } else { 0 };
             assert_eq!(state.gpr[0], rax, "{what}");
             assert_eq!(state.gpr[1], rcx - 1, "{what}");
-            // The routine writes no address that the next region replaces.
-            let is_replaced = continues && region.has_transfer();
+            // A linked exit writes no address that the next region replaces.
+            let is_replaced = continues && region.has_links();
             let exit_pc = if is_replaced { 0 } else { exit_pc };
             assert_eq!(state.exit_pc, exit_pc, "{what}");
             assert_eq!(state.retired_count, u64::from(region.counting), "{what}");
@@ -210,23 +214,16 @@ fn a_region_without_chaining_returns_to_its_caller() {
     assert!(!code.windows(4).any(|window| window == CONTINUE));
 }
 
-/// The operands of the routine follow its call.
+/// The exit to [`NEXT`] leads to the code of the next region, and the other one to
+/// the run loop.
 #[test]
-fn a_counting_region_leaves_through_a_routine_of_the_runtime() {
-    use rax_smir::abi::x86_64::x86_chain_slot_offset;
-
-    let mut transfer = vec![0xFF, 0x55, 48]; // call [rbp + 48]
-    transfer.extend_from_slice(&NEXT.to_le_bytes());
-    // The edge to the exit has counted the instruction.
-    transfer.extend_from_slice(&0u32.to_le_bytes());
-    transfer.extend_from_slice(&x86_chain_slot_offset(NEXT).to_le_bytes());
+fn a_counting_region_jumps_to_the_next_one() {
+    // jmp [rbp + target]
+    let jump = [0xFF, 0x65, X86_LINK_TARGET_AT_RBP as u8];
     for region in Region::all() {
         let (code, _) = region.lower();
-        let calls = code
-            .windows(transfer.len())
-            .filter(|window| *window == transfer)
-            .count();
-        assert_eq!(calls, usize::from(region.has_transfer()), "{region:?}");
+        let jumps = code.windows(3).filter(|window| *window == jump).count();
+        assert_eq!(jumps, usize::from(region.has_links()), "{region:?}");
     }
 }
 

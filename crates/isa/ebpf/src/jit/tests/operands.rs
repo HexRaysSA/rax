@@ -8,11 +8,11 @@
 
 use std::collections::HashSet;
 
-use rax_model_ebpf::decode::{EbpfOp, EbpfSrc, decode_insn};
+use rax_model_ebpf::decode::{BinAluOp, EbpfOp, EbpfSrc, decode_insn};
 use rax_smir::ir::memory::SmirMemory;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
-use super::random::DIALECTS;
+use super::random::{DIALECTS, Random};
 use super::*;
 
 const MEMORY_BYTES: usize = 0x1_2000;
@@ -460,6 +460,102 @@ fn arithmetic_with_boundary_immediates() {
             }
             cases.run(&values);
         }
+    }
+}
+
+/// Native code joins a copy with the operation on it, which then reads another
+/// register than it writes. The divisors differ in how products replace them.
+#[test]
+fn immediates_with_another_destination() {
+    let values = EDGES.map(|value| [value, 0, 0]);
+    for (dialect, endian) in DIALECTS {
+        for form in forms(dialect, endian, Shape::Immediate) {
+            let mut cases = Cases::new(dialect, endian);
+            for imm in [7, 8, 10, 28, 1000, -3, -8, -10] {
+                for dst in 0..10 {
+                    for src in [0, 3, 9] {
+                        cases.load(src, LEFT);
+                        assert!(cases.push(0xbf, dst, src, 0, 0));
+                        if cases.push(form.opcode, dst, 0, form.offset, imm) {
+                            cases.store(dst);
+                            cases.store(src);
+                        }
+                    }
+                }
+            }
+            cases.run(&values);
+        }
+    }
+}
+
+/// Divisors and dividends of every length. A product replaces most of these
+/// divisions, and its shifts and corrections depend on the divisor.
+#[test]
+fn divisions_by_constants_of_every_length() {
+    let mut random = Random(0xd1f1_de5e);
+    let mut dividends = EDGES.map(|value| [value, 0, 0]).to_vec();
+    for bits in 1..=64 {
+        let value = random.next() >> (64 - bits);
+        dividends.push([value, 0, 0]);
+        dividends.push([value.wrapping_neg(), 0, 0]);
+    }
+    for (dialect, endian) in DIALECTS {
+        let divides = |form: &Form| {
+            matches!(
+                form.op,
+                EbpfOp::BinAlu {
+                    op: BinAluOp::Udiv { .. }
+                        | BinAluOp::Sdiv { .. }
+                        | BinAluOp::Urem { .. }
+                        | BinAluOp::Srem { .. },
+                    ..
+                }
+            )
+        };
+        let forms = forms(dialect, endian, Shape::Immediate);
+        let forms: Vec<Form> = forms.into_iter().filter(divides).collect();
+        assert!(forms.len() >= 4, "{dialect:?}");
+        for form in forms {
+            let mut cases = Cases::new(dialect, endian);
+            for bits in 2..=32 {
+                // The highest bit of the shortest ones is always set.
+                let magnitude = random.next() as u32 >> (32 - bits) | 1 << (bits - 1);
+                for imm in [magnitude, magnitude.wrapping_neg()] {
+                    for (dst, src) in [(0, 0), (0, 3), (4, 0), (random.below(10) as u8, 9)] {
+                        cases.load(src, LEFT);
+                        assert!(cases.push(0xbf, dst, src, 0, 0));
+                        assert!(cases.push(form.opcode, dst, 0, form.offset, imm as i32));
+                        cases.store(dst);
+                    }
+                }
+            }
+            cases.run(&dividends);
+        }
+    }
+}
+
+/// A load can leave less to do for a byte swap behind it.
+#[test]
+fn byte_swaps_of_loaded_values() {
+    let values = EDGES.map(|value| [value, 0, 0]);
+    for (dialect, endian) in DIALECTS {
+        let loads = forms(dialect, endian, Shape::Memory).into_iter();
+        let loads: Vec<Form> = loads
+            .filter(|form| matches!(form.op, EbpfOp::LoadReg { .. }))
+            .collect();
+        let swaps = forms(dialect, endian, Shape::Register).into_iter();
+        let mut cases = Cases::new(dialect, endian);
+        for swap in swaps.filter(|form| matches!(form.op, EbpfOp::Endian { .. })) {
+            for load in &loads {
+                for (loaded, swapped) in [(1, 1), (0, 0), (1, 2)] {
+                    cases.load(swapped, LEFT);
+                    assert!(cases.push(load.opcode, loaded, 10, LEFT, 0));
+                    assert!(cases.push(swap.opcode, swapped, 0, swap.offset, swap.imm));
+                    cases.store(swapped);
+                }
+            }
+        }
+        cases.run(&values);
     }
 }
 

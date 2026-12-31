@@ -79,6 +79,14 @@ impl X86InstructionBytes {
     pub(super) fn rex2_form_with_new_register(&self) -> Option<Rex2Form> {
         self.rex2_form().filter(|form| form.reg | form.rm != 0)
     }
+
+    /// The instruction with REX that names a register 16 lower in `ModRM.reg` or
+    /// `ModRM.rm`, and the distance of these two fields: 0 or 16. `None` if no
+    /// operand of an MMX or SSE instruction is one of R16 to R31.
+    pub fn rex_form_of_new_registers(&self) -> Option<(Self, u8, u8)> {
+        let Rex2Form { rex, reg, rm } = self.rex2_form_with_new_register()?;
+        Some((rex, reg, rm))
+    }
 }
 
 /// Length of a memory operand of 64-bit code, from its ModR/M byte to its

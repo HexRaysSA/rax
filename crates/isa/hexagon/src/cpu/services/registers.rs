@@ -1,25 +1,10 @@
-//! Transfers of counters, guest and supervisor registers, and the controls of
+//! Transfers of guest and supervisor registers, and the controls of
 //! interrupts and thread priorities, which are supervisor registers as well.
 use super::*;
 use crate::decode::SupervisorOperation;
 use crate::hardware::{GUEST_PRIVILEGE, Transfer};
 
 impl HexagonVcpu {
-    /// The hardware maintains UPCYCLE and UTIMER, so only a write of PKTCOUNT
-    /// changes a register. It takes place behind the count of its packet.
-    pub(super) fn write_counters(&mut self, first: u8, src: u8, pair: bool) -> Outcome {
-        const PKTCOUNT: [u8; 2] = [18, 19];
-        let writable = self.packet_counter().accessible;
-        let outcome = self.retire_service();
-        for half in 0..=u8::from(pair) {
-            let index = first + half;
-            if writable && PKTCOUNT.contains(&index) {
-                self.regs.c[usize::from(index)] = self.general(src + half);
-            }
-        }
-        outcome
-    }
-
     pub(super) fn transfer_guest(&mut self, access: GuestTransfer) -> Outcome {
         let permission = match (self.hardware(), &self.hvm) {
             (Some(hw), _) => hw.check_guest_register(access.guest),

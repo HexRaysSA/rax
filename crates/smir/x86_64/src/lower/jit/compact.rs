@@ -1,18 +1,19 @@
-//! Compact forms for the blocks of a region that execute once per entry.
+//! Compact forms for the cold code of a region.
 //!
 //! A memory access in such a block computes its address and calls the TLB probe
-//! of the region instead of containing one. A block inside a loop keeps the
-//! probe inline.
+//! of the region instead of containing one. Hot code keeps the probe inline, also
+//! outside of loops: many regions are small functions that execute often.
 
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::access_helper::AccessHelper;
 use super::fast_tlb::{AddressParts, FastTlbAddr, NarrowOffset, host_supports_lahf_lm};
+use super::local_call::LocalCalls;
 use super::shared::SharedCode;
 use super::status_flags::AccessFlags;
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_READ_TLB_OFFSET,
-    X86_GUEST_RETIRED_COUNT_OFFSET, X86_GUEST_WRITE_TLB_OFFSET, X86_STATE_PTR_AT_RBP,
+    LowerError, X86_GUEST_EXIT_PC_OFFSET, X86_GUEST_READ_TLB_OFFSET, X86_GUEST_WRITE_TLB_OFFSET,
+    X86_STATE_PTR_AT_RBP,
 };
 use rax_smir::hash::FastHashMap;
 use rax_smir::ir::SmirFunction;
@@ -60,12 +61,15 @@ pub(super) struct ScalarAccess<'a> {
 }
 
 impl X86_64Lowerer {
-    /// Use the compact forms in blocks outside of loops.
-    pub fn set_compact_code(&mut self, on: bool) {
+    /// Use the compact forms in all blocks outside of loops, for tests of these
+    /// forms.
+    #[cfg(test)]
+    pub(crate) fn set_compact_code(&mut self, on: bool) {
         self.compact_code = on;
     }
 
-    /// Whether blocks that execute at most once per entry have the compact forms.
+    /// Whether hot blocks that execute at most once per entry have the compact
+    /// forms.
     pub(in super::super) fn has_compact_blocks(&self) -> bool {
         self.compact_code && self.shared_code.is_some()
     }
@@ -129,7 +133,7 @@ impl X86_64Lowerer {
     /// order. RSI changes, and the status flags do not. A refused access leaves
     /// the region at the instruction.
     pub(super) fn emit_called_probe(&mut self, helper: AccessHelper, guest_pc: u64) {
-        let flags = self.shared_access_flags();
+        let flags = self.called_access_flags();
         self.emit_shared_call(SharedCode::CalledAccess { helper, flags });
         self.record_access_site(guest_pc);
     }
@@ -425,8 +429,7 @@ impl X86_64Lowerer {
         emitter.emit_mov_rm(rsi, rbp, X86_STATE_PTR_AT_RBP, OpWidth::W64);
         emitter.emit_mov_mr(rsi, X86_GUEST_EXIT_PC_OFFSET, rax, OpWidth::W64);
         emitter.emit_mov_rm(rax, rdi, 8, OpWidth::W32);
-        self.code.emit_bytes(&[0x48, 0x01, 0x86]); // add [rsi + retired_count], rax
-        self.code.emit_i32(X86_GUEST_RETIRED_COUNT_OFFSET);
+        self.emit_add_retired_register(rsi, rax);
 
         self.emit_restore_status_flags(host_supports_lahf_lm());
         let mut emitter = X86Emitter::new(&mut self.code);
@@ -469,7 +472,7 @@ impl X86_64Lowerer {
 
 /// Host register of guest register `register`. RSP, RBP and the registers above
 /// R15 are in the state.
-pub(super) fn resident(register: u8) -> Option<PhysReg> {
+pub(in super::super) fn resident(register: u8) -> Option<PhysReg> {
     const REGISTERS: [PhysReg; 16] = [
         PhysReg::Rax,
         PhysReg::Rcx,
@@ -513,8 +516,12 @@ fn has_short_displacement(address: &FastTlbAddr) -> bool {
 }
 
 /// Blocks on a cycle of the control flow graph, by Tarjan's algorithm in time
-/// linear in blocks and edges.
-pub(in super::super) fn blocks_in_cycles(func: &SmirFunction) -> HashSet<BlockId> {
+/// linear in blocks and edges. `calls` are transfers that the terminators do not
+/// name as edges.
+pub(in super::super) fn blocks_in_cycles(
+    func: &SmirFunction,
+    calls: &LocalCalls,
+) -> HashSet<BlockId> {
     const UNSEEN: usize = usize::MAX;
 
     let blocks = &func.blocks;
@@ -530,6 +537,7 @@ pub(in super::super) fn blocks_in_cycles(func: &SmirFunction) -> HashSet<BlockId
                 .terminator
                 .successors()
                 .into_iter()
+                .chain(calls.successors(block))
                 .filter_map(|successor| positions.get(&successor).copied())
                 .collect()
         })
@@ -614,7 +622,7 @@ mod tests {
                 _ => unreachable!(),
             });
         }
-        let mut blocks: Vec<u32> = blocks_in_cycles(&builder.finish())
+        let mut blocks: Vec<u32> = blocks_in_cycles(&builder.finish(), &LocalCalls::default())
             .into_iter()
             .map(|block| block.0)
             .collect();

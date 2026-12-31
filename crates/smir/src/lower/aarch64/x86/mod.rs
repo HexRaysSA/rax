@@ -16,7 +16,7 @@
 //! | X23 | AF in bit 4 |
 //! | X24 | a byte whose even parity is PF |
 //! | X25, X26 | fast TLB for reads and for writes |
-//! | X27 | guest instructions that the budget still allows |
+//! | X27 | guest instructions up to the next look at the budget, see [`budget`] |
 //! | X28 | [`Aarch64GuestRegs`] |
 //! | V0..V15 | XMM0..XMM15 while `X86A64ExtState::vectors_live` is set |
 //! | V16..V31 | scratch, and values that vector instructions keep for later ones |
@@ -40,18 +40,24 @@ mod alu;
 mod asm;
 mod atomic;
 mod bits;
+mod budget;
 mod control;
+mod distances;
 mod entry;
 mod exchange;
+mod forwarding;
 mod legacy;
 mod liveness;
 mod memory;
 mod muldiv;
+mod page_loops;
 mod peel;
+mod privilege;
 mod privileged;
 mod shift;
 mod state;
 mod string;
+mod string_blocks;
 mod system;
 mod thunks;
 mod vector;
@@ -65,10 +71,13 @@ use crate::abi::aarch64::x86_guest::X86A64HelperOp;
 use crate::ir::ops::SmirOp;
 use crate::ir::types::{BlockId, Condition, OpWidth, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
-use crate::lower::LowerError;
+use crate::lower::{LowerError, positions};
+use crate::optimize::deciding_loads::deciding_loads;
+use crate::optimize::page_loops::Role;
 
 use super::{Aarch64Lowerer, ResolvedTsoStrategy};
 use asm::{Asm, AsmMark, Label, SP};
+use liveness::Completing;
 use state::{ALL, ExtendedRegister, StaticState};
 
 /// Scratch registers of a single operation. `S2` is the link register, which
@@ -153,6 +162,9 @@ pub struct X86A64RegionOptions {
     /// MXCSR has an unmasked exception, which only a helper can detect before
     /// it writes a result.
     pub exact_fp: bool,
+    /// Loads that decide a branch use the last distance between guest and host
+    /// addresses of their base register, before the fast TLB confirms it.
+    pub expects_distances: bool,
 }
 
 /// Machine code of one region.
@@ -191,17 +203,33 @@ pub const X86_CALLOUT_SYSCALL: u64 = 1 << 5;
 pub const X86_CALLOUT_SYSRET: u64 = 1 << 6;
 /// The instruction is `48 CF`, IRETQ.
 pub const X86_CALLOUT_IRET: u64 = 1 << 7;
-/// The instruction is REP MOVS with 64-bit addresses and without a segment base.
-/// [`X86_CALLOUT_SIZE_SHIFT`] is the position of its element size.
+/// The instruction is REP MOVS. The values at [`X86_CALLOUT_SIZE_SHIFT`],
+/// [`X86_CALLOUT_ADDRESS_SHIFT`] and [`X86_CALLOUT_SEGMENT_SHIFT`] describe its
+/// operands.
 pub const X86_CALLOUT_MOVS: u64 = 1 << 8;
-/// The instruction is REP STOS with 64-bit addresses. Its element size is that
-/// of [`X86_CALLOUT_MOVS`].
+/// The instruction is REP STOS, with an element size and an address size like
+/// [`X86_CALLOUT_MOVS`].
 pub const X86_CALLOUT_STOS: u64 = 1 << 9;
 /// Position of log2 of the number of bytes in an element, which has two bits.
 pub const X86_CALLOUT_SIZE_SHIFT: u32 = 10;
 /// Like [`X86_CALLOUT_WRITE_MISS`] for an operand that the instruction only
 /// reads.
 pub const X86_CALLOUT_READ_MISS: u64 = 1 << 12;
+/// The instruction is `0F 31`, RDTSC.
+pub const X86_CALLOUT_RDTSC: u64 = 1 << 13;
+/// The instruction is `0F 01 F9`, RDTSCP.
+pub const X86_CALLOUT_RDTSCP: u64 = 1 << 14;
+/// Position of the address size of a string, which has two bits: 0 for 16-bit
+/// addresses, 1 for 32-bit and 2 for 64-bit ones.
+pub const X86_CALLOUT_ADDRESS_SHIFT: u32 = 15;
+/// Position of the segment of the source of a string, which has three bits: 0 if
+/// its base is 0, 1 to 4 for ES, CS, SS and DS, or one of the next two values.
+pub const X86_CALLOUT_SEGMENT_SHIFT: u32 = 17;
+pub const X86_CALLOUT_SEGMENT_FS: u64 = 5;
+pub const X86_CALLOUT_SEGMENT_GS: u64 = 6;
+
+/// Instructions that change the privilege level.
+const LEVEL_CHANGES: u64 = X86_CALLOUT_SYSCALL | X86_CALLOUT_SYSRET | X86_CALLOUT_IRET;
 
 /// Decodes the instruction at a guest PC for the runtime, which [`X86A64Callout`]
 /// then runs each time without another look at its bytes. The result means
@@ -287,6 +315,9 @@ struct InstructionRecord {
     guest_pc: u64,
     /// PC after the instruction if it has a single successor.
     next_pc: Option<u64>,
+    /// Where the region continues after the interpreter has run an instruction of
+    /// a loop whose translations it may have invalidated.
+    slow_successor: Option<BlockId>,
     /// Head of the code that follows the operations of the instruction.
     end: Label,
     end_state: StaticState,
@@ -301,8 +332,9 @@ struct InstructionRecord {
     decoded: u64,
 }
 
-/// Operand that missed the fast TLB before the instruction had any effect. The
-/// interpreter runs the instruction, and the runtime fills the entry.
+/// Operand that missed the fast TLB before the instruction had any effect, and
+/// for which the runtime has no host address. The interpreter runs the
+/// instruction, and the runtime fills the entry if it can do that then.
 #[derive(Clone, Copy)]
 struct MissedAccess {
     address: memory::EffectiveAddress,
@@ -319,15 +351,34 @@ struct ColdStub {
 enum ColdKind {
     /// Reach the canonical state and continue at a block.
     Edge(BlockId),
-    /// Leave the region.
-    Exit {
+    /// Look for a request and at the budget, and go on or leave the region.
+    Exhausted {
         guest_pc: u64,
-        reason: u64,
+        resume: Label,
+    },
+    /// Run a number of iterations of the slow copy of a page loop.
+    SlowCopy {
+        head: BlockId,
+        /// Their instructions, without those of the last one.
+        distance: u32,
+    },
+    /// Continue at the guard of a page loop. With a guest address, look at the
+    /// budget before.
+    NextGuard {
+        guest_pc: Option<u64>,
+        guard: BlockId,
     },
     /// Run the instruction through the interpreter and resume behind it.
     Callout {
         record: usize,
         access: Option<MissedAccess>,
+    },
+    /// The entry of a page has another distance than the expected one. The slot of
+    /// the state gets it, and `pointer` changes by the difference.
+    OtherDistance {
+        slot: usize,
+        pointer: Option<u8>,
+        resume: Label,
     },
     Load {
         record: usize,
@@ -336,6 +387,11 @@ enum ColdKind {
     Store {
         record: usize,
         access: memory::ColdStore,
+    },
+    /// An operand that native code accesses through its host address.
+    Address {
+        record: usize,
+        access: memory::ColdAddress,
     },
     /// Accesses without natural alignment under software TSO.
     UnalignedLoad(memory::ColdLoad),
@@ -383,7 +439,10 @@ enum ColdKind {
 
 struct RegionEmitter<'f> {
     asm: Asm,
+    /// The region without copies of blocks.
+    source: &'f SmirFunction,
     function: &'f SmirFunction,
+    pages: Option<&'f page_loops::PageCopies>,
     options: &'f X86A64RegionOptions,
     decode: X86A64Decode<'f>,
     /// Blocks that the runtime is known to run.
@@ -392,7 +451,10 @@ struct RegionEmitter<'f> {
     callouts: Vec<BlockId>,
     /// Flags that each block or its successors read before defining them.
     live_in: HashMap<BlockId, u8>,
+    completing: Completing<'f>,
     runs: windows::Runs,
+    /// Blocks with a load that decides a branch close behind it.
+    deciding: HashSet<BlockId>,
     /// Heads of the blocks that branches reach.
     heads: HashMap<BlockId, Label>,
     /// Instructions that have completed at the head of a block without a change
@@ -435,27 +497,93 @@ pub fn lower_x86_region(
     // runtime can observe flags that liveness then regarded as dead, so repeat
     // the emission if that changes the liveness.
     let mut callouts = options.callouts.clone();
-    let (code, loops) = loop {
+    let source = Source {
+        function,
+        options,
+        decode,
+    };
+    let mut has_page_loops = true;
+    let mut expects_complete = true;
+    let (code, loops, mut complete, mut pages) = loop {
+        let pages = has_page_loops
+            .then(|| page_loops::PageCopies::new(function, options, &callouts))
+            .flatten();
+        let current = pages.as_ref().map_or(function, |pages| pages.function());
+        // Without cold code, a vector instruction does not have to record the flags
+        // of the guest. The emission fails if one of these has cold code.
+        let expected = pages.as_ref().filter(|_| expects_complete);
+        let expected = expected.map(page_loops::PageCopies::vectors_without_misses);
+        let has_expected = expected.as_ref().is_some_and(|vectors| !vectors.is_empty());
+        let completing = Completing {
+            pages: pages.as_ref(),
+            vectors: expected.unwrap_or_default(),
+        };
         let loops = vector::LoopPlan::default();
-        let mut emitter = RegionEmitter::new(function, options, decode, &callouts, loops);
-        let code = emitter.emit_region()?;
+        let mut emitter = RegionEmitter::new(source, current, &callouts, loops, completing);
+        let code = match emitter.emit_region() {
+            Ok(code) => code,
+            Err(_) if has_expected => {
+                expects_complete = false;
+                continue;
+            }
+            Err(_) if pages.is_some() => {
+                // The copies can make the region too long.
+                has_page_loops = false;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let known = callouts.len();
-        callouts.extend(&emitter.callouts);
-        if callouts.len() == known
-            || liveness::live_in(function, options, &callouts) == emitter.live_in
-        {
-            break (code, emitter.vector_loop_plan());
+        let mut is_in_page_loop = false;
+        for &id in &emitter.callouts {
+            is_in_page_loop |= pages.as_ref().is_some_and(|pages| pages.has_copies(id));
+            callouts.insert(pages.as_ref().map_or(id, |pages| pages.original(id)));
+        }
+        let live_in = || liveness::live_in(current, options, &callouts, &emitter.completing);
+        if callouts.len() == known || !is_in_page_loop && live_in() == emitter.live_in {
+            let loops = emitter.vector_loop_plan();
+            let complete = emitter.vectors.take_complete();
+            break (code, loops, complete, pages);
         }
     };
-    if loops.is_empty() {
+    // Only instructions of the first emission that turned out to have no cold code
+    // can leave the flags alone.
+    let records_flags = !expects_complete
+        && pages
+            .as_ref()
+            .is_some_and(|pages| complete.iter().any(|id| pages.fast_loop(*id).is_some()));
+    if loops.is_empty() && !records_flags {
         return Ok(code);
     }
 
-    // The code shows which vector values the loops use and what is zero in each
-    // iteration. Emit the region again with this knowledge.
-    let peeled = peel::peel_loops(function, &options.exits, &callouts, loops.clearing_loops());
-    let function = peeled.as_ref().unwrap_or(function);
-    let mut emitter = RegionEmitter::new(function, options, decode, &callouts, loops);
+    // The code shows which vector values the loops use, what is zero in each
+    // iteration and which vector instructions the interpreter never runs. Emit the
+    // region again with this knowledge.
+    let current = pages.as_ref().map_or(function, |pages| pages.function());
+    let peeled = peel::peel_loops(current, &options.exits, &callouts, loops.clearing_loops());
+    let peeled = peeled.map(|(function, copies)| {
+        let is_complete = |original: &BlockId| complete.contains(original);
+        let more: Vec<BlockId> = copies
+            .iter()
+            .filter(|(_, original)| is_complete(original))
+            .map(|(copy, _)| *copy)
+            .collect();
+        complete.extend(more);
+        if let Some(pages) = &mut pages {
+            pages.add_peeled(copies);
+        }
+        function
+    });
+    let current = match (&peeled, &pages) {
+        (Some(function), _) => function,
+        (None, Some(pages)) => pages.function(),
+        (None, None) => function,
+    };
+    let completing = Completing {
+        pages: pages.as_ref(),
+        vectors: complete,
+    };
+    let mut emitter = RegionEmitter::new(source, current, &callouts, loops, completing);
     let result = emitter.emit_region();
     let is_complete = emitter.callouts.iter().all(|id| callouts.contains(id))
         && emitter.vectors.has_all_loop_edges();
@@ -469,15 +597,28 @@ pub fn lower_x86_region(
     })
 }
 
+/// The arguments of [`lower_x86_region`].
+#[derive(Clone, Copy)]
+struct Source<'f> {
+    function: &'f SmirFunction,
+    options: &'f X86A64RegionOptions,
+    decode: X86A64Decode<'f>,
+}
+
 impl<'f> RegionEmitter<'f> {
-    /// `callouts` has the blocks that the runtime is known to run.
+    /// Emits `function`, the region of `source` with the copies of blocks that the
+    /// pages of `completing` have and others for `loops`. `callouts` has the blocks
+    /// that the runtime is known to run.
     fn new(
+        source: Source<'f>,
         function: &'f SmirFunction,
-        options: &'f X86A64RegionOptions,
-        decode: X86A64Decode<'f>,
         callouts: &HashSet<BlockId>,
         loops: vector::LoopPlan,
+        completing: Completing<'f>,
     ) -> Self {
+        let Source {
+            options, decode, ..
+        } = source;
         let mut lowerer = Aarch64Lowerer::new();
         lowerer.set_tso_strategy(options.tso);
         lowerer.set_x86_vector_mode32(options.mode32);
@@ -487,13 +628,22 @@ impl<'f> RegionEmitter<'f> {
         let thunks = thunks::Thunks::new(&mut asm);
         Self {
             asm,
+            source: source.function,
             function,
+            pages: completing.pages,
             options,
             decode,
             known_callouts: callouts.clone(),
             callouts: Vec::new(),
-            live_in: liveness::live_in(function, options, callouts),
+            live_in: liveness::live_in(function, options, callouts, &completing),
+            completing,
             runs: windows::Runs::default(),
+            deciding: if options.expects_distances {
+                let loads = deciding_loads(function).into_iter();
+                loads.map(|(block, _)| block).collect()
+            } else {
+                HashSet::new()
+            },
             heads: HashMap::new(),
             head_counts: HashMap::new(),
             is_cold: false,
@@ -526,6 +676,7 @@ impl<'f> RegionEmitter<'f> {
             &predecessors,
             self.options,
             &self.known_callouts,
+            self.pages,
         );
         self.head_counts = self.loop_heads(&order);
         self.vector_checks = vector_checks::VectorChecks::new(
@@ -538,9 +689,7 @@ impl<'f> RegionEmitter<'f> {
         );
 
         let body = self.asm.label();
-        self.asm.bind(body);
-        let chain_offset = self.asm.position();
-        self.emit_safepoint(self.block_pc(self.function.entry)?);
+        self.emit_entry_safepoint(body, self.block_pc(self.function.entry)?);
         if self.vector_checks.is_on_entry_to(self.function.entry) {
             self.emit_vector_check();
         }
@@ -556,13 +705,17 @@ impl<'f> RegionEmitter<'f> {
                 self.asm.bind(head);
                 self.state = StaticState {
                     retired: self.head_count(id),
+                    has_reserve: self.needs_reserve(id),
                     ..StaticState::CANONICAL
                 };
+                self.vectors.stored = None;
                 self.enter_vector_block(id, predecessors[&id]);
             }
+            self.set_reserve(self.needs_reserve(id));
             let next = order.get(index + 1).copied();
             falls_through = self.emit_block(id, next)?;
             if let Some(block) = self.function.get_block(id) {
+                self.note_stored_vector(block);
                 let successors = control::region_successors(&block.terminator);
                 self.vectors.leave_block(&successors);
             }
@@ -574,6 +727,7 @@ impl<'f> RegionEmitter<'f> {
         }
 
         self.is_cold = true;
+        positions::note(self.asm.position(), positions::Position::Cold);
         while !self.cold.is_empty() {
             for stub in std::mem::take(&mut self.cold) {
                 self.emit_cold_stub(stub)?;
@@ -582,13 +736,19 @@ impl<'f> RegionEmitter<'f> {
         self.emit_vector_tail()?;
         self.emit_thunks();
         let entry_offset = self.emit_trampoline_entry(body);
+        let chain_offset = self.asm.offset_of(body).unwrap_or(0);
         self.asm.resolve()?;
         Ok(X86A64RegionCode {
             code: self.asm.lowerer.code.as_slice().to_vec(),
             entry_offset,
             chain_offset,
             max_slice_instructions: self.slice,
-            instructions: self.classes.clone(),
+            instructions: self
+                .classes
+                .iter()
+                .copied()
+                .filter(|(id, _)| self.pages.is_none_or(|pages| !pages.is_new(*id)))
+                .collect(),
             refusals: std::mem::take(&mut self.refusals),
             helper_ops: self.take_helper_ops(),
         })
@@ -646,8 +806,11 @@ impl<'f> RegionEmitter<'f> {
                         ..
                     } => {
                         // The first iteration of a loop can have its own code.
-                        let begins_loop = self.is_planned_vector_loop(*true_target);
-                        let (next, later) = if begins_loop {
+                        let begins_loop = self.is_planned_vector_loop(*true_target)
+                            || matches!(self.page_role(id), Some(Role::Guard(_)));
+                        let ends_iteration =
+                            matches!(self.page_role(*true_target), Some(Role::Step(_)));
+                        let (next, later) = if begins_loop || ends_iteration {
                             (true_target, false_target)
                         } else {
                             (false_target, true_target)
@@ -673,11 +836,13 @@ impl<'f> RegionEmitter<'f> {
     /// that does not increase the guest PC has a check, so the other edges form
     /// no cycle and a pass in descending address order sees successors first. The
     /// code behind a call begins with a check.
+    ///
+    /// The fast copy of a page loop checks the same after each iteration.
     fn longest_slice(&self, order: &[BlockId]) -> u32 {
         let mut blocks: Vec<&SmirBlock> = order
             .iter()
             .filter(|id| !self.options.exits.contains_key(id))
-            .filter_map(|id| self.function.get_block(*id))
+            .filter_map(|id| self.source.get_block(*id))
             .collect();
         blocks.sort_by_key(|block| std::cmp::Reverse(block.guest_pc));
         let mut lengths: HashMap<BlockId, u32> = HashMap::with_capacity(blocks.len());
@@ -685,7 +850,7 @@ impl<'f> RegionEmitter<'f> {
             let is_call = matches!(block.terminator, Terminator::Call { .. });
             let rest = control::region_successors(&block.terminator)
                 .iter()
-                .filter(|target| !is_call && !self.is_backward(block, **target))
+                .filter(|target| !is_call && !self.is_backward_in(self.source, block, **target))
                 .filter_map(|target| lengths.get(target))
                 .max();
             lengths.insert(block.id, 1 + rest.copied().unwrap_or(0));
@@ -703,7 +868,11 @@ impl<'f> RegionEmitter<'f> {
             targets.map(move |target| (block, target))
         });
         edges
-            .filter(|(block, target)| self.is_backward(block, *target))
+            .filter(|(block, target)| {
+                self.is_backward(block, *target)
+                    || self.page_role(block.id).is_some()
+                    || self.page_role(*target).is_some()
+            })
             .map(|(_, target)| (target, 0))
             .collect()
     }
@@ -711,7 +880,10 @@ impl<'f> RegionEmitter<'f> {
     fn predecessor_counts(&self, order: &[BlockId]) -> HashMap<BlockId, usize> {
         let mut counts: HashMap<BlockId, usize> = order.iter().map(|id| (*id, 0)).collect();
         for block in order.iter().filter_map(|id| self.function.get_block(*id)) {
-            for target in control::region_successors(&block.terminator) {
+            let successors = control::region_successors(&block.terminator);
+            // The interpreter can run an instruction of a fast copy.
+            let slow = self.pages.and_then(|pages| pages.slow_successor(block.id));
+            for target in successors.into_iter().chain(slow) {
                 if let Some(count) = counts.get_mut(&target) {
                     *count += 1;
                 }
@@ -729,8 +901,13 @@ impl<'f> RegionEmitter<'f> {
             return Ok(false);
         }
         let block = self.block(id)?;
+        let position = positions::Position::Instruction(block.guest_pc);
+        positions::note(self.asm.position(), position);
         if self.vector_checks.is_before(id) {
             self.emit_vector_check();
+        }
+        if let Some(role) = self.page_role(id) {
+            return self.emit_page_block(block, role, next);
         }
         if self.options.callouts.contains(&id) {
             return self.emit_planned_callout(block, next);
@@ -783,6 +960,7 @@ impl<'f> RegionEmitter<'f> {
         self.records.push(InstructionRecord {
             guest_pc: block.guest_pc,
             next_pc,
+            slow_successor: self.pages.and_then(|pages| pages.slow_successor(block.id)),
             end,
             end_state: StaticState::CANONICAL,
             parity_defined: false,
@@ -811,18 +989,26 @@ impl<'f> RegionEmitter<'f> {
             self.emit_legacy_instruction(instruction)?;
             return self.emit_terminator(block, next);
         }
+        if let Some(pair) = system::pushed_pair(&block.ops).filter(|_| self.options.apx) {
+            self.insn.live_after =
+                liveness::live_out(block, self.function, &self.live_in, self.options);
+            // The first operation checks the alignment of the stack.
+            self.emit_op(&block.ops[..1])?;
+            self.emit_push_pair(pair)?;
+            return self.emit_terminator(block, next);
+        }
         if vector::is_vector_instruction(&block.ops) {
             let live_out = liveness::live_out(block, self.function, &self.live_in, self.options);
             self.emit_vector_instruction(block, live_out)?;
             self.insn.live_after = live_out;
             return self.emit_terminator(block, next);
         }
-        let plan = liveness::plan(block);
+        let plan = liveness::plan(block, &self.completing);
         if !plan.is_restartable() {
             return Err(unsupported("x86 instruction with effects before a check"));
         }
         let ops = &plan.ops;
-        self.insn.last_exit = plan.last_exit;
+        self.insn.last_exit = plan.last_exit();
         self.insn.read_modify_write = plan.read_modify_write;
         self.insn.last_use = plan.last_uses(block);
 
@@ -900,13 +1086,18 @@ impl<'f> RegionEmitter<'f> {
         self.settle(ALL);
         self.vectors.forget_registers();
         self.callouts.push(block.id);
-        let mut info = X86_CALLOUT_PLANNED | self.transfer_name(block);
+        let name = self.instruction_name(block);
+        // Only regions with a jump cache know where the target is.
+        let changes_level = name & LEVEL_CHANGES != 0 && self.options.jump_cache;
+        let mut info = X86_CALLOUT_PLANNED | name;
         let decoded = (self.decode)(block.guest_pc);
-        let class = if decoded.is_some() {
+        if decoded.is_some() {
             info |= X86_CALLOUT_DECODED;
-            X86A64InstructionClass::Helper
-        } else {
-            X86A64InstructionClass::Callout
+        }
+        let class = match decoded {
+            _ if changes_level => X86A64InstructionClass::Native,
+            Some(_) => X86A64InstructionClass::Helper,
+            None => X86A64InstructionClass::Callout,
         };
         self.classes.push((block.id, class));
         let record = self.insn.record;
@@ -914,6 +1105,10 @@ impl<'f> RegionEmitter<'f> {
         self.records[record].decoded = decoded.unwrap_or(0);
         let end = self.records[record].end;
         self.asm.bind(end);
+        if changes_level {
+            self.emit_level_change(name, block.guest_pc);
+            return Ok(false);
+        }
         match &block.terminator {
             Terminator::Branch { target } => {
                 self.emit_callout_call(record, None, None);
@@ -944,21 +1139,21 @@ impl<'f> RegionEmitter<'f> {
         }
     }
 
-    /// Bit that names the instruction of `block` for [`X86A64Callout`] if it is a
-    /// frequent transfer between privilege levels, and 0 otherwise.
-    fn transfer_name(&self, block: &SmirBlock) -> u64 {
+    /// Bit that names the instruction of `block` for [`X86A64Callout`] if it is one
+    /// of the frequent ones for which the runtime has a function, and 0 otherwise.
+    fn instruction_name(&self, block: &SmirBlock) -> u64 {
         let key = (block.id, block.guest_pc);
         let Some(source) = self.function.x86_instruction_bytes.get(&key) else {
             return 0;
         };
-        if self.options.mode32 {
-            return 0;
-        }
+        let is_long = !self.options.mode32;
         // An instruction that the lifter refuses comes with the bytes behind it.
         match source.as_slice() {
-            [0x0F, 0x05, ..] => X86_CALLOUT_SYSCALL,
-            [0x48, 0x0F, 0x07, ..] => X86_CALLOUT_SYSRET,
-            [0x48, 0xCF, ..] => X86_CALLOUT_IRET,
+            [0x0F, 0x31, ..] => X86_CALLOUT_RDTSC,
+            [0x0F, 0x01, 0xF9, ..] => X86_CALLOUT_RDTSCP,
+            [0x0F, 0x05, ..] if is_long => X86_CALLOUT_SYSCALL,
+            [0x48, 0x0F, 0x07, ..] if is_long => X86_CALLOUT_SYSRET,
+            [0x48, 0xCF, ..] if is_long => X86_CALLOUT_IRET,
             _ => 0,
         }
     }
@@ -989,16 +1184,24 @@ impl<'f> RegionEmitter<'f> {
         self.state = stub.state;
         match stub.kind {
             ColdKind::Edge(target) => self.emit_edge_transfer(target),
-            ColdKind::Exit { guest_pc, reason } => {
-                self.emit_exit(guest_pc, reason);
+            ColdKind::Exhausted { guest_pc, resume } => {
+                self.emit_exhausted(guest_pc, resume);
                 Ok(())
             }
-            ColdKind::Callout { record, access } => {
-                self.emit_cold_callout(record, access);
+            ColdKind::SlowCopy { head, distance } => self.emit_slow_entry(head, distance),
+            ColdKind::NextGuard { guest_pc, guard } => self.emit_next_guard(guest_pc, guard),
+            ColdKind::Callout { record, access } => self.emit_cold_callout(record, access),
+            ColdKind::OtherDistance {
+                slot,
+                pointer,
+                resume,
+            } => {
+                self.emit_other_distance(slot, pointer, resume);
                 Ok(())
             }
             ColdKind::Load { record, access } => self.emit_cold_load(record, access),
             ColdKind::Store { record, access } => self.emit_cold_store(record, access),
+            ColdKind::Address { record, access } => self.emit_cold_address(record, access),
             ColdKind::UnalignedLoad(access) => self.emit_unaligned_load(access),
             ColdKind::UnalignedStore(access) => self.emit_unaligned_store(access),
             ColdKind::SeparateLoad {
@@ -1064,29 +1267,39 @@ impl<'f> RegionEmitter<'f> {
 
     /// Run the instruction of `record` through the interpreter, starting in
     /// the static state of the branch that led here.
-    fn emit_cold_callout(&mut self, record: usize, access: Option<MissedAccess>) {
+    fn emit_cold_callout(
+        &mut self,
+        record: usize,
+        access: Option<MissedAccess>,
+    ) -> Result<(), LowerError> {
         // Settling writes only the flag homes and the count, not the registers
         // of the access address.
         let retired = i64::from(self.state.retired);
         self.settle(ALL);
         self.emit_callout_call(record, None, access);
+        if let Some(target) = self.records[record].slow_successor {
+            self.state.retired = 1;
+            return self.emit_edge_transfer(target);
+        }
         self.load_kept_vectors(record);
         let record = &self.records[record];
         if record.next_pc.is_none() {
             // The thunk does not return.
-            return;
+            return Ok(());
         }
         let (target, end) = (record.end_state, record.end);
         let (parity, auxiliary) = (record.parity_defined, record.auxiliary_defined);
         // At `end` the static count is one higher than it was here, which
         // accounts for the instruction the interpreter has completed.
         self.asm.add_imm(true, REMAINING, REMAINING, retired, S2);
+        self.set_reserve(target.has_reserve);
         self.rebuild_flags(&target, parity, auxiliary);
         // The interpreter may have invalidated translations.
         for window in target.windows.iter() {
             self.close_window(Some(window.pointer));
         }
         self.asm.b(end);
+        Ok(())
     }
 
     /// Call the interpreter thunk in the canonical state. It returns 1 or 2 in
@@ -1098,6 +1311,7 @@ impl<'f> RegionEmitter<'f> {
         alternative: Option<u64>,
         access: Option<MissedAccess>,
     ) {
+        self.set_reserve(false);
         let record = &self.records[record];
         let (guest_pc, next_pc) = (record.guest_pc, record.next_pc);
         let mut info = record.callout_info;
@@ -1141,7 +1355,7 @@ impl<'f> RegionEmitter<'f> {
 
     /// Leave the region in front of `guest_pc`.
     fn emit_exit(&mut self, guest_pc: u64, reason: u64) {
-        self.settle(ALL);
+        self.settle_for_transfer();
         self.asm.movi(S0, guest_pc);
         if reason == Aarch64GuestRegs::EXIT_REASON_FRONTIER {
             self.emit_transfer(reason);

@@ -189,20 +189,23 @@ impl Emitter {
     }
 
     fn load_multiple(&mut self, transfer: &Multiple, pc: Option<PcWrite>, site: u32) {
-        let access = self.multiple_access(transfer, READ_TABLE, site);
+        let is_return = pc == Some(PcWrite::Return);
+        let access = self.multiple_access(transfer, READ_TABLE, is_return, site);
         self.load_list(transfer, T1, &access);
         self.transfer_user_stack(transfer, Transfer::Str);
         // `T1` is free unless it holds the PC, and the base is not in the
         // list if it is written back.
         self.write_back(&access);
-        if let Some(write) = pc {
-            self.leave_to_value(write);
+        match pc {
+            Some(PcWrite::Return) => self.finish_return(),
+            Some(write) => self.leave_to_value(write),
+            None => {}
         }
         self.finish_access(&access);
     }
 
     fn store_multiple(&mut self, transfer: &Multiple, pc: u32, site: u32) {
-        let access = self.multiple_access(transfer, WRITE_TABLE, site);
+        let access = self.multiple_access(transfer, WRITE_TABLE, false, site);
         if transfer.list & 0x8000 != 0 {
             self.asm.constant(T0, pc);
         }
@@ -227,11 +230,20 @@ impl Emitter {
     }
 
     /// Checks a block transfer. Every core faults on a misaligned address
-    /// or, before ARMv6, ignores its low bits; the runtime handles both.
-    fn multiple_access(&mut self, transfer: &Multiple, table: Reg, site: u32) -> Access {
+    /// or, before ARMv6, ignores its low bits; the runtime handles both. It also
+    /// runs an exception return that has no link, and such a transfer has no
+    /// window.
+    fn multiple_access(
+        &mut self,
+        transfer: &Multiple,
+        table: Reg,
+        is_return: bool,
+        site: u32,
+    ) -> Access {
         let writeback = transfer
             .writeback
             .map(|offset| (transfer.rn, Writeback::Base(offset as u32)));
+        debug_assert!(!is_return || self.route.window.is_none());
         if let Some(access) = self.window_access(writeback) {
             return access;
         }
@@ -239,6 +251,9 @@ impl Emitter {
         self.bind_service(service.retry);
         self.add_constant(T1, transfer.rn, transfer.first as u32);
         self.probe(transfer.size(), 3, table, service.slow);
+        if is_return {
+            self.prepare_return(service.slow);
+        }
         Access {
             place: Place::Translated,
             resume: service.resume,
@@ -302,13 +317,30 @@ impl Emitter {
         let service = self.service_stub(site);
         self.bind_service(service.retry);
         let writeback = self.transfer_address(address);
-        let table = if write { WRITE_TABLE } else { READ_TABLE };
+        let table = self.data_table(write, address.as_user, service.slow);
         self.probe(size, u32::from(address.align_mask), table, service.slow);
         Access {
             place: Place::Translated,
             resume: service.resume,
             writeback,
         }
+    }
+
+    /// The table for an access, which is in [`T3`] if the access has the
+    /// permissions of User mode. Such a store goes to `slow` while native code
+    /// has a reservation, which it can end.
+    fn data_table(&mut self, write: bool, as_user: bool, slow: Label) -> Reg {
+        if !as_user {
+            return if write { WRITE_TABLE } else { READ_TABLE };
+        }
+        if write {
+            let reserved_size = A32NativeState::RESERVATION_OFFSET + 4;
+            self.asm.transfer(Transfer::Ldr, T3, STATE, reserved_size);
+            self.asm.cbnz(T3, slow);
+        }
+        let table = A32NativeState::USER_TABLES_OFFSET + 8 * u32::from(write);
+        self.asm.transfer(Transfer::LdrX, T3, STATE, table);
+        T3
     }
 
     /// The access of an instruction whose route has a window.
@@ -331,12 +363,8 @@ impl Emitter {
             Value::Reg(base) => self.add_constant(T1, base, window.offset),
             Value::Const(base) => self.asm.constant(T1, base.wrapping_add(window.offset)),
         }
-        let table = if window.write {
-            WRITE_TABLE
-        } else {
-            READ_TABLE
-        };
         self.expect_control(miss);
+        let table = self.data_table(window.write, window.as_user, miss);
         self.probe(window.size, u32::from(window.align_mask), table, miss);
         self.asm
             .shifted_x(Shifted::Add, WINDOWS[window.slot], T2, T1, Shift::Lsl, 0);

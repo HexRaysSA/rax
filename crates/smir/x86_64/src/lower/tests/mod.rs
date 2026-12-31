@@ -6,19 +6,29 @@ mod access_run;
 mod addr32_memory;
 mod call_helpers;
 mod chain;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod chain_link;
 mod compact;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod edges;
 mod encoding;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod flag_setters;
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 mod frame;
 mod helper_ops;
 #[cfg(feature = "smir-jit")]
 mod host_operand;
 mod jit;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod local_call;
 mod memory;
 #[cfg(feature = "smir-jit")]
 mod pending_count;
 mod scalar;
 mod shared;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+mod shared_pages;
 mod state_backed;
 mod system;
 mod vector;

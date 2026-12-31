@@ -25,6 +25,7 @@ impl X86_64Lowerer {
     /// Lower RDPKRU/WRPKRU through `GuestRegs`. The host PKRU is never read or
     /// written. Dynamic #UD/#GP conditions branch to a precise native handoff
     /// at the original guest PC before any architectural destination commits.
+    /// The region ends behind WRPKRU, so that the next access finds the new keys.
     pub(crate) fn emit_x86_pkru(&mut self, op: &SmirOp) -> Result<(), LowerError> {
         if !self.jit_fault_deopt_guards {
             return Err(LowerError::UnsupportedOp {
@@ -97,9 +98,20 @@ impl X86_64Lowerer {
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D); // popfq
         self.emit_flag_preserving_stack_pop8();
-        self.code.emit_u8(0xE9);
-        let done = self.code.position();
-        self.code.emit_u32(0);
+        let done = match self.instruction_end.filter(|_| *write) {
+            Some(next_pc) => {
+                // The inline TLB has pages that the previous keys permit.
+                self.emit_x86_retirement();
+                self.emit_native_exit(next_pc);
+                None
+            }
+            None => {
+                self.code.emit_u8(0xE9);
+                let done = self.code.position();
+                self.code.emit_u32(0);
+                Some(done)
+            }
+        };
 
         // Faults are non-committing and restart the PKRU instruction.
         let fault = self.code.position();
@@ -119,7 +131,9 @@ impl X86_64Lowerer {
         self.emit_flag_preserving_stack_pop8();
         self.emit_native_exit(op.guest_pc);
 
-        self.patch_rel32_to_current(done)?;
-        Ok(())
+        match done {
+            Some(done) => self.patch_rel32_to_current(done),
+            None => Ok(()),
+        }
     }
 }

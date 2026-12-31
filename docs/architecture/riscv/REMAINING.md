@@ -147,8 +147,9 @@ Recently closed optional slices:
   H fences/invalidation, and H virtual load/store encodings decode/disassemble.
   The interpreter caches no translations. With the JIT, `sfence.vma` and
   `sinval.vma` drop the inline TLB entries of the address or address space that
-  they name, `hfence.gvma` and `hinval.gvma` drop all of them, and native code
-  checks its physical pages again before it runs. H virtual loads/stores use the
+  they name, and native code in these pages checks its physical pages again
+  before it runs. `hfence.gvma` and `hinval.gvma` drop nothing, because there is
+  no second translation stage. H virtual loads/stores use the
   hart's ordinary memory access without a second translation stage.
 - **IDA compatibility `sltw`** — Hex-Rays/IDA decodes the non-standard RV64
   OP-32 `funct7=0, funct3=2` table entry as `sltw`. rax supports it behind the
@@ -209,8 +210,6 @@ Remaining optional groups:
   branches with QEMU, and the compressed corpus includes `c.lui`. The 32-bit
   `lui`, `auipc`, `jal` and `jalr` encodings are covered by unit tests only; a
   PC-aware oracle variant could fold them into the differential sweep.
-- **Device accesses in native code** — an access to the CLINT, the PLIC or the
-  UART leaves the region, and the interpreter repeats the instruction.
 - **Vector instructions without generated code** — the
   [architecture page](README.md#smir-and-native-execution) lists the vector
   instructions and configurations that call the interpreter's vector unit.

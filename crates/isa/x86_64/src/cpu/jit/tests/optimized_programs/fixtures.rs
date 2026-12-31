@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use super::super::host::compile_region;
 use super::{Machine, Mode};
 use crate::cpu::jit::JitRegion;
 use rax_smir::ir::types::SourceArch;
@@ -55,7 +56,7 @@ fn loop_heads(text: &[u8]) -> BTreeSet<u64> {
 }
 
 /// Code in the mapping of `region`, without the padding at its end.
-fn code(region: &JitRegion) -> &[u8] {
+pub(super) fn code(region: &JitRegion) -> &[u8] {
     let (start, length) = region.exec.mapping_bounds();
     // SAFETY: `region` owns the readable mapping of `length` initialized bytes,
     // and nothing writes to it.
@@ -87,11 +88,8 @@ fn measure_regions_of_the_fixtures() {
             machine.reset_cpu();
             let cpu = &mut machine.cpu;
             cpu.regs.rip = head;
-            let window = is_hot.then(|| cpu.jit_read_plain_lift_window(head, 4096));
             let start = Instant::now();
-            let region = cpu
-                .jit_compile_region_with_options(true, true, window.flatten().as_deref())
-                .expect("the text is readable");
+            let region = compile_region(cpu, true, !is_hot);
             nanoseconds += start.elapsed().as_nanos();
             match region {
                 Some(region) => {

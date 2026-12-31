@@ -4,8 +4,8 @@
 //! direct interpreter while its neighbours stay native. `planner` chooses the
 //! blocks that call [`rax_jit_exec_fallback_insn`].
 
-use super::decoded::DecodedCall;
-use super::state::{JIT_TAG_MXCSR_MASKED, X86_NATIVE_RFLAGS_MASK};
+use super::decoded::{DecodedCall, Scope};
+use super::state::{JIT_TAG_MXCSR_MASKED, X86_NATIVE_RFLAGS_MASK, has_vector_registers};
 use super::*;
 
 /// Whether a region needs native code for every instruction by default
@@ -97,11 +97,38 @@ pub(in super::super) unsafe extern "C" fn rax_jit_exec_fallback_insn(
     run_instruction(vcpu, gr, guest_pc, next_pcs, decoded, false)
 }
 
-/// Like [`rax_jit_exec_fallback_insn`] for a region of the chain, with an
-/// instruction of a block that `can_call_out_of_chain` accepts.
+/// Markers of the vector, MMX and x87 registers in the register file.
+struct ExtendedRegisters([u64; 5]);
+
+impl ExtendedRegisters {
+    fn markers(gr: &mut rax_smir::abi::x86_64::GuestRegs) -> [&mut u64; 5] {
+        [
+            &mut gr.vector_active,
+            &mut gr.xmm_state_active,
+            &mut gr.mmx_active,
+            &mut gr.x87_state_active,
+            &mut gr.x87_payload_active,
+        ]
+    }
+
+    /// Let the callout for an instruction that does not concern the registers
+    /// leave them where they are. The end of the chain stores them.
+    fn hide(gr: &mut rax_smir::abi::x86_64::GuestRegs) -> Self {
+        Self(Self::markers(gr).map(std::mem::take))
+    }
+
+    fn show(self, gr: &mut rax_smir::abi::x86_64::GuestRegs) {
+        for (marker, value) in Self::markers(gr).into_iter().zip(self.0) {
+            *marker = value;
+        }
+    }
+}
+
+/// Like [`rax_jit_exec_fallback_insn`] for a region of the chain.
 ///
-/// The chain also goes on if the instruction branches elsewhere without another
-/// change. It ends for changed code, whose regions it can be running.
+/// The guest gets the exception of the instruction. The chain also goes on if the
+/// instruction branches elsewhere, raises an exception or changes the mode. It
+/// ends for changed code, whose regions it can be running.
 ///
 /// # Safety
 ///
@@ -124,15 +151,20 @@ pub(super) unsafe extern "C" fn rax_jit_exec_chained_insn(
         gr.exit_pc = guest_pc;
         return 0;
     }
-    // No region of the chain changes the priority.
-    gr.cr8 = vcpu.sregs.cr8;
+    gr.cr8 = vcpu.task_priority_class();
+    let is_extended = decoded
+        .is_none_or(|decoded| matches!(decoded.scope(), Scope::Extended | Scope::Everything));
+    let hidden = (!is_extended).then(|| ExtendedRegisters::hide(gr));
     let next_pcs = (expected_next_pc, (has_alt != 0).then_some(alt_next_pc));
     let result = run_instruction(vcpu, gr, guest_pc, next_pcs, decoded, true);
-    if vcpu.jit_callout_exit.is_some() {
+    if vcpu.jit_callout_exit.is_some() || vcpu.jit_has_fault() {
         // The end of the chain stores the register file into the CPU.
         vcpu.reload_native_state(gr);
         gr.stack_flags_rflags = vcpu.regs.rflags;
         gr.stack_flags_rflags_valid = 1;
+    }
+    if let Some(hidden) = hidden {
+        hidden.show(gr);
     }
     result
 }
@@ -171,8 +203,7 @@ fn run_instruction(
         }
     }
 
-    // An instruction of a chain changes no vector or x87 register, and the end of
-    // the chain writes the others from `gr`.
+    // A chain does not repeat the instruction.
     let saved = (!in_chain).then(|| (vcpu.regs.clone(), vcpu.fpu.clone()));
     let pre_rcx = vcpu.regs.rcx;
     let pre_rflags = vcpu.regs.rflags;
@@ -188,10 +219,14 @@ fn run_instruction(
     vcpu.jit_step_undo_log = vcpu.jit_mem_log.is_some();
     // Nothing has changed the code or the mode since the region was entered.
     let step_result = match decoded {
-        Some(call) => vcpu.step_decoded(&call.instruction),
+        Some(call) => call.step(vcpu),
         None => vcpu.step(),
     };
     vcpu.jit_step_undo_log = false;
+    let step_result = match step_result {
+        Err(error) if in_chain && vcpu.jit_deliver_fault(&error) => Ok(None),
+        result => result,
+    };
 
     match step_result {
         Ok(None) => {
@@ -208,25 +243,36 @@ fn run_instruction(
             if gr.retirement_active != 0 {
                 gr.retired_count = vcpu.insn_count;
             }
+            let mut has_shadow = vcpu.interrupt_inhibit;
+            if in_chain {
+                // The chain ends the shadow behind the next instruction.
+                vcpu.load_interrupt_shadow(gr);
+                has_shadow = false;
+            }
 
             let owned_rflags = X86_NATIVE_RFLAGS_MASK
                 | flags::bits::AC
                 | crate::execute::system::X86_INTERRUPT_CONTROL_RFLAGS_MASK;
             let extra_rflags_changed = (vcpu.regs.rflags ^ pre_rflags) & !owned_rflags != 0;
-            let mxcsr_unsafe = gr.vector_active != 0
+            // Other masks select other regions of the chain.
+            let mxcsr_unsafe = (in_chain || has_vector_registers(gr))
                 && jit_mxcsr_masks_all_exceptions(pre_mxcsr)
                 && !jit_mxcsr_masks_all_exceptions(vcpu.mxcsr);
             let x87_error_raised = !had_x87_error && vcpu.fpu.has_pending_error();
             let code_changed = in_chain && vcpu.mmu.has_smc_dirty();
-            let invariants_ok = !vcpu.jit_active_region_stale
+            // Whether native code can go on somewhere. A chain chooses its next
+            // region with a pending x87 exception in mind.
+            let is_undisturbed = !vcpu.jit_active_region_stale
                 && !code_changed
-                && !extra_rflags_changed
-                && CompiledMode::of(vcpu) == pre_mode
-                && !mxcsr_unsafe
-                && !x87_error_raised
-                && !vcpu.interrupt_inhibit
+                && (in_chain || !x87_error_raised)
+                && !has_shadow
                 && !vcpu.must_report()
                 && (vcpu.regs.rflags & flags::bits::TF) == 0;
+            let invariants_ok = is_undisturbed
+                && !x87_error_raised
+                && !extra_rflags_changed
+                && CompiledMode::of(vcpu) == pre_mode
+                && !mxcsr_unsafe;
 
             let rip = vcpu.regs.rip;
             if invariants_ok && rip == next_pcs.0 {
@@ -235,7 +281,10 @@ fn run_instruction(
             } else if invariants_ok && next_pcs.1 == Some(rip) {
                 vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 2
-            } else if in_chain && invariants_ok && retired {
+            } else if in_chain && is_undisturbed {
+                if !(invariants_ok && retired) {
+                    vcpu.jit_chain.note_changed_state();
+                }
                 vcpu.refresh_jit_fast_tlb_ptrs(gr, allow_fast_tlb);
                 gr.exit_pc = rip;
                 0
@@ -252,6 +301,15 @@ fn run_instruction(
             if gr.retirement_active != 0 {
                 gr.retired_count = vcpu.insn_count;
             }
+            gr.exit_pc = vcpu.regs.rip;
+            0
+        }
+        Err(error) if in_chain => {
+            // The run loop reports the fault. The attempt has possibly read a
+            // device, so the state behind it stays.
+            vcpu.materialize_flags();
+            vcpu.jit_fault = Some(error);
+            gr.retired_count = vcpu.insn_count;
             gr.exit_pc = vcpu.regs.rip;
             0
         }

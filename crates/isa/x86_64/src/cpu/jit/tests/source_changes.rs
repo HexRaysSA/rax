@@ -15,7 +15,9 @@ use rax_memory::ordering::HostOrdering;
 use rax_memory::reservations::DeviceMemory;
 use vm_memory::{Bytes, GuestAddress, GuestMemory, GuestMemoryMmap};
 
+use super::batches::repeats_native_code;
 use super::census::machine::{Machine, Mode};
+use super::level_changes::runtime_changes;
 use super::*;
 
 const HLT: u8 = 0xF4;
@@ -75,12 +77,21 @@ const SERIALIZING: [(&str, &[u8]); 14] = [
 /// XOR EAX, EAX; CPUID.
 const CPUID: [u8; 4] = [0x31, 0xC0, 0x0F, 0xA2];
 
-/// Descriptors of the code and the data segment of [`Machine`], for [`IRET`].
+/// Descriptors of the code and the data segment of [`Machine`], for [`IRET`], and
+/// of the same segments with DPL 3 in the other order.
 const GDT: u64 = 0x5000;
-const GDT_LIMIT: u16 = 0x17;
+const GDT_LIMIT: u16 = 0x27;
+const KERNEL_CODE: u16 = 0x08;
+const PROGRAM_DATA: u16 = 0x1B;
+const PROGRAM_CODE: u16 = 0x23;
 
 fn write_descriptors(memory: &GuestMemoryMmap) {
-    let descriptors = [0x00AF_9B00_0000_FFFFu64, 0x00CF_9300_0000_FFFF];
+    let descriptors = [
+        0x00AF_9B00_0000_FFFFu64,
+        0x00CF_9300_0000_FFFF,
+        0x00CF_F300_0000_FFFF,
+        0x00AF_FB00_0000_FFFF,
+    ];
     memory
         .write_obj(descriptors, GuestAddress(GDT + 8))
         .unwrap();
@@ -90,6 +101,15 @@ fn write_descriptors(memory: &GuestMemoryMmap) {
 /// RCX; IRETQ.
 const IRET: [u8; 19] = [
     0x48, 0x89, 0xE0, 0x6A, 0x10, 0x50, 0x9C, 0x6A, 0x08, 0x48, 0x8D, 0x0D, 0x03, 0x00, 0x00, 0x00,
+    0x51, 0x48, 0xCF,
+];
+
+/// SYSCALL of a program whose kernel is [`SYSTEM_CALL_HANDLER`].
+const SYSTEM_CALL: [u8; 2] = [0x0F, 0x05];
+/// TEST R10D, R10D; JNZ behind HLT; HLT; MOV RAX, RSP; PUSH 1Bh; PUSH RAX; PUSH
+/// R11; PUSH 23h; PUSH RCX; IRETQ. The program halts with R10D = 0.
+const SYSTEM_CALL_HANDLER: [u8; 19] = [
+    0x45, 0x85, 0xD2, 0x75, 0x01, 0xF4, 0x48, 0x89, 0xE0, 0x6A, 0x1B, 0x50, 0x41, 0x53, 0x6A, 0x23,
     0x51, 0x48, 0xCF,
 ];
 
@@ -514,10 +534,12 @@ struct Writer {
 /// one loads the variable, executes `serializing` and calls the function, as in
 /// the algorithm for cross-modifying code (Intel SDM Vol. 3A, "Handling Self- and
 /// Cross-Modifying Code"). Without a function, the MOV of the number follows
-/// behind `serializing`, in one region with CPUID. Returns how often the number
-/// was older than the variable.
+/// behind `serializing`, in one region with CPUID. With [`SYSTEM_CALL`], the
+/// reader is a program at CPL 3, and the IRETQ of its kernel serializes. Returns
+/// how often the number was older than the variable.
 fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u64 {
     const VERSIONS: u8 = 100;
+    const HANDLER: u64 = MAIN + 13 * PAGE;
     const VARIABLE: u64 = MAIN + 11 * PAGE;
     const ANSWER: u64 = VARIABLE + 0x100;
     const PASSES: u64 = VARIABLE + 0x180;
@@ -526,6 +548,7 @@ fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u
     const MORE_PASSES: u64 = 3000;
     let absolute =
         |opcode: &[u8], address: u64| [opcode, &[0x25], &(address as u32).to_le_bytes()].concat();
+    let is_program = serializing == SYSTEM_CALL;
 
     // L: 10 times XOR EAX, EAX; CPUID. The stores of the other CPU come most
     // likely here, behind the start of the pass, where native code looks for
@@ -552,12 +575,12 @@ fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u
     reader_code.extend([0x44, 0x39, 0xC0, 0x41, 0x83, 0xD1, 0x00]);
     reader_code.extend(absolute(&[0x44, 0x89, 0x04], ANSWER));
     reader_code.extend(absolute(&[0xFF, 0x04], PASSES));
-    // CMP R8D, VERSIONS; JNE L; DEC R10D; JNZ L; HLT
+    // CMP R8D, VERSIONS; JNE L; DEC R10D; JNZ L; HLT or SYSCALL
     reader_code.extend([0x41, 0x83, 0xF8, VERSIONS, 0x75]);
     reader_code.push(0u8.wrapping_sub(reader_code.len() as u8 + 1));
     reader_code.extend([0x41, 0xFF, 0xCA, 0x75]);
     reader_code.push(0u8.wrapping_sub(reader_code.len() as u8 + 1));
-    reader_code.push(HLT);
+    reader_code.extend(if is_program { serializing } else { &[HLT] });
 
     // L: INC EBX; MOV [number], BL; MOV [variable], EBX
     let mut writer_code = vec![0xFF, 0xC3];
@@ -594,6 +617,7 @@ fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u
     }
     write(&reader_code, MAIN);
     write(&writer_code, WRITER);
+    write(&SYSTEM_CALL_HANDLER, HANDLER);
     write(&[0; 0x200], VARIABLE);
     write(&LARGE_PAGE.to_le_bytes(), ALIAS_ENTRY);
     write_descriptors(&memory);
@@ -613,7 +637,13 @@ fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u
         let regs = &mut cpu.regs;
         (regs.rip, regs.rbx, regs.r9, regs.r10) = (entry, 0, 0, MORE_PASSES);
         regs.rsp += (entry - MAIN) / 2;
-        (cpu.sregs.gdt.base, cpu.sregs.gdt.limit) = (GDT, GDT_LIMIT);
+        let sregs = &mut cpu.sregs;
+        (sregs.gdt.base, sregs.gdt.limit) = (GDT, GDT_LIMIT);
+        (sregs.star, sregs.lstar) = (u64::from(KERNEL_CODE) << 32, HANDLER);
+        if is_program && entry == MAIN {
+            (sregs.cs.selector, sregs.cs.dpl) = (PROGRAM_CODE, 3);
+            (sregs.ss.selector, sregs.ss.dpl) = (PROGRAM_DATA, 3);
+        }
         start.wait();
         while !cpu.halted {
             let exit = cpu.run().unwrap();
@@ -629,6 +659,15 @@ fn stale_results(function: Option<u64>, writer: Writer, serializing: &[u8]) -> u
         let key = reader.cpu.jit_cache_key(pc);
         let region = reader.cpu.jit_cache.get(&key);
         assert!(region.is_some_and(Option::is_some), "no code at {pc:#x}");
+    }
+    if is_program {
+        let passes: u32 = memory.read_obj(GuestAddress(PASSES)).unwrap();
+        let changes = runtime_changes(&reader);
+        // Native code makes the others, two in each pass.
+        assert!(
+            changes < u64::from(passes) || repeats_native_code(),
+            "{changes} changes of the level by the runtime in {passes} passes"
+        );
     }
     reader.cpu.regs.r9
 }
@@ -661,6 +700,23 @@ fn a_cpu_behind_iretq_executes_what_another_one_has_stored_at_the_same_time() {
             let writer = Writer { mapping: 0, pause };
             for round in 0..rounds {
                 let stale = stale_results(function, writer, &IRET);
+                assert_eq!(stale, 0, "{place}, {writer:x?}, round {round}");
+            }
+        }
+    }
+}
+
+/// The same with an IRETQ that returns to a program. Native code changes the
+/// privilege level and the translation tables with it.
+#[test]
+fn a_program_behind_a_system_call_executes_what_another_cpu_has_stored_at_the_same_time() {
+    let functions = FUNCTIONS.map(|(place, function)| (place, Some(function)));
+    let places = [("behind SYSCALL", None)].into_iter().chain(functions);
+    for (place, function) in places {
+        for (pause, rounds) in [(Pause::Count, 8), (Pause::Answer, 8), (Pause::Passes, 1)] {
+            let writer = Writer { mapping: 0, pause };
+            for round in 0..rounds {
+                let stale = stale_results(function, writer, &SYSTEM_CALL);
                 assert_eq!(stale, 0, "{place}, {writer:x?}, round {round}");
             }
         }

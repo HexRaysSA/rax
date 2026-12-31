@@ -6,15 +6,15 @@ use rax_model_hexagon::fp::qfloat::{QF16, QF32, QFormat};
 
 type Line = [u8; 128];
 
-const RESULT: usize = 3 * LINE;
-const COUNT: usize = 4 * LINE;
+pub(super) const RESULT: usize = 3 * LINE;
+pub(super) const COUNT: usize = 4 * LINE;
 /// Cell with the scalar, reduced to an offset of a line in the inputs.
-const OFFSET: usize = COUNT + 1;
+pub(super) const OFFSET: usize = COUNT + 1;
 const OFFSETS: usize = 257;
 /// The values of a run are the same in all runs.
 const SEED: u64 = 0x0f1e_2d3c_4b5a_6978;
 
-fn random(state: &mut u64) -> u64 {
+pub(super) fn random(state: &mut u64) -> u64 {
     *state ^= *state << 13;
     *state ^= *state >> 7;
     *state ^= *state << 17;
@@ -78,7 +78,21 @@ fn limit(value: i128, bits: u8, signed: bool) -> u64 {
     value.clamp(low, high) as u64
 }
 
-/// Run a kernel over three random lines with the scalar in [`COUNT`].
+/// The instruction sets of this host, one for each block size.
+pub(super) fn machines() -> Vec<Machine> {
+    let mut machines = Vec::new();
+    for blocks in [128, 256, 512] {
+        if let Some(machine) = Machine::select(Some(blocks))
+            && !machines.contains(&machine)
+        {
+            machines.push(machine);
+        }
+    }
+    machines
+}
+
+/// Run a kernel over three random lines with the scalar in [`COUNT`]. A
+/// vertical one has blocks of all sizes.
 fn run(
     vertical: bool,
     label: &str,
@@ -97,17 +111,34 @@ fn run_with(
     build: impl Fn(&mut Kernel, usize, [V; 3]) -> V,
     model: impl Fn(&[Line; 3], u64, &mut Line),
 ) {
-    let Some(machine) = Machine::detect() else {
-        return;
-    };
-    let mut kernel = Kernel::new(machine, vertical);
-    for block in 0..kernel.blocks() {
-        let values = [0, 1, 2].map(|line| kernel.load(line * LINE, block));
-        let value = build(&mut kernel, block, values);
-        kernel.store(RESULT, block, value);
+    for machine in machines() {
+        let mut kernel = Kernel::new(machine, vertical);
+        for block in 0..kernel.blocks() {
+            let values = [0, 1, 2].map(|line| kernel.load(line * LINE, block));
+            let value = build(&mut kernel, block, values);
+            kernel.store(RESULT, block, value);
+        }
+        let label = format!("{label} on {machine:?}");
+        if vertical {
+            compare(&kernel, &label, rounds, &lines, &model);
+            continue;
+        }
+        let kernel = kernel.widened();
+        let label = format!("{label} in {} blocks", kernel.blocks());
+        compare(&kernel, &label, rounds, &lines, &model);
     }
+}
+
+fn compare(
+    kernel: &Kernel,
+    label: &str,
+    rounds: u64,
+    lines: impl Fn(&mut u64) -> [Line; 3],
+    model: impl Fn(&[Line; 3], u64, &mut Line),
+) {
     let mut code = CodeBuffer::new();
-    assert!(kernel.emit(&mut code).is_some(), "registers of {label}");
+    let emitted = kernel.emit(&mut code, Hosts::default());
+    assert!(emitted.is_some(), "registers of {label}");
     if cfg!(target_arch = "aarch64") {
         code.emit_u32(0xd65f_03c0);
     } else {
@@ -147,15 +178,13 @@ fn run_with(
     }
 }
 
-/// Both block sizes of a vertical operation.
+/// All block sizes of a vertical operation.
 fn vertical(
     label: &str,
     build: impl Fn(&mut Kernel, [V; 3]) -> V,
     model: impl Fn(&[Line; 3], u64, &mut Line),
 ) {
-    for wide in [true, false] {
-        run(wide, label, |k, _, values| build(k, values), &model);
-    }
+    run(true, label, |k, _, values| build(k, values), &model);
 }
 
 /// A result lane that only depends on the lanes at its position.
@@ -490,21 +519,19 @@ fn compare_arithmetic(
     layouts: [Layout; 3],
     build: impl Fn(&mut Kernel, [V; 3]) -> V,
 ) {
-    for wide in [true, false] {
-        run_with(
-            wide,
-            &format!("{op:?}, result {part}"),
-            4096,
-            |state| number_lines(state, layouts),
-            |k, _, values| build(k, values),
-            |[a, b, c], _, result| {
-                for index in 0..32 {
-                    let [a, b, c] = [a, b, c].map(|line| get(line, 32, index) as u32);
-                    put(result, 32, index, op.word(a, b, [c; 2])[part].into());
-                }
-            },
-        );
-    }
+    run_with(
+        true,
+        &format!("{op:?}, result {part}"),
+        4096,
+        |state| number_lines(state, layouts),
+        |k, _, values| build(k, values),
+        |[a, b, c], _, result| {
+            for index in 0..32 {
+                let [a, b, c] = [a, b, c].map(|line| get(line, 32, index) as u32);
+                put(result, 32, index, op.word(a, b, [c; 2])[part].into());
+            }
+        },
+    );
 }
 
 /// QFloat inputs of an operation as layouts.
@@ -905,8 +932,31 @@ fn scalars_and_windows_come_from_their_cells() {
 }
 
 #[test]
+fn a_load_can_extend_its_lanes() {
+    if Kernel::new(machines()[0], true).neon() {
+        return;
+    }
+    for bits in [8, 16, 32] {
+        for (signed, side) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+            run(
+                true,
+                &format!("lanes of {bits} bits, signed {signed}, half {side}"),
+                |k, block, _| k.load_extended(bits, signed, LINE, side * k.blocks() + block),
+                |input, _, result| {
+                    let count = 512 / usize::from(bits);
+                    for index in 0..count {
+                        let lane = get(&input[1], bits, side * count + index);
+                        put(result, 2 * bits, index, number(lane, bits, signed) as u64);
+                    }
+                },
+            );
+        }
+    }
+}
+
+#[test]
 fn a_kernel_with_too_many_live_values_is_refused() {
-    let Some(machine) = Machine::detect() else {
+    let Some(machine) = Machine::select(None) else {
         return;
     };
     let mut kernel = Kernel::new(machine, false);
@@ -916,9 +966,164 @@ fn a_kernel_with_too_many_live_values_is_refused() {
             kernel.add(8, a, b)
         })
         .collect();
-    for (n, &sum) in sums.iter().rev().enumerate() {
-        kernel.store(RESULT, n, sum);
+    // The first result needs all sums, and the others need them again.
+    let mut total = sums[0];
+    for &sum in &sums[1..] {
+        total = kernel.add(8, total, sum);
+    }
+    for (n, &sum) in sums.iter().enumerate() {
+        let result = kernel.xor(total, sum);
+        kernel.store(RESULT, n, result);
     }
     assert!(!kernel.fits());
-    assert!(kernel.emit(&mut CodeBuffer::new()).is_none());
+    let emitted = kernel.emit(&mut CodeBuffer::new(), Hosts::default());
+    assert!(emitted.is_none());
+}
+
+/// Run code over a frame.
+pub(super) fn execute(kernel: &Kernel, hosts: Hosts, frame: &mut [u64]) {
+    let mut code = CodeBuffer::new();
+    kernel.emit(&mut code, hosts).expect("registers");
+    if cfg!(target_arch = "aarch64") {
+        code.emit_u32(0xd65f_03c0);
+    } else {
+        code.emit_u8(0xc3);
+    }
+    let mapping = ExecutableMemory::new(code.as_slice()).unwrap();
+    // SAFETY: the code of the tests only accesses the four lines of the
+    // frame, and returns with all kept registers unchanged.
+    unsafe { mapping.run_hexagon(frame) };
+}
+
+/// All loads from guest memory see it as it was in front of the packet, also
+/// where a store replaces the same bytes.
+#[test]
+fn guest_lines_are_read_before_they_are_written() {
+    const LOADED: usize = LINE;
+    const SUM: usize = 2 * LINE;
+    const HOST: u32 = 5;
+    // The first line of the frame is the guest memory.
+    let frame_register = if cfg!(target_arch = "aarch64") { 0 } else { 7 };
+    for machine in machines() {
+        for (ordered, vertical) in [(false, true), (false, false), (true, true), (true, false)] {
+            let hosts = Hosts {
+                registers: &[(3, 31), (HOST, frame_register)],
+                ordered,
+            };
+            let load = Kernel::fetch_line(machine, HOST, LOADED);
+            // Each block of the sum needs the opposite block of the load.
+            let mut sum = Kernel::new(machine, vertical);
+            for block in 0..sum.blocks() {
+                let opposite = sum.blocks() - 1 - block;
+                let (a, b) = (sum.load(LOADED, opposite), sum.load(RESULT, block));
+                let value = sum.add(64, a, b);
+                sum.store(SUM, block, value);
+            }
+            let cells = sum.cells();
+            let store = Kernel::write_line(machine, HOST, SUM);
+            let joined = load.join(&sum).and_then(|both| both.join(&store));
+            let mut joined = joined.expect("registers");
+            assert_eq!(joined.cells(), sum.cells());
+            assert!(joined.reads_guest() && joined.writes_guest());
+            assert!(joined.hosts().all(|host| host == HOST));
+
+            let before: Vec<u64> = (0..COUNT as u64 + 2).map(|cell| cell * cell).collect();
+            let mut expected = before.clone();
+            for cell in 0..LINE {
+                let opposite = (LINE - cells) - cell / cells * cells + cell % cells;
+                let value = before[opposite] + before[RESULT + cell];
+                expected[LOADED + cell] = before[cell];
+                expected[SUM + cell] = value;
+                expected[cell] = value;
+            }
+            let mut frame = before.clone();
+            execute(&joined, hosts, &mut frame);
+            assert_eq!(frame, expected);
+
+            // Without a reader, the lines stay in registers.
+            joined.drop_stores(|cells| (LOADED..RESULT).contains(&cells.start));
+            expected[LOADED..RESULT].copy_from_slice(&before[LOADED..RESULT]);
+            let mut frame = before.clone();
+            execute(&joined, hosts, &mut frame);
+            assert_eq!(frame, expected);
+        }
+    }
+}
+
+#[test]
+fn copies_of_lines_have_blocks_of_all_sizes() {
+    let machine = Machine::Avx512;
+    for copy in [
+        Kernel::fetch_line(machine, 1, LINE),
+        Kernel::write_line(machine, 1, LINE),
+    ] {
+        assert_eq!((copy.cells(), copy.nodes.len()), (8, 4));
+        for size in [2, 4] {
+            let short = copy.resized(size).expect("copy");
+            assert_eq!((short.cells(), short.nodes.len()), (size, 32 / size));
+            let long = short.resized(8).expect("copy");
+            assert_eq!(long.nodes, copy.nodes);
+        }
+    }
+    let mut other = Kernel::new(machine, true);
+    let value = other.fill(8, 1);
+    other.store(0, 0, value);
+    assert!(other.resized(2).is_none());
+}
+
+/// Two kernels that share lines have the same results after they join.
+#[test]
+fn a_joined_kernel_keeps_the_order_of_its_accesses() {
+    const SECOND: usize = LINE;
+    const THIRD: usize = 2 * LINE;
+    for machine in machines() {
+        // The third line gets the sum of the first two.
+        let mut first = Kernel::new(machine, true);
+        for block in 0..first.blocks() {
+            let (a, b) = (first.load(0, block), first.load(SECOND, block));
+            let sum = first.add(32, a, b);
+            first.store(THIRD, block, sum);
+        }
+        // The first line gets the sum minus itself, and the last one the
+        // difference of the sum and the old second line, which then changes.
+        let mut second = Kernel::new(machine, true);
+        for block in 0..second.blocks() {
+            let (a, sum) = (second.load(0, block), second.load(THIRD, block));
+            let difference = second.sub(32, sum, a);
+            second.store(0, block, difference);
+        }
+        let mut third = Kernel::new(machine, true);
+        for block in 0..third.blocks() {
+            let (b, sum) = (third.load(SECOND, block), third.load(THIRD, block));
+            let difference = third.sub(32, sum, b);
+            third.store(RESULT, block, difference);
+            let word = third.repeat(32, 0, 4);
+            third.store(SECOND, block, word);
+        }
+        let mut joined = first.join(&second).and_then(|both| both.join(&third));
+        let joined = joined.as_mut().expect("registers");
+        joined.drop_stores(|cells| (THIRD..THIRD + LINE).contains(&cells.start));
+        assert!(
+            joined
+                .writes()
+                .all(|cells| cells.start / LINE != THIRD / LINE)
+        );
+        let loads = joined
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.op, Op::Load(_)));
+        assert_eq!(loads.count(), 2 * joined.blocks());
+
+        let mut frame: Vec<u64> = (0..COUNT as u64 + 2)
+            .map(|cell| cell << 32 | (3 * cell + 1))
+            .collect();
+        let before = frame.clone();
+        execute(joined, Hosts::default(), &mut frame);
+        assert_eq!(frame[..LINE], before[SECOND..THIRD]);
+        assert_eq!(frame[RESULT..RESULT + LINE], before[..LINE]);
+        assert_eq!(frame[THIRD..RESULT], before[THIRD..RESULT]);
+        // The word at byte 4 of the new first line is that of the old second.
+        let word = before[SECOND] >> 32;
+        assert_eq!(frame[SECOND..THIRD], [word << 32 | word; LINE]);
+    }
 }

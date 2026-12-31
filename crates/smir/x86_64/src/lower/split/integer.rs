@@ -198,7 +198,7 @@ impl Split<'_> {
                 };
                 let kept = self.load(kept)?;
                 let value = self.temporary()?;
-                self.half_op_imm(VPBLENDVB, value, kept, chosen, greater << 4);
+                self.half_op_imm(VPBLENDVB, value, kept, chosen, Self::field(greater));
                 Ok(value)
             }
             Integer::AbsoluteQuadwords => {

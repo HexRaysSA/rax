@@ -45,7 +45,7 @@ struct Outcome {
 }
 
 /// Runs the same program natively and in the interpreter.
-fn compare(
+pub(super) fn compare(
     isa: Option<Aarch32Isa>,
     program: &[u32],
     prepare: impl Fn(&GuestMemoryMmap, &mut Aarch32CpuState),
@@ -88,7 +88,7 @@ fn compare(
     (vcpu, mem)
 }
 
-fn assert_mostly_native(vcpu: &Aarch32Vcpu) {
+pub(super) fn assert_mostly_native(vcpu: &Aarch32Vcpu) {
     let native = vcpu.jit_hits();
     let all = vcpu.instruction_count();
     if RegionJit::supported() {

@@ -390,11 +390,17 @@ impl Aarch64X86_64Lowerer {
             return self.emit_result_checks(shape, result, op.may_round_to_normal());
         }
         // MINPS and MAXPS signal for quiet NaNs, so find those first.
-        let slow = self.emit_unordered_check(shape, first, second);
-        // For zeros of different signs the result is the second operand. Either
-        // sign makes the minimum negative, and both make the maximum so.
+        let mut slow = self.emit_unordered_check(shape, first, second);
         self.vector_op(instruction, result, first, second);
         self.vector_op(instruction, X3, second, first);
+        // For zeros of different signs the result is the second operand. That is
+        // so with FPCR.AH, too, but not for every instruction.
+        if self.controls.has_alternate_handling() {
+            self.sse(XORPS, X3, result);
+            slow.push(self.emit_jump_if_sign(X3, shape.integer_element(), shape.bytes()));
+            return slow;
+        }
+        // Either sign makes the minimum negative, and both make the maximum so.
         let combine = if op == FloatBinary::Minimum {
             ORPS
         } else {
@@ -659,7 +665,7 @@ impl Aarch64X86_64Lowerer {
     ) {
         let compare = if signaling { COMIS } else { UCOMIS };
         let compare = compare.with_prefix(shape.type_prefix());
-        if self.controls.flushes() {
+        if self.controls.excludes_subnormals() {
             self.emit_hidden_subnormal_check(shape, first, second, slow);
             self.end_float(slow);
         }

@@ -21,10 +21,13 @@ sysreg_correction_input = "docs/development/a64-el0-id-policy/legacy-sysreg-corr
 sysreg_correction_sha256 = "095f814fab08339f99d8efda9169dc78633f64940b5b0a48a6a7ba77e246b899"
 tag_offset_correction = "tools/generators/testgen/a64_tag_offset_expectations.py"
 tag_offset_correction_input = "docs/development/a64-tag-offset-op3/legacy-tags-correction.json"
-tag_offset_correction_sha256 = "97202910c233b593572d9a324ddec6522dfbd11342bc656db423b3904eb9efa3"
+tag_offset_correction_sha256 = "9f0cd854baf75a1ff33ac091b873cc3c1799f024435b00de709523db4946e9d4"
 signed_pac_correction = "tools/generators/testgen/a64_signed_pac_expectations.py"
 signed_pac_correction_input = "docs/development/a64-signed-pac-size/legacy-memory-correction.json"
 signed_pac_correction_sha256 = "82f44c0deac301fae645cb7d17c6608cb26aefebfdce81c4708ee8df5fb130c3"
+exception_return_correction = "tools/generators/testgen/a64_exception_return_expectations.py"
+exception_return_correction_input = "docs/development/a64-exception-return/legacy-branch-correction.json"
+exception_return_correction_sha256 = "be13dcc9a18a07b1a5dbe667987cb426d90393236ddb2f2765c769dea3beb0dd"
 
 [corpora.arm_aarch32_oracle_cases]
 output = "tests/generated/arm/oracle_cases/aarch32_sweep.rs"

@@ -1,4 +1,5 @@
-//! `FRECPE`, `FRSQRTE` and `FRECPX` of single and double precision.
+//! `FRECPE`, `FRSQRTE` and `FRECPX` of single and double precision, `URECPE` and
+//! `URSQRTE`.
 //!
 //! The estimates have eight fraction bits, which the architecture defines for
 //! every operand (Arm DDI 0487, `RecipEstimate` and `RecipSqrtEstimate`). The
@@ -8,9 +9,12 @@
 use std::sync::OnceLock;
 
 use crate::ir::types::{DispSize, OpWidth};
+use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
+use crate::lower::x86_64::X86Cond;
 
 use super::asm::*;
+use super::encoded_instruction::Word;
 use super::float::{Extent, FloatShape};
 use super::vector::splat;
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0, HI, RHS};
@@ -23,6 +27,24 @@ pub(super) enum Estimate {
     ReciprocalRoot,
     /// `FRECPX`: the complement of the exponent, with a fraction of zero.
     ReciprocalExponent,
+}
+
+/// `URECPE` or, if `root`, `URSQRTE`: the estimate for an unsigned number with 32
+/// fraction bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct UnsignedEstimate {
+    root: bool,
+    /// Whether the vector has four words, or two.
+    full: bool,
+}
+
+impl UnsignedEstimate {
+    pub(super) fn decode(word: Word) -> Option<Self> {
+        word.matches(0x9fff_fc00, 0x0ea1_c800).then(|| Self {
+            root: word.bit(29),
+            full: word.bit(30),
+        })
+    }
 }
 
 /// `RecipEstimate(256 + index)` without its highest bit.
@@ -62,7 +84,63 @@ fn reciprocal_root_table() -> &'static [u8] {
 }
 
 impl Aarch64X86_64Lowerer {
-    /// Set `X2` to the estimates for the elements of `source`. Returns the jump
+    /// Set the low element of `X2`, which has `width`, to what `FRECPX` returns for
+    /// that of `source`: the sign, the complement of the exponent and a fraction of
+    /// zero. A zero and a subnormal number get the largest exponent of a finite
+    /// number. Returns the jumps for a NaN, and for a subnormal number if FPCR may
+    /// flush it. Changes the scratch general registers.
+    pub(super) fn emit_reciprocal_exponent(
+        &mut self,
+        width: OpWidth,
+        source: PhysReg,
+    ) -> Vec<usize> {
+        let exponent_bits = match width {
+            OpWidth::W16 => 5,
+            OpWidth::W32 => 8,
+            _ => 11,
+        };
+        let unused = 64 - width.bits() as u8;
+        // Exponents in the highest bits of a register.
+        let least = 1u64 << (64 - exponent_bits);
+        let infinite = least.wrapping_neg();
+
+        self.vector_to_gpr(ACC, source);
+        let mut e = self.asm();
+        if unused != 0 {
+            e.emit_shl_ri(ACC, unused, OpWidth::W64);
+        }
+        let magnitude = RHS;
+        e.emit_mov_rr(magnitude, ACC, OpWidth::W64);
+        e.emit_add_rr(magnitude, magnitude, OpWidth::W64);
+        e.emit_mov_ri(HI, infinite as i64, OpWidth::W64);
+        e.emit_cmp_rr(magnitude, HI, OpWidth::W64);
+        let mut slow = vec![self.emit_jcc_placeholder(X86Cond::A)];
+        if self.controls.excludes_subnormals() {
+            // From 1 up to `least - 1`.
+            let mut e = self.asm();
+            e.emit_lea(B0, magnitude, -1);
+            e.emit_mov_ri(ADDR, (least - 1) as i64, OpWidth::W64);
+            e.emit_cmp_rr(B0, ADDR, OpWidth::W64);
+            slow.push(self.emit_jcc_placeholder(X86Cond::B));
+        }
+        let mut e = self.asm();
+        e.emit_xor_rr(magnitude, HI, OpWidth::W64);
+        e.emit_and_rr(magnitude, HI, OpWidth::W64);
+        e.emit_mov_ri(B0, infinite.wrapping_sub(least) as i64, OpWidth::W64);
+        e.emit_cmp_rr(magnitude, HI, OpWidth::W64);
+        e.emit_cmovcc(X86Cond::E, magnitude, B0, OpWidth::W64);
+        e.emit_shr_ri(magnitude, 1, OpWidth::W64);
+        e.emit_shr_ri(ACC, 63, OpWidth::W64);
+        e.emit_shl_ri(ACC, 63, OpWidth::W64);
+        e.emit_or_rr(ACC, magnitude, OpWidth::W64);
+        if unused != 0 {
+            e.emit_shr_ri(ACC, unused, OpWidth::W64);
+        }
+        self.gpr_to_vector(X2, ACC);
+        slow
+    }
+
+    /// Set `X2` to the estimates for the elements of `source`. Returns the jumps
     /// for operands that need the CPU. Changes `X1`, `X3` to `X5` and the scratch
     /// general registers.
     pub(super) fn emit_estimate(
@@ -70,7 +148,10 @@ impl Aarch64X86_64Lowerer {
         estimate: Estimate,
         shape: FloatShape,
         source: PhysReg,
-    ) -> usize {
+    ) -> Vec<usize> {
+        if estimate == Estimate::ReciprocalExponent {
+            return self.emit_reciprocal_exponent(shape.width(), source);
+        }
         let double = shape.double;
         let elem = shape.integer_element();
         // Bits of the fraction, and those of it in the upper word of an element.
@@ -79,15 +160,15 @@ impl Aarch64X86_64Lowerer {
 
         // The exponent has to be from 1 up to `last`, and that of a result is
         // `sum - exponent`, or half of that for a root.
-        let (last, sum) = match (estimate, double) {
-            (Estimate::Reciprocal, false) => (252, 253),
-            (Estimate::Reciprocal, true) => (2044, 2045),
-            (Estimate::ReciprocalRoot, false) => (254, 380),
-            (Estimate::ReciprocalRoot, true) => (2046, 3068),
-            (Estimate::ReciprocalExponent, _) => (largest - 1, largest),
+        let is_root = estimate == Estimate::ReciprocalRoot;
+        let (last, sum) = match (is_root, double) {
+            (false, false) => (252, 253),
+            (false, true) => (2044, 2045),
+            (true, false) => (254, 380),
+            (true, true) => (2046, 3068),
         };
         self.load_constant(X3, splat(1 << upper, 4));
-        if estimate == Estimate::ReciprocalRoot {
+        if is_root {
             self.copy_vector(X1, source);
         } else {
             self.load_constant(X1, splat(0x7FFF_FFFF, 4));
@@ -100,7 +181,7 @@ impl Aarch64X86_64Lowerer {
         self.vector_op(PCMPGTD, X3, X4, X3);
         self.sse(POR, X4, X3);
         self.sse(POR, X4, X1);
-        let slow = self.emit_jump_if_sign(X4, elem, shape.bytes());
+        let slow = vec![self.emit_jump_if_sign(X4, elem, shape.bytes())];
 
         let bytes = elem.bytes();
         let exponent = largest << fraction;
@@ -111,10 +192,7 @@ impl Aarch64X86_64Lowerer {
         self.sse(PAND, X1, source);
         self.load_constant(X2, splat(sum << fraction, bytes));
         self.sse(subtract, X2, X1);
-        if estimate == Estimate::ReciprocalExponent {
-            return slow;
-        }
-        let (table, index_bits) = if estimate == Estimate::ReciprocalRoot {
+        let (table, index_bits) = if is_root {
             let halve = if double { PSRLQ_IMM } else { PSRLD_IMM };
             self.vector_shift_imm(halve, X2, 1);
             self.load_constant(X1, splat(exponent, bytes));
@@ -141,6 +219,59 @@ impl Aarch64X86_64Lowerer {
         }
         self.sse(POR, X2, X3);
         slow
+    }
+
+    /// Write the estimates for the words of `Vn` to `Vd`. An estimate has all bits
+    /// set if the number is below 1/2, or below 1/4 for a root.
+    pub(super) fn lower_unsigned_estimate(
+        &mut self,
+        word: Word,
+        estimate: UnsignedEstimate,
+    ) -> Result<(), LowerError> {
+        const HIGHEST: u64 = 1 << 31;
+        let source = self.read_vector(word.vn(), X0)?;
+        let mut operand = source;
+        // The words with numbers from 1/2 on.
+        self.copy_vector(X1, source);
+        self.vector_shift_imm(PSRAD_IMM, X1, 31);
+        // Those with an estimate.
+        self.copy_vector(X2, X1);
+        if estimate.root {
+            // A number below 1/2 moves up by one bit, and gets the other part of
+            // the table, which bit 31 selects.
+            self.vector_op(PANDN, X3, X1, source);
+            self.vector_op(PADDD, X4, source, X3);
+            self.copy_vector(X2, X4);
+            self.vector_shift_imm(PSRAD_IMM, X2, 31);
+            self.load_constant(X3, splat(HIGHEST, 4));
+            self.sse(PAND, X1, X3);
+            self.vector_op(PXOR, X0, X4, X1);
+            operand = X0;
+        }
+        let (table, index_bits) = if estimate.root {
+            (reciprocal_root_table(), 9)
+        } else {
+            (reciprocal_table(), 8)
+        };
+        self.load_table_address(ADDR, table);
+        // The index ends at bit 30, or at bit 31.
+        const FRACTION: u8 = 31;
+        self.vector_to_gpr(ACC, operand);
+        self.emit_estimate_lookups(2, FRACTION, index_bits);
+        self.gpr_to_vector(X3, B0);
+        if estimate.full {
+            self.vector_op(PUNPCKHQDQ, X1, operand, operand);
+            self.vector_to_gpr(ACC, X1);
+            self.emit_estimate_lookups(2, FRACTION, index_bits);
+            self.gpr_to_vector(X1, B0);
+            self.sse(PUNPCKLQDQ, X3, X1);
+        }
+        // The highest bit is set in every estimate.
+        self.ones_vector(X1);
+        self.vector_shift_imm(PSRLD_IMM, X2, 1);
+        self.sse(PXOR, X2, X1);
+        self.sse(POR, X2, X3);
+        self.write_extent(word.vd(), X2, word.vector_bytes())
     }
 
     /// Set `B0` to the fractions from the table at `ADDR` for the `elements`

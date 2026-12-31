@@ -14,7 +14,9 @@ use assembler::{Alu, Assembler, Operand, STATE_BIAS};
 use memory::{ColdAccess, ColdLocation, UnalignedAtomic};
 
 use super::label::Label;
-use super::plan::{Block, Callee, Compare, Edge, End, Extent, Plan, Width};
+use super::plan::{
+    Block, Callee, Compare, Edge, End, Extent, Plan, Translation, Width, note_starts,
+};
 use super::{EbpfLowerOptions, EbpfMemoryModel, EbpfNativeCode};
 use crate::abi::ebpf::{
     CALL_FRAME_BYTES, CALL_FRAME_POINTER, CALL_FRAME_REGISTERS, CALL_FRAME_RETURN,
@@ -22,6 +24,7 @@ use crate::abi::ebpf::{
 };
 use crate::ir::types::OpWidth;
 use crate::lower::LowerError;
+use crate::lower::positions::{self, Position};
 use crate::lower::regalloc::PhysReg::{self, *};
 use crate::lower::x86_64::X86Cond;
 use crate::lower::x86_64::helper_abi::emit_host_c_call;
@@ -61,8 +64,8 @@ struct Lowerer<'a> {
     leave_saved: Label,
     memory_thunk: Label,
     helper_thunk: Label,
-    /// Translation thunks in use, by direction (load, store) and extent.
-    translations: [[Option<Label>; Extent::ALL.len()]; 2],
+    /// Thunks in use, by [`Translation::index`].
+    translations: [Option<Label>; Translation::COUNT],
     /// Entries of the program's functions.
     functions: Vec<Label>,
     /// Entries of the current function's blocks.
@@ -81,7 +84,10 @@ pub(super) fn lower(
     options: &EbpfLowerOptions<'_>,
 ) -> Result<EbpfNativeCode, LowerError> {
     match options.memory {
-        EbpfMemoryModel::Segmented { .. } => plan.share_checks(options.window, 2),
+        EbpfMemoryModel::Segmented { .. } => {
+            plan.share_checks(options.window, 2);
+            plan.keep_rows(options.window);
+        }
         EbpfMemoryModel::Flat { .. } => plan.share_checks(options.window, 3),
         EbpfMemoryModel::Opaque => {}
     }
@@ -98,7 +104,7 @@ pub(super) fn lower(
         leave_saved,
         memory_thunk,
         helper_thunk,
-        translations: Default::default(),
+        translations: [None; Translation::COUNT],
         functions,
         blocks: Vec::new(),
         cold_exits: Vec::new(),
@@ -108,6 +114,7 @@ pub(super) fn lower(
         held_location: None,
     };
     let entry = lowerer.asm.offset();
+    lowerer.note(Position::Cold);
     lowerer.enter();
     lowerer.emit_leave();
     lowerer.emit_thunks();
@@ -264,6 +271,7 @@ impl Lowerer<'_> {
             .map(|_| self.asm.new_label())
             .collect();
         self.asm.bind(self.functions[index]);
+        self.note(Position::Instruction(function.pc));
         if function.entry != 0 {
             self.asm.jump(self.blocks[function.entry]);
         }
@@ -274,7 +282,13 @@ impl Lowerer<'_> {
         Ok(())
     }
 
+    /// Say for `RAX_JIT_DUMP` what the code from here on does.
+    fn note(&self, position: Position) {
+        positions::note(self.asm.offset() as usize, position);
+    }
+
     fn flush_cold_code(&mut self) {
+        self.note(Position::Cold);
         for access in std::mem::take(&mut self.cold_accesses) {
             self.cold_access(access);
         }
@@ -295,6 +309,7 @@ impl Lowerer<'_> {
 
     fn block(&mut self, position: usize, block: &Block, plan: &Plan) -> Result<(), LowerError> {
         self.asm.bind(self.blocks[position]);
+        self.note(Position::Instruction(block.pc));
         self.held_location = None;
         if block.instructions != 0 {
             let charge = self.immediate(u64::from(block.instructions), Width::W64, COUNTER);
@@ -302,9 +317,12 @@ impl Lowerer<'_> {
             let exit = self.cold_exit(EbpfExitReason::Budget, block.site, block.instructions);
             self.asm.jump_if(X86Cond::B, exit);
         }
-        for operation in &block.operations {
+        let mut starts = block.starts.as_slice();
+        for (index, operation) in block.operations.iter().enumerate() {
+            note_starts(&mut starts, index, self.asm.offset());
             self.operation(operation)?;
         }
+        note_starts(&mut starts, usize::MAX, self.asm.offset());
         self.end(position, &block.end, plan)
     }
 

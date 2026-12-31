@@ -247,7 +247,8 @@ pub struct X86RegState {
     pub mxcsr: u32,
     /// Extended control register XCR0. Bit 0 (x87) is always enabled.
     pub xcr0: u64,
-    /// XGETBV(ECX=1) init-optimization state bitmap.
+    /// Components that XGETBV reports as in use for ECX = 1 although their
+    /// state is the initial one.
     pub xgetbv1: u64,
     /// Guest CR0. PE (bit 0) participates in timestamp and CLTS privilege
     /// checks; CLTS clears TS (bit 3).

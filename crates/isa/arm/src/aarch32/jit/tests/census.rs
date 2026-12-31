@@ -5,7 +5,9 @@
 //! that such a sample can miss. A form is a mnemonic with its instruction set
 //! and, where the class depends on it, a variant such as a transfer of the
 //! User mode registers. Forms that the interpreter treats as undefined are
-//! counted separately. The class of a form is the worst class of its
+//! counted separately. They have to be of the class `helper`: the owner of the
+//! CPU takes the exception in a step without a fetch and a decoder, and native
+//! code goes on in the handler. The class of a form is the worst class of its
 //! encodings:
 //! - `native`: native code. A slow path may call the runtime.
 //! - `helper`: native code that always calls a helper.
@@ -28,6 +30,7 @@ use super::differential::{Random, check, interpret};
 use super::env::{CODE, RAM_BASE, TestEnv};
 use super::vector::thumb_vector;
 use crate::aarch32::cpu::{ProcessorMode, Psr};
+use crate::aarch32::jit::cache::Start;
 use crate::aarch32::jit::config::region_config;
 use crate::aarch32::jit::discover::{KnownCode, discover};
 use rax_core::guest::Aarch32Isa;
@@ -126,6 +129,28 @@ const SPARSE_A32: &[u32] = &[
     0xec41_0f02, // mcrr p15, 0, r0, r1, c2
     0xed90_5e00, // ldc p14, c5, [r0]
     0xed80_5e00, // stc p14, c5, [r0]
+    0xee20_1012, // mia acc0, r2, r1
+    0xee28_1012, // miaph acc0, r2, r1
+    0xee2c_1012, // miabb acc0, r2, r1
+    0xee2d_1012, // miabt acc0, r2, r1
+    0xee2e_1012, // miatb acc0, r2, r1
+    0xee2f_1012, // miatt acc0, r2, r1
+    0xee20_1132, // tmia wr9, r2, r1
+    0xec41_0000, // mar acc0, r0, r1
+    0xec51_0000, // mra r0, r1, acc0
+    0xec41_0001, // tmcrr wr1, r0, r1
+    0xec51_0001, // tmrrc r0, r1, wr1
+    0xee01_0110, // tmcr wcon, r0
+    0xee11_0110, // tmrc r0, wcon
+    0xee00_0111, // wmacu wr0, wr0, wr1
+    0xed90_1000, // wldrb wr1, [r0]
+    0xedd0_1100, // wldrd wr1, [r0]
+    0xed80_1000, // wstrb wr1, [r0]
+    0xedc0_1100, // wstrd wr1, [r0]
+    0xfd90_8100, // wldrw wcgr0, [r0]
+    0xfd80_8100, // wstrw wcgr0, [r0]
+    0xee1f_0f11, // mrc p15, 0, r0, c15, c1, 0
+    0xee0f_0f11, // mcr p15, 0, r0, c15, c1, 0
 ];
 /// The same for 32-bit Thumb instructions.
 const SPARSE_T32: &[u32] = &[
@@ -267,29 +292,35 @@ impl Class {
 }
 
 /// The forms that the interpreter runs within a region.
-const CALLOUTS: &[(&str, &str)] = &[
-    ("MCR of the debug channel", "a debugger waits for the word"),
-    ("MRC of the debug channel", "a debugger waits for the word"),
-];
+const CALLOUTS: &[(&str, &str)] = &[];
 /// The forms at which a region ends.
 const EXITS: &[(&str, &str)] = &[
     ("MCR that waits for an interrupt", "waits for an interrupt"),
-    ("SMC", "takes an exception to Monitor mode"),
-    ("WFE", "waits for an event"),
     ("WFI", "waits for an interrupt"),
 ];
 /// Suffix of the data-processing and LDM forms that restore the CPSR.
 const EXCEPTION_RETURN: &str = " exception return";
 /// The number of the FPSCR in VMRS and VMSR.
 const FPSCR: u32 = 1;
-/// The forms that call a helper, apart from those that restore the CPSR.
+/// The forms that call a helper.
 const HELPERS: &[(&str, &str)] = &[
     ("BKPT", "takes a breakpoint exception"),
+    ("CDP of Wireless MMX", "calculates in a coprocessor"),
+    ("CDP2 of Wireless MMX", "calculates in a coprocessor"),
     ("ERET", "returns from an exception"),
     ("HVC", "takes an exception to Hyp mode"),
-    ("MCR", "writes a system register"),
+    ("LDC of Wireless MMX", "loads a register of a coprocessor"),
+    ("MCR of Wireless MMX", "writes a register of a coprocessor"),
+    ("MCR of a control register", "decides how code executes"),
+    ("MCR of a debug register", "sends a word to a debugger"),
+    ("MCR of the TLB", "ends translations"),
     ("MCRR", "writes a system register"),
-    ("MRC", "reads a system register"),
+    ("MRC of Wireless MMX", "reads a register of a coprocessor"),
+    (
+        "MRC of a control register",
+        "has a value that depends on others",
+    ),
+    ("MRC of a debug register", "takes a word from a debugger"),
     ("MRRC", "reads a system register"),
     (
         "POP of User registers",
@@ -303,16 +334,10 @@ const HELPERS: &[(&str, &str)] = &[
     ("SEV", "signals an event to other CPUs"),
     ("SEVL", "sets the event register"),
     ("SRS", "stores to the stack of another mode"),
+    ("STC of Wireless MMX", "stores a register of a coprocessor"),
     ("SVC", "takes a supervisor call exception"),
     ("VJCVT.S32.F64", "converts modulo 2^32"),
-    (
-        "VMRS of a system register",
-        "can trap to a more privileged mode",
-    ),
-    (
-        "VMSR of a system register",
-        "can disable the extension registers",
-    ),
+    ("WFE", "takes an event, or waits for one"),
     (
         "data processing with RRX of the PC",
         "is an unusual operand",
@@ -329,8 +354,8 @@ struct Census {
     forms: BTreeMap<String, Form>,
     /// Classes of the UNPREDICTABLE encodings.
     unpredictable: BTreeMap<String, Form>,
-    /// Forms with an encoding that the interpreter treats as undefined.
-    undefined: BTreeMap<String, u32>,
+    /// Classes of the encodings that the interpreter treats as undefined.
+    undefined: BTreeMap<String, Form>,
 }
 
 /// CPUs that together implement every instruction, in a mode that may
@@ -346,8 +371,12 @@ fn cpus() -> Vec<TestEnv> {
 /// A CPU in Supervisor mode with addresses of RAM in all registers.
 fn privileged(profile: Aarch32CoreProfile) -> TestEnv {
     let mut env = TestEnv::with_profile(profile);
+    env.takes_exceptions = true;
     if profile.isa == Aarch32Isa::V8A32 {
         env.enable_extensions();
+    }
+    if profile.has_xscale_acc0() {
+        env.cpu.xscale.cpar = 3;
     }
     env.cpu.change_mode(ProcessorMode::Supervisor);
     env.cpu.cpsr.mode = ProcessorMode::Supervisor as u8;
@@ -358,7 +387,7 @@ fn privileged(profile: Aarch32CoreProfile) -> TestEnv {
 }
 
 /// The variant of a form whose class differs from that of the plain one.
-fn variant(insn: &DecodedInsn, op: &Op) -> &'static str {
+fn variant(insn: &DecodedInsn, op: &Op, profile: Aarch32CoreProfile) -> &'static str {
     let raw = insn.raw;
     let thumb = insn.state.is_thumb();
     let is_conditional = raw >> 28 != 15;
@@ -370,13 +399,39 @@ fn variant(insn: &DecodedInsn, op: &Op) -> &'static str {
             USER_REGISTERS
         };
     }
+    let moves_accumulator = matches!(
+        op,
+        Op::Accumulate { .. } | Op::ReadAccumulator { .. } | Op::WriteAccumulator { .. }
+    );
+    if moves_accumulator {
+        return " of an accumulator";
+    }
     let saved_status_bit = if thumb { 20 } else { 22 };
     match insn.mnemonic {
+        Mnemonic::CDP
+        | Mnemonic::CDP2
+        | Mnemonic::LDC
+        | Mnemonic::STC
+        | Mnemonic::MCR
+        | Mnemonic::MRC
+        | Mnemonic::MCRR
+        | Mnemonic::MRRC
+            if raw >> 8 & 15 < 2 && profile.has_xscale_acc0() =>
+        {
+            " of Wireless MMX"
+        }
+        Mnemonic::WFE | Mnemonic::WFI | Mnemonic::SEV | Mnemonic::SEVL if *op == Op::Nop => {
+            " before ARMv6"
+        }
         Mnemonic::MRS | Mnemonic::MSR if raw >> saved_status_bit & 1 != 0 => " SPSR",
         Mnemonic::VMRS | Mnemonic::VMSR if raw >> 16 & 15 != FPSCR => " of a system register",
         Mnemonic::MCR if raw & 0x00ef_0fff == 0x0007_0f90 => " that waits for an interrupt",
-        Mnemonic::MCR | Mnemonic::MRC if raw >> 8 & 15 == 14 && matches!(op, Op::Callout(_)) => {
-            " of the debug channel"
+        // CP14 without Jazelle has no registers.
+        Mnemonic::MCR | Mnemonic::MRC if raw >> 8 & 15 == 14 && profile.has_jazelle_dbx() => {
+            " of a debug register"
+        }
+        Mnemonic::MCR | Mnemonic::MRC if raw >> 8 & 15 == 15 => {
+            cp15_variant(insn, profile.is_pre_v6())
         }
         Mnemonic::B
         | Mnemonic::BL
@@ -389,6 +444,39 @@ fn variant(insn: &DecodedInsn, op: &Op) -> &'static str {
         _ if is_data_processing_return(insn) => EXCEPTION_RETURN,
         _ if op.is_control() && !op.is_served() => " to PC",
         _ => "",
+    }
+}
+
+/// The variant of a transfer of CP15 that the runtime executes: maintenance of
+/// the TLB, or a register that decides how code executes or whose value depends
+/// on others.
+fn cp15_variant(insn: &DecodedInsn, is_pre_v6: bool) -> &'static str {
+    let field = |lsb: u32, mask: u32| insn.raw >> lsb & mask;
+    let register = (field(16, 15), field(21, 7), field(0, 15), field(5, 7));
+    let is_read = insn.mnemonic == Mnemonic::MRC;
+    let is_control_register = match register {
+        // TTBR0, DACR and CONTEXTIDR select an address space that the CPU may
+        // have used before. The thread IDs change nothing.
+        (2 | 3, 0, 0, 0) | (13, 0, 0, 1..=4) => false,
+        (8 | 10, ..) if !is_read => return " of the TLB",
+        (1 | 2 | 3 | 13, ..) if !is_read => true,
+        (9 | 15, ..) if !is_read && is_pre_v6 => true,
+        // PMCNTENSET and PMCNTENCLR.
+        (9, 0, 12, 1 | 2) => !is_read,
+        // CPACR and the registers of the Security Extensions.
+        (1, 0, 0, 2) | (1, 0, 1, _) => true,
+        // ID_ISAR5 and ID_ISAR6.
+        (0, 0, 2, 5 | 7) => !is_pre_v6,
+        // HCR, HCPTR, HSTR, HSCTLR, HVBAR and HSR.
+        (1, 4, 1, 0 | 2 | 3) | (1 | 12, 4, 0, 0) | (5, 4, 2, 0) => is_read,
+        // The TCM regions of the ARM926EJ-S.
+        (9, 0, 1, _) => is_read && is_pre_v6,
+        _ => false,
+    };
+    if is_control_register {
+        " of a control register"
+    } else {
+        ""
     }
 }
 
@@ -499,6 +587,9 @@ fn is_unpredictable_a32(raw: u32) -> bool {
             let is_of_user = raw >> 28 != 15 && raw >> 22 & 1 != 0 && !is_return;
             raw & 0xffff == 0 || base == 15 || has_writeback && (is_of_user || raw >> base & 1 != 0)
         }
+        // The numbers of the Wireless MMX registers go up to 15.
+        0b110 if field(8) < 2 => field(16) == 15,
+        0b111 if field(8) < 2 => raw >> 4 & 1 != 0 && field(12) == 15,
         0b110 | 0b111 => names_pc,
         _ => false,
     }
@@ -550,19 +641,17 @@ impl Census {
         trial.load(CODE, bytes);
         let config = region_config(&mut trial);
         let thumb = trial.cpu.cpsr.t;
+        let start = Start::of_jump(u64::from(CODE | u32::from(thumb)));
         let mut raw = [0; 4];
         raw[..bytes.len()].copy_from_slice(bytes);
         let word = u32::from_le_bytes(raw);
         let known = KnownCode {
-            is_compiled: |_| false,
+            is_compiled: |_, _| false,
             is_unpairable: |_| false,
         };
-        let Some(discovery) = discover(&mut trial, &config, CODE, thumb, known) else {
+        let Some(discovery) = discover(&mut trial, &config, start, known) else {
             self.forms
                 .insert("undiscovered".to_string(), (Class::Reject, word));
-            return;
-        };
-        let Some(insn) = &discovery.decoded[0] else {
             return;
         };
         let op = &discovery.region.blocks[0].insns[0].op;
@@ -573,26 +662,30 @@ impl Census {
             region::Class::Callout => Class::Callout,
             region::Class::Exit => Class::Exit,
         };
-        let set = match (thumb, insn.size) {
+        let set = match (thumb, bytes.len()) {
             (false, _) => "A32",
             (true, 2) => "T16",
             (true, _) => "T32",
         };
-        let name = if !thumb && insn.raw & 0x0e00_0fff == 0x0000_006f {
-            // One form for all operations: the carry shifted into the PC.
-            "A32 data processing with RRX of the PC".to_string()
-        } else {
-            let mnemonic = insn.mnemonic.as_str().to_uppercase();
-            format!("{set} {mnemonic}{}", variant(insn, op))
-        };
-        if class != Class::Native && !Self::is_defined(&mut trial) {
-            self.undefined.insert(name, word);
-            return;
-        }
-        let forms = if is_unpredictable(insn) {
-            &mut self.unpredictable
-        } else {
-            &mut self.forms
+        let (name, forms) = match &discovery.decoded[0] {
+            None => (format!("{set} without a decoding"), &mut self.undefined),
+            Some(insn) => {
+                let name = if !thumb && insn.raw & 0x0e00_0fff == 0x0000_006f {
+                    // One form for all operations: the carry shifted into the PC.
+                    "A32 data processing with RRX of the PC".to_string()
+                } else {
+                    let mnemonic = insn.mnemonic.as_str().to_uppercase();
+                    format!("{set} {mnemonic}{}", variant(insn, op, config.profile))
+                };
+                let forms = if class != Class::Native && !Self::is_defined(&trial) {
+                    &mut self.undefined
+                } else if is_unpredictable(insn) {
+                    &mut self.unpredictable
+                } else {
+                    &mut self.forms
+                };
+                (name, forms)
+            }
         };
         let form = forms.entry(name).or_insert((class, word));
         if class >= form.0 {
@@ -602,9 +695,11 @@ impl Census {
 
     /// Whether the interpreter does not take an undefined instruction
     /// exception.
-    fn is_defined(env: &mut TestEnv) -> bool {
-        interpret(env, 1);
-        !env.event.as_ref().is_some_and(|event| {
+    fn is_defined(env: &TestEnv) -> bool {
+        let mut trial = env.clone();
+        trial.takes_exceptions = false;
+        interpret(&mut trial, 1);
+        !trial.event.as_ref().is_some_and(|event| {
             event.contains("Undefined") || event.starts_with("decode") || event.contains("Unknown")
         })
     }
@@ -614,8 +709,6 @@ impl Census {
         for (name, form) in &self.unpredictable {
             self.forms.entry(name.clone()).or_insert(*form);
         }
-        self.undefined
-            .retain(|name, _| !self.forms.contains_key(name));
     }
 
     /// Prints the number of `forms` of the instruction set `set` in each
@@ -637,14 +730,7 @@ impl Census {
     fn report(&self, guest: &str, set: &str) {
         Self::print_counts(guest, set, &self.forms);
         Self::print_counts(&format!("{guest}-unpredictable"), set, &self.unpredictable);
-        let undefined = self
-            .undefined
-            .iter()
-            .filter(|(name, _)| name.starts_with(set));
-        println!(
-            "  {} more forms are undefined on these CPUs",
-            undefined.clone().count()
-        );
+        Self::print_counts(&format!("{guest}-undefined"), set, &self.undefined);
         if let Some(listed) = std::env::var_os("RAX_A32_CENSUS") {
             let lists_native = listed == "all";
             let print = |forms: &BTreeMap<String, Form>, suffix: &str| {
@@ -656,17 +742,15 @@ impl Census {
             };
             print(&self.forms, "");
             print(&self.unpredictable, " (unpredictable)");
-            for (name, word) in undefined {
-                println!("  Undefined {name} {word:#010x}");
-            }
+            print(&self.undefined, " (undefined)");
         }
     }
 
     /// Checks that the interpreter runs only the forms in [`EXITS`] and
-    /// [`CALLOUTS`], and that only those in [`HELPERS`] and exception returns
-    /// always call a helper. A host without an optional extension may call one
-    /// for other forms, too, and these CPUs call one for `more_helpers`. Any
-    /// UNPREDICTABLE encoding may call one.
+    /// [`CALLOUTS`], and that only those in [`HELPERS`] always call a helper. A
+    /// host without an optional extension may call one for other forms, too, and
+    /// these CPUs call one for `more_helpers`. Any UNPREDICTABLE encoding may
+    /// call one.
     fn check(&self, more_helpers: &[(&str, &str)]) {
         let has_extensions = host_has_every_extension();
         let mut unexpected = Vec::new();
@@ -680,11 +764,14 @@ impl Census {
                 unexpected.push(format!("UNPREDICTABLE {name} {word:#010x} is {class:?}"));
             }
         }
+        for (name, (class, word)) in &self.undefined {
+            if *class != Class::Helper {
+                unexpected.push(format!("undefined {name} {word:#010x} is {class:?}"));
+            }
+        }
         for (name, (class, word)) in &self.forms {
             let is_in = |list: &[(&str, &str)]| is_in(name, list);
-            let form = name.split_once(' ').map_or("", |(_, form)| form);
-            let calls_helper =
-                is_in(HELPERS) || is_in(more_helpers) || form.ends_with(EXCEPTION_RETURN);
+            let calls_helper = is_in(HELPERS) || is_in(more_helpers);
             let expected = if is_in(EXITS) {
                 Class::Exit
             } else if is_in(CALLOUTS) {
@@ -737,10 +824,12 @@ impl Census {
                 env.cpu.regs[..15].fill(0x3000 + offset);
                 env.cpu.regs[15] = pc;
                 env.cpu.spsr_svc = Psr::from_u32(RETURN);
-                let mut trial = env.clone();
-                if !Self::is_defined(&mut trial) {
+                env.cpu.send_event(true);
+                if !Self::is_defined(&env) {
                     continue;
                 }
+                let mut trial = env.clone();
+                interpret(&mut trial, 1);
                 // The instructions after it are zero, wherever it leads to.
                 let stats = check(&env, 200, &|| format!("{name} {word:#010x}"));
                 runs += 1;
@@ -759,6 +848,39 @@ impl Census {
             }
             assert_ne!(runs, 0, "{name} {word:#010x} is undefined on each CPU");
             assert!(is_shown, "{name} {word:#010x} faults on each CPU");
+        }
+    }
+
+    /// Runs each undefined form with a handler for its exception. The runtime
+    /// has to raise the exception, and native code goes on in the handler.
+    fn run_undefined(&self, cpus: &[TestEnv]) {
+        const PROGRAM: u32 = 0x1000;
+        /// The instruction and 30 rounds of the handler.
+        const BUDGET: u32 = 61;
+        for (name, (_, word)) in &self.undefined {
+            let mut runs = 0;
+            for cpu in cpus {
+                let mut env = cpu.clone();
+                env.move_ram(0);
+                env.load_words(4, &[0xe281_1001, 0xeaff_fffd]); // add r1, r1, #1; b .-4
+                env.load_words(PROGRAM, &[*word]);
+                env.cpu.cpsr.t = !name.starts_with("A32");
+                env.cpu.regs[..15].fill(0x3000);
+                env.cpu.regs[15] = PROGRAM;
+                if Self::is_defined(&env) {
+                    continue;
+                }
+                env.takes_exceptions = true;
+                let stats = check(&env, BUDGET, &|| format!("{name} {word:#010x}"));
+                let steps = stats.callouts + stats.interpreted_instructions;
+                assert_eq!(
+                    (stats.exceptions, steps, stats.native_instructions),
+                    (1, 0, 60),
+                    "{name} {word:#010x}: {stats:?}"
+                );
+                runs += 1;
+            }
+            assert_ne!(runs, 0, "{name} {word:#010x} is defined on each CPU");
         }
     }
 }
@@ -867,6 +989,7 @@ fn a32_census() {
     census.report("a32", "A32");
     census.check(&[]);
     census.run_helpers(&cpus());
+    census.run_undefined(&cpus());
     assert!(census.forms.len() > 440);
 }
 
@@ -877,6 +1000,16 @@ fn census_of_older_architectures() {
     let profiles = [
         ("v4t", Aarch32CoreProfile::for_isa(Aarch32Isa::V4T), 100),
         ("v5te", Aarch32CoreProfile::arm926ejs(true), 160),
+        (
+            "xscale",
+            Aarch32CoreProfile::for_isa(Aarch32Isa::Xscale),
+            120,
+        ),
+        (
+            "iwmmxt2",
+            Aarch32CoreProfile::for_isa(Aarch32Isa::Iwmmxt2),
+            120,
+        ),
         ("v6", Aarch32CoreProfile::arm1136_v6(), 200),
         ("v6k", Aarch32CoreProfile::arm1176_v6k(), 200),
         ("v7a-base", Aarch32CoreProfile::cortex_a9_v7a(), 400),
@@ -901,7 +1034,9 @@ fn census_of_older_architectures() {
                 "must not write the Q flag, which these CPUs do not have",
             )]
         });
-        census.run_helpers(&[env]);
+        let cpus = [env];
+        census.run_helpers(&cpus);
+        census.run_undefined(&cpus);
         let forms = census.forms.len();
         assert!(forms > least, "{name}: {forms} forms");
     }
@@ -1035,5 +1170,6 @@ fn thumb_census() {
     census.report("t32", "T32");
     census.check(&[]);
     census.run_helpers(&cpus());
+    census.run_undefined(&cpus());
     assert!(census.forms.len() > 470);
 }

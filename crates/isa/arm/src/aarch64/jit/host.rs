@@ -309,13 +309,7 @@ pub(super) fn general_access(word: u32) -> Option<ArmHostAccess> {
             || word & 0x3fa0_7c00 == 0x08a0_7c00
             || word & 0xbfa0_7c00 == 0x0820_7c00)
     {
-        // Atomic memory operations and SWP, CAS, then CASP. The registers of a
-        // pair have to be host registers.
-        let is_pair = word & 0xbfa0_7c00 == 0x0820_7c00;
-        let pairs = [word & 31, word >> 16 & 31];
-        if is_pair && pairs.iter().any(|first| matches!(first, 18 | 28 | 30)) {
-            return None;
-        }
+        // Atomic memory operations and SWP, CAS, then CASP.
         (direct, 0)
     } else if host_features.atomics && word & 0x3fa0_7c00 == 0x0800_7c00
         || host_features.exclusive_pairs && word & 0xbfa0_0000 == 0x8820_0000
@@ -584,6 +578,8 @@ mod tests {
                 (0xb8e1_03fe, 0xb8e1_001e, Address::Direct(sp), false),
                 // casp x2, x3, x4, x5, [x6]
                 (0x4822_7cc4, 0x4822_7c04, Address::Direct(x(6)), false),
+                // casp x18, x19, x30, xzr, [x6]
+                (0x4832_7cde, 0x4832_7c1e, Address::Direct(x(6)), false),
                 // ldaxrb w1, [x1]
                 (0x085f_fc21, 0x085f_fc01, Address::Direct(x(1)), false),
                 // stlxr w30, x2, [sp]
@@ -612,7 +608,7 @@ mod tests {
             0xf940_0020, // ldr x0, [x1]
             0xf840_0020, // ldur x0, [x1]
             0xc87f_0040, // ldxp x0, x0, [x2], which is UNDEFINED
-            0x4832_7cc4, // casp x18, x19, x4, x5, [x6]
+            0x4823_7cc4, // casp x3, x4, x4, x5, [x6], which is UNDEFINED
             0xf8a0_4820, // prfm
         ] {
             assert_eq!(general_access(word), None, "{word:#010x}");

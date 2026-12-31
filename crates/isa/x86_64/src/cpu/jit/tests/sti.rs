@@ -272,9 +272,11 @@ fn jit_sti_verify_compares_and_adopts_interrupt_shadow_state() {
     assert!(!vcpu.can_inject_interrupt());
 }
 
+/// The shadow ends behind the next instruction, which native code executes unless
+/// the owner of the CPU waits for the window that opens there.
 #[test]
-fn jit_sti_shadow_forces_the_following_instruction_out_of_native_execution() {
-    // STI at CPL 3 with IOPL 3 leaves the region.
+fn native_code_goes_on_in_the_shadow_of_sti_unless_somebody_waits_for_its_end() {
+    // STI at CPL 3 with IOPL 3 leaves the region. NOP; JMP to the HLT; HLT
     let memory = memory_with_code(&[0xFB, 0x90, 0xEB, 0x00, 0xF4]);
     let mut vcpu = test_vcpu(memory);
     vcpu.sregs.cs.selector = 3;
@@ -287,10 +289,19 @@ fn jit_sti_shadow_forces_the_following_instruction_out_of_native_execution() {
 
     assert_eq!(vcpu.regs.rip, 1);
     assert!(vcpu.interrupt_inhibit);
+    vcpu.request_interrupt_window(true);
     assert!(!vcpu.jit_try_block().unwrap());
     assert_eq!(vcpu.regs.rip, 1);
     assert!(vcpu.interrupt_inhibit);
 
+    vcpu.request_interrupt_window(false);
+    assert!(vcpu.jit_try_block().unwrap());
+    assert_eq!(vcpu.regs.rip, 4);
+    assert!(!vcpu.interrupt_inhibit);
+    assert!(vcpu.can_inject_interrupt());
+
+    vcpu.regs.rip = 1;
+    vcpu.interrupt_inhibit = true;
     assert!(vcpu.step().unwrap().is_none());
     assert_eq!(vcpu.regs.rip, 2);
     assert!(!vcpu.interrupt_inhibit);

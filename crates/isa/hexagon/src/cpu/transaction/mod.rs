@@ -56,6 +56,9 @@ pub(crate) struct PacketEffects {
     finished: Option<FinishedPacket>,
 }
 
+/// Addresses and old bytes of stores.
+pub(super) type StoreLog = Mutex<Vec<(u64, Vec<u8>)>>;
+
 impl HexagonVcpu {
     /// Ordinary reads and the public register API observe packet-entry state.
     pub(crate) fn old_regs(&self) -> &HexagonRegisters {
@@ -252,6 +255,20 @@ impl HexagonVcpu {
         timer
     }
 
+    /// Keep the bytes in front of a store that does not wait for the end of a
+    /// packet, if somebody wants to take it back.
+    pub(crate) fn note_store(&self, address: u64, bytes: usize) {
+        let Some(log) = &self.store_log else {
+            return;
+        };
+        let mut data = vec![0; bytes];
+        let read = self.monitor.read_protected(&self.mem, address, &mut data);
+        if read.is_ok() {
+            let mut log = log.lock().expect("Hexagon store log");
+            log.push((address, data));
+        }
+    }
+
     pub(crate) fn write_packet_memory(&self, address: u64, data: &[u8]) -> Result<()> {
         self.require_ram_span(address, data.len())?;
         // A fault after an MMIO output would be too late to cancel it.
@@ -266,6 +283,7 @@ impl HexagonVcpu {
                     data: data.to_vec(),
                 });
         } else {
+            self.note_store(address, data.len());
             self.monitor
                 .write(&self.mem, address, data)
                 .map_err(Error::from)?;

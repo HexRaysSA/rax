@@ -82,6 +82,7 @@ pub(super) fn install(cpu: &mut X86_64Vcpu, entries: &[u64]) {
 /// Returns the retired instructions.
 pub(super) fn run_chain(cpu: &mut X86_64Vcpu, max_hops: usize, stride: u64) -> u64 {
     let (rip, before) = (cpu.regs.rip, cpu.insn_count);
+    let exceptions = cpu.exception_entries;
     let key = cpu.jit_cache_key(rip);
     let region = cpu.jit_cache.get(&key).cloned().flatten();
     let region = region.unwrap_or_else(|| panic!("no region at {rip:#x}"));
@@ -91,7 +92,8 @@ pub(super) fn run_chain(cpu: &mut X86_64Vcpu, max_hops: usize, stride: u64) -> u
     cpu.jit_run_fast_chain(&region, rip, key.1, &mut batch, max_hops, limit)
         .expect("nothing records this CPU");
     let retired = cpu.insn_count - before;
-    assert_eq!(batch, retired);
+    // An exception uses up the limit like an instruction.
+    assert_eq!(batch, retired + cpu.exception_entries - exceptions);
     retired
 }
 
@@ -791,40 +793,73 @@ fn segment_loads_are_part_of_the_chain() {
     }
 }
 
-/// The chain ends behind a load of SS, which delays interrupts, and behind one
-/// that changes whether the segments of 32-bit code are flat.
+/// `segment_calls` with a `body` that loads `selector` from EAX.
+fn selector_calls(mode: Mode, selector: u64, body: &[u8]) -> Machine {
+    let mut machine = segment_calls(mode, 3, 0x5000, body);
+    machine.cpu.regs.rax = selector;
+    machine
+}
+
+/// A load of SS delays interrupts up to the end of the next instruction. The chain
+/// goes on behind it, and the CPU has the delay if it ends there.
+#[test]
+fn a_load_of_the_stack_segment_is_part_of_the_chain() {
+    const SELECTOR: u64 = 0x10;
+    // MOV ESI, EAX; MOV SS, EAX; HLT
+    const HALTING: [u8; 5] = [0x89, 0xC6, 0x8E, 0xD0, 0xF4];
+    // MOV ESI, EAX; MOV SS, EAX; NOP; NOP; NOP
+    const CONTINUING: [u8; 7] = [0x89, 0xC6, 0x8E, 0xD0, 0x90, 0x90, 0x90];
+
+    for mode in [Mode::Long, Mode::Protected32] {
+        for body in [&HALTING[..], &CONTINUING] {
+            let machine = || selector_calls(mode, SELECTOR, body);
+            let case = (mode, body);
+            let (mut machine, mut direct) = (machine(), machine());
+            let cpu = &mut machine.cpu;
+            install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+            if body == CONTINUING && mode == Mode::Long {
+                // The region ends behind the native load.
+                install(cpu, &[FUNCTIONS[0] + 4]);
+            }
+            let retired = run_chain(cpu, 128, u64::MAX);
+            for _ in 0..retired {
+                direct.cpu.step().unwrap();
+            }
+            direct.cpu.materialize_flags();
+            assert_eq!(state(cpu), state(&direct.cpu), "{case:?}");
+            assert_eq!(segment_state(cpu), segment_state(&direct.cpu), "{case:?}");
+            assert_eq!(cpu.interrupt_inhibit, body == HALTING, "{case:?}");
+            assert_eq!(direct.cpu.interrupt_inhibit, body == HALTING, "{case:?}");
+            // Only the HLT is left.
+            direct.cpu.step().unwrap();
+            assert!(direct.cpu.halted, "{case:?}: {retired}");
+        }
+    }
+}
+
+/// The regions behind a load that changes whether the segments of 32-bit code are
+/// flat are other ones.
 #[test]
 fn a_segment_load_can_end_the_chain() {
-    let ends = [
-        // MOV SS, EAX; NOP; NOP; NOP
-        (Mode::Long, 0xD0, 0x10),
-        (Mode::Protected32, 0xD0, 0x10),
-        // MOV ES, EAX; NOP; NOP; NOP
-        (Mode::Protected32, 0xC0, FIRST_SEGMENT),
-    ];
-    for (mode, modrm, selector) in ends {
-        let machine = || {
-            let mut machine = segment_calls(mode, 3, 0x5000, &[0x8E, modrm, 0x90, 0x90, 0x90]);
-            machine.cpu.regs.rax = selector;
-            machine
-        };
-        let case = (mode, modrm);
-        let (mut machine, mut direct) = (machine(), machine());
-        let cpu = &mut machine.cpu;
-        install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
-        assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{case:?}");
-        assert_eq!(cpu.regs.rip, FUNCTIONS[0] + 2, "{case:?}");
-        direct.cpu.step().unwrap();
-        direct.cpu.step().unwrap();
-        direct.cpu.materialize_flags();
-        assert_eq!(state(cpu), state(&direct.cpu), "{case:?}");
-        assert_eq!(segment_state(cpu), segment_state(&direct.cpu), "{case:?}");
-        assert_eq!(cpu.interrupt_inhibit, modrm == 0xD0, "{case:?}");
+    // MOV ES, EAX; NOP; NOP; NOP
+    let machine = || {
+        let body = [0x8E, 0xC0, 0x90, 0x90, 0x90];
+        selector_calls(Mode::Protected32, FIRST_SEGMENT, &body)
+    };
+    let (mut machine, mut direct) = (machine(), machine());
+    let cpu = &mut machine.cpu;
+    install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
+    assert_eq!(run_chain(cpu, 128, u64::MAX), 2);
+    assert_eq!(cpu.regs.rip, FUNCTIONS[0] + 2);
+    direct.cpu.step().unwrap();
+    direct.cpu.step().unwrap();
+    direct.cpu.materialize_flags();
+    assert_eq!(state(cpu), state(&direct.cpu));
+    assert_eq!(segment_state(cpu), segment_state(&direct.cpu));
 
-        run(&mut machine);
-        run_direct(&mut direct);
-        assert_eq!(state(&machine.cpu), state(&direct.cpu), "{case:?}");
-    }
+    run(&mut machine);
+    run_direct(&mut direct);
+    assert_eq!(state(&machine.cpu), state(&direct.cpu));
 }
 
 /// The first load of a segment sets a bit of its descriptor. If that is on a page
@@ -836,14 +871,14 @@ fn a_segment_load_that_writes_to_a_page_with_code_ends_the_chain() {
     // MOV FS, EAX; ADD EDX, FS:[ESI]; NOP
     const BODY: [u8; 6] = [0x8E, 0xE0, 0x64, 0x03, 0x16, 0x90];
 
-    for (mode, retired) in [(Mode::Long, 1), (Mode::Protected32, 2)] {
+    for mode in [Mode::Long, Mode::Protected32] {
         let mut machine = segment_calls(mode, 3, TABLE, &BODY);
         let cpu = &mut machine.cpu;
         install(cpu, &[CODE, FUNCTIONS[0], FUNCTIONS[1], FUNCTIONS[2]]);
-        assert_eq!(run_chain(cpu, 128, u64::MAX), retired, "{mode:?}");
-        let end = FUNCTIONS[0] + 2 * (retired - 1);
+        assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{mode:?}");
+        let end = FUNCTIONS[0] + 2;
         assert_eq!(cpu.regs.rip, end, "{mode:?}");
-        assert_eq!(cpu.mmu.has_smc_dirty(), retired == 2, "{mode:?}");
+        assert!(cpu.mmu.has_smc_dirty(), "{mode:?}");
         if mode == Mode::Protected32 {
             // A callout waits for the run loop as well then.
             cpu.regs.rip = FUNCTIONS[0];
@@ -1052,8 +1087,8 @@ fn a_system_return_that_sets_tf_ends_the_chain() {
 }
 
 /// The table has an entry for the function that a store changes through another
-/// mapping of its page. The chain ends in front of the store, and the entries go
-/// behind it.
+/// mapping of its page. The chain ends behind the store, and the run loop removes
+/// the entries.
 #[test]
 fn a_store_to_code_ends_the_chain() {
     let mut machine = calls(Mode::Long, 1000);
@@ -1074,9 +1109,9 @@ fn a_store_to_code_ends_the_chain() {
     }
     cpu.regs.rsi = ALIAS + FUNCTIONS[1];
     let retired = run_chain(cpu, 128, 100 * PASS);
-    assert_eq!((retired, cpu.regs.rip), (0, FUNCTIONS[0]));
+    assert_eq!((retired, cpu.regs.rip), (1, FUNCTIONS[0] + 4));
     assert_eq!(cpu.jit_chain.len(), filled);
-    assert!(matches!(cpu.step(), Ok(None)));
+    assert!(cpu.mmu.has_smc_dirty());
     cpu.drain_smc();
     assert_eq!(cpu.jit_chain.len(), 0);
 }
@@ -1224,10 +1259,10 @@ fn mxcsr_transfers_are_part_of_the_chain() {
     }
 }
 
-/// Other exception masks select other regions, so the chain ends behind the
-/// instruction. A region with vector registers can end in front of it.
+/// Other exception masks select other regions. The chain ends behind the
+/// instruction as long as there is none.
 #[test]
-fn a_load_of_other_exception_masks_ends_the_chain() {
+fn a_load_of_other_exception_masks_selects_other_regions() {
     for mode in [Mode::Long, Mode::Protected32] {
         let mut machine = mxcsr_calls(mode, 1000, RELOAD);
         let cpu = &mut machine.cpu;
@@ -1245,7 +1280,22 @@ fn a_load_of_other_exception_masks_ends_the_chain() {
         assert_eq!(run_chain(cpu, 128, u64::MAX), 2, "{mode:?}");
         assert_eq!(cpu.regs.rip, FUNCTIONS[0] + 3, "{mode:?}");
         assert_eq!(cpu.mxcsr, unmasked, "{mode:?}");
-        // The run loop finds or compiles the regions for the new masks.
+
+        while cpu.regs.rip != CODE {
+            cpu.step().unwrap();
+        }
+        cpu.materialize_flags();
+        let behind = FUNCTIONS[0] + 3;
+        // The first pass is that of an MXCSR with other masks.
+        install(
+            cpu,
+            &[CODE, FUNCTIONS[0], behind, FUNCTIONS[1], FUNCTIONS[2]],
+        );
+        cpu.mxcsr = 0x1F80;
+        let retired = run_chain(cpu, 128, 100 * PASS);
+        assert!(retired >= 100 * PASS, "{mode:?}: {retired}");
+        assert_eq!(cpu.mxcsr & 0x1F80, unmasked, "{mode:?}");
+        // The run loop finds or compiles the other ones.
         run(&mut machine);
         assert_eq!(machine.cpu.regs.rdi as u32, 0, "{mode:?}");
         assert_eq!(machine.cpu.mxcsr & 0x1F80, unmasked, "{mode:?}");

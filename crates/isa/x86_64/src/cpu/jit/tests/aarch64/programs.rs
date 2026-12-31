@@ -519,8 +519,9 @@ const DIRTY: u64 = 0x40;
 /// Two new machines for programs that run after `configure`.
 ///
 /// `RAX_JIT_VERIFY` copies the page of an operand before the instruction can
-/// fault, which may mark its translation as accessed. All of them are marked
-/// from the beginning then.
+/// fault, which may mark its translation as accessed. It restores the pages that
+/// a run has written to, and one of them can be a page table whose entries the
+/// run has marked. All of them are accessed and dirty from the beginning then.
 pub(super) fn machines(mode: Mode, configure: fn(&mut X86_64Vcpu)) -> Pair {
     let mut pair = Pair::new(mode);
     configure(&mut pair.native.cpu);
@@ -531,7 +532,7 @@ pub(super) fn machines(mode: Mode, configure: fn(&mut X86_64Vcpu)) -> Pair {
                 if entry & PRESENT != 0 {
                     machine
                         .memory
-                        .write_obj(entry | ACCESSED, address)
+                        .write_obj(entry | ACCESSED | DIRTY, address)
                         .expect("a mapped table");
                 }
             }

@@ -138,6 +138,7 @@ fn decode(mode: X86LiftMode, bytes: &[u8]) -> Option<Encoding> {
 }
 
 impl Extensions {
+    #[inline]
     pub(crate) fn of(cpu: &X86_64Vcpu) -> Self {
         Self {
             apx: cpu.apx,
@@ -154,24 +155,24 @@ impl Extensions {
     }
 
     /// The extensions and the unavailable registers as 12 bits of a region key.
+    ///
+    /// The run loop needs it in front of every region and interpreted branch. A
+    /// loop over an array would become vector code that takes several times as
+    /// long.
+    #[inline]
     pub(crate) fn key(&self) -> u64 {
-        [
-            self.apx,
-            self.sse4a,
-            self.xeon_phi,
-            self.vp2intersect,
-            self.media,
-            self.vminmax,
-            self.saturating,
-            self.tbm,
-            !self.vectors.mmx,
-            !self.vectors.xmm,
-            !self.vectors.ymm,
-            !self.vectors.zmm,
-        ]
-        .into_iter()
-        .enumerate()
-        .fold(0, |key, (bit, is_set)| key | (u64::from(is_set) << bit))
+        u64::from(self.apx)
+            | u64::from(self.sse4a) << 1
+            | u64::from(self.xeon_phi) << 2
+            | u64::from(self.vp2intersect) << 3
+            | u64::from(self.media) << 4
+            | u64::from(self.vminmax) << 5
+            | u64::from(self.saturating) << 6
+            | u64::from(self.tbm) << 7
+            | u64::from(!self.vectors.mmx) << 8
+            | u64::from(!self.vectors.xmm) << 9
+            | u64::from(!self.vectors.ymm) << 10
+            | u64::from(!self.vectors.zmm) << 11
     }
 
     /// Whether the CPU raises #UD or #NM for `bytes`, which the lifter

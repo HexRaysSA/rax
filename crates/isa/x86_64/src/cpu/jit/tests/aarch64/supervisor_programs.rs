@@ -288,7 +288,8 @@ impl Generator {
                 }
                 code
             }
-            33 => vec![0x31, 0xC9, 0x0F, 0x01, 0xD0], // XOR ECX, ECX; XGETBV
+            // MOV ECX, 0 or 1; XGETBV
+            33 => vec![0xB9, random.pick(&[0, 1, 1]), 0, 0, 0, 0x0F, 0x01, 0xD0],
             34 => {
                 // XOR ECX, ECX; XOR EDX, EDX; MOV EAX, features; XSETBV
                 let features = random.pick(&[7u32, 0x2E7, 3, 5]);

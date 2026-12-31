@@ -1,22 +1,34 @@
 //! Runs firmware in native slices between the platform's actions.
 //!
 //! The platform acts at instruction boundaries: it samples interrupt lines,
-//! runs hooks at known PCs and publishes the PC and the counter that devices
-//! read. A slice ends before the next instruction at which one of these can
-//! happen, and [`GscVcpu::step_slice`] then executes it with the interpreter.
+//! runs hooks at known PCs and resets the hart. A slice ends at the next
+//! boundary where one of these can happen. For an instruction in a slice that
+//! accesses a device, the memory publishes the PC and the counter that devices
+//! read.
 
 use std::ops::ControlFlow;
 
 use super::*;
 use crate::riscv::cpu::execution::Step;
 use crate::riscv::cpu::native_memory::{NativeMemory, PAGE_SIZE};
-use rax_isa_riscv::memory::AtomicOp;
+use rax_isa_riscv::memory::{AtomicOp, DeviceEffect, DeviceMoment};
 use rax_memory::reservations::VcpuKick;
 
 /// The bridge as the hart sees it, with the rules for host pointers.
 pub(super) struct HartMemory {
     bridge: GscBridge,
     native: NativeMemory,
+    /// The inputs before the instruction that accesses a device.
+    before: Inputs,
+}
+
+/// Device state on which the platform acts at instruction boundaries. Only the
+/// hart's own instructions change it.
+#[derive(Clone, Copy, Default)]
+struct Inputs {
+    external: bool,
+    timer_compare: u64,
+    resets: bool,
 }
 
 impl std::fmt::Debug for HartMemory {
@@ -30,6 +42,16 @@ impl HartMemory {
         Self {
             bridge,
             native: NativeMemory::default(),
+            before: Inputs::default(),
+        }
+    }
+
+    fn inputs(&self) -> Inputs {
+        let shared = self.bridge.shared.lock().unwrap();
+        Inputs {
+            external: shared.uart_irq_armed && !shared.uart_rx.is_empty(),
+            timer_compare: shared.timer_compare,
+            resets: shared.reset_requested,
         }
     }
 
@@ -108,8 +130,29 @@ impl Memory for HartMemory {
         self.native.take_deferred()
     }
 
+    fn begin_device_access(&mut self, moment: &DeviceMoment) -> bool {
+        self.bridge.pc.store(moment.pc, Ordering::Relaxed);
+        self.bridge.time.store(moment.instret, Ordering::Relaxed);
+        self.before = self.inputs();
+        self.native.admits_devices = true;
+        true
+    }
+
+    fn end_device_access(&mut self) -> DeviceEffect {
+        self.native.admits_devices = false;
+        let (before, after) = (self.before, self.inputs());
+        let line = |changed: bool| if changed { MIP_MEIP } else { 0 };
+        DeviceEffect {
+            asserted: line(after.external && !before.external),
+            deasserted: line(before.external && !after.external),
+            // The length of a slice depends on the alarm.
+            ends_slice: after.timer_compare != before.timer_compare || after.resets,
+        }
+    }
+
     fn watch_code_page(&mut self, host_page: *const u8) {
-        self.native.watch(&self.bridge.mem, host_page);
+        self.native
+            .watch(&self.bridge.mem, &self.bridge.exclusive, host_page);
     }
 
     fn unwatch_code_page(&mut self, host_page: *const u8) {
@@ -118,6 +161,10 @@ impl Memory for HartMemory {
 
     fn code_epoch(&self) -> u64 {
         self.native.epoch()
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.native.epoch_counter(&self.bridge.exclusive)
     }
 
     fn begin_direct_stores(&mut self, kick: &Arc<VcpuKick>) -> bool {
@@ -241,7 +288,7 @@ impl GscVcpu {
             match run.outcome {
                 NativeOutcome::Exit(exit) => return (exit, run.consumed),
                 _ if run.consumed != 0 => return (RiscVExit::Continue, run.consumed),
-                NativeOutcome::Boundary | NativeOutcome::Interpret => {}
+                NativeOutcome::Boundary | NativeOutcome::Interpret | NativeOutcome::Device(_) => {}
             }
         }
         (self.cpu.step(), 1)

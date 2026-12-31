@@ -12539,8 +12539,15 @@ fn test_aarch64_integer_tags_mcsettagpost_store_0_d9200400() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9200400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpre
@@ -12726,8 +12733,15 @@ fn test_aarch64_integer_tags_mcsettagpre_store_0_d9200c00() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9200C00;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettag
@@ -12913,8 +12927,15 @@ fn test_aarch64_integer_tags_mcsettag_store_0_d9200800() {
     set_x(&mut cpu, 1, 0x100000000000);
     let encoding: u32 = 0xD9200800;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 // ============================================================================
@@ -16631,8 +16652,15 @@ fn test_aarch64_integer_tags_mcsettagpairpost_store_0_d9a00400() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9A00400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpairpost
@@ -16648,8 +16676,15 @@ fn test_aarch64_integer_tags_mcsettagpairpost_store_1_d9a00400() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9A00400;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpairpre
@@ -16861,8 +16896,15 @@ fn test_aarch64_integer_tags_mcsettagpairpre_store_0_d9a00c00() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9A00C00;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpairpre
@@ -16878,8 +16920,15 @@ fn test_aarch64_integer_tags_mcsettagpairpre_store_1_d9a00c00() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9A00C00;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpair
@@ -17091,8 +17140,15 @@ fn test_aarch64_integer_tags_mcsettagpair_store_0_d9a00800() {
     set_x(&mut cpu, 1, 0x100000000000);
     let encoding: u32 = 0xD9A00800;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 /// Provenance: aarch64_integer_tags_mcsettagpair
@@ -17108,8 +17164,15 @@ fn test_aarch64_integer_tags_mcsettagpair_store_1_d9a00800() {
     set_x(&mut cpu, 0, 0xDEADBEEFCAFEBABE);
     let encoding: u32 = 0xD9A00800;
     write_insn(&mut cpu, 0, encoding);
-    let exit = cpu.step().unwrap();
-    assert_eq!(exit, CpuExit::Continue, "instruction should execute");
+    let fault = cpu.step().unwrap_err();
+    assert!(
+        matches!(&fault, ArmError::MemoryError(info)
+            if info.fault_type == rax::isa::arm::MemoryFaultType::Alignment
+                && info.address == 0xDEADBEEFCAFEBABE),
+        "expected an alignment fault for 0x{:08X}: {:?}",
+        encoding,
+        fault
+    );
 }
 
 // ============================================================================

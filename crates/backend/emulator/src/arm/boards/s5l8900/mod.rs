@@ -26,7 +26,7 @@ use rax_devices::soc::s5l8900::{
 use rax_isa_arm::aarch32::cpu::events::EventGroup;
 use rax_isa_arm::aarch32::cpu::{ArmMemory, Armv7Cpu, MemoryError, ProcessorMode};
 use rax_isa_arm::aarch32::execute::instructions::{
-    ExceptionType, ExclusiveMonitor, ExecResult, Executor,
+    ExceptionType, ExclusiveMonitor, ExecResult, Executor, is_store,
 };
 use rax_isa_arm::aarch32::memory::mmu_v6::{self, V6Access, V6Fault, V6MmuConfig};
 use rax_memory::layout::GUEST_MEMORY_PADDING;
@@ -59,6 +59,12 @@ mod profile;
 mod step;
 mod storage_trace;
 mod time;
+#[cfg(all(
+    test,
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod translation_tests;
 mod vcpu;
 
 // Device MMIO base addresses (see the QEMU iPod Touch 1G reference).

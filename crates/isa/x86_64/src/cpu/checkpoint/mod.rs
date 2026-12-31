@@ -428,11 +428,18 @@ impl X86_64Vcpu {
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_stats: _,
             jit_callout_exit,
+            #[cfg(all(
+                feature = "smir-jit",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+                jit_fault: _,
             jit_strict_host: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_step_undo_log: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_mem_log: _,
+            #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+                jit_mem_log_places: _,
             #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
                 jit_mem_trace: _,
             #[cfg(any(test, all(feature = "smir-jit", target_arch = "x86_64")))]
@@ -451,8 +458,12 @@ impl X86_64Vcpu {
             exception_entries: _,
             #[cfg(test)]
                 interpreted: _,
+            #[cfg(all(test, feature = "smir-jit"))]
+                run_loop_steps: _,
             #[cfg(test)]
                 ordinary_executions: _,
+            #[cfg(test)]
+                string_blocks: _,
             kick: _,
             // The embedder of the target selects the checks.
             checks_vector_enables: _,

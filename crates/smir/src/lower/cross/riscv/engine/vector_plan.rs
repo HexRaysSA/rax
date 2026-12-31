@@ -423,7 +423,6 @@ impl Kind {
                 | Self::WidenMulMixed(..)
                 | Self::NarrowShift(_)
                 | Self::Clip(_)
-                | Self::FractionalMul
                 | Self::WidenSum(_)
                 | Self::FloatWiden(_)
                 | Self::FloatNarrow(_)

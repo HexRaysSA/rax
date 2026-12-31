@@ -1,6 +1,7 @@
 //! CPU-level native-JIT coverage for helper-backed VEX/EVEX memory sources.
 
 use super::*;
+use rax_smir_x86_64::lower::X86_64Lowerer;
 use std::sync::Arc;
 use vm_memory::{Bytes, GuestAddress, GuestMemoryMmap};
 
@@ -20,6 +21,12 @@ fn long_mode_vcpu(memory: Arc<GuestMemoryMmap>) -> X86_64Vcpu {
     // The code for AVX2 would replace memory accesses with AVX-512 registers.
     vcpu.set_jit_strict_host(true);
     vcpu
+}
+
+/// Whether native code executes VEX instructions as such. The strict mode has no
+/// other code for them, which `RAX_JIT_HOST_BASELINE` selects.
+fn uses_host_avx() -> bool {
+    X86_64Lowerer::split_blocks_use_ymm()
 }
 
 fn seed_architectural_state(vcpu: &mut X86_64Vcpu) {
@@ -822,7 +829,7 @@ fn jit_verify_executes_active_masked_evex_scalar_fp16_fma3_memory_source() {
 
 #[test]
 fn jit_verify_executes_chained_c4_c5_wig_logic_memory_sources_with_avx_only_state() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX memory-logic verification: host lacks AVX");
         return;
     }
@@ -877,7 +884,7 @@ fn jit_verify_executes_chained_c4_c5_wig_logic_memory_sources_with_avx_only_stat
 
 #[test]
 fn jit_verify_executes_packed_integer_logic_memory_sources_with_avx2_gate() {
-    if !std::is_x86_feature_detected!("avx2") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX integer memory-logic verification: host lacks AVX2");
         return;
     }
@@ -930,7 +937,7 @@ fn jit_verify_executes_packed_integer_logic_memory_sources_with_avx2_gate() {
 
 #[test]
 fn jit_verify_executes_wrapping_and_saturating_integer_arithmetic_memory_sources() {
-    if !std::is_x86_feature_detected!("avx2") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX integer memory-arithmetic verification: host lacks AVX2");
         return;
     }
@@ -995,7 +1002,7 @@ fn jit_verify_executes_wrapping_and_saturating_integer_arithmetic_memory_sources
 
 #[test]
 fn jit_verify_executes_packed_fp_arithmetic_memory_sources_with_mxcsr_state() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX FP memory-arithmetic verification: host lacks AVX");
         return;
     }
@@ -1079,7 +1086,7 @@ fn jit_verify_executes_packed_fp_arithmetic_memory_sources_with_mxcsr_state() {
 
 #[test]
 fn jit_verify_executes_scalar_fp_arithmetic_memory_sources_with_exact_merge_state() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT scalar VEX FP memory verification: host lacks AVX");
         return;
     }
@@ -1189,7 +1196,7 @@ fn jit_verify_executes_scalar_fp_arithmetic_memory_sources_with_exact_merge_stat
 
 #[test]
 fn jit_fp_arithmetic_memory_fault_preserves_destination_and_mxcsr() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX FP memory-arithmetic fault test: host lacks AVX");
         return;
     }
@@ -1225,7 +1232,7 @@ fn jit_fp_arithmetic_memory_fault_preserves_destination_and_mxcsr() {
 
 #[test]
 fn jit_scalar_fp_arithmetic_memory_fault_preserves_destination_and_mxcsr() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT scalar VEX FP memory fault test: host lacks AVX");
         return;
     }
@@ -1261,7 +1268,7 @@ fn jit_scalar_fp_arithmetic_memory_fault_preserves_destination_and_mxcsr() {
 
 #[test]
 fn jit_integer_arithmetic_memory_fault_exits_without_architectural_commit() {
-    if !std::is_x86_feature_detected!("avx2") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX integer memory-arithmetic fault test: host lacks AVX2");
         return;
     }
@@ -1297,7 +1304,7 @@ fn jit_integer_arithmetic_memory_fault_exits_without_architectural_commit() {
 
 #[test]
 fn jit_memory_logic_fault_exits_at_instruction_without_architectural_commit() {
-    if !std::is_x86_feature_detected!("avx") {
+    if !uses_host_avx() {
         eprintln!("skipping CPU JIT VEX memory-logic fault test: host lacks AVX");
         return;
     }

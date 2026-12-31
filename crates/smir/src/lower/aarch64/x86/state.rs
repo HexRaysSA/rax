@@ -107,17 +107,20 @@ pub(super) struct StaticState {
     pub auxiliary: Auxiliary,
     /// Completed guest instructions that [`REMAINING`] still contains.
     pub retired: u32,
+    /// [`REMAINING`] lacks what the guard of a page loop has set aside.
+    pub has_reserve: bool,
     pub windows: Windows,
 }
 
 impl StaticState {
     /// CF in PSTATE.C, PF and AF in their home registers, all completed
-    /// instructions subtracted, no windows.
+    /// instructions subtracted, no reserve and no windows.
     pub const CANONICAL: Self = Self {
         carry_inverted: false,
         parity: Parity::Home,
         auxiliary: Auxiliary::Home,
         retired: 0,
+        has_reserve: false,
         windows: Windows::NONE,
     };
 
@@ -172,11 +175,11 @@ impl ExtendedRegister {
     pub(super) fn temp(self) -> u8 {
         self.temp
     }
+}
 
-    /// Offset of the register in [`X86A64ExtState`].
-    fn offset(self) -> usize {
-        X86A64ExtState::EGPR_OFFSET as usize + 8 * usize::from(self.guest - MAPPED_GPRS)
-    }
+/// Offset of an APX register in [`X86A64ExtState`].
+fn extended_offset(guest: u8) -> usize {
+    X86A64ExtState::EGPR_OFFSET as usize + 8 * usize::from(guest - MAPPED_GPRS)
 }
 
 impl RegionEmitter<'_> {
@@ -315,15 +318,16 @@ impl RegionEmitter<'_> {
     }
 
     /// Reach the state that the head of `target` expects. It is canonical except
-    /// for the count of [`Self::head_count`].
+    /// for the count of [`Self::head_count`] and [`Self::needs_reserve`].
     pub(super) fn settle_for(&mut self, target: BlockId) {
         self.settle_flags(self.live_at(target));
         let count = self.head_count(target);
         self.set_retired(count);
+        self.set_reserve(self.needs_reserve(target));
     }
 
     /// Flags that are live at the head of a block.
-    fn live_at(&self, target: BlockId) -> u8 {
+    pub(super) fn live_at(&self, target: BlockId) -> u8 {
         self.live_in.get(&target).copied().unwrap_or(ALL)
     }
 
@@ -356,6 +360,7 @@ impl RegionEmitter<'_> {
             && (live & AF == 0 || state.auxiliary == Auxiliary::Home)
             && (live & CF == 0 || !state.carry_inverted)
             && state.retired == count
+            && state.has_reserve == self.needs_reserve(target)
     }
 
     /// Announce that `reg` is about to receive a new value.
@@ -619,12 +624,16 @@ impl RegionEmitter<'_> {
             written: false,
         };
         if load {
-            let temp = register.temp;
-            self.asm.ldr(3, temp, STATE, EXT_POINTER);
-            self.asm.ldr(3, temp, temp, register.offset());
+            self.emit_extended_load(guest, register.temp);
         }
         self.insn.extended.push(register);
         Ok(register.temp)
+    }
+
+    /// Load an APX register from the state.
+    pub(super) fn emit_extended_load(&mut self, guest: u8, target: u8) {
+        self.asm.ldr(3, target, STATE, EXT_POINTER);
+        self.asm.ldr(3, target, target, extended_offset(guest));
     }
 
     /// Load the APX registers in `registers` before the instruction branches.
@@ -650,7 +659,8 @@ impl RegionEmitter<'_> {
                     self.asm.ldr(3, S2, STATE, EXT_POINTER);
                     pointer = true;
                 }
-                self.asm.str(3, register.temp, S2, register.offset());
+                self.asm
+                    .str(3, register.temp, S2, extended_offset(register.guest));
             }
             self.free_temp(register.temp);
         }

@@ -296,6 +296,10 @@ impl Assembler {
         self.branch(0x3500_0000 | u32::from(rt), label, Field::Conditional);
     }
 
+    pub fn cbz_x(&mut self, rt: Reg, label: Label) {
+        self.branch(0xb400_0000 | u32::from(rt), label, Field::Conditional);
+    }
+
     pub fn cbnz_x(&mut self, rt: Reg, label: Label) {
         self.branch(0xb500_0000 | u32::from(rt), label, Field::Conditional);
     }
@@ -455,6 +459,12 @@ impl Assembler {
         self.word(op as u32 | field << 10 | u32::from(rn) << 5 | u32::from(rd));
     }
 
+    /// A logical operation with a constant that has an immediate form.
+    pub fn logical_constant(&mut self, op: LogicalImmediate, rd: Reg, rn: Reg, value: u32) {
+        let field = logical_immediate(value).expect("the constant is a rotated run of ones");
+        self.logical_immediate(op, rd, rn, field);
+    }
+
     /// Loads a 32-bit constant and clears the upper half.
     pub fn constant(&mut self, rd: Reg, value: u32) {
         const MOVN: u32 = 0x1280_0000;
@@ -477,6 +487,24 @@ impl Assembler {
             self.word(MOVZ | low << 5 | rd_field);
             self.word(MOVK | HIGH | high << 5 | rd_field);
         }
+    }
+
+    /// Loads a 64-bit constant whose upper half is zero as a rule.
+    pub fn constant_x(&mut self, rd: Reg, value: u64) {
+        const MOVK: u32 = 0xf280_0000;
+        self.constant(rd, value as u32);
+        for part in [2, 3] {
+            let bits = (value >> (16 * part)) as u16;
+            if bits != 0 {
+                self.word(MOVK | part << 21 | u32::from(bits) << 5 | u32::from(rd));
+            }
+        }
+    }
+
+    /// Multiplies the low bit of each byte of `bits` by 0xff.
+    pub fn expand_byte_mask(&mut self, bits: Reg, scratch: Reg) {
+        self.shifted(Shifted::Sub, scratch, ZR, bits, Shift::Lsl, 0);
+        self.shifted(Shifted::Add, bits, scratch, bits, Shift::Lsl, 8);
     }
 
     /// Replaces bits 31:16.

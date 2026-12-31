@@ -423,12 +423,12 @@ impl Split<'_> {
         self.half_op(VMOVDQU_LOAD, limit, 0, bound);
         let above = self.greater(from, unsigned, source, limit)?;
         let bound = Operand::Register(limit);
-        self.half_op_imm(VPBLENDVB, value, source, bound, above << 4);
+        self.half_op_imm(VPBLENDVB, value, source, bound, Self::field(above));
         if let Some(minimum) = minimum {
             self.half_op(VMOVDQU_LOAD, limit, 0, constant(from, |_| minimum));
             let below = self.greater(from, unsigned, limit, value)?;
             let bound = Operand::Register(limit);
-            self.half_op_imm(VPBLENDVB, value, value, bound, below << 4);
+            self.half_op_imm(VPBLENDVB, value, value, bound, Self::field(below));
         }
         Ok(value)
     }

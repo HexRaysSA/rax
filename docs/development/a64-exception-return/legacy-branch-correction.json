@@ -1,0 +1,19 @@
+{
+  "scope": "Correction of 23 historical allocation expectations for ERET with another register than 31 in Rn, and for DRPS outside of debug state. Inputs and revision of the full corpus remain unknown.",
+  "expected": "Undefined",
+  "source": "docs/architecture/arm/asl/arm_instrs.asl",
+  "sha256": "3c91ece6d0509f7ce9e8b2d8fa623787d7c7acb4cb24040a75cec5aa2789e611",
+  "rules": {
+    "aarch64_branch_unconditional_eret": "if Rn != '11111' then",
+    "aarch64_branch_unconditional_dret": "if !Halted() || PSTATE.EL == EL0 then UNDEFINED;"
+  },
+  "output": "tests/generated/arm/a64/branch/unconditional.rs",
+  "original_sha256": "e9b07c40fd94944f9855620014ae82301dff4c5ee55e05244538c604ee84da1b",
+  "corrected_sha256": "be13dcc9a18a07b1a5dbe667987cb426d90393236ddb2f2765c769dea3beb0dd",
+  "words": [
+    { "word": "0xD69F0000", "tests": 16 },
+    { "word": "0xD69F0020", "tests": 2 },
+    { "word": "0xD69F03C0", "tests": 2 },
+    { "word": "0xD6BF03E0", "tests": 3 }
+  ]
+}

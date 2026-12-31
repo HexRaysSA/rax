@@ -6,6 +6,14 @@ use rax_model_riscv::{Memory, Priv, Trap, cause};
 
 pub(crate) const SATP_MODE_SHIFT: u32 = 60;
 pub(crate) const SATP_MODE_SV39: u64 = 8;
+const MSTATUS_SUM: u64 = 1 << 18;
+const MSTATUS_MXR: u64 = 1 << 19;
+/// Bits of `mstatus` that select the pages which a mode may access.
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+pub(crate) const ACCESS_RULES: u64 = MSTATUS_SUM | MSTATUS_MXR;
 pub(super) const PAGE_SIZE: u64 = 1 << 12;
 const PPN_MASK: u64 = (1 << 44) - 1;
 const VPN_MASK: u64 = (1 << 9) - 1;
@@ -63,9 +71,6 @@ struct Leaf {
     pte_address: u64,
     pte: u64,
     mapped: Mapped,
-    /// Whether every address space has this mapping, because the entry or one
-    /// that leads to it says so.
-    is_global: bool,
 }
 
 /// Result of a translation.
@@ -74,6 +79,9 @@ pub(crate) struct Mapped {
     pub physical: u64,
     /// Binary logarithm of the number of bytes that the page table entry maps.
     pub size_log2: u32,
+    /// Whether every address space has this mapping, because the entry or one
+    /// that leads to it says so.
+    pub is_global: bool,
 }
 
 impl Mapped {
@@ -86,6 +94,7 @@ impl Mapped {
         Self {
             physical: address,
             size_log2: PAGE_SIZE.trailing_zeros(),
+            is_global: false,
         }
     }
 }
@@ -105,6 +114,19 @@ impl Sv39 {
         }
     }
 
+    /// The state in which `privilege` uses `satp` with the access rules in
+    /// `status`, a value of `mstatus`. `None` if there is no translation.
+    pub(crate) fn new(satp: u64, privilege: Priv, status: u64) -> Option<Self> {
+        let translates = satp >> SATP_MODE_SHIFT == SATP_MODE_SV39 && privilege != Priv::Machine;
+        translates.then_some(Self {
+            satp,
+            privilege,
+            // User mode does not need the permission.
+            sum: privilege == Priv::Supervisor && status & MSTATUS_SUM != 0,
+            mxr: status & MSTATUS_MXR != 0,
+        })
+    }
+
     /// The state after a change of SUM alone.
     #[cfg(all(
         feature = "smir-jit",
@@ -112,9 +134,38 @@ impl Sv39 {
     ))]
     pub(crate) fn with_other_sum(self) -> Self {
         Self {
-            sum: !self.sum,
+            sum: self.privilege == Priv::Supervisor && !self.sum,
             ..self
         }
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn satp(self) -> u64 {
+        self.satp
+    }
+
+    /// A number that no other state has. It is not 0.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn key(self) -> u64 {
+        // The mode in bits 63:60 of `satp` is 8.
+        self.satp
+            | u64::from(self.privilege == Priv::User) << 60
+            | u64::from(self.sum) << 61
+            | u64::from(self.mxr) << 62
+    }
+
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    pub(crate) fn privilege(self) -> Priv {
+        self.privilege
     }
 
     /// The state that selects instruction translations. SUM and MXR affect data
@@ -203,7 +254,7 @@ impl Sv39 {
     /// it, regardless of the rights of the hart. The page tables do not change.
     pub(super) fn locate(self, memory: &dyn Memory, address: u64) -> Option<(u64, Reach)> {
         let leaf = self.find_leaf(memory, address, Access::Load).ok()?;
-        let reach = if leaf.is_global {
+        let reach = if leaf.mapped.is_global {
             Reach::Everywhere
         } else {
             Reach::Root
@@ -274,8 +325,8 @@ impl Sv39 {
                 mapped: Mapped {
                     physical: (ppn << 12) | (address & lower_address_mask),
                     size_log2,
+                    is_global,
                 },
-                is_global,
             });
         }
         Err(page_fault)

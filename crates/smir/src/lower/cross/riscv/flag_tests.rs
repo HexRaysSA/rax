@@ -57,7 +57,14 @@ host_fn! {
 }
 
 host_fn! {
-    fn load(_context: u64, address: u64, _size: u64, _signed: u64) -> RiscVLoadResult {
+    fn load(
+        _context: u64,
+        address: u64,
+        _size: u64,
+        _signed: u64,
+        _block_retired: u64,
+        _pc: u64,
+    ) -> RiscVLoadResult {
         raise_host_flags();
         RiscVLoadResult {
             value: address + 1,
@@ -159,7 +166,7 @@ fn the_next_region_sees_flags_of_the_one_before() {
     for (instruction, remaining) in [(READ_FCSR, INEXACT), (CLEAR_INEXACT, 0)] {
         let (second, _) = compile(0x1004, &[Some(instruction), Some(LOAD)]);
         let mut table = vec![RvChainEntry::INVALID; RV_CHAIN_ENTRIES];
-        table[RvChainEntry::index(0x1004)] = RvChainEntry {
+        table[RvChainEntry::index(0x1004, 7)] = RvChainEntry {
             pc: 0x1004,
             context: 7,
             code: second.as_ptr() as u64,

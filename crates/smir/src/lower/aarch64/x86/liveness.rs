@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::mem::discriminant;
 
 use crate::ir::flags::{FlagState, FlagUpdate};
-use crate::ir::ops::{OpKind, SmirOp, X86AdxKind};
+use crate::ir::ops::{OpKind, SmirOp, X86AdxKind, X86CacheControlKind};
 use crate::ir::types::{Address, BlockId, DispSize, OpWidth, SrcOperand, VReg, VirtualId};
 use crate::ir::{SmirBlock, SmirFunction, Terminator};
 
 use super::memory::{ReadModifyWrite, find_read_modify_write};
+use super::page_loops::PageCopies;
 use super::state::{AF, ALL, CF, NZCV, OF, guest_gpr};
 use super::{X86A64RegionOptions, control};
 
@@ -17,8 +18,8 @@ use super::{X86A64RegionOptions, control};
 pub(super) struct Plan<'f> {
     pub ops: Cow<'f, [SmirOp]>,
     pub read_modify_write: Option<ReadModifyWrite>,
-    /// Index of the last operation that can leave the instruction early.
-    pub last_exit: Option<usize>,
+    /// The operations that can leave the instruction early.
+    exits: Vec<bool>,
 }
 
 /// Whether an operation can end or restart its instruction. Everything that is
@@ -89,17 +90,42 @@ pub(super) fn may_exit(kind: &OpKind) -> bool {
             | OpKind::CmcCF
             | OpKind::SetDF { .. }
             | OpKind::Fence { .. }
+            | OpKind::X86XTest
+            | OpKind::X86ReadPid { .. }
+            | OpKind::X86CacheControl {
+                kind: X86CacheControlKind::Cldemote,
+                ..
+            }
             | OpKind::X86RequireApx
             | OpKind::X86RequireTbm
             | OpKind::Nop
     )
 }
 
-/// Flags whose old values an operation needs.
-fn flags_read(kind: &OpKind) -> u8 {
-    if may_exit(kind) {
-        return ALL;
+pub(super) fn is_ordinary_access(kind: &OpKind) -> bool {
+    matches!(kind, OpKind::Load { .. } | OpKind::Store { .. })
+}
+
+/// Operations that complete although [`may_exit`] is true for them.
+#[derive(Default)]
+pub(super) struct Completing<'f> {
+    /// The fast copies of loops. An access that uses a translation from the guard
+    /// of its loop can neither miss nor fault.
+    pub pages: Option<&'f PageCopies>,
+    /// Vector instructions without cold code that leaves them.
+    pub vectors: HashSet<BlockId>,
+}
+
+impl Completing<'_> {
+    fn contains(&self, block: BlockId, kind: &OpKind) -> bool {
+        self.vectors.contains(&block)
+            || is_ordinary_access(kind)
+                && self.pages.is_some_and(|pages| pages.pin(block).is_some())
     }
+}
+
+/// Flags whose old values an operation that completes needs.
+fn flags_read(kind: &OpKind) -> u8 {
     match kind {
         OpKind::Adc { .. } | OpKind::Sbb { .. } | OpKind::CmcCF => CF,
         OpKind::Rcl { .. } | OpKind::Rcr { .. } => CF,
@@ -111,6 +137,7 @@ fn flags_read(kind: &OpKind) -> u8 {
         | OpKind::SetCC { cond, .. }
         | OpKind::TestCondition { cond, .. } => FlagState::required_flags(*cond).0,
         OpKind::ReadFlags { .. } | OpKind::WriteFlags { .. } => ALL,
+        kind if may_exit(kind) => kind.flags_read().0 & ALL,
         _ => 0,
     }
 }
@@ -138,7 +165,7 @@ fn flags_defined(kind: &OpKind) -> u8 {
         | OpKind::Xor { flags, .. } => set(flags),
         OpKind::AndNot { flags, .. } => set(flags) & NZCV,
         OpKind::Inc { flags, .. } | OpKind::Dec { flags, .. } => set(flags) & !CF,
-        OpKind::Cmp { .. } | OpKind::Test { .. } => ALL,
+        OpKind::Cmp { .. } | OpKind::Test { .. } | OpKind::X86XTest => ALL,
         // The other flags are undefined and keep their values.
         OpKind::MulU { flags, .. } | OpKind::MulS { flags, .. } => set(flags) & (CF | OF),
         OpKind::Shl {
@@ -164,6 +191,7 @@ fn flags_defined(kind: &OpKind) -> u8 {
         | OpKind::Btr { .. }
         | OpKind::Btc { .. }
         | OpKind::SetCF { .. } => CF,
+        kind if may_exit(kind) => kind.flags_must_write().0 & ALL,
         _ => 0,
     }
 }
@@ -180,6 +208,8 @@ fn writes_flags(kind: &OpKind) -> bool {
         | OpKind::WriteFlags { .. }
         | OpKind::SetCF { .. }
         | OpKind::SetDF { .. }
+        | OpKind::X86XTest
+        | OpKind::X86WaitPkg(_)
         | OpKind::CmcCF => true,
         OpKind::Bsf { flags, .. }
         | OpKind::Bsr { flags, .. }
@@ -223,6 +253,11 @@ fn virtual_id(reg: VReg) -> Option<VirtualId> {
 }
 
 impl Plan<'_> {
+    /// Index of the last operation that can leave the instruction early.
+    pub(super) fn last_exit(&self) -> Option<usize> {
+        self.exits.iter().rposition(|can_leave| *can_leave)
+    }
+
     /// Whether the store of a read-modify-write access is at `index`. The load
     /// has already checked the address for it.
     pub(super) fn is_merged_store(&self, index: usize) -> bool {
@@ -257,7 +292,7 @@ impl Plan<'_> {
     /// operation leaves the instruction. Writes to guest registers may precede
     /// such an operation, because they wait in temporaries.
     pub(super) fn is_restartable(&self) -> bool {
-        let checked = self.last_exit.unwrap_or(0);
+        let checked = self.last_exit().unwrap_or(0);
         !self.ops[..checked]
             .iter()
             .any(|op| writes_flags(&op.kind) || op.kind.writes_memory())
@@ -267,8 +302,9 @@ impl Plan<'_> {
     pub(super) fn live_around_ops(&self, live_out: u8) -> Vec<u8> {
         let mut live = vec![live_out; self.ops.len() + 1];
         for (index, op) in self.ops.iter().enumerate().rev() {
-            let read = if self.is_merged_store(index) {
-                0
+            // An exit needs all of them.
+            let read = if self.exits[index] {
+                ALL
             } else {
                 flags_read(&op.kind)
             };
@@ -326,6 +362,7 @@ pub(super) fn live_in(
     function: &SmirFunction,
     options: &X86A64RegionOptions,
     callouts: &HashSet<BlockId>,
+    completing: &Completing<'_>,
 ) -> HashMap<BlockId, u8> {
     let mut blocks: Vec<&SmirBlock> = function.blocks.iter().collect();
     blocks.sort_by_key(|block| std::cmp::Reverse(block.guest_pc));
@@ -335,7 +372,7 @@ pub(super) fn live_in(
             ALL
         } else {
             let out = live_out(block, function, &result, options);
-            plan(block).live_around_ops(out)[0]
+            plan(block, completing).live_around_ops(out)[0]
         };
         result.insert(block.id, live);
     }
@@ -343,7 +380,7 @@ pub(super) fn live_in(
 }
 
 /// Decide in which form the operations of a block are emitted.
-pub(super) fn plan(block: &SmirBlock) -> Plan<'_> {
+pub(super) fn plan<'f>(block: &'f SmirBlock, completing: &Completing<'_>) -> Plan<'f> {
     let mut ops = Cow::Borrowed(&block.ops[..]);
     if let Some(insertion) = high_byte_insertion(&ops) {
         let start = ops.len() - 4;
@@ -364,14 +401,15 @@ pub(super) fn plan(block: &SmirBlock) -> Plan<'_> {
         merge_flag_recomputation(&mut ops, access);
         select_on_comparison(&mut ops, access);
     }
-    let last_exit = (0..ops.len()).rev().find(|index| {
-        let merged_store = read_modify_write.is_some_and(|access| access.store == *index);
-        !merged_store && may_exit(&ops[*index].kind)
-    });
+    let can_leave = |(index, op): (usize, &SmirOp)| {
+        let merged_store = read_modify_write.is_some_and(|access| access.store == index);
+        !merged_store && may_exit(&op.kind) && !completing.contains(block.id, &op.kind)
+    };
+    let exits = ops.iter().enumerate().map(can_leave).collect();
     Plan {
         ops,
         read_modify_write,
-        last_exit,
+        exits,
     }
 }
 

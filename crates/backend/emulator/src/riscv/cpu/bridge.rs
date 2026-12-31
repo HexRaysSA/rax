@@ -1,10 +1,12 @@
 //! Guest memory as the hart sees it: RAM and device windows for a machine
 //! hart, a translated address space for a process hart.
 
+use std::cell::Cell;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use rax_core::error::{GuestMemoryFault, MemoryAccessKind};
-use rax_isa_riscv::memory::AtomicOp;
+use rax_isa_riscv::memory::{AtomicOp, DeviceEffect, DeviceMoment};
 use rax_isa_riscv::{MemError, MemResult, Memory};
 use rax_memory::FlatTranslation;
 use rax_memory::reservations::{Monitor, VcpuKick};
@@ -13,7 +15,7 @@ use vm_memory::{GuestAddress, GuestMemory, GuestMemoryMmap};
 use super::native_memory::{NativeMemory, PAGE_SIZE};
 use super::reservations::overlaps_uart;
 use super::{EventSink, PendingEvent};
-use crate::riscv::platform::{Platform, UART_BASE, UART_LEN};
+use crate::riscv::platform::{Access, Platform, UART_BASE, UART_LEN};
 
 /// 16550 Line Status Register offset and the "ready to transmit" bits.
 const LSR_OFFSET: u64 = 5;
@@ -32,7 +34,12 @@ pub(super) struct GuestBridge {
     /// ordinary guest memory there instead.
     devices_enabled: bool,
     platform: Option<Arc<Platform>>,
+    hart: u32,
     native: NativeMemory,
+    /// The controllers at the instruction that native code executes on a device.
+    access: Option<Access>,
+    /// That instruction produced an event.
+    has_event: Cell<bool>,
 }
 
 impl std::fmt::Debug for GuestBridge {
@@ -54,6 +61,7 @@ impl GuestBridge {
         tohost_addr: Arc<Mutex<Option<u64>>>,
         devices_enabled: bool,
         platform: Option<Arc<Platform>>,
+        hart: u32,
     ) -> Self {
         Self {
             mem,
@@ -62,8 +70,22 @@ impl GuestBridge {
             tohost_addr,
             devices_enabled,
             platform,
+            hart,
             native: NativeMemory::default(),
+            access: None,
+            has_event: Cell::new(false),
         }
+    }
+
+    fn push_event(&self, event: PendingEvent) {
+        self.has_event.set(true);
+        self.pending.lock().unwrap().push_back(event);
+    }
+
+    /// Counter value for the current instruction if the clock does not contain
+    /// the retirement before it yet.
+    fn ticks(&self) -> Option<u64> {
+        self.access.as_ref().map(|access| access.ticks)
     }
 
     #[inline]
@@ -103,7 +125,7 @@ impl GuestBridge {
                 None
             };
             if let Some(event) = event {
-                self.pending.lock().unwrap().push_back(event);
+                self.push_event(event);
             }
         }
     }
@@ -294,7 +316,7 @@ impl Memory for GuestBridge {
                 .platform
                 .as_ref()
                 .ok_or(MemError::OutOfBounds { addr, size })?
-                .read(addr, buf);
+                .read_at(addr, buf, self.ticks());
         }
         if self.is_uart(addr) {
             if let Some(platform) = &self.platform
@@ -325,16 +347,13 @@ impl Memory for GuestBridge {
                 .platform
                 .as_ref()
                 .ok_or(MemError::OutOfBounds { addr, size })?
-                .write(addr, data);
+                .write_at(addr, data, self.ticks());
         }
         if self.is_uart(addr) {
-            self.pending
-                .lock()
-                .unwrap()
-                .push_back(PendingEvent::MmioWrite {
-                    addr,
-                    data: data.to_vec(),
-                });
+            self.push_event(PendingEvent::MmioWrite {
+                addr,
+                data: data.to_vec(),
+            });
             return Ok(());
         }
         self.exclusive
@@ -387,8 +406,31 @@ impl Memory for GuestBridge {
         self.native.take_deferred()
     }
 
+    fn begin_device_access(&mut self, moment: &DeviceMoment) -> bool {
+        if let Some(platform) = &self.platform {
+            self.access = platform.begin_access(self.hart, moment.unpublished);
+            if self.access.is_none() {
+                return false;
+            }
+        }
+        self.has_event.set(false);
+        self.native.admits_devices = true;
+        true
+    }
+
+    fn end_device_access(&mut self) -> DeviceEffect {
+        self.native.admits_devices = false;
+        let mut effect = match (&self.platform, self.access.take()) {
+            (Some(platform), Some(access)) => platform.end_access(self.hart, &access),
+            _ => DeviceEffect::default(),
+        };
+        // The hart reports the event before it executes another instruction.
+        effect.ends_slice |= self.has_event.get();
+        effect
+    }
+
     fn watch_code_page(&mut self, host_page: *const u8) {
-        self.native.watch(&self.mem, host_page);
+        self.native.watch(&self.mem, &self.exclusive, host_page);
     }
 
     fn unwatch_code_page(&mut self, host_page: *const u8) {
@@ -397,6 +439,10 @@ impl Memory for GuestBridge {
 
     fn code_epoch(&self) -> u64 {
         self.native.epoch()
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.native.epoch_counter(&self.exclusive)
     }
 
     fn time_after(&self, retired: u64) -> Option<u64> {
@@ -639,7 +685,7 @@ impl Memory for UserBridge {
     }
 
     fn watch_code_page(&mut self, host_page: *const u8) {
-        self.native.watch(&self.mem, host_page);
+        self.native.watch(&self.mem, &self.exclusive, host_page);
     }
 
     fn unwatch_code_page(&mut self, host_page: *const u8) {
@@ -648,6 +694,10 @@ impl Memory for UserBridge {
 
     fn code_epoch(&self) -> u64 {
         self.native.epoch()
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.native.epoch_counter(&self.exclusive)
     }
 
     fn shared_with_harts(&self) -> bool {

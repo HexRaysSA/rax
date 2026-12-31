@@ -411,9 +411,9 @@ impl SmirInterpreter {
     ) -> Result<(), MemoryError> {
         if let OpKind::ArmPauth(operation) = op.kind {
             let result = if let ArchRegState::Aarch64(state) = &mut ctx.arch_regs {
-                arm_pauth::execute_pauth(state, memory, operation, op.guest_pc)
+                arm::pauth::execute_pauth(state, memory, operation, op.guest_pc)
             } else {
-                Err(arm_pauth::unsupported(op.guest_pc, "AArch64 PAuth state"))
+                Err(arm::pauth::unsupported(op.guest_pc, "AArch64 PAuth state"))
             };
             if let Err(reason) = result {
                 ctx.request_exit(reason);
@@ -428,7 +428,7 @@ impl SmirInterpreter {
             op.kind,
             OpKind::ArmInstructionBegin { .. } | OpKind::ArmInstructionCommit { .. }
         ) {
-            ctx.request_exit(arm_pauth::unsupported(
+            ctx.request_exit(arm::pauth::unsupported(
                 op.guest_pc,
                 "AArch64 instruction framing",
             ));

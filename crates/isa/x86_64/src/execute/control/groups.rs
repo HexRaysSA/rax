@@ -4,13 +4,10 @@ use rax_contracts::VcpuExit;
 use rax_core::error::{Error, Result};
 
 use super::call::call_near;
+use super::far_pointer::{FarTransfer, transfer_indirect};
 use super::near::{near_branch_op_size, near_branch_target};
-use super::segmented::{complete, operand_width};
-use super::{X86FarCallLoadFault, X86FarJumpLoadFault};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::execute::data::stack_op_size;
-use crate::execute::system::X86SystemDescriptorFault;
-use rax_core::width::OpWidth;
 
 /// Group 4: INC/DEC r/m8 (0xFE)
 pub fn group4(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
@@ -148,147 +145,6 @@ fn group5_dec_mem(
     Ok(())
 }
 
-/// CALL FAR m16:16/m16:32/m16:64 (0xFF /3), cold path.
-#[cold]
-#[inline(never)]
-fn group5_call_far(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    modrm_start: usize,
-    modrm: u8,
-) -> Result<Option<VcpuExit>> {
-    if modrm >> 6 == 3 {
-        // CALL FAR with register operand is undefined - inject #UD
-        // Don't advance RIP - exception should point to faulting instruction
-        vcpu.inject_exception(6, None)?;
-        return Ok(None);
-    }
-    let (addr, extra, stack_segment) =
-        vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-
-    let offset_size = ctx.op_size;
-
-    if vcpu.sregs.cs.l && vcpu.sregs.efer & (1 << 10) != 0 {
-        let width = match offset_size {
-            2 => OpWidth::W16,
-            4 => OpWidth::W32,
-            8 => OpWidth::W64,
-            _ => {
-                return Err(Error::Emulator(format!(
-                    "CALL FAR invalid long-mode offset size: {offset_size}"
-                )));
-            }
-        };
-        let return_pc = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
-        match vcpu.call_far_long_mode(addr, width, stack_segment, return_pc, false) {
-            Ok(()) => return Ok(None),
-            Err(X86FarCallLoadFault::Architectural(
-                X86SystemDescriptorFault::GeneralProtection { error_code },
-            )) => {
-                vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarCallLoadFault::Architectural(
-                X86SystemDescriptorFault::SegmentNotPresent { error_code },
-            )) => {
-                vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarCallLoadFault::StackSegment { error_code }) => {
-                vcpu.inject_exception(12, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarCallLoadFault::InvalidTss { error_code }) => {
-                vcpu.inject_exception(10, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarCallLoadFault::Memory(error)) => return Err(error),
-            Err(X86FarCallLoadFault::NativeDeopt) => {
-                unreachable!("direct long-mode far CALL does not request native preflight")
-            }
-        }
-    }
-
-    let (selector, offset) = read_far_pointer(vcpu, addr, offset_size)?;
-    let return_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
-    let width = operand_width(offset_size);
-    let result = vcpu.call_far_segmented(selector, offset, width, return_rip);
-    complete(vcpu, result)
-}
-
-/// Read the far pointer at the linear address `address` outside 64-bit mode.
-fn read_far_pointer(vcpu: &mut X86_64Vcpu, address: u64, offset_size: u8) -> Result<(u16, u64)> {
-    let offset = vcpu.read_mem(address, offset_size)?;
-    let selector_address = vcpu.segment_linear(address, u64::from(offset_size));
-    let selector = vcpu.read_mem(selector_address, 2)? as u16;
-    Ok((selector, offset))
-}
-
-/// JMP FAR m16:16/m16:32/m16:64 (0xFF /5), cold path.
-#[cold]
-#[inline(never)]
-fn group5_jmp_far(
-    vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    modrm_start: usize,
-    modrm: u8,
-) -> Result<Option<VcpuExit>> {
-    if modrm >> 6 == 3 {
-        // JMP FAR with register operand is undefined - inject #UD
-        // Don't advance RIP - exception should point to faulting instruction
-        vcpu.inject_exception(6, None)?;
-        return Ok(None);
-    }
-    let (addr, extra, stack_segment) =
-        vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-
-    let offset_size = ctx.op_size;
-
-    if vcpu.sregs.cs.l && vcpu.sregs.efer & (1 << 10) != 0 {
-        let width = match offset_size {
-            2 => OpWidth::W16,
-            4 => OpWidth::W32,
-            8 => OpWidth::W64,
-            _ => {
-                return Err(Error::Emulator(format!(
-                    "JMP FAR invalid long-mode offset size: {offset_size}"
-                )));
-            }
-        };
-        match vcpu.jump_far_long_mode(addr, width, stack_segment, false) {
-            Ok(()) => return Ok(None),
-            Err(X86FarJumpLoadFault::Architectural(
-                X86SystemDescriptorFault::GeneralProtection { error_code },
-            )) => {
-                vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarJumpLoadFault::Architectural(
-                X86SystemDescriptorFault::SegmentNotPresent { error_code },
-            )) => {
-                vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-                return Ok(None);
-            }
-            Err(X86FarJumpLoadFault::StackSegment) => {
-                vcpu.inject_exception(12, Some(0))?;
-                return Ok(None);
-            }
-            Err(X86FarJumpLoadFault::Memory(error)) => return Err(error),
-            Err(X86FarJumpLoadFault::NativeDeopt) => {
-                unreachable!("direct long-mode far JMP does not request native preflight")
-            }
-        }
-    }
-
-    let (selector, offset) = read_far_pointer(vcpu, addr, offset_size)?;
-    let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
-    let width = operand_width(offset_size);
-    let result = vcpu.jump_far_segmented(selector, offset, width, next_rip);
-    complete(vcpu, result)
-}
-
 /// PUSH r/m16/32/64 (0xFF /6), cold path.
 #[cold]
 #[inline(never)]
@@ -375,8 +231,9 @@ pub fn group5(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             call_near(vcpu, op_size, target, return_address)?;
         }
         3 => {
-            // CALL FAR m16:16/m16:32/m16:64 (cold; far transfers are rare).
-            return group5_call_far(vcpu, ctx, modrm_start, modrm);
+            // CALL FAR m16:16/m16:32/m16:64
+            ctx.cursor = modrm_start;
+            return transfer_indirect(vcpu, ctx, FarTransfer::Call);
         }
         4 => {
             // JMP r/m16/r/m32/r/m64. Operand size controls target width outside
@@ -392,8 +249,9 @@ pub fn group5(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcp
             vcpu.regs.rip = near_branch_target(vcpu, target, op_size)?;
         }
         5 => {
-            // JMP FAR m16:16/m16:32/m16:64 (cold; far transfers are rare).
-            return group5_jmp_far(vcpu, ctx, modrm_start, modrm);
+            // JMP FAR m16:16/m16:32/m16:64
+            ctx.cursor = modrm_start;
+            return transfer_indirect(vcpu, ctx, FarTransfer::Jump);
         }
         6 => {
             // PUSH r/m16/32/64 (cold; stack push pulls in mode/op-size logic).

@@ -3,6 +3,8 @@
 
 use super::inline_tables::InlineTables;
 use crate::cpu::X86_64Vcpu;
+use crate::execute::string::StringAddressSize;
+use crate::execute::string::blocks::{RepeatedString, StringRegisters, StringSource};
 use crate::flags;
 use crate::memory::AccessType;
 use crate::memory::elements::{Comparand, ComparedElements, ElementOrder};
@@ -14,14 +16,8 @@ use rax_smir_x86_64::lower::decode_x86_string_tag;
 const EFER_LME: u64 = 1 << 8;
 const EFER_LMA: u64 = 1 << 10;
 const CR4_LA57: u64 = 1 << 12;
-const PAGE_SIZE: u64 = 0x1000;
-const PAGE_MASK: u64 = PAGE_SIZE - 1;
+const PAGE_MASK: u64 = 0xFFF;
 
-/// Per-chunk validation unit for `MOVS`/`STOS` (128K elements).
-const STRING_CHUNK_ITERS: u64 = 1 << 17;
-/// Maximum elements executed in one normal-mode `MOVS`/`STOS` call (4M elements;
-/// larger counts commit partial architectural progress and yield cleanly).
-const MAX_NORMAL_WRITE_STRING_ITERS: u64 = 1 << 22;
 /// Maximum elements executed atomically under `RAX_JIT_VERIFY=1` undo logging.
 const MAX_VERIFIED_STRING_ITERS: u64 = 1 << 19;
 /// Maximum elements executed in one normal-mode read-only string call (`LODS`/`SCAS`/`CMPS`).
@@ -110,12 +106,6 @@ fn range_is_canonical(vcpu: &X86_64Vcpu, addr: u64, len: usize) -> bool {
         return false;
     };
     is_canonical_for_cr4(addr, vcpu.sregs.cr4) && is_canonical_for_cr4(last, vcpu.sregs.cr4)
-}
-
-#[inline]
-fn forward_propagating_overlap(src: u64, dst: u64, bytes: u64) -> bool {
-    let distance = dst.wrapping_sub(src);
-    distance != 0 && distance < bytes
 }
 
 #[inline]
@@ -277,136 +267,47 @@ fn validate_write_chunk(
     true
 }
 
-/// Execute a pre-validated forward `STOS` chunk page-by-page using bulk
-/// `write_phys`. Caller guarantees plain non-code RAM and no log/trace/record.
-fn exec_bulk_stos_chunk(
+/// Complete `MOVS` or `STOS`. Returns false without any change if the interpreter
+/// has to execute the instruction, because an element faults, is in a device or in
+/// watched memory, or changes code. A run that ended between two elements would
+/// have a state that the count of its instructions does not describe.
+///
+/// That still happens if the page tables change behind the check, by an element of
+/// the string or by another processor. The interpreter goes on with the next
+/// element then.
+fn run_moves(
     vcpu: &mut X86_64Vcpu,
-    dst_seg_base: u64,
-    rax: u64,
-    rdi: &mut u64,
-    count: u64,
-    size: u8,
-    addr_mask: u64,
-    write_addr_reg: impl Fn(u64, u64) -> u64,
+    state: &mut GuestRegs,
+    tables: InlineTables,
+    string: &RepeatedString,
+    repeated: bool,
 ) -> bool {
-    let stride = u64::from(size);
-    let value_bytes = rax.to_le_bytes();
-    // Every element size divides the eight bytes that repeat here.
-    let pattern: [u8; 8] = std::array::from_fn(|index| value_bytes[index % usize::from(size)]);
-    let longest = count.saturating_mul(stride).min(PAGE_SIZE) as usize;
-    let mut buf = [0u8; PAGE_SIZE as usize];
-    for word in buf[..longest.next_multiple_of(8)].chunks_exact_mut(8) {
-        word.copy_from_slice(&pattern);
+    let first = StringRegisters {
+        source: state.gpr[6],
+        destination: state.gpr[7],
+        count: if repeated { state.gpr[1] } else { 1 },
+    };
+    if !vcpu.can_complete_string(string, &first) {
+        return false;
     }
-
-    let mut left = count;
-    while left > 0 {
-        let dst_off_reg = *rdi & addr_mask;
-        let dst = vcpu.segment_linear(dst_seg_base, dst_off_reg);
-        let dst_off = dst & PAGE_MASK;
-        if dst_off + stride > PAGE_SIZE {
-            // Single element straddling a page boundary.
-            if vcpu.write_mem(dst, rax, size).is_err() {
-                return false;
-            }
-            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
-            left -= 1;
-            continue;
-        }
-        let elems = left.min((PAGE_SIZE - dst_off) / stride);
-        let bytes = (elems * stride) as usize;
-        let Ok(dst_paddr) = vcpu.mmu.translate(dst, AccessType::Write, &vcpu.sregs) else {
-            return false;
-        };
-        if vcpu.mmu.write_phys(dst_paddr, &buf[..bytes]).is_err() {
-            return false;
-        }
-        *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(bytes as u64) & addr_mask);
-        left -= elems;
+    let mut registers = first;
+    let result = vcpu.run_string_blocks(string, &mut registers);
+    let completed = result.is_ok() && string.elements_left(&registers) == 0;
+    state.gpr[6] = registers.source;
+    state.gpr[7] = registers.destination;
+    if repeated {
+        state.gpr[1] = registers.count;
     }
-    true
-}
-
-/// Copy at most a page of RAM, with all loads in front of the stores.
-#[inline(never)]
-fn copy_through_buffer(vcpu: &mut X86_64Vcpu, source: u64, destination: u64, bytes: usize) -> bool {
-    let mut buffer = [0; PAGE_SIZE as usize];
-    let buffer = &mut buffer[..bytes];
-    vcpu.mmu.read_phys(source, buffer).is_ok() && vcpu.mmu.write_phys(destination, buffer).is_ok()
-}
-
-/// Execute a pre-validated forward `MOVS` chunk page-by-page using bulk copies
-/// whenever source and destination do not exhibit forward-propagating overlap.
-fn exec_bulk_movs_chunk(
-    vcpu: &mut X86_64Vcpu,
-    src_seg_base: u64,
-    dst_seg_base: u64,
-    rsi: &mut u64,
-    rdi: &mut u64,
-    count: u64,
-    size: u8,
-    addr_mask: u64,
-    write_addr_reg: impl Fn(u64, u64) -> u64,
-) -> bool {
-    let stride = u64::from(size);
-    let mut left = count;
-    while left > 0 {
-        let src_off_reg = *rsi & addr_mask;
-        let dst_off_reg = *rdi & addr_mask;
-        let src = vcpu.segment_linear(src_seg_base, src_off_reg);
-        let dst = vcpu.segment_linear(dst_seg_base, dst_off_reg);
-        let src_page_off = src & PAGE_MASK;
-        let dst_page_off = dst & PAGE_MASK;
-
-        if src_page_off + stride > PAGE_SIZE || dst_page_off + stride > PAGE_SIZE {
-            let Ok(val) = vcpu.read_mem(src, size) else {
-                return false;
-            };
-            if vcpu.write_mem(dst, val, size).is_err() {
-                return false;
-            }
-            *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(stride) & addr_mask);
-            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
-            left -= 1;
-            continue;
+    if !completed {
+        return false;
+    }
+    let size = usize::from(string.size);
+    for element in [first, string.last_element(&registers)] {
+        let (source, destination) = vcpu.string_operands(string, &element);
+        if let Some(source) = source {
+            tables.fill(vcpu, source, size, AccessType::Read);
         }
-
-        let src_room = (PAGE_SIZE - src_page_off) / stride;
-        let dst_room = (PAGE_SIZE - dst_page_off) / stride;
-        let elems = left.min(src_room).min(dst_room);
-        let bytes = (elems * stride) as usize;
-
-        let Ok(src_paddr) = vcpu.mmu.translate(src, AccessType::Read, &vcpu.sregs) else {
-            return false;
-        };
-        let Ok(dst_paddr) = vcpu.mmu.translate(dst, AccessType::Write, &vcpu.sregs) else {
-            return false;
-        };
-
-        if forward_propagating_overlap(src, dst, bytes as u64)
-            || forward_propagating_overlap(src_paddr, dst_paddr, bytes as u64)
-        {
-            // Element-by-element to preserve architectural forward-propagating overlap.
-            let Ok(val) = vcpu.read_mem(src, size) else {
-                return false;
-            };
-            if vcpu.write_mem(dst, val, size).is_err() {
-                return false;
-            }
-            *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(stride) & addr_mask);
-            *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(stride) & addr_mask);
-            left -= 1;
-            continue;
-        }
-
-        if !vcpu.mmu.copy_ram(src_paddr, dst_paddr, bytes)
-            && !copy_through_buffer(vcpu, src_paddr, dst_paddr, bytes)
-        {
-            return false;
-        }
-        *rsi = write_addr_reg(*rsi, src_off_reg.wrapping_add(bytes as u64) & addr_mask);
-        *rdi = write_addr_reg(*rdi, dst_off_reg.wrapping_add(bytes as u64) & addr_mask);
-        left -= elems;
+        tables.fill(vcpu, destination, size, AccessType::Write);
     }
     true
 }
@@ -414,10 +315,8 @@ fn exec_bulk_movs_chunk(
 /// Execute one `OpKind::X86String` instruction against plain non-code guest RAM.
 ///
 /// Returns `1` on clean completion and `0` to deoptimize cleanly at the string
-/// instruction's PC. Under `RAX_JIT_VERIFY=1` undo logging, a `0` return leaves
-/// zero register, flag, or RAM mutation; in normal mode, bounded chunked
-/// `MOVS`/`STOS` commits architectural partial progress (`RCX`/`RSI`/`RDI`) for
-/// completed chunks before yielding or handing off a subsequent fault/SMC chunk.
+/// instruction's PC. Under `RAX_JIT_VERIFY=1` undo logging and for `MOVS`/`STOS`,
+/// a `0` return leaves zero register, flag, or RAM mutation.
 ///
 /// # Safety
 ///
@@ -521,141 +420,24 @@ pub(in crate::cpu::jit) unsafe extern "C" fn rax_jit_string_op(
         }
     };
 
-    // Fast chunked path for write string operations (`MOVS` / `STOS`):
-    // - In normal mode (`!verifying`), process up to `MAX_NORMAL_WRITE_STRING_ITERS`
-    //   elements in `STRING_CHUNK_ITERS`-sized validated chunks, using page-bulk
-    //   `read_phys`/`write_phys` when `forward && !observes_accesses()`. Partial progress
-    //   for fully completed chunks commits cleanly on cap or mid-transfer fault.
-    // - Under `RAX_JIT_VERIFY=1` (`verifying`), pre-validate the entire transfer
-    //   atomically up to `MAX_VERIFIED_STRING_ITERS` so any fault/deopt leaves
-    //   zero mutation and matches interpreter replay bit-for-bit.
     if matches!(kind, X86StringKind::Movs | X86StringKind::Stos) {
         if !verifying {
-            let bulk_allowed = forward && !vcpu.mmu.observes_accesses();
-            let mut total_done = 0u64;
-            while remaining > 0 {
-                if total_done >= MAX_NORMAL_WRITE_STRING_ITERS {
-                    // Commit completed chunks and yield cleanly to run_loop.
-                    if repeated {
-                        state.gpr[1] = rcx;
-                    }
-                    if kind == X86StringKind::Movs {
-                        state.gpr[6] = rsi;
-                    }
-                    state.gpr[7] = rdi;
-                    return 0;
-                }
-                let budget_left = MAX_NORMAL_WRITE_STRING_ITERS - total_done;
-                let chunk = remaining.min(STRING_CHUNK_ITERS).min(budget_left);
-                if !validate_write_chunk(
-                    vcpu,
-                    tables,
-                    kind,
-                    src_seg_base,
-                    dst_seg_base,
-                    rsi & addr_mask,
-                    rdi & addr_mask,
-                    chunk,
-                    stride,
-                    forward,
-                    address_width,
-                    mask32,
-                ) {
-                    // Commit any previously completed chunks; deopt cleanly at
-                    // the faulting/SMC/MMIO chunk so direct handles it exactly.
-                    if total_done > 0 {
-                        if repeated {
-                            state.gpr[1] = rcx;
-                        }
-                        if kind == X86StringKind::Movs {
-                            state.gpr[6] = rsi;
-                        }
-                        state.gpr[7] = rdi;
-                    }
-                    return 0;
-                }
-                if bulk_allowed {
-                    let ok = match kind {
-                        X86StringKind::Stos => exec_bulk_stos_chunk(
-                            vcpu,
-                            dst_seg_base,
-                            rax,
-                            &mut rdi,
-                            chunk,
-                            size,
-                            addr_mask,
-                            write_addr_reg,
-                        ),
-                        X86StringKind::Movs => exec_bulk_movs_chunk(
-                            vcpu,
-                            src_seg_base,
-                            dst_seg_base,
-                            &mut rsi,
-                            &mut rdi,
-                            chunk,
-                            size,
-                            addr_mask,
-                            write_addr_reg,
-                        ),
-                        _ => unreachable!(),
-                    };
-                    if !ok {
-                        if total_done > 0 {
-                            if repeated {
-                                state.gpr[1] = rcx;
-                            }
-                            if kind == X86StringKind::Movs {
-                                state.gpr[6] = rsi;
-                            }
-                            state.gpr[7] = rdi;
-                        }
-                        return 0;
-                    }
-                    if repeated {
-                        remaining = remaining.wrapping_sub(chunk) & addr_mask;
-                        rcx = write_addr_reg(rcx, remaining);
-                    } else {
-                        remaining = 0;
-                    }
+            let string = RepeatedString {
+                size,
+                addresses: match address_width {
+                    OpWidth::W16 => StringAddressSize::Addr16,
+                    OpWidth::W32 => StringAddressSize::Addr32,
+                    _ => StringAddressSize::Addr64,
+                },
+                is_down: !forward,
+                source: if kind == X86StringKind::Movs {
+                    StringSource::Segment(src_seg_base)
                 } else {
-                    for _ in 0..chunk {
-                        let src_off = rsi & addr_mask;
-                        let dst_off = rdi & addr_mask;
-                        let src_addr = vcpu.segment_linear(src_seg_base, src_off);
-                        let dst_addr = vcpu.segment_linear(dst_seg_base, dst_off);
-                        let step_ok = match kind {
-                            X86StringKind::Movs => match vcpu.read_mem(src_addr, size) {
-                                Ok(val) => vcpu.write_mem(dst_addr, val, size).is_ok(),
-                                Err(_) => false,
-                            },
-                            X86StringKind::Stos => vcpu.write_mem(dst_addr, rax, size).is_ok(),
-                            _ => unreachable!(),
-                        };
-                        if !step_ok {
-                            return 0;
-                        }
-                        if kind == X86StringKind::Movs {
-                            rsi = write_addr_reg(rsi, advance(src_off));
-                        }
-                        rdi = write_addr_reg(rdi, advance(dst_off));
-                        if repeated {
-                            remaining = remaining.wrapping_sub(1) & addr_mask;
-                            rcx = write_addr_reg(rcx, remaining);
-                        } else {
-                            remaining = 0;
-                        }
-                    }
-                }
-                total_done += chunk;
-            }
-            if repeated {
-                state.gpr[1] = rcx;
-            }
-            if kind == X86StringKind::Movs {
-                state.gpr[6] = rsi;
-            }
-            state.gpr[7] = rdi;
-            return 1;
+                    StringSource::Accumulator(rax)
+                },
+                destination_base: dst_seg_base,
+            };
+            return u64::from(run_moves(vcpu, state, tables, &string, repeated));
         }
 
         // Verified mode (`RAX_JIT_VERIFY=1`): atomic pre-validation with full

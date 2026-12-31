@@ -7,9 +7,9 @@ use rax_model_riscv::{Isa, RiscVExit, Xlen, decode};
 use rax_smir::optimize::OptLevel;
 
 use super::super::helpers::calls;
-use super::census::{Class, host_has_all_extensions, measure};
+use super::census::{Class, host_has_all_extensions, host_has_form, measure};
 use super::config;
-use super::walker::{CODE, DATA, RAM, RAM_LEN, Random, Sample, State, hart, place};
+use super::walker::{CODE, DATA, RAM, RAM_LEN, Random, Sample, State, hart, place, seed_or};
 use crate::cpu::RiscVCpu;
 use crate::jit::verify_enabled;
 
@@ -48,7 +48,7 @@ pub(super) fn check_unless(
         config,
         insn: decode(word, Xlen::Rv64, &isa),
     };
-    let mut random = Random::new(SEED ^ u64::from(word));
+    let mut random = Random::new(seed_or(SEED) ^ u64::from(word));
     let mut native = hart(config, SEED);
     let mut direct = hart(config, SEED);
     let initial = native.checkpoint_state();
@@ -63,7 +63,7 @@ pub(super) fn check_unless(
         state.install(&mut direct);
         direct.set_pc(CODE);
         direct.step();
-        if host_has_all_extensions() && !verify_enabled() && !may_call(&direct) {
+        if host_has_form(word) && !verify_enabled() && !may_call(&direct) {
             assert_eq!(class, Class::Native, "{what}");
         }
         for index in 0..32u8 {
@@ -803,7 +803,7 @@ fn swaps_of_sixteen_bytes_are_inline() {
         [0, 10, 0],
     ];
     let config = config(Xlen::Rv64, Isa::rv64gc());
-    let mut random = Random::new(SEED);
+    let mut random = Random::new(seed_or(SEED));
     let mut native = hart(config, SEED);
     let mut direct = hart(config, SEED);
     let initial = native.checkpoint_state();
@@ -908,6 +908,43 @@ pub(super) fn op_v(funct6: u32, funct3: u32, unmasked: bool, second: u32) -> u32
 }
 
 #[test]
+fn fractional_products_of_doublewords_round_and_saturate_inline() {
+    const VSMUL_VV: u32 = 0b100111;
+    // Products of these are ties with an even and an odd result, one less and
+    // one more than ties, exact results, and the product that saturates.
+    const FACTORS: [u64; 12] = [
+        0,
+        1,
+        u64::MAX,
+        1 << 31,
+        3 << 31,
+        (1 << 31) | 1,
+        (1 << 31) - 1,
+        (1u64 << 31).wrapping_neg(),
+        1 << 62,
+        (1 << 63) - 1,
+        1 << 63,
+        (1 << 63) | 1,
+    ];
+    for vxrm in 0..4 {
+        for unmasked in [false, true] {
+            let word = op_v(VSMUL_VV, 0, unmasked, 16);
+            check_unless(
+                Isa::rv64gc(),
+                word,
+                8,
+                |random, state| {
+                    set_type(random, state, 3, M2);
+                    fill(state, 3, || FACTORS[random.below(12) as usize]);
+                    state.vcsr = vxrm << 1 | random.below(2);
+                },
+                |_| false,
+            );
+        }
+    }
+}
+
+#[test]
 fn every_fixed_point_rounding_mode_is_inline() {
     const OPIVV: u32 = 0;
     const OPMVV: u32 = 2;
@@ -923,7 +960,7 @@ fn every_fixed_point_rounding_mode_is_inline() {
     for (funct6, widest) in [(0b101010, 3), (0b101011, 3), (0b101110, 2), (0b101111, 2)] {
         forms.extend([OPIVV, OPIVX, OPIVI].map(|funct3| (funct6, funct3, widest)));
     }
-    forms.extend([(0b100111, OPIVV, 2), (0b100111, OPIVX, 2)]);
+    forms.extend([(0b100111, OPIVV, 3), (0b100111, OPIVX, 3)]);
     for (funct6, funct3, widest) in forms {
         for sew in 0..=widest {
             for vxrm in 0..4 {

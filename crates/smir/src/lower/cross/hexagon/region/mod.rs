@@ -13,21 +13,27 @@ use super::memory::Boundary;
 use super::*;
 use crate::abi::hexagon::frame::CONTROL;
 use crate::abi::hexagon::vectors::VECTOR_CELLS;
+use crate::lower::positions::{self, Position};
 use rax_model_hexagon::decode::{self, PacketRules};
 use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 
 #[cfg(any(test, target_arch = "aarch64"))]
 mod aarch64;
+mod amounts;
+mod counters;
 mod emit;
 mod float;
 mod form;
 mod frame;
+mod loops;
 mod machine;
+mod overlaps;
 mod place;
 mod service;
 mod simplify;
 mod streams;
+mod system;
 #[cfg(test)]
 mod tests;
 mod timer;
@@ -35,11 +41,14 @@ mod values;
 #[cfg(any(test, target_arch = "x86_64"))]
 mod x86_64;
 
-use emit::{Cold, Emission, Flow, Links, Packet};
+use emit::carry::{CellCopy, Wanted};
+use emit::{Cold, Emission, Flow, Links, Packet, Rescue};
 use form::Node;
 pub use frame::{PAGE, PageSet, RegionFrame, Reservation};
+use loops::Copied;
 use machine::{Label, Machine, Phys};
 pub use service::{ElementAccess, ElementRequest};
+pub use system::{System, SystemRegister, VirtualState};
 pub use timer::{MAX_RUN, Timer};
 use values::{Elements, Recorder, Step, Value};
 
@@ -61,14 +70,18 @@ const LOCKED: usize = RESERVED_BYTES + 1;
 /// last one is zero if nothing is known, and no request ends there.
 const RANGES: usize = LOCKED + 1;
 const RANGE_CELLS: usize = 4;
-/// Guest registers G0..G3, the interrupt enable of a virtual processor, and
-/// supervisor registers S0..S31.
+/// Guest registers G0..G3, the interrupt enable, the mode, the event vectors and
+/// the number of a virtual processor, and the supervisor registers with other
+/// state of a Monitor in their range. `SystemRegister` names all of them.
 const GUEST: usize = RANGES + RANGE_CELLS;
 const EVENT_REGISTERS: usize = 4;
 const ENABLE: usize = GUEST + EVENT_REGISTERS;
-const GUEST_CELLS: usize = EVENT_REGISTERS + 1;
-const SUPERVISOR: usize = GUEST + GUEST_CELLS;
-const SUPERVISOR_CELLS: usize = 32;
+const USER: usize = ENABLE + 1;
+const HANDLERS: usize = USER + 1;
+const PROCESSOR: usize = HANDLERS + 1;
+const SUPERVISOR: usize = PROCESSOR + 1;
+const _: () = assert!(SUPERVISOR - GUEST <= u8::BITS as usize);
+const SUPERVISOR_CELLS: usize = 128;
 /// Not zero if the privilege does not permit transfers of guest registers and
 /// of supervisor registers.
 const GUEST_DENIED: usize = SUPERVISOR + SUPERVISOR_CELLS;
@@ -92,15 +105,20 @@ const ACCESSES: usize = 2;
 /// Budget at the start of the run. The packets that retired since then are
 /// missing in the budget.
 const START: usize = LENT + ACCESSES;
-/// Value of each `Counter` at the start of the run, and its step per packet.
-/// The step of the timer is a fraction with `timer::FRACTION` bits.
+/// Value of each `Counter` at the start of the run, and its step per packet. A
+/// write of PKTCOUNT changes the value and leaves its step. The step of the
+/// timer is a fraction with `timer::FRACTION` bits.
 const COUNTERS: usize = START + 1;
 const COUNTER_CELLS: usize = 2 * Counter::ALL.len();
 /// Fraction of a tick at the start of the run, and the bits of the timer.
 const TIMER_PHASE: usize = COUNTERS + COUNTER_CELLS;
 const TIMER_MASK: usize = TIMER_PHASE + 1;
+/// All ones if the program can write PKTCOUNT, otherwise zero.
+const PACKETS_WRITABLE: usize = TIMER_MASK + 1;
+/// LC0 in the last iteration of the copy of a loop.
+const LOOP_STOP: usize = PACKETS_WRITABLE + 1;
 /// Pages that accesses of a region expect.
-const STREAMS: usize = TIMER_MASK + 1;
+const STREAMS: usize = LOOP_STOP + 1;
 /// Operands of chunk loops.
 const ARGUMENTS: usize = (STREAMS + streams::STREAM_CELLS).next_multiple_of(2);
 const ARGUMENT_CELLS: usize = 34;
@@ -108,10 +126,14 @@ const ARGUMENT_CELLS: usize = 34;
 /// them. The flags of an operation with a result of 64 bits replace USR.
 const FLOAT: usize = ARGUMENTS + ARGUMENT_CELLS;
 const FLOAT_FLAGS: usize = FLOAT + 3;
-const SPILL: usize = FLOAT_FLAGS + 1;
+/// Address of the hardware of a Monitor, and the operands of a request to its
+/// translation buffer.
+const REQUEST: usize = FLOAT_FLAGS + 1;
+const REQUEST_CELLS: usize = 3;
+const SPILL: usize = REQUEST + REQUEST_CELLS;
 const SPILL_CELLS: usize = 64;
 /// Spare vector lines for exchanges between registers.
-const SPARE: usize = SPILL + SPILL_CELLS;
+const SPARE: usize = (SPILL + SPILL_CELLS).next_multiple_of(2);
 const SPARE_LINES: usize = 4;
 /// Host addresses of the elements of a scatter, or zero for a disabled one.
 /// The first line has the first element of every chunk of 64 bits.
@@ -160,8 +182,8 @@ const _: () = assert!(SPARE.is_multiple_of(2) && FIRST.is_multiple_of(2) && VECT
 /// Packets of one region. The table of its exits stays small enough for the
 /// short branches of AArch64 in ordinary code.
 const MAX_PACKETS: usize = 64;
-/// Indirect targets that are compared before a region is left.
-const MAX_CANDIDATES: usize = 4;
+/// Addresses that are compared with an indirect target before a region is left.
+const MAX_PREDICTED: usize = 4;
 
 const PLACEMENT: Placement = Placement {
     temporaries: Some(FIRST),
@@ -264,6 +286,10 @@ pub enum RegionExit {
     Budget { pc: u32 },
     /// The vCPU has to execute the packet with this index.
     Packet { index: usize, miss: Option<Miss> },
+    /// The last packet has changed the mode of the processor, in which the
+    /// next one has other pages and permissions. It is a `trap`, which
+    /// PKTCOUNT leaves out, or a return from a handler.
+    Switch { pc: u32, trap: bool },
 }
 
 /// End of native code, which `Region::result` of the region with this
@@ -283,10 +309,13 @@ pub struct Registers {
     pub predicates: u8,
     pub vectors: u32,
     pub vector_predicates: u8,
-    /// G0 to G3, and in bit 4 the interrupt enable of a virtual processor.
+    /// G0 to G3, and in bits 4 to 7 the interrupt enable, the mode, the event
+    /// vectors and the number of a virtual processor.
     pub guest: u8,
-    pub supervisor: u32,
-    /// Counters that packets read, by their position in `Counter::ALL`.
+    /// S registers, and in the bits without one other state of a Monitor.
+    pub supervisor: u128,
+    /// Counters by their position in `Counter::ALL`. Packets only change
+    /// `Counter::PktCount`.
     pub counters: u8,
 }
 
@@ -339,36 +368,30 @@ impl Counter {
     }
 }
 
-/// Register that only a privileged program can access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SystemRegister {
-    Guest(u8),
-    /// The interrupt enable of a virtual processor.
-    Enable,
-    Supervisor(u8),
-}
-
-impl SystemRegister {
-    fn cell(self) -> usize {
-        match self {
-            Self::Guest(index) => GUEST + usize::from(index),
-            Self::Enable => ENABLE,
-            Self::Supervisor(index) => SUPERVISOR + usize::from(index),
-        }
-    }
-}
-
 impl Registers {
-    const ENABLE: u8 = 1 << EVENT_REGISTERS;
+    const ENABLE: u8 = 1 << (ENABLE - GUEST);
+    /// G0 to G3 in `guest`. The others are the state of a virtual processor.
+    pub const EVENT_RECORD: u8 = (1 << EVENT_REGISTERS) - 1;
+    /// The S registers in `supervisor`. A cell has the value that the register
+    /// has in its bank, except for two that no packet reads there: S9 selects
+    /// one of two others, and S20 combines two others.
+    pub const SUPERVISOR: u128 = system::FILE;
+    /// Supervisor registers on which interrupts, clocks and devices depend.
+    /// The owner of the frame takes them over behind every run, in front of
+    /// its packets, because a clock can raise an interrupt behind the last
+    /// one.
+    pub const EVENTS: u128 = system::EVENTS;
+    /// Supervisor registers that can change behind a run. The next one needs
+    /// their new values.
+    pub const VOLATILE: u128 = system::VOLATILE;
 
     /// The guest and supervisor registers among them.
     pub fn system(self) -> impl Iterator<Item = SystemRegister> {
-        let guest = frame::bits(u32::from(self.guest & !Self::ENABLE));
+        let guest = frame::bits(self.guest.into());
         let supervisor = frame::bits(self.supervisor);
         guest
-            .map(|index| SystemRegister::Guest(index as u8))
-            .chain(self.interrupt_enable().then_some(SystemRegister::Enable))
-            .chain(supervisor.map(|index| SystemRegister::Supervisor(index as u8)))
+            .map(SystemRegister::guest)
+            .chain(supervisor.map(SystemRegister::supervisor))
     }
 
     pub fn counters(self) -> impl Iterator<Item = Counter> {
@@ -385,6 +408,9 @@ impl Registers {
 enum Target {
     Leave(u32),
     Dynamic,
+    Switch {
+        trap: bool,
+    },
     Budget(usize),
     Packet(usize),
     Miss {
@@ -416,11 +442,15 @@ pub struct Options {
     /// Use the SIMD registers of the host for vector operations and for scalar
     /// floating point.
     pub simd: bool,
+    /// Bits of the longest vector register that the code uses, if the host has
+    /// it. None chooses the best for the host.
+    pub blocks: Option<u16>,
     /// Scalars in memory start with their most significant byte.
     pub big_endian: bool,
     /// Other processors use the memory while the region runs, and see all
     /// accesses in the order of the packets.
     pub ordered: bool,
+    pub system: System,
 }
 
 impl Default for Options {
@@ -430,9 +460,18 @@ impl Default for Options {
             packets: MAX_PACKETS,
             single: false,
             simd: true,
+            blocks: None,
             big_endian: false,
             ordered: false,
+            system: System::Host,
         }
+    }
+}
+
+impl Options {
+    /// The vector registers for the code, or None if it uses loops.
+    fn machine(self) -> Option<simd::Machine> {
+        simd::Machine::select(self.blocks).filter(|_| self.simd)
     }
 }
 
@@ -444,6 +483,7 @@ struct Entry {
     /// the vCPU executes.
     charge: u32,
     vector: bool,
+    switches: bool,
     loops: usize,
     reserves: bool,
     elements: Option<Elements>,
@@ -470,8 +510,9 @@ pub type Fetch<'a> = &'a mut dyn FnMut(u32) -> Option<[Option<u32>; 4]>;
 
 impl Region {
     /// Compile the packets that are reachable from `pc`. The registers only
-    /// predict indirect branches and loop starts. The owner chooses an
-    /// identity that no other region in the same frame's links has.
+    /// predict indirect branches, loop starts and the order of lanes in
+    /// permutations. The owner chooses an identity that no other region in the same
+    /// frame's links has.
     pub fn compile(
         isa: HexagonIsa,
         pc: u32,
@@ -487,9 +528,12 @@ impl Region {
         let mut nodes = form::form(isa, pc, registers, options, fetch);
         // A region that starts with a callout has no code of its own.
         nodes.first()?.packet.as_ref()?;
+        let mut copies = loops::copies(&nodes, isa, options, registers);
+        let heads = heads(&nodes, &indices(&nodes), options.single);
+        amounts::copies(&nodes, &heads, (isa, options), registers, &mut copies);
         loop {
             let mut code = CodeBuffer::new();
-            let assembly = Assembly::new(&nodes, options.single, identity);
+            let assembly = Assembly::new(&nodes, &copies, options.single, identity);
             #[cfg(target_arch = "x86_64")]
             let result = assembly.run(&mut x86_64::Emitter::new(&mut code, options.ordered));
             #[cfg(target_arch = "aarch64")]
@@ -502,7 +546,12 @@ impl Region {
                 Err(Limit::Packet(index)) => {
                     nodes[index].packet = None;
                     nodes.first()?.packet.as_ref()?;
+                    copies.retain(|copied| !copied.packets.contains(&index));
                 }
+                Err(Limit::Copy(index)) => {
+                    copies.retain(|copied| copied.packets.start != index);
+                }
+                Err(Limit::Code) if !copies.is_empty() => copies.clear(),
                 Err(Limit::Code) => {
                     let limit = nodes.len() / 2;
                     if limit == 0 {
@@ -526,6 +575,11 @@ impl Region {
     /// Whether the vCPU has to execute the packet.
     pub fn callout(&self, index: usize) -> bool {
         self.entries[index].charge == 0
+    }
+
+    /// Whether the packet can end the region with `RegionExit::Switch`.
+    pub fn switches(&self, index: usize) -> bool {
+        self.entries[index].switches
     }
 
     /// Packets that take their part of the budget together with this native
@@ -631,6 +685,10 @@ impl Region {
             Target::Dynamic => RegionExit::Leave {
                 pc: frame.cell(NEXT_PC) as u32,
             },
+            Target::Switch { trap } => RegionExit::Switch {
+                pc: frame.cell(NEXT_PC) as u32,
+                trap,
+            },
             Target::Budget(index) => RegionExit::Budget {
                 pc: self.entries[index].pc,
             },
@@ -651,6 +709,9 @@ impl Region {
 enum Limit {
     /// The packet needs more registers or cells than a region has.
     Packet(usize),
+    /// The same for the copy of the loop that starts with this packet, or for
+    /// the check in front of it.
+    Copy(usize),
     /// A branch cannot span the code.
     Code,
 }
@@ -679,6 +740,7 @@ impl Assembled {
                 offset,
                 charge,
                 vector: node.vector,
+                switches: (node.packet.as_ref()).is_some_and(|packet| packet.flow.switches()),
                 loops: node.packet.as_ref().map_or(0, Packet::loops),
                 reserves: node.reserved || node.reserves(),
                 elements: node.packet.as_ref().and_then(Packet::elements),
@@ -698,9 +760,48 @@ impl Assembled {
     }
 }
 
+fn indices(nodes: &[Node]) -> HashMap<u32, usize> {
+    let indices = nodes.iter().enumerate();
+    indices.map(|(index, node)| (node.pc, index)).collect()
+}
+
+/// Address of the packet behind this one if its code can continue there.
+fn follows(nodes: &[Node], index: usize) -> Option<u32> {
+    nodes.get(index + 1).map(|node| node.pc)
+}
+
+/// Whether each packet is the first one of a block.
+fn heads(nodes: &[Node], indices: &HashMap<u32, usize>, single: bool) -> Vec<bool> {
+    let mut heads = vec![single; nodes.len()];
+    heads[0] = true;
+    for (index, node) in nodes.iter().enumerate() {
+        let direct = match &node.packet {
+            Some(packet) => {
+                packet.flow.targets(&mut |pc, predicted| {
+                    if let Some(&target) = indices.get(&pc)
+                        && (predicted || Some(pc) != follows(nodes, index))
+                    {
+                        heads[target] = true;
+                    }
+                });
+                matches!(packet.flow, Flow::Constant(pc) if Some(pc) == follows(nodes, index))
+            }
+            None => {
+                heads[index] = true;
+                false
+            }
+        };
+        if !direct && index + 1 < heads.len() {
+            heads[index + 1] = true;
+        }
+    }
+    heads
+}
+
 /// Code layout of the formed packets.
 struct Assembly<'a> {
     nodes: &'a [Node],
+    copies: &'a [Copied],
     index: HashMap<u32, usize>,
     /// Every packet is a block of its own.
     single: bool,
@@ -710,8 +811,6 @@ struct Assembly<'a> {
 struct Exits<'a> {
     index: &'a HashMap<u32, usize>,
     heads: Vec<Option<Label>>,
-    candidates: &'a [Vec<u32>],
-    current: usize,
     /// The current packet can leave a native reservation behind. The next
     /// region would not test its stores, so the vCPU takes over.
     reserves: bool,
@@ -742,10 +841,6 @@ impl Links for Exits<'_> {
         label
     }
 
-    fn candidates(&self, _value: Option<Value>) -> Vec<u32> {
-        self.candidates[self.current].clone()
-    }
-
     fn leave<M: Machine>(&mut self, machine: &mut M) {
         let number = self.number(Target::Dynamic, 0);
         if self.reserves {
@@ -754,25 +849,66 @@ impl Links for Exits<'_> {
             machine.leave(number, None, self.link);
         }
     }
+
+    fn switch<M: Machine>(&mut self, machine: &mut M, trap: bool) {
+        let number = self.number(Target::Switch { trap }, 0);
+        machine.exit(number, self.epilogue);
+    }
+}
+
+/// Code of the packets that has been emitted, and what its rest needs.
+struct Body<'a, M: Machine> {
+    machine: &'a mut M,
+    exits: Exits<'a>,
+    pins: &'a HashMap<usize, Phys>,
+    /// Rare code with the packet that it belongs to and the packets that an
+    /// exit gives back to the budget.
+    rare: Vec<(usize, u32, Cold)>,
+    exhausted: Vec<(Label, usize, u32)>,
+    request: Option<Label>,
+    /// Copies of cells that the last packet left in registers.
+    copies: Vec<CellCopy>,
+}
+
+impl<M: Machine> Body<'_, M> {
+    /// Take the packets of a block from the budget.
+    fn charge(&mut self, index: usize, count: u32) {
+        let label = self.machine.label();
+        self.machine.charge(count, label);
+        self.exhausted.push((label, index, count));
+    }
+
+    /// Emit a packet, with `left` packets from it to the end of its block.
+    fn emit(
+        &mut self,
+        packet: &Packet,
+        (index, left): (usize, u32),
+        next: Option<u32>,
+        wanted: &Wanted,
+        rescue: Rescue,
+    ) -> Option<()> {
+        let copies = std::mem::take(&mut self.copies);
+        let mut emission = Emission::new(self.machine, packet, left, self.pins, &copies, wanted);
+        emission.request = self.request;
+        emission.rescue = rescue;
+        emission.emit(&mut self.exits, next)?;
+        self.request = emission.request;
+        self.copies = emission.copies();
+        let stubs = emission.cold.into_iter();
+        self.rare.extend(stubs.map(|stub| (index, left, stub)));
+        Some(())
+    }
 }
 
 impl<'a> Assembly<'a> {
-    fn new(nodes: &'a [Node], single: bool, identity: u16) -> Self {
+    fn new(nodes: &'a [Node], copies: &'a [Copied], single: bool, identity: u16) -> Self {
         Self {
             single,
             identity,
             nodes,
-            index: nodes
-                .iter()
-                .enumerate()
-                .map(|(index, node)| (node.pc, index))
-                .collect(),
+            copies,
+            index: indices(nodes),
         }
-    }
-
-    /// Address of the packet if its code can continue there directly.
-    fn follows(&self, index: usize) -> Option<u32> {
-        self.nodes.get(index + 1).map(|node| node.pc)
     }
 
     /// Number of packets that share one budget check, by first packet.
@@ -795,42 +931,75 @@ impl<'a> Assembly<'a> {
         blocks
     }
 
-    fn heads(&self) -> Vec<bool> {
-        let mut heads = vec![self.single; self.nodes.len()];
-        heads[0] = true;
-        for (index, node) in self.nodes.iter().enumerate() {
-            let direct = match &node.packet {
-                Some(packet) => {
-                    form::targets(&packet.flow, &mut |pc| {
-                        if let Some(&target) = self.index.get(&pc)
-                            && Some(pc) != self.follows(index)
-                        {
-                            heads[target] = true;
-                        }
-                    });
-                    matches!(packet.flow, Flow::Constant(pc) if Some(pc) == self.follows(index))
-                }
-                None => {
-                    heads[index] = true;
-                    false
-                }
-            };
-            for pc in &node.candidates {
-                if let Some(&target) = self.index.get(pc) {
-                    heads[target] = true;
-                }
-            }
-            if !direct && index + 1 < heads.len() {
-                heads[index + 1] = true;
-            }
+    /// Emit the check in front of a loop or a block and its copy. The code of
+    /// the packets themselves follows.
+    fn emit_copy<M: Machine>(
+        &self,
+        body: &mut Body<'_, M>,
+        copied: &Copied,
+        heads: &[bool],
+        blocks: &[(usize, u32)],
+        entries: &[Label],
+    ) -> Option<()> {
+        let range = copied.packets.clone();
+        let nodes = &self.nodes[range.clone()];
+        let first = nodes[0].pc;
+        let labels = [(); 2].map(|()| body.machine.label());
+        let [original, copy] = labels;
+        body.exits.reserves = false;
+        let position = body.machine.position();
+        positions::note(position, Position::Instruction(first.into()));
+        let rescue = Rescue::Loop(original);
+        let (copies, wanted) = if copied.repeats {
+            emit::carry::wanted_in_loop::<M>(&copied.copy, body.pins)
+        } else {
+            let packets = copied.copy.iter().map(Some);
+            let wanted = emit::carry::wanted(packets, &heads[range.clone()], body.pins);
+            (Vec::new(), wanted)
+        };
+        let last = wanted.last().expect("a copy has packets");
+        body.emit(&copied.check, (range.start, 0), Some(first), last, rescue)?;
+        if copied.repeats {
+            emit::carry::arrange(body.machine, &body.copies, &copies);
+            body.copies.clone_from(&copies);
         }
-        heads
+
+        body.machine.bind(copy);
+        for (number, packet) in copied.copy.iter().enumerate() {
+            let index = range.start + number;
+            let (start, count) = blocks[index];
+            if number != 0 {
+                let position = body.machine.position();
+                positions::note(position, Position::Instruction(nodes[number].pc.into()));
+            }
+            if heads[index] {
+                body.charge(index, count);
+            }
+            let left = count - (index - start) as u32;
+            // The last packet of a loop continues at the first one.
+            let next = match nodes.get(number + 1) {
+                Some(node) => Some(node.pc),
+                None => copied.repeats.then_some(first),
+            };
+            let rescue = match copied.repeats {
+                true => Rescue::Packet(entries[index]),
+                false => Rescue::Nowhere,
+            };
+            body.emit(packet, (index, left), next, &wanted[number], rescue)?;
+        }
+        let left = std::mem::take(&mut body.copies);
+        if copied.repeats {
+            emit::carry::arrange(body.machine, &left, &copies);
+            body.machine.jump(copy);
+        }
+        body.machine.bind(original);
+        Some(())
     }
 
     fn run<M: Machine>(&self, machine: &mut M) -> Result<Assembled, Limit> {
-        let heads = self.heads();
+        let heads = heads(self.nodes, &self.index, self.single);
         let blocks = self.blocks(&heads);
-        let pins = form::pins(self.nodes, &self.index, M::PINNED);
+        let pins = form::pins(self.nodes, self.copies, &self.index, M::PINNED);
         let (_, changed) = form::registers(self.nodes);
         let mut loaded: Vec<(Phys, usize)> = pins.iter().map(|(&cell, &pin)| (pin, cell)).collect();
         loaded.sort_unstable();
@@ -839,63 +1008,86 @@ impl<'a> Assembly<'a> {
             .copied()
             .filter(|&(_, cell)| form::changes(&changed, self.nodes, cell))
             .collect();
-        let candidates: Vec<_> = self
-            .nodes
-            .iter()
-            .map(|node| node.candidates.clone())
-            .collect();
 
         let lines = u64::from(changed.vector_predicates) << 32 | u64::from(changed.vectors);
         let loader = machine.prologue(&loaded, lines);
         let epilogue = machine.label();
         let link = machine.label();
-        let mut exits = Exits {
+        let exits = Exits {
             index: &self.index,
             heads: heads
                 .iter()
                 .map(|&head| head.then(|| machine.label()))
                 .collect(),
-            candidates: &candidates,
-            current: 0,
             reserves: false,
             leaves: Vec::new(),
             exits: Vec::new(),
             link,
             epilogue,
         };
+        let mut body = Body {
+            machine,
+            exits,
+            pins: &pins,
+            rare: Vec::new(),
+            exhausted: Vec::new(),
+            request: None,
+            copies: Vec::new(),
+        };
         let mut offsets = Vec::with_capacity(self.nodes.len());
         let mut charges = Vec::with_capacity(self.nodes.len());
-        let mut cold: Vec<(usize, u32, Cold)> = Vec::new();
-        let mut exhausted = Vec::new();
+        let packets = self.nodes.iter().map(|node| node.packet.as_ref());
+        let wanted = emit::carry::wanted(packets, &heads, &pins);
+        let entries: Vec<Label> = self.nodes.iter().map(|_| body.machine.label()).collect();
+        // Entries that have to load copies of cells for their packet.
+        let mut loads = Vec::new();
         for (index, node) in self.nodes.iter().enumerate() {
             let (start, count) = blocks[index];
-            if let Some(label) = exits.heads[index] {
-                machine.bind(label);
-                if node.packet.is_some() {
-                    let label = machine.label();
-                    machine.charge(count, label);
-                    exhausted.push((label, index, count));
-                }
+            if let Some(label) = body.exits.heads[index] {
+                body.machine.bind(label);
             }
-            offsets.push(machine.position());
+            if let Some(copied) = (self.copies.iter()).find(|copied| copied.packets.start == index)
+            {
+                self.emit_copy(&mut body, copied, &heads, &blocks, &entries)
+                    .ok_or(Limit::Copy(index))?;
+            }
+            let position = body.machine.position();
+            positions::note(position, Position::Instruction(node.pc.into()));
+            if heads[index] && node.packet.is_some() {
+                body.charge(index, count);
+            }
+            offsets.push(body.machine.position());
             let Some(packet) = &node.packet else {
                 charges.push(0);
-                let number = exits.number(Target::Packet(index), 0);
-                machine.exit(number, epilogue);
+                let number = body.exits.number(Target::Packet(index), 0);
+                body.machine.exit(number, epilogue);
                 continue;
             };
             let left = count - (index - start) as u32;
             charges.push(left);
-            exits.current = index;
-            exits.reserves = node.reserves();
-            let mut emission = Emission::new(machine, packet, left, &pins);
-            emission
-                .emit(&mut exits, self.follows(index))
+            body.exits.reserves = node.reserves();
+            if body.copies.is_empty() {
+                body.machine.bind(entries[index]);
+            } else {
+                let label = body.machine.label();
+                body.machine.bind(label);
+                loads.push((index, label, body.copies.clone()));
+            }
+            let next = follows(self.nodes, index);
+            body.emit(packet, (index, left), next, &wanted[index], Rescue::Nowhere)
                 .ok_or(Limit::Packet(index))?;
-            cold.extend(emission.cold.into_iter().map(|stub| (index, left, stub)));
         }
+        let Body {
+            machine,
+            mut exits,
+            rare,
+            exhausted,
+            request,
+            ..
+        } = body;
+        positions::note(machine.position(), Position::Cold);
         let mut function = None;
-        for (index, refund, stub) in cold {
+        for (index, refund, stub) in rare {
             let number = |miss| {
                 let target = match miss {
                     Some((need, first)) => Target::Miss { index, need, first },
@@ -905,9 +1097,23 @@ impl<'a> Assembly<'a> {
             };
             emit::cold(machine, stub, epilogue, &mut function, number);
         }
-        if let Some(function) = function {
-            machine.bind(function);
-            machine.float_function();
+        for (index, label, copies) in loads {
+            machine.bind(entries[index]);
+            offsets[index] = machine.position();
+            for (register, cell) in copies {
+                machine.load_cell(register, cell);
+            }
+            machine.jump(label);
+        }
+        let functions = [
+            (function, FLOAT, super::float::evaluate as *const ()),
+            (request, REQUEST, system::request as *const ()),
+        ];
+        for (label, arguments, callee) in functions {
+            if let Some(label) = label {
+                machine.bind(label);
+                machine.function(arguments, callee);
+            }
         }
         for (label, index, refund) in exhausted {
             machine.bind(label);

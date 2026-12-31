@@ -67,7 +67,7 @@ fn run_in_steps(vcpu: &mut CortexMVcpu, stops: [u32; 2]) -> Result<()> {
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-fn run_natively(vcpu: &mut CortexMVcpu, stops: [u32; 2], native: &mut u64) -> Result<()> {
+fn run_natively(vcpu: &mut CortexMVcpu, stops: [u32; 2], counts: &mut [u64; 3]) -> Result<()> {
     vcpu.memory
         .write_obj(0xBE00u16, GuestAddress(stops[0].into()))
         .unwrap();
@@ -84,7 +84,14 @@ fn run_natively(vcpu: &mut CortexMVcpu, stops: [u32; 2], native: &mut u64) -> Re
             None => break,
         }
     }
-    *native += vcpu.cpu.jit.as_ref().unwrap().stats.native;
+    let stats = vcpu.cpu.jit.as_ref().unwrap().stats;
+    let interpreted = stats.interpreted + stats.cold;
+    for (count, added) in counts
+        .iter_mut()
+        .zip([stats.native, stats.performed, interpreted])
+    {
+        *count += added;
+    }
     Ok(())
 }
 
@@ -214,11 +221,17 @@ fn cortex_m4_matches_the_qemu_oracle() {
 fn native_code_matches_the_qemu_oracle() {
     // These load the instruction that the BKPT replaces.
     let excluded = ["ldrb.w r3, [pc, #3]", "ldrd r3, r4, [pc, #-4]"];
-    let mut native = 0;
+    let mut counts = [0; 3];
     compare_all(&excluded, &mut |vcpu, stops| {
-        run_natively(vcpu, stops, &mut native)
+        run_natively(vcpu, stops, &mut counts)
     });
+    let [native, performed, interpreted] = counts;
+    println!(
+        "{native} instructions in native code, {performed} of the runtime, {interpreted} of the \
+         interpreter"
+    );
     assert!(native >= 1_800, "{native} instructions in native code");
+    assert_eq!(interpreted, 0);
 }
 
 /// Compares every case except those with a text in `excluded`.

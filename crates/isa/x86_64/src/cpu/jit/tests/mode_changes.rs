@@ -11,24 +11,24 @@ use super::census::differential::differences;
 use super::census::machine::{Machine, Mode};
 use crate::flags;
 
-const GDT: u64 = 0x5000;
-const IDT: u64 = 0x6000;
+pub(super) const GDT: u64 = 0x5000;
+pub(super) const IDT: u64 = 0x6000;
 const TSS: u64 = 0x7000;
-const POINTER: u64 = 0x8000;
-const PROGRAM: u64 = 0x10_0000;
-const KERNEL: u64 = 0x10_1000;
+pub(super) const POINTER: u64 = 0x8000;
+pub(super) const PROGRAM: u64 = 0x10_0000;
+pub(super) const KERNEL: u64 = 0x10_1000;
 /// 32-bit code at offset [`FUNCTION_OFFSET`] of a segment with a base.
 const FUNCTION: u64 = NARROW_BASE + FUNCTION_OFFSET;
 const NARROW_BASE: u64 = 0x10_0000;
 const FUNCTION_OFFSET: u64 = 0x2000;
 const KERNEL_STACK: u64 = 0x30_0000;
-const PROGRAM_STACK: u64 = 0x31_0000;
+pub(super) const PROGRAM_STACK: u64 = 0x31_0000;
 /// The used parts of both.
 const STACKS: [(u64, usize); 2] = [(KERNEL_STACK - 0x80, 0x80), (PROGRAM_STACK - 0x80, 0x80)];
 
 /// The descriptors from 08h on. SYSCALL, SYSENTER and their returns need this
 /// order of all but the first one.
-const DESCRIPTORS: [u64; 6] = [
+pub(super) const DESCRIPTORS: [u64; 6] = [
     0x00CF_9B10_0000_FFFF, // 32-bit code of the kernel at NARROW_BASE
     0x00AF_9B00_0000_FFFF, // 64-bit code of the kernel
     0x00CF_9300_0000_FFFF, // data of the kernel
@@ -37,14 +37,14 @@ const DESCRIPTORS: [u64; 6] = [
     0x00AF_FB00_0000_FFFF, // code of a 64-bit program
 ];
 const NARROW_KERNEL_CODE: u16 = 0x08;
-const KERNEL_CODE: u16 = 0x10;
-const KERNEL_DATA: u16 = 0x18;
-const NARROW_PROGRAM_CODE: u16 = 0x23;
-const PROGRAM_DATA: u16 = 0x2B;
-const PROGRAM_CODE: u16 = 0x33;
+pub(super) const KERNEL_CODE: u16 = 0x10;
+pub(super) const KERNEL_DATA: u16 = 0x18;
+pub(super) const NARROW_PROGRAM_CODE: u16 = 0x23;
+pub(super) const PROGRAM_DATA: u16 = 0x2B;
+pub(super) const PROGRAM_CODE: u16 = 0x33;
 
 const VECTOR: u8 = 0x60;
-const PASSES: u64 = 2000;
+pub(super) const PASSES: u64 = 2000;
 
 /// How a program enters the kernel, and how the kernel returns to it.
 struct Entry {
@@ -170,13 +170,13 @@ impl Entry {
     }
 }
 
-fn write(machine: &Machine, address: u64, bytes: &[u8]) {
+pub(super) fn write(machine: &Machine, address: u64, bytes: &[u8]) {
     let memory = &machine.memory;
     memory.write_slice(bytes, GuestAddress(address)).unwrap();
 }
 
 /// The register for `selector`, from [`DESCRIPTORS`].
-fn segment(selector: u16) -> Segment {
+pub(super) fn segment(selector: u16) -> Segment {
     let raw = DESCRIPTORS[usize::from(selector >> 3) - 1];
     let has = |bit: u32| raw >> bit & 1 != 0;
     Segment {
@@ -197,7 +197,7 @@ fn segment(selector: u16) -> Segment {
 
 /// A CPU at CPL 0 at the start of [`PROGRAM`] whose system calls and interrupts
 /// go to [`KERNEL`].
-fn kernel_machine() -> Machine {
+pub(super) fn kernel_machine() -> Machine {
     let mut machine = Machine::new(Mode::Long);
     for (index, descriptor) in (1..).zip(DESCRIPTORS) {
         write(&machine, GDT + 8 * index, &descriptor.to_le_bytes());
@@ -269,10 +269,10 @@ fn write_pointer(machine: &mut Machine, selector: u16, offset: u64) {
     machine.cpu.regs.rsp = KERNEL_STACK;
 }
 
-type Build = Box<dyn Fn() -> Machine>;
+pub(super) type Build = Box<dyn Fn() -> Machine>;
 
 fn programs() -> Vec<(&'static str, Build)> {
-    let mut programs: Vec<(&'static str, Build)> = Vec::new();
+    let mut programs = Vec::<(&'static str, Build)>::new();
     for entry in ENTRIES {
         programs.push((entry.name, Box::new(move || entry.machine())));
     }
@@ -290,7 +290,7 @@ fn programs() -> Vec<(&'static str, Build)> {
 
 /// Execute the program until it halts. Its instructions are native code or in
 /// the decode cache then.
-fn run_to_halt(name: &str, machine: &mut Machine) {
+pub(super) fn run_to_halt(name: &str, machine: &mut Machine) {
     let cpu = &mut machine.cpu;
     while !cpu.halted {
         // The run loop also returns `Hlt` at the end of a time slice.
@@ -305,7 +305,7 @@ fn run_to_halt(name: &str, machine: &mut Machine) {
 }
 
 /// Start the program of a halted machine again.
-fn restart(machine: &mut Machine, build: &Build) {
+pub(super) fn restart(machine: &mut Machine, build: &dyn Fn() -> Machine) {
     let fresh = build();
     for (address, length) in STACKS {
         write(machine, address, &vec![0; length]);
@@ -313,10 +313,11 @@ fn restart(machine: &mut Machine, build: &Build) {
     let cpu = &mut machine.cpu;
     cpu.regs = fresh.cpu.regs.clone();
     cpu.sregs = fresh.cpu.sregs.clone();
+    cpu.fpu = fresh.cpu.fpu.clone();
     cpu.halted = false;
 }
 
-fn assert_same(name: &str, native: &Machine, direct: &Machine) {
+pub(super) fn assert_same(name: &str, native: &Machine, direct: &Machine) {
     let found = differences(native, direct, 0, &STACKS);
     assert!(found.is_empty(), "{name}: {found:?}");
     let (native, direct) = (&native.cpu.sregs, &direct.cpu.sregs);
@@ -351,9 +352,10 @@ fn every_way_into_the_kernel_stays_in_native_code() {
 }
 
 #[cfg(target_arch = "x86_64")]
-mod chained {
+pub(super) mod chained {
     use super::super::chain::{run_batch, run_chain};
     use super::*;
+    use crate::cpu::X86_64Vcpu;
 
     /// Ready to run without the interpreter.
     fn warm_machine(name: &str, build: &Build) -> Machine {
@@ -364,76 +366,90 @@ mod chained {
         machine
     }
 
-    /// One chain executes the whole program up to its HLT.
+    fn has_region(cpu: &X86_64Vcpu) -> bool {
+        let key = cpu.jit_cache_key(cpu.regs.rip);
+        cpu.jit_cache.get(&key).is_some_and(Option::is_some)
+    }
+
+    /// Check that one chain executes the whole program up to its HLT, and that
+    /// the interpreter executes none of the instructions.
+    pub(in super::super) fn check_whole_program(name: &str, build: &Build) {
+        let mut machine = warm_machine(name, build);
+        let mut direct = build();
+        while !direct.cpu.halted {
+            direct.cpu.step().unwrap();
+        }
+        let cpu = &mut machine.cpu;
+        while !has_region(cpu) {
+            // No branch leads to the first instructions.
+            cpu.step().unwrap();
+        }
+        let interpreted = cpu.interpreted;
+        run_chain(cpu, usize::MAX, u64::MAX);
+        // HLT is the last instruction.
+        assert_eq!(cpu.insn_count, direct.cpu.insn_count - 1, "{name}");
+        assert_eq!(cpu.interpreted, interpreted, "{name}");
+        cpu.step().unwrap();
+        cpu.materialize_flags();
+        direct.cpu.materialize_flags();
+        assert_same(name, &machine, &direct);
+    }
+
+    /// End the chain at every instruction of a program with at most `pass` of
+    /// them in a pass, and compare the state there.
+    pub(in super::super) fn check_strides(name: &str, build: &Build, pass: u64) {
+        let mut machine = warm_machine(name, build);
+        let mut direct = build();
+        for stride in (1..3 * pass).chain([40 * pass]) {
+            let cpu = &mut machine.cpu;
+            let retired = if has_region(cpu) {
+                let retired = run_chain(cpu, usize::MAX, stride);
+                let expected = stride..stride + pass;
+                assert!(expected.contains(&retired), "{name} {stride}: {retired}");
+                retired
+            } else {
+                cpu.step().unwrap();
+                1
+            };
+            for _ in 0..retired {
+                direct.cpu.step().unwrap();
+            }
+            machine.cpu.materialize_flags();
+            direct.cpu.materialize_flags();
+            assert_same(&format!("{name}, {stride}"), &machine, &direct);
+        }
+    }
+
+    /// Check that a batch ends at its last instruction, whatever this is.
+    pub(in super::super) fn check_batches(name: &str, build: &Build) {
+        let mut machine = warm_machine(name, build);
+        let mut direct = build();
+        // The regions for a limit are other ones.
+        run_batch(&mut machine.cpu, &mut direct.cpu, 1000, None);
+        for count in (2..48).chain([640]) {
+            run_batch(&mut machine.cpu, &mut direct.cpu, count, None);
+            assert_same(&format!("{name}, {count}"), &machine, &direct);
+        }
+    }
+
     #[test]
     fn a_chain_goes_on_behind_every_transfer() {
         for (name, build) in programs() {
-            let mut machine = warm_machine(name, &build);
-            let mut direct = build();
-            while !direct.cpu.halted {
-                direct.cpu.step().unwrap();
-            }
-            let cpu = &mut machine.cpu;
-            let start = cpu.jit_cache_key(cpu.regs.rip);
-            if !cpu.jit_cache.get(&start).is_some_and(Option::is_some) {
-                // No branch leads to the first CALL.
-                cpu.step().unwrap();
-            }
-            let interpreted = cpu.interpreted;
-            run_chain(cpu, usize::MAX, u64::MAX);
-            assert_eq!(cpu.interpreted, interpreted, "{name}");
-            // HLT is the last instruction.
-            assert_eq!(cpu.insn_count, direct.cpu.insn_count - 1, "{name}");
-            cpu.step().unwrap();
-            cpu.materialize_flags();
-            direct.cpu.materialize_flags();
-            assert_same(name, &machine, &direct);
+            check_whole_program(name, &build);
         }
     }
 
-    /// The strides end the chain at every instruction, some of them behind a
-    /// transfer.
     #[test]
     fn a_chain_ends_behind_every_transfer() {
-        /// No pass has more instructions.
-        const PASS: u64 = 16;
         for (name, build) in programs() {
-            let mut machine = warm_machine(name, &build);
-            let mut direct = build();
-            for stride in (1..3 * PASS).chain([40 * PASS]) {
-                let cpu = &mut machine.cpu;
-                let key = cpu.jit_cache_key(cpu.regs.rip);
-                let retired = if cpu.jit_cache.get(&key).is_some_and(Option::is_some) {
-                    let retired = run_chain(cpu, usize::MAX, stride);
-                    let expected = stride..stride + PASS;
-                    assert!(expected.contains(&retired), "{name} {stride}: {retired}");
-                    retired
-                } else {
-                    cpu.step().unwrap();
-                    1
-                };
-                for _ in 0..retired {
-                    direct.cpu.step().unwrap();
-                }
-                machine.cpu.materialize_flags();
-                direct.cpu.materialize_flags();
-                assert_same(&format!("{name}, {stride}"), &machine, &direct);
-            }
+            check_strides(name, &build, 16);
         }
     }
 
-    /// A batch ends at its last instruction, also if that is a transfer.
     #[test]
     fn a_batch_of_transfers_has_its_exact_length() {
         for (name, build) in programs() {
-            let mut machine = warm_machine(name, &build);
-            let mut direct = build();
-            // The regions for a limit are other ones.
-            run_batch(&mut machine.cpu, &mut direct.cpu, 1000, None);
-            for count in (2..48).chain([640]) {
-                run_batch(&mut machine.cpu, &mut direct.cpu, count, None);
-                assert_same(&format!("{name}, {count}"), &machine, &direct);
-            }
+            check_batches(name, &build);
         }
     }
 

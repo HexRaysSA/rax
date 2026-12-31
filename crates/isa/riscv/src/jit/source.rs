@@ -17,8 +17,36 @@ struct CodePage {
     physical_page: u64,
     /// Size of the page table entry that maps the page.
     size_log2: u32,
+    is_global: bool,
     /// Direct view of the page, or null to read through the bus.
     host: *const u8,
+}
+
+/// The pages of a reader. Most regions have one or two. They need no allocation,
+/// because an exit looks them up while native code runs.
+#[derive(Default)]
+struct CodePages {
+    near: [Option<CodePage>; 2],
+    others: Vec<CodePage>,
+}
+
+impl CodePages {
+    fn push(&mut self, page: CodePage) {
+        match self.near.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some(page),
+            None => self.others.push(page),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &CodePage> + Clone {
+        self.near.iter().flatten().chain(&self.others)
+    }
+
+    fn find(&self, virtual_page: u64) -> Option<CodePage> {
+        self.iter()
+            .find(|page| page.virtual_page == virtual_page)
+            .copied()
+    }
 }
 
 /// Resolves and reads instruction parcels without architectural effects: no
@@ -26,8 +54,8 @@ struct CodePage {
 pub(super) struct CodeReader<'a> {
     memory: &'a dyn Memory,
     fetch: Option<Sv39>,
-    pages: Vec<CodePage>,
-    stops: Arc<StopRanges>,
+    pages: CodePages,
+    stops: Option<Arc<StopRanges>>,
 }
 
 impl<'a> CodeReader<'a> {
@@ -35,15 +63,21 @@ impl<'a> CodeReader<'a> {
         Self {
             memory,
             fetch,
-            pages: Vec::with_capacity(2),
-            stops: Arc::default(),
+            pages: CodePages::default(),
+            stops: None,
         }
     }
 
     /// Do not decode the instructions at `stops`.
     pub fn stopping_at(mut self, stops: Arc<StopRanges>) -> Self {
-        self.stops = stops;
+        self.stops = Some(stops);
         self
+    }
+
+    fn stops_at(&self, address: u64) -> bool {
+        self.stops
+            .as_ref()
+            .is_some_and(|stops| stops.contains(address))
     }
 
     /// Physical address of `address`, when its page can hold compiled code.
@@ -60,13 +94,8 @@ impl<'a> CodeReader<'a> {
 
     fn page(&mut self, address: u64) -> Option<CodePage> {
         let virtual_page = address & !PAGE_OFFSET;
-        if let Some(page) = self
-            .pages
-            .iter()
-            .rev()
-            .find(|page| page.virtual_page == virtual_page)
-        {
-            return Some(*page);
+        if let Some(page) = self.pages.find(virtual_page) {
+            return Some(page);
         }
         // A host pointer bypasses the memory, so it has to admit the page first.
         let mapped = match self.fetch {
@@ -95,6 +124,7 @@ impl<'a> CodeReader<'a> {
             virtual_page,
             physical_page,
             size_log2: mapped.size_log2,
+            is_global: mapped.is_global,
             host,
         };
         self.pages.push(page);
@@ -102,7 +132,7 @@ impl<'a> CodeReader<'a> {
     }
 
     /// Every translated page that was resolved.
-    pub fn translated_pages(&self) -> impl Iterator<Item = MappedPage> + '_ {
+    pub fn translated_pages(&self) -> impl Iterator<Item = MappedPage> + Clone + '_ {
         let is_translated = self.fetch.is_some();
         self.pages
             .iter()
@@ -110,6 +140,7 @@ impl<'a> CodeReader<'a> {
             .map(|page| MappedPage {
                 address: page.virtual_page,
                 size_log2: page.size_log2,
+                is_global: page.is_global,
             })
     }
 
@@ -176,7 +207,7 @@ impl<'a> CodeReader<'a> {
     /// has to fetch it.
     pub fn instruction(&mut self, config: &RiscVConfig, address: u64) -> Option<Insn> {
         let alignment = if config.isa.c { 0b1 } else { 0b11 };
-        if address & alignment != 0 || self.stops.contains(address) {
+        if address & alignment != 0 || self.stops_at(address) {
             return None;
         }
         decode_with_parcel_fetch(address, config.xlen, &config.isa, |parcel| {

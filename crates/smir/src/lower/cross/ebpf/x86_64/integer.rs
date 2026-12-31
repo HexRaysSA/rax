@@ -3,7 +3,9 @@
 use super::assembler::op_width;
 use super::*;
 use crate::ir::types::{DispSize, OpWidth};
-use crate::lower::cross::ebpf::plan::{Binary, Operation, Place, Relation, Shift, Value};
+use crate::lower::cross::ebpf::plan::{
+    Binary, ConstantDivision, Operation, Place, Reciprocal, Relation, Shift, Value,
+};
 
 impl Relation {
     /// Condition after comparing the operands.
@@ -220,10 +222,19 @@ impl Lowerer<'_> {
                 }
                 self.commit(dst, target);
             }
-            Operation::ByteSwap { dst, src, bits } => {
+            Operation::ByteSwap {
+                dst,
+                src,
+                bits,
+                is_extended,
+            } => {
                 let source = self.register(src, Width::W64, ACCUMULATOR);
                 let target = self.target(dst, ACCUMULATOR);
-                self.asm.reverse_bytes(target, source, bits / 8);
+                if is_extended {
+                    self.asm.reverse_extended(target, source, bits / 8);
+                } else {
+                    self.asm.reverse_bytes(target, source, bits / 8);
+                }
                 self.commit(dst, target);
             }
             Operation::SetIf { dst, compare } => {
@@ -477,6 +488,180 @@ impl Lowerer<'_> {
         }
     }
 
+    /// Quotient or remainder from a product with a constant. A division takes
+    /// several times as long.
+    fn divide_by_constant(
+        &mut self,
+        division: ConstantDivision,
+        remainder: bool,
+        dst: Place,
+        a: Value,
+        width: Width,
+    ) {
+        match division.reciprocal {
+            Reciprocal::Low { multiplier, shift } => {
+                self.load_value(ACCUMULATOR, a, Width::W32);
+                self.multiply_by(ACCUMULATOR, u64::from(multiplier), COUNTER, Width::W64);
+                self.asm
+                    .emit()
+                    .emit_shr_ri(ACCUMULATOR, shift as u8, OpWidth::W64);
+            }
+            Reciprocal::SignedLow { multiplier, shift } => {
+                let source = self.register(a, Width::W32, ACCUMULATOR);
+                self.asm
+                    .emit()
+                    .emit_movsx(ACCUMULATOR, source, OpWidth::W32, OpWidth::W64);
+                self.multiply_by(ACCUMULATOR, u64::from(multiplier), COUNTER, Width::W64);
+                self.asm
+                    .emit()
+                    .emit_sar_ri(ACCUMULATOR, shift as u8, OpWidth::W64);
+                self.add_sign(ACCUMULATOR, COUNTER, Width::W32);
+            }
+            _ => {
+                self.divide_by_upper_half(division, remainder, dst, a, width);
+                return;
+            }
+        }
+        if remainder {
+            self.multiply_by(ACCUMULATOR, division.magnitude, COUNTER, Width::W32);
+            self.load_value(COUNTER, a, Width::W32);
+            let product = Operand::Register(ACCUMULATOR);
+            self.asm.alu(Alu::Subtract, COUNTER, product, Width::W32);
+            self.commit(dst, COUNTER);
+        } else {
+            if division.is_negative {
+                self.asm.emit().emit_neg(ACCUMULATOR, OpWidth::W32);
+            }
+            self.commit(dst, ACCUMULATOR);
+        }
+    }
+
+    /// `register += 1` if that is negative.
+    fn add_sign(&mut self, register: PhysReg, scratch: PhysReg, width: Width) {
+        let sign = width.bits() as u8 - 1;
+        self.asm.mov(scratch, register, width);
+        self.asm.emit().emit_shr_ri(scratch, sign, op_width(width));
+        self.asm
+            .alu(Alu::Add, register, Operand::Register(scratch), width);
+    }
+
+    /// [`Self::divide_by_constant`] for a product of 128 bits.
+    fn divide_by_upper_half(
+        &mut self,
+        division: ConstantDivision,
+        remainder: bool,
+        dst: Place,
+        a: Value,
+        width: Width,
+    ) {
+        // The product needs the register of r0.
+        let dividend = match self.value_location(a) {
+            Operand::Register(register) if register != UPPER && width == Width::W64 => register,
+            _ => {
+                self.load_value(COUNTER, a, width);
+                COUNTER
+            }
+        };
+        let preserve = !self.is_upper(dst);
+        if preserve {
+            self.asm.store_field(State::SCRATCH, UPPER);
+        }
+        self.multiply_upper_half(division.reciprocal, dividend);
+        if remainder {
+            self.multiply_by(UPPER, division.magnitude, ACCUMULATOR, Width::W64);
+            // The last reader of the dividend can overwrite it.
+            let difference = if dividend == COUNTER || dst.is(a) {
+                dividend
+            } else {
+                self.asm.mov(ACCUMULATOR, dividend, Width::W64);
+                ACCUMULATOR
+            };
+            let product = Operand::Register(UPPER);
+            self.asm.alu(Alu::Subtract, difference, product, Width::W64);
+            self.commit(dst, difference);
+        } else {
+            if division.is_negative {
+                self.asm.emit().emit_neg(UPPER, OpWidth::W64);
+            }
+            self.commit(dst, UPPER);
+        }
+        if preserve {
+            self.asm.load_field(UPPER, State::SCRATCH);
+        }
+    }
+
+    /// The quotient of `dividend` by the divisor of `reciprocal`, without the
+    /// sign of that, in the upper half of the product.
+    fn multiply_upper_half(&mut self, reciprocal: Reciprocal, dividend: PhysReg) {
+        let half = Operand::Register(UPPER);
+        match reciprocal {
+            // These have a product of 64 bits.
+            Reciprocal::Low { .. } | Reciprocal::SignedLow { .. } => {}
+            Reciprocal::High {
+                before,
+                multiplier,
+                after,
+            } => {
+                if before == 0 {
+                    self.asm.mov_constant(ACCUMULATOR, multiplier);
+                    self.asm.emit().emit_mul(dividend, OpWidth::W64);
+                } else {
+                    self.asm.mov(ACCUMULATOR, dividend, Width::W64);
+                    self.asm
+                        .emit()
+                        .emit_shr_ri(ACCUMULATOR, before as u8, OpWidth::W64);
+                    self.asm.mov_constant(UPPER, multiplier);
+                    self.asm.emit().emit_mul(UPPER, OpWidth::W64);
+                }
+                if after != 0 {
+                    self.asm
+                        .emit()
+                        .emit_shr_ri(UPPER, after as u8, OpWidth::W64);
+                }
+            }
+            Reciprocal::Wide { multiplier, after } => {
+                self.asm.mov_constant(ACCUMULATOR, multiplier);
+                self.asm.emit().emit_mul(dividend, OpWidth::W64);
+                self.asm.mov(ACCUMULATOR, dividend, Width::W64);
+                self.asm.alu(Alu::Subtract, ACCUMULATOR, half, Width::W64);
+                self.asm.emit().emit_shr_ri(ACCUMULATOR, 1, OpWidth::W64);
+                let rest = Operand::Register(ACCUMULATOR);
+                self.asm.alu(Alu::Add, UPPER, rest, Width::W64);
+                self.asm
+                    .emit()
+                    .emit_shr_ri(UPPER, after as u8, OpWidth::W64);
+            }
+            Reciprocal::SignedHigh { multiplier, after } => {
+                self.asm.mov_constant(ACCUMULATOR, multiplier);
+                self.asm.emit().emit_imul(dividend, OpWidth::W64);
+                if multiplier >> 63 != 0 {
+                    let dividend = Operand::Register(dividend);
+                    self.asm.alu(Alu::Add, UPPER, dividend, Width::W64);
+                }
+                if after != 0 {
+                    self.asm
+                        .emit()
+                        .emit_sar_ri(UPPER, after as u8, OpWidth::W64);
+                }
+                self.add_sign(UPPER, ACCUMULATOR, Width::W64);
+            }
+        }
+    }
+
+    /// `register *= factor`; a factor without an immediate encoding goes
+    /// through `scratch`.
+    fn multiply_by(&mut self, register: PhysReg, factor: u64, scratch: PhysReg, width: Width) {
+        let host_width = op_width(width);
+        match self.immediate(factor, width, scratch) {
+            Operand::Immediate(factor) => {
+                self.asm
+                    .emit()
+                    .emit_imul_rri(register, register, factor, host_width);
+            }
+            _ => self.asm.emit().emit_imul_rr(register, scratch, host_width),
+        }
+    }
+
     /// Quotient or remainder. The host instruction faults for a zero divisor
     /// and for the signed overflow, so both leave before it: to the trap, or
     /// to the RFC 9669 section 4.1 results.
@@ -491,6 +676,10 @@ impl Lowerer<'_> {
         width: Width,
         trap: Option<u32>,
     ) {
+        if let Some(division) = ConstantDivision::new(signed, b, width) {
+            self.divide_by_constant(division, remainder, dst, a, width);
+            return;
+        }
         let host_width = op_width(width);
         let minus_one = width.truncate(u64::MAX);
         let constant = match b {

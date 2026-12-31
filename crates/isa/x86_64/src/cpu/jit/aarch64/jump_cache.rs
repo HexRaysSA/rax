@@ -14,7 +14,7 @@ use super::super::translations::{CODE_POLICY, SourcePlaces};
 use super::context::{NativeContext, running};
 use super::returns::ReturnTable;
 use crate::cpu::X86_64Vcpu;
-use crate::memory::AccessType;
+use crate::memory::{AccessType, Mmu};
 
 const _: X86A64FindRegion = rax_x86_a64_find_region;
 
@@ -48,10 +48,11 @@ fn empty(index: usize) -> X86A64JumpEntry {
 /// without another check by the dispatcher.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ChainEpoch {
-    mode: Mode,
     /// CR3 and the generation of its translations. Regions in global pages do
-    /// not depend on them.
+    /// not depend on them. A comparison starts here, because most epochs that
+    /// differ have the same mode.
     address_space: (u64, u64),
+    mode: Mode,
 }
 
 impl ChainEpoch {
@@ -63,6 +64,23 @@ impl ChainEpoch {
     fn mode_tag(&self) -> u64 {
         self.mode.policy | (self.cr3() & !CODE_POLICY)
     }
+
+    /// Environment of 64-bit code at another privilege level.
+    fn at_level(mut self, cpl: u8) -> Self {
+        self.mode.privilege = Mmu::jit_exec_context_at(self.mode.privilege, cpl);
+        self
+    }
+}
+
+/// The jump cache of a privilege level.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LevelTables {
+    /// For [`JumpCaches::follow`].
+    pub(super) index: usize,
+    /// Address for `X86A64ExtState::jump_table`.
+    pub(super) jump_table: u64,
+    /// Address for `X86A64ExtState::return_table`.
+    pub(super) return_table: u64,
 }
 
 /// The part of [`ChainEpoch`] that all address spaces have in common.
@@ -179,6 +197,10 @@ impl CodePlaces {
             self.is_complete = self.known.len() < MAX_CHECKED_PAGES;
             self.known.push(place);
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.is_complete && self.known.is_empty()
     }
 
     /// Whether the current address space has all pages at their places.
@@ -337,27 +359,34 @@ impl JumpCaches {
         if cache.epoch == epoch {
             return;
         }
-        let returns = cache.epoch.map(|old| old.cr3()) == epoch.map(|new| new.cr3())
-            && cache.places.are_current(translate);
-        if !returns {
+        let is_same_mode = cache.mode() == epoch.map(|epoch| epoch.mode);
+        let keeps_regions = !cache.has_local_regions()
+            || cache.epoch.map(|old| old.cr3()) == epoch.map(|new| new.cr3())
+                && cache.places.are_current(translate);
+        if !keeps_regions {
             cache.remove(Scope::Local, &mut self.displaced);
         }
-        cache.returns.clear();
+        // Without an entry, nothing tells where the code of a region is.
+        if !keeps_regions || !is_same_mode || cache.returns_expire {
+            cache.returns.clear();
+        }
         cache.epoch = epoch;
     }
 
     /// Index of the cache that has regions for `epoch`, or of an empty one if
     /// there is no epoch.
     fn position_of(&self, epoch: Option<ChainEpoch>) -> Option<usize> {
-        let position = |matches: &dyn Fn(&JumpCache) -> bool| self.caches.iter().position(matches);
+        let caches = || self.caches.iter();
+        let is_same = |cache: &JumpCache| cache.epoch == epoch;
         let Some(epoch) = epoch else {
-            return position(&|cache| cache.epoch.is_none());
+            return caches().position(is_same);
         };
         let has_mode = |cache: &JumpCache| cache.mode() == Some(epoch.mode);
         let has_cr3 = |cache: &JumpCache| cache.epoch.is_some_and(|old| old.cr3() == epoch.cr3());
-        position(&|cache| cache.epoch == Some(epoch))
-            .or_else(|| position(&|cache| has_mode(cache) && has_cr3(cache)))
-            .or_else(|| position(&|cache| has_mode(cache) && cache.is_shared()))
+        caches()
+            .position(is_same)
+            .or_else(|| caches().position(|cache| has_cr3(cache) && has_mode(cache)))
+            .or_else(|| caches().position(|cache| has_mode(cache) && cache.is_shared()))
     }
 
     /// Index of an empty cache for an epoch that has none.
@@ -373,6 +402,31 @@ impl JumpCaches {
         let oldest = uses.zip(0..).min().map_or(0, |(_, index)| index);
         self.caches[oldest].clear(&mut self.displaced);
         oldest
+    }
+
+    /// The cache that [`Self::switch`] would select without a change if the CPU
+    /// went to `cpl` now and stayed in 64-bit code.
+    pub(super) fn tables_at(&self, cpl: u8) -> Option<LevelTables> {
+        let epoch = Some(self.epoch()?.at_level(cpl));
+        let candidates = [self.current, self.previous].into_iter();
+        let index = candidates
+            .chain(0..self.caches.len())
+            .find(|index| self.caches[*index].epoch == epoch)?;
+        let cache = &self.caches[index];
+        Some(LevelTables {
+            index,
+            jump_table: cache.table.0.as_ptr() as u64,
+            return_table: cache.returns.address(),
+        })
+    }
+
+    /// Native code has gone to the cache that [`Self::tables_at`] has found.
+    pub(super) fn follow(&mut self, index: usize) {
+        if index != self.current {
+            self.previous = std::mem::replace(&mut self.current, index);
+            self.changes += 1;
+            self.caches[index].last_use = self.changes;
+        }
     }
 
     /// Address for `X86A64ExtState::jump_table`.
@@ -506,6 +560,12 @@ impl JumpCache {
     fn is_shared(&self) -> bool {
         let [local, global] = self.filled.each_ref().map(Vec::len);
         local <= global
+    }
+
+    /// Whether a region that depends on the address space has been here since they
+    /// were removed.
+    fn has_local_regions(&self) -> bool {
+        !self.filled[Scope::Local as usize].is_empty() || !self.places.is_empty()
     }
 
     /// Move the entries of one scope to `displaced`.
@@ -717,6 +777,7 @@ impl X86_64Vcpu {
             .switch(Some(epoch), &mut |page| self.jit_code_address(page));
         context.ext.jump_table = context.jumps.jump_table();
         context.ext.return_table = context.jumps.return_table();
+        self.jit_prepare_levels(context);
         context
             .jumps
             .entry_of(guest_pc)
@@ -1120,19 +1181,44 @@ mod tests {
         assert!(!has_returns(&caches));
     }
 
-    /// Code behind a call is only right in the environment of the call.
+    /// Code behind a call is only right in an environment that has the code of all
+    /// regions.
     #[test]
-    fn another_environment_has_no_return_entries() {
-        let region = region(true);
+    fn return_entries_survive_with_all_regions() {
+        let (local, global) = (region(false), region(true));
         let mut caches = JumpCaches::new();
         select(&mut caches, KERNEL, 0x1000, 1);
-        caches.enter(Some((PC, &region)));
+        caches.enter(Some((PC, &global)));
         leave_return(&mut caches);
         // Another address space uses the same cache.
         caches.switch(epoch(KERNEL, 0x2000, 2), &mut flat);
-        assert!(holds(&caches, PC) && !has_returns(&caches));
+        assert!(holds(&caches, PC) && has_returns(&caches));
 
-        // Modes have separate tables and find them again.
+        // A local region returns only with its address space, and if it is where
+        // it was.
+        caches.insert(PC + 8, &local);
+        caches.switch(epoch(KERNEL, 0x2000, 3), &mut flat);
+        assert!(holds(&caches, PC + 8) && has_returns(&caches));
+        caches.switch(epoch(KERNEL, 0x2000, 4), &mut moved);
+        assert!(holds(&caches, PC) && !holds(&caches, PC + 8) && !has_returns(&caches));
+        leave_return(&mut caches);
+        caches.insert(PC + 8, &local);
+        caches.switch(epoch(KERNEL, 0x1000, 5), &mut flat);
+        assert!(!holds(&caches, PC + 8) && !has_returns(&caches));
+
+        // Nothing tells where the code of a region without an entry is.
+        leave_return(&mut caches);
+        caches.enter(None);
+        caches.switch(epoch(KERNEL, 0x2000, 6), &mut flat);
+        assert!(holds(&caches, PC) && !has_returns(&caches));
+    }
+
+    #[test]
+    fn modes_have_separate_return_entries() {
+        let region = region(true);
+        let mut caches = JumpCaches::new();
+        select(&mut caches, KERNEL, 0x2000, 2);
+        caches.enter(Some((PC, &region)));
         leave_return(&mut caches);
         let kernel = caches.return_table();
         caches.switch(epoch(USER, 0x2000, 2), &mut flat);

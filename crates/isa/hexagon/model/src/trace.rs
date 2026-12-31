@@ -64,14 +64,6 @@ impl TracePorts {
     /// Called only at successful retirement, with the original packet PC
     /// and inputs. A status trap delivered after commit still emits once.
     pub fn publish(&self, op: TraceInstruction, pc: u32, r: &[u32; 32]) {
-        let port = match op {
-            TraceInstruction::Etm(_) if !self.etm_permitted => return,
-            TraceInstruction::Etm(_) => &self.etm,
-            _ => &self.diag,
-        };
-        let Some(port) = port else {
-            return;
-        };
         let word = |n: u8| r[n as usize];
         let pair = |n| u64::from(word(n)) | (u64::from(word(n ^ 1)) << 32);
         let event = match op {
@@ -88,6 +80,27 @@ impl TracePorts {
                 second: pair(t),
             },
         };
-        let _ = port.send(event);
+        self.forward(event);
+    }
+
+    /// Give an event to its port, if somebody observes that.
+    pub fn forward(&self, event: TraceEvent) {
+        let port = match event {
+            TraceEvent::Etm { .. } if !self.etm_permitted => return,
+            TraceEvent::Etm { .. } => &self.etm,
+            _ => &self.diag,
+        };
+        if let Some(port) = port {
+            let _ = port.send(event);
+        }
+    }
+
+    /// Ports that give every event to `observer`.
+    pub fn observed_by(observer: Sender<TraceEvent>) -> Self {
+        Self {
+            etm: Some(observer.clone()),
+            etm_permitted: true,
+            diag: Some(observer),
+        }
     }
 }

@@ -12,8 +12,8 @@ use crate::lower::regalloc::PhysReg;
 use crate::lower::x86_64::X86Cond;
 
 use super::asm::{
-    ADD, ANDNPS, ANDPS, CMP, CMP_LE, CVT_FLOAT, ORPS, ROUNDPD, ROUNDPS, ROUNDSD, ROUNDSS, SUB, X0,
-    X1, X2, X3, X4,
+    ADD, ANDNPS, ANDPS, CMP, CMP_LE, CVT_FLOAT, ORPS, ROUNDPD, ROUNDPS, ROUNDSD, ROUNDSS, SUB, Sse,
+    X0, X1, X2, X3, X4,
 };
 use super::float::{Extent, FloatCall, FloatShape, precision_code};
 use super::float_environment::FloatControls;
@@ -30,6 +30,15 @@ pub(super) const SUPPRESS_INEXACT: u8 = 8;
 /// Opcodes of CVTSD2SI, which rounds as MXCSR says, and CVTTSD2SI.
 const CONVERT_ROUND: u8 = 0x2D;
 pub(super) const CONVERT_TRUNCATE: u8 = 0x2C;
+
+/// CVTSS2SD and CVTSD2SS.
+const WIDEN: Sse = CVT_FLOAT.with_prefix(X86SsePrefix::Rep);
+const NARROW: Sse = CVT_FLOAT.with_prefix(X86SsePrefix::Repne);
+
+pub(super) const SCALAR_SINGLE: FloatShape = FloatShape {
+    double: false,
+    extent: Extent::Scalar,
+};
 
 /// How to round to an integral value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,56 +162,93 @@ impl Aarch64X86_64Lowerer {
             sources: [Some(src), None, None],
             width,
         };
-        // Rounding F64 to F32 and then to F16 rounds twice.
-        let inline = match (from, to) {
-            (F32, F64) | (F64, F32) => true,
-            (F16, _) | (F32, F16) => self.host.f16c && self.controls.has_ieee_halves(),
-            _ => false,
-        };
+        let inline = matches!((from, to), (F32, F64) | (F64, F32))
+            || self.host.f16c && self.controls.has_ieee_halves();
         if !inline {
             return self.emit_float_call(guest_pc, dst, call);
         }
-        let widen = CVT_FLOAT.with_prefix(X86SsePrefix::Rep);
-        let narrow = CVT_FLOAT.with_prefix(X86SsePrefix::Repne);
-        let single = FloatShape {
-            double: false,
-            extent: Extent::Scalar,
-        };
         self.emit_scalar_float(guest_pc, dst, call, |s| {
             let source = s.read_vector(src, X0)?;
             let mut slow = Vec::new();
             match (from, to) {
                 (F32, F64) => {
-                    s.emit_payload_check(single, source, &mut slow);
-                    s.vector_op(widen, X2, source, source);
+                    s.emit_payload_check(SCALAR_SINGLE, source, &mut slow);
+                    s.vector_op(WIDEN, X2, source, source);
                 }
-                (F16, _) => {
-                    s.emit_isolate_half(X2, source);
-                    s.emit_half_to_single(X2, X2);
-                    s.emit_payload_check(single, X2, &mut slow);
-                    if to == F64 {
-                        s.vector_op(widen, X2, X2, X2);
-                    }
+                (F64, F32) => {
+                    s.vector_op(NARROW, X2, source, source);
+                    slow = s.emit_result_checks(SCALAR_SINGLE, X2, true);
                 }
-                (F64, _) => {
-                    s.vector_op(narrow, X2, source, source);
-                    slow = s.emit_result_checks(single, X2, true);
-                }
-                _ => {
-                    s.emit_payload_check(single, source, &mut slow);
-                    // The upper elements must raise no exception.
-                    s.vector_to_gpr32(ACC, source);
-                    s.gpr32_to_vector(X2, ACC);
-                    s.emit_single_to_half(X2, X2);
-                    s.vector_to_gpr32(ACC, X2);
-                    let mut e = s.asm();
-                    e.emit_and_ri(ACC, 0x7FFF, OpWidth::W32);
-                    e.emit_cmp_ri(ACC, 1 << 10, OpWidth::W32); // smallest normal number
-                    slow.push(s.emit_jcc_placeholder(X86Cond::E));
-                }
+                (F16, _) => s.emit_convert_from_half(to == F64, source, &mut slow),
+                _ => s.emit_convert_to_half(from == F64, source, &mut slow),
             }
             Ok(slow)
         })
+    }
+
+    /// Set the low element of `X2` to the half in `source` as a single, or as a
+    /// double. Uses `X3` and `ACC`.
+    pub(super) fn emit_convert_from_half(
+        &mut self,
+        double: bool,
+        source: PhysReg,
+        slow: &mut Vec<usize>,
+    ) {
+        self.emit_isolate_half(X2, source);
+        self.emit_half_to_single(X2, X2);
+        self.emit_payload_check(SCALAR_SINGLE, X2, slow);
+        if double {
+            self.vector_op(WIDEN, X2, X2, X2);
+        }
+    }
+
+    /// Set the low element of `X2` to the single in `source` as a half, or to the
+    /// double there. Uses `X3`, `ACC` and `RHS`.
+    pub(super) fn emit_convert_to_half(
+        &mut self,
+        double: bool,
+        source: PhysReg,
+        slow: &mut Vec<usize>,
+    ) {
+        // The upper elements must raise no exception.
+        if double {
+            let double = FloatShape {
+                double,
+                ..SCALAR_SINGLE
+            };
+            self.emit_payload_check(double, source, slow);
+            self.vector_to_gpr(ACC, source);
+            self.emit_round_to_odd();
+            self.gpr_to_vector(X3, ACC);
+            self.zero_vector(X2);
+            self.sse(NARROW, X2, X3);
+        } else {
+            self.emit_payload_check(SCALAR_SINGLE, source, slow);
+            self.vector_to_gpr32(ACC, source);
+            self.gpr32_to_vector(X2, ACC);
+        }
+        self.emit_single_to_half(X2, X2);
+        self.vector_to_gpr32(ACC, X2);
+        let mut e = self.asm();
+        e.emit_and_ri(ACC, 0x7FFF, OpWidth::W32);
+        e.emit_cmp_ri(ACC, 1 << 10, OpWidth::W32); // smallest normal number
+        slow.push(self.emit_jcc_placeholder(X86Cond::E));
+    }
+
+    /// Round the double in `ACC` to the precision of a single: to the number itself,
+    /// or else to the neighbor with an odd fraction. Its last bit then tells that the
+    /// number was not exact, so rounding the result to a half does not round twice.
+    /// NaNs keep the bits that a half has. Uses `RHS`.
+    fn emit_round_to_odd(&mut self) {
+        // The bits that a single does not have.
+        const DROPPED: i64 = (1 << 29) - 1;
+        let mut e = self.asm();
+        e.emit_mov_rr(RHS, ACC, OpWidth::W32);
+        e.emit_and_ri(RHS, DROPPED, OpWidth::W32);
+        // Carries into the last bit that stays, unless all of them are clear.
+        e.emit_add_ri(RHS, DROPPED, OpWidth::W32);
+        e.emit_or_rr(ACC, RHS, OpWidth::W64);
+        e.emit_and_ri(ACC, !DROPPED, OpWidth::W64);
     }
 
     /// `CVTSI2SD dst, src` or `CVTSI2SS dst, src`.

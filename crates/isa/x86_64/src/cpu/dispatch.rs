@@ -167,7 +167,7 @@ impl X86_64Vcpu {
 
     /// Count the instruction at RIP and attribute its memory accesses to it.
     #[inline(always)]
-    fn begin_instruction(&mut self) {
+    pub(super) fn begin_instruction(&mut self) {
         self.mmu.set_data_access_state(self.regs.rflags, self.pkru);
         // Retired-instruction counter. Plain add - no atomics on the hot path
         // (published to the global counter at run() yield boundaries).

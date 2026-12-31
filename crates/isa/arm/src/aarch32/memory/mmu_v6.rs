@@ -33,6 +33,22 @@ pub struct V6Fault {
     pub domain: u32,
 }
 
+impl V6Fault {
+    /// An address that is not a multiple of what the instruction requires.
+    pub const ALIGNMENT: Self = Self {
+        fsr: FS_ALIGNMENT,
+        domain: 0,
+    };
+
+    /// Nothing answers at the physical address, or not to this access.
+    pub const EXTERNAL_ABORT: Self = Self {
+        fsr: FS_EXTERNAL_ABORT,
+        domain: 0,
+    };
+}
+
+pub const FS_ALIGNMENT: u32 = 0b0001;
+pub const FS_EXTERNAL_ABORT: u32 = 0b1000;
 pub const FS_TRANSLATION_SECTION: u32 = 0b0101;
 pub const FS_TRANSLATION_PAGE: u32 = 0b0111;
 pub const FS_DOMAIN_SECTION: u32 = 0b1001;

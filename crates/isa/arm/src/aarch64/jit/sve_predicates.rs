@@ -612,6 +612,9 @@ impl Builder<'_> {
         if word & 0xff30_c000 == 0x2500_4000 {
             return self.logical(word);
         }
+        if word & 0xff20_c210 == 0x2520_4000 {
+            return self.select_predicate(word);
+        }
         if word & 0xffbf_c210 == 0x2518_4000 {
             // BRKN and BRKNS.
             let governing = self.load(field(10));
@@ -702,6 +705,33 @@ impl Builder<'_> {
             return Some(());
         }
         None
+    }
+
+    /// `PSEL`: Pn if the element of Pm that `Wv` and an immediate number is active, or
+    /// else no element.
+    fn select_predicate(&mut self, word: u32) -> Option<()> {
+        let field = |shift: u32| word >> shift & 15;
+        // The lowest bit that is set gives the size of the elements. The bits above it
+        // are the immediate.
+        let selector = (word >> 22 & 3) << 3 | word >> 18 & 7;
+        let size = selector.trailing_zeros();
+        if size > 3 {
+            return None;
+        }
+        let first = selector >> (size + 1);
+        let elements = VECTOR_BYTES >> size;
+        let register = self.general(12 + (word >> 16 & 3));
+        let index = self.add(register, i64::from(first));
+        let index = self.and(index, elements as i64 - 1);
+        let position = self.shl(index, i64::from(size));
+        let source = self.load(field(5));
+        let element = self.shr(source, position);
+        let active = self.and(element, 1);
+        let mask = self.negate(active);
+        let selected = self.load(field(10));
+        let result = self.and(selected, mask);
+        self.store(field(0), result);
+        Some(())
     }
 
     /// `AND` to `NAND` and `SEL` of predicates, with a governing one.

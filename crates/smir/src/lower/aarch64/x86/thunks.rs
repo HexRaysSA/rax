@@ -30,7 +30,9 @@ pub(super) struct Thunks {
     callout: Option<Label>,
     load: Option<Label>,
     store: Option<Label>,
+    host_address: Option<Label>,
     vectors: Option<Label>,
+    refill: Option<Label>,
 }
 
 impl Thunks {
@@ -42,7 +44,9 @@ impl Thunks {
             callout: None,
             load: None,
             store: None,
+            host_address: None,
             vectors: None,
+            refill: None,
         }
     }
 
@@ -54,7 +58,9 @@ impl Thunks {
             &mut self.callout,
             &mut self.load,
             &mut self.store,
+            &mut self.host_address,
             &mut self.vectors,
+            &mut self.refill,
         ] {
             if label.is_some_and(|label| !mark.has_label(label)) {
                 *label = None;
@@ -105,9 +111,22 @@ impl Thunks {
         *self.store.get_or_insert_with(|| asm.label())
     }
 
+    /// Translate the guest address in `S0` for an operand whose size in bytes is
+    /// in `S1`, below its `X86_HOST_ADDRESS_*` bits from bit 8 on. Returns the
+    /// host address in `S0`, or zero if the runtime declines.
+    pub(super) fn host_address(&mut self, asm: &mut Asm) -> Label {
+        *self.host_address.get_or_insert_with(|| asm.label())
+    }
+
     /// Let host registers hold the vector state of the guest.
     pub(super) fn vectors(&mut self, asm: &mut Asm) -> Label {
         *self.vectors.get_or_insert_with(|| asm.label())
+    }
+
+    /// Raise the limit of retired instructions. Returns zero in `S0` if the region
+    /// can go on.
+    pub(super) fn refill(&mut self, asm: &mut Asm) -> Label {
+        *self.refill.get_or_insert_with(|| asm.label())
     }
 }
 
@@ -120,8 +139,6 @@ const PC: usize = offset(Aarch64GuestRegs::PC_OFFSET);
 const REASON: usize = offset(Aarch64GuestRegs::EXIT_REASON_OFFSET);
 const READ_TABLE: usize = offset(Aarch64GuestRegs::READ_TLB_PTR_OFFSET);
 const WRITE_TABLE: usize = offset(Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET);
-/// Count of retired instructions at which the region has to end.
-pub(super) const BUDGET: usize = offset(Aarch64GuestRegs::RETIREMENT_BUDGET_OFFSET);
 
 /// State offset of the slot for a host register.
 const fn slot(reg: u8) -> usize {
@@ -164,24 +181,18 @@ impl RegionEmitter<'_> {
             self.asm.bind(label);
             self.emit_store_thunk();
         }
+        if let Some(label) = self.thunks.host_address {
+            self.asm.bind(label);
+            self.emit_host_address_thunk();
+        }
         if let Some(label) = self.thunks.vectors {
             self.asm.bind(label);
             self.emit_vector_thunk();
         }
-    }
-
-    /// Exchange the count of retired instructions that the runtime uses and the
-    /// rest of the budget in [`REMAINING`]. Their sum is the budget.
-    pub(super) fn emit_convert_count(&mut self, scratch: u8) {
-        self.asm.ldr(3, scratch, STATE, BUDGET);
-        self.asm.sub(true, REMAINING, scratch, REMAINING);
-    }
-
-    /// Store the count of retired instructions for a runtime function.
-    pub(super) fn emit_store_count(&mut self, scratch: u8) {
-        self.asm.ldr(3, scratch, STATE, BUDGET);
-        self.asm.sub(true, scratch, scratch, REMAINING);
-        self.asm.str(3, scratch, STATE, slot(REMAINING));
+        if let Some(label) = self.thunks.refill {
+            self.asm.bind(label);
+            self.emit_refill_thunk();
+        }
     }
 
     /// Release the frame and return to the trampoline.
@@ -279,6 +290,7 @@ impl RegionEmitter<'_> {
         // The runtime has the vector state if the region ends.
         let leave = self.asm.label();
         self.asm.cbz(true, S0, leave);
+        self.emit_take_pass();
         self.emit_restore_vectors(S2);
         self.asm.ldr(3, S2, SP, frame::THUNK_LINK);
         self.asm.ret();
@@ -331,6 +343,21 @@ impl RegionEmitter<'_> {
         asm.mov(true, 2, S1);
         asm.ldr(3, 3, SP, frame::ARG0);
         asm.ldr(3, S0, STATE, offset(Aarch64GuestRegs::STORE_FN_OFFSET));
+        asm.blr(S0);
+        asm.mov(true, S0, 0);
+        self.emit_return_from_helper();
+    }
+
+    fn emit_host_address_thunk(&mut self) {
+        self.emit_save_flags();
+        self.emit_save();
+        let asm = &mut self.asm;
+        asm.mov(true, 0, STATE);
+        asm.mov(true, 1, S0);
+        asm.ubfx(true, 2, S1, 0, 8);
+        asm.lsr_imm(true, 3, S1, 8);
+        let function = extension(X86A64ExtState::HOST_ADDRESS_FN_OFFSET);
+        asm.ldr(3, S0, STATE, function);
         asm.blr(S0);
         asm.mov(true, S0, 0);
         self.emit_return_from_helper();

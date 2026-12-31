@@ -148,6 +148,11 @@ fn linked_region(graph: &RegionGraph) -> Option<A64LinkedRegion> {
         branch_type_field: graph
             .clears_branch_type
             .then(super::system::branch_type_field),
+        // `IC IVAU` waits until the other CPUs left their native code, so an ISB
+        // need not look for a request.
+        request_checks: Default::default(),
+        calls: graph.calls.clone(),
+        returns: graph.returns.clone(),
     })
 }
 
@@ -180,7 +185,10 @@ fn lower_for_host(
     let mut lowerer = Aarch64X86_64Lowerer::new();
     lowerer.set_hot_gpr_cache(true);
     lowerer.set_fast_tlb(true);
-    lowerer.set_recent_pages(true);
+    lowerer.set_recent_pages(graph.unchecked_accesses.is_none());
+    if let Some(unchecked) = &graph.unchecked_accesses {
+        lowerer.set_tagged_memory(unchecked.clone());
+    }
     lowerer.set_scattered_accesses(scattered.clone());
     lowerer.set_atomic_helpers(true);
     lowerer.set_atomic_pair_helpers(true);
@@ -236,7 +244,10 @@ fn lower_for_host(
     lowerer.set_hybrid_state_regs(true);
     lowerer.set_mem_helpers(allow_memory);
     lowerer.set_fast_tlb(allow_memory);
-    lowerer.set_recent_pages(true);
+    lowerer.set_recent_pages(graph.unchecked_accesses.is_none());
+    if let Some(unchecked) = &graph.unchecked_accesses {
+        lowerer.set_tagged_memory(unchecked.clone());
+    }
     lowerer.set_scattered_accesses(scattered.clone());
     lowerer.set_host_monitor(has_peers);
     lowerer.set_atomic_pair_helpers(allow_memory);
@@ -307,7 +318,10 @@ fn optimize(graph: &mut RegionGraph) {
     #[cfg(debug_assertions)]
     let blocks = graph.block_ids();
     optimize_region(&mut graph.function, OptLevel::O2, &contract);
-    arrange_blocks(&mut graph.function);
+    let calls = &graph.calls;
+    arrange_blocks(&mut graph.function, &|block| {
+        calls.get(&block).map(|call| call.continuation)
+    });
     #[cfg(debug_assertions)]
     assert_eq!(graph.block_ids(), blocks, "the optimizer keeps the blocks");
 }

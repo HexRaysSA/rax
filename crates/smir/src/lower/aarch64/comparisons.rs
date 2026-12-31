@@ -15,7 +15,9 @@ pub fn aarch64_cmn_shape_valid(op: &SmirOp) -> bool {
 /// Whether [`Aarch64Lowerer::set_hybrid_state_regs`] makes the operands of a CMN
 /// fit, because it loads the others into host registers first.
 pub(crate) fn aarch64_hybrid_cmn_shape_valid(op: &SmirOp) -> bool {
-    cmn_shape_valid(op, Aarch64Lowerer::is_non_physical_gpr)
+    cmn_shape_valid(op, |register| {
+        Aarch64Lowerer::is_reserved_gpr(register) || matches!(register, VReg::Virtual(_))
+    })
 }
 
 fn cmn_shape_valid(op: &SmirOp, loaded: impl Fn(VReg) -> bool) -> bool {

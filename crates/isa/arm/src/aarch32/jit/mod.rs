@@ -7,17 +7,21 @@
 //! how one instruction runs in the interpreter, where guest RAM is and how
 //! instructions are counted.
 //!
-//! The interpreter owns every effect outside the CPU and its RAM. An
-//! instruction with such an effect runs through [`RegionEnv::step`] at its
-//! exact place in the instruction stream, with the architectural state written
-//! back, and the region goes on after it. The instructions of the system level
+//! The owner of the CPU has every effect outside the CPU and its RAM. An
+//! instruction with such an effect runs through [`RegionEnv::step_decoded`] at
+//! its exact place in the instruction stream, with the architectural state
+//! written back, and the region goes on after it. A load or store of one core
+//! register, such as an access to a device register, needs no interpreter for
+//! that ([`RegionEnv::step_access`]), and the other loads and stores need no
+//! decoder ([`RegionEnv::step_transfer`]). The instructions of the system level
 //! and the accesses to RAM that emitted code does not do have no such effect.
 //! They run through [`RegionEnv::execute_system`], and native code goes on
 //! after them wherever they lead, for example in the handler of a supervisor
 //! call.
 
-use super::cpu::Armv7Cpu;
+use super::cpu::{ArmMemory, Armv7Cpu, MemoryError};
 use rax_model_arm::decoder::DecodedInsn;
+use system::Outcome;
 
 #[cfg(all(
     feature = "smir-jit",
@@ -33,7 +37,22 @@ mod config;
     feature = "smir-jit",
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
+mod coprocessor;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
 mod discover;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod jumps;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod links;
 #[cfg(feature = "vcpu")]
 pub mod physical;
 #[cfg(all(
@@ -46,6 +65,11 @@ mod rehearsal;
     any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
 mod run;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod state;
 pub mod system;
 #[cfg(all(
     feature = "smir-jit",
@@ -148,6 +172,78 @@ pub struct TranslationScope {
     pub global_domain: Option<u8>,
 }
 
+/// What data accesses do with a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DataUse {
+    /// Whether they write the page. Otherwise they read it.
+    pub is_store: bool,
+    /// Whether they have the permissions of User mode, whatever the current
+    /// mode is.
+    pub as_user: bool,
+}
+
+impl DataUse {
+    /// Loads with the permissions of the current mode.
+    pub const LOAD: Self = DataUse {
+        is_store: false,
+        as_user: false,
+    };
+    /// Stores with the permissions of the current mode.
+    pub const STORE: Self = DataUse {
+        is_store: true,
+        as_user: false,
+    };
+
+    /// [`STORE`](Self::STORE) or [`LOAD`](Self::LOAD).
+    pub const fn of(is_store: bool) -> Self {
+        DataUse {
+            is_store,
+            as_user: false,
+        }
+    }
+}
+
+/// The access of a load or store of one core register, which can write its base
+/// register back and does nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SingleAccess {
+    /// A multiple of `size`.
+    pub address: u32,
+    /// 1, 2 or 4 bytes.
+    pub size: u8,
+    /// The value of the register for a store, or `None` for a load.
+    pub stored: Option<u32>,
+    /// Whether it has the permissions of User mode although the current mode
+    /// is another one.
+    pub as_user: bool,
+}
+
+impl SingleAccess {
+    /// Does the access once. The result of a load has the bytes in its low
+    /// bits, and that of a store is zero.
+    pub fn run<M: ArmMemory>(self, memory: &mut M) -> Result<u32, MemoryError> {
+        if !self.as_user {
+            return self.access(memory);
+        }
+        memory.set_user_access(true);
+        let result = self.access(memory);
+        memory.set_user_access(false);
+        result
+    }
+
+    fn access<M: ArmMemory>(self, memory: &mut M) -> Result<u32, MemoryError> {
+        let address = self.address;
+        match (self.size, self.stored) {
+            (1, None) => memory.read_byte(address).map(u32::from),
+            (2, None) => memory.read_halfword(address).map(u32::from),
+            (_, None) => memory.read_word(address),
+            (1, Some(value)) => memory.write_byte(address, value as u8).map(|()| 0),
+            (2, Some(value)) => memory.write_halfword(address, value as u16).map(|()| 0),
+            (_, Some(value)) => memory.write_word(address, value).map(|()| 0),
+        }
+    }
+}
+
 /// The CPU and memory that native code runs against.
 pub trait RegionEnv {
     fn cpu(&mut self) -> &mut Armv7Cpu;
@@ -164,14 +260,67 @@ pub trait RegionEnv {
         self.step()
     }
 
+    /// Does what [`step_decoded`](Self::step_decoded) does for an instruction
+    /// that does `access` and changes only core registers besides.
+    ///
+    /// If the access is done, the PC and the state of an IT block are those
+    /// after the instruction, and the second value is the result of
+    /// [`SingleAccess::run`]. The caller then writes the core registers.
+    /// If the second value is `None`, the CPU is as after
+    /// [`step_decoded`](Self::step_decoded), for example at the vector of an
+    /// exception.
+    fn step_access(&mut self, insn: &DecodedInsn, _access: SingleAccess) -> (Step, Option<u32>) {
+        (self.step_decoded(insn), None)
+    }
+
+    /// Does what [`step_decoded`](Self::step_decoded) does for an instruction
+    /// that loads or stores, reaches a device or faults, and changes only the
+    /// CPU besides. [`system::transfer`] executes it. An embedding whose runs
+    /// end with a fault gains nothing from that.
+    fn step_transfer(&mut self, insn: &DecodedInsn) -> Step {
+        self.step_decoded(insn)
+    }
+
+    /// Does what [`step_decoded`](Self::step_decoded) does for an instruction
+    /// whose condition holds and that the core does not have in its current
+    /// state. If the guest has a handler for that, the function can take the
+    /// exception without another look at the instruction.
+    fn step_undefined(&mut self, insn: &DecodedInsn) -> Step {
+        self.step_decoded(insn)
+    }
+
     /// Executes the instruction at the PC, whose decoding is `insn`, with
     /// [`system::execute`]. The instruction changes only the CPU and
     /// [RAM](Self::is_ram), and it is accounted for like a native one, in
     /// [`retire`](Self::retire).
     ///
-    /// Returns `false` if [`step_decoded`](Self::step_decoded) has to run it.
-    /// The registers are then those from before the call.
-    fn execute_system(&mut self, _insn: &DecodedInsn) -> bool {
+    /// If it is not complete, [`step_decoded`](Self::step_decoded) has to run
+    /// it. The registers are then those from before the call.
+    fn execute_system(&mut self, _insn: &DecodedInsn) -> Outcome {
+        Outcome::Incomplete
+    }
+
+    /// Whether [`execute_system`](Self::execute_system) has changed something
+    /// that a device sees, such as a word of the debug channel. The device can
+    /// answer before the next instruction, so the runtime accounts for all
+    /// instructions up to there and calls
+    /// [`sample_inputs`](Self::sample_inputs).
+    fn has_unseen_output(&self) -> bool {
+        false
+    }
+
+    /// Lets the devices see what the CPU has done and samples their interrupt
+    /// lines, at the time of the next instruction. The result tells whether
+    /// native code can go on there.
+    fn sample_inputs(&mut self) -> Step {
+        Step::Continue
+    }
+
+    /// Whether native code may take supervisor calls, return from exceptions and
+    /// write the DACR, TTBR0 and CONTEXTIDR itself. That is right if
+    /// [`execute_system`](Self::execute_system) does nothing for them but change
+    /// the CPU. The other functions here see the new state of the CPU.
+    fn allows_native_state_changes(&self) -> bool {
         false
     }
 
@@ -199,9 +348,9 @@ pub trait RegionEnv {
         false
     }
 
-    /// The host address of the RAM behind a guest page, if the current mode
-    /// may access all of it with no other effect. A page with compiled code
-    /// must not be offered for writing. The query has no architectural
+    /// The host address of the RAM behind a guest page, if accesses with
+    /// `usage` may reach all of it with no other effect. A page with compiled
+    /// code must not be offered for writing. The query has no architectural
     /// effect, and the address stays valid until the next
     /// [`RegionJit::flush_data`], [`RegionJit::flush_translations`] or
     /// translation change, or until [`begin_access`](Self::begin_access)
@@ -210,15 +359,15 @@ pub trait RegionEnv {
     /// Like [`code_identity`](Self::code_identity) and
     /// [`loads_code`](Self::loads_code), it does no floating-point
     /// arithmetic, whose exceptions the guest would find in its FPSCR.
-    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8>;
+    fn ram_page(&mut self, page: u32, usage: DataUse) -> Option<*mut u8>;
 
-    /// Whether the current mode may access all of a guest page and nothing but
-    /// RAM is behind it, so that no device has to see the access at its time.
+    /// Whether accesses with `usage` may reach all of a guest page and nothing
+    /// but RAM is behind it, so that no device has to see them at their time.
     /// Unlike [`ram_page`](Self::ram_page), it accepts stores that others need
     /// a report of, such as those to compiled code or to memory that other CPUs
     /// reserve. [`execute_system`](Self::execute_system) makes these reports.
-    fn is_ram(&mut self, page: u32, write: bool) -> bool {
-        self.ram_page(page, write).is_some()
+    fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
+        self.ram_page(page, usage).is_some()
     }
 
     /// Where the translation holds that [`code_identity`](Self::code_identity)
@@ -341,7 +490,7 @@ pub trait RegionEnv {
     /// interpreter.
     fn peek(&mut self, address: u32) -> Option<u8> {
         let offset = address % PAGE_SIZE as u32;
-        let page = self.ram_page(address - offset, false)?;
+        let page = self.ram_page(address - offset, DataUse::LOAD)?;
         // SAFETY: `ram_page` gives the address of a whole mapped page of RAM,
         // which stays valid at least until the next call for this
         // environment. A byte has no alignment and all its values are valid.
@@ -362,8 +511,14 @@ pub struct RegionStats {
     pub interpreted_instructions: u64,
     /// Instructions a region had the interpreter run.
     pub callouts: u64,
-    /// Callouts and system instructions after which native code went on at
-    /// another block, because the instruction branched or changed the state
+    /// Loads and stores of a region for which [`RegionEnv::step_access`] or
+    /// [`RegionEnv::step_transfer`] reached a device or took the exception.
+    pub accesses: u64,
+    /// Instructions of a region that the core does not have, for which the
+    /// runtime raised the exception.
+    pub exceptions: u64,
+    /// Instructions outside native code after which it went on at another
+    /// block, because they branched, took an exception or changed the state
     /// that code depends on.
     pub links: u64,
     /// Jumps for which native code asked the runtime, because its table did

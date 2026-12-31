@@ -15,6 +15,8 @@ mod tests;
 mod vsib_stop;
 
 #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+pub(crate) use access_log::StoredPlace;
+#[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
 pub(super) use access_log::{JIT_VERIFY_MEM_LOG_LIMIT, JIT_VERIFY_MEM_TRACE_LIMIT};
 #[cfg(any(test, all(feature = "smir-jit", target_arch = "x86_64")))]
 pub(crate) use vsib_stop::JitVerifyVsibStop;

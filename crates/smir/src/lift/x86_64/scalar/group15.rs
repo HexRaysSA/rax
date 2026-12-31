@@ -97,11 +97,8 @@ impl X86_64Lifter {
                 rip_relative: false,
                 address_width: prefix.address_width(),
                 disp_size: DispSize::Auto,
-                segment: match prefix.segment_override {
-                    Some(0x64) => Some(X86Reg::FsBase),
-                    Some(0x65) => Some(X86Reg::GsBase),
-                    _ => None,
-                },
+                // The default segment is DS for each register.
+                segment: self.data_segment_override(prefix),
                 segment_override: prefix.segment_override,
                 ignore_segment: false,
             };

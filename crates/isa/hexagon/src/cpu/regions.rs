@@ -31,8 +31,9 @@ impl HexagonVcpu {
     }
 
     /// Advance the clocks and counters by packets that had no exception and
-    /// did not access any of them. The caller stops at `packets_until_timer`.
-    pub(crate) fn retire_region_packets(&mut self, count: u64) {
+    /// did not access any of them. `counted` is what they add to PKTCOUNT. The
+    /// caller stops at `packets_until_timer`.
+    pub(crate) fn retire_region_packets(&mut self, count: u64, counted: u64) {
         if count == 0 {
             return;
         }
@@ -47,20 +48,26 @@ impl HexagonVcpu {
             );
         }
         self.packets = self.packets.wrapping_add(count);
-        let step = self.packet_count_step();
-        if step != 0 {
-            let counter = u64::from(self.regs.c[18]) | u64::from(self.regs.c[19]) << 32;
-            let counter = counter.wrapping_add(step * count);
-            self.regs.c[18] = counter as u32;
-            self.regs.c[19] = (counter >> 32) as u32;
+        if counted != 0 {
+            self.set_packet_count(self.packet_count().wrapping_add(counted));
         }
         if let Some(vm) = &mut self.hvm {
             vm.retire_packets(count);
         }
     }
 
+    /// PKTCOUNT, also without the permission to read it.
+    pub(crate) fn packet_count(&self) -> u64 {
+        u64::from(self.regs.c[18]) | u64::from(self.regs.c[19]) << 32
+    }
+
+    pub(crate) fn set_packet_count(&mut self, value: u64) {
+        self.regs.c[18] = value as u32;
+        self.regs.c[19] = (value >> 32) as u32;
+    }
+
     /// What a packet without an exception adds to PKTCOUNT.
-    fn packet_count_step(&self) -> u64 {
+    pub(crate) fn packet_count_step(&self) -> u64 {
         if !counters::supported(self._isa) {
             return 0;
         }

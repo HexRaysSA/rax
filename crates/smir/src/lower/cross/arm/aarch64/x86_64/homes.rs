@@ -26,6 +26,7 @@ use crate::lower::LowerError;
 use crate::lower::regalloc::PhysReg;
 
 use super::asm::Mem;
+use super::page_loops::{MAX_PINS, pin_slot};
 use super::region::{Class, Temporary};
 use super::stubs::Stub;
 use super::tlb::TlbTable;
@@ -67,16 +68,38 @@ pub(super) enum StateWord {
     /// The pointers to the tables for ordinary accesses.
     ReadTable,
     WriteTable,
+    /// A translation for the fast copy of a loop, which its guard sets.
+    Pin(u8),
 }
 
 impl StateWord {
-    const ALL: [Self; 3] = [Self::RetiredCount, Self::ReadTable, Self::WriteTable];
+    const ALL: [Self; 3 + MAX_PINS] = [
+        Self::RetiredCount,
+        Self::ReadTable,
+        Self::WriteTable,
+        Self::Pin(0),
+        Self::Pin(1),
+        Self::Pin(2),
+        Self::Pin(3),
+        Self::Pin(4),
+    ];
+
+    /// Position in [`Self::ALL`].
+    const fn index(self) -> usize {
+        match self {
+            Self::RetiredCount => 0,
+            Self::ReadTable => 1,
+            Self::WriteTable => 2,
+            Self::Pin(pin) => 3 + pin as usize,
+        }
+    }
 
     const fn offset(self) -> i32 {
         match self {
             Self::RetiredCount => Aarch64GuestRegs::RETIRED_COUNT_OFFSET,
             Self::ReadTable => TlbTable::Read.pointer(),
             Self::WriteTable => TlbTable::Write.pointer(),
+            Self::Pin(pin) => pin_slot(pin as usize),
         }
     }
 }
@@ -129,7 +152,7 @@ pub(super) struct Homes {
 impl Homes {
     /// The register with `word` between the entry and the exits.
     pub(super) fn word(&self, word: StateWord) -> Option<PhysReg> {
-        self.words[word as usize]
+        self.words[word.index()]
     }
 
     /// Temporaries that have a register during the current operation.
@@ -381,7 +404,7 @@ impl Aarch64X86_64Lowerer {
         if self.linked.is_none() {
             return uses;
         }
-        uses[StateWord::RetiredCount as usize] = Uses {
+        uses[StateWord::RetiredCount.index()] = Uses {
             accesses: self.retirement_accesses(func),
             written: true,
         };
@@ -393,6 +416,12 @@ impl Aarch64X86_64Lowerer {
                 continue;
             };
             for (index, op) in block.ops.iter().enumerate() {
+                if let Some(pin) = self.operation_pin(block.id, index) {
+                    // The guard changes the slot together with the register.
+                    let accesses = &mut uses[StateWord::Pin(pin as u8).index()].accesses;
+                    *accesses = accesses.saturating_add(plan.weight);
+                    continue;
+                }
                 // The first access of a run looks up the address for all.
                 if plan.runs.follows(index) {
                     continue;
@@ -402,7 +431,7 @@ impl Aarch64X86_64Lowerer {
                     (StateWord::WriteTable, TlbTable::Write),
                 ] {
                     if table.used_by(&op.kind) {
-                        let lookups = &mut uses[word as usize].accesses;
+                        let lookups = &mut uses[word.index()].accesses;
                         *lookups = lookups.saturating_add(plan.weight);
                     }
                 }
@@ -702,9 +731,10 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Undo [`Self::emit_spill`] after the callback. Every scratch register
-    /// keeps its value.
+    /// keeps its value. A linked region also looks for a request, even if it has
+    /// no register to load.
     pub(super) fn emit_reload(&mut self, temporaries: &[LiveTemporary]) -> Result<(), LowerError> {
-        if self.spills_for_calls() {
+        if self.spills_for_calls() || self.linked.is_some() {
             self.emit_stub_call(Stub::Reload);
         }
         self.emit_forget_translations();

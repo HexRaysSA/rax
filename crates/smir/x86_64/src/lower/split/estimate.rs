@@ -5,7 +5,7 @@
 //! exception or depends on the rounding mode.
 
 use super::elements::Elements;
-use super::emit::{Operand, Vex, constant, vex, vex_w1};
+use super::emit::{Operand, Split, Vex, constant, vex, vex_w1};
 use super::special::{DAZ_BIT, FTZ_BIT};
 use crate::LowerError;
 use rax_model_x86_64::simd::reciprocal::{reciprocal_lines, reciprocal_square_root_lines};
@@ -23,13 +23,13 @@ const TWO: u64 = 2 << 16;
 
 impl Elements<'_, '_> {
     /// Sum of integers that are as large as the elements.
-    fn sum(&mut self, target: u8, first: u8, second: Operand) {
+    pub(super) fn sum(&mut self, target: u8, first: u8, second: Operand) {
         let opcode = if self.format.bytes == 8 { 0xD4 } else { 0xFE };
         self.op(vex(1, 1, opcode), target, first, second);
     }
 
     /// Difference of integers that are as large as the elements.
-    fn difference(&mut self, target: u8, first: u8, second: Operand) {
+    pub(super) fn difference(&mut self, target: u8, first: u8, second: Operand) {
         let opcode = if self.format.bytes == 8 { 0xFB } else { 0xFA };
         self.op(vex(1, 1, opcode), target, first, second);
     }
@@ -68,7 +68,7 @@ impl Elements<'_, '_> {
                 selector
             };
             let other = Operand::Register(other);
-            elements.op_imm(VBLENDVPS, target, target, other, selector << 4);
+            elements.op_imm(VBLENDVPS, target, target, other, Split::field(selector));
             Ok(())
         })
     }
@@ -131,7 +131,7 @@ impl Elements<'_, '_> {
     }
 
     /// Replace `target` by the quiet form of the NaNs in `value`.
-    fn keep_nans(&mut self, target: u8, value: u8) -> Result<(), LowerError> {
+    pub(super) fn keep_nans(&mut self, target: u8, value: u8) -> Result<(), LowerError> {
         self.scoped(|elements| {
             let (nan, quiet) = (elements.temporary()?, elements.temporary()?);
             elements.nan(nan, value);

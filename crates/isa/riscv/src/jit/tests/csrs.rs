@@ -7,7 +7,7 @@ use super::super::runtime::NativeOutcome;
 use super::super::{SliceOptions, SliceTime, helpers};
 use super::asm::*;
 use super::regions::compare;
-use super::walker::Random;
+use super::walker::{Random, seed_or};
 use super::{CODE, config, cpu_with_code};
 use crate::cpu::RiscVCpu;
 use crate::exception::IMPLEMENTED_INTERRUPT_MASK;
@@ -29,11 +29,12 @@ const MIDELEG: u32 = 0x303;
 const MTVEC: u32 = 0x305;
 const MCOUNTEREN: u32 = 0x306;
 const MIP: u32 = 0x344;
-/// CSRs with native accesses. The last four are read-only.
-const NATIVE: [u32; 27] = [
-    SSTATUS, SIE, STVEC, SCOUNTEREN, SSCRATCH, SEPC, 0x142, 0x143, SIP, MSTATUS, 0x301, MEDELEG,
-    MIDELEG, MIE, MTVEC, MCOUNTEREN, 0x340, 0x341, 0x342, 0x343, MIP, 0x34a, 0x34b, 0xf11, 0xf12,
-    0xf13, 0xf14,
+/// CSRs with native accesses, of which 0x180 has only reads. The last four are
+/// read-only.
+const NATIVE: [u32; 28] = [
+    SSTATUS, SIE, STVEC, SCOUNTEREN, SSCRATCH, SEPC, 0x142, 0x143, SIP, 0x180, MSTATUS, 0x301,
+    MEDELEG, MIDELEG, MIE, MTVEC, MCOUNTEREN, 0x340, 0x341, 0x342, 0x343, MIP, 0x34a, 0x34b, 0xf11,
+    0xf12, 0xf13, 0xf14,
 ];
 const STATUS_SIE: u64 = 1 << 1;
 const STATUS_MIE: u64 = 1 << 3;
@@ -54,6 +55,7 @@ fn status(random: &mut Random) -> u64 {
         0 => random.next(),
         1 => fields | STATUS_SUM,
         2 => fields | 0b11 << 11,
+        4 => fields | random.next() & (0b11 << 11 | 0b111 << 20),
         3 => 0b11 << 15 | fields,
         _ => fields,
     }
@@ -102,7 +104,7 @@ fn prepare(random: &mut Random, cpu: &mut RiscVCpu) {
 
 #[test]
 fn random_accesses_match_direct_execution() {
-    let mut random = Random::new(SEED);
+    let mut random = Random::new(seed_or(SEED));
     for xlen in [Xlen::Rv64, Xlen::Rv32] {
         for c in [true, false] {
             let isa = Isa { c, ..Isa::rv64gc() };
@@ -230,6 +232,51 @@ fn machine_registers_need_no_helper() {
     }
 }
 
+/// Firmware selects the mode in which it continues, and takes instructions from
+/// it. Only loads and stores with the privilege of that mode depend on it.
+#[test]
+fn the_previous_privilege_changes_without_the_runtime() {
+    const PREVIOUS: u64 = 0b11 << 11;
+    const TRAPS: u64 = 0b111 << 20;
+    const MPRV: u64 = 1 << 17;
+    let program = [
+        access(3, MSTATUS, 0, 9),
+        access(2, MSTATUS, 0, 10),
+        csrr(5, MSTATUS),
+        access(1, MSTATUS, 0, 11),
+        csrr(6, MSTATUS),
+        ECALL,
+    ];
+    let word = 0x8000_0000_0000_0000u64;
+    for (set, swapped, initial, expected) in [
+        (1 << 11, 0, PREVIOUS, 1),
+        (PREVIOUS | TRAPS, 1 << 11 | TRAPS, 0, 1),
+        // The reserved value selects user mode.
+        (0b10 << 11, 0b10 << 11, 0, 3),
+        (1 << 11, MPRV, 0, 2),
+        (1 << 11, 0, MPRV | PREVIOUS, 4),
+    ] {
+        let before = helpers::calls();
+        let (cpu, exit) = compare(RiscVConfig::rv64gc(), &program, 7, |cpu| {
+            cpu.csr_write(MSTATUS as u16, initial).unwrap();
+            cpu.set_x(9, PREVIOUS);
+            cpu.set_x(10, set);
+            cpu.set_x(11, swapped | 0b11 << 13);
+        });
+        let what = format!("{set:#x} {swapped:#x} {initial:#x}");
+        assert_eq!(exit, RiscVExit::Ecall, "{what}");
+        let legal = |value: u64| match value & PREVIOUS {
+            0b1_0000_0000_0000 => value & !PREVIOUS,
+            _ => value,
+        };
+        assert_eq!(cpu.x(5), legal(initial & !PREVIOUS | set), "{what}");
+        assert_eq!(cpu.x(6), word | legal(swapped) | 0b11 << 13, "{what}");
+        // The environment call is one of them.
+        let calls = helpers::calls() - before;
+        assert!(calls == expected || verify_enabled(), "{what}: {calls}");
+    }
+}
+
 /// Every write that makes an enabled interrupt deliverable ends the native code
 /// before the next instruction.
 #[test]
@@ -282,7 +329,9 @@ fn a_change_of_the_translation_leaves_the_access_to_the_runtime() {
         csrr(5, SSTATUS),
         ECALL,
     ];
-    for (value, expected) in [(STATUS_SUM, 3), (1 << 8, 1)] {
+    const STATUS_MXR: u64 = 1 << 19;
+    // SUM changes nothing without page tables. The third call is `ecall`.
+    for (value, expected) in [(STATUS_MXR, 3), (STATUS_SUM, 1), (1 << 8, 1)] {
         let (calls, cpu) = run(&program, |cpu| cpu.set_x(9, value));
         assert!(
             calls == expected || verify_enabled(),

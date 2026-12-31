@@ -124,6 +124,9 @@ impl Mode {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Insn {
     pub kind: Kind,
+    /// The decoding. Its kind can be another one if the instruction does not
+    /// complete in this mode.
+    pub decoded: Decoded,
     /// The location that follows in program order.
     pub next: Loc,
     /// The condition of an instruction inside an IT block.
@@ -365,19 +368,22 @@ pub(super) fn discover(
             && !plan.insns.contains_key(&loc)
             && !stops.contains(loc.pc.into())
         {
-            let Some(mut decoded) = fetch(memory, loc, features, &mut plan.code) else {
+            let Some(decoded) = fetch(memory, loc, features, &mut plan.code) else {
                 break;
             };
-            if mode.unaligned_trap && decoded.kind.is_misaligned_constant() {
-                decoded.kind = Kind::Exit(Exit::Unaligned);
-            }
-            let breakpoint = decoded.kind == Kind::Exit(Exit::Breakpoint);
-            let it = match decoded.kind {
+            let kind = if decoded.kind.is_misaligned(mode.unaligned_trap) {
+                Kind::Exit(Exit::Unaligned)
+            } else {
+                decoded.kind
+            };
+            let breakpoint = kind == Kind::Exit(Exit::Breakpoint);
+            let it = match kind {
                 Kind::It(it) => it,
                 _ => advance(loc.it),
             };
             let insn = Insn {
-                kind: decoded.kind,
+                kind,
+                decoded,
                 next: Loc {
                     pc: loc.pc + if decoded.wide { 4 } else { 2 },
                     it,

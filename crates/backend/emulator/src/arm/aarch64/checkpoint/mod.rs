@@ -7,6 +7,7 @@ use rax_devices::interrupt::gic::checkpoint::GicCheckpoint;
 use rax_isa_arm::aarch64::cpu::CoreCheckpoint;
 use rax_isa_arm::aarch64::cpu::SystemCounterState;
 use rax_memory::reservations::Reservation;
+use rax_model_arm::common::features::ArmFeatures;
 use serde::{Deserialize, Serialize};
 
 mod counter_clock;
@@ -151,8 +152,14 @@ impl Context {
         {
             return Err(invalid("target CPU/device/translation binding differs"));
         }
+        // Only a CPU with FEAT_LSE2 can reserve a misaligned address.
+        let permits_misaligned = target.cpu.config().features.contains(ArmFeatures::LSE2);
+        let is_possible = |reservation: Reservation| {
+            reservation.valid()
+                && (permits_misaligned || reservation.address % u64::from(reservation.size) == 0)
+        };
         if state.core.owns_gic() != state.owned_gic.is_some()
-            || state.reservation.is_some_and(|value| !value.valid())
+            || state.reservation.is_some_and(|value| !is_possible(value))
         {
             return Err(invalid("invalid controller or reservation state"));
         }

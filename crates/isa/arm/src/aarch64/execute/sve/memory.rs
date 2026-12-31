@@ -32,6 +32,10 @@ impl AArch64Cpu {
     /// VL-scaled immediate (the `_Z.P.BI_` encodings). Predication is
     /// byte-granular; loads zero inactive elements, stores skip them.
     pub(crate) fn exec_sve_ldst(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
+        self.with_tag_checks_of(insn, |cpu| cpu.sve_load_or_store(insn))
+    }
+
+    fn sve_load_or_store(&mut self, insn: u32) -> Result<CpuExit, ArmError> {
         // SVE prefetch (PRF*) instructions are architectural hints with no
         // register or memory effect -> no-op. They share the load/store space;
         // detect the PRF encodings (all have bit4==0) per the ARM decode.
@@ -89,6 +93,7 @@ impl AArch64Cpu {
             }
 
             let size = usize::from(self.sve_vl) / if vector { 8 } else { 64 };
+            let alignment = if vector { 16 } else { 2 };
             let addr = base.wrapping_add_signed(imm9 * size as i64);
             let mut bytes = [0; 32];
             if is_store {
@@ -98,13 +103,9 @@ impl AArch64Cpu {
                 } else {
                     bytes[..4].copy_from_slice(&self.sve_p[zt].to_le_bytes());
                 }
-                for (offset, &byte) in bytes[..size].iter().enumerate() {
-                    self.mem_write_u8(addr.wrapping_add(offset as u64), byte)?;
-                }
+                self.write_register_bytes(addr, alignment, &bytes[..size])?;
             } else {
-                for (offset, byte) in bytes[..size].iter_mut().enumerate() {
-                    *byte = self.mem_read_u8(addr.wrapping_add(offset as u64))?;
-                }
+                self.read_register_bytes(addr, alignment, &mut bytes[..size])?;
                 if vector {
                     self.v[zt] = u128::from_le_bytes(*bytes.first_chunk().unwrap());
                     self.z_upper[zt] = u128::from_le_bytes(*bytes.last_chunk().unwrap());

@@ -2,7 +2,10 @@
 
 use rax_isa_arm::aarch32::system::cp15::{Cpacr, Sctlr};
 
-use super::super::native_pair::{ACROSS_PAGES, Pair};
+use super::super::native_pair::{
+    ACROSS_PAGES, DRIVER, POLLING, Pair, USER_ACCESSES, measure_transfers,
+};
+use super::super::transfers;
 use super::time::{ElapsedClock, ElapsedImage};
 use super::*;
 
@@ -102,7 +105,7 @@ const INTERRUPTED: [u32; 71] = [
 ];
 
 /// Two boards of an ARMv6K CPU with `ram_size` bytes of RAM at `ram_base`.
-fn boards_at(ram_base: u32, ram_size: usize, words: &[u32]) -> Pair<S5L8900Vcpu> {
+pub(super) fn boards_at(ram_base: u32, ram_size: usize, words: &[u32]) -> Pair<S5L8900Vcpu> {
     let pair = Pair::new(ram_base, ram_size, |memory| {
         let mut board = S5L8900Vcpu::new(0, memory);
         board.configure_fp_profile(Aarch32Isa::V6K);
@@ -193,6 +196,56 @@ fn exclusive_accesses_and_swaps_match_in_every_budget() {
             pair.assert_mostly_native();
         }
     }
+}
+
+#[test]
+fn device_accesses_run_without_the_interpreter() {
+    const NOWHERE: u32 = 0x3000_0000;
+    let mut pair = boards(&DRIVER);
+    translate(&mut pair, &[0]);
+    // The microsecond counter, and the address of an interrupt handler.
+    pair.check_device_accesses(TIMER1_BASE + 0x84, VIC0_BASE + 0x100, NOWHERE);
+}
+
+#[test]
+fn transfers_run_without_the_interpreter() {
+    let build = |words: &[u32]| {
+        let mut pair = boards(words);
+        translate(&mut pair, &[0]);
+        pair
+    };
+    let registers = transfers::Registers {
+        counter: TIMER1_BASE + 0x84,
+        // The vectors of interrupts that are disabled.
+        stored: VIC0_BASE + 0x120,
+        vector: VIC0_BASE + 0x100,
+    };
+    transfers::check(build, registers, true);
+}
+
+#[test]
+#[ignore = "measurement"]
+fn driver_loop_time() {
+    const COUNTER: u32 = TIMER1_BASE + 0x84;
+    const NOWHERE: u32 = 0x3000_0000;
+    /// The vector of an interrupt that is disabled.
+    const VECTOR: u32 = VIC0_BASE + 0x120;
+    let build = |words: &[u32]| {
+        let mut pair = boards(words);
+        translate(&mut pair, &[0]);
+        pair
+    };
+    for (name, first) in [("s5l8900 polling", COUNTER), ("s5l8900 faults", NOWHERE)] {
+        build(&POLLING).measure_polling(name, first, VIC0_BASE);
+    }
+    measure_transfers("s5l8900", build, [COUNTER, VECTOR, VIC0_BASE]);
+}
+
+#[test]
+fn unprivileged_accesses_of_the_kernel_have_the_permissions_of_user_mode() {
+    let mut pair = boards(&USER_ACCESSES);
+    translate(&mut pair, &[0]);
+    pair.check_user_accesses(TABLE, [0x32, 0x12, 0x22]);
 }
 
 #[test]

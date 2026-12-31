@@ -42,9 +42,6 @@ impl Decoder {
         }
         if t == 15 {
             self.last_in_it()?;
-            if matches!(addr, Addr::Const(address) if address & 3 != 0) {
-                return Err(Exit::Unaligned);
-            }
             return Ok(Kind::LoadPc { addr, writeback });
         }
         Ok(Kind::Load {

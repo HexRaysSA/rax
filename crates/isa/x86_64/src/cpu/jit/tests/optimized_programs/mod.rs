@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use super::super::JitRegion;
 use super::census::differential::{Random, differences, prepare};
 use super::census::machine::{Machine, Mode};
+use super::host::{compile_region, with_optimized_regions};
 use crate::flags::bits;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -224,7 +225,9 @@ fn compare(
         let pc = native.cpu.regs.rip;
         let before = native.cpu.insn_count;
         if !regions.contains_key(&pc) {
-            let region = native.cpu.jit_compile_region_with_options(true, true, None);
+            let cpu = &mut native.cpu;
+            let region =
+                with_optimized_regions(|| cpu.jit_compile_region_with_options(true, true, None));
             regions.insert(pc, region.map_err(|error| format!("{error:?}"))?);
         }
         if let Some(Some(region)) = regions.get(&pc) {
@@ -642,4 +645,27 @@ fn compare_loops(name: &str, generate: fn(&mut Generator) -> Vec<Item>) {
 #[test]
 fn optimized_loops_match_the_interpreter() {
     compare_loops("optimized loops", Generator::items);
+}
+
+/// The lowerer recognizes the operations that the lifter makes of one instruction.
+/// The optimizer removes the dead flags of the ADD, which gives other native code.
+#[test]
+fn every_mode_lowers_the_graph_of_the_lifter_first() {
+    // ADD [RDI], EDX; XOR EDX, ECX; DEC ECX and JNZ to the start. With 16-bit
+    // addresses, the operand is at BX.
+    let code = [0x01, 0x17, 0x31, 0xCA, 0xFF, 0xC9, 0x75, 0xF8, HLT];
+    for mode in [
+        Mode::Long,
+        Mode::Protected32,
+        Mode::Real16,
+        Mode::Virtual8086,
+    ] {
+        let mut machine = Machine::new(mode);
+        machine.load(&code);
+        let mut size = |is_optimized| {
+            let region = compile_region(&mut machine.cpu, true, is_optimized);
+            fixtures::code(&region.expect("the loop has native code")).len()
+        };
+        assert_ne!(size(false), size(true), "{}", mode.name());
+    }
 }

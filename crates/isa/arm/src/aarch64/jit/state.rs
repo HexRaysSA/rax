@@ -7,7 +7,8 @@ use super::entry::{ArrivalCounters, IneligibleHead, NextEntry};
 use super::exclusive::MONITOR_IN_MEMORY;
 use super::executed::ExecutedCode;
 use super::invalidate::StaleCode;
-use super::link::RegionLinks;
+use super::levels::LevelChanges;
+use super::link::{LINKED_LEVELS, RegionLinks};
 use super::pauth_results::PauthResults;
 use super::peers::CacheUse;
 use super::scattered::PageChanges;
@@ -16,7 +17,6 @@ use super::slice::SliceCache;
 use super::stats::Aarch64JitStats;
 use super::tlb::{A64FastTlb, MissedPages};
 use super::translations::Translations;
-use crate::aarch64::memory::TagCheck;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
 use rax_smir::abi::aarch64::exclusive_monitor::A64ExclusiveMonitor;
@@ -59,21 +59,32 @@ pub(crate) struct JitModeTag {
     pub(super) memory_enabled: bool,
     /// Whether scalable vectors have 256 bits.
     pub(super) wide_vectors: bool,
+    /// PSTATE.SM, in which some of the vector instructions are illegal.
+    pub(super) streaming: bool,
 }
 
-/// [`JitModeTag`] without the address space.
-pub(crate) type PolicyBits = (u64, u32);
+/// [`JitModeTag`] without the address space: the features, FPCR and the other
+/// controls.
+pub(crate) type PolicyBits = (u64, u32, u32);
 
 impl JitModeTag {
+    /// PSTATE.SP in `translation_and_controls`.
+    pub(super) const OWN_STACK: u64 = 1 << 9;
+
+    /// Whether an exception level above EL0 uses its own stack pointer.
+    pub(super) fn has_own_stack(&self) -> bool {
+        self.translation_and_controls & Self::OWN_STACK != 0
+    }
+
     /// Policy-only key independent of the TTBR0 base frame, enabling
     /// cross-TTBR/ASID translation reuse when source bytes match verbatim.
     #[inline]
     pub(crate) fn policy_bits(&self) -> PolicyBits {
-        let policy = (self.translation_and_controls & 0xfff)
-            ^ (self.features.rotate_left(13))
-            ^ (u64::from(self.memory_enabled) << 63)
-            ^ (u64::from(self.wide_vectors) << 12);
-        (policy, self.fpcr)
+        let controls = (self.translation_and_controls & 0xfff) as u32
+            | (u32::from(self.wide_vectors) << 12)
+            | (u32::from(self.streaming) << 13)
+            | (u32::from(self.memory_enabled) << 14);
+        (self.features, self.fpcr, controls)
     }
 }
 
@@ -114,9 +125,9 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) stale_code: StaleCode,
     /// Synchronous bounded entry owns helper faults instead of replaying MMIO.
     pub(in crate::aarch64) bounded_active: bool,
-    /// The tag check of the instruction that a bounded entry executes, if it is a
-    /// load or store with acquire or release semantics.
-    pub(in crate::aarch64) bounded_ordered: Option<TagCheck>,
+    /// Whether the instruction that a bounded entry executes is a load or store
+    /// with acquire or release semantics.
+    pub(in crate::aarch64) bounded_ordered: bool,
     /// True while inside a multi-block native burst (`jit_run_fast_chain`).
     pub(in crate::aarch64) multi_block_active: bool,
     /// True when the active multi-block burst is executing EL0 user mode.
@@ -169,6 +180,18 @@ pub(crate) struct Aarch64JitState {
     pub(in crate::aarch64) monitor: A64ExclusiveMonitor,
     /// Whether that is the monitor of the host, because the CPU has peers.
     pub(in crate::aarch64) uses_host_monitor: bool,
+    /// Stores of native code that called the CPU although their page had been missed
+    /// before, since the last page that was admitted again.
+    pub(in crate::aarch64) repeated_misses: u32,
+    /// Whether the CPU takes the exceptions of its instructions itself. If not,
+    /// an embedder handles `SVC`.
+    pub(in crate::aarch64) takes_exceptions: bool,
+    /// What native code needs to change the exception level.
+    pub(in crate::aarch64) levels: LevelChanges,
+    /// `Aarch64GuestRegs::jump_table_ptr` outside of streaming mode and in it, for the
+    /// current level and those in `levels`, see [`super::link::linked_level`]. Only a
+    /// CPU with SME has them.
+    pub(in crate::aarch64) mode_links: [[u64; LINKED_LEVELS]; 2],
     #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
     pub(in crate::aarch64) slices: SliceCache,
 }
@@ -192,7 +215,7 @@ impl Default for Aarch64JitState {
             code_pages: Default::default(),
             stale_code: Default::default(),
             bounded_active: false,
-            bounded_ordered: None,
+            bounded_ordered: false,
             multi_block_active: false,
             multi_block_user_mode: false,
             native_fp: false,
@@ -214,6 +237,10 @@ impl Default for Aarch64JitState {
             pauth_results: None,
             monitor: MONITOR_IN_MEMORY,
             uses_host_monitor: false,
+            repeated_misses: 0,
+            takes_exceptions: false,
+            levels: Default::default(),
+            mode_links: Default::default(),
             #[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "smir-jit"))]
             slices: Default::default(),
         }

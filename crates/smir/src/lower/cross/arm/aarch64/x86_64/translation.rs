@@ -16,7 +16,7 @@ use crate::lower::runs::{BlockRuns, Member, lowest_address};
 use crate::lower::x86_64::X86Cond;
 
 use super::asm::Mem;
-use super::{ACC, Aarch64X86_64Lowerer};
+use super::{ACC, ADDR, Aarch64X86_64Lowerer};
 
 /// Where the host address of a run is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,7 @@ enum GuestAddress {
 /// An access whose host address is known unless `miss` jumps.
 pub(super) struct Translation {
     pub(super) mem: Mem,
-    miss: usize,
+    miss: Option<usize>,
     guest: GuestAddress,
 }
 
@@ -73,7 +73,7 @@ impl Aarch64X86_64Lowerer {
     /// Whether no run has accesses on both sides of `kind`. Other operations
     /// write only registers that they name, and call no callback on their
     /// ordinary path that changes a translation.
-    fn ends_runs(&self, kind: &OpKind) -> bool {
+    pub(super) fn ends_runs(&self, kind: &OpKind) -> bool {
         match kind {
             OpKind::Load { .. }
             | OpKind::LoadPair { .. }
@@ -85,6 +85,8 @@ impl Aarch64X86_64Lowerer {
             | OpKind::DivU { .. }
             | OpKind::DivS { .. } => false,
             OpKind::ArmHost(operation) => !self.has_inline_instruction(operation.raw),
+            // Only the callbacks of the exclusive monitor drop translations.
+            OpKind::ArmHostAccess(access) => access.is_exclusive(),
             _ => {
                 kind.reads_memory()
                     || kind.writes_memory()
@@ -95,7 +97,7 @@ impl Aarch64X86_64Lowerer {
 
     /// Find the runs of every block that is lowered from its operations.
     pub(super) fn find_runs(&mut self, func: &SmirFunction) {
-        if !self.fast_tlb_enabled || self.omit_frame {
+        if !self.fast_tlb_enabled || self.omit_frame || self.tagged_memory.is_some() {
             return;
         }
         for block in &func.blocks {
@@ -128,6 +130,20 @@ impl Aarch64X86_64Lowerer {
         bytes: i64,
         writes: bool,
     ) -> Result<Translation, LowerError> {
+        if !self.emitting_cold_path
+            && let Some(pin) = self.page_pin(self.block, self.operation, bytes)
+        {
+            let (register, disp) = self.pinned_address(address, guest_pc)?;
+            return Ok(Translation {
+                mem: Mem {
+                    base: self.emit_page_pin(pin, ACC),
+                    index: Some(register),
+                    disp,
+                },
+                miss: None,
+                guest: GuestAddress::Register(register),
+            });
+        }
         let base = base_number(address);
         if let Some(member) = self.run_member(bytes) {
             let guest = |starts: Option<Place>| GuestAddress::Of {
@@ -141,7 +157,7 @@ impl Aarch64X86_64Lowerer {
                 let (base, miss) = self.emit_held_address(place);
                 return Ok(Translation {
                     mem: Mem::at(base, member.offset as i32),
-                    miss,
+                    miss: Some(miss),
                     guest: guest(None),
                 });
             }
@@ -152,7 +168,8 @@ impl Aarch64X86_64Lowerer {
             {
                 let lowest = self.guest_address(&lowest, guest_pc)?;
                 let span = i64::from(run.span);
-                let (mem, miss) = self.emit_based_lookup(guest_pc, lowest, span, run.writes, base);
+                let (mem, miss) =
+                    self.emit_based_lookup(guest_pc, lowest, span, run.writes, base)?;
                 let place = self.start_run(member.run, run.last);
                 let host = match place {
                     Place::Register(host) => host,
@@ -165,18 +182,33 @@ impl Aarch64X86_64Lowerer {
                 }
                 return Ok(Translation {
                     mem: Mem::at(host, member.offset as i32),
-                    miss,
+                    miss: Some(miss),
                     guest: guest(Some(place)),
                 });
             }
         }
         let register = self.guest_address(address, guest_pc)?;
-        let (mem, miss) = self.emit_based_lookup(guest_pc, register, bytes, writes, base);
+        let (mem, miss) = self.emit_based_lookup(guest_pc, register, bytes, writes, base)?;
         Ok(Translation {
             mem,
-            miss,
+            miss: Some(miss),
             guest: GuestAddress::Register(register),
         })
+    }
+
+    /// A register and a distance from it that together are the guest address of an
+    /// access. The register is `ADDR` or the home of a guest register. Uses `ACC`.
+    fn pinned_address(
+        &mut self,
+        address: &Address,
+        guest_pc: u64,
+    ) -> Result<(PhysReg, i32), LowerError> {
+        if let Address::BaseOffset { base, offset, .. } = *address
+            && let Ok(offset) = i32::try_from(offset)
+        {
+            return Ok((self.read_gpr(base, ADDR)?, offset));
+        }
+        Ok((self.guest_address(address, guest_pc)?, 0))
     }
 
     /// Complete an access whose ordinary code ends here. `callback` makes the
@@ -190,6 +222,7 @@ impl Aarch64X86_64Lowerer {
         callback: impl FnOnce(&mut Self, PhysReg) -> Result<(), LowerError> + Send + 'static,
     ) {
         let Translation { miss, guest, .. } = translation;
+        let Some(miss) = miss else { return };
         match guest {
             GuestAddress::Register(register) => {
                 self.emit_cold_path(vec![miss], move |s| callback(s, register));
@@ -204,7 +237,7 @@ impl Aarch64X86_64Lowerer {
                     s.emit_forget(place);
                 }
                 let register = s.guest_address(&address, guest_pc)?;
-                let (mem, miss) = s.emit_tlb_lookup(register, bytes, writes);
+                let (mem, miss) = s.emit_tlb_lookup(guest_pc, register, bytes, writes)?;
                 inline(s, mem)?;
                 s.emit_cold_path(vec![miss], move |s| callback(s, register));
                 Ok(())

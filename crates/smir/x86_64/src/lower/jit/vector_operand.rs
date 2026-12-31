@@ -9,6 +9,7 @@
 use super::super::{X86_64Lowerer, X86Emitter};
 use super::access_helper::AccessHelper;
 use super::fast_tlb::host_supports_lahf_lm;
+use super::host_operand::VectorHostAccess;
 use super::shared::SharedCode;
 use crate::regalloc::PhysReg;
 use crate::{
@@ -86,19 +87,39 @@ impl Drop for BorrowedOperands {
     }
 }
 
-/// Replace the memory operand of a legacy or VEX instruction by `[RSI]`. The
-/// register field is replaced by RAX with `to_rax`.
-fn with_rsi_operand(
+/// Replace the memory operand of a legacy or VEX instruction by `[base]`, and
+/// the register in the register field by the general-purpose register
+/// `destination`, if there is one.
+pub(super) fn with_operand(
     instruction: &X86InstructionBytes,
-    to_rax: bool,
+    base: PhysReg,
+    destination: Option<PhysReg>,
 ) -> Option<X86InstructionBytes> {
+    const REX: u8 = 0x40;
+    const REX_W: u8 = 0x08;
     const REX_R: u8 = 0x04;
-    const REX_XB: u8 = 0x03;
+    const REX_B: u8 = 0x01;
     const VEX_R: u8 = 0x80;
-    const VEX_XB: u8 = 0x60;
+    const VEX_X: u8 = 0x40;
+    const VEX_B: u8 = 0x20;
+    const VEX_MAP: u8 = 0x1F;
+
+    // Whether the fields need an extension bit. `old` is the one of the source.
+    let extends_register = |old: bool| destination.map_or(old, |register| register.vec_ext() != 0);
+    let extends_base = base.vec_ext() != 0;
+    // VEX has the extension bits inverted.
+    let inverted = |old: u8| {
+        let register = if extends_register(old & VEX_R == 0) {
+            0
+        } else {
+            VEX_R
+        };
+        let base = if extends_base { 0 } else { VEX_B };
+        (register, base)
+    };
 
     let source = instruction.as_slice();
-    let mut rewritten = Vec::with_capacity(source.len());
+    let mut rewritten = Vec::with_capacity(source.len() + 1);
     let mut position = 0;
     // The probe has applied a segment base and the address size.
     while let Some(&prefix) = source.get(position) {
@@ -112,21 +133,38 @@ fn with_rsi_operand(
     match *source.get(position)? {
         0xC5 => {
             let fields = *source.get(position + 1)?;
-            rewritten.extend([0xC5, if to_rax { fields | VEX_R } else { fields }]);
+            let (register, base) = inverted(fields);
+            if extends_base {
+                // Only the longer form has the bit. This is map 1 with W = 0.
+                rewritten.extend([0xC4, register | VEX_X | base | 1, fields & !VEX_R]);
+            } else {
+                rewritten.extend([0xC5, register | fields & !VEX_R]);
+            }
             position += 2;
         }
         0xC4 => {
-            // R, X and B are inverted.
-            let map = *source.get(position + 1)? | VEX_XB;
-            rewritten.extend([0xC4, if to_rax { map | VEX_R } else { map }]);
+            let map = *source.get(position + 1)?;
+            let (register, base) = inverted(map);
+            rewritten.extend([0xC4, register | VEX_X | base | map & VEX_MAP]);
             rewritten.push(*source.get(position + 2)?);
             position += 3;
         }
         first => {
-            if (0x40..=0x4F).contains(&first) {
-                let cleared = if to_rax { REX_XB | REX_R } else { REX_XB };
-                rewritten.push(first & !cleared);
+            let old = if (0x40..=0x4F).contains(&first) {
                 position += 1;
+                first
+            } else {
+                0
+            };
+            let mut rex = old & (REX | REX_W);
+            if extends_register(old & REX_R != 0) {
+                rex |= REX | REX_R;
+            }
+            if extends_base {
+                rex |= REX | REX_B;
+            }
+            if rex != 0 {
+                rewritten.push(rex);
             }
             if *source.get(position)? != 0x0F {
                 return None;
@@ -142,8 +180,14 @@ fn with_rsi_operand(
     rewritten.push(*source.get(position)?); // opcode
     let operand = source.get(position + 1..)?;
     let immediate = operand.get(memory_operand_len(operand)?..)?;
-    let register = if to_rax { 0 } else { operand[0] & 0x38 };
-    rewritten.push(register | 0x06); // mod=00 rm=110
+    let register = destination.map_or(operand[0] & 0x38, |register| (register.encoding() & 7) << 3);
+    match base.encoding() & 7 {
+        // The number stands for a SIB byte, whose index 100 is none.
+        4 => rewritten.extend([register | 0x04, 0x24]),
+        // Without a displacement, the number stands for a PC-relative address.
+        5 => rewritten.extend([0x40 | register | 0x05, 0]),
+        number => rewritten.push(register | number),
+    }
     rewritten.extend_from_slice(immediate);
     X86InstructionBytes::new(&rewritten)
 }
@@ -167,6 +211,26 @@ fn memory_operand_len(bytes: &[u8]) -> Option<usize> {
     Some(1 + sib + displacement)
 }
 
+/// PUSH of the operand of CVTTPS2PI or CVTPS2PI with a source in memory. It has 8
+/// bytes, but Rosetta reads 16. The operand can be the last one of guest RAM with
+/// an absent host page behind it, so these instructions read a copy on the stack.
+fn push_of_overread_operand(instruction: &[u8]) -> Option<Vec<u8>> {
+    const REX_B: u8 = 0x41;
+    const PUSH: u8 = 6;
+
+    let (rex, instruction) = match instruction {
+        [rex @ 0x40..=0x4F, rest @ ..] => (Some(rex & REX_B), rest),
+        _ => (None, instruction),
+    };
+    let [0x0F, 0x2C | 0x2D, modrm, operand @ ..] = instruction else {
+        return None;
+    };
+    let mut push: Vec<u8> = rex.into_iter().collect();
+    push.extend([0xFF, modrm & 0xC7 | PUSH << 3]);
+    push.extend_from_slice(operand);
+    Some(push)
+}
+
 impl X86_64Lowerer {
     /// Emit the probe for `addr` and the instruction with the host address as
     /// its operand. Returns false without any code if the access has no inline
@@ -183,11 +247,15 @@ impl X86_64Lowerer {
         if BORROWED_OPERANDS.get() {
             return Ok(false);
         }
+        if self.try_emit_vector_host_access(&VectorHostAccess::of(operand), addr)? {
+            return Ok(true);
+        }
         // The frame of the probe holds RAX, RSI and RDI, and the state holds RSP,
         // RBP and R16 to R31. The instruction can write any other register
         // directly.
         let to_rax = matches!(operand.result, OperandResult::Register(0 | 4..=7 | 16..=31));
-        let Some(rewritten) = with_rsi_operand(&operand.instruction, to_rax) else {
+        let destination = to_rax.then_some(PhysReg::Rax);
+        let Some(rewritten) = with_operand(&operand.instruction, PhysReg::Rsi, destination) else {
             return Ok(false);
         };
         let Some(fast_addr) = self.classify_fast_tlb_addr(addr) else {
@@ -204,7 +272,7 @@ impl X86_64Lowerer {
             use_lahf,
         );
         let instruction = self.code.position();
-        self.emit_rewritten_operand(operand, &rewritten)?;
+        self.emit_rewritten_operand(operand.narrow_leaf, &rewritten)?;
         let release = self.code.position();
         self.emit_operand_result(operand.result, use_lahf);
 
@@ -223,16 +291,28 @@ impl X86_64Lowerer {
         Ok(true)
     }
 
-    fn emit_rewritten_operand(
+    pub(super) fn emit_rewritten_operand(
         &mut self,
-        operand: &OperandInstruction,
+        narrow_leaf: bool,
         rewritten: &X86InstructionBytes,
     ) -> Result<(), LowerError> {
-        let width = if operand.narrow_leaf {
+        let width = if narrow_leaf {
             VecWidth::V128
         } else {
             VecWidth::V256
         };
+        if let Some(push) = push_of_overread_operand(rewritten.as_slice()) {
+            let rsp = PhysReg::Rsp;
+            let instruction =
+                with_operand(rewritten, rsp, None).ok_or_else(|| LowerError::InvalidOperand {
+                    op: "conversion to MMX".to_string(),
+                    operand: format!("no memory operand: {:02x?}", rewritten.as_slice()),
+                })?;
+            self.code.emit_bytes(&push);
+            self.code.emit_bytes(instruction.as_slice());
+            X86Emitter::new(&mut self.code).emit_lea(rsp, rsp, 8);
+            return Ok(());
+        }
         self.emit_narrow_vector_leaf(width, |lowerer| {
             lowerer.code.emit_bytes(rewritten.as_slice());
             Ok(())
@@ -297,8 +377,34 @@ impl X86_64Lowerer {
             self.unpublished_retirement = deferred.retired;
             self.emit_operand_slow_path(&deferred)?;
         }
+        self.emit_vector_misses()?;
         self.unpublished_retirement = 0;
         Ok(())
+    }
+
+    /// Test the alignment of the operand at RSI. Returns the `rel8` field of the
+    /// jump of a refused address.
+    pub(super) fn emit_operand_alignment_test(&mut self, alignment: u8) -> Option<usize> {
+        (alignment > 1).then(|| {
+            self.code.emit_bytes(&[0xF7, 0xC6]); // test esi, imm32
+            self.code.emit_u32(u32::from(alignment - 1));
+            self.emit_short_jump(0x75) // jnz
+        })
+    }
+
+    /// Transfer `size` bytes between the slot and the linear address in RSI.
+    /// Returns the `rel8` field of the jump of a refused access.
+    pub(super) fn emit_operand_transfer(&mut self, is_load: bool, size: u32) -> usize {
+        // A load clears the rest of the slot, like every load into it.
+        let flags = u32::from(is_load) * X86_JIT_VECTOR_LOAD_CLEAR;
+        self.code.emit_u8(0xB8); // mov eax, index | size << 8 | flags << 16
+        self.code
+            .emit_u32(X86_JIT_VECTOR_SCRATCH_INDEX | size << 8 | flags << 16);
+        self.emit_shared_call(SharedCode::Access(AccessHelper::Vector {
+            is_load,
+            vectors: true,
+        }));
+        self.emit_short_jump(0x74) // jz
     }
 
     /// RSI holds the linear address, and the frame of the probe is on the
@@ -309,31 +415,16 @@ impl X86_64Lowerer {
     ) -> Result<(), LowerError> {
         let (rax, rsi) = (PhysReg::Rax, PhysReg::Rsi);
         let operand = &deferred.operand;
-        let misaligned = if operand.alignment > 1 {
-            self.code.emit_bytes(&[0xF7, 0xC6]); // test esi, imm32
-            self.code.emit_u32(u32::from(operand.alignment - 1));
-            Some(self.emit_short_jump(0x75)) // jnz
-        } else {
-            None
-        };
+        let misaligned = self.emit_operand_alignment_test(operand.alignment);
 
         if !operand.is_load {
             // The instruction writes the slot, which holds no guest state.
             X86Emitter::new(&mut self.code).emit_mov_rr(rax, rsi, OpWidth::W64);
             self.emit_point_rsi_to_vector_scratch();
-            self.emit_rewritten_operand(operand, &deferred.rewritten)?;
+            self.emit_rewritten_operand(operand.narrow_leaf, &deferred.rewritten)?;
             X86Emitter::new(&mut self.code).emit_mov_rr(rsi, rax, OpWidth::W64);
         }
-        // A load clears the rest of the slot, like every load into it.
-        let flags = u32::from(operand.is_load) * X86_JIT_VECTOR_LOAD_CLEAR;
-        self.code.emit_u8(0xB8); // mov eax, index | size << 8 | flags << 16
-        self.code
-            .emit_u32(X86_JIT_VECTOR_SCRATCH_INDEX | operand.size << 8 | flags << 16);
-        self.emit_shared_call(SharedCode::Access(AccessHelper::Vector {
-            is_load: operand.is_load,
-            vectors: true,
-        }));
-        let refused = self.emit_short_jump(0x74); // jz
+        let refused = self.emit_operand_transfer(operand.is_load, operand.size);
         if operand.is_load {
             self.emit_point_rsi_to_vector_scratch();
         }
@@ -364,14 +455,64 @@ mod tests {
 
     #[track_caller]
     fn check(source: &[u8], to_rax: bool, expected: Option<&[u8]>) {
+        let destination = to_rax.then_some(PhysReg::Rax);
+        check_registers(source, PhysReg::Rsi, destination, expected);
+    }
+
+    #[track_caller]
+    fn check_registers(
+        source: &[u8],
+        base: PhysReg,
+        destination: Option<PhysReg>,
+        expected: Option<&[u8]>,
+    ) {
         let source = X86InstructionBytes::new(source).unwrap();
-        let rewritten = with_rsi_operand(&source, to_rax);
+        let rewritten = with_operand(&source, base, destination);
         assert_eq!(
             rewritten.as_ref().map(X86InstructionBytes::as_slice),
             expected,
-            "{:02X?}",
+            "{:02X?} with {base:?} and {destination:?}",
             source.as_slice()
         );
+    }
+
+    #[test]
+    fn the_operand_becomes_any_register() {
+        use PhysReg::{R8, R9, R12, R13, Rax, Rbx};
+
+        // ADDSD XMM1, [RSP]
+        let addsd = [0xF2, 0x0F, 0x58, 0x0C, 0x24];
+        let cases: [(PhysReg, &[u8]); 5] = [
+            (Rbx, &[0xF2, 0x0F, 0x58, 0x0B]),
+            (R8, &[0xF2, 0x41, 0x0F, 0x58, 0x08]),
+            (R9, &[0xF2, 0x41, 0x0F, 0x58, 0x09]),
+            (R12, &[0xF2, 0x41, 0x0F, 0x58, 0x0C, 0x24]),
+            (R13, &[0xF2, 0x41, 0x0F, 0x58, 0x4D, 0]),
+        ];
+        for (base, expected) in cases {
+            check_registers(&addsd, base, None, Some(expected));
+        }
+        // CVTTSD2SI R9, [RAX+8]
+        let convert = [0xF2, 0x4C, 0x0F, 0x2C, 0x48, 0x08];
+        let expected = [0xF2, 0x4D, 0x0F, 0x2C, 0x08];
+        check_registers(&convert, R8, None, Some(&expected));
+        let expected = [0xF2, 0x49, 0x0F, 0x2C, 0x00];
+        check_registers(&convert, R8, Some(Rax), Some(&expected));
+        let expected = [0xF2, 0x4D, 0x0F, 0x2C, 0x10];
+        check_registers(&convert, R8, Some(PhysReg::R10), Some(&expected));
+        // VADDPS YMM9, YMM2, [RAX], and VADDPS YMM1, YMM2, [RAX]
+        let expected = [0xC4, 0x41, 0x6C, 0x58, 0x08];
+        check_registers(&[0xC5, 0x6C, 0x58, 0x08], R8, None, Some(&expected));
+        let expected = [0xC4, 0xC1, 0x6C, 0x58, 0x0C, 0x24];
+        check_registers(&[0xC5, 0xEC, 0x58, 0x08], R12, None, Some(&expected));
+        // VPSHUFB XMM1, XMM2, [R8+R9]
+        let vpshufb = [0xC4, 0x82, 0x69, 0x00, 0x0C, 0x08];
+        let expected = [0xC4, 0xC2, 0x69, 0x00, 0x4D, 0];
+        check_registers(&vpshufb, R13, None, Some(&expected));
+        // VCVTTSS2SI R9D, [RSI]
+        let convert = [0xC5, 0x7A, 0x2C, 0x0E];
+        let expected = [0xC4, 0xC1, 0x7A, 0x2C, 0x19];
+        check_registers(&convert, R9, Some(Rbx), Some(&expected));
     }
 
     #[test]
@@ -401,6 +542,32 @@ mod tests {
         // VCVTTSS2SI R9D, [RSI]
         let convert = [0xC5, 0x7A, 0x2C, 0x0E];
         check(&convert, true, Some(&[0xC5, 0xFA, 0x2C, 0x06]));
+    }
+
+    #[test]
+    fn conversions_to_mmx_read_a_copy_of_their_operand() {
+        // CVTTPS2PI MM2 and CVTPS2PI MM7 with [RSI], [R9], [R12] and [R13].
+        let cases: [(&[u8], &[u8]); 4] = [
+            (&[0x0F, 0x2C, 0x16], &[0xFF, 0x36]),
+            (&[0x41, 0x0F, 0x2D, 0x39], &[0x41, 0xFF, 0x31]),
+            (&[0x41, 0x0F, 0x2C, 0x14, 0x24], &[0x41, 0xFF, 0x34, 0x24]),
+            (&[0x41, 0x0F, 0x2D, 0x7D, 0], &[0x41, 0xFF, 0x75, 0]),
+        ];
+        for (instruction, push) in cases {
+            let found = push_of_overread_operand(instruction);
+            assert_eq!(found.as_deref(), Some(push), "{instruction:02X?}");
+        }
+        // CVTTPD2PI MM2, CVTTSS2SI EDX, CVTPI2PS XMM2 and VCVTTSS2SI EDX.
+        let others: [&[u8]; 4] = [
+            &[0x66, 0x0F, 0x2C, 0x16],
+            &[0xF3, 0x0F, 0x2C, 0x16],
+            &[0x0F, 0x2A, 0x16],
+            &[0xC5, 0xFA, 0x2C, 0x16],
+        ];
+        for instruction in others {
+            let found = push_of_overread_operand(instruction);
+            assert_eq!(found, None, "{instruction:02X?}");
+        }
     }
 
     #[test]

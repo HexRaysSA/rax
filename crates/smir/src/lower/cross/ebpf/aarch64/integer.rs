@@ -2,7 +2,9 @@
 
 use super::encoding::{Condition, Logic, TwoSource, ZERO, is_add_immediate, logical_immediate};
 use super::*;
-use crate::lower::cross::ebpf::plan::{Binary, Place, Relation, Shift, Value};
+use crate::lower::cross::ebpf::plan::{
+    Binary, ConstantDivision, Place, Reciprocal, Relation, Shift, Value,
+};
 
 impl Relation {
     /// Condition after comparing the operands.
@@ -158,10 +160,19 @@ impl Lowerer<'_> {
                 }
                 self.commit(dst, target);
             }
-            Operation::ByteSwap { dst, src, bits } => {
+            Operation::ByteSwap {
+                dst,
+                src,
+                bits,
+                is_extended,
+            } => {
                 let source = self.operand(src, TEMP0);
                 let target = Self::target(dst, TEMP0);
-                self.reverse_bytes(target, source, bits / 8);
+                if is_extended {
+                    self.reverse_low_bytes(target, source, bits / 8);
+                } else {
+                    self.reverse_bytes(target, source, bits / 8);
+                }
                 self.commit(dst, target);
             }
             Operation::SetIf { dst, compare } => {
@@ -354,6 +365,84 @@ impl Lowerer<'_> {
         self.commit(dst, target);
     }
 
+    /// Quotient or remainder from a product with a constant.
+    fn divide_by_constant(
+        &mut self,
+        division: ConstantDivision,
+        remainder: bool,
+        dst: Place,
+        a: Value,
+        width: Width,
+    ) {
+        let dividend = self.operand(a, TEMP0);
+        let target = Self::target(dst, TEMP2);
+        // The last operation that computes the quotient can overwrite the
+        // dividend, which only the remainder reads again.
+        let quotient = if remainder { TEMP2 } else { target };
+        let asm = &mut self.asm;
+        match division.reciprocal {
+            Reciprocal::Low { multiplier, shift } => {
+                asm.mov_constant(TEMP1, u64::from(multiplier));
+                asm.multiply_long(TEMP2, dividend, TEMP1);
+                asm.shift_right(quotient, TEMP2, shift, Width::W64);
+            }
+            Reciprocal::High {
+                before,
+                multiplier,
+                after,
+            } => {
+                let mut factor = dividend;
+                if width == Width::W32 {
+                    asm.mov(TEMP2, dividend, Width::W32);
+                    factor = TEMP2;
+                }
+                if before != 0 {
+                    asm.shift_right(TEMP2, factor, before, Width::W64);
+                    factor = TEMP2;
+                }
+                asm.mov_constant(TEMP1, multiplier);
+                if after == 0 {
+                    asm.multiply_high(false, quotient, factor, TEMP1);
+                } else {
+                    asm.multiply_high(false, TEMP2, factor, TEMP1);
+                    asm.shift_right(quotient, TEMP2, after, Width::W64);
+                }
+            }
+            Reciprocal::Wide { multiplier, after } => {
+                asm.mov_constant(TEMP1, multiplier);
+                asm.multiply_high(false, TEMP2, dividend, TEMP1);
+                asm.sub(TEMP1, dividend, TEMP2, Width::W64);
+                asm.add_shifted_right(TEMP2, TEMP2, TEMP1, 1, Width::W64);
+                asm.shift_right(quotient, TEMP2, after, Width::W64);
+            }
+            Reciprocal::SignedLow { multiplier, shift } => {
+                asm.mov_constant(TEMP1, u64::from(multiplier));
+                asm.sign_extend(TEMP2, dividend, 32, Width::W64);
+                asm.multiply(TEMP2, TEMP2, TEMP1, Width::W64);
+                asm.shift_right_arithmetic(TEMP2, TEMP2, shift, Width::W64);
+                asm.add_shifted_right(quotient, TEMP2, TEMP2, 31, Width::W32);
+            }
+            Reciprocal::SignedHigh { multiplier, after } => {
+                asm.mov_constant(TEMP1, multiplier);
+                asm.multiply_high(true, TEMP2, dividend, TEMP1);
+                if multiplier >> 63 != 0 {
+                    asm.add(TEMP2, TEMP2, dividend, Width::W64);
+                }
+                if after != 0 {
+                    asm.shift_right_arithmetic(TEMP2, TEMP2, after, Width::W64);
+                }
+                asm.add_shifted_right(quotient, TEMP2, TEMP2, 63, Width::W64);
+            }
+        }
+        if remainder {
+            asm.mov_constant(TEMP1, division.magnitude);
+            asm.multiply_subtract(target, TEMP2, TEMP1, dividend, width);
+        } else if division.is_negative {
+            asm.sub(target, ZERO, target, width);
+        }
+        self.commit(dst, target);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn divide(
         &mut self,
@@ -365,6 +454,10 @@ impl Lowerer<'_> {
         width: Width,
         trap: Option<u32>,
     ) {
+        if let Some(division) = ConstantDivision::new(signed, b, width) {
+            self.divide_by_constant(division, remainder, dst, a, width);
+            return;
+        }
         let left = self.operand(a, TEMP0);
         let right = self.operand(b, TEMP1);
         if let Some(site) = trap {
@@ -423,11 +516,17 @@ impl Lowerer<'_> {
 
     /// Reverse the low `bytes` bytes of `src` and clear the rest.
     pub(super) fn reverse_bytes(&mut self, dst: u8, src: u8, bytes: u32) {
+        self.reverse_low_bytes(dst, src, bytes);
+        if bytes == 2 {
+            self.asm.extract(dst, dst, 0, 16, Width::W32);
+        }
+    }
+
+    /// Reverse the low `bytes` bytes of `src`. The rest is zero if it is in
+    /// `src`.
+    pub(super) fn reverse_low_bytes(&mut self, dst: u8, src: u8, bytes: u32) {
         match bytes {
-            2 => {
-                self.asm.reverse_halfwords(dst, src);
-                self.asm.extract(dst, dst, 0, 16, Width::W32);
-            }
+            2 => self.asm.reverse_halfwords(dst, src),
             4 => self.asm.reverse(dst, src, Width::W32),
             _ => self.asm.reverse(dst, src, Width::W64),
         }

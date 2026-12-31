@@ -6,11 +6,16 @@
 
 use std::sync::atomic::{Ordering, fence};
 
-use rax_smir::abi::aarch64::Aarch64GuestRegs;
-use rax_smir::abi::aarch64::x86_guest::{X86A64HelperOp, X86A64OpHelper};
+use rax_smir::abi::aarch64::x86_guest::{
+    X86_HOST_ADDRESS_ALIGNED, X86_HOST_ADDRESS_WRITE, X86A64ExtState, X86A64HelperOp,
+    X86A64OpHelper,
+};
+use rax_smir::abi::aarch64::{A64_FAST_TLB_SIZE, A64FastTlbEntry, Aarch64GuestRegs};
 use rax_smir_interpreter::runtime::x86_aarch64_op_helper;
 
+use super::context::{CLOSED_TLB, running};
 use crate::cpu::X86_64Vcpu;
+use crate::flags;
 
 /// Largest access of the byte callbacks.
 const MAX_BYTES: usize = 64;
@@ -148,12 +153,58 @@ impl X86_64Vcpu {
         }
     }
 
+    /// Host address of an operand in one page that native code can read.
+    fn jit_host_read_address(&mut self, ext: &X86A64ExtState, address: u64) -> Option<u64> {
+        let table = self.jit_open_table(ext, 0)?;
+        self.jit_populate_read_tlb(address);
+        // SAFETY: `table` is a table of `ext`.
+        unsafe { fast_tlb_address(table, address) }
+    }
+
+    /// Host address of `size` bytes in one page that native code can write.
+    fn jit_host_write_address(
+        &mut self,
+        ext: &X86A64ExtState,
+        address: u64,
+        size: usize,
+    ) -> Option<u64> {
+        let table = self.jit_open_table(ext, 1)?;
+        if self.mmu.is_code_page(address) || !self.jit_log_write(address, size) {
+            return None;
+        }
+        self.jit_populate_write_tlb(address);
+        // SAFETY: `table` is a table of `ext`.
+        unsafe { fast_tlb_address(table, address) }
+    }
+
+    /// The fast TLB that native code uses for reads (0) or writes (1), unless the
+    /// runtime has to see each access.
+    fn jit_open_table(&self, ext: &X86A64ExtState, access: usize) -> Option<u64> {
+        let ac = usize::from(self.regs.rflags & flags::bits::AC != 0);
+        let table = ext.tlbs_by_ac[ac][access];
+        (table != CLOSED_TLB.as_ptr() as u64).then_some(table)
+    }
+
     /// Order an access of a callback like the native access that it replaces.
     fn jit_order_access(&self, ordering: Ordering) {
         if self.mmu.host_ordering().is_software() {
             fence(ordering);
         }
     }
+}
+
+/// Host address of a normalized guest address, if the fast TLB at `table` has its
+/// page.
+///
+/// # Safety
+///
+/// `table` is a fast TLB of the running vCPU.
+unsafe fn fast_tlb_address(table: u64, address: u64) -> Option<u64> {
+    let index = (address >> 12) as usize % A64_FAST_TLB_SIZE;
+    // SAFETY: a fast TLB has `A64_FAST_TLB_SIZE` entries, and only the thread of
+    // its vCPU uses it.
+    let entry = unsafe { *(table as *const A64FastTlbEntry).add(index) };
+    (entry.vpage_tag == address & !0xFFF).then(|| address.wrapping_add(entry.host_addend))
 }
 
 /// Loads `size` bytes, extended to 64 bits.
@@ -200,18 +251,14 @@ pub(super) unsafe extern "C" fn rax_x86_a64_store(
     u64::from(cpu.jit_store(address, value, size).is_some())
 }
 
-/// The vCPU that a native region belongs to, with the current value of RFLAGS.AC.
+/// The vCPU that a native region belongs to, with what [`running`] takes over.
 ///
 /// # Safety
 ///
-/// `state` is the register state of a region that this thread is running.
+/// The contract of [`running`] applies.
 unsafe fn vcpu<'a>(state: *mut Aarch64GuestRegs) -> &'a mut X86_64Vcpu {
-    // SAFETY: the runner stores the address of its exclusively borrowed vCPU
-    // and does not use it until native code has returned. No other reference to
-    // the state exists while native code runs.
-    let (cpu, regs) = unsafe { (&mut *((*state).ctx as *mut X86_64Vcpu), &*state) };
-    cpu.jit_import_alignment_check(regs);
-    cpu
+    // SAFETY: see the function contract. The reference to the context ends here.
+    unsafe { running(state) }.0
 }
 
 /// Implements [`X86A64ReadBytes`](rax_smir::abi::aarch64::x86_guest::X86A64ReadBytes).
@@ -290,6 +337,32 @@ pub(super) unsafe extern "C" fn rax_x86_a64_probe_bytes(
     } else {
         cpu.mmu.read_range_is_plain_ram(address, size, &cpu.sregs)
     })
+}
+
+/// Implements [`X86A64HostAddress`](rax_smir::abi::aarch64::x86_guest::X86A64HostAddress).
+///
+/// # Safety
+///
+/// `state` is the register state of a region that this thread is running.
+pub(super) unsafe extern "C" fn rax_x86_a64_host_address(
+    state: *mut Aarch64GuestRegs,
+    address: u64,
+    size: u64,
+    access: u64,
+) -> u64 {
+    // SAFETY: see the function contract.
+    let (cpu, context) = unsafe { running(state) };
+    let address = cpu.jit_normalize_linear(address);
+    let misaligned = access & X86_HOST_ADDRESS_ALIGNED != 0 && address & (size - 1) != 0;
+    if misaligned || X86_64Vcpu::jit_is_page_crossing(address, size as usize) {
+        return 0;
+    }
+    let host_address = if access & X86_HOST_ADDRESS_WRITE != 0 {
+        cpu.jit_host_write_address(&context.ext, address, size as usize)
+    } else {
+        cpu.jit_host_read_address(&context.ext, address)
+    };
+    host_address.unwrap_or(0)
 }
 
 /// Address of the function that executes the instructions which the vector

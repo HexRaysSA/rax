@@ -62,7 +62,7 @@ impl Assembler {
         self.write_mxcsr();
     }
 
-    /// Round to nearest. The sticky flags remain.
+    /// Select the mode of host code. The sticky flags remain.
     pub(super) fn round_to_nearest(&mut self) {
         self.read_mxcsr();
         self.group_one(4, false, Rm::Reg(A), !ROUNDING);

@@ -3,7 +3,7 @@
 use super::super::*;
 use super::Probe;
 use super::float::FloatCode;
-use super::values::Micro;
+use super::values::{Id, Micro};
 
 /// Number of a general register of the host.
 pub(super) type Phys = u8;
@@ -61,6 +61,17 @@ pub(super) enum Place {
 pub(super) struct Recent {
     pub(super) page: Place,
     pub(super) distance: Place,
+}
+
+impl Recent {
+    /// The cell of a distance that also has a register, while its page has
+    /// none. Both cells have to describe the same page at every exit.
+    pub(super) fn second_place(self) -> Option<usize> {
+        match (self.page, self.distance) {
+            (Place::Cell(page), Place::Register(_)) => Some(page + 1),
+            _ => None,
+        }
+    }
 }
 
 /// Position in the code that is bound once and may be used before that.
@@ -141,17 +152,24 @@ pub(super) trait Machine {
 
     fn replay(&mut self, body: &[Micro], count: usize) -> Option<()>;
     /// Emit a kernel, which only uses the frame, the reserved scratch
-    /// registers and vector registers that the caller does not keep.
-    fn vectors(&mut self, kernel: &simd::Kernel) -> Option<()>;
+    /// registers and vector registers that the caller does not keep. Lines of
+    /// guest memory are at the host addresses in `hosts`.
+    fn vectors(&mut self, kernel: &simd::Kernel, hosts: &[(Id, Phys)]) -> Option<()>;
     fn copy_line(&mut self, to: usize, from: usize);
     fn fence(&mut self);
 
     /// Compute in the floating point registers of the host. The destination
     /// can be one of the operands. `float_slow` is the rest of this code for
-    /// special numbers and calls `function`, which `float_function` emits.
+    /// special numbers and calls `function` for the arguments from `FLOAT`.
     fn float(&mut self, dst: Phys, code: &FloatCode);
     fn float_slow(&mut self, code: &FloatCode, function: Label);
-    fn float_function(&mut self);
+    /// Store the operands behind the first cell of `REQUEST`, and call
+    /// `function` with the arguments there. The destination can be one of the
+    /// operands.
+    fn request(&mut self, dst: Phys, number: u32, operands: [Phys; 2], function: Label);
+    /// Emit a function that calls `callee` with the address of the cells from
+    /// `arguments` and a number. It keeps all registers of the region.
+    fn function(&mut self, arguments: usize, callee: *const ());
 
     /// Find the page of an address in the table of plain RAM pages. Returns
     /// the register with the distance from guest to host addresses on it,

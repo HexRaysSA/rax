@@ -11,8 +11,8 @@
 
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::ir::ops::{
-    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TEMPORARIES, ArmHostOp, ArmSequence, ArmSequenceAccess,
-    ArmStep, OpKind, SmirOp,
+    ARM_SEQUENCE_ADDRESS, ARM_SEQUENCE_TAGS, ARM_SEQUENCE_TEMPORARIES, ArmHostOp, ArmSequence,
+    ArmSequenceAccess, ArmStep, OpKind, SmirOp,
 };
 use crate::ir::types::{ArchReg, ArmReg, OpWidth, SourceArch, VReg, VRegAllocator, VirtualId};
 use crate::lift::arm::aarch64::Aarch64Lifter;
@@ -21,13 +21,14 @@ use crate::lower::LowerError;
 use crate::lower::x86_64::X86Cond;
 #[cfg(feature = "jit")]
 use crate::runtime::admission::is_aarch64_x86_64_native_safe_instruction;
+use rax_model_arm::aarch64::alternate_controls::uses_alternate_controls;
 
 use super::asm::{Mem, X0};
 use super::encoded_access::{Transfer, decode};
 use super::encoded_instruction::lowers_encoded_instruction;
 use super::region::Class;
 use super::runtime_call::{CalloutAccess, Position};
-use super::tlb::TlbTable;
+use super::tlb::{GuestRange, TlbTable};
 use super::{ACC, ADDR, Aarch64X86_64Lowerer, B0};
 
 /// The gate belongs to the runtime. Without it, there is no native code, and the
@@ -116,14 +117,17 @@ enum Action {
     Operations(Vec<SmirOp>),
     /// An instruction that the lifter has no operations for.
     Encoded(ArmHostOp),
-    /// An access at the host address.
+    /// An access at the host address in a temporary.
     Access {
+        address: u8,
         transfer: Transfer,
         /// Whether a later `LDAR` has to wait for the store.
         releases: bool,
     },
     /// The lookup of an element.
     Locate,
+    /// [`ArmStep::SelectBits`], which needs BMI2.
+    SelectBits,
     /// Continue `distance` steps after this one.
     Skip { test: Test, distance: usize },
     /// Anything but an instruction.
@@ -143,10 +147,28 @@ struct Step {
     gives_up: bool,
 }
 
+/// The memory of a sequence.
+#[derive(Clone, Copy, Debug)]
+struct SequenceMemory {
+    /// The temporaries with host addresses, one bit for each.
+    addresses: u32,
+    stores: bool,
+}
+
+impl SequenceMemory {
+    fn new(sequence: &ArmSequence) -> Option<Self> {
+        let stores = sequence.stores_to_memory()?;
+        let has_tags = sequence.access.as_ref().is_some_and(|access| access.tags);
+        let tags = if has_tags { 1 << ARM_SEQUENCE_TAGS } else { 0 };
+        let addresses = 1 << ARM_SEQUENCE_ADDRESS | tags;
+        Some(Self { addresses, stores })
+    }
+}
+
 impl Step {
-    /// `stores` tells whether the memory that the sequence has the address of is
-    /// stored to.
-    fn new(step: &ArmStep, stores: Option<bool>) -> Option<Self> {
+    /// `memory` is that of the sequence. With `alternates`, FPCR has controls that
+    /// operations of the lifter do not follow.
+    fn new(step: &ArmStep, memory: Option<SequenceMemory>, alternates: bool) -> Option<Self> {
         let transfer = Self {
             action: Action::Transfer,
             reads: 0,
@@ -159,6 +181,15 @@ impl Step {
                 writes: 1 << vector,
                 ..transfer
             },
+            ArmStep::LoadVector { vector, .. } => Self {
+                writes: 1 << vector,
+                ..transfer
+            },
+            ArmStep::StoreVector { vector, .. } => Self {
+                reads: 1 << vector,
+                commits: true,
+                ..transfer
+            },
             ArmStep::Load { .. } | ArmStep::Fetch { .. } => transfer,
             ArmStep::Store { .. } | ArmStep::Deliver { .. } => Self {
                 commits: true,
@@ -169,6 +200,21 @@ impl Step {
                 gives_up: true,
                 ..transfer
             },
+            ArmStep::RequireZero { .. } => Self {
+                gives_up: true,
+                ..transfer
+            },
+            ArmStep::SelectBits {
+                vector,
+                source,
+                mask,
+                ..
+            } => Self {
+                action: Action::SelectBits,
+                reads: 1 << source | 1 << mask,
+                writes: 1 << vector,
+                ..transfer
+            },
             ArmStep::Instruction { word, general } => {
                 if let Some((test, distance)) = decode_branch(word) {
                     return Some(Self {
@@ -176,7 +222,8 @@ impl Step {
                         ..transfer
                     });
                 }
-                if let Some(stores) = stores.filter(|_| names_address(step))
+                let is_named = |memory: &SequenceMemory| names_address(step, memory.addresses);
+                if let Some(SequenceMemory { stores, .. }) = memory.filter(is_named)
                     && let Some(accessed) = decode(word & !(31 << 5))
                 {
                     let is_general = matches!(accessed, Transfer::General { .. });
@@ -194,6 +241,7 @@ impl Step {
                     };
                     return Some(Self {
                         action: Action::Access {
+                            address: (word >> 5 & 31) as u8,
                             transfer: accessed,
                             releases: word & 0x3fff_fc00 == STLR,
                         },
@@ -202,6 +250,14 @@ impl Step {
                         commits: stores,
                         ..transfer
                     });
+                }
+                if alternates && uses_alternate_controls(word) {
+                    return Self::encoded(word, general);
+                }
+                // SMIR of scalar arithmetic with half precision calls a function.
+                let is_scalar_half = word & 0x7ec0_0000 == 0x1ec0_0000;
+                if is_scalar_half && let Some(step) = Self::encoded(word, general) {
+                    return Some(step);
                 }
                 return Self::lifted(word).or_else(|| Self::encoded(word, general));
             }
@@ -283,14 +339,10 @@ fn decode_branch(word: u32) -> Option<(Test, usize)> {
     })
 }
 
-/// Whether the instruction of `step` has the host address in a field.
-fn names_address(step: &ArmStep) -> bool {
-    let ArmStep::Instruction { word, general } = *step else {
-        return false;
-    };
-    [0, 5, 16].into_iter().any(|shift| {
-        general >> shift & 1 != 0 && word >> shift & 31 == u32::from(ARM_SEQUENCE_ADDRESS)
-    })
+/// Whether the instruction of `step` has one of the temporaries in `addresses` in a
+/// field.
+fn names_address(step: &ArmStep, addresses: u32) -> bool {
+    matches!(step, ArmStep::Instruction { .. }) && general_temporaries(step) & addresses != 0
 }
 
 /// The general-purpose temporaries that `step` names, one bit for each.
@@ -300,12 +352,16 @@ fn general_temporaries(step: &ArmStep) -> u32 {
             .into_iter()
             .filter(|shift| general >> shift & 1 != 0)
             .fold(0, |mask, shift| mask | 1 << (word >> shift & 31)),
-        ArmStep::Constant { .. } => 0,
+        ArmStep::Constant { .. }
+        | ArmStep::LoadVector { .. }
+        | ArmStep::StoreVector { .. }
+        | ArmStep::SelectBits { .. } => 0,
         ArmStep::Locate => 1 << ARM_SEQUENCE_ADDRESS,
         ArmStep::Load { general, .. }
         | ArmStep::Store { general, .. }
         | ArmStep::Fetch { general, .. }
-        | ArmStep::Deliver { general, .. } => 1 << general,
+        | ArmStep::Deliver { general, .. }
+        | ArmStep::RequireZero { general } => 1 << general,
     }
 }
 
@@ -334,15 +390,17 @@ struct SequencePlan {
 
 impl SequencePlan {
     /// `None` if a step has no code, or if the runtime could not execute the
-    /// instruction from the start any more when a step needs it.
-    fn new(sequence: &ArmSequence) -> Option<Self> {
+    /// instruction from the start any more when a step needs it. `alternates`
+    /// tells whether FPCR sets FIZ, AH or NEP.
+    fn new(sequence: &ArmSequence, alternates: bool) -> Option<Self> {
         if !sequence.valid() {
             return None;
         }
         let access = sequence.access.as_ref();
-        let stores = sequence.stores_to_memory();
+        let memory = SequenceMemory::new(sequence);
         let translate = |steps: &[ArmStep]| -> Option<Vec<Step>> {
-            steps.iter().map(|step| Step::new(step, stores)).collect()
+            let step = |step| Step::new(step, memory, alternates);
+            steps.iter().map(step).collect()
         };
         let checks = translate(&sequence.checks)?;
         let mut steps = translate(&sequence.steps)?;
@@ -365,8 +423,9 @@ impl SequencePlan {
                 skips = true;
             }
         }
+        let address = 1 << ARM_SEQUENCE_ADDRESS;
         let uses: Vec<usize> = (0..steps.len())
-            .filter(|&index| access.is_some() && names_address(&sequence.steps[index]))
+            .filter(|&index| access.is_some() && names_address(&sequence.steps[index], address))
             .collect();
         // An exchange, which a release needs, has no address with an index.
         let looks_up = |step: &Step| {
@@ -380,6 +439,8 @@ impl SequencePlan {
         };
         let lookup = match (access, uses.as_slice()) {
             (None, _) => Lookup::None,
+            // This lookup also finds the tags.
+            (Some(access), _) if access.tags => Lookup::First,
             (_, &[only]) if !skips && looks_up(&steps[only]) => {
                 steps[only].gives_up = true;
                 Lookup::Within(only)
@@ -426,9 +487,10 @@ impl SequencePlan {
     }
 }
 
-/// Whether [`Aarch64X86_64Lowerer`] has code for every step of `sequence`.
+/// Whether [`Aarch64X86_64Lowerer`] has code for every step of `sequence`. With
+/// FIZ, AH or NEP in FPCR, the runtime may have to execute the instruction.
 pub fn lowers_sequence(sequence: &ArmSequence) -> bool {
-    SequencePlan::new(sequence).is_some()
+    SequencePlan::new(sequence, false).is_some()
 }
 
 /// A guest instruction for the runtime.
@@ -477,7 +539,12 @@ impl Aarch64X86_64Lowerer {
     /// Whether the ordinary path of `sequence` calls no callback that executes
     /// the instruction.
     pub(super) fn has_inline_sequence(&self, sequence: &ArmSequence) -> bool {
-        SequencePlan::new(sequence).is_some_and(|plan| self.is_inline(&plan))
+        self.plan_sequence(sequence)
+            .is_some_and(|plan| self.is_inline(&plan))
+    }
+
+    fn plan_sequence(&self, sequence: &ArmSequence) -> Option<SequencePlan> {
+        SequencePlan::new(sequence, self.controls.alternates())
     }
 
     fn is_inline(&self, plan: &SequencePlan) -> bool {
@@ -485,12 +552,13 @@ impl Aarch64X86_64Lowerer {
             && plan.steps.iter().all(|step| match &step.action {
                 Action::Encoded(operation) => self.has_inline_instruction(operation.raw),
                 Action::Locate => self.fast_tlb_enabled,
+                Action::SelectBits => self.host.bmi2,
                 _ => true,
             })
     }
 
     pub(super) fn sequence_uses_float_environment(&self, sequence: &ArmSequence) -> bool {
-        SequencePlan::new(sequence).is_some_and(|plan| {
+        self.plan_sequence(sequence).is_some_and(|plan| {
             plan.steps.iter().any(|step| match &step.action {
                 Action::Operations(ops) => {
                     ops.iter().any(|op| self.uses_float_environment(&op.kind))
@@ -507,19 +575,20 @@ impl Aarch64X86_64Lowerer {
         guest_pc: u64,
         sequence: &ArmSequence,
     ) -> Result<(), LowerError> {
-        let Some(plan) = SequencePlan::new(sequence) else {
+        if !lowers_sequence(sequence) {
             return Err(LowerError::UnsupportedOp {
                 op: format!("AArch64 instruction {:#010x}", sequence.raw),
             });
-        };
+        }
         let instruction = WholeInstruction {
             position: self.position(guest_pc),
             raw: sequence.raw,
             access: sequence.access.clone(),
         };
-        if !self.is_inline(&plan) {
+        let plan = self.plan_sequence(sequence);
+        let Some(plan) = plan.filter(|plan| self.is_inline(plan)) else {
             return instruction.emit(self);
-        }
+        };
 
         let renaming = Renaming {
             vectors: sequence.vector_temporaries | plan.delayed,
@@ -572,8 +641,16 @@ impl Aarch64X86_64Lowerer {
         if plan.lookup == Lookup::First
             && let Some(access) = &sequence.access
         {
-            let mem = self.emit_sequence_lookup(guest_pc, access, given_up)?;
-            self.set_sequence_address(mem)?;
+            if access.tags {
+                let used = |number: u8| (plan.general >> number & 1 != 0).then(|| x(number));
+                let data = used(ARM_SEQUENCE_ADDRESS);
+                let tags = used(ARM_SEQUENCE_TAGS);
+                let range = self.sequence_range(guest_pc, access)?;
+                self.emit_tag_lookup(range, data, tags, &mut given_up.other)?;
+            } else {
+                let mem = self.emit_sequence_lookup(guest_pc, access, given_up)?;
+                self.set_sequence_address(mem)?;
+            }
         }
 
         // Branches that have not reached their targets.
@@ -585,11 +662,15 @@ impl Aarch64X86_64Lowerer {
                     let branch = self.emit_step_branch(*test)?;
                     branches.push((index + distance, branch));
                 }
-                Action::Access { transfer, releases } => {
+                Action::Access {
+                    address,
+                    transfer,
+                    releases,
+                } => {
                     let access = sequence.access.as_ref();
                     let mem = match access.filter(|_| plan.lookup == Lookup::Within(index)) {
                         Some(access) => self.emit_sequence_lookup(guest_pc, access, given_up)?,
-                        None => Mem::at(self.read_gpr(x(ARM_SEQUENCE_ADDRESS), B0)?, 0),
+                        None => Mem::at(self.read_gpr(x(*address), B0)?, 0),
                     };
                     if sequence.stores_to_memory() == Some(true) {
                         self.emit_encoded_store(*transfer, mem, *releases)?;
@@ -602,9 +683,9 @@ impl Aarch64X86_64Lowerer {
                         op: "AArch64 element without an access".into(),
                     })?;
                     let address = self.read_gpr(x(ARM_SEQUENCE_ADDRESS), ADDR)?;
-                    let table = TlbTable::new(elements.stores, false);
                     let bytes = i64::from(elements.bytes);
-                    let (mem, miss) = self.emit_table_lookup(address, bytes, table);
+                    let (mem, miss) =
+                        self.emit_tlb_lookup(guest_pc, address, bytes, elements.stores)?;
                     given_up.other.push(miss);
                     self.set_sequence_address(mem)?;
                 }
@@ -655,6 +736,25 @@ impl Aarch64X86_64Lowerer {
         })
     }
 
+    /// The guest memory of `access`. Its address is in a guest register or in a scratch
+    /// register.
+    fn sequence_range(
+        &mut self,
+        guest_pc: u64,
+        access: &ArmSequenceAccess,
+    ) -> Result<GuestRange, LowerError> {
+        let renaming = self.renaming.take();
+        let address = self.guest_address(&access.address, guest_pc)?;
+        self.renaming = renaming;
+        Ok(GuestRange {
+            guest_pc,
+            address,
+            size: i64::from(access.bytes),
+            table: TlbTable::new(access.stores, false),
+            aligned: false,
+        })
+    }
+
     /// The host memory of `access`, in scratch registers.
     fn emit_sequence_lookup(
         &mut self,
@@ -662,11 +762,8 @@ impl Aarch64X86_64Lowerer {
         access: &ArmSequenceAccess,
         given_up: &mut GivenUp,
     ) -> Result<Mem, LowerError> {
-        let renaming = self.renaming.take();
-        let address = self.guest_address(&access.address, guest_pc)?;
-        self.renaming = renaming;
-        let table = TlbTable::new(access.stores, false);
-        let (mem, miss) = self.emit_table_lookup(address, i64::from(access.bytes), table);
+        let range = self.sequence_range(guest_pc, access)?;
+        let (mem, miss) = self.emit_range_lookup(range)?;
         given_up.other.push(miss);
         Ok(mem)
     }
@@ -696,9 +793,28 @@ impl Aarch64X86_64Lowerer {
                 }
                 return Ok(());
             }
-            Action::Access { .. } | Action::Locate | Action::Skip { .. } | Action::Transfer => {}
+            Action::Access { .. }
+            | Action::Locate
+            | Action::SelectBits
+            | Action::Skip { .. }
+            | Action::Transfer => {}
         }
         match *step {
+            ArmStep::SelectBits {
+                vector,
+                source,
+                mask,
+                deposits,
+            } => {
+                let [dst, source, mask] = [vector, source, mask].map(|number| v(number.into()));
+                self.emit_select_bits(dst, source, mask, deposits)
+            }
+            ArmStep::RequireZero { general } => {
+                let value = self.read_gpr(x(general), ACC)?;
+                self.asm().emit_test_rr(value, value, OpWidth::W64);
+                given_up.other.push(self.emit_jcc_placeholder(X86Cond::Ne));
+                Ok(())
+            }
             ArmStep::Constant { vector, value } => {
                 let register = v(u32::from(vector));
                 let work = self.dst_vector(register, X0);
@@ -707,6 +823,12 @@ impl Aarch64X86_64Lowerer {
             }
             ArmStep::Load { general, field } => self.lower_load_field(x(general), field),
             ArmStep::Store { general, field } => self.lower_store_field(x(general), field),
+            ArmStep::LoadVector { vector, field } => {
+                self.lower_load_vector_field(v(u32::from(vector)), field)
+            }
+            ArmStep::StoreVector { vector, field } => {
+                self.lower_store_vector_field(v(u32::from(vector)), field)
+            }
             ArmStep::Fetch { general, register } => {
                 let renaming = self.renaming.take();
                 let value = self.read_gpr(register, ACC)?;
@@ -768,11 +890,28 @@ mod tests {
     }
 
     fn plan(steps: Vec<ArmStep>) -> Option<SequencePlan> {
-        SequencePlan::new(&sequence(steps))
+        SequencePlan::new(&sequence(steps), false)
     }
 
     fn gives_up(word: u32) -> bool {
-        Step::new(&vector(word), None).unwrap().gives_up
+        Step::new(&vector(word), None, false).unwrap().gives_up
+    }
+
+    #[test]
+    fn alternate_controls_exclude_the_operations_of_the_lifter() {
+        const FMUL_V3_V1_V2: u32 = 0x6e22_dc23;
+        const FMULX_V3_V1_V2: u32 = 0x4e22_dc23;
+
+        let is_lifted = |word, alternates| {
+            let step = Step::new(&vector(word), None, alternates).unwrap();
+            matches!(step.action, Action::Operations(_))
+        };
+        assert!(is_lifted(FMUL_V3_V1_V2, false));
+        for word in [FMUL_V3_V1_V2, FMULX_V3_V1_V2] {
+            assert!(!is_lifted(word, true), "{word:#010x}");
+        }
+        // FPCR does not change what an integer addition does.
+        assert!(is_lifted(ADD_V0_V1_V2, false) && is_lifted(ADD_V0_V1_V2, true));
     }
 
     #[test]
@@ -827,8 +966,17 @@ mod tests {
         assert_eq!((read_first.delayed, read_first.copied), (1, 1));
 
         // A field of the CPU has no temporary.
-        assert!(plan(vec![store(), vector(FRECPE_V3_V1)]).is_none());
-        assert!(plan(vec![vector(FRECPE_V3_V1), store()]).is_some());
+        let field = ArmCpuField {
+            offset: 32,
+            bytes: 16,
+        };
+        let store_vector = ArmStep::StoreVector { vector: 1, field };
+        for store in [store(), store_vector] {
+            assert!(plan(vec![store.clone(), vector(FRECPE_V3_V1)]).is_none());
+            assert!(plan(vec![vector(FRECPE_V3_V1), store]).is_some());
+        }
+        let load_vector = ArmStep::LoadVector { vector: 31, field };
+        assert!(plan(vec![load_vector, vector(FRECPE_V3_V1)]).is_some());
     }
 
     #[test]
@@ -860,7 +1008,7 @@ mod tests {
                 bytes: 8,
                 stores: true,
             });
-            SequencePlan::new(&sequence)
+            SequencePlan::new(&sequence, false)
         };
         let found = with_elements(vec![
             ArmStep::Locate,
@@ -891,8 +1039,9 @@ mod tests {
                 address: crate::ir::types::Address::Direct(x(5)),
                 bytes: 16,
                 stores: true,
+                tags: false,
             });
-            SequencePlan::new(&sequence)
+            SequencePlan::new(&sequence, false)
         };
         let single = with_access(vec![vector(ADD_V0_V1_V2), access.clone()]).unwrap();
         assert_eq!(single.lookup, Lookup::Within(1));

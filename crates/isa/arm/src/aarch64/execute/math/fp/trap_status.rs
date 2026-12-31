@@ -14,14 +14,6 @@ fn arithmetic_operation(kind: FpKind) -> Option<ArmFpOperation> {
     }
 }
 
-/// Whether the shared rounding code can compute the status of single and double
-/// precision arithmetic and of precision conversions. FPRound decides underflow
-/// from the exact value, which only that code keeps. It does not model the
-/// FEAT_AFP controls.
-fn uses_shared_rounding(fpcr: u32) -> bool {
-    fpcr & (FPCR_AH | FPCR_FIZ) == 0
-}
-
 /// The element of `esize` bytes at the bottom of `x`. Callers may pass a whole
 /// register half.
 fn low_element(esize: usize, x: u64) -> u64 {
@@ -29,14 +21,15 @@ fn low_element(esize: usize, x: u64) -> u64 {
 }
 
 /// The result and the status of single and double precision arithmetic, if the
-/// shared rounding code covers `kind` and the controls in `fpcr`.
+/// shared rounding code covers `kind`. FPRound decides underflow from the exact
+/// value, which only that code keeps.
 fn shared_arithmetic(
     esize: usize,
     kind: FpKind,
     [a, b, d]: [u64; 3],
     fpcr: u32,
 ) -> Option<(u64, u32)> {
-    if esize == 2 || !uses_shared_rounding(fpcr) {
+    if esize == 2 {
         return None;
     }
     let double = esize == 8;
@@ -88,14 +81,10 @@ pub(crate) fn controlled_arithmetic(
     shared_arithmetic(esize, kind, operands, fpcr).map(|(result, _)| result)
 }
 
-/// Whether a conversion between two precisions, given in bytes, reads or writes
-/// the alternative half-precision format.
-pub(crate) fn alternative_half_conversion(src_prec: usize, dst_prec: usize, fpcr: u32) -> bool {
-    fpcr & FPCR_AHP != 0 && src_prec.min(dst_prec) == 2
-}
-
 /// The result and the status of FPConvert between two different precisions, given
-/// in bytes, without the FEAT_AFP controls.
+/// in bytes. The controls of FEAT_AFP need [`aarch64_fp_control`].
+///
+/// [`aarch64_fp_control`]: rax_smir_interpreter::interpret::aarch64_fp_control
 pub(crate) fn shared_conversion(
     src: u64,
     src_prec: usize,
@@ -123,9 +112,6 @@ pub(crate) fn controlled_half_binary(
     y: u16,
     fpcr: u32,
 ) -> Option<(u16, u32)> {
-    if fpcr & FPCR_AH != 0 {
-        return None;
-    }
     // A flushed operand is a zero for `FMULX`, whose product with an infinity is
     // 2.0.
     let operand = |value| u64::from(fp16_flush_input_with_fpcr(value, fpcr));
@@ -150,6 +136,9 @@ fn fp_status_binop_with_fpcr_without_trap_collection(
     result: u64,
     fpcr: u32,
 ) -> u32 {
+    if alternate::is_alternate(fpcr) {
+        return alternate::three_same(esize, kind, [a, b, 0], fpcr).1;
+    }
     if esize == 2 {
         if let Some((_, status)) = controlled_half_binary(kind, a as u16, b as u16, fpcr) {
             return status;
@@ -157,15 +146,6 @@ fn fp_status_binop_with_fpcr_without_trap_collection(
     }
     if let Some((_, status)) = shared_arithmetic(esize, kind, [a, b, 0], fpcr) {
         return status;
-    }
-    if fpcr & FPCR_AH != 0 && (fp_is_nan_bits(esize, a) || fp_is_nan_bits(esize, b)) {
-        if matches!(
-            kind,
-            FpKind::Max | FpKind::Maxp | FpKind::Min | FpKind::Minp
-        ) {
-            return FPSR_IOC;
-        }
-        return fp_status_binop(esize, kind, a, b, result);
     }
     if fp_input_flush_enabled(esize, fpcr)
         && matches!(
@@ -243,18 +223,14 @@ fn fp_status_fma_with_fpcr_without_trap_collection(
     result: u64,
     fpcr: u32,
 ) -> u32 {
-    if esize == 2 && fpcr & FPCR_AH == 0 {
+    if alternate::is_alternate(fpcr) {
+        return alternate::fused(esize, addend, op1, op2, fpcr).1;
+    }
+    if esize == 2 {
         return SmirInterpreter::arm_eval_half_fused(addend as u16, op1 as u16, op2 as u16, fpcr).1;
     }
     if let Some((_, status)) = shared_arithmetic(esize, FpKind::Mla, [op1, op2, addend], fpcr) {
         return status;
-    }
-    if fpcr & FPCR_AH != 0
-        && (fp_is_nan_bits(esize, addend)
-            || fp_is_nan_bits(esize, op1)
-            || fp_is_nan_bits(esize, op2))
-    {
-        return fp_status_fma(esize, addend, op1, op2, result);
     }
     if fp_input_flush_enabled(esize, fpcr) {
         let fz_input_status = fp_fz_input_status(esize, addend, fpcr)
@@ -319,6 +295,9 @@ fn fp_status_mulx_with_fpcr_without_trap_collection(
     result: u64,
     fpcr: u32,
 ) -> u32 {
+    if alternate::is_alternate(fpcr) {
+        return alternate::three_same(esize, FpKind::Mulx, [a, b, 0], fpcr).1;
+    }
     if esize == 2 {
         if let Some((_, status)) = controlled_half_binary(FpKind::Mulx, a as u16, b as u16, fpcr) {
             return status;
@@ -368,8 +347,9 @@ pub(crate) fn fp_status_mulx_with_fpcr(
     fpcr: u32,
 ) -> u32 {
     let mut status = fp_status_mulx_with_fpcr_without_trap_collection(esize, a, b, result, fpcr);
-    // Flushing a tiny result is an underflow, but no inexact result.
-    let flushed = esize != 2 && fpcr & FPCR_FZ != 0 && fp_is_zero_bits(esize, result);
+    // Flushing a tiny result is an underflow, but no inexact result without AH.
+    let flushes = esize != 2 && fpcr & (FPCR_FZ | FPCR_AH) == FPCR_FZ;
+    let flushed = flushes && fp_is_zero_bits(esize, result);
     if flushed && status & FPSR_UFC != 0 {
         status &= !FPSR_IXC;
     }
@@ -384,20 +364,19 @@ fn fp_status_recps_rsqrts_with_fpcr_without_trap_collection(
     result: u64,
     fpcr: u32,
 ) -> u32 {
-    if fpcr & FPCR_AH != 0 {
-        return 0;
+    if alternate::is_alternate(fpcr) {
+        let kind = if rsqrt { FpKind::Rsqrts } else { FpKind::Recps };
+        return alternate::three_same(esize, kind, [a, b, 0], fpcr).1;
     }
     let input_status = fp_fz_input_status(esize, a, fpcr) | fp_fz_input_status(esize, b, fpcr);
     if fp_input_flush_enabled(esize, fpcr) {
         match esize {
             2 => {
-                return fp_status_recps_rsqrts(
-                    esize,
-                    rsqrt,
-                    fp16_flush_input_with_fpcr(a as u16, fpcr) as u64,
-                    fp16_flush_input_with_fpcr(b as u16, fpcr) as u64,
-                    result,
-                ) | input_status;
+                let [a, b] = [a, b].map(|x| fp16_flush_input_with_fpcr(x as u16, fpcr));
+                let unflushed = fp16_unflushed_step(rsqrt, a, b, fpcr);
+                let status =
+                    fp_status_recps_rsqrts(esize, rsqrt, a.into(), b.into(), unflushed.into());
+                return fp16_flush_output_status_with_fpcr(unflushed, status, fpcr).1;
             }
             4 => {
                 return fp_status_recps_rsqrts(
@@ -436,31 +415,7 @@ pub(crate) fn fp_status_recps_rsqrts_with_fpcr(
     crate::aarch64::execute::fp_traps::collect_underflow(esize, result, status, fpcr)
 }
 
-fn fp_status_cvt_precision_with_fpcr_rounding_without_trap_collection(
-    src: u64,
-    src_prec: usize,
-    dst_prec: usize,
-    result: u64,
-    round_odd: bool,
-    fpcr: u32,
-) -> u32 {
-    if !round_odd && uses_shared_rounding(fpcr) {
-        return shared_conversion(src, src_prec, dst_prec, fpcr).1;
-    }
-    let input_status = fp_fz_input_status(src_prec, src, fpcr);
-    let src = fp_cvt_input_bits_with_fpcr(src, src_prec, dst_prec, fpcr);
-    if alternative_half_conversion(src_prec, dst_prec, fpcr) {
-        return input_status | shared_conversion(src, src_prec, dst_prec, fpcr & !FPCR_FZ).1;
-    }
-    let output = fp_fz_cvt_output(src, src_prec, dst_prec, result, round_odd, fpcr);
-    let status_result = output.map_or(result, |(raw, _)| raw);
-    let mut status = fp_status_cvt_precision(src, src_prec, dst_prec, status_result);
-    if round_odd && output.is_some() {
-        status &= !FPSR_IXC;
-    }
-    status | input_status | output.map_or(0, |(_, status)| status)
-}
-
+/// The status of [`fp_cvt_elem`], whose result is `result`.
 pub(crate) fn fp_status_cvt_precision_with_fpcr_rounding(
     src: u64,
     src_prec: usize,
@@ -469,9 +424,7 @@ pub(crate) fn fp_status_cvt_precision_with_fpcr_rounding(
     round_odd: bool,
     fpcr: u32,
 ) -> u32 {
-    let status = fp_status_cvt_precision_with_fpcr_rounding_without_trap_collection(
-        src, src_prec, dst_prec, result, round_odd, fpcr,
-    );
+    let (_, status) = alternate::conversion(src_prec, dst_prec, round_odd, src, fpcr);
     crate::aarch64::execute::fp_traps::collect_underflow(
         dst_prec,
         result,
@@ -499,62 +452,6 @@ fn fp_status_sve_underflow_without_trap_collection(esize: usize, result: u64, st
 pub(crate) fn fp_status_sve_underflow(esize: usize, result: u64, status: u32) -> u32 {
     let status = fp_status_sve_underflow_without_trap_collection(esize, result, status);
     crate::aarch64::execute::fp_traps::collect_sve_underflow(esize, result, status)
-}
-
-fn fp16_three_same_status_with_fpcr_without_trap_collection(
-    u: u32,
-    a_bit: u32,
-    opcode: u32,
-    n: u16,
-    m: u16,
-    r: u16,
-    fpcr: u32,
-) -> u32 {
-    let binary = match (u, a_bit, opcode) {
-        (0, 0, 0b010) | (1, 0, 0b010) => Some(FpKind::Add),
-        (0, 1, 0b010) => Some(FpKind::Sub),
-        (1, 1, 0b010) => Some(FpKind::Abd),
-        (0, 0, 0b011) => Some(FpKind::Mulx),
-        (1, 0, 0b011) => Some(FpKind::Mul),
-        (1, 0, 0b111) => Some(FpKind::Div),
-        _ => None,
-    };
-    if let Some(kind) = binary {
-        if let Some((_, status)) = controlled_half_binary(kind, n, m, fpcr) {
-            return status;
-        }
-    }
-    if fpcr & FPCR_AH != 0 && matches!((u, a_bit, opcode), (0, 0, 0b111) | (0, 1, 0b111)) {
-        return 0;
-    }
-    if fpcr & FPCR_AH != 0
-        && matches!(
-            (u, a_bit, opcode),
-            (0, 0, 0b110) | (0, 1, 0b110) | (1, 0, 0b110) | (1, 1, 0b110)
-        )
-        && (fp16_is_nan(n) || fp16_is_nan(m))
-    {
-        return FPSR_IOC;
-    }
-    if fpcr & FPCR_FZ16 == 0 {
-        return fp16_three_same_status(u, a_bit, opcode, n, m, r);
-    }
-    let n = fp16_flush_input_with_fpcr(n, fpcr);
-    let m = fp16_flush_input_with_fpcr(m, fpcr);
-    fp16_three_same_status(u, a_bit, opcode, n, m, r)
-}
-pub(crate) fn fp16_three_same_status_with_fpcr(
-    u: u32,
-    a_bit: u32,
-    opcode: u32,
-    n: u16,
-    m: u16,
-    r: u16,
-    fpcr: u32,
-) -> u32 {
-    let status =
-        fp16_three_same_status_with_fpcr_without_trap_collection(u, a_bit, opcode, n, m, r, fpcr);
-    crate::aarch64::execute::fp_traps::collect_underflow(2, u64::from(r), status, fpcr)
 }
 
 fn fp_status_from_exact_f64_without_trap_collection(esize: usize, exact: f64, result: u64) -> u32 {
@@ -597,110 +494,8 @@ pub(crate) fn fp_status_from_exact_f64(esize: usize, exact: f64, result: u64) ->
     crate::aarch64::execute::fp_traps::collect_sve_underflow(esize, result, status)
 }
 
-fn fp_status_fscale_without_trap_collection(esize: usize, x: u64, n: i64, result: u64) -> u32 {
-    if fp_is_snan_bits(esize, x) {
-        return FPSR_IOC;
-    }
-    if fp_is_nan_bits(esize, x) || fp_is_inf_bits(esize, x) || fp_is_zero_bits(esize, x) {
-        return 0;
-    }
-    if esize == 8 {
-        if let Some((mant, exp)) = fp64_mant_exp(x) {
-            let top_bit = 63 - mant.leading_zeros() as i64;
-            if (exp as i64).saturating_add(n).saturating_add(top_bit) >= 1024 {
-                return FPSR_OFC | FPSR_IXC;
-            }
-        }
-        if fp64_is_inf(result) {
-            FPSR_OFC | FPSR_IXC
-        } else {
-            // Scaling is an exponent change. Compare exact normalized integer
-            // significands, including subnormal outputs, before adding IXC.
-            let exact = match (fp64_mant_exp(x), fp64_mant_exp(result)) {
-                (Some((source, source_exp)), Some((rounded, rounded_exp))) => {
-                    let a = source.trailing_zeros();
-                    let b = rounded.trailing_zeros();
-                    source >> a == rounded >> b
-                        && i64::from(source_exp)
-                            .saturating_add(n)
-                            .saturating_add(i64::from(a))
-                            == i64::from(rounded_exp) + i64::from(b)
-                }
-                _ => false,
-            };
-            if exact {
-                0
-            } else {
-                FPSR_IXC
-                    | if fp64_is_tiny(result) || fp64_is_zero(result) {
-                        FPSR_UFC
-                    } else {
-                        0
-                    }
-            }
-        }
-    } else {
-        let exact = sve_fp_to_f64(esize, x) * exp2_f64(n.clamp(-1023, 1023) as i32);
-        if !exact.is_finite() {
-            return FPSR_OFC | FPSR_IXC;
-        }
-        if exact == 0.0 && fp_is_zero_bits(esize, result) {
-            return FPSR_UFC | FPSR_IXC;
-        }
-        fp_status_from_exact_f64(esize, exact, result)
-    }
-}
-pub(crate) fn fp_status_fscale(esize: usize, x: u64, n: i64, result: u64) -> u32 {
-    let status = fp_status_fscale_without_trap_collection(esize, x, n, result);
-    crate::aarch64::execute::fp_traps::collect_sve_underflow(esize, result, status)
-}
-
 pub(crate) fn fp16_mla_with_fpcr(acc: u16, a: u16, b: u16, fpcr: u32) -> u16 {
-    if fpcr & FPCR_AH == 0 {
-        return rax_smir_interpreter::interpret::SmirInterpreter::arm_eval_half_fused(
-            acc, a, b, fpcr,
-        )
-        .0;
-    }
-
-    let (acc, a, b) = if fpcr & FPCR_FZ16 != 0 {
-        (
-            fp16_flush_input_with_fpcr(acc, fpcr),
-            fp16_flush_input_with_fpcr(a, fpcr),
-            fp16_flush_input_with_fpcr(b, fpcr),
-        )
-    } else {
-        (acc, a, b)
-    };
-    if fpcr & FPCR_AH != 0 {
-        if let Some(n) = fp16_ah_nan3(acc, a, b) {
-            return n;
-        }
-    }
-    let ah_invalid_default = |r| {
-        if fp_invalid_fma_default_nan(2, acc as u64, a as u64, b as u64) {
-            fp_ah_invalid_default_nan(2, r as u64, fpcr) as u16
-        } else {
-            r
-        }
-    };
-    if (fpcr >> 22) & 0x3 == 0
-        || fp16_is_nan(acc)
-        || fp16_is_nan(a)
-        || fp16_is_nan(b)
-        || fp16_is_inf(acc)
-        || fp16_is_inf(a)
-        || fp16_is_inf(b)
-    {
-        return ah_invalid_default(fp16_mla(acc, a, b));
-    }
-    let exact = fp16_to_f64(acc) + fp16_to_f64(a) * fp16_to_f64(b);
-    if exact == 0.0
-        && fp_fma_cancelled_zero_rounds_negative(acc as u64, a as u64, b as u64, 16, fpcr)
-    {
-        return 0x8000;
-    }
-    f64_to_fp16_bits_with_fpcr(exact, fpcr)
+    alternate::fused(2, acc.into(), a.into(), b.into(), fpcr).0 as u16
 }
 
 #[inline]

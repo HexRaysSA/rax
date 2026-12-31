@@ -32,6 +32,59 @@ pub(super) struct AlignmentCheck {
     low: Id,
 }
 
+/// The terms of an address.
+struct AddressSum {
+    base: Option<VReg>,
+    index: Option<VReg>,
+    /// Shift of the index.
+    shift: u32,
+    displacement: i64,
+    segment: Option<VReg>,
+}
+
+impl AddressSum {
+    fn of(address: &Address) -> Inline<Self> {
+        let (base, index, scale, displacement, segment) = match address {
+            Address::Direct(base) => (Some(*base), None, 1, 0, None),
+            Address::BaseOffset { base, offset, .. } => (Some(*base), None, 1, *offset, None),
+            Address::BaseIndexScale {
+                base,
+                index,
+                scale,
+                disp,
+                ..
+            } => (*base, Some(*index), *scale, i64::from(*disp), None),
+            Address::SegmentRel {
+                segment,
+                base,
+                index,
+                scale,
+                disp,
+            } => (*base, *index, *scale, *disp, Some(*segment)),
+            Address::Absolute(address) => (None, None, 1, *address as i64, None),
+            Address::PcRel {
+                offset,
+                base: Some(base),
+                ..
+            } => {
+                let target = base.wrapping_add_signed(*offset);
+                (None, None, 1, target as i64, None)
+            }
+            _ => return Err(NoInline),
+        };
+        if !matches!(scale, 1 | 2 | 4 | 8) {
+            return Err(NoInline);
+        }
+        Ok(Self {
+            base,
+            index,
+            shift: u32::from(scale).trailing_zeros(),
+            displacement,
+            segment,
+        })
+    }
+}
+
 /// Operands that an instruction loads with one access for each element.
 #[derive(Default)]
 pub(super) struct ElementLoads {
@@ -130,10 +183,12 @@ impl Builder {
     pub(super) fn memory_op(&mut self, op: &SmirOp) -> Inline<bool> {
         match &op.kind {
             OpKind::Lea { dst, addr } => {
-                let id = self.address(addr)?;
+                let id = self.linear_address(addr)?;
                 let value = self.graph().bits(id);
                 self.write_scalar(*dst, &value, OpWidth::W64)?;
             }
+            // The code that looked the pin up has done this too.
+            OpKind::X86CheckAlignment { .. } if self.pin.is_some() => {}
             OpKind::X86CheckAlignment { addr, alignment } => {
                 self.check_alignment(addr, u32::from(*alignment), Failure::Exit)?;
             }
@@ -249,12 +304,29 @@ impl Builder {
     // Addresses
     // ---------------------------------------------------------------------
 
-    /// The register with the linear address of an operand.
+    /// The register with the address of an operand that the instruction accesses. It
+    /// is the linear address, or the part that the pin does not contain.
     pub(super) fn address(&mut self, address: &Address) -> Inline<Id> {
+        let Some(pin) = self.pin else {
+            return self.linear_address(address);
+        };
+        let mut sum = AddressSum::of(address)?;
+        if pin.has_base && sum.base.take().is_none() || sum.segment.is_some() || self.mode32 {
+            return Err(NoInline);
+        }
+        sum.displacement = sum.displacement.wrapping_sub(pin.displacement);
+        self.offset(&sum)
+    }
+
+    /// The register with the linear address of an operand.
+    fn linear_address(&mut self, address: &Address) -> Inline<Id> {
         let (offset, segment) = match address {
             Address::X86Addr32(inner) => self.narrow_offset(inner, 32)?,
             Address::X86Addr16(inner) => self.narrow_offset(inner, 16)?,
-            address => self.offset(address)?,
+            address => {
+                let sum = AddressSum::of(address)?;
+                (self.offset(&sum)?, sum.segment)
+            }
         };
         let Some(segment) = segment else {
             return Ok(if self.mode32 {
@@ -298,60 +370,26 @@ impl Builder {
     }
 
     fn narrow_offset(&mut self, address: &Address, bits: u32) -> Inline<(Id, Option<VReg>)> {
-        let (offset, segment) = self.offset(address)?;
-        Ok((self.graph().ubfx(offset, 0, bits), segment))
+        let sum = AddressSum::of(address)?;
+        let offset = self.offset(&sum)?;
+        Ok((self.graph().ubfx(offset, 0, bits), sum.segment))
     }
 
-    /// The offset of an operand and its segment base register.
-    fn offset(&mut self, address: &Address) -> Inline<(Id, Option<VReg>)> {
-        let (base, index, scale, disp, segment) = match address {
-            Address::Direct(base) => (Some(*base), None, 1, 0, None),
-            Address::BaseOffset { base, offset, .. } => (Some(*base), None, 1, *offset, None),
-            Address::BaseIndexScale {
-                base,
-                index,
-                scale,
-                disp,
-                ..
-            } => (*base, Some(*index), *scale, i64::from(*disp), None),
-            Address::SegmentRel {
-                segment,
-                base,
-                index,
-                scale,
-                disp,
-            } => (*base, *index, *scale, *disp, Some(*segment)),
-            Address::Absolute(address) => (None, None, 1, *address as i64, None),
-            Address::PcRel {
-                offset,
-                base: Some(base),
-                ..
-            } => (
-                None,
-                None,
-                1,
-                base.wrapping_add_signed(*offset) as i64,
-                None,
-            ),
-            _ => return Err(NoInline),
-        };
-        if !matches!(scale, 1 | 2 | 4 | 8) {
-            return Err(NoInline);
-        }
-        let shift = u32::from(scale).trailing_zeros();
-        let base = base.map(|base| self.scalar_id(base)).transpose()?;
-        let index = index.map(|index| self.scalar_id(index)).transpose()?;
+    /// The offset of an operand in its segment.
+    fn offset(&mut self, sum: &AddressSum) -> Inline<Id> {
+        let shift = sum.shift;
+        let base = sum.base.map(|base| self.scalar_id(base)).transpose()?;
+        let index = sum.index.map(|index| self.scalar_id(index)).transpose()?;
         let register = match (base, index) {
             (Some(base), Some(index)) => Some(self.graph().x3(X_ADD | (shift << 10), base, index)),
             (None, Some(index)) if shift == 0 => Some(index),
             (None, Some(index)) => Some(self.graph().ubfiz(index, shift, 64 - shift)),
             (base, None) => base,
         };
-        let id = match register {
-            Some(register) => self.add_constant(register, disp),
-            None => self.graph().imm(disp as u64),
-        };
-        Ok((id, segment))
+        Ok(match register {
+            Some(register) => self.add_constant(register, sum.displacement),
+            None => self.graph().imm(sum.displacement as u64),
+        })
     }
 
     pub(super) fn add_constant(&mut self, id: Id, value: i64) -> Id {
@@ -385,7 +423,7 @@ impl Builder {
             return Err(NoInline);
         }
         if alignment > 1 {
-            let address = self.address(address)?;
+            let address = self.linear_address(address)?;
             let low = self.graph().ubfx(address, 0, alignment.trailing_zeros());
             self.p.guards.push((low, failure));
             if failure == Failure::Exit {
@@ -621,6 +659,9 @@ impl Builder {
 
     /// The address of a conditional store as a register and a constant.
     fn store_location(&mut self, address: &Address) -> Inline<(Id, i64)> {
+        if self.pin.is_some() {
+            return Err(NoInline);
+        }
         let (address, mut offset_bits) = match address {
             Address::X86Addr16(inner) => (&**inner, 16),
             Address::X86Addr32(inner) => (&**inner, 32),

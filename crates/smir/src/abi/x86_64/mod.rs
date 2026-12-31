@@ -3,21 +3,24 @@
 use std::mem::offset_of;
 
 pub mod atomic;
-pub mod chain_site;
+pub mod chain_link;
+pub mod level_change;
 pub mod registers;
 
 pub use atomic::{
     X86AtomicCasFn, X86AtomicCasRet, X86AtomicRmwFn, X86AtomicRmwOp, X86AtomicRmwRet,
 };
-pub use chain_site::{
-    X86_CHAINED_CALL_AT_RBP, X86_CHAINED_CALL32_AT_RBP, X86_CHAINED_EXIT_AT_RBP,
-    X86_CHAINED_JUMP_AT_RBP, X86_CHAINED_RETURN_AT_RBP, X86_CHAINED_RETURN32_AT_RBP,
-    X86ChainedCall, X86ChainedReturn, x86_chain_slot_offset,
+pub use chain_link::{
+    X86_LINK_END_AT_RBP, X86_LINK_ENTRY_AT_RBP, X86_LINK_FLAGS_AT_RBP, X86_LINK_FLAGS_KIND,
+    X86_LINK_OPERANDS_AT_RBP, X86_LINK_PC_AT_RBP, X86_LINK_RETURN_AT_RBP, X86_LINK_SAVED_AT_RBP,
+    X86_LINK_SETTLE_AT_RBP, X86_LINK_TARGET_AT_RBP, X86FlagRecipe,
 };
+pub use level_change::{X86LevelChange, X86LevelChangeFn};
 pub use registers::{
-    GuestRegs, X86_CHAIN_ENTRIES, X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT,
-    X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64, X86_VECTOR_STATE_XMM16,
-    X86_VECTOR_STATE_YMM16, X86ChainEntry, x86_chain_slot, x86_disabled_tlb,
+    GuestRegs, X86_CHAIN_ENTRIES, X86_CHAIN_SLOT_FACTOR, X86_CHAIN_SLOT_SHIFT, X86_LOOP_SLICE,
+    X86_VECTOR_SPILL_SLOTS, X86_VECTOR_STATE_INACTIVE, X86_VECTOR_STATE_K16, X86_VECTOR_STATE_K64,
+    X86_VECTOR_STATE_XMM16, X86_VECTOR_STATE_YMM16, X86ChainEntry, X86VectorSpill, x86_chain_slot,
+    x86_disabled_tlb,
 };
 
 /// Architectural bit-offset term folded into a JIT memory-helper address.
@@ -100,6 +103,12 @@ pub const X86_GUEST_PAIR_STORE_FN_OFFSET: i32 = offset_of!(GuestRegs, pair_store
 pub const X86_GUEST_MM_OFFSET: i32 = offset_of!(GuestRegs, mm) as i32;
 /// Byte offset of the native-MMX marshalling discriminator.
 pub const X86_GUEST_MMX_ACTIVE_OFFSET: i32 = offset_of!(GuestRegs, mmx_active) as i32;
+/// Value of [`GuestRegs::mmx_active`] for a region that expects the MMX registers
+/// in the state at its entry and leaves them there.
+pub const X86_MMX_IN_STATE: u64 = 2;
+/// Value of [`GuestRegs::xmm_state_active`] for a chain of regions that has all
+/// vector registers and the opmasks in the state.
+pub const X86_VECTORS_IN_STATE: u64 = 2;
 /// Byte offset of the guest architectural x87 tag word.
 ///
 /// MMX instructions set this to zero at their precise SMIR `EnterMmx` point;
@@ -282,10 +291,10 @@ pub const X86_GUEST_INSN_FALLBACK_FN_OFFSET: i32 = offset_of!(GuestRegs, insn_fa
 /// Append-only fault-precise `X86String` (`MOVS`/`STOS`/`LODS`/`SCAS`/`CMPS`)
 /// helper callback.
 pub const X86_GUEST_STRING_OP_FN_OFFSET: i32 = offset_of!(GuestRegs, string_op_fn) as i32;
-/// Append-only per-invocation backward-edge iteration budget.
-/// Values `0` and `1` exit on the first guarded backward edge; values `> 1`
-/// decrement in place and continue natively until reaching `1`.
-pub const X86_GUEST_LOOP_BUDGET_OFFSET: i32 = offset_of!(GuestRegs, loop_budget) as i32;
+/// Append-only retirement count below which a guarded backward edge continues.
+pub const X86_GUEST_LOOP_LIMIT_OFFSET: i32 = offset_of!(GuestRegs, loop_limit) as i32;
+/// Append-only highest value of the limit above.
+pub const X86_GUEST_LOOP_END_OFFSET: i32 = offset_of!(GuestRegs, loop_end) as i32;
 /// Append-only guest CS segment base for segmented non-64-bit lowering.
 pub const X86_GUEST_CS_BASE_OFFSET: i32 = offset_of!(GuestRegs, cs_base) as i32;
 /// Append-only guest DS segment base for segmented non-64-bit lowering.
@@ -318,6 +327,8 @@ pub const X86_GUEST_NEAR_TARGET_LIMIT_OFFSET: i32 = offset_of!(GuestRegs, near_t
 /// Append-only CPL of code that can set RFLAGS.IF without a helper.
 pub const X86_GUEST_INTERRUPT_ENABLE_CPL_OFFSET: i32 =
     offset_of!(GuestRegs, interrupt_enable_cpl) as i32;
+/// Append-only spill slots of the vector sequences for a host without AVX2.
+pub const X86_GUEST_VECTOR_SPILL_OFFSET: i32 = offset_of!(GuestRegs, vector_spill) as i32;
 /// Internal `vec_load_fn` destination namespace for
 /// `GuestRegs::vector_scratch`. Architectural ZMM indices remain
 /// exactly 0..=31. For `vec_store_fn`, this tag names an unmasked scratch

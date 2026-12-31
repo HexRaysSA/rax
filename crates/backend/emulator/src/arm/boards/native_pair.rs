@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use rax_contracts::{RetirementRun, StopRanges, budget};
 use rax_core::Result;
@@ -31,6 +32,151 @@ pub(super) const ACROSS_PAGES: [u32; 18] = [
     0xe288_8a01, // add r8, r8, #0x1000
     0xe598_1000, // ldr r1, [r8]
     0xeaff_ffed, // b stop
+];
+
+/// Exception vectors at 0 and a driver's loop of 7 instructions. It loads from
+/// the devices at R0 and R1 in each of R6 rounds. If R0 has no device, the
+/// data abort handler continues behind the load.
+pub(super) const POLLING: [u32; 16] = [
+    0xea00_0006, // b main
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xe25e_f004, // dabt: subs pc, lr, #4
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xe590_3000, // main: ldr r3, [r0]
+    0xe591_2000, // ldr r2, [r1]
+    0xe312_0001, // tst r2, #1
+    0xe084_41e3, // add r4, r4, r3, ror #3
+    0xe024_5002, // eor r5, r4, r2
+    0xe256_6001, // subs r6, r6, #1
+    0x1aff_fff8, // bne main
+    0xeaff_fffe, // b .
+];
+
+/// Accesses to a device that take the place of the first load of [`POLLING`],
+/// and whether they are stores.
+const TRANSFERS: [(&str, u32, bool); 5] = [
+    ("ldm", 0xe890_0088, false),               // ldm r0, {r3, r7}
+    ("ldrd", 0xe1c0_80d0, false),              // ldrd r8, r9, [r0]
+    ("ldr by a register", 0xe690_3007, false), // ldr r3, [r0], r7
+    ("stm", 0xe880_0030, true),                // stm r0, {r4, r5}
+    ("strd", 0xe1c0_40f0, true),               // strd r4, r5, [r0]
+];
+
+/// Prints the host time of an instruction of [`POLLING`] with each of
+/// [`TRANSFERS`]. `build` makes the boards for a program. The transfers load
+/// from the device at `loaded` or store to the one at `stored`, and the
+/// program also polls `status`.
+pub(super) fn measure_transfers<B: NativeBoard>(
+    board: &str,
+    build: impl Fn(&[u32]) -> Pair<B>,
+    [loaded, stored, status]: [u32; 3],
+) {
+    for (name, word, is_store) in TRANSFERS {
+        let mut words = POLLING;
+        words[8] = word;
+        let first = if is_store { stored } else { loaded };
+        build(&words).measure_polling(&format!("{board} {name}"), first, status);
+    }
+}
+
+/// Exception vectors at 0 and a loop of 7 instructions, one of which has no
+/// coprocessor. Its handler skips it.
+pub(super) const UNDEFINED: [u32; 15] = [
+    0xea00_0006, // b main
+    0xe1b0_f00e, // undefined: movs pc, lr
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xee01_0102, // main: cdp p1, 0, c0, c1, c2, 0
+    0xe084_41e3, // add r4, r4, r3, ror #3
+    0xe024_5002, // eor r5, r4, r2
+    0xe085_3004, // add r3, r5, r4
+    0xe256_6001, // subs r6, r6, #1
+    0x1aff_fff9, // bne main
+    0xeaff_fffe, // b .
+];
+
+/// Exception vectors at 0 and a loop of R6 rounds that loads the device at R0,
+/// stores to the device register at R1 and counts in the word at R2. The data
+/// abort handler counts in R11 and continues behind the access.
+pub(super) const DRIVER: [u32; 39] = [
+    0xea00_0006, // b main
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xea00_001d, // b dabt
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xe590_3000, // main: ldr r3, [r0]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe1d0_30b0, // ldrh r3, [r0]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe5d0_3001, // ldrb r3, [r0, #1]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe1d0_30d0, // ldrsb r3, [r0]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe1d0_30f0, // ldrsh r3, [r0]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe581_4000, // str r4, [r1]
+    0xe591_3000, // ldr r3, [r1]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe1c1_40b0, // strh r4, [r1]
+    0xe5c1_4001, // strb r4, [r1, #1]
+    0xe591_3000, // ldr r3, [r1]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe314_0004, // tst r4, #4
+    0x1590_3000, // ldrne r3, [r0]
+    0x0581_4000, // streq r4, [r1]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe592_3000, // ldr r3, [r2]
+    0xe283_3001, // add r3, r3, #1
+    0xe582_3000, // str r3, [r2]
+    0xe256_6001, // subs r6, r6, #1
+    0x1aff_ffe5, // bne main
+    0xeaff_fffe, // b .
+    0xe28b_b001, // dabt: add r11, r11, #1
+    0xee16_cf10, // mrc p15, 0, r12, c6, c0, 0 (DFAR)
+    0xe08c_42e4, // add r4, r12, r4, ror #5
+    0xe25e_f004, // subs pc, lr, #4
+];
+
+/// Exception vectors at 0 and a loop of R6 rounds in a privileged mode with
+/// accesses to the pages at R0 to R2, some of which have the permissions of
+/// User mode. The data abort handler is that of [`DRIVER`].
+pub(super) const USER_ACCESSES: [u32; 25] = [
+    0xea00_0006, // b main
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xea00_000f, // b dabt
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xeaff_fffe, // b .
+    0xe4b0_3000, // main: ldrt r3, [r0], #0
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe4a0_4000, // strt r4, [r0], #0
+    0xe4b1_3000, // ldrt r3, [r1], #0
+    0xe591_3000, // ldr r3, [r1]
+    0xe083_42e4, // add r4, r3, r4, ror #5
+    0xe581_4000, // str r4, [r1]
+    0xe4f2_3000, // ldrbt r3, [r2], #0
+    0xe4a2_4000, // strt r4, [r2], #0
+    0xe582_4004, // str r4, [r2, #4]
+    0xe256_6001, // subs r6, r6, #1
+    0x1aff_fff3, // bne main
+    0xeaff_fffe, // b .
+    0xe28b_b001, // dabt: add r11, r11, #1
+    0xee16_cf10, // mrc p15, 0, r12, c6, c0, 0 (DFAR)
+    0xe08c_42e4, // add r4, r12, r4, ror #5
+    0xe25e_f004, // subs pc, lr, #4
 ];
 
 /// A board with native code and one without, in the same state.
@@ -202,6 +348,59 @@ impl<B: NativeBoard> Pair<B> {
         assert_eq!(count(in_loop) > 1000, is_in_loop, "{}", count(in_loop));
     }
 
+    /// Prints the host time of an instruction of [`POLLING`] with the devices
+    /// `first` and `second`.
+    pub(super) fn measure_polling(&mut self, name: &str, first: u32, second: u32) {
+        self.each(|board| {
+            let cpu = board.cpu();
+            cpu.regs[0] = first;
+            cpu.regs[1] = second;
+            cpu.regs[6] = u32::MAX;
+        });
+        self.measure(name, |board, budget| board.run_retirement_budget(budget));
+    }
+
+    /// Prints the host time of an instruction of the program on both boards.
+    /// `run` runs a budget.
+    pub(super) fn measure(
+        &mut self,
+        name: &str,
+        run: impl Fn(&mut B, u64) -> Result<RetirementRun>,
+    ) {
+        const INSTRUCTIONS: u64 = 1_000_000;
+        const QUANTUM: u64 = 10_000;
+        let nanoseconds = |board: &mut B| {
+            let mut best = f64::INFINITY;
+            for _ in 0..5 {
+                let start = Instant::now();
+                let mut retired = 0;
+                while retired < INSTRUCTIONS {
+                    retired += run(board, QUANTUM).unwrap().retired;
+                }
+                best = best.min(start.elapsed().as_nanos() as f64 / retired as f64);
+            }
+            best
+        };
+        let native = nanoseconds(&mut self.native);
+        let interpreted = nanoseconds(&mut self.interpreted);
+        let stats = self.native.native().stats();
+        println!(
+            "[speed] {name}: {native:.1} ns native, {interpreted:.1} ns interpreted, {stats:?}"
+        );
+        let native = run(&mut self.native, QUANTUM).unwrap();
+        let interpreted = run(&mut self.interpreted, QUANTUM).unwrap();
+        self.compare(native, interpreted);
+    }
+
+    /// Checks that the interpreter ran no instruction of a region. While native
+    /// code is verified, it runs those that reach a device.
+    pub(super) fn assert_no_callouts(&mut self) {
+        let stats = self.native.native().stats();
+        if stats.verified_instructions == 0 {
+            assert_eq!(stats.callouts, 0, "{stats:?}");
+        }
+    }
+
     pub(super) fn native_instructions(&mut self) -> u64 {
         assert_eq!(self.interpreted.native().native_instructions(), 0);
         self.native.native().native_instructions()
@@ -264,9 +463,105 @@ impl<B: NativeBoard> Pair<B> {
             return;
         }
         assert!(stats.system > ROUNDS as u64, "{stats:?}");
-        // The last access faults.
-        assert!(stats.callouts <= 1, "{stats:?}");
+        assert_eq!(stats.callouts, 0, "{stats:?}");
         self.assert_native_share(90);
+    }
+
+    /// Runs [`DRIVER`], which is at address 0, with a running `counter`, a
+    /// device `register` that can be written, RAM and an address behind which
+    /// there is nothing.
+    pub(super) fn check_device_accesses(&mut self, counter: u32, register: u32, nowhere: u32) {
+        const ROUNDS: u32 = 60;
+        const RAM: u32 = 0x3000;
+        /// Accesses to R0 and R1 in each round.
+        const DEVICE_ACCESSES: u32 = 11;
+        let cases = [
+            ([counter, register, RAM], 0),
+            // The same instructions reach RAM instead of the devices.
+            ([RAM, RAM + 8, register], 0),
+            ([nowhere, register, RAM], 5),
+            ([counter, nowhere, RAM], 5),
+            ([counter, register, RAM], 0),
+        ];
+        for quantum in [1, 13, 1000] {
+            for (addresses, least_faults) in cases {
+                self.each(|board| {
+                    let cpu = board.cpu();
+                    cpu.regs[..3].copy_from_slice(&addresses);
+                    cpu.regs[6] = ROUNDS;
+                    cpu.regs[11] = 0;
+                    cpu.regs[15] = 0x20;
+                });
+                let before = self.native.native().stats();
+                while self.native.cpu().regs[6] != 0 {
+                    self.run(quantum);
+                }
+                let label = format!("{addresses:x?} in runs of {quantum}");
+                let faults = self.native.cpu().regs[11];
+                assert!(faults >= least_faults * ROUNDS, "{faults} faults, {label}");
+                assert_eq!(faults == 0, least_faults == 0, "{label}");
+                let after = self.native.native().stats();
+                let is_compared = after.verified_instructions != 0;
+                if quantum < 64 || !self.native.native().is_active() || is_compared {
+                    continue;
+                }
+                assert_eq!(after.callouts, before.callouts, "{label}: {after:?}");
+                // Native code returns from the handler itself once it knows the
+                // two modes.
+                let served = after.system - before.system;
+                assert!(served < 20, "{served} instructions, {label}");
+                if addresses[0] != RAM {
+                    let accesses = after.accesses - before.accesses;
+                    let least = u64::from(ROUNDS * (DEVICE_ACCESSES - 2));
+                    assert!(accesses > least, "{accesses} accesses, {label}");
+                }
+            }
+        }
+    }
+
+    /// Runs [`USER_ACCESSES`], which the first-level table at `table` maps to
+    /// address 0. `small_pages` are descriptors of pages to which User mode
+    /// has all access, none, and read access.
+    pub(super) fn check_user_accesses(&mut self, table: u32, small_pages: [u32; 3]) {
+        const ROUNDS: u32 = 100;
+        const PAGES: u32 = 0x0010_0000;
+        const COARSE_TABLE: u32 = 0x11;
+        /// DFSR for a page that the mode may not access.
+        const PERMISSION_FAULT: u32 = 0xf;
+        let ram = self.ram_base as u32;
+        let page_table = ram + 0x8000;
+        self.store_words(table + (PAGES >> 20) * 4, &[page_table | COARSE_TABLE]);
+        let addresses = [0, 1, 2].map(|page| PAGES + page * 0x1000);
+        for (address, small_page) in addresses.into_iter().zip(small_pages) {
+            let offset = address - PAGES;
+            let descriptor = ram + 0xa000 + offset | small_page;
+            self.store_words(page_table + offset / 0x400, &[descriptor]);
+        }
+        for quantum in [1, 13, 1000] {
+            self.each(|board| {
+                let cpu = board.cpu();
+                cpu.regs[..3].copy_from_slice(&addresses);
+                cpu.regs[6] = ROUNDS;
+                cpu.regs[11] = 0;
+                cpu.regs[15] = 0x20;
+            });
+            let before = self.native.native().stats();
+            while self.native.cpu().regs[6] != 0 {
+                self.run(quantum);
+            }
+            let cpu = self.native.cpu();
+            // The load from the second page, and the store to the third one.
+            assert_eq!(cpu.regs[11], 2 * ROUNDS, "runs of {quantum}");
+            assert_eq!(cpu.regs[12], addresses[2]);
+            assert_eq!(cpu.cp15.dfsr & 0xf, PERMISSION_FAULT);
+            let after = self.native.native().stats();
+            let is_compared = after.verified_instructions != 0;
+            if quantum == 1000 && self.native.native().is_active() && !is_compared {
+                assert_eq!(after.callouts, before.callouts, "{after:?}");
+                let faults = after.accesses - before.accesses;
+                assert!(faults > u64::from(ROUNDS), "{after:?}");
+            }
+        }
     }
 
     /// Checks that more than `percent` of the instructions ran natively.

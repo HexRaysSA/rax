@@ -258,15 +258,17 @@ fn run_promotes_hot_loops_to_a_region_and_retires_each_packet_once() {
     }
 }
 
-/// Only the vCPU can write PKTCOUNT, and an instruction beside the write needs
-/// the packet transaction. The packet stays between those of the region. Its
-/// own code computes the operands.
+/// A region leaves a write of USR to the vCPU if it changes which packets
+/// PKTCOUNT counts, and an instruction beside the write needs the packet
+/// transaction. The packet stays between those of the region. Its own code
+/// computes the operands.
 #[test]
 fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
-    // { pktcountlo = r5 ; r6 = add(r6,#1) }
-    const WRITE: [u32; 2] = [0x6225_4012, 0xb006_c026];
+    // { usr = r6 ; r6 = xor(r6,r5) }
+    const WRITE: [u32; 2] = [0x6226_4008, 0xf166_c506];
     let cpu = count_to_14(Endianness::Little, 60, &WRITE);
-    assert_eq!(regs(&cpu).r[6], 60);
+    let regs = regs(&cpu);
+    assert_eq!((regs.r[6], regs.c[8] & 0x3100), (0, 0x3100));
     if std::env::var_os("RAX_NO_JIT").is_some() {
         native(&cpu, 0);
         return;
@@ -279,8 +281,7 @@ fn run_promotes_hot_packets_that_regions_leave_to_the_vcpu() {
     assert_eq!(stats.native_packets - stats.region_packets, 13);
     assert_eq!((stats.compilations, stats.cache_hits), (1, 12));
     // The TRAP0 that ends the machine needs no transaction.
-    let traps = u64::from(std::env::var_os("RAX_JIT_VERIFY").is_none());
-    assert_eq!((stats.fallbacks, stats.short_callouts), (0, traps));
+    assert_eq!((stats.fallbacks, stats.short_callouts), (0, 1));
 }
 
 /// ICINVA alone in its packet needs neither the transaction nor native code.
@@ -296,10 +297,13 @@ fn run_executes_a_cache_instruction_between_the_packets_of_a_region() {
     let packets = stats.region_packets + stats.verified_packets;
     assert_eq!((stats.regions, packets), (1, 98), "{stats:?}");
     assert_eq!(stats.region_callouts, 50);
-    if std::env::var_os("RAX_JIT_VERIFY").is_none() {
-        // The last one is the TRAP0 that ends the machine.
-        assert_eq!((stats.short_callouts, stats.compilations), (50, 0));
-    }
+    // The last one is the TRAP0 that ends the machine.
+    assert_eq!((stats.short_callouts, stats.compilations), (50, 0));
+    let verified = match std::env::var_os("RAX_JIT_VERIFY") {
+        Some(_) => 50,
+        None => 0,
+    };
+    assert_eq!(stats.verified_callouts, verified);
 }
 
 #[test]

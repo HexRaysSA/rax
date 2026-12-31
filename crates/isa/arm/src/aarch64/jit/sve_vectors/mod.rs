@@ -1,8 +1,8 @@
 //! SVE instructions on vectors as sequences of Advanced SIMD instructions, which
 //! AArch64 hosts execute. The lowerer for x86-64 hosts translates them.
 //!
-//! The vector length is 128 bits, except in `wide`, so a scalable vector register
-//! is the Advanced SIMD register of the same name. Most instructions compute the
+//! The vector length is 128 bits, except in `wide` and `wide_memory`, so a
+//! scalable vector register is the Advanced SIMD register of the same name. Most instructions compute the
 //! results of all elements in a temporary register, expand the governing
 //! predicate to a mask with one bit for every bit of the vector, and insert the
 //! active elements. Elements that are inactive must not raise floating-point
@@ -11,18 +11,29 @@
 //! The module gives `None` for instructions that have no such sequence, or that
 //! this host lacks an instruction for. A helper executes them.
 
+mod bit_permutations;
+mod brain_floats;
 mod builder;
 mod compare;
 mod elements;
+#[cfg(target_arch = "aarch64")]
+pub(super) mod estimates;
 mod float;
 mod functions;
+mod hashes;
+#[cfg(target_arch = "aarch64")]
+pub(super) mod hidden_controls;
 mod integer;
 mod memory;
 mod permute;
 mod search;
+mod tiles;
 mod wide;
+mod wide_memory;
 mod widening;
 
+pub(super) use hashes::hash_operation;
+pub(super) use tiles::{Cleared, cleared_registers, tile_operation};
 pub(super) use wide::{has_wide_form, wide_operations};
 
 use super::*;
@@ -31,8 +42,13 @@ use builder::Builder;
 use rax_smir::ir::ops::{ArmRuntimeOp, OpKind};
 
 /// The operation for `word`, or `None` if it has none, or if a CPU with
-/// `features` does not execute it as an SVE instruction.
-pub(super) fn vector_operation(word: u32, features: ArmFeatures) -> Option<OpKind> {
+/// `features` does not execute it as an SVE instruction. It is exact while FPCR
+/// has only the controls `alternates` of FIZ, AH and NEP.
+pub(super) fn vector_operation(
+    word: u32,
+    features: ArmFeatures,
+    alternates: u32,
+) -> Option<OpKind> {
     if word >> 25 & 15 != 0b0010
         || !features.contains(ArmFeatures::SVE)
         || reserved(word)
@@ -40,7 +56,7 @@ pub(super) fn vector_operation(word: u32, features: ArmFeatures) -> Option<OpKin
     {
         return None;
     }
-    let mut builder = Builder::new(word);
+    let mut builder = Builder::with_alternates(word, alternates);
     match word >> 24 {
         0x04 => builder.integer(),
         0x05 => builder.permutation(),
@@ -52,7 +68,13 @@ pub(super) fn vector_operation(word: u32, features: ArmFeatures) -> Option<OpKin
             .predicated_sve2()
             .or_else(|| builder.multiplication()),
         0x45 => builder.widening(),
-        0x64 | 0x65 => builder.floating_point(),
+        0x64 | 0x65 => {
+            let has_brain_floats = features.contains(ArmFeatures::SVE_B16B16);
+            let arithmetic = has_brain_floats
+                .then(|| builder.brain_float_arithmetic())
+                .flatten();
+            arithmetic.or_else(|| builder.floating_point())
+        }
         0x84 | 0x85 | 0xc4 | 0xc5 => builder.gather_or_scatter().or_else(|| builder.load()),
         0xa4 | 0xa5 => builder.load(),
         0xe4 | 0xe5 => builder.gather_or_scatter().or_else(|| builder.store()),
@@ -79,7 +101,7 @@ mod tests {
 
     fn sequence(word: u32) -> Option<ArmSequence> {
         let features = ArmFeatures::armv9_2_base() | ArmFeatures::SVE2_AES | ArmFeatures::SVE2_SHA3;
-        match vector_operation(word, features)? {
+        match vector_operation(word, features, 0)? {
             OpKind::ArmRuntime(ArmRuntimeOp::Sequence(sequence)) => Some(*sequence),
             other => panic!("{word:#010x}: {other:?}"),
         }
@@ -183,9 +205,9 @@ mod tests {
             assert!(sequence(word).is_none(), "{word:#010x}");
         }
         let add = 0x0480_0861;
-        assert!(vector_operation(add, ArmFeatures::empty()).is_none());
-        assert!(vector_operation(add, ArmFeatures::SVE).is_some());
+        assert!(vector_operation(add, ArmFeatures::empty(), 0).is_none());
+        assert!(vector_operation(add, ArmFeatures::SVE, 0).is_some());
         // sqadd z0.b, p0/m, z0.b, z0.b is an instruction of SVE2.
-        assert!(vector_operation(0x4418_8000, ArmFeatures::SVE).is_none());
+        assert!(vector_operation(0x4418_8000, ArmFeatures::SVE, 0).is_none());
     }
 }

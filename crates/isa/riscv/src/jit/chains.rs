@@ -1,7 +1,7 @@
 //! Table of the regions that native code enters without a return to the runtime.
 //!
-//! The PC selects an entry. A region that another one displaces from its entry
-//! moves to the next entry, which generated code searches second.
+//! The PC and the context select an entry. A region that another one displaces
+//! from its entry moves to the next entry, which generated code searches second.
 
 use rax_smir::abi::riscv::{RV_CHAIN_ENTRIES, RvChainEntry};
 
@@ -19,38 +19,40 @@ impl ChainTable {
         self.0.as_ptr() as u64
     }
 
-    /// Position of the only entry for `pc`.
-    fn position(&self, pc: u64) -> Option<usize> {
-        let first = RvChainEntry::index(pc);
+    /// Position of the only entry for `pc` that exits in `context` search. The
+    /// entry can be one for another context.
+    fn position(&self, pc: u64, context: u64) -> Option<usize> {
+        let first = RvChainEntry::index(pc, context);
         (first..=first + 1).find(|&index| self.0[index].pc == pc && self.0[index].region != 0)
     }
 
-    /// The entry for `pc`, in whatever context.
-    pub fn get(&self, pc: u64) -> Option<&RvChainEntry> {
-        self.position(pc).map(|index| &self.0[index])
+    /// That entry.
+    pub fn get(&self, pc: u64, context: u64) -> Option<&RvChainEntry> {
+        self.position(pc, context).map(|index| &self.0[index])
     }
 
-    /// Address of the entry for `pc`, which generated code reads.
-    pub fn entry_address(&self, pc: u64) -> Option<u64> {
-        let entry: *const RvChainEntry = self.get(pc)?;
-        Some(entry as usize as u64)
-    }
-
-    pub fn insert(&mut self, entry: RvChainEntry) {
-        if let Some(index) = self.position(entry.pc) {
+    /// Record a region for exits in the context of `entry`, or in every context
+    /// that searches the same entries if that is the global one.
+    pub fn insert(&mut self, entry: RvChainEntry) -> &RvChainEntry {
+        if let Some(index) = self.position(entry.pc, entry.context) {
             self.0[index] = entry;
-            return;
+            return &self.0[index];
         }
-        let first = RvChainEntry::index(entry.pc);
+        let first = RvChainEntry::index(entry.pc, entry.context);
         let previous = std::mem::replace(&mut self.0[first], entry);
         // An entry that was already moved here has no other place.
-        if previous.region != 0 && RvChainEntry::index(previous.pc) == first {
+        if previous.region != 0 && RvChainEntry::index(previous.pc, previous.context) == first {
             self.0[first + 1] = previous;
         }
+        &self.0[first]
     }
 
-    pub fn remove(&mut self, pc: u64) {
-        if let Some(index) = self.position(pc) {
+    /// Drop the entry for `pc` that exits in `context` search if it is one for
+    /// `region`.
+    pub fn remove(&mut self, pc: u64, context: u64, region: u64) {
+        if let Some(index) = self.position(pc, context)
+            && self.0[index].region == region
+        {
             self.0[index] = RvChainEntry::INVALID;
         }
     }
@@ -63,55 +65,78 @@ impl ChainTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rax_smir::abi::riscv::RV_CHAIN_SIZE;
+    use rax_smir::abi::riscv::{RV_CHAIN_INDEX_SHIFT, RV_CHAIN_SIZE};
 
     const DISTANCE: u64 = 2 * RV_CHAIN_SIZE as u64;
 
-    fn entry(pc: u64, region: u64) -> RvChainEntry {
+    fn entry(pc: u64, context: u64, region: u64) -> RvChainEntry {
         RvChainEntry {
             pc,
-            context: 1,
+            context,
             code: region,
             region,
         }
     }
 
-    fn regions<const N: usize>(table: &ChainTable, pcs: [u64; N]) -> [u64; N] {
-        pcs.map(|pc| table.get(pc).map_or(0, |entry| entry.region))
+    fn regions<const N: usize>(table: &ChainTable, places: [(u64, u64); N]) -> [u64; N] {
+        places.map(|(pc, context)| table.get(pc, context).map_or(0, |entry| entry.region))
     }
 
     #[test]
     fn two_regions_share_a_position() {
         // The last position has a neighbor too.
         for base in [0x1_0000, 0x1_0000 + DISTANCE - 2] {
-            let pcs = [base, base + DISTANCE, base + 2 * DISTANCE];
+            let places = [base, base + DISTANCE, base + 2 * DISTANCE].map(|pc| (pc, 1));
+            let [first, second, third] = places.map(|(pc, _)| pc);
             let mut table = ChainTable::default();
-            assert_eq!(regions(&table, pcs), [0; 3]);
-            table.insert(entry(pcs[0], 1));
-            table.insert(entry(pcs[1], 2));
-            assert_eq!(regions(&table, pcs), [1, 2, 0]);
+            assert_eq!(regions(&table, places), [0; 3]);
+            table.insert(entry(first, 1, 1));
+            table.insert(entry(second, 1, 2));
+            assert_eq!(regions(&table, places), [1, 2, 0]);
             // A new region for a known address keeps its place.
-            table.insert(entry(pcs[0], 3));
-            assert_eq!(regions(&table, pcs), [3, 2, 0]);
+            assert_eq!(table.insert(entry(first, 1, 3)).region, 3);
+            assert_eq!(regions(&table, places), [3, 2, 0]);
             // The third region displaces the one that moved first.
-            table.insert(entry(pcs[2], 4));
-            assert_eq!(regions(&table, pcs), [0, 2, 4]);
-            table.remove(pcs[1]);
-            assert_eq!(regions(&table, pcs), [0, 0, 4]);
+            table.insert(entry(third, 1, 4));
+            assert_eq!(regions(&table, places), [0, 2, 4]);
+            // The entry is one for another region.
+            table.remove(second, 1, 3);
+            assert_eq!(regions(&table, places), [0, 2, 4]);
+            table.remove(second, 1, 2);
+            assert_eq!(regions(&table, places), [0, 0, 4]);
             table.clear();
-            assert_eq!(regions(&table, pcs), [0; 3]);
+            assert_eq!(regions(&table, places), [0; 3]);
         }
     }
 
     #[test]
     fn a_displaced_region_gives_way_to_the_owner_of_its_place() {
-        let pcs = [0x1_0000, 0x1_0000 + DISTANCE, 0x1_0002, 0x1_0004];
+        let places = [0x1_0000, 0x1_0000 + DISTANCE, 0x1_0002, 0x1_0004].map(|pc| (pc, 1));
         let mut table = ChainTable::default();
-        table.insert(entry(pcs[0], 1));
-        table.insert(entry(pcs[1], 2));
-        table.insert(entry(pcs[3], 4));
-        // `pcs[0]` is in the place of `pcs[2]` and does not move on.
-        table.insert(entry(pcs[2], 3));
-        assert_eq!(regions(&table, pcs), [0, 2, 3, 4]);
+        for (index, region) in [(0, 1), (1, 2), (3, 4), (2, 3)] {
+            // `places[0]` is in the place of `places[2]` and does not move on.
+            table.insert(entry(places[index].0, 1, region));
+        }
+        assert_eq!(regions(&table, places), [0, 2, 3, 4]);
+    }
+
+    #[test]
+    fn contexts_with_other_high_bits_keep_their_regions() {
+        const PC: u64 = 0x1_0000;
+        let contexts = [
+            5,
+            9,
+            13 | 0x100 << RV_CHAIN_INDEX_SHIFT,
+            17 | 0x200 << RV_CHAIN_INDEX_SHIFT,
+        ];
+        let places = contexts.map(|context| (PC, context));
+        let mut table = ChainTable::default();
+        for (region, context) in (1..).zip(contexts) {
+            table.insert(entry(PC, context, region));
+        }
+        // The first two have the same place.
+        assert_eq!(regions(&table, places), [2, 2, 3, 4]);
+        table.remove(PC, contexts[2], 3);
+        assert_eq!(regions(&table, places), [2, 2, 0, 4]);
     }
 }

@@ -2,9 +2,10 @@
 
 use rax_contracts::VcpuExit;
 use rax_core::attempt::Notice;
-use rax_core::error::{Error, Result};
+use rax_core::error::Result;
 
 use super::call::deliver_return_fault;
+use super::far_pointer::long_mode_width;
 use super::segmented::{complete, operand_width};
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
@@ -42,25 +43,36 @@ pub(super) fn apply_iret_flags(vcpu: &mut X86_64Vcpu, size: u8, value: u64, old_
     vcpu.clear_lazy_flags();
 }
 
-/// INT3 (0xCC) - Debug breakpoint interrupt
-/// This instruction invokes exception vector 3 (breakpoint exception)
-pub fn int3(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    // INT3 is a 1-byte instruction - RIP should point AFTER the INT3
-    // (it's a trap, not a fault, so RIP points to next instruction)
+/// Go to the handler of `vector`, which returns behind the `length` bytes of the
+/// instruction.
+fn trap(vcpu: &mut X86_64Vcpu, vector: u8, length: u64) -> Result<Option<VcpuExit>> {
     let fault_rip = vcpu.regs.rip;
-    vcpu.regs.rip += ctx.cursor as u64;
-    // Inject #BP exception (vector 3) into the guest via IDT
-    if let Err(error) = vcpu.inject_software_interrupt(3, None, fault_rip) {
+    vcpu.regs.rip += length;
+    if let Err(error) = vcpu.inject_software_interrupt(vector, None, fault_rip) {
         vcpu.regs.rip = fault_rip;
         return Err(error);
     }
     Ok(None)
 }
 
-/// INT1/ICEBP (0xF1) - Debug exception
-/// This one-byte instruction invokes exception vector 1 (#DB).
+/// INT3 (0xCC) - breakpoint exception
+pub fn int3(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_int3(vcpu, ctx.cursor as u64)
+}
+
+/// INT3 with `length` bytes.
+pub(crate) fn execute_int3(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
+    trap(vcpu, 3, length)
+}
+
+/// INT1/ICEBP (0xF1) - debug exception
 pub fn icebp(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    vcpu.regs.rip += ctx.cursor as u64;
+    execute_int1(vcpu, ctx.cursor as u64)
+}
+
+/// INT1 with `length` bytes.
+pub(crate) fn execute_int1(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
+    vcpu.regs.rip += length;
     vcpu.inject_debug_trap()?;
     Ok(None)
 }
@@ -68,8 +80,17 @@ pub fn icebp(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<Vcpu
 /// INT imm8 (0xCD) - Software interrupt
 pub fn int_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
     let vector = ctx.consume_u8()?;
+    execute_int(vcpu, vector, ctx.cursor as u64)
+}
+
+/// INT `vector` with `length` bytes.
+pub(crate) fn execute_int(
+    vcpu: &mut X86_64Vcpu,
+    vector: u8,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
     let fault_rip = vcpu.regs.rip;
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     // Real-mode BIOS interception: during a legacy boot (CR0.PE=0 with a boot CD
     // installed) the guest IDT is absent — service the well-known BIOS vectors
     // (INT 10h/13h/15h/16h) natively. Unhandled vectors fall through.
@@ -89,57 +110,46 @@ pub fn int_imm8(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<V
             }
         }
     }
-    // Inject the software interrupt via IDT
-    if let Err(error) = vcpu.inject_software_interrupt(vector, None, fault_rip) {
-        vcpu.regs.rip = fault_rip;
-        return Err(error);
-    }
-    Ok(None)
+    vcpu.regs.rip = fault_rip;
+    trap(vcpu, vector, length)
 }
 
-/// INTO (0xCE) - Interrupt on Overflow
-/// If OF=1, generates INT 4 (overflow exception)
-/// If OF=0, does nothing and continues
-/// Invalid in 64-bit mode (generates #UD)
+/// INTO (0xCE) - interrupt on overflow, which 64-bit mode does not have
 pub fn into(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    // Check if we're in 64-bit mode
-    let in_long_mode = (vcpu.sregs.efer & 0x400) != 0; // EFER.LMA = bit 10
-    let in_64bit_mode = in_long_mode && vcpu.sregs.cs.l;
+    execute_into(vcpu, ctx.cursor as u64)
+}
 
-    if in_64bit_mode {
-        // INTO is INVALID in 64-bit mode - inject #UD (vector 6, no error code)
-        // instead of aborting the VM. Don't advance RIP: exception delivery
-        // sets RIP to the handler, and the fault should point to this instruction.
-        vcpu.inject_exception(6, None)?; // #UD = vector 6
-        return Ok(None);
+/// INTO with `length` bytes: INT 4 if OF is set.
+pub(crate) fn execute_into(vcpu: &mut X86_64Vcpu, length: u64) -> Result<Option<VcpuExit>> {
+    if vcpu.sregs.cs.l && vcpu.is_ia32e_mode() {
+        return vcpu.inject_undefined_instruction();
     }
 
     // Check overflow flag (materialize lazy flags first so arithmetic
     // instructions immediately preceding INTO are observed accurately).
     vcpu.materialize_flags();
     if vcpu.regs.rflags & flags::bits::OF != 0 {
-        // OF=1: Generate INT 4 (overflow exception)
-        let fault_rip = vcpu.regs.rip;
-        vcpu.regs.rip += ctx.cursor as u64;
-        if let Err(error) = vcpu.inject_software_interrupt(4, None, fault_rip) {
-            vcpu.regs.rip = fault_rip;
-            return Err(error);
-        }
-        Ok(None)
-    } else {
-        // OF=0: No interrupt, continue execution
-        vcpu.regs.rip += ctx.cursor as u64;
-        Ok(None)
+        return trap(vcpu, 4, length);
     }
+    vcpu.regs.rip += length;
+    Ok(None)
 }
 
 /// IRET/IRETD/IRETQ (0xCF) - Interrupt return
 pub fn iret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
+    execute_iret(vcpu, ctx.op_size, ctx.cursor as u64)
+}
+
+/// IRET with `length` bytes that pops frame fields of `op_size` bytes.
+pub(crate) fn execute_iret(
+    vcpu: &mut X86_64Vcpu,
+    op_size: u8,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
     use crate::cpu::log_if_transition;
 
     // Intel SDM 086 Vol. 3A, 7.7.1. IRET unmasks NMI even when the return faults.
     vcpu.nmi_blocked = false;
-    let op_size = ctx.op_size;
     let old_cpl = vcpu.cpl();
     let ia32e = vcpu.is_ia32e_mode();
     // Intel SDM 086 Vol. 2A, IRET, IA-32e mode. Task returns fault before
@@ -153,22 +163,12 @@ pub fn iret(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuE
     // A 64-bit handler may be returning to either compatibility mode or
     // 64-bit code. Reload CS and SS from the frame before resuming decode.
     if ia32e && vcpu.sregs.cs.l {
-        let width = match op_size {
-            2 => OpWidth::W16,
-            4 => OpWidth::W32,
-            8 => OpWidth::W64,
-            _ => {
-                return Err(Error::Emulator(format!(
-                    "invalid IRET operand size: {op_size}"
-                )));
-            }
-        };
-        match vcpu.return_interrupt_long_mode(width) {
+        match vcpu.return_interrupt_long_mode(long_mode_width(op_size)?) {
             Ok(flags) => apply_iret_flags(vcpu, op_size, flags, old_cpl),
             Err(fault) => return deliver_return_fault(vcpu, fault),
         }
     } else {
-        let next_rip = vcpu.regs.rip.wrapping_add(ctx.cursor as u64);
+        let next_rip = vcpu.regs.rip.wrapping_add(length);
         let result = vcpu.return_interrupt_segmented(operand_width(op_size), next_rip);
         if result.is_err() {
             return complete(vcpu, result);

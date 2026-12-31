@@ -5,10 +5,14 @@ use crate::aarch32::execute::instructions::{
     ExceptionType, ExclusiveMonitor, ExecResult, Executor, thumb_restores_cpsr,
 };
 use crate::aarch32::jit::rehearsal::RehearsedState;
-use crate::aarch32::jit::{CodeChanges, PAGE_SIZE, RegionEnv, RegionJit, RunExit, Step, system};
+use crate::aarch32::jit::system::{NoTransfer, Outcome};
+use crate::aarch32::jit::{
+    CodeChanges, DataUse, PAGE_SIZE, RegionEnv, RegionJit, RunExit, SingleAccess, Step, system,
+};
 use rax_core::guest::Aarch32Isa;
 use rax_model_arm::aarch32::profile::Aarch32CoreProfile;
 use rax_model_arm::decoder::{DecodedInsn, Decoder, Mnemonic, ThumbDecoder};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 /// Address of the first RAM byte, unless [`TestEnv::move_ram`] changes it. The
@@ -22,8 +26,37 @@ pub(super) const CODE: u32 = RAM_BASE;
 pub(super) const READ_ONLY: u32 = RAM_BASE + READ_ONLY_OFFSET as u32;
 const READ_ONLY_OFFSET: usize = RAM_SIZE as usize - PAGE_SIZE;
 
+/// The first of the [`Device`]'s registers, each of which is a word.
+pub(super) const DEVICE: u32 = 0x4000_0000;
+const DEVICE_SIZE: u32 = 0x1000;
+/// A store here sets the two interrupt lines to those bits of its value.
+pub(super) const DEVICE_LINES: u32 = DEVICE + 0x20;
+const IRQ_LINE: u32 = 1 << 7;
+const FIQ_LINE: u32 = 1 << 6;
+/// A store here has the device write [`TRANSFERRED`] to the RAM at its value.
+pub(super) const DEVICE_TRANSFER: u32 = DEVICE + 0x24;
+/// An instruction: add r4, r4, #16.
+pub(super) const TRANSFERRED: u32 = 0xe284_4010;
+
+/// The event of an instruction that the core does not have.
+const UNDEFINED: &str = "Undefined";
+
+/// A page of registers. Each load gives another value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Device {
+    /// The time in instructions, the address, the size in bytes and the value
+    /// of each access. A load has the opposite sign of the size.
+    pub(super) accesses: RefCell<Vec<(u64, u32, i32, u32)>>,
+}
+
 #[derive(Clone)]
 pub(super) struct TestMemory {
+    pub(super) device: Device,
+    /// The number of the current instruction, which is what the device has for
+    /// a time.
+    time: u64,
+    /// The interrupt lines that the device has set in this instruction.
+    lines: Option<u32>,
     /// Address of the first byte. RAM can go on at address zero.
     base: u32,
     pub(super) bytes: Vec<u8>,
@@ -33,6 +66,11 @@ pub(super) struct TestMemory {
     fixup: bool,
     /// The order of the bytes of the next instruction's data.
     big_endian: bool,
+    /// Pages that LDRT, STRT and their relatives cannot access. Nothing else
+    /// is refused there, so programs in User mode do not have such pages.
+    pub(super) privileged_pages: BTreeSet<u32>,
+    /// Whether the accesses have the permissions of User mode.
+    as_user: bool,
 }
 
 impl TestMemory {
@@ -61,6 +99,57 @@ impl TestMemory {
             *byte = self.bytes[offset];
         }
         Ok(result)
+    }
+
+    /// Whether data accesses with `usage` can reach the page at `page`.
+    fn permits(&self, page: u32, usage: DataUse) -> bool {
+        !usage.as_user || !self.privileged_pages.contains(&page)
+    }
+
+    /// Checks the permissions of a data access to `size` bytes.
+    fn check_user(&self, address: u32, size: u32) -> Result<(), MemoryError> {
+        let usage = DataUse {
+            is_store: false,
+            as_user: self.as_user,
+        };
+        let refused = (0..size)
+            .map(|index| address.wrapping_add(index))
+            .find(|address| !self.permits(address & !(PAGE_SIZE as u32 - 1), usage));
+        refused.map_or(Ok(()), |address| {
+            Err(MemoryError::PermissionDenied(address))
+        })
+    }
+
+    /// Reads for a data access of the CPU, which a device can see.
+    fn load<const N: usize>(&self, address: u32) -> Result<[u8; N], MemoryError> {
+        self.check_user(address, N as u32)?;
+        if address.wrapping_sub(DEVICE) >= DEVICE_SIZE {
+            return self.read(address);
+        }
+        let mut accesses = self.device.accesses.borrow_mut();
+        let count = accesses.len() as u32 + 1;
+        let value = (count ^ address).wrapping_mul(0x9e37_79b9);
+        accesses.push((self.time, address, -(N as i32), value));
+        Ok(std::array::from_fn(|index| value.to_le_bytes()[index]))
+    }
+
+    /// Writes for a data access of the CPU.
+    fn store(&mut self, address: u32, data: &[u8]) -> Result<(), MemoryError> {
+        self.check_user(address, data.len() as u32)?;
+        if address.wrapping_sub(DEVICE) >= DEVICE_SIZE {
+            return self.write(address, data);
+        }
+        let mut bytes = [0; 4];
+        bytes[..data.len()].copy_from_slice(data);
+        let value = u32::from_le_bytes(bytes);
+        let access = (self.time, address, data.len() as i32, value);
+        self.device.accesses.get_mut().push(access);
+        match address {
+            DEVICE_LINES => self.lines = Some(value & (IRQ_LINE | FIQ_LINE)),
+            DEVICE_TRANSFER => self.write(value, &TRANSFERRED.to_le_bytes())?,
+            _ => {}
+        }
+        Ok(())
     }
 
     /// The position of a byte in RAM.
@@ -95,7 +184,7 @@ impl TestMemory {
 
 impl ArmMemory for TestMemory {
     fn read_word(&self, address: u32) -> Result<u32, MemoryError> {
-        let bytes = self.read(address)?;
+        let bytes = self.load(address)?;
         Ok(if self.big_endian {
             u32::from_be_bytes(bytes)
         } else {
@@ -109,11 +198,11 @@ impl ArmMemory for TestMemory {
         } else {
             value.to_le_bytes()
         };
-        self.write(address, &bytes)
+        self.store(address, &bytes)
     }
 
     fn read_halfword(&self, address: u32) -> Result<u16, MemoryError> {
-        let bytes = self.read(address)?;
+        let bytes = self.load(address)?;
         Ok(if self.big_endian {
             u16::from_be_bytes(bytes)
         } else {
@@ -127,15 +216,19 @@ impl ArmMemory for TestMemory {
         } else {
             value.to_le_bytes()
         };
-        self.write(address, &bytes)
+        self.store(address, &bytes)
     }
 
     fn read_byte(&self, address: u32) -> Result<u8, MemoryError> {
-        self.read(address).map(|[byte]| byte)
+        self.load(address).map(|[byte]| byte)
     }
 
     fn write_byte(&mut self, address: u32, value: u8) -> Result<(), MemoryError> {
-        self.write(address, &[value])
+        self.store(address, &[value])
+    }
+
+    fn set_user_access(&mut self, user: bool) {
+        self.as_user = user;
     }
 
     fn linux_user_unaligned_fixup(&self) -> bool {
@@ -163,8 +256,8 @@ pub(super) struct TestEnv {
     pub(super) interrupts: u32,
     /// [`RegionEnv::loads_code`] of all pages.
     pub(super) loads_code: bool,
-    /// Whether SVC, HVC and BKPT enter their exceptions, instead of ending the
-    /// run.
+    /// Whether SVC, HVC, BKPT, undefined instructions and data accesses that
+    /// fault enter their exceptions, instead of ending the run.
     pub(super) takes_exceptions: bool,
 }
 
@@ -187,12 +280,17 @@ impl TestEnv {
         TestEnv {
             cpu,
             memory: TestMemory {
+                device: Device::default(),
+                time: 0,
+                lines: None,
                 base: RAM_BASE,
                 bytes: vec![0; RAM_SIZE as usize],
                 changed_code: Vec::new(),
                 code_pages: BTreeSet::new(),
                 fixup: false,
                 big_endian: false,
+                privileged_pages: BTreeSet::new(),
+                as_user: false,
             },
             monitor: ExclusiveMonitor::new(),
             event: None,
@@ -277,6 +375,7 @@ impl TestEnv {
                 .address
                 .filter(|_| !self.shared)
                 .map(|address| (address, self.monitor.size)),
+            device: self.memory.device.clone(),
         }
     }
 
@@ -322,8 +421,13 @@ impl TestEnv {
         }
         let (insn, size) = match self.fetch() {
             Ok(fetched) => fetched,
+            Err(event) if event.starts_with("decode") && self.takes_exceptions => {
+                self.take_exception(ExceptionType::UndefinedInstruction);
+                return None;
+            }
             Err(event) => return Some(event),
         };
+        let registers = (self.cpu.regs, self.cpu.cpsr.clone());
         let in_it = self.cpu.cpsr.t && self.cpu.cpsr.in_it_block();
         self.memory.big_endian = self.cpu.cpsr.e;
         let mut executor = Executor::new(&mut self.cpu, &mut self.memory);
@@ -342,11 +446,24 @@ impl TestEnv {
                 | ExceptionType::HypervisorCall(_)
                 | ExceptionType::Breakpoint(_)),
             ) if self.takes_exceptions => {
-                let vectors = self.cpu.cp15.sctlr.vector_base();
-                let mut executor = Executor::with_vbar(&mut self.cpu, &mut self.memory, vectors);
-                executor.take_exception(exception);
-                self.monitor.clear();
+                self.take_exception(exception);
                 return None;
+            }
+            ExecResult::Undefined | ExecResult::Exception(ExceptionType::UndefinedInstruction)
+                if self.takes_exceptions =>
+            {
+                (self.cpu.regs, self.cpu.cpsr) = registers;
+                self.take_exception(ExceptionType::UndefinedInstruction);
+                return None;
+            }
+            ExecResult::Undefined | ExecResult::Exception(ExceptionType::UndefinedInstruction) => {
+                return Some(UNDEFINED.into());
+            }
+            ExecResult::MemoryFault(error) => {
+                if self.takes_exceptions {
+                    (self.cpu.regs, self.cpu.cpsr) = registers;
+                }
+                return self.fault(error);
             }
             other => return Some(format!("{other:?}")),
         }
@@ -354,6 +471,54 @@ impl TestEnv {
             self.cpu.cpsr.advance_it_state();
         }
         None
+    }
+
+    /// Takes the exception for a data access that failed with `error`, or
+    /// returns the event that ends the run.
+    fn fault(&mut self, error: MemoryError) -> Option<String> {
+        if !self.takes_exceptions {
+            return Some(format!("{:?}", ExecResult::MemoryFault(error)));
+        }
+        let (MemoryError::Unaligned(address)
+        | MemoryError::OutOfBounds(address)
+        | MemoryError::PermissionDenied(address)
+        | MemoryError::BusError(address)) = error;
+        self.cpu.cp15.dfar = address;
+        self.take_exception(ExceptionType::DataAbort(address));
+        None
+    }
+
+    /// Begins a step that executes the instruction at the PC, whose decoding is
+    /// `insn`, without a fetch.
+    fn begin_step(&mut self, insn: &DecodedInsn) {
+        calculate();
+        let current = self.fetch().ok().map(|(insn, _)| (insn.raw, insn.mnemonic));
+        assert_eq!(current, Some((insn.raw, insn.mnemonic)));
+        assert_ne!(self.hook, Some(self.cpu.regs[15]));
+        self.executed += 1;
+        self.memory.time = self.executed;
+        self.memory.big_endian = self.cpu.cpsr.e;
+    }
+
+    /// Ends a step whose instruction ended with `event`.
+    fn finish_step(&mut self, event: Option<String>) -> Step {
+        self.event = event;
+        self.interrupts = self.memory.lines.take().unwrap_or(self.interrupts);
+        if self.event.is_none() && self.interrupts & !self.cpu.cpsr.to_u32() != 0 {
+            self.event = Some("interrupt".into());
+        }
+        if self.event.is_some() {
+            Step::Stop
+        } else {
+            Step::Continue
+        }
+    }
+
+    fn take_exception(&mut self, exception: ExceptionType) {
+        let vectors = self.cpu.cp15.sctlr.vector_base();
+        let mut executor = Executor::with_vbar(&mut self.cpu, &mut self.memory, vectors);
+        executor.take_exception(exception);
+        self.monitor.clear();
     }
 
     /// Runs up to `budget` instructions with `jit`. An interrupt that a system
@@ -423,6 +588,7 @@ pub(super) struct Observed {
     saved_status: [u32; 7],
     /// Address and size of an open monitor.
     monitor: Option<(u32, u8)>,
+    device: Device,
 }
 
 impl RegionEnv for TestEnv {
@@ -437,15 +603,9 @@ impl RegionEnv for TestEnv {
             self.event = Some("hook".into());
             return Step::Stop;
         }
-        self.event = self.execute();
-        if self.event.is_none() && self.interrupts & !self.cpu.cpsr.to_u32() != 0 {
-            self.event = Some("interrupt".into());
-        }
-        if self.event.is_some() {
-            Step::Stop
-        } else {
-            Step::Continue
-        }
+        self.memory.time = self.executed;
+        let event = self.execute();
+        self.finish_step(event)
     }
 
     fn step_decoded(&mut self, insn: &DecodedInsn) -> Step {
@@ -454,7 +614,52 @@ impl RegionEnv for TestEnv {
         self.step()
     }
 
-    fn execute_system(&mut self, insn: &DecodedInsn) -> bool {
+    fn step_transfer(&mut self, insn: &DecodedInsn) -> Step {
+        self.begin_step(insn);
+        let registers = self.cpu.regs;
+        let result = system::transfer(&mut self.cpu, &mut self.memory, &mut self.monitor, insn);
+        let event = match result {
+            Ok(()) => None,
+            Err(NoTransfer::Fault(error)) => {
+                if self.takes_exceptions {
+                    self.cpu.regs = registers;
+                }
+                self.fault(error)
+            }
+            Err(NoTransfer::Undefined) if self.takes_exceptions => {
+                self.take_exception(ExceptionType::UndefinedInstruction);
+                None
+            }
+            Err(NoTransfer::Undefined) => Some(UNDEFINED.into()),
+        };
+        self.finish_step(event)
+    }
+
+    fn step_undefined(&mut self, insn: &DecodedInsn) -> Step {
+        self.begin_step(insn);
+        if !self.takes_exceptions {
+            return self.finish_step(Some(UNDEFINED.into()));
+        }
+        self.cpu.instruction_size = insn.size;
+        self.take_exception(ExceptionType::UndefinedInstruction);
+        self.finish_step(None)
+    }
+
+    fn step_access(&mut self, insn: &DecodedInsn, access: SingleAccess) -> (Step, Option<u32>) {
+        self.begin_step(insn);
+        match access.run(&mut self.memory) {
+            Ok(value) => {
+                system::pass(&mut self.cpu, insn);
+                (self.finish_step(None), Some(value))
+            }
+            Err(error) => {
+                let event = self.fault(error);
+                (self.finish_step(event), None)
+            }
+        }
+    }
+
+    fn execute_system(&mut self, insn: &DecodedInsn) -> Outcome {
         calculate();
         let current = self.fetch().ok().map(|(insn, _)| (insn.raw, insn.mnemonic));
         assert_eq!(current, Some((insn.raw, insn.mnemonic)));
@@ -463,10 +668,14 @@ impl RegionEnv for TestEnv {
             Mnemonic::SVC | Mnemonic::HVC | Mnemonic::BKPT
         );
         if takes_exception && !self.takes_exceptions {
-            return false;
+            return Outcome::Incomplete;
         }
         self.memory.big_endian = self.cpu.cpsr.e;
         system::execute(&mut self.cpu, &mut self.memory, &mut self.monitor, insn)
+    }
+
+    fn allows_native_state_changes(&self) -> bool {
+        self.takes_exceptions
     }
 
     fn retire(&mut self, instructions: u32) {
@@ -488,19 +697,18 @@ impl RegionEnv for TestEnv {
         self.loads_code
     }
 
-    fn ram_page(&mut self, page: u32, write: bool) -> Option<*mut u8> {
-        let offset = self.memory.offset(page)?;
+    fn ram_page(&mut self, page: u32, usage: DataUse) -> Option<*mut u8> {
         let is_code = self.memory.code_pages.contains(&u64::from(page));
-        if write && (offset >= READ_ONLY_OFFSET || is_code) {
+        if !self.is_ram(page, usage) || usage.is_store && is_code {
             return None;
         }
+        let offset = self.memory.offset(page)?;
         Some(self.memory.bytes[offset..].as_mut_ptr())
     }
 
-    fn is_ram(&mut self, page: u32, write: bool) -> bool {
-        self.memory
-            .offset(page)
-            .is_some_and(|offset| !write || offset < READ_ONLY_OFFSET)
+    fn is_ram(&mut self, page: u32, usage: DataUse) -> bool {
+        let is_writable = |offset| !usage.is_store || offset < READ_ONLY_OFFSET;
+        self.memory.permits(page, usage) && self.memory.offset(page).is_some_and(is_writable)
     }
 
     fn code_changes(&mut self) -> CodeChanges {

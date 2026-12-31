@@ -7,8 +7,8 @@ use rax_state::snapshot::Segment;
 use super::control_regs::{current_cpl, is_cpl0, raise_gp0, umip_blocks_user_instruction};
 use super::msr::is_canonical_48;
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::Operand;
 use crate::flags;
-use crate::linear::is_canonical_range;
 use rax_model_x86_64::system::descriptor::selector_error_code;
 
 pub(crate) use rax_model_x86_64::system::descriptor::{
@@ -385,159 +385,141 @@ fn set_zf(vcpu: &mut X86_64Vcpu, set: bool) {
     }
 }
 
-fn read_fixed_selector_source(
+/// Read a selector from a register or from two bytes in memory. Returns `None` if
+/// the guest has received an exception.
+fn read_selector(vcpu: &mut X86_64Vcpu, source: &Operand) -> Result<Option<u16>> {
+    let memory = match source {
+        Operand::Register(register) => return Ok(Some(vcpu.get_reg(*register, 2) as u16)),
+        Operand::Memory(memory) => memory,
+    };
+    match vcpu.canonical_address(memory, 2)? {
+        Some(address) => Ok(Some(vcpu.read_mem(address, 2)? as u16)),
+        None => Ok(None),
+    }
+}
+
+/// Give the guest the exception for `fault`.
+pub(crate) fn deliver_descriptor_fault(
     vcpu: &mut X86_64Vcpu,
-    ctx: &mut InsnContext,
-    modrm_start: usize,
-    modrm: u8,
-    rm: u8,
-) -> Result<Option<u16>> {
-    if modrm >> 6 == 3 {
-        return Ok(Some(vcpu.get_reg(rm, 2) as u16));
+    fault: X86SystemDescriptorFault,
+) -> Result<()> {
+    let (vector, error_code) = match fault {
+        X86SystemDescriptorFault::GeneralProtection { error_code } => (13, error_code),
+        X86SystemDescriptorFault::SegmentNotPresent { error_code } => (11, error_code),
+    };
+    vcpu.inject_exception(vector, Some(u64::from(error_code)))
+}
+
+/// Whether group 6, LAR and LSL exist: only in protected mode, and not in
+/// virtual-8086 mode. Their #UD has priority over UMIP, privilege and memory
+/// faults.
+pub(crate) fn has_selector_instructions(vcpu: &X86_64Vcpu) -> bool {
+    vcpu.sregs.cr0 & 1 != 0 && vcpu.regs.rflags & flags::bits::VM == 0
+}
+
+/// Selector register of SLDT, STR, LLDT and LTR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemSelector {
+    LocalDescriptorTable,
+    Task,
+}
+
+/// SLDT and STR. A register receives `op_size` bytes. `length` is that of the
+/// instruction.
+pub(crate) fn store_system_selector(
+    vcpu: &mut X86_64Vcpu,
+    selector: SystemSelector,
+    destination: &Operand,
+    op_size: u8,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    if umip_blocks_user_instruction(vcpu) {
+        return raise_gp0(vcpu);
     }
-    let (addr, extra, stack_segment) =
-        vcpu.decode_modrm_addr_with_stack_segment(ctx, modrm_start)?;
-    ctx.cursor = modrm_start + 1 + extra;
-    if vcpu.sregs.cs.l && !is_canonical_range(addr, 2) {
-        vcpu.inject_exception(if stack_segment { 12 } else { 13 }, Some(0))?;
+    let value = match selector {
+        SystemSelector::LocalDescriptorTable => vcpu.sregs.ldt.selector,
+        SystemSelector::Task => vcpu.sregs.tr.selector,
+    };
+    match destination {
+        Operand::Register(register) => vcpu.set_reg(*register, value.into(), op_size),
+        Operand::Memory(memory) => {
+            let address = memory.linear_address(vcpu);
+            vcpu.mmu.write_u16(address, value, &vcpu.sregs)?;
+        }
+    }
+    vcpu.regs.rip += length;
+    Ok(None)
+}
+
+/// LLDT and LTR. `length` is that of the instruction.
+pub(crate) fn load_system_selector(
+    vcpu: &mut X86_64Vcpu,
+    selector: SystemSelector,
+    source: &Operand,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    if !is_cpl0(vcpu) {
+        return raise_gp0(vcpu);
+    }
+    let Some(value) = read_selector(vcpu, source)? else {
         return Ok(None);
+    };
+    let result = match selector {
+        SystemSelector::LocalDescriptorTable => vcpu.load_ldtr_selector(value),
+        SystemSelector::Task => vcpu.load_tr_selector(value),
+    };
+    match result {
+        Ok(()) => vcpu.serialize_instructions(),
+        Err(X86SystemSelectorLoadFault::Architectural(fault)) => {
+            deliver_descriptor_fault(vcpu, fault)?;
+            return Ok(None);
+        }
+        Err(X86SystemSelectorLoadFault::Memory(error)) => return Err(error),
     }
-    Ok(Some(vcpu.read_mem(addr, 2)? as u16))
+    vcpu.regs.rip += length;
+    Ok(None)
+}
+
+/// VERR and VERW. `length` is that of the instruction.
+pub(crate) fn verify_selector(
+    vcpu: &mut X86_64Vcpu,
+    access: X86SelectorVerifyAccess,
+    source: &Operand,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let Some(selector) = read_selector(vcpu, source)? else {
+        return Ok(None);
+    };
+    let cpl = current_cpl(vcpu);
+    let is_accessible = descriptor_for_verification(vcpu, selector)?
+        .is_some_and(|descriptor| x86_selector_verifies(selector, descriptor, cpl, access));
+    set_zf(vcpu, is_accessible);
+    vcpu.regs.rip += length;
+    Ok(None)
 }
 
 /// Group 6 - SLDT, STR, LLDT, LTR, VERR, VERW (0x0F 0x00)
 pub fn group6(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    // Every Group-6 instruction is recognized only in protected mode and is
-    // invalid in virtual-8086 mode. Reject before decoding or touching an
-    // operand so #UD has priority over UMIP, privilege, and memory faults.
-    if vcpu.sregs.cr0 & 1 == 0 || vcpu.regs.rflags & flags::bits::VM != 0 {
+    if !has_selector_instructions(vcpu) {
         return vcpu.inject_undefined_instruction();
     }
-
-    let modrm_start = ctx.cursor;
-    let modrm = ctx.consume_u8()?;
-    let reg_op = (modrm >> 3) & 0x07;
-    let rm = (modrm & 0x07) | ctx.any_rex_b();
-    let is_memory = modrm >> 6 != 3;
-
-    match reg_op {
-        // SLDT - Store Local Descriptor Table (0x0F 0x00 /0)
-        0 => {
-            if umip_blocks_user_instruction(vcpu) {
-                return raise_gp0(vcpu);
-            }
-            let selector = vcpu.sregs.ldt.selector;
-            if is_memory {
-                let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
-                ctx.cursor = modrm_start + 1 + extra;
-                vcpu.mmu.write_u16(addr, selector, &vcpu.sregs)?;
-            } else {
-                // Writing to register - zero-extends for 32/64-bit registers
-                vcpu.set_reg(rm, selector as u64, ctx.op_size);
-            }
-        }
-        // STR - Store Task Register (0x0F 0x00 /1)
-        1 => {
-            if umip_blocks_user_instruction(vcpu) {
-                return raise_gp0(vcpu);
-            }
-            let selector = vcpu.sregs.tr.selector;
-            if is_memory {
-                let (addr, extra) = vcpu.decode_modrm_addr(ctx, modrm_start)?;
-                ctx.cursor = modrm_start + 1 + extra;
-                vcpu.mmu.write_u16(addr, selector, &vcpu.sregs)?;
-            } else {
-                vcpu.set_reg(rm, selector as u64, ctx.op_size);
-            }
-        }
-        // LLDT - Load Local Descriptor Table (0x0F 0x00 /2)
-        2 => {
-            // Privileged: loading the LDTR requires CPL 0.
-            if !is_cpl0(vcpu) {
-                return raise_gp0(vcpu);
-            }
-            let Some(selector) = read_fixed_selector_source(vcpu, ctx, modrm_start, modrm, rm)?
-            else {
-                return Ok(None);
-            };
-            match vcpu.load_ldtr_selector(selector) {
-                Ok(()) => vcpu.serialize_instructions(),
-                Err(X86SystemSelectorLoadFault::Architectural(
-                    X86SystemDescriptorFault::GeneralProtection { error_code },
-                )) => {
-                    vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-                    return Ok(None);
-                }
-                Err(X86SystemSelectorLoadFault::Architectural(
-                    X86SystemDescriptorFault::SegmentNotPresent { error_code },
-                )) => {
-                    vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-                    return Ok(None);
-                }
-                Err(X86SystemSelectorLoadFault::Memory(error)) => return Err(error),
-            }
-        }
-        // LTR - Load Task Register (0x0F 0x00 /3)
-        3 => {
-            // Privileged: loading the task register requires CPL 0.
-            if !is_cpl0(vcpu) {
-                return raise_gp0(vcpu);
-            }
-            let Some(selector) = read_fixed_selector_source(vcpu, ctx, modrm_start, modrm, rm)?
-            else {
-                return Ok(None);
-            };
-            match vcpu.load_tr_selector(selector) {
-                Ok(()) => vcpu.serialize_instructions(),
-                Err(X86SystemSelectorLoadFault::Architectural(
-                    X86SystemDescriptorFault::GeneralProtection { error_code },
-                )) => {
-                    vcpu.inject_exception(13, Some(u64::from(error_code)))?;
-                    return Ok(None);
-                }
-                Err(X86SystemSelectorLoadFault::Architectural(
-                    X86SystemDescriptorFault::SegmentNotPresent { error_code },
-                )) => {
-                    vcpu.inject_exception(11, Some(u64::from(error_code)))?;
-                    return Ok(None);
-                }
-                Err(X86SystemSelectorLoadFault::Memory(error)) => return Err(error),
-            }
-        }
-        // VERR - Verify Read (0x0F 0x00 /4)
-        4 => {
-            let Some(selector) = read_fixed_selector_source(vcpu, ctx, modrm_start, modrm, rm)?
-            else {
-                return Ok(None);
-            };
-            let cpl = current_cpl(vcpu);
-            let readable = descriptor_for_verification(vcpu, selector)?
-                .map(|desc| {
-                    x86_selector_verifies(selector, desc, cpl, X86SelectorVerifyAccess::Read)
-                })
-                .unwrap_or(false);
-            set_zf(vcpu, readable);
-        }
-        // VERW - Verify Write (0x0F 0x00 /5)
-        5 => {
-            let Some(selector) = read_fixed_selector_source(vcpu, ctx, modrm_start, modrm, rm)?
-            else {
-                return Ok(None);
-            };
-            let cpl = current_cpl(vcpu);
-            let writable = descriptor_for_verification(vcpu, selector)?
-                .map(|desc| {
-                    x86_selector_verifies(selector, desc, cpl, X86SelectorVerifyAccess::Write)
-                })
-                .unwrap_or(false);
-            set_zf(vcpu, writable);
-        }
-        _ => {
-            return vcpu.inject_undefined_instruction();
-        }
+    let group = (ctx.peek_u8()? >> 3) & 7;
+    if group > 5 {
+        return vcpu.inject_undefined_instruction();
     }
-    vcpu.regs.rip += ctx.cursor as u64;
-    Ok(None)
+    let (_, operand) = ctx.parse_modrm(vcpu)?;
+    let length = ctx.cursor as u64;
+    let selector = if group & 1 == 0 {
+        SystemSelector::LocalDescriptorTable
+    } else {
+        SystemSelector::Task
+    };
+    match group {
+        0 | 1 => store_system_selector(vcpu, selector, &operand, ctx.op_size, length),
+        2 | 3 => load_system_selector(vcpu, selector, &operand, length),
+        4 => verify_selector(vcpu, X86SelectorVerifyAccess::Read, &operand, length),
+        _ => verify_selector(vcpu, X86SelectorVerifyAccess::Write, &operand, length),
+    }
 }
 
 fn lar_lsl(
@@ -545,17 +527,25 @@ fn lar_lsl(
     ctx: &mut InsnContext,
     access: X86SelectorQueryAccess,
 ) -> Result<Option<VcpuExit>> {
-    // Both instructions are recognized only in protected mode and are invalid
-    // in virtual-8086 mode. Reject before decoding or touching the source.
-    if vcpu.sregs.cr0 & 1 == 0 || vcpu.regs.rflags & flags::bits::VM != 0 {
+    if !has_selector_instructions(vcpu) {
         return vcpu.inject_undefined_instruction();
     }
+    let (register, source) = ctx.parse_modrm(vcpu)?;
+    let (op_size, length) = (ctx.op_size, ctx.cursor as u64);
+    query_selector(vcpu, access, register, &source, op_size, length)
+}
 
-    let modrm_start = ctx.cursor;
-    let modrm = ctx.consume_u8()?;
-    let reg = ((modrm >> 3) & 0x07) | ctx.any_rex_r();
-    let rm = (modrm & 0x07) | ctx.any_rex_b();
-    let Some(selector) = read_fixed_selector_source(vcpu, ctx, modrm_start, modrm, rm)? else {
+/// LAR and LSL with `op_size` bytes in `register`. `length` is that of the
+/// instruction.
+pub(crate) fn query_selector(
+    vcpu: &mut X86_64Vcpu,
+    access: X86SelectorQueryAccess,
+    register: u8,
+    source: &Operand,
+    op_size: u8,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let Some(selector) = read_selector(vcpu, source)? else {
         return Ok(None);
     };
 
@@ -567,11 +557,11 @@ fn lar_lsl(
         }
     };
     if let Some(value) = value {
-        vcpu.set_reg(reg, value, ctx.op_size);
+        vcpu.set_reg(register, value, op_size);
     }
     set_zf(vcpu, value.is_some());
 
-    vcpu.regs.rip += ctx.cursor as u64;
+    vcpu.regs.rip += length;
     Ok(None)
 }
 

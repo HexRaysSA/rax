@@ -34,9 +34,10 @@ pub static RIP_HISTORY: [AtomicU64; 16] = [
 ];
 pub static RIP_IDX: AtomicUsize = AtomicUsize::new(0);
 
-/// Log an IF state transition with context (disabled for performance)
+/// Log an IF state transition with context (disabled for performance). The caller
+/// passes `format_args!` for a source that has to be formatted.
 #[inline]
-pub fn log_if_transition(_rip: u64, _old_if: bool, _new_if: bool, _source: &str) {
+pub fn log_if_transition(_rip: u64, _old_if: bool, _new_if: bool, _source: impl std::fmt::Display) {
     // Disabled - IF flag logic verified working correctly
 }
 
@@ -352,9 +353,8 @@ pub struct X86_64Vcpu {
     /// (always 1), bit1 SSE, bit2 AVX (YMM_Hi128). Written by XSETBV, read by
     /// XGETBV, and consulted by XSAVE/XRSTOR and CPUID leaf 0xD.
     pub(super) xcr0: u64,
-    /// Value returned by XGETBV when ECX=1. This defaults to zero (matching
-    /// IA32_XSS on the base KVM harness) but can be configured by harnesses
-    /// that install XCRS state externally before guest execution.
+    /// Components that XGETBV reports as in use for ECX = 1 although their
+    /// state is the initial one. See [`Self::set_xgetbv1_value`].
     pub(super) xgetbv1_value: u64,
     /// Enable Xeon Phi-only AVX-512 subsets (AVX512ER, AVX512PF,
     /// AVX512_4FMAPS, and AVX512_4VNNIW). The default CPUID profile does not
@@ -531,6 +531,13 @@ pub struct X86_64Vcpu {
     /// yields a VMM-bound exit (I/O, HLT, …): `jit_run_region_native` recovers it
     /// and propagates it so the run loop returns it to the VMM. `None` otherwise.
     jit_callout_exit: Option<VcpuExit>,
+    /// Fault of the instruction at RIP, which the runtime has attempted for
+    /// native code. The run loop delivers it before anything else happens.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    jit_fault: Option<Error>,
     /// When true, disable per-instruction runtime fallback (`insn_fallback_fn`)
     /// and require strict whole-region host ISA feature support. Controlled by
     /// `RAX_JIT_STRICT_HOST=1` or [`X86_64Vcpu::set_jit_strict_host`].
@@ -540,12 +547,16 @@ pub struct X86_64Vcpu {
     /// so direct writes record undo entries in `jit_mem_log` without
     /// double-logging ordinary MMU helpers.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-    jit_step_undo_log: bool,
+    pub(crate) jit_step_undo_log: bool,
     /// When `Some`, the memory-JIT store helper logs each store's `(addr, size,
     /// old_value)` here so verify mode can UNDO the region's writes and re-run
     /// the interpreter for a store-sound differential. `None` in normal use.
     #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
-    jit_mem_log: Option<Vec<(u64, u8, u64)>>,
+    pub(crate) jit_mem_log: Option<Vec<(u64, u8, u64)>>,
+    /// Where the stores of `jit_mem_log` are in the memory. Entries behind the end
+    /// of the log have no meaning.
+    #[cfg(all(feature = "smir-jit", target_arch = "x86_64"))]
+    jit_mem_log_places: Vec<Option<jit::StoredPlace>>,
     /// When `Some`, every data memory access funnelled through `read_mem` /
     /// `write_mem` is appended as `(kind, addr, size, value)` (kind 0=load,
     /// 1=store). Verify mode captures the native run's trace and the interpreter
@@ -581,9 +592,17 @@ pub struct X86_64Vcpu {
     /// Instructions that the interpreter has attempted.
     #[cfg(test)]
     interpreted: u64,
+    /// Instructions that the run loops have attempted because native code did not
+    /// go on.
+    #[cfg(all(test, feature = "smir-jit"))]
+    run_loop_steps: u64,
     /// Instructions of these that `simd::ordinary` has completed.
     #[cfg(test)]
     pub(crate) ordinary_executions: u64,
+    /// Blocks of REP MOVS and REP STOS that `execute::string::blocks` has
+    /// completed.
+    #[cfg(test)]
+    pub(crate) string_blocks: u64,
     /// Asynchronous cross-thread kick & JIT safepoint handle for this vCPU.
     pub(crate) kick: Arc<rax_core::sync::kick::VcpuKick>,
 }
@@ -722,10 +741,12 @@ impl Default for DecodeCacheEntry {
 }
 
 impl X86_64Vcpu {
-    /// Configure the value returned by `XGETBV` with `ECX=1`.
+    /// Select state components that `XGETBV` with `ECX = 1` always reports as in
+    /// use, as far as XCR0 enables them.
     ///
-    /// KVM exposes this as part of externally installed extended-control state;
-    /// regular guests leave it at the architectural zero default.
+    /// The CPU finds out which components are in use. A processor may also
+    /// report one whose state is the initial one (Intel SDM Vol. 1, 13.6), and
+    /// comparisons with such a processor select those here. The default is 0.
     pub fn set_xgetbv1_value(&mut self, value: u64) {
         self.xgetbv1_value = value;
     }
@@ -882,10 +903,12 @@ impl X86_64Vcpu {
 fn maybe_spawn_mips_reporter() {
     use std::sync::OnceLock;
     static STARTED: OnceLock<()> = OnceLock::new();
-    if std::env::var_os("RAX_MIPS").is_none() {
-        return;
-    }
+    // Each exit to the owner of the CPU leads here again, and a search through
+    // the environment takes longer than the rest of a short run.
     STARTED.get_or_init(|| {
+        if std::env::var_os("RAX_MIPS").is_none() {
+            return;
+        }
         std::thread::spawn(|| {
             let mut last = 0u64;
             let mut secs = 0u64;
@@ -916,6 +939,11 @@ mod invalidation;
 mod jit;
 mod lazy_flags;
 mod memory_access;
+#[cfg(all(
+    feature = "smir-jit",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod operation;
 mod port_io;
 mod registers;
 mod run_loop;

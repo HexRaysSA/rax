@@ -662,7 +662,7 @@ fn region_code(code: &[u32]) -> (Vec<u32>, Vec<usize>) {
     let nodes = form::form(isa, PC, &registers, Options::default(), &mut image(code));
     let mut offsets = Vec::new();
     let words = arm_code(false, |emitter| {
-        let assembled = Assembly::new(&nodes, false, 0).run(emitter);
+        let assembled = Assembly::new(&nodes, &[], false, 0).run(emitter);
         offsets = assembled.ok().expect("code").offsets;
     });
     (words, offsets.iter().map(|offset| offset / 4).collect())
@@ -684,7 +684,7 @@ fn a_loop_ends_with_one_branch() {
 
 /// Packets with consecutive instructions of their code, and how many of them
 /// compare or test.
-const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
+const SHAPES: [(&str, &[u32], &[u32], usize); 15] = [
     // One comparison for the predicate and the branch.
     (
         "{ p0 = cmp.eq(r0,r1); if (p0.new) jump:nt 0x20 }",
@@ -776,6 +776,30 @@ const SHAPES: [(&str, &[u32], &[u32], usize); 12] = [
     ),
     // mvn w1, w1
     ("{ r0 = sub(#-1,r1) }", &[0x7661_ffe0], &[0x2a21_03e1], 0),
+    // The load gets some bytes of the store if their addresses are near.
+    (
+        "{ memw(r1+#0) = r7 ; r4 = memw(r0+#0) }",
+        &[0xa181_4700, 0x9180_c004],
+        // sub x5, x3, x2; cmp x5, #4; b.lo; str w4, [x2]
+        &[0xcb02_0065, 0xf100_10bf, 0x5400_01e3, 0xb900_0044],
+        3,
+    ),
+    // The load always gets a byte of the store and does not read memory.
+    (
+        "{ memw(r1+#0) = r7 ; r4 = memub(r1+#1) }",
+        &[0xa181_4700, 0x9121_c024],
+        // ubfx x3, x1, #8, #8; str w1, [x2]
+        &[0xd348_3c23, 0xb900_0041],
+        2,
+    ),
+    // These bytes are different ones.
+    (
+        "{ memw(r1+#0) = r7 ; r4 = memw(r1+#4) }",
+        &[0xa181_4700, 0x9181_c024],
+        // ldr w1, [x17, x1]; ldr x3, [x0, #56]; str w3, [x2]
+        &[0xb861_6a21, 0xf940_1c03, 0xb900_0043],
+        2,
+    ),
 ];
 
 #[test]
@@ -791,6 +815,84 @@ fn operations_of_a_packet_share_instructions() {
         let found = code.windows(expected.len()).any(|words| words == expected);
         assert!(found, "{label}");
         assert_eq!(code.iter().filter(compares).count(), count, "{label}");
+    }
+}
+
+/// Three increments of each register that keeps a host register in the whole
+/// region, and packets that use others: `{ Rd = add(Rs,#1) }` as (d, s).
+const INCREMENTED: u32 = 15;
+const INCREMENTS: usize = 3 * INCREMENTED as usize;
+const CHAIN: [(u32, u32); 6] = [(20, 21), (22, 20), (23, 1), (24, 20), (20, 22), (25, 20)];
+
+fn increments() -> Vec<(u32, u32)> {
+    let registers = (0..INCREMENTED).cycle().take(INCREMENTS);
+    registers
+        .map(|register| (register, register))
+        .chain(CHAIN)
+        .collect()
+}
+
+fn block_of_increments() -> Vec<u32> {
+    let mut code: Vec<_> = (increments().into_iter())
+        .map(|(to, from)| 0xb000_c020 | from << 16 | to)
+        .collect();
+    code.push(0x529f_c000); // { jumpr r31 }
+    code
+}
+
+#[test]
+fn a_packet_finds_the_results_of_earlier_ones_in_registers() {
+    let (words, packets) = region_code(&block_of_increments());
+    // LDR Xt,[X0,#cell]
+    let load = |cell: u32| move |word: &&u32| **word & !31 == 0xf940_0000 | cell << 10;
+    // The entries of packets that expect copies are behind the other code.
+    let entries = &packets[INCREMENTS + 1..INCREMENTS + CHAIN.len()];
+    let usual = &words[packets[0]..entries[0]];
+    let loads = |words: &[u32], cell| words.iter().filter(load(cell)).count();
+    assert_eq!(loads(usual, 21), 1, "{usual:08x?}");
+    for cell in [20, 22] {
+        assert_eq!(loads(usual, cell), 0, "r{cell}: {usual:08x?}");
+    }
+    let mut copies = Vec::new();
+    for &entry in entries {
+        let words = &words[entry..];
+        let end = words.iter().position(is_jump).expect("B");
+        let cells: Vec<_> = (0..32)
+            .filter(|&cell| loads(&words[..end], cell) != 0)
+            .collect();
+        assert_eq!(cells.len(), end, "{:08x?}", &words[..end]);
+        copies.push(cells);
+    }
+    // R20 has a new value in front of the last packet.
+    assert_eq!(
+        copies,
+        [vec![20], vec![20, 22], vec![20, 22], vec![22], vec![20]]
+    );
+}
+
+#[test]
+fn a_run_can_start_at_every_packet_of_a_block() {
+    let mut registers = HexagonRegisters::default();
+    for (index, register) in registers.r.iter_mut().enumerate() {
+        *register = 1000 * index as u32;
+    }
+    let steps = increments();
+    let region = compile(&block_of_increments(), &registers);
+    for start in 0..steps.len() {
+        let mut frame = RegionFrame::default();
+        frame.load(&registers);
+        let retired = (steps.len() - start) as u32 + 1;
+        let exit = RegionExit::Leave {
+            pc: registers.r[31],
+        };
+        assert_eq!(region.run(&mut frame, start, 100), Some((retired, exit)));
+        let mut result = registers.clone();
+        frame.store(&mut result, region.changed());
+        let mut expected = registers.r;
+        for &(to, from) in &steps[start..] {
+            expected[to as usize] = expected[from as usize] + 1;
+        }
+        assert_eq!(result.r, expected, "from packet {start}");
     }
 }
 

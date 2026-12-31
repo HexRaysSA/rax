@@ -15,6 +15,15 @@ them with:
 python3 -B tools/generators/testgen/a64_tag_offset_expectations.py
 ```
 
+## Tag stores to misaligned addresses
+
+The record and the tool also cover nine tests of the same file for `STG` and
+`ST2G`. They store the tag of the address `0xDEADBEEFCAFEBABE`, which is not a
+multiple of 16, and expected that the instruction executes. The assignment form
+of `MemTag[]` in [`arm_defs.asl`](../../architecture/arm/asl/arm_defs.asl) raises
+an alignment fault for such an address, before it looks at whether tags are
+enabled. The tests expect this fault now.
+
 ## QEMU results
 
 `qemu-op3.S` prints one character for each instruction word of its table. The

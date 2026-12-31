@@ -205,6 +205,16 @@ impl Aarch64Lowerer {
         self.emit_ldst_simm(rt, 31, 3, 0b01, 16, 0b01);
     }
 
+    /// `stp first, second, [sp, #-16]!`
+    pub(super) fn emit_push_pair(&mut self, first: u8, second: u8) {
+        self.emit_ldst_pair(first, second, 31, 0b10, false, -2, 0b11);
+    }
+
+    /// `ldp first, second, [sp], #16`
+    pub(super) fn emit_pop_pair(&mut self, first: u8, second: u8) {
+        self.emit_ldst_pair(first, second, 31, 0b10, true, 2, 0b01);
+    }
+
     pub(super) fn lower_base_offset_to_scratch(
         &mut self,
         avoid: &[u8],

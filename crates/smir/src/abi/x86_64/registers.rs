@@ -80,8 +80,9 @@ pub struct GuestRegs {
     pub pkru: u32,
     /// Guest XCR0 extended-state enable bitmap.
     pub xcr0: u64,
-    /// Guest XGETBV(ECX=1) XINUSE bitmap. The lowered instruction masks it by
-    /// XCR0, matching the architectural definition of enabled in-use state.
+    /// Components that XGETBV reports as in use for ECX = 1 although their
+    /// state is the initial one. The helper of the instruction finds out which
+    /// others are in use.
     pub xgetbv1: u64,
     /// Guest CR4. XGETBV deoptimizes unless OSXSAVE (bit 18) is set, allowing
     /// the interpreter to deliver the architectural #UD precisely.
@@ -113,8 +114,11 @@ pub struct GuestRegs {
     /// Architectural MM0-MM7 values. This native ABI carries the emulator's
     /// canonical MMX view used by lifted packed-integer operations.
     pub mm: [u64; 8],
-    /// Non-zero only for a region containing admitted native MMX operations.
-    /// The trampoline uses this to avoid entering MMX state for all other code.
+    /// Non-zero only for a region containing admitted native MMX operations. With
+    /// 1, the trampoline loads and stores `mm`. With [`X86_MMX_IN_STATE`], the
+    /// region does so itself.
+    ///
+    /// [`X86_MMX_IN_STATE`]: super::X86_MMX_IN_STATE
     pub mmx_active: u64,
     /// Guest architectural x87 tag word. Native `EnterMmx` commits zero and
     /// native `EmptyMmx` commits `0xFFFF` at their exact instruction points;
@@ -254,7 +258,10 @@ pub struct GuestRegs {
     pub umwait_control: u64,
     /// Non-zero when a region reads or writes vector state directly through
     /// `zmm` without activating the host AVX-512 entry trampoline. Interpreter
-    /// callouts use this marker to synchronize the same state-backed image.
+    /// callouts use this marker to synchronize the same state-backed image. With
+    /// [`X86_VECTORS_IN_STATE`], `k` has the opmasks as well.
+    ///
+    /// [`X86_VECTORS_IN_STATE`]: super::X86_VECTORS_IN_STATE
     pub xmm_state_active: u64,
     /// Non-zero when a region reads or writes architectural MXCSR without
     /// activating the native vector entry trampoline. Interpreter callouts use
@@ -375,10 +382,11 @@ pub struct GuestRegs {
     /// optional `REP`/`REPE`/`REPNE`). Commits partial progress before deopt on
     /// fault or code-page collision. Append-only.
     pub string_op_fn: u64,
-    /// Per-invocation backward-edge iteration budget for budgeted native loops.
-    /// Zero or one exits at the first guarded backward edge; values `> 1`
-    /// decrement in place and branch natively until reaching one. Append-only.
-    pub loop_budget: u64,
+    /// Native code takes a guarded backward edge only while `retired_count` is
+    /// below this number. Otherwise it looks for a request of the runtime and
+    /// moves the limit on, up to `loop_end`. Zero in both leaves the region at
+    /// the first such edge. See [`Self::permit_loops`]. Append-only.
+    pub loop_limit: u64,
     /// Guest CS descriptor linear base for segmented non-64-bit addressing. Append-only.
     pub cs_base: u64,
     /// Guest DS descriptor linear base for segmented non-64-bit addressing. Append-only.
@@ -436,7 +444,28 @@ pub struct GuestRegs {
     /// loop has to see that interrupts are possible again, so that a helper sets
     /// IF and the region ends. Append-only.
     pub interrupt_enable_cpl: u64,
+    /// [`X86LevelChangeFn`](super::X86LevelChangeFn) for the entries of
+    /// `chain_table` that are SYSCALL, SYSRET or IRETQ. Append-only.
+    pub level_change_fn: u64,
+    /// Highest value that native code can give `loop_limit`. Append-only.
+    pub loop_end: u64,
+    /// Values of the vector sequence in progress for which a host without AVX2
+    /// has no register. They have no meaning at the end of an instruction.
+    /// Append-only.
+    pub vector_spill: X86VectorSpill,
 }
+
+/// Slots of [`X86VectorSpill`].
+pub const X86_VECTOR_SPILL_SLOTS: usize = 96;
+
+/// Memory for vectors of 128 bits, aligned as the memory operands of SSE
+/// instructions require.
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct X86VectorSpill(pub [[u64; 2]; X86_VECTOR_SPILL_SLOTS]);
+
+/// Instructions between two looks of a native loop for a request of the runtime.
+pub const X86_LOOP_SLICE: u64 = 4096;
 
 /// For [`GuestRegs::source_checks`] in a frame without a CPU.
 static NO_SOURCE_CHECKS: u16 = 0;
@@ -462,8 +491,12 @@ pub struct X86ChainEntry {
     /// the native entry trampoline calls a region.
     pub host_address: u64,
     /// Host address of the region. It differs from `host_address` if code in
-    /// front of the region has to load its vector registers.
+    /// front of the region has to load its vector registers. The entry of an
+    /// [`X86LevelChange`](super::X86LevelChange) has its guest PC here.
     pub region_address: u64,
+    /// Host address to continue at under the convention of
+    /// [`chain_link`](super::chain_link), from a region that keeps its frame.
+    pub linked_address: u64,
 }
 
 impl X86ChainEntry {
@@ -473,6 +506,7 @@ impl X86ChainEntry {
         guest_pc: 1 << 62,
         host_address: 0,
         region_address: 0,
+        linked_address: 0,
     };
 }
 
@@ -615,7 +649,7 @@ impl Default for GuestRegs {
             cache_control_fn: 0,
             insn_fallback_fn: 0,
             string_op_fn: 0,
-            loop_budget: 0,
+            loop_limit: 0,
             cs_base: 0,
             ds_base: 0,
             es_base: 0,
@@ -633,6 +667,9 @@ impl Default for GuestRegs {
             tlbs_by_ac: [[x86_disabled_tlb(); 2]; 2],
             near_target_limit: u64::MAX,
             interrupt_enable_cpl: u64::MAX,
+            level_change_fn: 0,
+            loop_end: 0,
+            vector_spill: X86VectorSpill([[0; 2]; X86_VECTOR_SPILL_SLOTS]),
         }
     }
 }
@@ -642,6 +679,18 @@ impl GuestRegs {
     const IO_LENGTH_SHIFT: u32 = 25;
     const IO_LENGTH_MASK: u64 = 0xF;
     const IO_RESERVED_MASK: u64 = 0xE000_0000;
+
+    /// Let the native code that starts next take guarded backward edges while it
+    /// has completed less than `instructions`. Each of them starts another pass,
+    /// which completes at most as many instructions as the longest path between
+    /// two such edges. `is_requested` says that the runtime has a request: then
+    /// the first edge leaves the region.
+    pub fn permit_loops(&mut self, instructions: u64, is_requested: bool) {
+        let first_slice = if is_requested { 0 } else { X86_LOOP_SLICE };
+        let count = self.retired_count;
+        self.loop_limit = count.wrapping_add(instructions.min(first_slice));
+        self.loop_end = count.wrapping_add(instructions);
+    }
 
     /// Whether maskable interrupts wait for the next instruction, because the
     /// last one has set RFLAGS.IF or loaded SS.

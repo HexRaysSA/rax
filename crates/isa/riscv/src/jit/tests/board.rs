@@ -4,11 +4,19 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rax_model_riscv::{FlatMemory, MemError, MemResult, Memory};
+use rax_model_riscv::memory::{DeviceEffect, DeviceMoment};
+use rax_model_riscv::{FlatMemory, MemError, MemResult, Memory, cause};
 
 /// Base of the device registers.
 pub const DEVICE: u64 = 0x1000_0000;
 const DEVICE_LEN: u64 = 0x1000;
+/// `instret` of the accessing instruction.
+pub const COUNTER: u64 = DEVICE + 0x800;
+/// Stores change the level of the machine external interrupt to bit 0.
+pub const INTERRUPT: u64 = DEVICE + 0x808;
+/// Stores need the embedder.
+pub const REQUEST: u64 = DEVICE + 0x810;
+const MEIP: u64 = 1 << cause::INT_M_EXTERNAL;
 
 /// Device state and controls that a test uses from outside the hart.
 #[derive(Debug, Default)]
@@ -21,6 +29,13 @@ pub struct Controls {
     pub deferrals: AtomicU64,
     /// End of the executable memory that refuses stores.
     pub protected_end: AtomicU64,
+    /// Let native code access the device.
+    pub admits: AtomicBool,
+    /// Value of [`COUNTER`]. An embedder sets it before each step.
+    pub instret: AtomicU64,
+    pub interrupt: AtomicBool,
+    /// Number of stores to [`REQUEST`] that the embedder has not seen.
+    pub requests: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -30,6 +45,9 @@ pub struct Board {
     sv39: bool,
     defers: bool,
     deferred: AtomicBool,
+    /// The level of the interrupt before an instruction that native code
+    /// executes on the device.
+    admitted: Option<bool>,
     controls: Arc<Controls>,
 }
 
@@ -42,6 +60,7 @@ impl Board {
             sv39,
             defers: false,
             deferred: AtomicBool::new(false),
+            admitted: None,
             controls: Arc::default(),
         }
     }
@@ -56,11 +75,12 @@ impl Board {
 
     /// Whether the access must wait until native code has returned.
     fn defer(&self) -> bool {
-        if self.defers {
+        let defers = self.defers && self.admitted.is_none();
+        if defers {
             self.deferred.store(true, Ordering::Relaxed);
             self.controls.deferrals.fetch_add(1, Ordering::Relaxed);
         }
-        self.defers
+        defers
     }
 
     fn check_fetch(&self, address: u64) -> MemResult<()> {
@@ -90,7 +110,12 @@ impl Memory for Board {
             return Err(refused(address, buffer.len()));
         }
         let reads = self.controls.device_reads.fetch_add(1, Ordering::Relaxed);
-        for (byte, value) in buffer.iter_mut().zip(reads.to_le_bytes()) {
+        let value = if address == COUNTER {
+            self.controls.instret.load(Ordering::Relaxed)
+        } else {
+            reads
+        };
+        for (byte, value) in buffer.iter_mut().zip(value.to_le_bytes()) {
             *byte = value;
         }
         Ok(())
@@ -105,6 +130,16 @@ impl Memory for Board {
         }
         if self.defer() {
             return Err(refused(address, data.len()));
+        }
+        match address {
+            INTERRUPT => {
+                let level = data[0] & 1 != 0;
+                self.controls.interrupt.store(level, Ordering::Relaxed);
+            }
+            REQUEST => {
+                self.controls.requests.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
         }
         self.controls
             .device_writes
@@ -153,6 +188,28 @@ impl Memory for Board {
         self.deferred.swap(false, Ordering::Relaxed)
     }
 
+    fn begin_device_access(&mut self, moment: &DeviceMoment) -> bool {
+        if !self.controls.admits.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.controls
+            .instret
+            .store(moment.instret, Ordering::Relaxed);
+        self.admitted = Some(self.controls.interrupt.load(Ordering::Relaxed));
+        true
+    }
+
+    fn end_device_access(&mut self) -> DeviceEffect {
+        let before = self.admitted.take();
+        let level = self.controls.interrupt.load(Ordering::Relaxed);
+        let line = |changed: bool| if changed { MEIP } else { 0 };
+        DeviceEffect {
+            asserted: line(level && before == Some(false)),
+            deasserted: line(!level && before == Some(true)),
+            ends_slice: self.controls.requests.load(Ordering::Relaxed) != 0,
+        }
+    }
+
     fn watch_code_page(&mut self, host_page: *const u8) {
         self.ram.watch_code_page(host_page);
     }
@@ -163,5 +220,9 @@ impl Memory for Board {
 
     fn code_epoch(&self) -> u64 {
         self.ram.code_epoch()
+    }
+
+    fn code_epoch_counter(&self) -> Option<&AtomicU64> {
+        self.ram.code_epoch_counter()
     }
 }

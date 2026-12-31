@@ -6,8 +6,11 @@
 //! for AArch64 guests compile for both hosts ([`region`]). Where a region ends,
 //! native code continues in the next one ([`link`]). An LDREX and its STREX
 //! usually need no exclusive monitor ([`exclusive`]). Between two regions the
-//! processor can enter and leave the handler of an SVC ([`call`]). The
-//! interpreter executes the instructions that fault or stop the processor.
+//! processor can enter and leave the handler of an SVC ([`call`]). Helpers
+//! perform the accesses of devices and report faults ([`helpers`]). The runtime
+//! executes the instructions that native code cannot, among them those that
+//! stop the processor, from what the compiler has decoded. The interpreter
+//! executes only code that is not compiled yet or that is not in RAM.
 //!
 //! A region is specialized for the state in [`plan::Mode`] and for the
 //! ITSTATE it starts with. Code, exceptions and time stay precise:
@@ -23,10 +26,10 @@
 //!   contains it.
 //! - When the caller takes interrupts, a run ends after every instruction that
 //!   can unmask one.
-//! - The interpreter writes memory that holds compiled code. The changed
-//!   regions are compiled again. When another processor or a device changes
-//!   code, it requests an exit. Regions notice requests where they check the
-//!   limit, which they also do after an ISB.
+//! - A store that changes compiled code ends native code, and the runtime
+//!   performs it. The changed regions are compiled again. When another
+//!   processor or a device changes code, it requests an exit. Regions notice
+//!   requests where they check the limit, which they also do after an ISB.
 //!
 //! `RAX_NO_JIT` turns native code off. With `RAX_JIT_VERIFY` the interpreter
 //! repeats every run of a region and the results are compared.
@@ -56,15 +59,15 @@ use std::sync::{Arc, OnceLock};
 use rax_core::sync::kick::{VcpuKick, kick_bits};
 use rax_memory::code_pages::CodePageDirectory;
 use rax_memory::reservations::{Monitor, write_watches_active};
+use rax_model_arm::common::cpu::AccessType;
 use rax_smir::abi::aarch64::Aarch64GuestRegs;
 use vm_memory::{GuestMemory, GuestMemoryMmap, GuestMemoryRegion};
 
-use call::Call;
 pub(super) use code_map::CodeMap;
 use emit::{SPECIAL, special};
 use exit::{Place, REGION_LIMIT};
 use helpers::Context;
-use kind::Features;
+use kind::{Decoded, Features};
 use link::{Links, no_links};
 use plan::{Loc, Mode, Size};
 use region::{Refusal, Region};
@@ -90,10 +93,17 @@ pub(super) struct Native {
     /// stopped it.
     pub steps: u64,
     pub stop: Option<Stop>,
-    /// Whether the interpreter has to execute the next instruction.
-    pub interpret: bool,
-    /// What that instruction does, if it can do without the interpreter.
-    call: Option<Call>,
+    /// The next instruction, if native code has left it to the runtime.
+    left: Option<Left>,
+}
+
+/// How an instruction is executed that native code cannot execute.
+#[derive(Clone, Copy, Debug)]
+enum Left {
+    /// The runtime executes what the compiler has decoded.
+    Perform(Decoded),
+    /// The interpreter executes it, which is compared with native code.
+    Interpret,
 }
 
 /// The connection to other processors and to devices that may use the same
@@ -128,16 +138,6 @@ impl Sharing {
         }
         hosts
     }
-}
-
-/// Why the next instruction is not worth looking up.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Skip {
-    No,
-    /// The interpreter reached this address without a jump.
-    Sequential(u32),
-    /// Native code left this instruction to the interpreter.
-    Refused(u32),
 }
 
 /// What is known about a possible region entry.
@@ -185,7 +185,9 @@ pub(super) struct Jit {
     links: Links,
     tlb: Tlb,
     registers: Option<Box<Aarch64GuestRegs>>,
-    skip: Skip,
+    /// The address of the next instruction if no region starts there: the
+    /// interpreter reached it without a jump, or it was just looked up.
+    cold: Option<u32>,
     /// `None` when the processor owns its memory.
     sharing: Option<Sharing>,
     /// Whether there are other processors on the same memory.
@@ -210,8 +212,16 @@ pub(super) struct Stats {
     pub native: u64,
     /// Entries into native code from outside.
     pub entries: u64,
-    /// Calls of handlers and returns from them without the interpreter.
+    /// Instructions that the runtime executed because native code cannot.
+    pub performed: u64,
+    /// Those of them that entered or left an exception handler.
     pub calls: u64,
+    /// Those of them for which the runtime had to use the interpreter.
+    pub interpreted: u64,
+    /// Instructions of the interpreter that are in RAM. Only tests count them.
+    pub cold: u64,
+    /// Faults of accesses that native code reported.
+    pub faults: u64,
 }
 
 fn is_set(name: &str) -> bool {
@@ -235,7 +245,7 @@ impl Jit {
             links: Links::default(),
             tlb: Tlb::new(),
             registers: None,
-            skip: Skip::No,
+            cold: None,
             sharing: None,
             shared: false,
             announced: Vec::new(),
@@ -284,13 +294,20 @@ impl Jit {
         }
     }
 
+    /// Whether other processors use the same memory.
+    fn has_peers(&self) -> bool {
+        self.sharing
+            .as_ref()
+            .is_some_and(|sharing| !sharing.monitor.domain().has_single_monitor())
+    }
+
     /// Looks for other processors on the same memory. They have to know the
     /// code pages, and take back pointers for stores (see [`Session`]).
     fn update_sharing(&mut self, code: &mut CodeMap) {
-        let Some(sharing) = &self.sharing else {
+        if self.sharing.is_none() {
             return;
-        };
-        let shared = !sharing.monitor.domain().has_single_monitor();
+        }
+        let shared = self.has_peers();
         if self.shared != shared {
             self.clear(code);
             self.tlb.write.clear();
@@ -445,12 +462,11 @@ impl Drop for Jit {
 
 impl Native {
     /// The result of a run that ended before the current instruction of
-    /// `cpu`, because of `fault` or because the interpreter has to execute it.
-    fn before_instruction(cpu: &CortexMCpu, steps: u64, fault: Option<Fault>) -> Self {
+    /// `cpu`, because of `fault` or because native code has `left` it.
+    fn before_instruction(cpu: &CortexMCpu, steps: u64, fault: Option<Fault>, left: Left) -> Self {
         Native {
             steps: steps + u64::from(fault.is_some()),
-            interpret: fault.is_none(),
-            call: None,
+            left: fault.is_none().then_some(left),
             stop: fault.map(|fault| Stop {
                 before: cpu.snapshot(),
                 pc: cpu.pc,
@@ -467,8 +483,7 @@ enum Leave {
         loc: Loc,
         /// The fault of its access.
         fault: Option<Fault>,
-        /// What it does, if it can enter or leave a handler.
-        call: Option<Call>,
+        decoded: Decoded,
     },
     /// After an instruction. `ended` is set when no other region can follow.
     After { loc: Loc, thumb: bool, ended: bool },
@@ -477,28 +492,41 @@ enum Leave {
 impl CortexMCpu {
     /// Runs native code from the current instruction for at most `limit`
     /// instructions. `None` when the interpreter has to execute the
-    /// instruction. With `poll` the caller takes exceptions that become
-    /// possible. Without it, native code goes on after an instruction that no
-    /// region contains, such as an SVC or an exception return.
+    /// instruction. The runtime executes those that native code cannot, such
+    /// as an SVC or an exception return. With `poll` the caller takes
+    /// exceptions that become possible, so the run ends behind such an
+    /// instruction. Without it, native code goes on.
     pub(super) fn run_native(&mut self, limit: u64, poll: bool) -> Option<Native> {
+        if !self.thumb_state() {
+            return Some(Native::before_instruction(
+                self,
+                0,
+                Some(Fault::InvalidState),
+                Left::Interpret,
+            ));
+        }
         let mut native = self.run_regions(limit, poll)?;
-        while native.interpret && !poll && native.steps < limit {
-            let is_done = native.call.is_some_and(|call| self.execute_call(call));
-            let stop = if is_done { None } else { self.execute_next() };
+        while let Some(left) = native.left
+            && native.steps < limit
+        {
+            let stop = match left {
+                Left::Perform(decoded) => self.perform(&decoded),
+                Left::Interpret => self.execute_next(),
+            };
             let steps = native.steps + 1;
             native = Native {
                 steps,
-                interpret: false,
-                call: None,
                 stop,
+                left: None,
             };
-            if native.stop.is_some() || steps == limit || self.is_at_stop() {
+            if native.stop.is_some() || poll || steps == limit || self.is_at_stop() {
                 break;
             }
-            self.expect_jump(Skip::No);
             let Some(next) = self.run_regions(limit - steps, poll) else {
                 // The lookup counted this arrival.
-                self.expect_jump(Skip::Sequential(self.pc));
+                if let Some(jit) = &mut self.jit {
+                    jit.cold = Some(self.pc);
+                }
                 break;
             };
             native = Native {
@@ -509,18 +537,9 @@ impl CortexMCpu {
         Some(native)
     }
 
-    fn expect_jump(&mut self, skip: Skip) {
-        if let Some(jit) = &mut self.jit {
-            jit.skip = skip;
-        }
-    }
-
     /// Runs the region at the current instruction and those that follow it.
     fn run_regions(&mut self, limit: u64, poll: bool) -> Option<Native> {
-        let jit = self.jit.as_deref()?;
-        if let Skip::Sequential(pc) | Skip::Refused(pc) = jit.skip
-            && pc == self.pc
-        {
+        if self.jit.as_deref()?.cold == Some(self.pc) {
             return None;
         }
         let loc = registers::location(self)?;
@@ -543,29 +562,55 @@ impl CortexMCpu {
         native
     }
 
-    /// Notes the instruction the interpreter executed at `pc`.
+    /// Notes the instruction the interpreter executed at `pc`, or the `stop`
+    /// there.
     #[inline]
-    pub(super) fn note_interpreted(&mut self, pc: u32) {
+    pub(super) fn note_interpreted(&mut self, pc: u32, stop: Option<&Stop>) {
         let next = self.pc;
-        let Some(jit) = &mut self.jit else {
-            return;
-        };
-        let jumped = !matches!(next.wrapping_sub(pc), 2 | 4);
-        jit.skip = if jumped || jit.skip == Skip::Refused(pc) {
-            Skip::No
-        } else {
-            Skip::Sequential(next)
-        };
+        let is_sequential = matches!(next.wrapping_sub(pc), 2 | 4);
+        // No region contains an instruction at which runs stop, but one can
+        // start behind it.
+        let is_cold = stop.is_none() && is_sequential && !self.stops.contains(pc.into());
+        let could_be_native = cfg!(test) && self.is_in_ram(pc, stop);
+        if let Some(jit) = &mut self.jit {
+            jit.cold = is_cold.then_some(next);
+            jit.stats.cold += u64::from(could_be_native);
+        }
     }
 
-    /// Notes a write to memory that is about to happen.
+    /// Whether the instruction at `pc`, which the interpreter executed or
+    /// which made the `stop`, is in RAM. No region contains the last word of
+    /// the address space, where the architecture does not allow code.
+    fn is_in_ram(&self, pc: u32, stop: Option<&Stop>) -> bool {
+        let was_fetched = !matches!(
+            stop.map(|stop| &stop.result),
+            Some(Err(Fault::Bus {
+                access: AccessType::InstructionFetch,
+                ..
+            }))
+        );
+        was_fetched && pc < u32::MAX - 3 && self.memory.jit_ram_snapshot(pc.into(), &mut [0; 2])
+    }
+
+    /// Notes a write of up to four `bytes` to memory that is about to happen.
     #[inline]
-    pub(super) fn before_write(&mut self, address: u32, size: u32) {
-        if self.code.covers(address, size) {
+    pub(super) fn before_write(&mut self, address: u32, bytes: &[u8]) {
+        if self.changes_code(address, bytes) {
             self.code.start_generation();
         }
         if self.code.log.is_some() {
-            self.log_write(address, size);
+            self.log_write(address, bytes.len() as u32);
+        }
+    }
+
+    /// Whether a write of up to eight `bytes` at `address` changes compiled
+    /// code. A program can copy the same code again before it uses it.
+    #[inline]
+    fn changes_code(&self, address: u32, bytes: &[u8]) -> bool {
+        self.code.covers(address, bytes.len() as u32) && {
+            let mut old = [0; 8];
+            let old = &mut old[..bytes.len()];
+            !self.memory.jit_ram_snapshot(address.into(), old) || old != bytes
         }
     }
 
@@ -601,7 +646,7 @@ impl CortexMCpu {
         self.code.start_generation();
         self.reserved = true;
         if let Some(jit) = &mut self.jit {
-            jit.skip = Skip::No;
+            jit.cold = None;
             jit.update_sharing(&mut self.code);
         }
     }
@@ -670,25 +715,27 @@ impl Jit {
             let (retired, leave) = self.enter(cpu, index, &mut registers, limit - steps, false);
             steps += retired;
             let (loc, thumb, ended) = match leave {
-                Leave::Before { loc, fault, call } => {
+                Leave::Before {
+                    loc,
+                    fault,
+                    decoded,
+                } => {
                     registers::store(cpu, &registers, mode, loc, true);
                     self.registers = Some(registers);
-                    self.skip = Skip::Refused(loc.pc);
-                    return Native {
-                        call,
-                        ..Native::before_instruction(cpu, steps, fault)
-                    };
+                    self.cold = None;
+                    let left = Left::Perform(decoded);
+                    return Native::before_instruction(cpu, steps, fault, left);
                 }
                 Leave::After { loc, thumb, ended } => (loc, thumb, ended),
             };
             self.poll_requests(&mut cpu.code);
             if !thumb || steps == limit || ended {
-                self.skip = Skip::No;
+                self.cold = None;
                 break (loc, thumb);
             }
             let Some(following) = self.select(cpu, loc, mode, limit - steps) else {
                 // The lookup counted this arrival.
-                self.skip = Skip::Sequential(loc.pc);
+                self.cold = Some(loc.pc);
                 break (loc, thumb);
             };
             index = following;
@@ -702,8 +749,7 @@ impl Jit {
         Native {
             steps,
             stop: None,
-            interpret: false,
-            call: None,
+            left: None,
         }
     }
 
@@ -738,13 +784,17 @@ impl Jit {
         } else {
             no_pages()
         };
-        registers.exit_request_ptr = match &self.sharing {
-            Some(sharing) => sharing.kick.bits_ptr() as u64,
+        let kick = self.sharing.as_ref().map(|sharing| &sharing.kick);
+        registers.exit_request_ptr = match kick {
+            Some(kick) => kick.bits_ptr() as u64,
             None => NO_REQUESTS.as_ptr() as u64,
         };
         // Native code compares signed numbers.
-        registers.retirement_budget = limit.min(i64::MAX as u64);
-        registers.retired_count = 0;
+        registers.allow_retirement(
+            limit.min(i64::MAX as u64),
+            region.longest_path,
+            kick.is_some_and(|kick| kick.is_pending()),
+        );
         let mut context = Context {
             cpu,
             tlb: &mut self.tlb,
@@ -770,18 +820,22 @@ impl Jit {
                 let info = &self.regions[region].exits[&registers.pc];
                 retired = retired.wrapping_add_signed(info.uncounted);
                 registers.nzcv = u64::from(info.flags(registers));
+                let fault = fault.filter(|fault| {
+                    !(info.is_unpredictable_unaligned && matches!(fault, Fault::Unaligned { .. }))
+                });
                 // Native code does not write compiled code, so the instruction
                 // is still what the compiler decoded.
                 Leave::Before {
                     loc: info.loc,
                     fault,
-                    call: info.call,
+                    decoded: info.decoded,
                 }
             }
         };
         cpu.add_retired(retired);
         self.stats.native += retired;
         self.stats.entries += 1;
+        self.stats.faults += u64::from(matches!(leave, Leave::Before { fault: Some(_), .. }));
         (retired, leave)
     }
 }

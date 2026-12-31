@@ -53,7 +53,15 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
    - `AtomicRam` provides naturally-aligned `AtomicU8`/`AtomicU16`/`AtomicU32`/`AtomicU64`
      and 128-bit CAS (`cmpxchg16b` on x86-64 / `ldaxp`+`stlxp` on AArch64 / striped
      split-lock table fallback elsewhere) directly on backing guest RAM without UB from
-     non-atomic Rust references.
+     non-atomic Rust references. A misaligned atomic operation of up to 8 bytes that
+     stays in 16 aligned bytes, as `FEAT_LSE2` permits, is a CAS of these 16 bytes
+     (`quadword.rs`). Aligned operations and native code of other vCPUs then see it
+     as one access. A lock would not keep them out. Its load is one access as well: a
+     plain load on AArch64 hosts with `FEAT_LSE2`, a load of all 16 bytes on x86-64
+     hosts with AVX, and a CAS that changes nothing on the others. Ordinary
+     misaligned loads and stores are one instruction of the host, as in native code.
+     An atomic operation that leaves the 16 bytes takes the split-lock table and is
+     atomic only for others that take it too. Only x86 guests can do that.
    - `CodePageDirectory` tracks translated 4 KiB physical code pages with a
      refcount and an epoch for every page of the guest memory, and cross-vCPU
      `kick_bits::TLB`/`kick_bits::SMC` invalidation broadcasts. No two pages of the

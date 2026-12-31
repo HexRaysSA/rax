@@ -1,13 +1,16 @@
-//! Privileged CSRs that generated code accesses in the hart itself.
+//! Privileged CSRs, fences and hints that generated code executes in the hart
+//! itself.
 //!
-//! The access is an alternative to the callout of the same block, which runs
-//! for a missing privilege and for writes that change more than the register.
+//! The code is an alternative to the callout of the same block, which runs for a
+//! missing privilege and for effects that reach further than the hart.
 
 use super::Engine;
 use super::analysis::RegSet;
 use super::calls::Argument;
 use super::masm::{Alu, Cc, Gpr, Label, Masm, Shift};
+use super::modes::Mode;
 use super::values::Operand;
+use crate::abi::riscv::address_space::{RV_ASID_MASK, RV_ASID_SHIFT, RV_SPACES, RvAddressSpace};
 use crate::abi::riscv::registers::RiscVGuestRegs as Regs;
 use crate::ir::types::{ArchReg, RiscVReg, SrcOperand, VReg};
 use crate::lower::LowerError;
@@ -24,12 +27,28 @@ const SOFTWARE_INTERRUPT: u64 = 1 << 1;
 const EXTERNAL_INTERRUPT_POSITION: u32 = 9;
 /// Permission for supervisor accesses to user pages in `mstatus`.
 const SUM: u64 = 1 << 18;
+/// MXR in `mstatus`: loads may read pages with instructions.
+const EXECUTABLE_READABLE: u64 = 1 << 19;
+/// Bits of `mstatus` for which an address space has its fast TLBs.
+pub(super) const ACCESS_RULES: u64 = SUM | EXECUTABLE_READABLE;
+/// Lengths of the instructions that change the address space and of the fences
+/// for translations.
+const CSR_INSTRUCTION: u64 = 4;
+const FENCE: u64 = 4;
 /// The low bits of VS, FS and XS in `mstatus`.
 const UNIT_STATES: u64 = 1 << 9 | 1 << 13 | 1 << 15;
-/// Bits of `mstatus` that nothing but a trap, a trap return and the interrupt
-/// check reads: the enables, SPIE, MPIE, SPP and the unit states.
+/// TVM in `mstatus`: supervisor accesses to `satp` trap.
+const TRAP_VIRTUAL_MEMORY: u64 = 1 << 20;
+/// Bits of `mstatus` that nothing but a trap, a trap return, the interrupt check
+/// and the runtime reads: the enables, SPIE, MPIE, SPP, the unit states, TVM, TW
+/// and TSR.
 const STORED_STATUS: u64 =
-    INTERRUPT_ENABLES | 1 << 5 | 1 << 7 | 1 << 8 | UNIT_STATES | UNIT_STATES << 1;
+    INTERRUPT_ENABLES | 1 << 5 | 1 << 7 | 1 << 8 | UNIT_STATES | UNIT_STATES << 1 | 0b111 << 20;
+/// MPP in `mstatus`, whose value `0b10` is reserved.
+const PREVIOUS_PRIVILEGE_POSITION: u32 = 11;
+const PREVIOUS_PRIVILEGE: u64 = 0b11 << PREVIOUS_PRIVILEGE_POSITION;
+/// MPRV in `mstatus`: loads and stores have the privilege of MPP.
+pub(super) const MODIFY_PRIVILEGE: u64 = 1 << 17;
 
 fn integer(register: u8) -> VReg {
     VReg::Arch(ArchReg::RiscV(RiscVReg::X(register)))
@@ -41,6 +60,9 @@ pub(super) fn registers(access: &RiscVCsrAccess) -> (RegSet, RegSet) {
         g: (1 << register) & !1,
         ..RegSet::default()
     };
+    if let RiscVHartRegister::TranslationFence { address, asid } = access.register {
+        return (set(address).union(set(asid)), set(access.rd));
+    }
     let source = match access.change {
         Some(RiscVCsrChange {
             operand: RiscVCsrOperand::Register(register),
@@ -67,16 +89,22 @@ impl<'a, M: Masm> Engine<'a, M> {
             e.m.jump(done);
             Ok(())
         });
-        if !matches!(access.register, RiscVHartRegister::Counter { .. }) {
+        if access.privilege != 0 {
             self.m
                 .load(M::T0, M::STATE, Regs::CSR_PRIVILEGE_OFFSET, 8, false);
-            self.m
-                .cmp_imm(true, M::T0, i64::from(access.privilege.max(1)));
+            self.m.cmp_imm(true, M::T0, i64::from(access.privilege));
             self.m.jump_if(Cc::Ult, other);
         }
+        let mut enters_space = false;
         match access.register {
             RiscVHartRegister::Value { offset, mask } => {
                 self.access_value(offset, mask, false, &access)?
+            }
+            RiscVHartRegister::CounterEnables { offset, mask } => {
+                self.access_value(offset, mask, false, &access)?;
+                if access.change.is_some() {
+                    self.publish_counter_enables();
+                }
             }
             RiscVHartRegister::TrapVector { offset, mask } => {
                 self.access_value(offset, mask, true, &access)?
@@ -89,6 +117,29 @@ impl<'a, M: Masm> Engine<'a, M> {
                 self.access_value(self.options.exits.hart.mideleg, mask, false, &access)?
             }
             RiscVHartRegister::Constant { value } => self.m.imm(M::T0, value),
+            RiscVHartRegister::AddressSpace { translates } => {
+                self.require_virtual_memory(other);
+                match access.change {
+                    Some(change) if translates => {
+                        self.change_space(change, other)?;
+                        enters_space = true;
+                    }
+                    _ => {
+                        let satp = self.options.exits.hart.satp;
+                        self.m.load(M::T0, M::T1, satp, 8, false);
+                    }
+                }
+            }
+            RiscVHartRegister::TranslationFence { address, asid } => {
+                if access.privilege != 0 {
+                    self.require_virtual_memory(other);
+                }
+                self.fence_translations(address, asid, other)?;
+                self.leave_if_changed(callout.guest_pc.wrapping_add(FENCE), count);
+            }
+            RiscVHartRegister::InstructionFence => self.require_current_code(other),
+            RiscVHartRegister::VirtualMemoryPermission => self.require_virtual_memory(other),
+            RiscVHartRegister::WaitHint => self.count_hint(other),
             RiscVHartRegister::PendingInterrupts { delegated } => {
                 self.access_pending(delegated, access.change, other)?;
             }
@@ -124,12 +175,217 @@ impl<'a, M: Masm> Engine<'a, M> {
         if access.rd != 0 {
             self.define(integer(access.rd), M::T0)?;
         }
+        if enters_space {
+            self.continue_in_space(callout.guest_pc.wrapping_add(CSR_INSTRUCTION), count);
+        }
         if !self.exact_budget {
             let retired = self.retire_pin();
             self.m.add_keep_flags(retired, retired, count as i32);
         }
         self.m.bind(done);
         Ok(())
+    }
+
+    /// Branch to `other` if TVM takes accesses to the virtual memory system from
+    /// supervisor mode. Leaves the address of the hart in `T1` and changes `T0`.
+    fn require_virtual_memory(&mut self, other: Label) {
+        self.load_hart(M::T1);
+        self.m
+            .load(M::T0, M::T1, self.options.exits.hart.mstatus, 8, false);
+        self.m.test_imm(M::T0, TRAP_VIRTUAL_MEMORY);
+        self.m.jump_if(Cc::Ne, other);
+    }
+
+    /// Call the runtime for a fence with the registers `address` and `asid`. The
+    /// result in `T0` is not 0 if instructions can have other addresses now.
+    fn fence_translations(
+        &mut self,
+        address: u8,
+        asid: u8,
+        other: Label,
+    ) -> Result<(), LowerError> {
+        self.m
+            .load(M::T0, M::STATE, Regs::FENCE_FN_OFFSET, 8, false);
+        self.m.cmp_imm(true, M::T0, 0);
+        self.m.jump_if(Cc::Eq, other);
+        let mut operands = 0;
+        let mut argument = |register, operand| {
+            if register == 0 {
+                return Argument::Immediate(0);
+            }
+            operands |= operand;
+            Argument::Value(integer(register))
+        };
+        let arguments = [
+            argument(address, Regs::FENCE_ADDRESS),
+            argument(asid, Regs::FENCE_ASID),
+        ];
+        self.call(
+            Regs::FENCE_FN_OFFSET,
+            &[
+                Argument::Context,
+                arguments[0],
+                arguments[1],
+                Argument::Immediate(operands),
+            ],
+        )
+    }
+
+    /// Leave for `pc` if `T0` is not 0.
+    fn leave_if_changed(&mut self, pc: u64, count: u64) {
+        let changed = self.cold(move |e| {
+            e.m.imm(M::T0, pc);
+            e.leave_changed(count);
+            Ok(())
+        });
+        self.m.cmp_imm(true, M::T0, 0);
+        self.m.jump_if(Cc::Ne, changed);
+    }
+
+    /// Branch to `other` if somebody can have written to a page with compiled
+    /// instructions, or wants something from the hart, which can be a look at
+    /// its code. Changes `T0` and `T1`.
+    fn require_current_code(&mut self, other: Label) {
+        // What the hart has loaded can tell it that the page is complete.
+        self.m.partial_fence(true, false);
+        self.m
+            .load(M::T0, M::STATE, Regs::EXIT_REQUEST_PTR_OFFSET, 8, false);
+        self.m.cmp_imm(true, M::T0, 0);
+        self.m.jump_if(Cc::Eq, other);
+        self.m.jump_if_word(M::T0, other);
+        self.m
+            .load(M::T0, M::STATE, Regs::CODE_EPOCH_PTR_OFFSET, 8, false);
+        self.m.load(M::T0, M::T0, 0, 8, false);
+        self.m
+            .load(M::T1, M::STATE, Regs::CODE_EPOCH_OFFSET, 8, false);
+        self.m.cmp(true, M::T0, M::T1);
+        self.m.jump_if(Cc::Ne, other);
+    }
+
+    /// Account for a hint that the hart waits for another one. Branches to
+    /// `other` when the wait takes long, so that the runtime can give the host
+    /// thread away.
+    fn count_hint(&mut self, other: Label) {
+        let waits = self.options.exits.hart.waits;
+        let retired = self.retirement(M::T0);
+        self.m
+            .load(M::T1, M::STATE, Regs::INSTRET_BASE_OFFSET, 8, false);
+        self.m.alu(Alu::Add, true, M::T0, retired, M::T1);
+        self.load_hart(M::T1);
+        self.m.load(M::T2, M::T1, waits.last, 8, false);
+        self.m.alu(Alu::Sub, true, M::T2, M::T0, M::T2);
+        self.m.load(M::SPARE, M::T1, waits.hints, 4, false);
+        self.m.cmp_imm(true, M::T2, i64::from(waits.loop_length));
+        self.m.imm(M::T2, 0);
+        self.m.select(Cc::Ugt, M::SPARE, M::T2, M::SPARE);
+        self.m.alu_imm(Alu::Add, true, M::SPARE, M::SPARE, 1);
+        self.m.cmp_imm(true, M::SPARE, i64::from(waits.limit));
+        self.m.jump_if(Cc::Eq, other);
+        self.m.store(M::SPARE, M::T1, waits.hints, 4);
+        self.m.store(M::T0, M::T1, waits.last, 8);
+        self.m.spin_hint();
+    }
+
+    /// Change `satp` and leave its old value in `T0`. The address of the hart is
+    /// in `T1`. Branches to `other` unless the table of address spaces has the
+    /// new value with the current access rules, or when machine mode uses the
+    /// address space for its loads and stores.
+    fn change_space(&mut self, change: RiscVCsrChange, other: Label) -> Result<(), LowerError> {
+        const ENTRY_SHIFT: u32 = size_of::<RvAddressSpace>().trailing_zeros();
+        let layout = self.options.exits.hart;
+        if change.operation == RiscVCsrOperation::Swap {
+            match self.csr_operand(change.operand, M::T2)? {
+                Operand::Register(value) => self.m.mov(M::T2, value),
+                Operand::Immediate(value) => self.m.imm(M::T2, value as u64),
+            }
+        } else {
+            self.m.load(M::T0, M::T1, layout.satp, 8, false);
+            let operand = self.csr_operand(change.operand, M::T2)?;
+            let op = if change.operation == RiscVCsrOperation::Set {
+                Alu::Or
+            } else {
+                Alu::AndNot
+            };
+            self.combine(op, M::T2, M::T0, operand);
+        }
+
+        // `RvAddressSpace::index`
+        self.m
+            .shift_imm(Shift::Shr, true, M::SPARE, M::T2, RV_ASID_SHIFT);
+        self.m
+            .alu_imm(Alu::And, true, M::SPARE, M::SPARE, RV_ASID_MASK as i64);
+        self.m.cmp_imm(true, M::SPARE, 0);
+        self.m.select(Cc::Ne, M::SPARE, M::SPARE, M::T2);
+        self.m
+            .alu_imm(Alu::And, true, M::SPARE, M::SPARE, RV_SPACES as i64 - 1);
+        self.m
+            .shift_imm(Shift::Shl, true, M::SPARE, M::SPARE, ENTRY_SHIFT);
+        self.m.load(M::T0, M::STATE, Regs::SPACES_OFFSET, 8, false);
+        self.m.alu(Alu::Add, true, M::SPARE, M::SPARE, M::T0);
+        self.m
+            .load(M::T0, M::SPARE, RvAddressSpace::SATP_OFFSET, 8, false);
+        self.m.cmp(true, M::T0, M::T2);
+        self.m.jump_if(Cc::Ne, other);
+
+        // An entry has no rules with MPRV.
+        self.m.load(M::T0, M::T1, layout.mstatus, 8, false);
+        self.m.alu_imm(
+            Alu::And,
+            true,
+            M::T0,
+            M::T0,
+            (ACCESS_RULES | MODIFY_PRIVILEGE) as i64,
+        );
+        self.m
+            .load(M::T1, M::SPARE, RvAddressSpace::ACCESS_OFFSET, 8, false);
+        self.m.cmp(true, M::T0, M::T1);
+        self.m.jump_if(Cc::Ne, other);
+
+        self.load_hart(M::T1);
+        self.m.load(M::T0, M::T1, layout.satp, 8, false);
+        self.m.store(M::T2, M::T1, layout.satp, 8);
+        self.m.store(M::SPARE, M::STATE, Regs::SPACE_OFFSET, 8);
+        Ok(())
+    }
+
+    /// Leave for `pc` in the address space at `RiscVGuestRegs::space` if the
+    /// hart uses it now. Machine mode translates nothing and stays in the block.
+    fn continue_in_space(&mut self, pc: u64, count: u64) {
+        let used = self.cold(move |e| {
+            e.load_fields(Mode::Supervisor);
+            e.m.imm(M::T0, pc);
+            e.leave_changed(count);
+            Ok(())
+        });
+        self.m
+            .load(M::T0, M::STATE, Regs::CSR_PRIVILEGE_OFFSET, 8, false);
+        self.m.cmp_imm(true, M::T0, Mode::Machine.number() as i64);
+        self.m.jump_if(Cc::Ne, used);
+    }
+
+    /// Set the counters that user and supervisor mode can read after a change of
+    /// the counter enables. The address of the hart is in `T1`. Changes `T1`,
+    /// `T2` and `SPARE`.
+    fn publish_counter_enables(&mut self) {
+        let layout = self.options.exits.hart;
+        for (mode, restricts) in [(Mode::Supervisor, false), (Mode::User, true)] {
+            self.m.load(M::T2, M::T1, layout.mcounteren, 8, false);
+            if restricts {
+                self.m.load(M::SPARE, M::T1, layout.scounteren, 8, false);
+                self.m.alu(Alu::And, true, M::T2, M::T2, M::SPARE);
+            }
+            // The permission for `time` also admits the call that provides it.
+            let distance = (Regs::COUNTER_TIME_CALL / Regs::COUNTER_TIME).trailing_zeros();
+            self.m
+                .alu_imm(Alu::And, true, M::SPARE, M::T2, Regs::COUNTER_TIME as i64);
+            self.m
+                .shift_imm(Shift::Shl, true, M::SPARE, M::SPARE, distance);
+            self.m.alu(Alu::Or, true, M::T2, M::T2, M::SPARE);
+            self.m
+                .load(M::SPARE, M::STATE, Regs::PROVIDED_COUNTERS_OFFSET, 8, false);
+            self.m.alu(Alu::And, true, M::T2, M::T2, M::SPARE);
+            self.m.store(M::T2, M::STATE, mode.counters(), 8);
+        }
     }
 
     /// `T0` = `counter` as the current instruction reads it. Branches to `other`
@@ -182,7 +438,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Load the address of the hart.
-    fn load_hart(&mut self, dst: Gpr) {
+    pub(super) fn load_hart(&mut self, dst: Gpr) {
         self.m.load(dst, M::STATE, Regs::HART_OFFSET, 8, false);
     }
 
@@ -267,7 +523,7 @@ impl<'a, M: Masm> Engine<'a, M> {
     /// Branch to `other` if an enabled interrupt is pending, whether or not the
     /// hart can take it now. The address of the hart is in `T1`. Changes `T0`
     /// and `T2`.
-    fn require_no_interrupt(&mut self, other: Label) {
+    pub(super) fn require_no_interrupt(&mut self, other: Label) {
         let layout = self.options.exits.hart;
         self.m.load(M::T0, M::T1, layout.mip, 8, false);
         self.m.load(M::T2, M::T1, layout.mie, 8, false);
@@ -301,8 +557,8 @@ impl<'a, M: Masm> Engine<'a, M> {
     }
 
     /// Change `mstatus` and leave its old value in `T0`. Branches to `other`
-    /// when the change affects a translation in another way than through SUM or
-    /// can make an interrupt pending.
+    /// when the change affects a translation in another way than through SUM, is
+    /// not the one that the operand asks for, or can make an interrupt pending.
     fn change_status(
         &mut self,
         writable: u64,
@@ -327,8 +583,21 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.mask(M::T2, M::T2, possible);
         let translating = possible & !STORED_STATUS & !SUM;
         if translating != 0 {
+            let changed = self.m.new_label();
+            let affected = if translating & PREVIOUS_PRIVILEGE == 0 {
+                other
+            } else {
+                self.cold(move |e| {
+                    e.m.test_imm(M::T2, translating & !PREVIOUS_PRIVILEGE);
+                    e.m.jump_if(Cc::Ne, other);
+                    e.require_stored_privilege(other);
+                    e.m.jump(changed);
+                    Ok(())
+                })
+            };
             self.m.test_imm(M::T2, translating);
-            self.m.jump_if(Cc::Ne, other);
+            self.m.jump_if(Cc::Ne, affected);
+            self.m.bind(changed);
         }
         if possible & SUM != 0 {
             let changed = self.m.new_label();
@@ -346,6 +615,25 @@ impl<'a, M: Masm> Engine<'a, M> {
         self.m.alu(Alu::Xor, true, M::T2, M::T2, M::T0);
         self.m.store(M::T2, M::T1, layout.mstatus, 8);
         Ok(())
+    }
+
+    /// Branch to `other` unless `mstatus` just stores the new value of MPP, which
+    /// is that in `T0` with the bits in `T2` inverted. MPRV is not among these.
+    /// Changes `SPARE`.
+    fn require_stored_privilege(&mut self, other: Label) {
+        self.m.test_imm(M::T0, MODIFY_PRIVILEGE);
+        self.m.jump_if(Cc::Ne, other);
+        self.m.alu(Alu::Xor, true, M::SPARE, M::T0, M::T2);
+        self.m.shift_imm(
+            Shift::Shr,
+            true,
+            M::SPARE,
+            M::SPARE,
+            PREVIOUS_PRIVILEGE_POSITION,
+        );
+        self.m.alu_imm(Alu::And, true, M::SPARE, M::SPARE, 0b11);
+        self.m.cmp_imm(true, M::SPARE, 0b10);
+        self.m.jump_if(Cc::Eq, other);
     }
 
     /// Continue with the fast TLBs for the other value of SUM. Branches to

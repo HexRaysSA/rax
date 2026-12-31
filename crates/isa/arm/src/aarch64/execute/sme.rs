@@ -1,5 +1,6 @@
 //! Streaming mode and the 16-byte rows of ZA for SVL=128.
 
+use super::fp_access::SmeException;
 use crate::aarch64::cpu::AArch64Cpu;
 use rax_model_arm::common::cpu::{ArmError, CpuExit};
 use rax_model_arm::common::features::ArmFeatures;
@@ -7,7 +8,7 @@ use rax_model_arm::common::fp_access::{FpAccessClass, is_streaming_instruction};
 
 /// FPSR after a change of PSTATE.SM (`ResetSVEState`): QC and all cumulative
 /// exception bits are set.
-const STREAMING_CHANGE_FPSR: u32 = 0x0800_009f;
+pub(in crate::aarch64) const STREAMING_CHANGE_FPSR: u32 = 0x0800_009f;
 
 pub(super) fn recognizes(word: u32) -> bool {
     is_streaming_instruction(word)
@@ -22,10 +23,11 @@ impl AArch64Cpu {
         &self.za
     }
 
-    /// Restore state between instructions without triggering mode changes.
+    /// Restore state between instructions without triggering mode changes. The rows of
+    /// ZA are zero unless `control` sets PSTATE.ZA.
     pub fn restore_streaming_state(&mut self, control: u8, rows: [u128; 16]) {
         self.svcr = control & 3;
-        self.za = rows;
+        self.za = if control & 2 != 0 { rows } else { [0; 16] };
     }
 
     pub(super) fn exec_sme(&mut self, word: u32) -> Result<CpuExit, ArmError> {
@@ -43,9 +45,8 @@ impl AArch64Cpu {
             }
         } else {
             let [left, right] = [5, 16].map(|field| self.v[(word >> field & 31) as usize]);
-            if !self.use_tiles(word, left, right) {
-                return Err(ArmError::UndefinedInstruction(word));
-            }
+            self.use_tiles(word, left, right)
+                .map_err(|exception| self.sme_access_trap(exception))?;
         }
 
         Ok(CpuExit::Continue)
@@ -80,24 +81,31 @@ impl AArch64Cpu {
     }
 
     /// Execute `ZERO` of ZA tiles, or an outer product of the vectors `left` and
-    /// `right`. Returns `false` if the instruction is UNDEFINED in this mode.
-    pub(in crate::aarch64) fn use_tiles(&mut self, word: u32, left: u128, right: u128) -> bool {
-        if self.svcr & 2 == 0 {
-            return false;
+    /// `right`. Changes nothing if the mode does not permit the instruction
+    /// (`CheckSMEAndZAEnabled`, `CheckStreamingSVEAndZAEnabled`).
+    pub(in crate::aarch64) fn use_tiles(
+        &mut self,
+        word: u32,
+        left: u128,
+        right: u128,
+    ) -> Result<(), SmeException> {
+        let is_zero = word >> 24 == 0xc0;
+        if !is_zero && self.svcr & 1 == 0 {
+            return Err(SmeException::NotStreaming);
         }
-        if word >> 24 == 0xc0 {
+        if self.svcr & 2 == 0 {
+            return Err(SmeException::InactiveZa);
+        }
+        if is_zero {
             for (row, value) in self.za.iter_mut().enumerate() {
                 if word & (1 << (row % 8)) != 0 {
                     *value = 0;
                 }
             }
-            return true;
+        } else {
+            self.integer_outer_product(word, left.to_le_bytes(), right.to_le_bytes());
         }
-        if self.svcr & 1 == 0 {
-            return false;
-        }
-        self.integer_outer_product(word, left.to_le_bytes(), right.to_le_bytes());
-        true
+        Ok(())
     }
 
     fn integer_outer_product(&mut self, word: u32, left: [u8; 16], right: [u8; 16]) {

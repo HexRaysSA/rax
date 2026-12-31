@@ -8,6 +8,7 @@ mod board;
 mod calls;
 mod census;
 mod control;
+mod devices;
 mod encodings;
 mod exclusive;
 mod frames;
@@ -43,8 +44,16 @@ const NOP: u16 = 0xBF00;
 pub(in crate::cortex_m) struct Random(u64);
 
 impl Random {
+    /// The generator for `seed`, or another one with `RAX_A32_JIT_SEED`.
     pub fn new(seed: u64) -> Self {
-        println!("seed {seed:#x}");
+        let offset = std::env::var("RAX_A32_JIT_SEED")
+            .map_or(0, |offset| offset.parse::<u64>().expect("a decimal number"));
+        println!("seed {seed:#x}, RAX_A32_JIT_SEED {offset}");
+        Self::fixed(seed ^ offset << 32)
+    }
+
+    /// The generator for `seed`, for a test that knows its numbers.
+    pub fn fixed(seed: u64) -> Self {
         Random(seed)
     }
 

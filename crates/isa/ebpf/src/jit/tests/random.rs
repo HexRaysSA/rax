@@ -23,10 +23,10 @@ pub(super) const DIALECTS: [(EbpfDialect, Endian); 7] = [
 ];
 
 /// `splitmix64`.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut value = self.0;
         value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -34,7 +34,7 @@ impl Random {
         value ^ (value >> 31)
     }
 
-    fn below(&mut self, limit: u64) -> u64 {
+    pub(super) fn below(&mut self, limit: u64) -> u64 {
         self.next() % limit
     }
 
@@ -497,13 +497,18 @@ fn compare(case: &Case, seed: u64, how: &str, expected: &Outcome, native: &Outco
 
 /// Run `seeds` programs per dialect in `space`.
 fn differential(space: Space, seeds: u64) {
+    differential_from(space, 0, seeds);
+}
+
+/// Run the `seeds` programs per dialect from the one with number `first` on.
+fn differential_from(space: Space, first: u64, seeds: u64) {
     for (index, (dialect, endian)) in DIALECTS.into_iter().enumerate() {
         if space == Space::Segments && !dialect.is_solana() {
             continue;
         }
         let mut native_instructions = 0;
         let mut instructions = 0;
-        for number in 0..seeds {
+        for number in (first..).take(seeds as usize) {
             let seed = (index as u64) << 32 | number;
             let case = Case::new(dialect, endian, space, seed);
             let expected = run_interpreter(&case);
@@ -551,6 +556,29 @@ fn shared_guest_ram() {
 #[test]
 fn sbpf_segments() {
     differential(Space::Segments, SEEDS);
+}
+
+/// `RAX_EBPF_SEED=<first>,<programs>` runs other programs than the tests
+/// above, `<programs>` of each dialect in every memory.
+#[test]
+#[ignore = "longer runs with chosen seeds"]
+fn programs_of_other_seeds() {
+    let text = std::env::var("RAX_EBPF_SEED").unwrap_or_else(|_| "1000,20".to_owned());
+    let (first, seeds) = text.split_once(',').expect("<first>,<programs>");
+    let first: u64 = first.parse().expect("a number");
+    let seeds: u64 = seeds.parse().expect("a number");
+    // The seeds of a dialect have the lower half for themselves.
+    assert!(first.checked_add(seeds).is_some_and(|end| end <= 1 << 32));
+    let spaces = [
+        Space::Flat(0),
+        Space::Flat(0x7_0000_1000),
+        Space::Flat(0x7_0000_1004),
+        Space::Shared,
+        Space::Segments,
+    ];
+    for space in spaces {
+        differential_from(space, first, seeds);
+    }
 }
 
 #[test]

@@ -522,7 +522,7 @@ impl OpcodeEmitter<'_> {
                         lsb: 32,
                         width_bits: 32,
                         sign_extend: false,
-                        op_width: OpWidth::W32,
+                        op_width: OpWidth::W64,
                     });
                     v
                 };

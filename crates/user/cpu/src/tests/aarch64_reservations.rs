@@ -190,6 +190,119 @@ fn store_exclusive_rechecks_write_permissions_before_ram_mutation() {
     assert_eq!(bytes, [0; 8]);
 }
 
+/// With `FEAT_LSE2`, a misaligned atomic or exclusive access is permitted in a
+/// block of 16 bytes. Programs for Darwin run on a CPU with this feature.
+#[test]
+fn misaligned_atomics_and_exclusives_work_in_a_block_of_16_bytes() {
+    use rax_isa_arm::aarch64::cpu::AArch64Config;
+    use rax_model_arm::common::features::ArmFeatures;
+
+    let config = AArch64Config {
+        features: ArmFeatures::armv8_4_base(),
+        ..AArch64Config::v8_2()
+    };
+    let shared = space(&words(&[
+        A64_LDXR_X0_X1,
+        A64_STXR_W2_X0_X1,
+        0xf8e0_0023, // ldaddal x0, x3, [x1]
+        A64_SVC_0,
+    ]));
+    for (offset, faults) in [(0, false), (3, false), (8, false), (9, true)] {
+        let mut cpu = A64UserCpu::with_config(&shared, config.clone());
+        cpu.core_mut().set_pc(CODE);
+        cpu.core_mut().set_x(1, DATA + offset);
+        shared.write(DATA, &[0x11; 32]).unwrap();
+        for _ in 0..3 {
+            let exit = cpu.run(1);
+            if faults {
+                assert!(
+                    matches!(exit, A64Exit::Fault(_)),
+                    "offset {offset}: {exit:?}"
+                );
+                break;
+            }
+            assert_eq!(exit, A64Exit::Yield, "offset {offset}");
+        }
+        let mut expected = [0x11; 32];
+        if !faults {
+            assert_eq!(cpu.core().get_x(2), 0, "offset {offset}: status");
+            assert_eq!(cpu.core().get_x(3), 0x1111_1111_1111_1111);
+            let start = offset as usize;
+            expected[start..start + 8].fill(0x22);
+        }
+        let mut bytes = [0; 32];
+        shared.read(DATA, &mut bytes).unwrap();
+        assert_eq!(bytes, expected, "offset {offset}: memory");
+    }
+}
+
+/// `FEAT_LSE2` makes a misaligned access within 16 bytes one access for all threads,
+/// also for those that access a part of its bytes with aligned atomic instructions.
+#[test]
+fn misaligned_and_aligned_additions_of_two_threads_are_all_counted() {
+    use rax_isa_arm::aarch64::cpu::AArch64Config;
+    use rax_model_arm::common::features::ArmFeatures;
+
+    /// Below 65,536, so that no sum of the first thread leaves its two bytes.
+    const ADDITIONS: u64 = 40_000;
+    let misaligned = [
+        0xb823_003f, // stadd w3, [x1]
+        0x9100_4026, // add x6, x1, #16
+        0x885f_7cc2, // ldxr w2, [x6]
+        0x0b03_0042, // add w2, w2, w3
+        0x8804_7cc2, // stxr w4, w2, [x6]
+        0x35ff_ffa4, // cbnz w4, .-12
+        0xf100_0400, // subs x0, x0, #1
+        0x54ff_ff21, // b.ne .-28
+        A64_SVC_0,
+    ];
+    let aligned = [
+        0xf823_003f, // stadd x3, [x1]
+        0xf823_00df, // stadd x3, [x6]
+        0xf100_0400, // subs x0, x0, #1
+        0x54ff_ffa1, // b.ne .-12
+        A64_SVC_0,
+    ];
+    let shared = space(&words(&[&misaligned[..], &aligned].concat()));
+    // The first thread counts in bytes 1 and 2 and the second one from byte 3 on. All of
+    // them are part of both values.
+    let threads = [
+        (CODE, DATA + 1, 1),
+        (CODE + 4 * misaligned.len() as u64, DATA, 1 << 24),
+    ];
+    let config = AArch64Config {
+        features: ArmFeatures::armv8_4_base(),
+        ..AArch64Config::v8_2()
+    };
+    let mut cpus = threads.map(|(pc, address, addend)| {
+        let mut cpu = A64UserCpu::with_config(&shared, config.clone());
+        let core = cpu.core_mut();
+        core.set_pc(pc);
+        for (register, value) in [(0, ADDITIONS), (1, address), (3, addend), (6, DATA + 16)] {
+            core.set_x(register, value);
+        }
+        cpu
+    });
+    let start = std::sync::Barrier::new(cpus.len());
+    std::thread::scope(|scope| {
+        for cpu in &mut cpus {
+            let (shared, start) = (&shared, &start);
+            scope.spawn(move || {
+                let _participant = shared.ebr_domain().register();
+                start.wait();
+                while cpu.run(1 << 20) == A64Exit::Yield {}
+                assert_eq!(cpu.core().get_x(0), 0, "all additions");
+            });
+        }
+    });
+    for (offset, name) in [(0, "LDADD"), (16, "exclusive pair")] {
+        let mut bytes = [0; 8];
+        shared.read(DATA + offset, &mut bytes).unwrap();
+        let sum = ADDITIONS << 24 | ADDITIONS << 8;
+        assert_eq!(u64::from_le_bytes(bytes), sum, "{name}");
+    }
+}
+
 /// `RAX_JIT_VERIFY` repeats a run of native code only while no other thread can
 /// see its stores.
 #[test]

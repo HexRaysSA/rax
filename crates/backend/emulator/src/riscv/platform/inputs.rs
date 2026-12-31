@@ -18,6 +18,8 @@ struct HartInputs {
     /// `mtimecmp`.
     compare: AtomicU64,
     lines: AtomicU8,
+    /// The interrupt inputs that the hart sampled last, as bits of `mip`.
+    sampled: AtomicU64,
     /// Another hart asked this one to start.
     start_requested: AtomicBool,
 }
@@ -35,6 +37,7 @@ impl Inputs {
         let harts = (0..count).map(|_| HartInputs {
             compare: AtomicU64::new(u64::MAX),
             lines: AtomicU8::new(0),
+            sampled: AtomicU64::new(0),
             start_requested: AtomicBool::new(false),
         });
         let inputs = Self {
@@ -91,6 +94,16 @@ impl Inputs {
                 lines & SUPERVISOR_EXTERNAL != 0,
             )),
         }
+    }
+
+    /// Record the interrupt inputs that the hart `id` works with. Only its own
+    /// thread does that.
+    pub fn set_sampled(&self, id: usize, lines: u64) {
+        self.harts[id].sampled.store(lines, Ordering::Relaxed);
+    }
+
+    pub fn sampled(&self, id: usize) -> u64 {
+        self.harts[id].sampled.load(Ordering::Relaxed)
     }
 
     /// Record whether the hart `id` has a start request. The caller has locked

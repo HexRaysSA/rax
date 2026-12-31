@@ -28,6 +28,28 @@ pub(super) enum Miss {
     Helper,
 }
 
+/// Where an operand is.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Place {
+    /// At the linear address in an X register, or at the sum of the register and the
+    /// pin of the instruction.
+    Register(u8),
+    /// This number of bytes behind the pin of the instruction.
+    Constant(u32),
+}
+
+impl Place {
+    /// The place of an operand of `bytes` bytes at a distance from the pin, if all
+    /// loads and stores can name it.
+    pub(super) fn constant(distance: u64, bytes: u32) -> Option<Self> {
+        const LIMIT: u32 = 4096 - 4;
+        let unit = bytes.min(16);
+        let distance = u32::try_from(distance).ok()?;
+        let is_encodable = distance % unit == 0 && distance / unit < LIMIT;
+        is_encodable.then_some(Self::Constant(distance))
+    }
+}
+
 /// Registers that an access transfers.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Data {
@@ -63,15 +85,18 @@ const PAGE: i64 = !0xfff;
 impl Aarch64Lowerer {
     /// Translate the operand of `bytes` bytes at `[address]`. X30 plus `address`
     /// is its host address afterwards. Clobbers X16 and X17. Returns the site of
-    /// the branch that a failed probe takes. The probe fails for an operand that
-    /// is not `aligned` if it has to be.
+    /// the branch that a failed probe takes, if it can fail. The probe fails for
+    /// an operand that is not `aligned` if it has to be.
     fn probe_fast_tlb(
         &mut self,
         address: u8,
         bytes: u32,
         load: bool,
         aligned: bool,
-    ) -> Result<usize, LowerError> {
+    ) -> Result<Option<usize>, LowerError> {
+        if self.load_pin() {
+            return Ok(None);
+        }
         let tlb = if load { READ_TLB } else { WRITE_TLB };
         // Index of the entry, whose size is 16 bytes.
         let last_index_bit = 12 + A64_FAST_TLB_BITS as u32 - 1;
@@ -97,16 +122,33 @@ impl Aarch64Lowerer {
         self.emit_logic_reg_n(TMP, TMP, EXT, 0b10, false, OpWidth::W64)?;
         let branch = self.code.position();
         self.emit(0xb500_0000 | u32::from(TMP)); // cbnz
-        Ok(branch)
+        Ok(Some(branch))
+    }
+
+    /// Put the pin of the instruction into X30, if it has one.
+    fn load_pin(&mut self) -> bool {
+        let pin = self.x86_simd.insn.pin;
+        if let Some(pin) = pin {
+            self.emit_state_access(TMP2, pin.slot as u32, true);
+        }
+        pin.is_some()
     }
 
     pub(super) fn x86_guest_load(
         &mut self,
-        address: u8,
+        place: Place,
         data: Data,
         bytes: u32,
         miss: Miss,
     ) -> Result<(), LowerError> {
+        let address = match place {
+            Place::Register(address) => address,
+            Place::Constant(distance) => {
+                self.pinned_access(distance, data, bytes, true);
+                self.emit_tso_after_load();
+                return Ok(());
+            }
+        };
         let branch = self.probe_fast_tlb(address, bytes, true, miss == Miss::Aligned)?;
         self.host_access(address, data, bytes, true)?;
         self.emit_tso_after_load();
@@ -116,11 +158,19 @@ impl Aarch64Lowerer {
 
     pub(super) fn x86_guest_store(
         &mut self,
-        address: u8,
+        place: Place,
         data: Data,
         bytes: u32,
         miss: Miss,
     ) -> Result<(), LowerError> {
+        let address = match place {
+            Place::Register(address) => address,
+            Place::Constant(distance) => {
+                self.emit_tso_before_store();
+                self.pinned_access(distance, data, bytes, false);
+                return Ok(());
+            }
+        };
         let branch = self.probe_fast_tlb(address, bytes, false, miss == Miss::Aligned)?;
         self.emit_tso_before_store();
         self.host_access(address, data, bytes, false)?;
@@ -137,8 +187,7 @@ impl Aarch64Lowerer {
         mask: u8,
         lane: u32,
     ) -> Result<(), LowerError> {
-        let branch = self.probe_fast_tlb(address, bytes, false, false)?;
-        self.use_helper_from(branch);
+        self.x86_guest_check_store(address, bytes)?;
         self.emit_tso_before_store();
         self.emit_addsub_reg(TMP2, TMP2, address, false, false, OpWidth::W64)?;
         for index in 0..bytes / lane {
@@ -170,8 +219,9 @@ impl Aarch64Lowerer {
         [low, high]: [u8; 2],
         load: bool,
     ) -> Result<(), LowerError> {
-        let branch = self.probe_fast_tlb(address, 10, load, false)?;
-        self.use_helper_from(branch);
+        if let Some(branch) = self.probe_fast_tlb(address, 10, load, false)? {
+            self.use_helper_from(branch);
+        }
         self.emit_addsub_reg(TMP2, TMP2, address, false, false, OpWidth::W64)?;
         if !load {
             self.emit_tso_before_store();
@@ -190,8 +240,9 @@ impl Aarch64Lowerer {
         address: u8,
         bytes: u32,
     ) -> Result<(), LowerError> {
-        let branch = self.probe_fast_tlb(address, bytes, false, false)?;
-        self.use_helper_from(branch);
+        if let Some(branch) = self.probe_fast_tlb(address, bytes, false, false)? {
+            self.use_helper_from(branch);
+        }
         Ok(())
     }
 
@@ -204,11 +255,13 @@ impl Aarch64Lowerer {
         index: u32,
         lane: u32,
     ) -> Result<(), LowerError> {
-        let last_index_bit = 12 + A64_FAST_TLB_BITS as u32 - 1;
-        self.emit_bitfield(TMP, address, 0b10, 12, last_index_bit, OpWidth::W64)?;
-        self.emit_addsub_shifted(TMP2, WRITE_TLB, TMP, false, false, 0, 4, OpWidth::W64)?;
-        // The second word of the entry is the distance to the host address.
-        self.emit_ldst_unsigned(TMP2, TMP2, 3, 0b01, 1);
+        if !self.load_pin() {
+            let last_index_bit = 12 + A64_FAST_TLB_BITS as u32 - 1;
+            self.emit_bitfield(TMP, address, 0b10, 12, last_index_bit, OpWidth::W64)?;
+            self.emit_addsub_shifted(TMP2, WRITE_TLB, TMP, false, false, 0, 4, OpWidth::W64)?;
+            // The second word of the entry is the distance to the host address.
+            self.emit_ldst_unsigned(TMP2, TMP2, 3, 0b01, 1);
+        }
         self.emit_addsub_reg(TMP2, TMP2, address, false, false, OpWidth::W64)?;
         if lane == 16 {
             self.v_ldst(register, TMP2, 0, 16, false);
@@ -273,6 +326,24 @@ impl Aarch64Lowerer {
         Ok(())
     }
 
+    /// Move `bytes` bytes between registers and a [`Place::Constant`].
+    fn pinned_access(&mut self, distance: u32, data: Data, bytes: u32, load: bool) {
+        self.load_pin();
+        match data {
+            Data::Scalar(register) => {
+                let size = bytes.trailing_zeros();
+                let unit = distance >> size;
+                self.emit_ldst_unsigned(register, TMP2, size, u32::from(load), unit);
+            }
+            Data::Vector([register, ..]) if bytes <= 16 => {
+                if let Some(register) = register {
+                    self.v_ldst(register, TMP2, distance, bytes, load);
+                }
+            }
+            Data::Vector(registers) => self.vector_block(TMP2, distance, registers, bytes, load),
+        }
+    }
+
     /// Move `bytes` bytes, at least 16, between `[xn, #offset]` and registers.
     fn vector_block(
         &mut self,
@@ -302,13 +373,16 @@ impl Aarch64Lowerer {
 
     fn defer_access(
         &mut self,
-        branch: usize,
+        branch: Option<usize>,
         address: u8,
         data: Data,
         bytes: u32,
         load: bool,
         miss: Miss,
     ) {
+        let Some(branch) = branch else {
+            return;
+        };
         if miss == Miss::Helper {
             let index = self.x86_simd.deferred_accesses.len();
             self.x86_simd.insn.helper_accesses.push(index);

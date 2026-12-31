@@ -87,7 +87,7 @@ impl Mmu {
     }
     /// True when `[paddr, paddr+len)` lies entirely within the cached RAM region.
     #[inline(always)]
-    pub(super) fn in_ram(&self, paddr: u64, len: usize) -> bool {
+    pub(crate) fn in_ram(&self, paddr: u64, len: usize) -> bool {
         self.ram_len != 0
             && !self.pc_firmware_blocks_fast_ram(paddr, len as u64)
             && paddr
@@ -373,7 +373,6 @@ impl Mmu {
     /// or another CPU, for which the host has to order them.
     ///
     /// The caller has established that no device answers at the two ranges.
-    #[cfg(feature = "smir-jit")]
     pub(crate) fn copy_ram(&mut self, source: u64, destination: u64, len: usize) -> bool {
         if source.abs_diff(destination) < len as u64
             || !self.in_ram(source, len)

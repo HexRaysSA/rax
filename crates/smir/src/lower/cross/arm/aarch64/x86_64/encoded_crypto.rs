@@ -3,7 +3,11 @@
 //! Both architectures have the same steps of AES, SHA-1 and SHA-256, but divide
 //! them differently between instructions and order the words of the state the
 //! other way around. The rounds of SHA-512 use general-purpose registers, since
-//! few x86-64 hosts have instructions for them.
+//! few x86-64 hosts have instructions for them. So do those of SHA-1 and SHA-256
+//! on a host without the SHA extensions, see `hash_rounds`, and those of SM4, see
+//! `block_cipher`.
+
+use rax_model_arm::aarch64::block_cipher::Sm4Rounds;
 
 use crate::ir::types::{OpWidth, VReg};
 use crate::lower::LowerError;
@@ -68,6 +72,8 @@ pub(super) enum CryptoInstruction {
     Sha512Schedule0,
     /// `SHA512SU1`.
     Sha512Schedule1,
+    /// `SM4E` and `SM4EKEY`.
+    BlockCipher(Sm4Rounds),
     /// `EOR3`.
     ThreeWayExclusiveOr,
     /// `BCAX`.
@@ -89,6 +95,7 @@ impl CryptoInstruction {
             0x5e28_1800 => Some(Self::Sha1Schedule1),
             0x5e28_2800 => Some(Self::Sha256Schedule0),
             0xcec0_8000 => Some(Self::Sha512Schedule0),
+            0xcec0_8400 => Some(Self::BlockCipher(Sm4Rounds::Encryption)),
             _ => None,
         };
         if two_registers.is_some() {
@@ -108,6 +115,7 @@ impl CryptoInstruction {
             0xce60_8400 => Some(Self::Sha512Rounds { second: true }),
             0xce60_8800 => Some(Self::Sha512Schedule1),
             0xce60_8c00 => Some(Self::RotateAndExclusiveOr),
+            0xce60_c800 => Some(Self::BlockCipher(Sm4Rounds::KeySchedule)),
             _ => None,
         };
         if three_registers.is_some() {
@@ -127,7 +135,6 @@ impl CryptoInstruction {
         match self {
             Self::AesRound { .. } | Self::AesMixColumns { .. } => host.aes,
             Self::CarrylessMultiply { .. } => host.pclmulqdq,
-            Self::Sha1Rounds(_) | Self::Sha256Rounds { .. } => host.sha && host.sse42,
             _ => true,
         }
     }
@@ -167,7 +174,10 @@ impl Aarch64X86_64Lowerer {
                 let halves = if upper { 0x11 } else { 0x00 };
                 self.sse_imm(PCLMULQDQ, X2, second, halves);
             }
-            Crypto::Sha1Rounds(function) => self.emit_sha1_rounds(word, function)?,
+            Crypto::Sha1Rounds(function) if self.has_hash_rounds() => {
+                self.emit_sha1_rounds(word, function)?;
+            }
+            Crypto::Sha1Rounds(function) => self.emit_scalar_sha1_rounds(word, function)?,
             Crypto::Sha1Rotate => {
                 let source = self.read_vector(word.vn(), X0)?;
                 self.vector_to_gpr32(ACC, source);
@@ -184,7 +194,10 @@ impl Aarch64X86_64Lowerer {
                 self.sse(PXOR, X2, third);
             }
             Crypto::Sha1Schedule1 => self.emit_sha1_schedule1(word)?,
-            Crypto::Sha256Rounds { second } => self.emit_sha256_rounds(word, second)?,
+            Crypto::Sha256Rounds { second } if self.has_hash_rounds() => {
+                self.emit_sha256_rounds(word, second)?;
+            }
+            Crypto::Sha256Rounds { second } => self.emit_scalar_sha256_rounds(word, second)?,
             Crypto::Sha256Schedule0 => self.emit_sha256_schedule0(word)?,
             Crypto::Sha256Schedule1 => self.emit_sha256_schedule1(word)?,
             Crypto::Sha512Rounds { second: false } => self.emit_sha512_first_rounds(word)?,
@@ -204,6 +217,13 @@ impl Aarch64X86_64Lowerer {
                 self.sse(PADDQ, X2, old);
                 let third = self.read_vector(word.vm(), X1)?;
                 self.sse(PADDQ, X2, third);
+            }
+            Crypto::BlockCipher(rounds) => {
+                let [state, keys] = match rounds {
+                    Sm4Rounds::Encryption => [dst, word.vn()],
+                    Sm4Rounds::KeySchedule => [word.vn(), word.vm()],
+                };
+                self.emit_block_cipher_rounds(rounds, state, keys)?;
             }
             Crypto::ThreeWayExclusiveOr => {
                 let first = self.read_vector(word.vn(), X0)?;
@@ -233,6 +253,12 @@ impl Aarch64X86_64Lowerer {
             }
         }
         self.write_vector(dst, X2)
+    }
+
+    /// Whether the host has the rounds of SHA-1 and SHA-256. The ones here also
+    /// need its later shuffles.
+    fn has_hash_rounds(&self) -> bool {
+        self.host.sha && self.host.sse42
     }
 
     /// Set `dst` to the elements of `src`, which have 32 or 64 bits, rotated to
@@ -340,14 +366,20 @@ impl Aarch64X86_64Lowerer {
 
     /// Set `dst` to the exclusive OR of three rotations of `src` to the right, by
     /// the sums of all, of the last two, and of the last one of `rotations`.
-    fn emit_sha512_sum(&mut self, dst: PhysReg, src: PhysReg, rotations: [u8; 3]) {
+    pub(super) fn emit_rotation_sum(
+        &mut self,
+        width: OpWidth,
+        dst: PhysReg,
+        src: PhysReg,
+        rotations: [u8; 3],
+    ) {
         let mut e = self.asm();
-        e.emit_mov_rr(dst, src, OpWidth::W64);
-        e.emit_ror_ri(dst, rotations[0], OpWidth::W64);
-        e.emit_xor_rr(dst, src, OpWidth::W64);
-        e.emit_ror_ri(dst, rotations[1], OpWidth::W64);
-        e.emit_xor_rr(dst, src, OpWidth::W64);
-        e.emit_ror_ri(dst, rotations[2], OpWidth::W64);
+        e.emit_mov_rr(dst, src, width);
+        e.emit_ror_ri(dst, rotations[0], width);
+        e.emit_xor_rr(dst, src, width);
+        e.emit_ror_ri(dst, rotations[1], width);
+        e.emit_xor_rr(dst, src, width);
+        e.emit_ror_ri(dst, rotations[2], width);
     }
 
     /// Set `dst` to the bits of `f` where `e` is set, and to those of `g` elsewhere.
@@ -383,14 +415,14 @@ impl Aarch64X86_64Lowerer {
 
         self.emit_choose(ACC, [e, f, g]);
         let first = g;
-        self.emit_sha512_sum(first, e, ROTATIONS);
+        self.emit_rotation_sum(OpWidth::W64, first, e, ROTATIONS);
         self.asm().emit_add_rr(first, ACC, OpWidth::W64);
         self.add_doubleword(first, schedule, 1, ACC);
 
         // The second round has the new E, and the old E and F as F and G.
         self.asm().emit_add_rr(d, first, OpWidth::W64);
         self.emit_choose(ACC, [d, e, f]);
-        self.emit_sha512_sum(e, d, ROTATIONS);
+        self.emit_rotation_sum(OpWidth::W64, e, d, ROTATIONS);
         self.asm().emit_add_rr(ACC, e, OpWidth::W64);
         self.add_doubleword(ACC, schedule, 0, e);
         self.join_doublewords(ACC, first);
@@ -414,7 +446,7 @@ impl Aarch64X86_64Lowerer {
         asm.emit_mov_rr(both, a, OpWidth::W64);
         asm.emit_and_rr(both, b, OpWidth::W64);
         asm.emit_xor_rr(one, a, OpWidth::W64);
-        self.emit_sha512_sum(first, a, ROTATIONS);
+        self.emit_rotation_sum(OpWidth::W64, first, a, ROTATIONS);
         let mut asm = self.asm();
         asm.emit_add_rr(first, both, OpWidth::W64);
         asm.emit_and_rr(ADDR, one, OpWidth::W64);
@@ -422,7 +454,7 @@ impl Aarch64X86_64Lowerer {
         self.add_doubleword(first, sums, 1, ADDR);
 
         let second = both;
-        self.emit_sha512_sum(a, first, ROTATIONS);
+        self.emit_rotation_sum(OpWidth::W64, a, first, ROTATIONS);
         let mut asm = self.asm();
         asm.emit_add_rr(second, a, OpWidth::W64);
         asm.emit_and_rr(one, first, OpWidth::W64);
@@ -535,6 +567,16 @@ mod tests {
             (
                 0xce83_4441,
                 Some(Crypto::ExclusiveOrAndRotate { amount: 17 }),
+            ),
+            // sm4e v1.4s, v2.4s
+            (
+                0xcec0_8441,
+                Some(Crypto::BlockCipher(Sm4Rounds::Encryption)),
+            ),
+            // sm4ekey v1.4s, v2.4s, v3.4s
+            (
+                0xce63_c841,
+                Some(Crypto::BlockCipher(Sm4Rounds::KeySchedule)),
             ),
             // sm3ss1 v1.4s, v2.4s, v3.4s, v4.4s
             (0xce43_1041, None),

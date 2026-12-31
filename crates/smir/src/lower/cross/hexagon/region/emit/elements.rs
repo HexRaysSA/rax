@@ -89,11 +89,10 @@ impl<M: Machine> Emission<'_, M> {
     /// address of this exit has no meaning.
     fn expect_elements(&mut self, elements: &Elements, access: PageAccess, scratch: Phys) {
         self.machine.load_cell(scratch, SERVED);
-        let miss = self.machine.label();
         let expected = Operand::Constant(EXPECTED);
         let expected = Test::Compare(Condition::Eq, W64, scratch, expected);
+        let miss = self.miss(scratch, Need::Page(elements.probe(access)));
         self.machine.jump_if(expected, true, miss);
-        self.miss(miss, scratch, Need::Page(elements.probe(access)));
     }
 
     /// Jump if the vCPU transfers the elements.

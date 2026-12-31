@@ -29,10 +29,10 @@ impl Decoder<'_> {
             Mnemonic::ROR | Mnemonic::RORS => return self.shift(ShiftType::ROR),
             _ => {}
         }
-        let (kind, compare) = alu_kind(mnemonic)?;
         if self.is_exception_return() {
-            return None;
+            return self.thumb_exception_return();
         }
+        let (kind, compare) = alu_kind(mnemonic)?;
         let operands = self.alu_operands()?;
         let flags = compare || self.sets_flags();
         let dest = if compare {
@@ -45,7 +45,8 @@ impl Decoder<'_> {
             dest,
             rn: operands.rn,
             operand2: operands.operand2,
-            flags,
+            // A return takes the flags from the SPSR.
+            flags: flags && dest != Dest::Pc(PcWrite::Return),
         })
     }
 
@@ -60,12 +61,32 @@ impl Decoder<'_> {
         self.thumb && self.insn.size == 4 && self.raw & 0xffff_ff00 == 0xf3de_8f00
     }
 
+    fn thumb_exception_return(&self) -> Option<Op> {
+        let value = self.field(0, 8);
+        // The encoding with zero is that of ERET.
+        let is_native = self.has_native_return() && (value != 0 || !self.config.eret_keeps_masks);
+        is_native.then_some(Op::Alu {
+            kind: AluKind::Sub,
+            dest: Dest::Pc(PcWrite::Return),
+            rn: Value::Reg(14),
+            operand2: Operand2::Const { value, carry: None },
+            flags: false,
+        })
+    }
+
+    /// Whether native code can return from an exception in the current mode.
+    pub(super) fn has_native_return(&self) -> bool {
+        self.config.changes_state && self.config.saved_status.is_some()
+    }
+
     /// The destination of a data-processing result. A flag-setting write to
-    /// the PC is an exception return, which the runtime executes.
+    /// the PC is an exception return in A32 code. In T32 code it is
+    /// UNPREDICTABLE.
     pub(super) fn alu_dest(&self, rd: u32, flags: bool) -> Option<Dest> {
+        let has_native_return = !self.thumb && self.has_native_return();
         match core_register(rd) {
             Some(rd) => Some(Dest::Reg(rd)),
-            None if flags => None,
+            None if flags => has_native_return.then_some(Dest::Pc(PcWrite::Return)),
             None => Some(Dest::Pc(self.alu_pc_write())),
         }
     }

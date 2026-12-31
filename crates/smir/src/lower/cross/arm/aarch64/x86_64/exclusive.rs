@@ -4,15 +4,15 @@
 //! frame: address, size and value. The store-exclusive compares the memory with
 //! the recorded value and replaces it in one locked instruction, so a changed
 //! value fails it. Architecturally a store of the same value by another observer
-//! would fail it too, so a CPU with peers must not use this monitor, see
-//! [`Aarch64X86_64Lowerer::set_shared_memory`]. That leaves devices as other
-//! observers. Whether a store of the same CPU clears the monitor is
-//! IMPLEMENTATION DEFINED.
+//! would fail it too. A CPU with peers passes the monitor on to the runtime where
+//! that makes a difference, see `armed_monitor.rs`. Whether a store of the same CPU
+//! clears the monitor is IMPLEMENTATION DEFINED.
 //!
 //! Every other exclusive access uses the monitor of the runtime. Only one of the
 //! two monitors is ever armed: arming the one in the frame clears the other, and
 //! the code around interpreted instructions and exits passes an armed monitor on
-//! to the runtime.
+//! to the runtime. If the memory has another value then, the runtime clears its
+//! monitor and gets the event that a store of another CPU sends when it clears one.
 //!
 //! Without callbacks for exclusive accesses, the runtime monitor is a record in
 //! the guest state that only the address and the size are compared with.
@@ -189,6 +189,13 @@ impl Aarch64X86_64Lowerer {
         );
     }
 
+    /// Jump if the monitor in the frame is armed.
+    pub(super) fn emit_test_monitor(&mut self) -> Option<usize> {
+        let monitor = self.monitor?;
+        self.compare_frame_word(monitor + SIZE, 0);
+        Some(self.emit_jcc_placeholder(X86Cond::Ne))
+    }
+
     /// Disarm the monitor in the frame. The runtime may have armed its own.
     pub(super) fn emit_reset_monitor(&mut self) {
         if let Some(monitor) = self.monitor {
@@ -241,6 +248,14 @@ impl Aarch64X86_64Lowerer {
         self.patch_rel32_to_current(refused)?;
         let refusal = self.code.position();
         self.emit_clear_runtime_monitor()?;
+        self.asm().emit_alu_mi_disp(
+            1, // OR
+            STATE,
+            Aarch64GuestRegs::EXIT_FLAGS_OFFSET,
+            DispSize::Auto,
+            Aarch64GuestRegs::EXIT_MONITOR_LOST as i64,
+            OpWidth::W64,
+        );
         let cleared = self.emit_jmp_placeholder();
 
         self.patch_rel32_to_current(pair)?;
@@ -358,7 +373,7 @@ impl Aarch64X86_64Lowerer {
             return self.emit_runtime_load_exclusive(guest_pc, value, address, size);
         };
         let is_pair = size == PAIR_SIZE;
-        let misses = self.emit_aligned_tlb_lookup(address, size, false, B0);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, false, B0)?;
         // The store-exclusive compares both halves, so their loads need not be
         // atomic together.
         self.emit_host_load(ACC, Mem::at(B0, 0), size.min(8), false);
@@ -503,7 +518,7 @@ impl Aarch64X86_64Lowerer {
         let other_size = self.emit_jcc_placeholder(X86Cond::Ne);
         self.compare_with_frame(address, monitor + ADDRESS);
         let other_address = self.emit_jcc_placeholder(X86Cond::Ne);
-        let misses = self.emit_aligned_tlb_lookup(address, size, true, ADDR);
+        let misses = self.emit_aligned_tlb_lookup(guest_pc, address, size, true, ADDR)?;
         if let ExclusiveValue::Doublewords(registers) = value {
             self.emit_load_new_pair(registers.map(or_zero))?;
             self.emit_load_frame_pair(monitor + VALUE, true);

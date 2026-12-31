@@ -146,7 +146,7 @@ fn a_breakpoint_inside_a_region_stops_there() {
 #[test]
 fn an_address_without_a_region_is_compiled_after_its_code_changed() {
     for (maintain, name) in [(true, "cache maintenance"), (false, "a translation change")] {
-        let mut cpu = Setup::at(1).cpu(&[BRK, ADD_X0_1], true);
+        let mut cpu = Setup::at(1).cpu(&[UDF, ADD_X0_1], true);
         let mode = cpu.jit_mode_tag();
         assert!(cpu.jit_promote_head(mode).is_none(), "{name}");
         assert!(cpu.jit.ineligible.contains_key(&(CODE, mode)), "{name}");

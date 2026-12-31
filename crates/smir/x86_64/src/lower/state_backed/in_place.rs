@@ -2,11 +2,12 @@
 //!
 //! Guest RSP, RBP and R16 to R31 are words of the state block, and every other
 //! guest register is live in the host register with its number. An operation on
-//! both kinds needs the state pointer and at most one more scratch register,
-//! which keep their guest values on the host stack. That is what this module
-//! emits for 32-bit and 64-bit operands. Each function returns `false` without
-//! emitting code for a shape that it does not cover, and the caller then works
-//! on a snapshot of the register file.
+//! both kinds needs the state pointer and at most one more scratch register. A
+//! region that has lent registers to its probes has both already. Otherwise they
+//! keep their guest values on the host stack. That is what this module emits for
+//! 32-bit and 64-bit operands. Each function returns `false` without emitting
+//! code for a shape that it does not cover, and the caller then works on a
+//! snapshot of the register file.
 //!
 //! `MOV`, `LEA`, `PUSH` and `POP` leave the flags alone, so the flags behind a
 //! sequence are those of its arithmetic instruction, if it has one.
@@ -91,7 +92,82 @@ fn scratch(operands: &[Option<u8>]) -> (PhysReg, PhysReg) {
     }
 }
 
+/// Registers of an operation that hold none of its operands.
+#[derive(Clone, Copy)]
+struct Frame {
+    /// The state pointer.
+    state: PhysReg,
+    /// Free only if the operation has asked for it, or if the region has lent it.
+    value: PhysReg,
+    /// The region has lent both, and one more that is free.
+    lent: Option<PhysReg>,
+    saves_value: bool,
+}
+
 impl X86_64Lowerer {
+    /// Get the state pointer and, for `needs_value`, a free register for an
+    /// operation with these operands. The flags stay.
+    fn begin_in_place(&mut self, operands: &[Option<u8>], needs_value: bool) -> Frame {
+        if let &[value, other, _, state] = self.lent_registers() {
+            return Frame {
+                state,
+                value,
+                lent: Some(other),
+                saves_value: false,
+            };
+        }
+        let (state, value) = scratch(operands);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_push(state);
+        if needs_value {
+            emitter.emit_push(value);
+        }
+        self.emit_in_place_state(state);
+        Frame {
+            state,
+            value,
+            lent: None,
+            saves_value: needs_value,
+        }
+    }
+
+    /// Return the registers of the frame to the guest.
+    fn end_in_place(&mut self, frame: Frame) {
+        if frame.lent.is_some() {
+            return;
+        }
+        let mut emitter = X86Emitter::new(&mut self.code);
+        if frame.saves_value {
+            emitter.emit_pop(frame.value);
+        }
+        emitter.emit_pop(frame.state);
+    }
+
+    /// Host register that has the value of a guest register, which can be a copy.
+    fn readable(&self, index: u8) -> Option<PhysReg> {
+        match index {
+            4 => self.stack_home(),
+            _ => live(index),
+        }
+    }
+
+    /// Load a register of the guest that is in the state to `to`, which holds no
+    /// operand.
+    fn emit_in_place_operand(&mut self, to: PhysReg, index: u8, width: OpWidth) {
+        if let Some(from) = self.readable(index) {
+            X86Emitter::new(&mut self.code).emit_mov_rr(to, from, width);
+            return;
+        }
+        let state = match *self.lent_registers() {
+            [_, _, _, state] => state,
+            _ => {
+                self.emit_in_place_state(to);
+                to
+            }
+        };
+        X86Emitter::new(&mut self.code).emit_mov_rm(to, state, slot(index), width);
+    }
+
     fn emit_in_place_state(&mut self, state: PhysReg) {
         X86Emitter::new(&mut self.code).emit_mov_rm(
             state,
@@ -103,8 +179,9 @@ impl X86_64Lowerer {
 
     /// Load any guest register. The flags stay.
     fn emit_in_place_load(&mut self, to: PhysReg, index: u8, state: PhysReg, width: OpWidth) {
+        let from = self.readable(index);
         let mut emitter = X86Emitter::new(&mut self.code);
-        match live(index) {
+        match from {
             Some(from) => emitter.emit_mov_rr(to, from, width),
             None => emitter.emit_mov_rm(to, state, slot(index), width),
         }
@@ -121,9 +198,17 @@ impl X86_64Lowerer {
 
     /// The prologue has saved the guest RBP at `[rbp]`, and the epilogue pops
     /// that word, so it follows every change of the slot.
-    fn emit_in_place_rbp(&mut self, state: PhysReg, destination: u8) {
-        if destination == 5 {
-            self.emit_in_place_copy((state, slot(5)), (PhysReg::Rbp, 0));
+    fn emit_in_place_rbp(&mut self, frame: Frame, destination: u8) {
+        if destination != 5 {
+            return;
+        }
+        let (state, rbp) = (frame.state, PhysReg::Rbp);
+        if frame.lent.is_some() {
+            let mut emitter = X86Emitter::new(&mut self.code);
+            emitter.emit_mov_rm(frame.value, state, slot(5), OpWidth::W64);
+            emitter.emit_mov_mr(rbp, 0, frame.value, OpWidth::W64);
+        } else {
+            self.emit_in_place_copy((state, slot(5)), (rbp, 0));
         }
     }
 
@@ -158,14 +243,24 @@ impl X86_64Lowerer {
             let Some(from) = source_register.filter(|&index| live(index).is_none()) else {
                 return false;
             };
-            self.emit_in_place_state(to);
-            X86Emitter::new(&mut self.code).emit_mov_rm(to, to, slot(from), width);
+            self.emit_in_place_operand(to, from, width);
             return true;
         }
 
-        let (state, _) = scratch(&[source_register]);
-        X86Emitter::new(&mut self.code).emit_push(state);
-        self.emit_in_place_state(state);
+        let frame = self.begin_in_place(&[source_register], false);
+        let state = frame.state;
+        if let Some(index) = source_register
+            && frame.lent.is_some()
+        {
+            // The stored value has its final upper half.
+            let from = self.readable(index).filter(|_| width == OpWidth::W64);
+            let from = from.unwrap_or_else(|| {
+                self.emit_in_place_load(frame.value, index, state, width);
+                frame.value
+            });
+            self.emit_in_place_result(Some(destination), state, from);
+            return true;
+        }
         match source {
             InPlaceSource::Register(index) => match live(index) {
                 Some(from) => {
@@ -206,8 +301,8 @@ impl X86_64Lowerer {
             }
         }
         self.emit_in_place_zero_upper(state, destination, width);
-        self.emit_in_place_rbp(state, destination);
-        X86Emitter::new(&mut self.code).emit_pop(state);
+        self.emit_in_place_rbp(frame, destination);
+        self.end_in_place(frame);
         true
     }
 
@@ -221,13 +316,17 @@ impl X86_64Lowerer {
         state: PhysReg,
         width: OpWidth,
     ) {
+        let from = match source {
+            InPlaceSource::Register(index) => self.readable(index),
+            InPlaceSource::Immediate(_) => None,
+        };
         let mut emitter = X86Emitter::new(&mut self.code);
         match (source, alu.digit()) {
             (InPlaceSource::Immediate(value), Some(digit)) => {
                 emitter.emit_alu_ri(digit, register, value, width);
             }
             (InPlaceSource::Immediate(value), None) => emitter.emit_test_ri(register, value, width),
-            (InPlaceSource::Register(index), digit) => match (live(index), digit) {
+            (InPlaceSource::Register(index), digit) => match (from, digit) {
                 (Some(from), Some(digit)) => emitter.emit_alu_rr(digit << 3, register, from, width),
                 (Some(from), None) => emitter.emit_test_rr(register, from, width),
                 (None, Some(digit)) => emitter.emit_alu_mem_disp(
@@ -277,17 +376,28 @@ impl X86_64Lowerer {
         };
         let second_is_state = second_register.is_some_and(|index| live(index).is_none());
 
+        // The copy of RSP takes the place of its word in the state.
+        if let Some(home) = self.readable(first)
+            && live(first).is_none()
+            && sets_flags
+            && destination.is_none_or(|destination| destination == first)
+        {
+            let frame = self.begin_in_place(&[], false);
+            self.emit_in_place_alu(alu, home, second, frame.state, width);
+            self.emit_in_place_result(destination, frame.state, home);
+            return true;
+        }
+
         // The result replaces a live register that is no other operand.
         if let Some(to) = destination.and_then(live)
             && live(first).is_none()
             && second_register != destination
             && !second_is_state
         {
-            self.emit_in_place_state(to);
-            let mut emitter = X86Emitter::new(&mut self.code);
-            emitter.emit_mov_rm(to, to, slot(first), width);
+            self.emit_in_place_operand(to, first, width);
             match displacement {
                 Some(value) if !sets_flags => {
+                    let mut emitter = X86Emitter::new(&mut self.code);
                     emitter.emit_lea_disp_width(to, to, value, DispSize::Auto, width);
                 }
                 _ => self.emit_in_place_alu(alu, to, second, to, width),
@@ -295,7 +405,7 @@ impl X86_64Lowerer {
             return true;
         }
 
-        let (state, value) = scratch(&[destination, Some(first), second_register]);
+        let operands = [destination, Some(first), second_register];
         // An operand in the state can be the memory operand of the instruction.
         // A 32-bit result has to clear the upper half of its register.
         let in_memory = live(first).is_none()
@@ -310,24 +420,21 @@ impl X86_64Lowerer {
             .filter(|_| sets_flags && second_is_state)
             .filter(|_| destination.is_none_or(|destination| destination == first));
         if in_memory || in_register.is_some() {
-            X86Emitter::new(&mut self.code).emit_push(state);
-            self.emit_in_place_state(state);
+            let frame = self.begin_in_place(&operands, false);
             if let Some(register) = in_register {
-                self.emit_in_place_alu(alu, register, second, state, width);
+                self.emit_in_place_alu(alu, register, second, frame.state, width);
             } else {
-                self.emit_in_place_memory_alu(alu, state, slot(first), second, width);
+                self.emit_in_place_memory_alu(alu, frame.state, slot(first), second, width);
                 if destination.is_some() {
-                    self.emit_in_place_rbp(state, first);
+                    self.emit_in_place_rbp(frame, first);
                 }
             }
-            X86Emitter::new(&mut self.code).emit_pop(state);
+            self.end_in_place(frame);
             return true;
         }
 
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_push(state);
-        emitter.emit_push(value);
-        self.emit_in_place_state(state);
+        let frame = self.begin_in_place(&operands, true);
+        let Frame { state, value, .. } = frame;
         self.emit_in_place_load(value, first, state, width);
         match displacement {
             Some(displacement) if !sets_flags => {
@@ -342,9 +449,7 @@ impl X86_64Lowerer {
             _ => self.emit_in_place_alu(alu, value, second, state, width),
         }
         self.emit_in_place_result(destination, state, value);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_pop(value);
-        emitter.emit_pop(state);
+        self.end_in_place(frame);
         true
     }
 
@@ -396,8 +501,10 @@ impl X86_64Lowerer {
             Some(to) => emitter.emit_mov_rr(to, value, OpWidth::W64),
             None => emitter.emit_mov_mr(state, slot(destination), value, OpWidth::W64),
         }
-        if destination == 5 {
-            emitter.emit_mov_mr(PhysReg::Rbp, 0, value, OpWidth::W64);
+        match destination {
+            4 => self.emit_stack_home_copy(value),
+            5 => emitter.emit_mov_mr(PhysReg::Rbp, 0, value, OpWidth::W64),
+            _ => {}
         }
     }
 
@@ -437,14 +544,10 @@ impl X86_64Lowerer {
 
         // A variable count has to be in RCX.
         let rcx = count_register.map(|_| 1);
-        let (state, value) = scratch(&[Some(destination), Some(source), count_register, rcx]);
+        let operands = [Some(destination), Some(source), count_register, rcx];
         let in_memory = destination == source && live(destination).is_none();
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_push(state);
-        if !in_memory {
-            emitter.emit_push(value);
-        }
-        self.emit_in_place_state(state);
+        let frame = self.begin_in_place(&operands, !in_memory);
+        let Frame { state, value, .. } = frame;
         if !in_memory {
             self.emit_in_place_load(value, source, state, width);
         }
@@ -485,12 +588,11 @@ impl X86_64Lowerer {
         }
         if in_memory {
             self.emit_in_place_zero_upper(state, destination, width);
-            self.emit_in_place_rbp(state, destination);
+            self.emit_in_place_rbp(frame, destination);
         } else {
             self.emit_in_place_result(Some(destination), state, value);
-            X86Emitter::new(&mut self.code).emit_pop(value);
         }
-        X86Emitter::new(&mut self.code).emit_pop(state);
+        self.end_in_place(frame);
         true
     }
 
@@ -506,16 +608,12 @@ impl X86_64Lowerer {
         if !matches!(width, OpWidth::W32 | OpWidth::W64) {
             return false;
         }
-        let (state, value) = scratch(&[Some(destination), Some(source)]);
+        let is_live = live(destination).is_some();
+        let frame = self.begin_in_place(&[Some(destination), Some(source)], !is_live);
+        let Frame { state, value, .. } = frame;
         let result = live(destination).unwrap_or(value);
         let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_push(state);
-        if result == value {
-            emitter.emit_push(value);
-        }
-        self.emit_in_place_state(state);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        if result == value {
+        if !is_live {
             emitter.emit_mov_rm(value, state, slot(destination), width);
         }
         match live(source) {
@@ -529,11 +627,10 @@ impl X86_64Lowerer {
                 width,
             ),
         }
-        if result == value {
+        if !is_live {
             self.emit_in_place_result(Some(destination), state, value);
-            X86Emitter::new(&mut self.code).emit_pop(value);
         }
-        X86Emitter::new(&mut self.code).emit_pop(state);
+        self.end_in_place(frame);
         true
     }
 
@@ -550,8 +647,15 @@ impl X86_64Lowerer {
             return false;
         }
         let index_register = index.map(|(index, _)| index);
-        let in_state = |operand: Option<u8>| operand.filter(|&index| live(index).is_none());
+        let in_state =
+            |operand: Option<u8>| operand.filter(|&index| self.readable(index).is_none());
         let state_operands = [in_state(base), in_state(index_register)];
+
+        // The address is relative to the copy of RSP.
+        if let (Some(to), [None, None]) = (live(destination), state_operands) {
+            self.emit_in_place_address(to, base, index, displacement, width, |_| to);
+            return true;
+        }
 
         // One operand from the state can use the destination as its register.
         if let Some(to) = live(destination)
@@ -559,24 +663,21 @@ impl X86_64Lowerer {
             && base != Some(destination)
             && index_register != Some(destination)
         {
-            self.emit_in_place_state(to);
-            X86Emitter::new(&mut self.code).emit_mov_rm(to, to, slot(from), OpWidth::W64);
+            self.emit_in_place_operand(to, from, OpWidth::W64);
             self.emit_in_place_address(to, base, index, displacement, width, |_| to);
             return true;
         }
 
-        let (state, value) = scratch(&[Some(destination), base, index_register]);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_push(state);
-        emitter.emit_push(value);
-        self.emit_in_place_state(state);
+        let frame = self.begin_in_place(&[Some(destination), base, index_register], true);
+        let Frame { state, value, .. } = frame;
+        let second = frame.lent.unwrap_or(state);
         let mut emitter = X86Emitter::new(&mut self.code);
         // The state pointer is the last register that an operand replaces.
         let registers = match state_operands {
             [Some(base), Some(index)] => {
                 emitter.emit_mov_rm(value, state, slot(base), OpWidth::W64);
-                emitter.emit_mov_rm(state, state, slot(index), OpWidth::W64);
-                [value, state]
+                emitter.emit_mov_rm(second, state, slot(index), OpWidth::W64);
+                [value, second]
             }
             [Some(operand), None] | [None, Some(operand)] => {
                 emitter.emit_mov_rm(value, state, slot(operand), OpWidth::W64);
@@ -587,13 +688,11 @@ impl X86_64Lowerer {
         self.emit_in_place_address(value, base, index, displacement, width, |is_index| {
             registers[usize::from(is_index)]
         });
-        if matches!(state_operands, [Some(_), Some(_)]) {
+        if matches!(state_operands, [Some(_), Some(_)]) && frame.lent.is_none() {
             self.emit_in_place_state(state);
         }
         self.emit_in_place_result(Some(destination), state, value);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_pop(value);
-        emitter.emit_pop(state);
+        self.end_in_place(frame);
         true
     }
 
@@ -608,7 +707,7 @@ impl X86_64Lowerer {
         width: OpWidth,
         loaded: impl Fn(bool) -> PhysReg,
     ) {
-        let base = base.map(|base| live(base).unwrap_or_else(|| loaded(false)));
+        let base = base.map(|base| self.readable(base).unwrap_or_else(|| loaded(false)));
         let mut emitter = X86Emitter::new(&mut self.code);
         match (base, index) {
             (Some(base), None) => {

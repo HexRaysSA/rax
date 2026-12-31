@@ -5,7 +5,7 @@
 //! rounding, flushing, default-NaN, and NaN propagation are exact without ever
 //! mutating host MXCSR.
 
-use crate::interpret::{ArmFpOperation, SmirInterpreter, arm_fp_rounding};
+use crate::interpret::{ArmFpOperation, SmirInterpreter, aarch64_fp_control, arm_fp_rounding};
 use rax_smir::abi::aarch64::x86_64::{
     A64FpOpCode, A64SimdOpCode, decode_fp_precision, decode_int_width_bits, decode_round_mode,
     decode_shift_op, decode_vec_cmp, decode_vec_permute, decode_vec_reduce, decode_vec_unary,
@@ -48,7 +48,7 @@ pub unsafe extern "C" fn aarch64_x86_fp_helper(
     let Some((op, prec_tag, prec2_or_width, round_tag, flag)) = unpack_fp_desc(desc) else {
         return 0;
     };
-    let control = st.fpcr as u32;
+    let control = aarch64_fp_control(st.fpcr as u32);
 
     let (result, status): (u64, u32) = match op {
         A64FpOpCode::FAdd
@@ -468,7 +468,7 @@ pub unsafe extern "C" fn aarch64_x86_simd_helper(
     let Some(op) = A64SimdOpCode::from_u64(op_code) else {
         return 0;
     };
-    let control = st.fpcr as u32;
+    let control = aarch64_fp_control(st.fpcr as u32);
     let src1 = io.src1;
     let src2 = io.src2;
     let src3 = io.src3;

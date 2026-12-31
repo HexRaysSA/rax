@@ -8,20 +8,18 @@
 use crate::abi::aarch64::Aarch64GuestRegs;
 use crate::abi::aarch64::x86_guest::X86A64ExtState;
 use crate::ir::ops::{
-    OpKind, SmirOp, X86ControlReg, X86SystemSelector, X86SystemSelectorStoreOp,
-    X86SystemSelectorTarget,
+    OpKind, SmirOp, X86ControlReg, X86DebugReg, X86DescriptorTable, X86DescriptorTableStoreOp,
+    X86MonitorMwaitOp, X86SmswOp, X86SmswTarget, X86SystemSelector, X86SystemSelectorStoreOp,
+    X86SystemSelectorTarget, X86WaitPkgOp,
 };
 use crate::ir::types::{ArchReg, MemWidth, OpWidth, VReg, X86Reg};
 use crate::lower::LowerError;
 
-use super::asm::Logic;
+use super::asm::{Logic, ZR};
 use super::entry::extension;
-use super::memory::{Source, access_size};
+use super::memory::{HostAddress, Source, access_size};
 use super::system::{FLAGS_SHADOW, rflags};
-use super::thunks::BUDGET;
-use super::{
-    READ_TLB, REMAINING, RegionEmitter, S0, S1, STATE, WRITE_TLB, scalar_bits, unsupported,
-};
+use super::{READ_TLB, RegionEmitter, S0, S1, STATE, WRITE_TLB, scalar_bits, unsupported};
 
 /// log2 of the size of a selector in memory.
 const SELECTOR_SIZE: u32 = 1;
@@ -40,8 +38,10 @@ fn base_offset(base: VReg) -> Result<usize, LowerError> {
     }
 }
 
-/// Offset of a selector that every privilege level can read.
-fn selector_offset(selector: X86SystemSelector) -> Result<usize, LowerError> {
+/// Offset of a selector, and the right to read it if not every privilege level
+/// has it.
+fn selector_offset(selector: X86SystemSelector) -> (usize, Option<u64>) {
+    let system = extension(X86A64ExtState::SYSTEM_SELECTORS_OFFSET);
     let index = match selector {
         X86SystemSelector::Es => 0,
         X86SystemSelector::Cs => 1,
@@ -49,11 +49,15 @@ fn selector_offset(selector: X86SystemSelector) -> Result<usize, LowerError> {
         X86SystemSelector::Ds => 3,
         X86SystemSelector::Fs => 4,
         X86SystemSelector::Gs => 5,
-        X86SystemSelector::Ldtr | X86SystemSelector::Tr => {
-            return Err(unsupported("system segment selector"));
+        X86SystemSelector::Ldtr => {
+            return (system, Some(X86A64ExtState::RIGHT_STORE_SELECTOR));
+        }
+        X86SystemSelector::Tr => {
+            return (system + 2, Some(X86A64ExtState::RIGHT_STORE_SELECTOR));
         }
     };
-    Ok(extension(X86A64ExtState::SELECTORS_OFFSET) + 2 * index)
+    let offset = extension(X86A64ExtState::SELECTORS_OFFSET) + 2 * index;
+    (offset, None)
 }
 
 impl RegionEmitter<'_> {
@@ -84,7 +88,23 @@ impl RegionEmitter<'_> {
             OpKind::SetAC { value } => self.emit_set_alignment_check(*value),
             OpKind::X86SwapGs { .. } => self.emit_swapgs(),
             OpKind::X86ReadControl { dst, control } => self.emit_read_control(*dst, *control)?,
+            OpKind::X86ReadDebug { dst, debug } => self.emit_read_debug(*dst, *debug)?,
+            OpKind::X86Clts => self.emit_clear_task_switched(),
+            OpKind::X86ReadPid { dst } => {
+                self.asm
+                    .ldr(3, S0, STATE, extension(X86A64ExtState::TSC_AUX_OFFSET));
+                self.write_value(*dst, S0, 64)?;
+            }
             OpKind::X86SystemSelectorStore(store) => self.emit_selector_store(store)?,
+            OpKind::X86Smsw(store) => self.emit_status_word_store(store)?,
+            OpKind::X86DescriptorTableStore(store) => self.emit_table_store(store)?,
+            OpKind::X86MonitorMwait(monitor) => self.emit_monitor_mwait(monitor)?,
+            OpKind::X86WaitPkg(wait) => self.emit_user_wait(wait)?,
+            OpKind::X86XGetBv {
+                dst_low,
+                dst_high,
+                selector,
+            } => self.emit_read_extended_control(*dst_low, *dst_high, *selector)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -121,11 +141,7 @@ impl RegionEmitter<'_> {
         debug_assert!(encoded);
         self.asm.str(3, S1, STATE, FLAGS_SHADOW);
         self.asm.ubfx(true, S0, S0, rflags::IF.trailing_zeros(), 1);
-        let count = u64::from(self.state.retired) + 1;
-        self.asm.ldr(3, S1, STATE, BUDGET);
-        self.asm.sub(true, S1, S1, REMAINING);
-        let encoded = self.asm.try_addsub_imm(true, false, false, S1, S1, count);
-        debug_assert!(encoded, "region size fits an immediate");
+        self.emit_retired_count(S1, self.state.retired + 1);
         // If IF was set, a count that has passed.
         self.asm.addsub(true, true, false, S1, S1, S0, 1);
         let shadow = extension(X86A64ExtState::INTERRUPT_SHADOW_OFFSET);
@@ -200,10 +216,155 @@ impl RegionEmitter<'_> {
         Ok(())
     }
 
-    /// MOV r/m, Sreg and PUSH Sreg.
+    fn emit_read_debug(&mut self, dst: VReg, debug: X86DebugReg) -> Result<(), LowerError> {
+        let index = match debug {
+            X86DebugReg::Dr0 => 0,
+            X86DebugReg::Dr1 => 1,
+            X86DebugReg::Dr2 => 2,
+            X86DebugReg::Dr3 => 3,
+            // CR4.DE decides whether they are DR6 and DR7 or undefined.
+            X86DebugReg::Dr4 | X86DebugReg::Dr5 => return Err(unsupported("alias of DR6 or DR7")),
+            X86DebugReg::Dr6 => 6,
+            X86DebugReg::Dr7 => 7,
+        };
+        self.require_right(X86A64ExtState::RIGHT_READ_DEBUG);
+        let registers = extension(X86A64ExtState::DEBUG_REGISTERS_OFFSET);
+        self.asm.ldr(3, S0, STATE, registers + 8 * index);
+        let bits = if self.options.mode32 { 32 } else { 64 };
+        self.write_value(dst, S0, bits)?;
+        Ok(())
+    }
+
+    /// CLTS. Native code depends on CR0.TS, so the runtime clears it. Without it
+    /// the instruction does nothing.
+    fn emit_clear_task_switched(&mut self) {
+        const TASK_SWITCHED: u64 = 1 << 3;
+        self.require_right(X86A64ExtState::RIGHT_READ_CONTROL);
+        self.asm
+            .ldr(3, S0, STATE, extension(X86A64ExtState::CR0_OFFSET));
+        let encoded = self
+            .asm
+            .try_logic_imm(true, Logic::And, S0, S0, TASK_SWITCHED);
+        debug_assert!(encoded, "a single bit fits a logical immediate");
+        let is_set = self.cold_callout(None);
+        self.asm.cbnz(true, S0, is_set);
+    }
+
+    /// SMSW, which stores the low 16 bits of CR0 in memory and as many as fit in
+    /// a register.
+    fn emit_status_word_store(&mut self, store: &X86SmswOp) -> Result<(), LowerError> {
+        const WORD: u32 = 1;
+        self.require_apx(store.requires_apx)?;
+        self.require_right(X86A64ExtState::RIGHT_STORE_SYSTEM);
+        let offset = extension(X86A64ExtState::CR0_OFFSET);
+        match &store.target {
+            X86SmswTarget::Register { dst, width } => {
+                self.asm.ldr(3, S0, STATE, offset);
+                self.write_value(*dst, S0, scalar_bits(*width)?)?;
+            }
+            X86SmswTarget::Memory { addr } => {
+                let address = self.effective_address(addr)?;
+                let value = self.alloc_temp()?;
+                self.asm.ldr(3, value, STATE, offset);
+                self.emit_store(&address, WORD, Source::Reg(value))?;
+                self.free_temp(value);
+            }
+        }
+        Ok(())
+    }
+
+    /// SGDT and SIDT, which store the limit in 2 bytes and the base behind it. The
+    /// runtime stores an operand near the end of a page.
+    fn emit_table_store(&mut self, store: &X86DescriptorTableStoreOp) -> Result<(), LowerError> {
+        const LIMIT_SIZE: u32 = 1;
+        self.require_apx(store.requires_apx)?;
+        self.require_right(X86A64ExtState::RIGHT_STORE_SYSTEM);
+        let index = match store.table {
+            X86DescriptorTable::Gdt => 0,
+            X86DescriptorTable::Idt => 1,
+        };
+        let limit = extension(X86A64ExtState::DESCRIPTOR_TABLES_OFFSET) + 16 * index;
+        // The smallest power of two that contains the operand.
+        let (base_size, range) = if self.options.mode32 { (2, 3) } else { (3, 4) };
+        let address = self.effective_address(&store.addr)?;
+        let target = self.alloc_temp()?;
+        self.emit_range_address(&address, range, true, target)?;
+        let value = self.alloc_temp()?;
+        self.asm.ldr(3, value, STATE, limit);
+        let host = HostAddress::register(target);
+        self.emit_host_store(host, LIMIT_SIZE, Source::Reg(value), None);
+        self.asm.ldr(3, value, STATE, limit + 8);
+        let host = HostAddress::displaced(target, 1 << LIMIT_SIZE);
+        self.emit_host_store(host, base_size, Source::Reg(value), None);
+        self.free_temp(value);
+        self.free_temp(target);
+        Ok(())
+    }
+
+    /// MONITOR and MWAIT, neither of which has extensions in RCX. MONITOR has the
+    /// order and the faults of a load of one byte (Intel SDM Vol. 2B). MWAIT can
+    /// end its wait at any time, and does so at once.
+    fn emit_monitor_mwait(&mut self, monitor: &X86MonitorMwaitOp) -> Result<(), LowerError> {
+        self.require_right(X86A64ExtState::RIGHT_MONITOR);
+        let extensions = self.read(monitor.rcx, S0)?;
+        let refused = self.cold_callout(None);
+        self.asm.cbnz(!self.options.mode32, extensions, refused);
+        if let Some(address) = &monitor.addr {
+            let address = self.effective_address(address)?;
+            self.emit_load(&address, 0, false, S0)?;
+        }
+        Ok(())
+    }
+
+    /// UMONITOR, UMWAIT and TPAUSE. The waits return at once and clear the status
+    /// flags, because an event that depends on the implementation can end them.
+    fn emit_user_wait(&mut self, wait: &X86WaitPkgOp) -> Result<(), LowerError> {
+        const RESERVED: u64 = 0xFFFF_FFFE;
+        let control = match wait {
+            X86WaitPkgOp::Umonitor { addr, .. } => {
+                let address = self.effective_address(addr)?;
+                return self.emit_load(&address, 0, false, S0);
+            }
+            X86WaitPkgOp::Umwait { control, .. } | X86WaitPkgOp::Tpause { control, .. } => *control,
+        };
+        self.require_right(X86A64ExtState::RIGHT_WAIT);
+        let control = self.read(control, S0)?;
+        let encoded = self
+            .asm
+            .try_logic_imm(false, Logic::And, S0, control, RESERVED);
+        debug_assert!(encoded, "a run of ones fits a logical immediate");
+        let refused = self.cold_callout(None);
+        self.asm.cbnz(false, S0, refused);
+        self.emit_flags_from_image(ZR);
+        Ok(())
+    }
+
+    /// XGETBV of XCR0. The runtime determines which components are in use.
+    fn emit_read_extended_control(
+        &mut self,
+        low: VReg,
+        high: VReg,
+        selector: VReg,
+    ) -> Result<(), LowerError> {
+        self.require_right(X86A64ExtState::RIGHT_READ_EXTENDED_CONTROL);
+        let selector = self.read(selector, S0)?;
+        let other = self.cold_callout(None);
+        self.asm.cbnz(false, selector, other);
+        let offset = extension(X86A64ExtState::XCR0_OFFSET);
+        self.asm.ldr(2, S0, STATE, offset);
+        self.write_value(low, S0, 32)?;
+        self.asm.ldr(2, S0, STATE, offset + 4);
+        self.write_value(high, S0, 32)?;
+        Ok(())
+    }
+
+    /// MOV r/m, Sreg, PUSH Sreg, SLDT and STR.
     fn emit_selector_store(&mut self, store: &X86SystemSelectorStoreOp) -> Result<(), LowerError> {
         self.require_apx(store.requires_apx)?;
-        let offset = selector_offset(store.selector)?;
+        let (offset, right) = selector_offset(store.selector);
+        if let Some(right) = right {
+            self.require_right(right);
+        }
         match &store.target {
             X86SystemSelectorTarget::Register { dst, width } => {
                 self.asm.ldr(SELECTOR_SIZE, S0, STATE, offset);

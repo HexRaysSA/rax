@@ -4,7 +4,9 @@ use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
 use super::super::{x86_add_f32_bits, x86_add_f64_bits, x86_sub_f32_bits, x86_sub_f64_bits};
+use super::xsave::StateTransfer;
 use crate::cpu::{InsnContext, X86_64Vcpu};
+use crate::decode::Operand;
 use crate::execute;
 use crate::flags;
 use crate::linear::is_canonical_range;
@@ -12,18 +14,7 @@ use rax_model_x86_64::simd::estimate::{
     rcp_packed_f32, rcp_scalar_f32, rsqrt_packed_f32, rsqrt_scalar_f32,
 };
 
-const CR4_OSXSAVE: u64 = 1 << 18;
-
 impl X86_64Vcpu {
-    #[inline(always)]
-    fn require_cr4_osxsave_for_ud(&mut self) -> Result<bool> {
-        if self.sregs.cr4 & CR4_OSXSAVE == 0 {
-            self.inject_undefined_instruction()?;
-            return Ok(false);
-        }
-        Ok(true)
-    }
-
     pub(crate) fn execute_sse_add(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
         execute::simd::sse_add(self, ctx)
     }
@@ -1085,9 +1076,20 @@ impl X86_64Vcpu {
         let reg = (modrm >> 3) & 0x7;
 
         match reg {
-            // XRSTORS, XSAVEC and XSAVES accept none of these prefixes.
-            3..=5 if ctx.operand_size_override || ctx.rep_prefix.is_some() => {
-                self.inject_undefined_instruction()
+            1 => {
+                // CMPXCHG8B/CMPXCHG16B - Compare and exchange
+                self.execute_cmpxchg8b_16b(ctx)
+            }
+            // XRSTORS, XSAVEC and XSAVES
+            3..=5 => {
+                let Some(transfer) = StateTransfer::in_group_9(ctx, reg) else {
+                    return self.inject_undefined_instruction();
+                };
+                let (_, Operand::Memory(operand)) = ctx.parse_modrm(self)? else {
+                    return self.inject_undefined_instruction();
+                };
+                let length = ctx.cursor as u64;
+                self.execute_state_transfer(transfer, &operand, ctx.any_rex_w(), length)
             }
             6 if ctx.rep_prefix == Some(0xF3) => {
                 // SENDUIPI requires User Interrupts. The emulator does not
@@ -1095,192 +1097,10 @@ impl X86_64Vcpu {
                 // RDRAND.
                 self.inject_undefined_instruction()
             }
-            6 => {
-                // RDRAND - Read random number
-                self.execute_rdrand(ctx)
-            }
-            7 => {
-                // F3 0F C7 /7 = RDPID, 0F C7 /7 = RDSEED
-                if ctx.rep_prefix == Some(0xF3) {
-                    self.execute_rdpid(ctx)
-                } else {
-                    self.execute_rdseed(ctx)
-                }
-            }
-            1 => {
-                // CMPXCHG8B/CMPXCHG16B - Compare and exchange
-                self.execute_cmpxchg8b_16b(ctx)
-            }
-            3 => {
-                // XRSTORS - Restore processor extended states supervisor.
-                if !self.require_cr4_osxsave_for_ud()? {
-                    return Ok(None);
-                }
-                if !self.require_cr0_ts_clear_for_nm()? {
-                    return Ok(None);
-                }
-                self.execute_xrstors(ctx)
-            }
-            4 => {
-                // XSAVEC - Save processor extended states with compaction.
-                if !self.require_cr4_osxsave_for_ud()? {
-                    return Ok(None);
-                }
-                if !self.require_cr0_ts_clear_for_nm()? {
-                    return Ok(None);
-                }
-                self.execute_xsave_compacted(ctx, false)
-            }
-            5 => {
-                // XSAVES - Save processor extended states supervisor.
-                if !self.require_cr4_osxsave_for_ud()? {
-                    return Ok(None);
-                }
-                if !self.require_cr0_ts_clear_for_nm()? {
-                    return Ok(None);
-                }
-                self.execute_xsave_compacted(ctx, true)
-            }
+            7 if ctx.rep_prefix == Some(0xF3) => execute::system::rdpid(self, ctx),
+            6 | 7 => execute::system::random(self, ctx, reg == 7),
             _ => self.inject_undefined_instruction(),
         }
-    }
-
-    /// RDRAND - Read random number
-    fn execute_rdrand(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        let (_, rm, is_memory, _, _) = self.decode_modrm(ctx)?;
-
-        if is_memory {
-            return self.inject_undefined_instruction();
-        }
-
-        // Determine operand size
-        let size = if ctx.any_rex_w() {
-            8
-        } else if ctx.operand_size_override {
-            2
-        } else {
-            4
-        };
-
-        // Generate pseudo-random number for emulation
-        // Using RDTSC-like approach with system time
-        let random_value: u64 = rax_core::time::system_now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0x12345678DEADBEEF)
-            .wrapping_mul(0x5851F42D4C957F2D)
-            .wrapping_add(self.regs.rip);
-
-        // Write to destination register
-        match size {
-            2 => {
-                let val = (random_value & 0xFFFF) as u16;
-                self.set_reg(rm, val as u64, 2);
-            }
-            4 => {
-                let val = (random_value & 0xFFFFFFFF) as u32;
-                self.set_reg(rm, val as u64, 4);
-            }
-            8 => {
-                self.set_reg(rm, random_value, 8);
-            }
-            _ => unreachable!(),
-        }
-
-        // Set CF=1 (success), clear OF, SF, ZF, AF, PF
-        // Clear lazy flags BEFORE setting flags directly
-        self.clear_lazy_flags();
-        self.regs.rflags &= !(flags::bits::CF
-            | flags::bits::OF
-            | flags::bits::SF
-            | flags::bits::ZF
-            | flags::bits::AF
-            | flags::bits::PF);
-        self.regs.rflags |= flags::bits::CF;
-
-        self.regs.rip += ctx.cursor as u64;
-        Ok(None)
-    }
-
-    /// RDSEED - Read random seed
-    fn execute_rdseed(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        let (_, rm, is_memory, _, _) = self.decode_modrm(ctx)?;
-
-        if is_memory {
-            return self.inject_undefined_instruction();
-        }
-
-        // Determine operand size
-        let size = if ctx.any_rex_w() {
-            8
-        } else if ctx.operand_size_override {
-            2
-        } else {
-            4
-        };
-
-        // Generate pseudo-random seed for emulation
-        // Using RDTSC-like approach with system time
-        let random_value: u64 = rax_core::time::system_now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0xDEADBEEF12345678)
-            .wrapping_mul(0x2545F4914F6CDD1D)
-            .wrapping_add(self.regs.rip);
-
-        // Write to destination register
-        match size {
-            2 => {
-                let val = (random_value & 0xFFFF) as u16;
-                self.set_reg(rm, val as u64, 2);
-            }
-            4 => {
-                let val = (random_value & 0xFFFFFFFF) as u32;
-                self.set_reg(rm, val as u64, 4);
-            }
-            8 => {
-                self.set_reg(rm, random_value, 8);
-            }
-            _ => unreachable!(),
-        }
-
-        // Set CF=1 (success), clear OF, SF, ZF, AF, PF
-        // Clear lazy flags BEFORE setting flags directly
-        self.clear_lazy_flags();
-        self.regs.rflags &= !(flags::bits::CF
-            | flags::bits::OF
-            | flags::bits::SF
-            | flags::bits::ZF
-            | flags::bits::AF
-            | flags::bits::PF);
-        self.regs.rflags |= flags::bits::CF;
-
-        self.regs.rip += ctx.cursor as u64;
-        Ok(None)
-    }
-
-    /// RDPID - Read Processor ID (F3 0F C7 /7)
-    /// Reads IA32_TSC_AUX MSR into destination register.
-    /// Does not modify flags.
-    fn execute_rdpid(&mut self, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-        let (_, rm, is_memory, _, _) = self.decode_modrm(ctx)?;
-
-        if is_memory {
-            return self.inject_undefined_instruction();
-        }
-
-        // RDPID reads IA32_TSC_AUX MSR. Fresh vCPUs default it to zero, but
-        // WRMSR can update it and RDTSCP must observe the same value.
-        let tsc_aux = self.tsc_aux as u64;
-
-        // RDPID always uses 32-bit operand size (writes to r32, zeros upper 32 bits)
-        // unless REX.W is present, then it uses 64-bit
-        let size = if ctx.any_rex_w() { 8 } else { 4 };
-        self.set_reg(rm, tsc_aux, size);
-
-        // RDPID does NOT modify flags
-        self.regs.rip += ctx.cursor as u64;
-        Ok(None)
     }
 
     /// CMPXCHG8B/CMPXCHG16B - Compare and exchange bytes.

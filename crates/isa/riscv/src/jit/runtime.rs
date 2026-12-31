@@ -1,13 +1,15 @@
 //! Finds, enters and leaves native code.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rax_core::sync::kick::kick_bits;
 use rax_model_riscv::{Insn, Priv, RiscVExit, Trap};
+use rax_smir::abi::riscv::RvChainEntry;
 use rax_smir::abi::riscv::registers::RiscVGuestRegs;
 use rax_smir::optimize::OptLevel;
 
-use super::cache::{RegionKey, SingleKey};
+use super::cache::{RegionKey, SingleKey, region_of};
 use super::context::JitContext;
 use super::helpers::new_guest_registers;
 use super::region::{Limits, Region, RegionCompiler};
@@ -15,7 +17,7 @@ use super::shared;
 use super::source::CodeReader;
 use super::tlb::PAGE_OFFSET;
 use crate::cpu::RiscVCpu;
-use crate::memory::{Access, Sv39};
+use crate::memory::{ACCESS_RULES, Access, Sv39};
 
 /// Arrivals at a PC before the code there is compiled.
 const HOT_THRESHOLD: u32 = 16;
@@ -27,9 +29,11 @@ const PROFILED_ARRIVALS: u32 = 4;
 /// What an arrival counts that the control flow of the guest caused.
 const ARRIVAL_WEIGHT: u32 = 8;
 /// What an arrival counts between the end of a native burst, which its budget
-/// determines, and the next region. This code usually belongs to a region that
-/// the guest enters elsewhere, and any of its blocks can be the last of a burst.
-const RESUMPTION_WEIGHT: u32 = 1;
+/// determines, and the next region, unless a backward jump led there. This code
+/// belongs to a region that the guest enters elsewhere, and any of its blocks
+/// can be the last of a burst. A region that starts at such a block has loops
+/// with several entries. The start of a loop makes a better region.
+const RESUMPTION_WEIGHT: u32 = 0;
 /// Instructions of a procedure that is compiled again for each of its callers.
 const SMALL_PROCEDURE: usize = 32;
 /// Instructions between two samples of the region that the hart runs.
@@ -115,6 +119,9 @@ pub enum NativeOutcome {
     /// An instruction left the hart: a delivered trap, `ecall`, `ebreak` or
     /// `wfi`.
     Exit(RiscVExit),
+    /// The last instruction, at this address, accessed a device. Execution can
+    /// continue at the PC when the embedder has sampled the inputs of the hart.
+    Device(u64),
 }
 
 /// Result of one native burst.
@@ -168,10 +175,19 @@ impl RiscVCpu {
             .map(Sv39::fetch_identity)
     }
 
-    /// The chain context of the hart's current fetch address space.
+    /// The chain context in which the hart fetches instructions.
     pub(super) fn fetch_context(&mut self) -> u64 {
-        let space = self.fetch_space();
-        self.jit.context(space)
+        let Some(space) = self.fetch_space() else {
+            return self.jit.spaces.untranslated_context();
+        };
+        let entry = self
+            .jit
+            .address_space(space.satp(), self.mstatus & ACCESS_RULES);
+        let fields = match space.privilege() {
+            Priv::User => entry.user,
+            _ => entry.supervisor,
+        };
+        fields.chain_context
     }
 
     /// Account for code and address space changes since the last burst.
@@ -195,8 +211,19 @@ impl RiscVCpu {
             // Direct store pointers may have become invalid as well.
             self.jit.tlbs.flush();
         }
+        self.jit.look_at_distances(self.instret);
         for host in self.jit.take_released() {
             self.mem.unwatch_code_page(host as *const u8);
+        }
+    }
+
+    /// Have native code compared with memory before it runs again, as FENCE.I
+    /// requires it, unless nobody has written to its pages since the last time.
+    pub(crate) fn fence_native_code(&mut self) {
+        let known = self.jit.code_epoch;
+        let is_written = |counter: &AtomicU64| counter.load(Ordering::SeqCst) != known;
+        if self.jit.has_unwatched_code() || self.mem.code_epoch_counter().is_none_or(is_written) {
+            self.jit.invalidate_code();
         }
     }
 
@@ -215,7 +242,7 @@ impl RiscVCpu {
             return Some(region);
         }
         let mut compiles = policy.compiles();
-        if !policy.eager && !self.jit.was_chained(pc) {
+        if !policy.eager && !self.jit.was_chained(pc, context) {
             let sequential = self
                 .jit
                 .declined
@@ -226,7 +253,8 @@ impl RiscVCpu {
             }
             self.jit.skipped = 0;
             if !self.jit.has_region(pc) {
-                let weight = if self.jit.resumes {
+                let jumps_back = self.jit.declined.is_some_and(|declined| pc <= declined);
+                let weight = if self.jit.resumes && !jumps_back {
                     RESUMPTION_WEIGHT
                 } else {
                     ARRIVAL_WEIGHT
@@ -270,8 +298,8 @@ impl RiscVCpu {
             if current && !unsuitable {
                 region.compared.set(generation);
                 self.jit.stats.cache_hits += 1;
-                let pages: Vec<_> = reader.translated_pages().collect();
-                return self.jit.chain(&key, context, &pages);
+                let pages = reader.translated_pages();
+                return self.jit.chain(&key, context, pages).map(region_of);
             }
             replaced = self.jit.remove(&key).filter(|_| current);
         }
@@ -303,6 +331,10 @@ impl RiscVCpu {
             .filter(|compiler| compiler.matches(&self.cfg, translates))
             .unwrap_or_else(|| RegionCompiler::new(self.cfg, translates));
         compiler.set_entry_vtype(self.vtype, replaced.as_deref());
+        // On x86-64 hosts, the comparisons cost more than the early addresses gain.
+        // That was measured below Rosetta only.
+        let expects_distances = cfg!(target_arch = "aarch64") && self.jit.distances.are_used();
+        compiler.set_expected_distances(expects_distances);
         // Stops are particular to a hart.
         let shares = self.jit.stops().is_empty();
         let mut code = None;
@@ -359,9 +391,9 @@ impl RiscVCpu {
         }
         region.compared.set(generation);
         self.jit.stats.cache_hits += 1;
-        let pages: Vec<_> = reader.translated_pages().collect();
-        self.jit.chain(&key, context, &pages)?;
-        self.jit.chain_entry(pc)
+        let pages = reader.translated_pages();
+        let entry: *const RvChainEntry = self.jit.chain(&key, context, pages)?;
+        Some(entry as usize as u64)
     }
 
     /// Watch the pages of a new region and make it available.
@@ -391,8 +423,8 @@ impl RiscVCpu {
         for (page, host) in watched {
             if !host.is_null() {
                 self.mem.watch_code_page(host);
-                self.jit.set_watched(page, host as usize);
             }
+            self.jit.set_watched(page, host as usize);
         }
         // Another hart can have written the code before the watch.
         let mut reader = CodeReader::new(self.mem.as_ref(), space);
@@ -400,14 +432,14 @@ impl RiscVCpu {
             return None;
         }
         region.compared.set(self.jit.code_generation);
-        let pages: Vec<_> = reader.translated_pages().collect();
         // The hart will not interpret this code before it compiles regions that
         // overlap it.
         for pc in region.code.instructions() {
             self.jit.executed.insert(pc);
         }
         self.jit.insert(key, region);
-        self.jit.chain(&key, context, &pages)
+        let pages = reader.translated_pages();
+        self.jit.chain(&key, context, pages).map(region_of)
     }
 
     /// Run `session` while the hart may use store pointers. Other harts can
@@ -431,6 +463,7 @@ impl RiscVCpu {
     /// Run native code from the PC for at most `budget` instructions. The
     /// caller has taken pending interrupts.
     pub(super) fn run_native(&mut self, budget: u64, policy: &Policy) -> NativeRun {
+        self.jit.left = None;
         self.synchronize_code();
         let Some(region) = self.find_region(policy) else {
             self.jit.declined = Some(self.pc);
@@ -469,26 +502,47 @@ impl RiscVCpu {
         self.jit.unsampled = 0;
         region.sample(departs);
         if region.is_unsuitable(self.vtype) {
-            self.jit.unchain(region.code.entry_pc);
+            self.jit.unchain(region.code.entry_pc, region);
         }
     }
 
-    /// [`run_native`](Self::run_native), continued in the handlers of traps and
+    /// [`run_native`](Self::run_native), continued behind instructions that
+    /// native code leaves to the runtime, and in the handlers of traps and
     /// environment calls as far as `policy` lets the hart enter them itself.
     pub(super) fn run_handlers(&mut self, budget: u64, policy: &Policy) -> NativeRun {
         let mut consumed = 0;
         loop {
-            let run = self.run_native(budget - consumed, policy);
+            let mut run = self.run_native(budget - consumed, policy);
             consumed += run.consumed;
-            let enters_handler = match run.outcome {
+            let mut has_passed = false;
+            let mut ends_slice = false;
+            if let Some(insn) = self.jit.left.take()
+                && consumed < budget
+            {
+                run.outcome = match self.step_left(&insn, policy) {
+                    Some(step) => {
+                        consumed += 1;
+                        has_passed = step.outcome == NativeOutcome::Boundary;
+                        ends_slice = step.ends_slice;
+                        step.outcome
+                    }
+                    // The embedder acts first and then tries again.
+                    None if consumed != 0 => NativeOutcome::Boundary,
+                    None => NativeOutcome::Interpret,
+                };
+            }
+            let goes_on = match run.outcome {
                 // The trap is delivered already.
-                NativeOutcome::Exit(RiscVExit::Trap(_)) => policy.continues_in_handlers,
+                NativeOutcome::Exit(RiscVExit::Trap(_)) => {
+                    policy.continues_in_handlers && !ends_slice
+                }
                 NativeOutcome::Exit(RiscVExit::Ecall) => self.enters_call_handler(policy),
-                NativeOutcome::Boundary | NativeOutcome::Interpret | NativeOutcome::Exit(_) => {
+                NativeOutcome::Boundary => has_passed,
+                NativeOutcome::Interpret | NativeOutcome::Exit(_) | NativeOutcome::Device(_) => {
                     false
                 }
             };
-            if !enters_handler {
+            if !goes_on {
                 return NativeRun { consumed, ..run };
             }
             if run.outcome == NativeOutcome::Exit(RiscVExit::Ecall) {
@@ -548,7 +602,7 @@ impl RiscVCpu {
         };
         state.region_token = entry.region as usize as u64;
         state.jump_pc = RiscVGuestRegs::NO_JUMP;
-        let (base_cycle, base_instret) = (self.cycle, self.instret);
+        let (base_cycle, instret) = (self.cycle, self.instret);
         let mut context = JitContext {
             cpu: self,
             state: &raw mut *state,
@@ -559,17 +613,16 @@ impl RiscVCpu {
             continues_in_handlers: policy.continues_in_handlers,
             deliver: policy.deliver,
             base_cycle,
-            base_instret,
             fault: None,
             exit: None,
             replay: false,
+            ends_slice: false,
             callouts: 0,
-            trapped: 0,
             undo,
         };
         context.publish_translation();
         context.publish_reservation();
-        context.publish_counters();
+        context.publish_counters(instret);
         if policy.defers_devices {
             context.cpu().mem.defer_device_access(true);
         }
@@ -620,7 +673,7 @@ impl RiscVCpu {
         deliver: Deliver,
     ) -> NativeRun {
         self.import_state(state);
-        // Generated code counts instructions that a callout trapped as well.
+        // Generated code counts instructions that entered a handler as well.
         let mut consumed = state.retired_count;
         if state.exit_reason != RiscVGuestRegs::EXIT_TRAP {
             self.account_native(context, consumed, consumed);
@@ -638,8 +691,19 @@ impl RiscVCpu {
         let region = unsafe { &*(state.region_token as usize as *const Region) };
         let position = region.code.position(pc);
         debug_assert!(position.is_some(), "native exit at an unknown PC {pc:#x}");
-        let (preceding, replay_faults) = position.unwrap_or((0, true));
-        consumed += preceding;
+        consumed += position.map_or(0, |position| u64::from(position.preceding));
+        if context.ends_slice
+            && let Some(position) = position
+        {
+            // The store is complete.
+            self.pc = pc.wrapping_add(u64::from(position.length)) & self.xmask();
+            self.account_native(context, consumed + 1, consumed + 1);
+            return NativeRun {
+                consumed: consumed + 1,
+                outcome: NativeOutcome::Device(pc),
+            };
+        }
+        let replay_faults = position.is_none_or(|position| position.replay_faults);
         let raised = match (context.exit, context.fault) {
             _ if context.replay => None,
             (Some(exit), _) => Some(exit),
@@ -650,9 +714,10 @@ impl RiscVCpu {
             if pc == region.code.entry_pc && context.fault.is_none() && !context.replay {
                 region.refuse(self.vtype);
                 if region.is_unsuitable(self.vtype) {
-                    self.jit.unchain(pc);
+                    self.jit.unchain(pc, region);
                 }
             }
+            self.jit.left = region.code.memory_access(pc);
             self.account_native(context, consumed, consumed);
             return NativeRun {
                 consumed,
@@ -670,8 +735,8 @@ impl RiscVCpu {
     }
 
     /// Update the counters after `started` instructions, of which the ones
-    /// after the first `completed` and the ones that trapped in a callout did
-    /// not retire.
+    /// after the first `completed` and the ones that entered a handler did not
+    /// retire.
     fn account_native(&mut self, context: &JitContext, started: u64, completed: u64) {
         self.cycle = context.base_cycle.wrapping_add(started);
         self.instret = context.instret(completed);
@@ -705,6 +770,13 @@ impl RiscVCpu {
                 RiscVExit::Trap(trap)
             }
         }
+    }
+
+    /// Execute `insn`, the instruction at the PC, for native code that has left
+    /// before it.
+    pub(super) fn perform(&mut self, insn: &Insn, deliver: Deliver) -> RiscVExit {
+        self.jit.stats.runtime_instructions += 1;
+        self.interpret_decoded(insn, deliver)
     }
 
     fn interpret_decoded(&mut self, insn: &Insn, deliver: Deliver) -> RiscVExit {
@@ -774,7 +846,7 @@ impl RiscVCpu {
             fast_tlb: false,
         };
         match self.enter_native(&entry, &policy, None).0.outcome {
-            NativeOutcome::Boundary => RiscVExit::Continue,
+            NativeOutcome::Boundary | NativeOutcome::Device(_) => RiscVExit::Continue,
             NativeOutcome::Exit(exit) => exit,
             NativeOutcome::Interpret => self.interpret_decoded(&insn, deliver),
         }
@@ -801,12 +873,15 @@ impl RiscVCpu {
             let run = self.run_native(remaining, policy);
             remaining -= run.consumed;
             match run.outcome {
-                NativeOutcome::Boundary => continue,
+                NativeOutcome::Boundary | NativeOutcome::Device(_) => continue,
                 NativeOutcome::Exit(exit) => return exit,
                 NativeOutcome::Interpret if remaining == 0 => break,
                 NativeOutcome::Interpret => {}
             }
-            let exit = self.interpret(policy.deliver);
+            let exit = match self.jit.left.take() {
+                Some(insn) => self.perform(&insn, policy.deliver),
+                None => self.interpret(policy.deliver),
+            };
             remaining -= 1;
             if exit != RiscVExit::Continue {
                 return exit;

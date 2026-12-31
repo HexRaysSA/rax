@@ -300,8 +300,8 @@ fn writes_csr(insn: &Insn) -> bool {
     matches!(insn.op, Op::Csrrw | Op::Csrrwi) || insn.rs1 != 0
 }
 
-/// Privileged CSRs whose value matters only to an instruction that reads them,
-/// to a counter read or to a trap entry.
+/// Privileged CSRs whose value matters only to an instruction that reads them
+/// or to a trap entry.
 fn is_private_state(csr: u16) -> bool {
     [
         Csr::Sscratch,
@@ -309,13 +309,11 @@ fn is_private_state(csr: u16) -> bool {
         Csr::Sepc,
         Csr::Scause,
         Csr::Stval,
-        Csr::Scounteren,
         Csr::Mscratch,
         Csr::Mtvec,
         Csr::Mepc,
         Csr::Mcause,
         Csr::Mtval,
-        Csr::Mcounteren,
         Csr::Medeleg,
     ]
     .into_iter()
@@ -385,6 +383,15 @@ fn access_policy(insn: &Insn, lifted: &LiftResult) -> Option<bool> {
         return Some(false);
     }
     (stores == 0 && !writes_before_access).then_some(true)
+}
+
+/// Whether the generated code for `insn` accesses memory, itself or in a helper.
+pub(super) fn accesses_memory(insn: &Insn, lifted: &LiftResult) -> bool {
+    const OP_V: u32 = 0x57;
+    lifted.ops.iter().any(|op| match op.kind {
+        OpKind::RvVector { .. } => insn.raw & 0x7f != OP_V,
+        _ => op.kind.reads_memory() || op.kind.writes_memory(),
+    })
 }
 
 /// The stack instructions and T-Head store pairs expand to accesses in the

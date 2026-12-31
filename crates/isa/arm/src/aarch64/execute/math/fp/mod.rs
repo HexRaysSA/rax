@@ -2,6 +2,7 @@
 
 use super::*;
 
+pub(crate) mod alternate;
 mod arithmetic;
 mod classification;
 mod conversion;

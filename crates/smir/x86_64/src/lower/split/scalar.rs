@@ -544,6 +544,7 @@ impl Split<'_> {
         let Operand::State(offset) = staged else {
             unreachable!("the integer is in the state");
         };
+        self.prepare_branch();
         let code = &mut self.lowerer.code;
         code.emit_bytes(&[0x51, 0x9C]); // push rcx; pushfq
         code.emit_bytes(&[0x48, 0x8B, 0x88]); // mov rcx, [rax+disp32]

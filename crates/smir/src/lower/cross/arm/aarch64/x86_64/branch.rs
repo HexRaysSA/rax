@@ -80,7 +80,7 @@ impl Aarch64X86_64Lowerer {
     }
 
     /// Jump to `target` unless it follows.
-    fn emit_jump_to_block(&mut self, target: BlockId, next: Option<BlockId>) {
+    pub(super) fn emit_jump_to_block(&mut self, target: BlockId, next: Option<BlockId>) {
         if next != Some(target) {
             let jump = self.emit_jmp_placeholder();
             self.pending_jumps.push((jump, target));
@@ -196,21 +196,23 @@ impl Aarch64X86_64Lowerer {
             s.emit_exit_to_guest_addr_with_reason(resume_pc, Aarch64GuestRegs::EXIT_REASON_BUDGET);
             Ok(())
         };
+        if let Some(edge) = self.page_edge(target) {
+            return self.emit_page_edge(edge, leave);
+        }
         if self.linked.is_some() {
-            let requested = self.emit_exit_request_check(RHS);
-            let count = self.homes.word(StateWord::RetiredCount);
-            let covered = self.emit_pass_check(RHS, count);
-            if next == Some(target) {
-                let exceeded = self.emit_jcc_placeholder(covered.invert());
-                self.emit_cold_path(vec![requested, exceeded], leave);
-                return Ok(());
-            }
-            // The jump of a loop is the only branch that it takes, so the way out
-            // follows it.
-            let jump = self.emit_jcc_placeholder(covered);
-            self.pending_jumps.push((jump, target));
-            self.patch_all_to_current(&[requested])?;
-            return leave(self);
+            let covered = self.emit_limit_comparison();
+            let exceeded = if next == Some(target) {
+                self.emit_jcc_placeholder(covered.invert())
+            } else {
+                // The jump of a loop is the only branch that it takes.
+                let jump = self.emit_jcc_placeholder(covered);
+                self.pending_jumps.push((jump, target));
+                self.emit_jmp_placeholder()
+            };
+            self.emit_cold_path(vec![exceeded], move |s| {
+                s.emit_raise_or_leave(Some(target), leave)
+            });
+            return Ok(());
         }
         let mut exits = Vec::with_capacity(2);
         if let Some(slot) = self.pointers.exit_request {

@@ -13,14 +13,15 @@
 
 use super::cache::page_of;
 use super::config::TranslationState;
-use super::{PAGE_SIZE, RegionEnv, TranslationScope};
+use super::jumps::Jumps;
+use super::{DataUse, PAGE_SIZE, RegionEnv, TranslationScope};
 use crate::aarch32::memory::tlb::EndedTranslations;
 use rax_smir::abi::aarch32::region::{
-    A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32JumpEntry, A32JumpTable, A32TlbEntry, A32TranslationTable,
+    A32_PAGE_SHIFT, A32_TLB_ENTRIES, A32TlbEntry, A32TranslationTable,
 };
 
 /// Views kept before the one that was used least recently is replaced. Each
-/// has 200 KiB of tables, of which a guest touches a part.
+/// has 300 KiB of tables, of which a guest touches a part.
 const VIEW_LIMIT: usize = 32;
 
 /// The page of the interpreter's open exclusive monitor. A store to it can
@@ -61,8 +62,27 @@ pub(super) fn is_same_section(first: u32, second: u32) -> bool {
     section_of(first) == section_of(second)
 }
 
-/// Pages of RAM without an inline translation that [`Translations`] knows.
+/// Pages of RAM without an inline translation that [`Translations`] knows, and
+/// as many pages of devices.
 const KNOWN_PAGES: usize = 16;
+
+/// The numbers of some pages, by their low bits. An empty slot has a number
+/// that no page has.
+struct PageSet([u32; KNOWN_PAGES]);
+
+impl PageSet {
+    const EMPTY: Self = PageSet([u32::MAX; KNOWN_PAGES]);
+
+    fn contains(&self, page: u32) -> bool {
+        let number = page >> A32_PAGE_SHIFT;
+        self.0[number as usize % KNOWN_PAGES] == number
+    }
+
+    fn insert(&mut self, page: u32) {
+        let number = page >> A32_PAGE_SHIFT;
+        self.0[number as usize % KNOWN_PAGES] = number;
+    }
+}
 
 /// A direct-mapped table of inline translations with the slots in use.
 pub(super) struct Translations {
@@ -70,9 +90,10 @@ pub(super) struct Translations {
     filled: Vec<u16>,
     /// A page that the table does not translate.
     watched: Option<WatchedPage>,
-    /// Numbers of pages at which accesses reach nothing but RAM, by their low
-    /// bits. An empty slot has a number that no page has.
-    known: [u32; KNOWN_PAGES],
+    /// Pages at which accesses reach nothing but RAM.
+    ram: PageSet,
+    /// Pages at which an access has reached a device.
+    devices: PageSet,
     /// Counts the pages filled.
     fills: u64,
 }
@@ -85,7 +106,8 @@ impl Translations {
             }),
             filled: Vec::new(),
             watched: None,
-            known: [u32::MAX; KNOWN_PAGES],
+            ram: PageSet::EMPTY,
+            devices: PageSet::EMPTY,
             fills: 0,
         }
     }
@@ -96,15 +118,31 @@ impl Translations {
 
     /// Whether the page at `page` is known to be RAM.
     pub(super) fn is_ram(&self, page: u32) -> bool {
-        let number = page >> A32_PAGE_SHIFT;
-        self.covers(page) || self.known[number as usize % KNOWN_PAGES] == number
+        self.covers(page) || self.ram.contains(page)
     }
 
     /// Remembers that the page at `page` is RAM.
     pub(super) fn note_ram(&mut self, page: u32) {
-        let number = page >> A32_PAGE_SHIFT;
-        self.known[number as usize % KNOWN_PAGES] = number;
+        self.ram.insert(page);
         self.fills += 1;
+    }
+
+    /// Whether an access to the page at `page` has reached a device. The page
+    /// can be RAM by now, because a guest needs no TLB maintenance after it has
+    /// changed the permissions of a page or the wiring of the board.
+    pub(super) fn is_device(&self, page: u32) -> bool {
+        self.devices.contains(page)
+    }
+
+    /// Remembers that an access to the page at `page` has reached a device.
+    pub(super) fn note_device(&mut self, page: u32) {
+        self.devices.insert(page);
+    }
+
+    /// Forgets which pages are RAM and which belong to devices.
+    fn forget_pages(&mut self) {
+        self.ram = PageSet::EMPTY;
+        self.devices = PageSet::EMPTY;
     }
 
     /// Whether the page that contains `address` has a translation.
@@ -165,7 +203,7 @@ impl Translations {
     }
 
     fn flush(&mut self) {
-        self.known = [u32::MAX; KNOWN_PAGES];
+        self.forget_pages();
         for index in self.filled.drain(..) {
             self.table.entries[usize::from(index)] = A32TlbEntry::EMPTY;
         }
@@ -173,7 +211,7 @@ impl Translations {
 
     /// Drops the translation of the page at `page`.
     fn flush_page(&mut self, page: u32) {
-        self.known = [u32::MAX; KNOWN_PAGES];
+        self.forget_pages();
         if !self.covers(page) {
             return;
         }
@@ -190,7 +228,7 @@ impl Translations {
 
     /// Drops the translations in the section of `address`.
     fn flush_section(&mut self, address: u32) {
-        self.known = [u32::MAX; KNOWN_PAGES];
+        self.forget_pages();
         let entries = &mut self.table.entries;
         self.filled.retain(|&index| {
             let entry = &mut entries[usize::from(index)];
@@ -214,178 +252,6 @@ impl Translations {
             }
         }
         self.fills += 1;
-    }
-}
-
-/// Pages that can have code, by the low bits of their number.
-struct CodePages([u64; Self::BITS / 64]);
-
-impl CodePages {
-    const BITS: usize = 4096;
-
-    fn new() -> Self {
-        CodePages([0; Self::BITS / 64])
-    }
-
-    fn position(page: u32) -> (usize, u64) {
-        let bit = (page >> A32_PAGE_SHIFT) as usize % Self::BITS;
-        (bit / 64, 1 << (bit % 64))
-    }
-
-    fn insert(&mut self, page: u32) {
-        let (word, bit) = Self::position(page);
-        self.0[word] |= bit;
-    }
-
-    fn can_have(&self, page: u32) -> bool {
-        let (word, bit) = Self::position(page);
-        self.0[word] & bit != 0
-    }
-}
-
-/// Jump targets whose code is on several pages that are remembered.
-const SPREAD_LIMIT: usize = 1024;
-
-/// The jump cache with the slots in use.
-pub(super) struct Jumps {
-    table: Box<A32JumpTable>,
-    filled: Vec<u16>,
-    /// Counts the targets inserted.
-    insertions: u64,
-    /// The pages with code behind the targets.
-    pages: CodePages,
-    /// A page with code of a target on another page, and this target.
-    spread: Vec<(u32, u32)>,
-}
-
-impl Jumps {
-    fn new() -> Self {
-        Jumps {
-            table: Box::new(A32JumpTable {
-                entries: [A32JumpEntry::EMPTY; _],
-            }),
-            filled: Vec::new(),
-            insertions: 0,
-            pages: CodePages::new(),
-            spread: Vec::new(),
-        }
-    }
-
-    pub(super) fn table(&self) -> *const A32JumpTable {
-        &*self.table
-    }
-
-    /// The slots of a target in the two parts of the table.
-    fn slots(target: u32) -> [usize; 2] {
-        [A32JumpTable::index(target), A32JumpTable::far_index(target)]
-    }
-
-    pub(super) fn code(&self, target: u32) -> Option<u64> {
-        let entries = Self::slots(target).map(|slot| self.table.entries[slot]);
-        let known = entries
-            .into_iter()
-            .find(|entry| entry.target == u64::from(target));
-        known.map(|entry| entry.code)
-    }
-
-    /// Enters `code` for `target`, an address with the T bit. The code can
-    /// reach the blocks on all of `pages`.
-    pub(super) fn insert(&mut self, target: u32, code: u64, pages: impl Iterator<Item = u32>) {
-        if self.spread.len() >= SPREAD_LIMIT {
-            self.flush();
-        }
-        let own_page = page_of(target);
-        self.pages.insert(own_page);
-        for page in pages.filter(|&page| page != own_page) {
-            self.pages.insert(page);
-            self.spread.push((page, target));
-        }
-        for slot in Self::slots(target) {
-            let entry = &mut self.table.entries[slot];
-            if *entry == A32JumpEntry::EMPTY {
-                self.filled.push(slot as u16);
-            }
-            *entry = A32JumpEntry {
-                target: u64::from(target),
-                code,
-            };
-        }
-        self.insertions += 1;
-        if self.filled.len() > 2 * self.table.entries.len() {
-            self.filled.sort_unstable();
-            self.filled.dedup();
-        }
-    }
-
-    fn remove(&mut self, target: u32) {
-        for slot in Self::slots(target) {
-            let entry = &mut self.table.entries[slot];
-            if entry.target == u64::from(target) {
-                // The slot stays in the list of used slots, which may hold it
-                // twice after the next insertion.
-                *entry = A32JumpEntry::EMPTY;
-            }
-        }
-    }
-
-    fn flush(&mut self) {
-        for index in self.filled.drain(..) {
-            self.table.entries[usize::from(index)] = A32JumpEntry::EMPTY;
-        }
-        self.pages = CodePages::new();
-        self.spread.clear();
-    }
-
-    /// Drops the targets at the addresses that `is_ended` accepts.
-    fn flush_where(&mut self, is_ended: impl Fn(u32) -> bool) {
-        let entries = &mut self.table.entries;
-        self.filled.retain(|&index| {
-            let entry = &mut entries[usize::from(index)];
-            let is_dropped = *entry == A32JumpEntry::EMPTY || is_ended(entry.target as u32);
-            if is_dropped {
-                *entry = A32JumpEntry::EMPTY;
-            }
-            !is_dropped
-        });
-        self.spread.retain(|&(_, target)| !is_ended(target));
-    }
-
-    /// Drops the targets with code on the page at `page`.
-    fn flush_page(&mut self, page: u32) {
-        if !self.pages.can_have(page) {
-            return;
-        }
-        for index in 0..self.spread.len() {
-            let (known, target) = self.spread[index];
-            if known == page {
-                self.remove(target);
-            }
-        }
-        self.spread.retain(|&(known, _)| known != page);
-        self.flush_where(|target| page_of(target) == page);
-    }
-
-    /// Drops the targets in the section of `address`. All code of a region is
-    /// in one section.
-    fn flush_section(&mut self, address: u32) {
-        self.flush_where(|target| is_same_section(target, address));
-    }
-
-    /// Copies the targets of `source` that `is_shared` accepts to the empty
-    /// table.
-    fn inherit(&mut self, source: &Self, is_shared: impl Fn(u32) -> bool) {
-        for &index in &source.filled {
-            let entry = source.table.entries[usize::from(index)];
-            if entry != A32JumpEntry::EMPTY && is_shared(entry.target as u32) {
-                self.table.entries[usize::from(index)] = entry;
-                self.filled.push(index);
-            }
-        }
-        let spread = source.spread.iter();
-        self.spread
-            .extend(spread.filter(|&&(_, target)| is_shared(target)));
-        self.pages = CodePages(source.pages.0);
-        self.insertions += 1;
     }
 }
 
@@ -561,6 +427,13 @@ fn changed_domains(first: u32, second: u32) -> u16 {
     (0..16).filter(differs).map(|domain| 1 << domain).sum()
 }
 
+/// The translations for LDRT, STRT and their relatives, which have the
+/// permissions of User mode in every mode.
+struct UserTables {
+    reads: Translations,
+    writes: Translations,
+}
+
 /// The tables for one configuration in one state of the address translation.
 pub(super) struct View {
     /// The number of the configuration.
@@ -568,6 +441,9 @@ pub(super) struct View {
     translation: TranslationState,
     pub(super) reads: Translations,
     pub(super) writes: Translations,
+    /// Few guests make such accesses in a privileged mode, so the tables exist
+    /// from the first one on.
+    user: Option<Box<UserTables>>,
     pub(super) jumps: Jumps,
     identities: Identities,
     /// The flushes that the tables have followed.
@@ -581,6 +457,9 @@ pub(super) struct View {
     /// of the section.
     sections: [SectionScope; SECTIONS],
     last_use: u64,
+    /// The [generation](Views::generation) in which native code has a link to
+    /// this view, or zero.
+    linked: u64,
 }
 
 impl View {
@@ -590,6 +469,7 @@ impl View {
             translation,
             reads: Translations::new(),
             writes: Translations::new(),
+            user: None,
             jumps: Jumps::new(),
             identities: Identities::new(),
             followed: Flushes::default(),
@@ -597,7 +477,71 @@ impl View {
             last_page: None,
             sections: [SectionScope::default(); SECTIONS],
             last_use: 0,
+            linked: 0,
         }
+    }
+
+    pub(super) fn translation(&self) -> TranslationState {
+        self.translation
+    }
+
+    /// The translations for accesses with `usage`, if there can be any.
+    pub(super) fn table(&self, usage: DataUse) -> Option<&Translations> {
+        match (usage.as_user, usage.is_store) {
+            (false, false) => Some(&self.reads),
+            (false, true) => Some(&self.writes),
+            (true, false) => self.user.as_ref().map(|user| &user.reads),
+            (true, true) => self.user.as_ref().map(|user| &user.writes),
+        }
+    }
+
+    fn table_mut(&mut self, usage: DataUse) -> &mut Translations {
+        match (usage.as_user, usage.is_store) {
+            (false, false) => &mut self.reads,
+            (false, true) => &mut self.writes,
+            (true, false) => &mut self.user_tables().reads,
+            (true, true) => &mut self.user_tables().writes,
+        }
+    }
+
+    fn user_tables(&mut self) -> &mut UserTables {
+        let watched = self.writes.watched;
+        self.user
+            .get_or_insert_with(|| Self::new_user_tables(watched))
+    }
+
+    /// Like the tables of a view, these are built on the stack.
+    #[cold]
+    #[inline(never)]
+    fn new_user_tables(watched: Option<WatchedPage>) -> Box<UserTables> {
+        let mut writes = Translations::new();
+        writes.watch(watched);
+        Box::new(UserTables {
+            reads: Translations::new(),
+            writes,
+        })
+    }
+
+    /// All tables for stores, or all for loads.
+    fn tables(&mut self, is_store: bool) -> impl Iterator<Item = &mut Translations> {
+        let user = self.user.as_deref_mut();
+        let (table, user) = if is_store {
+            (&mut self.writes, user.map(|user| &mut user.writes))
+        } else {
+            (&mut self.reads, user.map(|user| &mut user.reads))
+        };
+        std::iter::once(table).chain(user)
+    }
+
+    fn flush_data(&mut self) {
+        self.tables(false).for_each(Translations::flush);
+        self.tables(true).for_each(Translations::flush);
+    }
+
+    /// Has no table for stores translate `watched`, and allows them to
+    /// translate any page that was watched before.
+    pub(super) fn watch(&mut self, watched: Option<WatchedPage>) {
+        self.tables(true).for_each(|table| table.watch(watched));
     }
 
     /// Drops the entries that the flushes and the TLB maintenance since the
@@ -605,10 +549,10 @@ impl View {
     fn follow(&mut self, flushes: Flushes, maintenance: &Maintenance) {
         if self.followed != flushes {
             if self.followed.reads != flushes.reads {
-                self.reads.flush();
+                self.tables(false).for_each(Translations::flush);
             }
             if self.followed.writes != flushes.writes {
-                self.writes.flush();
+                self.tables(true).for_each(Translations::flush);
             }
             if self.followed.jumps != flushes.jumps {
                 self.jumps.flush();
@@ -660,13 +604,17 @@ impl View {
         let section = &mut self.sections[section_of(page)];
         if section.has_large_translations {
             *section = SectionScope::default();
-            self.reads.flush_section(page);
-            self.writes.flush_section(page);
+            for is_store in [false, true] {
+                self.tables(is_store)
+                    .for_each(|table| table.flush_section(page));
+            }
             self.jumps.flush_section(page);
             self.identities.flush_section(page);
         } else {
-            self.reads.flush_page(page);
-            self.writes.flush_page(page);
+            for is_store in [false, true] {
+                self.tables(is_store)
+                    .for_each(|table| table.flush_page(page));
+            }
             self.jumps.flush_page(page);
             self.identities.flush_page(page);
         }
@@ -674,12 +622,16 @@ impl View {
 
     /// How many entries were added to the tables.
     fn insertions(&self) -> u64 {
-        self.reads.fills + self.writes.fills + self.jumps.insertions + self.identities.insertions
+        let user = self
+            .user
+            .as_ref()
+            .map_or(0, |user| user.reads.fills + user.writes.fills);
+        let data = self.reads.fills + self.writes.fills + user;
+        data + self.jumps.insertions() + self.identities.insertions
     }
 
     fn flush(&mut self) {
-        self.reads.flush();
-        self.writes.flush();
+        self.flush_data();
         self.jumps.flush();
         self.identities.flush();
         self.sections = [SectionScope::default(); SECTIONS];
@@ -713,7 +665,8 @@ impl View {
     }
 
     /// Takes over the entries of `source` that a TLB can use for this view as
-    /// well: those of global mappings whose domains have the same access.
+    /// well: those of global mappings whose domains have the same access. The
+    /// tables with the permissions of User mode stay empty.
     /// `source` has the same context and has followed all flushes.
     fn inherit(&mut self, source: &View) {
         debug_assert_eq!(self.context, source.context);
@@ -749,7 +702,6 @@ fn hint_of(context: usize, translation: &TranslationState) -> usize {
 }
 
 /// The views of one CPU.
-#[derive(Default)]
 pub(super) struct Views {
     views: Vec<View>,
     current: usize,
@@ -759,9 +711,64 @@ pub(super) struct Views {
     flushes: Flushes,
     maintenance: Maintenance,
     uses: u64,
+    /// Changes whenever native code must not go from one view to another by a
+    /// [link](super::links) that it has: a view has to follow a flush, stands
+    /// for another state or has new tables. It is never zero.
+    generation: u64,
+}
+
+impl Default for Views {
+    fn default() -> Self {
+        Views {
+            views: Vec::new(),
+            current: 0,
+            hints: [0; _],
+            flushes: Flushes::default(),
+            maintenance: Maintenance::default(),
+            uses: 0,
+            generation: 1,
+        }
+    }
 }
 
 impl Views {
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Has the current view follow the TLB maintenance at once, because native
+    /// code gets a link to it.
+    pub(super) fn note_link(&mut self) {
+        self.views[self.current].linked = self.generation;
+    }
+
+    pub(super) fn current_index(&self) -> usize {
+        self.current
+    }
+
+    /// Makes the view with this index the current one. Native code has gone
+    /// there by a link of the current generation, unless its last change was
+    /// none.
+    pub(super) fn select_linked(&mut self, index: usize) {
+        self.uses += 1;
+        let is_current = std::mem::replace(&mut self.current, index) == index;
+        let view = &mut self.views[index];
+        debug_assert!(is_current || view.linked == self.generation);
+        debug_assert_eq!(view.followed, self.flushes);
+        debug_assert_eq!(view.maintained, self.maintenance.count);
+        view.last_use = self.uses;
+    }
+
+    /// The current translations for accesses with `usage`.
+    pub(super) fn table_mut(&mut self, usage: DataUse) -> &mut Translations {
+        let view = &mut self.views[self.current];
+        if usage.as_user && view.user.is_none() {
+            // A link to the view has no address of these tables.
+            self.generation += 1;
+        }
+        view.table_mut(usage)
+    }
+
     /// Makes the view of `context` and `translation` the current one.
     pub(super) fn select(&mut self, context: usize, translation: TranslationState) {
         self.uses += 1;
@@ -787,6 +794,12 @@ impl Views {
 
     /// Makes a new view with what it can use of the last one of the context,
     /// and returns its index.
+    ///
+    /// The tables of a new view are built on the stack. Inlined, they would
+    /// have every caller of [`select`](Self::select) touch 160 KiB of it, which
+    /// is the size of the jump cache.
+    #[cold]
+    #[inline(never)]
     fn claim(&mut self, context: usize, translation: TranslationState) -> usize {
         let source = (0..self.views.len())
             .filter(|&index| self.views[index].context == context)
@@ -812,6 +825,7 @@ impl Views {
             .min_by_key(|&index| self.views[index].last_use)
             .unwrap_or(0);
         self.views[oldest].replace(context, translation);
+        self.generation += 1;
         oldest
     }
 
@@ -828,10 +842,11 @@ impl Views {
     pub(super) fn clear(&mut self) {
         self.views.clear();
         self.current = 0;
+        self.generation += 1;
     }
 
     /// Drops the jump target `target` of all views of `context`.
-    pub(super) fn remove_jump(&mut self, context: usize, target: u32) {
+    pub(super) fn remove_jump(&mut self, context: usize, target: u64) {
         for view in &mut self.views {
             if view.context == context {
                 view.jumps.remove(target);
@@ -867,12 +882,19 @@ impl Views {
             EndedTranslations::All => self.flush_translations(),
             EndedTranslations::Address(_) | EndedTranslations::Space(_) => {
                 self.maintenance.add(ended);
-                self.follow_flushes();
+                for (index, view) in self.views.iter_mut().enumerate() {
+                    if index == self.current || view.linked == self.generation {
+                        view.follow(self.flushes, &self.maintenance);
+                    }
+                }
             }
         }
     }
 
+    /// Has the current view follow a flush. The others do that when they are
+    /// selected, so native code must not go there by itself.
     fn follow_flushes(&mut self) {
+        self.generation += 1;
         if let Some(view) = self.views.get_mut(self.current) {
             view.follow(self.flushes, &self.maintenance);
         }
@@ -902,7 +924,7 @@ mod tests {
         [
             view.reads.covers(PAGE),
             view.writes.covers(PAGE),
-            view.jumps.code(PAGE).is_some(),
+            view.jumps.code(PAGE.into()).is_some(),
         ]
     }
 
@@ -910,7 +932,7 @@ mod tests {
         let view = views.current_mut();
         view.reads.fill(PAGE, host(1));
         view.writes.fill(PAGE, host(1));
-        view.jumps.insert(PAGE, 7, std::iter::empty());
+        view.jumps.insert(PAGE.into(), 7, std::iter::empty());
         view.identities.insert(PAGE, 9);
     }
 
@@ -960,7 +982,7 @@ mod tests {
         [
             view.reads.covers(page),
             view.writes.covers(page),
-            view.jumps.code(page).is_some(),
+            view.jumps.code(page.into()).is_some(),
             view.identities.get(page).is_some(),
         ]
     }
@@ -969,7 +991,7 @@ mod tests {
         let view = views.current_mut();
         view.reads.fill(page, host(1));
         view.writes.fill(page, host(1));
-        view.jumps.insert(page, 7, std::iter::once(page));
+        view.jumps.insert(page.into(), 7, std::iter::once(page));
         view.identities.insert(page, 9);
     }
 
@@ -1006,6 +1028,69 @@ mod tests {
             // Another operation on the page ends that as well.
             views.maintain(ended);
             assert_eq!(known(&mut views, page), [false; 4]);
+        }
+    }
+
+    /// Native code goes from one view to another without a call, so a view
+    /// behind a link has followed everything, or the link has ended.
+    #[test]
+    fn a_link_leads_to_a_view_that_is_up_to_date() {
+        type Change = fn(&mut Views);
+        let linked = || {
+            let mut views = Views::default();
+            let indices = [key(1), key(2), key(3)].map(|translation| {
+                views.select(0, translation);
+                fill(&mut views);
+                if translation != key(3) {
+                    views.note_link();
+                }
+                views.current_index()
+            });
+            (views, indices)
+        };
+        let ending: [(&str, Change); 7] = [
+            ("stores", Views::flush_writes),
+            ("data", Views::flush_data),
+            ("jumps", Views::flush_jumps),
+            ("translations", Views::flush_translations),
+            ("maintenance", |views| {
+                views.maintain(EndedTranslations::All)
+            }),
+            ("user tables", |views| {
+                let usage = DataUse {
+                    is_store: false,
+                    as_user: true,
+                };
+                views.table_mut(usage);
+            }),
+            ("a view for another state", |views| {
+                for number in 0..VIEW_LIMIT as u32 {
+                    views.select(0, key(100 + number));
+                }
+            }),
+        ];
+        for (name, change) in ending {
+            let (mut views, _) = linked();
+            let generation = views.generation();
+            change(&mut views);
+            assert_ne!(views.generation(), generation, "{name}");
+        }
+
+        for ended in [PAGE, PAGE + 0x1000] {
+            let (mut views, [first, second, third]) = linked();
+            let generation = views.generation();
+            views.maintain(EndedTranslations::Address(ended));
+            views.maintain(EndedTranslations::Space(4));
+            assert_eq!(views.generation(), generation);
+            for index in [first, second, first] {
+                views.select_linked(index);
+                assert_eq!(views.current_index(), index);
+                assert_eq!(contents(&views), [ended != PAGE; 3], "{ended:#x}");
+            }
+            // The view without a link follows when it is selected.
+            views.select(0, key(3));
+            assert_eq!(views.current_index(), third);
+            assert_eq!(contents(&views), [ended != PAGE; 3], "{ended:#x}");
         }
     }
 
@@ -1091,8 +1176,9 @@ mod tests {
                 let [kernel, ..] = pages.map(|(page, _)| page);
                 // A code page behind the first one.
                 let next = kernel + 0x1000;
+                let target = u64::from(kernel + 0xf00);
                 let jumps = &mut views.current_mut().jumps;
-                jumps.insert(kernel + 0xf00, 5, [kernel, next].into_iter());
+                jumps.insert(target, 5, [kernel, next].into_iter());
                 if is_flushed {
                     // The first view has not followed this.
                     views.select(1, key(3));
@@ -1104,13 +1190,13 @@ mod tests {
                 for (index, (page, _)) in pages.into_iter().enumerate() {
                     assert_eq!(known(&mut views, page), [is_kept(index); 4], "{label}");
                 }
-                let spread = views.current().jumps.code(kernel + 0xf00);
+                let spread = views.current().jumps.code(target);
                 assert_eq!(spread.is_some(), is_kept(0), "{label}");
 
                 // The copies end like other entries.
                 views.maintain(EndedTranslations::Address(next));
                 assert_eq!(known(&mut views, kernel), [is_kept(0); 4], "{label}");
-                assert_eq!(views.current().jumps.code(kernel + 0xf00), None);
+                assert_eq!(views.current().jumps.code(target), None);
                 views.maintain(EndedTranslations::Address(kernel));
                 assert_eq!(known(&mut views, kernel), [false; 4], "{label}");
                 views.flush_translations();
@@ -1142,16 +1228,15 @@ mod tests {
     fn maintenance_of_a_page_ends_jumps_to_code_that_goes_on_there() {
         let mut views = Views::default();
         views.select(0, key(1));
-        let [start, end, other] = [0x0120_1f00, 0x0120_2000, 0x0120_4400];
+        let [start, other] = [0x0120_1f00, 0x0120_4400];
         let jumps = &mut views.current_mut().jumps;
         jumps.insert(start, 7, [0x0120_1000, 0x0120_2000].into_iter());
         jumps.insert(other, 8, std::iter::once(0x0120_4000));
         views.maintain(EndedTranslations::Address(0x0120_3000));
         assert!(views.current().jumps.code(start).is_some());
-        views.maintain(EndedTranslations::Address(end));
+        views.maintain(EndedTranslations::Address(0x0120_2000));
         assert_eq!(views.current().jumps.code(start), None);
         assert!(views.current().jumps.code(other).is_some());
-        assert!(views.current().jumps.spread.is_empty());
     }
 
     #[test]
@@ -1199,25 +1284,13 @@ mod tests {
     }
 
     #[test]
-    fn jumps_to_code_on_many_pages_do_not_grow_without_bound() {
-        let mut views = Views::default();
-        views.select(0, key(1));
-        let jumps = &mut views.current_mut().jumps;
-        for _ in 0..3 * SPREAD_LIMIT {
-            jumps.insert(0x1f00, 7, [0x1000, 0x2000].into_iter());
-            assert!(jumps.spread.len() <= SPREAD_LIMIT);
-            assert_eq!(jumps.code(0x1f00), Some(7));
-        }
-    }
-
-    #[test]
     fn a_removed_region_has_no_jumps_in_its_context() {
         let mut views = Views::default();
         for (context, translation) in [(0, key(1)), (0, key(2)), (1, key(1))] {
             views.select(context, translation);
             fill(&mut views);
         }
-        views.remove_jump(0, PAGE);
+        views.remove_jump(0, PAGE.into());
         assert_eq!(contents(&views), [true; 3], "another context");
         for translation in [key(1), key(2)] {
             views.select(0, translation);

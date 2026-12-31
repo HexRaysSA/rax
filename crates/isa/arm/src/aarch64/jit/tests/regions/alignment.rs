@@ -1,8 +1,12 @@
-//! Which addresses fault in ordered, atomic and vector accesses, and as what.
+//! Which addresses fault in ordered, atomic, exclusive and vector accesses, and as
+//! what.
 //!
 //! The expectations follow `AArch64.CheckAlignment` and
-//! `AArch64.CheckPermission` in `docs/architecture/arm/asl/arm_defs.asl`. Native
-//! code and the interpreter are compared with them and with each other.
+//! `AArch64.CheckPermission` in `docs/architecture/arm/asl/arm_defs.asl`. For
+//! store-exclusives, pairs and quadwords, they follow
+//! `AArch64_UnalignedAccessFaults` in
+//! `docs/specifications/arm/pauth/shared_pseudocode-2025-12.xml`. Native code and
+//! the interpreter are compared with them and with each other.
 
 use super::encodings::{Side, difference, run_instruction, run_region};
 use super::*;
@@ -23,10 +27,48 @@ enum Kind {
     Store,
     /// Reads and writes in one operation.
     Atomic,
+    LoadExclusive,
+    StoreExclusive,
+}
+
+impl Kind {
+    /// The access is atomic wherever it is permitted.
+    fn is_atomic(self) -> bool {
+        !matches!(self, Self::Load | Self::Store)
+    }
+
+    /// ESR_EL1.WnR of a fault for which the kind of access does not matter. An
+    /// atomic access reads first.
+    fn write_not_read(self) -> u64 {
+        if matches!(self, Self::Store | Self::StoreExclusive) {
+            WRITE_NOT_READ
+        } else {
+            0
+        }
+    }
 }
 
 /// (word, bytes, kind, name). The base register is X1.
-const ACCESSES: [(u32, u64, Kind, &str); 22] = [
+const ACCESSES: [(u32, u64, Kind, &str); 31] = [
+    (0xc85f_7c22, 8, Kind::LoadExclusive, "ldxr x2, [x1]"),
+    (0x885f_fc22, 4, Kind::LoadExclusive, "ldaxr w2, [x1]"),
+    (0x485f_7c22, 2, Kind::LoadExclusive, "ldxrh w2, [x1]"),
+    (0x887f_0c22, 8, Kind::LoadExclusive, "ldxp w2, w3, [x1]"),
+    (0xc87f_8c22, 16, Kind::LoadExclusive, "ldaxp x2, x3, [x1]"),
+    (0xc806_7c22, 8, Kind::StoreExclusive, "stxr w6, x2, [x1]"),
+    (0x4806_fc22, 2, Kind::StoreExclusive, "stlxrh w6, w2, [x1]"),
+    (
+        0x8826_0c22,
+        8,
+        Kind::StoreExclusive,
+        "stxp w6, w2, w3, [x1]",
+    ),
+    (
+        0xc826_0c22,
+        16,
+        Kind::StoreExclusive,
+        "stxp w6, x2, x3, [x1]",
+    ),
     (0xc8df_fc22, 8, Kind::Load, "ldar x2, [x1]"),
     (0x88df_fc22, 4, Kind::Load, "ldar w2, [x1]"),
     (0x48df_fc22, 2, Kind::Load, "ldarh w2, [x1]"),
@@ -62,9 +104,24 @@ pub(super) fn run_both<'a>(
     address: u64,
     context: &str,
 ) -> &'a AArch64Cpu {
+    run_both_after(sides, |_| (), run_native, word, el, address, context)
+}
+
+/// As [`run_both`] after a call of `warm_up` for each CPU.
+#[track_caller]
+pub(super) fn run_both_after<'a>(
+    sides: &'a mut [Side; 2],
+    warm_up: impl Fn(&mut AArch64Cpu),
+    run_native: fn(&mut AArch64Cpu) -> u64,
+    word: u32,
+    el: u8,
+    address: u64,
+    context: &str,
+) -> &'a AArch64Cpu {
     for side in &mut *sides {
         side.prepare(word, el, address);
         side.cpu.set_x(1, address);
+        warm_up(&mut side.cpu);
         // A comparison with the bytes in memory succeeds in some cases.
         let bytes = side.bytes_at(address);
         side.cpu.set_x(4, bytes as u64);
@@ -113,19 +170,13 @@ fn misaligned_ordered_and_atomic_accesses_fault_as_the_architecture_says() {
                         );
                         let cpu = run_both(&mut sides, run_native, word, el, address, &context);
                         let within_block = offset + bytes <= BLOCK;
-                        let is_atomic = kind == Kind::Atomic;
                         let unchecked = controls & sctlr::A == 0
                             && large_atomics
-                            && (within_block || !is_atomic && controls & sctlr::NAA != 0);
+                            && (within_block || !kind.is_atomic() && controls & sctlr::NAA != 0);
                         let faults = offset % bytes != 0 && !unchecked;
                         assert_eq!(took_exception(cpu), faults, "{context}");
                         if faults {
-                            // An atomic access reads first.
-                            let write = if kind == Kind::Store {
-                                WRITE_NOT_READ
-                            } else {
-                                0
-                            };
+                            let write = kind.write_not_read();
                             assert_eq!(syndrome(cpu), ALIGNMENT | write, "{context}: ESR");
                             assert_eq!(cpu.sysregs.el1.far, address, "{context}: FAR");
                         }
@@ -154,7 +205,7 @@ fn an_ordered_access_that_crosses_pages_uses_both_mappings() {
     });
     for (tier, run_native) in TIERS {
         for (word, bytes, kind, name) in ACCESSES {
-            if kind == Kind::Atomic || bytes == 1 {
+            if kind.is_atomic() || bytes == 1 {
                 continue;
             }
             let context = format!("{tier}, {name}");
@@ -198,15 +249,12 @@ fn a_fault_of_an_atomic_access_is_a_write_only_if_it_may_read() {
             ] {
                 let context = format!("{tier}, {name} at {page:#x}, EL{el}");
                 let cpu = run_both(&mut sides, run_native, word, el, page + 0x40, &context);
-                if kind == Kind::Load && page == USER_READ_ONLY {
+                let only_loads = matches!(kind, Kind::Load | Kind::LoadExclusive);
+                if only_loads && page == USER_READ_ONLY {
                     assert!(!took_exception(cpu), "{context}");
                     continue;
                 }
-                let write = if kind == Kind::Store {
-                    WRITE_NOT_READ
-                } else {
-                    0
-                };
+                let write = kind.write_not_read();
                 assert!(took_exception(cpu), "{context}");
                 assert_eq!(syndrome(cpu), fault | write, "{context}: ESR");
             }
@@ -214,9 +262,115 @@ fn a_fault_of_an_atomic_access_is_a_write_only_if_it_may_read() {
     }
 }
 
+/// A pair of a load-exclusive and a store-exclusive works at a misaligned address
+/// that both of them may use.
+#[test]
+fn a_misaligned_store_exclusive_succeeds_after_its_load() {
+    let mut setup = Setup {
+        features: AArch64Config::v9_0().features,
+        sctlr: SCTLR_M,
+        ..Setup::at(1)
+    };
+    setup.features.insert(ArmFeatures::LSE2);
+    for (load, store, bytes, name) in [
+        (0xc85f_7c22, 0xc806_7c23, 8_u64, "x2, x3"),
+        (0x885f_fc22, 0x8806_fc23, 4, "w2, w3"),
+        (0x485f_7c22, 0x4806_7c23, 2, "h2, h3"),
+    ] {
+        for offset in [1, 16 - bytes, 16 - bytes - 1] {
+            let address = USER_DATA + 0x40 + offset;
+            let context = format!("exclusives of {name} at {address:#x}");
+            let cpu = compare(&context, setup, &[ADD_X0_1, load, store], |cpu| {
+                cpu.set_x(1, address);
+                cpu.set_x(3, 0x0123_4567_89ab_cdef);
+                cpu.memory.write_u64(PHYSICAL + address, 0x55aa).unwrap();
+            });
+            assert!(!took_exception(&cpu), "{context}");
+            assert_eq!(cpu.get_x(6), 0, "{context}: status");
+            assert_eq!(cpu.get_x(2), 0x55aa, "{context}: old value");
+            let mask = u64::MAX >> (64 - 8 * bytes);
+            let stored = cpu.memory.read_u64(PHYSICAL + address).unwrap();
+            assert_eq!(stored & mask, cpu.get_x(3) & mask, "{context}: new value");
+        }
+    }
+}
+
+/// (word, bytes of one register, bytes whose alignment counts, bytes of the
+/// access, kind, name). The base register is X1.
+const ORDERED_TRANSFERS: [(u32, u64, u64, u64, Kind, &str); 14] = [
+    (0x9943_1822, 4, 4, 8, Kind::Load, "ldiapp w2, w3, [x1]"),
+    (0xd943_1822, 8, 8, 16, Kind::Load, "ldiapp x2, x3, [x1]"),
+    (
+        0xd943_0822,
+        8,
+        8,
+        16,
+        Kind::Load,
+        "ldiapp x2, x3, [x1], #16",
+    ),
+    (0x9903_1822, 4, 4, 8, Kind::Store, "stilp w2, w3, [x1]"),
+    (0xd903_1822, 8, 8, 16, Kind::Store, "stilp x2, x3, [x1]"),
+    (0xd9c0_0822, 8, 8, 8, Kind::Load, "ldapr x2, [x1], #8"),
+    (0x99c0_0822, 4, 4, 4, Kind::Load, "ldapr w2, [x1], #4"),
+    (0x5d40_0822, 2, 2, 2, Kind::Load, "ldapur h2, [x1]"),
+    (0xdd40_0822, 8, 8, 8, Kind::Load, "ldapur d2, [x1]"),
+    (0xdd00_0822, 8, 8, 8, Kind::Store, "stlur d2, [x1]"),
+    (0x1dc0_0822, 16, 16, 16, Kind::Load, "ldapur q2, [x1]"),
+    (0x1d80_0822, 16, 16, 16, Kind::Store, "stlur q2, [x1]"),
+    (0x4d41_8422, 8, 8, 8, Kind::Load, "ldap1 {v2.d}[1], [x1]"),
+    (0x0d01_8422, 8, 8, 8, Kind::Store, "stl1 {v2.d}[0], [x1]"),
+];
+
+#[test]
+fn each_register_of_an_ordered_transfer_stays_in_a_block() {
+    const BLOCK: u64 = 16;
+    for controls in [0, sctlr::A, sctlr::NAA] {
+        let mut setup = Setup {
+            features: AArch64Config::v9_0().features,
+            sctlr: SCTLR_M | controls,
+            ..Setup::at(1)
+        };
+        setup
+            .features
+            .insert(ArmFeatures::LSE2 | ArmFeatures::RCPC3);
+        let mut sides = [true, false].map(|jit| {
+            let mut side = Side::new(setup, jit);
+            side.permit_vectors();
+            side
+        });
+        for (tier, run_native) in TIERS {
+            for (word, bytes, alignment, total, kind, name) in ORDERED_TRANSFERS {
+                for offset in 0..BLOCK {
+                    let el = offset as u8 & 1;
+                    let address = USER_DATA + 0x40 + offset;
+                    let context =
+                        format!("{tier}, {name} at {address:#x}, EL{el}, SCTLR {controls:#x}");
+                    let cpu = run_both(&mut sides, run_native, word, el, address, &context);
+                    let in_blocks = (0..total)
+                        .step_by(bytes as usize)
+                        .all(|start| (offset + start) % BLOCK + bytes <= BLOCK);
+                    let is_permitted =
+                        controls & sctlr::A == 0 && (in_blocks || controls & sctlr::NAA != 0);
+                    let faults = offset % alignment != 0 && !is_permitted;
+                    assert_eq!(took_exception(cpu), faults, "{context}");
+                    if faults {
+                        let fault = ALIGNMENT | kind.write_not_read();
+                        assert_eq!(syndrome(cpu), fault, "{context}: ESR");
+                        assert_eq!(cpu.sysregs.el1.far, address, "{context}: FAR");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// (word, bytes of the access whose alignment counts, writes, name). The base
 /// register is X1.
-const VECTOR_ACCESSES: [(u32, u64, bool, &str); 22] = [
+const VECTOR_ACCESSES: [(u32, u64, bool, &str); 26] = [
+    (0x8580_4022, 16, false, "ldr z2, [x1]"),
+    (0xe580_4022, 16, true, "str z2, [x1]"),
+    (0x8580_0022, 2, false, "ldr p2, [x1]"),
+    (0xe580_0022, 2, true, "str p2, [x1]"),
     (0x3d40_0022, 1, false, "ldr b2, [x1]"),
     (0x7d40_0022, 2, false, "ldr h2, [x1]"),
     (0xbd40_0022, 4, false, "ldr s2, [x1]"),
@@ -247,6 +401,7 @@ fn misaligned_vector_accesses_fault_if_alignment_is_checked_or_memory_is_a_devic
     const DEVICE: u64 = 1 << 2;
     for controls in [0, sctlr::A] {
         let setup = Setup {
+            features: ArmFeatures::armv9_0_base(),
             sctlr: SCTLR_M | controls,
             ..Setup::at(1)
         };

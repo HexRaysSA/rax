@@ -4,8 +4,10 @@
 //! are added only after the architectural access they stand for succeeded, so a
 //! hit already has the permissions and the A and D bits of that access.
 
+use rax_smir::abi::riscv::address_space::RV_SPACES;
 use rax_smir::abi::riscv::{RV_FAST_TLB_MASK, RV_FAST_TLB_SIZE, RvFastTlbEntry};
 
+use super::hash::NumberMap;
 use crate::memory::Sv39;
 
 pub(super) const PAGE_SIZE: u64 = 4096;
@@ -13,10 +15,13 @@ pub(super) const PAGE_OFFSET: u64 = PAGE_SIZE - 1;
 
 /// Number of data address spaces that keep their entries across switches. One
 /// process has three of them: user mode, and supervisor mode without and with
-/// SUM.
-const CONTEXTS: usize = 8;
+/// SUM. Another one is for untranslated accesses. The arrays of one take 32 KiB
+/// and exist only after its first use.
+const CONTEXTS: usize = 3 * RV_SPACES + 1;
 /// Above this number of entries it is faster to clear both arrays.
 const TRACKED_SLOTS: usize = 256;
+/// Words of a set with one bit for each slot of both arrays.
+const SLOT_WORDS: usize = 2 * RV_FAST_TLB_SIZE / 64;
 
 type Entries = Box<[RvFastTlbEntry; RV_FAST_TLB_SIZE]>;
 
@@ -38,6 +43,15 @@ struct FastTlb {
     /// Slots filled since the last flush in either array. More than
     /// [`TRACKED_SLOTS`] stands for an unknown set.
     filled: Vec<u16>,
+    /// Slots with an entry that every address space has. Those of the write array
+    /// follow those of the read array.
+    global: [u64; SLOT_WORDS],
+}
+
+/// Position of a slot in [`FastTlb::global`].
+fn global_position(index: usize, write: bool) -> (usize, u64) {
+    let position = index + usize::from(write) * RV_FAST_TLB_SIZE;
+    (position / 64, 1 << (position % 64))
 }
 
 impl FastTlb {
@@ -46,6 +60,7 @@ impl FastTlb {
             read: empty_entries(),
             write: empty_entries(),
             filled: Vec::with_capacity(TRACKED_SLOTS + 1),
+            global: [0; SLOT_WORDS],
         }
     }
 
@@ -67,20 +82,79 @@ impl FastTlb {
         self.filled.clear();
     }
 
-    fn insert(&mut self, page: u64, host_page: *mut u8, write: bool) {
+    /// Drop the entries that not every address space has.
+    fn flush_own(&mut self) {
+        let drop_own = |tlb: &mut Self, index: usize| {
+            for write in [false, true] {
+                let (word, bit) = global_position(index, write);
+                if tlb.global[word] & bit == 0 {
+                    tlb.array(write)[index] = RvFastTlbEntry::INVALID;
+                }
+            }
+        };
+        if self.filled.len() > TRACKED_SLOTS {
+            (0..RV_FAST_TLB_SIZE).for_each(|index| drop_own(self, index));
+            return;
+        }
+        let mut filled = std::mem::take(&mut self.filled);
+        filled.retain(|&index| {
+            let index = usize::from(index);
+            drop_own(self, index);
+            [&self.read, &self.write]
+                .iter()
+                .any(|array| array[index] != RvFastTlbEntry::INVALID)
+        });
+        self.filled = filled;
+    }
+
+    /// Drop the entries for `page`, without `global` only those that not every
+    /// address space has.
+    fn flush_page(&mut self, page: u64, global: bool) {
+        let index = slot(page);
+        for write in [false, true] {
+            let (word, bit) = global_position(index, write);
+            let is_global = self.global[word] & bit != 0;
+            let entry = &mut self.array(write)[index];
+            if entry.vpage_tag == page && (global || !is_global) {
+                *entry = RvFastTlbEntry::INVALID;
+            }
+        }
+    }
+
+    fn array(&mut self, write: bool) -> &mut Entries {
+        if write {
+            &mut self.write
+        } else {
+            &mut self.read
+        }
+    }
+
+    fn insert(&mut self, page: u64, host_page: *mut u8, write: bool, is_global: bool) {
         debug_assert_eq!(page & PAGE_OFFSET, 0);
         let index = slot(page);
+        let (word, bit) = global_position(index, write);
+        if is_global {
+            self.global[word] |= bit;
+        } else {
+            self.global[word] &= !bit;
+        }
         let entry = RvFastTlbEntry {
             vpage_tag: page,
             host_addend: (host_page as u64).wrapping_sub(page),
         };
-        if write {
-            self.write[index] = entry;
-        } else {
-            self.read[index] = entry;
-        }
+        self.array(write)[index] = entry;
         if self.filled.len() <= TRACKED_SLOTS {
             self.filled.push(index as u16);
+        }
+    }
+
+    fn flush_writes(&mut self) {
+        if self.filled.len() > TRACKED_SLOTS {
+            self.write.fill(RvFastTlbEntry::INVALID);
+        } else {
+            for &index in &self.filled {
+                self.write[usize::from(index)] = RvFastTlbEntry::INVALID;
+            }
         }
     }
 
@@ -106,6 +180,8 @@ impl FastTlb {
 pub(super) struct MappedPage {
     pub address: u64,
     pub size_log2: u32,
+    /// Whether every address space has the page.
+    pub is_global: bool,
 }
 
 /// Virtual ranges that one page table entry maps to more than 4 KiB. A fence for
@@ -152,8 +228,18 @@ impl LargePages {
 }
 
 /// The fast TLBs of a hart's recent data address spaces.
+#[derive(Default)]
 pub(crate) struct DataTlbs {
     contexts: Vec<(Option<Sv39>, FastTlb)>,
+    /// Positions in `contexts` of the data address spaces by [`Sv39::key`].
+    positions: NumberMap<u64, usize>,
+    /// The position for untranslated accesses.
+    untranslated: Option<usize>,
+    /// Bit `n` is set while the arrays of context `n` can have entries.
+    filled: [u64; CONTEXTS.div_ceil(64)],
+    /// The address space that gets new entries.
+    selected: Option<Sv39>,
+    /// Where `selected` was found last.
     current: usize,
     next_victim: usize,
     /// Large pages behind entries of any address space.
@@ -163,104 +249,146 @@ pub(crate) struct DataTlbs {
     evicted: Option<usize>,
 }
 
-impl Default for DataTlbs {
-    fn default() -> Self {
-        Self {
-            contexts: Vec::new(),
-            current: 0,
-            next_victim: 0,
-            large_pages: LargePages::default(),
-            evicted: None,
-        }
-    }
-}
-
 impl DataTlbs {
-    /// Make the entries of `translation` current and return the addresses of
-    /// its read and write arrays.
-    pub(super) fn select(&mut self, translation: Option<Sv39>) -> (u64, u64) {
-        let hit = self
-            .contexts
-            .get(self.current)
-            .is_some_and(|(owner, _)| *owner == translation);
-        if !hit {
-            self.current = match self
-                .contexts
-                .iter()
-                .position(|(owner, _)| *owner == translation)
-            {
-                Some(index) => index,
-                None => self.allocate(translation),
-            };
-        }
-        self.contexts[self.current].1.addresses()
-    }
-
-    /// Addresses of the arrays of `translation`, if it has entries already. They
-    /// stay valid until the next [`Self::select`].
-    pub(super) fn find(&self, translation: Sv39) -> Option<(u64, u64)> {
-        self.contexts
-            .iter()
-            .find(|(owner, _)| *owner == Some(translation))
-            .map(|(_, tlb)| tlb.addresses())
-    }
-
-    fn allocate(&mut self, translation: Option<Sv39>) -> usize {
-        if self.contexts.len() < CONTEXTS {
-            self.contexts.push((translation, FastTlb::new()));
-            return self.contexts.len() - 1;
-        }
-        let index = self.next_victim;
-        self.next_victim = (index + 1) % CONTEXTS;
-        let (owner, tlb) = &mut self.contexts[index];
-        *owner = translation;
-        tlb.flush();
-        index
-    }
-
-    /// Record that `page` of the current address space is backed by `host_page`
-    /// and permits the access.
-    pub(super) fn insert(&mut self, page: MappedPage, host_page: *mut u8, write: bool) {
-        if write && self.evicted == Some(host_page as usize) {
-            self.evicted = None;
-        }
-        if let Some((_, tlb)) = self.contexts.get_mut(self.current) {
-            tlb.insert(page.address, host_page, write);
-            self.large_pages.insert(page);
+    /// Position of the arrays of `translation`, if it has some.
+    fn position(&self, translation: Option<Sv39>) -> Option<usize> {
+        match (translation, self.contexts.get(self.current)) {
+            (None, _) => self.untranslated,
+            (_, Some((owner, _))) if *owner == translation => Some(self.current),
+            (Some(space), _) => self.positions.get(&space.key()).copied(),
         }
     }
 
-    /// Drop every entry of every address space.
-    pub(super) fn flush(&mut self) {
-        for (_, tlb) in &mut self.contexts {
-            tlb.flush();
+    fn set_position(&mut self, translation: Option<Sv39>, position: usize) {
+        match translation {
+            None => self.untranslated = Some(position),
+            Some(space) => {
+                self.positions.insert(space.key(), position);
+            }
         }
-        self.large_pages.clear();
     }
 
-    /// Drop the entries that depend on the page table entry for `address`.
-    pub(super) fn flush_address(&mut self, address: u64) {
-        if self.large_pages.contains(address) {
-            self.flush();
-            return;
-        }
-        let page = address & !PAGE_OFFSET;
-        for (_, tlb) in &mut self.contexts {
-            for entry in [&mut tlb.read[slot(page)], &mut tlb.write[slot(page)]] {
-                if entry.vpage_tag == page {
-                    *entry = RvFastTlbEntry::INVALID;
+    /// Change the arrays that can have entries.
+    fn change_filled(&mut self, change: impl Fn(Option<Sv39>, &mut FastTlb)) {
+        for (index, word) in self.filled.iter_mut().enumerate() {
+            let mut rest = *word;
+            while rest != 0 {
+                let bit = rest & rest.wrapping_neg();
+                rest ^= bit;
+                let position = 64 * index + bit.trailing_zeros() as usize;
+                let (owner, tlb) = &mut self.contexts[position];
+                change(*owner, tlb);
+                if tlb.filled.is_empty() {
+                    *word ^= bit;
                 }
             }
         }
     }
 
-    /// Drop the entries of the address spaces with the identifier `asid`.
+    /// Add new entries to the arrays of `translation` while it has some.
+    pub(super) fn select(&mut self, translation: Option<Sv39>) {
+        self.selected = translation;
+    }
+
+    /// Addresses of the read and write arrays of `translation`, if it has them
+    /// already. They stay valid until [`Self::allocate`] returns another owner.
+    pub(super) fn find(&self, translation: Option<Sv39>) -> Option<(u64, u64)> {
+        self.position(translation)
+            .map(|position| self.contexts[position].1.addresses())
+    }
+
+    /// Give `translation`, which has none, arrays without entries. Returns their
+    /// addresses and the `satp` of the address space that lost them. It is not
+    /// `satp`, and untranslated accesses keep theirs as well.
+    pub(super) fn allocate(
+        &mut self,
+        translation: Option<Sv39>,
+        satp: u64,
+    ) -> ((u64, u64), Option<u64>) {
+        debug_assert!(self.position(translation).is_none());
+        if self.contexts.len() < CONTEXTS {
+            let tlb = FastTlb::new();
+            let addresses = tlb.addresses();
+            self.set_position(translation, self.contexts.len());
+            self.contexts.push((translation, tlb));
+            return (addresses, None);
+        }
+        // An address space has fewer arrays than there are.
+        let mut position = self.next_victim;
+        let displaced = loop {
+            match self.contexts[position].0 {
+                Some(owner) if owner.satp() != satp => break owner,
+                _ => position = (position + 1) % CONTEXTS,
+            }
+        };
+        self.next_victim = (position + 1) % CONTEXTS;
+        self.positions.remove(&displaced.key());
+        self.set_position(translation, position);
+        let (owner, tlb) = &mut self.contexts[position];
+        *owner = translation;
+        tlb.flush();
+        (tlb.addresses(), Some(displaced.satp()))
+    }
+
+    /// Record that `page` of the selected address space is backed by `host_page`
+    /// and permits the access.
+    pub(super) fn insert(&mut self, page: MappedPage, host_page: *mut u8, write: bool) {
+        let Some(position) = self.position(self.selected) else {
+            return;
+        };
+        if write && self.evicted == Some(host_page as usize) {
+            self.evicted = None;
+        }
+        self.current = position;
+        let tlb = &mut self.contexts[position].1;
+        tlb.insert(page.address, host_page, write, page.is_global);
+        self.filled[position / 64] |= 1 << (position % 64);
+        self.large_pages.insert(page);
+    }
+
+    /// Drop every entry of every address space.
+    pub(super) fn flush(&mut self) {
+        self.change_filled(|_, tlb| tlb.flush());
+        self.large_pages.clear();
+    }
+
+    /// Drop the entries that depend on the page table entry for `address`, with
+    /// `asid` only those that no address space with another identifier has.
+    pub(super) fn flush_address(&mut self, address: u64, asid: Option<u16>) {
+        if self.large_pages.contains(address) {
+            match asid {
+                Some(asid) => self.flush_space(asid),
+                None => self.flush_translated(),
+            }
+            return;
+        }
+        let page = address & !PAGE_OFFSET;
+        self.change_filled(|owner, tlb| {
+            let is_affected = |owner: Sv39| asid.is_none_or(|asid| owner.asid() == asid);
+            if owner.is_some_and(is_affected) {
+                tlb.flush_page(page, asid.is_none());
+            }
+        });
+    }
+
+    /// Drop the entries of the address spaces with the identifier `asid` that
+    /// not every address space has.
     pub(super) fn flush_space(&mut self, asid: u16) {
-        for (owner, tlb) in &mut self.contexts {
+        self.change_filled(|owner, tlb| {
             if owner.is_some_and(|space| space.asid() == asid) {
+                tlb.flush_own();
+            }
+        });
+    }
+
+    /// Drop the entries that come from page tables.
+    pub(super) fn flush_translated(&mut self) {
+        self.change_filled(|owner, tlb| {
+            if owner.is_some() {
                 tlb.flush();
             }
-        }
+        });
+        self.large_pages.clear();
     }
 
     /// Drop the write entries for `host_page` at every guest address.
@@ -270,23 +398,13 @@ impl DataTlbs {
             return;
         }
         self.evicted = Some(host_page as usize);
-        for (_, tlb) in &mut self.contexts {
-            tlb.evict_writes(host_page as u64);
-        }
+        self.change_filled(|_, tlb| tlb.evict_writes(host_page as u64));
     }
 
     /// Drop the write entries of every address space. Any of them can alias a
     /// page that must now report its stores.
     pub(super) fn flush_writes(&mut self) {
-        for (_, tlb) in &mut self.contexts {
-            if tlb.filled.len() > TRACKED_SLOTS {
-                tlb.write.fill(RvFastTlbEntry::INVALID);
-            } else {
-                for &index in &tlb.filled {
-                    tlb.write[usize::from(index)] = RvFastTlbEntry::INVALID;
-                }
-            }
-        }
+        self.change_filled(|_, tlb| tlb.flush_writes());
     }
 }
 
@@ -300,7 +418,7 @@ mod tests {
     }
 
     fn tag(array: u64, page: u64) -> u64 {
-        // SAFETY: The tests pass an array address returned by `select`, whose
+        // SAFETY: The tests pass an array address returned by `enter`, whose
         // owner outlives the read.
         unsafe { (*(array as *const RvFastTlbEntry).add(slot(page))).vpage_tag }
     }
@@ -309,7 +427,18 @@ mod tests {
         MappedPage {
             address,
             size_log2: 12,
+            is_global: false,
         }
+    }
+
+    /// Make the arrays of `space` current, which it gets if it has none.
+    fn enter(tlbs: &mut DataTlbs, space: Option<Sv39>) -> (u64, u64) {
+        let arrays = match tlbs.find(space) {
+            Some(arrays) => arrays,
+            None => tlbs.allocate(space, space.map_or(0, Sv39::satp)).0,
+        };
+        tlbs.select(space);
+        arrays
     }
 
     /// `SFENCE.VMA` for an address affects every 4 KiB page that was filled from
@@ -319,11 +448,11 @@ mod tests {
         let mut page = [0u8; 1];
         let host = page.as_mut_ptr();
         let mut tlbs = DataTlbs::default();
-        let (read, write) = tlbs.select(space(1));
+        let (read, write) = enter(&mut tlbs, space(1));
         tlbs.insert(small(0x5000), host, false);
         tlbs.insert(small(0x5000), host, true);
         tlbs.insert(small(0x6000), host, false);
-        tlbs.flush_address(0x5abc);
+        tlbs.flush_address(0x5abc, None);
         assert_eq!(
             (tag(read, 0x5000), tag(write, 0x5000)),
             (u64::MAX, u64::MAX)
@@ -333,26 +462,66 @@ mod tests {
         let large = MappedPage {
             address: 0x4020_7000,
             size_log2: 21,
+            is_global: false,
         };
         tlbs.insert(large, host, true);
-        tlbs.flush_address(0x4040_0000);
+        tlbs.flush_address(0x4040_0000, None);
         assert_eq!(tag(write, 0x4020_7000), 0x4020_7000);
-        tlbs.flush_address(0x403f_f000);
+        tlbs.flush_address(0x403f_f000, None);
         assert_eq!(tag(write, 0x4020_7000), u64::MAX);
     }
 
+    /// `SFENCE.VMA` with an identifier leaves other address spaces and what all
+    /// of them have.
     #[test]
-    fn a_flushed_space_leaves_the_others() {
+    fn a_flushed_space_leaves_the_others_and_global_pages() {
         let mut page = [0u8; 1];
         let host = page.as_mut_ptr();
-        let mut tlbs = DataTlbs::default();
-        let arrays = [3u64, 4].map(|asid| {
-            let (read, _) = tlbs.select(space(asid << 44 | 1));
-            tlbs.insert(small(0x5000), host, false);
-            read
-        });
-        tlbs.flush_space(3);
-        assert_eq!(arrays.map(|read| tag(read, 0x5000)), [u64::MAX, 0x5000]);
+        let global = |address| MappedPage {
+            is_global: true,
+            ..small(address)
+        };
+        // Both with a known and with an unknown set of filled slots.
+        for repetitions in [1, TRACKED_SLOTS + 1] {
+            let mut tlbs = DataTlbs::default();
+            let arrays = [3u64, 4].map(|asid| {
+                let arrays = enter(&mut tlbs, space(asid << 44 | 1));
+                for _ in 0..repetitions {
+                    tlbs.insert(small(0x5000), host, false);
+                    tlbs.insert(global(0x5000), host, true);
+                    tlbs.insert(global(0x6000), host, false);
+                    tlbs.insert(small(0x7000), host, true);
+                }
+                arrays
+            });
+            let tags = |(read, write)| {
+                [
+                    (read, 0x5000),
+                    (write, 0x5000),
+                    (read, 0x6000),
+                    (write, 0x7000),
+                ]
+                .map(|(array, page)| tag(array, page) == page)
+            };
+            tlbs.flush_address(0x5000, Some(3));
+            assert_eq!(tags(arrays[0]), [false, true, true, true]);
+            assert_eq!(tags(arrays[1]), [true; 4]);
+            tlbs.flush_space(3);
+            assert_eq!(tags(arrays[0]), [false, true, true, false]);
+            assert_eq!(tags(arrays[1]), [true; 4]);
+            tlbs.flush_address(0x6000, None);
+            for array in arrays {
+                assert!(!tags(array)[2]);
+            }
+            // The slot has another page now.
+            tlbs.insert(small(0x6000), host, false);
+            tlbs.flush_space(4);
+            assert_eq!(tags(arrays[1]), [false, true, false, false]);
+            tlbs.flush();
+            for array in arrays {
+                assert_eq!(tags(array), [false; 4]);
+            }
+        }
     }
 
     #[test]
@@ -360,24 +529,29 @@ mod tests {
         let mut page = [0u8; 1];
         let host = page.as_mut_ptr();
         let mut tlbs = DataTlbs::default();
-        tlbs.select(space(1));
+        enter(&mut tlbs, space(1));
         tlbs.insert(small(0x5000), host, false);
         tlbs.insert(small(0x5000), host, true);
-        let (read, _) = tlbs.select(space(2));
+        let (read, _) = enter(&mut tlbs, space(2));
         assert_eq!(tag(read, 0x5000), u64::MAX);
         tlbs.insert(small(0x6000), host, true);
-        let (read, write) = tlbs.select(space(1));
+        let (read, write) = enter(&mut tlbs, space(1));
         assert_eq!((tag(read, 0x5000), tag(write, 0x5000)), (0x5000, 0x5000));
 
         tlbs.flush_writes();
-        let (read, write) = tlbs.select(space(1));
+        let (read, write) = enter(&mut tlbs, space(1));
         assert_eq!((tag(read, 0x5000), tag(write, 0x5000)), (0x5000, u64::MAX));
-        let (_, write) = tlbs.select(space(2));
+        let (_, write) = enter(&mut tlbs, space(2));
         assert_eq!(tag(write, 0x6000), u64::MAX);
 
-        tlbs.flush();
-        let (read, _) = tlbs.select(space(1));
+        let (untranslated, _) = enter(&mut tlbs, None);
+        tlbs.insert(small(0x7000), host, false);
+        tlbs.flush_translated();
+        let (read, _) = enter(&mut tlbs, space(1));
         assert_eq!(tag(read, 0x5000), u64::MAX);
+        assert_eq!(tag(untranslated, 0x7000), 0x7000);
+        tlbs.flush();
+        assert_eq!(tag(untranslated, 0x7000), u64::MAX);
     }
 
     #[test]
@@ -385,18 +559,25 @@ mod tests {
         let mut page = [0u8; 1];
         let host = page.as_mut_ptr();
         let mut tlbs = DataTlbs::default();
-        tlbs.select(None);
+        enter(&mut tlbs, None);
+        enter(&mut tlbs, space(1));
         for index in 0..RV_FAST_TLB_SIZE as u64 {
             tlbs.insert(small(index * PAGE_SIZE), host, index % 2 == 0);
         }
-        for root in 1..CONTEXTS as u64 {
-            tlbs.select(space(root));
+        for root in 2..CONTEXTS as u64 {
+            enter(&mut tlbs, space(root));
         }
-        // The next new space takes the place of the first one.
-        let (read, write) = tlbs.select(space(CONTEXTS as u64));
+        // The next new space takes the place of the first one that translates.
+        let ((read, write), displaced) = tlbs.allocate(space(CONTEXTS as u64), 2);
+        assert_eq!(displaced, Some(1));
         for index in 0..RV_FAST_TLB_SIZE as u64 {
             let page = index * PAGE_SIZE;
             assert_eq!((tag(read, page), tag(write, page)), (u64::MAX, u64::MAX));
         }
+        // The hart keeps the arrays of its own address space.
+        let (_, displaced) = tlbs.allocate(space(CONTEXTS as u64 + 1), 2);
+        assert_eq!(displaced, Some(3));
+        assert!(tlbs.find(None).is_some() && tlbs.find(space(2)).is_some());
+        assert!(tlbs.find(space(3)).is_none());
     }
 }

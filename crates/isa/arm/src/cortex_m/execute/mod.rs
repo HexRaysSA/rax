@@ -76,6 +76,21 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The address of the next instruction.
+    pub(super) fn pc(&self) -> u32 {
+        self.pc
+    }
+
+    /// Whether the processor is in another exception handler than in `other`,
+    /// or only one of them is in a handler.
+    #[cfg(all(
+        feature = "smir-jit",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    ))]
+    pub(super) fn changes_handler(&self, other: &CortexMCpu) -> bool {
+        self.current_exception != other.current_exception || self.active != other.active
+    }
+
     pub(crate) fn validate_checkpoint(&self) -> rax_core::error::Result<()> {
         // ArmCpu::set_sp accepts raw stack values; retain those values so the
         // subsequent modeled access, rather than checkpoint admission, faults.
@@ -189,16 +204,36 @@ impl CortexMCpu {
         if !wide && hw1 & 0xFF00 == 0xBE00 {
             return Ok(CpuExit::Breakpoint(u32::from(hw1 & 0xFF)));
         }
-        self.insn_addr = addr;
-        self.pc = addr.wrapping_add(if wide { 4 } else { 2 });
+        self.complete(wide, |cpu| cpu.execute_encoding(insn, wide))
+    }
+
+    /// Executes `insn`, which is `hw1 << 16 | hw2` if it is `wide`.
+    #[inline]
+    pub(super) fn execute_encoding(&mut self, insn: u32, wide: bool) -> Result<CpuExit, Fault> {
+        if wide {
+            self.execute32(insn)
+        } else {
+            self.execute16(insn as u16)
+        }
+    }
+
+    /// Completes the current instruction, which does `effect` if the condition
+    /// of its IT block holds: moves the PC and the IT state on and counts it.
+    /// After a fault the caller restores the registers.
+    #[inline]
+    pub(super) fn complete(
+        &mut self,
+        wide: bool,
+        effect: impl FnOnce(&mut Self) -> Result<CpuExit, Fault>,
+    ) -> Result<CpuExit, Fault> {
+        self.insn_addr = self.pc;
+        self.pc = self.pc.wrapping_add(if wide { 4 } else { 2 });
         self.it_rewritten = false;
         let it = self.it_state();
         let exit = if it & 0xF != 0 && !self.condition_passed(it >> 4) {
             CpuExit::Continue
-        } else if wide {
-            self.execute32(insn)?
         } else {
-            self.execute16(hw1)?
+            effect(self)?
         };
         if !self.it_rewritten {
             self.it_advance();
@@ -432,13 +467,15 @@ impl CortexMCpu {
     }
 
     fn store(&mut self, address: u32, size: u32, value: u32) -> Result<(), Fault> {
+        let bytes = value.to_le_bytes();
+        let bytes = &bytes[..size as usize];
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
-        self.before_write(address, size);
+        self.before_write(address, bytes);
         self.memory
-            .write(u64::from(address), &value.to_le_bytes()[..size as usize])
+            .write(u64::from(address), bytes)
             .map_err(|_| Fault::Bus {
                 address,
                 access: AccessType::Write,

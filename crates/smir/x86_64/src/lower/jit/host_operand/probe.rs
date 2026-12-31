@@ -2,19 +2,23 @@
 //!
 //! The probe uses the borrowed registers of the region first. It saves guest
 //! registers for the ones that are missing, and it returns all but the address
-//! before the instruction executes. A block outside of loops calls the
+//! before the instruction executes. A block with compact code calls the
 //! translation.
 
 use super::super::super::{X86_64Lowerer, X86Emitter};
 use super::super::compact::resident;
 use super::super::fast_tlb::{AddressParts, NarrowOffset};
 use super::super::shared::SharedCode;
-use super::super::status_flags::AccessFlags;
+use super::super::shared_pages::PageLead;
+use super::super::status_flags::{AccessFlags, KnownFlags, SlotContent};
 use super::miss::NOP_WITH_FIELD;
 use crate::regalloc::PhysReg;
 use crate::{X86_GUEST_READ_TLB_OFFSET, X86_GUEST_WRITE_TLB_OFFSET, X86_STATE_PTR_AT_RBP};
 use rax_smir::ir::ops::X86AluEncoding;
 use rax_smir::ir::types::{DispSize, OpWidth};
+
+/// Number of the guest register.
+const RSP: u8 = 4;
 
 /// Registers of a probe. The first `borrowed` ones hold no guest register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +30,7 @@ pub(in super::super) struct ProbeRegisters {
     /// The page of the last byte. This is RAX unless it is borrowed.
     pub(super) tag: PhysReg,
     /// The state pointer in the whole region.
-    state: Option<PhysReg>,
+    pub(super) state: Option<PhysReg>,
     borrowed: u8,
 }
 
@@ -79,12 +83,15 @@ pub(in super::super) struct HostTranslation {
     pub(super) registers: ProbeRegisters,
     pub(super) element: ElementUse,
     pub(super) size: u8,
+    /// Alignment that the address needs: 1, or at least `size`.
+    pub(super) alignment: u8,
     pub(super) flags: AccessFlags,
 }
 
 /// A probe, with what the code of its miss needs.
 pub(super) struct HostProbe {
     pub(super) translation: HostTranslation,
+    pub(super) known: KnownFlags,
     pub(super) miss: Miss,
 }
 
@@ -94,6 +101,24 @@ impl HostProbe {
     pub(super) fn needs_code(&self) -> bool {
         matches!(self.miss, Miss::Jump { .. }) || self.translation.element.writes()
     }
+}
+
+/// Bytes of the guest at their host address, in the registers that the region
+/// has borrowed.
+#[derive(Clone, Copy)]
+pub(in super::super) struct LentElement {
+    /// The host address.
+    pub(in super::super) address: PhysReg,
+    /// Two registers without a value.
+    pub(in super::super) free: [PhysReg; 2],
+    /// The state pointer.
+    pub(in super::super) state: PhysReg,
+    /// `rel32` field of the jump for a page without an entry. Bytes that share a
+    /// translation have none.
+    pub(in super::super) miss: Option<usize>,
+    translation: HostTranslation,
+    /// What the code of the miss needs for [`X86_64Lowerer::begin_missed_code`].
+    pub(in super::super) known: KnownFlags,
 }
 
 #[derive(Clone, Copy)]
@@ -108,7 +133,10 @@ pub(super) enum Miss {
 
 impl X86_64Lowerer {
     /// Registers for a probe of an instruction with the `involved` ones.
-    pub(super) fn probe_registers(&self, involved: impl Fn(PhysReg) -> bool) -> ProbeRegisters {
+    pub(in super::super) fn probe_registers(
+        &self,
+        involved: impl Fn(PhysReg) -> bool,
+    ) -> ProbeRegisters {
         const CANDIDATES: [PhysReg; 5] = [
             PhysReg::Rsi,
             PhysReg::Rdi,
@@ -138,7 +166,7 @@ impl X86_64Lowerer {
     }
 
     /// Whether [`Self::emit_host_address`] has code for the address.
-    pub(super) fn can_form_host_address(
+    pub(in super::super) fn can_form_host_address(
         &self,
         address: &AddressParts,
         registers: &ProbeRegisters,
@@ -198,7 +226,7 @@ impl X86_64Lowerer {
 
     /// Compute the linear address. All guest registers but the one that the
     /// address replaces are live, and no flag changes.
-    fn emit_host_address(&mut self, address: &AddressParts, registers: &ProbeRegisters) {
+    pub(super) fn emit_host_address(&mut self, address: &AddressParts, registers: &ProbeRegisters) {
         let to = registers.address;
         let near = DispSize::Auto;
         let displacement = address.displacement as i32;
@@ -236,7 +264,8 @@ impl X86_64Lowerer {
             None => linear_width,
         };
         let base = address.base.map(|register| {
-            resident(register).unwrap_or_else(|| {
+            let home = self.stack_home().filter(|_| register == RSP);
+            resident(register).or(home).unwrap_or_else(|| {
                 self.emit_host_load_state(to, i32::from(register) * 8, width, registers);
                 to
             })
@@ -306,11 +335,17 @@ impl X86_64Lowerer {
             X86Emitter::new(&mut self.code).emit_push(registers.address);
         }
         self.emit_host_address(address, &registers);
+        let (flags, known) = if self.compact_block {
+            (self.called_access_flags(), KnownFlags::default())
+        } else {
+            self.inline_access_flags(registers.scratch().is_some())
+        };
         let translation = HostTranslation {
             registers,
             element,
             size,
-            flags: self.shared_access_flags(),
+            alignment: 1,
+            flags,
         };
         let miss = if self.compact_block {
             self.emit_shared_call(SharedCode::HostAddress(translation));
@@ -321,12 +356,67 @@ impl X86_64Lowerer {
             }
             Miss::Call(return_address)
         } else {
-            let field = self.emit_host_translation(translation);
+            let field = self.emit_host_translation(translation, &known, None);
             let hit = self.code.position();
-            self.emit_host_release(&translation);
+            self.emit_host_release(&translation, &known);
             Miss::Jump { field, hit }
         };
-        HostProbe { translation, miss }
+        HostProbe {
+            translation,
+            known,
+            miss,
+        }
+    }
+
+    /// Compute the host address of an element from the distance between guest and
+    /// host addresses, which is in the slot `pin` of the frame. Behind this, the
+    /// registers are as behind [`Self::emit_host_probe`]. No flag changes.
+    pub(super) fn emit_pinned_address(
+        &mut self,
+        registers: &ProbeRegisters,
+        address: &AddressParts,
+        pin: i32,
+    ) {
+        let (to, rbp, width) = (registers.address, PhysReg::Rbp, OpWidth::W64);
+        if registers.saves_address() {
+            X86Emitter::new(&mut self.code).emit_push(to);
+        }
+        let base = address.base.map(resident);
+        let index = address.index.map(|(register, _)| resident(register));
+        let scale = address.index.map_or(1, |(_, shift)| 1u8 << shift);
+        let displacement = i32::try_from(address.displacement).ok();
+        if address.segment.is_none()
+            && address.bits.is_none()
+            && base != Some(None)
+            && index != Some(None)
+            && let Some(displacement) = displacement
+        {
+            let mut e = X86Emitter::new(&mut self.code);
+            e.emit_mov_rm(to, rbp, pin, width);
+            match (base.flatten(), index.flatten()) {
+                (Some(base), Some(index)) => {
+                    e.emit_lea_sib(to, Some(to), base, 1, 0);
+                    e.emit_lea_sib(to, Some(to), index, scale, displacement);
+                }
+                (Some(register), None) | (None, Some(register)) => {
+                    e.emit_lea_sib(to, Some(to), register, scale, displacement);
+                }
+                (None, None) if displacement != 0 => e.emit_lea(to, to, displacement),
+                (None, None) => {}
+            }
+            return;
+        }
+        self.emit_host_address(address, registers);
+        let distance = registers.entry;
+        let mut e = X86Emitter::new(&mut self.code);
+        if registers.saves_entry() {
+            e.emit_push(distance);
+        }
+        e.emit_mov_rm(distance, rbp, pin, width);
+        e.emit_lea_sib(to, Some(to), distance, 1, 0);
+        if registers.saves_entry() {
+            e.emit_pop(distance);
+        }
     }
 
     /// Return the register of the address to the guest, behind the instruction.
@@ -338,12 +428,23 @@ impl X86_64Lowerer {
 
     /// Replace the linear address with the host address, or leave through the
     /// jump whose `rel32` field this returns. The frame is on the stack in both
-    /// cases, and the flags of the guest are in their slot.
-    fn emit_host_translation(&mut self, translation: HostTranslation) -> usize {
+    /// cases, and the flags of the guest are in their slot unless they are
+    /// `known`. The code of a miss begins with [`Self::emit_missed_flags`].
+    ///
+    /// With a `lead`, the lookup checks the bytes of all accesses that use its
+    /// translation, and leaves this in the frame. That needs all registers of the
+    /// region.
+    pub(super) fn emit_host_translation(
+        &mut self,
+        translation: HostTranslation,
+        known: &KnownFlags,
+        lead: Option<&PageLead>,
+    ) -> usize {
         let HostTranslation {
             registers,
             element,
             size,
+            alignment,
             flags,
         } = translation;
         let ProbeRegisters {
@@ -352,12 +453,16 @@ impl X86_64Lowerer {
             tag,
             ..
         } = registers;
-        // A page that permits stores permits loads as well.
-        let table = if element.writes() {
-            X86_GUEST_WRITE_TLB_OFFSET
+        // Distances of the first byte, and of one in the page of the last byte.
+        let last = if size > 1 && alignment == 1 {
+            i32::from(size) - 1
         } else {
-            X86_GUEST_READ_TLB_OFFSET
+            0
         };
+        let own = (0, last, alignment, element.writes());
+        let (first, last, alignment, writes) = lead.map_or(own, |lead| {
+            (lead.first, lead.last, lead.alignment, lead.writes)
+        });
         let mut emitter = X86Emitter::new(&mut self.code);
         if registers.saves_entry() {
             emitter.emit_push(entry);
@@ -365,51 +470,274 @@ impl X86_64Lowerer {
         if registers.saves_tag() {
             emitter.emit_push(tag);
         }
-        if matches!(flags, AccessFlags::Restore | AccessFlags::Park) {
-            self.emit_host_save_flags(&registers);
-        }
+        self.emit_flags_for_probe(&registers, flags, known);
 
-        // `emit_tlb_lookup` explains why the comparison of the last page also
-        // finds an access that crosses into the next one.
+        let miss = self.emit_page_check(&registers, first, last, alignment, writes);
         let (near, width, encoding) = (DispSize::Auto, OpWidth::W64, X86AluEncoding::RegRm);
         let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_mov_rr(entry, address, OpWidth::W32);
+        if let Some(lead) = lead {
+            emitter.emit_mov_rm(tag, entry, 8, width);
+            emitter.emit_mov_mr(PhysReg::Rbp, lead.pin, tag, width);
+            emitter.emit_alu_rr(0x00, address, tag, width);
+        } else {
+            emitter.emit_alu_mem_disp(0x00, address, entry, 8, near, width, encoding);
+        }
+        miss
+    }
+
+    /// Leave the flags of the guest where the code behind a probe finds them.
+    fn emit_flags_for_probe(
+        &mut self,
+        registers: &ProbeRegisters,
+        flags: AccessFlags,
+        known: &KnownFlags,
+    ) {
+        if !matches!(flags, AccessFlags::Restore | AccessFlags::Park) {
+            return;
+        }
+        match (&known.setter, known.content) {
+            (None, _) => self.emit_host_save_flags(registers),
+            (Some(setter), SlotContent::Unsettled) => {
+                self.emit_probe_recipe(setter, registers.expect_scratch(), registers.state);
+            }
+            // The code of a miss repeats the instruction.
+            (Some(_), SlotContent::Stale | SlotContent::Flags) => {}
+        }
+    }
+
+    /// Find the entry of the table for the byte at the distance `first` from the
+    /// address, and leave through the jump whose `rel32` field this returns unless
+    /// it is the page of the byte at `last`, whose address is a multiple of
+    /// `alignment`, and has the right for the access.
+    fn emit_page_check(
+        &mut self,
+        registers: &ProbeRegisters,
+        first: i32,
+        last: i32,
+        alignment: u8,
+        writes: bool,
+    ) -> usize {
+        let ProbeRegisters {
+            address,
+            entry,
+            tag,
+            ..
+        } = *registers;
+        // A page that permits stores permits loads as well.
+        let table = if writes {
+            X86_GUEST_WRITE_TLB_OFFSET
+        } else {
+            X86_GUEST_READ_TLB_OFFSET
+        };
+        // `emit_tlb_lookup` explains why the comparison of the last page also
+        // finds an access that crosses into the next one, and that of the low
+        // bits an address without the alignment.
+        let (near, width, encoding) = (DispSize::Auto, OpWidth::W64, X86AluEncoding::RegRm);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        if first == 0 {
+            emitter.emit_mov_rr(entry, address, OpWidth::W32);
+        } else {
+            emitter.emit_lea_disp_width(entry, address, first, near, OpWidth::W32);
+        }
         emitter.emit_shr_ri(entry, 8, OpWidth::W32);
         emitter.emit_and_ri(entry, 0x3FF0, OpWidth::W32);
-        let state = self.emit_host_state_pointer(&registers);
+        let state = self.emit_host_state_pointer(registers);
         let mut emitter = X86Emitter::new(&mut self.code);
         emitter.emit_alu_mem_disp(0x00, entry, state, table, near, width, encoding);
-        if size > 1 {
-            emitter.emit_lea(tag, address, i32::from(size) - 1);
-        } else {
+        if last == 0 {
             emitter.emit_mov_rr(tag, address, width);
+        } else {
+            emitter.emit_lea(tag, address, last);
         }
-        emitter.emit_and_ri(tag, -0x1000, width);
+        emitter.emit_and_ri(tag, -0x1000 | i64::from(alignment - 1), width);
         emitter.emit_alu_mem_disp(0x38, tag, entry, 0, near, width, encoding);
         self.code.emit_bytes(&[0x0F, 0x85]); // jne .miss
         let miss = self.code.position();
         self.code.emit_u32(0);
-        let mut emitter = X86Emitter::new(&mut self.code);
-        emitter.emit_alu_mem_disp(0x00, address, entry, 8, near, width, encoding);
         miss
+    }
+
+    /// Return to the hot code of a leader whose lookup has failed if the first and
+    /// the last byte have the same translation in different pages. The bytes
+    /// between them are in one of these pages. `miss` is the `rel32` field of the
+    /// failed lookup. Returns those of the jumps for other cases, with the same
+    /// registers as behind that lookup.
+    pub(in super::super) fn emit_lookup_of_two_pages(
+        &mut self,
+        element: &LentElement,
+        lead: &PageLead,
+        miss: usize,
+    ) -> [usize; 3] {
+        let (width, rbp) = (OpWidth::W64, PhysReg::Rbp);
+        let registers = element.translation.registers;
+        let ProbeRegisters { entry, tag, .. } = registers;
+        // Neither the hot code nor the other cases need the flags of the host.
+        let first = self.emit_page_check(&registers, lead.first, lead.first, 1, lead.writes);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rm(tag, entry, 8, width);
+        emitter.emit_mov_mr(rbp, lead.pin, tag, width);
+        let (end, alignment) = (lead.last, lead.alignment);
+        let last = self.emit_page_check(&registers, end, end, alignment, lead.writes);
+        let mut emitter = X86Emitter::new(&mut self.code);
+        emitter.emit_mov_rm(tag, entry, 8, width);
+        let (near, encoding) = (DispSize::Auto, X86AluEncoding::RegRm);
+        emitter.emit_alu_mem_disp(0x38, tag, rbp, lead.pin, near, width, encoding);
+        self.code.emit_bytes(&[0x0F, 0x85]); // jne .other
+        let other = self.code.position();
+        self.code.emit_u32(0);
+        // The hot code loads the translation from this entry.
+        self.code.emit_u8(0xE9); // jmp .hit
+        let field = self.code.position() as i64;
+        let hit = miss as i64 + 4;
+        self.code.emit_i32((hit - (field + 4)) as i32);
+        [first, last, other]
+    }
+
+    /// Translate the address of the `size` bytes that start `offset` bytes behind
+    /// the guest RSP, as [`Self::emit_transfer_element`].
+    pub(in super::super) fn emit_lent_stack_element(
+        &mut self,
+        offset: i32,
+        size: u8,
+        writes: bool,
+        pin: Option<i32>,
+    ) -> Option<LentElement> {
+        let address = AddressParts {
+            segment: None,
+            base: Some(RSP),
+            index: None,
+            displacement: i64::from(offset),
+            bits: (size != 8).then_some(NarrowOffset::Bits32),
+        };
+        self.emit_transfer_element(&address, size, writes, pin)
+    }
+
+    /// Find the element of an instruction that ends the region or a block of it, as
+    /// [`Self::emit_lent_translation`]. With a `pin`, its translation is in this
+    /// slot of the frame, and there is no miss.
+    pub(in super::super) fn emit_transfer_element(
+        &mut self,
+        address: &AddressParts,
+        size: u8,
+        writes: bool,
+        pin: Option<i32>,
+    ) -> Option<LentElement> {
+        self.begin_transfer_access();
+        let Some(pin) = pin else {
+            return self.emit_lent_translation(address, size, writes, None);
+        };
+        let registers = self.probe_registers(|_| false);
+        let state = registers.state?;
+        self.emit_pinned_address(&registers, address, pin);
+        let (flags, known) = self.inline_access_flags(true);
+        self.emit_flags_for_probe(&registers, flags, &known);
+        let translation = HostTranslation {
+            registers,
+            element: ElementUse::Read,
+            size,
+            alignment: 1,
+            flags,
+        };
+        Some(LentElement {
+            address: registers.address,
+            free: [registers.entry, registers.tag],
+            state,
+            miss: None,
+            translation,
+            known,
+        })
+    }
+
+    /// Translate the address of `size` bytes in a region that has borrowed as
+    /// many registers as it can. Without them, and for an address that needs
+    /// other code, this returns `None` and emits nothing.
+    ///
+    /// The flags of the guest are in their slot behind this and behind a miss,
+    /// which has changed nothing else. `lead` is as in
+    /// [`Self::emit_host_translation`].
+    pub(in super::super) fn emit_lent_translation(
+        &mut self,
+        address: &AddressParts,
+        size: u8,
+        writes: bool,
+        lead: Option<&PageLead>,
+    ) -> Option<LentElement> {
+        let registers = self.probe_registers(|_| false);
+        let state = registers.state?;
+        if !self.can_form_host_address(address, &registers) {
+            return None;
+        }
+        self.emit_host_address(address, &registers);
+        let (flags, known) = self.inline_access_flags(true);
+        let translation = HostTranslation {
+            registers,
+            element: if writes {
+                ElementUse::Write
+            } else {
+                ElementUse::Read
+            },
+            size,
+            alignment: 1,
+            flags,
+        };
+        Some(LentElement {
+            address: registers.address,
+            free: [registers.entry, registers.tag],
+            state,
+            miss: Some(self.emit_host_translation(translation, &known, lead)),
+            translation,
+            known,
+        })
+    }
+
+    /// Form the host address of bytes at `address` with the translation in the slot
+    /// `pin`, as [`Self::emit_pinned_address`]. Returns the registers for the
+    /// address, for a free value and for the state pointer, all of which the
+    /// region lends.
+    pub(in super::super) fn emit_lent_pin(
+        &mut self,
+        address: &AddressParts,
+        pin: i32,
+    ) -> Option<[PhysReg; 3]> {
+        let registers = self.probe_registers(|_| false);
+        let state = registers.state?;
+        if !self.can_form_host_address(address, &registers) {
+            return None;
+        }
+        self.emit_pinned_address(&registers, address, pin);
+        Some([registers.address, registers.entry, state])
+    }
+
+    /// Return the flags to the host behind the access, unless the block leaves
+    /// them in their slot.
+    pub(in super::super) fn emit_lent_release(&mut self, element: &LentElement) {
+        self.emit_host_release(&element.translation, &element.known);
     }
 
     /// Body of [`SharedCode::HostAddress`], in front of the code for a miss.
     pub(in super::super) fn emit_host_translation_body(&mut self, translation: HostTranslation) {
-        let miss = self.emit_host_translation(translation);
-        self.emit_host_release(&translation);
+        let known = KnownFlags::default();
+        let miss = self.emit_host_translation(translation, &known, None);
+        self.emit_host_release(&translation, &known);
         self.code.emit_u8(0xC3); // ret
         self.patch_jump_to_current(miss);
         self.emit_host_element_body(translation, true);
     }
 
     /// Leave the translation with the flags where the instruction expects them.
-    pub(super) fn emit_host_release(&mut self, translation: &HostTranslation) {
+    pub(super) fn emit_host_release(&mut self, translation: &HostTranslation, known: &KnownFlags) {
         let HostTranslation {
             registers, flags, ..
         } = translation;
         if matches!(flags, AccessFlags::Restore | AccessFlags::Unpark) {
-            self.emit_host_restore_flags(registers);
+            if let Some(setter) = &known.repeated {
+                self.emit_flags_again(setter);
+            } else {
+                if known.content == SlotContent::Unsettled {
+                    self.emit_settle_flags();
+                }
+                self.emit_host_restore_flags(registers);
+            }
         }
         let mut emitter = X86Emitter::new(&mut self.code);
         if registers.saves_tag() {
@@ -422,7 +750,7 @@ impl X86_64Lowerer {
 
     /// Store the flags of the guest in their slot. RAX is free if the frame has
     /// it, and otherwise moves to the register of the entry.
-    fn emit_host_save_flags(&mut self, registers: &ProbeRegisters) {
+    pub(in super::super) fn emit_host_save_flags(&mut self, registers: &ProbeRegisters) {
         let slot = self.flags_slot();
         let rax = PhysReg::Rax;
         if !registers.saves_tag() {

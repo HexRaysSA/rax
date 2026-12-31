@@ -2,8 +2,10 @@
 //!
 //! An access that must be aligned uses a poisoned address when it is not:
 //! bits 63 and 62 become set, which matches no page of the inline TLB and
-//! makes the slow path refuse the access. The interpreter then executes the
-//! instruction and raises the fault.
+//! makes the slow path raise the fault.
+//!
+//! No access of an instruction may follow one that a device has seen if native
+//! code can still leave the instruction to the runtime, which repeats it.
 
 use rax_smir::ir::Terminator;
 use rax_smir::ir::ops::OpKind;
@@ -87,21 +89,26 @@ impl Emitter<'_> {
         }
     }
 
-    pub(super) fn load_op(&mut self, t: u8, addr: Address, size: u8, signed: bool) {
+    fn load_op(&mut self, t: u8, addr: Address, size: u8) {
         self.op(OpKind::Load {
             dst: x(t),
             addr,
             width: width(size),
-            sign: if signed {
-                SignExtend::Sign
-            } else {
-                SignExtend::Zero
-            },
+            sign: SignExtend::Zero,
         });
-        if signed {
-            // The load extends to 64 bits.
-            self.extract(t, t, 0, 32, false);
-        }
+    }
+
+    /// Loads from plain memory, for an instruction that may execute again. The
+    /// operation is a signed load, which the slow path refuses if the memory
+    /// can have side effects. The runtime then executes the instruction.
+    pub(super) fn load_plain(&mut self, t: u8, addr: Address, size: u8) {
+        self.op(OpKind::Load {
+            dst: x(t),
+            addr,
+            width: width(size),
+            sign: SignExtend::Sign,
+        });
+        self.extract(t, t, 0, 8 * size, false);
     }
 
     pub(super) fn load(
@@ -117,7 +124,10 @@ impl Emitter<'_> {
         let aligned = self.mode.unaligned_trap;
         let address = self.address(addr, size, aligned);
         self.record_exit();
-        self.load_op(t, address, size, signed);
+        self.load_op(t, address, size);
+        if signed {
+            self.extend_field(t, t, 0, 8 * size, true);
+        }
         self.defined(t);
         self.write_back(writeback);
     }
@@ -135,20 +145,17 @@ impl Emitter<'_> {
         self.write_back(writeback);
     }
 
-    /// Loads a word that may be an EXC_RETURN value. The interpreter then
-    /// executes the instruction again, so the first load must not have side
-    /// effects: the slow path only sign-extends values from plain memory.
-    fn load_target(&mut self, target: u8, address: Address) {
-        self.load_op(target, address, 4, self.mode.handler);
-    }
-
     pub(super) fn load_pc(&mut self, addr: Addr, writeback: Option<Writeback>) {
         self.define_base(writeback);
         let target = self.temp();
         let address = self.address(addr, 4, true);
         self.record_exit();
-        self.load_target(target, address);
-        self.check_exception_return(target);
+        if self.mode.handler {
+            self.load_plain(target, address, 4);
+            self.check_exception_return(target);
+        } else {
+            self.load_op(target, address, 4);
+        }
         self.write_back(writeback);
         self.branch_exchange(target);
     }
@@ -200,20 +207,41 @@ impl Emitter<'_> {
         (base, 0)
     }
 
+    /// Loads the last word of a list that starts `start` bytes from `n`, which
+    /// is the PC. The runtime gets an exception return with all registers
+    /// unchanged and before a device has seen an access. `base` and `first`
+    /// are those of [`Self::list_base`], and `registers` are the others in the
+    /// list.
+    fn load_list_target(
+        &mut self,
+        target: u8,
+        registers: usize,
+        (n, start): (u8, i32),
+        (base, first): (u8, i32),
+    ) {
+        // The state at a refused access is the same in both blocks of the
+        // instruction only if both start at it.
+        let block = self.new_block();
+        self.end_uncounted(Terminator::Branch { target: block });
+        self.begin(block);
+        self.record_exit();
+        let address = if registers == 0 {
+            base_offset(base, first)
+        } else {
+            // The first access raises the fault of a base that is not aligned.
+            base_offset(n, start + 4 * registers as i32)
+        };
+        self.load_plain(target, address, 4);
+        self.check_exception_return(target);
+    }
+
     /// Loads ascending words. All registers but those of the last access are
     /// written after the last access, so that a fault leaves them unchanged.
     pub(super) fn load_multiple(&mut self, n: u8, list: u16, start: i32, delta: Option<i32>) {
         let loads_pc = list & 0x8000 != 0;
         // The first temporary holds the branch target to the end.
         let target = if loads_pc { self.temp() } else { 0 };
-        let registers: Vec<u8> = (0..16).filter(|r| list & (1 << r) != 0).collect();
-        // The last access can write its registers directly, unless the list
-        // holds the PC: an exception return must find all registers unchanged.
-        let buffered = if loads_pc {
-            registers.len()
-        } else {
-            (registers.len() - 1) & !1
-        };
+        let mut registers: Vec<u8> = (0..16).filter(|r| list & (1 << r) != 0).collect();
         for &register in registers.iter().filter(|&&r| r != 15) {
             self.define(register);
         }
@@ -221,6 +249,12 @@ impl Emitter<'_> {
             self.define(n);
         }
         let (base, first) = self.list_base(n, start);
+        if loads_pc && self.mode.handler {
+            registers.pop();
+            self.load_list_target(target, registers.len(), (n, start), (base, first));
+        }
+        // The last access can write its registers directly.
+        let buffered = registers.len().saturating_sub(1) & !1;
         let mut destinations = Vec::with_capacity(registers.len());
         for (index, &register) in registers.iter().enumerate() {
             destinations.push(if register == 15 {
@@ -236,13 +270,9 @@ impl Emitter<'_> {
             let address = base_offset(base, first + 8 * index as i32);
             match *words {
                 [low, high] => self.load_pair_op((low, high), address),
-                [last] if loads_pc => self.load_target(last, address),
-                [last] => self.load_op(last, address, 4, false),
+                [last] => self.load_op(last, address, 4),
                 _ => {}
             }
-        }
-        if loads_pc {
-            self.check_exception_return(target);
         }
         for (&register, &value) in registers.iter().zip(&destinations) {
             if register != 15 && register != value {
@@ -303,7 +333,7 @@ impl Emitter<'_> {
         );
         self.record_exit();
         let entry = self.temp();
-        self.load_op(entry, addr, size, false);
+        self.load_op(entry, addr, size);
         self.shift_imm(ShiftOp::Lsl, entry, entry, 1, W32);
         self.add(entry, entry, imm(pc & !1), W32);
         self.indirect_branch(entry);
@@ -314,7 +344,7 @@ impl Emitter<'_> {
     // ------------------------------------------------------------------
 
     /// In Handler mode, leaves an EXC_RETURN value in `target` to the
-    /// interpreter. No architectural state may have changed yet.
+    /// runtime. No architectural state may have changed yet.
     pub(super) fn check_exception_return(&mut self, target: u8) {
         if !self.mode.handler {
             return;

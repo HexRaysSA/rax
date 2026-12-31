@@ -256,6 +256,33 @@ fn sme_only_nonstreaming_access_uses_sme_controls_before_not_streaming() {
     }
 }
 
+/// A CPU without SVE has its instructions in streaming mode, except those that are
+/// illegal there, which only FEAT_SVE adds. The controls of SVE have no effect.
+#[test]
+fn sme_only_streaming_mode_has_the_legal_vector_instructions() {
+    const RDFFR: u32 = 0x2519_f002; // rdffr p2.b
+    for word in WORDS.into_iter().chain([RDFFR]) {
+        for el in [0, 1, 2, 3] {
+            let mut cpu = cpu(word, el);
+            cpu.config.features.remove(ArmFeatures::SVE);
+            cpu.config.features.insert(ArmFeatures::SME);
+            cpu.sysregs.el1.cpacr = (3 << 24) | (3 << 20);
+            cptr(&mut cpu, 6, 1 << 12);
+            cpu.svcr = 1;
+            if word != RDFFR {
+                check(&mut cpu, None);
+                continue;
+            }
+            let result = cpu.step();
+            assert!(
+                matches!(result, Err(ArmError::UndefinedInstruction(RDFFR))),
+                "EL{el}: {result:?}"
+            );
+            assert_eq!((cpu.pc, cpu.insn_count, cpu.cycle_count), (ENTRY, 0, 0));
+        }
+    }
+}
+
 #[test]
 fn sme_only_access_denials_preserve_sme_before_fp_priority() {
     for word in WORDS {

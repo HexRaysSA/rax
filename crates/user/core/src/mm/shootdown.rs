@@ -162,6 +162,12 @@ impl AddressSpace {
         epoch << 1 | u64::from(self.observes_stores())
     }
 
+    /// The word with [`Self::code_epoch`], for generated code that compares it.
+    /// It misses the changes that [`Self::has_shared_code`] is about.
+    pub fn code_epoch_counter(&self) -> &AtomicU64 {
+        &self.inner.epoch
+    }
+
     /// Notes that the CPU of this handle is about to look up the page at
     /// `address`.
     #[inline]

@@ -173,3 +173,49 @@ register-comparison and shift descriptions also contain their scalar forms.
 | [srsra_advsimd.html](srsra_advsimd.html) | [Arm instruction description](https://www.scs.stanford.edu/~zyedidia/arm64/srsra_advsimd.html) | `50a9152b43cc3cc5b25bea0e068db963e9f19d8a66ede13bfde30e13fffff6fb` |
 | [ursra_advsimd.html](ursra_advsimd.html) | [Arm instruction description](https://www.scs.stanford.edu/~zyedidia/arm64/ursra_advsimd.html) | `3c9d54e7ce91faf09c7a196e46bb0102a628414bfbb7f66da213489bf7ac91ef` |
 | [addv_advsimd.html](addv_advsimd.html) | [Arm instruction description](https://www.scs.stanford.edu/~zyedidia/arm64/addv_advsimd.html) | `dd9f1ea98dc7a179b04d5ef305314844c33658a4cfa7fa173bc01ae5e597ce36` |
+
+## Instructions that are illegal in streaming mode
+
+The pseudocode of a SIMD and floating-point instruction calls either
+`AArch64_CheckFPEnabled` or `AArch64_CheckFPAdvSIMDEnabled`. The second function
+also traps while `PSTATE.SM` is set, unless the CPU has `FEAT_SME_FA64`. Both are in
+[shared_pseudocode-2025-12.xml](../pauth/shared_pseudocode-2025-12.xml), and the
+vector descriptions of this directory contain the calls.
+
+[streaming.rs](../../../../crates/isa/arm/src/aarch64/execute/simd/streaming.rs) has
+a table of the instructions that call the second one:
+
+| Group | Legal in it |
+|---|---|
+| Advanced SIMD vectors | `SMOV` and `UMOV` of element 0 |
+| Advanced SIMD scalars | `FMULX`, `FRECPS`, `FRSQRTS`, `FRECPE`, `FRSQRTE` and `FRECPX` |
+| Loads and stores of structures, and `LDAP1` and `STL1` | none |
+| `LDAPUR` and `STLUR` of vector registers | none |
+| The extensions for SHA-3, SHA-512, SM3 and SM4 | none |
+| `FJCVTZS` | none |
+
+The conversions between a floating-point and an integer scalar in a vector register
+are legal with `FEAT_FPRCVT`, which `rax` does not implement.
+
+The table comes from the instruction documents of the A64 ISA XML for the Future
+Architecture, issued by Arm Limited in release 2025-12 and read on 2026-12-31. Its
+[download page](https://developer.arm.com/Architectures/A64%20Instruction%20Set%20Architecture)
+has the archive, which is not a part of the repository. 706 encoding classes have at
+least one of the two calls, and the table agrees with all of them: 520 call the function
+that traps, 114 call the other one, and 72 choose between them. Apart from the
+conversions, these documents describe the choice, and the last three instructions that
+are easily taken for legal ones:
+
+| Document | SHA-256 |
+|---|---|
+| `fmulx_advsimd_vec.xml` | `2fe39430fed912632a51dac65077d91be026607757ba30dde451d373d1a89a23` |
+| `frecpe_advsimd.xml` | `86d5739a0d4b6c9be9f83265e1e2cbe8011cf1ae7e7f72085f5d136340d129ec` |
+| `frecps_advsimd.xml` | `07e08003a08929a0be8826e13101c16f3c88387a0e1d508e46caba22ea5e6ba9` |
+| `frecpx_advsimd.xml` | `d87d2500bb88033bb21905d80821137d231a9d6fa4b2771a9449a4f06ab18a91` |
+| `frsqrte_advsimd.xml` | `379b625ceaf724d1faa5bd6d66431b900af228db2bf73caf6c46783bbb2a126f` |
+| `frsqrts_advsimd.xml` | `aa86aa925591aabf928d72057ee3ad93856c9cfce5b131f38b022dade96a808a` |
+| `smov_advsimd.xml` | `c6bd84df17e2f3d27e29d9fff6cb9fb436175f7954aa80d3a8141bf7e6f9972d` |
+| `umov_advsimd.xml` | `65c64c1400db6b9fdd9b45a3a8707a3b7688b7da89177bea178be177b9e7345a` |
+| `ldapur_fpsimd.xml` | `e664355f23e25b3fdc297ea82f85073019b873655ff0c1376b42b6263ace9c67` |
+| `stlur_fpsimd.xml` | `b505e1f81a0c1923b1c972cac4b0ae3a6835068f30e9f50dbb167975b61e926c` |
+| `fjcvtzs.xml` | `8e3114e9dc66f1f67fc0eed956d3e35158299fe85ab9265f0bbad2e71f53e6e1` |

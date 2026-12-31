@@ -249,6 +249,7 @@ fn uart_exclusives_fault_without_publishing_events() {
         cpu.tohost_addr.clone(),
         true,
         None,
+        0,
     );
     assert!(bridge.store_conditional(UART_BASE, &[1; 4], false).is_err());
     assert!(cpu.pending.lock().unwrap().is_empty());

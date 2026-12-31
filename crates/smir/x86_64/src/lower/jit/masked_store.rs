@@ -51,6 +51,17 @@ impl MaskedStore {
     }
 }
 
+/// Opcodes of a load to RDX, with zeros above the element, and of a store of as
+/// many bytes from it.
+fn element_copy(bytes: u32) -> (&'static [u8], &'static [u8]) {
+    match bytes {
+        1 => (&[0x0F, 0xB6], &[0x88]),       // movzx edx, byte; mov byte, dl
+        2 => (&[0x0F, 0xB7], &[0x66, 0x89]), // movzx edx, word; mov word, dx
+        4 => (&[0x8B], &[0x89]),             // mov edx, dword; mov dword, edx
+        _ => (&[0x48, 0x8B], &[0x48, 0x89]), // mov rdx, qword; mov qword, rdx
+    }
+}
+
 impl X86_64Lowerer {
     /// Write the selected elements of the transfer slot to `[RSI]`. RDI holds
     /// the state pointer. RAX and the status flags are free.
@@ -59,7 +70,8 @@ impl X86_64Lowerer {
         store: MaskedStore,
         size: u32,
     ) -> Result<(), LowerError> {
-        if store.element >= 4 && !store.compressed {
+        // Only AVX2 has a store of selected elements that is no streaming store.
+        if store.element >= 4 && !store.compressed && Self::split_blocks_use_ymm() {
             self.code.emit_bytes(&[0x48, 0x89, 0xF8]); // mov rax, rdi
             return self.emit_selected_lanes(store.element, store.mask, size);
         }
@@ -78,6 +90,7 @@ impl X86_64Lowerer {
             done.push(self.emit_long_jump(&[0xE9])); // jmp done
             self.patch_rel32_to_current(prefix)?;
         }
+        self.code.emit_bytes(&[0xF3, 0x48, 0x0F, 0xB8, 0xC0]); // popcnt rax, rax
         self.emit_prefix_store(store.element, size)?;
         for jump in done {
             self.patch_rel32_to_current(jump)?;
@@ -113,28 +126,24 @@ impl X86_64Lowerer {
     }
 
     /// Store the element of every bit in RAX, which is not zero.
-    fn emit_single_stores(&mut self, element: u32) {
+    pub(super) fn emit_single_stores(&mut self, element: u32) {
         let start = self.code.position();
         self.code.emit_bytes(&[0x48, 0x0F, 0xBC, 0xC8]); // bsf rcx, rax
-        if element == 1 {
-            self.code.emit_bytes(&[0x0F, 0xB6, 0x94, 0x0F]); // movzx edx, byte [rdi+rcx+disp32]
-            self.code.emit_i32(X86_GUEST_VECTOR_SCRATCH_OFFSET);
-            self.code.emit_bytes(&[0x88, 0x14, 0x0E]); // mov [rsi+rcx], dl
-        } else {
-            debug_assert_eq!(element, 2);
-            self.code.emit_bytes(&[0x0F, 0xB7, 0x94, 0x4F]); // movzx edx, word [rdi+rcx*2+disp32]
-            self.code.emit_i32(X86_GUEST_VECTOR_SCRATCH_OFFSET);
-            self.code.emit_bytes(&[0x66, 0x89, 0x14, 0x4E]); // mov [rsi+rcx*2], dx
-        }
+        let (load, store) = element_copy(element);
+        let scale = (element.trailing_zeros() as u8) << 6;
+        self.code.emit_bytes(load);
+        self.code.emit_bytes(&[0x94, scale | 0x0F]); // [rdi+rcx*element+disp32]
+        self.code.emit_i32(X86_GUEST_VECTOR_SCRATCH_OFFSET);
+        self.code.emit_bytes(store);
+        self.code.emit_bytes(&[0x14, scale | 0x0E]); // [rsi+rcx*element]
         self.code.emit_bytes(&[0x48, 0x8D, 0x50, 0xFF]); // lea rdx, [rax-1]
         self.code.emit_bytes(&[0x48, 0x21, 0xD0]); // and rax, rdx
         let distance = start as i64 - (self.code.position() as i64 + 2);
         self.code.emit_bytes(&[0x75, distance as i8 as u8]); // jnz start
     }
 
-    /// Store as many of the lowest elements as RAX has set bits.
-    fn emit_prefix_store(&mut self, element: u32, size: u32) -> Result<(), LowerError> {
-        self.code.emit_bytes(&[0xF3, 0x48, 0x0F, 0xB8, 0xC0]); // popcnt rax, rax
+    /// Store the lowest elements, whose number is in RAX.
+    pub(super) fn emit_prefix_store(&mut self, element: u32, size: u32) -> Result<(), LowerError> {
         if element > 1 {
             let count = element.trailing_zeros() as u8;
             self.code.emit_bytes(&[0xC1, 0xE0, count]); // shl eax, count
@@ -159,12 +168,7 @@ impl X86_64Lowerer {
     /// Copy 1, 2, 4 or 8 bytes at `offset` plus RCX from the transfer slot to
     /// `[RSI]` through RDX.
     fn emit_piece_copy(&mut self, bytes: u32, offset: u32) {
-        let (load, store): (&[u8], &[u8]) = match bytes {
-            1 => (&[0x0F, 0xB6], &[0x88]),       // movzx edx, byte; mov byte, dl
-            2 => (&[0x0F, 0xB7], &[0x66, 0x89]), // movzx edx, word; mov word, dx
-            4 => (&[0x8B], &[0x89]),             // mov edx, dword; mov dword, edx
-            _ => (&[0x48, 0x8B], &[0x48, 0x89]), // mov rdx, qword; mov qword, rdx
-        };
+        let (load, store) = element_copy(bytes);
         self.code.emit_bytes(load);
         self.code.emit_bytes(&[0x94, 0x0F]); // [rdi+rcx+disp32]
         self.code

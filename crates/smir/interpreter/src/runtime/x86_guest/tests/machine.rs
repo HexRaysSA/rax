@@ -16,10 +16,11 @@ use rax_smir::lower::aarch64::{Aarch64Lowerer, X86SimdStats, host_has_afp};
 use rax_smir::lower::{LowerError, SmirLowerer};
 use rax_smir::runtime::ExecMem;
 
-use super::super::{X86_AARCH64_ESTIMATE_TABLE, x86_aarch64_op_helper};
+use super::super::x86_aarch64_op_helper;
 use super::encodings::{PC, Rng};
 use crate::context::{ArchRegState, SmirContext};
 use crate::interpret::SmirInterpreter;
+use crate::runtime::X86_ESTIMATE_TABLE;
 
 /// Guest address and size of the test memory.
 pub(super) const MEMORY_BASE: u64 = 0x1_0000;
@@ -643,7 +644,7 @@ impl Compiled {
         regs.x86_fs_base = fs;
         regs.x86_gs_base = gs;
         ext.op_helper_fn = counted_op_helper as usize as u64;
-        ext.estimate_table = X86_AARCH64_ESTIMATE_TABLE.as_ptr() as u64;
+        ext.estimate_table = X86_ESTIMATE_TABLE.as_ptr() as u64;
         ext.read_bytes_fn = read_bytes as usize as u64;
         ext.write_bytes_fn = write_bytes as usize as u64;
         ext.probe_bytes_fn = probe_bytes as usize as u64;

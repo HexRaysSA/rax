@@ -36,7 +36,9 @@ use rax_model_arm::decoder::ShiftType;
 mod attempts;
 pub mod checkpoint;
 pub mod events;
+mod flat_memory;
 
+pub use self::flat_memory::FlatMemory;
 pub use rax_model_arm::aarch32::arithmetic::{
     add_with_carry, compute_n_flag, compute_z_flag, decode_imm_shift, expand_imm_c, shift, shift_c,
     sign_extend, sint32,
@@ -195,6 +197,9 @@ pub struct Psr {
 }
 
 impl Psr {
+    /// The bits for IT, J, IL and T, which MRS of the CPSR reads as zero.
+    pub(crate) const EXECUTION_STATE: u32 = 0x0710_fc20;
+
     pub fn from_u32(value: u32) -> Self {
         // IT state is split: bits 15:10 = IT[7:2], bits 26:25 = IT[1:0]
         let it_lo = ((value >> 25) & 3) as u8;
@@ -221,6 +226,17 @@ impl Psr {
             mode: (value & 0x1F) as u8,
             it_state,
         }
+    }
+
+    /// The status after an exception return that restores `value`. A return to
+    /// A32 code and one without a mask in the IT bits leave no IT state, as in
+    /// `RestoredITBits` of ARMv8. Before it, both are UNPREDICTABLE.
+    pub(crate) fn restored(value: u32) -> Self {
+        let mut status = Self::from_u32(value);
+        if !status.t || !status.in_it_block() {
+            status.it_state = 0;
+        }
+        status
     }
 
     pub fn to_u32(&self) -> u32 {
@@ -1112,6 +1128,12 @@ impl Armv7Cpu {
 /// This trait abstracts memory operations, allowing the emulator to work
 /// with different memory backends (simple array, MMU, etc.).
 pub trait ArmMemory {
+    /// Give data accesses the permissions of User mode, or those of the
+    /// current mode again. The executor does this around LDRT, STRT and their
+    /// byte and halfword forms in the other modes. Memory with the same
+    /// permissions in every mode ignores it.
+    fn set_user_access(&mut self, _user: bool) {}
+
     /// Read a 32-bit word from address (must be word-aligned).
     fn read_word(&self, addr: u32) -> Result<u32, MemoryError>;
 
@@ -1235,102 +1257,6 @@ impl std::fmt::Display for MemoryError {
 }
 
 impl std::error::Error for MemoryError {}
-
-// =============================================================================
-// Simple Memory Implementation
-// =============================================================================
-
-/// Simple flat memory for testing.
-pub struct FlatMemory {
-    data: Vec<u8>,
-    base: u32,
-}
-
-impl FlatMemory {
-    pub fn new(size: usize, base: u32) -> Self {
-        FlatMemory {
-            data: vec![0; size],
-            base,
-        }
-    }
-
-    fn translate(&self, addr: u32) -> Option<usize> {
-        let offset = addr.checked_sub(self.base)? as usize;
-        (offset < self.data.len()).then_some(offset)
-    }
-}
-
-impl ArmMemory for FlatMemory {
-    fn write_jazelle_words(&mut self, words: &[(u32, u32)]) -> Result<(), (u32, MemoryError)> {
-        for &(addr, _) in words {
-            if self
-                .translate(addr)
-                .is_none_or(|off| self.data.len() - off < 4)
-            {
-                return Err((addr, MemoryError::OutOfBounds(addr)));
-            }
-        }
-        for &(addr, value) in words {
-            self.write_word(addr, value).map_err(|e| (addr, e))?;
-        }
-        Ok(())
-    }
-
-    fn read_word(&self, addr: u32) -> Result<u32, MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        if offset + 4 > self.data.len() {
-            return Err(MemoryError::OutOfBounds(addr));
-        }
-        Ok(u32::from_le_bytes([
-            self.data[offset],
-            self.data[offset + 1],
-            self.data[offset + 2],
-            self.data[offset + 3],
-        ]))
-    }
-
-    fn write_word(&mut self, addr: u32, value: u32) -> Result<(), MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        if offset + 4 > self.data.len() {
-            return Err(MemoryError::OutOfBounds(addr));
-        }
-        let bytes = value.to_le_bytes();
-        self.data[offset..offset + 4].copy_from_slice(&bytes);
-        Ok(())
-    }
-
-    fn read_halfword(&self, addr: u32) -> Result<u16, MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        if offset + 2 > self.data.len() {
-            return Err(MemoryError::OutOfBounds(addr));
-        }
-        Ok(u16::from_le_bytes([
-            self.data[offset],
-            self.data[offset + 1],
-        ]))
-    }
-
-    fn write_halfword(&mut self, addr: u32, value: u16) -> Result<(), MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        if offset + 2 > self.data.len() {
-            return Err(MemoryError::OutOfBounds(addr));
-        }
-        let bytes = value.to_le_bytes();
-        self.data[offset..offset + 2].copy_from_slice(&bytes);
-        Ok(())
-    }
-
-    fn read_byte(&self, addr: u32) -> Result<u8, MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        Ok(self.data[offset])
-    }
-
-    fn write_byte(&mut self, addr: u32, value: u8) -> Result<(), MemoryError> {
-        let offset = self.translate(addr).ok_or(MemoryError::OutOfBounds(addr))?;
-        self.data[offset] = value;
-        Ok(())
-    }
-}
 
 // =============================================================================
 // Tests

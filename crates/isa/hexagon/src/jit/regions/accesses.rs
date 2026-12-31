@@ -19,6 +19,9 @@ use rax_contracts::VCpu;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{Ordering, fence};
 
+/// Bytes between the copies of two accesses.
+const COPY: usize = 128;
+
 /// Bytes of an access in one page of RAM.
 struct Span {
     logical: u64,
@@ -27,7 +30,8 @@ struct Span {
 
 /// Access of a packet that runs alone.
 pub(super) struct Access {
-    slot: u8,
+    /// First byte of its copy (`RegionFrame::lend_copy`).
+    copy: usize,
     /// None for a load.
     store: Option<Store>,
     spans: Vec<Span>,
@@ -93,7 +97,7 @@ impl Access {
             Store::Direct => return None,
         };
         Some(StoredCopy {
-            data: frame.copy(self.slot),
+            data: frame.copy(self.copy),
             enabled,
         })
     }
@@ -250,11 +254,23 @@ impl HexagonVcpu {
             (_, Purpose::Line | Purpose::GatheredLine) => Some(Store::Enabled),
             _ => Some(Store::Whole),
         };
-        let access = Access {
-            slot: probe.slot,
+        let mut access = Access {
+            copy: usize::from(probe.slot) * COPY,
             store,
             spans,
         };
+        // Native code compares the addresses of a load and of the store in front
+        // of it, whose value it has. Their copies therefore lie like the bytes
+        // in memory.
+        if store.is_none() {
+            let is_stored = |other: &&Access| other.store.is_some() && other.overlaps(&access);
+            if let Some(other) = earlier.iter().find(is_stored) {
+                access.copy = other.copy / COPY * COPY;
+            }
+        }
+        if probe.bytes < 8 {
+            access.copy += address as usize % 8;
+        }
         let frame = &mut regions.space.frame;
         if store == Some(Store::Direct) {
             let (logical, bytes) = access.ranges().next()?;
@@ -269,11 +285,6 @@ impl HexagonVcpu {
         }
         let mut data = [0; 128];
         if store.is_none() || probe.purpose == Purpose::Modify {
-            // The packet has not stored these bytes yet.
-            let is_stored = |other: &Access| other.store.is_some() && other.overlaps(&access);
-            if earlier.iter().any(is_stored) {
-                return None;
-            }
             order_accesses(regions.shared);
             for span in &access.spans {
                 self.read_packet_ram(span.logical, &mut data[span.place.clone()])
@@ -281,7 +292,7 @@ impl HexagonVcpu {
             }
             order_accesses(regions.shared);
         }
-        frame.lend_copy(probe.slot, &data[..probe.bytes as usize]);
+        frame.lend_copy(probe.slot, access.copy, &data[..probe.bytes as usize]);
         Some(Ok(access))
     }
 

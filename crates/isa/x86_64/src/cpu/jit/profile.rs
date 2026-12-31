@@ -17,8 +17,8 @@ pub(in super::super) enum InsnClass {
     /// The interpreter fetches, decodes and runs the instruction, and the region
     /// continues.
     Callout,
-    /// The hot path calls a runtime helper for the instruction. This can be its
-    /// handler in the interpreter.
+    /// The hot path calls a function of the runtime for the instruction, with its
+    /// operands or, for some vector instructions, with its encoding.
     Helper,
     /// Emitted host code. A cold memory path may still call a helper.
     Native,

@@ -3,29 +3,64 @@
 use rax_contracts::VcpuExit;
 use rax_core::error::Result;
 
+use super::port::ax_eax_size;
 use crate::cpu::{InsnContext, X86_64Vcpu};
 use crate::flags;
 
+/// Operands of INS and OUTS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StringPort {
+    /// Size of an element in bytes.
+    size: u8,
+    repeats: bool,
+    /// Size of the address and of the count in bytes.
+    address_size: u8,
+    /// Segment of the source of OUTS.
+    segment_override: Option<u8>,
+}
+
+impl StringPort {
+    /// The operands of the instruction in `ctx` with elements of `size` bytes.
+    pub(crate) fn new(vcpu: &X86_64Vcpu, ctx: &InsnContext, size: u8) -> Self {
+        Self {
+            size,
+            repeats: ctx.rep_prefix.is_some(),
+            address_size: addr_size_bytes(vcpu, ctx),
+            segment_override: ctx.segment_override,
+        }
+    }
+}
+
 /// INSB (0x6C) - Input byte from port DX into ES:[RDI]
 pub fn insb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    ins_common(vcpu, ctx, 1)
+    let operands = StringPort::new(vcpu, ctx, 1);
+    string_input(vcpu, operands, ctx.cursor as u64)
 }
 
 /// INSW/INSD (0x6D) - Input word/dword from port DX into ES:[RDI]
 pub fn insw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let size = if ctx.op_size == 2 { 2 } else { 4 };
-    ins_common(vcpu, ctx, size)
+    let operands = StringPort::new(vcpu, ctx, ax_eax_size(ctx.op_size));
+    string_input(vcpu, operands, ctx.cursor as u64)
 }
 
-fn ins_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result<Option<VcpuExit>> {
+/// One element or block of INS. `length` is that of the instruction.
+pub(crate) fn string_input(
+    vcpu: &mut X86_64Vcpu,
+    operands: StringPort,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let StringPort {
+        size,
+        repeats: rep,
+        address_size: addr_size,
+        ..
+    } = operands;
     let port = vcpu.regs.rdx as u16;
     let df = (vcpu.regs.rflags & flags::bits::DF) != 0;
-    let rep = matches!(ctx.rep_prefix, Some(0xF3) | Some(0xF2));
-    let addr_size = addr_size_bytes(vcpu, ctx);
 
     if rep && rep_count(vcpu, addr_size) == 0 {
         normalize_zero_rep_count(vcpu, addr_size);
-        vcpu.regs.rip += ctx.cursor as u64;
+        vcpu.regs.rip += length;
         return Ok(None);
     }
 
@@ -67,7 +102,7 @@ fn ins_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result<
         advance_di_forward(vcpu, addr_size, u64::from(batch_count) * u64::from(size));
         let remaining = sub_rep_count(vcpu, addr_size, u64::from(batch_count));
         if remaining == 0 {
-            vcpu.regs.rip += ctx.cursor as u64;
+            vcpu.regs.rip += length;
         }
         return Ok(Some(VcpuExit::IoInString {
             port,
@@ -90,10 +125,10 @@ fn ins_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result<
     if rep {
         let remaining = dec_rep_count(vcpu, addr_size);
         if remaining == 0 {
-            vcpu.regs.rip += ctx.cursor as u64;
+            vcpu.regs.rip += length;
         }
     } else {
-        vcpu.regs.rip += ctx.cursor as u64;
+        vcpu.regs.rip += length;
     }
 
     Ok(Some(VcpuExit::IoIn { port, size }))
@@ -220,19 +255,29 @@ fn normalize_zero_rep_count(vcpu: &mut X86_64Vcpu, addr_size: u8) {
 
 /// OUTSB (0x6E) - Output byte from DS:[RSI] to port DX
 pub fn outsb(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    outs_common(vcpu, ctx, 1)
+    let operands = StringPort::new(vcpu, ctx, 1);
+    string_output(vcpu, operands, ctx.cursor as u64)
 }
 
-fn outs_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result<Option<VcpuExit>> {
+/// One element of OUTS. `length` is that of the instruction.
+pub(crate) fn string_output(
+    vcpu: &mut X86_64Vcpu,
+    operands: StringPort,
+    length: u64,
+) -> Result<Option<VcpuExit>> {
+    let StringPort {
+        size,
+        repeats: rep,
+        address_size: addr_size,
+        segment_override,
+    } = operands;
     let port = vcpu.regs.rdx as u16;
     let df = (vcpu.regs.rflags & flags::bits::DF) != 0;
-    let rep = matches!(ctx.rep_prefix, Some(0xF3) | Some(0xF2));
-    let addr_size = addr_size_bytes(vcpu, ctx);
 
     // Check REP count - if zero, skip the operation
     if rep && rep_count(vcpu, addr_size) == 0 {
         normalize_zero_rep_count(vcpu, addr_size);
-        vcpu.regs.rip += ctx.cursor as u64;
+        vcpu.regs.rip += length;
         return Ok(None);
     }
 
@@ -242,7 +287,7 @@ fn outs_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result
     // Read data from DS:RSI; FS/GS segment overrides provide nonzero bases in
     // long mode, while other segment bases are handled for legacy modes.
     let addr = vcpu.segment_linear(
-        vcpu.get_segment_base(ctx.segment_override),
+        vcpu.get_segment_base(segment_override),
         si_addr(vcpu, addr_size),
     );
     let val = vcpu.read_mem(addr, size)?;
@@ -258,11 +303,11 @@ fn outs_common(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext, size: u8) -> Result
     if rep {
         let remaining = dec_rep_count(vcpu, addr_size);
         if remaining == 0 {
-            vcpu.regs.rip += ctx.cursor as u64;
+            vcpu.regs.rip += length;
         }
         // RIP stays the same if remaining > 0 (will re-execute)
     } else {
-        vcpu.regs.rip += ctx.cursor as u64;
+        vcpu.regs.rip += length;
     }
 
     Ok(Some(VcpuExit::IoOut { port, data }))
@@ -311,6 +356,6 @@ fn update_si(vcpu: &mut X86_64Vcpu, addr_size: u8, size: u8, df: bool) {
 
 /// OUTSW/OUTSD (0x6F) - Output word/dword from DS:[RSI] to port DX
 pub fn outsw(vcpu: &mut X86_64Vcpu, ctx: &mut InsnContext) -> Result<Option<VcpuExit>> {
-    let size = if ctx.op_size == 2 { 2 } else { 4 };
-    outs_common(vcpu, ctx, size)
+    let operands = StringPort::new(vcpu, ctx, ax_eax_size(ctx.op_size));
+    string_output(vcpu, operands, ctx.cursor as u64)
 }

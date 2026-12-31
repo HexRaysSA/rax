@@ -246,6 +246,7 @@ impl HexagonVcpu {
             single: tail.is_some() || self.jit.verify && !regions.shared,
             ordered: regions.shared,
             big_endian: self.endian == Endianness::Big,
+            system: self.region_system(),
             ..known
         };
         let registers = self.regs.clone();

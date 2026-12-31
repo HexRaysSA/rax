@@ -2,11 +2,13 @@
 
 pub mod exclusive_monitor;
 pub mod jump_table;
+pub mod level_tables;
 pub mod pauth_results;
 pub mod recent_pages;
 // The guard callback has a System V signature, which only x86-64 targets accept.
 #[cfg(target_arch = "x86_64")]
 pub mod slice;
+pub mod tagged_pages;
 pub mod x86_64;
 pub mod x86_guest;
 
@@ -314,10 +316,29 @@ pub struct Aarch64GuestRegs {
     /// load writes `pair`. A store reads it and returns its status as `value`.
     pub exclusive_pair_fn: u64,
     /// Counts down the accesses of native code to another page than the last one
-    /// through the same base register, see [`recent_pages`].
+    /// through the same base register, see [`recent_pages`]. For an x86-64 guest,
+    /// it counts down the loads that expected another distance than they found, see
+    /// [`Self::distances`].
     pub page_changes_left: u64,
     /// Guest PC of the access that has counted down to 0. The runtime clears it.
     pub page_change_pc: u64,
+    /// Memory for a loop that uses translations from in front of it: the
+    /// iterations left while a callback runs, or for an x86-64 guest the count of
+    /// instructions at which they end, and the host addresses. Only native code
+    /// uses it.
+    pub page_loop: [u64; 6],
+    /// A linked region starts a pass if `retired_count` and the pass stay within
+    /// this limit. Otherwise it looks for a request in `exit_request_ptr` and
+    /// raises the limit within `retirement_budget`, see
+    /// [`Self::allow_retirement`]. The regions of an x86-64 guest count in `x[27]`,
+    /// see [`Self::allow_x86_retirement`].
+    pub retirement_limit: u64,
+    /// The last distances between guest and host addresses that loads of an x86-64
+    /// or AArch64 guest have found, by the number of the base register modulo
+    /// [`Self::DISTANCES`]. Native code expects them again, and compares them with
+    /// the entry of the fast TLB before a load takes effect. Only native code uses
+    /// them.
+    pub distances: [u64; Self::DISTANCES],
 }
 
 impl Default for Aarch64GuestRegs {
@@ -332,6 +353,9 @@ impl Default for Aarch64GuestRegs {
             exclusive_pair_fn: 0,
             page_changes_left: 0,
             page_change_pc: 0,
+            page_loop: [0; 6],
+            retirement_limit: 0,
+            distances: [0; Self::DISTANCES],
             x86_ext_ptr: 0,
             access_callout_fn: 0,
             instruction_helper_fn: 0,
@@ -451,6 +475,22 @@ impl Aarch64GuestRegs {
     pub const EXCLUSIVE_PAIR_FN_OFFSET: i32 = Self::EXCLUSIVE_MONITOR_PTR_OFFSET + 8;
     pub const PAGE_CHANGES_LEFT_OFFSET: i32 = Self::EXCLUSIVE_PAIR_FN_OFFSET + 8;
     pub const PAGE_CHANGE_PC_OFFSET: i32 = Self::PAGE_CHANGES_LEFT_OFFSET + 8;
+    pub const PAGE_LOOP_OFFSET: i32 = Self::PAGE_CHANGE_PC_OFFSET + 8;
+    pub const RETIREMENT_LIMIT_OFFSET: i32 = Self::PAGE_LOOP_OFFSET + 6 * 8;
+    pub const DISTANCES_OFFSET: i32 = Self::RETIREMENT_LIMIT_OFFSET + 8;
+
+    /// Distances in [`Self::distances`]. The base registers of an x86-64 guest have
+    /// one each.
+    pub const DISTANCES: usize = 16;
+
+    /// Instructions that linked regions retire between two looks at
+    /// `exit_request_ptr`, unless a loop with translations from in front of it
+    /// goes on for longer. No less than the longest pass of a region.
+    pub const RETIREMENT_SLICE: u64 = 4096;
+
+    /// [`Self::RETIREMENT_SLICE`] for an x86-64 guest. The end of a slice is also the
+    /// end of a loop with translations from in front of it, which costs more.
+    pub const X86_SLICE: u64 = 4 * Self::RETIREMENT_SLICE;
 
     /// The access of an `access_callout_fn` writes memory.
     pub const ACCESS_WRITES: u64 = 1 << 0;
@@ -469,6 +509,9 @@ impl Aarch64GuestRegs {
     pub const EXIT_AARCH32_T: u64 = 1 << 1;
     /// [`Self::EXIT_AARCH32_T`] contains a CPSR.T update.
     pub const EXIT_AARCH32_T_VALID: u64 = 1 << 2;
+    /// Another CPU has changed the location of a load-exclusive of native code, so the
+    /// PE has an event.
+    pub const EXIT_MONITOR_LOST: u64 = 1 << 3;
 
     /// Normal frontier or fallthrough exit.
     pub const EXIT_REASON_FRONTIER: u64 = 0;
@@ -482,6 +525,42 @@ impl Aarch64GuestRegs {
     pub const EXIT_REASON_CALL: u64 = 4;
     /// Indirect branch or return exit (`BR` / `RET`); target PC is in `pc`.
     pub const EXIT_REASON_INDIRECT: u64 = 5;
+
+    /// Let linked regions retire up to `budget` instructions, less than 2^63. The
+    /// first region has passes of up to `pass` instructions. It ends after one if
+    /// the runtime `is_requested` to return, so that a request which stays does
+    /// not keep native code from running.
+    pub fn allow_retirement(&mut self, budget: u64, pass: u64, is_requested: bool) {
+        self.retired_count = 0;
+        self.retirement_budget = budget;
+        let slice = if is_requested {
+            pass
+        } else {
+            Self::RETIREMENT_SLICE
+        };
+        self.retirement_limit = budget.min(slice);
+    }
+
+    /// Let regions of an x86-64 guest retire up to `budget` instructions, less than
+    /// 2^63, from the count in `x[27]` on.
+    pub fn allow_x86_retirement(&mut self, budget: u64) {
+        let count = self.x[27];
+        self.retirement_budget = count.wrapping_add(budget);
+        self.retirement_limit = count.wrapping_add(budget.min(Self::X86_SLICE));
+    }
+
+    /// Take an instruction from the budget that a region of an x86-64 guest has not
+    /// retired.
+    pub fn charge_x86_retirement(&mut self) {
+        self.retirement_budget = self.retirement_budget.wrapping_sub(1);
+        self.retirement_limit = self.retirement_limit.wrapping_sub(1);
+    }
+
+    /// Let the region of an x86-64 guest, whose count is in `x[27]`, look for a
+    /// request before its next pass.
+    pub fn end_x86_slice(&mut self) {
+        self.retirement_limit = self.x[27].wrapping_sub(1);
+    }
 }
 
 #[cfg(test)]
@@ -757,9 +836,59 @@ mod tests {
         assert_eq!(offset_of!(Aarch64GuestRegs, page_changes_left), 1216);
         assert_eq!(Aarch64GuestRegs::PAGE_CHANGE_PC_OFFSET, 1224);
         assert_eq!(offset_of!(Aarch64GuestRegs, page_change_pc), 1224);
-        assert_eq!(size_of::<Aarch64GuestRegs>(), 1232);
+        assert_eq!(Aarch64GuestRegs::PAGE_LOOP_OFFSET, 1232);
+        assert_eq!(offset_of!(Aarch64GuestRegs, page_loop), 1232);
+        assert_eq!(Aarch64GuestRegs::RETIREMENT_LIMIT_OFFSET, 1280);
+        assert_eq!(offset_of!(Aarch64GuestRegs, retirement_limit), 1280);
+        assert_eq!(Aarch64GuestRegs::DISTANCES_OFFSET, 1288);
+        assert_eq!(offset_of!(Aarch64GuestRegs, distances), 1288);
+        assert_eq!(size_of::<Aarch64GuestRegs>(), 1416);
         assert_eq!(Aarch64GuestRegs::EXIT_VALID, 1);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T, 2);
         assert_eq!(Aarch64GuestRegs::EXIT_AARCH32_T_VALID, 4);
+        assert_eq!(Aarch64GuestRegs::EXIT_MONITOR_LOST, 8);
+    }
+
+    #[test]
+    fn the_first_limit_is_within_the_budget() {
+        const SLICE: u64 = Aarch64GuestRegs::RETIREMENT_SLICE;
+        let mut registers = Aarch64GuestRegs {
+            retired_count: 7,
+            ..Default::default()
+        };
+        for (budget, is_requested, limit) in [
+            (i64::MAX as u64, false, SLICE),
+            (SLICE - 1, false, SLICE - 1),
+            (i64::MAX as u64, true, 30),
+            (29, true, 29),
+        ] {
+            registers.allow_retirement(budget, 30, is_requested);
+            assert_eq!(registers.retired_count, 0);
+            assert_eq!(registers.retirement_budget, budget);
+            assert_eq!(registers.retirement_limit, limit);
+        }
+    }
+
+    #[test]
+    fn the_limit_of_an_x86_guest_stays_within_its_budget() {
+        const SLICE: u64 = Aarch64GuestRegs::X86_SLICE;
+        for count in [0, 1000, u64::MAX - 100] {
+            for budget in [1, SLICE - 1, SLICE, SLICE + 1, 1 << 62] {
+                let mut registers = Aarch64GuestRegs::default();
+                registers.x[27] = count;
+                registers.allow_x86_retirement(budget);
+                let limit = registers.retirement_limit.wrapping_sub(count);
+                assert_eq!(limit, budget.min(SLICE));
+                assert_eq!(registers.retirement_budget, count.wrapping_add(budget));
+
+                registers.charge_x86_retirement();
+                let [left, limit] = [registers.retirement_budget, registers.retirement_limit]
+                    .map(|end| end.wrapping_sub(count));
+                assert_eq!((left, limit), (budget - 1, budget.min(SLICE) - 1));
+
+                registers.end_x86_slice();
+                assert_eq!(registers.retirement_limit, count.wrapping_sub(1));
+            }
+        }
     }
 }

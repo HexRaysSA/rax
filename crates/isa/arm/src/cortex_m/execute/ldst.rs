@@ -443,7 +443,12 @@ impl CortexMCpu {
         Ok(CpuExit::Continue)
     }
 
-    fn load_exclusive(&mut self, address: u32, size: u32, t: u32) -> Result<(), Fault> {
+    pub(in crate::cortex_m) fn load_exclusive(
+        &mut self,
+        address: u32,
+        size: u32,
+        t: u32,
+    ) -> Result<(), Fault> {
         Self::check_alignment(address, size)?;
         #[cfg(all(
             feature = "smir-jit",
@@ -465,17 +470,24 @@ impl CortexMCpu {
 
     /// Stores atomically when the exclusive monitor holds `address`; Rd reports
     /// 0 on success and 1 on failure. The monitor is cleared either way.
-    fn store_exclusive(&mut self, address: u32, size: u32, t: u32, d: u32) -> Result<(), Fault> {
+    pub(in crate::cortex_m) fn store_exclusive(
+        &mut self,
+        address: u32,
+        size: u32,
+        t: u32,
+        d: u32,
+    ) -> Result<(), Fault> {
         Self::check_alignment(address, size)?;
         let bytes = self.r(t).to_le_bytes();
+        let bytes = &bytes[..size as usize];
         #[cfg(all(
             feature = "smir-jit",
             any(target_arch = "aarch64", target_arch = "x86_64")
         ))]
-        self.before_write(address, size);
+        self.before_write(address, bytes);
         let written = self
             .memory
-            .write_exclusive(u64::from(address), &bytes[..size as usize])
+            .write_exclusive(u64::from(address), bytes)
             .map_err(|_| Fault::Bus {
                 address,
                 access: AccessType::Write,

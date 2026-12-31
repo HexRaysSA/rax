@@ -11,8 +11,8 @@
 
 use crate::regalloc::PhysReg;
 use crate::{
-    LowerError, X86_GUEST_K_OFFSET, X86_GUEST_MXCSR_OFFSET, X86_GUEST_VECTOR_SCRATCH_OFFSET,
-    X86_GUEST_ZMM_OFFSET, X86_STATE_PTR_AT_RBP,
+    LowerError, X86_GUEST_K_OFFSET, X86_GUEST_MXCSR_OFFSET, X86_GUEST_ZMM_OFFSET,
+    X86_STATE_PTR_AT_RBP,
 };
 use rax_smir::ir::memory::FlatMemory;
 use rax_smir::ir::ops::{OpKind, SmirOp, X86OpHint};
@@ -22,19 +22,6 @@ use rax_smir_interpreter::interpret::SmirInterpreter;
 
 use super::sw_bridge_codec::{Avx10SwDesc, TAG_VSHUFFLE_BIT_QM, TAG_X86_SCALAR_FP_TO_INT_SAT};
 use crate::lower::{X86_64Lowerer, X86Emitter};
-
-/// CF, PF, AF, ZF, SF and OF in RFLAGS.
-pub(in crate::lower) const X86_STATUS_FLAGS: u32 = 0x8D5;
-
-/// Guest state other than vector registers, opmasks and MXCSR that needs
-/// attention after a helper has changed it.
-#[derive(Clone, Copy, Debug, Default)]
-pub(in crate::lower) struct HelperResults {
-    pub(in crate::lower) rbp: bool,
-    /// The helper leaves the status flags in the vector transfer slot, in
-    /// RFLAGS format.
-    pub(in crate::lower) flags: bool,
-}
 
 /// Host x86-64 AVX-512 / AVX10 vector silicon capabilities used to choose
 /// between native EVEX emission and the canonical software bridge.
@@ -220,7 +207,7 @@ impl X86HostVectorCaps {
 
 #[cfg(target_arch = "x86_64")]
 fn detect_extended_avx_caps() -> (bool, bool, bool) {
-    if crate::host::has_forced_level() {
+    if !crate::host::can_probe_avx() {
         return (false, false, false);
     }
     // SAFETY: CPUID is architecturally present on x86-64; leaf/subleaf bounds
@@ -417,23 +404,16 @@ impl X86_64Lowerer {
         };
         self.emit_vector_helper_call(
             rax_jit_avx10_sw_eval as *const () as usize as u64,
-            &[desc.lo, desc.hi],
-            HelperResults {
-                rbp: desc.dst_gpr == Some(5),
-                flags: false,
-            },
+            [desc.lo, desc.hi],
+            desc.dst_gpr == Some(5),
         );
         Ok(true)
     }
 
     /// Call `function(state, arguments..)` with the complete guest register
-    /// state in `GuestRegs`, and reload it afterwards.
-    pub(in crate::lower) fn emit_vector_helper_call(
-        &mut self,
-        function: u64,
-        arguments: &[u64],
-        results: HelperResults,
-    ) {
+    /// state in `GuestRegs`, and reload it afterwards. `writes_rbp` says that
+    /// the function changes the guest register in RBP.
+    fn emit_vector_helper_call(&mut self, function: u64, arguments: [u64; 2], writes_rbp: bool) {
         self.code.emit_u8(0x50); // push guest RAX
         self.emit_load_state_ptr_rax();
         self.code.emit_u8(0x9C); // pushfq (16-byte aligned!)
@@ -449,7 +429,7 @@ impl X86_64Lowerer {
         {
             let mut emitter = X86Emitter::new(&mut self.code);
             emitter.emit_mov_rr(PhysReg::Rdi, PhysReg::Rax, OpWidth::W64);
-            for (register, &argument) in [PhysReg::Rsi, PhysReg::Rdx].into_iter().zip(arguments) {
+            for (register, argument) in [PhysReg::Rsi, PhysReg::Rdx].into_iter().zip(arguments) {
                 emitter.emit_mov_ri_imm64(register, argument as i64);
             }
             emitter.emit_mov_ri_imm64(PhysReg::Rax, function as i64);
@@ -471,16 +451,8 @@ impl X86_64Lowerer {
         if self.preserve_mmx_helpers {
             self.emit_helper_mmx_state(PhysReg::Rcx, false);
         }
-        if results.rbp {
+        if writes_rbp {
             self.emit_sync_saved_rbp_from_state(PhysReg::Rcx);
-        }
-        if results.flags {
-            // Replace CF, PF, AF, ZF, SF and OF in the saved RFLAGS.
-            self.code.emit_bytes(&[0x8B, 0x81]); // mov eax, [rcx + slot]
-            self.code.emit_i32(X86_GUEST_VECTOR_SCRATCH_OFFSET);
-            self.code.emit_bytes(&[0x48, 0x81, 0x24, 0x24]); // and qword [rsp], imm32
-            self.code.emit_i32(!(X86_STATUS_FLAGS as i32));
-            self.code.emit_bytes(&[0x48, 0x09, 0x04, 0x24]); // or [rsp], rax
         }
         self.emit_reload_all(PhysReg::Rcx);
         self.code.emit_u8(0x9D); // popfq

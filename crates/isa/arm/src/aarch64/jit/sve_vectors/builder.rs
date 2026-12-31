@@ -7,6 +7,9 @@ use std::mem::offset_of;
 
 use super::super::host::host_instruction;
 use super::*;
+use crate::aarch64::execute::math::FPCR_NEP;
+#[cfg(target_arch = "aarch64")]
+use rax_smir::ir::ops::ArmHostOp;
 use rax_smir::ir::ops::{ArmCpuField, ArmElementAccess, ArmSequence, ArmSequenceAccess, ArmStep};
 use rax_smir::ir::types::{ArchReg, ArmReg, VReg};
 
@@ -28,6 +31,8 @@ pub(super) const EOR: u32 = 0x6e20_1c00;
 pub(super) const BSL: u32 = 0x6e60_1c00;
 /// Inserts `Vn` where `Vm` is 1.
 pub(super) const BIT: u32 = 0x6ea0_1c00;
+/// Inserts `Vn` where `Vm` is 0.
+pub(super) const BIF: u32 = 0x6ee0_1c00;
 pub(super) const NOT: u32 = 0x6e20_5800;
 
 // Instructions with the element size in bits [23:22].
@@ -61,11 +66,19 @@ pub(super) struct Builder {
     pub(super) word: u32,
     /// Vector registers that the instruction may name.
     named: u32,
+    /// Temporaries whose values no later step needs.
+    released: u32,
     sequence: ArmSequence,
     /// Whether the host has all instructions.
     supported: bool,
+    /// Whether vectors have 256 bits, and predicates 32.
+    wide: bool,
     /// Whether the steps are for the upper half of a vector of 256 bits.
     upper: bool,
+    /// The element size and the register of the last [`Self::predicate_selector`].
+    selector: Option<(u32, u32)>,
+    /// FIZ, AH and NEP as FPCR has them.
+    alternates: u32,
 }
 
 /// `value` in every element of `1 << size` bytes.
@@ -113,6 +126,7 @@ impl Builder {
         Self {
             word,
             named,
+            released: 0,
             sequence: ArmSequence {
                 raw: word,
                 checks: Vec::new(),
@@ -126,7 +140,26 @@ impl Builder {
                 writes_flags: false,
             },
             supported: true,
+            wide: false,
             upper: false,
+            selector: None,
+            alternates: 0,
+        }
+    }
+
+    /// As [`Self::new`], while FPCR has the controls `alternates` of FEAT_AFP.
+    pub(super) fn with_alternates(word: u32, alternates: u32) -> Self {
+        Self {
+            alternates,
+            ..Self::new(word)
+        }
+    }
+
+    /// As [`Self::new`], for vectors of 256 bits.
+    pub(super) fn with_wide_vectors(word: u32) -> Self {
+        Self {
+            wide: true,
+            ..Self::new(word)
         }
     }
 
@@ -174,22 +207,45 @@ impl Builder {
 
     /// A vector register for other values than those of the guest.
     pub(super) fn temporary(&mut self) -> u32 {
-        let used = self.named | self.sequence.vector_temporaries;
+        let used = self.used_registers();
         let register = 31 - (!used).leading_zeros();
         self.sequence.vector_temporaries |= 1 << register;
+        self.released &= !(1 << register);
         register
+    }
+
+    fn used_registers(&self) -> u32 {
+        self.named | self.sequence.vector_temporaries & !self.released
+    }
+
+    /// Let other values take the place of those in `temporaries`.
+    pub(super) fn release(&mut self, temporaries: &[u32]) {
+        for register in temporaries {
+            self.released |= 1 << register;
+        }
+        debug_assert_eq!(self.released & !self.sequence.vector_temporaries, 0);
     }
 
     /// The first of `count` temporaries with consecutive numbers, as lists of
     /// registers need them.
     pub(super) fn consecutive_temporaries(&mut self, count: u32) -> Option<u32> {
-        let used = self.named | self.sequence.vector_temporaries;
+        let used = self.used_registers();
         let list = (1 << count) - 1;
         let first = (0..=32 - count)
             .rev()
             .find(|first| used >> first & list == 0)?;
         self.sequence.vector_temporaries |= list << first;
+        self.released &= !(list << first);
         Some(first)
+    }
+
+    /// Let the runtime execute the instruction if a bit of `mask` is set. Changes
+    /// `mask` and [`G0`].
+    pub(super) fn require_none(&mut self, mask: u32) {
+        const UMAXP_WORDS: u32 = 0x6ea0_a400;
+        self.three(UMAXP_WORDS, mask, mask, mask);
+        self.vector_to_general(true, G0, mask);
+        self.step(ArmStep::RequireZero { general: G0 as u8 });
     }
 
     /// Record that an instruction reads `register`, which its fields do not say.
@@ -208,6 +264,20 @@ impl Builder {
 
     pub(super) fn step(&mut self, step: ArmStep) {
         self.sequence.steps.push(step);
+    }
+
+    /// Whether FPCR has one of the `controls` FIZ, AH and NEP.
+    pub(super) fn alternates(&self, controls: u32) -> bool {
+        self.alternates & controls != 0
+    }
+
+    /// Emit a scalar floating-point instruction that writes `rd`. With FPCR.NEP, it
+    /// keeps the elements above its result, so these are zeros before it.
+    pub(super) fn scalar_result(&mut self, rd: u32, emit: impl FnOnce(&mut Self)) {
+        if self.alternates(FPCR_NEP) {
+            self.constant_in(rd, 0);
+        }
+        emit(self);
     }
 
     /// Emit steps that only run if element `index` is active in the predicate in
@@ -232,6 +302,58 @@ impl Builder {
             self.supported &= host_instruction(word).is_some();
         }
         self.step(ArmStep::Instruction { word, general });
+    }
+
+    /// An instruction of the vector unit as the host executes it, with [`G2`] in
+    /// place of its general-purpose register.
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn host_instruction(&mut self, operation: ArmHostOp) {
+        let raw = operation.raw;
+        let general = G2 as u8;
+        self.sequence.writes_flags |= operation.writes_flags();
+        for shift in [0, 5, 10, 16] {
+            self.reads(raw >> shift & 31);
+        }
+        if !operation.writes_general() {
+            self.writes(raw & 31);
+        }
+        match (operation.general, operation.with_general(general)) {
+            (Some(register), Some(word)) if operation.writes_general() => {
+                self.vector_word(word, RD);
+                self.step(ArmStep::Deliver { general, register });
+            }
+            (Some(register), Some(word)) => {
+                self.step(ArmStep::Fetch { general, register });
+                self.vector_word(word, RN);
+            }
+            _ => self.vector_word(raw, 0),
+        }
+    }
+
+    /// Let later temporaries keep their values during `other`, see [`Self::append`].
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn reserve_temporaries(&mut self, other: &ArmSequence) {
+        self.sequence.vector_temporaries |= other.vector_temporaries;
+    }
+
+    /// Continue with all steps of `other`, a sequence for the same instruction
+    /// that accesses no memory.
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn append(&mut self, other: &ArmSequence) {
+        let sequence = &mut self.sequence;
+        let has_memory = other.access.is_some() || other.elements.is_some();
+        self.supported &= !has_memory && other.raw == sequence.raw;
+        sequence.steps.extend_from_slice(&other.steps);
+        sequence.vector_sources |= other.vector_sources;
+        sequence.vector_destinations |= other.vector_destinations;
+        sequence.vector_temporaries |= other.vector_temporaries;
+        sequence.writes_flags |= other.writes_flags;
+    }
+
+    /// Give no sequence.
+    #[cfg(target_arch = "aarch64")]
+    pub(super) fn reject(&mut self) {
+        self.supported = false;
     }
 
     /// `opcode` with a result and a source.
@@ -445,25 +567,42 @@ impl Builder {
 
     /// Set `result` to the bits of the inactive elements of `predicate`.
     pub(super) fn inactive_elements(&mut self, result: u32, predicate: u32, size: u32) {
-        for step in Self::inactive_elements_steps(result, predicate, size) {
+        for step in self.inactive_elements_steps(result, predicate, size) {
             self.step(step);
         }
     }
 
-    fn inactive_elements_steps(result: u32, predicate: u32, size: u32) -> [ArmStep; 2] {
-        [(EOR_IMMEDIATE, predicate), (AND_IMMEDIATE, result)].map(|(opcode, source)| {
-            ArmStep::Instruction {
-                word: Self::element_bits_word(opcode, size, result, source),
-                general: RD | RN,
-            }
-        })
+    fn inactive_elements_steps(&self, result: u32, predicate: u32, size: u32) -> Vec<ArmStep> {
+        const BYTES: u32 = 0;
+        const MVN: u32 = 0x2a20_03e0;
+        let step = |word: u32, general: u32| ArmStep::Instruction { word, general };
+        if self.wide && size == BYTES {
+            // Every bit of the predicate decides about a byte.
+            return vec![step(MVN | predicate << 16 | result, RD | RM)];
+        }
+        let select = |opcode: u32, size: u32, source: u32| {
+            step(
+                Self::element_bits_word(opcode, size, result, source),
+                RD | RN,
+            )
+        };
+        let mut steps = vec![
+            select(EOR_IMMEDIATE, size, predicate),
+            select(AND_IMMEDIATE, size, result),
+        ];
+        if !self.wide && size != BYTES {
+            // The patterns for larger elements repeat in all 32 bits. The one for
+            // bytes only has the 16 bits of a predicate.
+            steps.push(select(AND_IMMEDIATE, BYTES, result));
+        }
+        steps
     }
 
     /// Interpret the instruction unless all elements of P`number` are active.
     pub(super) fn require_all_active(&mut self, number: u32, size: u32) {
         let load = self.predicate_load(G0, number);
         self.sequence.checks.push(load);
-        let inactive = Self::inactive_elements_steps(G0, G0, size);
+        let inactive = self.inactive_elements_steps(G0, G0, size);
         self.sequence.checks.extend(inactive);
         self.sequence.requires_zero = Some(G0 as u8);
     }
@@ -480,7 +619,42 @@ impl Builder {
     /// [`G0`].
     pub(super) fn mask_of(&mut self, number: u32, size: u32) -> u32 {
         self.load_predicate(G0, number);
-        let bits = if size == 0 {
+        let bits = self.spread_predicate(size);
+        let selector = self.predicate_selector(size);
+        self.three(CMTST | size << 22, bits, bits, selector);
+        bits
+    }
+
+    /// A register with [`Self::predicate_bits`], which nothing else writes.
+    fn predicate_selector(&mut self, size: u32) -> u32 {
+        if let Some((known, register)) = self.selector
+            && known == size
+        {
+            return register;
+        }
+        let register = self.constant(Self::predicate_bits(size));
+        self.selector = Some((size, register));
+        register
+    }
+
+    /// The masks of the governing predicate for both halves of a vector of 256
+    /// bits. Uses [`G0`].
+    pub(super) fn wide_masks(&mut self, size: u32) -> [u32; 2] {
+        self.load_predicate(G0, self.pg());
+        let lower = self.spread_predicate(size);
+        self.general(LSR_16 | G0 << 5 | G0, RD | RN);
+        let upper = self.spread_predicate(size);
+        let selector = self.predicate_selector(size);
+        for bits in [lower, upper] {
+            self.three(CMTST | size << 22, bits, bits, selector);
+        }
+        [lower, upper]
+    }
+
+    /// The predicate in [`G0`] in every element of `1 << size` bytes. A byte gets
+    /// the half that has its bit.
+    fn spread_predicate(&mut self, size: u32) -> u32 {
+        if size == 0 {
             // Eight copies of each of the two bytes.
             let bits = self.temporary();
             self.general_to_vector(false, bits, G0);
@@ -490,10 +664,7 @@ impl Builder {
             bits
         } else {
             self.duplicate_general(size, G0)
-        };
-        let selector = self.constant(Self::predicate_bits(size));
-        self.three(CMTST | size << 22, bits, bits, selector);
-        bits
+        }
     }
 
     /// The bit of a predicate that decides about each element. That of a byte is
@@ -532,7 +703,7 @@ impl Builder {
         const ADDV: u32 = 0x4e31_b800;
         const AND_GENERAL: u32 = 0x0a00_0000;
         const BIC_GENERAL: u32 = 0x0a20_0000;
-        let selector = self.constant(Self::predicate_bits(size));
+        let selector = self.predicate_selector(size);
         self.three(AND, results, results, selector);
         match size {
             0 => {

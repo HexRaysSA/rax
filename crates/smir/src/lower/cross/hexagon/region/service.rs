@@ -78,19 +78,25 @@ impl RegionFrame {
         self.cells_mut()[LENT..LENT + ACCESSES].fill(0);
     }
 
-    /// Let the access with this number use a copy that starts with `data`. A
-    /// store leaves its bytes in the copy.
-    pub fn lend_copy(&mut self, slot: u8, data: &[u8]) {
-        let line = COPIES + usize::from(slot) * VECTOR_CELLS;
-        let (chunks, rest) = data.as_chunks::<8>();
-        let mut last = [0; 8];
-        last[..rest.len()].copy_from_slice(rest);
-        let cells = &mut self.cells_mut()[line..COPIES + ACCESSES * VECTOR_CELLS];
-        for (cell, chunk) in cells.iter_mut().zip(chunks.iter().chain([&last])) {
+    /// Let the access with this number use the copy at byte `start` of all
+    /// copies, which gets `data`. There is one line for each access. A store
+    /// leaves its bytes in the copy. Only a scalar can start inside of a cell,
+    /// and it ends there too.
+    pub fn lend_copy(&mut self, slot: u8, start: usize, data: &[u8]) {
+        let (cell, offset) = (start / 8, start % 8);
+        let copies = COPIES..COPIES + ACCESSES * VECTOR_CELLS;
+        let cells = &mut self.cells_mut()[copies][cell..];
+        if data.len() < 8 {
+            let mut bytes = cells[0].to_le_bytes();
+            bytes[offset..offset + data.len()].copy_from_slice(data);
+            cells[0] = u64::from_le_bytes(bytes);
+        }
+        let (chunks, _) = data.as_chunks::<8>();
+        for (cell, chunk) in cells.iter_mut().zip(chunks) {
             *cell = u64::from_le_bytes(*chunk);
         }
-        let copy = cells.as_mut_ptr();
-        self.cells_mut()[LENT + usize::from(slot)] = copy as u64;
+        let copy = cells.as_mut_ptr() as u64 + offset as u64;
+        self.cells_mut()[LENT + usize::from(slot)] = copy;
         self.cells_mut()[LENT_MASK..LENT_MASK + VECTOR_CELLS].fill(u64::MAX);
     }
 
@@ -103,9 +109,11 @@ impl RegionFrame {
         self.cells_mut()[LENT + usize::from(slot)] = host as u64;
     }
 
-    /// The copy of the access with this number.
-    pub fn copy(&self, slot: u8) -> [u8; 128] {
-        self.bytes(COPIES + usize::from(slot) * VECTOR_CELLS)
+    /// The copy at byte `start` of all copies, up to the end of its line.
+    pub fn copy(&self, start: usize) -> [u8; 128] {
+        let mut data = self.bytes(COPIES + start / 128 * VECTOR_CELLS);
+        data.copy_within(start % 128.., 0);
+        data
     }
 
     /// Bytes of a copy that the vector store of the packet has written.

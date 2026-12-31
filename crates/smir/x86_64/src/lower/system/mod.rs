@@ -37,6 +37,7 @@ mod timing;
 mod waitpkg;
 mod write_control;
 mod write_debug;
+mod xgetbv;
 mod xsetbv;
 
 pub use ac::*;

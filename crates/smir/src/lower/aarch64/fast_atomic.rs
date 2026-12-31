@@ -84,7 +84,8 @@ impl Aarch64Lowerer {
         let (acquire, release) = Self::atomic_order_bits(swap.order);
         let operands = [swap.dst, swap.success, swap.expected, swap.new];
         let table = Aarch64GuestRegs::WRITE_TLB_PTR_OFFSET;
-        let probe = self.emit_fast_tlb_probe_in(table, addr, &operands, 1 << size, true)?;
+        let probe =
+            self.emit_fast_tlb_probe_in(guest_pc, table, addr, &operands, 1 << size, true)?;
         let stack_bytes = probe.stack_bytes();
         let [old, value] = probe.free();
 

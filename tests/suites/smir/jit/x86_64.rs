@@ -6433,8 +6433,8 @@ struct StateBackedShift {
     instruction: &'static [u8],
     apx: bool,
     rcx: u64,
-    /// Status flags that the SDM leaves undefined and that a 32-bit or 64-bit
-    /// form takes from the host. The other forms keep those of the interpreter.
+    /// Status flags that the SDM leaves undefined. A wide form has those of the
+    /// host, and a transfer behind a shift by a constant clears AF.
     undefined: u64,
 }
 
@@ -6613,21 +6613,21 @@ fn jit_state_backed_gpr_shift_execute_without_memory_helpers() {
             instruction: &[0x40, 0xC0, 0xE4, 0x08],
             apx: false,
             rcx: 0,
-            undefined: 0,
+            undefined: AF,
         },
         Case {
             name: "SHR BP,17 oversized CF and OF",
             instruction: &[0x66, 0xC1, 0xED, 0x11],
             apx: false,
             rcx: 0,
-            undefined: 0,
+            undefined: AF,
         },
         Case {
             name: "SAR BPL,9 oversized sign CF",
             instruction: &[0x40, 0xC0, 0xFD, 0x09],
             apx: false,
             rcx: 0,
-            undefined: 0,
+            undefined: AF,
         },
         Case {
             name: "APX NDD SHL R16,RSP,7",

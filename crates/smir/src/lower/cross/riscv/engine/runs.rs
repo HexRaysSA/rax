@@ -114,10 +114,8 @@ impl<'a, M: Masm> Engine<'a, M> {
             return Ok(None);
         };
         let stream = runs
-            .members()
-            .iter()
-            .filter(|other| other.run == member.run)
-            .map(|other| self.page_stream(other.position))
+            .positions(member.run)
+            .map(|position| self.page_stream(position))
             .reduce(|a, b| if a == b { a } else { None })
             .flatten();
         self.state.runs.push(ActiveRun {
@@ -136,6 +134,8 @@ impl<'a, M: Masm> Engine<'a, M> {
                 done,
             }));
         }
+        let positions = self.regions.runs[self.block].positions(member.run);
+        let expected = self.expected_distance(positions, address);
         let missing = self.cold(move |e| {
             e.m.imm(host, NO_ADDRESS);
             alone(e)?;
@@ -143,7 +143,10 @@ impl<'a, M: Masm> Engine<'a, M> {
             Ok(())
         });
         let table = self.tlb_table(run.writes, M::T1);
-        let addend = self.m.probe_tlb(table, start, run.span, missing);
+        let mut addend = self.m.probe_tlb(table, start, run.span, missing);
+        if let Some(slot) = expected {
+            addend = self.expect_distance(slot, addend);
+        }
         self.m.alu(Alu::Add, true, host, start, addend);
         Ok(Some(Shared {
             base: host,

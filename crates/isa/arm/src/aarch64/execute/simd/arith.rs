@@ -278,8 +278,8 @@ impl AArch64Cpu {
                         fp_neg_bits_with_fpcr(b_re_raw, esize, self.fpcr),
                     ),
                 };
-                let r_re = fp_fcmla_muladd_bits_with_fpcr(d_re, xr, yr, esize, self.fpcr);
-                let r_im = fp_fcmla_muladd_bits_with_fpcr(d_im, xi, yi, esize, self.fpcr);
+                let r_re = fp_muladd_bits_with_fpcr(d_re, xr, yr, esize, self.fpcr);
+                let r_im = fp_muladd_bits_with_fpcr(d_im, xi, yi, esize, self.fpcr);
                 let es = (esize / 8) as usize;
                 self.fpsr |= fp_status_fma_with_fpcr(es, d_re_raw, xr_raw, yr_raw, r_re, self.fpcr);
                 self.fpsr |= fp_status_fma_with_fpcr(es, d_im_raw, xi_raw, yi_raw, r_im, self.fpcr);
@@ -407,8 +407,8 @@ impl AArch64Cpu {
                     fp_neg_bits_with_fpcr(m_re_raw, esize, self.fpcr),
                 ),
             };
-            let r_re = fp_fcmla_muladd_bits_with_fpcr(d_re, xr, yr, esize, self.fpcr);
-            let r_im = fp_fcmla_muladd_bits_with_fpcr(d_im, xi, yi, esize, self.fpcr);
+            let r_re = fp_muladd_bits_with_fpcr(d_re, xr, yr, esize, self.fpcr);
+            let r_im = fp_muladd_bits_with_fpcr(d_im, xi, yi, esize, self.fpcr);
             self.fpsr |=
                 fp_status_fma_with_fpcr(es_bytes, d_re_raw, xr_raw, yr_raw, r_re, self.fpcr);
             self.fpsr |=
@@ -544,19 +544,9 @@ impl AArch64Cpu {
                 Some(ix) => bf16(op2, ix),
                 None => bf16(op2, 2 * e + sel),
             };
-            let a_raw = (op3 >> (e * 32)) as u64;
-            let b1_raw = (b1 as u32 as u64) << 16;
-            let b2_raw = (b2 as u32 as u64) << 16;
-            let a = bfmlal_f32_input_with_fpcr(a_raw as u32, self.fpcr);
-            let b1 = bfmlal_f32_input_with_fpcr(b1_raw as u32, self.fpcr);
-            let b2 = bfmlal_f32_input_with_fpcr(b2_raw as u32, self.fpcr);
-            // Single-rounded fused multiply-add (FPMulAdd) with ARM-correct NaN
-            // selection (addend first); bf16 widens to f32 by a 16-bit shift.
-            let r = bfmlal_ah_result(a_raw as u32, b1_raw as u32, b2_raw as u32, self.fpcr)
-                .unwrap_or_else(|| {
-                    fp_muladd_bits_with_fpcr(a as u64, b1 as u64, b2 as u64, 32, self.fpcr) as u32
-                });
-            self.fpsr |= bfmlal_status(a_raw as u32, b1_raw as u32, b2_raw as u32, r, self.fpcr);
+            let a = (op3 >> (e * 32)) as u32;
+            let (r, status) = alternate::fused_bf16_factors(a, b1, b2, self.fpcr);
+            self.fpsr |= status;
             result |= (r as u128) << (e * 32);
         }
         self.v[rd] = result;
