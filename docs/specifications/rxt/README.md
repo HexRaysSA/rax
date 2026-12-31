@@ -167,7 +167,7 @@ contains; a reader must show everything else as unavailable:
 | 15 | Registers that change outside the recorded instructions are reported. |
 | 16 | The privilege and the translation tables of each instruction are reported as [events](#system-events) 65 and 66. |
 | 17 | Events 76 and 77 for threads and processes, 78 for CPUs. |
-| 18 | The memory is that of a [machine](#memory-of-machines): events 79 tell where the pages of the accesses are, and events 80 what else changes the memory. |
+| 18 | The memory is that of a [machine](#memory-of-machines): events 79 tell where the pages of the accesses are, and can tell those of the instructions. Events 80 tell what else changes the memory. |
 | 19 | [Checkpoints](#checkpoints): from the start of each window on, events 81 tell what the memory has that no instruction has used. |
 
 RAX sets bits 13 and 14 in every recording, bits 8 to 11 and 17 in those of
@@ -561,6 +561,11 @@ address in this way:
   those with this upper root, and with 2 to all tables. It holds from there on,
   also in later chunks, whenever such tables are active, and until another event
   for the same page and tables. An event without a physical page only ends this.
+- A recording can also tell the pages of the instructions with events 79, so that a
+  reader finds what has written them. RAX does so when a processor enters a page.
+  An instruction that selects other tables at the same time leaves this to the next
+  one. The place is where loads find the page. While RISC-V machine mode loads with
+  the tables of another mode, its instructions are somewhere else.
 - A processor that translates nothing has events 79 as well. They count as those of
   a root that no tables have.
 - If events of several kinds hold for a page, the lowest kind counts.

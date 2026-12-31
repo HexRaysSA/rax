@@ -458,8 +458,8 @@ impl Step {
         }
     }
 
-    /// Whether the recording needs [`Self::find_pages`], [`Self::use_pages`],
-    /// [`Self::stored`] and [`Self::settle`].
+    /// Whether the recording needs [`Self::find_pages`], [`Self::use_code`],
+    /// [`Self::use_pages`], [`Self::stored`] and [`Self::settle`].
     #[inline]
     pub fn needs_translations(&self) -> bool {
         self.is_recorded() && self.0.has_translations()
@@ -468,12 +468,21 @@ impl Step {
     /// Finds out where the known pages are if this is not the CPU that has run the
     /// last instruction. `translation` describes the CPU after the instruction,
     /// and `has_stored` tells whether that could have changed its tables. This
-    /// and the next two functions come before everything else that is reported
+    /// and the next three functions come before everything else that is reported
     /// about an instruction.
     #[inline]
     pub fn find_pages(&mut self, has_stored: bool, translation: &impl Translation) {
         if self.needs_translations() {
             self.0.find_pages(has_stored, translation);
+        }
+    }
+
+    /// The instruction has `length` bytes at the virtual `address`. Tells which
+    /// memory that is.
+    #[inline]
+    pub fn use_code(&mut self, address: u64, length: u64, translation: &impl Translation) {
+        if self.needs_translations() {
+            self.0.use_code((address, length), translation);
         }
     }
 

@@ -190,13 +190,15 @@ fn places(recording: &Recording<'_>, lane: &Lane) -> VecDeque<Place> {
     found
 }
 
-/// Address of the instruction at `position`, or `None` behind the last one.
-fn address(recording: &Recording<'_>, lane: &Lane, position: u64) -> Option<u64> {
+/// Address and bytes of the instruction at `position`, or `None` behind the last
+/// one.
+fn code(recording: &Recording<'_>, lane: &Lane, position: u64) -> Option<(u64, Vec<u8>)> {
     let forms = recording.forms(lane).unwrap();
     let chunk = recording.chunk(lane, lane.chunk_of(position)?).unwrap();
     let path = chunk.path().unwrap();
     let form = path.get((position - chunk.base()) as usize)?;
-    Some(forms[chunk.forms[*form as usize] as usize].site.address)
+    let site = &forms[chunk.forms[*form as usize] as usize].site;
+    Some((site.address, site.bytes.clone()))
 }
 
 /// What [`compare`] has found.
@@ -206,6 +208,8 @@ struct Compared {
     states: usize,
     /// Bytes that are the same, counted for each state.
     bytes: u64,
+    /// Bytes of instructions that the memory has where the recording puts them.
+    code: u64,
     /// Bytes that a recording with checkpoints does not know. A device answers
     /// there.
     unknown: u64,
@@ -246,9 +250,15 @@ fn compare(
             if !place.is_interrupted {
                 compared.states += 1;
                 let is_checked = !seen.memory.is_empty();
-                let address = is_checked.then(|| address(recording, lane, position));
-                if let Some(address) = address.flatten() {
+                let code = is_checked.then(|| code(recording, lane, position));
+                if let Some((address, bytes)) = code.flatten() {
                     assert_eq!(address, expected.counter, "at {position}");
+                    for (address, byte) in (address..).zip(bytes) {
+                        if let Some(found) = state.byte(address) {
+                            assert_eq!(found, byte, "code {address:#x} at {position}");
+                            compared.code += 1;
+                        }
+                    }
                 }
                 for (number, (is_vector, cell)) in (0..).zip(expected.cells) {
                     if has_vectors || !is_vector {
@@ -439,6 +449,8 @@ fn check(guest: &Guest) {
         assert!(compared.bytes > 10_000, "{compared:?}");
         assert_eq!(compared.unknown, 0);
         if profile == Profile::Full {
+            // Checkpoints have the instructions, too.
+            assert!(compared.code > 100, "{compared:?}");
             check_registers(&recording, guest);
         }
     }

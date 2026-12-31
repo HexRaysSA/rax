@@ -414,6 +414,13 @@ impl Lane {
         self.pages.catch_up(can_change, translation, tell);
     }
 
+    /// See [`super::Step::use_code`].
+    #[inline]
+    pub fn use_code(&mut self, place: (u64, u64), translation: &dyn Translation) {
+        let tell = |event: SystemEvent| self.capture.event(event.encode());
+        self.pages.use_code(place, translation, tell);
+    }
+
     /// See [`super::Step::use_pages`].
     #[inline]
     pub fn use_pages(

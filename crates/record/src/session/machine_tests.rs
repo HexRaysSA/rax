@@ -31,10 +31,14 @@ struct Found {
     /// Where the pages were when the CPUs last forgot them, and where the tables
     /// put them. Until the CPUs forget them again, both can be right.
     views: [View; 2],
+    /// An address in a page that must be known.
+    code: Option<u64>,
 }
 
 struct Machine {
     noise: Noise,
+    /// Whether the instructions are in all pages, and tell it.
+    has_code: bool,
     memory: Vec<u8>,
     /// The frames of the pages for each root.
     tables: [[Option<u64>; PAGES as usize]; ROOTS],
@@ -97,6 +101,7 @@ impl Machine {
         let memory = (0..FRAMES * PAGE).map(|_| noise.next() as u8).collect();
         let mut machine = Self {
             noise,
+            has_code: false,
             memory,
             tables: [[None; PAGES as usize]; ROOTS],
             old: None,
@@ -216,7 +221,10 @@ impl Machine {
         };
         let here = Here {
             isa: Isa::Riscv64,
-            address: 0x100 + 4 * kind,
+            address: match self.has_code {
+                true => self.place(4),
+                false => 0x100 + 4 * kind,
+            },
             mode: 0,
             code: None,
             domain: Some(&domain),
@@ -225,6 +233,7 @@ impl Machine {
             context: self.cpu as u64,
             memory: self.memory.clone(),
             views: self.views(),
+            code: None,
         };
         let mut accesses = Vec::new();
         let mut flushes = Vec::new();
@@ -253,9 +262,13 @@ impl Machine {
             4 if self.old.is_none() => {
                 let root = self.noise.below(ROOTS as u64) as usize;
                 let page = self.noise.below(PAGES);
-                self.old = Some((root, page, self.tables[root][page as usize]));
-                let frame = self.frame();
-                self.map(root, page, frame);
+                // It does not move its own page.
+                let code = [here.address, here.address + 3].map(|address| address >> PAGE_BITS);
+                if !self.has_code || !code.contains(&page) {
+                    self.old = Some((root, page, self.tables[root][page as usize]));
+                    let frame = self.frame();
+                    self.map(root, page, frame);
+                }
             }
             4 => {
                 let (_, page, _) = self.old.unwrap();
@@ -273,12 +286,18 @@ impl Machine {
                 self.flush(Flush::Private);
             }
         }
+        // An instruction that selects other tables cannot tell where its page is.
+        let is_there = self.find(here.address).is_some() && self.tables() == domain.tables;
+        found.code = Some(here.address).filter(|_| self.has_code && is_there);
         let mut step = begin(here, |_| 4).expect("the recording goes on");
         if step.is_recorded() {
             self.found.push(found);
         }
         // Only this kind of instruction changes the tables here.
         step.find_pages(kind == 4, self);
+        if self.has_code {
+            step.use_code(here.address, 4, self);
+        }
         for (address, bytes) in entry {
             step.stored(address, &bytes);
         }
@@ -354,6 +373,11 @@ fn compare(bytes: &[u8], machine: &Machine) -> (u64, u64) {
                 known += 1;
             }
         }
+        if let Some(address) = found.code {
+            let ends = [address, address + 3];
+            let is_known = ends.map(|address| state.page(address).is_some());
+            assert_eq!(is_known, [true; 2], "{address:x} at {position}");
+        }
         for number in 0..PAGES {
             let address = number << PAGE_BITS;
             let Some(page) = state.page(address) else {
@@ -392,11 +416,18 @@ fn record_machine(settings: &mut Settings) {
 }
 
 fn play(change: impl Fn(&mut Settings), seed: u64, steps: usize) -> (Vec<u8>, Machine) {
+    play_on(Machine::new(seed), change, steps)
+}
+
+fn play_on(
+    mut machine: Machine,
+    change: impl Fn(&mut Settings),
+    steps: usize,
+) -> (Vec<u8>, Machine) {
     let test = Test::with_lanes("machine-state", LaneKind::Machine, |settings| {
         record_machine(settings);
         change(settings);
     });
-    let mut machine = Machine::new(seed);
     enter(Context::default());
     for _ in 0..steps {
         machine.step();
@@ -425,6 +456,19 @@ fn memory_and_pages_are_those_of_the_machine() {
     for seed in 1..=4 {
         let (known, pages) = run(|_| {}, seed);
         assert!(known > 200_000 && pages > 2000, "{known} {pages}");
+    }
+}
+
+#[test]
+fn the_pages_of_instructions_are_known() {
+    for seed in 21..=24 {
+        let mut machine = Machine::new(seed);
+        machine.has_code = true;
+        let (bytes, machine) = play_on(machine, |_| {}, 1500);
+        let (known, pages) = compare(&bytes, &machine);
+        assert!(known > 200_000 && pages > 2000, "{known} {pages}");
+        let codes = machine.found.iter().filter(|found| found.code.is_some());
+        assert!(codes.count() > 1000);
     }
 }
 

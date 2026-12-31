@@ -210,8 +210,9 @@ instructions the guest executes.
   same address, but they are not a process: the guest can share them, or use their
   memory again for another process. Code that changes at an address is stored in
   each of its versions. With memory accesses, the file also tells where each page
-  that they use is in physical memory. A reader can thus restore memory that the
-  guest reaches through several addresses. The file has one place for 4 KiB. An
+  that they use is in physical memory, and each page with instructions that ran. A
+  reader can thus restore memory that the guest reaches through several addresses,
+  and find what has written code. The file has one place for 4 KiB. An
   ARMv5 guest can put the four tiny pages in them into different places. Then the
   file only has the accesses, and a store there makes all memory unknown.
 - **Naming the kernel.** `--record-module FILE` takes an ELF, PE or Mach-O file on

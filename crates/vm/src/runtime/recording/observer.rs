@@ -282,6 +282,9 @@ impl Observer {
                 .accesses(Part::Instruction)
                 .any(|access| access.is_write);
             step.find_pages(has_stored, view);
+            if let Some(attempt) = attempts.last() {
+                step.use_code(attempt.address, attempt.length.into(), view);
+            }
             for entry in accesses.table_entries(Part::Instruction) {
                 with_bytes(&entry, |bytes| step.stored(entry.address, bytes));
             }

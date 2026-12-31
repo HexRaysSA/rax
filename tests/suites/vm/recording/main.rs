@@ -743,7 +743,7 @@ fn the_tool_describes_and_checks_a_recording() {
         ("windows", "1"),
         (
             "events",
-            "register changes 1, translation changes 1, privilege changes 1",
+            "register changes 1, translation changes 1, privilege changes 1, pages found 1",
         ),
         ("architecture", "aarch64"),
         ("profile", "standard"),

@@ -1,12 +1,13 @@
 //! Where the memory is that the recorded instructions of a machine use.
 //!
-//! Their loads and stores have virtual addresses. A lane also reports the
-//! physical page behind each virtual one, when an instruction uses it for the
-//! first time and whenever the tables put it somewhere else. For the second
-//! part it looks up the pages again that it knows, after each instruction that
-//! makes the CPU give up cached translations: until then, the CPU could use the
-//! old ones. If the CPU can use new ones without that, the lane looks up the page
-//! of each access.
+//! Their loads and stores have virtual addresses, and so do the instructions. A
+//! lane also reports the physical page behind each virtual one, when an
+//! instruction is in it or uses it for the first time, and whenever the tables put
+//! it somewhere else. For the second part it looks up the pages again that it
+//! knows, after each instruction that makes the CPU give up cached translations:
+//! until then, the CPU could use the old ones. If the CPU can use new ones without
+//! that, the lane looks up the page of each access, and that of an instruction when
+//! the one before it was in another page.
 
 use crate::system::{Page, SystemEvent, Tables};
 use crate::translation::{Key, keys};
@@ -54,6 +55,9 @@ pub(super) struct Pages {
     /// Virtual pages of the current tables that are known, plus one, and where
     /// they are.
     recent: Vec<(u64, Frame)>,
+    /// The virtual page of the last instruction, plus one, or zero if it has to be
+    /// looked up.
+    code: u64,
     /// Flushes of all translations, and of those of single address spaces.
     flushes: (u64, u64),
     /// Addresses of single pages in the order of their flushes.
@@ -70,6 +74,7 @@ impl Pages {
             tables: None,
             groups: HashMap::new(),
             recent: vec![Default::default(); if is_recorded { RECENT } else { 0 }],
+            code: 0,
             flushes: (0, 0),
             flushed: Vec::new(),
             is_stale: false,
@@ -82,6 +87,7 @@ impl Pages {
             self.groups.clear();
             self.flushed.clear();
             self.recent.fill(Default::default());
+            self.code = 0;
             self.is_stale = false;
         }
     }
@@ -90,6 +96,7 @@ impl Pages {
     pub fn activate(&mut self, tables: Option<Tables>) {
         self.tables = tables;
         self.recent.fill(Default::default());
+        self.code = 0;
         self.is_stale = self.is_recorded;
     }
 
@@ -166,6 +173,7 @@ impl Pages {
         mut tell: impl FnMut(SystemEvent),
     ) {
         self.recent.fill(Default::default());
+        self.code = 0;
         for key in keys(self.tables) {
             let state = self.state(key.0);
             let Some(group) = self.groups.get_mut(&key) else {
@@ -225,6 +233,26 @@ impl Pages {
         };
         let is_known = known == number + 1 && (!self.is_volatile || is_there());
         is_known || self.use_page_now(number, translation, tell)
+    }
+
+    /// The same for the current instruction itself, which has `length` bytes at
+    /// `address`.
+    #[inline]
+    pub fn use_code(
+        &mut self,
+        (address, length): (u64, u64),
+        translation: &dyn Translation,
+        mut tell: impl FnMut(SystemEvent),
+    ) {
+        let number = address >> PAGE_BITS;
+        if self.code != number + 1 {
+            let is_known = self.use_page(address, translation, &mut tell);
+            self.code = if is_known { number + 1 } else { 0 };
+        }
+        let last = address.wrapping_add(length.saturating_sub(1));
+        if last >> PAGE_BITS != number {
+            self.use_page(last, translation, tell);
+        }
     }
 
     #[cold]
@@ -522,6 +550,46 @@ mod tests {
         guest.select(0x6000, 0);
         assert!(!pages.use_page(0x1000, &guest, |event| told.add(event)));
         assert_eq!(told.take(), []);
+    }
+
+    #[test]
+    fn the_page_of_instructions_is_looked_up_when_they_enter_it() {
+        for is_volatile in [false, true] {
+            let (mut pages, mut told) = (Pages::new(true, is_volatile), Told::default());
+            let mut guest = Guest::default();
+            guest.map(0x5000, 1, 7, Reach::Root);
+            guest.map(0x5000, 2, 8, Reach::Root);
+            guest.map(0, 3, 9, Reach::Everywhere);
+            pages.activate(guest.select(0x5000, 0));
+            pages.refresh(&guest, |event| told.add(event));
+            for address in [0x1000, 0x1ffc, 0x1ffe, 0x2002] {
+                pages.use_code((address, 4), &guest, |event| told.add(event));
+            }
+            assert_eq!(told.take(), [(1, Some(7)), (2, Some(8))]);
+            *guest.lookups.borrow_mut() = 0;
+            for address in [0x2004, 0x2ffc, 0x2000] {
+                pages.use_code((address, 4), &guest, |event| told.add(event));
+            }
+            assert_eq!((told.take(), *guest.lookups.borrow()), (vec![], 0));
+            // The page moves.
+            guest.map(0x5000, 2, 80, Reach::Root);
+            pages.flush(&[Flush::Page(0x2000)]);
+            pages.refresh(&guest, |event| told.add(event));
+            pages.use_code((0x2004, 4), &guest, |event| told.add(event));
+            assert_eq!(told.take(), [(2, Some(80))]);
+            // This instruction selects other tables, so that only the next one can
+            // tell where its page is.
+            let old = guest.tables;
+            guest.select(0x6000, 0);
+            pages.use_code((0x3000, 0), &guest, |event| told.add(event));
+            assert_eq!(told.take(), []);
+            guest.tables = old;
+            pages.use_code((0x3004, 4), &guest, |event| told.add(event));
+            assert_eq!(told.take(), [(3, Some(9))]);
+            pages.forget();
+            pages.use_code((0x3008, 4), &guest, |event| told.add(event));
+            assert_eq!(told.take(), [(3, Some(9))]);
+        }
     }
 
     #[test]
