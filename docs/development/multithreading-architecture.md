@@ -19,8 +19,8 @@ RAX separates **wall-clock parallelism** from **deterministic reproducibility**:
 | **Deterministic** | `--threading-mode deterministic` / `RAX_THREADING_DETERMINISTIC` | Single-threaded round-robin scheduler for software vCPUs. KVM vCPUs still run at the same time in short rounds, and HVF vCPUs do so with `--hvf-parallel-vcpus` | Single-threaded cooperative round-robin scheduler (`drive_local`) |
 
 `--seed` and `--strace` do not stop Linux and macOS guests from using several
-host threads. Use `--threading-mode deterministic` when you need a repeatable
-schedule.
+host threads. `rax-user --record` in Auto mode uses the single-threaded scheduler.
+Use `--threading-mode deterministic` when you need a repeatable schedule.
 
 C API processes (`rax_process_open_image`) run one guest thread at a time in
 every mode. Their `"threading_mode"` option (`"auto"`, `"parallel"`, or
@@ -34,19 +34,18 @@ All cross-plane concurrency is built on four small, TSAN-verified primitives:
 1. **`VcpuKick`** (`crates/core/src/sync/kick.rs`): Lock-free atomic bitmask (`STOP`,
    `IRQ`, `IPI`, `TLB`, `SMC`, `STORES`, `DEBUG`, `QUIESCE`, `SIGNAL`, `WAKE`) paired
    with a condvar fallback (`wait_until`) and an optional backend signal callback
-   (used by KVM `SIGUSR1` / `pthread_kill` and HVF `hv_vcpus_exit` to break out of
-   blocking kernel VM-enter calls). A CPU answers the notifications `TLB`, `SMC`
-   and `STORES` during its run. `STOP`, `QUIESCE`, `SIGNAL` and `DEBUG` end the
-   run and stay until the scheduler takes them.
+   (used by KVM `immediate_exit` / `pthread_kill` with a realtime signal and HVF
+   `hv_vcpus_exit` to break out of blocking kernel VM-enter calls). A CPU answers
+   the notifications `TLB`, `SMC` and `STORES` during its run. `STOP`, `QUIESCE`,
+   `SIGNAL` and `DEBUG` end the run and stay until the scheduler takes them.
 2. **`QuiesceBarrier`** (`crates/core/src/sync/quiesce.rs`): Stop-the-world safepoint
    coordinator with zero locks on the vCPU execution fast path. Active vCPUs
    check an atomic `stop_requested` flag at safepoints; parked/idle/offline
    vCPUs step out via `QuiesceParticipant::enter_inactive()` so `enter_stop_the_world()`
    never deadlocks waiting on a sleeping core.
 3. **`EpochDomain`** (`crates/core/src/sync/ebr.rs`): 3-epoch epoch-based reclamation
-   (`EpochGuard`, `retire`) allowing lock-free readers (JIT code-cache lookups,
-   user-mode page-table walks, PCI BAR resolution) to dereference immutable
-   snapshots while writers defer reclamation of old tables or executable slabs
+   (`EpochGuard`, `defer`) allowing the CPUs of a user-mode address space to read
+   guest pages without a lock, while writers defer the reuse of freed page frames
    until every reader has exited its critical section. `synchronize` waits until
    each reader with a kick has left or has taken the requested bits.
 4. **Atomic RAM and `CodePageDirectory`** (`crates/memory/src/{atomic_ram,code_pages}.rs`):
@@ -165,9 +164,11 @@ using a **Dekker pair** per 4 KiB page hash bucket:
 
 - **W^X Executable Slabs (`crates/smir/src/runtime/executable_memory/slab.rs`)**: Per-slab bump allocator with
   `owner_pid` tracking (preventing post-`fork()` double-unmap or cross-process
-  code-page corruption) and deferred slab reclamation via `EpochDomain`.
+  code-page corruption). A freed slot goes to the end of a FIFO list of its size
+  class, and slabs stay mapped.
 - **Concurrent Code Cache (`cache.rs`)**: Sharded concurrent lookup table
-  with per-entry generation counters synchronized against `CodePageDirectory`.
+  whose entries are checked against the page epochs of `CodePageDirectory`. It is a
+  public building block; the CPUs of RAX do not use it yet.
   A guest store to a translated code page triggers `kick_bits::SMC` across
   sibling vCPUs and advances the page epoch so stale blocks are never re-entered.
 - **RISC-V code store (`crates/isa/riscv/src/jit/shared.rs`)**: Compiled RISC-V

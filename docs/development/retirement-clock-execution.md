@@ -14,9 +14,9 @@ zero-retirement state transitions, invalid multi-retirement deltas and halted
 reentry do not publish an additional unit. Previously committed units remain.
 
 Wall-bound and unbound execution retain their time sources. Direct `step_insn`
-and unbounded `run` calls retain caller ownership of clock advancement. Existing
-VMM constructors still select wall time. Guest architecture-specific counter
-routing and a deterministic VMM coordinator are separate work.
+and unbounded `run` calls retain caller ownership of clock advancement. The default
+VMM constructors select wall time; `Vmm::new_with_clock` selects a retired clock.
+The [execution coordinator](execution-coordinator.md) then schedules the vCPUs.
 
 | ID | Assumption and dependent result | Basis; stress and falsification probe |
 |---|---|---|

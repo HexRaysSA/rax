@@ -12,7 +12,7 @@ nanoseconds. Host delay, host timezone and another VM's timing scope cannot
 change that calendar. CMOS Wall mode retains host UTC; PMU Wall mode retains
 its existing host local-time behavior and non-Unix/error fallback.
 
-The origin is an explicit POSIX-style model policy with86400 seconds per day;
+The origin is an explicit POSIX-style model policy with 86400 seconds per day;
 leap-second inputs are not modeled. It is not a physical battery-clock value.
 There is no initial sample of host time in the retired calendar. One validated
 retired instruction or Hexagon packet adds one third of a nanosecond under the
@@ -20,7 +20,7 @@ existing VM clock contract. Calendar reads do not add retired units or logical
 time. The third-nanosecond phase remains in the saved VM clock. The shared civil
 conversion is moved from the existing CMOS implementation with its function
 body unchanged; an independent Python UTC datetime vector set checks Gregorian
-boundaries, including years2000,2100 and2400 and the full modeled time range.
+boundaries, including years 2000,2100 and 2400 and the full modeled time range.
 
 ```text
 retired calendar timestamp = 946684800 seconds + VM.elapsed_nanos
@@ -29,9 +29,9 @@ CMOS UIP                  = subsecond_nanos >= 999756000, unless SET is set
 ```
 
 The u64 nanosecond counter has its existing modulo behavior: the selected date
-returns to the origin on counter wrap. Before wrap, this origin spans years2000
-through2584. Existing PMU year formatting clamps to00..99; its weekday remains
-an existing zero-valued stub. Existing CMOS BCD/binary and12/24-hour formatting,
+returns to the origin on counter wrap. Before wrap, this origin spans years 2000
+through 2584. Existing PMU year formatting clamps to 00..99; its weekday remains
+an existing zero-valued stub. Existing CMOS BCD/binary and 12/24-hour formatting,
 SET/UIP policy, mutable CMOS/I2C data and polling-based interrupt policy remain.
 Guest-programmable RTC offsets, idle advancement, PMU alarms and a physical chip
 calendar model are not implemented. Periodic IRQ8 of the PC follows the VM clock,
@@ -47,6 +47,7 @@ VM contract still requires independent writers to remain quiescent.
 | Private tags | Calendar restore admission |
 | --- | --- |
 | `RAXPCD05` | Same RTC timing as `RAXPCD03`, with an S5 flag and both software PIC input banks. |
+| `RAXPCD06` | Same as `RAXPCD05`, with the additional state of a `--bios` machine. |
 | `RAXPCD03` | Bundle-selected Wall or Retired calendar with PC RTC oscillator phase. |
 | `RAXPCD04` | Same RTC timing as `RAXPCD03`, with the PC in terminal S5. |
 | `RAXPCD02`, `RAXSLI02` to `RAXSLI05` | Bundle-selected Wall or Retired calendar. |
@@ -64,7 +65,7 @@ complete selected-calendar files. No source checkpoint is rewritten.
 Two actual parent-engine guest-register regressions returned host dates under
 selected retired mode. Repaired tests cover owned identity, fractional phase,
 wrap, UIP, formatting, alarms and legacy admission. Actual CMOS IN/OUT guests
-and PMU LDR/STR guests use1/2/4 prepared CPU contexts and complete saved files.
+and PMU LDR/STR guests use 1/2/4 prepared CPU contexts and complete saved files.
 CMOS restores after source removal, observes a different old destination epoch
 and checks legacy denial. PMU restores in a fresh process with source kernel/NAND
 removed and destination timezone/family settings changed; it saves and restores

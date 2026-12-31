@@ -14,10 +14,11 @@ options.
 The coordinator selects online CPUs in ID order, with a rotating cursor. A turn
 of a software CPU admits at most 1,000 retired instructions or packets. A single
 wall-clock x86-64 vCPU without a debugger or checkpoint schedule runs without
-that limit. A turn of a single wall-clock AArch64, RISC-V or Hexagon vCPU admits
-32,768 instructions or packets under the same conditions. A synchronous exit,
-nonretiring state transition, or error returns control earlier. Device I/O is
-completed against the CPU that produced the exit.
+that limit, or in turns of 32,768 instructions if the run is recorded. Under the
+same conditions, a turn of a single wall-clock AArch64, RISC-V or Hexagon vCPU, or
+of a 32-bit Arm board vCPU with native code, admits 32,768 instructions or
+packets. A synchronous exit, nonretiring state transition, or error returns
+control earlier. Device I/O is completed against the CPU that produced the exit.
 
 Interprocessor requests are routed after each batch. These CPUs run up to 1,000
 instructions or packets per batch, or their whole turn:
@@ -366,7 +367,8 @@ handler and faulting-IRET behavior in SDM revision 086, Volume 3A, section
 
 The private context emits `RAXX8607` or `RAXX8608` when the CPU is blocked.
 A CPU with a pending port input or reply uses `RAXX8609` to `RAXX8612` instead,
-and their bodies store the block as a field.
+and a CPU with a changed MTRR uses `RAXX8613` or `RAXX8614`. Their bodies store the
+block as a field.
 `RAXX8607` and `RAXX8608` reuse the existing `RAXX8605` body with its
 user-debug-shadow flag. `RAXX8608` also requires the I/O APIC policy and
 matching PC controller image. Existing tags and base projections import as

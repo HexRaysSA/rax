@@ -17,7 +17,7 @@ The architecture-neutral budget helper has two error policies:
 
 | Policy | Failed-step accounting | Selected by |
 | --- | --- | --- |
-| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation, AArch64 user-mode budgets, x86-64 stepping and the S3C64xx board. |
+| `NoRetirement` | Return the original error with earlier successful retirements; preserve any charged backend meter. | Default `VCpu` implementation, AArch64 user-mode budgets, x86-64 stepping, small Hexagon budgets and the 32-bit Arm boards. |
 | `CounterDelta` | Validate and publish the counter's completed-retirement delta before returning the original error. | AArch64 software system budgets that step exactly. |
 
 AArch64 system budgets step exactly when the budget is one instruction, on a

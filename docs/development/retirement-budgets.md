@@ -3,16 +3,16 @@
 `VCpu::run_retirement_budget(budget)` adds bounded execution over existing
 single-instruction stepping. It returns both previously completed retirement
 units and the reason execution stopped. One Hexagon packet is one unit. The
-constant `DEFAULT_RETIREMENT_QUANTUM` is 1,000 units; existing `run()` methods
-and the VMM run loop retain their prior behavior until a coordinator explicitly
-uses this interface.
+constant `DEFAULT_RETIREMENT_QUANTUM` is 1,000 units; `run()` methods
+do not use it. The [execution coordinator](execution-coordinator.md) of the VMM
+runs its turns through this interface.
 
 | Stop | Meaning | Retired units |
 |---|---|---|
 | BudgetExhausted | Requested budget reached without an architectural exit | Exactly the budget |
 | Exit | Original halt, I/O, shutdown or other synchronous exit | Includes the successful final step if it retired |
 | StateChange | Successful step delivered/transferred state without retirement | Includes earlier completed steps |
-| Fault | Backend error, preserving its original error value | Includes earlier completed steps; excludes the failed attempt |
+| Fault | Backend error, preserving its original error value | Includes earlier completed steps; excludes the failed attempt, unless it retired before the error and the backend selects [`CounterDelta`](retirement-errors/README.md) |
 
 A zero budget performs no backend entry. A positive budget on a backend without
 single stepping returns an error before entry. There is no fallback to unbounded

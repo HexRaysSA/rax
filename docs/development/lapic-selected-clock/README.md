@@ -47,8 +47,11 @@ change. Its independently reproduced streaming-FPSR failure remains open.
 Physical Intel execution was unavailable. That controller-only qualification did not establish a retired-clock VMM.
 [Explicit VMM clock construction](../vmm-selected-clock/README.md) now selects the
 requested/saved mode before devices and admits complete software retired files.
-Default constructors remain wall-mode. Idle advancement, independent board clocks,
-native retirement, RTC, external-event replay and the full audit findings remain incomplete.
+Default constructors remain wall-mode. The [PC and S5L
+calendars](../rtc-selected-clock/README.md) also follow the selected clock now.
+Idle advancement exists for software AArch64, ARMv5TEJ and RV64, but not for x86.
+Independent board clocks, native retirement, external-event replay and the full
+audit findings remain incomplete.
 
 The [qualification record](qualification.json) contains assumptions,
 falsification probes, exact source/executable provenance and remaining limits.

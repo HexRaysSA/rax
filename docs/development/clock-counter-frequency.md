@@ -3,6 +3,7 @@
 `TimingContext::counter_ticks(frequency_hz)` converts the context's sampled time
 to a wrapping 64-bit counter at the caller's frequency in Hz. It samples integer
 nanoseconds and the retained third-nanosecond phase under the same clock lock.
+A wall clock that was never rebased has no phase and is read without the lock.
 The read changes neither time nor saved state. Zero Hz returns zero.
 
 For n nanoseconds, phase p in {0,1,2}, and frequency f Hz, the result is
