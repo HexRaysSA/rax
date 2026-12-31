@@ -43,10 +43,14 @@ wait tests establish behavior for the cooperative scheduler.
 relative Win32 values for live threads in the normal process class. The
 cooperative scheduler uses its regular instruction slices. Background mode
 returns `ERROR_NOT_SUPPORTED`.
-`GetThreadGroupAffinity` reports processor 0 in group 0.
-`SetThreadGroupAffinity` accepts only that processor and group.
-`OpenThread` uses the same guest thread identity and access policy as
-`NtOpenThread` and preserves the caller's handle-inheritance choice.
+The native thread services also set the base priority and the thread name, and
+query the cycle time, the suspend count and the name. See
+[Thread priority, cycle time, suspend count and
+name](../../../crates/user/windows/src/native-runtime.md#thread-priority-cycle-time-suspend-count-and-name).
+`GetThreadGroupAffinity` reports processor 0 in group 0. `SetThreadGroupAffinity`
+accepts only that processor and group.
+`OpenThread` uses the same guest thread identity and access policy as `NtOpenThread`
+and preserves the caller's handle-inheritance choice.
 
 `SwitchToThread` reports whether another currently ready thread is eligible
 under the same loader-serialization rule used by the scheduler. Timed waits

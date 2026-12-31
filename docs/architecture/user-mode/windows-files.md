@@ -123,6 +123,9 @@ targets above the admitted range return `ERROR_INVALID_PARAMETER`, with cursor
 unchanged. A write beyond EOF uses the host's zero-filled hole behavior. Tests
 do not infer zero-filled bytes for extension by `SetEndOfFile`, whose new-byte
 contents are not established by that API's reference.
+While a data section from `NtCreateSection` or one of its views uses a file,
+`SetEndOfFile`, `CREATE_ALWAYS` and `TRUNCATE_EXISTING` on that file are
+unsupported.
 
 Console services route inherited input/output/error streams to host standard
 streams, check stream direction and per-handle grants, and report character

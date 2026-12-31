@@ -2,7 +2,10 @@
 
 The implementation covers `NtQueryInformationThread` classes 0
 (`ThreadBasicInformation`), 9 (`ThreadQuerySetWin32StartAddress`) and 12
-(`ThreadAmILastThread`). Other recognized classes remain explicitly unsupported.
+(`ThreadAmILastThread`). Classes 17 (`ThreadHideFromDebugger`) and 26
+([`ThreadTebInformation`](../native-thread-teb/README.md)) are also implemented, and
+for ARM64 and x64 callers classes 23, 35 and 38, which have no native capture.
+Other recognized classes remain explicitly unsupported.
 Guest calls use guest object identifiers, handles, addresses and scheduler state;
 no guest argument becomes a host thread query.
 

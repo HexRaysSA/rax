@@ -21,8 +21,11 @@ with aligned, initialized, bounded host buffers. Guest handles, addresses and
 output pointers remain in the common emulator. A rename changes the observed
 name; closing the file handle or replacing its former pathname does not change
 the mapped file identity. Allocation release retires the metadata before address
-reuse. Explicit supplied bytes without a selected file/section name remain an
-explicit unavailable input, rather than receiving an invented device path.
+reuse. With installed libraries, explicit supplied bytes without a selected
+file/section name remain an explicit unavailable input, rather than receiving an
+invented device path. Without them, a loaded module that has no native name is
+named after its guest path on the volume of its drive letter. These names have no
+native capture.
 
 The CLI uses the file-backed process constructor after its format preflight.
 The new executable-name fixture compares its actual image filename with native

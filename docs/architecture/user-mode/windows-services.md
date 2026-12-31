@@ -40,7 +40,7 @@ assumptions, identities and ordinary continuation are separately recorded in
 ## Previous increment: absent thread-token opening (2026-10-13)
 
 `NtOpenThreadToken` decodes all four ABI arguments, validates the thread handle,
-object type and either query grant0x40/0x800, then returns STATUS_NO_TOKEN0xC000007C
+object type and either query grant 0x40/0x800, then returns STATUS_NO_TOKEN0xC000007C
 in the current personality without token attachments. Missing handles, wrong
 objects and absent query grants preserve captured INVALID_HANDLE/type/access
 precedence. DesiredAccess/OpenAsSelf cannot reach an ACL decision without a
@@ -52,32 +52,32 @@ nonnull output is zeroed4B even after kernel failure. Copy faults override
 status; writable guards consume once, readonly guards remain armed, and
 cross-page faults leave no partial store. The constructor's existing write
 protection/guard policy is extracted unchanged and shared; the thread-slot
-setter retains its separate regular guard policy. RTL translation returns1008.
+setter retains its separate regular guard policy. RTL translation returns 1008.
 
-13 actual native producers retain26352 full mature observations,6192 absent
-replays,80 absent signed/zero-extended negative pseudo rows and96 cross-page
+13 actual native producers retain 26352 full mature observations, 6192 absent
+replays, 80 absent signed/zero-extended negative pseudo rows and 96 cross-page
 rows. Two complete fresh ARM64 original SVC36/true-LR cases preserve output8B
-and exact parent handle sets; child77 is a capture stop. Four portable and five
+and exact parent handle sets; child 77 is a capture stop. Four portable and five
 Windows focused tests include actual installed ARM64/WoW64 leaves/RET16. The
-checker rejects33 rehashed controlled semantic/provenance falsifications.
+checker rejects 33 rehashed controlled semantic/provenance falsifications.
 Full gates, current archive/source identities, assumptions, both plane maps and
 ordinary observer evidence remain separately owned by
 [thread-token evidence](../../specifications/windows/native-thread-token-open/README.md).
-C API1.11.0, Assist ABI, dependency/default-feature contracts are unchanged.
+C API 1.11.0, Assist ABI, dependency/default-feature contracts are unchanged.
 Physical x64 kernel/other builds and whole current-root plugin/GUI/packages
 remain unknown/excluded. The overall full-process goal remains active.
 
 ## Previous increment: scheduler shared-data thread slot (2026-10-13)
 
-NtSetInformationThread class57 binds the current thread to a guest-owned
+NtSetInformationThread class 57 binds the current thread to a guest-owned
 SchedulerSharedData resource. Native24B/WoW12B Action/owner/slot layouts preserve
 native full writable-probe and WoW length/read/kernel/copy ordering, including
-hidden binding after output-copy failure. Thread access0x20 and owner access0x1
+hidden binding after output-copy failure. Thread access 0x20 and owner access 0x1
 are required. Free ignores caller owner/slot; assignment validates the owner
 before bound/noncurrent NOT_SUPPORTED. Other actions retain measured failures.
 
 Each owner lazily reserves8192B MEM_MAPPED RW and commits4096B initially.
-Its128 lowest-free64B slots commit the second page as needed; the129th binding
+Its 128 lowest-free64B slots commit the second page as needed; the129th binding
 fails with C000009A. Free preserves bytes; assignment zeroes64B. Handles and
 thread bindings independently retain the owner; final release/exit/drain retire
 its view. Partial drain consumption is covered. Allocation identity prevents
@@ -85,16 +85,16 @@ ABA reuse from clearing/freeing a replacement view. Explicit native unmap
 retains the cached returned address. No guest request calls host NT, and no
 unverified TEB offset or kernel counter/timing behavior is introduced.
 
-26 actual native producer identities,39488 original byte/status/guard/binding
-rows, two complete first-entry/true-LR cases and four-profile lifetime,66-worker,
+26 actual native producer identities, 39488 original byte/status/guard/binding
+rows, two complete first-entry/true-LR cases and four-profile lifetime, 66-worker,
 130-worker capacity and remote/unmap controls define this bounded increment.
 Four portable and five Windows focused tests include installed ARM64/WoW64
-leaves. Exact final full/owning counts, archive/source identities,25 controlled
+leaves. Exact final full/owning counts, archive/source identities, 25 controlled
 falsifications, assumptions and ordinary observer results are recorded in
 [thread-slot evidence](../../specifications/windows/native-scheduler-thread-slot/README.md).
 The frozen owning roots compile current scoped RAX sources and nine matching
 current C++ consumers; unrelated current-root/plugin/GUI/package claims remain
-excluded. C API1.11.0, Assist ABI, feature defaults and dependency pins are unchanged.
+excluded. C API 1.11.0, Assist ABI, feature defaults and dependency pins are unchanged.
 Full ordinary guest exits remain unproven; next boundaries remain explicit.
 
 ## Previous increment: scheduler shared-data constructor (2026-10-13)
@@ -206,15 +206,15 @@ See [directory object evidence](../../specifications/windows/native-object-direc
 
 ## Previous increment: native provider traits (2026-10-12)
 
-NtTraceControl function30 captures provider traits once on a process-local
-EtwRegistration. Its24 B header contains a64-bit handle,64-bit buffer address,
+NtTraceControl function 30 captures provider traits once on a process-local
+EtwRegistration. Its 24 B header contains a64-bit handle, 64-bit buffer address,
 USHORT length and six ignored bytes on all measured caller profiles. Nonempty
-output write probing, required4 B ReturnLength write probing and full input read
-probing precede class-specific lengths. Input must be24 B and output at least120 B.
-Referenced pointer must be non-NULL and length1..65535 B before handle/type checks.
+output write probing, required 4 B ReturnLength write probing and full input read
+probing precede class-specific lengths. Input must be 24 B and output at least 120 B.
+Referenced pointer must be non-NULL and length 1..65535 B before handle/type checks.
 Existing traits return STATUS_UNSUCCESSFUL before accessing the referenced buffer.
-The structural parser requires the matching16-bit total length, a bounded NUL
-name and exact exhaustion of records with size at least3 B. Unknown types and
+The structural parser requires the matching 16-bit total length, a bounded NUL
+name and exact exhaustion of records with size at least 3 B. Unknown types and
 non-UTF-8 name bytes retain native acceptance. Malformed payloads return
 STATUS_FILE_CORRUPT_ERROR, mapped by measured RTL to ERROR_FILE_CORRUPT (1392).
 Measured RTL also preserves STATUS_GUARD_PAGE_VIOLATION verbatim.
@@ -229,11 +229,11 @@ for ARM64 and WoW64 callers with the installed libraries of ARM64 build 29708.
 Other functions are rejected as unsupported. Public C layouts and
 selection defaults are unchanged; the public Rust Object variant gains traits.
 
-Native evidence has four complete mature profiles with9407 cases each, plus
+Native evidence has four complete mature profiles with 9407 cases each, plus
 four completed ARM64 debugger captures and two excluded warmups. Fresh x64/WoW64
 startup capture and physical x64-kernel proof remain unknown. Ordinary execution
-advances from scheduler turn50692 to90924 (90924-50692=40232 calls), where
-NtOpenDirectoryObject service0x58 at PC0x1800015C0 remains unsupported. All four
+advances from scheduler turn 50692 to 90924 (90924-50692=40232 calls), where
+NtOpenDirectoryObject service 0x58 at PC 0x1800015C0 remains unsupported. All four
 ordinary owning programs reach that boundary before guest exit.
 See [provider traits evidence](../../specifications/windows/native-etw-provider-traits/README.md).
 
@@ -296,6 +296,44 @@ creation return success and leave caller buffers untouched. Session control, cal
 host tracing are outside this profile. The private scenario-write signatures
 are recorded in the [retained PHNT declarations](../../specifications/windows/native-etw-register-guids/phnt-ntwmi.h).
 
+## Built-in module and object services
+
+This section applies to processes without installed libraries.
+
+The executable is the first entry of the PEB load-order and memory-order lists.
+The DLLs follow in the order in which they were loaded.
+
+`NtQueryVirtualMemory` class 2 names a loaded module after its guest path. For
+example, `C:\dir\app.exe` is `\Device\HarddiskVolume3\dir\app.exe`. The volume
+number is the position of the drive letter in the alphabet, as in
+`GetFinalPathNameByHandle`. Any address inside the module gives this name. A module
+path without a drive letter is unsupported. On Windows hosts, a DLL that was loaded
+from a file keeps the native name of that file.
+
+`NtOpenSection` opens `\KnownDlls\<name>` for ARM64 and x64 callers. The built-in
+DLL must be loaded and be on the loader's KnownDLLs list. The name is compared
+without regard to ASCII case. The section has a newly synthesized image, so guest
+writes to the loaded module do not appear in it. It grants at most
+`SECTION_QUERY`, `SECTION_MAP_READ`, `SECTION_MAP_EXECUTE` and `READ_CONTROL`; a
+request for `SECTION_MAP_WRITE` returns `STATUS_ACCESS_DENIED`. Handles that are
+open at the same time refer to the same section. The loaded module already
+occupies the image base, so `NtMapViewOfSection` selects another address and
+returns `STATUS_IMAGE_NOT_AT_BASE`. The code in this view cannot be used: RAX runs
+a built-in function only at its address in the loaded module, and the image has
+breakpoint instructions in its place. Names relative to a directory handle, x86
+callers and other DLLs are unsupported.
+
+The derived module names and these sections are RAX's own and have no native
+capture.
+
+`NtDuplicateObject` follows the
+[policy measured on ARM64 builds 29704 and
+29708](../../specifications/windows/native-object-duplicate/README.md) for guest
+threads, the current process and events. It maps the requested access for the type
+of the object and does not limit it to the grant of the source handle. Other
+objects support only `DUPLICATE_SAME_ACCESS` with an output handle, which can be
+inheritable.
+
 ## Previous increment: native provider registration
 
 # Windows handle/service integration
@@ -338,21 +376,21 @@ unsupported boundaries, distinct from dormant provider registration.
 See [provider registration evidence](../../specifications/windows/native-etw-register-guids/README.md).
 
 Historical native ETW process notification Event registration (2026-10-12):
-`NtTraceControl` function27 (`EtwAddNotificationEvent`) consumes exactly4 B
+`NtTraceControl` function 27 (`EtwAddNotificationEvent`) consumes exactly 4 B
 containing a zero-extended ULONG handle on native ARM64/x64 and WoW64.
-A nonempty non-NULL output receives a full write probe, then required4 B
+A nonempty non-NULL output receives a full write probe, then required 4 B
 `ReturnLength` is write-probed, then exact input length and non-NULL input are
 validated before capture. Buffers accept byte alignment. NULL output is ignored
-regardless of length. Event type and modification right0x2 precede the once-only
+regardless of length. Event type and modification right 0x2 precede the once-only
 busy check. Success retains a separate private process Event reference and
 stores zero to `ReturnLength`; failures preserve bytes and do not pin another
 Event. Guard consumption follows the first reached probe. Input/return aliases
 observe the store after capture. Event type/signal remain unchanged; caller
 close/reuse cannot clear the registration, while object-table drain clears it.
-This uses no host ETW calls and leaves the public C API1.11.0/Assist ABI184
-unchanged. Native kernel evidence contains23160 complete cases, excluding3
-fresh debugger warmups. Four mature profiles agree on5730 cases each; fresh
-ARM64 first/lifetime, ReturnLength faults, and aliases supply240 sequences.
+This uses no host ETW calls and leaves the public C API 1.11.0/Assist ABI 184
+unchanged. Native kernel evidence contains 23160 complete cases, excluding 3
+fresh debugger warmups. Four mature profiles agree on 5730 cases each; fresh
+ARM64 first/lifetime, ReturnLength faults, and aliases supply 240 sequences.
 Fresh x64/WoW64 publication/lifetime remains an explicit same-kernel assumption.
 Other TraceControl functions and host ETW delivery remain explicit unsupported
 frontiers. Ordinary full-process startup/exit is validated separately.
@@ -367,7 +405,7 @@ Its final copy failure can override an input status or follow publication;
 no partial identifier bytes are written in the measured crossing cases.
 Installed-runtime selection snapshots the fixed Notifications registry key and
 creator primary-token SID/groups through query-only handles, released before
-execution. The captured build has1613 provisioned names, including9 process
+execution. The captured build has 1613 provisioned names, including 9 process
 names. Process-scope names with bounded classic DACL forms are admitted, and
 [system-scope names](../../specifications/windows/native-wnf-system-subscribe/README.md)
 when the installed selection captured their query data. Other scopes, unknown
@@ -379,67 +417,69 @@ and pending metadata. Repeated subscription preserves identity and replaces the
 request; unsubscribe removes the record. Arriving metadata signals the already
 registered Event; earlier metadata is not signaled retroactively, and unsubscribe
 does not reset its signal. No new guest handles or host subscriptions are used.
-The installed29683 corpus includes4-profile name/mask, pointer, alias, syntactic
-domain and840 guard/copy cases; fresh ARM64 probes constrain Event ordering and
-all9 process names across32 masks. Fresh x64/WoW64 Event effects remain a stated
+The installed 29683 corpus includes 4-profile name/mask, pointer, alias, syntactic
+domain and 840 guard/copy cases; fresh ARM64 probes constrain Event ordering and
+all 9 process names across 32 masks. Fresh x64/WoW64 Event effects remain a stated
 same-kernel extrapolation. A later increment added
 [state-data queries](../../specifications/windows/native-wnf-query/README.md) over
 captured state. State creation and update, name-information queries, and
 subscription delivery and acknowledgement remain unsupported.
-The opaque C API1.11.0 and Assist Rust ABI184 are unchanged. These subscriptions
+The opaque C API 1.11.0 and Assist Rust ABI 184 are unchanged. These subscriptions
 advance one startup service; complete ordinary guest execution remains separate
 work. See [subscription evidence](../../specifications/windows/native-wnf-subscribe/README.md).
 
 Historical native WNF process Event registration (2026-10-12):
-NtSetWnfProcessNotificationEvent consumes one HANDLE; type and right0x2 precede
+NtSetWnfProcessNotificationEvent consumes one HANDLE; type and right 0x2 precede
 once-only registration. The first valid Event gains one process-owned reference,
 independent of aliases/caller handle reuse, without a signal/type change. Repeat
 valid calls returnC0000718; NULL cannot unregister. Object-table drain removes
-the pin. The measured RTL error mapping is1359 ERROR_INTERNAL_ERROR.
-There are192 mature native rows over four callers and48 complete fresh ARM64
-sequences, plus5 RTL translations. Seven portable/eight Windows tests pass,
+the pin. The measured RTL error mapping is 1359 ERROR_INTERNAL_ERROR.
+There are 192 mature native rows over four callers and 48 complete fresh ARM64
+sequences, plus 5 RTL translations. Seven portable/eight Windows tests pass,
 including actual installed native/WoW64 leaves and x86 RET4/8 B caller cleanup.
 Fresh compatibility debugger failures are retained as diagnostics; their first
 state is an explicit same-kernel extrapolation. Registration uses a new private Objects ledger; public Object/Proc variants
-and opaque C ABI contracts remain unchanged. Full-suite counts7660/0/2,7652/2/2,7063/5/2 preserve prior
-Linux/Windows failures. The identical observer advances44258->46245 (1987
-scheduler calls) to NtSubscribeWnfStateChange0x1CD; all four ordinary programs
-still fail before guest exit. State/subscription/delivery were unsupported at that boundary.
-See [WNF registration evidence](../../specifications/windows/native-wnf-process-event/README.md).
+and opaque C ABI contracts remain unchanged. Full-suite counts
+7660/0/2,7652/2/2,7063/5/2 preserve prior Linux/Windows failures. The identical
+observer advances44258->46245 (1987 scheduler calls) to
+NtSubscribeWnfStateChange0x1CD; all four ordinary programs still fail before guest
+exit. State/subscription/delivery were unsupported at that boundary. See [WNF
+registration
+evidence](../../specifications/windows/native-wnf-process-event/README.md).
 
 Historical native worker-factory BindingCount updates (2026-10-12):
-Class3 uses exact4 B capture -> typed factory -> right0x4 validation. Zero sets
+Class 3 uses exact 4 B capture -> typed factory -> right 0x4 validation. Zero sets
 0xFFFFFFFF; other ULONG bit patterns add signed32 deltas with saturation. Native
-basic-query bytes32..36 verify1196 validation rows plus104 repeated transitions.
+basic-query bytes 32..36 verify 1196 validation rows plus 104 repeated transitions.
 Six portable/seven Windows tests pass; hard/soft setters retain independent
 state. Public Rust WorkerFactory gains binding_count:u32, initially the measured
-zero; opaque C API1.11.0/Assist Rust ABI184 are unchanged. Original Linux timeout
+zero; opaque C API 1.11.0/Assist Rust ABI 184 are unchanged. Original Linux timeout
 and Windows lowering failures remain. The identical observer reaches
-NtSetWnfProcessNotificationEvent at44258, from42802 (1456 scheduler calls).
+NtSetWnfProcessNotificationEvent at 44258, from 42802 (1456 scheduler calls).
 All four ordinary programs still fail before guest exit. See
 [binding-count evidence](../../specifications/windows/native-worker-factory-binding/README.md).
 
 Historical native worker-factory soft-maximum requests (2026-10-12):
-NtSetInformationWorkerFactory class14 retains the last successful unsigned
-request independently from the hard maximum. Exact4 B length -> input capture
--> typed handle -> right0x4 order and one-shot guard behavior replay all1196
-native rows. Five portable/six Windows tests pass; class5 regressions remain.
+NtSetInformationWorkerFactory class 14 retains the last successful unsigned
+request independently from the hard maximum. Exact 4 B length -> input capture
+-> typed handle -> right 0x4 order and one-shot guard behavior replay all 1196
+native rows. Five portable/six Windows tests pass; class 5 regressions remain.
 Public Rust WorkerFactory gains soft_maximum:Option<u32>; None means no captured
 request, not a native default. The native default/stored effective soft limit
-and active-worker behavior remain unknown. C API1.11.0/Assist Rust ABI184 are
+and active-worker behavior remain unknown. C API 1.11.0/Assist Rust ABI 184 are
 unchanged. All host build/C API/owning selections pass; original Linux timeout
-and Windows lowering failures remain. The identical observer reaches class3
-at42802 from42609 (193 scheduler calls), and all four ordinary programs still
+and Windows lowering failures remain. The identical observer reaches class 3
+at 42802 from 42609 (193 scheduler calls), and all four ordinary programs still
 fail before guest exit. See
 [soft-maximum evidence](../../specifications/windows/native-worker-factory-soft-maximum/README.md).
 
 Historical native worker-factory maximum setting (2026-10-12):
-NtSetInformationWorkerFactory class5 captures an exact4 B unsigned maximum
+NtSetInformationWorkerFactory class 5 captures an exact 4 B unsigned maximum
 before typed handle/right0x4 validation; guard faults are consumed once, with
-no partial mutation. All956 native rows replay across four caller profiles.
+no partial mutation. All 956 native rows replay across four caller profiles.
 Four portable/five Windows tests pass, including actual RET16/20 B x86 caller
-cleanup. Object shape and C ABI1.11.0 remain unchanged. The identical observer
-advances42564->42609 (45 scheduler calls) and explicitly fails class14. All
+cleanup. Object shape and C ABI 1.11.0 remain unchanged. The identical observer
+advances42564->42609 (45 scheduler calls) and explicitly fails class 14. All
 ordinary programs still fail before guest exit. See
 [maximum evidence](../../specifications/windows/native-worker-factory-set-maximum/README.md).
 
@@ -451,12 +491,12 @@ Native-width completion records preserve NTSTATUS and ULONG_PTR information.
 There are 996 exact native row replays across four installed-kernel caller
 profiles; nine portable and ten Windows tests pass, including actual
 ARM64/WoW64 leaves. The public Rust completion queue payload changes, while
-C ABI1.11.0 and Assist Rust ABI minor184 remain unchanged. macOS/Linux/Windows
+C ABI 1.11.0 and Assist Rust ABI minor 184 remain unchanged. macOS/Linux/Windows
 all-target, C API and owning gates pass. Original full-suite failures remain
 in the evidence: Linux io_uring timing and Windows BZHI/FP16 cases, plus the
 initial Windows thread-clock failure and its passing isolated run.
-The unchanged observer reaches NtSetInformationWorkerFactory0x1B1 at42564,
-379 scheduler calls after the prior association boundary42185. All four native
+The unchanged observer reaches NtSetInformationWorkerFactory0x1B1 at 42564,
+379 scheduler calls after the prior association boundary 42185. All four native
 ordinary programs still fail before guest exit. NtRemoveIoCompletion and worker
 mutation/activation remain separate services. See the
 [native association evidence](../../specifications/windows/native-wait-packet-associate/README.md).
@@ -498,8 +538,11 @@ CloseHandle move from kernel into file services without shadowed exports.
 Cross-process duplication, protected close-source duplication, non-file access
 escalation and custom security descriptors are rejected for ordinary objects.
 Directories, symbolic links and sections follow their own grant and close-source
-rules. `NtDuplicateObject` can close a pipe endpoint in a child process, and
-native section and event creation accepts bounded DACLs.
+rules. `NtDuplicateObject` can close a pipe endpoint in a child process. For
+guest threads, the current process and events it can also grant access that the
+source handle does not have, with [built-in
+libraries](#built-in-module-and-object-services) and on ARM64 builds 29704 and 29708.
+Native section and event creation accepts bounded DACLs.
 
 ## Assumption Register
 
@@ -606,7 +649,7 @@ preserves valid type/flags, writes zero RVA/size, then optional 24 B
 ReturnLength. WoW64 rejects the unavailable conversion after its existing optional
 4 B ReturnLength preprobe. Whole SIZE_T write probes, overflow/user-range guard
 suppression, pointer/handle/rights/flags/type order and aliases follow the actual
-build29683 captures; no guest input is forwarded to a native host query.
+build 29683 captures; no guest input is forwarded to a native host query.
 
 Thirteen actual producers bind 83,088 mature native observations: 80,568 exact
 portable replays plus 2,520 explicit native present-SCP controls. Two complete
@@ -630,31 +673,34 @@ in [image-extension evidence](../../specifications/windows/native-image-extensio
 
 ### Compact process TLS replacement (2026-10-14)
 
-The installed class35 packet, slot/vector changes, startup sentinel, enumeration,
+The installed class 35 packet, slot/vector changes, startup sentinel, enumeration,
 caller aliases and native/WoW64 failure ordering are documented in
 [TLS evidence](../../specifications/windows/native-process-tls/README.md).
-Its1040 native controls cover four profiles. The C API remains unchanged;
+Its 1040 native controls cover four profiles. The C API remains unchanged;
 ordinary Windows completion remains an active requirement.
 
 ## Installed compatibility-cache lookup
 
 `NtApphelpCacheControl` operation 6 now queries a bounded immutable snapshot
-of the installed base compatibility database. Counted UTF-16 names, actual flags,
-fixed packet capture, output alignment, guards, aliases and WoW64 copyback follow
-recorded native behavior. Operation 11, the lookup of an executable for process
-creation, is also supported for ARM64 builds 26200 and 29708, x86 on ARM64 build
-29708, and x64 builds 20348 and 26100. Other operations are rejected as
-unsupported. The
-[contract and native evidence](../../specifications/windows/native-apphelp-cache/README.md)
-own the format, assumptions, platform gates and ordinary-startup limits.
+of the installed base compatibility database. On AMD64 Server builds 20348 and
+26100 and ARM64 build 26200, the snapshot also has the names of up to eight
+timestamped updates, and the host supplies the flags of all names. Counted UTF-16
+names, actual flags, fixed packet capture, output alignment, guards, aliases and
+WoW64 copyback follow recorded native behavior. Operation 11, the lookup of an
+executable for process creation, is also supported for ARM64 builds 26200 and
+29708, x86 on ARM64 build 29708, and x64 builds 20348 and 26100. Other operations
+are rejected as unsupported. The [contract and native
+evidence](../../specifications/windows/native-apphelp-cache/README.md) own the
+format, assumptions, platform gates and ordinary-startup limits.
 
 ## Selected installed CSR data section
 
 `NtOpenSection` and `NtMapViewOfSection` retain captured data-section grants,
 opaque committed bytes, reserved runs and independent view lifetime. The
-[contract and native controls](../../specifications/windows/native-shared-section/README.md) record532 native
-controls, startup allocation flags, platform evidence and remaining frontiers.
-Full ordinary Windows process completion remains an active requirement.
+[contract and native
+controls](../../specifications/windows/native-shared-section/README.md) record 532
+native controls, startup allocation flags, platform evidence and remaining
+frontiers. Full ordinary Windows process completion remains an active requirement.
 
 ### Unnamed pagefile-section construction (2026-10-15)
 
@@ -667,17 +713,17 @@ measured order. `PAGE=0` has a different validation stage from other invalid pag
 values. No guest argument is forwarded to a host NT creation call.
 
 Native controls cover 10,920 creations across ARM64, x64, x86 and x86-LAA on
-ARM64 Windows build29683: 5,544 priority controls and 5,376 protection/allocation
+ARM64 Windows build 29683: 5,544 priority controls and 5,376 protection/allocation
 cross controls, with 1,516 explicitly closed section handles. The original
 owned debug child supplies an unchanged seven-argument 65,536-byte read/write
-SEC_COMMIT call and naturally exits41. The replay compares10,876 native statuses,
+SEC_COMMIT call and naturally exits 41. The replay compares 10,876 native statuses,
 output/max-size bytes, available section metadata and grants; 44 captured cases
 require explicit unsupported results for separately unimplemented modes.
 NOCACHE takes precedence over WRITECOMBINE, and WC alone rejects executable
 sections after maximum-size capture. Source, producer PE machine/LAA and stdout
 identities are retained with the corpus.
 
-Backing size is bounded at67,108,864bytes(64MiB), and positive maxima round up to
+Backing size is bounded at 67,108,864 bytes(64MiB), and positive maxima round up to
 4,096-byte pages without changing the caller's input. Same-process duplication
 retains the backing until the last handle closes; failed or unsupported calls
 publish no object. Later increments added names, file backing, explicit DACLs with

@@ -73,7 +73,7 @@ ARM64 host and are not counted as oracle verification.
 | Impact | Evidence and boundary | Blocks this group? |
 |---|---|---|
 | High | The generic direct ModR/M provenance and MMU translation paths still classify some noncanonical stack references as `#GP(0)`; this change carries provenance only for x87 memory escapes | No; broader direct instruction families require separate call-site and fault-priority audit |
-| High | Direct 16-bit-code x87 environment/save format selection uses raw `0x66` presence rather than the effective operand-size attribute; default 14/94-byte and overridden 28/108-byte selection is inverted | No; separate environment-image semantic group, not canonical fault classification |
+| High | Direct 16-bit-code x87 environment/save format selection used raw `0x66` presence rather than the effective operand-size attribute, which inverted the default 14/94-byte and overridden 28/108-byte selection. Fixed on 2026-12-26 | No; separate environment-image semantic group, not canonical fault classification |
 | High | Complete Windows userland and arbitrary PE execution remain incomplete | No claim of full userland |
 | Medium | Host-native x87 oracle execution is unavailable on this ARM64 host | No; direct semantic tests and primary ISA text are available |
 | Medium | Simultaneous `REX.W` and `0x66` priority for x87 environment images remains unknown from the consulted instruction-specific text | No; no environment-width selector is changed here; probe the primary encoding rules or independent x86-64 hardware before the separate fix |

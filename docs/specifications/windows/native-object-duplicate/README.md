@@ -7,6 +7,8 @@ an independent handle to the calling thread with grant `0x184a`. The service
 now models that contract in the guest object table.
 
 The admission predicate is native machine `0xaa64` and kernel `10.0.29704` or `10.0.29708`.
+A process without installed libraries has no native kernel of its own to follow
+and uses the measured policy as well.
 ARM64, AMD64 and WoW64 x86 callers use the same policy. The source can be the
 current thread/process pseudo handle or a concrete handle to a guest-owned
 thread, current process or event. Real process arguments require

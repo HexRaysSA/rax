@@ -16,6 +16,9 @@ Mapped-file queries now retain the selected backing file or section identity
 through allocation lifetime. Class 2's native/WoW64 layouts, copy ordering and
 independent measurements are documented in
 [native-mapped-filename](../../../../docs/specifications/windows/native-mapped-filename/README.md).
+Without installed libraries, a loaded module can have a
+[name derived from its guest
+path](../../../../docs/architecture/user-mode/windows-services.md#built-in-module-and-object-services).
 
 Native image acquisition distinguishes logical PE bytes, executable extension
 bytes and trailing reserved owner pages. A coalesced reserved query region is
@@ -393,7 +396,7 @@ in deterministic mode, and in auto mode with a seed. Otherwise it follows host
 parallelism, up to 64.
 
 Processor classes 1/63 and the WoW64 native-query entry use distinct caller,
-kernel and legacy views. Through the WoW64 native-query entry, class114 returns a
+kernel and legacy views. Through the WoW64 native-query entry, class 114 returns a
 native 64-byte basic record to an x86 caller; the ordinary x86 query rejects the
 class. See the [processor adapter contract](../../../../docs/specifications/windows/native-system-processor-information/adapter.md)
 for the measured probing order, virtual CPU policy and validation boundaries.
@@ -506,8 +509,11 @@ only its own suspended child; it does not query arbitrary host processes.
 | 5 | Probe four output bytes, publish the process cookie, then publish ReturnLength=4. | Publish output, then ReturnLength. |
 
 WoW64 system queries retain their separate conversion path. ProcessCookie's
-output alignment applies to WoW64 too. Unknown process-query classes and
-queries of unmodeled peer processes remain explicit unsupported operations.
+output alignment applies to WoW64 too. Process-query classes from
+`0x100` up, which no kernel has, return `STATUS_INVALID_INFO_CLASS` after steps 1
+and 2 and write nothing. The PHNT list ends at class 117, but a kernel can be
+newer than PHNT, so other unimplemented classes remain explicit unsupported
+operations. So do queries of unmodeled peer processes.
 Measured native queries of a real suspended child succeed with sufficient
 rights; this personality owns only the current guest process's cookie.
 
@@ -696,7 +702,7 @@ installed libraries it creates
 [named events](#named-events-in-the-installed-guest-namespace) in the guest's
 object directories; built-in DLL mode refuses names. Non-null QoS and other
 descriptor forms are unsupported. The native invalid-event-type status differs
-from the public DDI list; the recorded build29683 profile and exact supported
+from the public DDI list; the recorded build 29683 profile and exact supported
 partitions are documented in the linked record. No host NT event is used as
 an emulated kernel backend, and no native RTL/loader helper is intercepted.
 
@@ -748,7 +754,7 @@ remain explicit unsupported results; no host patch operation is issued.
 | Linux complete library | 7,477 passed, 0 failed, 2 ignored, 0 filtered; earlier 1 known multishot timeout failure retained | `/tmp/assist-native-root-cpp-linux/native-hotpatch-full.log`, `first-native-hotpatch-full.log` |
 | Windows complete library | 6,858 passed, same 5 BZHI/FP16 failures, 2 ignored, 0 filtered | `/tmp/assist-native-windows-29683/native-hotpatch-complete-full.log` |
 | Complete C API package | 168 passed on each OS | Current hotpatch C API logs specified in linked record |
-| Current Assist archives | macOS five CTests; Linux tool184 / adapter162 / disabled / ABI2/2 / archive; Windows tool182 / adapter162 / disabled / ABI2/2 / archive all pass | Current hotpatch build/C++ logs in linked record |
+| Current Assist archives | macOS five CTests; Linux tool184 / adapter 162 / disabled / ABI 2/2 / archive; Windows tool182 / adapter 162 / disabled / ABI 2/2 / archive all pass | Current hotpatch build/C++ logs in linked record |
 
 The first Windows library attempt had an owned test compilation error, now
 corrected and retained in the record; no test pass is attributed to that attempt.
@@ -883,7 +889,7 @@ bytes. SectionSize is optional; aliases overwrite pointer output with size.
 Native64 probes both nonnull outputs before pointer-width ContextData capture;
 WoW64 captures that input first and preserves kernel status when optional size
 copy faults. Guards, misalignment, null outputs and unknown types follow retained
-build29683 observations. Error size bytes are outside defined-field fidelity.
+build 29683 observations. Error size bytes are outside defined-field fidelity.
 
 Native probes exposed a second contract: these views reject writable/copy/
 executable/noaccess/guard protections, private release/decommit and repeated
@@ -933,9 +939,9 @@ private macOS manifest link omitted required system frameworks; the corrected
 probe includes the owning archive's actual framework/library dependencies.
 
 The final owning-archive loader trace succeeds on both code-page mappings:
-ACP type 11/data1252 at slice1101 (view `0xAC0000`) and OEMCP type11/data437
-at slice1112 (view `0xAE0000`), each 69,632 bytes and read-only MEM_MAPPED. It then
-stops at slice2412 on NtQueryVirtualMemory, service0x23, PC0x180001240, arguments
+ACP type 11/data1252 at slice 1101 (view `0xAC0000`) and OEMCP type11/data437
+at slice 1112 (view `0xAE0000`), each 69,632 bytes and read-only MEM_MAPPED. It then
+stops at slice 2412 on NtQueryVirtualMemory, service 0x23, PC 0x180001240, arguments
 `[-1, 0x180000000, 6, 0xABE930, 24, 0]`. The 1,311-slice advance counts scheduler
 calls, not proven retired instructions. The diagnostic clears PEB.ProcessHeap
 and enters LdrInitializeThunk with saved context; production native bootstrap
@@ -1018,15 +1024,15 @@ later absence is not remediation and their cause remains unresolved. The
 previous NLS register's readiness and exec/fork timer failures remain historical
 unresolved evidence. Intermediate suite passes do not validate the subsequent
 WoW64 correction. The original boundary transfer had Parallels result retrieval
-exit255 and is excluded; complete original source/log captures were obtained
+exit 255 and is excluded; complete original source/log captures were obtained
 by rerunning the unchanged experiment. Formats/source hashes and reference
 hashes are checked separately. No stable C ABI/layout/dependency/lock/default,
 discovery/schema/permission/packaging/ISA/SMIR/JIT change is included.
 
 The final owning-archive isolated loader trace passes NtQueryVirtualMemory
-class6 at slice2412, service0x23, PC0x180001240, returning base0x180000000,
-size0x473000 (4,665,344 bytes) and guest flags0. It then reaches class4 at
-slice2778, same service/PC, arguments
+class 6 at slice 2412, service 0x23, PC 0x180001240, returning base 0x180000000,
+size 0x473000 (4,665,344 bytes) and guest flags 0. It then reaches class 4 at
+slice 2778, same service/PC, arguments
 `[-1, 0, 4, 0xABF530, 80, 0]`. The 366-slice difference is scheduler calls,
 not proven retired instructions. The diagnostic still clears PEB.ProcessHeap
 and enters LdrInitializeThunk with saved context; production loader/RTL heap/
@@ -1039,24 +1045,24 @@ additional private query classes are a low-impact diagnostic opportunity.
 
 ## 2026-10-10: guest working-set array queries
 
-NtQueryVirtualMemory class4 now consumes MemoryWorkingSetExInformation arrays.
+NtQueryVirtualMemory class 4 now consumes MemoryWorkingSetExInformation arrays.
 The existing six-argument metadata and service indices are unchanged. Records
 are 16 bytes on native64 and 8 bytes on WoW64. Required minimums, the separate
 BaseAddress bound, native8-byte alignment/full supplied output/optional return
 probe, and WoW64 optional-return preprobe/input-capture/handle/output ordering
-follow 684 original build29683 observations. Native publishes supplied length;
+follow 684 original build 29683 observations. Native publishes supplied length;
 WoW64 publishes the complete-record prefix and ignores incomplete tail bytes.
 Read-only input with invalid handle, null input, huge requests, target/output
-versus return guards and aliased bytes are tested independently of class0/6.
+versus return guards and aliased bytes are tested independently of class 0/6.
 
 AddressSpace::is_resident reads PTE validity without translating or touching
 queried pages. Actual allocation/state-run protection determines valid records,
 resident guarded/no-access invalid-location records, and zero records for lazy,
 reserved, released or invalid addresses. Target guard and residency are retained.
 Image and NLS mappings own private frames. Pagefile section views share pages, and
-file section views share the file's pages until a private first write. Class4 does
+file section views share the file's pages until a private first write. Class 4 does
 not set the Shared bit or the share count for either kind of view.
-Normal priority5, node0 and absent locking/large-page/standby/
+Normal priority 5, node0 and absent locking/large-page/standby/
 graphics state follow the current closed guest memory model. WoW64 converted
 16-byte-record storage is logically bounded by guest backing capacity, returning
 STATUS_NO_MEMORY before input capture above that budget; the native host
@@ -1069,11 +1075,11 @@ red/green regression, independent checker, source hashes and W1-W3 assumptions
 are retained in docs/specifications/windows/native-working-set. Ten new shared
 cases run all guest ABIs on all hosts; a Windows-only actual installed
 ARM64/x86 leaf case additionally verifies return/stack cleanup and residency.
-Final unfiltered library results: macOS7525 passed/0failed/2ignored,
-Linux7519/0/2, Windows6906/5/2. Selections7527/7521/6913, all0filtered. The
+Final unfiltered library results: macOS 7525 passed/0failed/2ignored,
+Linux 7519/0/2, Windows 6906/5/2. Selections 7527/7521/6913, all 0 filtered. The
 five Windows failures remain four BZHI assertions and host-unavailable FP16;
 no lowerer/assertion/skip change. Earlier Linux timing failures remain unresolved
-historical evidence despite their absence here. Separate complete C API168
+historical evidence despite their absence here. Separate complete C API 168
 passes on all three, and current owning Assist archives rebuild RAX with all
 five production adapter/factory/ABI/archive checks passing. Registered Unix
 user_windows544 passes on macOS/Linux; Windows excludes it by cfg(unix).
@@ -1083,11 +1089,11 @@ The first Windows transfer and initial Windows-only test-constructor compile
 were corrected and excluded from passing library proof; the final full run and
 five transferred source hashes establish the reported Windows result.
 
-The current-owning-archive isolated loader trace passes class4 at slice2778,
-service0x23, PC0x180001240, [-1,0,4,0xABF530,80,0], preserving all five code
-addresses and returning flags0x05000201. It reaches NtOpenKey at slice3237,
-service0x12, PC0x180001130, requested Session Manager registry key outside the
-selected NLS snapshot. Delta459 is scheduler calls, not retired instructions.
+The current-owning-archive isolated loader trace passes class 4 at slice 2778,
+service 0x23, PC 0x180001240, [-1,0,4,0xABF530,80,0], preserving all five code
+addresses and returning flags 0x05000201. It reaches NtOpenKey at slice 3237,
+service 0x12, PC 0x180001130, requested Session Manager registry key outside the
+selected NLS snapshot. Delta 459 is scheduler calls, not retired instructions.
 This diagnostic clears PEB.ProcessHeap and enters saved LdrInitializeThunk
 context; no production native bootstrap/RTL heap/CRT completion is established.
 All four ordinary controlled Windows programs still return STATUS_ACCESS_VIOLATION.
@@ -1213,8 +1219,8 @@ excluded from passing proof; exact final Windows transferred hashes match.
 
 The isolated saved-context/cleared-PEB-heap trace opens IFEO at turn 3,405 and
 returns known absence for probe.exe. It reaches fixed Session Manager\Segment
-Heap at turn 4,462, NtOpenKey service0x12, PC0x180001130, access1, outside the
-selected namespace. Delta1,057 is scheduler calls, not instructions. All four
+Heap at turn 4,462, NtOpenKey service 0x12, PC 0x180001130, access 1, outside the
+selected namespace. Delta 1,057 is scheduler calls, not instructions. All four
 ordinary native Windows programs still return STATUS_ACCESS_VIOLATION. Production
 native loader/RTL heap/CRT, wider native services, POSIX process/symlink and full
 native application/package/IDA matrices still block the overall goal. C API
@@ -1225,43 +1231,43 @@ wiring and ISA/SMIR/JIT/other guest semantics remain unchanged.
 ### Optional fixed Segment Heap snapshot (2026-10-10)
 
 Native Windows selection captures optional fixed Session Manager\Segment Heap
-values or records actual root absence. Only fixed RegOpenKeyExW error2 means
+values or records actual root absence. Only fixed RegOpenKeyExW error 2 means
 absence; other open/later capture errors fail selection. Metadata/double matching
-raw value samples obey remaining shared4,096-value/16 MiB limits, with three
+raw value samples obey remaining shared 4,096-value/16 MiB limits, with three
 bounded attempts. A parent-owned selected child and immutable shared value maps
 preserve absolute/relative opens and old namespace/parent-handle lifetimes,
 without cloning parent raw payload or charging child values twice. Unknown
 siblings/subkeys stay unsupported; a present child under a parent reporting
 zero children is rejected. Guest key strings never reach the native adapter.
-No ABI1.11.0/layout/options/defaults/schema/permission/dependency/package/ISA change.
+No ABI 1.11.0/layout/options/defaults/schema/permission/dependency/package/ISA change.
 
-The independent query-only oracle observes9 paired native/Win32 opens (18
-operations), all absent, on Windows29683 nativeARM64/compatibilityx86/x64 and
+The independent query-only oracle observes 9 paired native/Win32 opens (18
+operations), all absent, on Windows 29683 nativeARM64/compatibilityx86/x64 and
 view0/0x100/0x200. Actual configured-present profile is unknown. Two model and
 two all-guest-ABI NT cases pass across hosts; three native acquisition cases
 include a controlled real query-only Session Manager HKEY and independent
 RegQueryValueExW comparison, without modifying registry settings. Final Windows
-focused7 and installed NTDLL leaf1 pass; baseline absence regression failed
+focused 7 and installed NTDLL leaf 1 pass; baseline absence regression failed
 before implementation. Parent/child cross-key transactions and ABA exclusion
 are not claimed. Assumptions, bounds, complexity, planes, raw original sources,
 primary licenses and exact phase/source/log hashes are in [Segment Heap evidence](../../../../docs/specifications/windows/native-segment-heap-registry/README.md).
 
-Unfiltered library pass/fail/ignore/filter is macOS7,539/0/2/0,
-Linux7,531/2/2/0, Windows6,926/5/2/0; selections7,541/7,535/6,933.
+Unfiltered library pass/fail/ignore/filter is macOS 7,539/0/2/0,
+Linux 7,531/2/2/0, Windows 6,926/5/2/0; selections 7,541/7,535/6,933.
 Linux retains two known io_uring timeout assertions; Windows retains four BZHI
 assertions and one FP16 assertion; historical readiness/clock evidence remains unresolved. Full suites
 precede only strengthening an independent Windows-native query assertion;
-production/shared sources are identical. All-target builds/CAPI168/current
+production/shared sources are identical. All-target builds/C API 168/current
 locked owning Assist archives/five production C++ checks pass all three.
-RegisteredUnix544 passes macOS/Linux and is cfg-excluded Windows; native memory4
+RegisteredUnix544 passes macOS/Linux and is cfg-excluded Windows; native memory 4
 passes Windows and is cfg-excluded elsewhere. macOS seven relevant CTests,
 CLI-generated description-only manifest and protected CLI/MCP scans pass.
 Container Linux evidence is distinct from physical native x86-64 proof.
 
 Private saved-context/cleared-PEB-heap current owning-archive trace returns
-Segment Heap NAME_NOT_FOUND at turn4,462 and reaches NtQuerySystemInformation
-class62 at turn11,206, service0x36, PC0x1800013a0, supplied64 bytes; it remains
-explicitly unsupported. Delta6,744 is scheduler calls, not instructions. Four
+Segment Heap NAME_NOT_FOUND at turn 4,462 and reaches NtQuerySystemInformation
+class 62 at turn 11,206, service 0x36, PC 0x1800013a0, supplied 64 bytes; it remains
+explicitly unsupported. Delta 6,744 is scheduler calls, not instructions. Four
 ordinary native Windows programs still return STATUS_ACCESS_VIOLATION. Native
 production Ldr/RTL heap/CRT, wider NT/POSIX and full application/package/IDA
 matrices still block the overall goal; this group claims only its bounded scope.
@@ -1269,41 +1275,41 @@ matrices still block the overall goal; this group claims only its bounded scope.
 
 ### Native emulation basic information (2026-10-10)
 
-NtQuerySystemInformation class62 (SystemEmulationBasicInformation) now uses the
+NtQuerySystemInformation class 62 (SystemEmulationBasicInformation) now uses the
 existing guest basic-information serializer/probe contract. Original native
-ARM64/compatibility x86/x64 and separate x86 LAA oracles confirm class0 equality
-on build29683, exact44/64-byte lengths, x86 three-byte untouched padding,
+ARM64/compatibility x86/x64 and separate x86 LAA oracles confirm class 0 equality
+on build 29683, exact 44/64-byte lengths, x86 three-byte untouched padding,
 4-byte native64 output alignment, ABI-specific fault/write order, one-shot
 guards and output-then-ReturnLength aliases. Guest VM backing/address limits and
 the virtual processor count govern returned values; no guest query reaches the
-host kernel. For64 MiB backing /4096-byte pages=16,384 pages; timer10,000*100 ns=1 ms.
-Class114 was a native comparison control for this group. It is implemented now.
+host kernel. For 64 MiB backing /4096-byte pages=16,384 pages; timer10,000*100 ns=1 ms.
+Class 114 was a native comparison control for this group. It is implemented now.
 64-bit callers get the 64-byte native basic record from `NtQuerySystemInformation`.
 An x86 caller gets that record only from `NtWow64GetNativeSystemInformation`; its
 ordinary query returns `STATUS_INVALID_INFO_CLASS`.
 Assumptions, complete planes, complexity, sources/licenses, original result bytes
 and exact source/gate hashes are in [emulation basic evidence](../../../../docs/specifications/windows/native-emulation-basic/README.md).
 
-Independent replay verifies196 reported queries plus four successful alias
+Independent replay verifies 196 reported queries plus four successful alias
 baseline queries. Six portable cases fail before implementation and pass after;
 one native Windows case executes actual installed host-ABI/x86 NTDLL leaves and
 real return/stack cleanup. Full formatted-source library pass/fail/ignore/filter
-is macOS7,545/0/2/0, Linux7,537/2/2/0, Windows6,933/5/2/0; selections
+is macOS 7,545/0/2/0, Linux 7,537/2/2/0, Windows 6,933/5/2/0; selections
 7,547/7,541/6,940. Linux retains two known timer assertions and Windows four BZHI
 plus one FP16 assertion; historical readiness/clock evidence remains unresolved.
-No unrelated assertion/skip/lowerer changed. Complete C API168/all-target builds/
-locked owning Assist archives/five production C++ checks pass all hosts. Unix544
-passes macOS/Linux with Windows cfg-exclusion; native memory4 passes Windows with
+No unrelated assertion/skip/lowerer changed. Complete C API 168/all-target builds/
+locked owning Assist archives/five production C++ checks pass all hosts. Unix 544
+passes macOS/Linux with Windows cfg-exclusion; native memory 4 passes Windows with
 other-host cfg-exclusion. Owning macOS CLI/seven CTests (both manifest checks) and
 protected CLI scan pass. Initial Linux rustup network refresh fails before tests;
-selecting the installed verified pinned1.95.0 toolchain reruns the complete gates.
+selecting the installed verified pinned 1.95.0 toolchain reruns the complete gates.
 Container translation remains distinct from physical native x86-64 proof.
 
 Private current-owning-archive saved-context/cleared-PEB-heap Ldr diagnostic
-returns class62 success at11,206 and reaches unsupported NtAllocateVirtualMemoryEx
-service0x78 PC0x1800017c0 at11,315: delta109 scheduler calls, not instructions.
+returns class 62 success at 11,206 and reaches unsupported NtAllocateVirtualMemoryEx
+service 0x78 PC 0x1800017c0 at 11,315: delta 109 scheduler calls, not instructions.
 Four ordinary Windows apps remain AV; production Ldr/RTL heap/CRT and broader
-NT/POSIX/native application/package/IDA goal remain incomplete. C API1.11.0,
+NT/POSIX/native application/package/IDA goal remain incomplete. C API 1.11.0,
 ABI/layout/options/defaults/schema/persistence/permissions/dependencies/packages,
 metadata/discovery and ISA/lowerers are unchanged.
 
@@ -1313,7 +1319,7 @@ metadata/discovery and ISA/lowerers are unchanged.
 NtAllocateVirtualMemoryEx captures its seven arguments and guest extended
 parameter records, preserving default allocation and implementing nonzero
 address requirements through the existing guest VM allocator. Inclusive upper
-bounds,64 KiB base granularity, power-of-two alignment, bottom-up/top-down
+bounds, 64 KiB base granularity, power-of-two alignment, bottom-up/top-down
 selection, occupied/untracked mappings, x86 PE LAA limits and null-base implicit
 COMMIT reservation have portable coverage. Full16*count-byte capture precedes
 type validation. WoW64 captures all low-type1 pointed requirements first;
@@ -1321,10 +1327,10 @@ low-type1/3 conversion supplies aligned records, while unconverted arrays need
 8-byte alignment. Invalid NUMA validation follows requirement capture and
 process VM_OPERATION access, before allocation/protection. Native64 retains
 sequential type/requirements capture. No guest allocation reaches a host native
-allocation API. C API1.11.0/layouts/defaults/options/schema/permissions/
+allocation API. C API 1.11.0/layouts/defaults/options/schema/permissions/
 dependencies/packages/ISA and ordinary allocator contracts are unchanged.
 
-Independent replay verifies1,356 original ARM64/compatibility x64/x86/x86 LAA
+Independent replay verifies 1,356 original ARM64/compatibility x64/x86/x86 LAA
 native observations, including aligned upper64-bit NUMA payloads, mixed capture
 faults and handle/protection precedence. Twelve portable tests cover the final
 adapter. Six original cases and the later conditional-alignment/mixed-capture
@@ -1334,27 +1340,29 @@ assertions. Its initial x86 caller-stack/scratch overlap is corrected by restori
 the caller frame before each invocation; production policy is not changed by
 that test correction. Failed compiler/transport/helper attempts are excluded.
 
-Final macOS library pass/fail/ignore/filter is7557/0/2/0, selection7559, with
-portable12, C API168, all-target compilation and Unix544 passing. Final Linux
-full library reports7550/1/2/0, selection7553, retaining the known remove/update
-io_uring timer failure. The final Windows library reports6946/5/2/0, selection6953, retaining four
-BZHI and one FP16 assertion; allocation13 and C API168 pass. Windows all-target compilation/native memory4 and final owning archive/five
-C++ consumers pass. The final private continuation reproduces the three
-allocation successes followed by unsupported NtOpenPartition at turn12,660. Linux C API168/all-target compilation and
-Unix544 serial integration pass; final owning Linux archives/five C++ consumers
-and macOS CLI/seven CTests/protected scan pass at rootf7ff5347. Earlier matrices
-are retained by exact source phase; they do not validate subsequent semantics.
-A parallel Linux integration stalls and its owned container is stopped after
-process/wait evidence capture; the cause is unknown. The final serial selection
-retains all fixtures and assertions. Linux container translation is separate
-from physical native x86-64 proof. The evidence register records full counts,
-primary sources/licenses, source/gate hashes, assumptions and affected planes:
-[extended allocation evidence](../../../../docs/specifications/windows/native-allocate-ex/README.md).
+Final macOS library pass/fail/ignore/filter is 7557/0/2/0, selection 7559, with
+portable 12, C API 168, all-target compilation and Unix 544 passing. Final Linux
+full library reports 7550/1/2/0, selection 7553, retaining the known remove/update
+io_uring timer failure. The final Windows library reports 6946/5/2/0, selection
+6953, retaining four BZHI and one FP16 assertion; allocation 13 and C API 168
+pass. Windows all-target compilation/native memory 4 and final owning archive/five
+C++ consumers pass. The final private continuation reproduces the three allocation
+successes followed by unsupported NtOpenPartition at turn 12,660. Linux C API
+168/all-target compilation and Unix 544 serial integration pass; final owning
+Linux archives/five C++ consumers and macOS CLI/seven CTests/protected scan pass
+at rootf7ff5347. Earlier matrices are retained by exact source phase; they do not
+validate subsequent semantics. A parallel Linux integration stalls and its owned
+container is stopped after process/wait evidence capture; the cause is unknown.
+The final serial selection retains all fixtures and assertions. Linux container
+translation is separate from physical native x86-64 proof. The evidence register
+records full counts, primary sources/licenses, source/gate hashes, assumptions and
+affected planes: [extended allocation
+evidence](../../../../docs/specifications/windows/native-allocate-ex/README.md).
 
 The earlier private owning-archive saved-context/cleared-PEB-heap Ldr diagnostic
-returns allocation success at turns11,315/11,397/11,542 for reservations of
-33,558,528/4,295,098,368 bytes and an intervening4,096-byte commit. It reaches
-unsupported NtOpenPartition service0x131 PC0x180002350 at12,660. Delta1,345 is
+returns allocation success at turns 11,315/11,397/11,542 for reservations of
+33,558,528/4,295,098,368 bytes and an intervening 4,096-byte commit. It reaches
+unsupported NtOpenPartition service 0x131 PC 0x180002350 at 12,660. Delta 1,345 is
 scheduler calls, not instructions. The final owning-archive rerun reproduces that frontier with the identical
 source. The diagnostic does not alter production startup. Four ordinary Windows
 applications still return STATUS_ACCESS_VIOLATION. Production native Ldr/RTL
@@ -1364,9 +1372,9 @@ the overall goal's acceptance gates.
 ### Modern process-parameter extent (2026-10-11)
 
 The process parameter header now reserves and zeroes the complete layout through
-Windows 11 22H2 HeapMemoryTypeMask:708 bytes (0x2C4) for x86 and1096 bytes
-(0x448) for x64/ARM64. The previous676/1040-byte extents ended before modern
-optional fields. On the installed29683 NTDLL, a load at parameters+0x420 copied
+Windows 11 22H2 HeapMemoryTypeMask:708 bytes (0x2C4) for x86 and 1096 bytes
+(0x448) for x64/ARM64. The previous 676/1040-byte extents ended before modern
+optional fields. On the installed 29683 NTDLL, a load at parameters+0x420 copied
 the following image-path string into HeapPartitionName. That malformed
 descriptor caused the earlier NtOpenPartition request; it did not establish a
 valid default partition dependency. Existing checked zeroed allocation now
@@ -1381,18 +1389,18 @@ values include additional storage. RAX places the header and all strings in one
 block, and both lengths cover the whole block, because the installed RTL
 relocates MaximumLength bytes.
 
-Full library pass/fail/ignored/filtered counts are7558/0/2/0 on macOS,
-7551/1/2/0 on Linux and6947/5/2/0 on Windows. Linux retains a multishot-timeout
+Full library pass/fail/ignored/filtered counts are 7558/0/2/0 on macOS,
+7551/1/2/0 on Linux and 6947/5/2/0 on Windows. Linux retains a multishot-timeout
 assertion with cause unknown; Windows retains four BZHI and one FP16 failure.
-C API168 and all-target compilation pass on all three. Unix Windows-fixture544
-passes on macOS/Linux; native Windows memory4 passes. All five owning C++
+C API 168 and all-target compilation pass on all three. Unix Windows-fixture544
+passes on macOS/Linux; native Windows memory 4 passes. All five owning C++
 consumers pass on every host; macOS CLI/seven CTests/protected scan also pass.
 Storage interruptions, the corrupted Windows archive, failed cache recovery
 and subsequent successful paired rebuild are retained separately.
 
 The identical private saved-context/cleared-heap diagnostic no longer calls
 NtOpenPartition. Its three allocations still succeed; it reaches unsupported
-NtQuerySystemInformationEx service0x16E, class0x6B, PC0x180002720 at turn13286.
+NtQuerySystemInformationEx service 0x16E, class 0x6B, PC 0x180002720 at turn 13286.
 13286-12660=626 scheduler calls, not instructions. Four ordinary native startup
 probes still return STATUS_ACCESS_VIOLATION. No production bootstrap, new
 partition service, public C ABI, permission, default, persistence, dependency,
@@ -1404,28 +1412,28 @@ assumptions and quality gates are retained in
 
 ## Native processor-group query
 
-The six-argument `NtQuerySystemInformationEx` now implements class107 /
-RelationGroup4 through admitted NTDLL services, with exact76/80-byte
-WoW64/native64 records. It always reports one group with one processor, count1 and
-mask1, even when the guest has more virtual processors. The result can then
+The six-argument `NtQuerySystemInformationEx` now implements class 107 /
+RelationGroup4 through admitted NTDLL services, with exact 76/80-byte
+WoW64/native64 records. It always reports one group with one processor, count 1 and
+mask 1, even when the guest has more virtual processors. The result can then
 disagree with `GetSystemInfo` and the PEB; set `WindowsConfig::cpus` to 1 for a
 consistent topology.
 The four native profiles establish distinct alignment, span checks, partial
 field conversion, alias publication, ReturnLength ordering and guard behavior;
-all1490 observations and their hashes are retained. Class107 relationships 1 and 6
+all 1490 observations and their hashes are retained. Class 107 relationships 1 and 6
 and classes 73 and 230 are now implemented too. Other classes/relationships stop
 as unsupported, without host kernel forwarding.
 
 Eleven portable regressions pass on macOS/Linux and, with the selected installed
 leaf test, twelve pass on Windows. Final full library pass/fail/ignored/filtered
-counts are7569/0/2/0,7562/1/2/0 and6959/5/2/0 respectively. C API168, all-target
+counts are 7569/0/2/0,7562/1/2/0 and 6959/5/2/0 respectively. C API 168, all-target
 builds, affected integration and all five owning C++ consumers pass on each.
 macOS CLI/seven CTests/protected scan also pass. Linux's retained timeout failure
 passes in the isolated nine-test timeout run; Windows retains the four BZHI and
 one FP16 failures. These are distinct limits, rather than all-suite success.
 
 The byte-identical owning diagnostic now succeeds at the former group-query
-stop13286 and reaches class197 of NtQuerySystemInformation at turn33364:
+stop 13286 and reaches class 197 of NtQuerySystemInformation at turn 33364:
 33364-13286=20078 additional scheduler calls, not instructions. At that revision
 ordinary native startup still returned STATUS_ACCESS_VIOLATION and full bootstrap
 was incomplete.
@@ -1434,21 +1442,21 @@ identity are in [processor-group evidence](../../../../docs/specifications/windo
 
 ## Native hypervisor shared-page query
 
-NtQuerySystemInformation class197 now returns a pointer-width guest null for
-the existing profile with no hypervisor timing-page mapping:4 bytes on x86 and
-8 bytes on x64/ARM64. All902 native observations cover lengths, pointer probes,
+NtQuerySystemInformation class 197 now returns a pointer-width guest null for
+the existing profile with no hypervisor timing-page mapping: 4 bytes on x86 and
+8 bytes on x64/ARM64. All 902 native observations cover lengths, pointer probes,
 aliases, partial boundaries, guards and upper-user-range precedence. Native64
 probes the full declared output and ReturnLength before dispatch; WoW64 performs
-its converted4-byte store before ReturnLength and handles null output separately.
+its converted 4-byte store before ReturnLength and handles null output separately.
 The selected wrapper reserves align_up(u64(length)+4,16) temporary bytes plus
 16-byte heap linkage. Guest no-paging-file quota projects that backing with
 4096-byte rounding, before nonnull destination probes, without caller-sized host
 allocation or persistent VM mutation. Host failure threshold between captured
-16 MiB success and approximately2 GiB failure is unknown.
+16 MiB success and approximately 2 GiB failure is unknown.
 
-Final portable11 and selected native Windows12 targeted cases pass. Full
-pass/fail/ignored/filtered counts are7580/0/2/0 on macOS,7573/1/2/0 on Linux and
-6971/5/2/0 on Windows. C API168/all-target builds and affected integration pass
+Final portable 11 and selected native Windows 12 targeted cases pass. Full
+pass/fail/ignored/filtered counts are 7580/0/2/0 on macOS,7573/1/2/0 on Linux and
+6971/5/2/0 on Windows. C API 168/all-target builds and affected integration pass
 on each. Linux retains the multishot timeout failure, with its isolated nine
 timeout tests passing; Windows retains four BZHI and one FP16 failure. All five
 owning C++ consumers pass on each host, and macOS CLI/seven CTests/protected
@@ -1456,8 +1464,8 @@ scan pass. Native Windows paired archives pass complete member walks and the
 fresh continuation uses the same owning build's feature-empty core artifact.
 
 The identical private cleared-heap/saved-context diagnostic now succeeds at
-class197 turn33364 and reaches unsupported NtQuerySystemInformation class55
-at33566:202 additional scheduler calls, not instructions. At that revision
+class 197 turn 33364 and reaches unsupported NtQuerySystemInformation class 55
+at 33566:202 additional scheduler calls, not instructions. At that revision
 ordinary smoke, MSVCRT/UCRT streams and whoami still returned
 STATUS_ACCESS_VIOLATION, and production bootstrap was incomplete. Production
 startup now enters the installed loader. No public ABI, dependency, permission,
@@ -1468,27 +1476,27 @@ hashes, assumptions and final gates are retained in
 
 ## Native NUMA processor-map query
 
-NtQuerySystemInformation class55 reports node0/group0, HighestNodeNumber0 and
-affinity mask1, whatever the guest's virtual processor count is.
+NtQuerySystemInformation class 55 reports node0/group0, HighestNodeNumber0 and
+affinity mask 1, whatever the guest's virtual processor count is.
 The full PHNT declarations
-are264/1032 bytes, but selected native query output is variable: lengths4..23
-write only HighestNodeNumber and report4 bytes; lengths>=24 also write a16-byte
-affinity at+8 and report24 native bytes or20 WoW64 bytes. Reserved at+4 and
+are 264/1032 bytes, but selected native query output is variable: lengths 4..23
+write only HighestNodeNumber and report 4 bytes; lengths>=24 also write a16-byte
+affinity at+8 and report 24 native bytes or 20 WoW64 bytes. Reserved at+4 and
 unused entries remain intact. Selected WoW64 forwards the original output/length
 with a private native ReturnLength, converts affinity in place and publishes
-caller length only after success. The native tail beyond converted20 bytes
+caller length only after success. The native tail beyond converted 20 bytes
 survives. Both caller types enforce DWORD output alignment and full declared
 write-span probes; caller ReturnLength is preprobed only on native64. Native64
 upper output range rejection leaves a guard armed, while a crossing direct
 ReturnLength consumes its first-page guard. ULONG_MAX output guards precede
 later span faults without temporary capture allocation.
 
-Four native profiles retain1584 status/byte/alias/guard observations. Matching
-Microsoft DLL/PDB symbols and the class55 body independently establish in-place
+Four native profiles retain 1584 status/byte/alias/guard observations. Matching
+Microsoft DLL/PDB symbols and the class 55 body independently establish in-place
 mask folding and ReturnLength arithmetic. Eight portable tests and nine native
 Windows targeted tests pass, the latter including ten actual installed leaves.
-Full pass/fail/ignored/filtered counts are7588/0/2/0 on macOS,7581/1/2/0 on Linux
-and6980/5/2/0 on Windows. C API168/all-target builds and affected integration
+Full pass/fail/ignored/filtered counts are 7588/0/2/0 on macOS,7581/1/2/0 on Linux
+and 6980/5/2/0 on Windows. C API 168/all-target builds and affected integration
 pass on each. Linux retains the remove/update timeout assertion, with its nine
 isolated timeout cases passing; Windows retains four BZHI and one FP16 failures.
 Owning Linux five C++ consumers and macOS CLI/seven CTests/protected scan pass.
@@ -1502,16 +1510,16 @@ in [NUMA-map evidence](../../../../docs/specifications/windows/native-numa-map/R
 
 Fresh native Windows owning five C++ consumers and paired Assist/core archive
 walks also pass; the continuation uses the owning feature-empty core artifact.
-The byte-identical private loader diagnostic succeeds at class55 turn33566 and
-reaches unsupported class107/relationship6 at40500:6934 additional scheduler
+The byte-identical private loader diagnostic succeeds at class 55 turn 33566 and
+reaches unsupported class107/relationship6 at 40500:6934 additional scheduler
 calls, not instructions. Four ordinary programs retain STATUS_ACCESS_VIOLATION.
 A separate observer leaves production startup/PEB/context unchanged and records
-the first exception at1459, NTDLL PC0x180026528: the0x10000 HLE heap handle leads
-to X8=0x80006 and a failing read at0x8000E. Terminal1500 is0xC0000005. At that
+the first exception at 1459, NTDLL PC 0x180026528: the 0x10000 HLE heap handle leads
+to X8=0x80006 and a failing read at 0x8000E. Terminal 1500 is 0xC0000005. At that
 revision the source published the HLE heap in PEB.ProcessHeap and used a synthetic
 RtlUserThreadStart. The next section describes the change that replaced both.
 The exact internal NTDLL routine name is unknown. The evidence checker verifies
-the final22 gates, exact retained failures, paired continuation and first fault.
+the final 22 gates, exact retained failures, paired continuation and first fault.
 
 
 ## Installed loader startup and private HLE ownership
@@ -1540,39 +1548,39 @@ callable-export capture fails; physical pure x64 entry/stack proof is unknown.
 Compatibility live entry thunks differ from selected on-disk exports. The pure
 x64 saved SP-8 return slot is a retained callable-ABI inference. Matching ARM64
 PE/PDB/unwind metadata identifies the previous heap fault as
-RtlpAllocateNTHeapInternal+0xD8, RVA0x26450..0x267B0 (exclusive end,864 bytes).
+RtlpAllocateNTHeapInternal+0xD8, RVA 0x26450..0x267B0 (exclusive end, 864 bytes).
 
 Eight portable and nine Windows startup tests pass, including installed
 ARM64/WoW64 cold construction. Two observed baseline reversals fail at the old
-nonzero private LDR/TLS pointer. Full macOS7596/0/2 and Linux7590/0/2
-pass/fail/ignored; Windows6989/5/2 retains four BZHI and one FP16 lowering failure.
-C API168, all-target builds and affected integrations544/544/4 pass with explicit
+nonzero private LDR/TLS pointer. Full macOS 7596/0/2 and Linux 7590/0/2
+pass/fail/ignored; Windows 6989/5/2 retains four BZHI and one FP16 lowering failure.
+C API 168, all-target builds and affected integrations 544/544/4 pass with explicit
 cfg exclusions. All five owning C++ consumers pass on all three hosts; macOS
 CLI/MCP rebuild, seven CTests and two protected-text scans pass. These are separate
 from native IDA/Qt/package execution.
 
-Fresh owning Windows Assist/core archives have complete4673/260-member walks,
+Fresh owning Windows Assist/core archives have complete 4673/260-member walks,
 eight matching compiled source hashes and a feature-empty core. Four ordinary
-programs (smoke, MSVCRT/UCRT streams, whoami) now reach explicit class107
-relationship6 internal failure instead of the previous access violation. The
+programs (smoke, MSVCRT/UCRT streams, whoami) now reach explicit class 107
+relationship 6 internal failure instead of the previous access violation. The
 byte-identical unmodified observer begins with ProcessHeap0, records no exception
-and reaches that stop at40500; before it faults at1459 and exits0xC0000005 at1500.
-40500-1500=39000 additional scheduler calls, not instructions. C API reason5 with
+and reaches that stop at 40500; before it faults at 1459 and exits 0xC0000005 at 1500.
+40500-1500=39000 additional scheduler calls, not instructions. C API reason 5 with
 exit_code0 is internal failure, not successful guest completion. The tested
 installed console programs now complete. NT services for arbitrary programs and
 native-platform/package coverage remain incomplete.
 No public ABI/default/dependency/persistence/schema or
-package change is introduced. Source/capture/archive provenance,21 recorded gates,
+package change is introduced. Source/capture/archive provenance, 21 recorded gates,
 reconciled assumptions and positive/negative replay are in
 [bootstrap evidence](../../../../docs/specifications/windows/native-bootstrap/README.md).
 
 ## NUMA node and extended node query (2026-10-11)
 
-NtQuerySystemInformationEx class107 now admits RelationNumaNode1 and
+NtQuerySystemInformationEx class 107 now admits RelationNumaNode1 and
 RelationNumaNodeEx6 for modeled node0/group0/CPU0, alongside RelationGroup4.
-Both return Relationship1, NodeNumber0, GroupCount1, active mask1/group0 and
-zero reserved fields. Required size is48 B native64 or44 B WoW64:
-header8 + node prefix24 + affinity(pointer-width+8). No host topology or kernel
+Both return Relationship 1, NodeNumber0, GroupCount1, active mask1/group0 and
+zero reserved fields. Required size is 48 B native64 or 44 B WoW64:
+header 8 + node prefix 24 + affinity(pointer-width+8). No host topology or kernel
 query is forwarded. Existing six-argument transports and explicit unsupported
 class/relationship stops remain. Construction uses fixed O(1) scratch/time;
 declared-span probes retain the owning page-walk behavior.
@@ -1585,33 +1593,33 @@ runs on, and does not change last error.
 
 Native64 retains DWORD alignment, whole-output probing and direct ReturnLength
 preprobe. WoW64 publishes node DWORD, reserved SIMD16/WORD, count WORD, zero
-affinity QWORD/DWORD, group WORD, folded-mask DWORD, header8, then length4.
+affinity QWORD/DWORD, group WORD, folded-mask DWORD, header 8, then length 4.
 Faulting field stores leave their partial prefix untouched; completed prior
-stores persist. Bytes44..48 remain untouched. Input capture precedes aliasing
+stores persist. Bytes 44..48 remain untouched. Input capture precedes aliasing
 output/length publication; null optional ReturnLength, misaligned pointers,
 short input/output, ULONG_MAX, page boundaries and one-shot guards match the
 selected installed-build observations. Matching WoW64 DLL/PDB (RSDS/DBI age1
-versus information age3) and named converter RVA0x99C8/body0x9CA8 establish
+versus information age3) and named converter RVA 0x99C8/body0x9CA8 establish
 this order without redistributing the proprietary DLL/PDB.
 
-Four native producer profiles retain1402 original observations; independent
-status/byte/fault replay checks1346 relevant rows, while56 unimplemented
+Four native producer profiles retain 1402 original observations; independent
+status/byte/fault replay checks 1346 relevant rows, while 56 unimplemented
 class/relationship matrix rows remain explicitly shape/hash-only evidence.
 Twelve portable tests pass on all hosts; a thirteenth native Windows test
 executes installed ARM64/WoW64 leaves and exact caller cleanup. Full
-macOS7608/0/2, Linux7601/1/2 and Windows7001/6/2 pass/fail/ignored are recorded.
+macOS 7608/0/2, Linux 7601/1/2 and Windows 7001/6/2 pass/fail/ignored are recorded.
 Linux's multishot-timeout and Windows's thread-clock tests pass separately in
 isolation, preserving their full-run failures of unknown cause. The five
-existing Windows BZHI/FP16 lowering failures remain. C API168, all-target
-builds and integration544/544/4 pass with exact cfg exclusions. Five owning
+existing Windows BZHI/FP16 lowering failures remain. C API 168, all-target
+builds and integration 544/544/4 pass with exact cfg exclusions. Five owning
 C++ consumers pass per host; macOS CLI/MCP, seven CTests and two protected-text
 scans pass. These are not package/IDA/Qt native proof.
 
-Fresh native Assist/core archives pass4673/260-member walks, four owned plus
+Fresh native Assist/core archives pass 4673/260-member walks, four owned plus
 eight byte-identical startup source checks, and empty-core-feature selection.
-The byte-identical ordinary observer receives length mismatch at40500, its
-48-byte NUMA retry succeeds at41325, and it stops at NtCreateIoCompletion0xB2
-at42051:1551 additional scheduler calls, not instructions. All four owning
+The byte-identical ordinary observer receives length mismatch at 40500, its
+48-byte NUMA retry succeeds at 41325, and it stops at NtCreateIoCompletion0xB2
+at 42051:1551 additional scheduler calls, not instructions. All four owning
 ordinary programs report reason5/exit_code0/internal failure at that next
 service, with no claim of successful process completion. At that capture,
 alertable NtContinue, I/O completion, wider NT services and full
@@ -1619,7 +1627,7 @@ application/package/IDA validation remained outstanding. Physical pure x64 Windo
 proof remain distinct from ARM64 compatibility/container translation.
 
 Primary captures, producer/machine identities, A1-A3 reconciled assumption
-register, full plane map,23 recorded gates, strict manifest/negative replay
+register, full plane map, 23 recorded gates, strict manifest/negative replay
 and exact ordinary observer pairing are in
 [NUMA-node evidence](../../../../docs/specifications/windows/native-numa-node/README.md).
 
@@ -1631,36 +1639,36 @@ concurrency. Zero is stored as a concurrency of 1, whatever the guest's virtual
 processor count is; every nonzero ULONG is retained.
 Constructor and close do not forward a host completion port or imply
 packet/dequeue/file-association/runnable-thread scheduling support. The observed
-port flag mask0x1EE2 rejects OBJ_PERMANENT, unlike event mask0x1EF2. Shared event
+port flag mask 0x1EE2 rejects OBJ_PERMANENT, unlike event mask 0x1EF2. Shared event
 capture/access/publication helpers retain event behavior and diagnostics.
 
-Native64 probes its full8 B byte-aligned output before aligned48 B attributes;
-WoW64 converts unaligned24 B attributes before its4 B output probe. Bad Length
+Native64 probes its full8 B byte-aligned output before aligned 48 B attributes;
+WoW64 converts unaligned 24 B attributes before its 4 B output probe. Bad Length
 leaves output untouched; WoW64 kernel validation failures copy zero only after
 successful conversion/probing. Capture precedes output/attribute aliases, guard
 consumption follows measured order, and failures/final close preserve counts.
 Non-null name/security/QoS and ACCESS_SYSTEM_SECURITY remain explicit policy
 boundaries rather than guest authority inferred from the SYSTEM oracle.
 
-Four303-row constructor and four21-row RootDirectory captures retain1296 original
-observations;1184 exact replay rows and112 explicit policy/privilege exclusions
+Four 303-row constructor and four 21-row RootDirectory captures retain 1296 original
+observations; 1184 exact replay rows and 112 explicit policy/privilege exclusions
 are checked. Five portable tests pass on all hosts; Windows's sixth executes
 installed ARM64/WoW64 creation/close leaves and x86RET16 cleanup. Event regressions
-pass. Full macOS7613/0/2, Linux7606/1/2 and Windows7008/5/2 pass/fail/ignored remain
+pass. Full macOS 7613/0/2, Linux 7606/1/2 and Windows 7008/5/2 pass/fail/ignored remain
 separate from selected gates: Linux's multishot-timeout fails with two expiry
 records rather than one but passes alone; cause unknown. Windows retains four
-BZHI/one FP16 lowering failures. C API168, all-targets and integrations544/544/4
+BZHI/one FP16 lowering failures. C API 168, all-targets and integrations 544/544/4
 pass; a concurrent Windows clean/doctest collision is recorded and recovered
 through separate test/owning targets. Five owning C++ consumers pass per host,
 with current-root macOS CLI/MCP, seven CTests and protected-text scans passing.
 
-Fresh native archives pass4673/260-member walks,18 source hashes and empty core
-feature selection. The identical10,919 B observer now gets NTSTATUS0 at42051 for
-NtCreateIoCompletion0xB2/PC0x180001B60 and stops at42076 for NtCreateWorkerFactory
+Fresh native archives pass 4673/260-member walks, 18 source hashes and empty core
+feature selection. The identical 10,919 B observer now gets NTSTATUS0 at 42051 for
+NtCreateIoCompletion0xB2/PC0x180001B60 and stops at 42076 for NtCreateWorkerFactory
 0xD5/PC0x180001D90:25 additional scheduler calls, not instructions. All four
 ordinary programs still report reason5/exit_code0/internal failure. Worker-factory
 threadpool semantics, wider NT/security/I/O/APC behavior and successful full
-applications remain full-goal requirements. The strict manifest,25 gates,
+applications remain full-goal requirements. The strict manifest, 25 gates,
 primary/producer/source/archive provenance, assumptions, scope and positive/four
 negative validations are in
 [I/O completion evidence](../../../../docs/specifications/windows/native-io-completion-create/README.md).
@@ -1670,16 +1678,16 @@ negative validations are in
 NtCreateWorkerFactory now constructs a real TpWorkerFactory with transactional
 completion-port/process dependency ownership, measured ten-argument transports,
 native/WoW64 capture/probe/handle/access/alias/guard order and final-close release.
-ULONG maximum0 is retained; raw entry/parameter/nonzero stack values are stored;
-zero stack defaults65536 B/4096 B are independent of actual PE stack defaults.
-Four-profile captures plus changed-stack probes retain3622 observations, with
-1868 exact basic/order replays and112 explicit nested-policy/privilege exclusions.
-Portable5/5 and native6 constructor gates pass; full7618/0/2,7611/1/2,7014/5/2
+ULONG maximum 0 is retained; raw entry/parameter/nonzero stack values are stored;
+zero stack defaults 65536 B/4096 B are independent of actual PE stack defaults.
+Four-profile captures plus changed-stack probes retain 3622 observations, with
+1868 exact basic/order replays and 112 explicit nested-policy/privilege exclusions.
+Portable 5/5 and native 6 constructor gates pass; full 7618/0/2,7611/1/2,7014/5/2
 pass/fail/ignored preserve the existing Linux timeout and Windows lowering failures.
-C API168, all-target builds, integrations544/544/4 and five owning consumers per
-host pass; macOS CLI/MCP, seven CTests and protected-text scans pass. Native4673/260
-archive member walks bind22 source hashes and empty core features. The identical
-observer succeeds at42076 and stops at NtCreateTimer2 at42165,89 more scheduler
+C API 168, all-target builds, integrations 544/544/4 and five owning consumers per
+host pass; macOS CLI/MCP, seven CTests and protected-text scans pass. Native 4673/260
+archive member walks bind 22 source hashes and empty core features. The identical
+observer succeeds at 42076 and stops at NtCreateTimer2 at 42165,89 more scheduler
 calls. Four ordinary programs still report internal failure, not guest exit.
 Activation/waits/packets/security/APC and successful full applications remain
 full-goal requirements; provenance, assumptions, metadata correction and limits:
@@ -1708,7 +1716,7 @@ Native64 preserves valid type/flags, writes zero RVA/size, then optional 24 B
 ReturnLength. WoW64 rejects the unavailable conversion after its existing optional
 4 B ReturnLength preprobe. Whole SIZE_T write probes, overflow/user-range guard
 suppression, pointer/handle/rights/flags/type order and aliases follow the actual
-build29683 captures; no guest input is forwarded to a native host query.
+build 29683 captures; no guest input is forwarded to a native host query.
 
 Thirteen actual producers bind 83,088 mature native observations: 80,568 exact
 portable replays plus 2,520 explicit native present-SCP controls. Two complete
@@ -1759,16 +1767,16 @@ complete plane map and exact evidence are in
 
 ## Native scheduler shared-data thread slot (2026-10-13)
 
-The constructor-only frontier is superseded by NtSetInformationThread class57.
-Captured native24B/WoW12B records use Action/owner/slot at offsets0/8/16 and0/4/8.
+The constructor-only frontier is superseded by NtSetInformationThread class 57.
+Captured native24B/WoW12B records use Action/owner/slot at offsets 0/8/16 and 0/4/8.
 Native64 full writable probing precedes exact length; WoW64 length/read/kernel
 operation precede the unconditional converted caller copy. Hidden bindings
-survive copy faults. Thread grant0x20 and owner grant0x1 are required; free1
-ignores owner/slot fields; assignment0 validates the owner before refusing an
+survive copy faults. Thread grant 0x20 and owner grant 0x1 are required; free 1
+ignores owner/slot fields; assignment 0 validates the owner before refusing an
 already bound/noncurrent thread. Other actions retain measured NOT_SUPPORTED.
 
 Owners reserve8192B MEM_MAPPED RW; initial commitment4096B grows to8192B for the
-second64 slots. Each slot is64B; active capacity128, exhaustionC000009A.
+second 64 slots. Each slot is64B; active capacity 128, exhaustionC000009A.
 Free preserves bytes and assignment zeroes64B. A binding pins its owner after
 final handle close. Thread exit and even partially consumed table drains queue
 and reclaim all views. Allocation identity prevents ABA clearing/retirement.
@@ -1776,10 +1784,10 @@ Explicit native unmap preserves a stale cached returned address without
 recreating the mapping. No guest input reaches host NT; no TEB offset is
 fabricated. Installed NTDLL owns its reached TEB store.
 
-The corpus binds26 actual native producers,39488 independent replay rows,
-two complete original-entry/SVC13/true-LR first calls, two cold8-call sequences,
+The corpus binds 26 actual native producers, 39488 independent replay rows,
+two complete original-entry/SVC13/true-LR first calls, two cold 8-call sequences,
 whole-page snapshots, four-profile lifetime/pool/capacity/remote/unmap controls,
-and25 rehashed controlled falsifications. Runtime/owning gates and ordinary
+and 25 rehashed controlled falsifications. Runtime/owning gates and ordinary
 observer evidence are recorded after the final source freeze in
 [thread-slot evidence](../../../../docs/specifications/windows/native-scheduler-thread-slot/README.md).
 Physical x64-kernel/other builds, continuing kernel counter updates and whole
@@ -1790,10 +1798,10 @@ owns exact counts, baseline Windows failures, artifacts and the new frontier.
 ## Absent thread-token opening (2026-10-13)
 
 `NtOpenThreadToken` validates current/local/ended thread handle/type and either
-query grant0x40/0x800; the current no-attachment personality returns
+query grant 0x40/0x800; the current no-attachment personality returns
 STATUS_NO_TOKEN0xC000007C, mapped to ERROR_NO_TOKEN1008. Invalid/type/access
 failures retain native precedence. Token objects/attachments and positive ACL
-semantics remain explicit unsupported boundaries; class5 attachment refusal is
+semantics remain explicit unsupported boundaries; class 5 attachment refusal is
 tested. No guest request reaches host NT and no token handle is fabricated.
 
 Native64 failure leaves output untouched. WoW64 null skips caller copy;
@@ -1804,12 +1812,12 @@ existing policy; slot setters keep their distinct measured regular guard policy.
 All four ABI arguments are decoded; absent tokens never reach DesiredAccess or
 OpenAsSelf ACL evaluation. Original installed WoW64 RET16 cleanup is tested.
 
-The corpus binds13 actual producer source/executable/stdout identities,26352
+The corpus binds 13 actual producer source/executable/stdout identities, 26352
 full native mature rows (6192 absent replays),80 absent signed/zero-extended
-pseudo replays,96 boundary rows, two complete fresh original-SVC36/true-LR
-cases and33 rehashed controlled rejections. Native positive/anonymous/token
+pseudo replays, 96 boundary rows, two complete fresh original-SVC36/true-LR
+cases and 33 rehashed controlled rejections. Native positive/anonymous/token
 level contrasts are retained to falsify unconditional NO_TOKEN support claims.
-Exact full gates, scoped owning108-source/2-helper/9-consumer identities,
+Exact full gates, scoped owning 108-source/2-helper/9-consumer identities,
 archives, assumptions, plane maps and the unchanged ordinary observer live in
 [thread-token evidence](../../../../docs/specifications/windows/native-thread-token-open/README.md).
 Other kernel/DLL builds/physical x64 and whole current-root/plugin/GUI/package
@@ -1819,11 +1827,13 @@ validation remain unknown/excluded. Full ordinary guest exits remain unproven.
 
 `NtOpenSection` now retains guest-owned typed image-section identity, captured
 authorization/case/metadata and measured native/WoW64 publication. Portable tests
-replay22584 open and71040 duplication rows; final installed, platform, owning and
+replay 22584 open and 71040 duplication rows; final installed, platform, owning and
 ordinary evidence is separate in
 [section-open evidence](../../../../docs/specifications/windows/native-section-open/README.md).
 `NtQuerySection` and `NtMapViewOfSection` are implemented now; the next section
-describes the mapping.
+describes the mapping. Without installed libraries, `NtOpenSection` can open the
+[`\KnownDlls` images of built-in
+DLLs](../../../../docs/architecture/user-mode/windows-services.md#built-in-module-and-object-services).
 
 ### Selected image-section mapping (2026-10-14)
 
@@ -1854,14 +1864,14 @@ Counter/frequency stores, host clock reuse, shared-data units and native/public
 helper parity are recorded in
 [the counter evidence](../../../../docs/specifications/windows/native-performance-counter/README.md).
 The original observer exhausts1Mturns; a budget-only3Mderivative reaches
-process-information class35. Full ordinary Windows completion remains unproved.
+process-information class 35. Full ordinary Windows completion remains unproved.
 
 ### Compact process TLS replacement (2026-10-14)
 
-`NtSetInformationProcess` class35 now implements captured slot/vector replacement,
+`NtSetInformationProcess` class 35 now implements captured slot/vector replacement,
 startup sentinel handling, caller stores, WoW64 conversion and partial failures.
 [TLS evidence](../../../../docs/specifications/windows/native-process-tls/README.md)
-records1040 native controls and separate platform/embedding results. The unchanged
+records 1040 native controls and separate platform/embedding results. The unchanged
 3M observer reaches `NtApphelpCacheControl`; ordinary guest exits remain unproved.
 
 ## Installed compatibility-cache lookup
@@ -1906,10 +1916,11 @@ profiles. A null handle in the measured live-file form returns
 
 `NtOpenSection` and `NtMapViewOfSection` retain captured data-section grants,
 opaque committed bytes, reserved runs and independent view lifetime. The
-[contract and native controls](../../../../docs/specifications/windows/native-shared-section/README.md) record532 native
-controls, startup allocation flags, platform evidence and remaining frontiers.
-The tested installed console programs complete. Completion of arbitrary Windows
-programs is not established.
+[contract and native
+controls](../../../../docs/specifications/windows/native-shared-section/README.md)
+record 532 native controls, startup allocation flags, platform evidence and
+remaining frontiers. The tested installed console programs complete. Completion of
+arbitrary Windows programs is not established.
 
 ### Unnamed pagefile-section construction (2026-10-15)
 
@@ -1922,17 +1933,17 @@ measured order. `PAGE=0` has a different validation stage from other invalid pag
 values. No guest argument is forwarded to a host NT creation call.
 
 Native controls cover 10,920 creations across ARM64, x64, x86 and x86-LAA on
-ARM64 Windows build29683: 5,544 priority controls and 5,376 protection/allocation
+ARM64 Windows build 29683: 5,544 priority controls and 5,376 protection/allocation
 cross controls, with 1,516 explicitly closed section handles. The original
 owned debug child supplies an unchanged seven-argument 65,536-byte read/write
-SEC_COMMIT call and naturally exits41. The replay compares10,876 native statuses,
+SEC_COMMIT call and naturally exits 41. The replay compares 10,876 native statuses,
 output/max-size bytes, available section metadata and grants; 44 captured cases
 require explicit unsupported results for separately unimplemented modes.
 NOCACHE takes precedence over WRITECOMBINE, and WC alone rejects executable
 sections after maximum-size capture. Source, producer PE machine/LAA and stdout
 identities are retained with the corpus.
 
-Backing size is bounded at67,108,864bytes(64MiB), and positive maxima round up to
+Backing size is bounded at 67,108,864 bytes(64MiB), and positive maxima round up to
 4,096-byte pages without changing the caller's input. Same-process duplication
 retains the backing until the last handle closes; failed or unsupported calls
 publish no object. File-backed sections, guest mapping, NtQuerySection and
@@ -2111,18 +2122,18 @@ host IPC. Unmeasured ABI, session, build, SID/QoS, packet, protection or readonl
 length-output forms remain explicit unsupported frontiers. Native remote CSRSS
 endpoint close timing and general CSR messaging remain unknown.
 
-The three-host epoch3 validation is recorded under
+The three-host epoch 3 validation is recorded under
 `docs/specifications/windows/native-csr-connect-model/validation/`. Canonical
-Rust1.95.0 library results are macOS7825/0/2, Linux7819/0/2 and Windows7247/5/2
+Rust 1.95.0 library results are macOS 7825/0/2, Linux 7819/0/2 and Windows 7247/5/2
 (passed/failed/ignored); the five Windows failures are the same unrelated native
-lowerer failures retained in the preceding capture group. C API168 passes on
-each host; CSR focus10Unix/12Windows, LPCfocus7each, all-target checks and scoped
+lowerer failures retained in the preceding capture group. C API 168 passes on
+each host; CSR focus 10 Unix/12Windows, LPCfocus7each, all-target checks and scoped
 Assist consumers pass. The native Windows success test executes installed
 ARM64 NtCreateSection/NtSecureConnectPort/NtClose with matching host metadata.
 No code, assertions or timeouts changed during these final runs.
 
 Ordinary smoke startup passes the previous secure-connection frontier and now
-stops at NtInitializeNlsFiles0x107, PC0x1800020b0, turn2122164 (7001 turns beyond
+stops at NtInitializeNlsFiles0x107, PC 0x1800020b0, turn 2122164 (7001 turns beyond
 its earlier connection boundary). Whoami still stops at NtTraceEvent0x5e.
 Ordinary Windows guest completion remains unproven. Broader full-process
 userland support remains active work. The scoped frozen-embedding checks do not
@@ -2132,7 +2143,7 @@ claim full current-root/plugin/GUI/package coverage.
 ## Installed NLS initialization (2026-10-15)
 
 NtInitializeNlsFiles now uses a fixed selection-time readonly locale.nls
-snapshot and captured native locale ID. The measured Windows build29683
+snapshot and captured native locale ID. The measured Windows build 29683
 profile preserves native64 base-before-LCID and WoW64 LCID-before-base copies,
 including aliased outputs and eight native late-copy failures that retain their
 mapped views. Views remain guest-owned and budgeted until unmap or teardown.
@@ -2143,25 +2154,25 @@ assertions remain enabled. The service now also supports build 29695, ARM64 buil
 26200, 29698, 29704 and 29708, and AMD64 Server builds 20348 and 26100. Other
 builds are unsupported, and other patch revisions are unverified.
 
-Primary evidence retains316 original calls,48 protection/free controls,12 actual
+Primary evidence retains 316 original calls, 48 protection/free controls, 12 actual
 installed-leaf byte captures and one original native startup. All four producer
 profiles are on an ARM64 Windows kernel. Native/compatibility ARM64 and x86
 NtInitializeNlsFiles leaves execute in the final tests and match the actual
 locale.nls file bytes before real unmap. Existing fixed readonly NLS ownership
 and private-free refusal are independently measured for initialization views.
 
-Rust1.95.0 full-library results (passed/failed/ignored): macOS7830/0/2,
-Linux7824/0/2,Windows7253/5/2. The same five Windows native-lowerer failures and
-two ignored microkernel tests remain recorded. C API168 on each host, final
-NLS focus13Unix/14Windows, all-target checks, Unix Windows integration544 and
-native Windows memory4 pass. Scoped CLI/MCP/C++ consumers and complete archive
-walks bind299 selected inputs per host, with empty core features. Frozen Assist
+Rust 1.95.0 full-library results (passed/failed/ignored): macOS 7830/0/2,
+Linux 7824/0/2,Windows 7253/5/2. The same five Windows native-lowerer failures and
+two ignored microkernel tests remain recorded. C API 168 on each host, final
+NLS focus 13 Unix/14Windows, all-target checks, Unix Windows integration 544 and
+native Windows memory 4 pass. Scoped CLI/MCP/C++ consumers and complete archive
+walks bind 299 selected inputs per host, with empty core features. Frozen Assist
 exports and nine matching current C++ files are distinct from whole-current-root,
 plugin, GUI or package proof. Source epochs and initial failures are retained;
 no assertions or timeouts are relaxed.
 
 Ordinary ARM64 smoke passes the NLS boundary and reaches NtCreateFile0x55,
-PC0x180001590,turn2132074 (9910 further observer turns), requesting
+PC 0x180001590,turn 2132074 (9910 further observer turns), requesting
 \Device\ConDrv\Server. Whoami remains at NtTraceEvent0x5e. Ordinary Windows
 completion is still unproven. Separate controlled detached-persona diagnostics
 do not change this shipping configuration or its completion count. The full
@@ -2225,14 +2236,14 @@ setters. Native Windows leaves, full libraries, scoped carrier archives and
 ordinary startup have distinct validation records; controller exit 0 and controlled
 parameter mutation do not establish ordinary guest completion.
 
-Final Rust1.95.0 full libraries (passed/failed/ignored) are macOS7836/0/2,
-Linux7830/0/2 and Windows7260/5/2. The exact five existing Windows AArch64
-lowerer failures remain recorded. Focus6Unix/7Windows, C API168 per host,
-all-target checks, Unix Windows integration544 and native memory4 complete.
+Final Rust 1.95.0 full libraries (passed/failed/ignored) are macOS 7836/0/2,
+Linux 7830/0/2 and Windows 7260/5/2. The exact five existing Windows AArch64
+lowerer failures remain recorded. Focus 6 Unix/7Windows, C API 168 per host,
+all-target checks, Unix Windows integration 544 and native memory 4 complete.
 Actual installed NTDLL setters/queries pass separate strict return checks.
-Scoped Assist carriers bind309 inputs and empty core features on all three
-hosts. They retain Assist public ABI minor184 versus the compared root749cdd3d
-minor186, and do not establish whole-current-root, GUI or package validation.
+Scoped Assist carriers bind 309 inputs and empty core features on all three
+hosts. They retain Assist public ABI minor 184 versus the compared root749cdd3d
+minor 186, and do not establish whole-current-root, GUI or package validation.
 The original native epoch ran and retained its exact three synthetic SP failures;
 its continuation then completed the corrected core and owning gates. Ordinary
 startup records preserve controller timeouts and unsupported native calls;
@@ -2252,28 +2263,28 @@ The shared PE mapper validates the load-configuration cookie span but preserves
 its bytes whenever an actual installed runtime is selected. Built-in DLL mode
 retains its previous default-cookie seeding and entropy behavior. The change
 applies to both executable and DLL mapping without adding a host call or changing
-C ABI1.11.0, dependency pins, default features or guest token policy.
+C ABI 1.11.0, dependency pins, default features or guest token policy.
 
 Sixteen independently inspected native child observations cover ARM64, x64,
-x86 and x86-LAA on the recorded ARM64 Windows10.0.29683 kernel. File-default and
+x86 and x86-LAA on the recorded ARM64 Windows 10.0.29683 kernel. File-default and
 explicit-default controls reach child entry; preseeded and zero-cookie controls
 fail with 0xC000007B before entry. A separate suspended ARM64 read verifies the
 file-default cookie in both the main image and the actual NTDLL mapping. Loader
 and CRT contributions after the first instruction are not separately attributed.
 
-Rust1.95.0 full-library results (passed/failed/ignored) are macOS7839/0/2,
-Linux7833/0/2 and Windows7263/5/2. The exact existing four BZHI and one FP16
-Windows lowerer failures remain. C API168 per host, all-target checks, Unix
-Windows integration544, native memory4, three cookie regressions and prior owner
-service checks pass. Three retained Assist carriers bind310 source inputs and
-empty core features to structurally walked archives. Their public ABI minor184
-versus current186 remains a scoped validation boundary, not whole-current-root,
+Rust 1.95.0 full-library results (passed/failed/ignored) are macOS 7839/0/2,
+Linux 7833/0/2 and Windows 7263/5/2. The exact existing four BZHI and one FP16
+Windows lowerer failures remain. C API 168 per host, all-target checks, Unix
+Windows integration 544, native memory 4, three cookie regressions and prior owner
+service checks pass. Three retained Assist carriers bind 310 source inputs and
+empty core features to structurally walked archives. Their public ABI minor 184
+versus current 186 remains a scoped validation boundary, not whole-current-root,
 plugin, GUI or package proof. Failed timing/environment/cache attempts remain
 recorded separately without weakened assertions or changed dependency pins.
 
 Ordinary ARM64 smoke and installed whoami now both reach unsupported
-NtQueryInformationToken class29 through current-process-token pseudo-handle-4,
-at PC0x180001220 (turn2130489 and turn2132851 respectively). Neither observation
+NtQueryInformationToken class 29 through current-process-token pseudo-handle-4,
+at PC 0x180001220 (turn 2130489 and turn 2132851 respectively). Neither observation
 establishes an ordinary Windows process exit. The full process-userland
 objective remains incomplete.
 
@@ -2319,15 +2330,15 @@ separate source epochs. The second epoch receives fresh Unix focused/compile
 checks; unchanged Unix compiled items also have the complete first-epoch runs.
 
 The unchanged ordinary observer now reaches NtAccessCheck service 0 at
-0x180001000, at turns2,135,461 and2,137,823 for ARM64 smoke and whoami. Neither
+0x180001000, at turns 2,135,461 and 2,137,823 for ARM64 smoke and whoami. Neither
 is a successful guest exit. RAX C ABI 1.11.0 and empty core features are unchanged.
 
 [Native measurements, assumptions and validation](../../../../docs/specifications/windows/native-token-query/README.md).
 
-The final scoped Assist carriers pass on all three hosts, each with313 bound
+The final scoped Assist carriers pass on all three hosts, each with 313 bound
 source inputs, empty core features and two complete archive walks. macOS runs
 seven CTests and two scans; Linux and Windows each run five C++ consumers.
-The retained carrier public ABI minor184 versus current186 remains explicit;
+The retained carrier public ABI minor 184 versus current 186 remains explicit;
 these results do not establish a whole-current-root or interactive IDA build.
 The complete evidence checker passes and rejects five controlled corruptions
 or overstatements of the recorded results.
@@ -2471,13 +2482,14 @@ native same-architecture image ownership.
 
 
 The image-owner final gates passed on the frozen source with full library
-counts macOS7878/0/2, Linux7872/0/2 and Windows7309/5/2 (passed/failed/ignored).
-The five Windows lowerer failures are unchanged. Epoch6 changes only a Windows test for older-kernel absence handling; its
-20 focused cases and all-target check pass. C API168, scoped C++ consumers and
-complete shipping archives cover identical epoch5 production source.
-The non-test selected-NTDLL path stops earlier at `NtQuerySystemTime` (0x5a),
-at smoke turn97964 and whoami turn98028; neither application exits normally.
-These are different startup paths, not a forward turn-count improvement.
+counts macOS 7878/0/2, Linux 7872/0/2 and Windows 7309/5/2 (passed/failed/ignored).
+The five Windows lowerer failures are unchanged. Epoch 6 changes only a Windows
+test for older-kernel absence handling; its 20 focused cases and all-target check
+pass. C API 168, scoped C++ consumers and complete shipping archives cover
+identical epoch 5 production source. The non-test selected-NTDLL path stops
+earlier at `NtQuerySystemTime` (0x5a), at smoke turn 97964 and whoami turn 98028;
+neither application exits normally. These are different startup paths, not a
+forward turn-count improvement.
 
 
 ## Native system time (2026-10-17)
@@ -2539,8 +2551,8 @@ unsupported boundaries.
 Full suites are macOS 7903/0/2, Linux 7897/0/2 and Windows 7337/5/2; the five
 known Windows lowerer failures remain. C API 168, all-target checks and scoped
 Assist consumers/archive walks pass. Core source verification covers 5677
-inputs; owning archives cover 401 selected inputs. Frozen Rust ABI184 and the
-compared/upstream ABI196/199 distinction remains explicit.
+inputs; owning archives cover 401 selected inputs. Frozen Rust ABI 184 and the
+compared/upstream ABI 196/199 distinction remains explicit.
 
 The unchanged production observer outcomes are:
 
@@ -2622,17 +2634,19 @@ host handles. Existing public C ABI, defaults and dependencies remain unchanged.
 
 Native proof binds 3072 access cases and 24 enumerations / 17436 entry records,
 including two failed snapshot pairs. Direct replay covers 1280 selected access
-rows. Full suites are macOS7921/0/2, Linux7915/0/2 and Windows7358/5/2, retaining
-five known lowerer failures and two existing ignores. Focus12/12/13, C API168,
+rows. Full suites are macOS 7921/0/2, Linux 7915/0/2 and Windows 7358/5/2, retaining
+five known lowerer failures and two existing ignores. Focus 12/12/13, C API 168,
 all-target checks and scoped retained Assist consumers pass. Source identities
 bind 5728 core/workspace and 419 owning inputs; two actual Cargo archives per
-host have complete member walks and empty core features. Frozen RustABI184 and
+host have complete member walks and empty core features. Frozen Rust ABI 184 and
 compared/current root Rust remain distinct.
 
 - `terminal turn=2149970 Complete(Internal("native NTDLL service NtQueryInformationToken: Unimplemented(\"NtQueryInformationToken: NtQueryInformationToken class 44\")"))`
 - `terminal turn=2152319 Complete(Internal("native NTDLL service NtQueryInformationToken: Unimplemented(\"NtQueryInformationToken: NtQueryInformationToken class 44\")"))`
 
-Both ordinary programs open the captured BaseNamedObjects directory successfully and stop at the following unimplemented NtQueryInformationToken class44 call. Neither program reaches a successful guest exit.
+Both ordinary programs open the captured BaseNamedObjects directory successfully
+and stop at the following unimplemented NtQueryInformationToken class 44 call.
+Neither program reaches a successful guest exit.
 
 [Contract and evidence](../../../../docs/specifications/windows/native-base-named-objects/README.md).
 
@@ -2640,7 +2654,7 @@ Both ordinary programs open the captured BaseNamedObjects directory successfully
 ## Captured TokenBnoIsolation (2026-10-18)
 
 The installed Windows runtime captures the primary token's optional BNO prefix
-into owned UTF-16 storage. Class44 queries return the captured state with a guest
+into owned UTF-16 storage. Class 44 queries return the captured state with a guest
 pointer. Native64 probing and WoW64 ordered direct stores preserve the observed
 fault boundaries, header padding and partial prefix writes. The bounded copy
 planner reproduces the captured 16-byte store order; the actual native callee
@@ -2648,16 +2662,17 @@ identity and other kernel implementations remain unproven. No host token pointer
 or handle is retained. Public C ABI, dependency pins and defaults are unchanged.
 
 Native proof binds 161,808 observations across four ABI profiles on one ARM64
-Windows kernel. Full suites are macOS7929/0/2, Linux7923/0/2 and Windows7367/5/2;
+Windows kernel. Full suites are macOS 7929/0/2, Linux 7923/0/2 and Windows 7367/5/2;
 the five known Windows lowerer failures and two existing ignores remain explicit.
-Focus8/8/9, C API168, all-target checks and scoped retained Assist consumers pass.
+Focus 8/8/9, C API 168, all-target checks and scoped retained Assist consumers pass.
 The exact final port matches 5737 compiled source/data inputs and 428 selected
-owning inputs. Frozen ABI184 carrier results are distinct from current root Rust.
+owning inputs. Frozen ABI 184 carrier results are distinct from current root Rust.
 
 - `terminal turn=2150070 Complete(Internal("native NTDLL service NtCreateMutant (0xba) at 0x7ff82fad1be0 is not implemented"))`
 - `terminal turn=2152419 Complete(Internal("native NTDLL service NtCreateMutant (0xba) at 0x7ff82fad1be0 is not implemented"))`
 
-Both ordinary programs return success from class44 and advance100 observer turns to unsupported NtCreateMutant. Neither reaches a successful guest exit.
+Both ordinary programs return success from class 44 and advance 100 observer turns
+to unsupported NtCreateMutant. Neither reaches a successful guest exit.
 
 Enabled-prefix private-directory routing remains a separate unimplemented part
 of complete process emulation. [Contract and evidence](../../../../docs/specifications/windows/native-token-bno-isolation/README.md).
@@ -2667,15 +2682,15 @@ of complete process emulation. [Contract and evidence](../../../../docs/specific
 
 Selected base named-object directories now retain Local/Global/Session targets.
 Guest parsing follows captured metadata into selected directories, preserving
-alias identity without opening host handles. Native63/64 reparse boundaries and
+alias identity without opening host handles. Native 63/64 reparse boundaries and
 DONT_REPARSE precedence are reproduced; DOS and uncaptured targets remain distinct.
 Public C ABI, defaults, dependency pins and package layout are unchanged.
 
-Native proof covers2432 directory opens and24 target queries on four ABI profiles
-of one ARM64 Windows kernel. Full suites are macOS7934/0/2, Linux7928/0/2 and
-Windows7373/5/2; five existing Windows lowerer failures and two ignores remain.
-Focus5/5/6, C API168, all-target checks and scoped retained consumers pass.
-The final source binds5743 inputs and434 retained-owner inputs.
+Native proof covers 2432 directory opens and 24 target queries on four ABI profiles
+of one ARM64 Windows kernel. Full suites are macOS 7934/0/2, Linux 7928/0/2 and
+Windows 7373/5/2; five existing Windows lowerer failures and two ignores remain.
+Focus 5/5/6, C API 168, all-target checks and scoped retained consumers pass.
+The final source binds 5743 inputs and 434 retained-owner inputs.
 
 At that revision both ordinary programs stopped at NtCreateMutant, which the next
 section adds. Private BNO subtree selection is still not implemented.
@@ -2691,12 +2706,12 @@ Installed Win32 event/mutex/semaphore calls share those names; embedded behavior
 remains unchanged. Private BNO and explicit security/privilege contexts remain
 unsupported. No guest request opens a host synchronization handle.
 
-Final core suites: macOS7945/0/2, Linux7939/0/2, Windows7384/5/2. The exact five
-existing Windows lowerer failures and two ignores remain explicit. Focus11/11/11,
-C API168 per host, all-target checks and scoped retained consumers pass. Native
-proof covers25200 query,12800 create-fault and200 release rows, grant/lifecycle
-and raw-name/Win32 identity cases. Selected source5762 is qualified by separately
-verified native fixture/package restoration; retained-owner inputs456.
+Final core suites: macOS 7945/0/2, Linux 7939/0/2, Windows 7384/5/2. The exact five
+existing Windows lowerer failures and two ignores remain explicit. Focus 11/11/11,
+C API 168 per host, all-target checks and scoped retained consumers pass. Native
+proof covers 25200 query, 12800 create-fault and 200 release rows, grant/lifecycle
+and raw-name/Win32 identity cases. Selected source 5762 is qualified by separately
+verified native fixture/package restoration; retained-owner inputs 456.
 
 Both unchanged ordinary programs create a guest mutant successfully and then stop at unimplemented NtWaitForSingleObject (0x4). Neither reaches a successful guest exit.
 The next two sections add the native wait services. Private BNO directories and
@@ -2747,20 +2762,20 @@ The primary native export body is byte-identical to the published mutant parent.
 | Windows ARM64 | 7401/5/2 | 17 | 168 |
 
 Windows retains exactly the five established lowerer failures. Both ignored
-checks remain explicit. All-target checks pass; Unix runs544 integration cases
-and Windows runs4 native-memory cases. Native proof retains20 producer runs
-on one ARM64 kernel and four ABI profiles, including exact2240 fault/guard and
-336 object/APC replay rows, provider discrepancy and13 rejection controls.
-The complete final source snapshot binds22059 inputs and1510895073 bytes;
+checks remain explicit. All-target checks pass; Unix runs 544 integration cases
+and Windows runs 4 native-memory cases. Native proof retains 20 producer runs
+on one ARM64 kernel and four ABI profiles, including exact 2240 fault/guard and
+336 object/APC replay rows, provider discrepancy and 13 rejection controls.
+The complete final source snapshot binds 22059 inputs and 1510895073 bytes;
 three separate overrides preserve old synthetic ordinals. Retained consumers
-bind474 selected inputs and two actual complete Cargo archives per host. The
+bind 474 selected inputs and two actual complete Cargo archives per host. The
 final Windows helper verifies its actual carrier before and after five C++
-consumers. Frozen Assist RustABI184 is distinct from compared root8f49854b /
-ABI264; eight selected C++ sources match. Whole-current-root GUI/plugin/package
+consumers. Frozen Assist Rust ABI 184 is distinct from compared root8f49854b /
+ABI 264; eight selected C++ sources match. Whole-current-root GUI/plugin/package
 validation is outside these retained-carrier results.
 
-Both unchanged ordinary programs now return0 from native NtWaitForSingleObject,
-with private mutant ownership transferred to the guest thread, and advance351
+Both unchanged ordinary programs now return 0 from native NtWaitForSingleObject,
+with private mutant ownership transferred to the guest thread, and advance 351
 observer turns to unsupported NtOpenSemaphore(0x136). Neither reaches a
 successful guest exit. Broader NT synchronization, private BNO/security contexts
 and complete ordinary process support remain required by the full goal.
@@ -2831,8 +2846,8 @@ Windows lowerer failures. All three C API selections pass 183 tests, and all
 three all-target checks pass. The source snapshot binds 22,779 inputs and
 1,583,474,670 bytes. Actual retained Assist core/carrier archives, 513 selected
 inputs, full archive walks before/after C++ links, seven macOS CTests and five
-Linux/Windows C++ consumers pass. Retained Assist Rust ABI184 and C++ inputs
-compared to root ABI264 remain explicit limitations; this is not a
+Linux/Windows C++ consumers pass. Retained Assist Rust ABI 184 and C++ inputs
+compared to root ABI 264 remain explicit limitations; this is not a
 whole-current-root GUI/plugin/package result. The public RAX C API stays 1.14.0.
 
 Both ordinary Windows programs return the native missing-key status at the
@@ -2850,10 +2865,10 @@ verification are under
 NtSetTimer2 and NtCancelTimer2 now operate on the extended objects constructed
 by NtCreateTimer2. Native64 and WoW64 input capture order, full16-byte parameter
 reads, unaligned spans, guard consumption, modify access, typed handles and
-native value restrictions follow18,740 captured cases on four ABI profiles
-sharing one Windows ARM64 kernel. Portable replay checks18,528 exact records;
+native value restrictions follow 18,740 captured cases on four ABI profiles
+sharing one Windows ARM64 kernel. Portable replay checks 18,528 exact records;
 asynchronous timing samples are bounded evidence rather than exact poll goldens.
-The independent checker rejects14 corrupted capture copies.
+The independent checker rejects 14 corrupted capture copies.
 
 Relative/absolute native clock domains, full signed64 100ns intervals, positive
 period phase/skip arithmetic and fast negative periods are retained without
@@ -2865,20 +2880,20 @@ ordinals/trap RVAs are unchanged. Timing quantum/power guarantees and a physical
 NtSetTimer2 suspend/resume experiment remain outside the demonstrated scope.
 
 Five strategic tests fail on the missing service before implementation. Final
-focus selections pass14 shared tests and15 native Windows tests, including real
+focus selections pass 14 shared tests and 15 native Windows tests, including real
 installed host/WoW64 NTDLL leaves. Complete unfiltered core pass/fail/ignore is
-macOS7990/0/2, Linux7984/0/2, Windows7434/5/2, retaining exactly the established
-five Windows lowerer failures. C API183, all-target checks and actual retained
+macOS 7990/0/2, Linux 7984/0/2, Windows 7434/5/2, retaining exactly the established
+five Windows lowerer failures. C API 183, all-target checks and actual retained
 Assist consumers pass on all three hosts. Full archive walks before/after links
-bind519 selected inputs. Retained Assist Rust ABI184 and C++ inputs compared
-to root ABI264 do not establish whole-current-root GUI/plugin/package builds.
-The public C ABI remains1.14.0. The complete source epoch binds23,050 inputs
-and1,599,183,887 bytes; this engineering append is separately bound afterward.
+bind 519 selected inputs. Retained Assist Rust ABI 184 and C++ inputs compared
+to root ABI 264 do not establish whole-current-root GUI/plugin/package builds.
+The public C ABI remains 1.14.0. The complete source epoch binds 23,050 inputs
+and 1,599,183,887 bytes; this engineering append is separately bound afterward.
 
 Both ordinary Windows programs return timer success at the former stop and
-advance695677 normally executed observer turns to an uncaptured SafeBoot/Option
-registry key. Neither guest exits successfully; controller exit0 is separate.
-The actual Windows owning core is503,289,084 bytes, SHA-256
+advance 695677 normally executed observer turns to an uncaptured SafeBoot/Option
+registry key. Neither guest exits successfully; controller exit 0 is separate.
+The actual Windows owning core is 503,289,084 bytes, SHA-256
 `082390d8d0aca0c04aa96dc484b1111c6a3bb756ae39faad4ca75c4b4a227e76`. Sources, captures, logs, commands, assumptions, complete
 counts and portable verification are recorded under
 `docs/specifications/windows/native-timer2-arm/`.
@@ -2894,24 +2909,24 @@ handle ownership remain unchanged. Only fixed-root ERROR_FILE_NOT_FOUND means
 absence; other root errors or disappearing enumerated children abort capture.
 Guest queries remain read-only; host write permission is not forwarded.
 
-Three independent native capture families bind960cases across four ABI profiles
-on one ARM64 kernel;18corrupted capture copies are rejected. SafeBoot and SRP
+Three independent native capture families bind 960 cases across four ABI profiles
+on one ARM64 kernel;18 corrupted capture copies are rejected. SafeBoot and SRP
 are absent on this subject; Safer is present. The product dynamically captures
-present or absent state. Eighteen shared and27total Windows focused tests pass.
-Full unfiltered core pass/fail/ignore is macOS8008/0/2,Linux8002/0/2,
-Windows7461/5/2, retaining the exact five established Windows lowerer failures.
-CAPI183, process integration and all-target checks pass across all three hosts.
-Actual retained Assist core/carrier archives and C++ consumers bind528selected
-inputs with complete archive walks before/after links. The retained Rust ABI184
-and C++ input comparison to root ABI264 do not establish whole-current-root
-GUI/plugin/package coverage. Public RAX C API remains1.14.0.
+present or absent state. Eighteen shared and 27 total Windows focused tests pass.
+Full unfiltered core pass/fail/ignore is macOS 8008/0/2,Linux 8002/0/2,
+Windows 7461/5/2, retaining the exact five established Windows lowerer failures.
+C API 183, process integration and all-target checks pass across all three hosts.
+Actual retained Assist core/carrier archives and C++ consumers bind 528 selected
+inputs with complete archive walks before/after links. The retained Rust ABI 184
+and C++ input comparison to root ABI 264 do not establish whole-current-root
+GUI/plugin/package coverage. Public RAX C API remains 1.14.0.
 
-Both ordinary Windows guests pass all three roots and advance74normally
-executed observer turns to unsupported NtQueryInformationToken class1, without
-successful guest exit. Native controls exit0 with stable output. The exact
-validated owning core is503515446bytes, SHA256
+Both ordinary Windows guests pass all three roots and advance 74 normally
+executed observer turns to unsupported NtQueryInformationToken class 1, without
+successful guest exit. Native controls exit 0 with stable output. The exact
+validated owning core is 503515446 bytes, SHA256
 `1e1a94d1cd59c4225dd1d85f1391083fdac087c2dcf73a5ea55b24801e170c18`. Sources, executable, modules, programs and archive remain
-stable. The complete pre-gate epoch binds23283inputs/1657974640bytes; this
+stable. The complete pre-gate epoch binds 23283 inputs/1657974640 bytes; this
 engineering append is separately bound. Sources, assumptions, known limits,
 complete counts and portable verification are under
 `docs/specifications/windows/native-loader-registry/`.
@@ -2919,7 +2934,7 @@ complete counts and portable verification are under
 
 ## Native TokenUser identity (2026-10-19)
 
-NtQueryInformationToken class1 publishes captured primary or modeled
+NtQueryInformationToken class 1 publishes captured primary or modeled
 impersonation SID/User.Attributes without host handle forwarding. Native
 acquisition retains opaque attributes; existing ACL interpretation is unchanged.
 Native64 full-span/alignment/length probes, typed/query handles, untouched
@@ -2928,28 +2943,28 @@ scratch/copy/header/optional-length-last phases. Direct faults preserve reached
 copy progress and guard state. WoW64 scratch failure sets LastError8 while
 preserving last-NT-status, with no guest-sized host allocation.
 
-The independent native corpus binds22688calls across four ABI profiles on one
-ARM64 kernel;12corrupted copies are rejected. Thirty-six additional native TEB
+The independent native corpus binds 22688 calls across four ABI profiles on one
+ARM64 kernel;12 corrupted copies are rejected. Thirty-six additional native TEB
 controls preserve last-NT-status. Five tests compile and fail before changes;
 final five shared and six native Windows tests pass, including installed
 host/WoW64 leaves versus independent native SID/attribute acquisition. Complete
-unfiltered core pass/fail/ignore is macOS8013/0/2,Linux8007/0/2,Windows7467/5/2,
-retaining the exact five established Windows lowerer failures. CAPI183,
+unfiltered core pass/fail/ignore is macOS 8013/0/2,Linux 8007/0/2,Windows 7467/5/2,
+retaining the exact five established Windows lowerer failures. C API 183,
 integration and all-target checks pass on all three hosts. Actual retained
-Assist core/carrier archives and C++ consumers bind530selected source inputs
-with complete archive walks before/after links. Retained Rust ABI184 and the
-prior eight-C++-input comparison to root ABI264 do not establish whole-current-
-root GUI/plugin/package coverage. Public RAX C API remains1.14.0.
+Assist core/carrier archives and C++ consumers bind 530 selected source inputs
+with complete archive walks before/after links. Retained Rust ABI 184 and the
+prior eight-C++-input comparison to root ABI 264 do not establish whole-current-
+root GUI/plugin/package coverage. Public RAX C API remains 1.14.0.
 
-Both ordinary Windows guests return TokenUser success and advance2743normally
+Both ordinary Windows guests return TokenUser success and advance 2743 normally
 executed observer turns to an uncaptured per-user Safer registry key, without
-successful guest exit. Native controls exit0 with stable output. The exact
+successful guest exit. Native controls exit 0 with stable output. The exact
 validated owning core is 503968678 bytes, SHA256
-`b3ca4f9e090a00f7421860c941c45f50f7a77b7a8373625abbc6d273662ca784`. The pre-gate source epoch binds23442inputs/1695720818bytes;
-this engineering append is separately bound. Current-SYSTEM-SID native scope,
-other-SID copy inference, existing guest scratch-budget limits and complete
-commands/data/assumptions are recorded under
-docs/specifications/windows/native-token-user/.
+`b3ca4f9e090a00f7421860c941c45f50f7a77b7a8373625abbc6d273662ca784`. The pre-gate
+source epoch binds 23442 inputs/1695720818 bytes; this engineering append is
+separately bound. Current-SYSTEM-SID native scope, other-SID copy inference,
+existing guest scratch-budget limits and complete commands/data/assumptions are
+recorded under docs/specifications/windows/native-token-user/.
 
 ### TokenGroups queries from installed user programs (2026-11-19)
 
@@ -3063,22 +3078,23 @@ does not establish a full current GUI/plugin/package build.
 
 ### Dormant worker-factory flags requests (2026-10-19)
 
-Class13/WorkerFactoryFlags captures an exact4byte ULONG before typed factory
-and right0x4 validation, using the existing guarded-memory/four-argument
+Class13/WorkerFactoryFlags captures an exact 4 byte ULONG before typed factory
+and right 0x4 validation, using the existing guarded-memory/four-argument
 native/WoW64 adapter. An optional last-successful request shares alias lifetime
 without changing hard/soft requests, binding count or constructor references.
 None is an unrecorded request, not a guessed native flags default. Active-worker
-effects remain unknown; public CAPI1.14.0/defaults/dependency pins are unchanged.
-The native5236observations, six shared/seven Windows focused tests, full
+effects remain unknown; public C API 1.14.0/defaults/dependency pins are unchanged.
+The native 5236 observations, six shared/seven Windows focused tests, full
 three-host gates, retained consumers, assumptions and portable evidence reside
 in `docs/specifications/windows/native-worker-factory-flags/`.
 
 The actual retained-owner core is 503567976 bytes, SHA-256
-`cf6535695c29c81e2154db9bdb7e92da5c8fe784140e93bfa0e8ef3fddbf196d`. Both ordinary guests returnclass13success with retained
-value1 and advance496turns to unsupported NtSetInformationWorkerFactory class2.
-Neither emulated guest demonstrates successful exit. Full process support and
-whole-current-root GUI/plugin/package validation remain incomplete; retained
-Assist RustABI184 consumers are recorded separately.
+`cf6535695c29c81e2154db9bdb7e92da5c8fe784140e93bfa0e8ef3fddbf196d`. Both ordinary
+guests returnclass 13 success with retained value 1 and advance 496 turns to
+unsupported NtSetInformationWorkerFactory class 2. Neither emulated guest
+demonstrates successful exit. Full process support and whole-current-root
+GUI/plugin/package validation remain incomplete; retained Assist Rust ABI 184
+consumers are recorded separately.
 
 
 ## Dormant worker-factory idle-timeout requests (2026-10-19)
@@ -3097,25 +3113,42 @@ need the new field; opaque C API 1.14.0 and defaults are unchanged.
 Evidence: 8,944 observations over four ABI profiles on one Windows ARM64 kernel,
 14 rebound native corruptions rejected, a compiled 0-pass/3-failure regression,
 six shared tests and seven native Windows tests, including actual NTDLL/WoW64
-leaves and x86 20-byte return cleanup. Complete library selections: macOS8037pass/0fail/2ignored, Linux8031/0/2, Windows7499/5/2 with exactly the five established lowerer failures. C API183 each, integration544 on macOS/Linux and4 on Windows, all-target compilation and selected retained consumers passed.
-Actual retained-owner core: 503929600 bytes, SHA-256 `b912928105f461adf0bf338d7ade0815b1557f379d0fa21c2728a93856804835`.
-Both ordinary ARM64 guests return class2 status0 and retain idle_timeout Some(-300000000), then advance359turns: smoke2898814->2899173 and whoami2901099->2901458. The next stop is unimplemented NtQuerySecurityAttributesToken (0x167). Neither guest exits successfully; both native controls exit0. Read-only final diagnostics capture pseudo token handle -4 and requested WIN://SYSAPPID/WIN://PKG names.
-Full process objective remains active until ordinary guests exit successfully.
-[Evidence, assumptions and limits](../../../../docs/specifications/windows/native-worker-factory-idle-timeout/README.md).
+leaves and x86 20-byte return cleanup. Complete library selections: macOS
+8037pass/0fail/2ignored, Linux 8031/0/2, Windows 7499/5/2 with exactly the five
+established lowerer failures. C API 183 each, integration 544 on macOS/Linux and 4
+on Windows, all-target compilation and selected retained consumers passed. Actual
+retained-owner core: 503929600 bytes, SHA-256
+`b912928105f461adf0bf338d7ade0815b1557f379d0fa21c2728a93856804835`. Both ordinary
+ARM64 guests return class 2 status 0 and retain idle_timeout Some(-300000000),
+then advance 359 turns: smoke2898814->2899173 and whoami2901099->2901458. The next
+stop is unimplemented NtQuerySecurityAttributesToken (0x167). Neither guest exits
+successfully; both native controls exit 0. Read-only final diagnostics capture
+pseudo token handle -4 and requested WIN://SYSAPPID/WIN://PKG names. Full process
+objective remains active until ordinary guests exit successfully. [Evidence,
+assumptions and
+limits](../../../../docs/specifications/windows/native-worker-factory-idle-timeout/README.md).
 
 
 ### Captured token security attributes
 
 `NtQuerySecurityAttributesToken` uses a selection-time owned snapshot, including
-all seven PHNT version1 value types. Native and WoW64 share token rights and
+all seven PHNT version 1 value types. Native and WoW64 share token rights and
 name semantics while preserving their measured capture, buffer conversion,
 alignment, guard, partial-zeroing and ReturnLength alias order. No guest request
-queries a host token. The build29683 four-ABI observation scope, 22656 native
+queries a host token. The build 29683 four-ABI observation scope, 22656 native
 rows, independent checker, bounded capture policy and validation state are in
 `docs/specifications/windows/native-token-security-attributes/README.md`.
 Successful ordinary-program exit remains a separate required validation result.
 
-Validation: twelve shared / thirteen Windows focused tests; 22656 independent native observations and 15 rejected native-evidence corruptions. Full selections macOS8049/0/2, Linux8043/0/2, Windows7512/5/2 (exact existing lowerer failures), C API183 each, integration544 non-Windows /4 Windows and all-target compilation. Retained ABI184 linked consumers pass; actual core 506136090 bytes SHA-256 `41fa4b161609e88a2bf24943be1755e0dea8bfb65cab1048f60e85e64e9c736f`. Both ordinary guests pass this query with STATUS_NOT_FOUND/ReturnLength0 and continue44004/64739 observer turns to NtTestAlert / NtQueryVirtualMemory class3. No successful guest exit; full process goal remains active.
+Validation: twelve shared / thirteen Windows focused tests; 22656 independent
+native observations and 15 rejected native-evidence corruptions. Full selections
+macOS 8049/0/2, Linux 8043/0/2, Windows 7512/5/2 (exact existing lowerer
+failures), C API 183 each, integration 544 non-Windows /4 Windows and all-target
+compilation. Retained ABI 184 linked consumers pass; actual core 506136090 bytes
+SHA-256 `41fa4b161609e88a2bf24943be1755e0dea8bfb65cab1048f60e85e64e9c736f`. Both
+ordinary guests pass this query with STATUS_NOT_FOUND/ReturnLength0 and continue
+44004/64739 observer turns to NtTestAlert / NtQueryVirtualMemory class 3. No
+successful guest exit; full process goal remains active.
 
 
 ### Owned native alert checks
@@ -3180,13 +3213,13 @@ behavior on the development kernel without replacing the failing-host evidence.
 
 ### Allocation-wide virtual-memory region queries
 
-NtQueryVirtualMemory classes3/7 now expose allocation base/protection, native
+NtQueryVirtualMemory classes 3/7 now expose allocation base/protection, native
 legacy type or Ex flags, complete reservation size, process-private commitment,
-partition0 and preferred node. Native64 class3 accepts24bytes and class7 accepts32;
-WoW64 accepts16/20 respectively. Complete pointer-sized fields are copied up to
-48 native or28 WoW64 bytes; the tail is unchanged. Native64 retains full declared
+partition 0 and preferred node. Native64 class 3 accepts 24 bytes and class 7 accepts 32;
+WoW64 accepts 16/20 respectively. Complete pointer-sized fields are copied up to
+48 native or 28 WoW64 bytes; the tail is unchanged. Native64 retains full declared
 output probing before handle validation. WoW64 retains optional return-destination
-capture and publishes0 for kernel status failures. Other-process queries remain
+capture and publishes 0 for kernel status failures. Other-process queries remain
 an explicit frontier. No guest argument is forwarded to the host kernel.
 
 Private commitment follows committed state runs. Read-only shared/pagefile views
@@ -3211,11 +3244,11 @@ stores, cold/warm access, concurrent probes and mapping lifecycle are covered.
 Explicit NtAllocateVirtualMemoryEx node0 preference belongs to a newly created
 reservation. Commit into an existing reservation does not change its preference;
 decommit/recommit retain it and release/reuse clears it. Public Allocation,
-Mapping and Vma fields, C ABI1.14.0, defaults and dependencies remain unchanged.
+Mapping and Vma fields, C ABI 1.14.0, defaults and dependencies remain unchanged.
 RegionInfo and basic page-run querying move to a focused sibling module while
 retaining their existing public path through re-export.
 
-The independent capture spans four ABI profiles on one Windows10.0.29683 ARM64
+The independent capture spans four ABI profiles on one Windows 10.0.29683 ARM64
 kernel. It does not establish a separate x64 kernel. The compiled replay compares
 1608 captured prefix/status/guard/access/fixed-field observations; it masks
 allocation base/size/commit bytes because the guest fixture has different
@@ -3248,12 +3281,12 @@ with an explicit diagnostic. No arbitrary native link target is opened.
 The immutable namespace keeps SymbolicLink enumeration/query metadata and
 attaches a separate resolved-directory identity. Directory opens and Win32
 named-object ownership reuse the selected target Arc; DONT_REPARSE, type errors,
-partial-directory uncertainty, counted-name grammar and the63-reparse budget
+partial-directory uncertainty, counted-name grammar and the 63-reparse budget
 remain enforced. The ordinary Directory type/name/attachment rejection remains
 unchanged for captures without identity evidence. Native handles close before
 publishing the guest namespace, including cleanup on acquisition errors.
 
-A compiled pre-fix regression observes0passed/1failed. Three portable alias tests
+A compiled pre-fix regression observes 0 passed/1failed. Three portable alias tests
 cover canonical identity, unproven/wrong/duplicate pairs, missing capture/link
 metadata, rights/case disagreement, partial enumeration, malformed suffixes and
 reparse boundaries. A Windows-only acquisition test creates private temporary
@@ -3263,8 +3296,8 @@ feature default, dependency, guest permission or persisted schema changes.
 
 This group does not assert that the actual CI alias resolves to the fixed target
 until that lane executes it. Other alias profiles fail closed with captured
-target/comparison context. Native probes use one build29683 ARM64 kernel across
-four ABI views. Retained Assist ABI184 consumers and current-root ABI272 products
+target/comparison context. Native probes use one build 29683 ARM64 kernel across
+four ABI views. Retained Assist ABI 184 consumers and current-root ABI 272 products
 remain separate; the larger same-host Linux/macOS/Windows objective is active.
 
 
@@ -3442,7 +3475,7 @@ Selected macOS/Linux suites each pass 22 NLS, 8 MUI and 7 WoW64 tests; native
 Windows passes 30, 13 and 7, plus 39 namespace tests. Complete C API suites pass
 191 tests on every host, with no ignored cases. The unchanged original hardware
 fault fixture completes its ARM64 case, then the x86 case reaches an unqualified
-ProcessImageInformation copy on kernel29695. Overall fault-fixture completion
+ProcessImageInformation copy on kernel 29695. Overall fault-fixture completion
 and the wider installed-library objective remain unproven.
 
 
@@ -3489,8 +3522,8 @@ x86 PEB publication follows it. First-call buffer faults retain two unmapped
 Section handles per attempt. Boolean faults preserve the connection and native
 PEB, and retries complete the pending x86 publication. An initial readonly
 buffer succeeds; a connected successful-size call requires buffer writeback.
-This group measured ARM64 native kernel10.0.29695/session0 and BASE server1. The
-bounded model now admits BASE server1 on ARM64 builds 29695, 29698 and 29704, on
+This group measured ARM64 native kernel 10.0.29695/session0 and BASE server 1. The
+bounded model now admits BASE server 1 on ARM64 builds 29695, 29698 and 29704, on
 29708 in sessions 0 and 1, on 26200 in session 2, and on AMD64 builds 20348 and
 26100. It rejects other profiles explicitly.
 
@@ -3499,26 +3532,26 @@ plus 336 repeated calls across pure and CHPE process families. Sources,
 artifact identities, exact mapping arithmetic, copy order and assumptions
 WC1-WC3 are in
 `docs/specifications/windows/native-wow64-csr-connect/README.md`.
-The native Windows gate passes all11 CSR cases, including the actual installed
+The native Windows gate passes all 11 CSR cases, including the actual installed
 x86 leaf. The unchanged original hardware-fault fixture completes ARM64 and
 advances through the x86 CSR connection, then stops at unimplemented
-`NtQueryInformationProcess` class26 (`ProcessWow64Information`). Its source,
+`NtQueryInformationProcess` class 26 (`ProcessWow64Information`). Its source,
 executable, assertions and budgets remain unchanged. Full fault-fixture and
 Linux/macOS/Windows installed-library qualification remain incomplete.
 
-Final macOS/Linux CSR filters each pass10 cases; complete C API filters pass191
+Final macOS/Linux CSR filters each pass 10 cases; complete C API filters pass 191
 on all three hosts. The tail-ordinal check passes on all three, as does the
 portable evidence verifier. All listed selected gates have zero failures and
 ignored cases. Initial broad filters retain their original nonzero verdicts:
 1476/1 macOS, 1470/1 Linux, 1602/3 native Windows (passed/failed). The stale
 tail assertion was corrected and rerun; the other native failures are the
-class26 fixture frontier and a volume replay whose frozen flags0x00020020 differ
-from a direct native29695 result0x00220020. Those remaining failures prevent
+class 26 fixture frontier and a volume replay whose frozen flags 0x00020020 differ
+from a direct native 29695 result 0x00220020. Those remaining failures prevent
 a full-green Windows or shipping-runtime claim.
 
 ### Owned ProcessWow64Information
 
-Class26 now reports the existing guest PEB32 for x86 and zero for a 64-bit
+Class 26 now reports the existing guest PEB32 for x86 and zero for a 64-bit
 self-process. Native64 and WoW64 retain their independently measured alignment,
 length, handle-right, alias, guard and write-order behavior; failed lengths remain
 untouched. The [native build-29695 record](../../../../docs/specifications/windows/native-process-wow64-information/README.md)
@@ -3530,7 +3563,7 @@ complete the broader host-library-backed process objective.
 
 ### Permanent ProcessExecuteFlags setter
 
-Class34 NtSetInformationProcess now implements the measured rejection path for
+Class 34 NtSetInformationProcess now implements the measured rejection path for
 the existing permanent-NX guest profile. Native64 and WoW64 share alignment,
 exact size and exact pseudo-handle validation, but WoW64 retries a reached input
 read guard and classifies its actual flags. Query state and page permissions
@@ -3564,36 +3597,36 @@ and x86 service entry, caller state, guards, handle identity and RET16 cleanup;
 repeated native capture checks handle-count conservation.
 
 The `f3fc7b6a` baseline's unchanged installed ARM64 CMD passes its NtOpenThread frontier and
-stops at `NtSetInformationVirtualMemory` (`0x1B0` on build29695), exiting125
-before stdout. Native CMD emits the requested marker and exits0. Full
+stops at `NtSetInformationVirtualMemory` (`0x1B0` on build 29695), exiting 125
+before stdout. Native CMD emits the requested marker and exits 0. Full
 Linux/macOS/Windows installed-library process support, Windows child-process
 namespaces, custom thread security and subsequent kernel services remain
 unfinished requirements.
 
-`NtSetInformationVirtualMemory` class0 now validates guest ranges and process
+`NtSetInformationVirtualMemory` class 0 now validates guest ranges and process
 operation rights, with separate native64/WoW64 capture order. Flag1 performs
 best-effort guest working-set population without changing commitment or target
 guards/protections; flag0 does not insert pages into the guest working set.
 The [native prefetch record](../../../../docs/specifications/windows/native-memory-prefetch/README.md)
-binds the immutable native producer,1026 retained build29695 observations,
+binds the immutable native producer, 1026 retained build 29695 observations,
 822 selected class0/invalid-class replay cases, LastError8 on WoW64 conversion
-allocation failure, and six-argument installed-leaf/RET24 verification. The204
+allocation failure, and six-argument installed-leaf/RET24 verification. The 204
 exploratory observations for other declared information classes remain explicit
 frontiers. No guest request reaches a host kernel memory-prefetch operation.
 
-The subsequent installed ARM64 CMD comparison passes class0 prefetch and reaches
-`NtOpenKey: registry key outside selected runtime snapshot`. Emulation exits125
-before stdout; native CMD emits the marker and exits0. CMD's source hash is
+The subsequent installed ARM64 CMD comparison passes class 0 prefetch and reaches
+`NtOpenKey: registry key outside selected runtime snapshot`. Emulation exits 125
+before stdout; native CMD emits the marker and exits 0. CMD's source hash is
 unchanged. Local selected replay, working-set/ordinal, CLI, C API and all-target
 checks pass on macOS, Linux and Windows; the prefetch record separates those
 results from independent AMD64-kernel qualification and full application
 compatibility.
 
-Independent AMD64 build20348/26100 controls further distinguish class0 flag1:
-20348 rejects it with `STATUS_INVALID_PARAMETER_5`, while26100 and the retained
+Independent AMD64 build 20348/26100 controls further distinguish class 0 flag1:
+20348 rejects it with `STATUS_INVALID_PARAMETER_5`, while 26100 and the retained
 ARM64 kernel admit it. The model uses captured native kernel identity, never
 guest-visible version settings, for this capability. Both new retained corpora
-are replayed on every host, bringing selected prefetch coverage to1918 rows;
+are replayed on every host, bringing selected prefetch coverage to 1918 rows;
 uncaptured native flag1 profiles remain explicit frontiers.
 
 Final source`24c0f7ec` passes both complete native AMD64 jobs in
@@ -3631,16 +3664,16 @@ The specification and immutable native producers are retained in
 checks pass 8/8/10 targeted, 103/103/151 registry and 8/8/10 CLI tests on
 macOS/Linux/native Windows ARM64, with 191 C API tests and all-target compilation
 per host. macOS strict production Clippy passes; Linux uses translated x86-64.
-Independent native AMD64 source qualification passed on Windows2022 and
-Windows2025 at source `b821fec8816540fd3312c99947c5192870837028`, run40646336571.
+Independent native AMD64 source qualification passed on Windows 2022 and
+Windows 2025 at source `b821fec8816540fd3312c99947c5192870837028`, run 40646336571.
 Both jobs retain the entire original hardware-fault fixture and budgets, along
 with fresh primary-hive observations, installed capture and CLI/write gates.
 All local post-integration checks pass on the three hosts. The next commit is
 provenance-only; the qualified runtime, test, fixture and workflow bytes remain
-unchanged. The broader matrix run40646462978 remains incomplete.
+unchanged. The broader matrix run 40646462978 remains incomplete.
 
 Actual unchanged ARM64 system CMD passes the hive open and reaches unsupported
-guest `NtQueryKey` (0x16), exiting125 before stdout; native CMD exits0 with its
+guest `NtQueryKey` (0x16), exiting 125 before stdout; native CMD exits 0 with its
 marker. Its image retains SHA-256
 `d0f47e2d32ab33e593e5b49592d3dcfa3c8c5f9f9b345d512ef7269bca6b481a`.
 The final local CLI has SHA-256
@@ -3656,9 +3689,9 @@ and package qualification remain open.
 
 ### Registry key-body handle tags
 
-Guest `NtQueryKey` now implements class7 from guest-owned key-body state.
-Native64 selected shared keys retain tags0; x86 opens retain the measured
-registry-view tags (default400, explicit64 100, explicit32 600). Duplicate
+Guest `NtQueryKey` now implements class 7 from guest-owned key-body state.
+Native64 selected shared keys retain tags 0; x86 opens retain the measured
+registry-view tags (default 400, explicit64 100, explicit32 600). Duplicate
 handles share that state, and low handle bits do not alter it. Five-argument
 native dispatch and an appended synthetic export preserve preceding ordinals.
 
@@ -3668,34 +3701,34 @@ outputs not aligned to eight bytes through initialized private scratch; copy-out
 uses the measured key-query store profile described below. No guest registry
 operation is forwarded to a host registry service. `NtQueryKey` now also answers
 the other admitted classes for keys whose information records were captured at
-startup, and class3 for the MACHINE root. A key without a captured record still
+startup, and class 3 for the MACHINE root. A key without a captured record still
 ends as an unsupported operation. This is not full CMD/process completion.
 
 The retained native captures, PE/hash proof, failed controls, fresh CI producer,
 portable replay and installed-NTDLL commands are documented in
 `docs/specifications/windows/native-query-key/README.md`. The corrected local
-macOS/Linux/Windows qualification passes5/5/6 targeted,130/127/157 registry,
-3/3/5 neighboring conversion,20 object,8/8/10 CLI and191 C API tests, plus
+macOS/Linux/Windows qualification passes 5/5/6 targeted, 130/127/157 registry,
+3/3/5 neighboring conversion, 20 object, 8/8/10 CLI and 191 C API tests, plus
 all-target compilation. macOS/Linux production Clippy and three Python provenance
 tests pass. NativeWindows29695 includes fresh four-ABI replay and installed leaves.
-Both physical AMD64 jobs pass in run40667473190, including fresh replay,
+Both physical AMD64 jobs pass in run 40667473190, including fresh replay,
 installed leaves, unchanged whole hardware-fault fixture and CLI regressions.
 
-Unchanged installed ARM64 CMD now gets past class7 and stops at the next native
-service frontier, `NtOpenKeyEx` (0x12b), exiting125 before stdout. Native CMD
-exits0 with `RAX_QUERY_KEY_CMD\r\n`. Neither whole-CMD completion nor broader
+Unchanged installed ARM64 CMD now gets past class 7 and stops at the next native
+service frontier, `NtOpenKeyEx` (0x12b), exiting 125 before stdout. Native CMD
+exits 0 with `RAX_QUERY_KEY_CMD\r\n`. Neither whole-CMD completion nor broader
 process completion is claimed.
 
 
 The independent physical AMD64 run exposed a short-copy-order mismatch; the
-assertion was retained and v5 measured later-page controls on20348/26100 and
+assertion was retained and v5 measured later-page controls on 20348/26100 and
 ARM64. The dedicated key-query adapter now preserves AMD64 tail-first word
-stores through8 bytes and head-first qword stores through16, with captured
-larger-copy behavior retained. Its portable tests replay15360 retained v2 cases
-and19872 retained v5 cases, selecting the captured kernel identity explicitly.
+stores through 8 bytes and head-first qword stores through 16, with captured
+larger-copy behavior retained. Its portable tests replay 15360 retained v2 cases
+and 19872 retained v5 cases, selecting the captured kernel identity explicitly.
 Ten frozen data files and a provenance manifest bind the added cases to their
-native producers and binaries. Corrected macOS/Linux gates pass5/5 targeted,
-130/127 registry,3 neighbor conversion,20 object,8 CLI and191 C API tests,
+native producers and binaries. Corrected macOS/Linux gates pass 5/5 targeted,
+130/127 registry, 3 neighbor conversion, 20 object, 8 CLI and 191 C API tests,
 all-target compilation and production Clippy. NativeWindows29695 completes
 its CLI/C API/all-target checks too. Both independent AMD64 jobs pass. The older
 end-relative processor-export guard is repaired to retain its ordinal assertions
@@ -3709,9 +3742,9 @@ The fixed per-primary-SID System policy subtree joins the existing Safer route;
 known absence, captured native aliases, aggregate budgets and handle-owned
 snapshot lifetime remain distinct from uncaptured registry paths.
 
-Native controls on build29695 cover ARM64, x64, x86 and x86-LAA. The v3/v5/v7
-replay checks18492 native-equality calls and68 explicit namespace frontiers,
-retaining128 additional sibling-name calls as exploratory evidence. It covers
+Native controls on build 29695 cover ARM64, x64, x86 and x86-LAA. The v3/v5/v7
+replay checks 18492 native-equality calls and 68 explicit namespace frontiers,
+retaining 128 additional sibling-name calls as exploratory evidence. It covers
 output/attribute/name capture, guards, conflicting views, invalid relative
 roots, all four backup/restore privilege profiles, grants, tags and handle
 lifetime. Returned native handles and addresses are normalized separately from
@@ -3719,7 +3752,7 @@ defined writes. Ordinary `MAXIMUM_ALLOWED` still has its documented read-cap
 versus native-grant difference; no complete grant parity is claimed.
 
 The native user-mode link diagnostic distinguishes OpenOptions bit8 from
-`OBJECT_ATTRIBUTES.Attributes` bit0x100 (`OBJ_OPENLINK`). Link-source metadata
+`OBJECT_ATTRIBUTES.Attributes` bit 0x100 (`OBJ_OPENLINK`). Link-source metadata
 remains uncaptured and produces an explicit frontier. Source/producers,
 compressed unchanged observations, provenance checks, reference copies,
 reproduction commands, assumptions and exclusions are documented in
@@ -3727,23 +3760,23 @@ reproduction commands, assumptions and exclusions are documented in
 
 An instrumented prototype passes the earlier System-policy open and identifies
 `NtOpenKey` for `\Registry\Machine\SOFTWARE\Microsoft\AppModel\Lookaside\machine`,
-with desired access0x80000100. The final CLI independently stops at an uncaptured
-`NtOpenKey`, exiting125 before stdout while native CMD prints its marker and
-exits0; its exact key name has not been re-inspected. This is measured
+with desired access 0x80000100. The final CLI independently stops at an uncaptured
+`NtOpenKey`, exiting 125 before stdout while native CMD prints its marker and
+exits 0; its exact key name has not been re-inspected. This is measured
 advancement, not CMD completion. That final CLI has SHA256
 `9da83b64fc680a57815a7a528cc4b37d59f38f53d0dccc55839e118936c3d17a`; source and both executable hashes remain unchanged across
-this run. macOS/Linux full library gates pass8771/8761 tests, each with two
-existing ignored tests; their191 C API tests and all-target checks pass. The
+this run. macOS/Linux full library gates pass 8771/8761 tests, each with two
+existing ignored tests; their 191 C API tests and all-target checks pass. The
 Windows focused/fresh, registry, CLI,191 C API and all-target checks pass. Its
-unfiltered library gate recorded8076 passes, one live-volume fixture failure
+unfiltered library gate recorded 8076 passes, one live-volume fixture failure
 and two existing ignored tests. The separate volume fixture correction passes
-all seven focused checks on Windows/macOS/Linux, retaining all1056 observations.
+all seven focused checks on Windows/macOS/Linux, retaining all 1056 observations.
 Installed-Assist/package results remain separate open gates.
 
 ### Captured kernel identity for odd registry key names (2026-10-28)
 
-Independent AMD64 acquisition in run40689391666 completed on native kernels
-20348 and26100; both initial fresh replays failed on odd key-name length.
+Independent AMD64 acquisition in run 40689391666 completed on native kernels
+20348 and 26100; both initial fresh replays failed on odd key-name length.
 Those kernels return `STATUS_OBJECT_NAME_INVALID` (0xC0000033), whereas the
 retained ARM64 profile returns `STATUS_INVALID_PARAMETER` (0xC000000D).
 The open-only selector uses captured native machine/build data and preserves
@@ -3753,25 +3786,25 @@ explicit unsupported result for this distinction. Built-in behavior and
 artifacts, compressed matrices and provenance checks live beside the ARM64
 controls under `docs/specifications/windows/native-open-key-ex`.
 
-The corrected retained replay checks46264 native-equality calls and136 explicit
-namespace frontiers across ten ABI/kernel views, with320 sibling calls retained
-as exploratory data. macOS/Linux/Windows focused checks pass9/9/10 and registry
-checks141/138/169; CLI and all-target gates pass on all three. Complete library
-gates pass8775 on macOS and8765 on Linux, each with zero failures, two existing
+The corrected retained replay checks 46264 native-equality calls and 136 explicit
+namespace frontiers across ten ABI/kernel views, with 320 sibling calls retained
+as exploratory data. macOS/Linux/Windows focused checks pass 9/9/10 and registry
+checks 141/138/169; CLI and all-target gates pass on all three. Complete library
+gates pass 8775 on macOS and 8765 on Linux, each with zero failures, two existing
 ignored tests and zero filtered tests. Native Windows complete-library and
 fresh independent AMD64 results remained open at that source publication.
 
 ### Final extended-key qualification (2026-10-28)
 
 Runtime source864523b57256d3fd90e505996c624b731c628d4a passes complete
-no-default-feature library gates8775/8765/8081 on macOS/Linux/Windows, with
+no-default-feature library gates 8775/8765/8081 on macOS/Linux/Windows, with
 zero failures, two existing ignored tests per host and zero filtered tests.
-Native Windows takes2046.48s of test execution. All three hosts pass targeted,
+Native Windows takes 2046.48s of test execution. All three hosts pass targeted,
 registry, CLI,191 C API and all-target checks. The Linux x86-64 container runs
 through translation on an ARM64 physical host.
 
-Both fresh physical AMD64 jobs in run40700723530 pass on that exact runtime
-source, including12000 order/view cases plus1920 privilege cases per host,
+Both fresh physical AMD64 jobs in run 40700723530 pass on that exact runtime
+source, including 12000 order/view cases plus 1920 privilege cases per host,
 installed leaves, unchanged whole hardware-fault fixtures and CLI/native-write
 regressions. ZIP digest/CRC and producer/receipt/compiler/PE/stdout chains are
 verified. The two archive SHA256 values and complete scope are recorded in
@@ -3783,11 +3816,11 @@ The qualified CLI has SHA256
 `245691396fdfadcaed8abeebbe82616e29aaeb651e9584943e30e29a297d7689`.
 Unchanged installed CMD still has SHA256
 `d0f47e2d32ab33e593e5b49592d3dcfa3c8c5f9f9b345d512ef7269bca6b481a`.
-Native CMD exits0 with `RAX_OPEN_KEY_NAME_PROFILE\r\n`; emulation exits125
+Native CMD exits 0 with `RAX_OPEN_KEY_NAME_PROFILE\r\n`; emulation exits 125
 before stdout at uncaptured `NtOpenKey`. The current-source inspector, using
 the same arguments and qualified core archive, directly observes
 `\Registry\Machine\SOFTWARE\Microsoft\AppModel\Lookaside\machine`, access
-0x80000100, attributes48bytes/root0/flags0x40 and name Length126/Maximum128bytes.
+0x80000100, attributes 48 bytes/root0/flags0x40 and name Length126/Maximum128bytes.
 All selected source/compiler/archive/inspector/CMD hashes remain stable.
 Independent native fixed-key queries return STATUS_OBJECT_NAME_NOT_FOUND;
 all three requested views report absence on this ARM64 host. The AppModel
@@ -3798,16 +3831,16 @@ qualification remain open.
 
 Installed selection captures the fixed
 `\Registry\Machine\Software\Microsoft\AppModel\Lookaside\machine`
-subtree independently through Win32 registry views0x100 and0x200. Native
+subtree independently through Win32 registry views 0x100 and 0x200. Native
 root not-found is retained per view; other acquisition errors abort. Both
-views share the existing4096-value/16MiB aggregate and a1024-key/1MiB path
+views share the existing 4096-value/16MiB aggregate and a1024-key/1MiB path
 metadata bound. No guest name, access mask or handle reaches a native registry
 operation. Selected values and descendants remain immutable.
 
-Retained native controls cover ARM64 kernel29695 and physical AMD64
-kernels20348/26100:640 ordinary/extended opens across ten executable views.
+Retained native controls cover ARM64 kernel 29695 and physical AMD64
+kernels 20348/26100:640 ordinary/extended opens across ten executable views.
 Native64 NT opens ignore view bits. WoW64 absolute opens select the default32
-or explicit32 snapshot, or64 for0x100; conflicting bits remain invalid.
+or explicit32 snapshot, or 64 for 0x100; conflicting bits remain invalid.
 Relative opens retain their root view except for the measured explicit32
 request from a64-bit root. Handles retain their original immutable pair after
 catalog replacement and duplication, including the opposite-view transition.
@@ -3824,34 +3857,34 @@ Producers, original captures, independent provenance tests and implementation
 limits are documented under
 `docs/specifications/windows/native-appmodel-registry/`.
 
-The prefix-corrected candidate passes complete-library gates8783/8773 on
+The prefix-corrected candidate passes complete-library gates 8783/8773 on
 macOS/Linux, with zero failures, two existing ignored tests per host and zero
-filtered tests. Focused/registry/object/CLI/CAPI counts are8/149/8/8/191 on
-macOS and8/146/8/8/191 on Linux; both all-target checks pass. macOS strict
-production Clippy and12 workflow-policy checks pass. Four direct CLI/native
-program comparisons per Unix host also match stdout and exit0 without a
+filtered tests. Focused/registry/object/CLI/CAPI counts are 8/149/8/8/191 on
+macOS and 8/146/8/8/191 on Linux; both all-target checks pass. macOS strict
+production Clippy and 12 workflow-policy checks pass. Four direct CLI/native
+program comparisons per Unix host also match stdout and exit 0 without a
 separate sysroot, including a shell launching an external program. Those
 comparisons use the default host-service mode, while existing closed-runtime
 tests separately exercise installed glibc/libm or the dyld shared cache.
 
 The first Windows installed-library CLI run exceeds its unchanged60s child
-deadline; the exact same test/source/CLI subsequently passes in51.18s. Both
+deadline; the exact same test/source/CLI subsequently passes in 51.18s. Both
 records remain retained. Corrected-source native Windows qualification and
 current-source installed CMD observations are recorded below. Full CMD/process
 execution, installed Assist/GUI/real-IDB and final-package qualification remain
 open.
 
-The current corrected-source Windows filtered gates pass11 focused,180 registry,
-8 object,10 CLI and191 C API tests plus all-target checking and CLI build. Its
-complete-library gate passes8092 tests, with zero failures, two existing ignored
-tests and zero filtered tests, in991.78s. The CLI SHA256 is
+The current corrected-source Windows filtered gates pass 11 focused, 180 registry,
+8 object, 10 CLI and 191 C API tests plus all-target checking and CLI build. Its
+complete-library gate passes 8092 tests, with zero failures, two existing ignored
+tests and zero filtered tests, in 991.78s. The CLI SHA256 is
 `acb37a7b351b4ae5f437923578f7890639111db41eede415de483fa2b9a8a8d5`.
 Current-source inspection advances the prior machine-root boundary to
 `\Registry\Machine\SOFTWARE\Microsoft\AppModel\Lookaside\user`,
-access0x80000100, attributes48bytes/root0/flags0x40, nameLength120/Maximum122bytes.
-Native CMD exits0; emulation exits125 before stdout. Independent read-only
+access 0x80000100, attributes 48 bytes/root0/flags0x40, nameLength120/Maximum122bytes.
+Native CMD exits 0; emulation exits 125 before stdout. Independent read-only
 native64 and Win32 view queries report both leaves absent on this host, with
-balanced117/117 process handles. The current core archive has SHA256
+balanced 117/117 process handles. The current core archive has SHA256
 `3bef76cff4ff19ac892b292a2df897d94f03a2ea9694290306602464b2d8a9f1`.
 The sibling user-root snapshot and full CMD/process/installed-product
 qualification remain open.
@@ -4092,7 +4125,7 @@ reach the host service. Pending requests retain their buffers through observed
 completion. No host standard stream or unrelated host thread is modified.
 
 Independent controls recorded 28,620 scalar calls and 9,555 fault calls on one
-ARM64 build29698 kernel through three process ABIs. The frozen replay contains
+ARM64 build 29698 kernel through three process ABIs. The frozen replay contains
 22,275 selected calls, including native/WoW64 probe order, state surviving late
 IOSB faults, status-union padding, and input/IOSB aliases. Delete-on-close is a
 separate lifetime property, absent from the captured queried mode. Async I/O
@@ -4125,7 +4158,7 @@ prefix; string data must not occupy that default-zero slot. Its semantic name
 remains unknown. Win32 and CRT consumers follow the live PEB pointer after RTL
 relocates the block, while the original allocation retains its ownership identity.
 
-Independent native CMD controls expose the prior false positive: native exit37
+Independent native CMD controls expose the prior false positive: native exit 37
 and sentinel output disagreed with the emulator's zero exit and prompt. Corrected
 captures preserve the strings through installed RTL relocation and proceed to
 unsupported `NtQueryDirectoryFileEx` without the earlier sampled exception.
@@ -4875,6 +4908,59 @@ state. Other bits and the reserved ULONG have no effect on that state.
 The query entry reports `STATUS_INVALID_INFO_CLASS` after common caller
 argument probes. Both operations remain inside the guest, including fault
 flag tracing through `RAX_SEH_TRACE`.
+
+### Debugger state
+
+The guest has no debugger. ARM64 and x64 callers get this answer from three
+queries:
+
+| Service and class | Length | Result |
+|---|---|---|
+| `NtQueryInformationProcess` 30 (`ProcessDebugObjectHandle`) | Exactly 8 | Null handle and `STATUS_PORT_NOT_SET` |
+| `NtQueryInformationProcess` 31 (`ProcessDebugFlags`) | Exactly 4 | 1, the inverse of `NoDebugInherit` |
+| `NtQuerySystemInformation` 35 (`SystemKernelDebuggerInformation`) | At least 2 | Two bytes: 0 (debugger not enabled) and 1 (debugger not present) |
+
+Process classes 30 and 31 check the output alignment and range, then the optional
+ReturnLength, the exact length, and the process handle, which needs
+`PROCESS_QUERY_INFORMATION`. Only then do they touch the output. A wrong length
+returns `STATUS_INFO_LENGTH_MISMATCH` and leaves ReturnLength unchanged. Both
+classes write ReturnLength after the output. System class 35 follows the common
+64-bit system-query probes. It writes two bytes into a longer buffer. For a
+shorter one it returns `STATUS_INFO_LENGTH_MISMATCH` and ReturnLength 2.
+
+`NtSetInformationThread` class 17 (`ThreadHideFromDebugger`) works for all three
+guest ABIs. It takes length 0 and needs `THREAD_SET_INFORMATION`. The flag cannot
+be cleared. Its only effect is the value that `NtQueryInformationThread` class 17
+returns.
+
+The three queries and this set call have no native capture. Their results and
+checks follow the retained Wine conformance test
+[wine-info.c](../../../../docs/specifications/windows/native-processor-features/wine-info.c).
+WoW64 callers of the three queries, and requests for another process, are
+unsupported.
+
+### Thread priority, cycle time, suspend count and name
+
+ARM64 and x64 callers can also use these thread information classes:
+
+| Class | Call | Length | Handle right | Value |
+|---|---|---|---|---|
+| 3 (`ThreadBasePriority`) | Set | Exactly 4 | `THREAD_SET_INFORMATION` | -15, -2 to 2, or 15; the built-in `GetThreadPriority` returns it |
+| 23 (`ThreadCycleTime`) | Query | Exactly 16 | `THREAD_QUERY_INFORMATION` or `THREAD_QUERY_LIMITED_INFORMATION` | Time stamp counter ticks that passed while the thread ran, then the current counter |
+| 35 (`ThreadSuspendCount`) | Query | Exactly 4 | `THREAD_QUERY_INFORMATION` | Suspend count |
+| 38 (`ThreadNameInformation`) | Query | At least 16 plus the text | `THREAD_QUERY_INFORMATION` or `THREAD_QUERY_LIMITED_INFORMATION` | `UNICODE_STRING` with its text right behind it, without a terminator |
+| 38 (`ThreadNameInformation`) | Set | Exactly 16 | `THREAD_SET_INFORMATION` or `THREAD_SET_LIMITED_INFORMATION` | `UNICODE_STRING` |
+
+A wrong length returns `STATUS_INFO_LENGTH_MISMATCH`. The name query instead
+returns `STATUS_BUFFER_TOO_SMALL` and the required ReturnLength for a short
+buffer. Another priority, or a name with an odd byte length, returns
+`STATUS_INVALID_PARAMETER`. A thread has an empty name until one is set. Class 0
+reports the same fixed priorities whatever class 3 has set. When guest threads run
+in parallel, the cycle time of a thread includes ticks of the others.
+
+These calls have no native capture. Class 3 follows the same Wine test. The other
+classes have the PHNT layouts. WoW64 callers and threads of another process are
+unsupported, and so are ended threads for classes 3, 23 and 35.
 
 ### x64 process quota queries on ARM64 Windows
 

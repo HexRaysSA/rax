@@ -33,15 +33,18 @@ By default, the guest command line is the program name followed by the quoted
 arguments. `--command-line TEXT` replaces all of it with the exact text, so the
 arguments after the program are then ignored.
 
-Windows CLI drive mappings start with native drive roots; `--drive` overrides
-individual letters. UNC and device paths retain the existing unsupported-path
+On Windows hosts, CLI drive mappings start with the native drive roots. On Unix
+hosts, `C:` is the root directory of the host and no other drive is mapped.
+`--drive` overrides individual letters.
+UNC and device paths retain the existing unsupported-path
 result. Windows hosts preserve all 32 bits of a guest exit code; Unix hosts
 report the low eight bits. Linux/Darwin signal forwarding applies only to Unix
 guests.
 
 The loader validates PE structure, maps sections, applies relocations, resolves
 imports and forwarders, constructs synthetic system DLLs, and builds process
-parameters, environment, PEB, TEB, and loader lists. Native DLL dependencies run
+parameters, environment, PEB, TEB, and loader lists. In load order and in memory
+order, the executable is the first entry. Native DLL dependencies run
 their TLS callbacks and `DllMain` before the executable starts. Built-in exports
 occupy readable non-executable trap slots; the CPU's fetch fault enters checked
 host implementations with the guest's original calling-convention state.
@@ -213,6 +216,9 @@ Built-in thread-pool APIs support default-environment timer and work
 registration and closure. Work runs on guest worker threads and can signal
 a retained event upon callback return. Timers can be armed and canceled, with
 delivery at expiration remaining a distinct unsupported boundary.
+Thread-pool waits (`CreateThreadpoolWait`, `SetThreadpoolWait`) run their
+callback once when an event is signaled. They accept only an event handle with
+synchronize access; a timeout and a custom callback environment are unsupported.
 The CRT startup paths include the UCRT's C locale and private startup aliases,
 plus MSVCRT numbered locks and the DLL-owned `__dllonexit` registration table.
 The UCRT's bounded `_strnicmp` uses C-locale case folding. Its scalar math
@@ -248,8 +254,16 @@ several virtual processors are configured.
 Module path queries use the guest loader's recorded names. DLLs supplied
 through a mapped system directory retain that guest directory in path
 comparisons during process attach.
-Environment variable queries read the active guest process parameters and use
-the portable Windows-1252 code page for ANSI strings.
+Without installed libraries, `NtQueryVirtualMemory` also gives the mapped file
+name of a module, and `NtOpenSection` opens the `\KnownDlls` sections of built-in
+DLLs. See
+[Built-in module and object
+services](windows-services.md#built-in-module-and-object-services). Environment
+variable queries read the active guest process parameters and use the portable
+Windows-1252 code page for ANSI strings. Native debugger queries report that no
+debugger is present. See [Debugger
+state](../../../crates/user/windows/src/native-runtime.md#debugger-state) for the
+classes and their limits.
 
 Installed registry selection includes the fixed machine
 `System\Software\Microsoft\Command Processor` path. Its immutable record

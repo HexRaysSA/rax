@@ -4,7 +4,7 @@
 
 Implementation and final owning validation completed on 2026-10-14. On that date,
 full same-host ordinary Windows completion was unproved. The unchanged observer
-advances161784 ->168227 turns (+6443) and
+advances 161784 -> 168227 turns (+6443) and
 stops at NtQueryPerformanceCounter; all four ordinary runs remain Internal.
 
 As of December 2026: installed `cmd.exe`, a child process and `findstr.exe`
