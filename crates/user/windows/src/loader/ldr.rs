@@ -186,7 +186,9 @@ const LDRP_IMAGE_DLL: u32 = 0x0000_0004;
 const LDRP_ENTRY_PROCESSED: u32 = 0x0000_4000;
 
 /// Creates module `idx`'s entry and links it into the load-order and
-/// memory-order lists.
+/// memory-order lists. The executable is first in both lists, as the loader of
+/// Windows maps it before any DLL. Built-in DLLs have their entries already
+/// when its own is created.
 pub fn add_entry(p: &mut Proc, idx: usize) -> Result<(), LoadError> {
     let o = *offsets(p.arch);
     let e = alloc_owned(p, idx, o.entry_size)?;
@@ -232,9 +234,21 @@ pub fn add_entry(p: &mut Proc, idx: usize) -> Result<(), LoadError> {
         .wptr(e + o.entry_original_base, o.ptr, base)
         .map_err(|_| write_error())?;
     let ldr = p.modules.ldr_data;
-    insert_tail(p, ldr + o.ldr_in_load_order, e + o.entry_in_load_order)?;
+    let first = matches!(p.modules.list[idx].kind, super::ModuleKind::Exe);
+    let place = |p: &Proc, head: u64| {
+        if !first {
+            return Ok(head);
+        }
+        // The tail of the list as seen from its first entry is its front.
+        p.space
+            .ptr(head, o.ptr)
+            .map_err(|_| LoadError::new(STATUS_INVALID_IMAGE_FORMAT, "unreadable loader list head"))
+    };
+    let at = place(p, ldr + o.ldr_in_load_order)?;
+    insert_tail(p, at, e + o.entry_in_load_order)?;
     p.modules.dynamic.ldr_links.get_mut(&idx).unwrap()[0] = true;
-    insert_tail(p, ldr + o.ldr_in_memory_order, e + o.entry_in_memory_order)?;
+    let at = place(p, ldr + o.ldr_in_memory_order)?;
+    insert_tail(p, at, e + o.entry_in_memory_order)?;
     p.modules.dynamic.ldr_links.get_mut(&idx).unwrap()[1] = true;
     Ok(())
 }
@@ -422,6 +436,42 @@ mod tests {
             assert!(p.failure.is_none());
             p.vm.protect(heap, 0x1000, prot::READWRITE).unwrap();
             p.process_heap = old_heap;
+        }
+    }
+
+    /// Walks both lists from the PEB's loader data, forwards and backwards.
+    #[test]
+    fn the_executable_is_first_in_load_and_memory_order() {
+        for image in images() {
+            let process = process(image);
+            let p = process.state();
+            let o = *offsets(p.arch);
+            let ldr = p.space.ptr(p.peb + o.peb_ldr, o.ptr).unwrap();
+            assert_eq!(ldr, p.modules.ldr_data);
+            for (list, links) in [
+                (o.ldr_in_load_order, o.entry_in_load_order),
+                (o.ldr_in_memory_order, o.entry_in_memory_order),
+            ] {
+                let head = ldr + list;
+                let walk = |field: u64| {
+                    let mut bases = Vec::new();
+                    let mut at = p.space.ptr(head + field, o.ptr).unwrap();
+                    while at != head {
+                        let base = at - links + o.entry_dll_base;
+                        bases.push(p.space.ptr(base, o.ptr).unwrap());
+                        assert!(bases.len() <= p.modules.list.len());
+                        at = p.space.ptr(at + field, o.ptr).unwrap();
+                    }
+                    bases
+                };
+                let forwards = walk(0);
+                assert_eq!(forwards[0], p.modules.exe().base, "{}", p.arch);
+                assert_eq!(forwards[1], p.modules.list[1].base, "{}", p.arch);
+                assert_eq!(forwards.len(), p.modules.list.len());
+                let mut backwards = walk(o.ptr);
+                backwards.reverse();
+                assert_eq!(forwards, backwards);
+            }
         }
     }
 }
